@@ -206,3 +206,49 @@ test('a failed connection attempt still schedules a peer retry after clearing op
     sessionAbort.abort();
   }
 });
+
+test('a host sync refused with 429 waits for the host Retry-After before the next round', async () => {
+  const selfKey = '11'.repeat(32);
+  const sessionAbort = new AbortController();
+  const rounds = [];
+  const base = memorySyncEndpoint().endpoint;
+  const idle = signal => ({
+    ready: Promise.resolve(),
+    closed: Promise.resolve({ code: 1000, reason: '' }),
+    async *[Symbol.asyncIterator]() { if (!signal?.aborted) await new Promise(resolve => signal?.addEventListener('abort', resolve, { once: true })); },
+    close() {},
+  });
+  const peers = {
+    syncEndpoint: Object.freeze({ baseUrl: base.baseUrl, fetch: async (url, init) => {
+      rounds.push(Date.now());
+      return new Response('{"error":{"code":"page_rate_limited"}}', { status: 429, headers: { 'Retry-After': '3' } });
+    } }),
+    async discover() { return { peers: [] }; },
+    async advertise() { return { ok: true }; },
+    async withdraw() { return { ok: true }; },
+    watchDiscovery(_id, { signal }) { const watch = idle(signal); return { ...watch, notifications: watch }; },
+    listenInvitations(_id, { signal }) { const watch = idle(signal); return { ...watch, invitations: watch }; },
+    async invite() { throw new Error('unused'); },
+    rendezvous() { throw new Error('unused'); },
+    relay() { throw new Error('unused'); },
+  };
+  const session = {
+    ...noFacts,
+    identity: { publicKey: selfKey },
+    device: { storageId: 'self-store', identity: { publicKey: selfKey } },
+    signal: sessionAbort.signal,
+    isReader: () => false,
+    onChange: () => () => {},
+    async connectPeer() { throw new Error('unused'); },
+  };
+  const controller = participateApplication(session, { peers, passiveDialDelayMs: 0, async openDirectConnection() { throw new Error('unused'); } });
+  try {
+    const deadline = Date.now() + 5_000;
+    while (rounds.length < 2 && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 50));
+    assert.equal(rounds.length, 2, `expected a retry within 5 s, saw ${rounds.length} round(s)`);
+    assert.ok(rounds[1] - rounds[0] >= 2_900, `the retry honoured Retry-After: 3 (gap ${rounds[1] - rounds[0]} ms)`);
+  } finally {
+    await controller.close();
+    sessionAbort.abort();
+  }
+});

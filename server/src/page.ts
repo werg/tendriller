@@ -27,7 +27,7 @@ import { brandMark } from "./brand";
 import { renderShell } from "./accounts/ui";
 import { copyAttrs, renderCopyText, SITE_COPY } from "./site-copy";
 import { requireWritesOpen } from "./service-state";
-import { admitPageTraffic } from "./traffic-budget";
+import { admitPageTraffic, controlLaneOf } from "./traffic-budget";
 import { DEFAULT_THEME_COLOR, isEmojiIcon, pageIcons, resolveShortcuts } from "./pwa";
 import { deletePushSubscription, savePushSubscription, validatePushSubscriptionInput, vapidConfig } from "./push";
 import { listActiveBroadcasts } from "./broadcasts";
@@ -89,8 +89,13 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
   const policy = await t.checkPagePolicy(principal.accountId);
   if (policy === "page") return pageAccessDenied(403);
   if (policy === "visitor" || !currentPrincipal(t, principal, effectiveKey)) return pageAccessDenied(401);
-  // Only an active account may charge the shared page and owner budgets.
-  await admitPageTraffic(t.env, t.tid, t.db.get<string | null>("owner_account", null));
+  // Only an active account may charge the shared page and owner budgets. A control sync the
+  // generic budget refuses may still pass on the page's control lane (strict per principal),
+  // so admission and removal are never starved by other traffic on a busy page.
+  const controlSync = rest === "_tendril/sync/control" && req.method === "POST";
+  await admitPageTraffic(t.env, t.tid, t.db.get<string | null>("owner_account", null), controlSync
+    ? { lane: controlLaneOf(t), principal: principal.accountId ? `account:${principal.accountId}` : `link:${principal.linkId}` }
+    : undefined);
   const signOut = rest === "_tendril/auth/logout" && req.method === "POST";
   if (writes && !signOut && !(upgrade && rest === "_tendril/publication-ready")) await requireWritesOpen(t.env);
   // Guest suspension does not necessarily invalidate this object's SQL.

@@ -102,14 +102,17 @@ export function participateApplication(session, {
   });
   const changed = () => { for (const listener of listeners) { try { listener(status()); } catch {} } };
 
-  function scheduleRetry() {
+  /** One shared retry: 1 s doubling to 30 s, never sooner than the host's Retry-After on `cause`. */
+  function scheduleRetry(cause) {
     if (retry || signal.aborted || !networkActive) return;
+    const backoff = Math.min(30_000, 1000 * 2 ** Math.min(globalRetryCount++, 5));
+    const after = Number(cause?.retryAfterMs);
     retry = setTimeout(() => {
       retry = undefined;
       if (!networkActive || signal.aborted) return;
       void advertise();
       void refresh();
-    }, Math.min(30_000, 1000 * 2 ** Math.min(globalRetryCount++, 5)));
+    }, Number.isFinite(after) && after > 0 ? Math.max(backoff, Math.min(after, 300_000)) : backoff);
     retry.unref?.();
   }
 
@@ -223,7 +226,11 @@ export function participateApplication(session, {
     return Promise.allSettled(work.map(peerId => connect({ identity: peerId, route: null }, undefined, true))).then(() => undefined);
   }
 
-  let snapshotChecked = false, lastSnapshotOpCount = 0, snapshotUploading = false;
+  // `lastSnapshotOpCount` is the history the host's snapshot is known to cover. It starts unknown;
+  // the first completed host sync sets it to what this device then holds (that history is the
+  // host's already), so a boot or reload never re-uploads it. Only 25 operations this session
+  // authored or received since then make an upload worthwhile.
+  let snapshotChecked = false, lastSnapshotOpCount = null, snapshotUploading = false;
   let lastDirectory = [];
   // The host sync-v3 link (`host-sync.mjs`), held while this controller owns the network.
   let hostSync = null;
@@ -278,11 +285,13 @@ export function participateApplication(session, {
         const facts = await session.exportFacts();
         const isPrivate = session.genesis?.privateLog !== false;
         const opCount = isPrivate ? (facts.encryptedEnvelopes?.length ?? 0) : (facts.publicOps?.length ?? 0);
+        if (lastSnapshotOpCount === null) { lastSnapshotOpCount = opCount; return; }
         if (opCount < 10 || opCount - lastSnapshotOpCount < 25) return;
         const bundle = await session.exportMaterializedSnapshot();
         if (!bundle || bundle.byteLength === 0 || bundle.byteLength > 15 * 1024 * 1024) return;
         const res = await peers.uploadSnapshot(bundle, { signal }).catch(() => null);
-        if (res?.stored) lastSnapshotOpCount = opCount;
+        // A host already holding a snapshot with more operations covers this one too.
+        if (res?.stored || res?.reason === 'stale') lastSnapshotOpCount = opCount;
       } catch {}
     })().finally(() => { snapshotUploading = false; });
   }
@@ -314,8 +323,8 @@ export function participateApplication(session, {
       const seen = syncRevisions(result);
       if (typeof seen.control === 'string') revisions.observe('control', seen.control);
       if (typeof seen.mailbox === 'string') revisions.observe('mailbox', seen.mailbox);
-    } catch {
-      if (!signal.aborted && networkActive) scheduleRetry();
+    } catch (cause) {
+      if (!signal.aborted && networkActive) scheduleRetry(cause);
     }
   }
 
@@ -364,7 +373,7 @@ export function participateApplication(session, {
             })(),
             want.has('directory') ? readDirectory(runSignal) : undefined,
           ]);
-        } catch (cause) { if (!runSignal.aborted) { error = `discovery:${failureCode(cause, 'discovery_unavailable')}`; scheduleRetry(); } }
+        } catch (cause) { if (!runSignal.aborted) { error = `discovery:${failureCode(cause, 'discovery_unavailable')}`; scheduleRetry(cause); } }
         changed();
       }
     })().finally(() => { refreshing = undefined; evaluateNotification(); });

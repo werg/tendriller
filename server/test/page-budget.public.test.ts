@@ -2,7 +2,11 @@ import { env } from 'cloudflare:workers';
 import { describe, expect, it } from 'vitest';
 import { sha256Hex } from '../src/ids';
 import type { Tendril } from '../src/tendril';
-import { create, inDO, ownerHeaders, type Handle } from './helpers';
+import { create, inDO, ownerHeaders, req, type Handle } from './helpers';
+import { bytesToHex, createLogGenesis, createSigningIdentity } from '@chronolog/peer-session';
+import { encodeHttpSyncPayload } from '@chronolog/peer-session/mirror';
+import { authorityRecord } from '../../contract/authority.mjs';
+import { CONTROL_LANE, TRAFFIC_RETRY_AFTER_SECONDS } from '../src/traffic-budget';
 
 interface Budget {
   pages: string[];
@@ -116,6 +120,49 @@ describe('page request budgets follow admission', () => {
       const response = await request();
       expect(response.status).toBe(401);
       expect(await response.text()).toBe('');
+    });
+  });
+
+  it('passes a pending device\'s control sync on the control lane while the page budget is exhausted, within a strict per-principal allowance', async () => {
+    const h = await create(), signer = await createSigningIdentity();
+    const created = await createLogGenesis({ privateLog: true, creator: { publicKey: signer.publicKey, wrapKey: '07'.repeat(32) } });
+    const init = await req(`${h.page_url}_tendril/peers/enrollment`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Origin: new URL(h.page_url).origin },
+      body: JSON.stringify({ action: 'initialize', genesis: authorityRecord(created.genesisBytes), casNodes: created.casNodes.map(n => ({ hash: n.hash, bytes: bytesToHex(n.bytes) })) }),
+    });
+    expect(init.status).toBe(200);
+    const account = crypto.randomUUID(), token = crypto.randomUUID();
+    await env.ACCOUNTS.prepare('INSERT INTO accounts(id,created_at,email) VALUES(?,?,?)').bind(account, Date.now(), account + '@example.test').run();
+    await withBudget(h, async (t, budget, request) => {
+      // A signed-in guest whose device is not admitted yet (not a member of the log).
+      const link = await t.createLink('guest', null, null), guest = t.renderLink(link);
+      t.db.run('INSERT INTO guest_accounts(account_id,link_id,approved,created_at) VALUES(?,?,1,?)', account, link.id, t.now());
+      t.db.run('INSERT INTO page_sessions(hash,account_id,role,expires_at) VALUES(?,?,?,?)', await sha256Hex(token), account, 'guest', t.now() + 60_000);
+      const origin = new URL(guest.url).origin, cookie = `__Host-tendril=${token}`;
+      const body = encodeHttpSyncPayload({ format: 'chronolog-http-sync/v3', ranges: [], push: [], want: [] });
+      const controlSync = () => request(guest.url, { method: 'POST', body: body.slice(),
+        headers: { Cookie: cookie, Origin: origin, 'Content-Type': 'application/vnd.chronolog.sync-v3+cbor' } }, '_tendril/sync/control');
+      budget.pageAllowed = false;
+      // Its generic traffic is refused, with a Retry-After the client honours.
+      const generic = await request(guest.url, { headers: { Cookie: cookie } });
+      expect(generic.status).toBe(429);
+      expect(generic.headers.get('Retry-After')).toBe(String(TRAFFIC_RETRY_AFTER_SECONDS));
+      expect(await generic.json()).toMatchObject({ error: { code: 'page_rate_limited' } });
+      // Its control syncs still pass, up to the per-principal allowance.
+      for (let i = 0; i < CONTROL_LANE.perPrincipal.burst; i++) {
+        const synced = await controlSync();
+        expect(synced.status).toBe(200); await synced.arrayBuffer();
+      }
+      const spent = await controlSync();
+      expect(spent.status).toBe(429);
+      expect(Number(spent.headers.get('Retry-After'))).toBeGreaterThanOrEqual(1);
+      expect(await spent.json()).toMatchObject({ error: { code: 'page_rate_limited' } });
+      // With the page budget available, control syncs charge it as before and never touch the lane.
+      budget.pageAllowed = true;
+      const charged = budget.pages.length;
+      const normal = await controlSync();
+      expect(normal.status).toBe(200); await normal.arrayBuffer();
+      expect(budget.pages.length).toBe(charged + 1);
     });
   });
 });

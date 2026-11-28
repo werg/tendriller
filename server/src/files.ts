@@ -474,11 +474,9 @@ export async function servePageFile(t: Tendril, req: Request, base: string, rest
   // The tag covers the authored bytes (by hash) and every injected value.
   const htmlTag = `W/"${(await sha256Hex(`${file.hash}|${JSON.stringify(config)}`)).slice(0, 24)}"`;
   headers.set("ETag", htmlTag);
+  // Only what the document itself uses first. The Worker fetches its own modules and WASM: a
+  // document preload never matches those requests, so it was only reported "preloaded but not used".
   const preloadLinks = [`<${pubManifest.runtime.base}tendril.js>; rel=preload; as=script`];
-  const wasmPreload = pubManifest.assets.find(a => /\.wasm$/i.test(a.path) && /quickjs/i.test(a.path));
-  if (wasmPreload) {
-    preloadLinks.push(`<${pubManifest.base}${wasmPreload.path}>; rel=preload; as=fetch`);
-  }
   let cssPreloads = 0;
   for (const asset of pubManifest.assets) {
     if (cssPreloads >= 2) break;

@@ -13,7 +13,7 @@ A page opens from two things the device already holds:
 
 The network never sits on the launch path. The only exceptions are the first visit, and an explicit forced refresh, which waits at most 3 s before falling back to the saved release. A device that already holds the page opens its session from the local copy without the host. An open that still fails for a transient reason (host unreachable, timeout, 429, 5xx) retries by itself with jittered backoff from 1 s doubling to 30 s, honouring Retry-After (`openBrowserOwner`'s `onRetry` reports each wait); permanent causes such as an expired sign-in or a missing page do not retry. A Worker script that fails to load (`WORKER_LOAD_FAILED`) or never reports ready (`BOOT_TIMEOUT`) is transient too: that Worker is terminated and a new one opens on the same backoff.
 
-A page module script that fails to load (a 5xx, a truncated response, a dropped connection) is retried by the runtime (`runtime/src/boot-retry.ts`), with the same backoff and an "Opening retries in N s…" notice. The first retries re-add the entry script under a fresh `?tendril-retry=N` query (the document's module map keeps a failed URL failed); after that the runtime reloads the document, once a probe shows it answers again. The starter pages load their public `configuration.json` with `loadPublicConfiguration()` (`shared/helpers/boot-fetch.mjs`): a network error, a 408/429/5xx or a truncated body retries the same way with the notice, and only a 404 is final. In the owner Worker, a failed configuration or WASM download rejects with a `host_*` code, so `openBrowserOwner` opens a new Worker on backoff. A failed service worker registration retries later in the session (5 s doubling to 5 min, and when the device comes online).
+A page module script that fails to load (a 5xx, a truncated response, a dropped connection) is retried by the runtime (`runtime/src/boot-retry.ts`), with the same backoff and an "Opening retries in N s…" notice. The first retries re-add the entry script under a fresh `?tendril-retry=N` query (the document's module map keeps a failed URL failed); after that the runtime reloads the document, once a probe shows it answers again. The starter pages load their public `configuration.json` with `loadPublicConfiguration()` (`shared/helpers/boot-fetch.mjs`): a network error, a 408/429/5xx or a truncated body retries the same way with the notice, and only a 404 is final. In the owner Worker, a failed configuration or WASM download rejects with a `host_*` code, so `openBrowserOwner` opens a new Worker on backoff. A failed service worker registration retries later in the session (5 s doubling to 5 min, and when the device comes online). The publication watch (`_tendril/publication-ready`) reconnects only after its socket closed. It waits with jittered backoff from 1 s doubling to 60 s, and never less than the Retry-After its one failure probe reads on a 429 or 503. The backoff resets only after a socket stayed open for 30 s, so a socket that keeps dropping right after it opens keeps backing off.
 
 ## First visit and catch-up
 
@@ -28,6 +28,8 @@ Instead of replaying every operation, a new device can adopt a snapshot bundle a
 - `none`: never adopt another device's bundle; replay before reads.
 
 Choose it per page with [security scenarios](SECURITY_SCENARIOS.md#snapshot-trust).
+
+Writers keep the host's bundle fresh. A device seals and uploads one after a host sync only once it holds 25 more operations than the host's bundle is known to cover. A session starts from the history it holds at its first host sync, because the host already has that history. A boot or reload therefore never uploads a snapshot, and an idle page never does either. A host answer that it already holds a newer bundle counts as covered too.
 
 ### `session.status.extensions.history`
 
@@ -94,7 +96,11 @@ Removal is never inferred from a host reply or a transient phase. The admission 
 - this device's key is on the verified on-log `$admission.admission.removed` list, which an administrator-signed `removeMember` writes and readmission clears;
 - two consecutive completed host control syncs agreed.
 
+The confirming syncs do not wait for the next scheduled poll. As soon as the phase is `removed` and the key is on the verified removed list (from a host sync, a host push or a peer), the controller runs the next control sync 250 ms later, so a pushed removal wipes the device in about 1.5 s. A failed sync retries after 250 ms, doubling to 4 s and never sooner than the host's Retry-After (`removalConfirmDelayMs`, `maxRemovalConfirmDelayMs`).
+
 A device that learns of its removal from a peer while the host is unreachable waits until the host syncs before it wipes anything. A device that is merely waiting for admission is never `removed`.
+
+Admission traffic is never starved by other traffic on the page. Each page request is charged to the page budget and to its owner account's budget (`PAGE_RATE`, `ACCOUNT_RATE`), shared by every device on the page. A refused request gets 429 `page_rate_limited` or `account_rate_limited` with `Retry-After: 5`. A control sync (`POST _tendril/sync/control`) that these budgets refuse can still pass on the page's control lane (`CONTROL_LANE` in `server/src/traffic-budget.ts`), which is used only then. The lane allows each account (or the shared open-public link) a burst of 6 syncs, refilling one every 3 s, and the whole page a burst of 30, refilling one per second. Waiting for admission, removal and readmission all travel on the control scope, so they get through on a busy page, while minting many principals still cannot bypass the page budget. The session's own retries back off and honour Retry-After too: the participation retry (1 s doubling to 30 s) and the host-sync link's background rounds.
 
 ### Nothing is written after the wipe starts
 
