@@ -59,7 +59,7 @@ async function harness() {
     if (mat.outcome !== 'accepted') {
       throw Object.assign(new Error(mat.rejectionCode || 'rejected'), { code: mat.rejectionCode });
     }
-    const ref = { applicationId: s.applicationId, author: as, operationId: inspected.operationId, proposalId: inspected.proposalId };
+    const ref = { applicationId: s.applicationId, author: as, operationId: inspected.operationId, proposalId: inspected.opId };
     if (name === 'collab.claim') {
       claimRefs.set([input.taskId, input.slotId, as].join(':'), ref.proposalId);
       if (as === B) defaultClaimProposalId = ref.proposalId;

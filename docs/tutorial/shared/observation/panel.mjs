@@ -79,7 +79,7 @@ export function mountObservations({
     const acknowledgedBefore = pending.stored === true;
     if (inspection.stored) {
       savedSample = `${pending.input.streamId}/${pending.input.sequence}`;
-      pending = { ...pending, stored: true, proposalId: inspection.proposalId };
+      pending = { ...pending, stored: true, opId: inspection.opId };
       storage.setItem(key, JSON.stringify(pending));
       if (!acknowledgedBefore && $('#observation-review').value === pending.input.text) { $('#observation-review').value = ''; storage.removeItem(key + ':draft'); }
     }

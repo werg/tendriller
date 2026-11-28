@@ -13,14 +13,14 @@
  */
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import {
-  bytesToHex, computeIncludedSetDigest, decodeRecord, encodeRecord, parseFinalitySchedule, policyScopeId, recordDigest,
-  signFinalityCheckpoint, validateApplicationDescription, applicationDescriptionDigest, verifyFinalityV2, verifyRecord,
-  type FinalityCheckpoint, type FinalityInclusionV2, type FinalityPolicyV2, type Signed,
+  bytesToHex, computeAdmissionScopeId, computeIncludedSetDigest, decodeRecord, encodeRecord, evidenceDigest,
+  hexToBytes, recordDigest, signAdmissionCheckpoint, validateApplicationDescription, applicationDescriptionDigest, verifyRecord,
+  type AdmissionCheckpointPayload, type AdmissionEvidence, type AdmissionInclusion, type JsonValue, type Signed,
 } from '@chronolog/authority';
 import {
-  collectControlReferencedCasHashes, computeCasHash, decodeCasNode, decodeEncryptedEnvelope, decodeLogGenesis,
-  decodeOperationCore, decodeSignedOperation, encryptedEnvelopeDigest, genesisLogId, hashCasNode, isControlTopic,
-  operationIdDigest, replayBlindHostControl as chronologReplayBlindHostControl, verifySignedOperation,
+  ANONYMOUS_AUTHOR, collectControlReferencedCasHashes, computeCasHash, decodeCasNode, decodeEncryptedEnvelope, decodeLogGenesis,
+  decodeOperationCore, decodeSignedOperation, encryptedEnvelopeDigest, envelopeMailboxSigningBytes, genesisLogId, hashCasNode, isControlTopic,
+  operationIdDigest, replayBlindHostControl as chronologReplayBlindHostControl, verifyEd25519Sync, verifySignedOperation,
   type LogGenesis, type KernelOperationInput, type SignedOperation,
 } from '@chronolog/peer-session/kernel';
 import {
@@ -85,6 +85,7 @@ interface CachedControlPayload {
   closedThroughMs: string | null;
   everMembers: string[];
   referencedCasHashes: string[];
+  mailboxVerifyKeys?: Readonly<Record<string, Readonly<Record<string, string>>>>;
 }
 
 function controlCacheFingerprint(t: Tendril, logId: string): string {
@@ -120,6 +121,9 @@ function hydrateCachedControl(genesisBytes: Uint8Array, logId: string, cached: C
     closedThroughMs: cached.closedThroughMs !== null ? BigInt(cached.closedThroughMs) : null,
     everMembers: new Set(cached.everMembers),
     referencedCasHashes: new Set(cached.referencedCasHashes),
+    mailboxVerifyKeys: cached.mailboxVerifyKeys ?? { default: {} },
+    verifiedEvidence: [],
+    equivocations: [],
   };
 }
 
@@ -147,6 +151,7 @@ function serializeCachedControl(fingerprint: string, state: MaterializedControlS
     closedThroughMs: state.closedThroughMs !== null ? state.closedThroughMs.toString() : null,
     everMembers: [...state.everMembers],
     referencedCasHashes: [...state.referencedCasHashes],
+    mailboxVerifyKeys: state.mailboxVerifyKeys,
   };
 }
 
@@ -156,7 +161,10 @@ export interface EnrollmentRequestPayload {
   readonly applicationId: string;
   readonly publicKey: string;
   readonly wrapKey: string;
-  readonly challenge: string;
+  readonly pqWrapKey?: string;
+  readonly challenge?: string;
+  readonly issuedAt?: number;
+  readonly nonce?: string;
 }
 
 export interface ControlMember {
@@ -178,12 +186,20 @@ export interface ControlInvite {
   readonly revoked: boolean;
 }
 
+export interface ControlGroupRule {
+  readonly ruleId: string;
+  readonly group: string;
+  readonly role: 'reader' | 'writer' | 'admin';
+  readonly label?: string;
+}
+
 export interface ControlAdmissionPolicy {
   readonly hostKey?: string;
   readonly mode?: 'attested' | 'strict';
   readonly accounts?: readonly string[];
   readonly grant?: { readonly reader: boolean; readonly writer: boolean; readonly administrator: boolean };
   readonly invites?: readonly ControlInvite[];
+  readonly groupPolicy?: { readonly revision?: number; readonly rules: readonly ControlGroupRule[] } | null;
 }
 
 export interface ControlReleaseFile {
@@ -228,7 +244,7 @@ export interface MaterializedControlState {
     }>>;
   };
   readonly finality: {
-    readonly schedule: readonly { readonly effectiveAfterMs: number; readonly policy: FinalityPolicyV2 }[];
+    readonly schedule: readonly { readonly effectiveAfterMs: number; readonly policy: JsonValue }[];
   };
   readonly publications: {
     readonly revision: number;
@@ -243,6 +259,9 @@ export interface MaterializedControlState {
   readonly closedThroughMs: bigint | null;
   readonly everMembers: ReadonlySet<string>;
   readonly referencedCasHashes: ReadonlySet<string>;
+  readonly mailboxVerifyKeys: Readonly<Record<string, Readonly<Record<string, string>>>>;
+  readonly verifiedEvidence: readonly AdmissionEvidence[];
+  readonly equivocations: readonly { readonly signer: string; readonly scopeId?: string; readonly reason: string; readonly detail?: string }[];
 }
 
 /**
@@ -457,7 +476,7 @@ export async function replayBlindHostControl(input: {
   genesisBytes: Uint8Array;
   publicCas: readonly { hash: string; bytes: Uint8Array }[];
   publicOps: readonly KernelOperationInput[];
-  checkpoints: readonly FinalityCheckpoint[];
+  checkpoints: readonly AdmissionEvidence[];
 }): Promise<MaterializedControlState> {
   const genesis = decodeLogGenesis(input.genesisBytes);
   const logId = bytesToHex(genesisLogId(input.genesisBytes));
@@ -465,7 +484,7 @@ export async function replayBlindHostControl(input: {
     genesis,
     publicOps: input.publicOps,
     publicCasNodes: input.publicCas,
-    checkpoints: input.checkpoints,
+    evidence: input.checkpoints,
     wasmModule: quickJsWasm,
   });
 
@@ -483,31 +502,36 @@ export async function replayBlindHostControl(input: {
       }));
 
   const everMembers = new Set<string>();
-  for (const pk of result.initialPermissions.readers) everMembers.add(pk);
-  for (const m of result.initialPermissions.members) if (typeof m.publicKey === 'string') everMembers.add(m.publicKey);
-  for (const pk of result.permissions.readers) everMembers.add(pk);
-  for (const m of result.permissions.members) if (typeof m.publicKey === 'string') everMembers.add(m.publicKey);
+  for (const pk of result.initialRoster.readers) everMembers.add(pk);
+  for (const m of result.initialRoster.members) if (typeof m.publicKey === 'string') everMembers.add(m.publicKey);
+  for (const pk of result.roster.readers) everMembers.add(pk);
+  for (const m of result.roster.members) if (typeof m.publicKey === 'string') everMembers.add(m.publicKey);
 
   const permissions: MaterializedControlState['permissions'] = {
-    members: toMembers(result.permissions.members as readonly Record<string, unknown>[]),
-    readers: new Set(result.permissions.readers),
-    writers: new Set(result.permissions.writers),
-    administrators: new Set(result.permissions.administrators),
-    publishers: new Set(result.permissions.publishers),
-    openReaders: result.permissions.openRead,
-    openWriters: result.permissions.openWrite,
-    blockedAuthors: new Set(result.permissions.blockedAuthors),
-    admission: (result.permissions.admission !== null && typeof result.permissions.admission === 'object' && !Array.isArray(result.permissions.admission))
-      ? result.permissions.admission as unknown as ControlAdmissionPolicy
+    members: toMembers(result.roster.members as readonly Record<string, unknown>[]),
+    readers: new Set(result.roster.readers),
+    writers: new Set(result.roster.writers),
+    administrators: new Set(result.roster.administrators),
+    publishers: new Set(result.roster.publishers),
+    openReaders: result.roster.openRead,
+    openWriters: result.roster.openWrite,
+    blockedAuthors: new Set(result.roster.blockedAuthors),
+    admission: (result.roster.admission !== null && typeof result.roster.admission === 'object' && !Array.isArray(result.roster.admission))
+      ? result.roster.admission as unknown as ControlAdmissionPolicy
       : null,
   };
 
   const topics = result.topics as Record<string, any>;
   const keys = (topics.$keys ?? { currentEpoch: -1, epochs: {} }) as MaterializedControlState['keys'];
-  const finality = (topics.$finality ?? { schedule: [{ effectiveAfterMs: -1, policy: { kind: 'none' } }] }) as MaterializedControlState['finality'];
+  const rawSchedule = Array.isArray(topics.$admission?.schedule)
+    ? topics.$admission.schedule as readonly { readonly effectiveAfterMs: number; readonly policy: JsonValue }[]
+    : [{ effectiveAfterMs: -1, policy: { kind: 'open' } }];
+  const finality: MaterializedControlState['finality'] = { schedule: rawSchedule };
   const publications = (topics.$publications ?? { revision: 0, current: null, history: [] }) as MaterializedControlState['publications'];
-  const schedule = parseFinalitySchedule(finality);
-  const hasActiveFinality = schedule.some(entry => entry.policy.kind !== 'none');
+  const hasActiveFinality = rawSchedule.some(entry => {
+    const p = entry.policy;
+    return p !== null && typeof p === 'object' && !Array.isArray(p) && (p as Record<string, unknown>).kind !== 'open';
+  });
   const fPub = result.finalizedTopics ? (result.finalizedTopics as Record<string, any>).$publications : null;
   const finalizedPublications = fPub
     ? { revision: fPub.revision ?? 0, current: fPub.current ?? null }
@@ -525,9 +549,12 @@ export async function replayBlindHostControl(input: {
     publications,
     finalizedPublications,
     hasActiveFinality,
-    closedThroughMs: result.finality.closedThroughMs,
+    closedThroughMs: result.admission.closedThroughMs,
     everMembers,
     referencedCasHashes: new Set(result.referencedCasHashes),
+    mailboxVerifyKeys: result.mailboxVerifyKeys,
+    verifiedEvidence: result.admission.verifiedEvidence,
+    equivocations: result.admission.equivocations,
   };
 }
 
@@ -550,7 +577,7 @@ export async function readControlState(t: Tendril): Promise<MaterializedControlS
       if (bytesToHex(op.core.logId) !== logId || op.core.visibility !== 'public') continue;
       publicOps.push(op);
     }
-    const checkpoints = listCheckpointRows(t).map(row => decodeRecord<FinalityCheckpoint>(row.raw));
+    const checkpoints = listCheckpointRows(t).map(row => decodeRecord<AdmissionEvidence>(row.raw));
     const computed = await replayBlindHostControl({ genesisBytes, publicCas, publicOps, checkpoints });
     try { t.db.set(CONTROL_CACHE_KEY, serializeCachedControl(fingerprint, computed)); } catch {}
     return computed;
@@ -636,9 +663,50 @@ export function reconcileHostEffects(t: Tendril, state: MaterializedControlState
     const fp = controlCacheFingerprint(t, state.logId);
     t.db.set(CONTROL_CACHE_KEY, serializeCachedControl(fp, state));
   } catch {}
+
+  // Sync on-log `$admission.admission.groupPolicy` rules into local DO cache & D1 webhook index
+  // so org-group admission & GitHub departure webhooks read the replicated on-log policy as SSOT.
+  const onLogGroupPolicy = state.permissions.admission?.groupPolicy;
+  if (onLogGroupPolicy && Array.isArray(onLogGroupPolicy.rules)) {
+    const normalizedRules = onLogGroupPolicy.rules
+      .filter(r => r && typeof r.ruleId === 'string' && typeof r.group === 'string' && (r.role === 'reader' || r.role === 'writer' || r.role === 'admin'))
+      .map(r => ({
+        ruleId: r.ruleId,
+        group: r.group.toLowerCase(),
+        role: r.role,
+        ...(typeof r.label === 'string' && r.label ? { label: r.label } : {}),
+      }));
+    const prevSerialized = JSON.stringify(t.db.get('onlog_group_rules', null));
+    const nextSerialized = JSON.stringify(normalizedRules);
+    if (prevSerialized !== nextSerialized) {
+      t.db.set('onlog_group_rules', normalizedRules);
+      if (t.env.ACCOUNTS) {
+        const nowMs = t.now();
+        t.afterCommit(() =>
+          t.env.ACCOUNTS.batch([
+            t.env.ACCOUNTS.prepare('DELETE FROM page_group_rules WHERE page_id = ?').bind(t.tid),
+            ...normalizedRules.map(rule =>
+              t.env.ACCOUNTS.prepare('INSERT INTO page_group_rules (page_id, rule_id, group_id, role, created_at) VALUES (?, ?, ?, ?, ?)')
+                .bind(t.tid, rule.ruleId, rule.group, rule.role, nowMs),
+            ),
+          ]).then(() => undefined, () => undefined),
+        );
+      }
+    }
+  } else if (onLogGroupPolicy === null && t.db.get('onlog_group_rules', null) !== null) {
+    t.db.del('onlog_group_rules');
+    if (t.env.ACCOUNTS) {
+      t.afterCommit(() =>
+        t.env.ACCOUNTS.prepare('DELETE FROM page_group_rules WHERE page_id = ?').bind(t.tid).run().then(() => undefined, () => undefined),
+      );
+    }
+  }
 }
 
-export async function applicationMetadata(t: Tendril): Promise<HostApplication> {
+export async function applicationMetadata(
+  t: Tendril,
+  options: { readonly includeControl?: boolean } = {},
+): Promise<HostApplication & { readonly control?: { readonly publicOps: AuthorityRecord[]; readonly casNodes: Array<{ hash: string; bytes: string }>; readonly checkpoints: AuthorityRecord[]; readonly revision: string } }> {
   const state = await readControlState(t);
   const currentVersion = t.db.get<number>('current', 0);
   let seededVersion: { version: number; entry: string; files: ControlReleaseFile[] } | null = null;
@@ -649,10 +717,19 @@ export async function applicationMetadata(t: Tendril): Promise<HostApplication> 
       if (files.length > 0) seededVersion = { version: currentVersion, entry: vRow.entry, files };
     }
   }
+  const genesisRec = t.db.get<AuthorityRecord | null>(GENESIS_KEY, null);
+  const control = options.includeControl && genesisRec !== null
+    ? {
+        publicOps: listPublicOpRows(t).map(r => authorityRecord(r.raw)),
+        casNodes: listPublicCasRows(t).map(r => ({ hash: r.hash, bytes: bytesToHex(r.bytes) })),
+        checkpoints: listCheckpointRows(t).map(r => authorityRecord(r.raw)),
+        revision: hostRevision(t, 'c'),
+      }
+    : undefined;
   return {
     selection: selectedApplication(t),
     configuration: t.db.get<HostAppConfig | null>(CONFIG, null),
-    genesis: t.db.get<AuthorityRecord | null>(GENESIS_KEY, null),
+    genesis: genesisRec,
     stateRoot: state?.stateRoot ?? null,
     historyDigest: state?.historyDigest ?? null,
     currentEpoch: state?.keys.currentEpoch ?? -1,
@@ -660,6 +737,7 @@ export async function applicationMetadata(t: Tendril): Promise<HostApplication> 
     hostAttestationKey: hostAttestationKey(t.env),
     admissionAccounts: await admissionAccounts(t),
     ...(seededVersion ? { seededVersion } : {}),
+    ...(control ? { control } : {}),
   };
 }
 
@@ -811,14 +889,20 @@ export async function syncControlState(
     verifiedOps.push({ opId: parsed.opId, author: parsed.author, authorTimestampMs: parsed.authorTimestampMs, raw, kernelInput: parsed.kernelInput });
   }
 
-  const decodedCheckpoints: Array<{ cp: FinalityCheckpoint; raw: Uint8Array }> = [];
+  const decodedCheckpoints: Array<{ cp: AdmissionEvidence; raw: Uint8Array; scopeId: string; closedThroughMs: number }> = [];
   for (const item of incomingCheckpointsRaw) {
     const raw = authorityRecordBytes(item, 256 * 1024);
-    const cp = decodeRecord<FinalityCheckpoint>(raw);
-    if (!cp || typeof cp !== 'object' || !cp.payload || cp.payload.logId !== logId) {
+    const cp = decodeRecord<AdmissionEvidence>(raw);
+    const payloadObj = cp && typeof cp === 'object' && cp.payload && typeof cp.payload === 'object' && !Array.isArray(cp.payload)
+      ? cp.payload as Record<string, unknown>
+      : null;
+    if (!cp || typeof cp !== 'object' || typeof cp.kind !== 'string' || !payloadObj || payloadObj.logId !== logId) {
       throw new HttpError(400, 'checkpoint_invalid');
     }
-    decodedCheckpoints.push({ cp, raw });
+    const scopeId = typeof payloadObj.scopeId === 'string' && payloadObj.scopeId.length > 0 ? payloadObj.scopeId : 'default';
+    const rawClosed = payloadObj.closedThroughMs;
+    const closedThroughMs = typeof rawClosed === 'bigint' ? Number(rawClosed) : (typeof rawClosed === 'number' ? rawClosed : 0);
+    decodedCheckpoints.push({ cp, raw, scopeId, closedThroughMs });
   }
 
   // Decide novelty from identities alone; stored bytes are read only when a replay is needed.
@@ -876,10 +960,10 @@ export async function syncControlState(
   for (const op of newOps) allKernelOps.push(op.kernelInput);
 
   const existingCpRows = listCheckpointRows(t);
-  const existingCps = existingCpRows.map(r => decodeRecord<FinalityCheckpoint>(r.raw));
+  const existingCps = existingCpRows.map(r => decodeRecord<AdmissionEvidence>(r.raw));
   const candidateCps = [...existingCps, ...decodedCheckpoints.map(d => d.cp)];
 
-  // Validate new checkpoints against materialized $finality schedule!
+  // Validate new evidence against materialized $admission.admit()!
   const state = await replayBlindHostControl({
     genesisBytes,
     publicCas: [...casMap.entries()].map(([hash, bytes]) => ({ hash, bytes })),
@@ -887,20 +971,16 @@ export async function syncControlState(
     checkpoints: candidateCps,
   });
 
-  // Verify any newly supplied checkpoints actually passed verifyFinalityV2!
-  const newCps: Array<{ cp: FinalityCheckpoint; raw: Uint8Array }> = [];
+  // Verify any newly supplied evidence passed $admission.admit() with zero equivocations!
+  const newCps: Array<{ cp: AdmissionEvidence; raw: Uint8Array; scopeId: string; closedThroughMs: number }> = [];
   if (decodedCheckpoints.length > 0) {
-    const schedule = parseFinalitySchedule(state.finality);
-    const verified = await verifyFinalityV2({
-      logId,
-      schedule,
-      checkpoints: candidateCps,
-      knownOps: allKernelOps.map(op => ({ opId: bytesToHex(op.opId), authorTimestampMs: op.core.authorTimestampMs })),
-    });
-    const verifiedDigests = new Set(await Promise.all(verified.verifiedCheckpoints.map(cp => recordDigest(cp))));
+    if (state.equivocations.length > 0) {
+      throw new HttpError(403, 'checkpoint_unverified', 'Admission evidence triggered equivocation');
+    }
+    const verifiedDigests = new Set(await Promise.all(state.verifiedEvidence.map(ev => evidenceDigest(ev))));
     for (const item of decodedCheckpoints) {
-      if (!verifiedDigests.has(await recordDigest(item.cp))) {
-        throw new HttpError(403, 'checkpoint_unverified', 'Finality checkpoint failed policy or handoff verification');
+      if (!verifiedDigests.has(await evidenceDigest(item.cp))) {
+        throw new HttpError(403, 'checkpoint_unverified', 'Admission evidence failed policy or handoff verification');
       }
       newCps.push(item);
     }
@@ -938,7 +1018,7 @@ export async function syncControlState(
       for (const item of newCps) {
         const copy = new Uint8Array(item.raw.byteLength); copy.set(item.raw);
         t.db.run('INSERT OR REPLACE INTO v2_checkpoints(scope_id, closed_through, raw) VALUES(?, ?, ?)',
-          item.cp.payload.policyScopeId, Number(item.cp.payload.closedThroughMs), copy.buffer);
+          item.scopeId, item.closedThroughMs, copy.buffer);
       }
       prunePendingAdmissions(t, state);
       reconcileHostEffects(t, state);
@@ -1038,13 +1118,23 @@ export function validateMailboxEnvelopes(
   const accepted: Array<{ digest: string; epoch: number; author: string; raw: Uint8Array }> = [];
   let addedBytes = 0;
 
+  const ANON_AUTHOR_HEX = bytesToHex(ANONYMOUS_AUTHOR);
   for (const raw of rawItems) {
     let env;
     try { env = decodeEncryptedEnvelope(raw); }
     catch { throw new HttpError(400, 'mailbox_envelope_invalid'); }
     if (bytesToHex(env.logId) !== state.logId) throw new HttpError(400, 'mailbox_log_mismatch');
     const author = bytesToHex(env.author);
-    if (enforceWrite && !canWrite(author)) continue;
+    if (enforceWrite) {
+      if (author === ANON_AUTHOR_HEX) {
+        const ring = env.ring ?? 'default';
+        const mbKeyHex = state.mailboxVerifyKeys?.[ring]?.[String(env.epoch)];
+        if (!mbKeyHex || !(env.mailboxTag instanceof Uint8Array) || env.mailboxTag.length !== 64) continue;
+        if (!verifyEd25519Sync(hexToBytes(mbKeyHex), envelopeMailboxSigningBytes(env), env.mailboxTag)) continue;
+      } else if (!canWrite(author)) {
+        continue;
+      }
+    }
     const digest = bytesToHex(encryptedEnvelopeDigest(raw));
     if (existingDigests.has(digest) || accepted.some(e => e.digest === digest)) continue;
     if (existingDigests.size + accepted.length >= maxItems) break;
@@ -1279,10 +1369,24 @@ export async function handleEnrollment(t: Tendril, req: Request, principal: Prin
         await verifyRecord(ENROLLMENT_REQUEST_DOMAIN, proof);
         const request = proof.payload;
         if (proof.signer !== request.publicKey || !hex(request.wrapKey)) throw new HttpError(400, 'enrollment_proof_invalid');
+        if (request.pqWrapKey !== undefined && (typeof request.pqWrapKey !== 'string' || !/^[0-9a-f]{2432}$/u.test(request.pqWrapKey))) {
+          throw new HttpError(400, 'enrollment_proof_invalid');
+        }
+        if (request.applicationId !== applicationId) throw new HttpError(403, 'enrollment_challenge_invalid');
+        // Direct 1-RTT thin-participant enrollment: browser holds an authenticated same-origin
+        // OAuth session cookie and proves possession of `identity` with a fresh timestamped signature
+        // (no prior `challenge` round-trip or DO write needed). Legacy `{ challenge }` proofs remain supported.
+        const isDirectProof = request.challenge === undefined
+          && typeof request.issuedAt === 'number'
+          && Number.isSafeInteger(request.issuedAt)
+          && Math.abs(t.now() - request.issuedAt) <= 300_000
+          && typeof request.nonce === 'string'
+          && request.nonce.length >= 16
+          && request.nonce.length <= 128;
         const matches = (row: Challenge) =>
           row.challenge === request.challenge && row.accountId === accountId && row.publicKey === request.publicKey &&
           row.applicationId === request.applicationId && row.expiresAt > t.now();
-        if (request.applicationId !== applicationId || !t.db.get<Challenge[]>(CHALLENGES, []).some(matches)) {
+        if (!isDirectProof && !t.db.get<Challenge[]>(CHALLENGES, []).some(matches)) {
           throw new HttpError(403, 'enrollment_challenge_invalid');
         }
         await freshAuthorityAccess(t, principal);
@@ -1290,10 +1394,13 @@ export async function handleEnrollment(t: Tendril, req: Request, principal: Prin
           accountId,
           publicKey: request.publicKey,
           wrapKey: request.wrapKey,
+          ...(request.pqWrapKey ? { pqWrapKey: request.pqWrapKey } : {}),
           invite,
           commit() {
             authorityAccount(t, principal);
-            if (!t.db.get<Challenge[]>(CHALLENGES, []).some(matches)) throw new HttpError(403, 'enrollment_challenge_invalid');
+            if (!isDirectProof && !t.db.get<Challenge[]>(CHALLENGES, []).some(matches)) {
+              throw new HttpError(403, 'enrollment_challenge_invalid');
+            }
           },
         });
         return json({ ...await applicationMetadata(t), attestation: authorityRecord(encodeRecord(attestation)) });
@@ -1514,31 +1621,44 @@ export async function notarizeBlindFrontier(
   const hostIdentity = await loadHostAttestationIdentity(t.env);
   if (!hostIdentity) throw new HttpError(503, 'notary_unconfigured');
 
-  const schedule = parseFinalitySchedule(state.finality);
+  const schedule = state.finality.schedule;
   let activeEntry: (typeof schedule)[number] | null = null;
   for (const entry of schedule) {
-    if (entry.policy.kind === 'signed-frontier' && entry.policy.signer === hostIdentity.publicKey) {
+    const policy = entry.policy;
+    if (policy && typeof policy === 'object' && !Array.isArray(policy) &&
+        (policy as Record<string, unknown>).kind === 'signed-frontier' &&
+        (policy as Record<string, unknown>).signer === hostIdentity.publicKey) {
       activeEntry = entry;
     }
   }
   if (!activeEntry) {
-    throw new HttpError(403, 'notary_not_scheduled', 'This page has not opted into the host signed-frontier notary in $finality');
+    throw new HttpError(403, 'notary_not_scheduled', 'This page has not opted into the host signed-frontier notary in $admission');
   }
 
-  const scopeId = await policyScopeId(state.logId, activeEntry);
+  const scopeId = computeAdmissionScopeId(state.logId, activeEntry.effectiveAfterMs, activeEntry.policy);
   const existingRows = listCheckpointRows(t);
-  const existingCps = existingRows.map(r => decodeRecord<FinalityCheckpoint>(r.raw));
-  const priorClosed = existingCps.reduce((max, cp) => (cp.payload.closedThroughMs > max ? cp.payload.closedThroughMs : max), -1n);
+  const existingCps = existingRows.map(r => decodeRecord<AdmissionEvidence>(r.raw));
+  const priorClosed = existingCps.reduce((max, cp) => {
+    const p = cp.payload as Partial<AdmissionCheckpointPayload> | null;
+    const ct = typeof p?.closedThroughMs === 'bigint' ? p.closedThroughMs : typeof p?.closedThroughMs === 'number' ? BigInt(p.closedThroughMs) : -1n;
+    return ct > max ? ct : max;
+  }, -1n);
 
   const nowMs = BigInt(Date.now());
-  let closedThroughMs = nowMs > activeEntry.effectiveAfterMs ? nowMs : activeEntry.effectiveAfterMs;
+  const effMs = BigInt(activeEntry.effectiveAfterMs);
+  let closedThroughMs = nowMs > effMs ? nowMs : effMs;
   if (priorClosed >= closedThroughMs) closedThroughMs = priorClosed + 1n;
 
-  const inclusionsByOpId = new Map<string, FinalityInclusionV2>();
+  const inclusionsByOpId = new Map<string, AdmissionInclusion>();
   // Preserve every previously included op so checkpoints remain strictly cumulative & non-equivocating
   for (const cp of existingCps) {
-    for (const inc of cp.payload.inclusions) {
-      if (!inclusionsByOpId.has(inc.opId)) inclusionsByOpId.set(inc.opId, inc);
+    const p = cp.payload as Partial<AdmissionCheckpointPayload> | null;
+    if (!p || !Array.isArray(p.inclusions)) continue;
+    for (const inc of p.inclusions) {
+      const ts = typeof inc.authorTimestampMs === 'bigint' ? inc.authorTimestampMs : BigInt(inc.authorTimestampMs);
+      if (!inclusionsByOpId.has(inc.opId)) {
+        inclusionsByOpId.set(inc.opId, { opId: inc.opId, authorTimestampMs: ts, author: inc.author });
+      }
     }
   }
   for (const row of listPublicOpRows(t)) {
@@ -1576,26 +1696,28 @@ export async function notarizeBlindFrontier(
       ? (a.authorTimestampMs < b.authorTimestampMs ? -1 : 1)
       : (a.opId < b.opId ? -1 : 1),
   );
-  const payload = {
+  const payload: AdmissionCheckpointPayload = {
     logId: state.logId,
-    policyScopeId: scopeId,
+    scopeId,
     closedThroughMs,
     includedSetDigest: computeIncludedSetDigest(inclusions.map(i => i.opId)),
     historyDigest: state.historyDigest,
     stateRoot: state.stateRoot,
     inclusions,
   };
-  const sig = await signFinalityCheckpoint(payload, hostIdentity);
-  const checkpoint: FinalityCheckpoint = {
+  const sig = await signAdmissionCheckpoint(payload, hostIdentity);
+  const checkpoint: AdmissionEvidence = {
+    kind: 'checkpoint',
     payload,
-    attestation: { kind: 'signatures', signatures: [sig] },
+    data: { signatures: [sig] },
   };
-  const verified = await verifyFinalityV2({
-    logId: state.logId,
-    schedule,
+  const verified = await replayBlindHostControl({
+    genesisBytes: state.genesisBytes,
+    publicCas: listPublicCasRows(t),
+    publicOps: listPublicOpRows(t).map(storedKernelOp),
     checkpoints: [...existingCps, checkpoint],
   });
-  if (verified.equivocationProofs.length > 0) {
+  if (verified.equivocations.length > 0) {
     throw new HttpError(500, 'notary_equivocation_guard');
   }
   const rawCp = encodeRecord(checkpoint);

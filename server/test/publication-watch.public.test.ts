@@ -82,8 +82,8 @@ async function publisher(h: Handle) {
     hostPublicKey: appMeta.hostAttestationKey,
   });
   const genesis = structuredClone(created.genesis) as any;
-  genesis.initialTopics.$permissions = {
-    ...(genesis.initialTopics.$permissions as any),
+  genesis.initialTopics.$admission = {
+    ...(genesis.initialTopics.$admission as any),
     admission: {
       hostKey: appMeta.hostAttestationKey,
       mode: 'attested',

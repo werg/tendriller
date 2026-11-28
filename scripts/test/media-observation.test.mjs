@@ -149,9 +149,9 @@ test('one slow send retains only the newest source fix and no backlog survives S
 });
 
 
-const proposalId = 'f'.repeat(64);
-const facts = (operationId, materialized = { proposalId, outcome: 'accepted', rejectionCode: null, failingStatementIndex: null }) => ({
-  applicationId: app, author: browser, authorTimestampMs: '1', proposalId, operationId, stored: true, pending: null,
+const opId = 'f'.repeat(64);
+const facts = (operationId, materialized = { opId, outcome: 'accepted', rejectionCode: null, failingStatementIndex: null }) => ({
+  applicationId: app, author: browser, authorTimestampMs: '1', opId, operationId, stored: true, pending: null,
   materialized, retained: [], finalized: false, excluded: false,
 });
 /** Fact-only notifications: one subscriber per bound operation, released by abort or iterator.return(). */
@@ -225,7 +225,7 @@ for (const signedBeforeLoss of [false, true]) test(`review journal survives view
   if (!signedBeforeLoss) assert.deepEqual(commands[1], original);
   assert.deepEqual(retries, [], 'An original that was never signed has nothing to retry through operations.retry.');
   const retained = JSON.parse(entries.get(key));
-  assert.equal(retained.operationId, original.options.operationId); assert.deepEqual(retained.input, original.input); assert.equal(retained.proposalId, proposalId);
+  assert.equal(retained.operationId, original.options.operationId); assert.deepEqual(retained.input, original.input); assert.equal(retained.opId, opId);
   assert.match($('#observation-result').textContent, /Stored locally: true\. Materialized: accepted \(revisable\)\. Retained by peers: 0\. Finalized: false\. Excluded: false\./);
   assert.equal($('#observation-review').readOnly, false, 'Local durable acknowledgment releases the editor; the original stays inspectable.');
 });
@@ -268,7 +268,7 @@ test('corrupt localStorage drafts are ignored and Retry of a signed original use
   const $ = fakeDom(), commands = [], retries = [];
   const session = net.endpoint(browser);
   session.command = async (...args) => { commands.push(args); throw Error('A signed original must not be re-submitted.'); };
-  const handle = { id: 'op-1', operationId: 'op-1', stored: true, inspect: async () => facts('op-1', { proposalId, outcome: 'rejected', rejectionCode: 'INVALID_REVIEWED_OBSERVATION', failingStatementIndex: 0 }) };
+  const handle = { id: 'op-1', operationId: 'op-1', stored: true, inspect: async () => facts('op-1', { opId, outcome: 'rejected', rejectionCode: 'INVALID_REVIEWED_OBSERVATION', failingStatementIndex: 0 }) };
   session.operations = { get: async () => handle, retry: async id => { retries.push(id); return handle; }, subscribe: factHub().subscribe };
   let controls = mountObservations({ container: { querySelector: $ }, session, runtime: track, nativeDeviceId: native, storage, document, window, coalesceMs: 100 });
   t.after(() => controls.close());
@@ -280,7 +280,7 @@ test('corrupt localStorage drafts are ignored and Retry of a signed original use
   $('#observation-retry').click();
   await until(() => JSON.parse(entries.get(key)).stored === true);
   assert.deepEqual(retries, ['op-1']); assert.equal(commands.length, 0);
-  assert.equal(JSON.parse(entries.get(key)).proposalId, proposalId, 'The rejected original stays retained and inspectable.');
+  assert.equal(JSON.parse(entries.get(key)).opId, opId, 'The rejected original stays retained and inspectable.');
   assert.match($('#observation-result').textContent, /Stored locally: true\. Materialized: rejected \(INVALID_REVIEWED_OBSERVATION\) \(revisable\)\./);
 });
 
@@ -302,7 +302,7 @@ test('peer retention and finality update the pending operation without a materia
   await until(() => /Retained by peers: 0\. Finalized: false/.test($('#observation-result').textContent));
   assert.equal(inspections, 1);
   // Signed<RetentionStatement>: the authenticated retaining peer is payload.peer (== signer). Own retention is not peer evidence.
-  const row = peer => ({ payload: { applicationId: app, proposalId, author: browser, envelopeDigest: 'e'.repeat(64), peer, storageId: `storage-${peer.slice(0, 1)}` }, signer: peer, signature: 's'.repeat(128) });
+  const row = peer => ({ payload: { applicationId: app, opId, author: browser, envelopeDigest: 'e'.repeat(64), peer, storageId: `storage-${peer.slice(0, 1)}` }, signer: peer, signature: 's'.repeat(128) });
   hub.publish(operationId, { ...facts(operationId), retained: [row(browser), row(native)], finalized: true });
   await until(() => /Retained by peers: 1\. Finalized: true\./.test($('#observation-result').textContent));
   assert.equal(inspections, 1, 'The update came from the authenticated notification, not another explicit read.');

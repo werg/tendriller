@@ -1,4 +1,4 @@
-import type { ApplicationSession, ScheduledFinalityEntry, SigningIdentity } from '@chronolog/peer-session';
+import type { ApplicationSession, AdmissionScheduleEntry, SealsTopicState, SigningIdentity } from '@chronolog/peer-session';
 import type { CreatedPageGenesis, OwnerGrant, PageAuthorityConfig } from './admission.d.mts';
 
 export declare const BLUEPRINT_FORMAT: 'tendriller-page-blueprint/v1';
@@ -55,7 +55,8 @@ export declare function createGenesisFromBlueprint(options: {
   readonly authority?: PageAuthorityConfig;
   readonly admission?: null;
   readonly privateLog?: boolean;
-  readonly finalitySchedule?: readonly ScheduledFinalityEntry[];
+  readonly admissionSchedule?: readonly AdmissionScheduleEntry[];
+  readonly seals?: Partial<SealsTopicState>;
 }): Promise<CreatedPageGenesis & {
   readonly initialMigrations: readonly { readonly topic: string; readonly input: Record<string, unknown> }[];
 }>;

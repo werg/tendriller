@@ -26,7 +26,7 @@ export async function qualifyFirstAppMedia({page,peer,expect,evidencePng,publicK
   await expect.poll(async()=>(await rows()).filter(row=>row.text==='Human-reviewed fixture observation').length,{timeout:30000}).toBe(1);
   const row=(await rows()).find(row=>row.text==='Human-reviewed fixture observation');assert.equal(row.author,publicKey);assert.equal(row.source.sha256,sha256(evidencePng));assert.equal(row.source.reference.id,analyzed.source.contentId);
   const exact=await page.evaluate(async id=>{const backend=window.tendril.application.backend,original=await(await backend.operations.get(id)).inspect(),retry=await(await backend.operations.retry(id)).inspect();return{original,retry};},operationId);
-  assert.equal(exact.retry.proposalId,exact.original.proposalId);assert.equal(exact.retry.authorTimestampMs,exact.original.authorTimestampMs);
+  assert.equal(exact.retry.opId,exact.original.opId);assert.equal(exact.retry.authorTimestampMs,exact.original.authorTimestampMs);
   assert.equal((await rows()).filter(row=>row.text==='Human-reviewed fixture observation').length,1);
   await page.locator('#media-new').click();
   assert.equal(await page.locator('#media-share').isChecked(),false,'A new candidate requires fresh sharing consent');
@@ -49,5 +49,5 @@ export async function qualifyFirstAppMedia({page,peer,expect,evidencePng,publicK
   }
   await expect(page.locator('#note')).toHaveValue(draft);await expect(page.locator('#submit')).toBeEnabled();
   assert.equal((await rows()).length,before.length+1,'Voice preparation/cancel never silently saves a draft');
-  return{passed:true,fixtureProvider:true,sourceHash:row.source.sha256,operationId,originalProposal:exact.original.proposalId,explicitAnalysisConsent:true,analysisAloneDidNotSave:true,reviewedSaveExactlyOnce:true,cancelRetainedTypedDraft:true,voiceConsentBoundary:consentBoundary,recognitionQualified:false,physicalInputsQualified:false};
+  return{passed:true,fixtureProvider:true,sourceHash:row.source.sha256,operationId,originalProposal:exact.original.opId,explicitAnalysisConsent:true,analysisAloneDidNotSave:true,reviewedSaveExactlyOnce:true,cancelRetainedTypedDraft:true,voiceConsentBoundary:consentBoundary,recognitionQualified:false,physicalInputsQualified:false};
 }

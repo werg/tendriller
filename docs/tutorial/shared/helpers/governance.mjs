@@ -16,12 +16,12 @@ const BANNER_STYLE = `.tg-banner{display:flex;gap:.75rem;align-items:flex-start;
  * plain, user-readable description of this page's cryptographic governance model.
  */
 export function describeGovernance(session, { hostedMcpCount = 0 } = {}) {
-  const permBinding = session?.topic?.('$reducers')?.topics?.$permissions ?? null;
+  const permBinding = session?.topic?.('$reducers')?.topics?.$admission ?? null;
   const perms = session?.permissions?.() ?? {};
   const privateLog = session?.genesis?.privateLog !== false;
   const selfKey = session?.device?.identity?.publicKey ?? session?.identity?.publicKey ?? null;
 
-  const mode = perms.mode || (permBinding && permBinding.module !== 'chronolog/permissions' ? 'custom' : 'attested');
+  const mode = perms.mode || (permBinding && permBinding.module !== 'chronolog/admission' ? 'custom' : 'attested');
   const openRead = Boolean(perms.openReaders);
   const openWrite = Boolean(perms.openWriters);
   const blockedAuthors = Array.isArray(perms.blockedAuthors) ? perms.blockedAuthors : [];
@@ -191,14 +191,14 @@ export function mountGovernanceBanner({ root, session, runtime = globalThis.wind
   });
 }
 
-/** Block an abusive/spam author publicKey on an `openMembers` page (administrator only). */
+/** Block an abusive/spam author publicKey on an `openAdmission` page (administrator only). */
 export async function blockAuthor(session, publicKey, { reason, operationId } = {}) {
   return session.submit({
     visibility: 'public',
     awaitMaterialized: true,
     ...(operationId ? { operationId } : {}),
     updates: [{
-      topic: '$permissions',
+      topic: '$admission',
       input: {
         action: 'blockAuthor',
         publicKey,
@@ -208,24 +208,24 @@ export async function blockAuthor(session, publicKey, { reason, operationId } = 
   });
 }
 
-/** Unblock a previously blocked author publicKey on an `openMembers` page (administrator only). */
+/** Unblock a previously blocked author publicKey on an `openAdmission` page (administrator only). */
 export async function unblockAuthor(session, publicKey, { operationId } = {}) {
   return session.submit({
     visibility: 'public',
     awaitMaterialized: true,
     ...(operationId ? { operationId } : {}),
-    updates: [{ topic: '$permissions', input: { action: 'unblockAuthor', publicKey } }],
+    updates: [{ topic: '$admission', input: { action: 'unblockAuthor', publicKey } }],
   });
 }
 
-/** Toggle openRead / openWrite on an `openMembers` page (administrator only). */
+/** Toggle openRead / openWrite on an `openAdmission` page (administrator only). */
 export async function setOpenAccess(session, { openRead, openWrite, operationId } = {}) {
   return session.submit({
     visibility: 'public',
     awaitMaterialized: true,
     ...(operationId ? { operationId } : {}),
     updates: [{
-      topic: '$permissions',
+      topic: '$admission',
       input: {
         action: 'setOpen',
         ...(openRead === undefined ? {} : { openRead: Boolean(openRead) }),
@@ -235,33 +235,35 @@ export async function setOpenAccess(session, { openRead, openWrite, operationId 
   });
 }
 
-/** Propose a `multisigMembers` governance change (`setMember` | `removeMember` | `setThreshold`). */
+/** Propose a `multisigAdmission` governance change (`setMember` | `removeMember` | `setThreshold` | `schedulePolicy`). */
 export async function proposeMultisig(session, proposal, { operationId } = {}) {
+  const { proposalId: legacyId, ...rest } = proposal ?? {};
+  const id = rest.id ?? legacyId;
   return session.submit({
     visibility: 'public',
     awaitMaterialized: true,
     ...(operationId ? { operationId } : {}),
-    updates: [{ topic: '$permissions', input: { action: 'propose', ...proposal } }],
+    updates: [{ topic: '$admission', input: { action: 'propose', ...(id ? { id } : {}), ...rest } }],
   });
 }
 
-/** Approve an existing `multisigMembers` proposal by ID. */
-export async function approveMultisig(session, proposalId, { operationId } = {}) {
+/** Approve an existing `multisigAdmission` proposal by ID. */
+export async function approveMultisig(session, id, { operationId } = {}) {
   return session.submit({
     visibility: 'public',
     awaitMaterialized: true,
     ...(operationId ? { operationId } : {}),
-    updates: [{ topic: '$permissions', input: { action: 'approve', proposalId } }],
+    updates: [{ topic: '$admission', input: { action: 'approve', id } }],
   });
 }
 
-/** Cancel a pending `multisigMembers` proposal by ID. */
-export async function cancelMultisig(session, proposalId, { operationId } = {}) {
+/** Cancel a pending `multisigAdmission` proposal by ID. */
+export async function cancelMultisig(session, id, { operationId } = {}) {
   return session.submit({
     visibility: 'public',
     awaitMaterialized: true,
     ...(operationId ? { operationId } : {}),
-    updates: [{ topic: '$permissions', input: { action: 'cancel', proposalId } }],
+    updates: [{ topic: '$admission', input: { action: 'cancel', id } }],
   });
 }
 

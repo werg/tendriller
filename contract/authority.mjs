@@ -33,7 +33,7 @@ export function createAuthorityClient(dispatch, { applicationId } = {}) {
     return value;
   };
   return Object.freeze({
-    application: options => metadata(request('application', options)),
+    application: options => metadata(request(options?.bootstrap ? 'application?bootstrap=1' : 'application', options)),
     prepare: configuration => metadata(request('application', { method: 'POST', body: configuration })),
     challenge: publicKey => request('peers/enrollment', { method: 'POST', body: { action: 'challenge', publicKey } }),
     enroll: (proof, invite) => metadata(request('peers/enrollment', { method: 'POST', body: { action: 'enroll', proof, ...(invite === undefined ? {} : { invite }) } })),

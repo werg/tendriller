@@ -75,7 +75,7 @@ test('real keyless-to-reader membership changes retry routing admission, without
     await rootSession.admitMember({ publicKey: recipient.identity.publicKey, reader: true, writer: true, administrator: false });
     const exported = await rootSession.exportFacts({ includePrivateCas: false });
     admitted = true;
-    await session.mergeFacts({ publicOps: exported.publicOps, encryptedEnvelopes: [], casNodes: [], retentions: [], checkpoints: [] });
+    await session.mergeFacts({ publicOps: exported.publicOps, encryptedEnvelopes: [], casNodes: [], retentions: [], evidence: [] });
     await until(() => server.advertisements.length === 1);
     assert.equal(server.advertisements[0].storageId, recipient.storageId);
     assert.equal(session.epochKey(0), null, 'Crypto membership never invents a missing key');

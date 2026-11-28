@@ -144,16 +144,16 @@ test('finality status, close and submit keep exact int64 author times through ca
   const { encodeRecord, decodeRecord } = await import('@chronolog/peer-session');
   const { authorityRecordBytes } = await import('@tendriller/core/authority');
   const MAX = 9223372036854775807n, closed = MAX - 1n;
-  const checkpoint = { payload: { throughMs: MAX, closedThroughMs: closed, stateRoot: 'a'.repeat(64) }, attestation: { kind: 'signatures', signatures: [] } };
+  const checkpoint = { kind: 'checkpoint', payload: { throughMs: MAX, closedThroughMs: closed, stateRoot: 'a'.repeat(64) }, data: { signatures: [] } };
   const calls = [];
-  const session = { finality: {
-    status: () => ({ hasActiveFinality: true, closedThroughMs: closed, checkpoints: [checkpoint] }),
-    createCheckpoint: async input => { calls.push(['close', input]); return checkpoint; },
-    submitCheckpoints: async value => { calls.push(['submit', value]); return { admitted: true, closedThroughMs: closed, checkpoints: value }; },
+  const session = { admission: {
+    status: () => ({ hasActiveAdmission: true, closedThroughMs: closed, verifiedEvidence: [checkpoint], equivocations: [] }),
+    createCheckpoint: async input => { calls.push(['close', input]); return { evidence: checkpoint, payload: checkpoint.payload }; },
+    submitEvidence: async value => { calls.push(['submit', value]); return { admitted: true, closedThroughMs: closed, evidence: value }; },
   } };
   const decoded = wrapped => decodeRecord(authorityRecordBytes(wrapped));
   const statusResult = await runSessionCommand({ session }, 'finality', ['status'], {});
-  assert.deepEqual(statusResult, { hasActiveFinality: true, closedThroughMs: closed.toString(), checkpoints: 1 });
+  assert.deepEqual(statusResult, { hasActiveAdmission: true, hasActiveFinality: true, closedThroughMs: closed.toString(), evidence: 1, checkpoints: 1, equivocations: [] });
   const closeResult = await runSessionCommand({ session }, 'finality', ['close'], { through: MAX.toString() });
   assert.deepEqual(calls.shift(), ['close', { throughMs: MAX }], 'the exact int64 frontier reaches the provider');
   assert.equal(closeResult.closedThroughMs, closed.toString(), 'the closed frontier is an exact decimal string');
@@ -169,13 +169,13 @@ test('finality status, close and submit keep exact int64 author times through ca
   assert.equal(calls.length, 0, 'an out-of-range frontier never reaches the provider');
 });
 
-test('optional finality is an explicit author-time provider request, not a write gate, and none stays explicitly unsupported', async () => {
-  const calls = [], session = { finality: { createCheckpoint: async input => { calls.push(input); return { payload: { closedThroughMs: input.throughMs }, attestation: { kind: 'signatures', signatures: [] } }; } } };
+test('optional finality is an explicit author-time provider request, not a write gate, and unknown subcommands throw', async () => {
+  const calls = [], session = { admission: { createCheckpoint: async input => { calls.push(input); const payload = { closedThroughMs: input.throughMs }; return { payload, evidence: { kind: 'checkpoint', payload, data: { signatures: [] } } }; } } };
   const result = await runSessionCommand({ session }, 'finality', ['close'], { through: '123' });
   assert.equal(result.closedThroughMs, '123'); assert.deepEqual(calls, [{ throughMs: 123n }]);
   await assert.rejects(runSessionCommand({ session }, 'finality', ['close'], {}), /--through/);
-  await assert.rejects(runSessionCommand({ session }, 'finality', [], {}), /none is explicitly unsupported/);
-  await assert.rejects(runSessionCommand({ session }, 'finality', ['elect'], {}), /none is explicitly unsupported and unavailable finalizers never block local submission/);
+  await assert.rejects(runSessionCommand({ session }, 'finality', [], {}), /Use admission\|finality status/);
+  await assert.rejects(runSessionCommand({ session }, 'finality', ['elect'], {}), /Use admission\|finality status/);
 });
 
 test('publication sends a complete signed graph through the owned control participant', async t => {
@@ -237,11 +237,10 @@ test('extended sql, finality, and permissions CLI subcommands delegate to Chrono
     query: async (topic, input) => { calls.push(['query', topic, input]); return { ok: true, topic, input }; },
     queryAsOf: async (topic, input, asOf) => { calls.push(['queryAsOf', topic, input, asOf]); return { rows: [['ok']] }; },
     submit: async payload => { calls.push(['submit', payload]); return fakeOp(payload.operationId); },
-    finalityStatus: async opId => { calls.push(['finalityStatus', opId]); return 'finalized'; },
-    equivocationProofs: async () => [],
-    finality: {
-      status: () => ({ hasActiveFinality: true, closedThroughMs: 500n, checkpoints: [{}] }),
-      submitCheckpoints: async cps => { calls.push(['submitCheckpoints', cps.length]); return { added: cps.length }; },
+    admissionStatus: opId => { calls.push(['admissionStatus', opId]); return 'finalized'; },
+    admission: {
+      status: () => ({ hasActiveAdmission: true, closedThroughMs: 500n, verifiedEvidence: [{}], equivocations: [] }),
+      submitEvidence: async cps => { calls.push(['submitEvidence', cps.length]); return { added: cps.length }; },
     },
     setupSocialRecovery: async opts => { calls.push(['setupSocialRecovery', opts]); return fakeOp('rec-setup'); },
     requestSocialRecovery: async opts => { calls.push(['requestSocialRecovery', opts]); return { requestId: 'req-1', verificationCode: '123456', operation: fakeOp('rec-req') }; },
@@ -257,7 +256,7 @@ test('extended sql, finality, and permissions CLI subcommands delegate to Chrono
   const fOp = await runSessionCommand({ session }, 'finality', ['op', 'op-123']);
   assert.equal(fOp.status, 'finalized');
   const fStatus = await runSessionCommand({ session }, 'finality', ['status']);
-  assert.deepEqual(fStatus.equivocationProofs, []);
+  assert.deepEqual(fStatus.equivocations, []);
 
   const [{ encodeRecord }, { authorityRecord }] = await Promise.all([import('@chronolog/peer-session'), import('@tendriller/core/authority')]);
   const notarizeRes = await runSessionCommand({

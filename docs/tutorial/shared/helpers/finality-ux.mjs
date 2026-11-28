@@ -13,13 +13,14 @@ const SETTLEMENT_LABELS = Object.freeze({
  * Works identically on both Node ApplicationSession and browser WorkerApplicationSession.
  */
 export async function describeOpSettlement(session, opId) {
-  const status = typeof session.finalityStatus === 'function' ? await session.finalityStatus(opId) : 'local';
+  const status = typeof session.admissionStatus === 'function' ? await session.admissionStatus(opId) : 'local';
   const meta = SETTLEMENT_LABELS[status] ?? SETTLEMENT_LABELS.local;
-  const proofs = typeof session.equivocationProofs === 'function' ? await session.equivocationProofs() : [];
+  const admStatus = session.admission?.status?.();
+  const proofs = Array.isArray(admStatus?.equivocations) ? admStatus.equivocations : [];
   return {
     status,
     ...meta,
-    equivocationCount: Array.isArray(proofs) ? proofs.length : 0,
+    equivocationCount: proofs.length,
   };
 }
 

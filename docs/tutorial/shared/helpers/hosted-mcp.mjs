@@ -218,7 +218,7 @@ export async function syncHostedMcpEnvelopes({
     }
   }
   if (incoming.length > 0) {
-    await session.mergeFacts({ publicOps: [], encryptedEnvelopes: incoming, casNodes: [], retentions: [], checkpoints: [] });
+    await session.mergeFacts({ publicOps: [], encryptedEnvelopes: incoming, casNodes: [], retentions: [], evidence: [] });
   }
   return { supported: true, uploaded: outgoing.length, merged: incoming.length };
 }

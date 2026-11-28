@@ -240,14 +240,21 @@ export function readPageGroupPolicy(t: Tendril): Signed<PageGroupPolicy> | null 
   return t.db.get<Signed<PageGroupPolicy> | null>('group_policy', null);
 }
 
+/** Read canonical org-group rules: prefers on-log `$admission.admission.groupPolicy` rules, falling back to legacy DO policy. */
+export function readPageGroupRules(t: Tendril): readonly PageGroupRule[] {
+  const onLog = t.db.get<PageGroupRule[] | null>('onlog_group_rules', null);
+  if (Array.isArray(onLog)) return onLog;
+  return readPageGroupPolicy(t)?.payload.rules ?? [];
+}
+
 /** Find the highest-privilege active group rule matched by `accountId` on page `t`. */
 export async function matchingPageGroupRule(t: Tendril, accountId: string): Promise<PageGroupRule | null> {
-  const policy = readPageGroupPolicy(t);
-  if (!policy || !policy.payload.rules.length) return null;
+  const rules = readPageGroupRules(t);
+  if (!rules.length) return null;
   const groups = new Set(await accountVerifiedGroups(t.env, accountId, t.now()));
   const rank: Record<GroupRole, number> = { reader: 1, writer: 2, admin: 3 };
   let best: PageGroupRule | null = null;
-  for (const rule of policy.payload.rules) {
+  for (const rule of rules) {
     if (groups.has(rule.group.toLowerCase())) {
       if (!best || rank[rule.role] > rank[best.role]) best = rule;
     }
@@ -304,7 +311,7 @@ export async function enforceOrgDepartureOnPage(
   if (!input.accountId || input.accountId === owner) return { gated: false, departures: [] };
 
   const orgMember = t.db.get<StoredOrgMember | null>(`org_member:${input.accountId}`, null);
-  const policy = readPageGroupPolicy(t);
+  const rules = readPageGroupRules(t);
   const departedSet = new Set(input.departedGroups.map(g => g.toLowerCase()));
 
   // Check if the user still matches ANY remaining active group rule on this page.
@@ -320,10 +327,10 @@ export async function enforceOrgDepartureOnPage(
 
   const affectedGroup = orgMember && departedSet.has(orgMember.group)
     ? orgMember.group
-    : policy?.payload.rules.find(r => departedSet.has(r.group.toLowerCase()))?.group.toLowerCase() ?? departedSet.values().next().value;
+    : rules.find(r => departedSet.has(r.group.toLowerCase()))?.group.toLowerCase() ?? departedSet.values().next().value;
   if (!affectedGroup) return { gated: false, departures: [] };
   const affectedRuleId = orgMember?.ruleId
-    ?? policy?.payload.rules.find(r => r.group.toLowerCase() === affectedGroup)?.ruleId
+    ?? rules.find(r => r.group.toLowerCase() === affectedGroup)?.ruleId
     ?? 'org';
 
   // Layer 1: Immediate host access gate (revoke page sessions, org guest access, and close live WebSockets).
@@ -345,7 +352,7 @@ export async function enforceOrgDepartureOnPage(
   const signedDepartures: Signed<OrgDeparturePayload>[] = [];
   if (state) {
     const genesisAdmins = new Set(
-      ((state.genesis.initialTopics.$permissions as { members?: Array<{ publicKey: string; administrator?: boolean }> } | undefined)?.members ?? [])
+      ((state.genesis.initialTopics.$admission as { members?: Array<{ publicKey: string; administrator?: boolean }> } | undefined)?.members ?? [])
         .filter(m => m.administrator)
         .map(m => m.publicKey),
     );

@@ -20,7 +20,7 @@ export async function setupTrustedContacts(session, { contacts, threshold = 2 })
 
 /** Inspect configured trusted backup contacts and any pending recovery requests. */
 export async function inspectRecoveryState(session) {
-  const res = await session.query('$permissions', { guardians: true });
+  const res = await session.query('$admission', { kind: 'guardians' });
   const val = res?.value ?? {};
   return {
     guardians: val.guardians ?? null,

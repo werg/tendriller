@@ -4,8 +4,8 @@ import { createViewStore, createEffectDispatcher } from '../local.mjs';
 import { canonicalJson, prepareCollaborationCommand, resolveRecipient, consumerCursor, validateConsumerCursor, operationReference } from '../protocol.mjs';
 
 function storage(){const data=new Map();return{get length(){return data.size;},key:i=>[...data.keys()][i]??null,getItem:key=>data.get(key)??null,setItem:(key,value)=>data.set(key,value),removeItem:key=>data.delete(key)};}
-const signer='a'.repeat(64),app='b'.repeat(64),proposalId='c'.repeat(64);
-const reference={applicationId:app,author:signer,operationId:'operation',proposalId};
+const signer='a'.repeat(64),app='b'.repeat(64),opId='c'.repeat(64);
+const reference={applicationId:app,author:signer,operationId:'operation',opId};
 test('local drafts and exact proposal references remain independent in two views',()=>{
   const shared=storage(),scope={storage:shared,applicationId:app,profileId:'profile'};
   const a=createViewStore({...scope,viewId:'view-a'}),b=createViewStore({...scope,viewId:'view-b'});
@@ -29,13 +29,13 @@ test('local storage encodes every identity segment and cannot delete a sibling v
 });
 test('only the authenticated inspection can complete a proposal reference and its application/actor/handle must agree',()=>{
   const session={applicationId:app,identity:{publicKey:signer}},pending=operationReference(session,'operation');
-  assert.equal(pending.proposalId,undefined);assert.equal(pending.author,signer);assert.ok(Object.isFrozen(pending));
+  assert.equal(pending.opId,undefined);assert.equal(pending.author,signer);assert.ok(Object.isFrozen(pending));
   assert.deepEqual(operationReference(session,'operation',reference),reference);
   for(const changed of [{...reference,applicationId:'d'.repeat(64)},{...reference,author:'e'.repeat(64)},{...reference,operationId:'changed'}])
     assert.throws(()=>operationReference(session,'operation',changed),{code:'OPERATION_REFERENCE_CONFLICT'});
   const store=createViewStore({storage:storage(),applicationId:app,profileId:'profile',viewId:'view'});
   assert.throws(()=>store.retainOperation(pending),{code:'OPERATION_SCOPE_MISMATCH'});
-  assert.throws(()=>store.retainOperation({...reference,proposalId:'invalid'}),{code:'OPERATION_SCOPE_MISMATCH'});
+  assert.throws(()=>store.retainOperation({...reference,opId:'invalid'}),{code:'OPERATION_SCOPE_MISMATCH'});
 });
 test('owner attribution replaces caller source and endpoint incarnation fences its route',()=>{
   const endpoint={ownerInstanceId:'owner',endpointId:'endpoint',endpointIncarnation:'incarnation',context:{runId:'real-run',documentPath:'board.html'}};
@@ -59,7 +59,7 @@ test('provider receipt uncertainty is durable and never causes automatic redispa
   const records=new Map();let sends=0;
   const journal={async transact(id,fn){const {record,value}=fn(records.get(id));records.set(id,record);return value;}};
   const effects=createEffectDispatcher({journal,allowProvisionalEffects:true,authorize:async()=>{},dispatch:async()=>{sends++;throw Error('receipt lost');}});
-  const request={effectId:'effect-one',fence:{claimProposalId:proposalId,epoch:1},input:{action:'send'}};
+  const request={effectId:'effect-one',fence:{claimProposalId:opId,epoch:1},input:{action:'send'}};
   await assert.rejects(effects.execute(request),{code:'EFFECT_OUTCOME_UNKNOWN'});assert.equal((await effects.execute(request)).status,'outcomeUnknown');assert.equal(sends,1);
   await assert.rejects(effects.execute({...request,input:{action:'changed'}}),{code:'EFFECT_ID_CONFLICT'});
 });

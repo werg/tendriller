@@ -65,22 +65,21 @@ function buildAuthorityTopic(authority, identity, wrapKey) {
     }
     return {
       topic: {
-        module: 'chronolog/permissions',
-        export: 'multisigMembers',
+        module: 'chronolog/admission',
+        export: 'multisigAdmission',
         initialState: {
           signers,
           threshold,
-          members: [{
-            publicKey: identity.publicKey,
-            wrapKey,
-            reader: true,
-            writer: true,
-            administrator: true,
-            publisher: true,
-            finalizer: true,
-          }],
+          members: {
+            [identity.publicKey]: {
+              wrapKey,
+              reader: true,
+              writer: true,
+              publisher: true,
+              finalizer: true,
+            },
+          },
           proposals: {},
-          admission: null,
         },
       },
       privateLogDefault: true,
@@ -89,8 +88,8 @@ function buildAuthorityTopic(authority, identity, wrapKey) {
   if (authority.mode === 'open') {
     return {
       topic: {
-        module: 'chronolog/permissions',
-        export: 'openMembers',
+        module: 'chronolog/admission',
+        export: 'openAdmission',
         initialState: {
           admins: [identity.publicKey],
           members: [],
@@ -113,19 +112,19 @@ function buildAuthorityTopic(authority, identity, wrapKey) {
  * admission completely.
  */
 export async function createPageGenesis({
-  identity, wrapKey, hostKey, accounts = [], mode = 'attested', ownerGrant = DEFAULT_OWNER_GRANT,
+  identity, wrapKey, pqWrapKey, hostKey, accounts = [], mode = 'attested', ownerGrant = DEFAULT_OWNER_GRANT,
   subject = 'device', authority = undefined, admission = undefined, privateLog = undefined,
-  imports, privateImports, packages, bundle, enableMounts, builders, topics, finalitySchedule, frozenReducers, salt,
+  imports, privateImports, packages, bundle, enableMounts, builders, topics, admissionSchedule, seals, keysPolicy, frozenReducers, salt,
 }) {
   if (!HEX.test(identity?.publicKey ?? '') || !HEX.test(wrapKey ?? '')) {
     throw failure('GENESIS_INPUT_INVALID');
   }
   const builtAuthority = buildAuthorityTopic(authority, identity, wrapKey);
-  const resolvedTopics = builtAuthority && !(topics && Object.hasOwn(topics, '$permissions'))
-    ? { ...(topics ?? {}), $permissions: builtAuthority.topic }
+  const resolvedTopics = builtAuthority && !(topics && Object.hasOwn(topics, '$admission'))
+    ? { ...(topics ?? {}), $admission: builtAuthority.topic }
     : topics;
   const resolvedPrivateLog = privateLog ?? builtAuthority?.privateLogDefault ?? true;
-  const customPerms = Boolean(resolvedTopics && Object.hasOwn(resolvedTopics, '$permissions'));
+  const customPerms = Boolean(resolvedTopics && Object.hasOwn(resolvedTopics, '$admission'));
   const hostAttested = admission !== null && !customPerms;
   if (hostAttested && !HEX.test(hostKey ?? '')) {
     throw failure('GENESIS_INPUT_INVALID');
@@ -135,6 +134,7 @@ export async function createPageGenesis({
     creator: {
       publicKey: identity.publicKey,
       wrapKey,
+      ...(pqWrapKey ? { pqWrapKey } : {}),
       ...(subject ? { subject } : {}),
       reader: true,
       writer: true,
@@ -153,7 +153,9 @@ export async function createPageGenesis({
     ...(enableMounts === undefined ? {} : { enableMounts }),
     ...(builders === undefined ? {} : { builders }),
     ...(resolvedTopics === undefined ? {} : { topics: resolvedTopics }),
-    ...(finalitySchedule === undefined ? {} : { finalitySchedule }),
+    ...(admissionSchedule === undefined ? {} : { admissionSchedule }),
+    ...(seals === undefined ? {} : { seals }),
+    ...(keysPolicy === undefined ? {} : { keysPolicy }),
     ...(frozenReducers === undefined ? {} : { frozenReducers }),
     ...(salt === undefined ? {} : { salt }),
   });
@@ -172,7 +174,7 @@ export async function createPageGenesis({
  * retries after an uncertain network reply resend the exact same bytes.
  */
 export async function openPageGenesis({
-  store, identity, wrapKey, peers, applicationId, create = true, subject = 'device', ownerGrant, authority, imports, topics, privateLog, finalitySchedule, signal,
+  store, identity, wrapKey, pqWrapKey, peers, applicationId, create = true, subject = 'device', ownerGrant, authority, imports, topics, privateLog, admissionSchedule, seals, keysPolicy, signal,
 }) {
   const readCachedIntent = async (...keys) => {
     for (const k of keys) {
@@ -205,7 +207,7 @@ export async function openPageGenesis({
 
   let metadata;
   try {
-    metadata = await peers.application({ signal });
+    metadata = await peers.application({ bootstrap: true, signal });
   } catch (error) {
     const cached = cachedReady ?? await readCachedIntent(applicationId, 'pending');
     if (cached) {
@@ -249,9 +251,12 @@ export async function openPageGenesis({
     const genesisBytes = authorityRecordBytes(metadata.genesis, 1024 * 1024);
     const genesis = decodeLogGenesis(genesisBytes);
     const logId = bytesToHex(genesisLogId(genesisBytes));
-    const synced = await peers.syncControl({}, { signal });
+    // Single-RTT cold boot: prefer inlined control state from `application?bootstrap=1`, falling back to `syncControl`.
+    const synced = metadata.control ?? await peers.syncControl({}, { signal });
     const casNodes = (synced.casNodes ?? []).map(n => ({ hash: n.hash, bytes: hexToBytes(n.bytes), partition: 'public' }));
     const publicOps = (synced.publicOps ?? []).map(r => authorityRecordBytes(r, 256 * 1024));
+    const checkpoints = (synced.checkpoints ?? []).map(r => decodeRecord(authorityRecordBytes(r, 256 * 1024)));
+    const controlRevision = typeof synced.revision === 'string' ? synced.revision : undefined;
     const intent = await readCachedIntent(logId, applicationId, 'pending');
     const epoch0Key = intent?.logId === logId ? intent.epoch0Key : undefined;
     await persistCached(logId, {
@@ -262,7 +267,17 @@ export async function openPageGenesis({
       publicOps,
       ...(epoch0Key ? { epoch0Key } : {}),
     });
-    return { logId, genesis, genesisBytes, casNodes, publicOps, epoch0Key, created: false };
+    return {
+      logId,
+      genesis,
+      genesisBytes,
+      casNodes,
+      publicOps,
+      checkpoints,
+      ...(controlRevision ? { controlRevision } : {}),
+      epoch0Key,
+      created: false,
+    };
   }
 
   if (!create) throw failure('PAGE_UNINITIALIZED', 'The page creator has not initialized its data yet.');
@@ -272,6 +287,7 @@ export async function openPageGenesis({
     intent = await createPageGenesis({
       identity,
       wrapKey: wrapKey.publicKey,
+      ...(pqWrapKey ? { pqWrapKey } : {}),
       hostKey: metadata.hostAttestationKey,
       accounts: metadata.admissionAccounts,
       ownerGrant,
@@ -280,7 +296,9 @@ export async function openPageGenesis({
       imports,
       topics,
       privateLog,
-      finalitySchedule,
+      admissionSchedule,
+      seals,
+      keysPolicy,
     });
     await store?.put(intentKey, encodeRecord({
       initialized: false,
@@ -363,11 +381,12 @@ function attestedAccountAuthorized(admission, payload) {
  * administrators admit/remove/rotate members atomically via `session.admitMember` / `session.removeMember`.
  */
 export function createAdmission(session, {
-  peers, wrapKey = session.device?.wrapKey, store, subject = 'device', now = () => Date.now(),
+  peers, wrapKey = session.device?.wrapKey, pqWrapKey = session.device?.pqWrapKey?.publicKey, store, subject = 'device', now = () => Date.now(),
   // `waitingIntervalMs` is the poll while no host push has been observed; once the
   // discovery watch delivers notifications (`notify`), a waiting device only polls
   // every `pushedWaitingIntervalMs` as a fallback for a silently dead socket.
   memberIntervalMs = 0, waitingIntervalMs = 3_000, pushedWaitingIntervalMs = 15_000, onEvent = () => {}, onEpochRotated = null,
+  initialControlRevision = null,
 } = {}) {
   const identity = session.device.identity;
   const applicationId = session.logId ?? session.applicationId;
@@ -380,7 +399,7 @@ export function createAdmission(session, {
   let known = new Set((session.permissions().members ?? []).map(m => m.publicKey));
   let seenPending = new Set();
   let seenRejected = new Set();
-  const creatorKey = session.genesis?.initialTopics?.$permissions?.members?.[0]?.publicKey ?? null;
+  const creatorKey = session.genesis?.initialTopics?.$admission?.members?.[0]?.publicKey ?? null;
   const admittedMeta = new Map();
   const seenMetaOps = new Set();
   const uploadedControlOps = new Set();
@@ -401,7 +420,7 @@ export function createAdmission(session, {
       seenMetaOps.add(opId);
       const activation = Number(verified.core.authorTimestampMs);
       for (const upd of verified.core.updates ?? []) {
-        if (upd?.topic !== '$permissions' || upd?.input?.action !== 'setMember') continue;
+        if (upd?.topic !== '$admission' || upd?.input?.action !== 'setMember') continue;
         const att = upd.input.attestation;
         const payload = att?.payload;
         if (!payload || typeof payload.publicKey !== 'string') continue;
@@ -526,7 +545,7 @@ export function createAdmission(session, {
       } catch {}
     }
     if (typeof session.topic === 'function') {
-      for (const name of ['$reducers', '$permissions', '$keys', '$finality', '$publications', '$mounts', '$builders']) {
+      for (const name of ['$reducers', '$admission', '$seals', '$keys', '$publications', '$mounts', '$builders']) {
         try { scan(session.topic(name)); } catch {}
       }
     }
@@ -569,7 +588,7 @@ export function createAdmission(session, {
     const synced = await peers.syncControl({
       ...(outgoingOps.length ? { publicOps: outgoingOps.map(o => o.record) } : {}),
       ...(outgoingCas.length ? { casNodes: outgoingCas } : {}),
-      ...(facts.checkpoints.length ? { checkpoints: facts.checkpoints.map(cp => authorityRecord(encodeRecord(cp))) } : {}),
+      ...(facts.evidence.length ? { checkpoints: facts.evidence.map(cp => authorityRecord(encodeRecord(cp))) } : {}),
       knownOpIds,
       knownCasHashes,
     }, { signal: lifetime.signal });
@@ -589,7 +608,7 @@ export function createAdmission(session, {
         encryptedEnvelopes: [],
         casNodes: incomingCas,
         retentions: [],
-        checkpoints: incomingCps,
+        evidence: incomingCps,
       });
       await indexPublicOpsMeta(incomingOps);
     }
@@ -605,14 +624,32 @@ export function createAdmission(session, {
     if (subject === 'agent') {
       result = await peers.enrollAgent();
     } else {
-      const challenge = await peers.challenge(identity.publicKey);
-      const proof = await signRecord(ENROLLMENT_REQUEST_DOMAIN, {
+      const inviteArg = invite ? { inviteId: invite.inviteId, secret: invite.secret } : undefined;
+      // Direct 1-RTT thin-participant enrollment: sign a fresh timestamped proof over the
+      // browser's authenticated same-origin OAuth session; fall back to 2-RTT challenge only
+      // if an older host rejects stateless proofs.
+      const directProof = await signRecord(ENROLLMENT_REQUEST_DOMAIN, {
         applicationId,
         publicKey: identity.publicKey,
         wrapKey: wrapKey.publicKey,
-        challenge: challenge.challenge,
+        ...(pqWrapKey ? { pqWrapKey } : {}),
+        issuedAt: now(),
+        nonce: randomHex(16),
       }, identity);
-      result = await peers.enroll(record(proof), invite ? { inviteId: invite.inviteId, secret: invite.secret } : undefined);
+      try {
+        result = await peers.enroll(record(directProof), inviteArg);
+      } catch (err) {
+        if (codeOf(err) !== 'enrollment_challenge_invalid' && err?.status !== 403) throw err;
+        const challenge = await peers.challenge(identity.publicKey);
+        const proof = await signRecord(ENROLLMENT_REQUEST_DOMAIN, {
+          applicationId,
+          publicKey: identity.publicKey,
+          wrapKey: wrapKey.publicKey,
+          ...(pqWrapKey ? { pqWrapKey } : {}),
+          challenge: challenge.challenge,
+        }, identity);
+        result = await peers.enroll(record(proof), inviteArg);
+      }
     }
     attestation = decode(result.attestation);
     const hostKey = session.permissions().admission?.hostKey;
@@ -728,6 +765,7 @@ export function createAdmission(session, {
       await session.admitMember({
         publicKey: entry.payload.publicKey,
         wrapKey: entry.payload.wrapKey,
+        ...(entry.payload.pqWrapKey ? { pqWrapKey: entry.payload.pqWrapKey } : {}),
         label: entry.payload.label,
         subject: entry.payload.subject,
         ...roleGrant,
@@ -744,7 +782,7 @@ export function createAdmission(session, {
         const nextInvites = (cur.invites ?? []).map(i =>
           i.inviteId === entry.invite.inviteId ? { ...i, redemptions: (i.redemptions ?? 0) + 1 } : i);
         await session.submit({
-          updates: [{ topic: '$permissions', input: { action: 'setAdmission', admission: { ...cur, invites: nextInvites } } }],
+          updates: [{ topic: '$admission', input: { action: 'setAdmission', admission: { ...cur, invites: nextInvites } } }],
         });
       }
       notice({ kind: 'new-device', publicKey: entry.payload.publicKey, label: entry.payload.label, subject: entry.payload.subject, via: entry.via });
@@ -752,20 +790,25 @@ export function createAdmission(session, {
     }
 
     // Org-group admission and departure automation (administrators only).
+    // Canonical rules live on-log in `$admission.admission.groupPolicy.rules`, with graceful
+    // fallback to verified host-stored `tendriller-group-policy-v1` for legacy pages.
     if (session.isAdministrator(identity.publicKey) && typeof peers.groups === 'function') {
       const groupsData = await (groupsRead ?? peers.groups({ signal: lifetime.signal }).catch(() => null));
       const permsNow = session.permissions();
       const hostKey = permsNow.admission?.hostKey;
-      const groupPolicy = groupsData?.policy;
-      let verifiedRules = [];
-      if (groupPolicy && hostKey) {
-        const signerKey = groupPolicy.signer;
-        const isSignerAdmin = permsNow.members.some(m => m.publicKey === signerKey && m.administrator);
-        if (isSignerAdmin && groupPolicy.payload?.applicationId === applicationId) {
-          try {
-            await verifyRecord('tendriller-group-policy-v1', groupPolicy, signerKey);
-            if (Array.isArray(groupPolicy.payload.rules)) verifiedRules = groupPolicy.payload.rules;
-          } catch {}
+      const onLogRules = permsNow.admission?.groupPolicy?.rules;
+      let verifiedRules = Array.isArray(onLogRules) ? onLogRules : [];
+      if (verifiedRules.length === 0) {
+        const groupPolicy = groupsData?.policy;
+        if (groupPolicy && hostKey) {
+          const signerKey = groupPolicy.signer;
+          const isSignerAdmin = permsNow.members.some(m => m.publicKey === signerKey && m.administrator);
+          if (isSignerAdmin && groupPolicy.payload?.applicationId === applicationId) {
+            try {
+              await verifyRecord('tendriller-group-policy-v1', groupPolicy, signerKey);
+              if (Array.isArray(groupPolicy.payload.rules)) verifiedRules = groupPolicy.payload.rules;
+            } catch {}
+          }
         }
       }
       if (hostKey && verifiedRules.length > 0) {
@@ -959,6 +1002,7 @@ export function createAdmission(session, {
           await session.admitMember({
             publicKey,
             wrapKey: entry.payload.wrapKey,
+            ...(entry.payload.pqWrapKey ? { pqWrapKey: entry.payload.pqWrapKey } : {}),
             reader: true,
             writer: flags.writer ?? defaultGrant.writer,
             administrator: flags.administrator ?? defaultGrant.administrator,
@@ -977,7 +1021,7 @@ export function createAdmission(session, {
         const removed = [...new Set([...(cur.removed ?? []), publicKey])];
         await session.submit({
           awaitMaterialized: true,
-          updates: [{ topic: '$permissions', input: { action: 'setAdmission', admission: { ...cur, removed } } }],
+          updates: [{ topic: '$admission', input: { action: 'setAdmission', admission: { ...cur, removed } } }],
         });
         const epoch = session.keysState().currentEpoch;
         if (typeof onEpochRotated === 'function') {
@@ -990,7 +1034,7 @@ export function createAdmission(session, {
       if (mode !== 'attested' && mode !== 'strict') throw failure('ADMISSION_MODE_INVALID');
       return administer(async () => {
         const cur = session.permissions().admission ?? {};
-        await session.submit({ awaitMaterialized: true, updates: [{ topic: '$permissions', input: { action: 'setAdmission', admission: { ...cur, mode } } }] });
+        await session.submit({ awaitMaterialized: true, updates: [{ topic: '$admission', input: { action: 'setAdmission', admission: { ...cur, mode } } }] });
         return { mode };
       });
     },
@@ -998,7 +1042,7 @@ export function createAdmission(session, {
       const grant = policyGrant(input);
       return administer(async () => {
         const cur = session.permissions().admission ?? {};
-        await session.submit({ awaitMaterialized: true, updates: [{ topic: '$permissions', input: { action: 'setAdmission', admission: { ...cur, grant } } }] });
+        await session.submit({ awaitMaterialized: true, updates: [{ topic: '$admission', input: { action: 'setAdmission', admission: { ...cur, grant } } }] });
         return { ownerGrant: grant };
       });
     },
@@ -1007,7 +1051,7 @@ export function createAdmission(session, {
         const metadata = await peers.application({ signal: lifetime.signal });
         if (!HEX.test(metadata.hostAttestationKey ?? '')) throw failure('attestation_unconfigured');
         const cur = session.permissions().admission ?? {};
-        await session.submit({ awaitMaterialized: true, updates: [{ topic: '$permissions', input: { action: 'setAdmission', admission: { ...cur, hostKey: metadata.hostAttestationKey } } }] });
+        await session.submit({ awaitMaterialized: true, updates: [{ topic: '$admission', input: { action: 'setAdmission', admission: { ...cur, hostKey: metadata.hostAttestationKey } } }] });
         return { hostKey: metadata.hostAttestationKey };
       });
     },
@@ -1018,7 +1062,7 @@ export function createAdmission(session, {
         await session.submit({
           awaitMaterialized: true,
           updates: [{
-            topic: '$permissions',
+            topic: '$admission',
             input: {
               action: 'setMember',
               member: {
@@ -1057,7 +1101,7 @@ export function createAdmission(session, {
         const cur = session.permissions().admission ?? {};
         await session.submit({
           awaitMaterialized: true,
-          updates: [{ topic: '$permissions', input: { action: 'setAdmission', admission: { ...cur, invites: [...(cur.invites ?? []), entry] } } }],
+          updates: [{ topic: '$admission', input: { action: 'setAdmission', admission: { ...cur, invites: [...(cur.invites ?? []), entry] } } }],
         });
         return { inviteId, role, binding: normalized, expiresAt: entry.expiresAt, fragment: `invite=${inviteId}.${bytesToHex(secret)}` };
       });
@@ -1069,25 +1113,45 @@ export function createAdmission(session, {
         if (!invites.some(i => i.inviteId === inviteId)) throw failure('INVITE_UNKNOWN');
         await session.submit({
           awaitMaterialized: true,
-          updates: [{ topic: '$permissions', input: { action: 'setAdmission', admission: { ...cur, invites: invites.map(i => i.inviteId === inviteId ? { ...i, revoked: true } : i) } } }],
+          updates: [{ topic: '$admission', input: { action: 'setAdmission', admission: { ...cur, invites: invites.map(i => i.inviteId === inviteId ? { ...i, revoked: true } : i) } } }],
         });
         return { revoked: inviteId };
       });
     },
     async 'admission.setGroupPolicy'(pageId, rules) {
       return administer(async () => {
-        if (typeof peers.setGroupPolicy !== 'function') throw failure('GROUPS_UNSUPPORTED');
-        const current = await peers.groups?.({ signal: lifetime.signal }).catch(() => null);
-        const nextRevision = (current?.policy?.payload?.revision ?? -1) + 1;
-        const signed = await signRecord('tendriller-group-policy-v1', {
-          pageId,
-          applicationId,
-          revision: nextRevision,
-          rules,
-          updatedAt: now(),
-        }, identity);
-        await peers.setGroupPolicy(signed, { signal: lifetime.signal });
-        return { policy: signed };
+        const currentOnLog = session.permissions().admission?.groupPolicy;
+        const currentHost = typeof peers.groups === 'function'
+          ? await peers.groups({ signal: lifetime.signal }).catch(() => null)
+          : null;
+        const nextRevision = Math.max(
+          currentOnLog?.revision ?? -1,
+          currentHost?.policy?.payload?.revision ?? -1,
+        ) + 1;
+        // Write canonical org-group policy directly on-log into `$admission`.
+        await session.submit({
+          visibility: 'public',
+          awaitMaterialized: true,
+          updates: [{
+            topic: '$admission',
+            input: {
+              action: 'setGroupPolicy',
+              groupPolicy: { revision: nextRevision, rules },
+            },
+          }],
+        });
+        let signed = null;
+        if (typeof peers.setGroupPolicy === 'function') {
+          signed = await signRecord('tendriller-group-policy-v1', {
+            pageId,
+            applicationId,
+            revision: nextRevision,
+            rules,
+            updatedAt: now(),
+          }, identity);
+          await peers.setGroupPolicy(signed, { signal: lifetime.signal }).catch(() => {});
+        }
+        return { policy: signed, groupPolicy: { revision: nextRevision, rules } };
       });
     },
     async 'admission.groups'() {
@@ -1101,8 +1165,8 @@ export function createAdmission(session, {
           ...(openRead === undefined ? {} : { openRead: Boolean(openRead) }),
           ...(openWrite === undefined ? {} : { openWrite: Boolean(openWrite) }),
         };
-        await session.submit({ visibility: 'public', awaitMaterialized: true, updates: [{ topic: '$permissions', input }] });
-        const raw = session.topic?.('$permissions') ?? {};
+        await session.submit({ visibility: 'public', awaitMaterialized: true, updates: [{ topic: '$admission', input }] });
+        const raw = session.topic?.('$admission') ?? {};
         return { openRead: raw.openRead === true, openWrite: raw.openWrite === true };
       });
     },
@@ -1112,7 +1176,7 @@ export function createAdmission(session, {
         await session.submit({
           visibility: 'public',
           updates: [{
-            topic: '$permissions',
+            topic: '$admission',
             input: {
               action: 'blockAuthor',
               publicKey,
@@ -1128,38 +1192,40 @@ export function createAdmission(session, {
       return administer(async () => {
         await session.submit({
           visibility: 'public',
-          updates: [{ topic: '$permissions', input: { action: 'unblockAuthor', publicKey } }],
+          updates: [{ topic: '$admission', input: { action: 'unblockAuthor', publicKey } }],
         });
         return { unblocked: publicKey };
       });
     },
     async 'admission.multisigPropose'(proposal) {
       return administer(async () => {
+        const { proposalId: legacyId, ...rest } = proposal ?? {};
+        const id = rest.id ?? legacyId;
         const op = await session.submit({
           visibility: 'public',
-          updates: [{ topic: '$permissions', input: { action: 'propose', ...(proposal ?? {}) } }],
+          updates: [{ topic: '$admission', input: { action: 'propose', ...(id ? { id } : {}), ...rest } }],
         });
-        return { proposalId: proposal?.proposalId ?? op.id };
+        return { id: id ?? op.id };
       });
     },
-    async 'admission.multisigApprove'(proposalId) {
-      if (typeof proposalId !== 'string' || !proposalId) throw failure('PROPOSAL_ID_INVALID');
+    async 'admission.multisigApprove'(id) {
+      if (typeof id !== 'string' || !id) throw failure('PROPOSAL_ID_INVALID');
       return administer(async () => {
         await session.submit({
           visibility: 'public',
-          updates: [{ topic: '$permissions', input: { action: 'approve', proposalId } }],
+          updates: [{ topic: '$admission', input: { action: 'approve', id } }],
         });
-        return { approved: proposalId };
+        return { approved: id };
       });
     },
-    async 'admission.multisigCancel'(proposalId) {
-      if (typeof proposalId !== 'string' || !proposalId) throw failure('PROPOSAL_ID_INVALID');
+    async 'admission.multisigCancel'(id) {
+      if (typeof id !== 'string' || !id) throw failure('PROPOSAL_ID_INVALID');
       return administer(async () => {
         await session.submit({
           visibility: 'public',
-          updates: [{ topic: '$permissions', input: { action: 'cancel', proposalId } }],
+          updates: [{ topic: '$admission', input: { action: 'cancel', id } }],
         });
-        return { cancelled: proposalId };
+        return { cancelled: id };
       });
     },
     async 'admission.redeem'(fragment) {
@@ -1174,7 +1240,14 @@ export function createAdmission(session, {
   };
 
   const stopChanges = session.onChange(() => { observeMembership(); emit(); });
-  void refresh();
+  // If openPageGenesis already fetched fresh control state in its bootstrap RTT, record its
+  // revision so the initial admission pass avoids a redundant second `syncControl` round-trip.
+  if (typeof initialControlRevision === 'string' && initialControlRevision.length > 0) {
+    revisions.observe('control', initialControlRevision);
+    void refresh(session.isMember(identity.publicKey) ? ['admissions'] : ALL_SCOPES);
+  } else {
+    void refresh();
+  }
   return Object.freeze({
     get state() { return state; },
     subscribe(listener) { listeners.add(listener); try { listener(state); } catch {} return () => listeners.delete(listener); },

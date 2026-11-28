@@ -17,5 +17,7 @@ export async function handleApplication(t: Tendril, req: Request, principal: Pri
   if (req.method !== 'GET') throw new HttpError(405, 'method_not_allowed');
   // Page routes were just admitted by one page-policy read; only host credentials need a fresh check here.
   if (principal.kind === 'agent') await freshAuthorityAccess(t, principal);
-  return json(await applicationMetadata(t));
+  const url = new URL(req.url);
+  const includeControl = url.searchParams.get('bootstrap') === '1';
+  return json(await applicationMetadata(t, { includeControl }));
 }

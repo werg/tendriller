@@ -15,7 +15,7 @@ import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import sqliteCasWasm from '@chronolog/peer-session/sqlite-cas.wasm';
 import {
   bytesToHex, decodeRecord, encryptedEnvelopeDigest, importSigningIdentity,
-  type ApplicationSession, type FinalityCheckpoint,
+  type AdmissionEvidence, type ApplicationSession,
 } from '@chronolog/peer-session';
 import { runEphemeralHostedSession } from '@chronolog/peer-session/kernel';
 import { activeGrant } from './accounts/oauth-data';
@@ -419,7 +419,7 @@ async function withHostedSession<T>(
   const mailboxPublicOpRows = listMailboxPublicOpRows(t);
   const publicOps = [...controlPublicOpRows.map(r => r.raw), ...mailboxPublicOpRows.map(r => r.raw)];
   const envelopeRows = listMailboxEnvelopeRows(t);
-  const checkpoints = listCheckpointRows(t).map(r => decodeRecord<FinalityCheckpoint>(r.raw));
+  const evidence = listCheckpointRows(t).map(r => decodeRecord<AdmissionEvidence>(r.raw));
 
   // Load cached epoch-AEAD-encrypted materialized snapshot for O(1) / suffix-only cold start
   // (skipped for event/operation-history readers that require full kernel outcomes).
@@ -450,7 +450,7 @@ async function withHostedSession<T>(
       encryptedEnvelopes: envelopeRows.map(r => r.raw),
       publicCasNodes,
       sealedPrivateCas,
-      checkpoints,
+      evidence,
       ...(materializedSnapshot ? { materializedSnapshot } : {}),
       wasmModule: quickJsWasm,
       sqliteWasmModule: sqliteCasWasm,
@@ -1076,7 +1076,7 @@ function deriveAgentFeed(events: any[]) {
       const entry = {
         author: ev.author,
         operationId: ev.operationId,
-        proposalId: ev.proposalId,
+        opId: ev.opId,
         atMs,
         ...ev.payload,
       };

@@ -59,7 +59,7 @@ export async function createAdmissionHost({
     state.control = {
       stateRoot: res.revision.stateRoot,
       historyDigest: res.revision.historyDigest,
-      permissions: topics.$permissions ?? { members: [], admission: null },
+      permissions: topics.$admission ?? { members: [], admission: null },
       keys: topics.$keys ?? { currentEpoch: -1, epochs: {} },
     };
     return state.control;
@@ -163,7 +163,7 @@ export async function createAdmissionHost({
         }
         const parsed = decodeLogGenesis(genesisBytes);
         const logId = bytesToHex(genesisLogId(genesisBytes));
-        const p = parsed.initialTopics.$permissions;
+        const p = parsed.initialTopics.$admission;
         const admins = (p?.members ?? []).filter(m => m.administrator && m.reader && m.writer);
         if (!admins.length || p?.admission?.hostKey !== host.publicKey ||
             !admissionAccounts.every(acc => (p?.admission?.accounts ?? []).includes(acc))) {

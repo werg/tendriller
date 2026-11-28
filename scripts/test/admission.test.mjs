@@ -328,7 +328,7 @@ test('the host cannot admit: it has no membership key, and its attestation of an
       nonce: crypto.getRandomValues(new Uint8Array(16)),
       visibility: 'public',
       updates: [{
-        topic: '$permissions',
+        topic: '$admission',
         input: {
           action: 'setMember',
           member: { publicKey: intruder.publicKey, wrapKey: 'ab'.repeat(32), reader: true, writer: true, administrator: true, publisher: false, finalizer: false },
@@ -430,10 +430,9 @@ test('createPageGenesis supports pluggable multisig and open authority modes wit
     authority: { mode: 'multisig', signers: [peer2.publicKey], threshold: 2 },
   });
   assert.equal(ms.genesis.privateLog, true);
-  assert.equal(ms.genesis.initialTopics.$reducers.topics.$permissions.export, 'multisigMembers');
-  assert.equal(ms.genesis.initialTopics.$permissions.threshold, 2);
-  assert.deepEqual(ms.genesis.initialTopics.$permissions.signers, [creator.publicKey, peer2.publicKey]);
-  assert.equal(ms.genesis.initialTopics.$permissions.admission, null);
+  assert.equal(ms.genesis.initialTopics.$reducers.topics.$admission.export, 'multisigAdmission');
+  assert.equal(ms.genesis.initialTopics.$admission.threshold, 2);
+  assert.deepEqual(ms.genesis.initialTopics.$admission.signers, [creator.publicKey, peer2.publicKey]);
 
   const open = await createPageGenesis({
     identity: creator,
@@ -441,9 +440,9 @@ test('createPageGenesis supports pluggable multisig and open authority modes wit
     authority: { mode: 'open' },
   });
   assert.equal(open.genesis.privateLog, false);
-  assert.equal(open.genesis.initialTopics.$reducers.topics.$permissions.export, 'openMembers');
-  assert.equal(open.genesis.initialTopics.$permissions.openWrite, true);
-  assert.equal(open.genesis.initialTopics.$permissions.admission, null);
+  assert.equal(open.genesis.initialTopics.$reducers.topics.$admission.export, 'openAdmission');
+  assert.equal(open.genesis.initialTopics.$admission.openWrite, true);
+  assert.equal(open.genesis.initialTopics.$admission.admission, null);
 });
 
 test('admission surfaces a rejected notice when a pending attestation fails host-key verification', async () => {

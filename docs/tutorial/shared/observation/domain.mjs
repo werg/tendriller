@@ -29,7 +29,7 @@ export const definition = defineApplication({ id: 'reviewed-observations', versi
       const observations = []; let cursor;
       for (;;) {
         const batch = view.readEvents({ topics: ['reviewed-observation'], limit: 128, ...(cursor === undefined ? {} : { cursor }) });
-        for (const event of batch.events) observations.push({ ...event.payload, author: event.author, operationId: event.operationId, proposalId: event.proposalId });
+        for (const event of batch.events) observations.push({ ...event.payload, author: event.author, operationId: event.operationId, opId: event.opId });
         if (!batch.hasMore) return observations;
         if (cursor === batch.cursor) throw Error('OBSERVATION_CURSOR_STALLED');
         cursor = batch.cursor;

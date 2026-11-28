@@ -53,17 +53,17 @@ export function mountFinality({ root, session }) {
   consent.addEventListener('change', () => { button.disabled = !consent.checked; });
 
   function renderSchedule() {
-    const finStatus = session?.finality?.status?.() ?? { hasActiveFinality: false, closedThroughMs: null, checkpoints: [] };
-    const topicState = session?.topic?.('$finality') ?? { schedule: [{ effectiveAfterMs: -1, policy: { kind: 'none' } }] };
+    const finStatus = session?.admission?.status?.() ?? { hasActiveAdmission: false, closedThroughMs: null, verifiedEvidence: [] };
+    const topicState = session?.topic?.('$admission') ?? { schedule: [{ effectiveAfterMs: -1, policy: { kind: 'open' } }] };
     const latest = Array.isArray(topicState.schedule) && topicState.schedule.length
       ? topicState.schedule[topicState.schedule.length - 1]
-      : { policy: { kind: 'none' } };
-    const kind = latest?.policy?.kind ?? 'none';
+      : { policy: { kind: 'open' } };
+    const kind = latest?.policy?.kind ?? 'open';
     const closedText = finStatus.closedThroughMs === null ? 'none' : String(finStatus.closedThroughMs);
-    scheduleSummary.textContent = `Current policy: ${kind} · closed frontier: ${closedText} · checkpoints: ${finStatus.checkpoints?.length ?? 0}`;
+    scheduleSummary.textContent = `Current policy: ${kind} · closed frontier: ${closedText} · checkpoints: ${finStatus.verifiedEvidence?.length ?? 0}`;
     const selfKey = session?.device?.identity?.publicKey ?? session?.identity?.publicKey ?? null;
     const isAdmin = selfKey ? Boolean(session?.isAdministrator?.(selfKey)) : false;
-    scheduleBox.hidden = !isAdmin || kind !== 'none';
+    scheduleBox.hidden = !isAdmin || kind !== 'open';
   }
 
   enableBtn.addEventListener('click', async () => {
@@ -77,7 +77,7 @@ export function mountFinality({ root, session }) {
         visibility: 'public',
         operationId: `finality-optin-${crypto.randomUUID().slice(0, 8)}`,
         updates: [{
-          topic: '$finality',
+          topic: '$admission',
           input: {
             action: 'schedulePolicy',
             effectiveAfterMs,
@@ -103,8 +103,8 @@ export function mountFinality({ root, session }) {
     try {
       if (!/^(?:0|[1-9][0-9]{0,18})$/.test(input.value)) throw Error('Enter an exact nonnegative int64 author timestamp');
       button.disabled = true;
-      const checkpoint = await session.finality.createCheckpoint({ throughMs: BigInt(input.value) });
-      status.textContent = `Verified local finality checkpoint closed through ${checkpoint.payload.closedThroughMs} (stateRoot ${checkpoint.payload.stateRoot.slice(0, 12)}...). Inspect each operation’s finalized/excluded facts; retention is separate.`;
+      const created = await session.admission.createCheckpoint({ throughMs: BigInt(input.value) });
+      status.textContent = `Verified local finality checkpoint closed through ${created.payload.closedThroughMs} (stateRoot ${created.payload.stateRoot.slice(0, 12)}...). Inspect each operation’s finalized/excluded facts; retention is separate.`;
       renderSchedule();
     } catch (error) {
       status.textContent = `No closure was established: ${error.message}. Local authoring remains available. A no-finality policy explicitly does not support finalization; validator quorums need separately collected votes.`;

@@ -47,8 +47,8 @@ async function initPageAuthority(h: Awaited<ReturnType<typeof create>>) {
     hostPublicKey: appMeta.hostAttestationKey,
   });
   const genesis = structuredClone(created.genesis) as any;
-  genesis.initialTopics.$permissions = {
-    ...(genesis.initialTopics.$permissions as any),
+  genesis.initialTopics.$admission = {
+    ...(genesis.initialTopics.$admission as any),
     admission: {
       mode: 'attested',
       hostKey: appMeta.hostAttestationKey,

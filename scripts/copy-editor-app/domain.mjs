@@ -7,14 +7,7 @@ import { defineApplication, defineCommand, defineQuery } from '@chronolog/peer-s
  */
 export const COPY_EDITOR_REDUCER_SOURCE = `
 function isWriter(ctx, author) {
-  const checked = ctx.query('$permissions', { check: 'writer', actor: author });
-  if (typeof checked === 'boolean') return checked;
-  const perms = ctx.topic('$permissions');
-  return Boolean(
-    perms &&
-      Array.isArray(perms.members) &&
-      perms.members.some(m => m.publicKey === author && (m.writer === true || m.administrator === true)),
-  );
+  return ctx.can('writer', author);
 }
 
 export default {

@@ -5,7 +5,7 @@ import { callCommands, callQueries, callTopics } from '../../shared/helpers/call
 export const reducerSource = `
 export default {
   reduce(state, tx, ctx) {
-    if (!ctx.query('$permissions', { check: 'writer', actor: tx.author })) {
+    if (!ctx.can('writer')) {
       return { ok: false, code: 'writer_required' };
     }
     const eventTopic = ctx.config && typeof ctx.config.eventTopic === 'string' ? ctx.config.eventTopic : 'call/event';

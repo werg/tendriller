@@ -90,7 +90,7 @@ export async function qualifyFirstAppWorkspace({ app, slug, primary, journal, pu
     assert.equal((await notes(['self'])).identity.publicKey, publicKey);
     const firstCommand = await command(slug, 'workspace-native-exact', 'Optional native workspace author');
     const retry = await command(slug, 'workspace-native-exact', 'Optional native workspace author');
-    assert.equal(retry.proposalId, firstCommand.proposalId); assert.equal(retry.authorTimestampMs, firstCommand.authorTimestampMs);
+    assert.equal(retry.opId, firstCommand.opId); assert.equal(retry.authorTimestampMs, firstCommand.authorTimestampMs);
     await expect(first.page.locator('#notes')).toContainText('Optional native workspace author', { timeout: 30000 });
     passed('one hub, agent admitted automatically from its signed grant, exact native retries keep proposal/time and browser convergence');
     // Browser↔native: the built-in inspector names the agent by @handle with its actual route and data.
@@ -144,19 +144,19 @@ export async function qualifyFirstAppWorkspace({ app, slug, primary, journal, pu
     await peer.request('configure', { browserDeviceId: browserKey });
     await expect(first.page.locator('#notes')).toContainText('Native work while browser closed', { timeout: 60000 });
     await expect.poll(async () => (await notes(['query', 'notes', 'null'])).value.some(row => row.text === 'Stored with optional agent stopped'), { timeout: 60000 }).toBe(true);
-    const importedOffline = await peer.request('operation', { operationId: originalOffline.proposalId });
-    assert.ok(importedOffline, 'The native replica must retain the exact browser-authored proposal, not resolve a foreign author-local alias');
-    assert.equal(importedOffline.stored, true); assert.equal(importedOffline.proposalId, originalOffline.proposalId);
+    const importedOffline = await peer.request('operation', { operationId: originalOffline.opId });
+    assert.ok(importedOffline, 'The native replica must retain the exact browser-authored operation, not resolve a foreign author-local alias');
+    assert.equal(importedOffline.stored, true); assert.equal(importedOffline.opId, originalOffline.opId);
     assert.equal(importedOffline.operationId, offline); assert.equal(importedOffline.authorTimestampMs, originalOffline.authorTimestampMs);
-    await expect.poll(async () => first.page.evaluate(async ({ id, proposalId, authorTimestampMs, peerKey }) => {
+    await expect.poll(async () => first.page.evaluate(async ({ id, opId, authorTimestampMs, peerKey }) => {
       const operation = await window.tendril.application.backend.operations.get(id);
       if (!operation) throw Error('Original browser operation disappeared');
       const inspection = await operation.inspect();
-      if (inspection.proposalId !== proposalId || inspection.authorTimestampMs !== authorTimestampMs) throw Error('Original signed intent changed');
+      if (inspection.opId !== opId || inspection.authorTimestampMs !== authorTimestampMs) throw Error('Original signed intent changed');
       // Retention is observed by the authoring browser: the native replica must
       // not count its own retained copy as evidence from another peer.
       return inspection.retained.filter(row => row.payload.peer === peerKey).length;
-    }, { id: offline, proposalId: originalOffline.proposalId, authorTimestampMs: originalOffline.authorTimestampMs, peerKey: publicKey }), { timeout: 30000 }).toBeGreaterThan(0);
+    }, { id: offline, opId: originalOffline.opId, authorTimestampMs: originalOffline.authorTimestampMs, peerKey: publicKey }), { timeout: 30000 }).toBeGreaterThan(0);
     passed('native program/hub shutdown is clean, saved local work and draft survive, automatic peer convergence needs no replacement intent');
 
     if (network) {
@@ -176,7 +176,7 @@ export async function qualifyFirstAppWorkspace({ app, slug, primary, journal, pu
       report.publication_qualification = await qualifyFirstAppPublication({ page: first.page, pageUrl: primary.page_url, peer, expect, workspace: app, slug, pageDirectory: join(app, 'pages', slug, 'dist'), preload, cli, node, publicationGateUrl: new URL('/__first_app_publication', service).href });
       report.signal_qualification = await qualifyFirstAppSignals({ page: first.page, peer, expect, transportCounters, transport });
     }
-    report.optional_workspace = { passed: true, sharedSigner: publicKey, pages: [primary.id, journal.id], latePageOpenedWithoutRestart: true, browserSavedWithProgramStopped: offline, exactRetryProposal: firstCommand.proposalId, events };
+    report.optional_workspace = { passed: true, sharedSigner: publicKey, pages: [primary.id, journal.id], latePageOpenedWithoutRestart: true, browserSavedWithProgramStopped: offline, exactRetryProposal: firstCommand.opId, events };
     report.native_checks = 'passed';
   } catch(error){failure=error;throw error;} finally {
     const results = await Promise.allSettled([journalProfile?.context.close(), lateProfile?.context.close(), program?.stop()]);
@@ -203,7 +203,7 @@ export async function qualifyFirstAppSqlWorkspace({app,slug,primary,publicKey,fi
   for(const[id,units]of[['native-source',10],['native-destination',0]])assert.equal((await command('addBin',{id,units},'sql-'+id)).materialized?.outcome,'accepted');
   const input={transferId:'native-transfer',from:'native-source',to:'native-destination',units:3,expectedSource:10,expectedDestination:0};
   const accepted=await command('transfer',input,'sql-native-transfer');assert.equal(accepted.materialized?.outcome,'accepted');
-  const retry=await command('transfer',input,'sql-native-transfer');assert.equal(retry.proposalId,accepted.proposalId);assert.equal(retry.authorTimestampMs,accepted.authorTimestampMs);
+  const retry=await command('transfer',input,'sql-native-transfer');assert.equal(retry.opId,accepted.opId);assert.equal(retry.authorTimestampMs,accepted.authorTimestampMs);
   const before=(await query()).value;
   const rejected=await command('transfer',{transferId:'native-rejected',from:'native-source',to:'native-destination',units:8,expectedSource:7,expectedDestination:3},'sql-native-rejected');assert.equal(rejected.materialized?.outcome,'rejected');
   assert.deepEqual((await query()).value,before,'Rejected transfer changes no balances, receipts or schema');
@@ -211,8 +211,8 @@ export async function qualifyFirstAppSqlWorkspace({app,slug,primary,publicKey,fi
   assert.deepEqual(Object.fromEntries(before.stock.filter(row=>row.id.startsWith('native-')).map(row=>[row.id,row.units])),{'native-destination':3,'native-source':7});
   assert.deepEqual(await program.stop(),{code:0,signal:null});program=start();await program.waitFor(value=>value.page===primary.id&&value.state==='running','same native SQL page reopened');
   assert.equal((await tendril(['--page',slug,'self'])).identity.publicKey,publicKey);assert.deepEqual((await query()).value,before);
-  const original=await tendril(['--page',slug,'operation','sql-native-rejected']);assert.equal(original.proposalId,rejected.proposalId);assert.equal(original.materialized?.outcome,'rejected');
-  report.optional_native_sql={passed:true,accepted:accepted.proposalId,rejected:rejected.proposalId,exactRetry:true,reopened:true};report.native_checks='passed';
+  const original=await tendril(['--page',slug,'operation','sql-native-rejected']);assert.equal(original.opId,rejected.opId);assert.equal(original.materialized?.outcome,'rejected');
+  report.optional_native_sql={passed:true,accepted:accepted.opId,rejected:rejected.opId,exactRetry:true,reopened:true};report.native_checks='passed';
   passed('actual optional full native SQL guarded transfer, rejected rollback, exact retry and same-state restart');
  }catch(error){failure=error;throw error;}
  finally{if(program){try{const stopped=await program.stop();report.optional_workspace_shutdown=stopped;assert.deepEqual(stopped,{code:0,signal:null});}catch(error){if(failure)throw new AggregateError([failure,error],'Native SQL qualification and shutdown failed',{cause:failure});throw error;}}}

@@ -66,6 +66,7 @@ export async function bootstrapBrowser({ configuration, device, imports, topics,
     store: device.store,
     identity: device.identity,
     wrapKey,
+    ...(device.pqWrapKey?.publicKey ? { pqWrapKey: device.pqWrapKey.publicKey } : {}),
     peers,
     applicationId: configuration.applicationId,
     imports: effectiveImports,
@@ -125,12 +126,13 @@ export async function finalizeFirstBrowserGenesis({ session, opened }) {
 }
 
 /** Start the one admission controller beside an open browser session; pass its extensions to the owner. */
-export function admitBrowserSession(session, { peers, wrapKey, onEpochRotated } = {}) {
+export function admitBrowserSession(session, { peers, wrapKey, onEpochRotated, initialControlRevision } = {}) {
   return createAdmission(session, {
     peers,
     wrapKey,
     store: session.device.store,
     subject: 'device',
+    ...(initialControlRevision ? { initialControlRevision } : {}),
     ...(onEpochRotated ? { onEpochRotated } : {}),
   });
 }

@@ -474,7 +474,19 @@ export async function servePageFile(t: Tendril, req: Request, base: string, rest
   // The tag covers the authored bytes (by hash) and every injected value.
   const htmlTag = `W/"${(await sha256Hex(`${file.hash}|${JSON.stringify(config)}`)).slice(0, 24)}"`;
   headers.set("ETag", htmlTag);
-  headers.set("Link", `<${pubManifest.runtime.base}tendril.js>; rel=preload; as=script`);
+  const preloadLinks = [`<${pubManifest.runtime.base}tendril.js>; rel=preload; as=script`];
+  let extraPreloads = 0;
+  for (const asset of pubManifest.assets) {
+    if (extraPreloads >= 2) break;
+    if (asset.type.startsWith("text/css")) {
+      preloadLinks.push(`<${pubManifest.base}${asset.path}>; rel=preload; as=style`);
+      extraPreloads++;
+    } else if (/\.wasm$/i.test(asset.path) && /quickjs/i.test(asset.path)) {
+      preloadLinks.push(`<${pubManifest.base}${asset.path}>; rel=preload; as=fetch; crossorigin`);
+      extraPreloads++;
+    }
+  }
+  headers.set("Link", preloadLinks.join(", "));
   if (etagMatches(req.headers.get("If-None-Match"), htmlTag)) return new Response(null, { status: 304, headers });
   const remembered = injectedHtml.get(t)?.get(htmlTag);
   if (remembered !== undefined) {

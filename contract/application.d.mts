@@ -8,7 +8,7 @@ export interface ApplicationRevisionState {
   readonly policyDigest: string;
 }
 export interface MaterializedApplicationOperation {
-  readonly proposalId: string;
+  readonly opId: string;
   readonly revision: ApplicationRevisionState;
   readonly outcome: 'accepted' | 'rejected';
   readonly rejectionCode: string | null;
@@ -18,7 +18,7 @@ export interface ApplicationOperationInspection {
   readonly applicationId: string;
   readonly author: string;
   readonly authorTimestampMs: string | null;
-  readonly proposalId: string;
+  readonly opId: string;
   readonly operationId: string;
   readonly stored: boolean;
   readonly pending: 'body' | 'key' | 'authority' | 'materializer' | null;
@@ -45,7 +45,7 @@ export interface ApplicationOperations {
 }
 export interface ApplicationEvent {
   readonly id: string;
-  readonly proposalId: string;
+  readonly opId: string;
   readonly operationId: string;
   readonly author: string;
   readonly authorTimestampMs: string;
@@ -70,7 +70,7 @@ export interface ApplicationReadView<QueryResult = unknown, Parameter = unknown>
 export interface ApplicationChange {
   readonly kind: 'materialized' | 'finalized' | 'dependency';
   readonly revision: ApplicationRevisionState;
-  readonly revisedProposalIds: readonly string[];
+  readonly revisedOpIds: readonly string[];
 }
 export interface ApplicationChangeOptions { readonly view?: ApplicationView; readonly signal?: AbortSignal }
 export interface ApplicationStatus {
