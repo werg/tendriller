@@ -33,6 +33,8 @@ const USAGE = `Usage: npm run bench -- [options]
                       e.g. a clean git worktree built with npm run build)
   --port N            loopback HTTPS port (default 8795)
   --out FILE          result JSON (default test-results/bench/<timestamp>.json)
+  --rate-limit N      raise the host's request-rate bindings to at least N/min (default 100000;
+                      0 keeps the production values, e.g. PAGE_RATE 600)
   --frames            proxy WebSockets and record host-to-client frames (cold-agent runs keep them)
   --cpu-profile       save DevTools CPU profiles (page + workers) of the first cold and fresh-large run
                       next to the result JSON, and print their top self-time functions
@@ -42,7 +44,7 @@ const { values } = parseArgs({ options: {
   runs: { type: 'string', default: '5' }, ops: { type: 'string', default: '10' }, scenarios: { type: 'string', default: ALL.join(',') },
   items: { type: 'string', default: '200' }, 'small-items': { type: 'string', default: '10' }, shape: { type: 'string', default: 'plain' },
   throttle: { type: 'boolean' }, cpu: { type: 'string' }, latency: { type: 'string' },
-  port: { type: 'string', default: '8795' }, root: { type: 'string' }, out: { type: 'string' }, headed: { type: 'boolean' }, keep: { type: 'boolean' }, 'cpu-profile': { type: 'boolean' }, frames: { type: 'boolean' },
+  port: { type: 'string', default: '8795' }, root: { type: 'string' }, out: { type: 'string' }, headed: { type: 'boolean' }, keep: { type: 'boolean' }, 'cpu-profile': { type: 'boolean' }, frames: { type: 'boolean' }, 'rate-limit': { type: 'string', default: '100000' },
   help: { type: 'boolean' },
 } });
 if (values.help) { console.log(USAGE); process.exit(0); }
@@ -82,7 +84,7 @@ const agentLines = [];
 const profiles = [];
 try {
   const setupStarted = Date.now();
-  world = await prepareWorld({ root: measured, directory, port, pages: ['small', 'large'], log, frames: Boolean(values.frames) });
+  world = await prepareWorld({ root: measured, directory, port, pages: ['small', 'large'], log, frames: Boolean(values.frames), rateLimit: Number(values['rate-limit']) });
   result.setup.worldMs = Date.now() - setupStarted;
   result.setup.pages = world.pages;
   result.setup.chronolog = world.chronolog;
