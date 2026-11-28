@@ -122,6 +122,13 @@ test.beforeAll(async () => {
           await store.api.refresh();
           return { connected: true };
         });
+        // As the page app does on an administrator device: sign the removal, then the host forgets the grant.
+        const registerDisconnector = () => store.api.registerMcpDisconnector(async ({ grantId }) => {
+          await fetch('/_tendril/mcp/' + grantId, { method: 'DELETE' });
+          await store.api.refresh();
+          return { disconnected: true };
+        });
+        window.mcpDisconnector = { off: registerDisconnector(), on() { this.off = registerDisconnector(); } };
 
         const listeners = new Map();
         const runtime = window.runtime = {
@@ -306,8 +313,14 @@ test('Page options -> Agents & MCP supports primary selection and one-click Host
   await primarySelect.selectOption('mcp:og_1');
   expect(await page.evaluate(() => (window as any).primaryChanges.at(-1))).toBe('mcp:og_1');
 
-  // Owner can disconnect immediately from Hosted MCP tab
+  // Without the page app's administrator session, the panel says so instead of offering a no-op.
   await page.getByRole('tab', { name: 'Hosted MCP' }).click();
+  await page.evaluate(() => (window as any).mcpDisconnector.off());
+  await expect(mcpBox).toContainText('Disconnect needs an administrator device');
+  await expect(mcpBox.getByRole('button', { name: 'Disconnect' })).toHaveCount(0);
+
+  // Owner can disconnect immediately from Hosted MCP tab
+  await page.evaluate(() => (window as any).mcpDisconnector.on());
   await mcpBox.getByRole('button', { name: 'Disconnect' }).click();
   await expect(mcpBox).toContainText('Not connected');
   expect(await page.evaluate(() => (window as any).mcpDisconnected)).toEqual(['og_1']);

@@ -20,9 +20,16 @@ Reducers check membership with `ctx.can(capability[, actor])`: `ctx.can('writer'
 3. **Atomic admission (`session.admitMember`):** Any online key-holding member verifies the attestation against `$admission.admission` and calls `session.admitMember(member, { attestation })`. In **one atomic public-control operation**:
    - `chronolog/admission` verifies the host signature inside QuickJS-NG and adds the member with `admittedBy`, and
    - `chronolog/groups` (`grantGroupBoxes`) seals lockboxes of the `default` group for every retained epoch, using hybrid X-Wing whenever the recipient has a `pqWrapKey`.
+   A member that is not an administrator may admit only a host-attested newcomer, only outside strict mode, never a removed key, and only with exactly the grant the on-log policy pre-authorizes for it: the owner `grant` for an owner account, `agentGrant` for an agent of one (administrator included when the policy says so), or the invite's role. The member's `subject` must equal the attested one (`attestation_subject_mismatch`), and any other grant is `attestation_policy_mismatch`. Invites carry `maxUses` (email and open invites 1, public ones `--max`); the kernel counts `uses` and refuses a non-administrator admission past the cap (`invite_exhausted`). The host checks invite expiry (`expiresAt`); the kernel does not.
 4. **Unlocking:** The newcomer syncs public-control ops (and any `treeRef` CAS DAGs), unseals its lockbox or TreeKEM copath box with its local keys, and decrypts and materializes the application state.
 
 Every rejection except `operation_conflict` consumes the operation's idempotency key, so a retry after a rejection needs a new operation id.
+
+## Policy changes and signal rules
+
+The attested policy `$admission.admission` is written whole once, at genesis. Afterwards every field has its own administrator-only action: `setMode {mode}`, `setOwnerGrant {grant}`, `setAgentGrant {grant}`, `pinHostKey {hostKey}`, `addAccount`/`removeAccount {account}`, `createInvite {invite}` (an existing id is `invite_exists`), `revokeInvite {inviteId}`, `removeMember {publicKey}` and `setGroupPolicy`. A grant is `{reader?, writer?, administrator?, publisher?, scopes?}`. Single-valued fields resolve last-writer-wins in canonical order, so concurrent and offline administrators' changes to different fields compose and none can drop a removal or un-revoke an invite. Tendriller's `admission.mode`, `admission.ownerGrant`, `admission.agentGrant`, `admission.pinHostKey`, `admission.invite` and `admission.revokeInvite` sign these actions.
+
+Signal rules (`$admission.signals.rules`, set at genesis or with `setSignalPolicy`) are `{topicPattern, effect: 'allow'|'deny', authors, maxTtlMs?, allowRelay?}`. `topicPattern` is an exact topic, `'*'` or a trailing-`*` prefix. An `authors` entry is `'*'`, a 64-hex key, a capability (`reader`, `writer`, `administrator`, `publisher`, `member`, `guardian`, `agent`, `scope:<name>`) or an array of capabilities that must all hold; `agent` holds for members whose `subject` is `agent`. Among the rules whose authors match the signer, the first whose topic matches decides, and an unmatched signal is denied. Tendriller's presets are fixed role rules; see [Security scenarios](SECURITY_SCENARIOS.md#signal-policy).
 
 ## Key groups (`chronolog/groups`)
 

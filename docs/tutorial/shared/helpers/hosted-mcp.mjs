@@ -4,7 +4,7 @@
 // The owner Worker (an administrator device) generates a revocable Ed25519 identity and
 // admits it as an agent member whose wrap key is the OAuth grant's `wrap_public_key`, so
 // ordinary `$keys` lockboxes (every epoch, including after key rotations) cover it. The
-// signing seed and the epoch keys current at connect are X25519-sealed to that key for the host. Hosted MCP is host-trusted: the
+// signing seed is X25519-sealed to that key for the host. Hosted MCP is host-trusted: the
 // host opens the seed and lockboxes in RAM while it serves an authenticated MCP call.
 // Disconnecting removes the identity from `$admission` and rotates the page key.
 // The page imports `enableHostedMcp` at boot, but the Chronolog primitives are only
@@ -27,7 +27,7 @@ function asBuffer(bytes) {
 }
 
 /**
- * Seal `{ signingSeedHex, signingPublicKey, epochKeys }` to an OAuth grant's X25519
+ * Seal `{ signingSeedHex, signingPublicKey }` to an OAuth grant's X25519
  * `wrap_public_key` using the exact HKDF-SHA256 + AES-256-GCM envelope verified by
  * `server/src/mcp-crypto.ts`.
  */
@@ -68,8 +68,8 @@ export async function sealHostedKeys(wrapPublicKeyHex, material, aadContext) {
 /**
  * Owner-side half of hosted MCP opt-in, composed beside device admission in the
  * page Worker: an administrator device adds a fresh revocable hosted identity to
- * signed membership and seals that identity plus every epoch key to the OAuth
- * grant's wrap key. Plaintext keys never reach the page or the host.
+ * signed membership (its lockboxes sealed to the OAuth grant's wrap key) and seals the
+ * identity's signing seed to that key. The host opens both in RAM only while serving the assistant.
  */
 export function hostedMcpExtensions({ session, admission, base = null, fetchImpl = globalThis.fetch }) {
   return Object.freeze({
@@ -90,16 +90,14 @@ export function hostedMcpExtensions({ session, admission, base = null, fetchImpl
       if (name !== 'hosted.seal') throw Object.assign(Error('EXTENSION_UNKNOWN'), { code: 'EXTENSION_UNKNOWN' });
       const [{ wrapPublicKey, aad, writer = true, handle }] = args;
       if (!/^[0-9a-f]{64}$/u.test(wrapPublicKey ?? '') || typeof aad !== 'string' || !aad) throw Error('HOSTED_MCP_INPUT_INVALID');
-      const { bytesToHex, createSigningIdentity, exportSigningIdentity } = await chronolog();
+      const { createSigningIdentity, exportSigningIdentity } = await chronolog();
       const hostedIdentity = await createSigningIdentity(), exported = await exportSigningIdentity(hostedIdentity);
       // The grant's X25519 key is the member wrap key: lockboxes for this and every later epoch open with it.
       await admission.call('admission.addKey', hostedIdentity.publicKey, wrapPublicKey, {
         writer, subject: 'agent', label: handle ? `@${handle}` : 'Hosted MCP assistant',
       });
-      // Current epoch keys let it read at once, before its admission reaches the host.
-      const epochKeys = {};
-      for (const [ep, keyBytes] of session.exportEpochKeys?.() ?? []) epochKeys[String(ep)] = bytesToHex(keyBytes);
-      const sealed = await sealHostedKeys(wrapPublicKey, { signingSeedHex: exported.privateKey, signingPublicKey: exported.publicKey, epochKeys }, aad);
+      // Its epoch keys are the `$keys` lockboxes `addKey` sealed to the grant key; only the signer is sealed here.
+      const sealed = await sealHostedKeys(wrapPublicKey, { signingSeedHex: exported.privateKey, signingPublicKey: exported.publicKey }, aad);
       return { publicKey: exported.publicKey, wrappedKeysBase64: base64url(sealed) };
     },
   });
@@ -107,7 +105,7 @@ export function hostedMcpExtensions({ session, admission, base = null, fetchImpl
 
 /**
  * Opt this page into hosted MCP for an active OAuth grant.
- * Seals a fresh revocable Ed25519 identity + current epoch keys to `grant.wrap_public_key`.
+ * Admits a fresh revocable Ed25519 identity sealed to `grant.wrap_public_key`.
  */
 export async function connectHostedMcpGrant({
   runtime = globalThis.window?.tendril,

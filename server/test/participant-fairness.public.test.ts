@@ -3,7 +3,7 @@ import { agentPrincipal, api, create, grantAgent, inDO, joinAccountAgent, req, r
 import { peerApi, peerApiJson, peerOwnerApi } from './peer-exchange';
 import { PEER_DIRECTORY_LIMITS, PEER_INVITATION_LIMITS, PEER_INVITATION_PROTOCOL, PEER_RELAY_LIMITS, PEER_RELAY_PROTOCOL } from '../../contract/peers.mjs';
 import { type PagePrincipal } from '../src/access';
-import { SYNC_LIMITS, handleCasMirror } from '../src/cas-mirror';
+import { SYNC_BUSY_RETRY_AFTER_SECONDS, SYNC_LIMITS, handleCasMirror } from '../src/cas-mirror';
 import { bytesToHex, createLogGenesis, createSigningIdentity } from '@chronolog/peer-session';
 import { encodeHttpSyncPayload } from '@chronolog/peer-session/mirror';
 import { authorityRecord } from '../../contract/authority.mjs';
@@ -67,7 +67,7 @@ it('listener and relay quotas cannot be multiplied by additional account agents'
   } finally { for (const socket of sockets) try { socket.close(); } catch {} }
 });
 
-it('a saturated account retains no more than half the sync request slots', async () => {
+it('a saturated account holds only its per-principal share of sync slots; the refusal carries Retry-After', async () => {
   const handle = await create(), first = await agent(handle, 'first'), second = await agent(handle, 'second'), third = await agent(handle, 'third');
   const signer = await createSigningIdentity();
   const created = await createLogGenesis({ privateLog: true, creator: { publicKey: signer.publicKey, wrapKey: '07'.repeat(32) } });
@@ -86,10 +86,13 @@ it('a saturated account retains no more than half the sync request slots', async
       complete.push(() => { if (done) return; done = true; controller.enqueue(empty.slice()); controller.close(); });
     } }) });
     const now = () => new Request('https://sync.invalid/', { method: 'POST', body: empty.slice() });
-    // Two agents of one account fill that account's half of the slots between them.
+    // Two agents of one account fill that account's share of the slots between them.
     const pending = Array.from({ length: SYNC_LIMITS.perPrincipal }, (_, i) => handleCasMirror(t, held(), 'sync/control', i % 2 ? a : b));
     try {
-      await expect(handleCasMirror(t, now(), 'sync/control', c)).rejects.toMatchObject({ status: 429, code: 'sync_busy' });
+      const busy = await handleCasMirror(t, now(), 'sync/control', c);
+      expect(busy.status).toBe(429);
+      expect(busy.headers.get('Retry-After')).toBe(String(SYNC_BUSY_RETRY_AFTER_SECONDS));
+      expect(((await busy.json()) as { error: { code: string } }).error.code).toBe('sync_busy');
       const account = crypto.randomUUID(), sessionHash = crypto.randomUUID(), link = await t.createLink('guest', 'independent account', null);
       await t.env.ACCOUNTS.prepare('INSERT INTO accounts(id,created_at,email) VALUES(?,?,?)').bind(account, Date.now(), account + '@example.test').run();
       t.db.run('INSERT INTO guest_accounts(account_id,link_id,approved,created_at) VALUES(?,?,1,?)', account, link.id, t.now());

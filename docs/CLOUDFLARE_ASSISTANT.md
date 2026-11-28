@@ -21,9 +21,9 @@ page data, and only for pages you connect to an OAuth grant. Every other path
   (`POST _tendril/mcp/connect`), your browser generates a dedicated Ed25519
   signing key for that hosted participant and admits it to the page's `$admission`
   membership as an agent whose wrap key is the grant's `wrap_public_key`. Every
-  later epoch, including key rotations, is sealed to it in `$keys` like any other
-  member. Its signing seed and the epoch keys current at connect are sealed to the
-  same key (stored in `mcp_connections.wrapped_keys`).
+  epoch, including key rotations, is sealed to it in `$keys` like any other
+  member. Its signing seed is sealed to the same key (stored in
+  `mcp_connections.wrapped_keys`).
 - **Keys exist only in RAM during a call:** On each authenticated `/mcp` request,
   the Durable Object unwraps the keys in RAM, restores from its cached
   epoch-encrypted snapshot, runs the request, writes the resulting encrypted

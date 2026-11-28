@@ -19,7 +19,7 @@ const fail = (status, code) => { throw Object.assign(new Error(code), { status, 
 const decode = value => decodeRecord(authorityRecordBytes(value));
 const record = value => authorityRecord(encodeRecord(value));
 const sha256 = async bytes => bytesToHex(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)));
-const inviteCapacity = invite => invite.binding?.kind === 'public' ? (invite.binding.max ?? Number.MAX_SAFE_INTEGER) : 1;
+const inviteCapacity = invite => Number.isSafeInteger(invite.maxUses) ? invite.maxUses : Number.MAX_SAFE_INTEGER;
 const hmacHex = async (keyBytes, text) => {
   const key = await crypto.subtle.importKey('raw', keyBytes, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
   return bytesToHex(new Uint8Array(await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(text))));
@@ -130,7 +130,8 @@ export async function createAdmissionHost({
     if (value.binding.kind === 'email' && bound !== value.binding.email) fail(403, 'invite_email_mismatch');
     const prior = state.redemptions.filter(item => item.inviteId === value.inviteId);
     const accounts = new Set(prior.map(item => item.accountId));
-    if (!accounts.has(account.accountId) && accounts.size >= inviteCapacity(value)) {
+    // As the host: an early refusal only; the kernel enforces `maxUses` on admission.
+    if (!accounts.has(account.accountId) && Math.max(accounts.size, value.uses ?? 0) >= inviteCapacity(value)) {
       fail(409, value.binding.kind === 'public' ? 'invite_exhausted' : 'invite_redeemed');
     }
     state.redemptions.push({ inviteId: value.inviteId, accountId: account.accountId, publicKey });
@@ -222,7 +223,6 @@ export async function createAdmissionHost({
           publicKey: agent.publicKey,
           wrapKey: agent.wrapKey,
           label: `@${agent.handle}`,
-          ...(agent.role ? { role: agent.role } : {}),
         });
       },
       initialize: ({ genesis, casNodes = [] }) => serial(async () => {
@@ -271,9 +271,8 @@ export async function createAdmissionHost({
     host,
     state,
     client,
-    // `role` mirrors the host's agent grant: 'admin' (creator or host:manage grant) or 'writer'.
-    grantAgent({ publicKey, wrapKey, handle = 'agent', role }) {
-      state.agents.set(publicKey, { publicKey, wrapKey, handle, ...(role ? { role } : {}) });
+    grantAgent({ publicKey, wrapKey, handle = 'agent' }) {
+      state.agents.set(publicKey, { publicKey, wrapKey, handle });
       return client({ agent: { publicKey } }).enrollAgent();
     },
     forge: attest,

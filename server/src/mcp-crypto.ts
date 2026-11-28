@@ -52,12 +52,19 @@ function asBuffer(bytes: Uint8Array): ArrayBuffer {
   return copy.buffer;
 }
 
-export async function importX25519PrivateKey(raw32: Uint8Array): Promise<CryptoKey> {
+/** PKCS#8 bytes of a raw 32-byte X25519 private key (a fresh copy the caller may zero). */
+export function x25519Pkcs8(raw32: Uint8Array): Uint8Array {
   if (raw32.byteLength !== 32) throw new HttpError(400, 'invalid_wrap_key');
   const pkcs8 = new Uint8Array(X25519_PKCS8_PREFIX.length + 32);
   pkcs8.set(X25519_PKCS8_PREFIX, 0);
   pkcs8.set(raw32, X25519_PKCS8_PREFIX.length);
-  return crypto.subtle.importKey('pkcs8', asBuffer(pkcs8), { name: 'X25519' }, false, ['deriveBits']);
+  return pkcs8;
+}
+
+export async function importX25519PrivateKey(raw32: Uint8Array): Promise<CryptoKey> {
+  const pkcs8 = x25519Pkcs8(raw32);
+  try { return await crypto.subtle.importKey('pkcs8', asBuffer(pkcs8), { name: 'X25519' }, false, ['deriveBits']); }
+  finally { pkcs8.fill(0); }
 }
 
 async function importX25519PublicKey(raw32: Uint8Array): Promise<CryptoKey> {
@@ -94,16 +101,17 @@ export interface HostedKeyMaterial {
   /** 32-byte raw Ed25519 public key (64-hex). */
   signingPublicKey: string;
   /**
-   * Epoch keys the connecting administrator held (epoch -> 32-byte hex), so the assistant
-   * reads at once, before its admission reaches the host. Later epochs come from `$keys`.
+   * Default-group epoch keys the hosted identity holds outright (epoch -> 32-byte hex), such as a
+   * genesis creator's epoch 0 key, which no lockbox carries. An identity admitted by a member reads
+   * through its `$keys` lockboxes instead.
    */
   epochKeys?: Record<string, string>;
 }
 
 /**
- * Seal a page's hosted MCP signing seed (and the epoch keys current at connect) to the OAuth
- * grant's public X25519 key. The hosted identity is a member whose wrap key IS that grant key,
- * so `$keys` lockboxes for every later epoch, including rotations, open with the token's key.
+ * Seal a page's hosted MCP signing seed to the OAuth grant's public X25519 key. The hosted
+ * identity is a member whose wrap key IS that grant key, so its `$keys` lockboxes for every
+ * epoch, including rotations, open with the token's key.
  * Output is UTF-8 JSON bytes suitable for storing as a BLOB in `mcp_connections.wrapped_keys`.
  */
 export async function sealHostedKeys(

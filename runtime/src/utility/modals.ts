@@ -1,4 +1,5 @@
 import type { CapabilityReport, RuntimeApi } from "../../../contract/index.mjs";
+import { MCP_DISCONNECT_NEEDS_ADMIN } from "../agents";
 import { encodePublicationPath } from "../paths";
 import { renderQrSvg } from "../qr";
 import { nameTransportAgents } from "../transport";
@@ -617,7 +618,7 @@ export function createAgentsModal(
   const mcpRefreshBtn = btn("Refresh grants", "btn sm");
   mcpActionsRow.append(connectionsLink, mcpRefreshBtn);
   mcpBox.append(
-    el("p", "Connect an OAuth client (such as ChatGPT) directly to this page. Keys are X25519-sealed to its Bearer token with zero plaintext keys stored on Tendriller.", "muted"),
+    el("p", "Connect an OAuth client (such as ChatGPT) directly to this page. The hosted MCP server holds this page's keys in memory while it serves the assistant; it doesn't store them.", "muted"),
     mcpList,
     extConnBox,
     mcpActionsRow,
@@ -778,7 +779,9 @@ export function createAgentsModal(
       );
       li.append(top);
       const actions = el("div", undefined, "row");
-      if (conn) {
+      if (conn && !api.agents?.canDisconnectMcp) {
+        actions.append(el("p", MCP_DISCONNECT_NEEDS_ADMIN, "muted"));
+      } else if (conn) {
         const discBtn = btn("Disconnect", "btn sm danger");
         discBtn.addEventListener("click", async () => {
           discBtn.disabled = true;

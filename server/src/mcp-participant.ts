@@ -3,7 +3,7 @@
  *
  * - Zero plaintext keys and zero plaintext application data at rest:
  *   * `mcp_connections.wrapped_keys` holds the X25519-sealed `{ signingSeedHex, signingPublicKey, epochKeys? }`
- *     (epoch keys current at connect).
+ *     (`epochKeys` only for keys the identity holds outright, such as a genesis creator's epoch 0).
  *   * The hosted identity is an on-log member whose wrap key is the OAuth grant's X25519 key, so
  *     its epoch keys are ordinary `$keys` lockboxes: rotations keep it readable while connected,
  *     and disconnecting removes it from `$admission` (an administrator device signs that).
@@ -18,7 +18,7 @@
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import sqliteCasWasm from '@chronolog/peer-session/sqlite-cas.wasm';
 import {
-  bytesToHex, decodeRecord, hpkeOpenEpochKey, importSigningIdentity,
+  bytesToHex, decodeRecord, importSigningIdentity,
   type AdmissionEvidence, type ApplicationSession,
 } from '@chronolog/peer-session';
 import { runEphemeralHostedSession } from '@chronolog/peer-session/kernel';
@@ -36,7 +36,7 @@ import {
 import { listMailboxCasRows, listMailboxEnvelopeRows, listMailboxOpRows } from './mailbox';
 import { HttpError, isPlainObject, json, readJson } from './http';
 import {
-  hexToBytes as parseHex, importX25519PrivateKey, normalizeEd25519Pkcs8Hex, sealHostedRequests, unbase64url,
+  hexToBytes as parseHex, normalizeEd25519Pkcs8Hex, sealHostedRequests, unbase64url, x25519Pkcs8,
   unsealHostedKeys, unsealHostedRequests,
 } from './mcp-crypto';
 import { mcpOAuth, REQUEST_LIMIT, requireScope, string, type McpPrincipal } from './mcp-shared';
@@ -338,26 +338,16 @@ async function exportHostedDelta(t: Tendril, grantId: string, delta: Awaited<Ret
 }
 
 /**
- * Open the default key group's lockboxes addressed to the hosted identity with the token's
- * X25519 key, in RAM only. A hosted identity that is not (or no longer) an on-log reader has
- * no usable key; key-tree distribution and post-quantum-only policies leave it unable to read
- * (fail closed), since an OAuth grant carries a classical X25519 key.
+ * A hosted identity that is not (or no longer) an on-log reader of a private page has no usable
+ * key: refuse before hydrating. The runner opens the identity's `$keys` lockboxes itself with the
+ * token's X25519 wrap key; post-quantum-only lockboxes stay closed (an OAuth grant carries a
+ * classical X25519 key).
  */
-async function hostedEpochKeys(t: Tendril, publicKey: string, wrapPublicKey: string, wrapPrivateKey: Uint8Array, logId: string): Promise<Map<number, Uint8Array>> {
+async function requireHostedMember(t: Tendril, publicKey: string): Promise<void> {
   const state = await readControlState(t);
-  const keys = new Map<number, Uint8Array>();
-  if (!state || !state.genesis.privateLog) return keys;
+  if (!state || !state.genesis.privateLog) return;
   const member = rosterMembers(state).find(m => m.publicKey === publicKey);
   if (!member?.reader) throw new HttpError(403, 'mcp_not_member', 'This hosted MCP assistant is no longer a member of the page; reconnect it from the page.');
-  const group = (state.control.topics.$keys as { groups?: Record<string, { epochs?: Record<string, { boxes?: Record<string, unknown> }> }> } | null)?.groups?.default;
-  const wrapKey = await importX25519PrivateKey(wrapPrivateKey);
-  for (const [epochText, entry] of Object.entries(group?.epochs ?? {})) {
-    const box = entry?.boxes?.[publicKey];
-    const epoch = Number(epochText);
-    if (!box || !Number.isSafeInteger(epoch) || epoch < 0) continue;
-    try { keys.set(epoch, await hpkeOpenEpochKey(wrapKey, wrapPublicKey, box as never, logId, epoch)); } catch { /* another suite or a stale box */ }
-  }
-  return keys;
 }
 
 /**
@@ -393,10 +383,11 @@ async function withHostedSession<T>(
     publicKey: material.signingPublicKey,
     privateKey: normalizeEd25519Pkcs8Hex(material.signingSeedHex),
   });
-  const epochKeys = await hostedEpochKeys(t, row.public_key, wrapPublicKey, wrapPrivateKey, applicationId);
+  await requireHostedMember(t, row.public_key);
+  const heldKeys = new Map<number, Uint8Array>();
   for (const [epochStr, keyHex] of Object.entries(material.epochKeys ?? {})) {
     const epoch = Number(epochStr);
-    if (Number.isSafeInteger(epoch) && epoch >= 0 && !epochKeys.has(epoch) && /^[a-f0-9]{64}$/u.test(keyHex)) epochKeys.set(epoch, parseHex(keyHex));
+    if (Number.isSafeInteger(epoch) && epoch >= 0 && /^[a-f0-9]{64}$/u.test(keyHex)) heldKeys.set(epoch, parseHex(keyHex));
   }
 
   const publicCasMap = new Map<string, { hash: string; bytes: Uint8Array }>();
@@ -434,12 +425,15 @@ async function withHostedSession<T>(
     }
   }
 
+  // The runner copies the wrap key, opens the lockboxes addressed to it, and zeroes both before returning.
+  const wrapKey = { publicKey: wrapPublicKey, privateKey: x25519Pkcs8(wrapPrivateKey) };
   try {
     const { value, delta } = await runEphemeralHostedSession(
       {
         genesisBytes,
         signer,
-        epochKeys,
+        wrapKey,
+        ...(heldKeys.size ? { epochKeys: heldKeys } : {}),
         publicOps,
         encryptedEnvelopes: envelopeRows.map(r => r.raw),
         publicCasNodes,
@@ -459,8 +453,8 @@ async function withHostedSession<T>(
     await exportHostedDelta(t, row.grant_id, delta, { requests: sealedRequests, requestsKey, snapshotKey });
     return value;
   } finally {
-    for (const key of epochKeys.values()) key.fill(0);
-    epochKeys.clear();
+    wrapKey.privateKey.fill(0);
+    for (const key of heldKeys.values()) key.fill(0);
   }
 }
 

@@ -26,7 +26,7 @@ import { authorityError, freshAuthorityAccess, isAnonymousPrincipal, isPageOrigi
 import { asBytes, blob } from './bytes';
 import { canPublish, principalHasRole, principalKeys, readControlState, servedRelease, type ControlState } from './control-state';
 import { fileKey } from './files';
-import { HttpError } from './http';
+import { errorResponse, HttpError } from './http';
 import { immutableObject } from './immutable-cache';
 import { guessType } from './mime';
 import { createTendrilBlindSyncStore } from './sync-store';
@@ -37,8 +37,16 @@ const MAX_MIRROR_CAS_NODES = 1024;
 const MAX_MIRROR_CAS_TOTAL_BYTES = 8 * 1024 * 1024;
 /** Mirror CAS uploads are bounded per request so one call cannot monopolize the object. */
 const MAX_SYNC_REQUEST_BYTES = 4 * 1024 * 1024;
-/** Sync requests waiting on one page: in total, and per principal budget. */
-export const SYNC_LIMITS = Object.freeze({ pending: 8, perPrincipal: 4 });
+/**
+ * Sync requests waiting on one page, in total and per principal budget: a guard against runaway
+ * queues, not a throttle. Requests run one at a time inside `withAuthorityMutation`, so a queued
+ * request costs only memory while it waits. Each session runs a control and a mailbox round at
+ * once, so 64 fits about 30 live sessions on a page, and 8 per principal fits an account's four
+ * devices (or an agent's pages sharing one key).
+ */
+export const SYNC_LIMITS = Object.freeze({ pending: 64, perPrincipal: 8 });
+/** Seconds a refused sync round waits before retrying (`Retry-After`). */
+export const SYNC_BUSY_RETRY_AFTER_SECONDS = 1;
 const syncSlots = new WeakMap<Tendril, Map<string, number>>();
 
 export const CAS_MIRROR_ROUTE = /^(?:cas\/(?:batch|(?:sha256-)?[0-9a-f]{64})|(?:derivations|audits)\/(?:sha256-)?[0-9a-f]{64}|trees\/(?:sha256-)?[0-9a-f]{64}(?:\/.*)?|sync\/(?:control|mailbox))$/u;
@@ -153,12 +161,14 @@ export async function handleCasMirror(t: Tendril, req: Request, sub: string, pri
     if (principal.kind === 'page' && req.headers.has('Origin') && !await isPageOrigin(t, req.headers.get('Origin'))) {
       throw new HttpError(403, 'sync_origin_forbidden');
     }
-    // Bounded waiting: one principal (account, agent or link) holds at most half the slots.
+    // Bounded waiting: one principal (account, agent or link) holds at most `perPrincipal` of the `pending` slots.
     const budget = participantIdentity(t, principal).budget;
     const active = syncSlots.get(t) ?? new Map<string, number>();
     syncSlots.set(t, active);
     if ([...active.values()].reduce((sum, n) => sum + n, 0) >= SYNC_LIMITS.pending || (active.get(budget) ?? 0) >= SYNC_LIMITS.perPrincipal) {
-      throw new HttpError(429, 'sync_busy');
+      const busy = errorResponse(429, 'sync_busy', 'This page is busy syncing; retry shortly.');
+      busy.headers.set('Retry-After', String(SYNC_BUSY_RETRY_AFTER_SECONDS));
+      return hardened(busy, 'private, no-store');
     }
     active.set(budget, (active.get(budget) ?? 0) + 1);
     const release = () => { const n = (active.get(budget) ?? 1) - 1; if (n) active.set(budget, n); else active.delete(budget); };

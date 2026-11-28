@@ -46,17 +46,19 @@ Key policy (`minSuite`, `paddingBucketBytes`, `hideEnvelopeAuthor`, `rotateOnRem
 
 | Preset | Who may publish signals |
 | --- | --- |
-| `writers` (default) | Members who can write. Agent stream topics `agent/*` are accepted by Tendriller clients only from agent members. |
+| `writers` (default) | Members who can write. |
 | `readers` | Any reader. |
 | `open` | Anyone; use for public pages. |
 
-`tendril page signals <slug> [writers|readers|open]` sets the preset; with no argument it prints the current one. Online administrators keep the on-log signal author list in step with membership automatically. See [Application signals](APPLICATION_SIGNALS.md).
+Each preset is a fixed list of on-log role rules (`writer`, `reader` or `*`), so it applies to new members at once without anyone rewriting it. In every preset, `agent/*` topics (agent streams, presence and RPC replies) are accepted only from agent members, except the two that viewers send to agents: `agent/presence/ping` and `agent/rpc/req`. The protocol enforces this: every peer drops an `agent/*` signal from a human member, so clients do not need to filter. `tendril page signals <slug> [writers|readers|open]` sets the preset; with no argument it prints the current one. See [Application signals](APPLICATION_SIGNALS.md).
 
 ### Admission, invites and devices
 
 - `tendril page mode <slug> attested|strict`: attested auto-admits the owner's signed-in devices; strict holds each for an administrator.
 - `tendril page owner-grant <slug> reader|writer|admin`: rights the owner's devices receive.
-- `tendril page invite <slug> --email ADDRESS | --open | --public [--max N] [--expires DAYS] [--role reader|writer|admin]` prints a dedicated link `https://<service>/invite/<page-id>/<invite-id>#invite=...`. The invitee signs in, the host checks the binding and single use, and an online member (writer or admin) admits them automatically. In strict mode they stay pending for an administrator.
+- `tendril page agent-grant <slug> reader|writer|admin`: rights the owner's attested agents receive (default `writer`, which also publishes). Any member admits an attested agent with exactly this grant; `admin` makes attested agents administrators. The agent that created the page is its administrator from genesis.
+- Each policy field (mode, owner grant, agent grant, host key, accounts, invites, removals) is its own signed action. Concurrent changes by administrators on different devices, even offline ones, merge field by field; for one field the later change wins.
+- `tendril page invite <slug> --email ADDRESS | --open | --public [--max N] [--expires DAYS] [--role reader|writer|admin]` prints a dedicated link `https://<service>/invite/<page-id>/<invite-id>#invite=...`. Email and open invites admit one member, and `--public --max N` admits up to N. The page itself counts uses and refuses a further admission by a non-administrator; the host also refuses early. The invitee signs in, the host checks the binding and expiry, and an online member (reader, writer or admin) admits them automatically with the invite's role. In strict mode they stay pending for an administrator.
 - `tendril page revoke-invite <slug> <invite-id>` stops an invite.
 - `tendril page devices <slug>`, `tendril page approve <slug> <public-key>`, `tendril page remove-device <slug> <public-key>` (removal always rotates the key).
 

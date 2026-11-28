@@ -3,6 +3,8 @@ import type { AgentsRosterNotice, PageAgentEntry } from "../../contract/publicat
 import type { TendrilConfig } from "./types";
 
 const storageKey = (pageId: string) => `tendril:agents:${pageId}`;
+/** Removing a hosted identity is a signed `$admission` change, so only the page's app on an administrator device can do it. */
+export const MCP_DISCONNECT_NEEDS_ADMIN = "Disconnect needs an administrator device; open this page on one.";
 
 function readCached(pageId: string): { primary_agent_id: string | null; agents: PageAgentEntry[] } {
   try {
@@ -179,14 +181,23 @@ export function createAgentsStore(cfg: TendrilConfig): AgentsStore {
       }
       return await mcpConnector(input);
     },
+    get canDisconnectMcp() {
+      return mcpDisconnector !== null;
+    },
     registerMcpDisconnector(disconnector: (input: { readonly grantId: string }) => Promise<unknown>) {
       mcpDisconnector = disconnector;
-      return () => { if (mcpDisconnector === disconnector) mcpDisconnector = null; };
+      emit();
+      return () => {
+        if (mcpDisconnector === disconnector) {
+          mcpDisconnector = null;
+          emit();
+        }
+      };
     },
     async disconnectMcp(input: { readonly grantId: string }) {
       // Disconnecting must remove the hosted identity from signed membership, which only the
       // page's administrator session can sign; the host alone cannot revoke it.
-      if (!mcpDisconnector) throw new Error("Open this page's app on an administrator device to disconnect the hosted assistant.");
+      if (!mcpDisconnector) throw new Error(MCP_DISCONNECT_NEEDS_ADMIN);
       return await mcpDisconnector(input);
     },
   });

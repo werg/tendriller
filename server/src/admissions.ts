@@ -35,11 +35,6 @@ export type HostAttestationV2Payload = HostAttestationPayload & {
   readonly inviteId: string | null;
   readonly issuedAt: number;
   readonly nonce: string;
-  /**
-   * Agent subjects only: the role the owner's grant gives the agent's key. `admin` for the agent
-   * that created the page or one granted `host:manage`; otherwise `writer`.
-   */
-  readonly role?: 'admin' | 'writer';
 };
 
 export interface SignedHostAttestationV2 {
@@ -114,7 +109,7 @@ const randomHex = (bytes: number) => bytesToHex(crypto.getRandomValues(new Uint8
 
 async function signAttestation(
   t: Tendril,
-  fields: Pick<HostAttestationV2Payload, 'subject' | 'accountId' | 'email' | 'publicKey' | 'wrapKey' | 'label' | 'inviteId' | 'role'> & { readonly pqWrapKey?: string },
+  fields: Pick<HostAttestationV2Payload, 'subject' | 'accountId' | 'email' | 'publicKey' | 'wrapKey' | 'label' | 'inviteId'> & { readonly pqWrapKey?: string },
 ): Promise<SignedHostAttestationV2> {
   const host = await requireHostAttestationIdentity(t.env);
   const now = t.now();
@@ -130,7 +125,6 @@ async function signAttestation(
     ...(fields.pqWrapKey ? { pqWrapKey: fields.pqWrapKey } : {}),
     label: fields.label,
     inviteId: fields.inviteId,
-    ...(fields.role ? { role: fields.role } : {}),
     issuedAt: now,
     expiresAtMs: now + ATTESTATION_TTL_MS,
     nonce: randomHex(32),
@@ -196,7 +190,7 @@ export async function checkInvite(
   return { invite, ...(invite.binding.kind === 'email' ? { email: invite.binding.email } : {}) };
 }
 
-/** Record one account's use of an invite, atomically re-checking single use and caps. Call inside a transaction. */
+/** Record one account's use of an invite, atomically re-checking its cap. Call inside a transaction. */
 export function recordInviteRedemption(t: Tendril, invite: ControlInvite, accountId: string, publicKey: string | null): void {
   redemptionAllowed(t, invite, accountId);
   t.db.run(`INSERT INTO invite_redemptions(invite_id,account_id,public_key,redeemed_at) VALUES(?,?,?,?)
@@ -204,13 +198,17 @@ export function recordInviteRedemption(t: Tendril, invite: ControlInvite, accoun
     invite.inviteId, accountId, publicKey ?? '', t.now());
 }
 
+/**
+ * An early refusal only: the `$admission` kernel enforces the invite's `maxUses` when a member
+ * admits the newcomer (`invite_exhausted`). Refusing here spares another account an attestation
+ * no member could use. An account that already redeemed the invite may sign in again.
+ */
 function redemptionAllowed(t: Tendril, invite: ControlInvite, accountId: string): void {
   const accounts = t.db.all<{ account_id: string }>('SELECT account_id FROM invite_redemptions WHERE invite_id=?', invite.inviteId).map(row => row.account_id);
-  if (accounts.includes(accountId)) return;
-  if (invite.binding.kind !== 'public' && accounts.length) throw new HttpError(409, 'invite_redeemed', 'This invitation was already used by another account.');
-  if (invite.binding.kind === 'public' && invite.binding.max !== null && accounts.length >= invite.binding.max) {
-    throw new HttpError(409, 'invite_exhausted', 'This invitation has reached its member limit.');
-  }
+  if (accounts.includes(accountId) || !Number.isSafeInteger(invite.maxUses)) return;
+  if (Math.max(accounts.length, invite.uses ?? 0) < invite.maxUses!) return;
+  if (invite.binding.kind !== 'public') throw new HttpError(409, 'invite_redeemed', 'This invitation was already used by another account.');
+  throw new HttpError(409, 'invite_exhausted', 'This invitation has reached its member limit.');
 }
 
 export async function attestDevice(
@@ -240,11 +238,10 @@ export async function attestDevice(
   return signed;
 }
 
-/** The page role an agent grant carries: the creating agent, or one granted `host:manage`, administers the page. */
-export function agentRole(grant: { readonly granted_by: string; readonly scopes: readonly string[] }): 'admin' | 'writer' {
-  return grant.granted_by === 'creator' || grant.scopes.includes('host:manage') ? 'admin' : 'writer';
-}
-
+/**
+ * Attest a granted agent's key for admission. Members admit it with exactly the page's on-log
+ * `agentGrant`; the agent that created the page is already its genesis administrator.
+ */
 export async function issueAgentAttestation(t: Tendril, agentId: string): Promise<SignedHostAttestationV2> {
   const grant = localAgentGrant(t, agentId);
   if (!grant) throw new HttpError(403, 'agent_grant_required');
@@ -259,7 +256,6 @@ export async function issueAgentAttestation(t: Tendril, agentId: string): Promis
     ...(grant.pq_wrap_key ? { pqWrapKey: grant.pq_wrap_key } : {}),
     label: `@${grant.handle}`,
     inviteId: null,
-    role: agentRole(grant),
   });
   const state = await readControlState(t);
   t.transaction(() => {
