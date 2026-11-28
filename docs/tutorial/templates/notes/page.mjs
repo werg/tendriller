@@ -11,12 +11,12 @@ import { liveViewKey, persistedSnapshot, zeroRecordState } from '../../shared/he
 import { mountDevices } from '../../shared/helpers/devices-view.mjs';
 import { mountHistoryAdmission } from '../../shared/helpers/admission-view.mjs';
 import { deriveNotes } from './domain.mjs';
+import { loadPublicConfiguration } from '../../shared/helpers/boot-fetch.mjs';
 const $ = selector => document.querySelector(selector);
 const diagnostics=mountDiagnosticsPanel($('main')??document.body,{appName:'Shared notes'});
 let telemetry,unregisterFlush;
-const response = await fetch(new URL('./configuration.json', import.meta.url));
-if (!response.ok) throw Error('Public application configuration is unavailable');
-const configuration = await response.json(), profileId = browserProfileId(configuration.applicationId);
+// A 5xx, a dropped connection or a truncated body retries by itself with a notice; only a 404 is final.
+const configuration = await loadPublicConfiguration({ url: new URL('./configuration.json', import.meta.url) }), profileId = browserProfileId(configuration.applicationId);
 let storage, viewId, persistence = true;
 try { storage = localStorage; viewId = sessionStorage.getItem(`${profileId}:view`) || crypto.randomUUID(); sessionStorage.setItem(`${profileId}:view`, viewId); }
 catch { const map = new Map(); storage = { get length() { return map.size; }, key: i => [...map.keys()][i] ?? null, getItem: key => map.get(key) ?? null, setItem: (key, value) => map.set(key, value), removeItem: key => map.delete(key) }; viewId = crypto.randomUUID(); persistence = false; }

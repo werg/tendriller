@@ -13,10 +13,11 @@ import { renderProposalCard } from '../../shared/ui/proposal-card.mjs';
 import { mountRecoveryPanel } from '../../shared/ui/recovery-panel.mjs';
 import { definition, deriveInventory } from './domain.mjs';
 import { liveViewKey, persistedSnapshot } from '../../shared/helpers/persisted-view.mjs';
+import { loadPublicConfiguration } from '../../shared/helpers/boot-fetch.mjs';
 const $ = id => document.querySelector(id);
 const diagnostics = mountDiagnosticsPanel($('main') ?? document.body, { appName: 'Shared inventory' });
 let telemetry, unregisterFlush;
-const configuration = await fetch(new URL('./configuration.json', import.meta.url)).then(response => { if (!response.ok) throw Error('Configuration unavailable'); return response.json(); });
+const configuration = await loadPublicConfiguration({ url: new URL('./configuration.json', import.meta.url) });
 const profileId = browserProfileId(configuration.applicationId);
 let storage, viewId;
 try { storage = localStorage; viewId = sessionStorage.getItem(`${profileId}:view`) || crypto.randomUUID(); sessionStorage.setItem(`${profileId}:view`, viewId); }

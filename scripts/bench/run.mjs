@@ -328,6 +328,8 @@ setInterval(() => {
     log('bench: owner browser closed; the agent program is the only other member online');
     const loads = [];
     for (let index = 0; index < runs; index++) {
+      // --cpu-profile: profile the last device (the longest control log), not the first.
+      if (index === runs - 1) profiled.delete('small'); else profiled.add('small');
       const { fresh, page, load } = await coldLoad('small', smallItems, `cold-agent-${index}`);
       const key = await page.locator('#public-key').inputValue({ timeout: 5_000 }).catch(() => '');
       const at = wall => Math.round(wall - load.timeOrigin);
