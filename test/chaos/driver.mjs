@@ -5,6 +5,7 @@
 import { join } from 'node:path';
 import { expectedRetainedText } from './text.mjs';
 import { ACCOUNTS, launchProfile, markUiVersion, uiMarker, OWNER_PROFILE } from './environment.mjs';
+import { HISTORY_BY_EMPTY_STATE } from './invariants.mjs';
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 // Notes template (authored-time CRDT kit): #connection-status reports
@@ -39,6 +40,8 @@ export function createRuntime() {
     // Multi-account: device keys of waiting guests (`profile/slug` -> key), stranger keys,
     // approvals still to complete, and removals ({ profile, slug, device, at, marginMs }).
     pendingOf: new Map(), strangerDevices: new Set(), unapproved: new Map(), removals: [], entryUrl: new Map(),
+    // Last main-frame navigation per tab, and when each page first had a live note applied (no-false-empty).
+    loadedAt: new Map(), heldSince: new Map(),
     // Per-action latency samples (ms) and periodic resource samples for the report's metrics.
     samples: {}, resources: [] };
 }
@@ -49,6 +52,8 @@ export function sample(runtime, name, ms) { if (Number.isFinite(ms)) (runtime.sa
 const pageUrl = (world, slug) => world.golden.pages[slug].page_url;
 
 export function watchPage(runtime, page, label) {
+  // The tab's last main-frame navigation: the start of its converging round (no-false-empty).
+  page.on('framenavigated', frame => { if (frame === page.mainFrame()) runtime.loadedAt?.set(label, Date.now()); });
   page.on('pageerror', error => runtime.messages.push({ type: 'pageerror', text: String(error?.stack ?? error?.message ?? error).slice(0, 2_000), tab: label, step: runtime.step, at: new Date().toISOString() }));
   page.on('console', message => {
     if (message.type() !== 'error') return;
@@ -672,8 +677,11 @@ export async function readTabState(page) {
       recovery: /Excluded: (yes|true)/.test(operation ?? '') ? operation.slice(0, 400) : viewError && !viewError.hidden ? viewError.textContent : null,
       html: document.documentElement.outerHTML.match(/chaos-ui-v\d+/g) ?? [],
       url: location.href,
+      // First-sync history: the template always writes it to #empty[data-state] (see HISTORY_BY_EMPTY_STATE).
+      emptyState: document.getElementById('empty')?.dataset.state ?? null,
+      emptyShown: Boolean(document.getElementById('empty') && !document.getElementById('empty').hidden && document.getElementById('empty').dataset.state === 'empty'),
     };
-  });
+  }).then(state => ({ ...state, history: HISTORY_BY_EMPTY_STATE[state.emptyState] ?? null }));
 }
 
 /** Excluded-or-not facts for operation IDs as this tab's local journal knows them (diagnostic only). */

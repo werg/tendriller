@@ -10,6 +10,8 @@ export const INVARIANTS = Object.freeze({
   'author-matches-submitter': 'The agent query attributes each note to the device that submitted it.',
   'agent-restarts': 'The agent program restarts and reopens every page after any stop (SIGTERM or SIGKILL).',
   'agent-stays-up': 'The agent program never exits unless the harness stops it (faults, restarts and peers coming and going included).',
+  'history-current': 'A tab awaiting admission never reports history `current`; at heal (host reachable, writes quiet) every admitted tab reaches `current` within the deadline.',
+  'no-false-empty': 'A tab never shows the empty state while the page held a live note before its last navigation (it shows why the list is empty instead: joining, syncing, offline).',
   'page-isolation': 'A note submitted to one page never appears in another page.',
   'text-integrity': 'A note row carries exactly the text that was saved (unicode round trip).',
   'applied-never-disappears': 'An operation once seen in the agent query stays in later agent queries.',
@@ -173,3 +175,22 @@ export const INJECTED_FAULTS = Object.freeze({
     return null;
   },
 });
+
+/** The page's first-sync history as the template's `#empty[data-state]` encodes it (always set, hidden or not). */
+export const HISTORY_BY_EMPTY_STATE = Object.freeze({ empty: 'current', joining: 'awaiting-admission', syncing: 'catching-up', unknown: 'unknown' });
+
+/**
+ * no-false-empty: `state` from readTabState, `rows` the tab's live rows, `heldSince` when the
+ * page first had a live note applied (ms, or null), `loadedAt` the tab's last main-frame
+ * navigation. A margin covers the note still travelling to the host.
+ */
+export function checkFalseEmpty({ id, slug, state, rows, heldSince, loadedAt, marginMs = 10_000 }) {
+  if (!state?.emptyShown || rows.length > 0 || heldSince == null || loadedAt == null) return [];
+  if (heldSince + marginMs > loadedAt) return [];
+  return [{ invariant: 'no-false-empty', tab: id, slug, history: state.history, heldSince, loadedAt }];
+}
+
+/** history-current, safety half: a tab still awaiting admission never claims `current`. */
+export function checkHistoryWhilePending({ id, slug, state }) {
+  return state?.history === 'current' ? [{ invariant: 'history-current', tab: id, slug, pending: true, history: state.history }] : [];
+}

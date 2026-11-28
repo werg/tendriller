@@ -63,7 +63,7 @@ export function buildReport({ seed, config, golden, harness, browserVersion, sta
     metrics, budgets,
     host: { requests: requests.reduce((total, item) => total + item.total, 0),
       injected: requests.reduce((total, item) => ({ failed: total.failed + item.injected.failed, truncated: total.truncated + item.injected.truncated }), { failed: 0, truncated: 0 }),
-      perHeal: requests.map(({ total, perMinute, injected, top }) => ({ total, perMinute, injected, top: top.slice(0, 5) })) },
+      perHeal: requests.map(({ total, perMinute, injected, top, faulted = [] }) => ({ total, perMinute, injected, top: top.slice(0, 5), faulted })) },
     resources: outcome.resources ?? [],
     removals: outcome.removals ?? [],
     scenarios: samplesAsScenarios(outcome.samples),

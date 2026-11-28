@@ -160,6 +160,13 @@ and no packet fault is active. Within `--heal-deadline`:
 - `admission-completes`: every approval has completed (heal retries unfinished ones first).
 - `same-snapshot`: every member tab of a page renders the same snapshot digest (after a
   15 s settle).
+- `history-current`: the page's first-sync history (`session.status.history`, which the notes
+  template writes to `#empty[data-state]`) is never `current` on a tab still awaiting
+  admission (checked every step). At heal, with the host reachable and writes quiet, every
+  admitted tab reaches `current` within 30 s.
+- `no-false-empty`: a tab never shows the empty state ("No notes yet") while its page held a
+  live note applied by the agent at least 10 s before the tab's last navigation (checked every
+  step; notes are never deleted in chaos, so one applied note means the page has a live record).
 - `stranger-never-admitted`, `removed-stays-removed`: the host turns a stranger away before
   any application code runs (checked when it opens a link), and the page's member list
   (`page devices`) never contains a stranger's device or a removed device.
