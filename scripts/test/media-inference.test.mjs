@@ -242,13 +242,10 @@ test('recorder MIME parameters cross actual public-session content and signal AP
   const [pageDevice, workerDevice] = await Promise.all([0, 1].map(() => peer.openApplicationDevice({ store: store(), create: true })));
   const created = await peer.createLogGenesis({
     creator: { publicKey: workerDevice.identity.publicKey, reader: true, writer: true, administrator: true, publisher: false },
+    members: [{ publicKey: pageDevice.identity.publicKey, reader: true, writer: true, administrator: false, publisher: false }],
     privateLog: true,
   });
-  const genesis = structuredClone(created.genesis);
-  genesis.initialTopics.$admission.members.push({
-    publicKey: pageDevice.identity.publicKey, reader: true, writer: true, administrator: false, publisher: false,
-  });
-  const genesisBytes = peer.encodeLogGenesis(genesis);
+  const genesisBytes = created.genesisBytes;
   const [pageSession, workerSession] = await Promise.all([pageDevice, workerDevice].map(device => peer.createApplicationSession({
     device,
     definition,

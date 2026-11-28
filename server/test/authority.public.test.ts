@@ -72,9 +72,8 @@ async function buildGenesis(
   });
   const genesis = structuredClone(created.genesis);
   const perms = genesis.initialTopics.$admission as any;
-  if (options.extraMembers?.length) {
-    perms.members = [...perms.members, ...options.extraMembers];
-  }
+  // `$admission.members` is keyed by public key.
+  for (const member of options.extraMembers ?? []) perms.members[member.publicKey as string] = member;
   perms.admission = {
     mode: options.mode ?? 'attested',
     hostKey: options.hostKey ?? hostKey,

@@ -40,7 +40,7 @@ function createInMemoryHost({ hostIdentity, ownerAccount }) {
   let genesis = null;
   let genesisBytes = null;
   let groupPolicy = null;
-  let controlPerms = { members: [], admission: null };
+  let controlPerms = { members: {}, admission: null };
   const publicOps = new Map();
   const publicCas = new Map();
   const pending = new Map();
@@ -61,13 +61,13 @@ function createInMemoryHost({ hostIdentity, ownerAccount }) {
     const kernel = new TopicKernel({ genesis: genesisBytes, cas, blindHostMode: true });
     try {
       await kernel.materialize([...publicOps.values()].map(o => o.kernelInput));
-      controlPerms = kernel.topics.$admission ?? { members: [], admission: null };
+      controlPerms = kernel.topics.$admission ?? { members: {}, admission: null };
     } finally {
       kernel.dispose();
     }
   }
 
-  const isMember = pk => (controlPerms.members ?? []).some(m => m.publicKey === pk);
+  const isMember = pk => Object.hasOwn(controlPerms.members ?? {}, pk);
 
   const metadata = () => ({
     selection: { id: logId },

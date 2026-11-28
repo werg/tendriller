@@ -175,7 +175,7 @@ test('connectHostedMcpGrant adds a revocable identity through the owner, sealed 
   // The hosted identity is an ordinary administrator-signed member, visible on both session and blind host.
   const added = f.session.member(postedConnect.publicKey);
   assert.deepEqual([added.reader, added.writer, added.administrator], [true, true, false]);
-  assert.ok(f.host.state.control.permissions.members.some(m => m.publicKey === postedConnect.publicKey));
+  assert.ok(Object.hasOwn(f.host.state.control.permissions.members, postedConnect.publicKey));
 });
 
 test('syncHostedMcpEnvelopes and enableHostedMcp exchange blind encrypted envelopes across sessions without plaintext', async t => {

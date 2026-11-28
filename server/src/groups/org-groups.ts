@@ -308,7 +308,7 @@ export async function enforceOrgDepartureOnPage(
   const signedDepartures: Signed<OrgDeparturePayload>[] = [];
   if (state) {
     const genesisAdmins = new Set(
-      ((state.genesis.initialTopics.$admission as { members?: Array<{ publicKey: string; administrator?: boolean }> } | undefined)?.members ?? [])
+      Object.values((state.genesis.initialTopics.$admission as { members?: Record<string, { publicKey: string; administrator?: boolean }> } | undefined)?.members ?? {})
         .filter(m => m.administrator)
         .map(m => m.publicKey),
     );

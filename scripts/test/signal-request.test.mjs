@@ -320,13 +320,10 @@ test('generated replies fit the actual public session signed signal encoder', as
     const root = await peer.createSigningIdentity();
     const created = await peer.createLogGenesis({
       creator: { publicKey: root.publicKey, reader: true, writer: true, administrator: true, publisher: false },
+      members: [{ publicKey: device.identity.publicKey, reader: true, writer: true, administrator: false, publisher: false }],
       privateLog: true,
     });
-    const genesis = structuredClone(created.genesis);
-    genesis.initialTopics.$admission.members.push({
-      publicKey: device.identity.publicKey, reader: true, writer: true, administrator: false, publisher: false,
-    });
-    const genesisBytes = peer.encodeLogGenesis(genesis);
+    const genesisBytes = created.genesisBytes;
     session = await peer.createApplicationSession({
       device,
       definition,

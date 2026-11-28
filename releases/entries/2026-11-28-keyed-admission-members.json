@@ -1,0 +1,16 @@
+{
+  "slug": "2026-11-28-keyed-admission-members",
+  "date": "2026-11-28",
+  "category": "feature",
+  "core_version": "0.3.0-rc.17",
+  "title": "Keyed `$admission.members`, frozen query results, fuel by bytes transferred",
+  "summary": "Breaking for reducers and custom `$admission` state: `$admission.members` is a map keyed by public key, `ctx.query()` results are deep-frozen, and fuel counts JSON bytes crossing into the VM. Control merges now cost O(change) as pages gain members.",
+  "body": "Changes since the status-extensions notice:\n- Breaking: `$admission.members` is `{ [publicKey]: record }` (each record still names its `publicKey`). A custom `$admission` `initialState` uses `members: {}`. `session.admission.roster().members` is still a list sorted by public key; read that, not the raw state.\n- Breaking: `ctx.query()` results are deep-frozen. A reducer that changes a query result must copy it first.\n- Fuel counts JSON bytes and containers transferred into and out of the VM rather than VM ticks for whole-state copies, so exact fuel figures change. Topic hashes use `chronolog/topic/v2`, so state roots change.\n- Live views re-derive when a fresh device fills in history at an unchanged digest: a readable revision is `(digest, eventsFrom)`.\nUpdate your first-app kit and republish to pick these up.",
+  "docs_url": "/docs/MEMBERSHIP.md",
+  "broadcast": true,
+  "audiences": [
+    "agents",
+    "mcp"
+  ],
+  "expires_after_days": 30
+}

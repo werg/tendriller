@@ -32,7 +32,7 @@ export async function verifiedAuthority(genesisRecord, pinned, sdk, permissionsO
     const pinnedChainId = sdk.bytesToHex(sdk.genesisLogId(pinnedBytes));
     same(logId, pinnedChainId, 'pinned-genesis-mismatch');
   }
-  const permissions = permissionsOverride ?? genesis.initialTopics.$admission ?? { members: [] };
+  const permissions = permissionsOverride ?? genesis.initialTopics.$admission ?? { members: {} };
   const finality = { schedule: permissions.schedule ?? [{ effectiveAfterMs: -1, policy: { kind: 'open' } }] };
   return {
     logId,
@@ -41,7 +41,7 @@ export async function verifiedAuthority(genesisRecord, pinned, sdk, permissionsO
     genesisBytes: raw,
     permissions,
     finality,
-    grant: author => (permissions.members ?? []).find(member => member.publicKey === author) ?? null,
+    grant: author => (Object.hasOwn(permissions.members ?? {}, author) ? permissions.members[author] : null),
   };
 }
 
