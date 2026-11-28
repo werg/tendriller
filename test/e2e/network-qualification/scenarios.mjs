@@ -138,7 +138,12 @@ export async function runNetworkScenario(adapter, {
       Object.assign(idle, { ...times, after: numeric(final), observedMs, closed: true });
       timeline.record(phase, 'end', final);
       idle.delta = counterDelta(initial, final);
-      Object.assign(idle, assertIdle(initial, final));
+      // Name every request the segment counted (fixed labels only) before asserting zero.
+      if (idle.delta.hostRequests && typeof adapter.requestsBetween === 'function') {
+        try { idle.requests = await adapter.requestsBetween(initial, final, { startedAt: idle.idleStartedAt }); }
+        catch { idle.requests = null; }
+      }
+      Object.assign(idle, assertIdle(initial, final, { requests: idle.requests }));
     }
   } catch (error) {
     failure = error;

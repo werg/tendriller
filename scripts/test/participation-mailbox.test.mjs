@@ -137,3 +137,24 @@ test('while a fetched snapshot waits for its key the mailbox is held, then adopt
   assert.equal(device.envelopes.size, 2, 'the suffix follows the snapshot');
   device.close(); await controller.close();
 });
+
+test('a reloaded device never re-uploads the snapshot of history it booted with', async () => {
+  // A page with 40 operations: before, every boot uploaded a whole snapshot after its first sync,
+  // a request that could land after the page looked converged and idle.
+  const shared = Array.from({ length: 40 }, (_, n) => envelope(n + 1));
+  const host = syncHost(shared);
+  const device = mockSession(shared);
+  const uploads = [];
+  device.session.exportMaterializedSnapshot = async () => new Uint8Array(64);
+  const controller = participate(device.session, peersFor(host, {
+    async uploadSnapshot(bytes) { uploads.push(device.envelopes.size); return { stored: true }; },
+  }));
+  await tick(300);
+  await controller.resume(); await tick(100);
+  assert.deepEqual(uploads, [], 'the booted history is already the host\'s');
+  for (let n = 0; n < 25; n++) device.author(100 + n);
+  await tick(300);
+  await controller.resume(); await tick(100);
+  assert.deepEqual(uploads, [65], 'twenty-five operations this session added earn one upload');
+  device.close(); await controller.close();
+});

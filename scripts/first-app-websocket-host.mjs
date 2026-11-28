@@ -40,6 +40,11 @@ export function createFirstAppRequestActivity() {
     if (path.endsWith('/peers/enrollment')) return 'enrollment';
     if (/\/sync\/(?:control|mailbox)$/.test(path)) return 'host-sync';
     if (path.endsWith('/peers/bootstrap')) return 'peer-bootstrap';
+    if (path.endsWith('/peers/snapshot')) return 'snapshot';
+    if (path.endsWith('/peers/publication')) return 'publication';
+    if (path.endsWith('/_tendril/icon-raster')) return 'icon-raster';
+    if (path.includes('/_tendril/push/')) return 'push';
+    if (path.includes('/_tendril/auth/')) return 'auth';
     if (path.endsWith('/peers/pairing')) return 'peer-pairing';
     if (/^\/api\/agent\/pages\/[^/]+\/?$/.test(path)) return 'access-probe';
     if (path.endsWith('/application')) return 'application-control';
@@ -52,11 +57,19 @@ export function createFirstAppRequestActivity() {
     if (path.startsWith('/api/')) return 'api-control';
     return 'other';
   }
+  // Which surface the request used: agent programs call /api/agent/*, pages their /s/<slug>/ origin
+  // path. Derived from the path alone, never from credentials or headers.
+  function surface(path) {
+    if (path.startsWith('/api/agent/')) return 'agent-api';
+    if (path.startsWith('/s/')) return 'page';
+    return path.startsWith('/api/') ? 'api' : 'other';
+  }
   return {
     record(request) {
+      const path = new URL(request.url).pathname;
       const item = { sequence: ++sequence, receivedAt: Date.now(),
         method: methods.has(request.method) ? request.method : 'OTHER',
-        category: category(new URL(request.url).pathname) };
+        category: category(path), surface: surface(path) };
       if (items.length === 256) items.shift();
       items.push(item);
       return item;
