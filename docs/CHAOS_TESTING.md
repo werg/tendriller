@@ -34,7 +34,9 @@ npm run artifacts:snapshot -- --out /tmp/tendriller-artifacts     # reused while
 npm run test:chaos -- --artifact-root /tmp/tendriller-artifacts --seed 1234
 ```
 
-The seed is always printed, both first and last. Without `--seed`, a random 32-bit seed is drawn.
+The seed is always printed, both first and last. Ctrl-C or SIGTERM closes the world (agent
+program, browsers, host) and removes the work directory before exiting: orphaned actors keep the
+fixture's page identities and would deliver their work into the next run's host. Without `--seed`, a random 32-bit seed is drawn.
 
 | Option | Meaning |
 | --- | --- |
@@ -146,9 +148,10 @@ and no packet fault is active. Within `--heal-deadline`:
   `convergence[].parkedNotes` lists any that still had no tab (normally empty).
 - `not-stuck-connecting` (the violation's `recoversOnReload` reloads each stuck tab once and
   records whether it then recovers, telling "no automatic recovery" apart from "broken
-  across reloads"): every tab shows `Local signing and storage ready · N connected
-  peers` with at least one peer, and a current `local snapshot … · revisable` with no view
-  error.
+  across reloads"): every tab shows `Local signing and storage ready` and a current
+  `local snapshot … · revisable` with no view error, and for each profile and page at least
+  one tab reports a connected peer (one tab per profile leads the network; the others show
+  0 connected peers).
 - `live-update`: every tab with no typed draft shows the latest confirmed publication.
 - `persists-across-reload`: after every tab reloads, all saved notes are still shown.
 - `invite-admits` (checked by `guest.join`): a friend device presenting a valid on-log email

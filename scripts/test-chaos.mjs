@@ -106,6 +106,18 @@ if (config.network) {
 }
 
 const work = await makeWorkDirectory();
+// A run killed with SIGINT/SIGTERM must not leave its agent program, browsers or host running:
+// orphans keep the same page identities and would deliver their work into the next run's host.
+let activeWorld = null, interrupted = false;
+for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => {
+  if (interrupted) return;
+  interrupted = true;
+  console.log(`chaos: ${signal}, closing the world`);
+  const hard = setTimeout(() => process.exit(130), 30_000); hard.unref();
+  void (activeWorld?.close() ?? Promise.resolve()).catch(() => {})
+    .then(() => values.keep ? undefined : rm(work, { recursive: true, force: true }).catch(() => {}))
+    .finally(() => process.exit(130));
+});
 const goldenDirectory = values.fixture ? resolve(values.fixture) : join(work, 'golden');
 let golden;
 if (existsSync(join(goldenDirectory, 'golden.json'))) {
@@ -121,7 +133,7 @@ const harness = harnessIdentity(repository);
 /** One complete run from a fresh copy of the golden fixture. */
 async function runOnce({ label, replay, injectFault, saveEvidence }) {
   const started = Date.now();
-  const world = await openWorld({ golden, goldenDirectory, directory: join(work, label), transport: config.transport,
+  const world = activeWorld = await openWorld({ golden, goldenDirectory, directory: join(work, label), transport: config.transport,
     trace: !values['no-trace'], headless: !values.headed, rateLimit: config.rateLimit ?? null });
   world.faults = faults;
   let outcome, browserVersion = null;
@@ -162,6 +174,7 @@ async function runOnce({ label, replay, injectFault, saveEvidence }) {
     }
   } finally {
     await world.close();
+    if (activeWorld === world) activeWorld = null;
     if (saveEvidence && outcome?.violations.length) {
       await mkdir(evidenceDirectory, { recursive: true });
       await cp(world.logs, join(evidenceDirectory, 'agent-logs'), { recursive: true }).catch(() => {});

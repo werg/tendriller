@@ -16,6 +16,10 @@ export const CONNECTED = /^Local signing(?: and |\/)storage ready · [1-9]\d* (?
 const SNAPSHOT_CURRENT = /local snapshot [0-9a-f]{12} (?:· revisable|\(revisable\))/;
 /** Heal liveness: local author+storage ready, at least one connected peer, and a current rendered snapshot. */
 export const isConnectedAndReady = view => !view.error && CONNECTED.test(view.peer ?? '') && SNAPSHOT_CURRENT.test(view.data ?? '') && !view.viewError;
+/** Ready without the peer requirement: local signing and storage, and a current rendered snapshot. */
+export const isLocallyReady = view => !view.error && AUTHOR_READY.test(view.peer ?? '') && SNAPSHOT_CURRENT.test(view.data ?? '') && !view.viewError;
+/** At least one connected peer (only the profile's network leader tab participates). */
+export const hasConnectedPeers = view => !view?.error && CONNECTED.test(view?.peer ?? '');
 const isSqlWorld = world => world?.golden?.profile === 'sql';
 
 export async function poll(read, done, { timeoutMs, intervalMs = 250 }) {
@@ -309,7 +313,8 @@ export const EXECUTORS = {
       url = link.url;
     }
     if (params.via === 'invite') invite = await withAdminTab(world, runtime, params.admin, params.slug, page => createInvite(page, ACCOUNTS.friend.email));
-    else if (params.account === 'friend') runtime.entryUrl.set(id, url);
+    // Until it is admitted, an invited device re-enters through its invite link (never the owner's).
+    if (params.account === 'friend') runtime.entryUrl.set(id, invite ?? url);
     const context = await launchProfile(world, params.profile, { account: params.account });
     runtime.profiles.set(params.profile, { context, tabs: new Map() });
     const page = await newTab(runtime, params.profile, params.tab);
