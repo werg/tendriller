@@ -341,15 +341,41 @@ test('removal is confirmed for a local wipe only from the verified log after two
   } finally { await w.close(); }
 });
 
-test('a member whose host push was dropped still admits a waiting attested device within its fallback interval', async () => {
+test('a member whose host push was dropped still admits a waiting device, because the waiting device nudges the host', async () => {
   const w = await world();
   try {
-    // Members never poll in full; nothing calls notify(), as if every push were lost.
-    const admin = await w.participant({ principal: owner, admissionOptions: { memberIntervalMs: 0, memberAdmissionsIntervalMs: 300 } });
+    // The member never polls; it hears only host pushes. The newcomer's first push is lost.
+    const admin = await w.participant({ principal: owner, admissionOptions: { memberIntervalMs: 0 } });
     await until(() => admin.admission.state.phase === 'admitted', 'creator admitted');
     await admin.admission.refresh();
-    const newcomer = await w.participant({ principal: owner });
-    await until(() => newcomer.admission.state.phase === 'admitted', 'newcomer admitted by the fallback re-read', 5_000);
+    let dropping = true, delivered = 0;
+    const stop = w.host.onNotify(() => { if (dropping) return; delivered++; admin.admission.notify({ type: 'changed' }); });
+    const newcomer = await w.participant({ principal: owner, admissionOptions: { nudgeIntervalMs: 200 } });
+    await until(() => w.host.state.pending.size === 1, 'newcomer attested');
+    dropping = false;
+    await until(() => newcomer.admission.state.phase === 'admitted', 'newcomer admitted after its nudge re-notified the member', 5_000);
+    assert.ok(delivered >= 1, 'the admission came from a fresh host push, not from member polling');
+    stop();
+  } finally { await w.close(); }
+});
+
+test('an admitted, idle member makes no periodic host requests', async () => {
+  const w = await world();
+  try {
+    let requests = 0;
+    const counting = peers => Object.freeze(Object.fromEntries(Object.entries(peers).map(([key, value]) => [key,
+      key === 'syncEndpoint' ? Object.freeze({ ...value, fetch: (...args) => { requests++; return value.fetch(...args); } })
+        : typeof value === 'function' ? (...args) => { requests++; return value(...args); } : value])));
+    const admin = await w.participant({ principal: owner, wrapPeers: counting, admissionOptions: { memberIntervalMs: 0, nudgeIntervalMs: 50 } });
+    await until(() => admin.admission.state.phase === 'admitted', 'admitted');
+    await admin.admission.refresh();
+    await new Promise(resolve => setTimeout(resolve, 300));
+    const before = requests;
+    await new Promise(resolve => setTimeout(resolve, 1_500));
+    assert.equal(requests - before, 0, 'idle members cost the host nothing');
+    // A discovery reconnect re-reads at once (pushes may have been missed while it was down).
+    admin.admission.notify({ type: 'ready' });
+    await until(() => requests > before, 'reconnect refresh');
   } finally { await w.close(); }
 });
 

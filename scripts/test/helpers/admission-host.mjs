@@ -99,7 +99,9 @@ export async function createAdmissionHost({
     admissionAccounts,
   });
 
-  const notify = () => { state.notified++; };
+  // Like the host's discovery watchers: every change (a pending attestation included) is pushed.
+  const notifyListeners = new Set();
+  const notify = () => { state.notified++; for (const listener of [...notifyListeners]) { try { listener(); } catch {} } };
   let tail = Promise.resolve();
   const serial = work => { const task = tail.then(work); tail = task.catch(() => {}); return task; };
 
@@ -277,5 +279,7 @@ export async function createAdmissionHost({
     },
     forge: attest,
     emailDigest,
+    /** Observe host pushes (discovery `changed` notifications). */
+    onNotify(listener) { notifyListeners.add(listener); return () => notifyListeners.delete(listener); },
   });
 }
