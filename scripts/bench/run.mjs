@@ -16,13 +16,15 @@ import { aggregateRoutes, flattenPerf, medianRun, summarize, summarizeRuns, tabl
 
 const root = resolve(import.meta.dirname, '../..');
 const execute = promisify(execFile);
-const ALL = ['cold', 'warm', 'converge', 'fresh-large', 'agent'];
+const ALL = ['cold', 'warm', 'converge', 'fresh-large', 'agent', 'cold-agent'];
 const USAGE = `Usage: npm run bench -- [options]
   --runs N            repetitions per load scenario (default 5)
   --ops N             operations for convergence scenarios (default 10)
   --scenarios LIST    comma list of ${ALL.join(',')} (default all)
   --items N           existing notes on the large page (default 200)
   --small-items N     existing notes on the small page (default 10)
+  --shape email       small page shaped like a mail dashboard: every other note a 5-16 KB body
+                      (use with --small-items 80)
   --throttle          4x CPU (CDP, page main thread) + 150 ms RTT injected at the host
   --cpu N             CPU slowdown factor (overrides --throttle's 4)
   --latency MS        injected RTT in ms (overrides --throttle's 150)
@@ -36,7 +38,7 @@ const USAGE = `Usage: npm run bench -- [options]
   --keep              keep the temporary world directory`;
 const { values } = parseArgs({ options: {
   runs: { type: 'string', default: '5' }, ops: { type: 'string', default: '10' }, scenarios: { type: 'string', default: ALL.join(',') },
-  items: { type: 'string', default: '200' }, 'small-items': { type: 'string', default: '10' },
+  items: { type: 'string', default: '200' }, 'small-items': { type: 'string', default: '10' }, shape: { type: 'string', default: 'plain' },
   throttle: { type: 'boolean' }, cpu: { type: 'string' }, latency: { type: 'string' },
   port: { type: 'string', default: '8795' }, root: { type: 'string' }, out: { type: 'string' }, headed: { type: 'boolean' }, keep: { type: 'boolean' }, 'cpu-profile': { type: 'boolean' },
   help: { type: 'boolean' },
@@ -46,6 +48,8 @@ const int = (name, min = 1) => { const value = Number(values[name]); if (!Number
 const runs = int('runs'), ops = int('ops'), items = int('items'), smallItems = int('small-items'), port = int('port', 1024);
 const scenarios = values.scenarios.split(',').map(value => value.trim()).filter(Boolean);
 for (const scenario of scenarios) if (!ALL.includes(scenario)) throw Error(`Unknown scenario ${scenario}. ${USAGE}`);
+const shape = values.shape;
+if (!['plain', 'email'].includes(shape)) throw Error(`Unknown --shape ${shape}. ${USAGE}`);
 const throttle = { cpu: values.cpu ? Number(values.cpu) : values.throttle ? 4 : 1, latencyMs: values.latency ? Number(values.latency) : values.throttle ? 150 : 0 };
 const stamp = new Date().toISOString().replace(/[:.]/g, '-');
 const outPath = resolve(values.out ?? join(root, 'test-results/bench', `${stamp}${throttle.cpu > 1 || throttle.latencyMs ? '-throttled' : ''}.json`));
@@ -62,7 +66,7 @@ const build = await buildIdentity(measured);
 const git = async args => (await execute('git', args, { cwd: measured })).stdout.trim();
 const result = {
   format: 'tendriller-bench-v1', startedAt: new Date().toISOString(),
-  options: { runs, ops, items, smallItems, scenarios, throttle, port },
+  options: { runs, ops, items, smallItems, shape, scenarios, throttle, port },
   environment: { measuredRoot: measured, cpus: cpus().length, loadAverageAtStart: loadavg().map(v => Math.round(v * 10) / 10), node: process.version, platform: `${process.platform}-${process.arch}`, gitHead: await git(['rev-parse', 'HEAD']),
     gitDirtyFiles: (await git(['status', '--porcelain'])).split('\n').filter(Boolean).length, build },
   setup: {}, scenarios: {}, server: {},
@@ -71,6 +75,8 @@ log(`bench: engine ${build.engineSha256.slice(0, 12)} built ${build.engineArchiv
 
 const directory = await mkdtemp(join(tmpdir(), 'tbn-'));
 let world, browser, agent;
+// Every agent-program stdout line with its arrival time (wall clock), for timing what it reports.
+const agentLines = [];
 const profiles = [];
 try {
   const setupStarted = Date.now();
@@ -97,19 +103,30 @@ try {
     await tab.waitForFunction(() => window.__bench?.marks.canAuthor !== undefined, null, { timeout: 120_000 });
     const created = Date.now() - started;
     const seedStarted = Date.now();
-    await tab.evaluate(async count => {
+    // `--shape email` (small page): like a mail dashboard's cached threads, every other note is a
+    // 5-16 KB body; raw submits bypass the 2,000-character putNote command bound (the reducer has none).
+    const large = shape === 'email' && slug === 'small';
+    await tab.evaluate(async ({ count, large }) => {
       // Bounded batches: the session worker limits concurrent pending requests.
       const backend = window.tendril.application.backend;
+      const body = offset => {
+        if (!large || offset % 2) return `seed note ${offset}`;
+        const size = 5_120 + ((offset * 2_654_435_761) >>> 0) % (11 * 1_024);
+        const words = 'thread reply invoice meeting schedule attachment forward regards quarterly update'.split(' ');
+        let text = `seed thread ${offset}: `;
+        for (let i = 0; text.length < size; i++) text += words[(offset + i * 7) % words.length] + (i % 13 ? ' ' : '.\n');
+        return text.slice(0, size);
+      };
       for (let index = 0; index < count; index += 16) {
         const pending = [];
         for (let offset = index; offset < Math.min(count, index + 16); offset++)
           pending.push(await backend.submit({ operationId: crypto.randomUUID(),
-            updates: [{ topic: 'notes', input: { action: 'putNote', noteId: crypto.randomUUID(), text: `seed note ${offset}` } }] }));
+            updates: [{ topic: 'notes', input: { action: 'putNote', noteId: crypto.randomUUID(), text: body(offset) } }] }));
         await Promise.all(pending.map(operation => operation.materialized()));
       }
-    }, count);
+    }, { count, large });
     await tab.waitForFunction(count => document.querySelectorAll('#notes li').length >= count, count, { timeout: 120_000 });
-    result.setup[slug] = { items: count, firstBrowserCreateMs: created, seedMs: Date.now() - seedStarted, seedMsPerOp: Math.round((Date.now() - seedStarted) / count * 10) / 10 };
+    result.setup[slug] = { items: count, shape: large ? 'email' : 'plain', firstBrowserCreateMs: created, seedMs: Date.now() - seedStarted, seedMsPerOp: Math.round((Date.now() - seedStarted) / count * 10) / 10 };
     log(`bench: ${slug} page has ${count} notes (create ${created} ms, seed ${result.setup[slug].seedMs} ms)`);
   }
   result.server.setup = aggregateRoutes(await hostLog.since(0));
@@ -130,6 +147,22 @@ try {
     }
     await checkpoint();
   };
+  /** Start the agent program once (admitted by the online owner browser); every stdout line is timestamped. */
+  let agentStart = null;
+  const startAgent = () => agentStart ??= (async () => {
+    log('bench: start agent program (admitted by the online owner browser)');
+    const events = [], started = Date.now();
+    agent = startAgentProgram({ cwd: world.app, preload: world.preload, cli: world.cli, events,
+      onLine: line => { try { agentLines.push({ at: Date.now(), value: JSON.parse(line) }); } catch {} } });
+    await agent.waitFor(value => value.hub === 'connected', 'hub connection', 120_000);
+    const hubMs = Date.now() - started;
+    const small = world.pages.small.id;
+    await agent.waitFor(value => value.page === small && value.canAuthor === true, 'small page admitted', 120_000).catch(error => {
+      // Keep the agent program's own status reports with the failure.
+      throw Error(`${String(error?.message ?? error).split('\n')[0]}; key diagnoses: ${JSON.stringify(events.filter(event => event.keyDiagnosis))}; last agent events: ${JSON.stringify(events.slice(-12))}`.slice(0, 6000));
+    });
+    return { hubMs, admittedMs: Date.now() - started };
+  })();
   const loadScenario = (name, loads) => {
     const summary = summarizeRuns(loads.map(load => load.metrics));
     const phases = summarizeRuns(loads.map(load => flattenPerf(load.perf)));
@@ -234,17 +267,7 @@ try {
 
   if (scenarios.includes('agent')) await runScenario('agent', async () => {
     if (!warm) throw Error('warm profile unavailable');
-    log('bench: start agent program (admitted by the online owner browser)');
-    const events = [], started = Date.now();
-    agent = startAgentProgram({ cwd: world.app, preload: world.preload, cli: world.cli, events });
-    await agent.waitFor(value => value.hub === 'connected', 'hub connection', 120_000);
-    const hubMs = Date.now() - started;
-    const small = world.pages.small.id;
-    await agent.waitFor(value => value.page === small && value.canAuthor === true, 'small page admitted', 120_000).catch(error => {
-      // Keep the agent program's own status reports with the failure.
-      throw Error(`${String(error?.message ?? error).split('\n')[0]}; key diagnoses: ${JSON.stringify(events.filter(event => event.keyDiagnosis))}; last agent events: ${JSON.stringify(events.slice(-12))}`.slice(0, 6000));
-    });
-    const admittedMs = Date.now() - started;
+    const { hubMs, admittedMs } = await startAgent();
     const cli = async args => {
       const begun = Date.now();
       const { stdout } = await execute(process.execPath, ['--import', world.preload, world.cli, ...args], { cwd: world.app, timeout: 120_000, maxBuffer: 16 * 1024 * 1024 });
@@ -271,6 +294,40 @@ try {
       summary: { cliMs: summarize(samples.map(s => s.cliMs)), remoteMs: summarize(samples.map(s => s.remoteMs)), afterCliMs: summarize(samples.map(s => s.afterCliMs)) },
       hostRoutes: aggregateRoutes(await hostLog.since(seq)) };
     log(`bench: agent -> browser median ${result.scenarios.agent.summary.remoteMs.median} ms (CLI ${result.scenarios.agent.summary.cliMs.median} ms)`);
+  });
+
+  // A brand-new owner device whose only online member is the agent program: the owner
+  // browser is closed, so the agent must notice the attested device, admit it and seal the
+  // page key. Runs last (it closes the owner browser the other scenarios rely on).
+  if (scenarios.includes('cold-agent')) await runScenario('cold-agent', async () => {
+    await startAgent();
+    // Let the agent settle (snapshot upload, sync) before the owner goes away.
+    await sleep(3_000);
+    for (const tab of Object.values(ownerTabs)) await tab.close().catch(() => {});
+    await owner.context.close().catch(() => {});
+    log('bench: owner browser closed; the agent program is the only other member online');
+    const loads = [];
+    for (let index = 0; index < runs; index++) {
+      const { fresh, page, load } = await coldLoad('small', smallItems, `cold-agent-${index}`);
+      const key = await page.locator('#public-key').inputValue({ timeout: 5_000 }).catch(() => '');
+      const at = wall => Math.round(wall - load.timeOrigin);
+      const admitted = agentLines.find(line => line.value?.admission === 'new-device' && line.value.publicKey === key);
+      const attest = load.hostItems.find(item => /peers\/enrollment/.test(item.route) && !/service \/api\/agent/.test(item.route));
+      const snapshot = load.hostItems.filter(item => /snapshot/.test(item.route) && !/service \/api\/agent/.test(item.route));
+      Object.assign(load.metrics, {
+        agentReportsAdmitted: admitted ? at(admitted.at) : null,
+        browserAttestRequest: attest ? at(attest.t) : null,
+        snapshotFetchStatus: snapshot.find(item => item.method === 'GET')?.status ?? null,
+      });
+      // What the agent did between the device's attestation and its admission: requests it
+      // sent right after a notification, or on a timer.
+      load.agentActivity = load.hostItems.filter(item => /service \/api\/agent/.test(item.route)).map(item => ({ t: at(item.t), route: item.route.replace(/^service \/api\/agent\/pages\/:id\//, ''), ws: item.ws || undefined }));
+      load.agentLines = agentLines.filter(line => line.at >= load.timeOrigin && line.at <= load.timeOrigin + (load.metrics.dataRendered ?? 120_000) + 1_000)
+        .map(line => ({ t: at(line.at), ...line.value }));
+      loads.push(load);
+      await fresh.context.close().catch(() => {});
+    }
+    loadScenario('cold-agent', loads);
   });
 
   result.server.scenarios = aggregateRoutes(await hostLog.since(scenarioSeq));
