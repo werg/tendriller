@@ -163,6 +163,14 @@ export default {
         if (typeof action === 'string' && /^[a-z_-]{1,40}$/i.test(action)) item.route += ' ' + action;
       } catch {}
     }
+    // Invitations: which peer is invited by whom (prefixes), to attribute failed invitations.
+    if (request.method === 'POST' && url.pathname.endsWith('/peers/invite')) {
+      try {
+        const body = JSON.parse(await request.clone().text());
+        if (typeof body?.peerId === 'string') item.target = body.peerId.slice(0, 12);
+        if (typeof body?.requesterPeerId === 'string') item.peer = body.requesterPeerId.slice(0, 12);
+      } catch {}
+    }
     if (benchLog.length === BENCH_MAX) benchLog.shift();
     benchLog.push(item);
     if (url.pathname.startsWith('/__first_app')) return innerWorker.fetch(request, env, ctx);
