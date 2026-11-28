@@ -13,6 +13,7 @@ import { authorityRecord, authorityRecordBytes } from '../contract/authority.mjs
 import { createHostRevisionTracker } from '../contract/discovery-watch.mjs';
 import { mark, markOnce, span } from './timeline.mjs';
 import { synchronizeHost, syncRevisions } from './host-sync.mjs';
+export { deriveHistory, HISTORY_STATES, roundConverged, trackHistory } from './history.mjs';
 
 const GENESIS = applicationId => `tendriller/admission/genesis/${applicationId}`;
 const INVITE = applicationId => `tendriller/admission/invite/${applicationId}`;
@@ -104,6 +105,24 @@ export function signalPolicyPreset(signals) {
   return stored === null ? null : SIGNAL_POLICIES.find(name => signalRules(name).map(ruleKey).join('\n') === stored) ?? null;
 }
 
+// ---- snapshot trust ------------------------------------------------------------------------
+// `$admission.snapshotTrust`: whose snapshot bundles a replica adopts without replaying the ops
+// they cover. `verify` (Chronolog's default) adopts provisionally and verifies by background
+// replay; `administrators` trusts a bundle an administrator sealed (fast cold start, but it
+// trusts administrators not to forge state, including content attributed to others); `none`
+// never adopts another device's bundle.
+export const SNAPSHOT_TRUST_MODES = Object.freeze(['verify', 'administrators', 'none']);
+
+function snapshotTrustMode(value) {
+  if (!SNAPSHOT_TRUST_MODES.includes(value)) throw failure('SNAPSHOT_TRUST_INVALID', `Choose a snapshot trust mode: ${SNAPSHOT_TRUST_MODES.join(', ')}.`);
+  return value;
+}
+
+/** The log's snapshot trust mode as `$admission` holds it (`verify` when unset). */
+export function snapshotTrustOf(admission) {
+  return SNAPSHOT_TRUST_MODES.includes(admission?.snapshotTrust) ? admission.snapshotTrust : 'verify';
+}
+
 // ---- email digests -------------------------------------------------------------------------
 // Public `$admission` never holds a plaintext email. The host attests owner accounts with a
 // salted digest only it can compute (`email:h1:<hex>` in `accounts`, `h1:<hex>` in the
@@ -176,25 +195,28 @@ function buildAuthorityTopic(authority, identity, wrapKey, pqWrapKey) {
  * `admission: null`, or a custom `topics.$admission` reducer to opt out of host-attested
  * admission completely. `signalPolicy` (`writers` by default, `readers` or `open`) sets who may
  * publish presence/live signals; the genesis also pins `agentGrant` so any member can admit an
- * attested owner agent.
+ * attested owner agent. `snapshotTrust` (`verify` by default, `administrators` or `none`) sets
+ * whose snapshot bundles a new device adopts without replaying history (`SNAPSHOT_TRUST_MODES`).
  */
 export async function createPageGenesis({
   identity, wrapKey, pqWrapKey, hostKey, accounts = [], mode = 'attested', ownerGrant = DEFAULT_OWNER_GRANT,
-  subject = 'device', authority = undefined, admission = undefined, privateLog = undefined, signalPolicy = 'writers',
+  subject = 'device', authority = undefined, admission = undefined, privateLog = undefined, signalPolicy = 'writers', snapshotTrust = undefined,
   imports, privateImports, packages, bundle, enableMounts, builders, topics, admissionSchedule, seals, keysPolicy, frozenReducers, salt,
 }) {
   if (!HEX.test(identity?.publicKey ?? '') || !HEX.test(wrapKey ?? '')) {
     throw failure('GENESIS_INPUT_INVALID');
   }
+  const trust = snapshotTrust === undefined ? undefined : snapshotTrustMode(snapshotTrust);
   const builtAuthority = buildAuthorityTopic(authority, identity, wrapKey, pqWrapKey);
   // A Tendriller-managed signal preset applies to attested and open pages; multisig pages and
   // custom `$admission` reducers keep their own signal rules.
   const callerAdmission = Boolean(topics && Object.hasOwn(topics, '$admission'));
   const signals = authority?.mode === 'multisig' || callerAdmission ? undefined : { rules: signalRules(signalPolicy) };
+  const authorityState = builtAuthority?.topic.initialState
+    ? { ...builtAuthority.topic.initialState, ...(signals ? { signals } : {}), ...(trust ? { snapshotTrust: trust } : {}) }
+    : undefined;
   const resolvedTopics = builtAuthority && !callerAdmission
-    ? { ...(topics ?? {}), $admission: signals && builtAuthority.topic.initialState
-      ? { ...builtAuthority.topic, initialState: { ...builtAuthority.topic.initialState, signals } }
-      : builtAuthority.topic }
+    ? { ...(topics ?? {}), $admission: authorityState ? { ...builtAuthority.topic, initialState: authorityState } : builtAuthority.topic }
     : topics;
   const resolvedPrivateLog = privateLog ?? builtAuthority?.privateLogDefault ?? true;
   const customPerms = Boolean(resolvedTopics && Object.hasOwn(resolvedTopics, '$admission'));
@@ -219,6 +241,7 @@ export async function createPageGenesis({
       ? { admission: { hostKey, mode, accounts: [...accounts], grant, agentGrant: { ...DEFAULT_AGENT_GRANT }, invites: [] } }
       : {}),
     ...(signals === undefined || builtAuthority ? {} : { signalPolicy: signals }),
+    ...(trust === undefined || builtAuthority ? {} : { snapshotTrust: trust }),
     ...(imports === undefined ? {} : { imports }),
     ...(privateImports === undefined ? {} : { privateImports }),
     ...(packages === undefined ? {} : { packages }),
@@ -251,7 +274,7 @@ export async function createPageGenesis({
 export async function openPageGenesis({
   store, identity, wrapKey, pqWrapKey, peers, applicationId, create = true, subject = 'device', ownerGrant, authority,
   imports, privateImports, packages, bundle, enableMounts, builders, topics, privateLog, admissionSchedule, seals, keysPolicy,
-  signalPolicy, frozenReducers, salt, signal,
+  signalPolicy, snapshotTrust, frozenReducers, salt, signal,
 }) {
   if (typeof applicationId !== 'string' || applicationId.length === 0) {
     throw failure('GENESIS_INPUT_INVALID', 'openPageGenesis requires the page applicationId.');
@@ -353,6 +376,7 @@ export async function openPageGenesis({
       seals,
       keysPolicy,
       ...(signalPolicy === undefined ? {} : { signalPolicy }),
+      ...(snapshotTrust === undefined ? {} : { snapshotTrust }),
       frozenReducers,
       salt,
     });
@@ -584,6 +608,7 @@ export function createAdmission(session, {
       ownerGrant: Object.freeze({ ...(admission.grant ?? DEFAULT_OWNER_GRANT) }),
       agentGrant: Object.freeze(onLogGrant(admission.agentGrant, KERNEL_AGENT_DEFAULT)),
       signalPolicy: signalPolicyPreset(session.topic?.('$admission')?.signals),
+      snapshotTrust: snapshotTrustOf(session.topic?.('$admission')),
       epoch,
       administrator: isAdmin,
       canAdmit: isAdmin && hasKey,
@@ -608,6 +633,28 @@ export function createAdmission(session, {
     notices = [...notices, entry].slice(-20);
     onEvent(entry);
   };
+  // A snapshot bundle a replay (or an audit) disproved: one notice per bundle, with a stable id
+  // so a dismissed notice stays dismissed across reloads. The session already discarded it.
+  const rejectedSnapshots = new Set();
+  function observeSnapshotRejections(status) {
+    let added = false;
+    for (const rejection of status?.snapshotRejections ?? []) {
+      const key = `${rejection.sealer}:${rejection.frontier?.stateRoot}:${rejection.frontier?.historyDigest}`;
+      if (rejectedSnapshots.has(key)) continue;
+      rejectedSnapshots.add(key);
+      const sealer = String(rejection.sealer ?? '');
+      // The devices view's label for the member (`snapshot()` fills in defaults), if it is one.
+      const label = (state?.members ?? []).find(m => m.publicKey === sealer)?.label ?? null;
+      notice({
+        id: `snapshot-${sealer.slice(0, 16)}-${String(rejection.frontier?.stateRoot ?? '').slice(0, 16)}`,
+        kind: 'snapshot-rejected', publicKey: sealer, label, reason: rejection.reason, trusted: rejection.trusted === true,
+        frontier: { opCount: rejection.frontier?.opCount ?? null, stateRoot: rejection.frontier?.stateRoot ?? null },
+      });
+      mark('admission:snapshot-rejected', { trusted: rejection.trusted === true });
+      added = true;
+    }
+    return added;
+  }
 
   async function loadInvite() {
     if (inviteLoaded) return;
@@ -1186,6 +1233,24 @@ export function createAdmission(session, {
         return { signalPolicy: name };
       });
     },
+    async 'admission.snapshotTrust'(mode) {
+      if (mode === undefined || mode === null) return { snapshotTrust: snapshotTrustOf(session.topic?.('$admission')) };
+      const next = snapshotTrustMode(mode);
+      return administer(async () => {
+        await session.submit({ visibility: 'public', awaitMaterialized: true, updates: [{ topic: '$admission', input: { action: 'setSnapshotTrust', mode: next } }] });
+        return { snapshotTrust: snapshotTrustOf(session.topic?.('$admission')) };
+      });
+    },
+    // Replay the ops a bundle trusted without replay covers (`administrators` mode) and compare.
+    // A forged bundle is discarded and reported like a failed verification (a notice here).
+    async 'admission.auditSnapshot'() {
+      if (typeof session.auditSnapshot !== 'function') throw failure('SNAPSHOT_AUDIT_UNAVAILABLE');
+      const trusted = session.snapshotTrusted === true;
+      const result = await session.auditSnapshot();
+      observeSnapshotRejections(session.status);
+      emit();
+      return { result, trusted };
+    },
     async 'admission.blockAuthor'(publicKey, reason) {
       if (!HEX.test(publicKey ?? '')) throw failure('MEMBER_KEY_INVALID');
       return administer(async () => {
@@ -1255,6 +1320,7 @@ export function createAdmission(session, {
   };
 
   const stopChanges = session.onChange(() => { observeMembership(); emit(); });
+  const stopStatus = session.onStatus?.(status => { if (observeSnapshotRejections(status)) emit(); }) ?? (() => {});
   // If openPageGenesis already fetched fresh control state in its bootstrap RTT, record its
   // revision so the initial admission pass avoids a redundant second control synchronization.
   if (typeof initialControlRevision === 'string' && initialControlRevision.length > 0) {
@@ -1273,6 +1339,6 @@ export function createAdmission(session, {
       subscribe(listener) { const wrapped = value => listener({ topic: 'admission', state: value }); listeners.add(wrapped); return () => listeners.delete(wrapped); },
     }),
     call: (name, ...args) => actions[name] ? actions[name](...args) : Promise.reject(failure('EXTENSION_UNKNOWN')),
-    close() { if (closed) return; closed = true; clearTimeout(timer); stopChanges(); stopFactsWatch(); lifetime.abort(failure('ADMISSION_CLOSED')); listeners.clear(); },
+    close() { if (closed) return; closed = true; clearTimeout(timer); stopChanges(); stopStatus(); stopFactsWatch(); lifetime.abort(failure('ADMISSION_CLOSED')); listeners.clear(); },
   });
 }

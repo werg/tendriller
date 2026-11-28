@@ -31,6 +31,18 @@ The attested policy `$admission.admission` is written whole once, at genesis. Af
 
 Signal rules (`$admission.signals.rules`, set at genesis or with `setSignalPolicy`) are `{topicPattern, effect: 'allow'|'deny', authors, maxTtlMs?, allowRelay?}`. `topicPattern` is an exact topic, `'*'` or a trailing-`*` prefix. An `authors` entry is `'*'`, a 64-hex key, a capability (`reader`, `writer`, `administrator`, `publisher`, `member`, `guardian`, `agent`, `scope:<name>`) or an array of capabilities that must all hold; `agent` holds for members whose `subject` is `agent`. Among the rules whose authors match the signer, the first whose topic matches decides, and an unmatched signal is denied. Tendriller's presets are fixed role rules; see [Security scenarios](SECURITY_SCENARIOS.md#signal-policy).
 
+## Snapshot trust (`$admission.snapshotTrust`)
+
+`$admission.snapshotTrust` (`verify` | `administrators` | `none`, `verify` when unset) decides whose snapshot bundles a replica adopts without replaying the ops they cover. Set it at genesis (`createLogGenesis({ snapshotTrust })`, Tendriller `openPageGenesis({ snapshotTrust })` or `npm run init -- <slug> --snapshot-trust`) and change it later with the administrator action `{ action: 'setSnapshotTrust', mode }`, a single register where the last writer in canonical order wins. Read it with `query('$admission', { kind: 'snapshotTrust' })`.
+
+- `verify`: a peer's bundle is adopted provisionally (`session.snapshotProvisional`), reads are served at once, and a background replay verifies it.
+- `administrators`: a bundle sealed by a member who was an administrator at its frontier is used without replay (`session.snapshotTrusted` is true). `session.auditSnapshot()` replays the covered ops on a separate kernel and returns `confirmed`, `rejected`, `incomplete` or `none`. An administrator can forge state, including content attributed to others, until an audit catches it.
+- `none`: another device's bundle is never adopted.
+
+A bundle a replay or audit disproves is discarded, the state is re-derived from signed ops, and it is never adopted again. The session reports it in `session.snapshotRejections` and `status.snapshotRejections` (latest 8: `{ kind: 'snapshot_rejected', sealer, frontier, reason: 'replay_mismatch', trusted }`).
+
+In Tendriller the page owner's admission extension exposes `admission.snapshotTrust` (no value returns the mode; a value sets it, administrators only) and `admission.auditSnapshot` (returns `{ result, trusted }`); `tendril page snapshot-trust <slug> [mode]` calls the first. The admission state carries `snapshotTrust`, and each rejection becomes one `snapshot-rejected` notice (`publicKey` = the sealer, `label`, `trusted`, `frontier`, a stable id) that Devices and access shows as "A snapshot from <member> did not match the page's history and was discarded." See [security scenarios](SECURITY_SCENARIOS.md#snapshot-trust).
+
 ## Key groups (`chronolog/groups`)
 
 Every distributed key is a key group:

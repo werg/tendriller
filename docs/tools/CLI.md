@@ -90,6 +90,7 @@ tendril page agent-grant notes admin|writer|reader   # rights your attested agen
 tendril page invite notes --email friend@example.com | --open | --public [--max N] [--expires DAYS] [--role reader|writer|admin]
 tendril page revoke-invite notes INVITE_ID
 tendril page signals notes [writers|readers|open]   # who may publish presence/live signals
+tendril page snapshot-trust notes [verify|administrators|none]   # whose snapshots a new device adopts without replay
 tendril page group notes [--add github-team:acme/eng --role writer] [--remove RULE_ID]
 tendril connection providers [--server https://YOUR_HOST]
 tendril connection connect github --tier agent-held|host-brokered [--custody personal|page] [--scopes s1,s2] [--page notes]
@@ -113,7 +114,7 @@ by the agent program once `.tendriller/pages/<page-id>/initialized.json` exists;
 
 The admission commands attach to the page owner inside the running agent program
 and call its admission actions with the agent's own signer; the host never signs
-membership. `page devices` returns `{phase, mode, ownerGrant, agentGrant, signalPolicy, administrator, members,
+membership. `page devices` returns `{phase, mode, ownerGrant, agentGrant, signalPolicy, snapshotTrust, administrator, members,
 pending, invites}`. Only a page administrator can approve, remove, invite or change
 the mode; the error names this device's role. The page creator is an administrator
 (the agent that ran `init`). Any other agent granted to the page is admitted by any
@@ -141,8 +142,13 @@ Each of `mode`, `owner-grant`, `agent-grant`, `invite` and `revoke-invite` signs
 item-level `$admission` action, so changes made on different devices merge field by
 field. `signals` sets who may publish presence and live frames: `writers` (the default),
 `readers` or `open`. In every preset the page's rules accept `agent/*` signals only from
-agent members (viewers may still send `agent/presence/ping` and `agent/rpc/req`); every peer enforces this. All but
-`devices` and `signals` without a value need an administrator: the creator agent is
+agent members (viewers may still send `agent/presence/ping` and `agent/rpc/req`); every peer enforces this.
+`snapshot-trust` sets whose snapshot bundles a new device adopts without replaying history:
+`verify` (the default: adopt, serve reads, verify by background replay), `administrators`
+(trust bundles an administrator sealed: a fast cold start that trusts administrators not to
+forge state) or `none` (always replay). Set it at creation with
+`npm run init -- <slug> --snapshot-trust verify|administrators|none`. All but
+`devices`, and `signals` or `snapshot-trust` without a value, need an administrator: the creator agent is
 one; owner devices are not unless promoted. See
 [security scenarios](../SECURITY_SCENARIOS.md).
 

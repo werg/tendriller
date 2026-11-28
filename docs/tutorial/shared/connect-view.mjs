@@ -32,7 +32,8 @@ export function mountConnectionView(container, { hideWhenConnected = true } = {}
     element: card,
     render(state) {
       current = state;
-      card.dataset.phase = state.phase; card.hidden = hideWhenConnected && state.phase === 'connected';
+      // A connected device that is still catching up on existing records stays visible (`syncing`).
+      card.dataset.phase = state.phase; card.hidden = hideWhenConnected && state.phase === 'connected' && state.syncing !== true;
       titleText.textContent = state.title; detail.textContent = state.detail ?? '';
       action.hidden = !state.action; if (state.action) action.textContent = state.action.label;
       technical.hidden = !state.technical; technical.textContent = state.technical ?? '';

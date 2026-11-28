@@ -13,6 +13,58 @@ A page opens from two things the device already holds:
 
 The network never sits on the launch path. The only exceptions are the first visit, and an explicit forced refresh, which waits at most 3 s before falling back to the saved release. A device that already holds the page opens its session from the local copy without the host. An open that still fails for a transient reason (host unreachable, timeout, 429, 5xx) retries by itself with jittered backoff from 1 s doubling to 30 s, honouring Retry-After (`openBrowserOwner`'s `onRetry` reports each wait); permanent causes such as an expired sign-in or a missing page do not retry.
 
+## First visit and catch-up
+
+A first visit has no local copy. The device is admitted, receives the page keys, and then fetches the existing history.
+
+### Cold start from a snapshot
+
+Instead of replaying every operation, a new device can adopt a snapshot bundle another member sealed (the host stores one). The page's `$admission.snapshotTrust` decides whose bundles it adopts without replay:
+
+- `verify` (default): adopt the bundle provisionally, serve reads at once, and verify it by a background replay. A disproved bundle is discarded, the state is re-derived from signed operations, and Devices and access shows "A snapshot from <member> did not match the page's history and was discarded."
+- `administrators`: use a bundle sealed by an administrator without replay. Fastest, but it trusts administrators not to forge state. `admission.auditSnapshot` replays it on demand.
+- `none`: never adopt another device's bundle; replay before reads.
+
+Choose it per page with [security scenarios](SECURITY_SCENARIOS.md#snapshot-trust).
+
+### `session.status.history`
+
+The tab's `session.status.history` says whether this device holds the page's existing history yet, so a view with zero records can tell "nothing here" from "not here yet":
+
+| Value | When |
+| --- | --- |
+| `awaiting-admission` | The admission phase is `waiting-admission` or `waiting-approval`. |
+| `unknown` | The latest host round failed and no peer is connected (also for a removed or closed device). Nothing can be said. |
+| `catching-up` | The page keys are still missing, or no qualifying host round has converged yet. |
+| `current` | A host round that **started** after admission and key arrival completed with the control scope `converged: true` and, on a private log where this device is a reader, the mailbox scope `converged: true` and not held back for a snapshot. |
+
+`current` means exactly this: at that round, this device held everything the host held. It never claims more. When the device becomes ready, its owner requests one host round, and retries with backoff from 1 s to 30 s until a round converges. A later round that does not converge returns it to `catching-up`.
+
+The owner Worker derives it (`trackHistory`, from the admission phase and the host sync-v3 rounds) and forwards it to the tab inside `session.status` (`ownerFacingSession` in `session/worker.mjs`); a change is an ordinary status notice.
+
+Starter helpers:
+
+- `zeroRecordState(history, { empty })` in `shared/helpers/persisted-view.mjs` returns what a zero-record view shows: "Joining — waiting for approval", "Syncing existing records…", an offline note for `unknown`, and the page's own empty state only when `current`.
+- `describeAdmissionStatus` in `shared/connection.mjs` adds `history`, and `syncing: true` with "Syncing existing records…" while a connected device catches up; the connection card stays visible meanwhile.
+
+Local authoring is never blocked by any of these: Save works in every state.
+
+### Back/forward cache
+
+`attachment.resume()` re-sends the owner's status and one change notice (`owner.resumed`), so live views and status listeners re-derive by themselves after the page returns from the back/forward cache. Pages need no manual `live.refresh()` on `pageshow`.
+
+### First-visit performance targets
+
+These are targets, not guarantees: on an email-sized page, first data renders in under 3 s on a desktop and under 5 s on a phone, from navigation on a new device whose only online member is the agent program. Measure with the bench `cold-agent` scenario (`dataRendered`):
+
+```sh
+npm run build
+npm run bench -- --scenarios cold-agent --shape email --small-items 80              # desktop
+npm run bench -- --scenarios cold-agent --shape email --small-items 80 --throttle   # phone proxy: 4x CPU, 150 ms RTT
+```
+
+See `scripts/bench/README.md`.
+
 ## Why stale code is safe
 
 State semantics live on the log: `$reducers` are pinned in the log, not in the release. Every peer, including a tab running an older release, materializes state with the same reducers. An older release can only *display* newer state imperfectly; it cannot corrupt it.

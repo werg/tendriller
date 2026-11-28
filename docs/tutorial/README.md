@@ -14,7 +14,7 @@ pages/<slug>/                  one page source → dist/ authored graph
 .tendriller/pages/<page-id>/    private page record, signed publication/genesis intents, page data store and initialized.json
 ```
 
-Use Node 22.15+ (`npm ci --ignore-scripts`). Read the chosen origin's `/api/service`, discovery and `/api/readiness` before acquisition; require open creation readiness. Install the selected immutable `firstApp.release` kit's exact SDK/tools/authority/session archives once. Both JSON reducers (`notes`) and deterministic SQLite-CAS + RLS reducers (`inventory`, `knowledge`) run on `@chronolog/peer-session` (`quickjs-ng` + `sqlite-cas.wasm`) directly from `$reducers`.
+Use Node 22.15+ (`npm ci --ignore-scripts`). Read the chosen origin's `/api/service`, discovery and `/api/readiness` before acquisition; require open creation readiness. Install the selected immutable `firstApp.release` kit's exact SDK/tools/authority/session archives once. Custom ES Module reducers over `chronolog:sqlite` (`notes`) and deterministic SQLite-CAS + RLS reducers (`inventory`, `knowledge`) run on `@chronolog/peer-session` (`quickjs-ng` + `sqlite-cas.wasm`) directly from `$reducers`.
 
 ## Create → initialize → publish → owner sign-in
 

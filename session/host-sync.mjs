@@ -31,6 +31,35 @@ const deliveryOf = session => {
   if (!value) deliveries.set(session, value = { count: 0, listeners: new Set() });
   return value;
 };
+// Per session: completed host rounds (`synchronize()` through this module), for the
+// `history` catch-up state (`history.mjs`).
+const rounds = new WeakMap();
+const roundsOf = session => {
+  let value = rounds.get(session);
+  if (!value) rounds.set(session, value = { started: 0, last: null, listeners: new Set() });
+  return value;
+};
+function reportRound(session, round) {
+  const value = roundsOf(session);
+  value.last = round;
+  for (const listener of [...value.listeners]) { try { listener(round); } catch {} }
+}
+
+/** Host rounds started for `session` so far (round `seq` values are 1-based and increasing). */
+export function hostRoundsStarted(session) { return roundsOf(session).started; }
+/** The last completed or failed host round of `session`, or null. */
+export function lastHostRound(session) { return roundsOf(session).last; }
+/**
+ * Observe completed host rounds: `{ seq, ok, control, mailbox, mailboxHeld, error }`.
+ * `control` / `mailbox` are `{ converged, pulled }` (mailbox null when the round ran no
+ * mailbox scope); `mailboxHeld` is true when the mailbox scope was deferred during the round.
+ */
+export function onHostRound(session, listener) {
+  const value = roundsOf(session);
+  value.listeners.add(listener);
+  return () => { value.listeners.delete(listener); };
+}
+
 function setDelivery(session, count) {
   const value = deliveryOf(session);
   if (value.count === count) return;
@@ -62,7 +91,7 @@ function createEntry(session, endpoint) {
   if (typeof endpoint?.baseUrl !== 'string' || !endpoint.baseUrl) throw TypeError('The host peers client has no sync endpoint');
   const transport = endpoint.fetch ?? ((url, init) => globalThis.fetch(url, init));
   const offered = new Set(), wanted = new Set();
-  const entry = { refs: 0, holdMailbox: null, link: null, running: null, next: null, refusedCas: new Map() };
+  const entry = { refs: 0, holdMailbox: null, link: null, running: null, next: null, refusedCas: new Map(), session, mailboxHeld: false };
 
   async function casFor(push, bodyBytes) {
     const roots = new Set([...wanted].filter(hash => !offered.has(hash)));
@@ -85,7 +114,7 @@ function createEntry(session, endpoint) {
 
   async function fetchWithCas(url, init = {}) {
     const scope = /\/sync\/(control|mailbox)$/u.exec(String(url))?.[1];
-    if (scope === 'mailbox' && entry.holdMailbox?.()) return emptyReply();
+    if (scope === 'mailbox' && entry.holdMailbox?.()) { entry.mailboxHeld = true; return emptyReply(); }
     if (scope !== 'control' || !(init.body instanceof Uint8Array)) return transport(url, init);
     const request = decodeHttpSyncPayload(init.body);
     const cas = await casFor(request.push, init.body.byteLength);
@@ -125,11 +154,21 @@ function createEntry(session, endpoint) {
 
 /** One round: synchronizes again (bounded) while the host still asks for CAS nodes this session holds. */
 function startRound(entry) {
+  const counter = roundsOf(entry.session);
+  const seq = ++counter.started;
+  entry.mailboxHeld = false;
+  const summary = scope => scope ? { converged: scope.converged === true, pulled: scope.pulled ?? 0 } : null;
   const round = (async () => {
     let result = await entry.link.synchronize();
     for (let i = 0; i < 3 && entry.pendingCas() && !entry.link.signal.aborted; i++) result = await entry.link.synchronize();
     return result;
-  })().finally(() => { if (entry.running === round) entry.running = null; });
+  })().then(result => {
+    reportRound(entry.session, Object.freeze({ seq, ok: true, control: summary(result?.control), mailbox: summary(result?.mailbox), mailboxHeld: entry.mailboxHeld, error: null }));
+    return result;
+  }, error => {
+    reportRound(entry.session, Object.freeze({ seq, ok: false, control: null, mailbox: null, mailboxHeld: entry.mailboxHeld, error: String(error?.code ?? error?.name ?? error?.message ?? error) }));
+    throw error;
+  }).finally(() => { if (entry.running === round) entry.running = null; });
   entry.running = round;
   return round;
 }

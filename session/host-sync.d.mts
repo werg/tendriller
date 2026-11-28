@@ -26,3 +26,27 @@ export declare function syncRevisions(result: HttpSyncLinkResult | null | undefi
 export declare function hostPendingDelivery(session: ApplicationSession): number;
 /** Observe `hostPendingDelivery(session)` changes. */
 export declare function onHostPendingDelivery(session: ApplicationSession, listener: (count: number) => void): () => void;
+/** One scope of a completed host round. */
+export interface HostRoundScope {
+  /** The final root fingerprints matched: this device held everything the host held for the scope. */
+  readonly converged: boolean;
+  readonly pulled: number;
+}
+/** A host round run through `synchronize()` (completed or failed). */
+export interface HostRound {
+  /** 1-based, increasing per session in start order. */
+  readonly seq: number;
+  readonly ok: boolean;
+  readonly control: HostRoundScope | null;
+  /** Null when the round ran no mailbox scope (public log, or not a reader yet). */
+  readonly mailbox: HostRoundScope | null;
+  /** The mailbox scope was deferred (`holdMailbox`) during the round, so it proves nothing. */
+  readonly mailboxHeld: boolean;
+  readonly error: string | null;
+}
+/** Host rounds started for `session` so far. */
+export declare function hostRoundsStarted(session: ApplicationSession): number;
+/** The last completed or failed host round of `session`, or null. */
+export declare function lastHostRound(session: ApplicationSession): HostRound | null;
+/** Observe completed and failed host rounds. */
+export declare function onHostRound(session: ApplicationSession, listener: (round: HostRound) => void): () => void;

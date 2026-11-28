@@ -28,3 +28,17 @@ export async function persistedSnapshot(key, profileId) {
     return { revision: parsed.revision, value: parsed.value, stale: true };
   } catch { return null; }
 }
+
+/**
+ * What a view with zero records shows, by the session's initial catch-up state
+ * (`session.status.history`). Only `current` (this device held everything the host held at
+ * its last converged round) may claim the page is empty; before that a zero-record view says
+ * it is joining or syncing. Local authoring is never blocked by any of these.
+ * Returns `{ kind: 'empty' | 'joining' | 'syncing' | 'unknown', text }`.
+ */
+export function zeroRecordState(history, { empty = 'Nothing here yet.' } = {}) {
+  if (history === 'current') return { kind: 'empty', text: empty };
+  if (history === 'awaiting-admission') return { kind: 'joining', text: 'Joining — waiting for approval' };
+  if (history === 'unknown') return { kind: 'unknown', text: 'Offline — existing records may not be on this device yet. New ones you add are saved here.' };
+  return { kind: 'syncing', text: 'Syncing existing records…' };
+}

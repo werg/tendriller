@@ -7,7 +7,7 @@ import { openBrowserOwner } from '@tendriller/core/browser-owner';
 import { createLiveView, createViewStore, createApplicationBackend } from '@chronolog/peer-session/browser';
 import { browserProfileId } from '../../shared/helpers/browser-profile.mjs';
 import { createSubmissionState } from '../../shared/helpers/submission-state.mjs';
-import { liveViewKey, persistedSnapshot } from '../../shared/helpers/persisted-view.mjs';
+import { liveViewKey, persistedSnapshot, zeroRecordState } from '../../shared/helpers/persisted-view.mjs';
 import { mountDevices } from '../../shared/helpers/devices-view.mjs';
 import { mountHistoryAdmission } from '../../shared/helpers/admission-view.mjs';
 import { deriveNotes } from './domain.mjs';
@@ -26,6 +26,8 @@ const read = (key, fallback) => { try { return local.readDraft(key) ?? fallback;
 const save = (key, value) => { try { local.writeDraft(value, key); } catch { persistence = false; $('#draft-help').textContent = 'This browser could not persist the draft. Keep this page open or copy unsent text before leaving.'; } };
 let editor = read('editor', { id: crypto.randomUUID(), isNew: true }), drafts = read('drafts', {}), intents = read('intents', {});
 let attachment, session, live, devices, historyAdmission, stopAdmission, notes = [], stale = false, hasSnapshot = false, inspectToken = 0;
+// `session.status.history`: only `current` may show the empty state (awaiting-admission, catching-up, unknown say why the list is empty).
+let history = null;
 let operationView, observedOperationId, media;
 const nodes = new Map(), selectedId = () => { try { return new URLSearchParams(location.hash.slice(1)).get('note'); } catch { return null; } };
 $('#note').value = drafts[editor.id] ?? ''; $('#editor-heading').textContent = editor.isNew ? 'New note' : 'Edit note';
@@ -63,9 +65,13 @@ function renderNotes(snapshot) {
     $('#notes').append(node.item);
   }
   $('#count').textContent = `${notes.length} ${notes.length === 1 ? 'note' : 'notes'} · local snapshot ${snapshot.revision.digest.slice(0, 12)} · ${stale ? 'saved on this device, refreshing' : 'revisable'}`;
-  $('#empty').hidden = notes.length !== 0; renderDetail();
+  renderEmpty(); renderDetail();
   if (focus?.isConnected && document.activeElement !== focus) focus.focus({ preventScroll: true });
   scrollTo(x, y);
+}
+function renderEmpty() {
+  const zero = zeroRecordState(history, { empty: 'No notes yet. Create the first note on this device.' });
+  $('#empty').hidden = !hasSnapshot || notes.length !== 0; $('#empty').textContent = zero.text; $('#empty').dataset.state = zero.kind;
 }
 window.addEventListener('hashchange', renderDetail);
 $('#new').addEventListener('click', () => { retainEditor(); editor = { id: crypto.randomUUID(), isNew: true }; save('editor', editor); $('#note').value = ''; $('#editor-heading').textContent = 'New note'; $('#note').focus(); });
@@ -154,7 +160,12 @@ async function connect() {
         : 'This browser is not admitted yet (see Devices and access)';
       $('#connection-status').textContent = `${accessLabel} · ${lastStatus.connectedPeers} connected peers · database ${lastStatus.database}. Peer availability never gates Save on an admitted device.`;
     };
-    session.onStatus(status => { lastStatus = status; submission.application(status); diagnostics.update({localOwnerStatus:'open',sessionStatus:{phase:status.phase,canAuthor:status.canAuthor,connectedPeers:status.connectedPeers}}); renderConnectionStatus(); });
+    session.onStatus(status => {
+      lastStatus = status; submission.application(status);
+      if ((status.history ?? null) !== history) { history = status.history ?? null; renderEmpty(); }
+      diagnostics.update({localOwnerStatus:'open',sessionStatus:{phase:status.phase,canAuthor:status.canAuthor,connectedPeers:status.connectedPeers,history:status.history??null,snapshotRejections:status.snapshotRejections?.length??0}});
+      renderConnectionStatus();
+    });
     stopAdmission?.();
     stopAdmission = session.extensions?.subscribe?.(message => { if (message?.topic === 'admission' && message.state) { admissionState = message.state; submission.admission(admissionState); renderConnectionStatus(); } });
     void session.extensions?.call?.('admission.state', []).then(next => { if (next) { admissionState = next; submission.admission(admissionState); renderConnectionStatus(); } }).catch(() => {});
@@ -183,7 +194,8 @@ $('#reconnect').addEventListener('click', () => { if (session) location.reload()
 // Stale-while-revalidate first paint: this device's last snapshot (IndexedDB), before the Worker opens.
 void persistedSnapshot(viewKey, profileId).then(saved => { if (saved && !live?.snapshot) renderNotes(saved); });
 window.addEventListener('pagehide', event => { stopOperationObservation(); retainEditor(); if (event.persisted) void attachment?.suspend().catch(report); else { telemetry?.close(); unregisterFlush?.(); media?.close(); window.appRequests?.close(); live?.close(); stopAdmission?.(); devices?.close(); historyAdmission?.destroy(); void attachment?.detach().catch(() => {}); } });
-window.addEventListener('pageshow', event => { if (event.persisted) void attachment?.resume().then(() => { observeSelectedOperation(); return live?.refresh(); }).catch(report); });
+// Resume re-sends status and one change notice, so the live view re-derives by itself.
+window.addEventListener('pageshow', event => { if (event.persisted) void attachment?.resume().then(() => { observeSelectedOperation(); }).catch(report); });
 void connect();
 
 // Media is staged only after an explicit reviewed Save (or separately consented
