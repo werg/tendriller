@@ -25,7 +25,8 @@ async function nativeStock(native: { query(name: string, input: null): Promise<{
 }
 async function retainUncertainIntent(page: Page, intent: Record<string, unknown>) {
   await page.evaluate(({ intent }) => {
-    const draft = Object.keys(localStorage).find(key => /^chronolog:view:.+:draft:/.test(key));
+    // Page storage namespaces every key under `tendril-page:<profileId>:` (shared/helpers/page-storage.mjs).
+    const draft = Object.keys(localStorage).find(key => /^tendril-page:[^:]+:chronolog:view:.+:draft:/.test(key));
     if (!draft) throw new Error('The page has not retained any local draft yet');
     const prefix = draft.slice(0, draft.indexOf(':draft:') + ':draft:'.length);
     const read = (name: string) => { try { return JSON.parse(localStorage.getItem(prefix + name) ?? 'null'); } catch { return null; } };
