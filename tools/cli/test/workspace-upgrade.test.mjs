@@ -2,9 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { describeWorkspace, upgradeWorkspace, verifyWorkspaceComposition } from '../lib/workspace.mjs';
 
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -27,7 +27,7 @@ async function makeFakeTarball(dir, filename, pkgJson, extraFiles = {}) {
   }
 }
 
-async function buildFakeKit(dir, { version = '0.3.0-rc.17', sourceCommit, runtimeId, marker }) {
+async function buildFakeKit(dir, { version = '0.3.0-rc.17', sourceCommit, runtimeId, marker, files = {}, manifest = false }) {
   await mkdir(join(dir, 'packages'), { recursive: true });
   const sdk = await makeFakeTarball(join(dir, 'packages'), `tendriller-sdk-${version}.tgz`, {
     name: '@tendriller/core',
@@ -57,6 +57,14 @@ async function buildFakeKit(dir, { version = '0.3.0-rc.17', sourceCommit, runtim
   const composition = { ...body, id: sha256(Buffer.from(JSON.stringify(body))) };
   await writeFile(join(dir, 'composition.json'), JSON.stringify(composition, null, 2) + '\n');
   await writeFile(join(dir, 'first-app-profile.json'), JSON.stringify({ profile: 'events', packages: ['sdk', 'tools'] }, null, 2) + '\n');
+  for (const [path, content] of Object.entries(files)) {
+    await mkdir(dirname(join(dir, path)), { recursive: true });
+    await writeFile(join(dir, path), content);
+  }
+  if (manifest) {
+    await writeFile(join(dir, 'kit-files.json'), JSON.stringify({ format: 'tendriller-kit-files-v1', compositionId: composition.id,
+      files: Object.fromEntries(Object.entries(files).map(([path, content]) => [path, sha256(Buffer.from(content))])) }, null, 2) + '\n');
+  }
   return composition;
 }
 
@@ -166,4 +174,133 @@ test('describeWorkspace compares immutable compositionId even when semver core_r
   assert.equal(status.catchup.installedCompositionId, oldComp.id);
   assert.equal(status.catchup.hostCompositionId, 'f'.repeat(64));
   assert.match(status.catchup.nextAction, /tendril workspace upgrade/);
+});
+
+const KIT_V1 = {
+  'setup.mjs': 'export const setup = 1;\n',
+  'shared/local.mjs': 'export const local = 1;\n',
+  'shared/helpers/old-only.mjs': 'export const retired = 1;\n',
+  'consumers/codex-queue.mjs': 'export const bridge = 1;\n',
+  'templates/notes/page.mjs': 'export const page = 1;\n',
+};
+const KIT_V2 = {
+  'setup.mjs': 'export const setup = 2;\n',
+  'shared/local.mjs': 'export const local = 2;\n',
+  'shared/helpers/new-only.mjs': 'export const added = 2;\n',
+  'consumers/codex-queue.mjs': 'export const bridge = 2;\n',
+  'templates/notes/page.mjs': 'export const page = 2;\n',
+};
+const exists = path => access(path).then(() => true, () => false);
+
+async function oldWorkspace(t, { manifest = true } = {}) {
+  const work = await mkdtemp(join(tmpdir(), 'ws-owned-'));
+  const oldKit = await mkdtemp(join(tmpdir(), 'kit-v1-'));
+  const newKit = await mkdtemp(join(tmpdir(), 'kit-v2-'));
+  t.after(() => Promise.all([work, oldKit, newKit].map(dir => rm(dir, { recursive: true, force: true }))));
+  await buildFakeKit(oldKit, { sourceCommit: '5'.repeat(40), runtimeId: 'e'.repeat(64), marker: 'v1', files: KIT_V1, manifest });
+  const next = await buildFakeKit(newKit, { sourceCommit: '6'.repeat(40), runtimeId: 'f'.repeat(64), marker: 'v2', files: KIT_V2, manifest: true });
+  // An extracted kit: its files (and kit-files.json, when that release had one) are the workspace's baseline.
+  execFileSync('cp', ['-a', `${oldKit}/.`, work]);
+  await upgradeWorkspace(work, {});
+  return { work, oldKit, newKit, next };
+}
+
+test('upgrade preserves application files under shared/ and consumers/ and replaces unmodified kit files (#159)', async t => {
+  const { work, newKit, next } = await oldWorkspace(t);
+  await writeFile(join(work, 'shared/helpers/app-events.mjs'), 'export const appEvents = true;\n');
+  await writeFile(join(work, 'consumers/my-bridge.mjs'), 'export const mine = true;\n');
+  await writeFile(join(work, 'packages/app-vendor.tgz'), 'vendor');
+  await mkdir(join(work, 'pages/inbox'), { recursive: true });
+  await writeFile(join(work, 'pages/inbox/domain.mjs'), "import '../../shared/helpers/app-events.mjs';\n");
+
+  const plan = await upgradeWorkspace(work, { kit: newKit, planOnly: true });
+  assert.equal(plan.upgraded, false);
+  assert.deepEqual(plan.plan.conflicts, []);
+  assert.deepEqual(plan.plan.preserved, ['consumers/my-bridge.mjs', 'shared/helpers/app-events.mjs']);
+  assert.equal(await readFile(join(work, 'shared/local.mjs'), 'utf8'), KIT_V1['shared/local.mjs'], '--plan changes nothing');
+
+  const result = await upgradeWorkspace(work, { kit: newKit });
+  assert.equal(result.compositionId, next.id);
+  assert.deepEqual(result.files.update, ['consumers/codex-queue.mjs', 'setup.mjs', 'shared/local.mjs', 'templates/notes/page.mjs']);
+  assert.deepEqual(result.files.add, ['shared/helpers/new-only.mjs']);
+  assert.deepEqual(result.files.remove, ['shared/helpers/old-only.mjs'], 'an unmodified file the new kit no longer ships is removed');
+  for (const [path, content] of Object.entries(KIT_V2)) assert.equal(await readFile(join(work, path), 'utf8'), content);
+  assert.equal(await exists(join(work, 'shared/helpers/old-only.mjs')), false);
+  assert.equal(await readFile(join(work, 'shared/helpers/app-events.mjs'), 'utf8'), 'export const appEvents = true;\n');
+  assert.equal(await readFile(join(work, 'consumers/my-bridge.mjs'), 'utf8'), 'export const mine = true;\n');
+  assert.equal(await readFile(join(work, 'packages/app-vendor.tgz'), 'utf8'), 'vendor');
+  assert.equal(JSON.parse(await readFile(join(work, 'kit-files.json'), 'utf8')).compositionId, next.id);
+});
+
+test('upgrade stops with a plan on a locally modified kit file unless --keep-local or --force (#159)', async t => {
+  const { work, newKit, next } = await oldWorkspace(t);
+  await writeFile(join(work, 'shared/local.mjs'), 'export const local = "customized";\n');
+  await writeFile(join(work, 'shared/helpers/new-only.mjs'), 'export const mine = "same path as a new kit file";\n');
+  const before = await readFile(join(work, 'composition.json'), 'utf8');
+
+  await assert.rejects(upgradeWorkspace(work, { kit: newKit }), error => {
+    assert.equal(error.code, 'workspace_upgrade_conflicts');
+    assert.match(error.message, /Nothing was changed/);
+    assert.deepEqual(error.plan.conflicts, [
+      { path: 'shared/helpers/new-only.mjs', reason: 'added' },
+      { path: 'shared/local.mjs', reason: 'modified' },
+    ]);
+    assert.ok(error.plan.update.includes('setup.mjs'));
+    return true;
+  });
+  assert.equal(await readFile(join(work, 'composition.json'), 'utf8'), before, 'a refused upgrade leaves the workspace untouched');
+  assert.equal(await readFile(join(work, 'setup.mjs'), 'utf8'), KIT_V1['setup.mjs']);
+
+  const kept = await upgradeWorkspace(work, { kit: newKit, keepLocal: true });
+  assert.equal(kept.compositionId, next.id);
+  assert.equal(await readFile(join(work, 'shared/local.mjs'), 'utf8'), 'export const local = "customized";\n');
+  assert.equal(await readFile(join(work, 'setup.mjs'), 'utf8'), KIT_V2['setup.mjs']);
+  assert.equal(await readFile(join(kept.backup, 'kit/shared/local.mjs'), 'utf8'), KIT_V2['shared/local.mjs'], 'the new kit version is saved for merging');
+
+  // The kept file is still a local modification against the new baseline; --force takes the kit version and saves ours.
+  await assert.rejects(upgradeWorkspace(work, { kit: newKit }), { code: 'workspace_upgrade_conflicts' });
+  const forced = await upgradeWorkspace(work, { kit: newKit, force: true });
+  assert.equal(await readFile(join(work, 'shared/local.mjs'), 'utf8'), KIT_V2['shared/local.mjs']);
+  assert.equal(await readFile(join(forced.backup, 'local/shared/local.mjs'), 'utf8'), 'export const local = "customized";\n');
+  assert.ok(forced.backup.startsWith(join(work, '.tendriller/upgrade/')));
+});
+
+test('a workspace from a release without kit-files.json upgrades with --previous-kit and refuses to guess without it (#158/#159)', async t => {
+  const { work, oldKit, newKit, next } = await oldWorkspace(t, { manifest: false });
+  assert.equal(await exists(join(work, 'kit-files.json')), false);
+  await writeFile(join(work, 'shared/helpers/runtime-chat-backend.mjs'), 'export const chat = true;\n');
+  await writeFile(join(work, 'templates/notes/page.mjs'), 'export const page = "edited";\n');
+
+  await assert.rejects(upgradeWorkspace(work, { kit: newKit }), error => {
+    assert.equal(error.code, 'workspace_upgrade_conflicts');
+    assert.match(error.message, /--previous-kit/);
+    assert.ok(error.plan.conflicts.every(item => item.reason === 'unverified'));
+    return true;
+  });
+  const wrong = await mkdtemp(join(tmpdir(), 'kit-wrong-'));
+  t.after(() => rm(wrong, { recursive: true, force: true }));
+  await buildFakeKit(wrong, { sourceCommit: '7'.repeat(40), runtimeId: 'a'.repeat(64), marker: 'other', files: KIT_V1 });
+  await assert.rejects(upgradeWorkspace(work, { kit: newKit, previousKit: wrong }), { code: 'upgrade_previous_kit_mismatch' });
+
+  await assert.rejects(upgradeWorkspace(work, { kit: newKit, previousKit: oldKit }), error => {
+    assert.deepEqual(error.plan.conflicts, [{ path: 'templates/notes/page.mjs', reason: 'modified' }]);
+    assert.deepEqual(error.plan.preserved, ['shared/helpers/runtime-chat-backend.mjs']);
+    return true;
+  });
+  const result = await upgradeWorkspace(work, { kit: newKit, previousKit: oldKit, keepLocal: true });
+  assert.equal(result.compositionId, next.id);
+  assert.equal(result.files.baseline, 'previous-kit');
+  assert.equal(await readFile(join(work, 'shared/helpers/runtime-chat-backend.mjs'), 'utf8'), 'export const chat = true;\n');
+  assert.equal(await readFile(join(work, 'shared/local.mjs'), 'utf8'), KIT_V2['shared/local.mjs']);
+  assert.equal(await readFile(join(work, 'templates/notes/page.mjs'), 'utf8'), 'export const page = "edited";\n');
+  assert.deepEqual((await readdir(join(work, 'packages'))).sort(), ['tendriller-sdk-0.3.0-rc.17.tgz', 'tendriller-tools-0.3.0-rc.17.tgz']);
+});
+
+test('upgrade refuses a kit whose files do not match its kit-files.json', async t => {
+  const { work, newKit } = await oldWorkspace(t);
+  await writeFile(join(newKit, 'shared/local.mjs'), 'tampered\n');
+  await assert.rejects(upgradeWorkspace(work, { kit: newKit }), { code: 'upgrade_kit_invalid' });
+  await writeFile(join(newKit, 'shared/local.mjs'), KIT_V2['shared/local.mjs']);
+  await writeFile(join(newKit, 'shared/extra.mjs'), 'unlisted\n');
+  await assert.rejects(upgradeWorkspace(work, { kit: newKit }), /does not list/);
 });

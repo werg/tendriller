@@ -7,6 +7,7 @@ import {
   consumeCodexBroadcasts,
   consumeCodexRequests,
   createCodexConversationLiveness,
+  idleWakeEvidence,
   runCodexQueueBridge,
 } from '../../docs/tutorial/consumers/codex-queue.mjs';
 import { openConsumerCheckpoint } from '../../docs/tutorial/shared/helpers/agent-consumer.mjs';
@@ -508,11 +509,12 @@ test('#149 one conversation liveness probe covers multiple pages, tracks active/
   });
   t.after(() => liveness.close());
 
-  // 1. Idle conversation -> both pages see online + idleWakeReachable: true
+  // 1. Idle conversation -> both pages see online; the route answered, but idle wake is NOT claimed (#163)
   await waitUntil(() => watcherA.snapshot()[deviceId]?.state === 'online' && watcherB.snapshot()[deviceId]?.state === 'online');
   assert.equal(watcherA.snapshot()[deviceId].route, 'same-conversation');
-  assert.equal(watcherA.snapshot()[deviceId].idleWakeReachable, true);
-  assert.equal(watcherB.snapshot()[deviceId].idleWakeReachable, true);
+  assert.equal(watcherA.snapshot()[deviceId].routeReachable, true);
+  assert.equal(watcherA.snapshot()[deviceId].idleWakeVerified, false);
+  assert.equal(watcherB.snapshot()[deviceId].idleWakeVerified, false);
 
   // 2. Active turn -> both pages see busy
   currentMode = { runtime: 'active', status: 'inProgress', id: 'turn-2', fail: false };
@@ -714,4 +716,56 @@ test('#150 supports parent --thread-cwd for subdirectory app workspace (active s
   } finally {
     await cpAfter.close();
   }
+});
+
+// Issue #163: idle wake is advertised only after durable evidence of a handled idle wake.
+test('#163 presence claims idle wake only after a notice queued to the idle thread started a follow-up turn that completed, persisted across restarts', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'idle-wake-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const scope = { kind: 'codex-idle-wake-v1', threadId, threadCwd: baseOptions.cwd, remote: 'unix://' };
+  const page = createMockSignalPair(deviceId);
+  const watcher = watchAgentsPresence(page.browser, { staleAfterMs: 5_000 });
+  t.after(() => { watcher.close(); page.native.close(); page.browser.close(); });
+
+  let cp = await openConsumerCheckpoint(join(dir, 'idle-wake.json'), { scope });
+  let evidence = idleWakeEvidence(cp);
+  let mode = { runtime: 'active', status: 'inProgress', id: 'turn-1' };
+  const liveness = createCodexConversationLiveness({ ...baseOptions, idleWake: evidence, probeIntervalMs: 60_000,
+    sessions: [{ page: { id: 'page-a', slug: 'notes' }, session: page.native }],
+    connect: async () => rpcFor({ snapshots: [mode] }).client });
+  t.after(() => liveness.close());
+  // Active-turn steering availability is not idle-wake evidence.
+  await waitUntil(() => watcher.snapshot()[deviceId]?.state === 'busy');
+  assert.equal(watcher.snapshot()[deviceId].routeReachable, true);
+  assert.equal(watcher.snapshot()[deviceId].idleWakeVerified, false);
+
+  // The bridge queues a notice to the idle thread (latest turn-1) with --resume.
+  mode = { runtime: 'idle', status: 'completed', id: 'turn-1' };
+  await liveness.probe();
+  await evidence.queued({ queuedSubmissionId: 'sub-1', priorTurnId: 'turn-1' });
+  await liveness.probe();
+  assert.equal(liveness.snapshot().idleWakeVerified, false, 'the same old turn proves nothing');
+  mode = { runtime: 'active', status: 'inProgress', id: 'turn-2' };
+  await liveness.probe();
+  assert.equal(liveness.snapshot().idleWakeVerified, false, 'a started turn is not yet a handled wake');
+  mode = { runtime: 'idle', status: 'completed', id: 'turn-2' };
+  await liveness.probe();
+  assert.equal(liveness.snapshot().idleWakeVerified, true);
+  await waitUntil(() => watcher.snapshot()[deviceId]?.idleWakeVerified === true);
+  assert.deepEqual(evidence.snapshot().verified.turnId, 'turn-2');
+  await liveness.close();
+  await cp.close();
+
+  // Restart: the private checkpoint keeps the verification.
+  cp = await openConsumerCheckpoint(join(dir, 'idle-wake.json'), { scope });
+  evidence = idleWakeEvidence(cp);
+  assert.equal(evidence.verified(), true);
+
+  // An interrupted latest turn after the queue is not a completed follow-up.
+  const other = await openConsumerCheckpoint(join(dir, 'other.json'), { scope: { ...scope, threadId: '11111111-2222-4333-8444-555555555555' } });
+  const fresh = idleWakeEvidence(other);
+  await fresh.queued({ queuedSubmissionId: 'sub-9', priorTurnId: null });
+  assert.equal(await fresh.observe({ latestTurnId: 'turn-x', latestTurnStatus: 'interrupted' }), false);
+  assert.equal(await fresh.observe({ latestTurnId: 'turn-x', latestTurnStatus: 'failed' }), false);
+  await other.close(); await cp.close();
 });

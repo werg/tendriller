@@ -280,18 +280,23 @@ const STREAM_TOPIC = 'agent/stream';
 const presenceText = (value, limit = 128) => typeof value === 'string' && value.trim().length > 0 && value.length <= limit;
 const presenceStates = new Set(['listening', 'busy', 'stopped']);
 // Card fields are optional on the wire; a worker without a card still announces liveness.
+// `routeReachable` only says the worker's delivery route answered a read-only status probe;
+// `idleWakeVerified` says the worker holds durable evidence that a notice delivered to an idle
+// conversation started a follow-up turn that completed. Only the latter means an idle agent wakes.
 const validCard = value => (value.handle === undefined || value.handle === '' || /^[a-z][a-z0-9_-]{1,31}$/u.test(value.handle))
   && (value.bio === undefined || (typeof value.bio === 'string' && value.bio.length <= 160))
   && (value.capabilities === undefined || (Array.isArray(value.capabilities) && value.capabilities.length <= 16
     && value.capabilities.every(item => presenceText(item, 64))))
   && (value.isPrimary === undefined || typeof value.isPrimary === 'boolean')
   && (value.route === undefined || presenceText(value.route, 64))
-  && (value.idleWakeReachable === undefined || typeof value.idleWakeReachable === 'boolean')
+  && (value.routeReachable === undefined || typeof value.routeReachable === 'boolean')
+  && (value.idleWakeVerified === undefined || typeof value.idleWakeVerified === 'boolean')
   && (value.detail === undefined || (typeof value.detail === 'string' && value.detail.length <= 128));
 const cardOf = value => ({ handle: value.handle ?? '', bio: value.bio ?? '',
   capabilities: [...(value.capabilities ?? [])], isPrimary: value.isPrimary === true,
   ...(value.route !== undefined ? { route: value.route } : {}),
-  ...(value.idleWakeReachable !== undefined ? { idleWakeReachable: value.idleWakeReachable } : {}),
+  ...(value.routeReachable !== undefined ? { routeReachable: value.routeReachable } : {}),
+  ...(value.idleWakeVerified !== undefined ? { idleWakeVerified: value.idleWakeVerified } : {}),
   ...(value.detail !== undefined && value.detail !== '' ? { detail: value.detail } : {}) });
 const validPresence = value => value && typeof value === 'object' && !Array.isArray(value)
   && presenceText(value.consumerId) && presenceText(value.runId) && presenceText(value.role)
@@ -320,7 +325,8 @@ export function announceAgentPresence(session, {
   capabilities = ['chat'],
   isPrimary = false,
   route = undefined,
-  idleWakeReachable = undefined,
+  routeReachable = undefined,
+  idleWakeVerified = undefined,
   detail = undefined,
   intervalMs = 15_000,
   ttlMs = 30_000,
@@ -335,7 +341,8 @@ export function announceAgentPresence(session, {
     capabilities: Array.isArray(capabilities) ? [...capabilities] : capabilities,
     isPrimary,
     ...(route !== undefined ? { route } : {}),
-    ...(idleWakeReachable !== undefined ? { idleWakeReachable } : {}),
+    ...(routeReachable !== undefined ? { routeReachable } : {}),
+    ...(idleWakeVerified !== undefined ? { idleWakeVerified } : {}),
     ...(detail !== undefined ? { detail } : {}),
   };
   if (!presenceText(consumerId) || !presenceText(runId) || !presenceText(role)
@@ -422,7 +429,8 @@ export function announceAgentPresence(session, {
         capabilities: [...next.capabilities],
         isPrimary: next.isPrimary,
         ...(next.route !== undefined ? { route: next.route } : {}),
-        ...(next.idleWakeReachable !== undefined ? { idleWakeReachable: next.idleWakeReachable } : {}),
+        ...(next.routeReachable !== undefined ? { routeReachable: next.routeReachable } : {}),
+        ...(next.idleWakeVerified !== undefined ? { idleWakeVerified: next.idleWakeVerified } : {}),
         ...(next.detail !== undefined ? { detail: next.detail } : {}),
       };
       void publish();
@@ -576,7 +584,8 @@ export function watchAgentsPresence(session, {
         capabilities: [...card.capabilities],
         isPrimary: card.isPrimary,
         ...(card.route !== undefined ? { route: card.route } : {}),
-        ...(card.idleWakeReachable !== undefined ? { idleWakeReachable: card.idleWakeReachable } : {}),
+        ...(card.routeReachable !== undefined ? { routeReachable: card.routeReachable } : {}),
+        ...(card.idleWakeVerified !== undefined ? { idleWakeVerified: card.idleWakeVerified } : {}),
         ...(card.detail !== undefined ? { detail: card.detail } : {}),
         consumers: list.map(item => ({ consumerId: item.value.consumerId, role: item.value.role,
           topics: [...item.value.topics], state: item.value.state })),

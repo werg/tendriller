@@ -110,6 +110,13 @@ test('browser SQL kit selects only its portable exact graph', t => {
   const archive = join(f.root, 'dist', manifest.first_apps.sql.file);
   const entries = execFileSync('tar', ['-tzf', archive], { encoding: 'utf8' }).trim().split('\n');
   assert.deepEqual(JSON.parse(execFileSync('tar', ['-xOf', archive, 'first-app-profile.json'])), { profile: 'sql', ...composition.profiles.sql });
+  // The kit records what it owns so workspace upgrade never deletes or overwrites application files (#159).
+  const kitFiles = JSON.parse(execFileSync('tar', ['-xOf', archive, 'kit-files.json']));
+  assert.equal(kitFiles.format, 'tendriller-kit-files-v1');
+  assert.equal(kitFiles.compositionId, composition.id);
+  assert.deepEqual(Object.keys(kitFiles.files), [...TUTORIAL_FILES].sort());
+  for (const file of ['setup.mjs', 'shared/local.mjs', 'consumers/codex-queue.mjs'])
+    assert.equal(kitFiles.files[file], digest(execFileSync('tar', ['-xOf', archive, file])));
   const selected = composition.components.filter(item => composition.profiles.sql.packages.includes(item.role));
   assert.deepEqual(entries.filter(name => name.startsWith('packages/') && name.endsWith('.tgz')).sort(), selected.map(item => `packages/${item.file}`).sort());
   for (const item of selected) assert.equal(digest(execFileSync('tar', ['-xOf', archive, `packages/${item.file}`])), item.sha256);

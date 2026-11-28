@@ -303,7 +303,7 @@ test('readAntigravityConversationState and liveness probe map live runState and 
     try {
       await liveness.probe();
       assert.equal(liveness.snapshot().state, 'listening');
-      assert.equal(liveness.snapshot().idleWakeReachable, true);
+      assert.equal(liveness.snapshot().routeReachable, true);
 
       runState = 'RUN_STATE_RUNNING';
       await liveness.probe();
@@ -312,7 +312,7 @@ test('readAntigravityConversationState and liveness probe map live runState and 
       runState = 'RUN_STATE_CANCELLING';
       await liveness.probe();
       assert.equal(liveness.snapshot().state, 'stopped');
-      assert.equal(liveness.snapshot().idleWakeReachable, false);
+      assert.equal(liveness.snapshot().routeReachable, false);
 
       alive = false;
       await liveness.probe();

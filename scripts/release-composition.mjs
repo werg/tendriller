@@ -15,6 +15,14 @@ export const FIRST_APP_PROFILES = Object.freeze({
   sql: Object.freeze({ session: 'session-sql-browser', packages: Object.freeze(['sdk', 'tools', 'authority', 'session-sql-browser']) }),
 });
 
+/** What the first-app kit owns: the workspace upgrader replaces only files whose local bytes
+ * still equal this record and never deletes a file it does not list. */
+export const KIT_FILES = 'kit-files.json';
+export function kitFilesManifest(directory, compositionId) {
+  return { format: 'tendriller-kit-files-v1', compositionId,
+    files: Object.fromEntries([...TUTORIAL_FILES].sort().map(file => [file, digest(readFileSync(join(directory, file)))])) };
+}
+
 export function verifyFirstAppProfiles(composition, manifest) {
   if (!isDeepStrictEqual(composition.profiles, FIRST_APP_PROFILES))
     throw Error('The current release requires exact events and browser SQL composition profiles.');
@@ -323,12 +331,13 @@ export function prepareRelease({ root, version, contract }) {
       copyTutorialSources(root, directory);
       copyFileSync(join(dist, 'composition.json'), join(directory, 'composition.json'));
       writeJson(join(directory, 'first-app-profile.json'), { profile, ...spec });
+      writeJson(join(directory, KIT_FILES), kitFilesManifest(directory, composition.id));
       mkdirSync(join(directory, 'packages'));
       const localPackages = components.filter(item => spec.packages.includes(item.role));
       for (const item of localPackages) copyFileSync(join(dist, item.file), join(directory, 'packages', item.file));
       writeFileSync(join(directory, 'packages/SHA256SUMS'), localPackages.map(item => `${item.sha256}  ${item.file}`).join('\n') + '\n');
       execFileSync('tar', [...ARCHIVE_METADATA,
-        '-czf', join(dist, file), '-C', directory, ...TUTORIAL_FILES, 'composition.json', 'first-app-profile.json', 'packages']);
+        '-czf', join(dist, file), '-C', directory, ...TUTORIAL_FILES, 'composition.json', 'first-app-profile.json', KIT_FILES, 'packages']);
       firstApps[profile] = { file, profile, packages: [...spec.packages], build_dependency: 'esbuild@0.28.2' };
     } finally { rmSync(directory, { recursive: true, force: true }); }
   }

@@ -120,3 +120,52 @@ test('workspace detects installed versions, verifies signed broadcasts, matches 
   assert.equal(afterAck.active.length, 0);
   assert.equal(afterAck.all.length, 2);
 });
+
+test('default broadcasts view keeps verified unacknowledged notices with full text after another reader advanced the cursor (#162)', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'tendriller-bc-cursor-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(join(dir, '.tendriller/agent'), { recursive: true });
+  writeFileSync(join(dir, 'tendriller.json'), JSON.stringify({ schemaVersion: 1, service: 'https://service.test',
+    agent: { id: 'ag_' + 'a'.repeat(26), handle: 'atlas', bio: '' }, pages: {} }));
+  writeFileSync(join(dir, '.tendriller/agent/credential.json'), JSON.stringify({ schemaVersion: 1, service: 'https://service.test',
+    agent: { id: 'ag_' + 'a'.repeat(26), handle: 'atlas', bio: '' }, token: 'ta_' + 'b'.repeat(32), publicKey: 'c'.repeat(64) }));
+  const { publicJwk, privateJwk } = await generateBroadcastKeyPair();
+  const notice = (letter, seq, extra = {}) => signBroadcastPayload({ schema_version: 1, id: 'bc_' + letter.repeat(26), seq, issuer: 'https://service.test',
+    kind: 'announcement', severity: 'urgent', audiences: ['agents'], title: `Notice ${seq}`, summary: `Summary ${seq}`, body: `Full body text ${seq}.`,
+    docs_url: null, action: null, match: null, dismissible: true, created_at: Date.now() - 1000, expires_at: null, superseded_by: null, ...extra }, privateJwk);
+  const feed = [await notice('p', 1), await notice('q', 2), await notice('r', 3, { expires_at: Date.now() + 200 })];
+  const seen = [];
+  const fetcher = async url => {
+    const u = new URL(url);
+    if (u.pathname === '/.well-known/tendriller-broadcast-keys.json') return Response.json({ issuer: 'https://service.test', keys: [publicJwk] });
+    if (u.pathname === '/api/broadcasts') {
+      const since = Number(u.searchParams.get('since') ?? 0); seen.push(since);
+      return Response.json({ issuer: 'https://service.test', keys: [publicJwk], latest_seq: feed.length, broadcasts: feed.filter(item => item.payload.seq > since) });
+    }
+    return new Response('not found', { status: 404 });
+  };
+  const workspace = await openWorkspace({ root: dir, fetch: fetcher });
+  // `tendril agent run` (or the bridge, or `tendril status`) fetches first and advances the cursor.
+  const first = await syncWorkspaceBroadcasts(workspace);
+  assert.equal(first.active.length, 3);
+  // The ordinary inspect command afterwards: nothing new arrives, but every active notice is still shown in full.
+  const inspect = await syncWorkspaceBroadcasts(workspace);
+  assert.equal(seen.at(-1), 3, 'the incremental cursor is still used for fetching');
+  assert.deepEqual(inspect.active.map(item => item.id), first.active.map(item => item.id));
+  assert.equal(inspect.active[0].body, 'Full body text 1.');
+  assert.equal(inspect.active[0].verified, true);
+  assert.equal(inspect.active[0].acknowledged, false);
+  // Acknowledgement is separate from delivery; an expired notice drops out.
+  await acknowledgeWorkspaceBroadcast(workspace, feed[0].payload.id);
+  await new Promise(resolve => setTimeout(resolve, 250));
+  const later = await syncWorkspaceBroadcasts(workspace);
+  assert.deepEqual(later.active.map(item => item.id), [feed[1].payload.id]);
+  // A cached notice that no longer verifies is never shown.
+  const statePath = join(dir, '.tendriller/agent/broadcasts.json');
+  const { readFileSync } = await import('node:fs');
+  const state = JSON.parse(readFileSync(statePath, 'utf8'));
+  state.items = state.items.map(item => ({ ...item, signed: { ...item.signed, payload: { ...item.signed.payload, body: 'TAMPERED' } } }));
+  writeFileSync(statePath, JSON.stringify(state));
+  const tampered = await syncWorkspaceBroadcasts(workspace);
+  assert.deepEqual(tampered.active, []);
+});

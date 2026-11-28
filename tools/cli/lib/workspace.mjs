@@ -6,9 +6,9 @@
 //   .tendriller/pages/<id>/  page.json, device.sqlite, descriptor and setup records
 //   .tendriller/checkpoint-retired.json  present once `tendril checkpoint export` moved this workspace away
 import { existsSync } from 'node:fs';
-import { cp, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { copyFile, cp, lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, createPrivateKey, createPublicKey, randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { promisify } from 'node:util';
 import { assertValid } from '@tendriller/core/contract';
@@ -106,6 +106,29 @@ export async function openAgentWrapKeys(path, { create = false } = {}) {
     throw failure('agent_wrap_key_invalid', `${path} is damaged; restore it from a checkpoint.`);
   }
   return saved;
+}
+/**
+ * Workspaces from releases before post-quantum wrap keys hold only the X25519 pair in
+ * wrap-key.json. When that pair is intact (its private key derives its public key), keep it
+ * unchanged and add a freshly generated X-Wing pair, written atomically with mode 0600.
+ * Anything else is left for openAgentWrapKeys to reject as damaged.
+ */
+export async function addPqWrapKeys(path) {
+  const saved = await readJson(path, true);
+  if (!saved || saved.pqPublicKey !== undefined || saved.pqSecretKey !== undefined) return { added: false };
+  const keys = Object.keys(saved).sort().join(',');
+  if (keys !== 'privateKey,publicKey' || !/^[0-9a-f]{64}$/u.test(saved.publicKey ?? '') || !/^(?:[0-9a-f]{2}){32,128}$/u.test(saved.privateKey ?? '')) return { added: false };
+  let derived;
+  try {
+    const privateKey = createPrivateKey({ key: Buffer.from(saved.privateKey, 'hex'), format: 'der', type: 'pkcs8' });
+    if (privateKey.asymmetricKeyType !== 'x25519') return { added: false };
+    derived = Buffer.from(createPublicKey(privateKey).export({ format: 'jwk' }).x, 'base64url').toString('hex');
+  } catch { return { added: false }; }
+  if (derived !== saved.publicKey) return { added: false };
+  const { createPqWrapKeyPair } = await import('@chronolog/peer-session');
+  const pq = createPqWrapKeyPair();
+  await replaceJson(path, { ...saved, pqPublicKey: pq.publicKey, pqSecretKey: Buffer.from(pq.secretKey).toString('hex') }, 0o600);
+  return { added: true, pqPublicKey: pq.publicKey };
 }
 async function importWrapKeys(saved) {
   const { importWrapPrivateKey } = await import('@chronolog/peer-session');
@@ -269,13 +292,15 @@ export async function reenrollWorkspace(root, { service, owner, code, credential
     throw failure('agent_wrap_key_missing', `${paths.wrapKey} is missing; cannot re-enroll without the existing agent wrap key.`);
   }
   const signer = await openSharedSigner(paths.identity, { create: false });
-  const wrap = await openAgentWrapKeys(paths.wrapKey, { create: false });
-  const cleanHandle = agentHandle(handle ?? existingConfig.agent.handle);
-  const cleanBio = agentBio(bio !== undefined ? bio : (existingConfig.agent.bio ?? ''));
   const modes = [Boolean(owner), Boolean(code), Boolean(credFile)].filter(Boolean).length;
   if (modes !== 1) {
     throw failure('reenroll_mode_required', 'Supply exactly one of --owner EMAIL, --code JOIN_CODE, or --credential FILE.', 64);
   }
+  // A previous release's classical-only wrap key: keep it and add the X-Wing pair before registering.
+  const pqUpgrade = await addPqWrapKeys(paths.wrapKey);
+  const wrap = await openAgentWrapKeys(paths.wrapKey, { create: false });
+  const cleanHandle = agentHandle(handle ?? existingConfig.agent.handle);
+  const cleanBio = agentBio(bio !== undefined ? bio : (existingConfig.agent.bio ?? ''));
 
   let result;
   if (credFile) {
@@ -351,6 +376,7 @@ export async function reenrollWorkspace(root, { service, owner, code, credential
     wrapKey: wrap.publicKey,
     pqWrapKey: wrap.pqPublicKey,
     archivedCredential,
+    ...(pqUpgrade.added ? { pqWrapKeyAdded: true } : {}),
     releasedPageSlugs: previousPageSlugs,
     next: 'The signing and key-wrap keys were preserved. The previous page registrations were released; create pages with tendril page new.',
   };
@@ -404,18 +430,24 @@ export async function openWorkspace({ root = findWorkspace(), fetch: fetcher, We
     root, paths, config,
     credential: readCredential,
     client: getClient,
-    async signer() {
-      signer ??= await openSharedSigner(paths.identity);
-      if (signer.publicKey !== (await readCredential()).publicKey) throw failure('agent_signer_mismatch', 'identity.sqlite does not hold the registered agent key.');
+    // Pages open concurrently under `tendril agent run`. The shared signer lives in one
+    // exclusively locked SQLite file, so every caller awaits the same single read: two
+    // concurrent opens would make the second fail with BYTES_STORE_IN_USE (#167).
+    signer() {
+      signer ??= (async () => {
+        const opened = await openSharedSigner(paths.identity);
+        if (opened.publicKey !== (await readCredential()).publicKey) throw failure('agent_signer_mismatch', 'identity.sqlite does not hold the registered agent key.');
+        return opened;
+      })().catch(error => { signer = undefined; throw error; });
       return signer;
     },
-    async wrapKeys() {
-      if (!wrapKeys) {
+    wrapKeys() {
+      wrapKeys ??= (async () => {
         const saved = await openAgentWrapKeys(paths.wrapKey);
         const registered = await readCredential();
         if (saved.publicKey !== registered.wrapKey || saved.pqPublicKey !== registered.pqWrapKey) throw failure('agent_wrap_key_mismatch', 'wrap-key.json does not hold the registered agent key-wrap keys.');
-        wrapKeys = await importWrapKeys(saved);
-      }
+        return importWrapKeys(saved);
+      })().catch(error => { wrapKeys = undefined; throw error; });
       return wrapKeys;
     },
     /** Resolve --page <slug|id> against the workspace registry. */
@@ -632,8 +664,14 @@ export async function saveBroadcastState(workspace, state) {
   }, 0o600);
 }
 
-/** Verify and locally evaluate signed broadcasts for a workspace, persisting the cursor. */
-export async function syncWorkspaceBroadcasts(workspace, { signal, all = false } = {}) {
+/**
+ * Verify and locally evaluate signed broadcasts for a workspace. The fetch cursor only avoids
+ * re-downloading notices: every notice already held (whoever advanced the cursor — this command,
+ * `tendril agent run` or a conversation bridge) is re-verified against the trusted keys and stays
+ * in `active`, with its full signed text, until it is acknowledged, expires or stops matching.
+ * Delivery never acknowledges; only `tendril broadcasts --ack ID` does. `all` refetches from 0.
+ */
+export async function syncWorkspaceBroadcasts(workspace, { signal, all = false, now = Date.now() } = {}) {
   const client = await workspace.client();
   const [versions, state] = await Promise.all([
     detectWorkspaceVersions(workspace.root, workspace.config.kit),
@@ -650,19 +688,31 @@ export async function syncWorkspaceBroadcasts(workspace, { signal, all = false }
     verifyKeys: trustedKeys,
     signal,
   });
+  const signedById = new Map();
+  for (const item of state.items) {
+    const signed = item?.signed;
+    if (!signed?.payload?.id || !signed.signature) continue;
+    // A cached notice counts only while it still verifies under the current trusted keys.
+    const check = await verifyBroadcastSignature(signed, trustedKeys, feed.issuer ? { issuer: feed.issuer } : {}).catch(() => ({ valid: false }));
+    if (check.valid) signedById.set(signed.payload.id, signed);
+  }
+  for (const signed of feed.verified) signedById.set(signed.payload.id, { payload: signed.payload, signature: signed.signature });
   const ackSet = new Set(state.acknowledged);
-  const evaluated = feed.verified.map(signed => {
-    const match = evaluateBroadcastMatch(signed.payload, { audience: 'agents', versions });
-    return {
-      ...signed.payload,
-      signed: { payload: signed.payload, signature: signed.signature },
-      signature: signed.signature,
-      verified: true,
-      matched: match.matched,
-      matchReasons: match.reasons,
-      acknowledged: ackSet.has(signed.payload.id),
-    };
-  });
+  const evaluated = [...signedById.values()]
+    .filter(signed => !(Number.isSafeInteger(signed.payload.expires_at) && signed.payload.expires_at <= now))
+    .sort((a, b) => a.payload.seq - b.payload.seq)
+    .map(signed => {
+      const match = evaluateBroadcastMatch(signed.payload, { audience: 'agents', versions, now });
+      return {
+        ...signed.payload,
+        signed,
+        signature: signed.signature,
+        verified: true,
+        matched: match.matched,
+        matchReasons: match.reasons,
+        acknowledged: ackSet.has(signed.payload.id),
+      };
+    });
   const nextSeq = Math.max(state.lastSeq, feed.latest_seq);
   await saveBroadcastState(workspace, {
     lastSeq: nextSeq,
@@ -856,13 +906,145 @@ export async function verifyWorkspaceComposition(root, { requireInstalled = true
   };
 }
 
+// Kit file ownership. A release kit carries `kit-files.json` (format, compositionId and the
+// SHA-256 of every starter file it ships); extracted into a workspace, that same file records
+// what the installed kit wrote. The upgrader replaces only managed kit files whose local bytes
+// still equal that record, never deletes a file the kit did not ship, and stops with a plan when
+// a kit-owned file was changed locally. `package.json` is merged; README.md and .gitignore stay
+// the application's.
+export const KIT_FILES = 'kit-files.json';
+export const KIT_FILES_FORMAT = 'tendriller-kit-files-v1';
+const KIT_PATH = /^(?!.*(?:^|\/)\.\.?(?:\/|$))[A-Za-z0-9._@+-]+(?:\/[A-Za-z0-9._@+-]+)*$/u;
+const isManagedKitPath = path => path === 'setup.mjs' || /^(?:shared|consumers|templates|deploy)\//u.test(path);
+const MANAGED_KIT_DIRS = Object.freeze(['shared', 'consumers', 'templates', 'deploy']);
+
+async function hashFile(path) {
+  const info = await lstat(path).catch(error => { if (error.code === 'ENOENT') return null; throw error; });
+  if (!info) return null;
+  if (!info.isFile()) return `not-a-file:${info.isDirectory() ? 'directory' : 'other'}`;
+  return sha256Hex(await readFile(path));
+}
+
+async function listManagedFiles(root) {
+  const out = [];
+  const walk = async relative => {
+    const entries = await readdir(join(root, relative), { withFileTypes: true }).catch(error => {
+      if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return [];
+      throw error;
+    });
+    for (const entry of entries) {
+      const path = relative ? `${relative}/${entry.name}` : entry.name;
+      if (entry.isDirectory()) await walk(path);
+      else if (entry.isFile() || entry.isSymbolicLink()) out.push(path);
+    }
+  };
+  for (const folder of MANAGED_KIT_DIRS) await walk(folder);
+  if (existsSync(join(root, 'setup.mjs'))) out.push('setup.mjs');
+  return out.filter(isManagedKitPath).sort();
+}
+
+function kitFilesRecord(value, compositionId, source) {
+  if (!value || value.format !== KIT_FILES_FORMAT || value.compositionId !== compositionId ||
+      !value.files || typeof value.files !== 'object' || Array.isArray(value.files))
+    throw failure('upgrade_kit_invalid', `${source} is not a ${KIT_FILES_FORMAT} record for composition ${String(compositionId).slice(0, 12)}.`, 1);
+  const files = new Map();
+  for (const [path, hash] of Object.entries(value.files)) {
+    if (!KIT_PATH.test(path) || typeof hash !== 'string' || !/^[a-f0-9]{64}$/u.test(hash))
+      throw failure('upgrade_kit_invalid', `${source} lists an invalid entry: ${path}`, 1);
+    if (isManagedKitPath(path)) files.set(path, hash);
+  }
+  return files;
+}
+
+/** The managed files a verified kit directory owns, checked against its own kit-files.json. */
+async function kitOwnedFiles(kitDir, compositionId) {
+  const manifest = await readJson(join(kitDir, KIT_FILES), true);
+  const present = await listManagedFiles(kitDir);
+  if (!manifest) {
+    // A kit released before kit-files.json: every managed file it carries is kit-owned.
+    const files = new Map();
+    for (const path of present) files.set(path, await hashFile(join(kitDir, path)));
+    return files;
+  }
+  const files = kitFilesRecord(manifest, compositionId, `Kit ${KIT_FILES}`);
+  for (const [path, hash] of files) {
+    if (await hashFile(join(kitDir, path)) !== hash)
+      throw failure('upgrade_kit_invalid', `Kit file ${path} does not match the kit's ${KIT_FILES}.`, 1);
+  }
+  const unlisted = present.filter(path => !files.has(path));
+  if (unlisted.length) throw failure('upgrade_kit_invalid', `Kit carries files its ${KIT_FILES} does not list: ${unlisted.slice(0, 5).join(', ')}`, 1);
+  return files;
+}
+
+async function stageKit(dir, kit, exec, label) {
+  const kitPath = resolve(dir, kit);
+  const info = await stat(kitPath).catch(() => null);
+  if (!info) throw failure('upgrade_kit_missing', `${label} not found: ${kitPath}`, 64);
+  if (info.isDirectory()) return { dir: kitPath, cleanup: false };
+  const staged = await mkdtemp(join(tmpdir(), 'tendril-upgrade-kit-'));
+  try { await exec('tar', ['-xzf', kitPath, '-C', staged], { timeout: 60_000, maxBuffer: 4 * 1024 * 1024 }); }
+  catch (error) { await rm(staged, { recursive: true, force: true }); throw error; }
+  return { dir: staged, cleanup: true };
+}
+
+async function verifiedKit(kitDir, label) {
+  const check = await verifyWorkspaceComposition(kitDir, { requireInstalled: false });
+  if (!check.present || !check.ok) {
+    throw Object.assign(
+      failure('upgrade_kit_invalid', `${label}: ${check.issues.map(i => i.message).join(' ') || 'missing composition.json.'}`, 1),
+      { verification: check },
+    );
+  }
+  return { composition: await readJson(join(kitDir, 'composition.json')), files: await kitOwnedFiles(kitDir, check.compositionId) };
+}
+
 /**
- * Upgrade a workspace to a verified release composition without losing `.tendriller/` or `pages/`.
- * Cleanly regenerates `package-lock.json` in an isolated staging directory so npm cannot keep
- * stale integrity hashes for same-version archive filenames, runs `npm ci --ignore-scripts`,
- * and fails closed if any installed package or lockfile entry disagrees with `composition.json`.
+ * Classify every managed path. `baseline` is what the installed kit wrote (null when unknown),
+ * `next` what the new kit owns, `local` the current workspace bytes.
  */
-export async function upgradeWorkspace(root, { kit, checkOnly = false, npmBin = process.platform === 'win32' ? 'npm.cmd' : 'npm', exec = execFileAsync } = {}) {
+export function planKitUpgrade({ baseline, next, local }) {
+  const plan = { add: [], update: [], remove: [], unchanged: [], keep: [], conflicts: [], preserved: [] };
+  const paths = new Set([...next.keys(), ...(baseline?.keys() ?? []), ...local.keys()]);
+  for (const path of [...paths].sort()) {
+    const wanted = next.get(path) ?? null, base = baseline?.get(path), current = local.get(path) ?? null;
+    if (wanted && current === wanted) plan.unchanged.push(path);
+    else if (wanted && current === null) plan.add.push(path);
+    else if (wanted) {
+      if (base && current === base) plan.update.push(path);
+      else plan.conflicts.push({ path, reason: base ? 'modified' : baseline ? 'added' : 'unverified' });
+    } else if (current === null) continue;
+    else if (base && current === base) plan.remove.push(path);
+    else if (base) plan.keep.push({ path, reason: 'modified_no_longer_in_kit' });
+    else plan.preserved.push(path);
+  }
+  return plan;
+}
+
+async function writeAtomically(source, target) {
+  await mkdir(dirname(target), { recursive: true });
+  const temporary = `${target}.${randomBytes(6).toString('hex')}.tmp`;
+  await copyFile(source, temporary);
+  await rename(temporary, target);
+}
+
+/**
+ * Upgrade a workspace to a verified release composition without losing `.tendriller/`, `pages/`
+ * or application files. Kit files are replaced only when their local bytes still equal what the
+ * previous kit installed (`kit-files.json`, or `previousKit` for a workspace from a release that
+ * predates that record); locally modified kit files stop the upgrade with a reviewable plan
+ * unless `force` (local copies saved under `.tendriller/upgrade/<ts>/local/`) or `keepLocal`
+ * (new kit versions saved under `.tendriller/upgrade/<ts>/kit/` for merging) is given. Files the
+ * kit does not ship are never touched. Then `package-lock.json` is regenerated in an isolated
+ * staging directory, `npm ci --ignore-scripts` runs, and the result fails closed unless every
+ * installed package and lockfile entry agrees with `composition.json`.
+ *
+ * A workspace whose installed CLI predates `workspace upgrade` runs this from the new kit's own
+ * tools archive (`node <tools>/bin/tendril.mjs workspace upgrade --workspace <dir> --kit <kit>`).
+ */
+export async function upgradeWorkspace(root, {
+  kit, previousKit, checkOnly = false, planOnly = false, force = false, keepLocal = false,
+  npmBin = process.platform === 'win32' ? 'npm.cmd' : 'npm', exec = execFileAsync,
+} = {}) {
   const dir = resolve(root);
   if (checkOnly) {
     const check = await verifyWorkspaceComposition(dir, { requireInstalled: true });
@@ -877,39 +1059,81 @@ export async function upgradeWorkspace(root, { kit, checkOnly = false, npmBin = 
     }
     return check;
   }
+  if (force && keepLocal) throw failure('invalid_upgrade_options', 'Choose either --force or --keep-local, not both.', 64);
+  if (previousKit && !kit) throw failure('invalid_upgrade_options', '--previous-kit describes the installed kit; also pass --kit with the new verified kit.', 64);
 
-  let stagedKitDir = null;
-  let cleanupKit = false;
+  const staged = [];
   try {
+    let plan = null, backup = null;
     if (kit) {
-      const kitPath = resolve(dir, kit);
-      const info = await stat(kitPath).catch(() => null);
-      if (!info) throw failure('upgrade_kit_missing', `Upgrade kit not found: ${kitPath}`, 64);
-      if (info.isDirectory()) {
-        stagedKitDir = kitPath;
-      } else {
-        stagedKitDir = await mkdtemp(join(tmpdir(), 'tendril-upgrade-kit-'));
-        cleanupKit = true;
-        await exec('tar', ['-xzf', kitPath, '-C', stagedKitDir], { timeout: 60_000, maxBuffer: 4 * 1024 * 1024 });
+      const nextStage = await stageKit(dir, kit, exec, 'Upgrade kit'); staged.push(nextStage);
+      const next = await verifiedKit(nextStage.dir, 'Upgrade kit');
+      const installed = await readJson(join(dir, 'composition.json'), true);
+      let baseline = null, baselineSource = null;
+      if (previousKit) {
+        const previousStage = await stageKit(dir, previousKit, exec, 'Previous kit'); staged.push(previousStage);
+        const previous = await verifiedKit(previousStage.dir, 'Previous kit');
+        if (installed && previous.composition.id !== installed.id) {
+          throw failure('upgrade_previous_kit_mismatch',
+            `--previous-kit is composition ${previous.composition.id.slice(0, 12)}, but this workspace has ${String(installed.id).slice(0, 12)} installed. Pass the verified kit this workspace was installed from.`, 64);
+        }
+        baseline = previous.files; baselineSource = 'previous-kit';
+      } else if (installed) {
+        const record = await readJson(join(dir, KIT_FILES), true);
+        if (record?.compositionId === installed.id) { baseline = kitFilesRecord(record, installed.id, `Workspace ${KIT_FILES}`); baselineSource = KIT_FILES; }
       }
-      const kitCheck = await verifyWorkspaceComposition(stagedKitDir, { requireInstalled: false });
-      if (!kitCheck.present || !kitCheck.ok) {
-        throw Object.assign(
-          failure('upgrade_kit_invalid', kitCheck.issues.map(i => i.message).join(' ') || 'Kit is missing composition.json.', 1),
-          { verification: kitCheck },
-        );
+      const local = new Map();
+      for (const path of new Set([...next.files.keys(), ...(baseline?.keys() ?? []), ...await listManagedFiles(dir)])) {
+        const hash = await hashFile(join(dir, path));
+        if (hash !== null) local.set(path, hash);
       }
-      for (const name of ['composition.json', 'first-app-profile.json', 'setup.mjs']) {
-        if (existsSync(join(stagedKitDir, name))) {
-          await cp(join(stagedKitDir, name), join(dir, name), { force: true });
+      plan = { baseline: baselineSource, ...planKitUpgrade({ baseline, next: next.files, local }) };
+      const summary = {
+        baseline: plan.baseline, add: plan.add, update: plan.update, remove: plan.remove, keep: plan.keep,
+        conflicts: plan.conflicts, preserved: plan.preserved, unchanged: plan.unchanged.length,
+      };
+      if (planOnly) return { upgraded: false, workspace: dir, plan: summary };
+      if (plan.conflicts.length && !force && !keepLocal) {
+        const listed = plan.conflicts.slice(0, 8).map(item => `${item.path} (${item.reason})`).join(', ');
+        const hint = plan.conflicts.some(item => item.reason === 'unverified')
+          ? ' This workspace has no kit-files.json for its installed composition: pass --previous-kit <the verified kit it was installed from> so unmodified kit files can be told apart from local edits.'
+          : '';
+        throw Object.assign(failure('workspace_upgrade_conflicts',
+          `Nothing was changed. ${plan.conflicts.length} kit-owned file(s) differ from what the installed kit wrote: ${listed}${plan.conflicts.length > 8 ? ', …' : ''}.${hint} Review the plan, then rerun with --keep-local (keep your versions; the new kit versions are saved for merging) or --force (take the kit versions; yours are saved under .tendriller/upgrade/).`, 1),
+        { plan: summary });
+      }
+
+      if (plan.conflicts.length) {
+        backup = join(dir, '.tendriller', 'upgrade', new Date().toISOString().replace(/[:.]/gu, '-'));
+        await mkdir(backup, { recursive: true, mode: 0o700 });
+        for (const { path } of plan.conflicts) {
+          if (force) await writeAtomically(join(dir, path), join(backup, 'local', path));
+          else await writeAtomically(join(nextStage.dir, path), join(backup, 'kit', path));
         }
       }
-      for (const folder of ['packages', 'shared', 'consumers', 'templates']) {
-        if (existsSync(join(stagedKitDir, folder))) {
-          await rm(join(dir, folder), { recursive: true, force: true });
-          await cp(join(stagedKitDir, folder), join(dir, folder), { recursive: true, force: true });
-        }
+      const replace = [...plan.add, ...plan.update, ...(force ? plan.conflicts.map(item => item.path) : [])];
+      for (const path of replace) {
+        if ((await lstat(join(dir, path)).catch(() => null))?.isDirectory()) await rm(join(dir, path), { recursive: true });
+        await writeAtomically(join(nextStage.dir, path), join(dir, path));
       }
+      for (const path of plan.remove) await rm(join(dir, path), { force: true });
+
+      // Release archives: drop only the ones the installed composition named; keep anything else.
+      const owned = new Set(['SHA256SUMS', ...(installed?.components ?? []).map(item => item?.file).filter(file => typeof file === 'string' && KIT_PATH.test(file))]);
+      for (const file of owned) await rm(join(dir, 'packages', file), { force: true });
+      await mkdir(join(dir, 'packages'), { recursive: true });
+      for (const entry of await readdir(join(nextStage.dir, 'packages'), { withFileTypes: true }).catch(() => [])) {
+        if (entry.isFile()) await writeAtomically(join(nextStage.dir, 'packages', entry.name), join(dir, 'packages', entry.name));
+      }
+      for (const name of ['composition.json', 'first-app-profile.json']) {
+        if (existsSync(join(nextStage.dir, name))) await writeAtomically(join(nextStage.dir, name), join(dir, name));
+      }
+      // The next upgrade's baseline is what this kit owns, even where --keep-local kept local bytes.
+      await replaceJson(join(dir, KIT_FILES), {
+        format: KIT_FILES_FORMAT, compositionId: next.composition.id,
+        files: Object.fromEntries([...next.files].sort(([a], [b]) => a < b ? -1 : 1)),
+      });
+      plan = summary;
     }
 
     const preCheck = await verifyWorkspaceComposition(dir, { requireInstalled: false });
@@ -971,9 +1195,11 @@ export async function upgradeWorkspace(root, { kit, checkOnly = false, npmBin = 
       runtimeId: postCheck.runtimeId,
       version: postCheck.version,
       verified: true,
+      ...(plan ? { files: plan } : {}),
+      ...(backup ? { backup } : {}),
     };
   } finally {
-    if (cleanupKit && stagedKitDir) await rm(stagedKitDir, { recursive: true, force: true });
+    for (const item of staged) if (item.cleanup) await rm(item.dir, { recursive: true, force: true });
   }
 }
 

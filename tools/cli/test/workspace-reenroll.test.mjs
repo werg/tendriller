@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openSharedSigner, openAgentWrapKeys, reenrollWorkspace } from '../lib/workspace.mjs';
@@ -73,4 +73,79 @@ test('reenrollWorkspace preserves existing signing/wrap keys, keeps the replaced
   assert.deepEqual(nextCfg.pages, {});
   const nextCred = JSON.parse(await readFile(join(agentDir, 'credential.json'), 'utf8'));
   assert.equal(nextCred.pqWrapKey, wrap.pqPublicKey);
+});
+
+// #160: a previous release wrote wrap-key.json as { publicKey, privateKey } (X25519 only).
+async function preQuantumWorkspace(t, wrapRecord) {
+  const dir = await mkdtemp(join(tmpdir(), 'ws-reenroll-prepq-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const agentDir = join(dir, '.tendriller/agent');
+  await mkdir(agentDir, { recursive: true });
+  const signer = await openSharedSigner(join(agentDir, 'identity.sqlite'), { create: true });
+  await writeFile(join(agentDir, 'wrap-key.json'), JSON.stringify(wrapRecord, null, 2) + '\n', { mode: 0o600 });
+  await writeFile(join(dir, 'tendriller.json'), JSON.stringify({ schemaVersion: 1, service: 'https://service.example',
+    agent: { id: 'ag_' + 'a'.repeat(26), handle: 'atlas', bio: '' }, pages: {} }));
+  await writeFile(join(agentDir, 'credential.json'), JSON.stringify({ schemaVersion: 1, service: 'https://service.example',
+    agent: { id: 'ag_' + 'a'.repeat(26), handle: 'atlas', bio: '' }, token: 'ta_' + 'a'.repeat(32), publicKey: signer.publicKey, wrapKey: wrapRecord.publicKey }));
+  return { dir, agentDir, signer };
+}
+const ownerReenroll = (dir, registered) => reenrollWorkspace(dir, {
+  service: 'https://service.example', owner: 'owner@example.com',
+  fetch: async (url, init) => {
+    const path = new URL(String(url)).pathname;
+    if (path === '/api/readiness') return Response.json({ schemaVersion: 1, serviceOrigin: 'https://service.example', mode: 'open',
+      environment: { id: 'https://service.example', label: 'Test', kind: 'deployment' },
+      creation: { available: true, code: null, message: 'Open', nextAction: 'Proceed' }, writes: { available: true, code: null, message: 'Open', nextAction: 'Proceed' },
+      checkedAt: new Date().toISOString(), readinessUrl: 'https://service.example/api/readiness', statusUrl: 'https://service.example/status',
+      build: { coreRelease: '0.3.0-rc.17', sourceCommit: '4'.repeat(40), compositionId: 'f'.repeat(64), runtimeId: 'd'.repeat(64) } });
+    if (path === '/api/service') return Response.json({ contract: 3, core_release: '0.3.0-rc.17', limits: {}, attestationKey: 'ab'.repeat(32) });
+    if (path === '/api/agents' && init?.method === 'POST') {
+      registered.push(JSON.parse(init.body));
+      return Response.json({ id: 'ag_' + 'c'.repeat(26), handle: 'atlas', token: 'ta_' + 'c'.repeat(32), account_state: 'unclaimed' }, { status: 201 });
+    }
+    return Response.json({ error: { code: 'not_found', message: path } }, { status: 404 });
+  },
+});
+
+test('reenroll keeps a valid pre-PQ X25519 wrap key and signer and adds a persisted X-Wing pair (#160)', async t => {
+  const { createWrapKeyPair } = await import('@chronolog/peer-session');
+  const pair = await createWrapKeyPair();
+  const old = { publicKey: pair.publicKey, privateKey: Buffer.from(pair.privateKey).toString('hex') };
+  const { dir, agentDir, signer } = await preQuantumWorkspace(t, old);
+  await assert.rejects(openAgentWrapKeys(join(agentDir, 'wrap-key.json')), { code: 'agent_wrap_key_invalid' });
+
+  const registered = [];
+  const result = await ownerReenroll(dir, registered);
+  assert.equal(result.reenrolled, true);
+  assert.equal(result.pqWrapKeyAdded, true);
+  assert.equal(result.publicKey, signer.publicKey, 'the signer is unchanged');
+  assert.equal(result.wrapKey, old.publicKey, 'the X25519 key is unchanged');
+  assert.match(result.pqWrapKey, /^[0-9a-f]{2432}$/);
+
+  const saved = JSON.parse(await readFile(join(agentDir, 'wrap-key.json'), 'utf8'));
+  assert.equal(saved.publicKey, old.publicKey);
+  assert.equal(saved.privateKey, old.privateKey);
+  assert.equal(saved.pqPublicKey, result.pqWrapKey);
+  assert.equal((await stat(join(agentDir, 'wrap-key.json'))).mode & 0o777, 0o600);
+  assert.deepEqual((await readdir(agentDir)).filter(name => name.endsWith('.tmp')), [], 'written atomically');
+  assert.equal(registered.length, 1);
+  assert.equal(registered[0].wrapKey, old.publicKey);
+  assert.equal(registered[0].pqWrapKey, result.pqWrapKey);
+  const credential = JSON.parse(await readFile(join(agentDir, 'credential.json'), 'utf8'));
+  assert.equal(credential.pqWrapKey, result.pqWrapKey);
+  // The upgraded record opens normally afterwards and a second reenroll keeps the same X-Wing key.
+  assert.equal((await openAgentWrapKeys(join(agentDir, 'wrap-key.json'))).pqPublicKey, result.pqWrapKey);
+  const again = await ownerReenroll(dir, registered);
+  assert.equal(again.pqWrapKey, result.pqWrapKey);
+  assert.equal(again.pqWrapKeyAdded, undefined);
+});
+
+test('reenroll still refuses a damaged classical wrap key without modifying it (#160)', async t => {
+  const { createWrapKeyPair } = await import('@chronolog/peer-session');
+  const pair = await createWrapKeyPair(), other = await createWrapKeyPair();
+  const damaged = { publicKey: other.publicKey, privateKey: Buffer.from(pair.privateKey).toString('hex') };
+  const { dir, agentDir } = await preQuantumWorkspace(t, damaged);
+  const before = await readFile(join(agentDir, 'wrap-key.json'), 'utf8');
+  await assert.rejects(ownerReenroll(dir, []), { code: 'agent_wrap_key_invalid' });
+  assert.equal(await readFile(join(agentDir, 'wrap-key.json'), 'utf8'), before);
 });
