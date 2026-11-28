@@ -953,36 +953,48 @@ test('a forged snapshot bundle a member sealed is rejected by a fresh device in 
   try {
     const admin = await w.participant({ principal: owner });
     const writerInvite = await admin.admission.call('admission.invite', { binding: { kind: 'open' }, role: 'writer' });
-    const writer = await w.participant({ principal: { account: { accountId: 'acct_writer', email: null } } });
+    // The writer's forged ops must never reach anyone through the host, so it can go offline.
+    const writerOffline = { value: false };
+    const writer = await w.participant({ principal: { account: { accountId: 'acct_writer', email: null } }, offline: writerOffline });
     await writer.admission.call('admission.redeem', writerInvite.fragment);
     await until(() => writer.admission.state.phase === 'admitted' && writer.session.status.canAuthorData !== false, 'writer admitted');
     const readerInvite = await admin.admission.call('admission.invite', { binding: { kind: 'open' }, role: 'reader' });
     const fresh = await w.participant({ principal: { account: { accountId: 'acct_fresh', email: null } } });
     await fresh.admission.call('admission.redeem', readerInvite.fragment);
     await until(() => fresh.admission.state.phase === 'admitted' && fresh.session.status.keyState === 'ready', 'fresh device admitted with keys');
-    await relay(fresh, writer);
     const sealer = writer.device.identity.publicKey;
     const { logId } = writer.session;
     const key = epoch => writer.session.epochKey(epoch) ?? undefined;
-    // What the bundle claims to cover: the writer's history at this point.
-    for (const text of ['one', 'two']) await (await writer.session.command('say', text)).materialized();
-    const covered = await openSnapshotBundle(await writer.session.exportMaterializedSnapshot(), logId, true, key);
-    const coveredFacts = await writer.session.exportFacts();
-    // The state it actually carries: the writer's state after messages nobody else ever receives.
-    for (const text of ['forged-1', 'forged-2']) await (await writer.session.command('say', text)).materialized();
-    const carried = await openSnapshotBundle(await writer.session.exportMaterializedSnapshot(), logId, true, key);
-    const forged = await encodeSnapshotBundle({
-      logId,
-      cache: { ...carried.cache, frontierOpIds: covered.header.ops.ids, frontierMaxTimestampMs: covered.cache.frontierMaxTimestampMs },
-      casNodes: carried.casNodes,
-      partitions: carried.header.partitions,
-      envelopes: snapshotCoverage(covered.header.envelopes.ids),
-      evidence: [],
-      sealer: writer.device.identity,
-      encryption: { epoch: carried.header.epoch, key: key(carried.header.epoch) },
-    });
     assert.equal(fresh.session.genesis.initialTopics.$admission.snapshotTrust, undefined, 'verify, the default');
-    assert.equal(await fresh.session.importMaterializedSnapshot(forged), true, 'adopted provisionally');
+    // A bundle is adopted only when it covers everything the fresh device already holds. The fresh
+    // device's admission loop can still pick up a control op in the background, so re-take the
+    // writer's view of it and re-forge until the bundle covers the fresh device's current frontier.
+    let coveredFacts, forged, adopted = false, attempt = -1;
+    writerOffline.value = true;
+    while (++attempt < 5 && !adopted) {
+      await relay(fresh, writer);
+      // What the bundle claims to cover: the writer's history at this point.
+      for (const text of [`one-${attempt}`, `two-${attempt}`]) await (await writer.session.command('say', text)).materialized();
+      const covered = await openSnapshotBundle(await writer.session.exportMaterializedSnapshot(), logId, true, key);
+      coveredFacts = await writer.session.exportFacts();
+      // The state it actually carries: the writer's state after messages nobody else ever receives.
+      for (const text of [`forged-${attempt}-1`, `forged-${attempt}-2`]) await (await writer.session.command('say', text)).materialized();
+      const carried = await openSnapshotBundle(await writer.session.exportMaterializedSnapshot(), logId, true, key);
+      forged = await encodeSnapshotBundle({
+        logId,
+        cache: { ...carried.cache, frontierOpIds: covered.header.ops.ids, frontierMaxTimestampMs: covered.cache.frontierMaxTimestampMs },
+        casNodes: carried.casNodes,
+        partitions: carried.header.partitions,
+        envelopes: snapshotCoverage(covered.header.envelopes.ids),
+        evidence: [],
+        sealer: writer.device.identity,
+        encryption: { epoch: carried.header.epoch, key: key(carried.header.epoch) },
+      });
+      adopted = await fresh.session.importMaterializedSnapshot(forged);
+    }
+    // Earlier attempts' forged ops are real ops that later covered facts carry; only this bundle's are forged.
+    const forgedTexts = [`forged-${attempt - 1}-1`, `forged-${attempt - 1}-2`];
+    assert.equal(adopted, true, 'adopted provisionally');
     assert.equal(fresh.session.snapshotTrusted, false, 'a writer bundle is never trusted without replay');
     // The covered ops arrive; the background replay disproves the bundle.
     await fresh.session.mergeFacts(coveredFacts);
@@ -997,7 +1009,7 @@ test('a forged snapshot bundle a member sealed is rejected by a fresh device in 
     assert.equal(notices[0].publicKey, sealer);
     assert.equal(notices[0].trusted, false);
     assert.match(notices[0].id, /^snapshot-/u, 'a stable id, so a dismissed notice stays dismissed after reload');
-    assert.deepEqual((await messages(fresh)).filter(text => text.startsWith('forged')), [], 'the forged state is gone');
+    assert.deepEqual((await messages(fresh)).filter(text => forgedTexts.includes(text)), [], 'the forged state is gone');
     assert.equal(await fresh.session.importMaterializedSnapshot(forged), false, 'never adopted again');
     fresh.session.setConnectedPeers(1); fresh.session.setConnectedPeers(0);
     assert.equal(fresh.admission.state.notices.filter(n => n.kind === 'snapshot-rejected').length, 1);
