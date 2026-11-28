@@ -36,7 +36,7 @@ function ensureSchema(db) {
       task_id TEXT NOT NULL,
       slot_id TEXT NOT NULL,
       author TEXT NOT NULL,
-      proposal_id TEXT NOT NULL,
+      op_id TEXT NOT NULL,
       operation_id TEXT NOT NULL,
       body TEXT NOT NULL
     );
@@ -54,12 +54,12 @@ function isAdmin(ctx, author) {
 
 function latestClaim(db, taskId, slotId) {
   const r = db.query(
-    "SELECT id, sequence, type, author, proposal_id, body FROM collab_journal WHERE task_id = ? AND slot_id = ? AND type IN ('claim','handoff') ORDER BY sequence DESC LIMIT 1",
+    "SELECT id, sequence, type, author, op_id, body FROM collab_journal WHERE task_id = ? AND slot_id = ? AND type IN ('claim','handoff') ORDER BY sequence DESC LIMIT 1",
     [taskId, slotId],
   );
   if (!r.rows.length) return null;
-  const [id, sequence, type, author, proposalId, body] = r.rows[0];
-  return { id, sequence, type, author, proposalId, body: JSON.parse(body) };
+  const [id, sequence, type, author, opId, body] = r.rows[0];
+  return { id, sequence, type, author, opId, body: JSON.parse(body) };
 }
 
 function requestOf(db, taskId) {
@@ -189,10 +189,10 @@ export default {
       const matchingClaim = db.query(\`
         SELECT 1 FROM collab_journal
         WHERE task_id = ? AND slot_id = ? AND type = 'claim' AND author = ?
-          AND proposal_id = ? AND json_extract(body, '$.epoch') = ?
+          AND op_id = ? AND json_extract(body, '$.epoch') = ?
           AND json_extract(body, '$.runId') = ? AND json_extract(body, '$.endpointIncarnation') = ?
         LIMIT 1
-      \`, [taskId, slotId, tx.author, body.claimProposalId, body.claimEpoch, body.runId, body.endpointIncarnation]);
+      \`, [taskId, slotId, tx.author, body.claimOpId, body.claimEpoch, body.runId, body.endpointIncarnation]);
       if (!matchingClaim.rows.length) return { ok: false, code: 'collab_result_author' };
       const slotResCount = db.query("SELECT COUNT(*) FROM collab_journal WHERE type = 'result' AND task_id = ? AND slot_id = ?", [taskId, slotId]).rows[0][0];
       if (slotResCount >= LIMITS.resultsPerSlot) return { ok: false, code: 'collab_result_capacity' };
@@ -202,7 +202,7 @@ export default {
       const prev = latestClaim(db, taskId, slotId);
       const validLatestClaim = Boolean(
         prev && prev.type === 'claim' && prev.author === tx.author &&
-        prev.proposalId === body.claimProposalId && prev.body.epoch === body.claimEpoch &&
+        prev.opId === body.claimOpId && prev.body.epoch === body.claimEpoch &&
         prev.body.runId === body.runId && prev.body.endpointIncarnation === body.endpointIncarnation
       );
       const disp = isCancelled(db, taskId)
@@ -219,7 +219,7 @@ export default {
     } else if (type === 'ackCancel') {
       if (!isCancelled(db, taskId)) return { ok: false, code: 'collab_cancel_missing' };
       const prev = latestClaim(db, taskId, slotId);
-      if (!prev || prev.type !== 'claim' || prev.author !== tx.author || prev.proposalId !== body.claimProposalId || prev.body.epoch !== body.claimEpoch) {
+      if (!prev || prev.type !== 'claim' || prev.author !== tx.author || prev.opId !== body.claimOpId || prev.body.epoch !== body.claimEpoch) {
         return { ok: false, code: 'collab_claim_superseded' };
       }
       const dupAck = db.query("SELECT 1 FROM collab_journal WHERE type = 'ackCancel' AND task_id = ? AND slot_id = ? AND json_extract(body, '$.claimEpoch') = ? LIMIT 1", [taskId, slotId, body.claimEpoch]);
@@ -249,7 +249,7 @@ export default {
 
   const nextSeq = db.query('SELECT COALESCE(MAX(sequence), 0) + 1 FROM collab_journal').rows[0][0];
   db.exec(
-    'INSERT INTO collab_journal(id, sequence, type, task_id, slot_id, author, proposal_id, operation_id, body) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    'INSERT INTO collab_journal(id, sequence, type, task_id, slot_id, author, op_id, operation_id, body) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
     [recordId, nextSeq, type, taskId, slotId, tx.author, tx.opId, tx.operationId, JSON.stringify(storedBody)],
     { mode: 'admin' },
   );
@@ -293,7 +293,7 @@ export function createCollaborationReducerSource({ administrators = [], limits: 
 }
 
 /**
- * Chronolog v2 collaboration application definition + ES Module reducer config.
+ * Chronolog collaboration application definition + ES Module reducer config.
  * Register `imports` and `topics` in `createLogGenesis(...)`, and pass `definition`
  * to `createApplicationSession(...)`.
  */
@@ -318,7 +318,7 @@ export function createCollaborationDefinition({
   });
   const resultInput = object({
     taskId: id, slotId: id, resultId: id, claimEpoch: integer, taskVersion: { type: 'integer', minimum: 1, maximum: 1 },
-    claimProposalId: signer, runId: id, endpointIncarnation: text(200), outcome: { type: 'string', enum: ['succeeded', 'failed'] }, content: json,
+    claimOpId: signer, runId: id, endpointIncarnation: text(200), outcome: { type: 'string', enum: ['succeeded', 'failed'] }, content: json,
   });
   const pageOptions = { limit: { type: 'integer', minimum: 1, maximum: 64 }, cursor: text(8192) };
 
@@ -406,7 +406,7 @@ export function createCollaborationDefinition({
         object({ taskId: id, actionId: id, expectedVersion: integer, reason: text(1000) }),
         ({ taskId, actionId, ...value }) => update('cancel', `cancel:${actionId}`, taskId, '', value)),
       'collab.acknowledgeCancel': event('ackCancel', 'Acknowledge stopping this current claim without claiming an external effect was undone',
-        object({ taskId: id, slotId: id, actionId: id, claimEpoch: integer, claimProposalId: signer, runId: id, endpointIncarnation: text(200) }),
+        object({ taskId: id, slotId: id, actionId: id, claimEpoch: integer, claimOpId: signer, runId: id, endpointIncarnation: text(200) }),
         ({ taskId, slotId, actionId, ...value }) => update('ackCancel', `ack:${actionId}`, taskId, slotId, value)),
       'collab.finalize': event('finalize', 'Accept an attributed aggregate against the exact reviewed parent version and contribution set',
         object({ taskId: id, actionId: id, expectedVersion: integer, resultIds: { type: 'array', items: id, minItems: 1, maxItems: limits.slots }, content: json, allowPartial: { type: 'boolean' } }),

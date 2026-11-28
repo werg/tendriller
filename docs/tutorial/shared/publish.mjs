@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { readdir, readFile } from 'node:fs/promises';
-import { bytesToHex, encodeSignedOperation, genesisLogId, hexToBytes } from '@chronolog/peer-session';
+import { bytesToHex, decodeSignedOperation, encodeSignedOperation, genesisLogId, hexToBytes, operationIdDigest } from '@chronolog/peer-session';
 import { authorityRecord, authorityRecordBytes } from '@tendriller/core/authority';
 
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -29,13 +29,15 @@ export async function publishPage(context, { root, session } = {}) {
   await visit(root);
   files.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
   const graph = hash(JSON.stringify(files));
-  const name = `publication-v2-${graph}.json`;
+  const previous = await context.host.peers.publication().catch(() => null);
+  const name = `publication-v2-${graph}-r${previous?.revision ?? 0}.json`;
   let opHex = await context.readPrivate(name, true);
   if (!opHex) {
     if (session && typeof session.publishRelease === 'function') {
-      const op = await session.publishRelease({ entry: 'index.html', files, operationId: `publish-${graph}` });
+      const op = await session.publishRelease({ entry: 'index.html', files, operationId: `publish-${graph}-r${previous?.revision ?? 0}` });
       const facts = await session.exportFacts();
-      const rawOp = facts.publicOps.at(-1);
+      const rawOp = facts.publicOps.find(raw => bytesToHex(operationIdDigest(decodeSignedOperation(raw).coreBytes)) === op.id);
+      if (!rawOp) throw Error(`Signed publication op ${op.id} was not found in exported publicOps`);
       opHex = authorityRecord(rawOp);
     } else {
       const { signOperationCore } = await import('@chronolog/peer-session/kernel');
@@ -43,12 +45,11 @@ export async function publishPage(context, { root, session } = {}) {
       const targetLogId = metadata.genesis
         ? bytesToHex(genesisLogId(authorityRecordBytes(metadata.genesis, 1024 * 1024)))
         : metadata.selection.id;
-      const previous = await context.host.peers.publication();
       const signed = await signOperationCore({
         version: 1,
         logId: hexToBytes(targetLogId),
         author: hexToBytes(context.signer.publicKey),
-        operationId: `publish-${graph}`,
+        operationId: `publish-${graph}-r${previous?.revision ?? 0}`,
         authorTimestampMs: BigInt(Date.now()),
         nonce: crypto.getRandomValues(new Uint8Array(16)),
         visibility: 'public',

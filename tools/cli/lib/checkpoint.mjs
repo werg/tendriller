@@ -84,29 +84,20 @@ async function cleanup(failure, callbacks) {
   return failure;
 }
 
-/** Hold the same owner lock and fence `tendril agent run` takes, so it cannot run during export. */
+/** Hold the same exclusive SQLite owner fence `tendril agent run` takes, so it cannot run during export. */
 async function fenceAgentProgram(paths) {
-  const { acquireAtomicLock, ensurePrivateDirectory } = await import('@tendriller/core/ipc');
+  const { ensurePrivateDirectory } = await import('@tendriller/core/ipc');
+  const { openExclusiveSqliteFence } = await import('@chronolog/peer-session/native');
   const running = cause => fail('AGENT_PROGRAM_RUNNING',
     'tendril agent run is running for this workspace. Stop it (Ctrl-C or SIGTERM), then export again. Nothing was exported or retired.', { cause, exit: 75 });
   await ensurePrivateDirectory(paths.owner, true);
-  let lock, database;
-  try { lock = await acquireAtomicLock(paths.owner); }
-  catch (error) { throw ['OWNER_BUSY', 'INSTANCE_UNRESPONSIVE'].includes(error?.code) ? running(error) : error; }
-  try {
-    const fence = join(paths.owner, 'owner.sqlite');
-    if (existsSync(fence)) {
-      const { DatabaseSync } = await import('node:sqlite');
-      try {
-        database = new DatabaseSync(fence);
-        database.exec('PRAGMA busy_timeout=0; PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE; CREATE TABLE IF NOT EXISTS owner_fence(id INTEGER PRIMARY KEY)');
-      } catch (error) {
-        try { database?.close(); } catch {}
-        throw /locked|busy/iu.test(error?.message ?? '') ? running(error) : error;
-      }
-    }
-  } catch (error) { await lock.release(); throw error; }
-  return async () => { try { database?.close(); } finally { await lock.release(); } };
+  const path = join(paths.owner, 'owner.sqlite');
+  // Create it private (0600) as the supervisor does, so a later `agent run` accepts the file.
+  try { closeSync(openSync(path, 'wx', 0o600)); } catch (error) { if (error?.code !== 'EEXIST') throw error; }
+  let fence;
+  try { fence = openExclusiveSqliteFence(path); }
+  catch (error) { throw error?.code === 'OWNER_BUSY' || /locked|busy/iu.test(error?.message ?? '') ? running(error) : error; }
+  return async () => { fence.close(); };
 }
 
 /** A consistent snapshot of a non-device SQLite file (for example an effect journal). */

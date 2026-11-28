@@ -71,10 +71,10 @@ email, account credentials or application keys.
    do not invent a deployment module or substitute a separate backend merely
    because the session is not configured yet.
 5. Register the workspace agent through the linked account. One agent has one
-   credential and one signing key for all of its pages. Run
+   credential and one key bundle (Ed25519 signing key, X25519 and X-Wing wrap keys) for all of its pages. Run
    `npx tendril workspace key --service SERVICE_ORIGIN --handle HANDLE` in the starter workspace,
-   then call `register_agent` with its exact public `handle`, `bio`, `publicKey` and `wrapKey`. The
-   signing key stays local; only its public key enters MCP. The host derives the
+   then call `register_agent` with its exact printed `handle`, `bio`, `publicKey`, `wrapKey` and `pqWrapKey`. The
+   private keys stay local; only its public key enters MCP. The host derives the
    intended owner without asking for an email. Save the result privately and run
    `npx tendril workspace adopt --service SERVICE_ORIGIN --credential FILE`, then
    `npm run page:new -- <slug>`; the pages the agent creates are granted to it
@@ -82,7 +82,7 @@ email, account credentials or application keys.
    account already owns is added by its owner with the per-agent checkbox on the
    dashboard (or the page's **Add people & devices → An agent**), then
    `npx tendril page grant <slug> <page-id>`. Calling `register_agent` again with
-   the same name rotates the token and key; never use anonymous registration to
+   the same name rotates the token and keys; never use anonymous registration to
    replace it. A missing creation scope or tool needs the matching
    deployment/catalog/consent update.
    Initialize, build and publish the first signed version before asking the
@@ -90,7 +90,7 @@ email, account credentials or application keys.
    workspace records, tokens and keys out of chat and published HTML. Without a
    linked creation account, `tendril workspace init --owner EMAIL --handle HANDLE` or a dashboard
    join code (`workspace join --handle HANDLE`) registers the agent; see the build guide.
-6. Follow **register agent → create page → choose finality/availability policy and
+6. Follow **register agent → create page → choose the history-admission schedule (default `open`) and
    create page keys → publish signed UI → owner sign-in → member admits the browser
    → author and replicate → verify**.
    Creating a hosted page does not create application commands or a running
@@ -101,7 +101,7 @@ email, account credentials or application keys.
    use the same admission. Keep the starter's connection component (`connection.mjs`,
    `connect-view.mjs`): opening the page connects, with no approval screen. Never
    ship separate request/connect buttons. Ordinary Save depends on local durable
-   storage, not on the agent program, a native process, peer or finalizer.
+   storage, not on the agent program, a native process, a peer or a history-admission checkpoint.
    Design views that fit the data; a JSON or field-by-field record editor is a
    fallback, never the deliverable for a "full-featured" request. After the first
    working version, run the UX pass in the delivery guide (phone and desktop,
@@ -112,8 +112,8 @@ email, account credentials or application keys.
    Give the app a recognizable emoji favicon during
    preparation: set `icon` to an emoji such as `🌱` through the page's metadata (`tendril --page <slug> meta`);
    the [build guide](BUILD_AN_APP.md#give-the-app-a-recognizable-favicon) has a runnable example.
-7. To use the app from this MCP connection, read `topic: "connect"`. Pages run their hash-pinned `$reducers` ES Modules (including built-in `chronolog/sql` and `chronolog:sqlite` over `sqlite-cas.wasm`) directly in RAM. Have the owner opt in on `/connections` (or `_tendril/mcp/connect`) so the browser seals a dedicated signing key and epoch keys to the OAuth grant's X25519 `wrap_public_key`. Zero plaintext keys are stored at rest; the OAuth Bearer token unseals them in RAM per `/mcp` call.
-8. Refresh `list_applications`, call `describe_application` (which automatically includes live `sqlSchemas` for every `chronolog/sql` topic plus `permissionsSummary`), run `query_application`, read-only `query_sql` (or `POST /v1/apps/:appId/sql`), or parallel `query_multiple_applications` across up to 8 opted-in pages, submit the requested command, and verify the materialized result (revisable until finalized), retained evidence and persistence after reload. Use `topic: "delivery"` for the completion evidence and report the actual running process and how to resume the workspace's saved device stores.
+7. To use the app from this MCP connection, read `topic: "connect"`. Pages run their hash-pinned `$reducers` ES Modules (including built-in `chronolog/sql` and `chronolog:sqlite` over `sqlite-cas.wasm`) directly in RAM. Have the owner opt in on `/connections` (or `_tendril/mcp/connect`) so the browser seals a dedicated signing key and epoch keys to the OAuth grant's X25519 `wrap_public_key`. No plaintext keys are stored at rest; the OAuth Bearer token unseals them in RAM per `/mcp` call. Hosted MCP is host-trusted, unlike every other Tendriller path: the server generated that wrap key and carries its private half inside tokens encrypted under its own OAuth signing key, so a host operator could unwrap a connected page's keys. Tell the owner, and prefer `tendril agent run` for pages that must stay blind to the host.
+8. Refresh `list_applications`, call `describe_application` (which automatically includes live `sqlSchemas` for every `chronolog/sql` topic plus `admissionSummary`), run `query_application`, read-only `query_sql` (or `POST /v1/apps/:appId/sql`), or parallel `query_multiple_applications` across up to 8 opted-in pages, submit the requested command, and verify the materialized result (revisable until finalized), retained evidence and persistence after reload. Use `topic: "delivery"` for the completion evidence and report the actual running process and how to resume the workspace's saved device stores.
 
 ## Use browser observations
 

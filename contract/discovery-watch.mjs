@@ -1,4 +1,7 @@
 /** Hibernatable routing invalidations. There is no heartbeat or HTTP polling fallback. */
+/** A close code a WebSocket client may send (1000 or 3000-4999); semantic codes such as 1008 become 1000. */
+export const clientCloseCode = code => code === 1000 || (Number.isInteger(code) && code >= 3000 && code <= 4999) ? code : 1000;
+
 export const PEER_DISCOVERY_PROTOCOL = 'tendriller.discovery.v1';
 export const PEER_DISCOVERY_WATCH_LIMITS = Object.freeze({ messageBytes: 128, openTimeoutMs: 15_000,
   retryMs: 1000, maxRetryMs: 60_000 });
@@ -85,7 +88,8 @@ export function createPeerDiscoveryWatcher(openSocket, options = {}) {
   function disconnect(code = 1000, reason = 'Discovery watch disconnected') {
     clearTimeout(openTimer); openTimer = undefined; clearLiveness(); detach(); detach = () => {};
     const previous = socket; socket = undefined;
-    try { if (previous?.readyState < 2) previous.close(code, reason); } catch {}
+    // The wire close uses a code a client may send; `finish` keeps the semantic code locally.
+    try { if (previous?.readyState < 2) previous.close(clientCloseCode(code), reason); } catch {}
   }
   function finish(error, code = 1000, reason = 'Discovery watch closed') {
     if (ended) return;

@@ -43,7 +43,7 @@ function network(first) {
     },
   };
 }
-async function worker(net, stores = new Map(), clients = new Map(), { beforePut, timers = { setTimeout, clearTimeout } } = {}) {
+async function worker(net, stores = new Map(), clients = new Map(), { beforePut, timers = { setTimeout, clearTimeout }, respond } = {}) {
   const listeners = new Map(), sent = [], background = [];
   const key = request => typeof request === "string" ? request : request.url;
   const caches = {
@@ -60,9 +60,9 @@ async function worker(net, stores = new Map(), clients = new Map(), { beforePut,
     async keys() { return [...stores.keys()]; },
     async delete(name) { return stores.delete(name); },
   };
-  runInNewContext(built.outputFiles[0].text, { URL, Response, Request, Headers, crypto: webcrypto, caches, fetch: net.fetch, ...timers,
+  runInNewContext(built.outputFiles[0].text, { URL, Response, Request, Headers, MessageChannel, ArrayBuffer, crypto: webcrypto, caches, fetch: net.fetch, ...timers,
     self: { registration: { scope }, skipWaiting() {}, addEventListener(type, fn) { listeners.set(type, fn); },
-      clients: { async claim() {}, async matchAll() { return [...clients].map(([id, url]) => ({ id, url, postMessage(data) { sent.push({ id, data }); } })); },
+      clients: { async claim() {}, async matchAll() { return [...clients].map(([id, url]) => ({ id, url, postMessage(data, ports) { sent.push({ id, data }); respond?.(data, ports ?? []); } })); },
         async get(id) { return { id, url: clients.get(id) ?? scope, postMessage(data) { sent.push({ id, data }); } }; } } },
   });
   async function dispatch(type, properties = {}) {
@@ -357,7 +357,7 @@ test("unannounced active clients prevent cleanup until their publication is know
 test("live API responses and undeclared resources never gain offline cache access", async () => {
   const a = release("1"), net = network(a), sw = await worker(net);
   await sw.install(); await sw.announce("a", a.publication);
-  const paths = ["_tendril/info", "_tendril/peers/participant", "%5Ftendril/session", "_tendril/future-api", "api/private", "app.js", a.publication.base + "not-declared.js", a.publication.base + "app.js?mutable=1"];
+  const paths = ["_tendril/info", "_tendril/sync/control", "%5Ftendril/session", "_tendril/future-api", "api/private", "app.js", a.publication.base + "not-declared.js", a.publication.base + "app.js?mutable=1"];
   for (const path of paths) {
     const before = net.calls.length;
     await sw.request(path);
@@ -585,4 +585,49 @@ test("explicit publication refresh and reload navigations prefer fresh network H
   // When offline, reload falls back cleanly to the saved publication
   net.online = false;
   assert.match(await (await sw.request('', 'b', true, { cache: 'reload' })).text(), /<h1>2<\/h1>/);
+});
+
+test("a refresh navigation with a saved copy opens it after the deadline when the network stalls", { timeout: 5000 }, async () => {
+  const a = release('1'), b = release('2'), net = network(a);
+  let stall = false;
+  const stalling = { ...net, async fetch(request) {
+    const url = typeof request === "string" ? request : request.url;
+    if (stall && url === scope) await new Promise(resolve => setTimeout(resolve, 300));
+    return net.fetch(request);
+  } };
+  // Scale only the 3 s refresh deadline down so the test observes it quickly.
+  const timers = { setTimeout: (fn, ms, ...rest) => setTimeout(fn, ms === 3000 ? 20 : ms, ...rest), clearTimeout };
+  const sw = await worker(stalling, new Map(), new Map(), { timers });
+  await sw.install(); await sw.announce('a', a.publication);
+  net.current = b; stall = true;
+  assert.match(await (await sw.request('', 'a', true, { cache: 'reload' })).text(), /<h1>1<\/h1>/, "the saved release opens instead of waiting on the stalled network");
+  stall = false;
+  assert.match(await (await sw.request('', 'a', true, { cache: 'reload' })).text(), /<h1>2<\/h1>/, "a prompt network answer still wins");
+});
+
+test("peer-recovered assets are served only for a SHA-256 declared by a retained manifest", async () => {
+  const a = release('1'), net = network(a);
+  let offer = "evil";
+  const respond = (data, ports) => {
+    if (data?.t !== "p2p_asset_request") return;
+    const bytes = new TextEncoder().encode(offer).buffer;
+    ports[0]?.postMessage({ ok: true, bytes, type: "text/javascript" });
+  };
+  const clients = new Map();
+  const sw = await worker(net, new Map(), clients, { respond });
+  await sw.install(); await sw.announce('a', a.publication);
+  const unknown = absolute('_publications/unknown/app.js');
+  const pinned = absolute('_publications/1/app.js');
+  net.resources.set(unknown, () => new Response("gone", { status: 404 }));
+  net.resources.set(pinned, () => new Response("gone", { status: 404 }));
+  sw.stores.get(cacheName('1')).delete(pinned);
+  const refused = await sw.request('_publications/unknown/app.js');
+  assert.equal(refused.status, 404, "a path with no retained manifest never accepts peer bytes");
+  const tampered = await sw.request('_publications/1/app.js');
+  assert.equal(tampered.status, 404, "bytes that do not match the declared digest are refused");
+  offer = "app-1";
+  const recovered = await sw.request('_publications/1/app.js');
+  assert.equal(recovered.status, 200);
+  assert.equal(recovered.headers.get("X-Tendril-Source"), "p2p");
+  assert.equal(await recovered.text(), "app-1");
 });

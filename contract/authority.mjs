@@ -1,5 +1,3 @@
-export const AUTHORITY_PARTICIPANT_LIMITS = Object.freeze({ pending: 4, perPrincipal: 2, recordBytes: 1024 * 1024, requestBytes: 4 * 1024 * 1024 });
-
 /** Public control records are canonical Chronolog v2 bytes carried as lowercase hex. */
 export function authorityRecord(bytes) {
   if (!(bytes instanceof Uint8Array)) throw new TypeError('Expected canonical record bytes');
@@ -14,7 +12,10 @@ export function authorityRecordBytes(value, limit = 1024 * 1024) {
   return Uint8Array.from(value.record.match(/../g), byte => parseInt(byte, 16));
 }
 
-/** Transport only. Callers verify v2 LogGenesis, SignedOperation, and FinalityCheckpoint signatures locally. */
+/**
+ * Admission and publication transport. Facts (operations, evidence, envelopes) move only over
+ * sync-v3 (`PeersClient.syncEndpoint`). Callers verify every signature locally.
+ */
 export function createAuthorityClient(dispatch, { applicationId } = {}) {
   const request = async (path, options) => {
     options?.signal?.throwIfAborted();
@@ -35,7 +36,6 @@ export function createAuthorityClient(dispatch, { applicationId } = {}) {
   return Object.freeze({
     application: options => metadata(request(options?.bootstrap ? 'application?bootstrap=1' : 'application', options)),
     prepare: configuration => metadata(request('application', { method: 'POST', body: configuration })),
-    challenge: publicKey => request('peers/enrollment', { method: 'POST', body: { action: 'challenge', publicKey } }),
     enroll: (proof, invite) => metadata(request('peers/enrollment', { method: 'POST', body: { action: 'enroll', proof, ...(invite === undefined ? {} : { invite }) } })),
     enrollAgent: () => metadata(request('peers/enrollment', { method: 'POST', body: { action: 'enroll-agent' } })),
     initialize: ({ genesis, casNodes, publicOps } = {}) => metadata(request('peers/enrollment', {
@@ -47,31 +47,6 @@ export function createAuthorityClient(dispatch, { applicationId } = {}) {
         ...(publicOps === undefined ? {} : { publicOps }),
       },
     })),
-    syncControl: ({ publicOps, casNodes, checkpoints, knownOpIds, knownCasHashes } = {}, options) => metadata(request('peers/enrollment', {
-      method: 'POST',
-      body: {
-        action: 'sync',
-        ...(publicOps === undefined ? {} : { publicOps }),
-        ...(casNodes === undefined ? {} : { casNodes }),
-        ...(checkpoints === undefined ? {} : { checkpoints }),
-        ...(knownOpIds === undefined ? {} : { knownOpIds }),
-        ...(knownCasHashes === undefined ? {} : { knownCasHashes }),
-      },
-      ...options,
-    })),
-    syncMailbox: ({ encryptedEnvelopes, publicOps, casNodes, knownEnvelopeDigests, knownOpIds, knownCasHashes } = {}, options) => request('peers/enrollment', {
-      method: 'POST',
-      body: {
-        action: 'mailbox',
-        ...(encryptedEnvelopes === undefined ? {} : { encryptedEnvelopes }),
-        ...(publicOps === undefined ? {} : { publicOps }),
-        ...(casNodes === undefined ? {} : { casNodes }),
-        ...(knownEnvelopeDigests === undefined ? {} : { knownEnvelopeDigests }),
-        ...(knownOpIds === undefined ? {} : { knownOpIds }),
-        ...(knownCasHashes === undefined ? {} : { knownCasHashes }),
-      },
-      ...options,
-    }),
     notarizeFrontier: ({ extraInclusions } = {}, options) => request('peers/enrollment', {
       method: 'POST',
       body: {
@@ -86,11 +61,6 @@ export function createAuthorityClient(dispatch, { applicationId } = {}) {
     publication: id => request('peers/publication', { method: 'POST', body: { action: 'read', ...(id === undefined ? {} : { id }) } }),
     publish: (op, assets) => request('peers/publication', { method: 'POST', body: { action: 'publish', op, assets } }),
     groups: options => request('groups', options),
-    setGroupPolicy: (policy, options) => request('groups/policy', { method: 'PUT', body: { policy }, ...options }),
     ackDeparture: (publicKey, options) => request(`groups/departures/${encodeURIComponent(publicKey)}/ack`, { method: 'POST', ...options }),
-    async participant(record) {
-      authorityRecordBytes(record, AUTHORITY_PARTICIPANT_LIMITS.requestBytes - 32);
-      return request('peers/participant', { method: 'POST', body: record });
-    },
   });
 }

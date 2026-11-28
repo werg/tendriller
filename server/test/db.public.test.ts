@@ -19,16 +19,16 @@ it('initializes a fresh schema and reopens matching storage without changing its
     const db = new Db(storage);
     db.init();
     expect(db.all('SELECT id,revision FROM storage_schema')).toEqual([{ id: 1, revision: STORAGE_SCHEMA_REVISION }]);
-    expect(db.all('SELECT * FROM participant_records')).toEqual([]);
+    expect(db.all("SELECT name FROM sqlite_schema WHERE name GLOB 'v2_*' OR name = 'participant_records'")).toEqual([]);
     expect(db.all("SELECT name FROM sqlite_schema WHERE name IN ('command_usage','record_log','record_log_entries','application_changes','devices','events')")).toEqual([]);
     db.set('saved_work', { text: 'Keep this data' });
-    db.run('INSERT INTO participant_records(key,value) VALUES(?,?)', 'control', new Uint8Array([1,2,3]).buffer);
+    db.run('INSERT INTO control_cas(hash,bytes) VALUES(?,?)', 'control', new Uint8Array([1,2,3]).buffer);
     const before = objects(storage);
     const reopened = new Db(storage);
     reopened.init();
     expect(objects(storage)).toEqual(before);
     expect(reopened.get('saved_work', null)).toEqual({ text: 'Keep this data' });
-    expect(new Uint8Array(reopened.one<{ value: ArrayBuffer }>("SELECT value FROM participant_records WHERE key='control'")!.value)).toEqual(new Uint8Array([1,2,3]));
+    expect(new Uint8Array(reopened.one<{ bytes: ArrayBuffer }>("SELECT bytes FROM control_cas WHERE hash='control'")!.bytes)).toEqual(new Uint8Array([1,2,3]));
   });
 });
 
@@ -112,30 +112,23 @@ it('rejects existing storage whose revision matches but is missing core required
   await isolatedDatabase(storage => {
     const db = new Db(storage);
     db.init();
-    expect(REQUIRED_TABLES).toContain('v2_public_ops');
-    storage.sql.exec('DROP TABLE v2_public_ops');
+    expect(REQUIRED_TABLES).toContain('control_ops');
+    storage.sql.exec('DROP TABLE control_ops');
     expect(() => new Db(storage).init()).toThrow(StorageSchemaError);
-    expect(() => new Db(storage).init()).toThrow('missing required tables (v2_public_ops)');
+    expect(() => new Db(storage).init()).toThrow('missing required tables (control_ops)');
   });
 });
 
-it('upgrades pre-mailbox revision 15 storage in place without losing existing data', async () => {
+it('never upgrades a matching revision in place: missing mailbox tables fail closed', async () => {
   await isolatedDatabase(storage => {
     const db = new Db(storage);
     db.init();
     db.set('owner_account', 'acct_existing');
-    storage.sql.exec('DROP TABLE v2_mailbox_envelopes');
-    storage.sql.exec('DROP TABLE v2_mailbox_ops');
-    storage.sql.exec('DROP TABLE v2_mailbox_cas');
+    storage.sql.exec('DROP TABLE mailbox_envelopes');
     storage.sql.exec('DROP TABLE hub_subscribers');
-
-    const upgraded = new Db(storage);
-    upgraded.init();
-    expect(upgraded.get('owner_account', null)).toBe('acct_existing');
-    expect(upgraded.all('SELECT digest FROM v2_mailbox_envelopes')).toEqual([]);
-    expect(upgraded.all('SELECT op_id FROM v2_mailbox_ops')).toEqual([]);
-    expect(upgraded.all('SELECT hash FROM v2_mailbox_cas')).toEqual([]);
-    expect(upgraded.all('SELECT key FROM hub_subscribers')).toEqual([]);
+    const before = objects(storage);
+    expect(() => new Db(storage).init()).toThrow('missing required tables (mailbox_envelopes, hub_subscribers)');
+    expect(objects(storage)).toEqual(before);
   });
 });
 
@@ -146,8 +139,8 @@ it('pins SCHEMA content to STORAGE_SCHEMA_REVISION so table changes cannot ship 
   // If you intentionally modify SCHEMA in server/src/db.ts, bump STORAGE_SCHEMA_REVISION
   // and update both pinned values below so existing DO namespaces never silently drift.
   expect({ revision: STORAGE_SCHEMA_REVISION, schemaSha256: hex }).toEqual({
-    revision: 15,
-    schemaSha256: '5e897f43d6db3b2882b32d46d3f3198920b851278378220299a317a97827d1c7',
+    revision: 16,
+    schemaSha256: '15b1d2302a5b28c10ec0eaafe9864400f50e196093c1e0207330703394dd547e',
   });
 });
 
@@ -156,7 +149,7 @@ it('discards only the cached reads a write can affect and keeps metadata per key
     const db = new Db(storage);
     db.init();
     let reads = 0;
-    const control = () => db.cached('control', () => ++reads, ['v2_public_ops', 'meta:v2_genesis']);
+    const control = () => db.cached('control', () => ++reads, ['control_ops', 'meta:genesis']);
     const legacy = () => db.cached('legacy', () => ++reads);
     expect(control()).toBe(1);
     expect(legacy()).toBe(2);
@@ -171,9 +164,9 @@ it('discards only the cached reads a write can affect and keeps metadata per key
     // An undeclared read is still discarded by any write.
     expect(legacy()).toBe(3);
     // A dependency write or the named metadata key discards it.
-    db.run("INSERT INTO v2_public_ops(op_id,author,author_ts,raw) VALUES('o','a',1,x'00')");
+    db.run("INSERT INTO control_ops(op_id,author,author_ts,raw) VALUES('o','a',1,x'00')");
     expect(control()).toBe(4);
-    db.set('v2_genesis', { record: 'x' });
+    db.set('genesis', { record: 'x' });
     expect(control()).toBe(5);
     // A raw metadata statement may touch any key.
     db.run("UPDATE meta SET v='\"After\"' WHERE k='name'");

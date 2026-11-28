@@ -1,9 +1,9 @@
 import { createPeerIntroductions } from '../contract/introductions.mjs';
-import { authorityRecord, authorityRecordBytes } from '../contract/authority.mjs';
-import { bytesToHex, decodeRecord, decodeSignedOperation, encryptedEnvelopeDigest, hexToBytes, operationIdDigest } from '@chronolog/peer-session';
 import { openWebSocketConnection } from '@chronolog/peer-session/websocket';
+import { acquireHostSync, syncRevisions } from './host-sync.mjs';
 import { PEER_TRANSPORT_POLICY } from '../contract/transport-policy.mjs';
 import { createHostRevisionTracker } from '../contract/discovery-watch.mjs';
+import { markOnce, measure, now as timelineNow, span } from './timeline.mjs';
 export { PEER_TRANSPORT_POLICY };
 const failureCode = (cause, fallback) => { const code = cause?.code ?? cause?.message; return typeof code === 'string' && /^[A-Za-z][A-Za-z0-9_]{0,95}$/.test(code) ? code : fallback; };
 const pause = (ms, signal) => new Promise(resolve => {
@@ -26,9 +26,6 @@ export function participateApplication(session, {
   active: initialActive = true,
   onTransport,
   onNotification,
-  // `false` when another controller (the admission controller) owns public-control
-  // sync for this session, so one notification never costs two control syncs.
-  syncControl: ownControlSync = true,
 } = {}) {
   if (!Number.isSafeInteger(upgradeCooldownMs) || upgradeCooldownMs < 0 || upgradeCooldownMs > 600_000) throw TypeError('upgradeCooldownMs must be a bounded integer');
   if (!Number.isSafeInteger(passiveDialDelayMs) || passiveDialDelayMs < 0 || passiveDialDelayMs > 30_000) throw TypeError('passiveDialDelayMs must be a bounded integer');
@@ -83,6 +80,7 @@ export function participateApplication(session, {
   }
   function schedulePassiveFallback(peer) {
     if (signal.aborted || !networkActive || passiveDialDelayMs === 0 || passiveFallbacks.has(peer.identity) || links.has(peer.identity) || opening.has(peer.identity)) return;
+    markOnce('participation:passive-wait', { delayMs: passiveDialDelayMs });
     const timer = setTimeout(() => {
       passiveFallbacks.delete(peer.identity);
       if (signal.aborted || !networkActive || links.has(peer.identity) || opening.has(peer.identity) || !session.isReader(peer.identity)) return;
@@ -153,6 +151,8 @@ export function participateApplication(session, {
     const controller = new AbortController(), connectionSignal = AbortSignal.any([runSignal, controller.signal]);
     opening.set(peer.identity, controller); introduced.set(peer.identity, invitation?.channel); changed();
     let connection, route, shouldRetryPeer = false;
+    const dialStartedAt = timelineNow();
+    const dialKind = promote ? 'upgrade' : invitation !== undefined ? 'invited' : fallbackDial ? 'fallback' : 'dial';
     try {
       const target = { peer, ...(invitation === undefined ? {} : { invitation }) };
       connection = await (promote ? adapter.transport.upgrade(target, { signal: connectionSignal }) : adapter.transport.open(target, { signal: connectionSignal }));
@@ -166,6 +166,8 @@ export function participateApplication(session, {
         return;
       }
       links.set(peer.identity, link); connectionRevision++; error = null;
+      const linked = measure('participation:link', dialStartedAt, { kind: dialKind, route: route?.kind ?? null });
+      markOnce('participation:first-link', linked.detail);
       const previousStable = stableTimers.get(peer.identity);
       if (previousStable !== undefined) { clearTimeout(previousStable); stableTimers.delete(peer.identity); }
       if (stableLinkMs === 0) {
@@ -214,38 +216,49 @@ export function participateApplication(session, {
     return Promise.allSettled(work.map(peerId => connect({ identity: peerId, route: null }, undefined, true))).then(() => undefined);
   }
 
-  const uploadedDigests = new Set(), uploadedOpIds = new Set(), uploadedCasHashes = new Set();
-  const knownControlOpIds = new Set(), knownControlCasHashes = new Set();
-  let seededControl = false;
   let snapshotChecked = false, lastSnapshotOpCount = 0, snapshotUploading = false;
   let lastDirectory = [];
-  let mailboxInFlight = null, mailboxDirty = false, mailboxTimer = undefined;
-  let mergingFromMailbox = false, lastMailboxSyncAt = 0, mailboxCooldownUntil = 0, mailboxFailures = 0;
+  // The host sync-v3 link (`host-sync.mjs`), held while this controller owns the network.
+  let hostSync = null;
 
+  // A device with no history adopts the host's (encrypted) snapshot instead of replaying every
+  // operation. The ciphertext is fetched while the device still waits for its epoch key, and the
+  // mailbox scope waits until the snapshot is adopted or declined (`holdMailbox`): otherwise
+  // stored envelopes arrive first and the session no longer wants a snapshot bootstrap.
+  let snapshotPrefetch = null, snapshotWaiting = false;
+  const holdMailbox = () => !snapshotChecked || snapshotWaiting;
+  function settleSnapshot(count) {
+    const held = holdMailbox();
+    snapshotChecked = true; snapshotWaiting = false; snapshotPrefetch = null;
+    if (count !== undefined) lastSnapshotOpCount = count;
+    return held;
+  }
   async function maybeHydrateFromSnapshot() {
     if (snapshotChecked || signal.aborted || !networkActive) return;
-    if (typeof peers.fetchSnapshot !== 'function' || typeof session.importMaterializedSnapshot !== 'function') {
-      snapshotChecked = true;
+    if (typeof peers.fetchSnapshot !== 'function' || typeof session.importMaterializedSnapshot !== 'function' ||
+      typeof session.wantsSnapshotBootstrap !== 'function') {
+      settleSnapshot();
       return;
     }
     const isPrivate = session.genesis?.privateLog !== false;
-    const epoch = typeof session.currentEpoch === 'function' ? session.currentEpoch() : -1;
-    if (isPrivate && epoch >= 0 && typeof session.hasEpochKey === 'function' && !session.hasEpochKey(epoch)) {
-      return; // Wait until epoch key arrives before trying to decrypt snapshot
-    }
-    snapshotChecked = true;
+    let released = false;
     try {
-      const facts = await session.exportFacts();
-      const localCount = isPrivate ? (facts.encryptedEnvelopes?.length ?? 0) : (facts.publicOps?.length ?? 0);
-      if (localCount > 0) {
-        lastSnapshotOpCount = localCount;
-        return;
+      if (!session.wantsSnapshotBootstrap()) { released = settleSnapshot(); }
+      else {
+        snapshotPrefetch ??= span('participation:snapshot-fetch', () => peers.fetchSnapshot({ signal }).catch(() => null));
+        const epoch = typeof session.currentEpoch === 'function' ? session.currentEpoch() : -1;
+        const keyMissing = isPrivate && epoch >= 0 && typeof session.hasEpochKey === 'function' && !session.hasEpochKey(epoch);
+        const fetched = await snapshotPrefetch;
+        if (!fetched?.bytes?.byteLength) released = settleSnapshot();
+        else if (keyMissing) snapshotWaiting = true; // Adopted once the epoch key arrives (onChange).
+        else {
+          released = settleSnapshot();
+          await span('participation:snapshot-import', () => session.importMaterializedSnapshot(fetched.bytes).catch(() => false), { bytes: fetched.bytes.byteLength });
+        }
       }
-      const fetched = await peers.fetchSnapshot({ signal }).catch(() => null);
-      if (!fetched?.bytes?.byteLength) return;
-      await session.importMaterializedSnapshot(fetched.bytes).catch(() => {});
-      if (fetched.opCount > 0) lastSnapshotOpCount = fetched.opCount;
-    } catch {}
+    } catch { released = settleSnapshot(); }
+    // The mailbox scope was held: fetch what is newer than the snapshot (joins a running sync).
+    if (released) void synchronizeHost();
   }
 
   function maybeUploadSnapshot() {
@@ -282,179 +295,25 @@ export function participateApplication(session, {
     return gcInFlight;
   }
 
-  async function seedKnownControlFacts() {
-    if (seededControl || typeof session.exportPublicControlFacts !== 'function') return;
-    seededControl = true;
-    try {
-      const facts = await session.exportPublicControlFacts();
-      for (const raw of facts.publicOps ?? []) {
-        try { knownControlOpIds.add(bytesToHex(operationIdDigest(decodeSignedOperation(raw).coreBytes))); } catch {}
-      }
-      for (const node of facts.casNodes ?? []) {
-        if (node?.hash) knownControlCasHashes.add(node.hash);
-      }
-    } catch {}
-  }
-
-  async function syncMailbox({ force = false } = {}) {
-    if (signal.aborted || !networkActive || typeof peers.syncMailbox !== 'function' || typeof session.exportFacts !== 'function') return;
-    const now = Date.now();
-    if (!force && (now < mailboxCooldownUntil || now - lastMailboxSyncAt < 5000)) return;
-    mailboxDirty = true;
-    if (mailboxInFlight) return mailboxInFlight;
-    mailboxInFlight = (async () => {
-      while (mailboxDirty && !signal.aborted && networkActive) {
-        mailboxDirty = false;
-        try {
-          const facts = await session.exportFacts();
-          const isPrivate = session.genesis?.privateLog !== false;
-          const knownEnvelopeDigests = [];
-          const outgoingEnvelopes = [];
-          const knownOpIds = [];
-          const outgoingOps = [];
-          const knownCasHashes = [];
-          const outgoingCas = [];
-
-          if (isPrivate) {
-            for (const raw of facts.encryptedEnvelopes ?? []) {
-              const digest = bytesToHex(encryptedEnvelopeDigest(raw));
-              knownEnvelopeDigests.push(digest);
-              if (!uploadedDigests.has(digest) && outgoingEnvelopes.length < 128) {
-                outgoingEnvelopes.push({ digest, record: authorityRecord(raw) });
-              }
-            }
-          } else {
-            for (const raw of facts.publicOps ?? []) {
-              try {
-                const signed = decodeSignedOperation(raw);
-                const opId = bytesToHex(operationIdDigest(signed.coreBytes));
-                knownOpIds.push(opId);
-                if (!uploadedOpIds.has(opId) && outgoingOps.length < 128) {
-                  outgoingOps.push({ opId, record: authorityRecord(raw) });
-                }
-              } catch { /* skip */ }
-            }
-          }
-
-          if (!isPrivate) {
-            for (const node of facts.casNodes ?? []) {
-              if (node.partition !== 'public') continue;
-              knownCasHashes.push(node.hash);
-              if (!uploadedCasHashes.has(node.hash) && outgoingCas.length < 128 && node.bytes.byteLength <= 512 * 1024) {
-                outgoingCas.push({ hash: node.hash, partition: 'public', bytes: bytesToHex(node.bytes) });
-              }
-            }
-          }
-
-          if (!outgoingEnvelopes.length && !outgoingOps.length && !outgoingCas.length && lastMailboxSyncAt > 0 && Date.now() - lastMailboxSyncAt < 5000) {
-            break;
-          }
-
-          const resp = await peers.syncMailbox({
-            ...(outgoingEnvelopes.length ? { encryptedEnvelopes: outgoingEnvelopes.map(e => e.record) } : {}),
-            ...(outgoingOps.length ? { publicOps: outgoingOps.map(o => o.record) } : {}),
-            ...(outgoingCas.length ? { casNodes: outgoingCas } : {}),
-            knownEnvelopeDigests,
-            knownOpIds,
-            knownCasHashes,
-          }, { signal }).catch(() => null);
-
-          if (!resp) {
-            mailboxFailures++;
-            mailboxCooldownUntil = Date.now() + Math.min(30_000, 2000 * 2 ** Math.min(mailboxFailures - 1, 4));
-            break;
-          }
-          mailboxFailures = 0;
-          mailboxCooldownUntil = 0;
-          lastMailboxSyncAt = Date.now();
-          revisions.observe('mailbox', resp.revision);
-          for (const e of outgoingEnvelopes) uploadedDigests.add(e.digest);
-          for (const o of outgoingOps) uploadedOpIds.add(o.opId);
-          for (const c of outgoingCas) uploadedCasHashes.add(c.hash);
-
-          const incomingEnvelopes = (resp.encryptedEnvelopes ?? []).map(r => authorityRecordBytes(r, 256 * 1024));
-          const incomingOps = (resp.publicOps ?? []).map(r => authorityRecordBytes(r, 256 * 1024));
-          const incomingCas = (resp.casNodes ?? []).map(n => ({
-            hash: n.hash,
-            bytes: hexToBytes(n.bytes),
-            partition: n.partition === 'private' ? 'private' : 'public',
-          }));
-          for (const raw of incomingEnvelopes) uploadedDigests.add(bytesToHex(encryptedEnvelopeDigest(raw)));
-          for (const raw of incomingOps) {
-            try { uploadedOpIds.add(bytesToHex(operationIdDigest(decodeSignedOperation(raw).coreBytes))); } catch {}
-          }
-          for (const c of incomingCas) uploadedCasHashes.add(c.hash);
-
-          if (incomingEnvelopes.length || incomingOps.length || incomingCas.length) {
-            mergingFromMailbox = true;
-            try {
-              await session.mergeFacts({
-                publicOps: incomingOps,
-                encryptedEnvelopes: incomingEnvelopes,
-                casNodes: incomingCas,
-                retentions: [],
-                evidence: [],
-              });
-            } finally {
-              mergingFromMailbox = false;
-            }
-          }
-        } catch {
-          mailboxFailures++;
-          mailboxCooldownUntil = Date.now() + Math.min(30_000, 2000 * 2 ** Math.min(mailboxFailures - 1, 4));
-          break;
-        }
-      }
-    })().finally(() => { mailboxInFlight = null; });
-    return mailboxInFlight;
-  }
-
-  function scheduleMailboxSync() {
-    if (signal.aborted || !networkActive || mergingFromMailbox || typeof peers.syncMailbox !== 'function') return;
-    // Live connected peers replicate directly over WebRTC/relay at zero host cost;
-    // only push to the blind store-and-forward mailbox on fact changes when no peer link is open.
-    if (links.size > 0 || Date.now() < mailboxCooldownUntil) return;
-    if (mailboxTimer !== undefined) return;
-    mailboxTimer = setTimeout(() => {
-      mailboxTimer = undefined;
-      if (links.size > 0 || !networkActive || signal.aborted) return;
-      void syncMailbox({ force: true });
-    }, 250);
-    mailboxTimer.unref?.();
-  }
-
   const ALL_SCOPES = Object.freeze(['control', 'directory', 'mailbox']);
   const revisions = createHostRevisionTracker();
   let pendingScopes = new Set();
 
-  async function syncControlFacts(runSignal) {
-    if (!ownControlSync || typeof peers.syncControl !== 'function') return;
-    await seedKnownControlFacts();
-    const synced = await peers.syncControl({
-      knownOpIds: [...knownControlOpIds],
-      knownCasHashes: [...knownControlCasHashes],
-    }, { signal: runSignal }).catch(() => null);
-    if (!synced) return;
-    revisions.observe('control', synced.revision);
-    const incomingOps = (synced.publicOps ?? []).map(r => authorityRecordBytes(r, 256 * 1024));
-    const incomingCas = (synced.casNodes ?? []).map(n => ({ hash: n.hash, bytes: hexToBytes(n.bytes), partition: 'public' }));
-    for (const raw of incomingOps) {
-      try { knownControlOpIds.add(bytesToHex(operationIdDigest(decodeSignedOperation(raw).coreBytes))); } catch {}
-    }
-    for (const node of incomingCas) knownControlCasHashes.add(node.hash);
-    if (incomingOps.length || incomingCas.length || synced.checkpoints?.length) {
-      await session.mergeFacts({
-        publicOps: incomingOps,
-        encryptedEnvelopes: [],
-        casNodes: incomingCas,
-        retentions: [],
-        evidence: (synced.checkpoints ?? []).map(r => decodeRecord(authorityRecordBytes(r, 256 * 1024))),
-      });
+  /** Reconcile with the host over sync-v3; failures retry with the discovery backoff. */
+  async function synchronizeHost() {
+    if (!hostSync || signal.aborted || !networkActive) return;
+    try {
+      const result = await span('participation:host-sync', () => hostSync.synchronize());
+      const seen = syncRevisions(result);
+      if (typeof seen.control === 'string') revisions.observe('control', seen.control);
+      if (typeof seen.mailbox === 'string') revisions.observe('mailbox', seen.mailbox);
+    } catch {
+      if (!signal.aborted && networkActive) scheduleRetry();
     }
   }
 
   async function readDirectory(runSignal) {
-    const directory = await adapter.discovery.readDirectory({ signal: runSignal });
+    const directory = await span('participation:directory', () => adapter.discovery.readDirectory({ signal: runSignal }));
     revisions.observe('directory', directory.revision);
     lastDirectory = directory.peers;
     for (const peer of directory.peers) if (session.isReader(peer.identity)) void connect(peer);
@@ -469,7 +328,7 @@ export function participateApplication(session, {
     if (refreshing || !deferredNotification) return;
     const notification = deferredNotification;
     deferredNotification = undefined;
-    const stale = revisions.stale(notification, ownControlSync ? ALL_SCOPES : ['directory', 'mailbox']);
+    const stale = revisions.stale(notification, ALL_SCOPES);
     if (stale.length) void refresh(stale);
   }
 
@@ -486,14 +345,13 @@ export function participateApplication(session, {
         const want = pendingScopes;
         pendingScopes = new Set();
         try {
-          // Peer discovery and connection never wait behind control, snapshot or
-          // mailbox transfers; those stay ordered (keys before snapshot before mailbox).
+          // Peer discovery and connection never wait behind host sync or the snapshot;
+          // the snapshot check precedes the sync so held mailbox facts follow it.
           await Promise.all([
             (async () => {
-              if (want.has('control')) await syncControlFacts(runSignal);
               if (want.has('control') || want.has('mailbox')) {
                 await maybeHydrateFromSnapshot();
-                await syncMailbox(want.has('mailbox') && links.size === 0 && !want.has('control') ? { force: true } : undefined);
+                await synchronizeHost();
                 maybeUploadSnapshot();
               }
             })(),
@@ -531,10 +389,10 @@ export function participateApplication(session, {
     const ctrl = new AbortController();
     const runSignal = AbortSignal.any([signal, ctrl.signal]);
     activeRun = { ctrl, signal: runSignal };
+    hostSync = acquireHostSync(session, peers, { holdMailbox });
     const notifications = observe('notifications', runSignal, async notification => {
       if (notification.type === 'ready') {
-        mailboxFailures = 0;
-        mailboxCooldownUntil = 0;
+        markOnce('participation:notifications-ready');
         resetAllRetryBackoffs();
         void advertise();
       }
@@ -552,7 +410,7 @@ export function participateApplication(session, {
 
   function stopNetworkLoops() {
     clearTimeout(retry); retry = undefined;
-    clearTimeout(mailboxTimer); mailboxTimer = undefined;
+    hostSync?.release(); hostSync = null;
     for (const timer of passiveFallbacks.values()) clearTimeout(timer);
     passiveFallbacks.clear();
     for (const timer of peerRetryTimers.values()) clearTimeout(timer);
@@ -607,19 +465,18 @@ export function participateApplication(session, {
     if (opsSinceGc >= 200) void maybeCollectGarbage();
     if (!networkActive) return;
     // A newly admitted device receives its epoch key through a control change, not
-    // a host scope this controller re-reads; try the snapshot bootstrap then.
+    // a host scope this controller re-reads; adopt the waiting snapshot then.
     if (!snapshotChecked && !hydrating) hydrating = maybeHydrateFromSnapshot().finally(() => { hydrating = null; });
     void advertise();
     for (const peer of lastDirectory) if (session.isReader(peer.identity)) void connect(peer);
   });
-  const stopFacts = typeof session.onFacts === 'function' ? session.onFacts(() => { scheduleMailboxSync(); }) : () => {};
 
   if (networkActive) startNetworkLoops();
 
   const closed = new Promise(resolve => {
     let stopping = false;
     const shutdown = () => {
-      if (stopping) return; stopping = true; stopAuthority(); stopFacts();
+      if (stopping) return; stopping = true; stopAuthority();
       if (annotated && session.diagnostics === diagnostics) { try { delete session.diagnostics; } catch {} }
       const closingLinks = [...links.values()];
       stopNetworkLoops();

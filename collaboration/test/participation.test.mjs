@@ -6,6 +6,7 @@ import { createTransportDiagnostics } from '../../session/transport-diagnostics.
 import { createApplicationOwner } from '@chronolog/peer-session/worker';
 import { connectApplicationOwner } from '@chronolog/peer-session/browser';
 import { p, memoryStore, genesisForDevices, createPhysicalSession } from './physical-fixture.mjs';
+import { memorySyncEndpoint } from '../../scripts/test/helpers/sync-endpoint.mjs';
 const flush = () => new Promise(setImmediate);
 async function until(predicate) { const end = Date.now() + 4000; while (!predicate()) { if (Date.now() > end) throw Error('PARTICIPATION_TEST_DEADLINE'); await flush(); } }
 function stream(signal, first = []) {
@@ -18,6 +19,7 @@ function stream(signal, first = []) {
 function host({ fail = () => false } = {}) {
   const advertisements = [], attempts = []; let reads = 0;
   const peers = {
+    syncEndpoint: memorySyncEndpoint().endpoint,
     async application() { return { authority: null }; },
     watchDiscovery(_key, { signal }) { const notifications = stream(signal, [{ type: 'ready' }]); return { ready: Promise.resolve(), notifications, close: () => notifications.close() }; },
     listenInvitations(_key, { signal }) { const invitations = stream(signal); return { ready: Promise.resolve(), invitations, close: () => invitations.close() }; },
@@ -134,7 +136,9 @@ function sharedHost(applicationId, { relays = false } = {}) {
   const relayPairs = new Map(), state = { udpBlocked: false };
   const advertised = new Map(), listeners = new Map(), watchers = new Map(), channels = new Map(), invitations = [];
   const route = channel => { let value = channels.get(channel); if (!value) channels.set(channel, value = { joined: [], path: physicalPath(), ready: Promise.withResolvers() }); return value; };
+  const hostSync = memorySyncEndpoint();
   const peersFor = identity => ({
+    syncEndpoint: hostSync.endpoint,
     async application() { return { authority: null }; },
     watchDiscovery(_key, { signal }) {
       const queue = [{ type: 'ready' }], waiting = [];

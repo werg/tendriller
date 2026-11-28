@@ -6,6 +6,12 @@ application's existing Chronolog participant handles its commands and queries.
 Follow the [Cloudflare setup](CLOUDFLARE_ASSISTANT.md) for enrollment, client
 registration and a complete participant SDK example.
 
+Two participants can answer MCP calls. A page's own enrolled participant (the
+browser or `tendril agent run`) keeps the host blind to page data. The optional
+hosted MCP participant runs inside the host and is host-trusted: the host
+generates each OAuth grant's wrap key, so a host operator could unwrap the keys
+of pages the owner connects to it. Tell the owner which one a page uses.
+
 ## Start inside a connected chat
 
 Call `tendril_guide` with `topic: "start"` before deciding how to build or connect

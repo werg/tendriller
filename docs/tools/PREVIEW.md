@@ -117,7 +117,7 @@ The named module must exist inside the authored graph and export
 
 | Field | Required behavior |
 | --- | --- |
-| `application` | The real common backend made by `createApplicationBackend(session)` from `@chronolog/peer-session/tendriller` |
+| `application` | The real common backend made by `createApplicationBackend(session)` from `@chronolog/peer-session/browser` |
 | `signals` (optional) | That session's actual live-signal surface |
 | `close()` | Detaches this preview from its owner and closes resources created exclusively for this preview; owner shutdown is a separate explicit lifecycle |
 

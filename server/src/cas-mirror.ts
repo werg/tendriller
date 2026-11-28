@@ -1,268 +1,193 @@
 /**
- * Tendriller Edge CAS Mirror & Binary CBOR Sync-v3 Endpoint powered by Chronolog's
- * WinterCG `@chronolog/peer-session/mirror`.
+ * Edge CAS mirror and binary CBOR sync-v3 endpoint over Chronolog's WinterCG
+ * `@chronolog/peer-session/mirror` handlers.
  *
- * Unifies public CAS nodes (`v2_public_cas`), public-log mailbox CAS (`v2_mailbox_cas`),
- * R2 publication blobs (`stored_files` via Workers Cache API `immutableObject`), and
- * O(log N) binary CBOR sync-v3 reconciliation behind one verified HTTP surface:
- *   - GET/HEAD/PUT /_tendril/cas/sha256-<hash>     (plus ?subgraph=1 CBOR bundle, ETag/304, Range/206)
- *   - POST /_tendril/cas/batch                     (CBOR subgraph upload)
- *   - GET/PUT /_tendril/derivations/sha256-<hash>  (Ed25519-verified build attestations)
- *   - GET/PUT /_tendril/audits/sha256-<hash>       (Ed25519-verified audit attestations)
- *   - GET/HEAD /_tendril/trees/sha256-<hash>/*     (chronolog-tree/v1 static serving with 304/Range)
- *   - POST /_tendril/sync/control                  (binary CBOR sync-v3 public control reconciliation)
- *   - POST /_tendril/sync/mailbox                  (binary CBOR sync-v3 blind mailbox reconciliation)
+ *   - GET/HEAD /_tendril/cas/sha256-<hash>        public control CAS, public-log mailbox CAS and
+ *                                                 published files (owner review applies)
+ *   - PUT /_tendril/cas/…, POST /_tendril/cas/batch  owner or `$publications` publishers only
+ *   - GET/PUT /_tendril/derivations|audits/…      Ed25519-verified attestations (writers may add)
+ *   - GET/HEAD /_tendril/trees/sha256-<hash>/*    the served release's `treeRoot` as web content
+ *                                                 (upstream `isServableTree`); other trees inert
+ *   - POST /_tendril/sync/control                 sync-v3 public facts (`sync-store.ts`)
+ *   - POST /_tendril/sync/mailbox                 sync-v3 blind mailbox envelopes (readers)
+ *
+ * Every mirror response is `private`, `nosniff`, and carries `Content-Security-Policy: sandbox`
+ * so stored bytes can never run as same-origin page script.
  */
 import {
   createCasMirrorHandler,
   createHttpSyncHandler,
-  type BlindSyncStore,
   type CasMirrorStore,
-  type HttpSyncFactItem,
   type MirrorAuditAttestation,
   type MirrorBuildAttestation,
 } from '@chronolog/peer-session/mirror';
-import { allows, type Principal } from './access';
-import {
-  listMailboxEnvelopeRows,
-  listMailboxPublicOpRows,
-  listPublicOpRows,
-  readControlState,
-  validateMailboxEnvelopes,
-  type MaterializedControlState,
-} from './authority';
-import { hostRevision, notifyDiscoveryWatchers } from './discovery';
+import { allows, currentPrincipal, hasAgentScope, participantIdentity, type Principal } from './access';
+import { authorityError, freshAuthorityAccess, isAnonymousPrincipal, isPageOrigin, withAuthorityMutation } from './authority';
+import { asBytes, blob } from './bytes';
+import { canPublish, principalHasRole, principalKeys, readControlState, servedRelease, type ControlState } from './control-state';
 import { fileKey } from './files';
+import { HttpError } from './http';
 import { immutableObject } from './immutable-cache';
 import { guessType } from './mime';
-import { notifyMcpSyncWatchers } from './publication-watch';
+import { createTendrilBlindSyncStore } from './sync-store';
 import type { Tendril } from './tendril';
 
 const MAX_ATTESTATIONS_PER_HASH = 32;
 const MAX_MIRROR_CAS_NODES = 1024;
 const MAX_MIRROR_CAS_TOTAL_BYTES = 8 * 1024 * 1024;
+/** Mirror CAS uploads are bounded per request so one call cannot monopolize the object. */
+const MAX_SYNC_REQUEST_BYTES = 4 * 1024 * 1024;
+/** Sync requests waiting on one page: in total, and per principal budget. */
+export const SYNC_LIMITS = Object.freeze({ pending: 8, perPrincipal: 4 });
+const syncSlots = new WeakMap<Tendril, Map<string, number>>();
 
 export const CAS_MIRROR_ROUTE = /^(?:cas\/(?:batch|(?:sha256-)?[0-9a-f]{64})|(?:derivations|audits)\/(?:sha256-)?[0-9a-f]{64}|trees\/(?:sha256-)?[0-9a-f]{64}(?:\/.*)?|sync\/(?:control|mailbox))$/u;
 
-function asBytes(value: ArrayBuffer | Uint8Array): Uint8Array {
-  return value instanceof Uint8Array ? value.slice() : new Uint8Array(value).slice();
+const SAFE_HEADERS: Readonly<Record<string, string>> = Object.freeze({
+  'X-Content-Type-Options': 'nosniff',
+  'Content-Security-Policy': 'sandbox',
+  'Cross-Origin-Resource-Policy': 'same-origin',
+});
+
+/** Owner, or a principal holding a `$publications` publisher/administrator key. */
+function principalCanPublish(t: Tendril, state: ControlState | null, principal: Principal): boolean {
+  const current = currentPrincipal(t, principal);
+  if (!current) return false;
+  if (current.kind === 'page') {
+    if (current.openPublic || !current.accountId) return false;
+    if (current.accountId === t.db.get<string | null>('owner_account', null)) return true;
+  } else if (!hasAgentScope(current, 'publication:write')) {
+    return false;
+  }
+  return state !== null && principalKeys(t, principal).some(key => canPublish(state, key));
 }
 
-function createTendrilMirrorStore(t: Tendril, privateLog: boolean): CasMirrorStore {
+/** Whether a published file may be read: the owner always; others only from a version that passed owner review. */
+function publishedFileReadable(t: Tendril, principal: Principal, hash: string): boolean {
+  const current = currentPrincipal(t, principal);
+  if (current?.kind === 'page' && current.role === 'owner') {
+    return Boolean(t.db.one("SELECT 1 AS x FROM stored_files WHERE hash = ? AND status = 'ready'", hash));
+  }
+  return Boolean(t.db.one(`SELECT 1 AS x FROM version_files f JOIN versions v ON v.version = f.version
+    JOIN stored_files s ON s.hash = f.hash WHERE f.hash = ? AND v.risk_score < 5 AND s.status = 'ready' LIMIT 1`, hash));
+}
+
+function createTendrilMirrorStore(t: Tendril, state: ControlState | null, principal: Principal): CasMirrorStore {
+  const mailboxCas = state !== null && !state.genesis.privateLog && principalHasRole(t, state, principal, 'read');
+  const lookup = async (hash: string): Promise<Uint8Array | null> => {
+    const control = t.db.one<{ bytes: ArrayBuffer | Uint8Array }>('SELECT bytes FROM control_cas WHERE hash = ?', hash);
+    if (control) return asBytes(control.bytes);
+    if (mailboxCas) {
+      const row = t.db.one<{ bytes: ArrayBuffer | Uint8Array }>('SELECT bytes FROM mailbox_cas WHERE hash = ?', hash);
+      if (row) return asBytes(row.bytes);
+    }
+    if (t.env.FILES && publishedFileReadable(t, principal, hash)) {
+      const resp = await immutableObject(t.env, fileKey(t, hash), { context: t.ctx });
+      if (resp) return new Uint8Array(await resp.arrayBuffer());
+    }
+    return null;
+  };
   return {
-    async hasNode(hash: string): Promise<boolean> {
-      if (t.db.one('SELECT 1 AS x FROM v2_public_cas WHERE hash = ?', hash)) return true;
-      if (!privateLog && t.db.one('SELECT 1 AS x FROM v2_mailbox_cas WHERE hash = ? AND partition = ?', hash, 'public')) return true;
-      if (t.db.one("SELECT 1 AS x FROM stored_files WHERE hash = ? AND status = 'ready'", hash)) return true;
-      return false;
+    async hasNode(hash) {
+      if (t.db.one('SELECT 1 AS x FROM control_cas WHERE hash = ?', hash)) return true;
+      if (mailboxCas && t.db.one('SELECT 1 AS x FROM mailbox_cas WHERE hash = ?', hash)) return true;
+      return publishedFileReadable(t, principal, hash);
     },
+    getNode: lookup,
 
-    async getNode(hash: string): Promise<Uint8Array | null> {
-      const pubRow = t.db.one<{ bytes: ArrayBuffer | Uint8Array }>('SELECT bytes FROM v2_public_cas WHERE hash = ?', hash);
-      if (pubRow) return asBytes(pubRow.bytes);
-      if (!privateLog) {
-        const mbRow = t.db.one<{ bytes: ArrayBuffer | Uint8Array }>(
-          'SELECT bytes FROM v2_mailbox_cas WHERE hash = ? AND partition = ?',
-          hash, 'public',
-        );
-        if (mbRow) return asBytes(mbRow.bytes);
-      }
-      if (t.env.FILES && t.db.one("SELECT 1 AS x FROM stored_files WHERE hash = ? AND status = 'ready'", hash)) {
-        const resp = await immutableObject(t.env, fileKey(t, hash), { context: t.ctx });
-        if (resp) return new Uint8Array(await resp.arrayBuffer());
-      }
-      return null;
-    },
-
-    async putNode(hash: string, encodedNode: Uint8Array): Promise<void> {
-      if (t.db.one('SELECT 1 AS x FROM v2_public_cas WHERE hash = ?', hash)) return;
-      const stats = t.db.one<{ n: number; total: number }>(
-        'SELECT COUNT(*) AS n, COALESCE(SUM(LENGTH(bytes)), 0) AS total FROM v2_public_cas',
-      );
+    async putNode(hash, encodedNode) {
+      if (t.db.one('SELECT 1 AS x FROM control_cas WHERE hash = ?', hash)) return;
+      const stats = t.db.one<{ n: number; total: number }>('SELECT COUNT(*) AS n, COALESCE(SUM(LENGTH(bytes)), 0) AS total FROM control_cas');
       if ((stats?.n ?? 0) >= MAX_MIRROR_CAS_NODES || (stats?.total ?? 0) + encodedNode.byteLength > MAX_MIRROR_CAS_TOTAL_BYTES) {
         throw new Error('MIRROR_CAS_QUOTA_EXCEEDED');
       }
-      const copy = new Uint8Array(encodedNode.byteLength);
-      copy.set(encodedNode);
-      t.db.run('INSERT OR IGNORE INTO v2_public_cas(hash, bytes) VALUES(?, ?)', hash, copy.buffer);
+      t.db.run('INSERT OR IGNORE INTO control_cas(hash, bytes) VALUES(?, ?)', hash, blob(encodedNode));
     },
 
-    async listAttestations(drvHash: string): Promise<readonly MirrorBuildAttestation[]> {
+    async listAttestations(drvHash) {
       return t.db.get<MirrorBuildAttestation[]>(`cas_drv:${drvHash}`, []);
     },
-
-    async putAttestation(drvHash: string, attestation: MirrorBuildAttestation): Promise<void> {
+    async putAttestation(drvHash, attestation) {
       const key = `cas_drv:${drvHash}`;
       const existing = t.db.get<MirrorBuildAttestation[]>(key, []);
-      if (existing.some(a =>
-        a.signer === attestation.signer &&
-        a.payload.outputRef === attestation.payload.outputRef &&
-        a.payload.runtime === attestation.payload.runtime,
-      )) return;
-      const next = [...existing, attestation].slice(-MAX_ATTESTATIONS_PER_HASH);
-      t.db.set(key, next);
+      if (existing.some(a => a.signer === attestation.signer && a.payload.outputRef === attestation.payload.outputRef && a.payload.runtime === attestation.payload.runtime)) return;
+      t.db.set(key, [...existing, attestation].slice(-MAX_ATTESTATIONS_PER_HASH));
     },
-
-    async listAudits(pkgHash: string): Promise<readonly MirrorAuditAttestation[]> {
+    async listAudits(pkgHash) {
       return t.db.get<MirrorAuditAttestation[]>(`cas_audit:${pkgHash}`, []);
     },
-
-    async putAudit(pkgHash: string, audit: MirrorAuditAttestation): Promise<void> {
+    async putAudit(pkgHash, audit) {
       const key = `cas_audit:${pkgHash}`;
       const existing = t.db.get<MirrorAuditAttestation[]>(key, []);
-      if (existing.some(a =>
-        a.signer === audit.signer &&
-        a.payload.verdict === audit.payload.verdict &&
-        (a.payload.notes ?? '') === (audit.payload.notes ?? ''),
-      )) return;
-      const next = [...existing, audit].slice(-MAX_ATTESTATIONS_PER_HASH);
-      t.db.set(key, next);
+      if (existing.some(a => a.signer === audit.signer && a.payload.verdict === audit.payload.verdict && (a.payload.notes ?? '') === (audit.payload.notes ?? ''))) return;
+      t.db.set(key, [...existing, audit].slice(-MAX_ATTESTATIONS_PER_HASH));
     },
   };
 }
 
-function createTendrilBlindSyncStore(t: Tendril, state: MaterializedControlState): BlindSyncStore {
-  return {
-    async listIds(scope) {
-      if (scope === 'control') {
-        return t.db.all<{ op_id: string }>('SELECT op_id FROM v2_public_ops').map(r => r.op_id);
-      }
-      if (state.genesis.privateLog) {
-        return t.db.all<{ digest: string }>('SELECT digest FROM v2_mailbox_envelopes').map(r => r.digest);
-      }
-      return t.db.all<{ op_id: string; author: string }>('SELECT op_id, author FROM v2_mailbox_ops')
-        .filter(r => !state.permissions.blockedAuthors.has(r.author))
-        .map(r => r.op_id);
-    },
-
-    async getFacts(scope, ids) {
-      const want = new Set(ids);
-      const out: HttpSyncFactItem[] = [];
-      if (scope === 'control') {
-        for (const row of listPublicOpRows(t)) {
-          if (want.has(row.op_id)) out.push({ id: row.op_id, bytes: row.raw });
-        }
-        return out;
-      }
-      if (state.genesis.privateLog) {
-        for (const row of listMailboxEnvelopeRows(t)) {
-          if (want.has(row.digest)) out.push({ id: row.digest, bytes: row.raw });
-        }
-        return out;
-      }
-      for (const row of listMailboxPublicOpRows(t)) {
-        if (want.has(row.op_id) && !state.permissions.blockedAuthors.has(row.author)) {
-          out.push({ id: row.op_id, bytes: row.raw });
-        }
-      }
-      return out;
-    },
-
-    async putFacts(scope, items, casPush) {
-      if (scope === 'mailbox' && state.genesis.privateLog) {
-        const accepted = validateMailboxEnvelopes(t, state, items.map(i => i.bytes));
-        const now = t.now();
-        if (accepted.length > 0) {
-          t.transaction(() => {
-            for (const env of accepted) {
-              const copy = new Uint8Array(env.raw.byteLength);
-              copy.set(env.raw);
-              t.db.run(
-                'INSERT OR IGNORE INTO v2_mailbox_envelopes(digest, epoch, author, raw, stored_at) VALUES(?, ?, ?, ?, ?)',
-                env.digest, env.epoch, env.author, copy.buffer, now,
-              );
-            }
-          });
-          notifyMcpSyncWatchers(t);
-          notifyDiscoveryWatchers(t, 'm');
-        }
-        return { accepted: accepted.length, meta: { logId: state.logId, privateLog: true, revision: hostRevision(t, 'm') } };
-      }
-      // For public CAS nodes pushed on public-log sync
-      if (!state.genesis.privateLog && casPush.length > 0) {
-        const now = t.now();
-        t.transaction(() => {
-          for (const node of casPush) {
-            const copy = new Uint8Array(node.bytes.byteLength);
-            copy.set(node.bytes);
-            t.db.run(
-              'INSERT OR IGNORE INTO v2_mailbox_cas(hash, partition, bytes, stored_at) VALUES(?, ?, ?, ?)',
-              node.hash, 'public', copy.buffer, now,
-            );
-          }
-        });
-      }
-      return { accepted: 0, meta: { logId: state.logId, stateRoot: state.stateRoot, historyDigest: state.historyDigest } };
-    },
-
-    async getCasNodes(scope, hashes) {
-      const out: { hash: string; bytes: Uint8Array }[] = [];
-      for (const hash of hashes) {
-        const pub = t.db.one<{ bytes: ArrayBuffer | Uint8Array }>('SELECT bytes FROM v2_public_cas WHERE hash = ?', hash);
-        if (pub) { out.push({ hash, bytes: asBytes(pub.bytes) }); continue; }
-        if (scope === 'mailbox' && !state.genesis.privateLog) {
-          const mb = t.db.one<{ bytes: ArrayBuffer | Uint8Array }>(
-            'SELECT bytes FROM v2_mailbox_cas WHERE hash = ? AND partition = ?',
-            hash, 'public',
-          );
-          if (mb) out.push({ hash, bytes: asBytes(mb.bytes) });
-        }
-      }
-      return out;
-    },
-
-    async getMeta(scope) {
-      return {
-        logId: state.logId,
-        privateLog: state.genesis.privateLog,
-        stateRoot: state.stateRoot,
-        historyDigest: state.historyDigest,
-        revision: hostRevision(t, scope === 'control' ? 'c' : 'm'),
-      };
-    },
-  };
+function hardened(response: Response, cacheControl: string): Response {
+  const headers = new Headers(response.headers);
+  for (const [name, value] of Object.entries(SAFE_HEADERS)) headers.set(name, value);
+  headers.set('Cache-Control', cacheControl);
+  return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
 }
 
-/**
- * Handle `/_tendril/{cas,derivations,audits,trees,sync}/*` requests inside a Tendril Durable Object.
- */
-export async function handleCasMirror(
-  t: Tendril,
-  req: Request,
-  sub: string,
-  principal: Principal,
-): Promise<Response> {
-  const control = await readControlState(t);
+/** The served release's `treeRoot` hash, if any. */
+function servedTreeHash(state: ControlState | null): string | null {
+  const release = state ? servedRelease(state) as ({ treeRoot?: unknown } | null) : null;
+  const match = typeof release?.treeRoot === 'string' ? /^cas:sha256-([0-9a-f]{64})$/.exec(release.treeRoot) : null;
+  return match ? match[1]! : null;
+}
+
+/** Handle `/_tendril/{cas,derivations,audits,trees,sync}/*` inside a Tendril Durable Object. */
+export async function handleCasMirror(t: Tendril, req: Request, sub: string, principal: Principal): Promise<Response> {
   const orig = new URL(req.url);
-  const rewrittenUrl = new URL(`/${sub}${orig.search}`, orig.origin);
-  const forwarded = new Request(rewrittenUrl.toString(), {
+  const forwarded = new Request(new URL(`/${sub}${orig.search}`, orig.origin).toString(), {
     method: req.method,
     headers: req.headers,
     ...(req.method !== 'GET' && req.method !== 'HEAD' ? { body: req.body } : {}),
   });
 
   if (sub === 'sync/control' || sub === 'sync/mailbox') {
-    if (!control) {
-      return new Response(JSON.stringify({ error: 'application_uninitialized' }), {
-        status: 409,
-        headers: { 'Content-Type': 'application/json' },
-      });
+    // Same-origin page code only (the CBOR media type also forces a CORS preflight).
+    if (principal.kind === 'page' && req.headers.has('Origin') && !await isPageOrigin(t, req.headers.get('Origin'))) {
+      throw new HttpError(403, 'sync_origin_forbidden');
     }
-    const syncHandler = createHttpSyncHandler({ store: createTendrilBlindSyncStore(t, control) });
-    return syncHandler(forwarded);
+    // Bounded waiting: one principal (account, agent or link) holds at most half the slots.
+    const budget = participantIdentity(t, principal).budget;
+    const active = syncSlots.get(t) ?? new Map<string, number>();
+    syncSlots.set(t, active);
+    if ([...active.values()].reduce((sum, n) => sum + n, 0) >= SYNC_LIMITS.pending || (active.get(budget) ?? 0) >= SYNC_LIMITS.perPrincipal) {
+      throw new HttpError(429, 'sync_busy');
+    }
+    active.set(budget, (active.get(budget) ?? 0) + 1);
+    const release = () => { const n = (active.get(budget) ?? 1) - 1; if (n) active.set(budget, n); else active.delete(budget); };
+    // Authorize against the same control state used by reconciliation.
+    return withAuthorityMutation(t, async () => {
+      await freshAuthorityAccess(t, principal);
+      const current = await readControlState(t);
+      if (!current) throw new HttpError(409, 'application_uninitialized');
+      if (sub === 'sync/mailbox' && !principalHasRole(t, current, principal, 'read')) {
+        throw new HttpError(403, 'participant_member_required', 'Only admitted readers can reconcile the mailbox');
+      }
+      const handler = createHttpSyncHandler({ store: createTendrilBlindSyncStore(t, current, principal), maxRequestBytes: MAX_SYNC_REQUEST_BYTES });
+      return hardened(await handler(forwarded), 'private, no-store');
+    }).catch(authorityError).finally(release);
   }
 
-  const privateLog = control?.genesis.privateLog ?? true;
-  const store = createTendrilMirrorStore(t, privateLog);
+  const state = await readControlState(t);
+  const servedTree = servedTreeHash(state);
   const handler = createCasMirrorHandler({
-    store,
+    store: createTendrilMirrorStore(t, state, principal),
     resolveMediaType: path => guessType(path),
-    authorizeWrite: (_r, kind) => {
-      if (kind === 'derivation' || kind === 'audit') {
-        return allows(principal, 'page.write') || allows(principal, 'page.owner');
-      }
-      return allows(principal, 'page.owner') || allows(principal, 'page.write');
-    },
+    // Only the served `$publications` release tree renders as web content; others stay inert.
+    isServableTree: treeHash => treeHash === servedTree,
+    authorizeWrite: (_r, kind) => kind === 'cas'
+      ? principalCanPublish(t, state, principal)
+      // Build and audit attestations are self-verifying signed records.
+      : allows(principal, 'page.write') && !isAnonymousPrincipal(t, principal),
   });
-  return handler(forwarded);
+  const response = await handler(forwarded);
+  if (sub.startsWith('trees/')) return hardened(response, response.headers.get('Cache-Control') === 'no-store' ? 'no-store' : 'private, no-cache');
+  return hardened(response, req.method !== 'GET' && req.method !== 'HEAD' ? 'private, no-cache' : 'private, max-age=31536000, immutable');
 }

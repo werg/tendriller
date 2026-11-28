@@ -38,7 +38,7 @@ export function createFirstAppRequestActivity() {
     if (path.endsWith('/peers/discovery')) return 'discovery';
     if (path.endsWith('/peers/invite')) return 'invitation-send';
     if (path.endsWith('/peers/enrollment')) return 'enrollment';
-    if (path.endsWith('/peers/participant')) return 'peer-participant';
+    if (/\/sync\/(?:control|mailbox)$/.test(path)) return 'host-sync';
     if (path.endsWith('/peers/bootstrap')) return 'peer-bootstrap';
     if (path.endsWith('/peers/pairing')) return 'peer-pairing';
     if (/^\/api\/agent\/pages\/[^/]+\/?$/.test(path)) return 'access-probe';

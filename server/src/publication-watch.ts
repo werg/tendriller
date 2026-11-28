@@ -97,7 +97,7 @@ export function notifyAgentsWatchers(t: Tendril): void {
   });
 }
 
-/** Notify open non-display browser tabs when new encrypted envelopes are available via `_tendril/mcp/sync`. */
+/** Notify open non-display browser tabs that new encrypted envelopes wait in the sync-v3 mailbox. */
 export function notifyMcpSyncWatchers(t: Tendril): void {
   t.afterCommit(async () => {
     const policies = new Map<string | null, ReturnType<typeof pagePolicy>>();

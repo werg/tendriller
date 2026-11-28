@@ -14,7 +14,8 @@ const tooling = /(?:^|[/\\])tools(?:[/\\]|$)|(?:node_modules[/\\])(?:ws|@modelco
 // without storing plaintext keys or plaintext application data at rest.
 const authorityImports = new Set([
   'server/src/authority.ts', 'server/src/admissions.ts', 'server/src/host-attestation.ts',
-  'server/src/peer-publications.ts', 'server/src/peer-participant.ts', 'server/src/cas-mirror.ts',
+  'server/src/peer-publications.ts', 'server/src/sync-store.ts', 'server/src/cas-mirror.ts',
+  'server/src/control-state.ts', 'server/src/mailbox.ts', 'server/src/bytes.ts',
 ]);
 const hostedMcpImports = new Set([
   'server/src/mcp-participant.ts',

@@ -6,6 +6,8 @@ import type {
   RuntimeChatMessage,
   RuntimeChatStream,
 } from "../../../contract/index.mjs";
+import { createChatFeed } from "../../../session/chat-feed.mjs";
+import type { ChatFeed, ChatFeedSnapshot } from "../../../session/chat-feed.mjs";
 import { btn, clearChildren, el, handleColor, iconEl, renderMentionText, setData } from "./dom";
 
 type VoiceModule = typeof import("../voice/index");
@@ -42,14 +44,6 @@ function normalizeKeyHex(raw: string | null | undefined): string | null {
     } catch { return null; }
   }
   return null;
-}
-
-interface RetainedPendingSend {
-  operationId: string;
-  text: string;
-  via: "text" | "voice";
-  to: string[];
-  createdAt: number;
 }
 
 export interface TalkDockState {
@@ -102,29 +96,16 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
   const pendingSendKey = `tendril:utility-chat-pending:${pageId}`;
   const prefsKey = `tendril:utility-chat-voice:${pageId}`;
 
-  let retainedPending: RetainedPendingSend | null = null;
-  try {
-    const rawPending = sessionStorage.getItem(pendingSendKey);
-    if (rawPending) {
-      const parsed = JSON.parse(rawPending) as Partial<RetainedPendingSend>;
-      if (typeof parsed.operationId === "string" && parsed.operationId && typeof parsed.text === "string" && parsed.text.trim()) {
-        retainedPending = {
-          operationId: parsed.operationId,
-          text: parsed.text.trim(),
-          via: parsed.via === "voice" ? "voice" : "text",
-          to: Array.isArray(parsed.to) ? parsed.to.filter((x): x is string => typeof x === "string") : [],
-          createdAt: typeof parsed.createdAt === "number" ? parsed.createdAt : Date.now(),
-        };
-      }
-    }
-  } catch { /* ignore */ }
-  const persistPending = (next: RetainedPendingSend | null) => {
-    retainedPending = next;
-    try {
-      if (next) sessionStorage.setItem(pendingSendKey, JSON.stringify(next));
-      else sessionStorage.removeItem(pendingSendKey);
-    } catch { /* ignore */ }
+  // The page chat's command, feed query and exactly-once send live in session/chat-feed.mjs;
+  // this modal only renders snapshots and composes payloads.
+  const pendingStorage = {
+    getItem: (k: string) => sessionStorage.getItem(k),
+    setItem: (k: string, v: string) => sessionStorage.setItem(k, v),
+    removeItem: (k: string) => sessionStorage.removeItem(k),
   };
+  let chatFeed: ChatFeed | null = null;
+  const feedFor = (): ChatFeed => chatFeed ??= createChatFeed(api.application.backend, { storage: pendingStorage, key: pendingSendKey });
+  let feedWatch: { refresh(): Promise<void>; stop(): void } | null = null;
 
   let disposed = false;
   let isOpen = false;
@@ -529,7 +510,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
 
   const imageInput = el("input");
   imageInput.type = "file";
-  imageInput.accept = "image/*";
+  imageInput.accept = "image/png,image/jpeg,image/webp,image/gif,image/avif";
   imageInput.multiple = true;
   imageInput.hidden = true;
 
@@ -715,119 +696,15 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
     return raw ? `${raw} Your message is preserved in the box below.` : "Could not confirm message delivery. Your message is preserved in the box below.";
   };
 
-  const describeDeclared = async (backend: typeof api.application.backend): Promise<{
-    hasCommandList: boolean;
-    hasAgentMessage: boolean;
-    hasQueryList: boolean;
-    hasAgentFeed: boolean;
-  }> => {
-    try {
-      const desc = typeof backend.describe === "function" ? await Promise.resolve(backend.describe()) : null;
-      if (desc && typeof desc === "object") {
-        const toNames = (val: unknown): string[] | null => {
-          if (Array.isArray(val)) return val.map(item => typeof item === "string" ? item : String((item as { name?: unknown })?.name ?? "")).filter(Boolean);
-          if (val && typeof val === "object") return Object.keys(val);
-          return null;
-        };
-        const commands = toNames((desc as { commands?: unknown }).commands);
-        const queries = toNames((desc as { queries?: unknown }).queries);
-        return {
-          hasCommandList: commands !== null,
-          hasAgentMessage: commands !== null && commands.includes("agentMessage"),
-          hasQueryList: queries !== null,
-          hasAgentFeed: queries !== null && queries.includes("agentFeed"),
-        };
-      }
-    } catch { /* ignore describe errors and fall back cleanly */ }
-    return { hasCommandList: false, hasAgentMessage: false, hasQueryList: false, hasAgentFeed: false };
-  };
-
-  const readDeclaredFeed = async (backend: typeof api.application.backend): Promise<{
-    messages: Array<{
-      author: string;
-      operationId: string;
-      eventId?: string;
-      atMs?: number | null;
-      channel?: string;
-      to?: string[];
-      text?: string;
-      inReplyTo?: { author?: string; operationId?: string };
-      replyToUser?: boolean;
-      senderHandle?: string;
-    }>;
-    activity: Array<{
-      author: string;
-      operationId: string;
-      eventId?: string;
-      atMs?: number | null;
-      to?: string[];
-      text?: string;
-      inReplyTo?: { author?: string; operationId?: string };
-    }>;
-    receipts: Record<string, Array<{ author?: string; state?: string }>>;
-  } | null> => {
-    if (typeof backend.query !== "function") return null;
-    const declared = await describeDeclared(backend);
-    if (declared.hasQueryList && !declared.hasAgentFeed) return null;
-    try {
-      const res = await backend.query("agentFeed", null);
-      const val = res && typeof res === "object" && "value" in (res as Record<string, unknown>)
-        ? (res as { value: unknown }).value
-        : res;
-      if (val && typeof val === "object" && Array.isArray((val as Record<string, unknown>).messages) && Array.isArray((val as Record<string, unknown>).activity)) {
-        const obj = val as Record<string, unknown>;
-        return {
-          messages: obj.messages as Array<any>,
-          activity: obj.activity as Array<any>,
-          receipts: (obj.receipts && typeof obj.receipts === "object" ? obj.receipts : {}) as Record<string, Array<{ author?: string; state?: string }>>,
-        };
-      }
-    } catch { /* query not declared or transiently unavailable; fall back to readEvents */ }
-    return null;
-  };
-
-  const isOperationStoredLocally = async (operationId: string): Promise<boolean> => {
-    if (!api.application?.available || !operationId) return false;
-    try {
-      const backend = api.application.backend;
-      if (typeof backend.operations?.get === "function") {
-        const stored = await Promise.resolve(backend.operations.get(operationId)).catch(() => null);
-        if (stored) {
-          const inspected = typeof stored.inspect === "function"
-            ? await Promise.resolve(stored.inspect()).catch(() => null)
-            : null;
-          if (!inspected || inspected.stored !== false) return true;
-        }
-      }
-      const declaredFeed = await readDeclaredFeed(backend);
-      if (declaredFeed) {
-        if (declaredFeed.messages.some(m => m.operationId === operationId) || declaredFeed.activity.some(a => a.operationId === operationId)) {
-          return true;
-        }
-      }
-      const view = await backend.readView();
-      try {
-        let cursor: string | undefined;
-        for (let i = 0; i < 32; i++) {
-          const batch = await view.readEvents({ topics: ["agent/message"], limit: 128, ...(cursor ? { cursor } : {}) });
-          if (batch.events.some(ev => ev.operationId === operationId)) return true;
-          if (!batch.hasMore || !batch.cursor || batch.cursor === cursor) break;
-          cursor = batch.cursor;
-        }
-        return false;
-      } finally {
-        await view.release();
-      }
-    } catch {
-      return false;
-    }
-  };
-
   const ensureVoice = async (): Promise<VoiceAdapter> => {
     if (voice) return voice;
     if (!voiceModulePromise) {
       const url = api.assetUrl("voice.mjs");
-      voiceModulePromise = import(/* @vite-ignore */ url) as Promise<VoiceModule>;
+      const loader = import(/* @vite-ignore */ url) as Promise<VoiceModule>;
+      voiceModulePromise = loader.catch(err => {
+        if (voiceModulePromise === loader) voiceModulePromise = null;
+        throw err;
+      });
     }
     const mod = await voiceModulePromise;
     if (disposed) throw new Error("Disposed");
@@ -1117,6 +994,13 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
 
   const refreshSessionFeed = async () => {
     if (disposed || !api.application?.available || api.chat?.hasProvider) return;
+    if (feedWatch) { await feedWatch.refresh(); return; }
+    const snapshot = await feedFor().read().catch(() => null);
+    if (snapshot) await renderSessionFeed(snapshot);
+  };
+
+  const renderSessionFeed = async (declaredFeed: ChatFeedSnapshot) => {
+    if (disposed || !api.application?.available || api.chat?.hasProvider) return;
     try {
       const backend = api.application.backend;
       const roster = rosterSnap();
@@ -1165,8 +1049,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
         return out.length ? out : undefined;
       };
 
-      const declaredFeed = await readDeclaredFeed(backend);
-      if (declaredFeed) {
+      {
         const allItems = [...declaredFeed.messages, ...declaredFeed.activity];
         const answeredKeys = new Set<string>();
         for (const item of allItems) {
@@ -1230,98 +1113,24 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
           });
           optimistic.delete(id);
         }
-      } else {
-        const view = await backend.readView();
-        try {
-          const allEvents: Array<{ id: string; operationId: string; author: string; authorTimestampMs: string; topic: string; payload: any }> = [];
-          let cursor: string | undefined;
-          for (let i = 0; i < 32; i++) {
-            const batch = await view.readEvents({ topics: ["agent/message", "agent/receipt"], limit: 128, ...(cursor ? { cursor } : {}) });
-            allEvents.push(...(batch.events as ReadonlyArray<typeof allEvents[number]>));
-            if (!batch.hasMore || !batch.cursor || batch.cursor === cursor) break;
-            cursor = batch.cursor;
-          }
-          const receipts = new Map<string, string[]>();
-          const answeredKeys = new Set<string>();
-          for (const ev of allEvents) {
-            if (ev.topic === "agent/receipt" && ev.payload) {
-              if (ev.author && ev.author === ev.payload.messageAuthor) continue;
-              const k = `${ev.payload.messageAuthor}:${ev.payload.messageOperationId}`;
-              const arr = receipts.get(k) ?? [];
-              arr.push(String(ev.payload.state ?? "seen"));
-              receipts.set(k, arr);
-            } else if (ev.topic === "agent/message" && ev.payload?.inReplyTo?.author && ev.payload?.inReplyTo?.operationId) {
-              if (ev.author !== ev.payload.inReplyTo.author) {
-                answeredKeys.add(`${ev.payload.inReplyTo.author}:${ev.payload.inReplyTo.operationId}`);
-              }
-            }
-          }
-          for (const ev of allEvents) {
-            if (ev.topic !== "agent/message") continue;
-            const p = ev.payload ?? {};
-            const atMs = /^\d+$/.test(String(ev.authorTimestampMs ?? "")) ? Number(ev.authorTimestampMs) : undefined;
-            const authorHex = normalizeKeyHex(ev.author) ?? ev.author;
-            const agent = byKey.get(authorHex) ?? byKey.get(ev.author);
-            const toHandles = formatToHandles(Array.isArray(p.to) ? p.to : []);
-            const id = ev.operationId || `${ev.author}:${ev.id}`;
-            if (p.channel === "agents") {
-              acts.push({ id, senderHandle: agent?.handle ?? ev.author.slice(0, 8), toHandles, text: String(p.text ?? ""), at: atMs });
-              continue;
-            }
-            const isOwn = optimistic.has(id) || ownOperationIds.has(id) || (selfPublicKey !== null && authorHex === selfPublicKey && !agent);
-            const isAgent = Boolean(agent) || p.replyToUser === true || (Boolean(p.inReplyTo) && !isOwn);
-            const isSelf = !isAgent && isOwn;
-            const refKey = `${ev.author}:${ev.operationId}`;
-            const rStates = receipts.get(refKey) ?? [];
-            const status = (answeredKeys.has(refKey) || rStates.includes("done")) ? "answered"
-              : rStates.includes("thinking") ? "thinking"
-                : rStates.includes("seen") ? "seen"
-                  : "delivered";
-            const wasSeen = seenSessionIds.has(id);
-            if (!wasSeen) {
-              seenSessionIds.add(id);
-              if (sessionSeeded && !isOpen && isAgent) newlyArrived++;
-            }
-            if (isAgent && !spokenIds.has(id)) {
-              spokenIds.add(id);
-              if (!wasSeen && autoSpeak && sessionSeeded && String(p.text ?? "").trim()) {
-                speechQueue.push(String(p.text).trim());
-                pumpSpeech();
-              }
-            }
-            const eventAttachments = parseAttachments(p.attachments, p.data);
-            msgs.push({
-              id,
-              role: isAgent ? "agent" : "user",
-              text: String(p.text ?? ""),
-              at: atMs,
-              status: isAgent ? undefined : status,
-              senderHandle: isAgent ? (agent?.handle ?? (ev.author ? ev.author.slice(0, 8) : "agent")) : (typeof p.senderHandle === "string" && p.senderHandle ? p.senderHandle : currentUserHandle()),
-              senderRole: isAgent ? "agent" : (roster.viewer?.role === "guest" ? "guest" : "owner"),
-              isSelf: !isAgent && (isSelf || !p.senderHandle || p.senderHandle === currentUserHandle()),
-              isPrimary: isAgent && agent ? (agent.id === roster.primary_agent_id || agent.is_primary) : undefined,
-              toHandles: toHandles.length ? toHandles : undefined,
-              ...(eventAttachments ? { attachments: eventAttachments } : {}),
-            });
-            optimistic.delete(id);
-          }
-        } finally {
-          await view.release();
-        }
       }
 
       const wasSeeded = sessionSeeded;
       sessionSeeded = true;
       sessionMessages = msgs;
       sessionActivity = acts;
-      // Reconcile any pending send retained from before a reload or closed endpoint
-      if (retainedPending && !sending) {
-        if (msgs.some(m => m.id === retainedPending!.operationId) || await isOperationStoredLocally(retainedPending.operationId)) {
-          persistPending(null);
+      // Reconcile a send retained from before a reload or a closed endpoint.
+      const retained = feedFor().pending;
+      if (retained && !sending) {
+        if (msgs.some(m => m.id === retained.operationId)) {
+          feedFor().discard();
         } else if (!wasSeeded) {
-          restoreDraftWithoutOverwrite(retainedPending.text);
-          if (!voiceError) voiceError = "Previous message was not confirmed before reload — kept in the box to review or retry.";
-          renderControls();
+          const unsent = await feedFor().reconcile();
+          if (unsent) {
+            restoreDraftWithoutOverwrite(String(unsent.payload.text ?? ""));
+            if (!voiceError) voiceError = "Previous message was not confirmed before reload — kept in the box to review or retry.";
+            renderControls();
+          }
         }
       }
       if (newlyArrived > 0) sessionUnread += newlyArrived;
@@ -1336,15 +1145,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
     sessionFeedStarted = true;
     sessionAbort = new AbortController();
     const signal = sessionAbort.signal;
-    void refreshSessionFeed();
-    void (async () => {
-      try {
-        for await (const _change of api.application.backend.changes({ signal })) {
-          if (disposed || signal.aborted) break;
-          await refreshSessionFeed();
-        }
-      } catch { /* closed */ }
-    })();
+    feedWatch = feedFor().watch(snapshot => { void renderSessionFeed(snapshot); }, { signal });
     if (api.signals?.available) {
       void (async () => {
         try {
@@ -1394,14 +1195,21 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
     renderControls();
   };
 
+  const SAFE_RASTER_IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif", "image/avif"]);
+  const isSafeRasterImageMime = (mime: string | undefined): boolean =>
+    typeof mime === "string" && SAFE_RASTER_IMAGE_MIMES.has(mime.split(";", 1)[0]!.trim().toLowerCase());
+  const isSafePreviewUrl = (url: string | undefined): url is string =>
+    typeof url === "string" && (/^(?:blob:|https:\/\/)/i.test(url) || /^data:image\/(?:png|jpeg|webp|gif|avif);base64,/i.test(url));
+
   const stageImageFiles = (list: Iterable<File> | FileList | null | undefined) => {
     if (!list || disposed) return;
     let added = 0;
     let rejectedReason = "";
     for (const file of Array.from(list)) {
       if (!file) continue;
-      if (file.type && !file.type.startsWith("image/")) {
-        rejectedReason = "Only image files can be attached to chat messages.";
+      const normalizedMime = (file.type || "image/png").split(";", 1)[0]!.trim().toLowerCase();
+      if (!SAFE_RASTER_IMAGE_MIMES.has(normalizedMime)) {
+        rejectedReason = "Only raster image files (PNG, JPEG, WebP, GIF, AVIF) can be attached to chat messages.";
         continue;
       }
       if (file.size > MAX_IMAGE_BYTES) {
@@ -1419,7 +1227,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
         file,
         previewUrl,
         name: file.name || `image-${pendingImages.length + 1}.png`,
-        mime: file.type || "image/png",
+        mime: normalizedMime,
         size: file.size,
       });
       added++;
@@ -1431,29 +1239,19 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
   };
 
   const resolveAttachmentUrl = (att: RuntimeChatAttachment): string | null => {
-    if (att.previewUrl) return att.previewUrl;
+    if (!isSafeRasterImageMime(att.mime || "image/png")) return null;
+    if (isSafePreviewUrl(att.previewUrl)) return att.previewUrl;
     const cached = imageUrlCache.get(att.contentId);
     if (cached) return cached;
     if (!api.application?.available || imageLoadsInflight.has(att.contentId)) return null;
-    const content = api.application.backend.content;
-    if (!content || (typeof content.get !== "function" && typeof content.getBlob !== "function")) return null;
+    const safeMime = (att.mime || "image/png").split(";", 1)[0]!.trim().toLowerCase();
     const loader = (async (): Promise<string | null> => {
       try {
-        let bytes: Uint8Array | null = null;
-        if (typeof content.get === "function") {
-          bytes = await content.get(att.ref ?? att.contentId);
-        } else if (typeof content.getBlob === "function") {
-          const got: unknown = await content.getBlob(att.contentId);
-          bytes = got instanceof Uint8Array
-            ? got
-            : (got && typeof got === "object" && "bytes" in got && (got as { bytes?: unknown }).bytes instanceof Uint8Array)
-              ? (got as { bytes: Uint8Array }).bytes
-              : null;
-        }
+        const bytes = await feedFor().getAttachment(att.ref ?? att.contentId);
         if (!bytes || disposed) return null;
         const copy = new Uint8Array(bytes.byteLength);
         copy.set(bytes);
-        const url = createManagedUrl(new Blob([copy], { type: att.mime || "image/png" }));
+        const url = createManagedUrl(new Blob([copy], { type: safeMime }));
         imageUrlCache.set(att.contentId, url);
         if (!disposed) renderMessages();
         return url;
@@ -1486,17 +1284,16 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
     const messageText = trimmed || (staged.length === 1 ? "Sent an image" : `Sent ${staged.length} images`);
     const target = currentTarget();
     const to = parseAddressing(messageText);
+    const feed = api.application?.available && !api.chat?.hasProvider ? feedFor() : null;
+    const retained = feed?.pending ?? null;
+    // Resubmitting the same retained text reuses its exact operation ID and payload.
     const samePending = staged.length === 0
-      && retainedPending
-      && retainedPending.text === messageText
-      && JSON.stringify(retainedPending.to) === JSON.stringify(to);
+      && retained !== null
+      && retained.payload.text === messageText.slice(0, 8000)
+      && JSON.stringify(retained.payload.to) === JSON.stringify(to);
     const operationId = samePending
-      ? retainedPending!.operationId
+      ? retained!.operationId
       : (typeof crypto?.randomUUID === "function" ? crypto.randomUUID() : `msg-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
-    // Persist the exact intent & operationId BEFORE submission so endpoint closure or reload never loses it.
-    if (staged.length === 0) {
-      persistPending({ operationId, text: messageText, via, to, createdAt: samePending ? retainedPending!.createdAt : Date.now() });
-    }
 
     if (via === "text") {
       textarea.value = "";
@@ -1518,47 +1315,22 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
           ...(staged.length > 0 ? { files: staged.map(s => s.file) } : {}),
         });
         for (const item of staged) revokeManagedUrl(item.previewUrl);
-        persistPending(null);
-      } else if (api.application?.available) {
-        // Before retrying a retained operationId, inspect the local store so we never duplicate an already-stored write.
-        if (samePending && await isOperationStoredLocally(operationId)) {
-          persistPending(null);
-          await refreshSessionFeed();
-          return;
-        }
-        const backend = api.application.backend;
+      } else if (feed) {
         const uploadedAttachments: RuntimeChatAttachment[] = [];
         const attachmentRefs: Record<string, unknown> = {};
-        if (staged.length > 0) {
-          const content = backend.content;
-          if (!content || (typeof content.put !== "function" && typeof content.putBlob !== "function")) {
-            throw new Error("This page session does not support image attachments yet.");
-          }
-          const visibility = backend.genesis?.privateLog === false ? "public" : "private";
-          for (const item of staged) {
-            const bytes = new Uint8Array(await item.file.arrayBuffer());
-            let contentId: string;
-            let ref: unknown;
-            if (typeof content.put === "function") {
-              const stored = await content.put(bytes, { visibility, mediaType: item.mime, deduplicate: true }) as { id?: string; hash?: string } | null;
-              ref = stored;
-              contentId = stored?.id || stored?.hash || item.id;
-            } else {
-              const stored = await content.putBlob!(bytes) as { contentId?: string } | string | null;
-              contentId = typeof stored === "string" ? stored : (stored?.contentId || item.id);
-              ref = contentId;
-            }
-            imageUrlCache.set(contentId, item.previewUrl);
-            attachmentRefs[contentId] = ref;
-            uploadedAttachments.push({
-              contentId,
-              name: item.name,
-              mime: item.mime,
-              size: item.size,
-              previewUrl: item.previewUrl,
-              ref,
-            });
-          }
+        for (const item of staged) {
+          const bytes = new Uint8Array(await item.file.arrayBuffer());
+          const { contentId, ref } = await feed.putAttachment(bytes, { mediaType: item.mime });
+          imageUrlCache.set(contentId, item.previewUrl);
+          attachmentRefs[contentId] = ref;
+          uploadedAttachments.push({
+            contentId,
+            name: item.name,
+            mime: item.mime,
+            size: item.size,
+            previewUrl: item.previewUrl,
+            ref,
+          });
         }
         ownOperationIds.add(operationId);
         const roster = rosterSnap();
@@ -1580,7 +1352,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
           ...(uploadedAttachments.length > 0 ? { attachments: uploadedAttachments } : {}),
         });
         renderMessages();
-        const payload: Record<string, unknown> = {
+        const payload: Record<string, unknown> = samePending ? { ...retained!.payload } : {
           channel: "chat" as const,
           to,
           text: messageText.slice(0, 8000),
@@ -1595,18 +1367,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
           const serializedRefs = JSON.stringify({ attachmentRefs });
           if (serializedRefs.length <= 16384) payload.data = serializedRefs;
         }
-        const declared = await describeDeclared(backend);
-        if (typeof backend.command === "function" && (declared.hasAgentMessage || !declared.hasCommandList)) {
-          await backend.command("agentMessage", payload, { operationId });
-        } else if (typeof backend.events?.publish === "function") {
-          await backend.events.publish("agent/message", payload, { operationId });
-        } else {
-          await backend.submit({
-            operationId,
-            updates: [{ topic: "agent/message", input: payload }],
-          });
-        }
-        persistPending(null);
+        await feed.send(payload, { operationId });
         const pending = optimistic.get(operationId);
         if (pending) {
           optimistic.set(operationId, { ...pending, status: "delivered" });
@@ -1619,20 +1380,15 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
     } catch (err) {
       optimistic.delete(operationId);
       if (!disposed) {
-        // If the operation was actually accepted locally before the error, confirm instead of duplicating.
-        if (!api.chat?.hasProvider && await isOperationStoredLocally(operationId)) {
-          persistPending(null);
-          await refreshSessionFeed();
-        } else {
-          voiceError = formatSendError(err);
-          if (trimmed) restoreDraftWithoutOverwrite(trimmed);
-          if (staged.length > 0) {
-            pendingImages = [...staged, ...pendingImages].slice(0, MAX_PENDING_IMAGES);
-            renderPendingAttachments();
-          }
-          if (!isOpen) callbacks.onRequestOpen();
-          renderMessages();
+        // feed.send already confirmed any operation that was stored despite the error.
+        voiceError = formatSendError(err);
+        if (trimmed) restoreDraftWithoutOverwrite(trimmed);
+        if (staged.length > 0) {
+          pendingImages = [...staged, ...pendingImages].slice(0, MAX_PENDING_IMAGES);
+          renderPendingAttachments();
         }
+        if (!isOpen) callbacks.onRequestOpen();
+        renderMessages();
       }
     } finally {
       sending = false;
@@ -1896,13 +1652,13 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
       if (msg.attachments?.length) {
         const attWrap = el("div", undefined, "chat-attachments");
         for (const att of msg.attachments) {
-          const isImg = att.mime?.startsWith("image/");
+          const isImg = isSafeRasterImageMime(att.mime);
           const url = isImg ? resolveAttachmentUrl(att) : null;
           if (isImg && url) {
             const link = el("a", undefined, "chat-img-link");
             link.href = url;
             link.target = "_blank";
-            link.rel = "noopener";
+            link.rel = "noopener noreferrer";
             link.title = att.name;
             const img = el("img");
             img.src = url;
@@ -2180,7 +1936,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
     if (!items) return;
     const files: File[] = [];
     for (const item of Array.from(items)) {
-      if (item.kind === "file" && item.type.startsWith("image/")) {
+      if (item.kind === "file" && isSafeRasterImageMime(item.type)) {
         const f = item.getAsFile();
         if (f) files.push(f);
       }
@@ -2366,9 +2122,8 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
   textarea.addEventListener("input", () => {
     autoResize();
     updateMentionMenu();
-    if (retainedPending && textarea.value.trim() !== retainedPending.text) {
-      persistPending(null);
-    }
+    const retainedSend = chatFeed?.pending;
+    if (retainedSend && textarea.value.trim() !== String(retainedSend.payload.text ?? "")) chatFeed!.discard();
     try {
       if (textarea.value) sessionStorage.setItem(draftKey, textarea.value);
       else sessionStorage.removeItem(draftKey);

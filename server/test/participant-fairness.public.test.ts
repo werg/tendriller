@@ -3,9 +3,10 @@ import { agentPrincipal, api, create, grantAgent, inDO, joinAccountAgent, req, r
 import { peerApi, peerApiJson, peerOwnerApi } from './peer-exchange';
 import { PEER_DIRECTORY_LIMITS, PEER_INVITATION_LIMITS, PEER_INVITATION_PROTOCOL, PEER_RELAY_LIMITS, PEER_RELAY_PROTOCOL } from '../../contract/peers.mjs';
 import { type PagePrincipal } from '../src/access';
-import { handlePeerParticipant } from '../src/peer-participant';
+import { SYNC_LIMITS, handleCasMirror } from '../src/cas-mirror';
+import { bytesToHex, createLogGenesis, createSigningIdentity } from '@chronolog/peer-session';
+import { encodeHttpSyncPayload } from '@chronolog/peer-session/mirror';
 import { authorityRecord } from '../../contract/authority.mjs';
-import { encodeRecord } from '@chronolog/authority';
 
 async function agent(handle: Handle, name: string, scopes = ['host:read', 'participants:connect']): Promise<Handle> {
   return grantAgent(handle, await joinAccountAgent(handle, name), scopes);
@@ -66,26 +67,40 @@ it('listener and relay quotas cannot be multiplied by additional account agents'
   } finally { for (const socket of sockets) try { socket.close(); } catch {} }
 });
 
-it('a saturated account retains no more than half the participant request slots', async () => {
+it('a saturated account retains no more than half the sync request slots', async () => {
   const handle = await create(), first = await agent(handle, 'first'), second = await agent(handle, 'second'), third = await agent(handle, 'third');
+  const signer = await createSigningIdentity();
+  const created = await createLogGenesis({ privateLog: true, creator: { publicKey: signer.publicKey, wrapKey: '07'.repeat(32) } });
+  const init = await req(`${handle.page_url}_tendril/peers/enrollment`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', Origin: new URL(handle.page_url).origin },
+    body: JSON.stringify({ action: 'initialize', genesis: authorityRecord(created.genesisBytes), casNodes: created.casNodes.map(n => ({ hash: n.hash, bytes: bytesToHex(n.bytes) })) }),
+  });
+  expect(init.status).toBe(200);
   await inDO(handle.id, async t => {
     const a = agentPrincipal(t, first), b = agentPrincipal(t, second), c = agentPrincipal(t, third);
-    const message = authorityRecord(encodeRecord({})), complete: (() => void)[] = [];
-    const held = () => new Request('https://participant.invalid/', { method: 'POST', body: new ReadableStream<Uint8Array>({ start(controller) {
-      complete.push(() => { controller.enqueue(new TextEncoder().encode(JSON.stringify(message))); controller.close(); });
+    const empty = encodeHttpSyncPayload({ format: 'chronolog-http-sync/v3', ranges: [], push: [], want: [] });
+    const complete: (() => void)[] = [];
+    // A request whose body has not arrived holds the mutation lane; the ones queued behind it hold their slots.
+    const held = () => new Request('https://sync.invalid/', { method: 'POST', body: new ReadableStream<Uint8Array>({ start(controller) {
+      let done = false;
+      complete.push(() => { if (done) return; done = true; controller.enqueue(empty.slice()); controller.close(); });
     } }) });
-    const pending = [handlePeerParticipant(t, held(), a), handlePeerParticipant(t, held(), b)];
+    const now = () => new Request('https://sync.invalid/', { method: 'POST', body: empty.slice() });
+    // Two agents of one account fill that account's half of the slots between them.
+    const pending = Array.from({ length: SYNC_LIMITS.perPrincipal }, (_, i) => handleCasMirror(t, held(), 'sync/control', i % 2 ? a : b));
     try {
-      await expect(handlePeerParticipant(t, new Request('https://participant.invalid/', { method: 'POST', body: JSON.stringify(message) }), c))
-        .rejects.toMatchObject({ status: 429, code: 'participant_busy' });
+      await expect(handleCasMirror(t, now(), 'sync/control', c)).rejects.toMatchObject({ status: 429, code: 'sync_busy' });
       const account = crypto.randomUUID(), sessionHash = crypto.randomUUID(), link = await t.createLink('guest', 'independent account', null);
       await t.env.ACCOUNTS.prepare('INSERT INTO accounts(id,created_at,email) VALUES(?,?,?)').bind(account, Date.now(), account + '@example.test').run();
       t.db.run('INSERT INTO guest_accounts(account_id,link_id,approved,created_at) VALUES(?,?,1,?)', account, link.id, t.now());
       t.db.run('INSERT INTO page_sessions(hash,account_id,role,expires_at) VALUES(?,?,?,?)', sessionHash, account, 'guest', t.now() + 86400_000);
       const guest: PagePrincipal = { kind: 'page', role: 'guest', name: account, accountId: account, linkId: link.id, sessionHash };
-      await expect(handlePeerParticipant(t, new Request('https://participant.invalid/', { method: 'POST', body: JSON.stringify(message) }), guest)).rejects.toMatchObject({ status: 400, code: 'participant_fields_invalid' });
+      // An independent account still gets a slot.
+      const other = handleCasMirror(t, now(), 'sync/control', guest);
+      for (const finish of complete) finish();
+      expect((await other).status).toBe(200);
     } finally { for (const finish of complete) finish(); await Promise.allSettled(pending); }
-    await expect(handlePeerParticipant(t, new Request('https://participant.invalid/', { method: 'POST', body: JSON.stringify(message) }), c)).rejects.toMatchObject({ status: 400, code: 'participant_fields_invalid' });
+    expect((await handleCasMirror(t, now(), 'sync/control', c)).status).toBe(200);
   });
 });
 

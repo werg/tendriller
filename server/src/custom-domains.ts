@@ -202,40 +202,32 @@ function decodeRest(s: string): string {
   }
 }
 
+/** Cached active custom-domain row for a hostname (absent hostnames are cached too). */
+export async function lookupActiveCustomDomain(env: Env, host: string): Promise<CustomDomainRow | null> {
+  if (!env.ACCOUNTS) return null;
+  return customDomainRows.get(host, async () => await env.ACCOUNTS.prepare(
+    "SELECT hostname, account_id, tendril_id, status, cf_hostname_id, verification_txt_name, verification_txt_value, ssl_status, last_error, created_at, verified_at, updated_at FROM custom_domains WHERE hostname = ? AND status = 'active'",
+  ).bind(host).first<CustomDomainRow>(), env.ACCOUNTS).catch(() => null);
+}
+
+export const customDomainEntitled = (ent: { unlimitedHost: boolean; quotas: { customDomain: boolean } } | null): boolean =>
+  Boolean(ent && (ent.unlimitedHost || ent.quotas.customDomain));
+
 /** Look up an active custom domain for an incoming Worker request on a non-service, non-pages hostname. */
 export async function resolveCustomDomainRequest(
   url: URL,
   env: Env,
 ): Promise<{ record: CustomDomainRow; page: PageRoute | null; entitlementOk: boolean } | null> {
-  if (!env.ACCOUNTS) return null;
-  const host = url.hostname.toLowerCase();
-  const row = await customDomainRows.get(host, async () => await env.ACCOUNTS.prepare(
-    "SELECT hostname, account_id, tendril_id, status, cf_hostname_id, verification_txt_name, verification_txt_value, ssl_status, last_error, created_at, verified_at, updated_at FROM custom_domains WHERE hostname = ? AND status = 'active'",
-  ).bind(host).first<CustomDomainRow>(), env.ACCOUNTS).catch(() => null);
+  const row = await lookupActiveCustomDomain(env, url.hostname.toLowerCase());
   if (!row) return null;
 
-  const ent = await cachedAccountEntitlements(env, row.account_id).catch(() => null);
-  const entitlementOk = Boolean(ent && (ent.unlimitedHost || ent.quotas.customDomain));
+  const entitlementOk = customDomainEntitled(await cachedAccountEntitlements(env, row.account_id).catch(() => null));
 
   const m = /^\/s\/([a-z2-7]{26})(\/.*)?$/.exec(url.pathname);
   const page: PageRoute | null = m && PAGE_KEY_RE.test(m[1]!)
     ? { id: row.tendril_id, key: m[1]!, base: `/s/${m[1]!}/`, rest: m[2] === undefined ? null : decodeRest(m[2].slice(1)) }
     : null;
   return { record: row, page, entitlementOk };
-}
-
-/** Strict allow-list check used by `/auth/page` so redirects only ever target a verified custom domain bound to this exact page. */
-export async function isActiveCustomDomainForPage(env: Env, rawHost: string | null | undefined, tendrilId: string): Promise<string | null> {
-  if (!env.ACCOUNTS || !rawHost) return null;
-  const host = normalizeCustomHostname(rawHost, env);
-  if (!host) return null;
-  const row = await env.ACCOUNTS.prepare(
-    "SELECT account_id FROM custom_domains WHERE hostname = ? AND tendril_id = ? AND status = 'active'",
-  ).bind(host, tendrilId).first<{ account_id: string }>().catch(() => null);
-  if (!row) return null;
-  const ent = await cachedAccountEntitlements(env, row.account_id).catch(() => null);
-  if (!ent || (!ent.unlimitedHost && !ent.quotas.customDomain)) return null;
-  return host;
 }
 
 /** Clean up Cloudflare for SaaS custom hostname (if any) when a page is deleted. */

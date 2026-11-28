@@ -40,7 +40,7 @@ through the connector instead:
 
 ```sh
 tendril workspace key --service https://YOUR_HOST --handle atlas [--bio "Builds and maintains my pages"]
-# prints the public register_agent arguments {handle, bio?, publicKey, wrapKey}; call the tool with exactly those,
+# prints the public register_agent arguments {handle, bio?, publicKey, wrapKey, pqWrapKey}; call the tool with exactly those,
 # save its result privately, then retain it:
 tendril workspace adopt --service https://YOUR_HOST --credential FILE
 ```
@@ -49,10 +49,11 @@ tendril workspace adopt --service https://YOUR_HOST --credential FILE
 host derives the owner from the linked account, so no email is needed.
 
 `workspace init` checks readiness and the host contract, creates the shared
-signing key in `.tendriller/agent/identity.sqlite` and the X25519 wrap key in
-`.tendriller/agent/wrap-key.json`, registers an unclaimed agent
-for that owner (`POST /api/agents`) and saves its `ta_` token in
-`.tendriller/agent/credential.json` (mode 600). The owner claims the agent by
+signing key in `.tendriller/agent/identity.sqlite` and the agent's wrap keys in
+`.tendriller/agent/wrap-key.json` (X25519 plus the hybrid X-Wing `pqPublicKey`/`pqSecretKey`),
+registers an unclaimed agent for that owner (`POST /api/agents`, sending `wrapKey` and the
+2432-hex `pqWrapKey`) and saves its `ta_` token, `wrapKey` and `pqWrapKey` in
+`.tendriller/agent/credential.json` (mode 600). One key bundle serves every page of the agent. The owner claims the agent by
 signing in to any page it created. `workspace join` registers the agent under the
 inviting account instead. Both write `tendriller.json`:
 
@@ -69,7 +70,7 @@ tendril agent profile --handle reviewer --bio "Reviews plans and edits"
 `tendriller.json` holds no secret and can be committed; `.tendriller/` is private
 and gitignored. A second `workspace init` in the same folder is refused instead of
 registering another agent. Losing `.tendriller/agent/` loses the agent: restore it
-from a checkpoint (which includes both keys) rather than creating a new key.
+from a checkpoint (which includes the signing and wrap keys) rather than creating a new key.
 
 Commands find the workspace from the nearest `tendriller.json` above the current
 folder; `--workspace DIR` or `TENDRIL_WORKSPACE` selects one explicitly.
@@ -111,14 +112,18 @@ by the agent program once `.tendriller/pages/<page-id>/initialized.json` exists;
 The admission commands attach to the page owner inside the running agent program
 and call its admission actions with the agent's own signer; the host never signs
 membership. `page devices` returns `{phase, mode, ownerGrant, administrator, members,
-pending, invites}`. `approve` admits a pending device (strict mode, another
+pending, invites}`. Only a page administrator can approve, remove, invite or change
+the mode; the error names this device's role. The page creator is an administrator;
+an agent granted to an existing page is admitted as an administrator when it created
+the page or its grant includes `host:manage` (an online administrator admits it),
+otherwise as a writer. `approve` admits a pending device (strict mode, another
 account, a previously removed key): an owner-account device gets the policy
 grant (administrator by default), another account's device can read and
 write; `--admin` grants administration. `owner-grant` signs
 the rights the owner account's devices receive on admission (default `admin`;
 in attested mode a compromised host or login could therefore admit an
-administrator device, visible and revocable by the other administrators). `remove-device` signs the member's revocation and a new epoch key
-wrapped only to the remaining members; it does not sign out the account. `mode
+administrator device, visible and revocable by the other administrators). `remove-device` signs the member's revocation together with a new epoch of every key group
+whose latest epoch it held, sealed only to the remaining members; it does not sign out the account. `mode
 strict` holds every new device for an administrator's approval; `mode attested`
 lets any online member admit the owner account's devices automatically. `invite`
 signs an invite into membership (`--email` binds one verified address, `--open`
@@ -139,8 +144,10 @@ tendril agent run
 ```
 
 It is optional for browser Save and live browser synchronization; it keeps one hub WebSocket to the host for setup notices, discovery, invitations,
-WebRTC rendezvous and assistant adapter streams of every page; application sync
-data (WebRTC data channels, relay lanes) keeps direct per-page connections. For
+WebRTC rendezvous and assistant adapter streams of every page. Each page session
+syncs facts with the host over one sync-v3 link (`sync/control`, `sync/mailbox`,
+`participants:connect` scope); direct data (WebRTC data channels, relay lanes)
+keeps per-page connections. For
 each granted, initialized page it opens one Chronolog session with its own device
 store (`.tendriller/pages/<page-id>/device.sqlite`) signed by the shared key, and
 serves all of them on one local attach socket (`.tendriller/agent/owner/`).
@@ -190,7 +197,7 @@ tendril --page notes retry note-review-1
 tendril --page notes command-batch '[{"command":"addNote","input":{"text":"a"},"operationId":"a-1"}]'
 ```
 
-A command returns after the exact signed intent is **stored locally**, without waiting for peers, materialization, a current global read, an agent or finalizer. Operation IDs are required and remain stable across exact retries; attachments namespace a short caller ID by the application and the authenticated local binding. Inspection reports authenticated application/author/proposal identity and independent `stored`, `pending`, `materialized`, `retained`, `finalized`, and `excluded` facts. Retry calls only the original signer's retained journal; it never creates another core, nonce, time or ID.
+A command returns after the exact signed intent is **stored locally**, without waiting for peers, materialization, a current global read, an agent or a history-admission checkpoint. Operation IDs are required and remain stable across exact retries; attachments namespace a short caller ID by the application and the authenticated local binding. Inspection reports authenticated application/author/proposal identity and independent `stored`, `pending`, `materialized`, `retained`, `finalized`, and `excluded` facts. Retry calls only the original signer's retained journal; it never creates another core, nonce, time or ID.
 
 Optional `--author-time MS` is an exact nonnegative int64 decimal string, converted to bigint and allocated once. Omit it for the authoring device's retained default. Canonical order is `(signed authorTimestampMs, signing key bytes, stable proposal-ID bytes)`, never receipt/delivery/host order.
 
@@ -200,7 +207,7 @@ Opt into a bounded observation explicitly:
 tendril --page notes command addNote '{"text":"review"}' --operation note-review-2 --wait materialized
 ```
 
-`--wait materialized` observes a **revisable** coherent local outcome. `--wait retained` requests authenticated peer storage evidence. `--wait finalized` requires configured verified finality and complete dependencies/replay; on `none`, finality is explicitly unsupported and never manufactures success. Interrupted waits preserve the original stored operation for inspection. `--timeout` is in **seconds** (default 30) and cancels observation, not a stored signed attempt; errors keep the timeout/action cause separate from local cleanup failures. `--pretty` formats JSON.
+`--wait materialized` observes a **revisable** coherent local outcome. `--wait retained` requests authenticated peer storage evidence. `--wait finalized` requires a non-`open` history-admission schedule with verified evidence (or a pinned frontier) and complete dependencies/replay; under the default `open` schedule a finalized wait is explicitly unsupported and never manufactures success. Interrupted waits preserve the original stored operation for inspection. `--timeout` is in **seconds** (default 30) and cancels observation, not a stored signed attempt; errors keep the timeout/action cause separate from local cleanup failures. `--pretty` formats JSON.
 
 `command-batch` accepts 0..64 objects `{operationId,command,input,authorTimestampMs?}`; author timestamps, if supplied, are decimal strings. It validates all envelopes before dispatch, then stores individual commands in order of local invocation. This is not an atomic SQL program or global ordering mechanism. It stops on uncertainty with original IDs/facts and a next index; no hidden replay queue exists.
 
@@ -232,34 +239,56 @@ tendril --page notes logs [--latest]
 
 Output is NDJSON with backpressure. An unexpected end, owner loss or read failure exits nonzero with a `watch` object on stderr (`mode`, `cursor` or `cursors`, `revision`); independent read/output/cleanup failure remains nonzero even if cancellation occurs later. A requested `--timeout` or SIGINT/SIGTERM stops normally and exits 0 with that summary: the in-flight event read is cancelled cooperatively, its captured view is released, and only then does the CLI detach from the owner (the owner and its stored work are never stopped). A release or output failure during that cleanup remains a nonzero failure. `logs`/`signal` consume disposable authorized live channels, not durable data order. Optional agents/media providers may be offline while ordinary browser data edits remain available.
 
-## Optional author-time finality
+## Unified `$admission`, `$seals`, `simulate`, live SQL evolution, reducers & portable blueprints
+
+Chronolog session commands let you manage unified `$admission` (membership, history admission schedules, moderation, multisig, social recovery), irreversibly lock rules with `$seals`, dry-run edits with `simulate`, evolve live SQL/reducers, move lazy P2P blobs, and export secret-free blueprints directly through the running agent owner:
 
 ```sh
-tendril --page notes finality status
-tendril --page notes finality schedule --kind signed-frontier --signer <64-hex-pk> --operation fin-1
-tendril --page notes finality close --through 1700000000000
-tendril --page notes finality vote --through 1700000000000
-tendril --page notes finality submit '{"record":"<canonical proof record hex>"}'
-```
+# History admission status, scheduling, checkpointing, and blind-host notarization ($admission)
+tendril --page notes admission status
+tendril --page notes admission op <opId>
+tendril --page notes admission schedule --kind signed-frontier --signer <64-hex-pk> --operation adm-1
+tendril --page notes admission schedule --kind threshold-quorum --validators <pk1,pk2> --threshold 2 --operation adm-2
+tendril --page notes admission schedule --kind member-quorum --threshold 2 --effective-after 1700000000000 --operation adm-3
+tendril --page notes admission close --through 1700000000000
+tendril --page notes admission notarize
+tendril --page notes admission submit '{"record":"<canonical evidence record hex>"}'
 
-## Live SQL evolution, reducers, governance, lazy blobs & portable blueprints
+# Membership: roster, admit (with key grants for every retained epoch), remove (always rotates)
+tendril --page notes admission members
+tendril --page notes admission set-member '{"publicKey":"<64-hex>","wrapKey":"<64-hex>","pqWrapKey":"<2432-hex>","writer":true}' --operation mem-1
+tendril --page notes admission remove-member <64-hex> --operation mem-2
+tendril --page notes admission invite '{"role":"writer"}' --operation inv-1
 
-Chronolog session commands let you evolve live logs, inspect governance, move lazy P2P blobs, and export secret-free blueprints directly through the running agent owner:
+# Key groups (session.groups): envelope groups in $keys bind new topics to their own key;
+# private groups live in an encrypted privateGroups registry topic (--registry) and seal rows
+tendril --page notes groups list
+tendril --page notes groups create '{"members":["<64-hex>"],"topics":{"hr":{"module":"@app/hr"}}}' --operation grp-1
+tendril --page knowledge groups create '{"members":["<64-hex>"]}' --registry groups --operation grp-2
+tendril --page knowledge groups add-member <group-id> <64-hex> --registry groups --operation grp-3
+tendril --page notes groups remove-member <group-id> <64-hex> --operation grp-4
 
-```sh
+# Kernel-enforced monotonic immutability locks ($seals)
+tendril --page notes seals inspect
+tendril --page notes seals seal '{"reducers":["notes"],"paths":[{"topic":"$admission","path":"schedule","mode":"append-only"}]}' --operation seal-1
+
+# Pre-flight dry-run without signing or mutating the log (one topic input, or a JSON updates array)
+tendril --page notes simulate notes '{"action":"putNote","noteId":"n1","text":"Preview"}'
+tendril --page notes simulate '[{"topic":"notes","input":{"action":"deleteNote","noteId":"n1"}}]'
+
 # Live chronolog-db SQL migrations (optional --policies policies.json for Postgres-style write RLS)
 tendril --page inventory sql migrate-file ./002_add_priority.sql --policies ./rls.json --operation mig-2 --wait materialized
 
 # Hot-publish a hash-pinned ES Module reducer into $reducers without redeploying peers
 tendril --page inventory reducers publish @app/counter ./counter.mjs --bind counter=@app/counter --operation red-1 --wait materialized
 
-# Pluggable $permissions governance (zero-OAuth public openMembers, moderation & M-of-N multisigMembers)
-tendril --page notes permissions set-open '{"openRead":true,"openWrite":false}' --operation open-1
-tendril --page notes permissions block-author '{"publicKey":"<64-hex>","reason":"spam"}' --operation blk-1
-tendril --page notes permissions unblock-author <64-hex> --operation unblk-1
-tendril --page notes permissions multisig-propose '{"action":"setMember","publicKey":"<hex>","writer":true}' --operation ms-1
-tendril --page notes permissions multisig-approve <proposalId> --operation ms-2
-tendril --page notes permissions multisig-cancel <proposalId> --operation ms-3
+# Pluggable $admission governance (zero-OAuth public openAdmission, moderation & M-of-N multisigAdmission)
+tendril --page notes admission set-open '{"openRead":true,"openWrite":false}' --operation open-1
+tendril --page notes admission block-author '{"publicKey":"<64-hex>","reason":"spam"}' --operation blk-1
+tendril --page notes admission unblock-author <64-hex> --operation unblk-1
+tendril --page notes admission multisig-propose '{"kind":"setMember","member":{"publicKey":"<hex>","writer":true}}' --operation ms-1
+tendril --page notes admission multisig-approve <id> --operation ms-2
+tendril --page notes admission multisig-cancel <id> --operation ms-3
 
 # Unified lazy P2P blob pipe (session.content) & $publications history
 tendril --page notes content put ./photo.jpg --visibility private
@@ -270,28 +299,49 @@ tendril --page notes publication-history
 tendril --page inventory blueprint export ./inventory-blueprint.json --title "Shared Inventory"
 ```
 
-Only explicitly configured eligible finalizers can act. On a policy of `none` every `finality` command is explicitly unsupported; the CLI never reports a fabricated "none" success or a finalized result. Closing author time can exclude genuine unseen offline work first included behind the frontier. Providers cannot allocate operation order, promise retention, or make external effects exactly once. A configured but unavailable provider does not block local submission. Do not claim browser/native/host finality qualification from configuration or source inspection alone.
+Command reference (`tendril help`):
 
-Signed finality statements and proofs contain exact bigint author times, which JSON cannot carry. The CLI therefore never rewrites them as JSON numbers:
+| Command | Effect |
+| --- | --- |
+| `admission [status]`, `admission op <opId>` | History-admission status (`hasActiveAdmission`, schedule) and one operation's admission facts |
+| `admission schedule --kind open\|signed-frontier\|threshold-quorum\|member-quorum` | Sign a `$admission` `schedulePolicy` taking effect after `--effective-after MS` (default now + 5 s). `member-quorum` counts administrators |
+| `admission close --through MS`, `admission notarize`, `admission submit <record>` | Issue, notarize through the host, or submit admission evidence |
+| `admission members` | `$admission` roster (members carry `admittedBy`) |
+| `admission set-member <member-json>` | Admit through `admitMember`: updates `$admission` and grants key boxes (X-Wing when `pqWrapKey` is given) for the retained epochs in one op |
+| `admission remove-member <pk>` | Remove the member; always rotates every key group whose latest epoch the member holds |
+| `admission invite\|revoke-invite\|set-open\|set-admin\|set-antispam\|block-author\|unblock-author\|vouch-author <json\|pk>` | The matching `$admission` actions |
+| `admission multisig-propose\|multisig-approve\|multisig-cancel` | `multisigAdmission` proposals |
+| `admission recovery-status\|recovery-setup\|recovery-request\|recovery-approve\|recovery-complete` | Social recovery |
+| `groups [list]`, `groups get <id>`, `groups of <topic>` | Key groups this session knows (`{id, epoch, distribution, hasKey}`), one group's on-log state, a topic's group (`default` when unbound). `--registry TOPIC` reads a private-group registry |
+| `groups create <json>` | `session.groups.create({members, admins?, topics?, distribution?, policy?, id?})`: a new envelope group (opaque 64-hex id; `topics` binds NEW topics to it in the same op) or, with `--registry`, a sealed private group |
+| `groups rotate <id> [json]` | Rotate to a fresh epoch (`{members?, excludeMembers?, mode?}`) |
+| `groups add-member <id> <pk> [--admin]`, `groups remove-member <id> <pk>` | Add a member (lockboxes for every held epoch); remove one and rotate so it cannot read later writes |
+| `seals [inspect]`, `seals seal <json> --operation ID` | Read `$seals`; irreversibly pin reducers (`reducers: [topic]`) and `frozen`/`append-only` JSON paths. On private logs, `paths` may name only `$*` topics (`seal:private_path_public`) |
+| `simulate <topic> <json>`, `simulate <updates-json-array>` | `session.simulate`: `{ok, outcome, rejectionCode, events, changedTopics, stateRoot}` against the current state, signing nothing |
+
+Simulate destructive edits (removal, schema `DROP`, seal) before signing them; a rejected simulation names the rejection code the real op would get.
+
+Only explicitly configured eligible signers can issue admission checkpoints. On an `open` history policy, checkpoint closure is unsupported; the CLI never fabricates a finalized result. Closing author time can exclude genuine unseen offline work first received behind the frontier. Providers cannot allocate operation order, promise retention, or make external effects exactly once.
+
+Signed admission evidence records contain exact bigint author times, which JSON cannot carry. The CLI therefore never rewrites them as JSON numbers:
 
 | Command | Output |
 | --- | --- |
-| `finality close --through MS` | `{ "closedThroughMs": "<decimal string>" \| null, "proofs": { "record": "<canonical encodeRecord bytes as hex>" } }` |
-| `finality vote --through MS` | `{ "votes": { "record": "<canonical encodeRecord bytes as hex>" } }` |
-| `finality submit '<{"record":HEX}>'` | Decodes that exact canonical record, including its bigint times internally, and submits it as proofs |
+| `admission close --through MS` | `{ "closedThroughMs": "<decimal string>", "checkpoint": { "record": "<canonical encodeRecord bytes as hex>" } }` |
+| `admission notarize` | Blind-host signed frontier checkpoint + submission result |
+| `admission submit '<{"record":HEX}>'` | Decodes that exact canonical record, including its bigint times internally, and submits it as evidence |
 
-`--through` is an exact nonnegative int64 decimal string (converted to a bigint once); `closedThroughMs` is a decimal string for the same reason. Round-trip a certified frontier by passing `proofs` from `close` unchanged to `submit`, for example to hand them to another participant:
+`--through` is an exact nonnegative int64 decimal string (converted to a bigint once); `closedThroughMs` is a decimal string for the same reason. Round-trip a certified frontier by passing `checkpoint` from `close` unchanged to `submit`:
 
 ```sh
-tendril --page notes finality close --through 1700000000000 > closed.json
-# closed.json: {"closedThroughMs":"1700000000000","proofs":{"record":"a1..."}}
+tendril --page notes admission close --through 1700000000000 > closed.json
 # The other workspace must be admitted to this SAME page and application.
-tendril --workspace /path/to/other-device --page notes finality submit "$(node -p "JSON.stringify(require('./closed.json').proofs)")"
+tendril --workspace /path/to/other-device --page notes admission submit "$(node -p "JSON.stringify(require('./closed.json').checkpoint)")"
 ```
 
-Pass only a `proofs` record. A `votes` record is a validator's individual statement, not a proof: a fixed-validator quorum must combine the actual verified votes through the configured provider or the SDK (`session.finality`) into proofs before submission. Never submit raw votes as proofs. The session verifies submitted evidence against the application's configured finality policy. Storage acknowledgement is not certification: missing bodies, predecessor proofs or a full quorum can leave evidence pending. Inspect the original operation's finalized fact and a final read before claiming finality; malformed requests and actual error responses remain failures. Proofs for another application do not certify this one.
+The session verifies submitted evidence against `$admission.admit` and the active schedule (`signed-frontier`, `threshold-quorum`, `member-quorum`, `optimistic-challenge`, `merkle-anchor`, `pinned-checkpoint`). Inspect the original operation's finalized fact (`admission op <opId>`) before claiming finality.
 
-Provisional claims/receipts are revisable. Optional external-effect dispatch must use the selected finality policy plus its own durable provider idempotency/reconciliation journal and approved consumer scopes. Schema changes do not expand those approvals.
+Provisional claims/receipts are revisable. Optional external-effect dispatch must use the selected history-admission schedule plus its own durable provider idempotency/reconciliation journal and approved consumer scopes. Schema changes do not expand those approvals.
 
 ## Publish signed page code
 
@@ -313,8 +363,8 @@ same signed intent; a changed graph under that identity is refused. Without
 
 The agent program creates one local terminal binding
 (`.tendriller/agent/attach.json`) with ordinary application capabilities,
-`finality` and `publish`, not `ownerAdmin`. The finality capability only exposes
-the API: the configured policy and signer eligibility still authorize each act.
+`admission` and `publish`, not `ownerAdmin`. The admission capability only exposes
+the API: the `$admission` policy and signer eligibility still authorize each act.
 The binding is reused verbatim on restart and never broadened.
 The agent key's publisher grant in the page application remains a separate
 requirement.

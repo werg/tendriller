@@ -13,7 +13,7 @@ async function fixture(t) {
   t.after(() => rm(root, { recursive: true, force: true }));
   return { path: join(root, 'effects.sqlite'), applicationId: 'test-application', providerId: 'mail-provider' };
 }
-const command = { effectId: 'notify-review', fence: { claimProposalId: 'a'.repeat(64), requestId: 'review', claimVersion: 2 }, input: { subject: 'Review' } };
+const command = { effectId: 'notify-review', fence: { claimOpId: 'a'.repeat(64), requestId: 'review', claimVersion: 2 }, input: { subject: 'Review' } };
 
 test('a lost provider receipt is retained independently and reconciles without a second dispatch', async t => {
   const options = await fixture(t); let journal = await createSqliteEffectJournal(options), calls = 0, providerKey;
@@ -33,7 +33,7 @@ test('a lost provider receipt is retained independently and reconciles without a
   assert.equal((await effects.execute(command)).status, 'completed');
   assert.equal((await journal.inspect(command.effectId)).receipt.providerReceipt, 'already-sent');
   assert.equal((await effects.execute(command)).status, 'completed'); assert.equal(calls, 1);
-  await assert.rejects(effects.execute({ ...command, fence: { ...command.fence, claimProposalId: 'b'.repeat(64) } }), error => error.code === 'EFFECT_ID_CONFLICT');
+  await assert.rejects(effects.execute({ ...command, fence: { ...command.fence, claimOpId: 'b'.repeat(64) } }), error => error.code === 'EFFECT_ID_CONFLICT');
   await assert.rejects(effects.execute({ ...command, input: { subject: 'different effect' } }), error => error.code === 'EFFECT_ID_CONFLICT');
   assert.notEqual(providerKey, (await createSqliteEffectJournal({ ...options, path: join(options.path + '.separate', 'effects.sqlite'), applicationId: 'other-app' })
     .then(async other => { try { return other.idempotencyKey(command.effectId); } finally { await other.close(); } })));

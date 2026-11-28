@@ -5,7 +5,7 @@ import { MemoryBytesStore } from '@chronolog/peer-session/kernel';
 import { createPageGenesis } from '../../session/admission.mjs';
 import { queryMultipleSessions } from '../../docs/tutorial/shared/helpers/multi-page.mjs';
 
-test('queryMultipleSessions fans out read-only SQL queries across multiple Chronolog v2 sessions with error isolation', async () => {
+test('queryMultipleSessions fans out read-only SQL queries across multiple Chronolog sessions with error isolation', async () => {
   const mkSqlPage = async (topicName, tableName, rows) => {
     const dev = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
     const wrap = dev.wrapKey;

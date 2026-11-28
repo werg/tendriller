@@ -186,9 +186,11 @@ function validatePackagesMap(value, field, allowConstraints) {
   if (!isPlainObject(value)) throw new TypeError(`${field} must be a JSON object`);
   const entries = Object.entries(value);
   if (entries.length > BROADCAST_LIMITS.packages) throw new TypeError(`${field} supports at most ${BROADCAST_LIMITS.packages} packages`);
-  const out = {};
+  const out = Object.create(null);
   for (const [name, raw] of entries) {
-    if (!PACKAGE_NAME_RE.test(name)) throw new TypeError(`Invalid package name in ${field}: ${name}`);
+    if (name === '__proto__' || name === 'constructor' || name === 'prototype' || !PACKAGE_NAME_RE.test(name)) {
+      throw new TypeError(`Invalid package name in ${field}: ${name}`);
+    }
     if (typeof raw !== 'string') throw new TypeError(`Invalid version in ${field} for ${name}`);
     const trimmed = raw.trim();
     if (!(allowConstraints ? CONSTRAINT_RE : VERSION_VALUE_RE).test(trimmed)) {
@@ -196,7 +198,7 @@ function validatePackagesMap(value, field, allowConstraints) {
     }
     out[name] = trimmed;
   }
-  return Object.keys(out).length ? out : undefined;
+  return Object.keys(out).length ? { ...out } : undefined;
 }
 
 export function validateBroadcastInput(input) {

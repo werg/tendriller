@@ -49,19 +49,15 @@ function network() {
       },
     },
     content: {
-      async stage({ bytes, mediaType }) {
-        const chunks = [], id = (++counter).toString(16).padStart(64, '0');
-        return { id, async write(index, chunk) { chunks[index] = chunk.slice(); }, async commit() {
-          const value = new Uint8Array(bytes); let offset = 0;
-          for (const chunk of chunks) { value.set(chunk, offset); offset += chunk.length; }
-          assert.equal(offset, bytes); content.set(id, value);
-          return { profile: 'authored-content-v1', applicationId, id, epoch: 0, bytes, mediaType };
-        } };
+      async put(bytes, { mediaType }) {
+        const id = (++counter).toString(16).padStart(64, '0');
+        content.set(id, bytes.slice());
+        return { profile: 'authored-content-v1', applicationId, id, epoch: 0, bytes: bytes.length, mediaType };
       },
-      async *read(reference, { signal }) {
-        reads.push(reference); signal.throwIfAborted();
-        const bytes = content.get(reference.id); if (!bytes) throw Error('CONTENT_UNAVAILABLE');
-        for (let offset = 0; offset < bytes.length; offset += 65_536) { signal.throwIfAborted(); yield bytes.slice(offset, offset + 65_536); }
+      // The one read path: verified bytes, or null when no source holds the content.
+      async get(reference, { signal } = {}) {
+        reads.push(reference); signal?.throwIfAborted();
+        return content.get(reference.id)?.slice() ?? null;
       },
     },
   });
@@ -73,8 +69,8 @@ async function candidate(text = 'reviewed image') {
 }
 async function request(net, id = crypto.randomUUID()) {
   const evidence = await candidate(), session = net.endpoint(browser), bytes = new Uint8Array(await evidence.blob.arrayBuffer());
-  const upload = await session.content.stage({ bytes: bytes.length, mediaType: evidence.blob.type }); await upload.write(0, bytes);
-  return { workerDeviceId: native, requestId: id, candidateId: evidence.id, sha256: evidence.sha256, reference: await upload.commit(), context: evidence.context, prompt: 'Suggest a short editable description.' };
+  const reference = await session.content.put(bytes, { mediaType: evidence.blob.type });
+  return { workerDeviceId: native, requestId: id, candidateId: evidence.id, sha256: evidence.sha256, reference, context: evidence.context, prompt: 'Suggest a short editable description.' };
 }
 const replyFor = (net, id, kind) => net.sent.filter(item => item.topic === topics.reply && item.payload.requestId === id && (!kind || item.payload.kind === kind));
 
@@ -245,12 +241,12 @@ test('recorder MIME parameters cross actual public-session content and signal AP
   const definition = peer.defineApplication({ id: 'audio-inference-content-check', version: '1', commands: {}, queries: {} });
   const [pageDevice, workerDevice] = await Promise.all([0, 1].map(() => peer.openApplicationDevice({ store: store(), create: true })));
   const created = await peer.createLogGenesis({
-    creator: { publicKey: workerDevice.identity.publicKey, reader: true, writer: true, administrator: true, publisher: false, finalizer: false },
+    creator: { publicKey: workerDevice.identity.publicKey, reader: true, writer: true, administrator: true, publisher: false },
     privateLog: true,
   });
   const genesis = structuredClone(created.genesis);
   genesis.initialTopics.$admission.members.push({
-    publicKey: pageDevice.identity.publicKey, reader: true, writer: true, administrator: false, publisher: false, finalizer: false,
+    publicKey: pageDevice.identity.publicKey, reader: true, writer: true, administrator: false, publisher: false,
   });
   const genesisBytes = peer.encodeLogGenesis(genesis);
   const [pageSession, workerSession] = await Promise.all([pageDevice, workerDevice].map(device => peer.createApplicationSession({

@@ -14,7 +14,7 @@ import { serviceDescriptor } from './descriptor';
 import { authenticateAgent, localAgentGrant, requireAgentScope, type AgentPrincipal } from './access';
 import { pageAgents } from './agent-grants';
 import { closeAllHubSubscribers } from './hub-streams';
-import { handleEnvelopeSync } from './mcp-participant';
+import { handleCasMirror } from './cas-mirror';
 import { onboardingDescriptor } from './onboarding';
 import { publicBase } from './urls';
 import { isEmojiIcon, validateShortcuts, type PageShortcut } from './pwa';
@@ -47,9 +47,9 @@ export async function handleAgent(t: Tendril, req: Request, url: URL): Promise<R
     return handlePeers(t, req, url, rest, principal);
   }
   if (rest === 'setup/watch') return upgradeSetupWatch(t, req, principal);
-  if (rest === 'mcp/sync' && method === 'POST') {
+  if (rest === 'sync/control' || rest === 'sync/mailbox') {
     requireAgentScope(principal, 'participants:connect');
-    return handleEnvelopeSync(t, req);
+    return handleCasMirror(t, req, rest, principal);
   }
   if (rest === 'push' && method === 'POST') {
     requireAgentScope(principal, 'notifications:send');

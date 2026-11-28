@@ -11,6 +11,8 @@ npm run build                 # the harness measures the built dist/ + server/pu
 npm run bench                 # all scenarios, 5 runs, 10 ops
 npm run bench -- --runs 10 --scenarios cold,warm
 npm run bench -- --throttle   # 4x CPU + 150 ms injected RTT
+npm run bench -- --scenarios cold --cpu-profile   # plus DevTools CPU profiles of page + session Worker
+npm run bench:compare -- before.json after.json   # medians, change and Mann-Whitney p per metric
 ```
 
 | Flag | Meaning |
@@ -24,11 +26,16 @@ npm run bench -- --throttle   # 4x CPU + 150 ms injected RTT
 | `--root DIR` | measure another checkout's build (see "Stable baselines") |
 | `--port N` | loopback HTTPS port (default 8795) |
 | `--out FILE` | result path (default `test-results/bench/<timestamp>.json`) |
+| `--cpu-profile` | save `.cpuprofile` files (page and every Worker, from worker start) of the first `cold` and `fresh-large` run next to the result JSON and print their top self-time functions; profiling slows those runs |
 | `--headed`, `--keep` | show Chromium; keep the temporary world directory |
 
-Results are written as JSON to `test-results/bench/` (gitignored), followed by a
-console table, the representative cold and warm waterfalls, and the busiest host
-endpoints.
+Results are written as JSON to `test-results/bench/` (gitignored) after every
+scenario, so a failing scenario is recorded (`scenarios.<name>.error`, `failures`)
+without losing the others. The console report has the metric table, boot phases,
+the representative cold and warm waterfalls, and the busiest host endpoints.
+`environment.loadAverageAtStart/AtEnd` record machine load; the run warns when
+the load average exceeds half the CPU count, because then absolute numbers are
+not comparable with a quiet run.
 
 ## What happens
 
@@ -79,6 +86,39 @@ host received in the window, from any client, including the owner tab admitting
 this device), `idleGapMs` (time before `dataRendered` with no recorded request in
 flight: CPU work, timers or serial dependencies).
 
+### Boot phases (`tendril.perf()`)
+
+The session code records a boot and admission timeline (`@tendriller/core/timeline`):
+page-side owner phases, every session-Worker phase (forwarded to the tab and replayed
+onto its Performance timeline), admission and participation steps. Each run stores
+`window.tendril.perf()`; `scenarios.<name>.phases` summarizes, across runs, `at <mark>`
+(ms since navigation start) and `span <name>` (duration). For `cold` and `fresh-large`
+the admitting owner tab's entries during the load are rebased onto the new device's
+clock (`ownerEntries`, and `owner …` phases), so one table shows both sides of an
+admission: attest, owner admit and control sync, the new device's control sync.
+The same marks are visible in the DevTools Performance panel (Timings track) as
+`tendril:*` marks and measures.
+
+| Phase | Meaning |
+|---|---|
+| `owner:worker-ready` | page spawned the session Worker until it answered `ready` (script load, session open) |
+| `worker:quickjs-compile`, `worker:device-open`, `worker:genesis`, `worker:session-create`, `worker:merge-genesis-facts` | Worker boot steps (starter `page-worker.mjs`); `worker:genesis-opened` says whether genesis came from the host, cache or was created |
+| `admission:refresh` | an admission pass was requested (`detail.scopes`) |
+| `admission:attest`, `admission:control-sync` (`:export`, `:index`, `:cas-filter`, `:request`, `:merge`) | host attestation and public-control sync, with upload/download counts in `detail` |
+| `admission:admit-member` | this device admitted another one |
+| `admission:phase:<phase>`, `admission:can-write` | first time this device reached an admission phase |
+| `participation:directory`, `:mailbox`, `:snapshot-fetch`, `:snapshot-import`, `:link`, `:first-link`, `:passive-wait`, `:notifications-ready` | peer discovery, mailbox and snapshot transfers, peer links (`detail.kind`, `detail.route`) |
+
+### Comparing runs
+
+`npm run bench:compare -- A.json B.json` prints, per scenario and metric (load
+metrics, boot phases, convergence samples), both medians, the relative change and
+a two-sided Mann-Whitney U p-value over the raw runs (exact for small samples).
+Only significant changes and headline metrics are listed unless `--all`; `--json`
+prints everything. With five runs per side the smallest attainable p is 0.008, so
+use `--runs 5` or more for decisions, and interleave A/B runs when the machine is
+shared (e.g. A, B, A, B into four files).
+
 Each scenario stores every run plus a representative run (median
 `dataRendered`) with its full waterfall: start, duration, TTFB, type (`*` =
 worker), status, bytes, whether Resource Timing saw a cache hit, and the
@@ -86,6 +126,11 @@ worker), status, bytes, whether Resource Timing saw a cache hit, and the
 stored per run.
 
 ## Host-side request log
+
+Action-multiplexed RPC routes (`POST peers/enrollment`, `POST peers/discovery`) are
+split by their JSON `action` (`sync`, `enroll`, `mailbox`, `admissions`, `read`, …)
+and record request body bytes (`requestBytes`).
+
 
 `host.mjs` wraps the first-app WebSocket forwarding Worker with a bench front
 Worker that records each request (normalized route, status, time to response
@@ -122,7 +167,7 @@ cd /path/to/tendriller && npm run bench -- --root /tmp/tendriller-baseline
 
 - Loopback only: real-world RTTs dominate far more than here; use `--throttle`.
 - All browsers and the host share one machine; background load skews results
-  (the report records the node, Chromium and git state but not system load).
+  (the report records the node, Chromium and git state and the load average).
 - Every `cold`/`fresh-large` run admits another device, so membership grows by
   one per run.
 - Synthetic owner session; no OAuth provider.

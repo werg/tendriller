@@ -24,7 +24,7 @@ export function mountSchemaExplorer({ root, session, sqlTopics } = {}) {
 
   async function refresh() {
     if (destroyed) return;
-    const reducers = session.topic?.('$reducers') ?? { imports: {}, topics: {} };
+    const reducers = (await session.topic?.('$reducers')) ?? { imports: {}, topics: {} };
     const topicMap = reducers.topics ?? {};
     const targetSqlTopics = Array.isArray(sqlTopics) && sqlTopics.length
       ? sqlTopics

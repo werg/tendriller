@@ -1,38 +1,41 @@
 /**
  * Host admission evidence: signed Ed25519 host attestations (`signHostAttestationV2`,
- * verifiable inside the `chronolog/permissions` standard reducer) and invite
- * redemption bookkeeping. The host never signs permissions or sees epoch keys;
- * key lockboxes live directly in the `$keys` public-control topic.
+ * verified inside the `chronolog/admission` standard reducer) and invite
+ * redemption bookkeeping. The host never signs `$admission` operations or sees
+ * epoch keys; key lockboxes live directly in the `$keys` public-control topic.
  */
-import { bytesToHex, encodeRecord, hexToBytes, type EventPayload } from '@chronolog/authority';
+import { bytesToHex, encodeRecord, hexToBytes, signHostAttestationV2, type HostAttestationPayload } from '@chronolog/authority';
 import { authorityRecord, type AuthorityRecord } from '../../contract/authority.mjs';
 import { localAgentGrant } from './access';
 import { selectedApplication } from './application';
-import { requireHostAttestationIdentity, signHostAttestationV2 } from './host-attestation';
+import { requireHostAttestationIdentity } from './host-attestation';
 import { HttpError } from './http';
 import { notifyDiscoveryWatchers } from './discovery';
-import { activeLogId, readControlState, withAuthorityMutation, type ControlInvite, type MaterializedControlState } from './authority';
+import { withAuthorityMutation } from './authority';
+import { activeLogId, admissionPolicy, readControlState, recordMemberAccount, rosterMembers, type ControlInvite, type ControlState } from './control-state';
 import { maybeSignGroupAttestation } from './groups/org-groups';
 import type { Tendril } from './tendril';
 
-export const ATTESTATION_TTL_MS = 60 * 60_000;
+/** Attestations are short-lived evidence; online members admit within minutes. */
+export const ATTESTATION_TTL_MS = 10 * 60_000;
 const PENDING_LIMIT = 64;
 
-export interface HostAttestationV2Payload {
+export type HostAttestationV2Payload = HostAttestationPayload & {
   readonly subject: 'device' | 'agent';
   readonly pageId: string;
-  readonly applicationId: string;
   readonly accountId: string;
   readonly email: string | null;
-  readonly publicKey: string;
   readonly wrapKey: string;
-  readonly pqWrapKey?: string;
   readonly label: string;
   readonly inviteId: string | null;
   readonly issuedAt: number;
-  readonly expiresAt: number;
   readonly nonce: string;
-}
+  /**
+   * Agent subjects only: the role the owner's grant gives the agent's key. `admin` for the agent
+   * that created the page or one granted `host:manage`; otherwise `writer`.
+   */
+  readonly role?: 'admin' | 'writer';
+};
 
 export interface SignedHostAttestationV2 {
   readonly payload: HostAttestationV2Payload;
@@ -82,14 +85,15 @@ const randomHex = (bytes: number) => bytesToHex(crypto.getRandomValues(new Uint8
 
 async function signAttestation(
   t: Tendril,
-  fields: Pick<HostAttestationV2Payload, 'subject' | 'accountId' | 'email' | 'publicKey' | 'wrapKey' | 'pqWrapKey' | 'label' | 'inviteId'>,
+  fields: Pick<HostAttestationV2Payload, 'subject' | 'accountId' | 'email' | 'publicKey' | 'wrapKey' | 'label' | 'inviteId' | 'role'> & { readonly pqWrapKey?: string },
 ): Promise<SignedHostAttestationV2> {
   const host = await requireHostAttestationIdentity(t.env);
   const now = t.now();
+  const logId = activeLogId(t);
   const payload: HostAttestationV2Payload = {
     subject: fields.subject,
     pageId: t.tid,
-    applicationId: activeLogId(t),
+    logId,
     accountId: fields.accountId,
     email: fields.email,
     publicKey: fields.publicKey,
@@ -97,30 +101,30 @@ async function signAttestation(
     ...(fields.pqWrapKey ? { pqWrapKey: fields.pqWrapKey } : {}),
     label: fields.label,
     inviteId: fields.inviteId,
+    ...(fields.role ? { role: fields.role } : {}),
     issuedAt: now,
-    expiresAt: now + ATTESTATION_TTL_MS,
+    expiresAtMs: now + ATTESTATION_TTL_MS,
     nonce: randomHex(32),
   };
-  return signHostAttestationV2(payload as unknown as EventPayload, host) as unknown as Promise<SignedHostAttestationV2>;
+  return signHostAttestationV2(payload, host);
 }
 
-const membersOf = (state: MaterializedControlState | null): Set<string> =>
-  new Set(state?.permissions.members.map(m => m.publicKey) ?? []);
+const membersOf = (state: ControlState | null): Set<string> =>
+  new Set(state ? rosterMembers(state).map(m => m.publicKey) : []);
 
-/** Drop expired entries and keys already admitted in `$permissions`. Synchronous; call inside a transaction. */
-export function prunePendingAdmissions(t: Tendril, state: MaterializedControlState | null): void {
+/** Drop expired entries and keys already admitted in `$admission`. Synchronous; call inside a transaction. */
+export function prunePendingAdmissions(t: Tendril, state: ControlState | null): void {
   t.db.run('DELETE FROM admission_attestations WHERE expires_at<=?', t.now());
   for (const key of membersOf(state)) t.db.run('DELETE FROM admission_attestations WHERE public_key=?', key);
   t.db.run(`DELETE FROM admission_attestations WHERE public_key NOT IN
     (SELECT public_key FROM admission_attestations ORDER BY issued_at DESC, public_key LIMIT ?)`, PENDING_LIMIT);
 }
 
-function retainAttestation(t: Tendril, signed: SignedHostAttestationV2, state: MaterializedControlState | null): void {
+function retainAttestation(t: Tendril, signed: SignedHostAttestationV2, state: ControlState | null): void {
   const bytes = encodeRecord(signed);
-  t.checkLocalStorage(bytes.byteLength);
   t.db.run(`INSERT INTO admission_attestations(public_key,record,issued_at,expires_at) VALUES(?,?,?,?)
     ON CONFLICT(public_key) DO UPDATE SET record=excluded.record,issued_at=excluded.issued_at,expires_at=excluded.expires_at`,
-    signed.payload.publicKey, bytes.slice().buffer, signed.payload.issuedAt, signed.payload.expiresAt);
+    signed.payload.publicKey, bytes.slice().buffer, signed.payload.issuedAt, signed.payload.expiresAtMs);
   prunePendingAdmissions(t, state);
   notifyDiscoveryWatchers(t, 'a');
 }
@@ -129,7 +133,7 @@ export function dropPendingAdmission(t: Tendril, publicKey: string): void {
   t.db.run('DELETE FROM admission_attestations WHERE public_key=?', publicKey);
 }
 
-export function pendingAdmissions(t: Tendril, state: MaterializedControlState | null): AuthorityRecord[] {
+export function pendingAdmissions(t: Tendril, state: ControlState | null): AuthorityRecord[] {
   const admitted = membersOf(state);
   return t.db.all<{ public_key: string; record: ArrayBuffer }>('SELECT public_key,record FROM admission_attestations WHERE expires_at>? ORDER BY issued_at, public_key', t.now())
     .filter(row => !admitted.has(row.public_key))
@@ -140,13 +144,13 @@ export interface InviteRedemption { readonly inviteId: string; readonly secret: 
 
 async function checkInvite(
   t: Tendril,
-  state: MaterializedControlState | null,
+  state: ControlState | null,
   input: InviteRedemption,
   accountId: string,
   emails: string[],
 ): Promise<{ invite: ControlInvite; email?: string }> {
-  const invite = state?.permissions.admission?.invites?.find(row => row.inviteId === input.inviteId);
-  if (!invite) throw new HttpError(404, 'invite_unknown', 'This invitation is not part of the page’s current signed permissions.');
+  const invite = (state ? admissionPolicy(state) : null)?.invites?.find(row => row.inviteId === input.inviteId);
+  if (!invite) throw new HttpError(404, 'invite_unknown', 'This invitation is not part of the page’s current signed admission policy.');
   const digest = bytesToHex(new Uint8Array(await crypto.subtle.digest('SHA-256', hexToBytes(input.secret))));
   if (digest !== invite.secretDigest) throw new HttpError(403, 'invite_secret_invalid', 'The invitation link is incomplete or altered.');
   if (invite.revoked) throw new HttpError(410, 'invite_revoked', 'An administrator revoked this invitation.');
@@ -192,10 +196,16 @@ export async function attestDevice(
         ON CONFLICT(invite_id,account_id) DO UPDATE SET public_key=excluded.public_key`,
         checked.invite.inviteId, input.accountId, input.publicKey, t.now());
     }
+    recordMemberAccount(t, input.publicKey, input.accountId);
     retainAttestation(t, signed, state);
   });
   await maybeSignGroupAttestation(t, { accountId: input.accountId, publicKey: input.publicKey, wrapKey: input.wrapKey }).catch(() => null);
   return signed;
+}
+
+/** The page role an agent grant carries: the creating agent, or one granted `host:manage`, administers the page. */
+export function agentRole(grant: { readonly granted_by: string; readonly scopes: readonly string[] }): 'admin' | 'writer' {
+  return grant.granted_by === 'creator' || grant.scopes.includes('host:manage') ? 'admin' : 'writer';
 }
 
 export async function issueAgentAttestation(t: Tendril, agentId: string): Promise<SignedHostAttestationV2> {
@@ -209,8 +219,10 @@ export async function issueAgentAttestation(t: Tendril, agentId: string): Promis
     email,
     publicKey: agentKeyHex(grant.public_key),
     wrapKey: grant.wrap_key,
+    ...(grant.pq_wrap_key ? { pqWrapKey: grant.pq_wrap_key } : {}),
     label: `@${grant.handle}`,
     inviteId: null,
+    role: agentRole(grant),
   });
   const state = await readControlState(t);
   t.transaction(() => {

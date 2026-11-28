@@ -46,12 +46,15 @@
     "test:idle:metrics": "node scripts/idle-soak/metrics.mjs",
     "test:first-app:feedback": "node scripts/test-first-app.mjs --feedback-qualification",
     "test:chaos": "node scripts/test-chaos.mjs",
-    "bench": "node scripts/bench/run.mjs"
+    "test:stress": "node scripts/test-chaos.mjs --preset stress --browsers 8 --pages 2 --duration 10m --heal-every 25 --heal-deadline 180s --rate-limit 100000 --no-trace --keep-going",
+    "artifacts:snapshot": "node scripts/harness/snapshot-artifacts.mjs",
+    "bench": "node scripts/bench/run.mjs",
+    "bench:compare": "node scripts/bench/compare.mjs"
   },
   "devDependencies": {
-    "@chronolog/authority": "file:test/artifacts/chronolog-authority-b86c934b.tgz",
-    "@chronolog/pack": "file:test/artifacts/chronolog-pack-b86c934b.tgz",
-    "@chronolog/peer-session": "file:test/artifacts/chronolog-peer-session-b86c934b.tgz",
+    "@chronolog/authority": "file:test/artifacts/chronolog-authority-ab20ef56.tgz",
+    "@chronolog/pack": "file:test/artifacts/chronolog-pack-ab20ef56.tgz",
+    "@chronolog/peer-session": "file:test/artifacts/chronolog-peer-session-ab20ef56.tgz",
     "@cloudflare/vitest-plugin": "^1.8.1",
     "@cloudflare/workers-types": "^5.20261113.1",
     "@playwright/test": "^1.65.0",

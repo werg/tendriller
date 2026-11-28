@@ -44,32 +44,10 @@ in a page's eager import graph.
 
 Run `contract:generate` after executable metadata-schema edits. `contract:check` rejects stale generated files. `check:boundaries` examines source imports and built dependency graphs. `test:consumer` installs only public archives in an independent directory and checks runtime imports and strict declarations.
 
-The collaboration browser owner's base silence fence is 15 seconds. A pending
-finite facade call observed to have started before that fence expires can use
-one fixed grace window, ending at its original request deadline (30 seconds from
-request start by default). Classification belongs to Chronolog's public
-`boundedRequest` getter; core does not inspect private RPC methods. New,
-cancelled, or replacement caller requests cannot slide the selected deadline.
-Only an authenticated owner response rearms the window. Passive materialized/retained/
-event waits grant no grace; without a finite call the silence fence stays 15 seconds.
-
-This changes the **connection fence**, not RPC deadlines: with defaults, the first
-eligible finite call can start just before 15 seconds of silence and retain its
-original 30-second budget. The resulting logical connection fence is therefore
-less than 45 seconds from the last authenticated response, subject to normal
-browser/event-loop scheduling. For example, a first call at silence +10 seconds
-can retain the route until +40 seconds; later calls cannot extend it. Owner-loss
-qualification must use this separate connection-fence bound rather than a global
-30-second operation timeout, and measure the actual pending request/closure.
-An elected route resumes suspension only after a bounded authenticated reply.
-Initial connection readiness retains its own existing opening deadline; the
-finite-request source binds only after that initial facade connection returns.
-Hidden/frozen documents automatically park their local observation fence before
-awaiting any RPC. A visible resume uses a fresh private-root acknowledgement or
-an authenticated elected-owner nonce reply. Queued old traffic and browser
-lifecycle events cannot renew that resume proof. Repeated hide/resume transitions
-must retain the same owner without rearming a still-suspended attachment.
-This does not preempt a synchronous SQL call or qualify passive-only SQL stalls.
+Each Tendriller tab owns its dedicated Worker attachment. Same-profile Workers
+share IndexedDB and observe retained fact changes. The network-specific Web Lock
+elects one discovery and relay owner. Local RPC waits and tab attachment lifetime
+remain bounded independently of transport discovery.
 
 ## Verification
 
@@ -116,17 +94,6 @@ physical connection starts; canonical participation instead owns bounded
 connection failures and backoff during asymmetric startup. This fixture check
 does not replace qualification of that controller or rebuild deployed bytes.
 
-### Pre-release participant composition
-
-The relay window and reciprocal authenticated peer readiness are explicit parts
-of their respective connection protocols. Consume the matching qualified SDK and
-session graph; mixing old and new participant packages is not supported. Republish existing apps with the current runtime and SDK and
-upgrade their native participants. Close old app tabs before reopening after
-this cutover, so an earlier running SharedWorker cannot retain the old transport.
-Keep each device's storage, identity, signed attempts and application history.
-Attaching across publications shares a compatible owner; it does not upgrade
-code already executing inside that owner. This needs no storage migration.
-
 ## Public Worker fixture
 
 `@tendriller/engine/testing` initializes fresh synthetic accounts and pages inside the Cloudflare Vitest pool. `createTestPage({application:{id}})` exposes authenticated `api`, `ownerApi`, `exchange`, `ownerExchange`, `asset(path)`, participant access, invitation/rendezvous sockets, clock advance and actual Durable Object restart.
@@ -151,7 +118,7 @@ Commit and push incremental changes before publishing clean artifacts. A source 
 
 The Public service workflow builds/checks once on Node 24, seals a deployment
 bundle into the manifest, then qualifies those same bytes in browser, exact-kit
-and native jobs. Browser qualification runs the exact first-app kit with both the shared owner and the elected fallback (SharedWorker disabled). Both reports gate promotion. Node 22 retains a separate compatibility check. PR and branch
+and native jobs. Browser qualification runs the exact first-app kit in independent contexts and checks retained state, direct RTC and relay. Node 22 retains a separate compatibility check. PR and branch
 jobs have read-only permissions and never publish or deploy. Push and PR events
 both qualify, in separate full-ref concurrency groups, so one cannot cancel the
 other's checks at the same source commit. Newer runs supersede older runs for the
@@ -185,7 +152,7 @@ must reproduce the existing bytes or fail; it cannot silently replace a release.
 The workflow's existing readiness, storage-schema, current-master and environment
 gates still apply. No local check performs publication or deployment.
 
-Fresh deployments initialize `0001_accounts.sql` and new Durable Object namespaces. `node scripts/storage-schema.mjs` reports the current baseline. Existing mismatched storage is rejected without mutation. See [operations](OPERATIONS.md).
+Fresh deployments apply the D1 migrations in `server/migrations/` to a fresh account database and bind new Durable Object classes (storage revision 16: `TendrilS16`, `AdmissionS16`, `AgentHubS16`). `node scripts/storage-schema.mjs` reports the current baseline. Existing mismatched storage is rejected without mutation. See [operations](OPERATIONS.md).
 
 For a candidate spanning core, Chronolog, and cookbooks, use the [three-repository qualification guide](RELEASE_COMPOSITION.md).
 

@@ -70,17 +70,15 @@ the original signed proposal.
 | `stored` (default) | `session.command` resolved, so the exact signed intent is durable in the owned store. No network, materialization or retention wait. |
 | `materialized` | The current accepted or rejected outcome exists at a revision. It remains revisable by earlier operations. |
 | `retained` | Authenticated peer retention evidence exists. |
-| `finalized` | Closed-time finality verifies under the configured policy. Under the `none` policy it is rejected as `finality_unsupported` (409) before submission, so no command is stored for it. |
+| `finalized` | Closed-time inclusion verifies under the configured `$admission.schedule`. Under the default `open` schedule without a pinned frontier it is rejected as `admission_unfinalized` (409) before submission, so no command is stored for it. |
 
-The old `recorded`, `applied`, `saved` and `shared` values, and the
-`lifecycle` ladder with `abandoned` and `needsReapply`, do not exist. Unknown
-values are rejected with no aliases.
+Unknown values are rejected with no aliases.
 
 Each command result is `{operationId, command, submission, wait, operation}`.
 `submission` is `not_submitted`, `uncertain` (attempted, but the durable storage
 reply was not observed) or `stored`. `operation` is an explicit plain-data
 projection of the session's operation inspection: `applicationId`, `author`,
-`authorTimestampMs`, `proposalId`, `operationId`, `stored`, `pending`,
+`authorTimestampMs`, `opId`, `operationId`, `stored`, `pending`,
 `materialized` (`outcome`, `rejectionCode`, `failingStatementIndex` and revision
 digests), `retained` (`peer`, `storageId`), `finalized` and `excluded`. The
 session, its operation handle, private owner state and signed evidence bytes are

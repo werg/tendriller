@@ -5,14 +5,16 @@ Tendriller is built around **Chronolog (`chronolog`) as the central pipe**. Ever
 - a Merkle-DAG Content-Addressed Store (`ContentAddressedStore` over `node:sqlite` or IndexedDB),
 - a deterministic QuickJS-NG WASM sandbox (`TopicKernel`) running hash-pinned ES Module reducers from `$reducers`,
 - built-in deterministic SQLite-CAS (`chronolog:sqlite`, `sqlite-cas.wasm` with FTS5 + `sqlite-vec` + `chronolog/rls`), and
-- end-to-end encrypted peer replication (direct WebRTC + hibernating WebSocket relay + blind store-and-forward mailbox) plus ephemeral signals (`@chronolog/signals`).
+- end-to-end encrypted peer replication (direct WebRTC + hibernating WebSocket relay + blind store-and-forward mailbox reached over one sync-v3 fact path) plus ephemeral signals (`@chronolog/signals`).
 
 ## Chronolog as the central pipe
 
 | Pipe / transport | Package | Role and boundary |
 | --- | --- | --- |
 | Full peer session | `@chronolog/peer-session` (`/native`, `/worker`, `/browser`) | Durable local storage (`node:sqlite` / IndexedDB), `TopicKernel`, QuickJS-NG + `sqlite-cas.wasm`, operation journal, signals, chunked content, direct WebRTC + WS relay. |
-| Blind-host control kernel | `@chronolog/peer-session/kernel` + `@chronolog/authority` | Pure `TopicKernel({ blindHostMode: true })` running in Tendriller's Cloudflare Worker Durable Object over *only* public `$*` control operations (`$reducers`, `$permissions`, `$keys`, `$finality`, `$publications`, `$signal_policy`). |
+| Blind-host control kernel | `@chronolog/peer-session/kernel` + `@chronolog/authority` | Pure `TopicKernel({ blindHostMode: true })` running in Tendriller's Cloudflare Worker Durable Object over *only* public `$*` control operations (`$reducers`, `$admission`, `$seals`, `$keys`, `$publications`, `$mounts`, `$builders`), also extracting `mailboxVerifyKeys` for anonymous padded envelopes, `onlog_group_rules` from `$admission.admission.groupPolicy`, `seenOpsRoot` and the normalized `admissionSchedule`. The host and every session derive control state through the same `materializeControl`. |
+| Host fact sync | `session/host-sync.mjs` (`connectHttpSync` from `@chronolog/peer-session`) + `server/src/sync-store.ts` | One sync-v3 link per session carries every fact to and from the host (`more` continuation; replies report `accepted`, `rejected` and `casRejected` with retryable flags, plus `controlRevision`, `mailboxRevision`, `casWant`). A busy host answers 429 `sync_busy`. |
+| CAS & derivation mirror | `@chronolog/peer-session/mirror` (`createCasMirrorHandler`, `isServableTree`) | Serves only the public partition at `/_tendril/{cas,derivations,audits,trees}/*`. CAS writes come only from owners and publishers; trees are served only for the served release (anything else is an inert sandboxed attachment with nosniff and private caching). |
 | Reactive views & draft store | `@chronolog/peer-session` (`createLiveView`, `createViewStore`) | Coherent snapshot reads + separate local drafts and retained operation references. |
 | Durable topic outbox | `@chronolog/peer-session` (`forwardSessionEvents`) | Cursor-based event pump bound to `revision.digest`. |
 | Scoped tool pipe | `@chronolog/peer-session` (`createApplicationTools`, `createScopedApplicationTools`) | Capability-scoped, revision-aware tool surface for local agents and hosted MCP. |
@@ -22,9 +24,9 @@ Tendriller is built around **Chronolog (`chronolog`) as the central pipe**. Ever
 
 | Component | Owner | Why it is structured this way |
 | --- | --- | --- |
-| Application state, reducers, SQLite-CAS, replication, signals | Chronolog session (peers) | All application data and epoch keys stay strictly on admitted devices. Zero server-side application database. |
+| Application state, reducers, SQLite-CAS, replication, signals | Chronolog session (peers) | All application data and epoch keys stay strictly on admitted devices (and, while a call runs, in opt-in hosted MCP). Zero server-side application database. |
 | Blind public-control host (`server/`) | Tendriller Cloudflare Worker + Durable Objects | Provides authenticated HTTPS origins, OAuth 2.1, immutable signed R2 asset hosting, WebRTC introductions/relay, a blind store-and-forward mailbox, and a blind `TopicKernel({ blindHostMode: true })` over `$*` public control topics. Reconciles active served code releases and WebSocket access automatically on late revocations. Zero `node:*` imports. |
-| Opt-in hosted MCP participant (`server/src/mcp-participant.ts`) | Tendriller Worker DO (RAM-only per call) | Zero plaintext keys and zero plaintext data at rest: X25519-sealed keys unwrap strictly in RAM from the OAuth Bearer token, hydrate an ephemeral `ApplicationSession` with static `quickjs-ng` + `sqlite-cas.wasm` directly from `$reducers`, read/write opaque AEAD envelopes against the unified blind mailbox + an epoch-encrypted materialized snapshot cache, and discard all plaintext material on exit. |
+| Opt-in hosted MCP participant (`server/src/mcp-participant.ts`) | Tendriller Worker DO (RAM-only per call) | Host-trusted, not blind: the server generates each grant's X25519 wrap key and seals it under its own OAuth signing key, so a host operator could unwrap it. Zero plaintext keys and zero plaintext data at rest: X25519-sealed keys unwrap strictly in RAM from the OAuth Bearer token, hydrate an ephemeral `ApplicationSession` with static `quickjs-ng` + `sqlite-cas.wasm` directly from `$reducers`, read/write opaque AEAD envelopes against the unified blind mailbox + an epoch-encrypted materialized snapshot cache, and discard all plaintext material on exit (keys are zeroed in `finally`; exports go through the same sync store as every other participant). |
 | Browser runtime & standalone tools (`runtime/`, `tools/`) | `@tendriller/runtime`, `@tendriller/tools` | Intentionally zero `@chronolog/*` runtime dependency in `runtime/` so page boot, offline cache, sensors, and voice stay tiny and decoupled. |
 | Owner lifecycle & host glue (`session/`) | `@tendriller/core/{browser-owner,worker-owner,native-owner,admission,participation,native-rtc,diagnostics}` | Thin browser (WebLock dedicated Worker + tab RTC host) and Node (IPC supervisor + `node:sqlite` effect journal) wrappers over `@chronolog/peer-session`. |
 | Multi-participant coordination (`collaboration/`) | `@tendriller/core/collaboration` | Optional ES Module reducer over `chronolog:sqlite` and client for addressed tasks, claims, and fan-in. |
@@ -32,17 +34,17 @@ Tendriller is built around **Chronolog (`chronolog`) as the central pipe**. Ever
 ## Strict two-way public / encrypted control partition
 
 On private logs (`privateLog: true`), operations are partitioned strictly by visibility:
-- **Public control operations (`visibility: 'public'`)** may update *only* `$*` control topics (`$reducers`, `$permissions`, `$keys`, `$finality`, `$publications`, `$signal_policy`), and their reducers may read *only* public `$*` topics and public CAS nodes.
-- **Encrypted application operations (`visibility: 'encrypted'`)** are AES-256-GCM encrypted under the active epoch key and may update *only* non-`$` application topics.
+- **Public control operations (`visibility: 'public'`)** may update *only* `$*` control topics (`$reducers`, `$admission`, `$seals`, `$keys`, `$publications`, `$mounts`, `$builders`), and their reducers may read *only* public `$*` topics and public CAS nodes.
+- **Encrypted application operations (`visibility: 'encrypted'`)** are 192-bit HKDF per-op AES-256-GCM (`hkdf-aes-256-gcm`) encrypted under the current epoch key of one **key group**—`default` or an opaque 64-hex group id that the topic is bound to via `$reducers.topics[t].group`, with the group id bound into the AEAD AAD—optionally padded to power-of-2 buckets with `ANONYMOUS_AUTHOR` + `mailboxTag`. They may update *only* the non-`$` application topics of their own group (`group:mismatch`) and observe only `$*` plus that group (including private groups in a `chronolog/groups:privateGroups` topic).
 - Idempotency (`seenOpsRoot`) is scoped to `(visibility, author, operationId)`, so an encrypted operation can never collide with or influence a public control operation.
 
-Because of this invariant, Tendriller's blind Cloudflare Worker derives bit-for-bit identical `$permissions`, `$keys`, `$finality`, and `$publications` state to every full peer!
+State and history are committed per partition: `public` plus one partition per key group (`session.partitionRoots()`). Because of this invariant, Tendriller's blind Cloudflare Worker holds only the `public` partition and derives bit-for-bit identical `$admission`, `$seals`, `$keys`, and `$publications` state to every full peer, whatever groups those peers can decrypt. Non-member control ops that the kernel rejects are not stored.
 
 ## Build boundaries
 
 - `@tendriller/core` — host SDK, blind-host control client, session owners, v2 admission, participation, and collaboration.
 - `@tendriller/runtime` — browser kernel, optional voice module, manifest, and assets.
-- `@tendriller/engine` — bundled Cloudflare Worker (`dist/engine/worker.mjs` + static `emscripten-module.wasm` + static `sqlite-cas.wasm`), `Tendril` / `Admission` / `AgentHub` Durable Objects, D1 migrations, and public Vitest fixture.
+- `@tendriller/engine` — bundled Cloudflare Worker (`dist/engine/worker.mjs` + static `emscripten-module.wasm` + static `sqlite-cas.wasm`), `Tendril` / `Admission` / `AgentHub` Durable Objects (bound as storage revision 16 classes `TendrilS16` / `AdmissionS16` / `AgentHubS16`), D1 migrations, and public Vitest fixture.
 - `@tendriller/tools` — self-contained `tendril` and `tendril-preview` executables consuming built public artifacts.
 
 `scripts/check-boundaries.mjs` verifies zero `node:*` imports in `dist/engine/worker.mjs`, clean `chronolog-authority-package/v2` (`dirty: false`) provenance, and strict package boundaries.

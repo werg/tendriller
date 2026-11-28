@@ -13,7 +13,7 @@ const config = { hours: 48 };
 test('classification uses only path and returns a fixed category without retaining private URL components', () => {
   const routes = { 'setup/watch':'setup-watch', 'peers/discovery/watch':'discovery-watch',
     'peers/invitations':'invitations', 'peers/rendezvous':'rendezvous', 'peers/relay':'relay',
-    'assistant/adapter':'assistant-provider', 'publication-ready':'publication-watch', 'peers/participant':'control' };
+    'assistant/adapter':'assistant-provider', 'publication-ready':'publication-watch', 'sync/control':'control' };
   for (const [route, expected] of Object.entries(routes)) for (const prefix of ['/api/agent/pages/SECRET_ID/', '/_tendril/', '/s/SECRET_KEY/_tendril/']) {
     assert.equal(classifyTransport(`wss://SECRET_USER:SECRET_PASS@secret.example${prefix}${route}?token=SECRET_TOKEN#SECRET`), expected);
     assert.equal(classifyTransport(new URL(`https://another.example${prefix}${route}`)), expected);

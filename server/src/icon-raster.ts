@@ -7,6 +7,7 @@ import { HttpError } from "./http";
 import { DEFAULT_THEME_COLOR, isEmojiIcon } from "./pwa";
 import { fileKey, servedVersion, versionFile } from "./files";
 import { allPageBases, iconBlobUrl, type AuthoredIconRecord } from "./page-icon";
+import { assertSafeExternalUrl } from "./oauth-outbound/providers";
 
 export const ICON_RASTER_SIZE = 512;
 export const ICON_RASTER_SMALL_SIZE = 192;
@@ -176,7 +177,8 @@ export async function remoteIconSize(t: Tendril, icon: string, requestBase: stri
   if (cached && "width" in cached) return cached;
   if (cached && "failed" in cached && t.now() - cached.failed < 3_600_000) return null;
   try {
-    const response = await fetch(icon, { redirect: "follow", signal: AbortSignal.timeout(SIZE_LOOKUP_MS), headers: { Range: "bytes=0-65535" } });
+    assertSafeExternalUrl(icon);
+    const response = await fetch(icon, { redirect: "manual", signal: AbortSignal.timeout(SIZE_LOOKUP_MS), headers: { Range: "bytes=0-65535" } });
     if (!response.ok && response.status !== 206) throw new Error("unavailable");
     const reader = response.body!.getReader(), parts: Uint8Array[] = [];
     let length = 0;

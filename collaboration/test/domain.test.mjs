@@ -19,10 +19,10 @@ async function harness() {
   const A = devA.identity.publicKey, B = devB.identity.publicKey, C = devC.identity.publicKey;
   const { definition, imports, topics } = createCollaborationDefinition({ administrators: [A] });
   const created = await createLogGenesis({
-    creator: { publicKey: A, reader: true, writer: true, administrator: true, publisher: true, finalizer: false },
+    creator: { publicKey: A, reader: true, writer: true, administrator: true, publisher: true },
     members: [
-      { publicKey: B, reader: true, writer: true, administrator: false, publisher: false, finalizer: false },
-      { publicKey: C, reader: true, writer: true, administrator: false, publisher: false, finalizer: false },
+      { publicKey: B, reader: true, writer: true, administrator: false, publisher: false },
+      { publicKey: C, reader: true, writer: true, administrator: false, publisher: false },
     ],
     privateLog: true,
     imports,
@@ -37,7 +37,7 @@ async function harness() {
 
   let clock = BigInt(Date.now());
   const claimRefs = new Map();
-  let defaultClaimProposalId = null;
+  let defaultClaimOpId = null;
 
   async function syncAll() {
     const facts = await Promise.all(Object.values(sessions).map(s => s.exportFacts()));
@@ -59,10 +59,10 @@ async function harness() {
     if (mat.outcome !== 'accepted') {
       throw Object.assign(new Error(mat.rejectionCode || 'rejected'), { code: mat.rejectionCode });
     }
-    const ref = { applicationId: s.applicationId, author: as, operationId: inspected.operationId, proposalId: inspected.opId };
+    const ref = { applicationId: s.applicationId, author: as, operationId: inspected.operationId, opId: inspected.opId };
     if (name === 'collab.claim') {
-      claimRefs.set([input.taskId, input.slotId, as].join(':'), ref.proposalId);
-      if (as === B) defaultClaimProposalId = ref.proposalId;
+      claimRefs.set([input.taskId, input.slotId, as].join(':'), ref.opId);
+      if (as === B) defaultClaimOpId = ref.opId;
     }
     return ref;
   }
@@ -75,8 +75,8 @@ async function harness() {
     sessionA: sessions[A],
     execute,
     syncAll,
-    claimProposalId: (as, task = 'task', slot = 'main') => claimRefs.get([task, slot, as].join(':')),
-    defaultClaimProposalId: () => defaultClaimProposalId,
+    claimOpId: (as, task = 'task', slot = 'main') => claimRefs.get([task, slot, as].join(':')),
+    defaultClaimOpId: () => defaultClaimOpId,
     async query(name, input) {
       return (await sessions[A].query(name, input)).value;
     },
@@ -106,8 +106,8 @@ function makeRequest(h, slots, responsePolicy = 'one') {
 const makeClaim = (claimId = 'claim-b', expectedEpoch = 0) => ({
   taskId: 'task', slotId: 'main', claimId, runId: 'run-b', endpointIncarnation: 'view-b', expectedEpoch, taskVersion: 1,
 });
-const makeResult = (h, resultId = 'result-b', claimEpoch = 1, claimProposalId = h.defaultClaimProposalId()) => ({
-  taskId: 'task', slotId: 'main', resultId, claimEpoch, taskVersion: 1, claimProposalId,
+const makeResult = (h, resultId = 'result-b', claimEpoch = 1, claimOpId = h.defaultClaimOpId()) => ({
+  taskId: 'task', slotId: 'main', resultId, claimEpoch, taskVersion: 1, claimOpId,
   runId: 'run-b', endpointIncarnation: 'view-b', outcome: 'succeeded', content: '{"answer":42}',
 });
 
@@ -144,10 +144,10 @@ test('result tuple identities keep colon-containing tasks independent and preser
       slots: [{ slotId: 'main', eligibleSigners: [h.B] }], responsePolicy: 'one',
     }, h.A);
     await h.execute('collab.claim', { ...makeClaim(`claim-${index}`), taskId: value.taskId }, h.B);
-    originals.push(await h.execute('collab.result', { ...makeResult(h), ...value, claimProposalId: h.claimProposalId(h.B, value.taskId) }, h.B));
+    originals.push(await h.execute('collab.result', { ...makeResult(h), ...value, claimOpId: h.claimOpId(h.B, value.taskId) }, h.B));
   }
   for (const [index, value] of pairs.entries()) {
-    await h.execute('collab.result', { ...makeResult(h), ...value, claimProposalId: h.claimProposalId(h.B, value.taskId) }, h.B);
+    await h.execute('collab.result', { ...makeResult(h), ...value, claimOpId: h.claimOpId(h.B, value.taskId) }, h.B);
     const current = await h.snapshot(value.taskId);
     assert.equal(current.results.length, 1);
     assert.equal(current.results[0].resultId, value.resultId);
@@ -156,7 +156,7 @@ test('result tuple identities keep colon-containing tasks independent and preser
     assert.deepEqual(current.results[0].operation, originals[index]);
     assert.equal(current.task.version, 3);
     await assert.rejects(
-      h.execute('collab.result', { ...makeResult(h), ...value, content: '{"answer":"changed"}', claimProposalId: h.claimProposalId(h.B, value.taskId) }, h.B),
+      h.execute('collab.result', { ...makeResult(h), ...value, content: '{"answer":"changed"}', claimOpId: h.claimOpId(h.B, value.taskId) }, h.B),
       /collab_identity_conflict/,
     );
   }
@@ -179,14 +179,14 @@ test('guarded claims, handoff fencing, cancellation, fan-in, and verified proven
   // Handoff fences old claimant and retains late evidence as superseded.
   await h.execute('collab.handoff', { taskId: 'task', slotId: 'main', actionId: 'handoff-1', expectedEpoch: 1, assignee: h.C, reason: 'Reassigned' }, h.A);
   const claimC = await h.execute('collab.claim', { ...makeClaim('claim-c', 2), runId: 'run-c', endpointIncarnation: 'view-c' }, h.C);
-  await h.execute('collab.result', makeResult(h, 'late-b', 1, claimed.proposalId), h.B);
+  await h.execute('collab.result', makeResult(h, 'late-b', 1, claimed.opId), h.B);
   snap = await h.snapshot();
   assert.equal(snap.results[0].disposition, 'superseded');
   assert.equal(snap.claims[0].claimEpoch, 3);
   assert.equal(snap.claims[0].claimant, h.C);
 
   // Active claimant produces accepted result; creator finalizes.
-  await h.execute('collab.result', { ...makeResult(h, 'result-c', 3, claimC.proposalId), runId: 'run-c', endpointIncarnation: 'view-c' }, h.C);
+  await h.execute('collab.result', { ...makeResult(h, 'result-c', 3, claimC.opId), runId: 'run-c', endpointIncarnation: 'view-c' }, h.C);
   snap = await h.snapshot();
   assert.equal(snap.acceptedResults.length, 1);
   assert.equal(snap.acceptedResults[0].resultId, 'result-c');
@@ -207,7 +207,7 @@ test('cancellation request, late result, and acknowledgement are distinct durabl
   assert.equal((await h.snapshot()).results[0].disposition, 'cancelled');
   await h.execute('collab.acknowledgeCancel', {
     taskId: 'task', slotId: 'main', actionId: 'ack', claimEpoch: 1,
-    claimProposalId: h.defaultClaimProposalId(), runId: 'run-b', endpointIncarnation: 'view-b',
+    claimOpId: h.defaultClaimOpId(), runId: 'run-b', endpointIncarnation: 'view-b',
   }, h.B);
   assert.equal((await h.snapshot()).task.status, 'cancelled');
 });
@@ -266,7 +266,7 @@ test('late earlier claims revise current outcomes identically across replicas in
 
   // B claims at t+30 and submits a result at t+40 before C's earlier claim arrives!
   const claimB = await h.execute('collab.claim', makeClaim('claim-b'), h.B, { authorTimestampMs: baseTs + 30n });
-  await h.execute('collab.result', makeResult(h, 'result-b', 1, claimB.proposalId), h.B, { authorTimestampMs: baseTs + 40n });
+  await h.execute('collab.result', makeResult(h, 'result-b', 1, claimB.opId), h.B, { authorTimestampMs: baseTs + 40n });
   assert.equal((await h.snapshot()).claims[0].claimant, h.B);
   assert.equal((await h.snapshot()).results[0].disposition, 'accepted');
 

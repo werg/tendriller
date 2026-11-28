@@ -32,7 +32,7 @@ function fixture() {
     guide: { topic: 'start', serviceOrigin: base, build, readiness,
       onboarding: { interfaces: { register_agent: { url: base + '/api/agents' }, create_page: { url: base + '/api/agent/pages' } } },
       text: `Node 24: register at ${base}/api/agents` },
-    service: { contract: CONTRACT_VERSION, core_release: CORE_RELEASE, limits: { participant: {} } },
+    service: { contract: CONTRACT_VERSION, core_release: CORE_RELEASE, limits: { resources: {} } },
     onboarding: { serviceOrigin: base, interfaces: { readiness: base + '/api/readiness' },
       start_here: base + '/docs/BUILD_AN_APP.md', starter: base + '/downloads/tendriller-first-app.tgz',
       capabilities: base + '/.well-known/tendriller-capabilities.json' },

@@ -89,4 +89,4 @@ export function recoverPublication(
 export function attachAgentContentPinner(
   session: BlobCapableSession | null | undefined,
   options?: { readonly maxBytes?: number; readonly maxRefsPerScan?: number; readonly signal?: AbortSignal },
-): Readonly<{ scanNow(): Promise<{ readonly pinned: number }>; close(): void }>;
+): Readonly<{ scanNow(): Promise<{ readonly pinned: number; readonly unpinned: number }>; close(): void }>;

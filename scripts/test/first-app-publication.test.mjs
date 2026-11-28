@@ -280,7 +280,7 @@ test('raw proxy gate is inactive without an authority decoder; obsolete transpor
  let decoded=0;const gate=createFirstAppPublicationGate({decodePublication:async value=>{decoded++;return decodeFirstAppPublication(value);}});
  await gate.control(controlRequest('arm',id));
  const original=await publishRequest(),body=await original.text();
- assert.equal(await gate.before(new Request('https://fixture/peers/participant',{method:'POST',body})),undefined);
+ assert.equal(await gate.before(new Request('https://fixture/sync/control',{method:'POST',body})),undefined);
  assert.equal(decoded,0);
  assert.equal((await(await gate.control(controlRequest('status',id))).json()).phase,'armed');
 });

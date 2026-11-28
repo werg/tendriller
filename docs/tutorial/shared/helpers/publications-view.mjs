@@ -1,4 +1,5 @@
 // Client-side `$publications` history inspector, P2P hash-recovery verifier, and signed rollback helper.
+import { recoverPublication } from '@tendriller/core/publication-blobs';
 
 /**
  * Wire the page's Service Worker P2P asset-recovery callback so pruned historical
@@ -19,19 +20,7 @@ export function wireServiceWorkerP2pRecovery({ runtime = globalThis.window?.tend
 }
 
 async function verifyReleaseFiles(session, files, { fetchHost } = {}) {
-  try {
-    const mod = await import('@tendriller/core/publication-blobs');
-    return mod.recoverPublication(session, { id: 'verify', payload: { files } }, { fetchHost });
-  } catch {
-    let fromPeers = 0;
-    const missing = [];
-    for (const f of files ?? []) {
-      const bytes = await session.content.get(f.hash, { expectedBytes: f.size });
-      if (bytes && bytes.byteLength === f.size) fromPeers++;
-      else missing.push(f);
-    }
-    return { complete: missing.length === 0, fromHost: 0, fromPeers, missing };
-  }
+  return recoverPublication(session, { id: 'verify', payload: { files } }, { fetchHost });
 }
 
 /** Query the signed `$publications` history from the local Chronolog session. */
@@ -75,8 +64,8 @@ export function mountPublicationsHistory({ root, session, fetchHost } = {}) {
     if (destroyed) return;
     const history = await listPublicationHistory(session).catch(() => []);
     const current = (await session.query('$publications', {}))?.value?.current ?? null;
-    const selfKey = session.device?.identity?.publicKey ?? session.identity?.publicKey ?? null;
-    const canPublish = selfKey ? (session.isAdministrator?.(selfKey) || await session.checkPermission?.('publisher', selfKey).catch(() => false)) : false;
+    const perms = typeof session.admission?.roster === 'function' ? await Promise.resolve(session.admission.roster()).catch(() => null) : null;
+    const canPublish = Boolean(perms?.administrator || perms?.publisher);
 
     if (!history.length) {
       status.textContent = 'No signed $publications releases recorded yet.';

@@ -1,4 +1,4 @@
-// Optional presentation controller for local owner opening, not a peer/finality authoring gate.
+// Optional presentation controller for local owner opening, not a peer or history-admission authoring gate.
 const codeOf = error => String(error?.code ?? error?.message ?? error?.name ?? 'OPEN_FAILED');
 
 export function describeConnectionError(error, { appName = 'this app' } = {}) {
@@ -34,7 +34,7 @@ export function describeAdmissionStatus(status, admission = null) {
   if (status?.canAuthor === false && status?.keyState !== 'ready' && status?.keyState !== 'public') {
     return { phase: 'key-required', title: 'Device attached; waiting for admission', detail: 'An online admitted device or agent that holds the page keys admits this device automatically (or an administrator device approves it in strict mode). Other admitted devices can keep writing; account access alone cannot decrypt data.' };
   }
-  return { phase: 'connected', ...(phase ? { admissionPhase: phase } : {}), title: 'Local session ready', detail: 'Save can store signed work with zero peers. Network and optional finality are separate.' };
+  return { phase: 'connected', ...(phase ? { admissionPhase: phase } : {}), title: 'Local session ready', detail: 'Save can store signed work with zero peers. Network delivery and optional history admission are separate.' };
 }
 
 export function createOwnerConnection({ configuration, connect, onState = () => {}, appName = 'this app' }) {
@@ -46,7 +46,7 @@ export function createOwnerConnection({ configuration, connect, onState = () => 
     if (closed) return Promise.reject(lifetime.signal.reason);
     if (opening) return opening;
     if (globalThis.location?.origin !== new URL(configuration.page_url).origin) { emit({ phase: 'preview', title: 'Layout preview only', detail: 'Open the signed page at its authorized origin for actual local storage and enrollment.' }); return Promise.resolve(); }
-    emit({ phase: 'opening', title: 'Opening this device…', detail: 'A native participant, peer and finalizer are not prerequisites.' });
+    emit({ phase: 'opening', title: 'Opening this device…', detail: 'A native participant or peer is not a prerequisite.' });
     opening = (async () => {
       try {
         const connected = await connect({ signal: lifetime.signal }); lifetime.signal.throwIfAborted();

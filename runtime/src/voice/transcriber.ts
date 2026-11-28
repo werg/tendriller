@@ -201,7 +201,7 @@ export function createStreamTranscriber(runtime: RuntimeApi, options: StreamTran
       originTimeMs = Date.now();
       worklet.port.onmessage = event => {
         const data = event.data;
-        if (!data || data.sequence !== currentSeq || disposed) return;
+        if (!data || data.sequence !== sequence || disposed) return;
         if (data.type === "segment" && data.samples instanceof ArrayBuffer) {
           enqueueSegment(new Float32Array(data.samples), Number(data.startedOffsetMs) || 0, Number(data.endedOffsetMs) || 0);
         } else if (data.type === "level" && typeof data.level === "number") {

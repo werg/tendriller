@@ -1,4 +1,6 @@
 import { validateDocumentContext, resolveDocumentUrl, guardLiveHistoryNavigation } from "./document";
+import { readPerf, runtimeMark } from "./perf";
+import { renderQrSvg } from "./qr";
 import { explicitlyPinned, watchPublicationUpdates } from "./updates";
 import { createSlotManager } from "./slots";
 import { buildFacetUrl, mountFacets } from "./facets";
@@ -22,18 +24,24 @@ import { createAgentsStore } from "./agents";
 import { createChatStore } from "./chat";
 import { createBroadcastsStore } from "./broadcasts";
 
-async function registerServiceWorker(cfg: TendrilConfig, core: ReturnType<typeof createCore>): Promise<ServiceWorkerRegistration | null> {
-  if (!("serviceWorker" in navigator) || !cfg.publication) return null;
+async function registerServiceWorker(
+  cfg: TendrilConfig,
+  core: ReturnType<typeof createCore>,
+  getPublication: () => import("../../contract/index.mjs").PublicationManifest | null | undefined = () => cfg.publication,
+): Promise<ServiceWorkerRegistration | null> {
+  if (!("serviceWorker" in navigator) || !getPublication()) return null;
   if ((window as any).__TENDRIL_NO_SW__) return null;
   try {
     const registration = await navigator.serviceWorker.register(cfg.base + "_tendril/sw.js", { scope: cfg.base, updateViaCache: "all" });
     // Blocked or unavailable support must not leave callbacks holding no registration.
     if (!registration) return null;
     const announce = () => {
+      const pub = getPublication();
+      if (!pub) return;
       // A worker can stop between selection and messaging. The explicit save
       // acknowledgement determines success; an advisory announcement must not
       // invalidate registration and cause duplicate listeners on a later retry.
-      try { (registration.active || registration.waiting || registration.installing)?.postMessage({ t: "publication", page: cfg.id, publication: cfg.publication }); }
+      try { (registration.active || registration.waiting || registration.installing)?.postMessage({ t: "publication", page: cfg.id, publication: pub }); }
       catch { /* A later activation or explicit save can announce again. */ }
     };
     navigator.serviceWorker.addEventListener("controllerchange", announce);
@@ -55,6 +63,7 @@ export interface RuntimeOptions {
   watchPublication?: boolean;
 }
 export function startRuntime(cfg: TendrilConfig, options: RuntimeOptions = {}): RuntimeApi {
+  runtimeMark("runtime:start");
   validateDocumentContext(cfg);
   const agents = createAgentsStore(cfg);
   const chat = createChatStore(cfg);
@@ -99,7 +108,7 @@ export function startRuntime(cfg: TendrilConfig, options: RuntimeOptions = {}): 
     },
   });
   let registration: Promise<ServiceWorkerRegistration> | undefined;
-  const registerOffline = () => registration ??= registerServiceWorker(cfg, core).then(registered => {
+  const registerOffline = () => registration ??= registerServiceWorker(cfg, core, () => slotManager.current ?? cfg.publication).then(registered => {
     if (!registered) throw Object.assign(new Error("Offline saving could not be prepared on this device. Check your connection and try again."), { code: "offline_unavailable" });
     return registered;
   }).catch(error => {
@@ -169,7 +178,7 @@ export function startRuntime(cfg: TendrilConfig, options: RuntimeOptions = {}): 
     capabilityObserver ??= observe();
     sensorChanged();
   });
-  let p2pAssetProvider: ((req: { url: string; sha256?: string; type?: string; path?: string; publicationId?: string }) => Promise<{ bytes: Uint8Array; type?: string } | null>) | null = null;
+  let p2pAssetProvider: ((req: { url: string; sha256: string; type?: string; path?: string; publicationId?: string }) => Promise<{ bytes: Uint8Array; type?: string } | null>) | null = null;
   if (typeof navigator !== "undefined" && "serviceWorker" in navigator) {
     navigator.serviceWorker.addEventListener("message", event => {
       // The service worker served this document from its saved copy and the
@@ -181,10 +190,11 @@ export function startRuntime(cfg: TendrilConfig, options: RuntimeOptions = {}): 
       const port = event.ports?.[0];
       if (!port) return;
       const provider = p2pAssetProvider;
-      if (!provider) { port.postMessage({ ok: false }); return; }
+      // Peer recovery is keyed by the SHA-256 the service worker took from a retained manifest.
+      if (!provider || typeof event.data.sha256 !== "string") { port.postMessage({ ok: false }); return; }
       void provider({
         url: String(event.data.url ?? ""),
-        ...(typeof event.data.sha256 === "string" ? { sha256: event.data.sha256 } : {}),
+        sha256: event.data.sha256,
         ...(typeof event.data.type === "string" ? { type: event.data.type } : {}),
         ...(typeof event.data.path === "string" ? { path: event.data.path } : {}),
         ...(typeof event.data.publicationId === "string" ? { publicationId: event.data.publicationId } : {}),
@@ -201,6 +211,8 @@ export function startRuntime(cfg: TendrilConfig, options: RuntimeOptions = {}): 
     signals: createSignalBinding(options.signals),
     on: (type, listener) => core.bus.on(type, listener),
     ready: () => core.ready(),
+    perf: () => readPerf(),
+    qrSvg: (text, qrOptions) => renderQrSvg(text, qrOptions),
     capabilities: filter => describeCapabilities(tracker.status().active, filter),
     version: cfg.version,
     identity,

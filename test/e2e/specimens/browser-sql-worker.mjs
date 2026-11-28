@@ -62,7 +62,7 @@ async function pageGenesis(device, peersClient, key, members, imports, topics) {
     });
   }
   const genesisBytes = authorityRecordBytes(metadata.genesis, 1024 * 1024);
-  const synced = await peersClient.syncControl({});
+  const synced = (await peersClient.application({ bootstrap: true })).control ?? { publicOps: [], casNodes: [] };
   const syncedCas = (synced.casNodes ?? []).map(n => ({ hash: n.hash, bytes: log.hexToBytes(n.bytes), partition: 'public' }));
   const publicOps = (synced.publicOps ?? []).map(r => authorityRecordBytes(r, 256 * 1024));
   return { genesisBytes, casNodes: syncedCas.length ? syncedCas : casNodes, publicOps };

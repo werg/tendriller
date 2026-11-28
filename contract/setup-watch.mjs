@@ -71,7 +71,7 @@ export function watchApplicationSetup({ page, signal, onChange, onStatus = () =>
           const message = event => {
             if (lifetime.aborted || socket !== transport) return;
             try {
-              if (typeof event.data !== 'string' || new TextEncoder().encode(event.data).length > 1024) throw fail('INVALID_SETUP_NOTICE');
+              if (typeof event.data !== 'string' || new TextEncoder().encode(event.data).length > 16384) throw fail('INVALID_SETUP_NOTICE');
               const notice = validateSetupNotice(JSON.parse(event.data)); failures = 0;
               Promise.resolve(onChange(notice)).catch(() => onStatus({ state: 'handler_failed' }));
             } catch { close(1008, 'Invalid setup notice'); }

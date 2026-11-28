@@ -5,8 +5,6 @@
 // - Responsive desktop & 320px video grid, screen share, per-person live transcript,
 //   shared meeting notes, honest relay notice, and persistent agent-modality disclosure pills.
 import { createMediaRoom } from '../media/call-room.mjs';
-import { decodeRecord, encodeRecord, recordDigest, verifyRecord } from '@chronolog/authority';
-import { authorityRecord, authorityRecordBytes } from '@tendriller/core/authority';
 
 const STYLES = `
 .tr-call{font-family:system-ui,-apple-system,sans-serif;display:grid;gap:12px;color:#0f172a}
@@ -133,40 +131,20 @@ export async function mountCallRoom({
     },
   });
 
-  // 1-click Waiting Room Admit: runs custom `onAdmit` (e.g., feat/admission) or standard grant + HPKE export.
+  // 1-click Waiting Room Admit: runs custom `onAdmit` or standard v2 `$admission` + `$keys` admission.
   const admitGuest = async (knock) => {
     if (typeof onAdmit === 'function') {
       await onAdmit(knock);
-    } else if (knock.provisioningRequest && peers && session?.provisioning) {
-      const request = decodeRecord(authorityRecordBytes(knock.provisioningRequest));
-      await verifyRecord('provisioning-request', request, request.payload.recipient);
-      const metadata = await peers.application();
-      let bundle = decodeRecord(authorityRecordBytes(metadata.authority));
-      const head = bundle.memberships.at(-1);
-      const existing = head.payload.members.find(m => m.publicKey === request.payload.recipient);
-      if (!existing?.reader || !existing?.writer) {
-        const result = await peers.grant({
-          requestId: crypto.randomUUID(),
-          expectedMembershipId: await recordDigest(head),
-          authorTimeAfterMs: (BigInt(Date.now()) > head.payload.authorTimeAfterMs ? BigInt(Date.now()) : head.payload.authorTimeAfterMs + 1n).toString(),
-          grant: {
-            publicKey: request.payload.recipient,
-            reader: true, writer: true,
-            administrator: existing?.administrator ?? false,
-            publisher: existing?.publisher ?? false,
-            finalizer: existing?.finalizer ?? false,
-          },
+    } else if (typeof session?.admitMember === 'function') {
+      const publicKey = knock.publicKey ?? knock.authorId;
+      if (typeof publicKey === 'string' && /^[a-f0-9]{64}$/iu.test(publicKey)) {
+        await session.admitMember({
+          publicKey: publicKey.toLowerCase(),
+          ...(typeof knock.wrapKey === 'string' ? { wrapKey: knock.wrapKey } : {}),
+          ...(typeof knock.pqWrapKey === 'string' ? { pqWrapKey: knock.pqWrapKey } : {}),
+          reader: true,
+          writer: true,
         });
-        bundle = decodeRecord(authorityRecordBytes(result.authority));
-      }
-      await session.mergeAuthority(bundle);
-      const wrapped = await session.provisioning.exportProvisioning(request);
-      if (session.signals) {
-        await session.signals.send('call/waiting.admit', {
-          callId,
-          recipient: request.payload.recipient,
-          package: authorityRecord(encodeRecord(wrapped)),
-        }, { ttlMs: 60_000 });
       }
     }
     waitingGuests.delete(knock.authorId);

@@ -192,7 +192,7 @@ test('events and SQL starter qualification use the current pinned session source
   const service = readFileSync(join(root, '.github/workflows/service.yml'), 'utf8');
   assert(service.includes('npm run release:artifacts'), 'Events qualification prepares the pinned public session in the graph');
   assert(service.includes('test:first-app -- --first-app-archive'), 'Events qualification must use the exact kit');
-  assert(workflow.includes("a.role === 'session'"), 'Chronolog v2 session archive already bundles SQLite-CAS');
+  assert(workflow.includes("a.role === 'session'"), 'Chronolog session archive already bundles SQLite-CAS');
   assert(workflow.includes('tendriller-first-app-sql-'));
   assert(!workflow.includes('--sql-native-only'));
   assert(!workflow.includes('steps.session.outputs.sql_archive'));

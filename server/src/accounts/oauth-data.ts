@@ -2,6 +2,7 @@ import type { Env } from '../env';
 import { readBody } from '../http';
 import { sha256Hex } from '../ids';
 import { serviceSession } from './auth';
+import { readSessionCookie } from './local-auth';
 import { testAccountEnabled } from './test-access';
 import { object, oauthJson, randomToken, reject, type OAuthConfig } from './oauth-support';
 
@@ -46,13 +47,15 @@ export async function cleanup(env: Env): Promise<void> {
   await env.ACCOUNTS.batch([
     env.ACCOUNTS.prepare('DELETE FROM integration_oauth_intents WHERE expires_at<=?').bind(now),
     env.ACCOUNTS.prepare('DELETE FROM integration_oauth_access WHERE expires_at<=?').bind(now),
+    // An expired, never-exchanged code must not keep its sealed wrap private key.
+    env.ACCOUNTS.prepare('DELETE FROM integration_oauth_codes WHERE expires_at<=?').bind(now),
     env.ACCOUNTS.prepare('DELETE FROM integration_oauth_grants WHERE expires_at<=? OR revoked_at<?').bind(now, now - 600000),
   ]);
 }
 export async function browserIdentity(req: Request, env: Env): Promise<{ id: string; sessionHash: string; email: string | null } | null> {
   const session = await serviceSession(req, env);
   if (!session) return null;
-  const raw = /(?:^|;\s*)__Host-tendriller=([^;]+)/u.exec(req.headers.get('Cookie') ?? '')?.[1];
+  const raw = readSessionCookie(req, env);
   if (!raw) return null;
   return { id: session.accountId, sessionHash: await sha256Hex(raw), email: session.email };
 }

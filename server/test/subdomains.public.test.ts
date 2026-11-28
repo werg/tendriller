@@ -303,9 +303,9 @@ describe("Named page subdomains & bare-domain routing", () => {
     expect(fallbackBareUnauth.status).toBe(302);
     expect(fallbackBareUnauth.headers.get("Location")).toBe(`${BASE}/auth/page?tendril=${h.id}&bare=1`);
 
-    // 3. Public page (`v2_open_readers = true`): anonymous visitors open bare domain directly (both named & generated)!
+    // 3. Public page (`open_readers = true`): anonymous visitors open bare domain directly (both named & generated)!
     await inDO(h.id, (t) => {
-      t.db.set("v2_open_readers", true);
+      t.db.set("open_readers", true);
     });
     const publicNamedBare = await route(new Request(`https://bare-demo.${baseDomain}/`), env);
     expect(publicNamedBare.status).toBe(200);
@@ -468,8 +468,8 @@ describe("Named page subdomains & bare-domain routing", () => {
     expect(afterB.subdomain).toBe("beta-site");
 
     // Public routing immediately reflects the swap (both pages open on their new names!)
-    await inDO(pageA.id, (t) => { t.db.set("v2_open_readers", true); });
-    await inDO(pageB.id, (t) => { t.db.set("v2_open_readers", true); });
+    await inDO(pageA.id, (t) => { t.db.set("open_readers", true); });
+    await inDO(pageB.id, (t) => { t.db.set("open_readers", true); });
     const routeAlpha = await route(new Request(`https://alpha-site.${baseDomain}/_tendril/info`), env);
     const routeBeta = await route(new Request(`https://beta-site.${baseDomain}/_tendril/info`), env);
     expect((await routeAlpha.json() as any).id).toBe(pageA.id);

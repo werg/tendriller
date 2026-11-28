@@ -4,8 +4,7 @@ import type { Env } from "../env";
 import { errorResponse } from "../http";
 import { PAGE_KEY_RE, sha256Hex, TENDRIL_ID_RE } from "../ids";
 import { pageOriginForHost, pageOriginForLabel } from "../urls";
-import { isActiveCustomDomainForPage } from "../custom-domains";
-import { isActiveSubdomainForPage } from "../subdomains";
+import { isAllowedPageHost } from "../hostnames";
 import { serviceSession } from "./auth";
 import { authFormAction, pageSessionCookieHeader, renderAuthControls } from "./local-auth";
 import { renderShell, servicePage } from "./ui";
@@ -120,10 +119,7 @@ function resolvedPageBase(env: Env, id: string, key: string, verifiedHost?: stri
 }
 
 async function resolveVerifiedPageHost(env: Env, rawHost: string | null | undefined, id: string): Promise<string | null> {
-  if (!rawHost) return null;
-  const sub = await isActiveSubdomainForPage(env, rawHost, id);
-  if (sub) return sub;
-  return await isActiveCustomDomainForPage(env, rawHost, id);
+  return isAllowedPageHost(env, rawHost, id);
 }
 
 async function issuePageCode(env: Env, id: string, key: string, accountId: string, role: "owner" | "guest" = "owner", customHost?: string | null, bare = false): Promise<Response> {

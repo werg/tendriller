@@ -591,5 +591,5 @@ export function servicePage(title: string, body: string, script = "", status = 2
     footer: options?.footer,
   });
   const formAction = options?.formAction ?? "'self'";
-  return new Response(html, { status, headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "Referrer-Policy": "same-origin", "Content-Security-Policy": `default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self'${options?.remoteImages ? " https:" : ""}; connect-src 'self'; form-action ${formAction}; base-uri 'none'` } });
+  return new Response(html, { status, headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "Referrer-Policy": "same-origin", "Content-Security-Policy": `default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self'${options?.remoteImages ? " https:" : ""}; connect-src 'self'; form-action ${formAction}; base-uri 'none'; frame-ancestors 'none'` } });
 }

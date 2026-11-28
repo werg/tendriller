@@ -45,7 +45,6 @@ export async function dryRunReducerModule({
         writer: true,
         administrator: true,
         publisher: true,
-        finalizer: true,
       },
       privateLog: false,
       imports: { [specifier]: source },

@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_GENESIS_LIMITS, encodeRecord } from '@chronolog/peer-session';
 import {
-  casRef, computeCasHash, ContentAddressedStore, encodeCasNode, MemoryBytesStore, putPackageDag,
+  casRef, collectControlReferencedCasHashes, computeCasHash, ContentAddressedStore, encodeCasNode, MemoryBytesStore, putPackageDag,
 } from '@chronolog/peer-session/kernel';
-import { collectReferencedPublicCasHashes, isSeenOpsCasBlob } from '../src/authority';
+import { isSeenOpsCasBlob } from '../src/mailbox';
 
-describe('collectReferencedPublicCasHashes', () => {
+describe('collectControlReferencedCasHashes', () => {
   it('retains genesis/reducer modules, chronolog-pkg/v1 subgraphs, and $mounts while excluding unreferenced seenOps blobs', async () => {
     const utf8 = (s: string) => new TextEncoder().encode(s);
 
@@ -61,11 +61,16 @@ describe('collectReferencedPublicCasHashes', () => {
       salt: new Uint8Array(16),
     };
 
-    const kept = await collectReferencedPublicCasHashes(genesis, [], {
-      $reducers: genesis.initialTopics.$reducers,
-      $admission: { members: [] },
-      $mounts: { mounts: { registry: { logId: '11'.repeat(32), stateRoot: '22'.repeat(32), casRoots: [mountedRootHash] } } },
-    }, casMap);
+    const kept = await collectControlReferencedCasHashes({
+      genesis,
+      publicOps: [],
+      topics: {
+        $reducers: genesis.initialTopics.$reducers,
+        $admission: { members: [] },
+        $mounts: { mounts: { registry: { logId: '11'.repeat(32), stateRoot: '22'.repeat(32), casRoots: [mountedRootHash] } } },
+      },
+      casNodes: casMap,
+    });
 
     expect(kept.has(reducerHash)).toBe(true);
     expect(kept.has(leafHash)).toBe(true);

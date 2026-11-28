@@ -26,7 +26,7 @@ const require = createRequire(import.meta.url);
 const execute = promisify(execFile);
 const { values } = parseArgs({ options: {
   'session-archive': { type: 'string' }, 'authority-archive': { type: 'string' }, 'first-app-archive': { type: 'string' },
-  profile: { type: 'string' }, 'ux-second-pass': { type: 'boolean' }, 'browser-finalizer': { type: 'boolean' }, diagnostic: { type: 'boolean' },
+  profile: { type: 'string' }, 'ux-second-pass': { type: 'boolean' }, 'history-admission': { type: 'boolean' }, diagnostic: { type: 'boolean' },
   'native-workspace':{type:'boolean'},'native-only':{type:'boolean'},'sql-native-only':{type:'boolean'},'feedback-qualification':{type:'boolean'},'network-lab-profile':{type:'string'},
   report: { type: 'string' }, keep: { type: 'boolean' }, transport: { type: 'string', default: 'direct' },
 } });
@@ -244,7 +244,7 @@ try {
   const requestHost=async(path,init={})=>{const response=await fetch(SERVICE+'/api/agent/pages/'+handle.id+'/'+path,{...init,headers:{Authorization:'Bearer '+credential.token,...init.headers}});const value=await response.json();assert.ok(response.ok,JSON.stringify(value));return value;};
   if(nativeWorkspace&&!sqlBrowser)await prepareWorkspaceQualification({app,slug,feedback:feedbackQualification,network:networkLab});
   // The browser baseline lets the owner's first browser create the page data; the journal page is agent-first.
-  await setup(['init',slug,'--browser-first',...(values['browser-finalizer']?['--browser-finalizer']:[])]);
+  await setup(['init',slug,'--browser-first',...(values['history-admission']?['--admission-schedule',JSON.stringify({kind:'member-quorum',threshold:1})]:[])]);
   assert.equal((await requestHost('application')).genesis,null,'A browser-first page has no data until its first browser creates it');
   const prepared=await jsonFile(join(app,'.tendriller/pages',created.id,'prepared.json')),secondPrepared=await jsonFile(join(app,'.tendriller/pages',journal.id,'prepared.json'));
   assert.equal(prepared.publisherKey,secondPrepared.publisherKey,'Every page uses the SAME registered workspace signer, never per-page signing keys');
@@ -463,7 +463,7 @@ try {
       await expect.poll(async()=>{await second.page.evaluate(()=>window.tendril.signals.send('ux/media-boundary-probe',{ready:true}));return observer.evaluate(()=>window.__uxSignals.includes('ux/media-boundary-probe'));},{timeout:15000}).toBe(true);
       const eventCount=async()=>second.page.evaluate(async()=>{const view=await window.tendril.application.backend.readView();try{return(await view.readEvents()).events.length;}finally{await view.release();}});
       const before=await eventCount();await second.page.locator('#note').fill('UX media cancellation draft');
-      await second.page.getByText('Optional agent, media and finality',{exact:true}).click();
+      await second.page.locator('details').filter({has:second.page.locator('#photo')}).locator('summary').click();
       const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/lXcAAAAASUVORK5CYII=','base64');
       await second.page.locator('#photo').setInputFiles({name:'ux-local-a.png',mimeType:'image/png',buffer:png});await expect(second.page.locator('#photo-preview')).toBeVisible();await expect(second.page.locator('#analysis-consent')).not.toBeChecked();
       assert.match(await second.page.locator('#photo-preview').getAttribute('src'),/^blob:/);await second.page.locator('#analysis-consent').check();
@@ -502,34 +502,34 @@ try {
   }, { id: originalOperation, peer: secondKey }), { timeout: 30_000 }).toBe(true);
   const selectedOperation = await page.evaluate(async id => { const operation = await window.tendril.application.backend.operations.get(id); return operation ? operation.inspect() : null; }, originalOperation);
   assert.ok(selectedOperation?.stored); report.operation_facts = { stored: selectedOperation.stored, materialized: selectedOperation.materialized?.outcome, retained: selectedOperation.retained.length, finalized: selectedOperation.finalized, excluded: selectedOperation.excluded };
-  if (!values['browser-finalizer']) {
+  if (!values['history-admission']) {
     assert.equal(selectedOperation.finalized, false);
     const code = await page.evaluate(async id => { try { await (await window.tendril.application.backend.operations.get(id)).finalized({ timeoutMs: 100 }); return 'unexpected-success'; } catch (error) { return error.message; } }, originalOperation);
-    assert.match(code, /FINALITY_UNSUPPORTED/); passed('no-finality final wait explicitly unsupported, not fake success');
+    assert.match(code, /FINALITY_UNSUPPORTED/); passed('open-admission final wait explicitly unsupported, not fake success');
   } else {
-    checkpoint('exercise the actual optional browser finalizer, with no native process');
+    checkpoint('exercise optional member-quorum history admission from the browser, with no native process');
     const controls = page.locator('[data-finality=close]');
     await controls.evaluate(node => { for (let parent = node.parentElement; parent; parent = parent.parentElement) if (parent.tagName === 'DETAILS') parent.open = true; });
     const through = String(Date.now());
     await page.locator('[data-finality=through]').fill(through); await page.locator('[data-finality=consent]').check(); await controls.click();
-    await expect(page.locator('[data-finality=status]')).toContainText('Verified local provider returned', { timeout: 30_000 });
+    await expect(page.locator('[data-finality=status]')).toContainText(`Created checkpoint through ${through}.`, { timeout: 30_000 });
     await expect.poll(() => page.evaluate(async id => (await (await window.tendril.application.backend.operations.get(id)).inspect()).finalized, originalOperation), { timeout: 30_000 }).toBe(true);
     const excluded = await page.evaluate(async timestamp => {
       const operation = await window.tendril.application.backend.submit({ operationId: 'explicit-late-behind-frontier', authorTimestampMs: BigInt(timestamp),
         updates: [{ topic: 'notes', input: { action: 'putNote', noteId: 'late-excluded', text: 'keep this original signed intent' } }] });
-      return { proposalId: operation.id, operationId: operation.operationId };
+      return { opId: operation.id, operationId: operation.operationId };
     }, through);
     await expect.poll(() => page.evaluate(async id => (await (await window.tendril.application.backend.operations.get(id)).inspect()).excluded, excluded.operationId), { timeout: 30_000 }).toBe(true);
     const original = await page.evaluate(async id => (await (await window.tendril.application.backend.operations.get(id)).inspect()), excluded.operationId);
-    assert.equal(original.stored, true); assert.equal(original.authorTimestampMs, through); assert.equal(original.opId, excluded.proposalId);
+    assert.equal(original.stored, true); assert.equal(original.authorTimestampMs, through); assert.equal(original.opId, excluded.opId);
     const retried = await page.evaluate(async id => (await window.tendril.application.backend.operations.retry(id)).inspect(), excluded.operationId);
-    assert.equal(retried.opId, excluded.proposalId); assert.equal(retried.authorTimestampMs, through); assert.equal(retried.excluded, true);
+    assert.equal(retried.opId, excluded.opId); assert.equal(retried.authorTimestampMs, through); assert.equal(retried.excluded, true);
     const finalRevision = await page.evaluate(async () => { const view = await window.tendril.application.backend.readView({ view: 'final' }); try { return view.revision; } finally { await view.release(); } });
     assert.equal(finalRevision.view, 'final');
-    await page.locator('#operation-id').fill(excluded.operationId);await page.locator('#inspect').click();await expect(page.locator('#operation-status')).toContainText('Excluded: yes');await expect(page.locator('#operation-status')).toContainText('not executed — excluded');await expect(page.locator('#operation-status')).toContainText(excluded.proposalId);
+    await page.locator('#operation-id').fill(excluded.operationId);await page.locator('#inspect').click();await expect(page.locator('#operation-status')).toContainText('Excluded: yes');await expect(page.locator('#operation-status')).toContainText('not executed — excluded');await expect(page.locator('#operation-status')).toContainText(excluded.opId);
     await expect(second.page.locator('#operation-status')).toContainText('Finalized: yes',{timeout:30000});
     await screenshot(page,'desktop-finality-excluded');report.finality_transport=await transportCounters();
-    report.browser_finality = { provider: 'owner-browser', nativeProcess: false, closedThroughMs: through, finalizedOriginal: true, excludedOriginalRetained: true, excludedVisibleInInspector:true, secondBrowserFinalityVisible:true, excludedOperation:{operationId:excluded.operationId,proposalId:excluded.proposalId,authorTimestampMs:original.authorTimestampMs}, qualifiedComposition: !values.diagnostic };
+    report.browser_finality = { provider: 'owner-browser', nativeProcess: false, closedThroughMs: through, finalizedOriginal: true, excludedOriginalRetained: true, excludedVisibleInInspector:true, secondBrowserFinalityVisible:true, excludedOperation:{...excluded,authorTimestampMs:original.authorTimestampMs}, qualifiedComposition: !values.diagnostic };
     passed('actual browser closure/proofs, final read and explicit late exclusion with unchanged original bytes/time/ID');
   }
   await screenshot(second.page, 'phone-after');

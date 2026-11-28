@@ -1,7 +1,7 @@
 import { applicationSelection, type ApplicationSelection } from '../../contract/application.mjs';
 import { currentPrincipal, type Principal } from './access';
 import { HttpError, json, readJson } from './http';
-import { applicationMetadata, prepareApplication, freshAuthorityAccess } from './authority';
+import { applicationMetadata, prepareApplication, freshAuthorityAccess, withAuthorityMutation } from './authority';
 import type { Tendril } from './tendril';
 
 /** Page storage holds identity only. Application state belongs to the owned session. */
@@ -19,5 +19,8 @@ export async function handleApplication(t: Tendril, req: Request, principal: Pri
   if (principal.kind === 'agent') await freshAuthorityAccess(t, principal);
   const url = new URL(req.url);
   const includeControl = url.searchParams.get('bootstrap') === '1';
-  return json(await applicationMetadata(t, { includeControl }));
+  const metadata = includeControl
+    ? await withAuthorityMutation(t, () => applicationMetadata(t, { includeControl: true }))
+    : await applicationMetadata(t);
+  return json(metadata);
 }

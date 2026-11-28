@@ -3,7 +3,7 @@
  *
  * Keeps the Tendriller host 100% application-neutral: copies or seeds ONLY opaque
  * immutable public publication files + optional host configuration into a fresh
- * owner-claimed page DO. Strictly ZERO private envelopes, ZERO `v2_public_ops`,
+ * owner-claimed page DO. Strictly ZERO private envelopes, ZERO `control_ops`,
  * ZERO links, ZERO agent grants, and ZERO device keys are ever copied.
  */
 import type { Env } from './env';
@@ -77,7 +77,10 @@ export async function createOwnerPage(
     await allowed.body?.cancel();
 
     let indexed = false;
+    let settled = false;
     const cancel = async () => {
+      if (settled) return;
+      settled = true;
       try {
         if (indexed) await env.ACCOUNTS.prepare('DELETE FROM tendrils WHERE id = ?').bind(id).run();
       } finally {
@@ -137,6 +140,12 @@ export async function createOwnerPage(
         await cancel();
         throw new HttpError(res.status, errBody?.error?.code ?? 'create_failed', errBody?.error?.message ?? 'Could not create page');
       }
+      settled = true;
+      const released = await admission.fetch(new Request('https://admission.internal/release', {
+        method: 'POST',
+        headers: { 'x-tendril-id': id },
+      }));
+      await released.body?.cancel();
       return await res.json() as AllocatedOwnerPage;
     } catch (err) {
       await cancel();

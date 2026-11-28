@@ -34,14 +34,19 @@ function safeReturn(value: string | null): string {
   return value;
 }
 
-export async function serviceSession(req: Request, env: Env, includeSuspended = false): Promise<AccountSession | null> {
+export async function serviceSession(req: Request, env: Env, includeSuspended = false, includeDeleting = false): Promise<AccountSession | null> {
   if (!env.ACCOUNTS) return null;
   const cookie = readSessionCookie(req, env);
   if (!cookie) return null;
   const hash = await sha256Hex(cookie);
-  const row = await env.ACCOUNTS.prepare(`SELECT a.id AS accountId, a.email, a.created_at AS createdAt, a.suspended_at AS suspendedAt
-    FROM sessions s JOIN accounts a ON a.id = s.account_id
-    WHERE s.hash = ? AND s.expires_at > ? AND a.deleting_at IS NULL`).bind(hash, Date.now()).first<AccountSession>();
+  const sql = includeDeleting
+    ? `SELECT a.id AS accountId, a.email, a.created_at AS createdAt, a.suspended_at AS suspendedAt
+      FROM sessions s JOIN accounts a ON a.id = s.account_id
+      WHERE s.hash = ? AND s.expires_at > ?`
+    : `SELECT a.id AS accountId, a.email, a.created_at AS createdAt, a.suspended_at AS suspendedAt
+      FROM sessions s JOIN accounts a ON a.id = s.account_id
+      WHERE s.hash = ? AND s.expires_at > ? AND a.deleting_at IS NULL`;
+  const row = await env.ACCOUNTS.prepare(sql).bind(hash, Date.now()).first<AccountSession>();
   return row && testAccountEnabled(env, row.accountId) && (includeSuspended || !row.suspendedAt) ? row : null;
 }
 

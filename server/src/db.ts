@@ -1,7 +1,7 @@
 // SQLite storage for the Tendril Durable Object (PROTOCOL section 3).
 
 /** Persistent host storage identity, independent of runtime and application releases. */
-export const STORAGE_SCHEMA_REVISION = 15;
+export const STORAGE_SCHEMA_REVISION = 16;
 
 export class StorageSchemaError extends Error {
   readonly code = 'storage_schema_mismatch';
@@ -14,18 +14,26 @@ export class StorageSchemaError extends Error {
 
 export const SCHEMA = `
 CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS participant_records (key TEXT PRIMARY KEY, value BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS agent_grants (agent_id TEXT PRIMARY KEY, handle TEXT NOT NULL, bio TEXT NOT NULL DEFAULT '',
-  public_key TEXT NOT NULL, wrap_key TEXT NOT NULL, scopes TEXT NOT NULL, revision INTEGER NOT NULL, granted_by TEXT NOT NULL, granted_at INTEGER NOT NULL);
+  public_key TEXT NOT NULL, wrap_key TEXT NOT NULL, pq_wrap_key TEXT, scopes TEXT NOT NULL, revision INTEGER NOT NULL, granted_by TEXT NOT NULL, granted_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS admission_attestations (public_key TEXT PRIMARY KEY, record BLOB NOT NULL, issued_at INTEGER NOT NULL, expires_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS invite_redemptions (invite_id TEXT NOT NULL, account_id TEXT NOT NULL, public_key TEXT NOT NULL,
   redeemed_at INTEGER NOT NULL, PRIMARY KEY (invite_id, account_id));
-CREATE TABLE IF NOT EXISTS v2_public_ops (op_id TEXT PRIMARY KEY, author TEXT NOT NULL, author_ts INTEGER NOT NULL, raw BLOB NOT NULL);
-CREATE TABLE IF NOT EXISTS v2_public_cas (hash TEXT PRIMARY KEY, bytes BLOB NOT NULL);
-CREATE TABLE IF NOT EXISTS v2_checkpoints (scope_id TEXT NOT NULL, closed_through INTEGER NOT NULL, raw BLOB NOT NULL, PRIMARY KEY (scope_id, closed_through));
-CREATE TABLE IF NOT EXISTS v2_mailbox_envelopes (digest TEXT PRIMARY KEY, epoch INTEGER NOT NULL, author TEXT NOT NULL, raw BLOB NOT NULL, stored_at INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS v2_mailbox_ops (op_id TEXT PRIMARY KEY, author TEXT NOT NULL, author_ts INTEGER NOT NULL, raw BLOB NOT NULL, stored_at INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS v2_mailbox_cas (hash TEXT PRIMARY KEY, partition TEXT NOT NULL, bytes BLOB NOT NULL, stored_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS member_accounts (public_key TEXT PRIMARY KEY, account_id TEXT NOT NULL, recorded_at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS member_accounts_account ON member_accounts (account_id);
+CREATE TABLE IF NOT EXISTS control_ops (op_id TEXT PRIMARY KEY, author TEXT NOT NULL, author_ts INTEGER NOT NULL, raw BLOB NOT NULL);
+CREATE INDEX IF NOT EXISTS control_ops_author ON control_ops (author);
+CREATE TABLE IF NOT EXISTS control_cas (hash TEXT PRIMARY KEY, bytes BLOB NOT NULL);
+CREATE TABLE IF NOT EXISTS checkpoints (scope_id TEXT NOT NULL, closed_through INTEGER NOT NULL, raw BLOB NOT NULL, PRIMARY KEY (scope_id, closed_through));
+CREATE TABLE IF NOT EXISTS mailbox_envelopes (seq INTEGER PRIMARY KEY, digest TEXT NOT NULL UNIQUE, op_id TEXT NOT NULL, epoch INTEGER NOT NULL,
+  author TEXT NOT NULL, uploader TEXT NOT NULL, raw BLOB NOT NULL, stored_at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS mailbox_envelopes_uploader ON mailbox_envelopes (uploader, seq);
+CREATE INDEX IF NOT EXISTS mailbox_envelopes_op ON mailbox_envelopes (op_id);
+CREATE TABLE IF NOT EXISTS mailbox_ops (seq INTEGER PRIMARY KEY, op_id TEXT NOT NULL UNIQUE, author TEXT NOT NULL, author_ts INTEGER NOT NULL,
+  uploader TEXT NOT NULL, raw BLOB NOT NULL, stored_at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS mailbox_ops_uploader ON mailbox_ops (uploader, seq);
+CREATE TABLE IF NOT EXISTS mailbox_cas (seq INTEGER PRIMARY KEY, hash TEXT NOT NULL UNIQUE, uploader TEXT NOT NULL, bytes BLOB NOT NULL, stored_at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS mailbox_cas_uploader ON mailbox_cas (uploader, seq);
 CREATE TABLE IF NOT EXISTS hub_subscribers (key TEXT PRIMARY KEY, kind TEXT NOT NULL, agent_id TEXT NOT NULL, conn_id TEXT NOT NULL, stream_id INTEGER NOT NULL, state TEXT NOT NULL, created_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS mcp_store (k TEXT PRIMARY KEY, v BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS mcp_connections (grant_id TEXT PRIMARY KEY, handle TEXT NOT NULL, bio TEXT NOT NULL DEFAULT '',
@@ -59,15 +67,6 @@ export const REQUIRED_TABLES: readonly string[] = Object.freeze(
   [...SCHEMA.matchAll(/CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?([a-zA-Z0-9_]+)/gi)].map(match => match[1]!),
 );
 
-// Additive tables introduced within STORAGE_SCHEMA_REVISION 15; existing rev-15 DOs
-// deployed before blind mailbox support upgrade cleanly in place on init().
-const ADDITIVE_REV15_TABLES: Readonly<Record<string, string>> = Object.freeze({
-  v2_mailbox_envelopes: 'CREATE TABLE IF NOT EXISTS v2_mailbox_envelopes (digest TEXT PRIMARY KEY, epoch INTEGER NOT NULL, author TEXT NOT NULL, raw BLOB NOT NULL, stored_at INTEGER NOT NULL)',
-  v2_mailbox_ops: 'CREATE TABLE IF NOT EXISTS v2_mailbox_ops (op_id TEXT PRIMARY KEY, author TEXT NOT NULL, author_ts INTEGER NOT NULL, raw BLOB NOT NULL, stored_at INTEGER NOT NULL)',
-  v2_mailbox_cas: 'CREATE TABLE IF NOT EXISTS v2_mailbox_cas (hash TEXT PRIMARY KEY, partition TEXT NOT NULL, bytes BLOB NOT NULL, stored_at INTEGER NOT NULL)',
-  hub_subscribers: 'CREATE TABLE IF NOT EXISTS hub_subscribers (key TEXT PRIMARY KEY, kind TEXT NOT NULL, agent_id TEXT NOT NULL, conn_id TEXT NOT NULL, stream_id INTEGER NOT NULL, state TEXT NOT NULL, created_at INTEGER NOT NULL)',
-});
-
 type Bindable = string | number | null | ArrayBuffer;
 const MISSING = Symbol('missing metadata');
 const MAX_CACHED_ENTRIES = 256;
@@ -80,7 +79,7 @@ const MAX_CACHED_ENTRIES = 256;
 export const PRELOADED_META_KEYS: readonly string[] = Object.freeze([
   'id', 'owner_account', 'disabled', 'current', 'latest', 'lifetime', 'last_access', 'name', 'short_name',
   'theme_color', 'icon', 'subdomain', 'application', 'peer_bootstrap', 'owner_label', 'icon_raster',
-  'v2_open_readers', 'v2_open_writers', 'v2_genesis', 'v2_control_summary', 'v2_publications_managed',
+  'open_readers', 'open_writers', 'genesis', 'publications_managed',
 ]);
 
 /**
@@ -145,13 +144,7 @@ export class Db {
         const existingTables = new Set(objects.filter(object => object.type === 'table').map(object => object.name));
         const missing = REQUIRED_TABLES.filter(table => !existingTables.has(table));
         if (missing.length > 0) {
-          const missingCore = missing.filter(table => !Object.hasOwn(ADDITIVE_REV15_TABLES, table));
-          if (missingCore.length > 0) {
-            throw new StorageSchemaError(`stored revision ${STORAGE_SCHEMA_REVISION} is missing required tables (${missingCore.join(', ')})`);
-          }
-          for (const table of missing) {
-            this.run(ADDITIVE_REV15_TABLES[table]!);
-          }
+          throw new StorageSchemaError(`stored revision ${STORAGE_SCHEMA_REVISION} is missing required tables (${missing.join(', ')})`);
         }
         return;
       }

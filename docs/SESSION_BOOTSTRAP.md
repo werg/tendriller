@@ -8,26 +8,26 @@ The runnable [first-app tutorial](BUILD_AN_APP.md) supplies the actual compositi
 | --- | --- |
 | Agent token (`ta_`) and page URL | The agent's one account-level host credential (explicit per-page grants and scopes; not data decryption) and one hosted page's address |
 | Workspace shared signer as publisher | The agent's one opaque signing key (shared by all its pages, not a per-page key) signs immutable UI/code under the prepared host publisher policy; the publisher right needs no reader/writer/root grant. As creator (`npm run init`) the same key is the page's root principal and first administrator; `initialized.json` marks that this page's data store exists |
-| Workspace wrap key | The agent's one X25519 key-wrap key (`.tendriller/agent/wrap-key.json`, registered as `wrapKey`). Members wrap each page's epoch keys to it; its private half never leaves the workspace |
-| Device wrap key | Each browser device's own X25519 key-wrap key, kept in its device store (`deviceWrapKey(store)`) |
+| Workspace wrap keys | The agent's X25519 and hybrid X-Wing key-wrap identities, shared by all its pages (`.tendriller/agent/wrap-key.json` holds the X25519 pair plus `pqPublicKey`/`pqSecretKey`; `credential.json` records the registered `wrapKey` and `pqWrapKey`; `workspace.wrapKeys()` opens both). Members wrap each page's epoch keys to it; its private halves never leave the workspace |
+| Device wrap key | The device’s own retained X25519 and hybrid X-Wing key-wrap identities (`device.wrapKey`, `device.pqWrapKey`) |
 | Host attestation key | The host's Ed25519 key. It signs short-lived account-bound `HostAttestation`s of device keys, which genesis pins as `admission.hostKey`; it never signs membership |
 | Browser/native signing identity | Authorship of exact durable proposals, with authenticated crypto membership. All of one agent's pages share its one signing key, each with its own device store |
 | `reader` / `writer` | Independent crypto/data-session eligibility; neither implies SQL object permissions |
-| `administrator` / `publisher` / `finalizer` | Separate explicit rights; writing grants none of these implicitly |
+| `administrator` / `publisher` / checkpoint signer | Administration and publication are separate grants. The history schedule identifies eligible checkpoint signers (administrators, or members holding its `scope`) |
 | Application SQL grants | Ordinary authored namespace/object/row/column permission state, evaluated at chronological execution |
 | Profile owner lock | One physical signer/store on one device, not a global application-order authority |
 | View/agent binding | Bounded attachment and approved tool capability scope, independent from membership and caller labels |
 
-Descriptor: `{applicationId,rootPrincipal,authorityPublicKey,executionManifestDigest,finalityPolicy}`. Public cryptographic identifiers are lowercase hex. The execution manifest establishes deterministic engine/platform semantics, **not immutable application schema**. Membership records carry revision, predecessor digest, signed activation floor, independent grants with each member's wrap key, epoch and epoch-key commitment, the admission policy `{mode,hostKey,accounts,grant}`, admitted-member evidence and signed invites. This metadata chain never supplies SQL operation order or overwrites projected permission tables.
+The host page selection identifies the delivery scope. `bytesToHex(genesisLogId(genesisBytes))` identifies the Chronolog log. Use the session’s log ID for signed facts. Genesis seeds `$admission`, `$keys`, `$reducers`, `$seals` and `$publications`. Replicas derive later control state from signed operations and verify checkpoint evidence against the log’s history policy.
 
 ## Fresh creation, in order
 
 1. Same-origin service/discovery/readiness and immutable kit verification.
 2. Register the workspace agent once (`tendril workspace init|join|key|adopt`; one credential and one signing key) and create the page (`npm run page:new -- <slug>`; the creating agent is granted it automatically). Retain the private workspace.
-3. `npm run init -- <slug>`: prepare `{publisherKeys,requestedFinality?,tools?}` (ordinary apps omit finality to choose `none`), then create the page data as its creator: `createPageGenesis` builds the v2 `LogGenesis` with pinned reducer modules, `$permissions`, and epoch 0 key; `openPageGenesis` retains the exact genesis and epoch 0 key before `initialize`, and `initialized.json` is written. `--owner-grant admin|writer|reader` (default `admin`) sets the signed grant owner-account devices receive. `--browser-first` (implied by `--browser-finalizer`) skips creation; the first browser then signs the default grant, which an administrator can change with `tendril page owner-grant`.
+3. `npm run init -- <slug>`: prepare host metadata `{publisherKeys,tools?,executionProfile?}` (the host accepts only these fields), then create the page data as its creator: `openPageGenesis({applicationId, imports, topics, admissionSchedule?, seals?, keysPolicy?, packages?, bundle?, ...})` builds the v2 `LogGenesis` with pinned reducer modules, `$admission` (history schedule from `admissionSchedule`; ordinary apps keep the default `open`), `$seals`, `$keys` (key groups with hybrid PQ X-Wing, Key-Tagged TreeKEM and anonymous padded envelopes) and the epoch 0 key of the `default` group, retains the exact genesis and epoch 0 key before `initialize`, and `initialized.json` is written. `--owner-grant admin|writer|reader` (default `admin`) sets the signed grant owner-account devices receive. `--browser-first` skips creation; the first browser then signs the default grant, which an administrator can change with `tendril page owner-grant`.
 4. `npm run deploy -- <slug>`: build and sign the complete UI. Publisher authorization is independent from the data descriptor/database schema.
 5. Give the person the ready page URL and keep `npm run agent` running. Their sign-in yields a host attestation of the browser's device key and wrap key; the agent admits that owner-account device and wraps the keys to it. On a browser-first page the first browser is the creator, and the agent is admitted from its signed host grant.
-6. Additional devices, agents and invited people use the same admission (see [membership](MEMBERSHIP.md#admission)). Account access alone never reconstructs a data key.
+6. Additional devices, agents and invited people use the same admission (see [membership](MEMBERSHIP.md#genesis--1-rtt-admission-lifecycle)). Account access alone never reconstructs a data key.
 
 An account login is not a device grant. The agent token is not a device signer. A publisher grant is independent of data access and control administration. A page release does not initialize or replace an application session. The agent's grant lets it create the page keys and publish within the common publication capacity and the unclaimed page's 24-hour expiry; the owner later signs in to open the ready page, with its devices admitted into the existing membership without reset.
 
@@ -35,21 +35,18 @@ See `setup.mjs`, `publish.mjs`, `helpers/prepare-host.mjs`, `helpers/page-data.m
 
 ## Local opening before network discovery
 
-```js
-import { createApplicationSession } from '@chronolog/peer-session';
-import { openBrowserDevice } from '@chronolog/peer-session/worker';
-import { createAuthorityProvider } from '@chronolog/authority';
+The starter opens the retained device in `servePageWorker` and passes it to
+`openPageGenesis` with the page client and pinned selection ID. The helper checks
+the local genesis cache first. A cold boot gets the genesis, public control ops,
+CAS nodes and checkpoint evidence together from `application?bootstrap=1`.
+Creation retains the exact genesis and epoch key before initialization. After a
+lost creation race, the helper opens the winner’s genesis and control bundle.
 
-const device = await openBrowserDevice({ name: retainedProfile });
-const authority = await createAuthorityProvider({
-  store: device.store, applicationId,
-}); // verified cached metadata and keys; no host fetch
-const session = await createApplicationSession({ device, definition, authority });
-```
-
-The starter explicitly creates only an empty first device profile. A retained binding with missing/damaged private identity fails closed. `openPageGenesis({store,identity,wrapKey,peers,applicationId,imports,topics,create})` from `@tendriller/core/admission` opens the cached genesis offline when available. On cache absence it reads `GET application`: an uninitialized page is created by this device when `create` is set (the exact genesis and epoch 0 key are stored before `initialize`; an uncertain reply resends the same bytes, and a lost race discards the unsent genesis), otherwise it fails `PAGE_UNINITIALIZED`; an initialized page is verified and pinned so the device can request admission. On an established device, local reopening does not wait for host refresh, discovery, peers or a finalizer.
-
-`createApplicationSession({device,definition,genesis,casNodes?,publicOps?,epochKeys?})` is the sole public factory. Reducers are pure ES Modules pinned into CAS by `createPageGenesis` / `createLogGenesis` — including `chronolog:sqlite` for deterministic SQL with RLS policies. Creating tables, changing schema, and RLS/permission updates happen through ordinary signed operations. Never pass a static signed-schema descriptor.
+Construct `createApplicationSession({ device, definition, genesis: opened.genesisBytes, casNodes: opened.casNodes, epochKeys })`.
+Merge `opened.publicOps` and `opened.checkpoints` as public facts before attaching
+the page facade, as the native and browser starter helpers do. An established
+device can open and author using its retained store without a host request.
+Application schema and policy changes use ordinary signed operations.
 
 ## Attach control, then participation
 
@@ -98,41 +95,20 @@ Owner notices are `{topic:'admission',state}`; `state.notices` kinds are `new-de
 
 ## Compose the browser facade
 
-The Worker calls `serveBrowserOwner` from
-`@tendriller/core/worker-owner`. The owner acquires an exclusive Web Lock
-**before** its `openSession` callback opens the retained device, verifies signed
-authority, and creates the Chronolog session. Browser identity creation is a separate explicit action.
+The Worker calls `serveBrowserOwner` from `@tendriller/core/worker-owner`.
+Register the owner listener synchronously, then load configuration in its
+`load({ signal, configuration })` callback. Pass inline configuration from the
+signed page to skip the Worker’s configuration fetch.
 
-When configuration must be fetched, call `serveBrowserOwner({ load: async
-({ signal }) => { /* fetch and return the configuration */ } })` synchronously
-at module startup. This registers message listeners before awaiting network work,
-preserving the first attachment or identity request. Do not await a top-level
-configuration fetch before installing the owner service.
-
-The page calls `openBrowserOwner` from
-`@tendriller/core/browser-owner`, supplying the worker URL, retained
-profile, immutable application identity, and optional takeover callbacks.
-Every browser application (events, SQL/OPFS, and WebRTC media) uses one uniform
-single-active-tab lock paired 1:1 with a dedicated Worker: the active tab owns
-`RTCPeerConnection` and local media directly while the Worker owns device storage
-and Chronolog execution. By default (`takeover: 'auto'`), opening the same page
-in a visible foreground tab or standalone PWA seamlessly takes over the lock from
-an existing tab via `BroadcastChannel` and notifies the previous tab via
-`onOwnerReplaced` without losing stored operations or drafts (hidden background
-tabs never steal an active lock). Apps that prefer an explicit prompt (such as an
-active voice/video call) pass `takeover: false`, which rejects a second tab with
-`code: 'TAB_ACTIVE_ELSEWHERE'` and an `error.takeover()` helper. The page mounts
-the returned session as shown in [Compose one browser owner](#compose-one-browser-owner).
-
-## Compose one browser owner
-
-`serveBrowserOwner` in `worker.mjs` uses the real public `createApplicationOwner`. `openBrowserOwner` in `page.mjs` acquires the single-active-tab lock and attaches to its 1:1 dedicated Worker, exposing `attachment.session` plus live WebRTC peer handles (`attachment.peers()`, `attachment.onPeer(listener)`) for mid-session RTP tracks and custom `app:*` DataChannels (see [WebRTC media](WEBRTC_MEDIA.md)). Keep the original browser profile, physical store and signed operation records; do not replace them on a timeout or hide/show transition.
-
+`openBrowserOwner` attaches each page to its own dedicated Worker. Same-profile
+tabs share the retained IndexedDB identity and signed facts. The active network
+leader owns host discovery and relay traffic while local reads and writes remain
+available to each tab. Each tab owns its local view, media and direct RTC handles.
+Use the starter owner and keep the same profile on reload or resume.
 ```js
 const attachment = await openBrowserOwner({
   workerUrl, profileId, applicationId, context: { viewId },
-  takeover: false,
-  onOwnerReplaced: () => showMovedToAnotherTabBanner(),
+  configuration,
 });
 const session = attachment.session;
 window.tendril.application.install(createApplicationBackend(session));
@@ -142,7 +118,7 @@ The runtime matches `backend.applicationId` to `selection.id`. It requires durab
 
 ## Optional background participation
 
-`participateApplication(session,{peers,openDirectConnection})` runs after local opening and returns immediately. It uses existing direct RTC, isolated reliable/live lanes, encrypted relay fallback, account-bound introductions and bounded retry budgets. Metadata refresh is signed evidence verified into the cached authority provider. It never blocks Save. `participateNativeApplication` supplies optional Node RTC mechanics for an admitted native device.
+`participateApplication(session,{peers,openDirectConnection})` runs after local opening and returns immediately. It uses existing direct RTC, isolated reliable/live lanes, encrypted relay fallback, account-bound introductions and bounded retry budgets. The admission controller verifies incoming public facts through the local session. It never blocks Save. `participateNativeApplication` supplies optional Node RTC mechanics for an admitted native device.
 
 Open root locks before opening signer storage. Native tools attach to the existing private IPC supervisor or deliberately use a separately admitted profile; an unavailable supervisor never authorizes another signer. Report its actual process lifetime. Optional agent/tool-provider dispatch and idempotency are not application ordering.
 
@@ -150,44 +126,67 @@ Open root locks before opening signer storage. Native tools attach to the existi
 
 Use `@tendriller/core/authority` (`createAuthorityClient`) for transport and `@chronolog/authority` for canonical record encoding/signature verification. `{record:lowercaseHexCanonicalBytes}` preserves bigint timestamps and bytes without JSON narrowing. Agent routes (`/api/agent/pages/<page>/peers/…`) and the page origin (`_tendril/peers/…`) share one implementation.
 
-- `GET application`: `{selection,configuration,publicationAuthority,authority,hostAttestationKey,admissionAccounts}`. `authority` is the canonical bundle record or null before the creator initializes. `admissionAccounts` is what genesis must pin: the owner account ID once claimed, else `email:<intended owner>`.
+- `GET application?bootstrap=1` returns `{selection,configuration,genesis,hostAttestationKey,admissionAccounts,control:{publicOps,casNodes,checkpoints,revision}}` in **1 RTT**. Pass the captured control revision as `initialControlRevision` to `createAdmission` so cold browsers can hydrate from this bundle.
 - `POST application`: `HostAppConfig`, authorized by host management scope. Identical preparation retries are accepted; changed immutable setup is rejected.
 
 `POST peers/enrollment` actions (all run under the page's authority mutation lock):
 
 | `action` | Caller | Input | Result |
 | --- | --- | --- | --- |
-| `challenge` | Signed-in browser account | `publicKey` | `{applicationId,publicKey,challenge,expiresAt}` |
-| `enroll` | Same | `proof` (signed `EnrollmentRequest {applicationId,publicKey,wrapKey,challenge}`), optional `invite:{inviteId,secret}` | Metadata plus `attestation`. Works before the page has authority |
+| `enroll` | Signed-in browser account | `proof` (signed `EnrollmentRequest {applicationId,publicKey,wrapKey,pqWrapKey?,issuedAt,nonce}` in **1 RTT**; the only proof form, each `nonce` single use), optional `invite:{inviteId,secret}` | Metadata plus `attestation`. Works before the page has genesis |
 | `enroll-agent` | Agent with a page grant | none | Metadata plus an agent `attestation` (also issued automatically when the grant is created) |
-| `initialize` | Agent whose registered key is the genesis root, or the owner's browser account | `bundle` | Stores the genesis once (`application_initialized` 409 otherwise; an identical retry returns metadata) |
-| `membership` | Any principal that may read authority | `bundle` | Stores a chain extended by exactly one revision; `membership_head_changed` 409 when the stored head moved |
-| `admissions` | Any page principal | none | `{pending: record[], wrapped: {<recipient>: <max epoch>}}` |
-| `wrap` | Any page principal | `wrap` (signed `KeyWrap`) | Stores it when signer and recipient are reader members (at most 4 per recipient) |
-| `wraps` | Any page principal | `recipient` hex | `{wraps: record[]}` |
+| `initialize` | Agent whose registered key is the genesis root, or the owner's browser account | `{genesis, casNodes?, publicOps?}` | Stores the genesis once (`application_initialized` 409 otherwise; an identical retry returns metadata) |
+| `admissions` | Any page principal | none | `{pending: record[]}` (pending `signHostAttestationV2` records not yet in `$admission.members`) |
+| `join_request` / `join_requests` | Signed-in browser / page principal | Signed `request` / none | Submit or list pending join requests |
+| `notary` | Admitted reader | Optional `extraInclusions` | Request a host-signed checkpoint under the configured history policy |
 
-`initialize` requires prepared configuration and checks: a verified bundle with exactly one membership; the selected `applicationId`; the configured `executionManifestDigest`; `authorityPublicKey == rootPrincipal`; the configured finality (`none` when omitted; `browser-signed-frontier` is a signed frontier whose signer is the root); `admission.hostKey` equal to the host attestation key; `admission.accounts` containing the owner principal; and a root member with reader, writer, administrator and a wrap key.
+After bootstrap there is one fact path to the host: Chronolog HTTP sync-v3.
+The admission and participation controllers share one `connectHttpSync` link
+per session (`session/host-sync.mjs`, `mode: 'always'`) against the peer
+client's `syncEndpoint`. `POST sync/control` exchanges public facts and the
+public CAS they name. `POST sync/mailbox` exchanges opaque envelopes and
+requires reader membership; each envelope must name this log and an epoch the
+key group has reached, and anonymous authors need a `mailboxTag`. Replies report
+`accepted`, `rejected` (`{id, code, retryable?}`) and `casRejected`
+(`{hash, code, retryable?}`; a full quota is retryable); reply meta carries
+`controlRevision`, `mailboxRevision`, `casWant` and `refused`. The link re-sends
+retryable refusals and surfaces permanent ones. A busy host answers 429 `sync_busy`. Agents sync with the
+`participants:connect` scope. Both routes are relative to `/_tendril/` for a
+browser and `/api/agent/pages/<page>/` for an agent. See the
+[host participant protocol](PROTOCOL.md) for routing and access details.
+
+`initialize` decodes the exact genesis and replays its public control state.
+The host checks the creator’s administrator rights and the prepared page
+constraints before retaining it. In the default attested mode the genesis pins
+the host key and authorized accounts. On browser-first pages the signed-in owner
+creates genesis with the browser’s own keys.
 
 Record shapes (hex keys, bigint milliseconds):
 
-- `HostAttestation {subject:'device'|'agent', pageId, applicationId, accountId, email (verified lowercase or null), publicKey, wrapKey, label (≤128), inviteId (32 hex or null), issuedAt, expiresAt (≤24 h window; devices get 60 min), nonce (64 hex)}`, signed by the host attestation key. An agent's attestation names the page owner account (or `pending:<pageId>` before claim) and its `@handle` label.
+- `HostAttestation {subject:'device'|'agent', pageId, logId, accountId, email (verified lowercase or null), publicKey, wrapKey, pqWrapKey?, label, inviteId, issuedAt, expiresAtMs (10 minutes), nonce (64 hex)}`, signed by the host attestation key. An agent's attestation names the page owner account (or `pending:<pageId>` before claim) and its `@handle` label.
 - `AdmissionPolicy {mode:'attested'|'strict', hostKey, accounts: ('<accountId>'|'email:<email>')[], grant:{reader,writer,administrator}}`. Genesis (`createPageGenesis({…, ownerGrant})`, also accepted by `openPageGenesis`) defaults `grant` to `{reader:true,writer:true,administrator:true}`: attested owner-account devices become administrators, attested agent keys receive the grant without `administrator`, and invitees keep their invite role. In attested mode a compromised host or account login could therefore admit an administrator device; that admission is visible in every replica's device list and revocable by the other administrators.
-- `MemberGrant {publicKey, wrapKey, reader, writer, administrator, publisher, finalizer}`; `MemberAdmission {publicKey, via:'attested'|'invited'|'approved', attestation}`.
+- `$admission` member grants contain signing and wrap keys, reader/writer/administrator/publisher rights and optional scope or expiry.
 - `PageInvite {inviteId, role:'reader'|'writer'|'admin', binding:{kind:'email',email}|{kind:'open'}|{kind:'public',max}, expiresAt, secretDigest (sha256 of the 32 secret bytes), revoked}`.
-- `KeyWrap {applicationId, descriptorId, membershipId, recipient, wrapKey, epochs, authority, encrypted}`, signed by a member (`session.provisioning.wrapKeys(recipient)` / `.unwrapKeys(wrap, wrapPrivateKey)`).
+- `$admission` members also record `admittedBy`. Host attestations are `chronolog/host-attestation/v2` payloads bound to `logId` and `expiresAtMs`; a member's admitted wrap key must match the attested one (`attestation_wrap_key_mismatch`).
+- `$keys.groups[id]` holds each key group's lockboxes (every box names its suite) or TreeKEM CAS references per epoch. `session.admitMember(...)` appends the grant and the `default` group's active and retained historical keys atomically. See [membership](MEMBERSHIP.md#key-groups-chronologgroups).
 
 `enroll` with an invite checks, in the page transaction, that the head holds that invite unrevoked and unexpired, the secret digest, the email binding against the account's verified email, and redemptions (`open`/`email`: one account, idempotent for it; `public`: up to `max` accounts). Errors are `invite_invalid` (malformed), `invite_unknown`, `invite_revoked`, `invite_expired`, `invite_secret_invalid`, `invite_email_mismatch`, `invite_redeemed` and `invite_exhausted`. Without a configured attestation key the enrollment actions fail 503 `attestation_unconfigured`.
 
-- `POST peers/participant`: signed portable authority/publication/finality requests, canonically encoded as one bounded record. No application programs are accepted.
 - `POST peers/publication`: independent signed publisher manifests and referenced immutable code assets. Code-revision concurrency is separate from data chronology.
 
-`session.mergeAuthority(bundle)` verifies and retains public evidence without SQL membership overlays.
+Merge public operations, CAS nodes and admission evidence through `session.mergeFacts(...)`. The owning session verifies and replays them.
+
+## Snapshot bootstrap
+
+A fresh device can start from an encrypted materialized snapshot instead of replaying the whole log. Chronolog adopts a snapshot only when it is `local` or bound to verified admission evidence; membership signatures alone never establish trust. Any other snapshot is provisional first paint (`session.snapshotProvisional`), confirmed or discarded by replay (`settleProvisionalSnapshot()`, `rejectedSnapshots`). Snapshots are not exported while non-default key groups exist.
+
+The Tendriller host reads each upload's sealed v4 bundle header with `readSnapshotBundleHeader` (no key: the sealer's signature, coverage digests and partition roots). The sealer must be an admitted writer, private bundles must be at the log's current epoch, and the op count comes from the header (`ops.count`). A device waiting for its key prefetches the snapshot during admission and holds back the mailbox download until the snapshot is adopted. Storing a snapshot deletes mailbox envelopes only when its embedded admission evidence verifies and attests exactly the bundle's frontier (`snapshotEvidence`), the sealer is a writing member, and each envelope is in the header's covered envelope set for a covered op; without verified evidence (the default `open` schedule) the mailbox is kept.
 
 ## Own shutdown and uncertain operations
 
-`submit({program,operationId?,authorTimestampMs?})` acknowledges durable local storage, not network execution. Materialized success/rejection is revisable at a coherent snapshot. Retention and finality are independent. Preserve original identity, authored time and bytes after any uncertain reply; use `operations.get`, `inspect`, `operations.retry`, and subscriptions. No-finality final waits reject as unsupported. Excluded originals remain inspectable and are never silently rewritten.
+`submit({updates,operationId?,authorTimestampMs?})` acknowledges durable local storage, not network execution. Materialized success/rejection is revisable at a coherent snapshot. Retention and history admission are independent. Preserve original identity, authored time and bytes after any uncertain reply; use `operations.get`, `inspect`, `operations.retry`, and subscriptions. Dry-run a risky command first with `session.simulate({updates})`. Every rejection except `operation_conflict` consumes the operation id. Under the default `open` schedule without a pinned frontier, finalized waits reject as unsupported. Excluded originals remain inspectable and are never silently rewritten.
 
-A configured finality provider can close author-time inclusion, not sort operations. Browser/native/host placement needs actual authenticated signer authority and proof qualification. Unavailable providers do not block local authoring. Closing a frontier can exclude unseen offline work behind it. Keep this explicit in setup, UI and delivery.
+A configured history schedule (`signed-frontier`, `threshold-quorum`, `member-quorum`, `optimistic-challenge`, `merkle-anchor`, `pinned-checkpoint`) can close author-time inclusion, not sort operations. Its checkpoint signers need actual authenticated authority under `$admission`; unavailable signers do not block local authoring. Closing a frontier can exclude unseen offline work behind it. Keep this explicit in setup, UI and delivery.
 
 For a page owner opened by `openPage(context)` in `pages/<slug>/agent.mjs`,
 `tendril agent run` awaits the returned `owner.close()` when the page closes or

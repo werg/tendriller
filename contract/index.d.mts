@@ -430,6 +430,10 @@ export interface RuntimeServices {
   on<K extends keyof RuntimeLocalEventMap>(type: K, fn: (payload: RuntimeLocalEventMap[K]) => void): () => void;
   /** Page UI readiness, independent of application synchronization. */
   ready(): void;
+  /** Local boot timeline (`tendril:*` page and session-Worker phases) and navigation timing; no network work. */
+  perf(): RuntimePerf;
+  /** Pure QR code as an SVG string (e.g. a link for a phone camera to open); no network work. */
+  qrSvg(text: string, options?: { quiet?: number; label?: string; sizePx?: number }): string;
   /** No-prompt inspection. Unknown filter keys are ignored; an empty filter queries nothing. */
   capabilities(filter?: readonly string[]): Promise<CapabilityReport>;
   readonly version: number;
@@ -474,7 +478,7 @@ export interface RuntimeServices {
     /** Load the latest selected release now. */
     update(): void;
     /** Register a peer-to-peer asset recovery callback invoked by the Service Worker when the host returns 404/410 for a pruned publication asset. */
-    registerP2pAssetProvider?(provider: (req: { url: string; sha256?: string; type?: string; path?: string; publicationId?: string }) => Promise<{ bytes: Uint8Array; type?: string } | null>): () => void;
+    registerP2pAssetProvider?(provider: (req: { url: string; sha256: string; type?: string; path?: string; publicationId?: string }) => Promise<{ bytes: Uint8Array; type?: string } | null>): () => void;
   };
   sensors: {
     status(): SensorStatus;
@@ -493,10 +497,21 @@ export interface RuntimeServices {
   readonly broadcasts?: RuntimeBroadcasts;
 }
 /** Application work belongs to the installed session; host services are explicit. */
+/** `tendril.perf()`: times are ms since the page's `performance.timeOrigin`. */
+export interface RuntimePerf {
+  readonly timeOrigin: number;
+  readonly now: number;
+  readonly navigation: { readonly ttfb: number; readonly domContentLoaded: number | null; readonly load: number | null; readonly transferSize: number; readonly type: string } | null;
+  /** First occurrence of each `tendril:*` instant. */
+  readonly marks: Readonly<Record<string, number>>;
+  /** First occurrence of each `tendril:*` span. */
+  readonly spans: Readonly<Record<string, { readonly start: number; readonly ms: number }>>;
+  readonly entries: readonly { readonly name: string; readonly t: number; readonly ms?: number; readonly source?: string; readonly detail?: unknown }[];
+}
 export interface RuntimeApi extends RuntimeServices {}
 export type Contracts = WireContracts;
 export const CONTRACT_VERSION: 3;
-export const CORE_RELEASE: '0.3.0-rc.12';
+export const CORE_RELEASE: '0.3.0-rc.17';
 export { RESOURCE_LIMITS } from './limits.mjs';
 export { assertFilePath } from './paths.mjs';
 export const ROLES: readonly Role[];

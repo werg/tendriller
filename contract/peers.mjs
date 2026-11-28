@@ -1,4 +1,4 @@
-import { createPeerDiscoveryWatcher, validatePeerDiscoveryWatchOptions, PeerDiscoveryWatchError, PEER_DISCOVERY_PROTOCOL } from './discovery-watch.mjs';
+import { clientCloseCode, createPeerDiscoveryWatcher, validatePeerDiscoveryWatchOptions, PeerDiscoveryWatchError, PEER_DISCOVERY_PROTOCOL } from './discovery-watch.mjs';
 export * from './discovery-watch.mjs';
 import { validatePeerAdvertisement, validatePeerAdvertisementPresence, validatePeerDirectory, validatePeerId } from './discovery.mjs';
 export * from './discovery.mjs';
@@ -99,9 +99,13 @@ export function createPeerRendezvous(socket, { signal, timeoutMs = PEER_RENDEZVO
     if (!pairing) rejectReady(error || new PeerConnectionError('rendezvous_closed', 'Rendezvous closed before pairing'));
     waiting?.(); waiting = undefined;
   };
+  // `code` is the semantic reason (1008: the peer violated the protocol). A browser client
+  // may only send 1000 or 3000-4999 (any other code throws InvalidAccessError), so the
+  // wire close is 1000 with the reason; the failure itself is reported locally.
   const close = (error, code = 1000) => {
     finish(error);
-    if (socket.readyState < 2) socket.close(code, error ? String(error.code || 'rendezvous_failed').slice(0, 100) : 'Rendezvous complete');
+    try { if (socket.readyState < 2) socket.close(clientCloseCode(code), error ? String(error.code || 'rendezvous_failed').slice(0, 100) : 'Rendezvous complete'); }
+    catch { /* Completion must survive a failed close. */ }
   };
   const message = event => {
     if (ended) return;
@@ -182,10 +186,13 @@ export function createPeerRendezvous(socket, { signal, timeoutMs = PEER_RENDEZVO
 }
 
 /** Shared browser/agent host client. Construction performs no network work. */
-export function createPeersClient({ base, request: dispatch, applicationId, initialBootstrap, protocols = [PEER_RENDEZVOUS_PROTOCOL], socket = (url, protocols) => new WebSocket(url, protocols) }) {
+export function createPeersClient({ base, request: dispatch, fetch: syncFetch, applicationId, initialBootstrap, protocols = [PEER_RENDEZVOUS_PROTOCOL], socket = (url, protocols) => new WebSocket(url, protocols) }) {
   const prefix = base.replace(/\/+$/, '');
   const request = async (path, options) => { options?.signal?.throwIfAborted(); const value = await (options === undefined ? dispatch(path) : dispatch(path, options)); options?.signal?.throwIfAborted(); return value; };
   const authority = createAuthorityClient(request, { applicationId });
+  // Raw byte requests (sync-v3, snapshots): the authenticated page transport for agents, else same-origin fetch.
+  const transport = typeof syncFetch === 'function' ? syncFetch
+    : typeof globalThis.fetch === 'function' ? (url, init) => globalThis.fetch(url, init) : undefined;
   const discovery = (action, payload, options) => request('peers/discovery', { method: 'POST', body: { action, ...payload }, signal: options?.signal });
   const socketUrl = (path, code) => {
     const url = new URL(prefix + '/' + path);
@@ -197,13 +204,15 @@ export function createPeersClient({ base, request: dispatch, applicationId, init
   };
   return Object.freeze({
     ...authority,
+    // The one fact path to the host: Chronolog sync-v3 (`connectHttpSync`) at `<base>/sync/{control,mailbox}`.
+    syncEndpoint: Object.freeze({ baseUrl: prefix, ...(typeof syncFetch === 'function' ? { fetch: syncFetch } : {}) }),
     initialBootstrap: initialBootstrap === undefined ? null : validatePeerBootstrap(initialBootstrap),
     async bootstrap() { return validatePeerBootstrap(await request('peers/bootstrap')); },
     async setBootstrap(value) { return validatePeerBootstrap(await request('peers/bootstrap', { method: 'PUT', body: validatePeerBootstrap(value) })); },
     async fetchSnapshot(options = {}) {
-      if (typeof globalThis.fetch !== 'function' || !/^https?:\/\//i.test(prefix)) return null;
+      if (typeof transport !== 'function' || !/^https?:\/\//i.test(prefix)) return null;
       const headers = options.ifNoneMatch ? { 'If-None-Match': options.ifNoneMatch } : {};
-      const res = await globalThis.fetch(`${prefix}/peers/snapshot`, {
+      const res = await transport(`${prefix}/peers/snapshot`, {
         method: 'GET',
         credentials: 'same-origin',
         cache: 'no-store',
@@ -215,15 +224,15 @@ export function createPeersClient({ base, request: dispatch, applicationId, init
       return {
         bytes: new Uint8Array(await res.arrayBuffer()),
         etag: res.headers.get('ETag'),
-        opCount: Number(res.headers.get('X-Tendril-Snapshot-Ops') ?? 0),
         historyDigest: res.headers.get('X-Tendril-Snapshot-Digest'),
       };
     },
     async uploadSnapshot(bytes, options = {}) {
-      if (typeof globalThis.fetch !== 'function' || !/^https?:\/\//i.test(prefix)) return null;
-      const res = await globalThis.fetch(`${prefix}/peers/snapshot`, {
+      if (typeof transport !== 'function' || !/^https?:\/\//i.test(prefix)) return null;
+      const res = await transport(`${prefix}/peers/snapshot`, {
         method: 'POST',
         credentials: 'same-origin',
+        // The host reads the op count from the sealed bundle header (`ops.count`).
         headers: { 'Content-Type': 'application/octet-stream' },
         body: bytes,
         ...(options.signal ? { signal: options.signal } : {}),

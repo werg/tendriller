@@ -1,23 +1,26 @@
 /**
- * GitHub Organization/Team & Google Workspace Domain identity tie-ins,
- * admin-signed page group policies, companion host group attestations,
- * and seamless zero-trust org offboarding (Issue #136 Part 2).
+ * GitHub Organization/Team & Google Workspace Domain identity tie-ins, companion
+ * host group attestations, and seamless zero-trust org offboarding.
+ *
+ * Group rules live only on-log, in `$admission` (`setGroupPolicy`), signed by an
+ * administrator like any other admission change; the host mirrors them in
+ * `reconcileHostEffects` for webhook lookups.
  */
-import { requireHostAttestationIdentity, signRecord, verifyRecord, type Signed } from '../host-attestation';
+import { signRecord, type Signed } from '../host-attestation';
+import { requireHostAttestationIdentity } from '../host-attestation';
 import type { Env } from '../env';
 import type { Tendril } from '../tendril';
 import type { PagePrincipal } from '../access';
 import { allows } from '../access';
 import { addActivity } from '../activity';
-import { activeLogId, readControlState, type MaterializedControlState } from '../authority';
+import { activeLogId, isAdministrator, principalKeys, readControlState, rosterMembers } from '../control-state';
 import { notifyDiscoveryWatchers } from '../discovery';
-import { HttpError, isPlainObject, json, readJson } from '../http';
+import { HttpError, json, readBody } from '../http';
 import { TENDRIL_ID_RE } from '../ids';
 import { serviceSession } from '../accounts/auth';
 import { requireTeamOrgEntitlement } from '../oauth-outbound/entitlements';
 import { verifyHmacSha256 } from '../oauth-outbound/crypto';
 
-export const GROUP_POLICY_DOMAIN = 'tendriller-group-policy-v1';
 export const GROUP_ATTESTATION_DOMAIN = 'tendriller-group-attestation-v1';
 export const ORG_DEPARTURE_DOMAIN = 'tendriller-org-departure-v1';
 
@@ -35,14 +38,6 @@ export interface PageGroupRule {
   readonly group: string;
   readonly role: GroupRole;
   readonly label?: string;
-}
-
-export interface PageGroupPolicy {
-  readonly pageId: string;
-  readonly applicationId: string;
-  readonly revision: number;
-  readonly rules: readonly PageGroupRule[];
-  readonly updatedAt: number;
 }
 
 export interface GroupAttestationPayload {
@@ -197,60 +192,20 @@ export async function accountVerifiedGroups(env: Env, accountId: string, now = D
   return rows.results.map(r => r.group_id);
 }
 
-/** Validate an admin-signed PageGroupPolicy against the page's current Chronolog v2 `$permissions`. */
-export async function validateSignedGroupPolicy(
-  t: Tendril,
-  state: MaterializedControlState,
-  signed: Signed<PageGroupPolicy>,
-): Promise<PageGroupPolicy> {
-  if (!signed || typeof signed !== 'object' || !signed.payload || typeof signed.signer !== 'string' || typeof signed.signature !== 'string') {
-    throw new HttpError(400, 'invalid_group_policy', 'Group policy must be a signed record');
-  }
-  await verifyRecord(GROUP_POLICY_DOMAIN, signed);
-  if (!state.permissions.administrators.has(signed.signer)) {
-    throw new HttpError(403, 'administrator_required', 'Group policy must be signed by a current page administrator');
-  }
-  const p = signed.payload;
-  const appId = activeLogId(t);
-  if (p.pageId !== t.tid || p.applicationId !== appId) {
-    throw new HttpError(409, 'group_policy_scope_mismatch', 'Group policy pageId or applicationId does not match this page');
-  }
-  if (!Number.isSafeInteger(p.revision) || p.revision < 0 || !Array.isArray(p.rules) || p.rules.length > 32) {
-    throw new HttpError(400, 'invalid_group_policy', 'Group policy requires a valid revision and at most 32 rules');
-  }
-  const existing = t.db.get<Signed<PageGroupPolicy> | null>('group_policy', null);
-  if (existing && p.revision <= existing.payload.revision) {
-    throw new HttpError(409, 'group_policy_stale', `Group policy revision must exceed current revision ${existing.payload.revision}`);
-  }
-  const seenIds = new Set<string>();
-  for (const rule of p.rules) {
-    if (!rule || typeof rule !== 'object' || !RULE_ID_RE.test(rule.ruleId ?? '') || seenIds.has(rule.ruleId)) {
-      throw new HttpError(400, 'invalid_group_rule', 'Each group rule requires a unique lowercase ruleId');
-    }
-    seenIds.add(rule.ruleId);
-    normalizeGroupId(rule.group);
-    if (rule.role !== 'reader' && rule.role !== 'writer' && rule.role !== 'admin') {
-      throw new HttpError(400, 'invalid_group_rule', 'Group rule role must be reader, writer, or admin');
-    }
-  }
-  return p;
-}
-
-export function readPageGroupPolicy(t: Tendril): Signed<PageGroupPolicy> | null {
-  return t.db.get<Signed<PageGroupPolicy> | null>('group_policy', null);
-}
-
-/** Read canonical org-group rules: prefers on-log `$admission.admission.groupPolicy` rules, falling back to legacy DO policy. */
+/** On-log `$admission` group rules, as mirrored by `reconcileHostEffects`. */
 export function readPageGroupRules(t: Tendril): readonly PageGroupRule[] {
-  const onLog = t.db.get<PageGroupRule[] | null>('onlog_group_rules', null);
-  if (Array.isArray(onLog)) return onLog;
-  return readPageGroupPolicy(t)?.payload.rules ?? [];
+  return t.db.get<PageGroupRule[] | null>('onlog_group_rules', null) ?? [];
 }
 
-/** Find the highest-privilege active group rule matched by `accountId` on page `t`. */
+/**
+ * Find the highest-privilege active group rule matched by `accountId` on page `t`.
+ * Group admission is a Team feature of the page owner's plan; without it no rule matches.
+ */
 export async function matchingPageGroupRule(t: Tendril, accountId: string): Promise<PageGroupRule | null> {
   const rules = readPageGroupRules(t);
   if (!rules.length) return null;
+  const owner = t.db.get<string | null>('owner_account', null);
+  if (!owner || !await requireTeamOrgEntitlement(t.env, owner).then(() => true, () => false)) return null;
   const groups = new Set(await accountVerifiedGroups(t.env, accountId, t.now()));
   const rank: Record<GroupRole, number> = { reader: 1, writer: 2, admin: 3 };
   let best: PageGroupRule | null = null;
@@ -357,12 +312,15 @@ export async function enforceOrgDepartureOnPage(
         .map(m => m.publicKey),
     );
     const attestations = t.db.get<Record<string, Signed<GroupAttestationPayload>>>('group_attestations', {});
-    const accountKeys = new Set(
-      Object.values(attestations)
+    const persistedKeys = t.db.all<{ public_key: string }>('SELECT public_key FROM member_accounts WHERE account_id = ?', input.accountId)
+      .map(r => r.public_key);
+    const accountKeys = new Set([
+      ...persistedKeys,
+      ...Object.values(attestations)
         .filter(a => a.payload.accountId === input.accountId)
         .map(a => a.payload.publicKey),
-    );
-    const targetKeys = state.permissions.members
+    ]);
+    const targetKeys = rosterMembers(state)
       .map(m => m.publicKey)
       .filter(pk => !genesisAdmins.has(pk) && accountKeys.has(pk));
 
@@ -438,7 +396,7 @@ export async function routeGroupsApi(req: Request, env: Env, url: URL): Promise<
     const secret = env.GITHUB_ORG_WEBHOOK_SECRET;
     if (!secret) throw new HttpError(503, 'webhook_unconfigured', 'GITHUB_ORG_WEBHOOK_SECRET is not configured');
     const sig = req.headers.get('X-Hub-Signature-256') ?? '';
-    const raw = await req.arrayBuffer();
+    const raw = await readBody(req, 256 * 1024);
     if (!(await verifyHmacSha256(secret, raw, sig))) {
       throw new HttpError(401, 'invalid_signature', 'Invalid GitHub webhook signature');
     }
@@ -487,64 +445,33 @@ export async function routeGroupsApi(req: Request, env: Env, url: URL): Promise<
   return null;
 }
 
-/** Page-local group policy, companion group attestations, and pending org departures (`_tendril/groups*`). */
+/** On-log group rules, companion group attestations, and pending org departures (`_tendril/groups*`). */
 export async function handlePageGroups(t: Tendril, req: Request, sub: string, principal: PagePrincipal): Promise<Response> {
   const m = req.method;
   const now = t.now();
 
   if (sub === 'groups' && (m === 'GET' || m === 'HEAD')) {
     if (!principal.accountId && principal.role !== 'owner') throw new HttpError(403, 'forbidden');
-    const policy = readPageGroupPolicy(t);
     const attestations = t.db.get<Record<string, Signed<GroupAttestationPayload>>>('group_attestations', {});
     const activeAttestations = Object.values(attestations).filter(a => a.payload.expiresAt > now);
     const departures = Object.values(t.db.get<Record<string, Signed<OrgDeparturePayload>>>('org_departures', {}));
     return json({
-      policy,
+      rules: readPageGroupRules(t),
       group_attestations: activeAttestations,
       departures,
     }, 200, { 'Cache-Control': 'no-store' });
-  }
-
-  if (sub === 'groups/policy' && m === 'PUT') {
-    if (!allows(principal, 'page.owner') && principal.role !== 'guest') throw new HttpError(403, 'forbidden');
-    const owner = t.db.get<string | null>('owner_account', null);
-    const state = await readControlState(t);
-    if (!state) throw new HttpError(409, 'page_uninitialized', 'Initialize page authority before setting group admission rules');
-    const b = await readJson(req, 64 * 1024);
-    if (!isPlainObject(b) || !isPlainObject(b.policy)) throw new HttpError(400, 'bad_request', 'Signed policy object is required');
-    const signed = b.policy as unknown as Signed<PageGroupPolicy>;
-    const verified = await validateSignedGroupPolicy(t, state, signed);
-    if (verified.rules.length > 0 && owner) {
-      await requireTeamOrgEntitlement(t.env, owner);
-    }
-
-    t.transaction(() => {
-      t.db.set('group_policy', signed);
-    });
-
-    // Mirror active rules to D1 `page_group_rules` for fast webhook & departure lookup.
-    await t.env.ACCOUNTS.batch([
-      t.env.ACCOUNTS.prepare('DELETE FROM page_group_rules WHERE page_id = ?').bind(t.tid),
-      ...verified.rules.map(rule =>
-        t.env.ACCOUNTS.prepare('INSERT INTO page_group_rules (page_id, rule_id, group_id, role, created_at) VALUES (?, ?, ?, ?, ?)')
-          .bind(t.tid, rule.ruleId, rule.group.toLowerCase(), rule.role, now),
-      ),
-    ]);
-
-    addActivity(t, {
-      kind: 'group_policy',
-      summary: `Updated org/group admission policy (${verified.rules.length} rule${verified.rules.length === 1 ? '' : 's'})`,
-      by: principal.accountId ? `${principal.role}:${principal.accountId}` : `admin:${signed.signer.slice(0, 12)}`,
-    });
-    notifyDiscoveryWatchers(t, 'a');
-    return json({ policy: signed });
   }
 
   const ackMatch = /^groups\/departures\/([a-f0-9]{64})\/ack$/.exec(sub);
   if (ackMatch && m === 'POST') {
     const pk = ackMatch[1]!;
     const state = await readControlState(t);
-    const stillMember = state?.permissions.members.some(mem => mem.publicKey === pk) ?? false;
+    const isOwner = principal.role === 'owner' && principal.accountId === t.db.get<string | null>('owner_account', null);
+    const isAdmin = state !== null && principalKeys(t, principal).some(k => isAdministrator(state, k));
+    if (!isOwner && !isAdmin) {
+      throw new HttpError(403, 'forbidden', 'Only the page owner or an administrator can clear org departures');
+    }
+    const stillMember = state ? rosterMembers(state).some(mem => mem.publicKey === pk) : false;
     if (stillMember) {
       throw new HttpError(409, 'member_still_present', 'Cannot clear departure until Chronolog membership removes this device key');
     }

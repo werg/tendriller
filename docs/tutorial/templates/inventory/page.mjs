@@ -6,12 +6,12 @@ import { createLiveView, createViewStore, createApplicationBackend } from '@chro
 import { browserProfileId } from '../../shared/helpers/browser-profile.mjs';
 import { createSubmissionState } from '../../shared/helpers/submission-state.mjs';
 import { mountDevices } from '../../shared/helpers/devices-view.mjs';
-import { mountFinality } from '../../shared/helpers/finality-view.mjs';
+import { mountHistoryAdmission } from '../../shared/helpers/admission-view.mjs';
 import { listPendingProposals } from '../../shared/helpers/proposals.mjs';
 import { listUnresolvedConflicts, resolveConflictEntry } from '../../shared/helpers/finality-ux.mjs';
 import { renderProposalCard } from '../../shared/ui/proposal-card.mjs';
 import { mountRecoveryPanel } from '../../shared/ui/recovery-panel.mjs';
-import { deriveInventory } from './domain.mjs';
+import { definition, deriveInventory } from './domain.mjs';
 import { forgetSnapshot, liveViewKey, persistedSnapshot } from '../../shared/helpers/persisted-view.mjs';
 const $ = id => document.querySelector(id);
 const diagnostics = mountDiagnosticsPanel($('main') ?? document.body, { appName: 'Shared inventory' });
@@ -28,7 +28,7 @@ const save = (key, value) => { try { local.writeDraft(value, key); } catch { $('
 const draftIds = ['from', 'to', 'units', 'expected-source', 'expected-destination', 'bin-id', 'bin-units', 'bin-expected', 'bin-label', 'sql-grantee', 'author-time'];
 const draft = read('draft', {}); for (const id of draftIds) if ($('#' + id)) { $('#' + id).value = draft[id] ?? ''; $('#' + id).addEventListener('input', () => { draft[id] = $('#' + id).value; save('draft', draft); }); }
 const intents = read('intents', {}); $('#op-id').value = read('selected-operation', '');
-let session, attachment, live, devices, stopAdmission, snapshot, stale = false, inspectionToken = 0;
+let session, attachment, live, devices, historyAdmission, stopAdmission, snapshot, stale = false, inspectionToken = 0;
 let operationView, observedOperationId;
 const nodes = new Map();
 const selected = () => new URLSearchParams(location.hash.slice(1)).get('bin');
@@ -78,15 +78,21 @@ async function refreshReviewPanels() {
         const row = document.createElement('div');
         row.className = 'tendril-conflict-row';
         const text = document.createElement('span');
-        text.textContent = `Conflict on ${entry.opId.slice(0, 12)}: ${entry.reason || 'changed concurrently'}`;
+        text.textContent = `Conflict on ${entry.opId.slice(0, 12)}: ${entry.code || 'changed concurrently'}`;
         const dismiss = document.createElement('button');
         dismiss.type = 'button';
         dismiss.className = 'secondary';
         dismiss.textContent = 'Dismiss conflict';
         dismiss.addEventListener('click', async () => {
           dismiss.disabled = true;
-          await resolveConflictEntry(session, { sqlTopic: 'inventory', opId: entry.opId, resolution: 'dismissed' });
-          void refreshReviewPanels();
+          try {
+            const result = await resolveConflictEntry(session, { sqlTopic: 'inventory', opId: entry.opId, resolution: 'dismissed' });
+            if (!result.ok) throw Error(result.reason ?? 'Conflict dismissal was rejected');
+            await refreshReviewPanels();
+          } catch (error) {
+            if (statusEl) statusEl.textContent = error.message ?? String(error);
+            dismiss.disabled = false;
+          }
         });
         row.append(text, ' ', dismiss);
         return row;
@@ -109,7 +115,7 @@ window.addEventListener('hashchange', renderDetail);
 function show(inspection) {
   submission.update({ observed: inspection });
   const peerRetention = inspection.retained.filter(item => item.signer !== session.identity.publicKey);
-  $('#result').textContent = `Operation ${inspection.operationId}\nProposal ${inspection.proposalId}\nStored locally: ${inspection.stored}\nMaterialized locally: ${inspection.materialized ? inspection.materialized.outcome + (inspection.materialized.rejectionCode ? ` (${inspection.materialized.rejectionCode})` : '') + ' — revisable' : inspection.excluded ? 'not executed — excluded by verified author-time evidence' : 'pending'}\nRetained by peers: ${peerRetention.length ? peerRetention.map(row => row.signer).join(', ') : 'no evidence'}\nFinalized: ${inspection.finalized}\nExcluded: ${inspection.excluded}\n${inspection.pending ? `Waiting for ${inspection.pending}` : ''}`;
+  $('#result').textContent = `Operation ${inspection.operationId}\nOp ID ${inspection.opId ?? ''}\nStored locally: ${inspection.stored}\nMaterialized locally: ${inspection.materialized ? inspection.materialized.outcome + (inspection.materialized.rejectionCode ? ` (${inspection.materialized.rejectionCode})` : '') + ' — revisable' : inspection.excluded ? 'not executed — excluded by verified author-time evidence' : 'pending'}\nRetained by peers: ${peerRetention.length ? peerRetention.map(row => row.signer).join(', ') : 'no evidence'}\nFinalized: ${inspection.finalized}\nExcluded: ${inspection.excluded}\n${inspection.pending ? `Waiting for ${inspection.pending}` : ''}`;
 }
 function stopOperationObservation() { operationView?.close(); operationView = undefined; observedOperationId = undefined; }
 function observeSelectedOperation() {
@@ -156,8 +162,20 @@ $('#bin-form').addEventListener('submit', action(event => {
   const id = $('#bin-id').value, selectedAction = event.submitter?.value ?? 'add';
   if (selectedAction === 'add') return command('addBin', { id, units: number('bin-units') });
   if (selectedAction === 'label') return command('setLabel', { id, label: $('#bin-label').value });
-  return command(selectedAction === 'delete' ? 'deleteBin' : 'setUnits', { id, expectedUnits: number('bin-expected'), ...(selectedAction === 'edit' ? { units: number('bin-units') } : {}) });
+  if (selectedAction === 'delete') return dryRunThen('deleteBin', { id, expectedUnits: number('bin-expected') });
+  return command('setUnits', { id, expectedUnits: number('bin-expected'), units: number('bin-units') });
 }));
+// A delete is destructive: dry-run it against the current local state first (`session.simulate`
+// signs, stores and sends nothing). A rejected dry run (for example `balance_changed`) is shown and
+// nothing is authored; an accepted one is still only a local preview, so the signed operation keeps
+// its own author-time precondition.
+async function dryRunThen(name, input) {
+  if (typeof session?.simulate === 'function') {
+    const preview = await session.simulate({ updates: [definition.commands[name].prepare(input)].flat() });
+    if (!preview.ok) { $('#result').textContent = `Dry run rejected (${preview.rejectionCode}${preview.rejectionDetail ? `: ${preview.rejectionDetail}` : ''}). Nothing was signed; review the current balance and try again.`; return; }
+  }
+  return command(name, input);
+}
 $('#initialize').addEventListener('click', action(() => command('initialize', null)));
 $('#add-labels').addEventListener('click', action(() => command('addLabels', null)));
 $('#sql-grant').addEventListener('click', action(() => command('grantBinWrites', { publicKey: $('#sql-grantee').value })));
@@ -199,7 +217,8 @@ try {
   window.tendril.transport.install(session);
   telemetry=mountDevTelemetry({session,runtime:window.tendril});
   unregisterFlush=registerLifecycleFlush(()=>telemetry.sendSnapshot());
-  devices = mountDevices({ root: $('#devices'), session, pageUrl: configuration.page_url, storage }); mountFinality({ root: $('#finality'), session });
+  devices = mountDevices({ root: $('#devices'), session, pageUrl: configuration.page_url, storage });
+  historyAdmission = mountHistoryAdmission({ root: $('#history-admission'), session });
   const viewError = error => { stale = true; $('#view-error').hidden = false; $('#view-error').textContent = `View not current: ${error.message}. The last snapshot and your local drafts are retained. On a fresh app, create the initial tables with the ordinary transaction button; storing that intent does not wait for this read.`; $('#summary').textContent = snapshot ? `${snapshot.value.stock.length} bins in last snapshot — not current` : 'No current domain snapshot; schema may not exist yet.'; renderDetail(); };
   live = createLiveView(session, deriveInventory, {
     watchTopics: ['inventory'],
@@ -212,5 +231,5 @@ try {
   window.tendril.ready();
   if ($('#op-id').value) void inspect().catch(report);
 } catch (error) { $('#session-status').textContent = `Local opening failed: ${error.message}. Preserve this browser's private identity/store and reload after fixing its named prerequisite.`; }
-window.addEventListener('pagehide', event => { stopOperationObservation(); if (event.persisted) void attachment?.suspend().catch(report); else { telemetry?.close(); unregisterFlush?.(); live?.close(); stopAdmission?.(); devices?.close(); void attachment?.detach().catch(() => {}); } });
+window.addEventListener('pagehide', event => { stopOperationObservation(); if (event.persisted) void attachment?.suspend().catch(report); else { telemetry?.close(); unregisterFlush?.(); live?.close(); stopAdmission?.(); devices?.close(); historyAdmission?.destroy(); void attachment?.detach().catch(() => {}); } });
 window.addEventListener('pageshow', event => { if (event.persisted) void attachment?.resume().then(() => { observeSelectedOperation(); return live?.refresh(); }).catch(report); });

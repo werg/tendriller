@@ -62,7 +62,7 @@ class SharedSpeechWorkerImpl implements SharedSpeechWorker {
   private progressListeners = new Set<(text: string) => void>();
   private pending = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void }>();
 
-  constructor(private readonly workerUrl: string) {}
+  constructor(private readonly workerUrl: string, private readonly onIdle: () => void) {}
 
   get supportsStreaming(): boolean { return this.streamingSupported; }
 
@@ -75,6 +75,7 @@ class SharedSpeechWorkerImpl implements SharedSpeechWorker {
       this.holders = Math.max(0, this.holders - 1);
       if (this.holders === 0) {
         this.fail(new Error("Speech worker disposed"));
+        this.onIdle();
       }
     };
   }
@@ -322,7 +323,10 @@ export function getSharedSpeechWorker(workerUrl: string, modelSha256: string): S
   const key = `${workerUrl}#${modelSha256}`;
   let existing = pool.get(key);
   if (!existing) {
-    existing = new SharedSpeechWorkerImpl(workerUrl);
+    const created: SharedSpeechWorkerImpl = new SharedSpeechWorkerImpl(workerUrl, () => {
+      if (pool.get(key) === created) pool.delete(key);
+    });
+    existing = created;
     pool.set(key, existing);
   }
   return existing;

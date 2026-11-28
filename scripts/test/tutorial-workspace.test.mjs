@@ -54,11 +54,11 @@ async function hostPeers(applicationId, agentKey) {
     },
     application: async () => admission === null ? { selection: { id: applicationId }, configuration: null, genesis: null, publicationAuthority: null }
       : { ...await page().application(), publicationAuthority: publicationAuthority() },
-    initialize: delegate('initialize'), syncControl: delegate('syncControl'), admissions: delegate('admissions'),
+    initialize: delegate('initialize'), admissions: delegate('admissions'),
+    get syncEndpoint() { return page().syncEndpoint; },
     enrollAgent: delegate('enrollAgent'),
     publication: async () => null,
     publish: async (publication, assets) => { published.push({ publication, assets }); return { publication, version: published.length }; },
-    exchange: unavailable,
     discover: async () => ({ peers: [] }), advertise: async () => {}, withdraw: async () => {},
     invite: unavailable, rendezvous: unavailable, relay: unavailable,
     watchDiscovery(_identity, { signal }) { const life = wait(signal);
@@ -141,7 +141,7 @@ export const definition = defineApplication({
   assert.deepEqual(perms.members.map(member => [member.publicKey, member.wrapKey, member.administrator]), [[context.signer.publicKey, context.wrapKey.publicKey, true]]);
   assert.deepEqual({ ...await setup.initializePage(context), created: true }, prepared, 'initializing again resumes the same retained page data');
   assert.deepEqual((await peers.application()).genesis, stored, 'a retry never creates a second genesis');
-  await assert.rejects(setup.initializePage(context, { requestedFinality: { kind: 'threshold' } }), /Retained preparation differs/);
+  await assert.rejects(setup.initializePage(context, { admissionSchedule: [{ effectiveAfterMs: 0, policy: { kind: 'member-quorum', threshold: 1 } }] }), /Retained preparation differs/);
   assert.deepEqual(await context.readPrivate('host-configuration.json'), configuration);
 
   const { buildPage } = await module('build.mjs');

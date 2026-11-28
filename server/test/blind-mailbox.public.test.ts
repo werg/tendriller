@@ -3,15 +3,29 @@ import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import sqliteCasWasm from '@chronolog/peer-session/sqlite-cas.wasm';
 import {
   bytesToHex,
+  connectHttpSync,
   createApplicationSession,
   encodeRecord,
   openApplicationDevice,
   signRecord,
+  type ApplicationSession,
 } from '@chronolog/peer-session';
 import { MemoryBytesStore } from '@chronolog/peer-session/kernel';
 import { authorityRecord, authorityRecordBytes } from '../../contract/authority.mjs';
 import { createPageGenesis } from '../../session/admission.mjs';
 import { create, inDO, req, type Handle } from './helpers';
+import { syncPullAll } from './sync-v3';
+
+/** One sync-v3 synchronization of `session` with the page host (owner credentials unless anonymous). */
+async function syncWithHost(h: Handle, session: ApplicationSession, { anonymous = false } = {}) {
+  const link = connectHttpSync(session, {
+    baseUrl: `${h.page_url}_tendril`, mode: 'always', intervalMs: 0,
+    fetch: ((url: string, init: RequestInit) => req(String(url), {
+      ...init, anonymous, headers: { ...Object.fromEntries(new Headers(init?.headers)), Origin: new URL(h.page_url).origin },
+    })) as typeof fetch,
+  });
+  try { return await link.synchronize(); } finally { link.close(); }
+}
 
 function enrollReq(h: Handle, body: Record<string, unknown>, options: { anonymous?: boolean } = {}): Promise<Response> {
   return req(`${h.page_url}_tendril/peers/enrollment`, {
@@ -78,47 +92,30 @@ describe('Chronolog v2 blind store-and-forward mailbox & blockedAuthors moderati
       const facts = await alice.exportFacts();
       expect(facts.encryptedEnvelopes.length).toBeGreaterThan(0);
 
-      const pushRes = await enrollReq(h, {
-        action: 'mailbox',
-        encryptedEnvelopes: facts.encryptedEnvelopes.map(authorityRecord),
-        casNodes: facts.casNodes.map(n => ({ hash: n.hash, partition: n.partition, bytes: bytesToHex(n.bytes) })),
-        knownEnvelopeDigests: [],
-      });
-      expect(pushRes.status).toBe(200);
-      const pushBody = await pushRes.json() as { addedEnvelopes: number; privateLog: boolean };
-      expect(pushBody.privateLog).toBe(true);
-      expect(pushBody.addedEnvelopes).toBeGreaterThan(0);
+      // The link's first pass pushes; the returned result is its last (converged) pass.
+      expect((await syncWithHost(h, alice)).mailbox?.converged).toBe(true);
 
       // Verify host DO stores ZERO plaintext of the secret message and ignores unencrypted private CAS pages
-      const rawMailbox = await inDO(h.id, t => t.db.all<{ raw: ArrayBuffer }>('SELECT raw FROM v2_mailbox_envelopes'));
-      const rawPrivCas = await inDO(h.id, t => t.db.all<{ hash: string }>("SELECT hash FROM v2_mailbox_cas WHERE partition = 'private'"));
+      const rawMailbox = await inDO(h.id, t => t.db.all<{ raw: ArrayBuffer }>('SELECT raw FROM mailbox_envelopes'));
+      const rawPrivCas = await inDO(h.id, t => t.db.all<{ hash: string }>('SELECT hash FROM mailbox_cas'));
       expect(rawMailbox.length).toBeGreaterThan(0);
       expect(rawPrivCas.length).toBe(0);
       const textDump = rawMailbox.map(r => new TextDecoder().decode(new Uint8Array(r.raw))).join('');
       expect(textDump).not.toContain('Secret async message');
 
-      // Anonymous visitors cannot pull a private log's mailbox
-      const anonPull = await enrollReq(h, { action: 'mailbox', knownEnvelopeDigests: [], knownCasHashes: [] }, { anonymous: true });
+      // Anonymous visitors cannot reconcile a private log's mailbox
+      const anonPull = await req(`${h.page_url}_tendril/sync/mailbox`, {
+        anonymous: true, method: 'POST', headers: { 'Content-Type': 'application/vnd.chronolog.sync-v3+cbor', Origin: new URL(h.page_url).origin },
+        body: new Uint8Array(),
+      });
       expect(anonPull.status).toBe(401);
 
-      // Alice goes offline; Bob pulls from blind mailbox and decrypts/converges locally!
-      const pullRes = await enrollReq(h, { action: 'mailbox', knownEnvelopeDigests: [], knownCasHashes: [] });
-      expect(pullRes.status).toBe(200);
-      const pullBody = await pullRes.json() as {
-        encryptedEnvelopes: Array<{ record: string }>;
-        casNodes: Array<{ hash: string; partition: 'public' | 'private'; bytes: string }>;
-      };
-      await bob.mergeFacts({
-        publicOps: [],
-        encryptedEnvelopes: pullBody.encryptedEnvelopes.map(r => authorityRecordBytes(r)),
-        casNodes: pullBody.casNodes.map(n => ({
-          hash: n.hash,
-          partition: n.partition,
-          bytes: Uint8Array.from(n.bytes.match(/../g) ?? [], b => parseInt(b, 16)),
-        })),
-        retentions: [],
-        evidence: [],
-      });
+      // Alice goes offline; Bob (holding the epoch key out of band) pulls the blind mailbox and converges locally!
+      const pulled = await syncPullAll((scope, payload) => req(`${h.page_url}_tendril/sync/${scope}`, {
+        method: 'POST', headers: { 'Content-Type': 'application/vnd.chronolog.sync-v3+cbor', Origin: new URL(h.page_url).origin }, body: payload,
+      }), 'mailbox');
+      expect(pulled).toHaveLength(facts.encryptedEnvelopes.length);
+      await bob.mergeFacts({ publicOps: [], encryptedEnvelopes: pulled.map(item => item.bytes), casNodes: [], retentions: [], evidence: [] });
       const bobRows = await bob.query('sql', { sql: 'SELECT id, msg FROM inbox', format: 'objects' });
       expect((bobRows.value as { rows: unknown[] }).rows).toEqual([{ id: 'm1', msg: 'Secret async message' }]);
     } finally {
@@ -164,15 +161,9 @@ describe('Chronolog v2 blind store-and-forward mailbox & blockedAuthors moderati
         statements: [{ sql: 'INSERT INTO posts(id, body) VALUES (?, ?)', params: ['spam1', 'Buy junk'] }],
       }, { operationId: 'spam-post-1' })).materialized();
 
-      // Push both admin and spammer ops into the public mailbox (anonymous visitor allowed on openRead page)
-      const spamFacts = await spam.exportFacts();
-      const pushRes = await enrollReq(h, {
-        action: 'mailbox',
-        publicOps: spamFacts.publicOps.map(authorityRecord),
-        knownOpIds: [],
-      }, { anonymous: true });
-      expect(pushRes.status).toBe(200);
-      expect(((await pushRes.json()) as { addedOps: number }).addedOps).toBe(2);
+      // Push both admin and spammer ops to the host (anonymous visitor allowed on an open page)
+      await syncWithHost(h, spam, { anonymous: true });
+      expect(await inDO(h.id, t => t.db.one<{ n: number }>('SELECT COUNT(*) AS n FROM mailbox_ops')?.n)).toBe(2);
 
       // Admin blocks spammer via $admission -> host reconciles & immediately purges spammer's mailbox ops!
       const blkOp = await admin.submit({
@@ -181,26 +172,11 @@ describe('Chronolog v2 blind store-and-forward mailbox & blockedAuthors moderati
         updates: [{ topic: '$admission', input: { action: 'blockAuthor', publicKey: spamDev.identity.publicKey, reason: 'spam' } }],
       });
       expect((await blkOp.materialized()).outcome).toBe('accepted');
-      const ctrlFacts = await admin.exportPublicControlFacts();
-      const syncCtrl = await enrollReq(h, {
-        action: 'sync',
-        publicOps: ctrlFacts.publicOps.filter((_, i) => i === ctrlFacts.publicOps.length - 1).map(authorityRecord),
-      });
-      expect(syncCtrl.status).toBe(200);
+      await syncWithHost(h, admin);
+      expect(await inDO(h.id, t => t.db.one<{ n: number }>('SELECT COUNT(*) AS n FROM mailbox_ops')?.n)).toBe(1);
 
-      // Anonymous guest opens later while admin is offline -> mailbox serves ONLY admin's post (spammer purged!)
-      const pullRes = await enrollReq(h, { action: 'mailbox', knownOpIds: [] }, { anonymous: true });
-      expect(pullRes.status).toBe(200);
-      const pullBody = await pullRes.json() as { publicOps: Array<{ record: string }> };
-      expect(pullBody.publicOps.length).toBe(1);
-
-      await guest.mergeFacts({
-        publicOps: pullBody.publicOps.map(r => authorityRecordBytes(r)),
-        encryptedEnvelopes: [],
-        casNodes: [],
-        retentions: [],
-        evidence: [],
-      });
+      // Anonymous guest opens later while admin is offline -> host serves ONLY admin's post (spammer purged!)
+      await syncWithHost(h, guest, { anonymous: true });
       const rows = await guest.query('sql', { sql: 'SELECT id, body FROM posts', format: 'objects' });
       expect((rows.value as { rows: unknown[] }).rows).toEqual([{ id: 'p1', body: 'Welcome everyone' }]);
     } finally {
@@ -322,13 +298,7 @@ describe('Chronolog v2 blind store-and-forward mailbox & blockedAuthors moderati
         pqWrapKey: peerDev.pqWrapKey!.publicKey,
       })).materialized();
 
-      const ctrl = await admin.exportPublicControlFacts();
-      const syncCtrl = await enrollReq(h, {
-        action: 'sync',
-        publicOps: ctrl.publicOps.map(authorityRecord),
-        casNodes: ctrl.casNodes.map(n => ({ hash: n.hash, bytes: bytesToHex(n.bytes) })),
-      });
-      expect(syncCtrl.status).toBe(200);
+      await syncWithHost(h, admin);
 
       // Single-RTT GET _tendril/application?bootstrap=1 returns genesis + control ops + revision!
       const bootRes = await req(`${h.page_url}_tendril/application?bootstrap=1`);
@@ -352,13 +322,8 @@ describe('Chronolog v2 blind store-and-forward mailbox & blockedAuthors moderati
       const peerFacts = await peer.exportFacts();
       expect(peerFacts.encryptedEnvelopes).toHaveLength(1);
       // Blind host accepts the anonymous envelope via mailboxTag verification!
-      const mbPush = await enrollReq(h, {
-        action: 'mailbox',
-        encryptedEnvelopes: peerFacts.encryptedEnvelopes.map(authorityRecord),
-        knownEnvelopeDigests: [],
-      });
-      expect(mbPush.status).toBe(200);
-      expect(((await mbPush.json()) as { addedEnvelopes: number }).addedEnvelopes).toBe(1);
+      expect((await syncWithHost(h, peer)).mailbox?.converged).toBe(true);
+      expect(await inDO(h.id, t => t.db.one<{ n: number }>('SELECT COUNT(*) AS n FROM mailbox_envelopes')?.n)).toBe(1);
     } finally {
       await admin.close();
       await peer.close();

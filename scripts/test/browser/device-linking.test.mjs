@@ -1,0 +1,138 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { chromium } from '@playwright/test';
+import { build } from 'esbuild';
+
+// Device linking in the real devices view (docs/tutorial/shared/helpers/devices-view.mjs) and the
+// runtime's real QR encoder, in Chromium at desktop and phone sizes. The admission extension is a
+// fixture: it records calls and serves the admission state the owner would publish.
+// Run: node --test scripts/test/browser/device-linking.test.mjs
+const root = fileURLToPath(new URL('../../../', import.meta.url));
+const SELF = 'a'.repeat(64), OTHER = 'b'.repeat(64);
+
+async function bundle() {
+  const view = await build({ entryPoints: [root + 'docs/tutorial/shared/helpers/devices-view.mjs'], bundle: true, write: false, format: 'esm', platform: 'browser' });
+  const qr = await build({ stdin: { contents: `import { renderQrSvg } from './runtime/src/qr.ts'; window.tendril = { qrSvg: renderQrSvg };`, resolveDir: root, loader: 'ts' },
+    bundle: true, write: false, format: 'iife', platform: 'browser' });
+  return { view: view.outputFiles[0].text, qr: qr.outputFiles[0].text };
+}
+
+const baseState = phase => ({
+  phase, publicKey: SELF, wrapKey: 'c'.repeat(64), subject: 'device', mode: 'attested', openRead: false, administrator: phase === 'admitted',
+  canAdmit: phase === 'admitted', canWrite: phase === 'admitted', ownerGrant: { reader: true, writer: true, administrator: true },
+  members: phase === 'admitted' ? [{ publicKey: SELF, label: 'This laptop', administrator: true, writer: true, reader: true, self: true, subject: 'device', via: 'creator' }] : [],
+  pending: [], invites: [], notices: [], error: null,
+});
+
+async function mount(browser, { phase, viewport, mobile = false, hash = '', state = {}, confirmAnswer = true }) {
+  const context = await browser.newContext({ viewport, isMobile: mobile, hasTouch: mobile });
+  const page = await context.newPage();
+  const { view, qr } = await bundles;
+  page.on('dialog', dialog => { void (confirmAnswer ? dialog.accept() : dialog.dismiss()); });
+  // A real origin (like the scanned link), so the view can drop the fragment with history.replaceState.
+  await page.route('https://notes.pages.example/**', route => route.fulfill({ contentType: 'text/html', body: '<!doctype html><title>Notes</title><body></body>' }));
+  await page.goto(`https://notes.pages.example/${hash ? '#' + hash : ''}`);
+  await page.evaluate(async ({ view, qr, initial }) => {
+    document.body.innerHTML = '<section id="devices"></section>';
+    (0, eval)(qr);
+    window.calls = [];
+    let state = initial; const listeners = new Set();
+    window.setAdmission = next => { state = { ...state, ...next }; for (const fn of listeners) fn({ topic: 'admission', state }); };
+    const session = { extensions: {
+      subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); },
+      async call(name, args) {
+        window.calls.push({ name, args });
+        if (name === 'admission.state' || name === 'admission.refresh') return state;
+        if (name === 'admission.invite') return { inviteId: '1'.repeat(32), fragment: `invite=${'1'.repeat(32)}.${'2'.repeat(64)}` };
+        if (name === 'admission.approve') { window.setAdmission({ pending: [], members: [...state.members, { publicKey: args[0], label: 'Linux laptop', reader: true, writer: true, administrator: true, subject: 'device' }] }); return { approved: args[0] }; }
+        return state;
+      } } };
+    const module = await import(URL.createObjectURL(new Blob([view], { type: 'text/javascript' })));
+    window.view = module.mountDevices({ root: document.getElementById('devices'), session, pageUrl: 'https://notes.pages.example/', storage: null });
+  }, { view, qr, initial: { ...baseState(phase), ...state } });
+  return { context, page };
+}
+
+let browser, bundles;
+test.before(async () => { bundles = bundle(); browser = await chromium.launch(); });
+test.after(async () => { await browser?.close(); });
+
+for (const [label, viewport] of [['desktop', { width: 1280, height: 800 }], ['narrow desktop', { width: 760, height: 900 }]]) {
+  test(`${label}: a waiting computer shows an admit QR only after the grace period`, async () => {
+    const { context, page } = await mount(browser, { phase: 'waiting-admission', viewport });
+    try {
+      assert.equal(await page.locator('.device-link-qr svg').count(), 0, 'no QR while admission may still happen on its own');
+      await page.waitForSelector('.device-link-qr svg', { timeout: 6000 });
+      const text = await page.locator('.device-link').innerText();
+      assert.match(text, /Let this computer in with your phone/);
+      assert.match(text, new RegExp(`Check code: ${SELF.slice(-4).toUpperCase()}`));
+      // Admission arriving later replaces the code with the member view.
+      await page.evaluate(() => window.setAdmission({ phase: 'admitted', canAdmit: true, administrator: true }));
+      await page.waitForFunction(() => !document.querySelector('.device-link-qr svg'));
+      assert.match(await page.locator('.device-link').innerText(), /Add a device/);
+    } finally { await context.close(); }
+  });
+}
+
+test('phone: a waiting phone is told to open the page on a computer and shows no QR', async () => {
+  const { context, page } = await mount(browser, { phase: 'waiting-admission', viewport: { width: 390, height: 844 }, mobile: true });
+  try {
+    await page.waitForFunction(() => /open this page on your computer/i.test(document.querySelector('.device-link')?.textContent ?? ''), null, { timeout: 6000 });
+    assert.equal(await page.locator('.device-link-qr svg').count(), 0);
+  } finally { await context.close(); }
+});
+
+test('open pages never show the waiting code', async () => {
+  const { context, page } = await mount(browser, { phase: 'waiting-admission', viewport: { width: 1280, height: 800 }, state: { openRead: true } });
+  try {
+    await page.waitForTimeout(4600);
+    assert.equal(await page.locator('.device-link-qr svg').count(), 0);
+  } finally { await context.close(); }
+});
+
+test('a member device shows a single-use invite QR on "Add a device" (keyboard operable)', async () => {
+  const { context, page } = await mount(browser, { phase: 'admitted', viewport: { width: 1280, height: 800 } });
+  try {
+    const add = page.getByRole('button', { name: 'Add a device' });
+    await add.focus(); await page.keyboard.press('Enter');
+    await page.waitForSelector('.device-link-qr svg');
+    const call = (await page.evaluate(() => window.calls)).find(c => c.name === 'admission.invite');
+    assert.deepEqual(call.args[0].binding, { kind: 'open' });
+    assert.equal(call.args[0].role, 'admin');
+    assert.equal(call.args[0].expiresInMs, 15 * 60_000);
+    assert.match(await page.locator('.device-link').innerText(), /works once, for 15 minutes/);
+  } finally { await context.close(); }
+});
+
+test('a member phone opening a waiting computer\'s code lets exactly that key in after confirming', async () => {
+  const pending = [{ publicKey: OTHER, label: 'Linux laptop', email: 'friend@example.test', reason: 'account_not_authorized' }];
+  const { context, page } = await mount(browser, { phase: 'admitted', viewport: { width: 390, height: 844 }, mobile: true, hash: `admit=${OTHER}`, state: { pending } });
+  try {
+    await page.waitForFunction(() => window.calls.some(c => c.name === 'admission.approve'), null, { timeout: 6000 });
+    const approve = (await page.evaluate(() => window.calls)).find(c => c.name === 'admission.approve');
+    assert.deepEqual(approve.args, [OTHER]);
+    await page.waitForFunction(() => /that device is in/i.test(document.querySelector('.admission-banner')?.textContent ?? ''));
+    assert.equal(await page.evaluate(() => location.hash), '', 'the admit fragment is dropped from the address bar');
+  } finally { await context.close(); }
+});
+
+test('declining the confirmation lets nobody in', async () => {
+  const pending = [{ publicKey: OTHER, label: 'Unknown laptop', email: 'stranger@example.test', reason: 'account_not_authorized' }];
+  const { context, page } = await mount(browser, { phase: 'admitted', viewport: { width: 390, height: 844 }, mobile: true, hash: `admit=${OTHER}`, state: { pending }, confirmAnswer: false });
+  try {
+    await page.waitForFunction(() => /not let in/i.test(document.querySelector('.admission-banner')?.textContent ?? ''), null, { timeout: 6000 });
+    assert.equal((await page.evaluate(() => window.calls)).some(c => c.name === 'admission.approve'), false);
+  } finally { await context.close(); }
+});
+
+test('a page URL too long for a QR code falls back to a plain link instead of breaking the view', async () => {
+  const { context, page } = await mount(browser, { phase: 'admitted', viewport: { width: 1280, height: 800 } });
+  try {
+    await page.evaluate(() => { window.tendril.qrSvg = () => { throw Error('QR payload too large'); }; });
+    await page.getByRole('button', { name: 'Add a device' }).click();
+    await page.waitForSelector('.device-link a');
+    assert.match(await page.locator('.device-link').innerText(), /Open this link on your phone/);
+    assert.match(await page.locator('#devices h2').innerText(), /Devices and access/, 'the rest of the view still renders');
+  } finally { await context.close(); }
+});

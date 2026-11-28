@@ -3,6 +3,7 @@ import {
   DEFAULT_EMBED_DIMS,
   HYBRID_MEMORY_REDUCER_SOURCE,
 } from '../../shared/helpers/hybrid-memory.mjs';
+import { PRIVATE_GROUPS_TOPIC, privateGroupsTopic } from '../../shared/helpers/private-rows.mjs';
 
 const idSchema = { type: 'string', minLength: 1, maxLength: 128 };
 const dims = DEFAULT_EMBED_DIMS;
@@ -17,6 +18,8 @@ export const imports = Object.freeze({
 });
 export const topics = Object.freeze({
   memory: Object.freeze({ module: '@app/memory' }),
+  // Encrypted registry of private key groups: a memory body sealed to one opens only for its members.
+  [PRIVATE_GROUPS_TOPIC]: privateGroupsTopic,
 });
 
 export async function deriveKnowledge(view, params = {}) {

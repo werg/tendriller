@@ -10,10 +10,11 @@ import {
 } from '@chronolog/peer-session';
 import { TopicKernel, ContentAddressedStore, MemoryBytesStore, seedStandardModules, operationIdDigest } from '@chronolog/peer-session/kernel';
 import { authorityRecord, authorityRecordBytes } from '../../contract/authority.mjs';
-import { PARTICIPANT_REQUEST_DOMAIN } from '../src/peer-participant';
+import { syncRequest, type SyncSend } from './sync-v3';
 import { createTestPage } from './public-fixture';
-import { create, api, req, inDO, ownerHeaders, base64urlKey, testWrapKey, joinAccountAgent, grantAgent, BASE } from './helpers';
+import { advance, create, api, req, inDO, ownerHeaders, base64urlKey, testWrapKey, joinAccountAgent, grantAgent, BASE } from './helpers';
 import { requireHostAttestationIdentity } from '../src/host-attestation';
+import type { SignedHostAttestationV2 } from '../src/admissions';
 import { sha256Hex } from '../src/ids';
 
 const hostKey = JSON.parse(env.HOST_ATTESTATION_KEY!).publicKey as string;
@@ -41,24 +42,6 @@ async function failure(response: Response): Promise<{ status: number; code: stri
 }
 const device = async (): Promise<Device> => ({ identity: await createSigningIdentity(), wrapKey: testWrapKey() });
 
-interface SignedHostAttestationV2 {
-  readonly payload: {
-    readonly subject: string;
-    readonly pageId: string;
-    readonly applicationId: string;
-    readonly accountId: string;
-    readonly email: string | null;
-    readonly publicKey: string;
-    readonly wrapKey: string;
-    readonly label: string;
-    readonly inviteId: string | null;
-    readonly issuedAt: number;
-    readonly expiresAt: number;
-    readonly nonce: string;
-  };
-  readonly signature: string;
-}
-
 async function buildGenesis(
   root: Device,
   options: {
@@ -66,7 +49,6 @@ async function buildGenesis(
     hostKey?: string;
     mode?: 'attested' | 'strict';
     admissionSchedule?: readonly AdmissionScheduleEntry[];
-    finalizer?: boolean;
     publisher?: boolean;
     extraMembers?: Array<Record<string, unknown>>;
     salt?: Uint8Array;
@@ -80,7 +62,6 @@ async function buildGenesis(
       writer: true,
       administrator: true,
       publisher: options.publisher ?? true,
-      finalizer: options.finalizer ?? false,
     },
     privateLog: true,
     hostPublicKey: options.hostKey ?? hostKey,
@@ -130,21 +111,24 @@ async function signControlOp(
   return { signed, raw, opId, record: authorityRecord(raw) };
 }
 
-/** Challenge + key proof, as a browser device does. Returns the raw enroll response. */
+interface EnrollmentProof { applicationId: string; publicKey: string; wrapKey: string; issuedAt: number; nonce: string }
+
+/** Fresh timestamped key proof with a single-use nonce, as a browser device sends. Returns the raw enroll response. */
 async function enrollRaw(
   send: Send,
   applicationId: string,
   member: Device,
   invite?: { inviteId: string; secret: string },
-  alter?: (challenge: string) => string,
+  alter?: (payload: EnrollmentProof) => EnrollmentProof,
 ): Promise<Response> {
-  const challenge = await body(await send('POST', 'peers/enrollment', { action: 'challenge', publicKey: member.identity.publicKey }));
-  const proof = await signRecord(ENROLLMENT_REQUEST_DOMAIN, {
+  const payload: EnrollmentProof = {
     applicationId,
     publicKey: member.identity.publicKey,
     wrapKey: member.wrapKey,
-    challenge: alter ? alter(challenge.challenge) : challenge.challenge,
-  }, member.identity);
+    issuedAt: Date.now(),
+    nonce: bytesToHex(crypto.getRandomValues(new Uint8Array(16))),
+  };
+  const proof = await signRecord(ENROLLMENT_REQUEST_DOMAIN, alter ? alter(payload) : payload, member.identity);
   return send('POST', 'peers/enrollment', { action: 'enroll', proof: rec(proof), ...(invite ? { invite } : {}) });
 }
 async function enroll(
@@ -168,12 +152,11 @@ async function ownerRooted(page: Page, options: Partial<Parameters<typeof buildG
   return { root, fixture };
 }
 
-async function syncOps(send: Send, ops: Array<{ record: unknown }>, checkpoints: unknown[] = []) {
-  return send('POST', 'peers/enrollment', {
-    action: 'sync',
-    publicOps: ops.map(o => o.record),
-    ...(checkpoints.length ? { checkpoints } : {}),
-  });
+/** Push signed control ops and evidence over sync-v3; resolves to the reply metadata plus `accepted`. */
+async function syncOps(send: SyncSend, ops: Array<{ raw: Uint8Array }>, checkpoints: Array<{ record: string }> = []): Promise<Record<string, any> & { accepted: number }> {
+  const exchange = await syncRequest(send, 'control', [...ops.map(op => op.raw), ...checkpoints.map(item => authorityRecordBytes(item))]);
+  if (exchange.status !== 200) throw new Error(`sync failed ${exchange.status} ${exchange.error?.code}`);
+  return { ...exchange.meta, accepted: exchange.reply!.accepted ?? 0, rejected: exchange.rejected, casRejected: exchange.casRejected };
 }
 
 describe('host attestation key and published metadata', () => {
@@ -208,11 +191,12 @@ describe('browser device enrollment', () => {
     const signed = await enroll(page.ownerApi, fixture.logId, member);
     const pageId = (await body(await page.api('GET', ''))).id as string;
     const owner = await inDO(pageId, t => t.db.get<string>('owner_account', ''));
-    expect(await verifyHostAttestationV2(signed, hostKey)).toBe(true);
+    const expected = { logId: fixture.logId, atMs: signed.payload.issuedAt };
+    expect(await verifyHostAttestationV2(signed, hostKey, expected)).toBe(true);
     expect(signed.payload).toMatchObject({
       subject: 'device',
       pageId,
-      applicationId: fixture.logId,
+      logId: fixture.logId,
       accountId: owner,
       publicKey: member.identity.publicKey,
       wrapKey: member.wrapKey,
@@ -220,14 +204,14 @@ describe('browser device enrollment', () => {
       inviteId: null,
     });
     expect(signed.payload.email).toMatch(/^owner-.*@example\.com$/);
-    expect(signed.payload.expiresAt - signed.payload.issuedAt).toBe(3_600_000);
+    expect(signed.payload.expiresAtMs - signed.payload.issuedAt).toBe(600_000);
     expect(signed.payload.nonce).toMatch(/^[0-9a-f]{64}$/);
     for (const forged of [
       { ...signed.payload, accountId: 'someone-else' },
       { ...signed.payload, wrapKey: testWrapKey() },
-      { ...signed.payload, expiresAt: signed.payload.expiresAt + 1 },
+      { ...signed.payload, expiresAtMs: signed.payload.expiresAtMs + 1 },
     ]) {
-      expect(await verifyHostAttestationV2({ ...signed, payload: forged }, hostKey)).toBe(false);
+      expect(await verifyHostAttestationV2({ ...signed, payload: forged }, hostKey, expected)).toBe(false);
     }
     const admissions = await body(await page.ownerApi('POST', 'peers/enrollment', { action: 'admissions' }));
     expect(admissions.pending.map((r: unknown) => dec<SignedHostAttestationV2>(r).payload)
@@ -235,7 +219,7 @@ describe('browser device enrollment', () => {
       .map((item: any) => item.publicKey)).toEqual([member.identity.publicKey]);
   });
 
-  it('rejects unauthenticated, display, wrong-origin and challenge-mismatched enrollment; agents cannot enroll browser keys', async () => {
+  it('rejects unauthenticated, display, wrong-origin, stale and replayed enrollment proofs; agents cannot enroll browser keys', async () => {
     const handle = await create();
     const send: Send = (method, path, input) => req(`${handle.page_url}_tendril/${path}`, {
       method,
@@ -254,21 +238,28 @@ describe('browser device enrollment', () => {
     const member = await device();
     const endpoint = `${handle.page_url}_tendril/peers/enrollment`;
     const jsonHdr = { 'Content-Type': 'application/json' };
-    const challenge = { action: 'challenge', publicKey: member.identity.publicKey };
-    expect((await req(endpoint, { method: 'POST', anonymous: true, headers: { ...jsonHdr, Origin: new URL(handle.page_url).origin }, body: JSON.stringify(challenge) })).status).toBe(401);
-    expect((await req(endpoint, { method: 'POST', headers: { ...ownerHeaders(handle.page_url), ...jsonHdr, Origin: 'https://evil.example' }, body: JSON.stringify(challenge) })).status).toBe(403);
-    const display = await inDO(handle.id, async t => t.renderLink(await t.createLink('display', 'wall', null)));
-    const displayed = await req(`${display.url}_tendril/peers/enrollment`, { method: 'POST', anonymous: true, headers: { ...jsonHdr, Origin: new URL(display.url).origin }, body: JSON.stringify(challenge) });
-    expect(displayed.status).toBe(403);
-    expect((await api(handle, 'POST', 'peers/enrollment', challenge)).status).toBe(403);
-    expect(await failure(await enrollRaw(send, fixture.logId, member, undefined, value => value + 'x'))).toEqual({ status: 403, code: 'enrollment_challenge_invalid' });
-    const other = await device();
-    const otherChallenge = await body(await send('POST', 'peers/enrollment', { action: 'challenge', publicKey: other.identity.publicKey }));
-    const crossed = await signRecord(ENROLLMENT_REQUEST_DOMAIN, {
-      applicationId: fixture.logId, publicKey: member.identity.publicKey, wrapKey: member.wrapKey, challenge: otherChallenge.challenge,
+    const proof = await signRecord(ENROLLMENT_REQUEST_DOMAIN, {
+      applicationId: fixture.logId, publicKey: member.identity.publicKey, wrapKey: member.wrapKey,
+      issuedAt: Date.now(), nonce: bytesToHex(crypto.getRandomValues(new Uint8Array(16))),
     }, member.identity);
-    expect(await failure(await send('POST', 'peers/enrollment', { action: 'enroll', proof: rec(crossed) }))).toEqual({ status: 403, code: 'enrollment_challenge_invalid' });
-    expect((await enrollRaw(send, fixture.logId, member)).status).toBe(200);
+    const enrollBody = { action: 'enroll', proof: rec(proof) };
+    expect((await req(endpoint, { method: 'POST', anonymous: true, headers: { ...jsonHdr, Origin: new URL(handle.page_url).origin }, body: JSON.stringify(enrollBody) })).status).toBe(401);
+    expect((await req(endpoint, { method: 'POST', headers: { ...ownerHeaders(handle.page_url), ...jsonHdr, Origin: 'https://evil.example' }, body: JSON.stringify(enrollBody) })).status).toBe(403);
+    const display = await inDO(handle.id, async t => t.renderLink(await t.createLink('display', 'wall', null)));
+    const displayed = await req(`${display.url}_tendril/peers/enrollment`, { method: 'POST', anonymous: true, headers: { ...jsonHdr, Origin: new URL(display.url).origin }, body: JSON.stringify(enrollBody) });
+    expect(displayed.status).toBe(403);
+    expect((await api(handle, 'POST', 'peers/enrollment', enrollBody)).status).toBe(403);
+    // The two-step challenge form no longer exists.
+    expect(await failure(await send('POST', 'peers/enrollment', { action: 'challenge' }))).toEqual({ status: 400, code: 'enrollment_action_invalid' });
+    expect(await failure(await enrollRaw(send, fixture.logId, member, undefined, p => ({ ...p, issuedAt: Date.now() - 10 * 60_000 })))).toEqual({ status: 400, code: 'enrollment_proof_invalid' });
+    expect(await failure(await enrollRaw(send, fixture.logId, member, undefined, p => ({ ...p, applicationId: 'ab'.repeat(32) })))).toEqual({ status: 403, code: 'enrollment_application_mismatch' });
+    const legacy = await signRecord(ENROLLMENT_REQUEST_DOMAIN, {
+      applicationId: fixture.logId, publicKey: member.identity.publicKey, wrapKey: member.wrapKey, challenge: crypto.randomUUID(),
+    }, member.identity);
+    expect(await failure(await send('POST', 'peers/enrollment', { action: 'enroll', proof: rec(legacy) }))).toEqual({ status: 400, code: 'enrollment_proof_invalid' });
+    expect((await send('POST', 'peers/enrollment', enrollBody)).status).toBe(200);
+    // A captured proof cannot be replayed inside its validity window.
+    expect(await failure(await send('POST', 'peers/enrollment', enrollBody))).toEqual({ status: 403, code: 'enrollment_proof_replayed' });
   });
 });
 
@@ -299,7 +290,7 @@ describe('v2 genesis initialization', () => {
     // Different genesis is rejected with 409.
     expect(await failure(await init(await buildGenesis(root, { accounts, salt: crypto.getRandomValues(new Uint8Array(16)) })))).toEqual({ status: 409, code: 'application_initialized' });
     // The host has no authority identity.
-    expect(await inDO((await body(await page.api('GET', ''))).id, t => t.db.one("SELECT 1 FROM participant_records WHERE key='authority/identity'"))).toBeNull();
+    expect(await inDO((await body(await page.api('GET', ''))).id, t => t.db.all("SELECT name FROM sqlite_schema WHERE name LIKE '%authority%' OR name = 'participant_records'"))).toEqual([]);
   });
 
   it('lets only the agent whose registered key is a root administrator initialize, including before claim', async () => {
@@ -336,7 +327,7 @@ describe('agent attestation', () => {
     expect(await pending()).toEqual([expect.objectContaining({ subject: 'agent', accountId: owner, publicKey: creatorKeys.identity.publicKey, wrapKey: creatorKeys.wrapKey, label: '@maintainer', inviteId: null })]);
     const enrolled = await body(await send('POST', 'peers/enrollment', { action: 'enroll-agent' }));
     const signed = dec<SignedHostAttestationV2>(enrolled.attestation);
-    expect(await verifyHostAttestationV2(signed, hostKey)).toBe(true);
+    expect(await verifyHostAttestationV2(signed, hostKey, { logId: enrolled.selection.id, atMs: signed.payload.issuedAt })).toBe(true);
     expect(signed.payload).toMatchObject({ subject: 'agent', accountId: owner, pageId: handle.id, email: expect.stringMatching(/^owner-/) });
     const helperKeys = await device();
     const helper = await joinAccountAgent(handle, 'helper', '', { publicKey: base64urlKey(helperKeys.identity.publicKey), wrapKey: helperKeys.wrapKey });
@@ -370,12 +361,12 @@ describe('public-control sync, invites, and late-revocation host reconciliation'
       topic: '$admission',
       input: {
         action: 'setMember',
-        member: { publicKey: laptop.identity.publicKey, wrapKey: laptop.wrapKey, reader: true, writer: true, administrator: false, publisher: false, finalizer: false },
+        member: { publicKey: laptop.identity.publicKey, wrapKey: laptop.wrapKey, reader: true, writer: true, administrator: false, publisher: false },
         attestation: laptopAtt as any,
       },
     }]);
-    const synced = await body(await syncOps(page.ownerApi, [admitOp]));
-    expect(synced.addedOps).toBe(1);
+    const synced = await syncOps(page.ownerSync, [admitOp]);
+    expect(synced.accepted).toBe(1);
     const pendingAfter = (await body(await page.ownerApi('POST', 'peers/enrollment', { action: 'admissions' }))).pending;
     expect(pendingAfter.map((r: unknown) => dec<SignedHostAttestationV2>(r).payload.publicKey)).not.toContain(laptop.identity.publicKey);
 
@@ -408,7 +399,7 @@ describe('public-control sync, invites, and late-revocation host reconciliation'
         },
       },
     }]);
-    await body(await syncOps(page.ownerApi, [invOp]));
+    await syncOps(page.ownerSync, [invOp]);
 
     const guest = await page.participant();
     const other = await page.participant();
@@ -437,7 +428,6 @@ describe('public-control sync, invites, and late-revocation host reconciliation'
         writer: true,
         administrator: false,
         publisher: true,
-        finalizer: false,
       }],
     });
 
@@ -475,7 +465,7 @@ describe('public-control sync, invites, and late-revocation host reconciliation'
       topic: '$admission',
       input: { action: 'removeMember', publicKey: pub2.identity.publicKey },
     }], { authorTimestampMs: t0 + 200n });
-    await body(await syncOps(page.ownerApi, [revokeOp]));
+    await syncOps(page.ownerSync, [revokeOp]);
 
     // Blind host deterministically replays authored-time order -> pub2's release at t0+300 is now unauthorized ->
     // `reconcileHostEffects` immediately rolls served `current` back to Release 1!
@@ -487,27 +477,14 @@ describe('public-control sync, invites, and late-revocation host reconciliation'
     expect(head.version).toBe(1);
   });
 
-  it('admits only signed member control.sync participant requests and rejects non-control ops or unknown signers', async () => {
+  it('accepts public control ops over sync-v3 and refuses public application-topic ops on a private log', async () => {
     const page = await createTestPage();
     const { root, fixture } = await ownerRooted(page);
-    const syncReq = await signRecord(PARTICIPANT_REQUEST_DOMAIN, {
-      applicationId: fixture.logId,
-      requestId: 'sync-1',
-      action: 'control.sync',
-    }, root.identity);
-    const reply = dec(await body(await page.ownerApi('POST', 'peers/participant', rec(syncReq))));
-    expect(reply.applicationId).toBe(fixture.logId);
-    expect(reply.genesis).toEqual(authorityRecord(fixture.genesisBytes));
+    const read = await syncRequest(page.ownerSync, 'control');
+    expect(read.status).toBe(200);
+    expect(read.meta.logId).toBe(fixture.logId);
 
-    const outsider = await signRecord(PARTICIPANT_REQUEST_DOMAIN, {
-      applicationId: fixture.logId,
-      requestId: 'outsider',
-      action: 'control.sync',
-    }, await createSigningIdentity());
-    expect(await failure(await page.ownerApi('POST', 'peers/participant', rec(outsider)))).toEqual({ status: 403, code: 'participant_member_required' });
-    expect((await page.ownerApi('POST', 'peers/participant', { program: 'host-must-not-execute-this' })).status).toBe(400);
-
-    // Blind host refuses non-control application topic updates.
+    // Blind host refuses non-control application topic updates on a private log, by fact id.
     const appOp = await signOperationCore({
       version: 1,
       logId: fixture.logIdBytes,
@@ -518,10 +495,35 @@ describe('public-control sync, invites, and late-revocation host reconciliation'
       visibility: 'public',
       updates: [{ topic: 'notes', input: { text: 'must not enter blind host' } }],
     }, root.identity.privateKey);
-    expect(await failure(await page.ownerApi('POST', 'peers/enrollment', {
-      action: 'sync',
-      publicOps: [authorityRecord(encodeSignedOperation(appOp))],
-    }))).toEqual({ status: 400, code: 'control_topic_required' });
+    const refused = await syncRequest(page.ownerSync, 'control', [encodeSignedOperation(appOp)]);
+    expect(refused.status).toBe(200);
+    expect(refused.reply!.accepted).toBe(0);
+    expect(refused.rejected).toEqual([{ id: bytesToHex(operationIdDigest(appOp.coreBytes)), code: 'policy' }]);
+    // A body that is not sync-v3 CBOR is a structured 400, never executed.
+    expect((await page.ownerSync('control', new TextEncoder().encode('{"program":"host-must-not-execute-this"}'))).status).toBe(400);
+  });
+
+  it('keeps an open-scope release online while a later scope awaits its checkpoint', async () => {
+    const page = await createTestPage();
+    const { root, fixture } = await ownerRooted(page);
+    const timestamp = Date.now();
+    const publish = async (title: string, at: number) => {
+      const html = new TextEncoder().encode(`<!doctype html><title>${title}</title>`);
+      const hash = await sha256Hex(html);
+      const op = await signControlOp(fixture.logIdBytes, root.identity, [{
+        topic: '$publications', input: { action: 'publish', entry: 'index.html', files: [{ path: 'index.html', hash, size: html.length, type: 'text/html' }] },
+      }], { authorTimestampMs: BigInt(at) });
+      await body(await page.ownerApi('POST', 'peers/publication', { action: 'publish', op: op.record, assets: [{ hash, bytes: btoa(String.fromCharCode(...html)) }] }));
+      return op.opId;
+    };
+    const initial = await publish('Open scope', timestamp);
+    const scheduled = await signControlOp(fixture.logIdBytes, root.identity, [{
+      topic: '$admission', input: { action: 'schedulePolicy', effectiveAfterMs: timestamp + 2, policy: { kind: 'signed-frontier', signer: root.identity.publicKey } },
+    }], { authorTimestampMs: BigInt(timestamp + 1) });
+    await syncOps(page.ownerSync, [scheduled]);
+    await publish('Awaiting checkpoint', timestamp + 3);
+    const served = await body(await page.ownerApi('POST', 'peers/publication', { action: 'read' }));
+    expect(served.opId).toBe(initial);
   });
 
   it('verifies v2 admission checkpoints and waits for finalized releases when $admission history policy is active', async () => {
@@ -531,7 +533,6 @@ describe('public-control sync, invites, and late-revocation host reconciliation'
     const policy: JsonValue = { kind: 'signed-frontier', signer: root.identity.publicKey };
     const fixture = await buildGenesis(root, {
       accounts: meta.admissionAccounts,
-      finalizer: true,
       admissionSchedule: [{ effectiveAfterMs: -1, policy }],
     });
     await body(await page.ownerApi('POST', 'peers/enrollment', {
@@ -571,6 +572,7 @@ describe('public-control sync, invites, and late-revocation host reconciliation'
       closedThroughMs: pubTs + 10n,
       includedSetDigest: computeIncludedSetDigest([pubOp.opId]),
       historyDigest: snap.historyDigest,
+      seenOpsRoot: kernel.seenOpsRoot,
       stateRoot: snap.stateRoot,
       inclusions: [{ opId: pubOp.opId, authorTimestampMs: pubTs, author: root.identity.publicKey }],
     };
@@ -580,12 +582,14 @@ describe('public-control sync, invites, and late-revocation host reconciliation'
     // A checkpoint signed by an unauthorized key is rejected.
     const rogue = await createSigningIdentity();
     const rogueSig = await signAdmissionCheckpoint(checkpointPayload, rogue);
-    expect(await failure(await syncOps(page.ownerApi, [], [rec({ kind: 'checkpoint', payload: checkpointPayload, data: { signatures: [rogueSig] } })])))
-      .toEqual({ status: 403, code: 'checkpoint_unverified' });
+    const rogueSync = await syncOps(page.ownerSync, [], [rec({ kind: 'checkpoint', payload: checkpointPayload, data: { signatures: [rogueSig] } })]);
+    expect(rogueSync.accepted).toBe(0);
+    expect(rogueSync.refused).toBe('checkpoint_unverified');
+    expect(rogueSync.rejected).toEqual([expect.objectContaining({ code: 'auth' })]);
 
     // Valid checkpoint promotes the finalized release!
-    const synced = await body(await syncOps(page.ownerApi, [], [rec(checkpoint)]));
-    expect(synced.addedCheckpoints).toBe(1);
+    const synced = await syncOps(page.ownerSync, [], [rec(checkpoint)]);
+    expect(synced.accepted).toBe(1);
     const head = await body(await page.ownerApi('POST', 'peers/publication', { action: 'read' }));
     expect(head.opId).toBe(pubOp.opId);
     expect(head.finalized).toBe(true);
@@ -602,7 +606,6 @@ describe('public-control sync, invites, and late-revocation host reconciliation'
     await ownerRooted(page);
     for (const [path, input] of [
       ['peers/enrollment', { action: 'enroll', proof: { record: '00' } }],
-      ['peers/participant', { record: '00' }],
     ] as const) {
       const answer = await page.ownerApi('POST', path, input);
       expect(answer.status, `${path} ${JSON.stringify(input)}`).toBe(400);
@@ -642,16 +645,13 @@ describe('public-control sync, invites, and late-revocation host reconciliation'
       casNodes: msCreated.casNodes.map(n => ({ hash: n.hash, bytes: bytesToHex(n.bytes) })),
     }));
 
-    // Newcomer is NOT yet a reader -> participant sync rejected!
-    const makeParticipantSync = async (signer: Device, logId: string) => {
-      const signed = await signRecord(PARTICIPANT_REQUEST_DOMAIN, {
-        applicationId: logId,
-        requestId: crypto.randomUUID(),
-        action: 'control.sync',
-      }, signer.identity);
-      return msPage.ownerApi('POST', 'peers/participant', rec(signed));
-    };
-    expect(await failure(await makeParticipantSync(newcomer, msCreated.logId))).toEqual({ status: 403, code: 'participant_member_required' });
+    // The blind host's own roster decides who reads the mailbox.
+    const msId = (await body(await msPage.api('GET', ''))).id;
+    const hostReads = (key: string) => inDO(msId, async t => {
+      const { isReader, readControlState } = await import('../src/control-state');
+      return isReader((await readControlState(t))!, key);
+    });
+    expect(await hostReads(newcomer.identity.publicKey)).toBe(false);
 
     // Signer 1 proposes admitting newcomer (1/2 approvals — still not admitted)
     const logIdBytes = hexToBytes(msCreated.logId);
@@ -661,19 +661,19 @@ describe('public-control sync, invites, and late-revocation host reconciliation'
         action: 'propose',
         id: 'add-newcomer',
         kind: 'setMember',
-        member: { publicKey: newcomer.identity.publicKey, wrapKey: newcomer.wrapKey, reader: true, writer: true, administrator: false, publisher: false, finalizer: false },
+        member: { publicKey: newcomer.identity.publicKey, wrapKey: newcomer.wrapKey, reader: true, writer: true, administrator: false, publisher: false },
       },
     }], { authorTimestampMs: 1000n });
-    await body(await syncOps(msPage.ownerApi, [propOp]));
-    expect(await failure(await makeParticipantSync(newcomer, msCreated.logId))).toEqual({ status: 403, code: 'participant_member_required' });
+    await syncOps(msPage.ownerSync, [propOp]);
+    expect(await hostReads(newcomer.identity.publicKey)).toBe(false);
 
     // Signer 2 approves -> 2/2 quorum executes atomically; blind host recognizes newcomer via $admission.query()!
     const approveOp = await signControlOp(logIdBytes, s2.identity, [{
       topic: '$admission',
       input: { action: 'approve', id: 'add-newcomer' },
     }], { authorTimestampMs: 2000n });
-    await body(await syncOps(msPage.ownerApi, [approveOp]));
-    expect((await makeParticipantSync(newcomer, msCreated.logId)).status).toBe(200);
+    await syncOps(msPage.ownerSync, [approveOp]);
+    expect(await hostReads(newcomer.identity.publicKey)).toBe(true);
 
     // 2. Open-read / open-write chain (zero host attestation): stranger can sync immediately!
     const openPage = await createTestPage();
@@ -700,13 +700,6 @@ describe('public-control sync, invites, and late-revocation host reconciliation'
       genesis: authorityRecord(openCreated.genesisBytes),
       casNodes: openCreated.casNodes.map(n => ({ hash: n.hash, bytes: bytesToHex(n.bytes) })),
     }));
-    const strangerSync = await signRecord(PARTICIPANT_REQUEST_DOMAIN, {
-      applicationId: openCreated.logId,
-      requestId: crypto.randomUUID(),
-      action: 'control.sync',
-    }, newcomer.identity);
-    expect((await openPage.ownerApi('POST', 'peers/participant', rec(strangerSync))).status).toBe(200);
-
     // Unauthenticated visitor (zero OAuth cookie) can load the open-read page, read /_tendril/application,
     // and sync public control facts — while owner-only /_tendril/manage stays forbidden.
     const openUrl = new URL(openPage.pageUrl);
@@ -714,23 +707,34 @@ describe('public-control sync, invites, and late-revocation host reconciliation'
     expect(anonPageRes.status).toBe(200);
     const anonAppRes = await req(new URL('_tendril/application', openUrl).href, { anonymous: true });
     expect(anonAppRes.status).toBe(200);
-    const anonSyncRes = await req(new URL('_tendril/peers/participant', openUrl).href, {
+    const anonSync = await syncRequest((scope, payload) => req(new URL(`_tendril/sync/${scope}`, openUrl).href, {
       anonymous: true,
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Origin: openUrl.origin },
-      body: JSON.stringify(rec(strangerSync)),
-    });
-    expect(anonSyncRes.status).toBe(200);
+      headers: { 'Content-Type': 'application/vnd.chronolog.sync-v3+cbor', Origin: openUrl.origin },
+      body: payload,
+    }), 'control');
+    expect(anonSync.status).toBe(200);
     const anonManageRes = await req(new URL('_tendril/manage', openUrl).href, { anonymous: true });
     expect(anonManageRes.status).toBe(403);
   });
 
   it('signs blind-host finality checkpoints via peers/enrollment action=notary without ever decrypting private payloads', async () => {
     const page = await createTestPage();
-    const { root } = await ownerRooted(page, {
+    const { root, fixture } = await ownerRooted(page, {
       admissionSchedule: [{ effectiveAfterMs: 0, policy: { kind: 'signed-frontier', signer: hostKey } }],
     });
     const opId = '11'.repeat(32);
+    // A member may only declare inclusions for envelopes the host actually stores.
+    expect(await failure(await page.ownerApi('POST', 'peers/enrollment', {
+      action: 'notary',
+      extraInclusions: [{ opId, authorTimestampMs: 100, author: root.identity.publicKey }],
+    }))).toEqual({ status: 409, code: 'notary_inclusion_unknown' });
+    const { encodeEncryptedEnvelope } = await import('@chronolog/peer-session/kernel');
+    const stored = await syncRequest(page.ownerSync, 'mailbox', [encodeEncryptedEnvelope({
+      version: 1, logId: fixture.logIdBytes, opId: hexToBytes(opId), author: hexToBytes(root.identity.publicKey),
+      epoch: 0, nonce: new Uint8Array(24), ciphertext: new Uint8Array(32).fill(1),
+    })]);
+    expect(stored.reply!.accepted).toBe(1);
     const notarized = await body(await page.ownerApi('POST', 'peers/enrollment', {
       action: 'notary',
       extraInclusions: [{ opId, authorTimestampMs: 100, author: root.identity.publicKey }],
@@ -742,12 +746,27 @@ describe('public-control sync, invites, and late-revocation host reconciliation'
     expect(data.signatures?.[0]?.signer).toBe(hostKey);
     const payload = cp.payload as AdmissionCheckpointPayload;
     expect(payload.inclusions.some(inc => inc.opId === opId)).toBe(true);
+    expect(payload.seenOpsRoot).toMatch(/^[0-9a-f]{64}$/u);
+
+    const lateId = '22'.repeat(32);
+    const late = await syncRequest(page.ownerSync, 'mailbox', [encodeEncryptedEnvelope({
+      version: 1, logId: fixture.logIdBytes, opId: hexToBytes(lateId), author: hexToBytes(root.identity.publicKey),
+      epoch: 0, nonce: new Uint8Array(24), ciphertext: new Uint8Array(32).fill(2),
+    })]);
+    expect(late.reply!.accepted).toBe(1);
+    const { id } = await body(await page.api('GET', ''));
+    await advance(id, 1_000);
+    const next = await body(await page.ownerApi('POST', 'peers/enrollment', {
+      action: 'notary',
+      extraInclusions: [{ opId: lateId, authorTimestampMs: 101, author: root.identity.publicKey }],
+    }));
+    expect(dec<AdmissionEvidence>(next.checkpoint).payload).toMatchObject({ inclusions: payload.inclusions });
   });
 });
 
 describe('stored control operation decoding', () => {
   it('decodes verified rows without another signature check and rejects a row under a different identity', async () => {
-    const { storedKernelOp } = await import('../src/authority');
+    const { storedKernelOp } = await import('../src/control-state');
     const { verifySignedOperation } = await import('@chronolog/peer-session/kernel');
     const identity = await createSigningIdentity();
     const signed = await signOperationCore({

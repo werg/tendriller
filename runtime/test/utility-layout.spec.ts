@@ -737,27 +737,28 @@ test('failed voice send on ENDPOINT_CLOSED preserves transcript without overwrit
       backend: {
         status: { canAuthor: true, phase: 'ready', connectedPeers: 0 },
         onStatus() { return () => {}; },
-        async readView() {
-          return {
-            async readEvents() { return { events: w.storedEvents, hasMore: false, cursor: 'c1' }; },
-            async release() {},
-          };
+        describe: () => ({ commands: ['agentMessage'], queries: ['agentFeed'] }),
+        async query(name: string) {
+          if (name !== 'agentFeed') throw new Error('unexpected query');
+          return { value: { messages: w.storedEvents, activity: [], receipts: {} } };
+        },
+        operations: {
+          get: () => null,
+          async retry(id: string) {
+            if (!w.storedEvents.some((m: any) => m.operationId === id)) throw Object.assign(new Error('OPERATION_UNKNOWN'), { code: 'OPERATION_UNKNOWN' });
+            return { id, operationId: id, stored: true };
+          },
+          async *subscribe() {},
         },
         async *changes() { /* idle */ },
-        async submit(req: any) {
-          w.submitted.push(req);
+        async command(name: string, payload: any, opts: any) {
+          w.submitted.push({ name, payload, operationId: opts?.operationId });
           if (w.failNextSubmit) {
             w.failNextSubmit = false;
             throw Object.assign(new Error('ENDPOINT_CLOSED'), { code: 'ENDPOINT_CLOSED' });
           }
-          w.storedEvents.push({
-            id: 'ev1',
-            operationId: req.operationId,
-            author: '00'.repeat(32),
-            authorTimestampMs: String(Date.now()),
-            topic: 'agent/message',
-            payload: req.updates?.[0]?.input ?? req.program.steps[0].payload,
-          });
+          w.storedEvents.push({ author: '00'.repeat(32), operationId: opts.operationId, atMs: Date.now(), channel: 'chat', to: payload.to, text: payload.text });
+          return { id: opts.operationId, operationId: opts.operationId, stored: true };
         },
       },
     };

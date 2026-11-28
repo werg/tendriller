@@ -28,6 +28,10 @@
         "wrapKey": {
           "type": "string",
           "pattern": "^[0-9a-f]{64}$"
+        },
+        "pqWrapKey": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{2432}$"
         }
       },
       "required": [
@@ -63,6 +67,10 @@
         "wrapKey": {
           "type": "string",
           "pattern": "^[0-9a-f]{64}$"
+        },
+        "pqWrapKey": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{2432}$"
         }
       },
       "required": [

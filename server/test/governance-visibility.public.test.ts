@@ -14,8 +14,8 @@ describe('Zero-OAuth public visibility and security UX', () => {
 
     // Simulate synced openMembers (read-only) control state on the blind host
     await inDO(h.id, async t => {
-      t.db.set('v2_open_readers', true);
-      t.db.set('v2_open_writers', false);
+      t.db.set('open_readers', true);
+      t.db.set('open_writers', false);
     });
 
     // Anonymous visitor can read _tendril/info without OAuth
@@ -38,7 +38,7 @@ describe('Zero-OAuth public visibility and security UX', () => {
 
     // Flip to open_writers: true and verify strong security warning appears
     await inDO(h.id, async t => {
-      t.db.set('v2_open_writers', true);
+      t.db.set('open_writers', true);
     });
     const rwManageHtml = await (await req(h.page_url + '_tendril/manage')).text();
     expect(rwManageHtml).toContain('Public · Open contributions');

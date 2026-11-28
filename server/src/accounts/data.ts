@@ -1,5 +1,7 @@
 import type { Env } from "../env";
 import { serviceSession } from "./auth";
+import { sessionCookieHeader } from "./local-auth";
+import { cleanupPageCustomDomain } from "../custom-domains";
 import { errorResponse, readBody } from "../http";
 import { publicBase } from "../urls";
 
@@ -18,7 +20,8 @@ function accountRequest(account: string, path: string, method = "GET"): Request 
 }
 
 export async function accountData(req: Request, env: Env, url: URL): Promise<Response> {
-  const session = await serviceSession(req, env);
+  const isDelete = url.pathname === "/dashboard/delete" && req.method === "POST";
+  const session = await serviceSession(req, env, false, isDelete);
   if (!session) return errorResponse(401, "unauthorized", "Sign in first");
   const account = session.accountId;
   if (url.pathname === "/dashboard/export" && req.method === "GET") {
@@ -67,12 +70,13 @@ export async function accountData(req: Request, env: Env, url: URL): Promise<Res
       .bind(Date.now(), account).run();
     const rows = await env.ACCOUNTS.prepare("SELECT id FROM tendrils WHERE owner_account = ?").bind(account).all<{ id: string }>();
     const results = await Promise.allSettled(rows.results.map(async row => {
+      await cleanupPageCustomDomain(env, row.id).catch(() => {});
       const response = await stub(env, row.id).fetch(accountRequest(account, "delete", "POST"));
       if (!response.ok) throw new Error(`Deletion failed for ${row.id}`);
     }));
     if (results.some(result => result.status === "rejected")) return errorResponse(503, "retry", "Some tendrils could not be deleted. Retry account deletion.");
     await env.ACCOUNTS.prepare("DELETE FROM accounts WHERE id = ?").bind(account).run();
-    return new Response(null, { status: 303, headers: { Location: "/", "Set-Cookie": "__Host-tendriller=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0" } });
+    return new Response(null, { status: 303, headers: { Location: "/", "Set-Cookie": sessionCookieHeader("", 0, env) } });
   }
   return errorResponse(404, "not_found");
 }

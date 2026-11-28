@@ -232,7 +232,7 @@
           "icon": "shield",
           "title": "End-to-end encrypted",
           "body": "All private application data is encrypted end-to-end with keys that stay on your devices. Tendriller has zero insight into your content — even when holding encrypted updates for offline devices.",
-          "note": "**Optional hosted MCP:** unwraps keys strictly in RAM during a request, never stores them, and displays a clear badge on your page whenever active."
+          "note": "**Exception**: The hosted MCP server encrypts for you but doesn't store the key. **Mostly not needed.**"
         },
         {
           "icon": "lock",

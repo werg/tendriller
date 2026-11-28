@@ -37,7 +37,16 @@ export interface PeerRendezvous {
   send(message: PeerRendezvousMessage): Promise<void>;
   close(): void;
 }
+/** Where a session reconciles facts with the host (Chronolog sync-v3, `connectHttpSync`). */
+export interface PeerSyncEndpoint {
+  /** Base URL of `/sync/control` and `/sync/mailbox`. */
+  readonly baseUrl: string;
+  /** Authenticated transport (agents); browsers use the same-origin global `fetch`. */
+  readonly fetch?: typeof fetch;
+}
+
 export interface PeersClient extends AuthorityClient {
+  readonly syncEndpoint: PeerSyncEndpoint;
   /** Immutable initial-page snapshot; reading it performs no host request. Null for clients without an injected snapshot. */
   readonly initialBootstrap: PeerBootstrap | null;
   /** Explicitly fetch current host configuration. Ordinary peer connection/recovery uses initialBootstrap. */
@@ -68,6 +77,8 @@ export declare function createPeersClient(options: {
   readonly applicationId?: string;
   readonly initialBootstrap?: PeerBootstrap;
   readonly request: (path: string, options?: { method?: 'PUT' | 'DELETE' | 'POST'; body?: unknown; signal?: AbortSignal }) => Promise<unknown>;
+  /** Authenticated fetch for byte requests under `base` (sync-v3, snapshots); default: the global `fetch`. */
+  readonly fetch?: typeof fetch;
   readonly protocols?: readonly string[];
   readonly socket?: (url: string, protocols: readonly string[]) => PeerSocket;
 }): PeersClient;

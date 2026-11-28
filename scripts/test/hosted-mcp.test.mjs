@@ -14,6 +14,7 @@ import { createApplicationOwner } from '@chronolog/peer-session/worker';
 import { connectApplicationOwner } from '@chronolog/peer-session/browser';
 import { composeOwnerExtensions, createAdmission, openPageGenesis } from '../../session/admission.mjs';
 import { createAdmissionHost } from './helpers/admission-host.mjs';
+import { memorySyncEndpoint } from './helpers/sync-endpoint.mjs';
 import {
   connectHostedMcpGrant,
   enableHostedMcp,
@@ -77,6 +78,7 @@ async function openFixture(t) {
     identity: device.identity,
     wrapKey,
     peers,
+    applicationId: host.state.applicationId,
     imports: { 'app/notes': NOTES_REDUCER },
     topics: { notes: { module: 'app/notes', initialState: { notes: [] } } },
   });
@@ -123,10 +125,7 @@ test('connectHostedMcpGrant adds a revocable identity through the owner and X255
       postedConnect = JSON.parse(init.body);
       return new Response(JSON.stringify({ connected: true, grant_id: postedConnect.grantId }), { status: 201 });
     }
-    if (String(url).endsWith('_tendril/mcp/sync')) {
-      syncCalls++;
-      return new Response(JSON.stringify({ stored: 0, envelopes: [] }), { status: 200 });
-    }
+    if (String(url).includes('_tendril/sync/')) syncCalls++;
     throw Error('Unexpected URL: ' + url);
   };
 
@@ -147,7 +146,8 @@ test('connectHostedMcpGrant adds a revocable identity through the owner and X255
   assert.equal(postedConnect.handle, 'chatgpt');
   assert.match(postedConnect.publicKey, /^[a-f0-9]{64}$/u);
   assert.equal(refreshed, 1);
-  assert.equal(syncCalls, 1);
+  // The page holds no owned session; the Worker's sync-v3 link carries the new membership.
+  assert.equal(syncCalls, 0);
 
   // Decrypt using the OAuth grant's X25519 private key and verify exact AAD + epoch key match
   const sealedEnvelope = JSON.parse(new TextDecoder().decode(unbase64url(postedConnect.wrappedKeysBase64)));
@@ -181,30 +181,17 @@ test('syncHostedMcpEnvelopes and enableHostedMcp exchange blind encrypted envelo
   const op1 = await f.session.command('putNote', { text: 'From browser' }, { operationId: 'op-browser-1' });
   await op1.materialized({ signal: AbortSignal.timeout(5000) });
 
-  // Simulate DO mcp_store retaining blind encrypted v2 envelopes keyed by encryptedEnvelopeDigest
-  const doStore = new Map();
-  const fetchImpl = async (url, init = {}) => {
-    if (String(url).endsWith('_tendril/mcp/sync')) {
-      const body = JSON.parse(init.body);
-      for (const b64 of body.envelopes) {
-        const raw = unbase64url(b64);
-        const digest = bytesToHex(encryptedEnvelopeDigest(raw));
-        doStore.set(digest, b64);
-      }
-      const known = new Set(body.knownIds);
-      const missing = [...doStore.entries()].filter(([id]) => !known.has(id)).map(([digest, envelopeBase64]) => ({ digest, envelopeBase64 }));
-      return new Response(JSON.stringify({ stored: body.envelopes.length, envelopes: missing }), { status: 200 });
-    }
-    throw Error('Unexpected URL: ' + url);
-  };
+  // The host's sync-v3 store: blind encrypted envelopes keyed by encryptedEnvelopeDigest.
+  const host = memorySyncEndpoint({ baseUrl: 'https://page.example/p/_tendril' });
+  const doStore = host.scopes.mailbox;
+  const fetchImpl = host.endpoint.fetch;
 
   // Push browser envelope to DO store
   const push = await syncHostedMcpEnvelopes({ base: 'https://page.example/p/', session: f.session, fetchImpl });
   assert.equal(push.supported, true);
-  assert.equal(push.uploaded, 1);
   assert.equal(push.merged, 0);
   assert.equal(doStore.size, 1);
-  assert.equal([...doStore.values()].join('').includes('From browser'), false, 'DO store holds ciphertext only');
+  assert.equal([...doStore.values()].some(raw => new TextDecoder().decode(raw).includes('From browser')), false, 'the host holds ciphertext only');
 
   // Second device/session (simulating hosted MCP) writes an op and pushes to DO store
   const peerDevice = await openApplicationDevice({ store: new MemoryStore(), create: true });

@@ -25,13 +25,12 @@ of the first page query and can replay authenticated peer operations. Passive
 imports and adapter installation do not establish database readiness. The
 page-side `@chronolog/peer-session/browser` entry is the Worker facade; the Worker
 imports its owner from `@chronolog/peer-session/worker`. Neither peer connectivity
-nor finalizer availability gates ordinary local Save after initialization.
+nor history-admission signer availability gates ordinary local Save after initialization.
 See [the data lifecycle](APPLICATION_BACKENDS.md#owned-local-storage-and-materialization).
 
 An owning Worker can explicitly call `probeBrowserCapabilities()` to check
-new-device events eligibility without opening a signer or data store. The
-page runtime does not probe at startup and does not interpret SQL's separate
-OPFS SAH-pool prerequisite as event storage support. The browser may evict
+new-device crypto and durable storage eligibility without opening a signer or
+data store. SQLite-CAS shares the same record store as event reducers. The browser may evict
 site storage or suspend a Worker; a successful probe is not a durability or
 Safari device-qualification guarantee.
 
@@ -45,11 +44,13 @@ Safari device-qualification guarantee.
 | `host.request(path,options)` | Explicit relative host lifecycle request with the page account session |
 | `identity` | Page/version/publication identity, base, management URL, plus optional `role` (`owner` \| `guest` \| `display`) and invite `defaultView` |
 | `ready()` | Authored UI readiness |
+| `perf()` | Local boot timeline: `{ timeOrigin, navigation, marks, spans, entries }` in ms since navigation start, covering the runtime, the browser owner, every session-Worker phase and admission/participation steps (`tendril:*` Performance marks, also shown in DevTools). No network work |
+| `qrSvg(text, { quiet?, label?, sizePx? })` | Render a QR code as an inline SVG string locally, for device-linking flows (show the link as text beside it as the fallback) |
 | `on(...)` | Local readiness, capability and sensor observations |
 | `capabilities(filter?)` | Inspect selected browser APIs and permissions in parallel without requesting access |
 | `sensors` | Observe tracked use and cancel active or pending acquisitions |
 | `assetUrl(path)` | Resolve an explicit dependency in the pinned runtime |
-| `loadVoice()` | Lazily import the typed runtime voice & streaming ASR module (`dictate`, `bindDictation`, `transcribeAudio`, `createVoice`, `createStreamTranscriber`, `mountVoiceControls`, `mountAgentChat`, `decodeAudioToPcm16k`) sharing one per-tab Cactus Whistle v4 streaming WASM worker + origin-scoped `tendril-models-v1` cache |
+| `loadVoice()` | Lazily import the typed runtime voice and streaming ASR module (`dictate`, `bindDictation`, `transcribeAudio`, `createVoice`, `createStreamTranscriber`, `mountVoiceControls`, `mountAgentChat`, `decodeAudioToPcm16k`) sharing one per-tab Cactus Whistle v4 streaming WASM worker + origin-scoped `tendril-models-v1` cache |
 | `installation` | Observe browser installation state and explicitly request an available native prompt |
 | `notifications.status()`, `enable()`, `disable()`, `setBadge(count?)` | Explicit opt-in Web Push subscription and supported app badging; see [notification gates](#web-push-notifications) |
 | `documentUrl(reference)` | Build a document or fragment URL in this page’s current live or explicitly pinned context; performs no navigation |

@@ -20,8 +20,7 @@ export interface ServerlessSessionInspection {
   readonly materialized: {
     readonly outcome: 'accepted' | 'rejected';
     readonly rejectionCode: string | null;
-    readonly failingStatementIndex: number | null;
-    readonly revision: {readonly digest: string; readonly view: 'local' | 'final'; readonly executionManifestDigest: string; readonly policyDigest: string};
+    readonly revision: {readonly digest: string; readonly view: 'local' | 'final'; readonly stateRoot: string; readonly historyDigest: string; readonly orderLength: number};
   } | null;
   readonly retained: readonly {readonly payload: {readonly peer: string; readonly storageId: string}}[];
   readonly finalized: boolean;
@@ -29,7 +28,7 @@ export interface ServerlessSessionInspection {
 }
 /** The session's ApplicationOperation handle. It is never serialized by the adapter. */
 export interface ServerlessOperationHandle {
-  inspect(): ServerlessSessionInspection;
+  inspect(): ServerlessSessionInspection | Promise<ServerlessSessionInspection>;
   materialized(options?: {readonly signal?: AbortSignal; readonly timeoutMs?: number}): Promise<unknown>;
   retained(options?: {readonly signal?: AbortSignal; readonly timeoutMs?: number}): Promise<unknown>;
   finalized(options?: {readonly signal?: AbortSignal; readonly timeoutMs?: number}): Promise<unknown>;
@@ -46,8 +45,7 @@ export interface ServerlessOperationFacts {
   readonly materialized: {
     readonly outcome: string | null;
     readonly rejectionCode: string | null;
-    readonly failingStatementIndex: number | null;
-    readonly revision: {readonly digest: string | null; readonly view: string | null; readonly executionManifestDigest: string | null; readonly policyDigest: string | null} | null;
+    readonly revision: {readonly digest: string | null; readonly view: string | null; readonly stateRoot: string | null; readonly historyDigest: string | null; readonly orderLength: number | null} | null;
   } | null;
   readonly retained: readonly {readonly peer: string | null; readonly storageId: string | null}[];
   readonly finalized: boolean;
@@ -69,12 +67,16 @@ export interface ServerlessOwnedSession {
     /** Resolves when the signed intent is durable in the owned store. */
     command(name: string, input: unknown, options: {readonly operationId: string}): Promise<ServerlessOperationHandle>;
     readonly operations: {get(operationId: string): ServerlessOperationHandle | null | Promise<ServerlessOperationHandle | null>};
-    /** Optional; `finalityPolicy.kind === 'none'` makes finalized waits unsupported before submission. */
-    readonly authority?: {readonly descriptor: {readonly finalityPolicy: {readonly kind: string}}};
+    /** An open-only schedule without a pinned frontier does not support finalized waits. */
+    readonly admission?: {status(): ServerlessAdmissionStatus | Promise<ServerlessAdmissionStatus>};
     close?(): Promise<void> | void;
   };
   flush?(): Promise<void> | void;
   close?(): Promise<void> | void;
+}
+interface ServerlessAdmissionStatus {
+  readonly schedule: readonly {readonly policy: {readonly kind: string}}[];
+  readonly pinnedFrontier: object | null;
 }
 export interface ServerlessHostAdapterOptions {
   readonly applicationId: string;

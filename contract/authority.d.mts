@@ -1,10 +1,8 @@
-export declare const AUTHORITY_PARTICIPANT_LIMITS: Readonly<{ pending: 4; perPrincipal: 2; recordBytes: number; requestBytes: number }>;
 export interface AuthorityRecord { readonly record: string }
 export interface PublicCasNodePayload { readonly hash: string; readonly bytes: string }
 
 export interface HostAppConfig {
   readonly executionProfile?: string;
-  readonly requestedFinality?: AuthorityRecord | { readonly kind: 'browser-signed-frontier' };
   readonly publisherKeys?: readonly string[];
   /** Explicit API/tool declarations; not database schema or grants. */
   readonly tools?: Readonly<Record<string, unknown>>;
@@ -20,7 +18,7 @@ export interface HostApplication {
   readonly historyDigest: string | null;
   readonly currentEpoch: number;
   readonly closedThroughMs: string | null;
-  /** The host's Ed25519 attestation public key (hex) pinned in `$permissions.admission.hostKey`. */
+  /** The host's Ed25519 attestation public key (hex) pinned in `$admission.admission.hostKey`. */
   readonly hostAttestationKey: string | null;
   readonly admissionAccounts: readonly string[];
   /** Seeded v1 file manifest on browser-first pages prior to the first signed `$publications` op. */
@@ -29,56 +27,25 @@ export interface HostApplication {
     readonly entry: string;
     readonly files: readonly { readonly path: string; readonly hash: string; readonly size: number; readonly type: string }[];
   } | null;
-}
-
-export interface HostControlSyncInput {
-  readonly publicOps?: readonly AuthorityRecord[];
-  readonly casNodes?: readonly PublicCasNodePayload[];
-  readonly checkpoints?: readonly AuthorityRecord[];
-  readonly knownOpIds?: readonly string[];
-  readonly knownCasHashes?: readonly string[];
-}
-
-export interface HostControlSyncResponse extends HostApplication {
-  readonly genesis: AuthorityRecord;
-  readonly publicOps: readonly AuthorityRecord[];
-  readonly casNodes: readonly PublicCasNodePayload[];
-  readonly checkpoints: readonly AuthorityRecord[];
-  readonly addedOps: number;
-  readonly addedCasNodes: number;
-  readonly addedCheckpoints: number;
+  /** With `application({ bootstrap: true })` after genesis: every stored control record, for a one-request start. */
+  readonly control?: {
+    readonly publicOps: readonly AuthorityRecord[];
+    readonly casNodes: readonly PublicCasNodePayload[];
+    readonly checkpoints: readonly AuthorityRecord[];
+    /** Host control revision these records were read at. */
+    readonly revision: string;
+  };
 }
 
 export interface HostEnrollment extends HostApplication { readonly attestation: AuthorityRecord }
 export interface InviteRedemption { readonly inviteId: string; readonly secret: string }
 export interface HostAdmissions {
-  /** Fresh signed host attestations (`signHostAttestationV2`) for keys not yet in `$permissions.members`. */
+  /** Fresh signed host attestations (`signHostAttestationV2`) for keys not yet `$admission` members. */
   readonly pending: readonly AuthorityRecord[];
+  /** Host admissions revision this reply was read at. */
+  readonly revision: string;
 }
-export interface EnrollmentChallenge { readonly applicationId: string; readonly publicKey: string; readonly challenge: string; readonly expiresAt: number }
 export interface AuthorityRequestOptions { readonly signal?: AbortSignal }
-
-export interface HostMailboxCasNode { readonly hash: string; readonly partition: 'public' | 'private'; readonly bytes: string }
-
-export interface HostMailboxSyncInput {
-  readonly encryptedEnvelopes?: readonly AuthorityRecord[];
-  readonly publicOps?: readonly AuthorityRecord[];
-  readonly casNodes?: readonly HostMailboxCasNode[];
-  readonly knownEnvelopeDigests?: readonly string[];
-  readonly knownOpIds?: readonly string[];
-  readonly knownCasHashes?: readonly string[];
-}
-
-export interface HostMailboxSyncResponse {
-  readonly logId: string;
-  readonly privateLog: boolean;
-  readonly encryptedEnvelopes: readonly AuthorityRecord[];
-  readonly publicOps: readonly AuthorityRecord[];
-  readonly casNodes: readonly HostMailboxCasNode[];
-  readonly addedEnvelopes: number;
-  readonly addedOps: number;
-  readonly addedCasNodes: number;
-}
 
 export interface HostJoinRequestEntry {
   readonly publicKey: string;
@@ -104,22 +71,18 @@ export interface HostNotaryCheckpointResponse {
 export interface AuthorityClient {
   application(options?: AuthorityRequestOptions): Promise<HostApplication>;
   prepare(configuration: HostAppConfig): Promise<HostApplication>;
-  challenge(publicKey: string): Promise<EnrollmentChallenge>;
   enroll(proof: AuthorityRecord, invite?: InviteRedemption): Promise<HostEnrollment>;
   enrollAgent(): Promise<HostEnrollment>;
   initialize(input: { readonly genesis: AuthorityRecord; readonly casNodes?: readonly PublicCasNodePayload[]; readonly publicOps?: readonly AuthorityRecord[] }): Promise<HostApplication>;
-  syncControl(input?: HostControlSyncInput, options?: AuthorityRequestOptions): Promise<HostControlSyncResponse>;
-  syncMailbox?(input?: HostMailboxSyncInput, options?: AuthorityRequestOptions): Promise<HostMailboxSyncResponse>;
   submitJoinRequest?(request: AuthorityRecord, options?: AuthorityRequestOptions): Promise<{ readonly accepted: boolean; readonly count: number }>;
   joinRequests?(options?: AuthorityRequestOptions): Promise<{ readonly requests: readonly HostJoinRequestEntry[] }>;
   admissions(options?: AuthorityRequestOptions): Promise<HostAdmissions>;
   publication(id?: string): Promise<{ readonly opId: string; readonly revision: number; readonly version: number; readonly release: unknown; readonly finalized: boolean } | null>;
   publish(op: AuthorityRecord, assets: readonly { readonly hash: string; readonly bytes: string }[]): Promise<unknown>;
-  groups?(options?: AuthorityRequestOptions): Promise<{ readonly policy: unknown; readonly group_attestations: readonly unknown[]; readonly departures: readonly unknown[] }>;
-  setGroupPolicy?(policy: unknown, options?: AuthorityRequestOptions): Promise<{ readonly policy: unknown }>;
+  /** On-log `$admission` group rules as the host mirrors them, plus companion attestations and pending departures. */
+  groups?(options?: AuthorityRequestOptions): Promise<{ readonly rules: readonly unknown[]; readonly group_attestations: readonly unknown[]; readonly departures: readonly unknown[] }>;
   ackDeparture?(publicKey: string, options?: AuthorityRequestOptions): Promise<{ readonly cleared: boolean }>;
   notarizeFrontier?(input?: { readonly extraInclusions?: readonly HostNotaryInclusionInput[] }, options?: AuthorityRequestOptions): Promise<HostNotaryCheckpointResponse>;
-  participant(record: AuthorityRecord): Promise<AuthorityRecord>;
 }
 
 export declare function authorityRecord(bytes: Uint8Array): AuthorityRecord;

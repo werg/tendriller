@@ -112,10 +112,10 @@ test('PageBlueprint exports reducers + SQL DDL/RLS with ZERO private rows/keys a
     });
     assert.equal((await ins.materialized()).outcome, 'accepted');
 
-    // Test CLI `finality schedule` transitioning none -> signed-frontier
+    // Test CLI `admission schedule` transitioning open -> signed-frontier
     const sched = await runSessionCommand(
       { session: remixedSession },
-      'finality',
+      'admission',
       ['schedule'],
       {
         kind: 'signed-frontier',

@@ -9,6 +9,8 @@ CREATE TABLE agents (
   public_key TEXT NOT NULL,
   -- X25519 key-wrap public key (64 lowercase hex) that page members seal epoch keys to.
   wrap_key TEXT NOT NULL CHECK (length(wrap_key) = 64),
+  -- Optional hybrid post-quantum X-Wing key-wrap public key (2432 lowercase hex), one per agent across all pages.
+  pq_wrap_key TEXT CHECK (pq_wrap_key IS NULL OR length(pq_wrap_key) = 2432),
   created_at INTEGER NOT NULL,
   claimed_at INTEGER,
   revoked_at INTEGER,

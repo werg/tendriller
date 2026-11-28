@@ -9,7 +9,7 @@ const TASK_BUDGET = { json: 384 * 1024, bytes: 512 * 1024, nodes: 28_000 };
 const EVIDENCE_BUDGET = { json: 128 * 1024, bytes: 192 * 1024, nodes: 14_000 };
 const encoder = new TextEncoder();
 const recordsSql = `SELECT j.id,j.sequence,j.type,j.task_id,j.slot_id,j.author,j.body,
-  j.proposal_id,j.operation_id
+  j.op_id,j.operation_id
   FROM collab_journal j`;
 
 function queryCollab(view, sql, params) {
@@ -40,12 +40,12 @@ function source(encoded, author) {
     deviceId: author, evidence: 'signer-asserted', contextEvidence: 'caller-asserted' };
 }
 function verified(row, view) {
-  const [id, sequence, type, taskId, slotId, author, body, proposalId, operationId] = row;
+  const [id, sequence, type, taskId, slotId, author, body, opId, operationId] = row;
   if (typeof operationId !== 'string' || !operationId ||
-      !/^[0-9a-f]{64}$/u.test(proposalId) || !/^[0-9a-f]{64}$/u.test(view.applicationId))
+      !/^[0-9a-f]{64}$/u.test(opId) || !/^[0-9a-f]{64}$/u.test(view.applicationId))
     throw new CollaborationError('PROVENANCE_UNAVAILABLE', 'The selected domain record does not match authenticated proposal/actor evidence');
   return { id, sequence: integer(sequence), type, taskId, slotId, author, body: JSON.parse(body),
-    operation: Object.freeze({ applicationId: view.applicationId, author, operationId, proposalId }) };
+    operation: Object.freeze({ applicationId: view.applicationId, author, operationId, opId }) };
 }
 async function count(view, where, parameters) {
   const result = await queryCollab(view, `SELECT COUNT(*) FROM collab_journal j WHERE ${where}`, parameters);
@@ -70,7 +70,7 @@ async function selected(view, where, parameters, maximum) {
 function resultRecord(record, includeContent = true) {
   const body = record.body;
   return { taskId: record.taskId, slotId: record.slotId, resultId: body.resultId, claimEpoch: body.claimEpoch,
-    taskVersion: body.taskVersion, claimProposalId: body.claimProposalId, runId: body.runId, endpointIncarnation: body.endpointIncarnation,
+    taskVersion: body.taskVersion, claimOpId: body.claimOpId, runId: body.runId, endpointIncarnation: body.endpointIncarnation,
     outcome: body.outcome, disposition: body.disposition, ...(includeContent ? { content: JSON.parse(body.content) } : {}),
     author: record.author, operationRecord: record.id, operation: record.operation };
 }
@@ -162,7 +162,7 @@ async function currentTask(view, request) {
     const acknowledgement = acknowledgements.find(record => record.slotId === slot.slotId && record.body.claimEpoch === claim.body.epoch);
     claims.push({ taskId, slotId: slot.slotId, claimEpoch: claim.body.epoch, taskVersion: 1,
       claimant: claim.type === 'handoff' ? claim.body.assignee : claim.author, runId: claim.type === 'handoff' ? null : claim.body.runId,
-      endpointIncarnation: claim.type === 'handoff' ? null : claim.body.endpointIncarnation, claimProposalId: claim.operation.proposalId,
+      endpointIncarnation: claim.type === 'handoff' ? null : claim.body.endpointIncarnation, claimOpId: claim.operation.opId,
       revision, finality: revision.view === 'final' ? 'finalized' : 'pending', operation: claim.operation,
       acknowledgement: acknowledgement?.operation ?? null,
       status: completed ? 'completed' : cancel ? acknowledgement || claim.type === 'handoff' ? 'cancelled' : 'cancelRequested' :

@@ -715,7 +715,7 @@ function broadcastNoticeText(payload, selected) {
     `Workspace: ${JSON.stringify(selected.cwd)}`,
     `Broadcast reference: ${JSON.stringify(ref)}`,
     'Inspect the full signed notice with `tendril broadcasts` (or `tendril status`), decide what action is required, and handle it.',
-    `Do NOT treat delivery of this notice as completion: acknowledge with \`tendril broadcasts ack ${payload.id}\` only after you have actually reviewed/handled it.`,
+    `Do NOT treat delivery of this notice as completion: acknowledge with \`tendril broadcasts --ack ${payload.id}\` only after you have actually reviewed/handled it.`,
     'The Antigravity bridge has not acknowledged or acted on this broadcast.',
   ].join('\n');
 }

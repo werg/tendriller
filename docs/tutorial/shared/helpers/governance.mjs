@@ -1,7 +1,7 @@
 // Governance & security-posture helper for Chronolog pages.
 // Surfaces clear, honest UX whenever a page deviates from the default private
-// OAuth + E2EE model (e.g. zero-OAuth openMembers public read/write, multisigMembers,
-// or custom $permissions ES Module reducers).
+// OAuth + E2EE model (e.g. zero-OAuth openAdmission public read/write, multisigAdmission,
+// or custom $admission ES Module reducers).
 
 const BANNER_STYLE = `.tg-banner{display:flex;gap:.75rem;align-items:flex-start;justify-content:space-between;flex-wrap:wrap;padding:.75rem 1rem;margin:.75rem 0;border-radius:10px;border:1px solid #d2dce6;background:#f4f8fc;color:#142230;font-size:.88rem;line-height:1.45}
 .tg-banner[data-tone=warn]{border-color:#e5c387;background:#fff8eb;color:#3d2807}
@@ -12,12 +12,14 @@ const BANNER_STYLE = `.tg-banner{display:flex;gap:.75rem;align-items:flex-start;
 @media(prefers-color-scheme:dark){.tg-banner{border-color:#293948;background:#131e28;color:#e6eef5}.tg-banner[data-tone=warn]{border-color:#5c451d;background:#261d0d;color:#f7dfa9}.tg-banner-badge{background:rgba(255,255,255,.12)}}`;
 
 /**
- * Inspect the live Chronolog `$reducers` + `$permissions` topics and return a
+ * Inspect the live Chronolog `$reducers` + `$admission` topics and return a
  * plain, user-readable description of this page's cryptographic governance model.
+ * Works on both synchronous `ApplicationSession` and async `WorkerApplicationSession`.
  */
-export function describeGovernance(session, { hostedMcpCount = 0 } = {}) {
-  const permBinding = session?.topic?.('$reducers')?.topics?.$admission ?? null;
-  const perms = session?.permissions?.() ?? {};
+export async function describeGovernance(session, { hostedMcpCount = 0 } = {}) {
+  const reducers = (await session?.topic?.('$reducers')) ?? null;
+  const permBinding = reducers?.topics?.$admission ?? null;
+  const perms = (await session?.admission?.roster?.()) ?? {};
   const privateLog = session?.genesis?.privateLog !== false;
   const selfKey = session?.device?.identity?.publicKey ?? session?.identity?.publicKey ?? null;
 
@@ -25,9 +27,21 @@ export function describeGovernance(session, { hostedMcpCount = 0 } = {}) {
   const openRead = Boolean(perms.openReaders);
   const openWrite = Boolean(perms.openWriters);
   const blockedAuthors = Array.isArray(perms.blockedAuthors) ? perms.blockedAuthors : [];
-  const isAdmin = selfKey ? Boolean(session?.isAdministrator?.(selfKey)) : false;
-  const canWrite = selfKey ? Boolean(session?.isWriter?.(selfKey)) : openWrite;
-  const canRead = selfKey ? Boolean(session?.isReader?.(selfKey)) : openRead;
+  const isAdmin = selfKey
+    ? (typeof session?.isAdministrator === 'function'
+        ? Boolean(session.isAdministrator(selfKey))
+        : Boolean(perms.administrators?.includes?.(selfKey) || perms.members?.some?.(m => m.publicKey === selfKey && m.administrator)))
+    : false;
+  const canWrite = selfKey
+    ? (typeof session?.isWriter === 'function'
+        ? Boolean(session.isWriter(selfKey))
+        : Boolean(openWrite || perms.writers?.includes?.(selfKey) || perms.members?.some?.(m => m.publicKey === selfKey && m.writer)))
+    : openWrite;
+  const canRead = selfKey
+    ? (typeof session?.isReader === 'function'
+        ? Boolean(session.isReader(selfKey))
+        : Boolean(openRead || perms.readers?.includes?.(selfKey) || perms.members?.some?.(m => m.publicKey === selfKey && m.reader)))
+    : openRead;
   const hostedActive = Number(hostedMcpCount) > 0;
 
   if (mode === 'open') {
@@ -93,7 +107,7 @@ export function describeGovernance(session, { hostedMcpCount = 0 } = {}) {
       deviatesFromDefaultPrivacy: true,
       tone: 'info',
       badge: 'Custom governance',
-      title: `Custom $permissions reducer (${permBinding?.module ?? 'custom'})`,
+      title: `Custom admission reducer (${permBinding?.module ?? 'custom'})`,
       securityNote: privateLog
         ? 'Access rules are governed by a custom hash-pinned ES Module reducer on this encrypted log.'
         : 'Access rules are governed by a custom hash-pinned ES Module reducer on an unencrypted public log.',
@@ -166,11 +180,11 @@ export function mountGovernanceBanner({ root, session, runtime = globalThis.wind
     if (typeof getHostedMcpCount === 'function') return Number(getHostedMcpCount()) || 0;
     const list = runtime?.agents?.list?.() ?? runtime?.agents?.roster?.agents ?? [];
     if (!Array.isArray(list)) return 0;
-    return list.filter(a => a && (a.kind === 'hosted_mcp' || a.hosted === true || a.transport === 'hosted_mcp')).length;
+    return list.filter(a => a && (a.kind === 'hosted-mcp' || a.kind === 'hosted_mcp' || a.hosted === true || a.transport === 'hosted-mcp' || a.transport === 'hosted_mcp')).length;
   };
 
-  const update = () => {
-    const info = describeGovernance(session, { hostedMcpCount: countHosted() });
+  const update = async () => {
+    const info = await describeGovernance(session, { hostedMcpCount: countHosted() });
     const visible = showDefault || info.deviatesFromDefaultPrivacy;
     el.hidden = !visible;
     el.dataset.mode = info.mode;
@@ -181,8 +195,8 @@ export function mountGovernanceBanner({ root, session, runtime = globalThis.wind
     return info;
   };
 
-  update();
-  const off = typeof session.onChange === 'function' ? session.onChange(() => update()) : () => {};
+  void update();
+  const off = typeof session.onChange === 'function' ? session.onChange(() => { void update(); }) : () => {};
   const offAgents = typeof runtime?.agents?.onChange === 'function' ? runtime.agents.onChange(() => update()) : () => {};
   return Object.freeze({
     element: el,
@@ -237,13 +251,11 @@ export async function setOpenAccess(session, { openRead, openWrite, operationId 
 
 /** Propose a `multisigAdmission` governance change (`setMember` | `removeMember` | `setThreshold` | `schedulePolicy`). */
 export async function proposeMultisig(session, proposal, { operationId } = {}) {
-  const { proposalId: legacyId, ...rest } = proposal ?? {};
-  const id = rest.id ?? legacyId;
   return session.submit({
     visibility: 'public',
     awaitMaterialized: true,
     ...(operationId ? { operationId } : {}),
-    updates: [{ topic: '$admission', input: { action: 'propose', ...(id ? { id } : {}), ...rest } }],
+    updates: [{ topic: '$admission', input: { action: 'propose', ...(proposal ?? {}) } }],
   });
 }
 
@@ -300,22 +312,27 @@ export async function submitJoinRequest({ peers, identity, wrapKey, applicationI
 }
 
 /**
- * Approve a pending `multisigMembers` proposal AND automatically seal epoch HPKE lockboxes
+ * Approve a pending `multisigAdmission` proposal AND automatically seal epoch HPKE lockboxes
  * into `$keys` if this approval crossed the M-of-N threshold and admitted a new reader.
  */
 export async function approveMultisigAndSeal(session, proposalId, { wrapKeyByPublicKey = new Map(), operationId } = {}) {
-  const before = session.permissions()?.multisig?.proposals?.[proposalId] ?? null;
+  const before = (await session?.admission?.roster?.())?.multisig?.proposals?.[proposalId] ?? null;
   const op = await approveMultisig(session, proposalId, { operationId });
   const res = await op.materialized();
   if (res.outcome !== 'accepted') return { outcome: res.outcome, sealed: false };
 
   const targetPk = before?.publicKey ?? before?.member?.publicKey ?? null;
-  const targetWrap = before?.wrapKey ?? before?.member?.wrapKey ?? (targetPk ? wrapKeyByPublicKey.get(targetPk) : null);
+  const afterPerms = (await session?.admission?.roster?.()) ?? {};
+  const targetIsReader = targetPk
+    ? (typeof session.isReader === 'function'
+        ? Boolean(session.isReader(targetPk))
+        : Boolean(afterPerms.readers?.includes?.(targetPk) || afterPerms.members?.some?.(m => m.publicKey === targetPk && m.reader)))
+    : false;
   let sealed = false;
   if (
     targetPk &&
     session.genesis?.privateLog !== false &&
-    session.isReader?.(targetPk) &&
+    targetIsReader &&
     typeof session.backfillMissingEpochBoxes === 'function'
   ) {
     try {
@@ -347,7 +364,7 @@ export function mountMultisigPanel({ root, session, peers, identity, wrapKey }) 
 
   const render = async () => {
     if (destroyed) return;
-    const perms = session.permissions?.() ?? {};
+    const perms = (await session?.admission?.roster?.()) ?? {};
     if (perms.mode !== 'multisig') {
       panel.hidden = true;
       return;
@@ -356,6 +373,9 @@ export function mountMultisigPanel({ root, session, peers, identity, wrapKey }) 
     const ms = perms.multisig ?? { threshold: 1, signers: [], proposals: {} };
     const selfPk = identity?.publicKey ?? session.identity?.publicKey ?? '';
     const isSigner = Array.isArray(ms.signers) && ms.signers.includes(selfPk);
+    const selfIsReader = typeof session.isReader === 'function'
+      ? Boolean(session.isReader(selfPk))
+      : Boolean(perms.readers?.includes?.(selfPk) || perms.members?.some?.(m => m.publicKey === selfPk && m.reader));
     const appId = session.applicationId ?? session.logId ?? '';
     const frag = document.createDocumentFragment();
 
@@ -363,7 +383,7 @@ export function mountMultisigPanel({ root, session, peers, identity, wrapKey }) 
     heading.textContent = `Multisig governance (${ms.threshold}-of-${(ms.signers ?? []).length} approvals)`;
     frag.append(heading);
 
-    if (!isSigner && !session.isReader?.(selfPk) && peers?.submitJoinRequest && identity && wrapKey) {
+    if (!isSigner && !selfIsReader && peers?.submitJoinRequest && identity && wrapKey) {
       const p = document.createElement('p');
       const wrapPub = typeof wrapKey === 'string' ? wrapKey : wrapKey.publicKey;
       const code = await verificationCode(appId, selfPk, wrapPub);

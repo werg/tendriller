@@ -65,7 +65,7 @@ export async function runStagingSql({ consumer, handle, page, peers, privateInta
     });
     expect(initialized.genesis).not.toBeNull();
     const genesisBytes = authorityRecordBytes(initialized.genesis, 1024 * 1024);
-    const synced = await peers.syncControl({});
+    const synced = (await peers.application({ bootstrap: true })).control ?? { publicOps: [], casNodes: [] };
     const casNodes = (synced.casNodes ?? []).map((n: any) => ({ hash: n.hash, bytes: log.hexToBytes(n.bytes), partition: 'public' }));
     const publicOps = (synced.publicOps ?? []).map((r: any) => authorityRecordBytes(r, 256 * 1024));
     const browserControl = await page.evaluate(async () => (window as any).tendril.host.peers.application());

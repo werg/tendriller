@@ -318,3 +318,44 @@ test('dictate() streams live partials and final events over AsyncIterable<Transc
   assert.ok(events.some(e => e.type === 'partial' && e.text === 'hello there'), 'emits live partial before stop');
   assert.ok(events.some(e => e.type === 'final' && e.text === 'hello there'), 'emits final transcript');
 });
+
+test('transcribeAudio retains the shared worker, terminates it afterwards and evicts the idle pool entry', async () => {
+  const workers = [];
+  class Worker {
+    terminated = false;
+    constructor() { workers.push(this); }
+    postMessage(message) {
+      if (message.action === 'init') {
+        queueMicrotask(() => this.onmessage?.({ data: { id: message.id, ready: true, streaming: false } }));
+      } else if (message.action === 'transcribe') {
+        queueMicrotask(() => this.onmessage?.({ data: { id: message.id, text: 'hi' } }));
+      }
+    }
+    terminate() { this.terminated = true; }
+  }
+  const SPEECH_DOWNLOAD_BYTES = RUNTIME_RESOURCES.reduce((s, r) => s + r.size, 0);
+  const ctx = {
+    window: Object.assign(new EventTarget(), { Worker, setTimeout, clearTimeout }),
+    document: new EventTarget(),
+    navigator: { language: 'en-US' },
+    location: { href: 'https://example.test/s/demo/' },
+    Worker, URL, Blob, Event, EventTarget, DOMException, AbortController, Float32Array, queueMicrotask, setTimeout, clearTimeout,
+    fetch: async () => ({
+      ok: true,
+      json: async () => ({ features: { speech: { ...RUNTIME_FEATURES.speech, total_size: SPEECH_DOWNLOAD_BYTES } } }),
+    }),
+  };
+  runInNewContext(voiceBundle.outputFiles[0].text, ctx);
+  const runtime = {
+    identity: { page: 'demo', base: 'https://example.test/s/demo/' },
+    assetUrl: path => `https://example.test/_tendril/runtime/r1/${path}`,
+    on: () => () => {},
+  };
+  const first = await ctx.Voice.transcribeAudio(runtime, new Float32Array(16_000), { language: 'en' });
+  assert.equal(first.text, 'hi');
+  assert.equal(workers.length, 1);
+  assert.equal(workers[0].terminated, true, 'idle worker is terminated after one-shot transcription');
+  await ctx.Voice.transcribeAudio(runtime, new Float32Array(16_000), { language: 'en' });
+  assert.equal(workers.length, 2, 'evicted pool entry yields a fresh worker');
+  assert.equal(workers[1].terminated, true);
+});

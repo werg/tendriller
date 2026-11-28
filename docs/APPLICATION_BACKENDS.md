@@ -7,7 +7,7 @@ Every application uses the same owned Chronolog session and one Tendriller bindi
 ## Installation
 
 ```js
-import { createApplicationBackend } from '@chronolog/peer-session/tendriller';
+import { createApplicationBackend } from '@chronolog/peer-session/browser';
 const application = createApplicationBackend(session);
 tendril.application.install(application);
 const installed = await tendril.application.ready();
@@ -27,7 +27,7 @@ Install the owning Worker's session when the page starts. Installing its backend
 and awaiting `application.ready()` indicate adapter installation, not successful
 materialization, peer connectivity or finality. Local signing and storage
 prerequisites determine whether Save is available. A missing peer, failed view
-query or unavailable finalizer must not disable independent local authoring.
+query or unavailable history-admission signer must not disable independent local authoring.
 
 The device owns its signing identity, exclusive storage lock, pinned record
 backend and signed journal. Existing storage resumes with the same identity and
@@ -64,7 +64,7 @@ Native agents use the session directly. Browser code owns its session in a Worke
 
 | Surface | Meaning |
 | --- | --- |
-| `submit({program,operationId?,authorTimestampMs?})` | Sign and durably store one authored operation; success means stored locally, not executed or delivered |
+| `submit({updates,operationId?,authorTimestampMs?})` | Sign and durably store one authored operation; success means stored locally, not executed or delivered |
 | `operations.get(operationId)`, `.retry(operationId)` | Inspect or exactly retry the retained signed intent |
 | `operations.subscribe({operationId})` | Observe stored, materialized, retained and finalized state changes |
 | `readView()` | Capture one coherent materialized revision for query and event reads |
@@ -76,9 +76,9 @@ The adapter derives SQL query availability from the session's materializer capab
 
 ## Outcomes and reads
 
-A `stored` operation retains its signed intent locally, with its operation ID, proposal ID and author timestamp. A `materialized` operation records an accepted or rejected outcome, rejection code and failing statement index at one revision. Rejected operations still keep their signed intent. A missing body, key or authority predecessor is a pending dependency, not a rejection. `retained()` reports signed peer availability evidence, and `finalized()` requires a configured finality policy (it rejects as unsupported under `none`). The facts are independent.
+A `stored` operation retains its signed intent locally, with its operation ID, `opId` and author timestamp. A `materialized` operation records an accepted or rejected outcome, and rejection code at one revision. Rejected operations still keep their signed intent. A missing body, key or authority predecessor is a pending dependency, not a rejection. `retained()` reports signed peer availability evidence, and `finalized()` requires a configured finality policy (it rejects as unsupported under open-only history admission). The facts are independent.
 
-A read view captures a `local` (or, with finality, `final`) view and a revision `{digest, view, executionManifestDigest, policyDigest}`. Read query results and events from that view, then release it. Query results arrive as `{applicationId, revision, value}`. Coalesced change notifications tell a consumer to capture another view; they are not a replay log. An event cursor is consumer delivery progress bound to its revision and must be committed atomically with the consumer's own work.
+A read view captures a `local` (or, with finality, `final`) view and a revision `{digest, stateRoot, historyDigest, view, orderLength}`. Read query results and events from that view, then release it. Query results arrive as `{applicationId, revision, value}`. Coalesced change notifications tell a consumer to capture another view; they are not a replay log. An event cursor is consumer delivery progress bound to its revision and must be committed atomically with the consumer's own work.
 
 A late operation with an earlier author time can revise outcomes that were previously reported, and a configured closed-time frontier can exclude a first-seen older operation (`inspect().excluded`). The operation keeps its original signed intent and evidence. Expose the revision change and rederive from a coherent snapshot. There is no reapplication API. If intent is still wanted, the person reviews and submits a new operation, and the old one is never silently retimestamped.
 
@@ -86,7 +86,7 @@ For a complete native `changes()` → `readView()` → `readEvents()` loop with 
 
 ## Host authority connection
 
-The host exposes signed authority metadata and publications through `tendril.host.peers` (see [Authority records and signed publications](AUTHORITY_AND_PUBLICATIONS.md)). A session verifies and retains that evidence with `session.mergeAuthority(bundle)`, and code release uses the independent publisher flow. Local authoring, materialization and peer replication continue while the host is unavailable. Host availability affects only fetching newer authority evidence, enrollment and publication.
+The host exposes signed authority metadata and publications through `tendril.host.peers` (see [Authority records and signed publications](AUTHORITY_AND_PUBLICATIONS.md)). A session verifies and retains that evidence with `session.mergeFacts({ publicOps, casNodes, evidence, encryptedEnvelopes: [], retentions: [] })`, and code release uses the independent publisher flow. Local authoring, materialization and peer replication continue while the host is unavailable. Host availability affects only fetching newer authority evidence, enrollment and publication.
 
 
 ## Owned participation

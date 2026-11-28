@@ -60,8 +60,8 @@ try {
     const owningWorker = await created, browserId = await page.evaluate(() => window.identity);
     device = await openNativeDevice({ path: join(temporary, 'native.sqlite'), create: true });
     const chain = await p.createLogGenesis({
-      creator: { publicKey: device.identity.publicKey, reader: true, writer: true, administrator: true, publisher: true, finalizer: false },
-      members: [{ publicKey: browserId, reader: true, writer: true, administrator: false, publisher: false, finalizer: false }],
+      creator: { publicKey: device.identity.publicKey, reader: true, writer: true, administrator: true, publisher: true },
+      members: [{ publicKey: browserId, reader: true, writer: true, administrator: false, publisher: false }],
       privateLog: true,
     });
     const applicationId = chain.logId;

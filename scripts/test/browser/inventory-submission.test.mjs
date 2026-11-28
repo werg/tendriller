@@ -39,12 +39,12 @@ async function bundles() {
           const mode = { beforeSave: false };
           const emitStatus = () => { for (const fn of [...statusListeners]) fn({ ...status }); };
           const revision = () => ({ digest: 'revision-' + store.version, view: 'local', executionManifestDigest: 'e'.repeat(64), policyDigest: 'f'.repeat(64) });
-          const changed = () => { for (const fn of [...changeListeners]) fn({ kind: 'materialized', revision: revision(), revisedProposalIds: [] }); for (const fn of [...factListeners]) fn(); };
-          const find = id => store.ops.find(op => op.operationId === id || op.proposalId === id);
-          const inspection = op => ({ applicationId, author, authorTimestampMs: '1000', proposalId: op.proposalId, operationId: op.operationId,
-            stored: true, pending: null, materialized: op.materialized ? { proposalId: op.proposalId, revision: revision(), failingStatementIndex: null, ...op.materialized } : null,
+          const changed = () => { for (const fn of [...changeListeners]) fn({ kind: 'materialized', revision: revision(), revisedOpIds: [] }); for (const fn of [...factListeners]) fn(); };
+          const find = id => store.ops.find(op => op.operationId === id || op.opId === id);
+          const inspection = op => ({ applicationId, author, authorTimestampMs: '1000', opId: op.opId, operationId: op.operationId,
+            stored: true, pending: null, materialized: op.materialized ? { opId: op.opId, revision: revision(), failingStatementIndex: null, ...op.materialized } : null,
             retained: [], finalized: false, excluded: false });
-          const handle = op => ({ id: op.proposalId, operationId: op.operationId, stored: true, inspect: () => inspection(op) });
+          const handle = op => ({ id: op.opId, operationId: op.operationId, stored: true, inspect: () => inspection(op) });
           // A tiny deterministic domain: only the commands the page issues in these scenarios.
           const run = op => {
             if (op.name === 'initialize') { store.initialized = true; store.stock = { destination: 0, source: 10 }; op.materialized = { outcome: 'accepted', rejectionCode: null }; }
@@ -90,7 +90,7 @@ async function bundles() {
               calls.push({ name, input, options });
               if (mode.beforeSave) throw Error('Intent retained but no stored acknowledgment');
               if (find(options.operationId)) throw Error('Duplicate operation ID: the original must be retried, not resubmitted');
-              const op = { operationId: options.operationId, proposalId: 'p'.repeat(60) + String(store.ops.length).padStart(4, '0'), name, input };
+              const op = { operationId: options.operationId, opId: 'p'.repeat(60) + String(store.ops.length).padStart(4, '0'), name, input };
               store.ops.push(op); run(op); store.version++; persist(); changed();
               return handle(op);
             },
@@ -110,7 +110,7 @@ async function bundles() {
             canAuthor(value) { status.canAuthor = value; emitStatus(); }, peers(count) { status.connectedPeers = count; emitStatus(); },
             beforeSave(value) { mode.beforeSave = value; },
             // A stored operation this browser has no local intent for, for example authored by another view or profile.
-            seed(operationId, input) { const op = { operationId, proposalId: 'a'.repeat(60) + '0001', name: 'transfer', input }; store.ops.push(op); run(op); store.version++; persist(); changed(); },
+            seed(operationId, input) { const op = { operationId, opId: 'a'.repeat(60) + '0001', name: 'transfer', input }; store.ops.push(op); run(op); store.version++; persist(); changed(); },
           };
           return { session: owner, detach: async () => {}, suspend: async () => {}, resume: async () => {} };
         }
@@ -217,7 +217,7 @@ test('retrying an inspected stored operation with no local intent re-offers the 
   await page.waitForFunction(id => document.querySelector('#result').textContent.includes('Operation ' + id), operationId);
   const result = await page.locator('#result').textContent();
   assert.match(result, /Stored locally: true/);
-  assert.match(result, /Proposal a{60}0001/);
+  assert.match(result, /Op ID a{60}0001/);
   assert.doesNotMatch(result, /undefined|Cannot read|is not defined/);
   const calls = await page.evaluate(() => fixture.calls.slice(0));
   assert.deepEqual(calls.slice(before), [{ retry: operationId }], 'only the stored journal is asked to retry; no new command is submitted');

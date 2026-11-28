@@ -38,6 +38,12 @@
         <textarea id="mem-body" required maxlength="16384" placeholder="Notes, facts, decisions, snippets…"></textarea>
         <label for="mem-tags">Tags (comma-separated)</label>
         <input id="mem-tags" placeholder="design, sql, decisions">
+        <label for="mem-visibility">Who can read the content</label>
+        <select id="mem-visibility"><option value="">Everyone admitted to this page</option></select>
+        <p class="meta">A private group's members and the content sealed to it stay encrypted for everyone else, including other page members. The title and tags stay visible to the page.</p>
+        <div class="row"><button type="button" id="group-new" class="secondary" data-write disabled>New private group</button>
+          <input id="group-member" placeholder="Member public key (64 hex)" aria-label="Public key to add to the selected private group" style="flex:1 1 200px" pattern="[0-9a-f]{64}">
+          <button type="button" id="group-add" class="secondary" data-write disabled>Add to group</button></div>
         <div class="row" style="margin-top:12px">
           <button type="submit" data-write disabled>Save memory locally</button>
           <button type="button" id="mem-clear" class="secondary">New draft</button>

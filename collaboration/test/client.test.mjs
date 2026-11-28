@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import { createCollaborationClient } from '../client.mjs';
 import { createEffectDispatcher } from '../local.mjs';
 
-const signer = 'a'.repeat(64), app = 'c'.repeat(64), proposalId = '1'.repeat(64);
-const inspection = (operationId='original',author=signer) => ({applicationId:app,author,operationId,opId:proposalId,stored:true,pending:'materializer',materialized:null,retained:[],finalized:false,excluded:false});
+const signer = 'a'.repeat(64), app = 'c'.repeat(64), opId = '1'.repeat(64);
+const inspection = (operationId='original',author=signer) => ({applicationId:app,author,operationId,opId:opId,stored:true,pending:'materializer',materialized:null,retained:[],finalized:false,excluded:false});
 test('a client cannot silently select a different run than its owner binding', () => {
   assert.throws(()=>createCollaborationClient({session:{command(){},query(){}},endpoint:{context:{runId:'bound-run'}},runId:'other-run'}),{code:'RUN_SCOPE_MISMATCH'});
 });
@@ -48,9 +48,9 @@ test('uncertain commands expose every generated identity even when a transport e
     ['request',{kind:'review',title:'Review',input:null,target:{kind:'signer',deviceId:signer},slots:[{slotId:'main',eligibleSigners:[signer]}]},'interactionId'],
     ['claim',{taskId:'task',slotId:'main'},'claimId'],
     ['handoff',{taskId:'task',slotId:'main',expectedEpoch:1,assignee:signer,reason:'Review'},'actionId'],
-    ['result',{taskId:'task',slotId:'main',claimEpoch:1,claimProposalId:proposalId,content:{}},'resultId'],
+    ['result',{taskId:'task',slotId:'main',claimEpoch:1,claimOpId:opId,content:{}},'resultId'],
     ['cancel',{taskId:'task',expectedVersion:1,reason:'Stopped'},'actionId'],
-    ['acknowledgeCancel',{taskId:'task',slotId:'main',claimEpoch:1,claimProposalId:proposalId},'actionId'],
+    ['acknowledgeCancel',{taskId:'task',slotId:'main',claimEpoch:1,claimOpId:opId},'actionId'],
     ['finalize',{taskId:'task',expectedVersion:1,resultIds:['result'],content:{}},'actionId'],
     ['message',{threadId:'thread',text:'hello'},'messageId'],
   ];
@@ -98,15 +98,15 @@ test('inspection verifies original authenticated proposal and actor rather than 
   const other='b'.repeat(64),calls=[],retried=[];let state=inspection('original',other);
   const session={applicationId:app,identity:{publicKey:signer},command(){},query(){},
     operations:{get:async id=>{calls.push(id);return state?{inspect:()=>state}:null;},async retry(id){retried.push(id);}}};
-  const client=createCollaborationClient({session}),reference={applicationId:app,author:other,operationId:'original',opId:proposalId};
-  assert.equal((await client.inspectOperation(reference)).author,other);assert.deepEqual(calls,[proposalId]);
+  const client=createCollaborationClient({session}),reference={applicationId:app,author:other,operationId:'original',opId:opId};
+  assert.equal((await client.inspectOperation(reference)).author,other);assert.deepEqual(calls,[opId]);
   await assert.rejects(client.retry(reference),{code:'ORIGINAL_SIGNER_REQUIRED'});
-  const own={...reference,author:signer};state=inspection();await client.retry(own);assert.deepEqual(retried,[proposalId]);
+  const own={...reference,author:signer};state=inspection();await client.retry(own);assert.deepEqual(retried,[opId]);
   await assert.rejects(client.inspectOperation({...own,applicationId:'d'.repeat(64)}),{code:'OPERATION_SCOPE_MISMATCH'});
   for(const changed of [{...own,opId:'3'.repeat(64)},{...own,operationId:'changed'},{...own,author:other}])
     await assert.rejects(client.inspectOperation(changed),{code:'OPERATION_REFERENCE_CONFLICT'});
   state=null;assert.equal(await client.inspectOperation(own),null);await assert.rejects(client.retry(own),{code:'OPERATION_UNAVAILABLE'});
-  state=inspection('original',other);await assert.rejects(client.retry(own),{code:'OPERATION_REFERENCE_CONFLICT'});assert.deepEqual(retried,[proposalId]);
+  state=inspection('original',other);await assert.rejects(client.retry(own),{code:'OPERATION_REFERENCE_CONFLICT'});assert.deepEqual(retried,[opId]);
 });
 
 test('outcome observation subscribes before querying and closes its waiter without cancelling work', async () => {
@@ -162,7 +162,7 @@ test('ordinary storage never waits for a network or finalizer and the operation 
     return{stored:true,inspect:()=>inspection(options.operationId),materialized:async()=>{calls.push('materialized');return{outcome:'accepted'};},
       retained:async()=>{calls.push('retained');return[];},finalized:async()=>{calls.push('finalized');throw Object.assign(Error('unsupported'),{code:'FINALITY_UNSUPPORTED'});}};}};
   const operation=await createCollaborationClient({session}).message({threadId:'thread',text:'Offline'},{operationId:'original'});
-  assert.deepEqual(calls,[]);assert.equal(operation.stored,true);assert.equal(operation.opId,proposalId);
+  assert.deepEqual(calls,[]);assert.equal(operation.stored,true);assert.equal(operation.opId,opId);
   assert.equal('applied' in operation,false);assert.equal('shared' in operation,false);
   await assert.rejects(operation.finalized(),{code:'FINALITY_UNSUPPORTED'});assert.deepEqual(calls,['finalized']);
 });
@@ -172,7 +172,7 @@ test('an authorization callback is not a finality proof for irreversible provide
   const session={applicationId:app,operations:{async get(){return{inspect:()=>state};}}};
   const journal={async transact(id,update){const {record,value}=update(records.get(id));records.set(id,record);return value;}};
   const effects=createEffectDispatcher({journal,session,authorize:async()=>true,dispatch:async()=>{calls++;return{sent:true};}});
-  const request={effectId:'effect',fence:{claimProposalId:proposalId},input:{send:'irreversible'}};
+  const request={effectId:'effect',fence:{claimOpId:opId},input:{send:'irreversible'}};
   await assert.rejects(effects.execute(request),{code:'EFFECT_FINALITY_PENDING'});assert.equal(calls,0);assert.equal(records.size,0);
   state={...state,finalized:true,materialized:{outcome:'accepted'}};assert.equal((await effects.execute(request)).status,'completed');assert.equal(calls,1);
 });

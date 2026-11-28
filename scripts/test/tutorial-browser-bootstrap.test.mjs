@@ -13,7 +13,7 @@ const built = await build({
   platform: 'node',
   format: 'esm',
   logLevel: 'silent',
-  external: ['@chronolog/peer-session'],
+  external: ['@chronolog/peer-session', '@chronolog/peer-session/mirror'],
   plugins: [{
     name: 'public-core',
     setup(builder) {
@@ -23,13 +23,30 @@ const built = await build({
     },
   }],
 });
-const { bootstrapBrowser, admitBrowserSession } = await import(
+const { bootstrapBrowser, admitBrowserSession, pageApiBase } = await import(
   'data:text/javascript;base64,' + Buffer.from(
-    built.outputFiles[0].text.replaceAll('"@chronolog/peer-session"', JSON.stringify(import.meta.resolve('@chronolog/peer-session'))),
+    built.outputFiles[0].text
+      .replaceAll('"@chronolog/peer-session/mirror"', JSON.stringify(import.meta.resolve('@chronolog/peer-session/mirror')))
+      .replaceAll('"@chronolog/peer-session"', JSON.stringify(import.meta.resolve('@chronolog/peer-session'))),
   ).toString('base64'),
 );
 
 const pageUrl = 'https://aaaaaaaaaaaa.pages.example/s/test/';
+
+test('host requests use the link the page was opened through: a guest link keeps its own prefix', () => {
+  const configuration = { page_url: 'https://aaaaaaaaaaaa.pages.example/s/ownerKey123/' };
+  const at = href => ({ href });
+  assert.equal(pageApiBase(configuration, at('https://aaaaaaaaaaaa.pages.example/s/guestKey_9-x/notes?x=1#a')), 'https://aaaaaaaaaaaa.pages.example/s/guestKey_9-x/');
+  assert.equal(pageApiBase(configuration, at('https://aaaaaaaaaaaa.pages.example/s/ownerKey123/')), configuration.page_url);
+  // A worker script URL under the guest link resolves the same way.
+  assert.equal(new URL('_tendril/application', pageApiBase(configuration, at('https://aaaaaaaaaaaa.pages.example/s/guestKey/worker.js'))).href,
+    'https://aaaaaaaaaaaa.pages.example/s/guestKey/_tendril/application');
+  // No link prefix (subdomain-served page) or no location: the configured page_url.
+  assert.equal(pageApiBase(configuration, at('https://aaaaaaaaaaaa.pages.example/index.html')), configuration.page_url);
+  assert.equal(pageApiBase(configuration, null), configuration.page_url);
+  // The configured origin is kept even if the location names another one.
+  assert.equal(pageApiBase(configuration, at('https://evil.example/s/guestKey/')), 'https://aaaaaaaaaaaa.pages.example/s/guestKey/');
+});
 const MSG_REDUCER = `
 export default {
   reduce(state, tx) {
@@ -57,17 +74,20 @@ const memoryStore = () => {
 function fetchFor(client, { loseInitializeReplies = 0, log = [] } = {}) {
   let lost = loseInitializeReplies;
   return async (url, init) => {
-    const path = new URL(url).pathname.replace(/^.*\/_tendril\//, '');
+    const target = new URL(url);
+    const path = target.pathname.replace(/^.*\/_tendril\//, '');
+    if (/^sync\/(?:control|mailbox)$/u.test(path)) {
+      log.push(path);
+      return client.syncEndpoint.fetch(`${client.syncEndpoint.baseUrl}/${path}`, init);
+    }
     const body = init?.body === undefined ? undefined : JSON.parse(init.body);
     log.push(path + (body?.action ? ':' + body.action : ''));
     try {
-      if (path === 'application') return Response.json(await client.application());
+      if (path === 'application') return Response.json(await client.application({ bootstrap: target.searchParams.get('bootstrap') === '1' }));
       if (path !== 'peers/enrollment') throw Object.assign(Error('unexpected ' + path), { status: 404, code: 'unexpected' });
       const handlers = {
-        challenge: () => client.challenge(body.publicKey),
         enroll: () => client.enroll(body.proof, body.invite),
         initialize: () => client.initialize({ genesis: body.genesis, casNodes: body.casNodes }),
-        sync: () => client.syncControl(body),
         admissions: () => client.admissions(),
       };
       const value = await handlers[body.action]();
@@ -94,10 +114,12 @@ async function withBrowser(fetcher, work) {
 }
 
 async function setup() {
-  const host = await createAdmissionHost();
+  // The host pins the page's application id for its whole lifetime, as a deployed page does.
+  const host = await createAdmissionHost({ applicationId: 'ab'.repeat(32) });
   return {
     host,
     configuration: {
+      applicationId: host.state.applicationId,
       page_url: pageUrl,
       imports: { 'app/messages': MSG_REDUCER },
       topics: { messages: { module: 'app/messages', initialState: { count: 0 } } },
@@ -159,6 +181,33 @@ test('a second browser of the owner pins the page, waits, and is admitted by the
     assert.equal(second.session.status.canAuthor, true);
   } finally {
     for (const value of sessions) { value.admission.close(); await value.session.close(); }
+  }
+});
+
+test('cold bootstrap gets its control evidence in one request and retains it before the session opens', async () => {
+  const { host, configuration } = await setup();
+  const first = await peer.openApplicationDevice({ store: memoryStore(), create: true });
+  const second = await peer.openApplicationDevice({ store: memoryStore(), create: true });
+  const signal = new AbortController().signal;
+  try {
+    const fetcher = fetchFor(host.client(owner));
+    const created = await withBrowser(fetcher, () => bootstrapBrowser({ configuration, device: first, signal }));
+    const evidence = { kind: 'fixture-evidence', payload: { logId: created.logId }, data: null };
+    host.state.checkpoints.set('fixture', peer.encodeRecord(evidence));
+    let requests = 0;
+    const opened = await withBrowser((url, init) => {
+      requests++;
+      assert.equal(new URL(url).searchParams.get('bootstrap'), '1');
+      return fetcher(url, init);
+    }, () => bootstrapBrowser({ configuration, device: second, signal }));
+    assert.equal(requests, 1);
+    assert.deepEqual(opened.checkpoints, [evidence]);
+    const cached = await withBrowser(() => { throw Error('Offline bootstrap requested the host'); }, () =>
+      bootstrapBrowser({ configuration, device: second, signal }));
+    assert.equal(cached.controlRevision, opened.controlRevision);
+    assert.deepEqual(cached.checkpoints, opened.checkpoints);
+  } finally {
+    await Promise.all([first.close(), second.close()]);
   }
 });
 

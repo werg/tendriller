@@ -10,6 +10,17 @@ import type { TendrilConfig } from "./types";
 
 const VISIBILITY_THROTTLE_MS = 5 * 60 * 1000;
 
+function isSafeDocsUrl(raw: string | null | undefined): raw is string {
+  if (!raw || typeof raw !== "string") return false;
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol === "https:") return true;
+    return parsed.protocol === "http:" && (parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1" || parsed.hostname === "[::1]");
+  } catch {
+    return false;
+  }
+}
+
 interface PageBroadcastResponse {
   issuer: string;
   keys: BroadcastPublicJwk[];
@@ -75,8 +86,9 @@ export function createBroadcastsStore(cfg: TendrilConfig, options: { autoFetch?:
         etag = response.headers.get("ETag") ?? etag;
         const data = await response.json() as PageBroadcastResponse;
         if (!data || typeof data !== "object" || !Array.isArray(data.broadcasts)) return entries.slice();
-        // Prefer host-injected Ed25519 keys when available; fall back to keys supplied with the response.
-        const trustedKeys = (cfg.broadcastKeys?.length ? cfg.broadcastKeys : data.keys ?? []).filter(validateBroadcastKey);
+        // Only trust host-injected Ed25519 keys; never fall back to response-supplied keys.
+        const trustedKeys = (cfg.broadcastKeys ?? []).filter(validateBroadcastKey);
+        if (!trustedKeys.length) return entries.slice();
         const role = data.page?.role ?? "guest";
         const audiences = role === "owner" ? (["page_owners", "page_all"] as const) : (["page_all"] as const);
         const runtimeId = data.page?.runtime_id ?? cfg.publication?.runtime.id ?? null;
@@ -87,6 +99,7 @@ export function createBroadcastsStore(cfg: TendrilConfig, options: { autoFetch?:
         for (const item of data.broadcasts) {
           const check = await verifyBroadcastSignature(item, trustedKeys, { issuer: data.issuer });
           if (!check.valid) continue;
+          const safeDocsUrl = isSafeDocsUrl(item.payload.docs_url) ? item.payload.docs_url : null;
           const match = evaluateBroadcastMatch(item.payload, {
             audiences,
             runtimeId,
@@ -104,7 +117,7 @@ export function createBroadcastsStore(cfg: TendrilConfig, options: { autoFetch?:
             title: item.payload.title,
             summary: item.payload.summary,
             body: item.payload.body,
-            docs_url: item.payload.docs_url,
+            docs_url: safeDocsUrl,
             action: item.payload.action,
             dismissible: item.payload.dismissible,
             created_at: item.payload.created_at,

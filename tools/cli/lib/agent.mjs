@@ -4,6 +4,7 @@
 import { existsSync, watch as watchFiles } from 'node:fs';
 import { join } from 'node:path';
 import { evaluateBroadcastMatch, verifyBroadcastSignature } from '@tendriller/core';
+import { attachAgentContentPinner } from '@tendriller/core/publication-blobs';
 import { pullAgentConnections } from './connections.mjs';
 import { createAgentHealthTracker } from './health.mjs';
 import { acknowledgeWorkspaceBroadcast, detectWorkspaceVersions, readBroadcastState, saveBroadcastState } from './workspace.mjs';
@@ -272,11 +273,19 @@ export async function runAgent(workspace, { signal, report: rawReport = () => {}
       report({ page: id, slug: entry.slug, state: 'running', publicKey: profile.publicKey, applicationId: profile.applicationId,
         definition: { id: owner.session.definition.id, version: owner.session.definition.version } });
       entry.stopParticipation = owner.participation?.onStatus?.(status => report({ page: id, slug: entry.slug, connection: status.phase, ...(status.error ? { error: status.error } : {}) }));
-      entry.stopStatus = owner.session.onStatus(status => report({ page: id, slug: entry.slug, canAuthor: status.canAuthor, database: status.database }));
-      const { attachAgentContentPinner } = await import('@tendriller/core/publication-blobs').catch(() => ({}));
-      entry.contentPinner = typeof attachAgentContentPinner === 'function'
-        ? attachAgentContentPinner(owner.session, { signal: pageSignal })
-        : null;
+      // `canAuthor` is data authoring (writer + epoch key). Chronolog's combined flag is also true
+      // for a publisher that can only author control ops, which made agents report ready (and
+      // commands fail with EPOCH_KEY_MISSING) before their page keys arrived.
+      entry.stopStatus = owner.session.onStatus(status => report({ page: id, slug: entry.slug,
+        canAuthor: status.canAuthorData ?? status.canAuthor, ...(status.canAuthorControl !== undefined ? { canAuthorControl: status.canAuthorControl } : {}),
+        ...(status.keyState ? { keyState: status.keyState } : {}), database: status.database }));
+      // Once per page: a lockbox that exists but does not open is reported with the cause.
+      entry.stopUnsealDiagnosis = owner.session.onStatus(status => {
+        if (status.keyState !== 'pending-unseal' || entry.unsealDiagnosed) return;
+        entry.unsealDiagnosed = true;
+        void diagnoseUnseal(owner.session).then(keyDiagnosis => report({ page: id, slug: entry.slug, keyDiagnosis }));
+      });
+      entry.contentPinner = attachAgentContentPinner(owner.session, { signal: pageSignal });
       pageOf.set(owner.session.applicationId, { id, slug: entry.slug });
       changes.add(owner.session);
       await new Promise(resolve => {
@@ -292,7 +301,7 @@ export async function runAgent(workspace, { signal, report: rawReport = () => {}
     }
     if (entry.owner) changes.remove(entry.owner.session);
     if (stopping || pages.get(id) !== entry || pageSignal.aborted) return;
-    entry.stopParticipation?.(); entry.stopStatus?.(); entry.contentPinner?.close();
+    entry.stopParticipation?.(); entry.stopStatus?.(); entry.stopUnsealDiagnosis?.(); entry.contentPinner?.close();
     if (entry.owner) { try { if (!await supervisor.removePage(id)) await entry.owner.close(); } catch {} entry.owner = undefined; }
     const ms = Math.min(PAGE_MAX_RETRY_MS, PAGE_RETRY_MS * 2 ** Math.min(entry.failures++, 6));
     entry.state = 'retrying';
@@ -304,7 +313,7 @@ export async function runAgent(workspace, { signal, report: rawReport = () => {}
     if (!entry) return;
     pages.delete(id);
     clearTimeout(entry.retryTimer); entry.lifetime?.abort();
-    entry.stopParticipation?.(); entry.stopStatus?.(); entry.contentPinner?.close();
+    entry.stopParticipation?.(); entry.stopStatus?.(); entry.stopUnsealDiagnosis?.(); entry.contentPinner?.close();
     if (entry.owner) changes.remove(entry.owner.session);
     try { if (entry.owner && !await supervisor.removePage(id)) await entry.owner.close(); } catch {}
     report({ page: id, slug: entry.slug, state: 'closed', reason });
@@ -374,4 +383,37 @@ export async function attachPage(workspace, ref, { signal, context } = {}) {
   return attachNativeSession({ directory: workspace.paths.owner, token: binding.token, page: page.id, connect: connectApplicationOwner,
     applicationId: profile.applicationId,
     ...(context ? { context } : {}), signal });
+}
+
+/**
+ * A lockbox exists for this agent but does not open: report whether the member roster's wrap
+ * keys (what admitters seal to) match the keys this device holds. Chronolog does not surface
+ * the unseal error itself.
+ */
+async function diagnoseUnseal(session) {
+  try {
+    const self = session.member?.(session.identity.publicKey) ?? null;
+    const device = session.device ?? {};
+    const deviceWrap = device.wrapKey?.publicKey ?? null, devicePq = device.pqWrapKey?.publicKey ?? null;
+    const group = session.keysState?.().groups?.default;
+    const epoch = group?.currentEpoch;
+    const entry = group?.epochs?.[String(epoch)];
+    const box = entry?.boxes?.[session.identity.publicKey];
+    return {
+      epoch,
+      rosterWrapKeyMatches: self?.wrapKey ? self.wrapKey === deviceWrap : null,
+      rosterHasPqWrapKey: Boolean(self?.pqWrapKey), deviceHasPqWrapKey: Boolean(device.pqWrapKey?.secretKey),
+      rosterPqWrapKeyMatches: self?.pqWrapKey && devicePq ? self.pqWrapKey === devicePq : null,
+      boxSuite: box?.suite ?? 'x25519', epochSuite: entry?.suite ?? 'x25519',
+      encapsulatedKeyBytes: typeof box?.encapsulatedKey === 'string' ? box.encapsulatedKey.length / 2 : null,
+      ciphertextBytes: typeof box?.ciphertext === 'string' ? box.ciphertext.length / 2 : null,
+      boxedMembers: Object.keys(entry?.boxes ?? {}).length,
+      open: await (async () => {
+        const { hpkeOpenEpochKey, epochKeyCommitmentV2 } = await import('@chronolog/peer-session');
+        const key = await hpkeOpenEpochKey(device.wrapKey.privateKey, deviceWrap, box, session.logId, epoch, device.pqWrapKey?.secretKey);
+        const commitment = entry.keyCommitment;
+        return epochKeyCommitmentV2(key) === commitment ? 'opens' : 'opens-but-commitment-mismatch';
+      })().catch(error => `fails: ${String(error?.message ?? error).slice(0, 120)}`),
+    };
+  } catch (error) { return { error: String(error?.message ?? error).slice(0, 120) }; }
 }

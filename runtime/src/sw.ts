@@ -29,7 +29,10 @@ let registry: Registry | null = null;
 // counters are local to this worker lifetime; an old worker's requests cannot
 // complete after that worker has been terminated and restarted.
 let selectionRequest = 0, savedSelectionRequest = 0;
+/** How long a refresh navigation waits for the network before opening the saved release. */
+const REFRESH_NAVIGATION_DEADLINE_MS = 3_000;
 const pendingRefreshClients = new Set<string>();
+const staleClients = new Set<string>();
 let sequence: Promise<void> = Promise.resolve();
 const queued = (task: () => Promise<void>): Promise<void> => {
   const pending = sequence.then(task, task);
@@ -162,6 +165,7 @@ async function cleanup(): Promise<void> {
   const live = clients.filter(client => client.url.startsWith(SCOPE));
   const ids = new Set(live.map(client => client.id));
   for (const id of Object.keys(meta.clients)) if (!ids.has(id)) delete meta.clients[id];
+  for (const id of staleClients) if (!ids.has(id)) staleClients.delete(id);
   // A newly claimed tab may not yet have announced its executing publication.
   // Ask it, and retain all versions until its answer is persisted.
   let unknown = false;
@@ -256,9 +260,22 @@ async function navigate(event: FetchEvent): Promise<Response> {
     event.request.cache === "reload" ||
     (replaced ? pendingRefreshClients.delete(replaced) : false) ||
     (event.clientId ? pendingRefreshClients.delete(event.clientId) : false);
-  if (!saved || refreshRequested) {
+  if (!saved) {
+    if (event.resultingClientId) staleClients.delete(event.resultingClientId);
     try { return selectNetwork(await network); }
-    catch { if (!saved) return offlinePage(); }
+    catch { return offlinePage(); }
+  }
+  if (refreshRequested) {
+    // An explicit refresh prefers the network, but a saved copy exists: never
+    // hang the navigation on a stalled connection. After the deadline the saved
+    // release opens and the late response only refreshes caches.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), REFRESH_NAVIGATION_DEADLINE_MS); });
+    try {
+      const response = await Promise.race([network, deadline]);
+      if (response) return selectNetwork(response);
+    } catch { /* Offline: fall back to the saved release below. */ }
+    finally { clearTimeout(timer); }
   }
   // Stale-while-revalidate: a saved, complete release opens immediately (online or
   // offline) and the network response only refreshes caches for the NEXT launch.
@@ -278,6 +295,7 @@ async function navigate(event: FetchEvent): Promise<Response> {
       next.complete = next.complete.filter(id => id !== savedId);
       await writeRegistry(next);
     });
+    if (bound) staleClients.add(bound);
     const client = bound ? await sw.clients.get(bound) : undefined;
     client?.postMessage({ t: "navigation_stale" });
   }).catch(() => {}));
@@ -289,9 +307,13 @@ async function navigate(event: FetchEvent): Promise<Response> {
   return saved;
 }
 
+function safeDecode(value: string): string | undefined {
+  try { return decodeURIComponent(value); } catch { return undefined; }
+}
+
 async function recoverAssetFromClients(
   url: string,
-  expected: { sha256?: string; type?: string; path?: string; publicationId?: string },
+  expected: { sha256: string; type?: string; path?: string; publicationId?: string },
 ): Promise<Response | null> {
   try {
     const clients = await sw.clients.matchAll({ type: "window", includeUncontrolled: false });
@@ -321,7 +343,7 @@ async function recoverAssetFromClients(
           "X-Tendril-Source": "p2p",
         },
       });
-      if (expected.sha256 && await digest(res) !== expected.sha256) continue;
+      if (await digest(res) !== expected.sha256) continue;
       return res;
     }
   } catch { /* best-effort P2P fallback */ }
@@ -388,16 +410,26 @@ async function staticAsset(event: FetchEvent): Promise<Response> {
       return networkResponse;
     }
   } catch (err) { networkError = err; }
-  const pubMatch = /\/_publications\/([A-Za-z0-9_-]+)\/(.*)$/.exec(new URL(url).pathname);
-  if (matchedPubAsset || pubMatch) {
+  // P2P recovery serves only bytes whose SHA-256 a retained manifest declares.
+  // A path alone (or an unknown publication) never authorizes peer-supplied bytes.
+  if (!matchedPubAsset) {
+    const pubMatch = /\/_publications\/([A-Za-z0-9_-]+)\/(.*)$/.exec(new URL(url).pathname);
+    const pinnedPublication = pubMatch ? meta.publications[pubMatch[1]!] : undefined;
+    const pinnedPath = pubMatch ? safeDecode(pubMatch[2]!) : undefined;
+    const asset = pinnedPublication && pinnedPath !== undefined ? pinnedPublication.assets.find(a => a.path === pinnedPath) : undefined;
+    if (pinnedPublication && asset) {
+      matchedPubAsset = { cache: await caches.open(cacheName(pinnedPublication.id)), publicationId: pinnedPublication.id, asset };
+    }
+  }
+  if (matchedPubAsset && typeof matchedPubAsset.asset.sha256 === "string" && matchedPubAsset.asset.sha256) {
     const recovered = await recoverAssetFromClients(url, {
-      sha256: matchedPubAsset?.asset.sha256,
-      type: matchedPubAsset?.asset.type,
-      path: matchedPubAsset?.asset.path ?? (pubMatch ? decodeURIComponent(pubMatch[2]) : undefined),
-      publicationId: matchedPubAsset?.publicationId ?? pubMatch?.[1],
+      sha256: matchedPubAsset.asset.sha256,
+      type: matchedPubAsset.asset.type,
+      path: matchedPubAsset.asset.path,
+      publicationId: matchedPubAsset.publicationId,
     });
     if (recovered) {
-      if (matchedPubAsset) await matchedPubAsset.cache.put(url, recovered.clone()).catch(() => {});
+      await matchedPubAsset.cache.put(url, recovered.clone()).catch(() => {});
       return recovered;
     }
   }
@@ -469,6 +501,13 @@ sw.addEventListener("message", event => {
     return;
   }
   if (data?.t !== "publication") return;
+  if (client?.id && staleClients.delete(client.id)) {
+    event.waitUntil((async () => {
+      const target = typeof (client as Client).postMessage === "function" ? client : await sw.clients.get(client.id);
+      target?.postMessage({ t: "navigation_stale" });
+    })());
+    return;
+  }
   const id = typeof data.publication?.id === "string" ? data.publication.id : null;
   const reply = (status: "ready" | "error", error?: { code: string; message: string }) =>
     event.ports[0]?.postMessage({ t: "publication", id, status, ...(error ? { error } : {}) });

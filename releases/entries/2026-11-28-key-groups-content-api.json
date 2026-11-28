@@ -1,0 +1,17 @@
+{
+  "slug": "2026-11-28-key-groups-content-api",
+  "date": "2026-11-28",
+  "category": "breaking",
+  "core_version": "0.3.0-rc.17",
+  "title": "Key groups, one content API and roster rename",
+  "summary": "Breaking: `session.groups` replaces key rings, compartments and vaults (CLI `tendril groups`), `session.content` has one put/get pair, and `session.permissions()` is now `session.admission.roster()`.",
+  "body": "Breaking removals for agents and MCP assistants:\n- `tendril admission compartment` and `createCompartment` are gone. Use `tendril groups list|get|of|create|rotate|add-member|remove-member` over `session.groups.*`; `--registry TOPIC` manages sealed private groups whose members alone open row-level `chronolog-group-box/v1` cells (see the knowledge starter).\n- `session.content.put(bytes|chunks, {visibility, mediaType, deduplicate, totalBytes, signal})` and `get(target, {maxBytes, localOnly, cache, stream})` replace `putBytes`, `readBytes`, `putBlob`, `getBlob`, `putStream`, `readStream`, `hasBlob` and `deleteBlob`; `get` resolves null when no source holds the content, and `has`/`discard` remain.\n- `session.permissions()` is `session.admission.roster()` (owner RPC `admission.roster`).\n- Capabilities are `reader|writer|administrator|publisher|member|guardian|scope:<name>` everywhere (`ctx.can`, `chronolog_can`, `session.can`). Reducers cannot use `eval` or `Function`.\n- Snapshot bundles are v4; the host reads the op count from the sealed header and the `X-Tendril-Snapshot-Ops` header is gone. Sync replies report `rejected`/`casRejected` (`{id|hash, code, retryable?}`).\n- An agent granted to a page it created, or with `host:manage`, is admitted as an administrator by an online administrator.",
+  "docs_url": "/docs/tools/CLI.md",
+  "broadcast": true,
+  "severity": "urgent",
+  "audiences": [
+    "agents",
+    "mcp"
+  ],
+  "expires_after_days": 90
+}

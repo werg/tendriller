@@ -55,17 +55,30 @@ export function aggregateRoutes(items) {
   for (const item of items) {
     const key = `${item.method} ${item.route}${item.ws ? ' [ws]' : ''}`;
     let group = groups.get(key);
-    if (!group) groups.set(key, group = { endpoint: key, count: 0, ms: [], statuses: {}, serverTiming: {}, bytes: 0 });
+    if (!group) groups.set(key, group = { endpoint: key, count: 0, ms: [], statuses: {}, serverTiming: {}, bytes: 0, requestBytes: 0 });
     group.count++;
     if (Number.isFinite(item.ms)) group.ms.push(item.ms);
     group.statuses[item.status ?? 'none'] = (group.statuses[item.status ?? 'none'] ?? 0) + 1;
     if (Number.isFinite(item.bytes)) group.bytes += item.bytes;
+    if (Number.isFinite(item.requestBytes)) group.requestBytes += item.requestBytes;
     for (const [name, dur] of Object.entries(parseServerTiming(item.serverTiming)))
       if (Number.isFinite(dur)) (group.serverTiming[name] ??= []).push(dur);
   }
   return [...groups.values()].sort((a, b) => b.count - a.count).map(group => ({
-    endpoint: group.endpoint, count: group.count, statuses: group.statuses, bytes: group.bytes,
+    endpoint: group.endpoint, count: group.count, statuses: group.statuses, bytes: group.bytes, requestBytes: group.requestBytes,
     ms: summarize(group.ms),
     serverTiming: Object.fromEntries(Object.entries(group.serverTiming).map(([name, values]) => [name, summarize(values)])),
   }));
+}
+
+/**
+ * Flatten one run's `tendril.perf()` output into numeric keys for `summarizeRuns`:
+ * `at <mark>` (ms since navigation start), `span <name>` (duration) and `span <name>@start`.
+ */
+export function flattenPerf(perf) {
+  const out = {};
+  if (!perf) return out;
+  for (const [name, t] of Object.entries(perf.marks ?? {})) out[`at ${name}`] = t;
+  for (const [name, value] of Object.entries(perf.spans ?? {})) { out[`span ${name}`] = value.ms; out[`span ${name}@start`] = value.start; }
+  return out;
 }

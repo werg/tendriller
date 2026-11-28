@@ -209,7 +209,6 @@ async function createRealV2Session(definition, topicNames = ['agent/message', 'a
       writer: true,
       administrator: true,
       publisher: true,
-      finalizer: true,
     },
     privateLog: false,
     imports,
@@ -431,7 +430,7 @@ test('built-in chat preserves exact operationId across failures and reload, keep
       async *subscribe() {},
     },
     async *changes() {},
-    async readView() { return { async readEvents() { return { events: [], cursor: '', hasMore: false }; }, async release() {} }; },
+    readView() { throw new Error('The chat renders the declared agentFeed query, never its own event paging'); },
     submit() { throw new Error('Must route through declared agentMessage command, not legacy submit'); },
   };
 
