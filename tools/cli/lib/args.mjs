@@ -4,6 +4,8 @@
 
 export const BOOLEAN = new Set([
   "pretty", "help", "yes", "headed", "headless", "desktop", "show-url", "events",
+  "check-network", "all", "check", "clear", "reassign", "swap", "writer", "admin",
+  "open", "public", "latest", "pack", "skip-dry-run", "wasi", "no-schema", "no-dedup",
 ]);
 
 const SHORT = { f: "file", h: "help", p: "pretty" };

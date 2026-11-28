@@ -1,4 +1,4 @@
-// Cross-platform Shared Local Access IPC & atomic lockfile manager (W2).
+// Cross-platform Shared Local Access IPC (W2). Exclusivity is Chronolog's SQLite owner fence.
 // Supports:
 //  1. Linux/macOS Unix domain sockets (auto-hashed short path under $XDG_RUNTIME_DIR/tmpdir if > 100 bytes)
 //  2. Windows native named pipes (\\.\pipe\tendriller-<sha256(canonicalPath)>)
@@ -6,7 +6,7 @@
 import { createServer, createConnection } from 'node:net';
 import { chmod, lstat, mkdir, open, readFile, rename, unlink } from 'node:fs/promises';
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
-import { hostname, tmpdir } from 'node:os';
+import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
 const fail = (code, message = code, extra = {}) => Object.assign(new Error(message), { code, ...extra });
@@ -26,16 +26,6 @@ export function resolveUnixSocketPath(root) {
 
 export function resolveWindowsPipePath(root) {
   return `\\\\.\\pipe\\tendriller-${sha256(resolve(root)).slice(0, 32)}`;
-}
-
-export function isProcessAlive(pid) {
-  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return error?.code === 'EPERM';
-  }
 }
 
 export async function writePrivateJsonAtomic(root, name, data) {
@@ -90,130 +80,12 @@ export async function ensurePrivateDirectory(path, create = false) {
 }
 
 /**
- * Probe whether a recorded IPC endpoint accepts a TCP/pipe/socket connection.
- */
-export async function probeEndpointReachable(descriptor, timeoutMs = 600) {
-  if (!descriptor) return false;
-  return new Promise(resolvePromise => {
-    let settled = false;
-    const done = ok => { if (!settled) { settled = true; clearTimeout(timer); socket?.destroy(); resolvePromise(ok); } };
-    const timer = setTimeout(() => done(false), timeoutMs);
-    let socket;
-    try {
-      socket = descriptor.transport === 'loopback-tcp'
-        ? createConnection({ host: '127.0.0.1', port: descriptor.port })
-        : createConnection(descriptor.address);
-    } catch { done(false); return; }
-    socket.once('connect', () => done(true));
-    socket.once('error', () => done(false));
-  });
-}
-
-/**
- * Atomic O_CREAT | O_EXCL lockfile with PID + host + lease heartbeat and bounded stale recovery.
- * Never silently replaces a live lock holder; returns INSTANCE_UNRESPONSIVE if holder is alive but unreachable.
- */
-export async function acquireAtomicLock(root, {
-  lockName = 'owner.lock',
-  leaseTtlMs = 15_000,
-  maxStaleRetries = 2,
-  probeReachable,
-} = {}) {
-  const lockPath = join(root, lockName);
-  const hostId = hostname();
-  const lockId = randomUUID();
-  const makeRecord = () => ({
-    version: 1,
-    lockId,
-    pid: process.pid,
-    hostId,
-    startedAt: Date.now(),
-    heartbeatAt: Date.now(),
-    leaseTtlMs,
-  });
-
-  for (let attempt = 0; attempt <= maxStaleRetries; attempt++) {
-    try {
-      const fd = await open(lockPath, 'wx', 0o600);
-      try {
-        await fd.writeFile(JSON.stringify(makeRecord()));
-        await fd.sync();
-      } finally {
-        await fd.close();
-      }
-      let released = false, pendingHeartbeat = Promise.resolve();
-      const heartbeat = setInterval(() => {
-        if (released) return;
-        pendingHeartbeat = pendingHeartbeat.then(() => released ? undefined : writePrivateJsonAtomic(root, lockName, makeRecord())).catch(() => {});
-      }, Math.max(1000, Math.floor(leaseTtlMs / 3)));
-      heartbeat.unref?.();
-      return Object.freeze({
-        lockPath,
-        lockId,
-        async release() {
-          if (released) return;
-          released = true;
-          clearInterval(heartbeat);
-          await pendingHeartbeat;
-          const current = await readPrivateJson(root, lockName).catch(() => null);
-          if (!current || current.lockId === lockId) {
-            await unlink(lockPath).catch(() => {});
-          }
-        },
-      });
-    } catch (error) {
-      if (error.code !== 'EEXIST') throw error;
-      const existing = await readPrivateJson(root, lockName).catch(() => null);
-      if (!existing || typeof existing.lockId !== 'string' || !Number.isSafeInteger(existing.pid) || existing.pid <= 0)
-        throw fail('OWNER_BUSY', 'Preserve the incomplete or unrecognized owner lock; an opening owner may still be publishing it.');
-      const endpoint = await readPrivateJson(root, 'endpoint.json').catch(() => null);
-      const reachable = probeReachable ? await probeReachable(endpoint) : await probeEndpointReachable(endpoint);
-      if (reachable) {
-        throw fail('OWNER_BUSY', 'A live instance already owns this project directory.', { pid: existing?.pid ?? null, endpoint });
-      }
-      const sameHost = !existing?.hostId || existing.hostId === hostId;
-      const alive = sameHost && existing?.pid ? isProcessAlive(existing.pid) : false;
-      if (alive || !sameHost) {
-        const lockAgeMs = typeof existing?.startedAt === 'number' ? Math.max(0, Date.now() - existing.startedAt) : Infinity;
-        throw fail('INSTANCE_UNRESPONSIVE', `Lock held by live PID ${existing.pid} whose IPC endpoint is unreachable. Inspect or stop that process; never mint a duplicate device.`, {
-          pid: existing.pid,
-          endpoint,
-          lockPath,
-          lockAgeMs,
-        });
-      }
-      if (attempt >= maxStaleRetries) {
-        throw fail('OWNER_BUSY', 'Unable to reclaim stale lock after bounded retries.', { pid: existing?.pid ?? null });
-      }
-      // Serialize reclaimers: two callers must not both unlink a dead lock,
-      // with the delayed one accidentally removing the winner's new live lock.
-      const recoveryPath = join(root, `${lockName}.reclaim`);
-      let recovery;
-      try { recovery = await open(recoveryPath, 'wx', 0o600); }
-      catch (error) {
-        if (error.code === 'EEXIST') throw fail('OWNER_BUSY', 'Another caller is reclaiming this lock. Preserve an abandoned reclaim marker for explicit inspection.');
-        throw error;
-      }
-      try {
-        const current = await readPrivateJson(root, lockName);
-        if (current?.lockId === existing.lockId && current.pid === existing.pid && current.hostId === existing.hostId) {
-          if (isProcessAlive(current.pid)) throw fail('INSTANCE_UNRESPONSIVE', 'The retained owner is still alive; preserve its lock.');
-          await unlink(lockPath);
-        }
-      } finally {
-        await recovery.close();
-        await unlink(recoveryPath).catch(() => {});
-      }
-    }
-  }
-  throw fail('OWNER_BUSY', 'Failed to acquire exclusive project lock.');
-}
-
-/**
  * Listen on the best available cross-platform local IPC transport:
  * Unix domain socket (Linux/macOS), Windows named pipe (win32), or loopback TCP with 256-bit token fallback.
  */
-export async function listenLocalIpc(root, onConnection, { preferredTransport = 'auto' } = {}) {
+export async function listenLocalIpc(root, onConnection, { preferredTransport = 'auto', fence } = {}) {
+  // Only the holder of the exclusive SQLite owner fence may bind (and replace a stale socket).
+  if (!fence?.held) throw fail('OWNER_FENCE_REQUIRED', 'Hold the exclusive owner fence (openExclusiveSqliteFence) before listening.');
   const transportOrder = preferredTransport === 'loopback-tcp'
     ? ['loopback-tcp']
     : isWindows()
@@ -231,7 +103,7 @@ export async function listenLocalIpc(root, onConnection, { preferredTransport = 
       const address = resolveUnixSocketPath(root);
       try {
         const st = await lstat(address).catch(() => null);
-        if (st?.isSocket()) await unlink(address).catch(() => {});
+        if (st?.isSocket() && fence.held) await unlink(address).catch(() => {});
         server = createServer(onConnection);
         await new Promise((resolvePromise, reject) => {
           server.once('error', reject);

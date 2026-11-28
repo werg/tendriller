@@ -23,12 +23,10 @@ const participation = participateNativeApplication(session, {
 
 The standard session package installs its native RTC dependency automatically.
 There is no separate native-RTC archive or manual capability-install step.
-Browser applications keep the supplied `serveBrowserOwner` / `openBrowserOwner`
-composition. One active browser tab holds the profile's exclusive Web Lock, owns
-`RTCPeerConnection` (and any live media tracks or custom `app:*` DataChannels)
-directly, and pairs 1:1 with a dedicated Worker that owns identity, authentication,
-stored operations, and execution. Both browser engines and events/SQL starters
-consume this same path. Direct peer links also support in-band W3C Perfect
+Browser applications use the supplied `serveBrowserOwner` and
+`openBrowserOwner` composition. Each tab owns its RTC/media handles and its
+dedicated session Worker. Workers on the same profile share IndexedDB facts and
+elect one network leader. Both event and SQL starters use this route. Direct peer links also support in-band W3C Perfect
 Negotiation (`kind: 'rtc'`), mid-session RTP audio/video tracks, custom `app:*`
 binary DataChannels, and debounced ICE restart—see
 [WebRTC media, custom streams & calls](WEBRTC_MEDIA.md).
@@ -96,7 +94,7 @@ and browser entry points above are the application setup path.
 
 The controller exposes `status` (`connected`, `disconnected` or `closed`, with connected and pending counts and an error), `onStatus`, `signal`, `closed`, `reconsiderConnections()`, `resume()` and `close()`. The session's `connectedPeers` is reported through its own status. The session closes its controller with its other resources.
 
-The controller reads current signed grants and authenticated peer evidence. Advertisements cannot grant any right. Peers exchange signed operations, retention and finality evidence and authority bundles. Merging is idempotent, and every receiver re-verifies it. There is no recovery proposal, approval or loss notice. A late earlier operation arrives as an ordinary fact and the application rederives from a coherent snapshot. Connection loss never blocks local authoring or provisional reads.
+The controller reads current signed grants and authenticated peer evidence. Advertisements cannot grant any right. Peers exchange signed operations, retention and history-admission evidence and authority bundles. Merging is idempotent, and every receiver re-verifies it. There is no recovery proposal, approval or loss notice. A late earlier operation arrives as an ordinary fact and the application rederives from a coherent snapshot. Connection loss never blocks local authoring or provisional reads.
 
 Ordinary commands, queries, content and live signals use peer connections. The controller consumes required discovery notifications. A healthy idle participant
 does not renew advertisements, scan the host directory or synchronize on a timer.

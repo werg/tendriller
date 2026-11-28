@@ -1,57 +1,98 @@
-# Membership, permissions, and key distribution
+# Membership, admission, seals, and key groups
 
-In Chronolog, cryptographic membership and epoch key distribution are ordinary public-control topics governed by audited standard ES Modules pinned in `$reducers`:
-- **`$permissions`** (`chronolog/permissions` — `attestedMembers`): stores `members` (`publicKey`, optional X25519 `wrapKey`, independent boolean flags `reader`, `writer`, `administrator`, `publisher`, `finalizer`) and `admission` policy (`hostKey`, `mode`, `accounts`, `grant`, `invites`).
-- **`$keys`** (`chronolog/keys` — `hpkeEpochs`): stores each epoch's `keyCommitment` and per-recipient **HPKE lockboxes** (`{ encapsulatedKey, ciphertext }`) sealed to each reader's X25519 `wrapKey`!
+In Chronolog, cryptographic membership, authorization, semantic post-conditions, history admission, immutability locks, and key distribution are ordinary public-control topics governed by audited standard ES Modules pinned in `$reducers`:
+- **`$admission`** (`chronolog/admission` — `attestedAdmission`, `openAdmission`, `multisigAdmission`, `createAdmission({ base, authorize, verify, admit, query })`, or `defineAdmission(model)`): one module provides per-operation fail-closed authorization (`authorize`), optional cross-topic semantic post-conditions (`verify(before, after, tx, ctx)`), live signal rules, optional history admission (`admit(state, { logId, ops, evidence, pinnedFrontier }, ctx)`), membership queries (`query`, used by `ctx.can`), org-group auto-admission (`admission.groupPolicy.rules`), and social recovery guardians.
+- **`$seals`** (`chronolog/seals` — `monotonicSeals`): plain data, enforced by the kernel. It irreversibly pins resolved reducer CAS hashes (sealing a reducer freezes its whole import map) and marks JSON paths `frozen` or `append-only`.
+- **`$keys`** (`chronolog/groups` — `keyGroups`): the public registry of envelope **key groups**. `$keys.groups.default` is the log key; every other group has an opaque 64-hex id.
 
-There is **no separate key-wrap mailbox on the host**. Because `$keys` lives directly in the public-control operation set, every replica and the blind host converge on the exact same membership and lockbox set automatically.
+There is **no separate key-wrap mailbox on the host**. Because `$keys` and `$admission` live in the public-control operation set, every replica and the blind host converge on the same membership, policy, and lockbox state. (Hosted MCP is the exception: it is host-trusted, see [MCP agent guide](MCP_AGENT_GUIDE.md).)
 
-## Genesis & admission lifecycle
+## Roles and `ctx.can`
 
-1. **Genesis (`createPageGenesis` / `openPageGenesis`):** The creator (the agent by default via `npm run init -- <slug>`, or the owner's first browser with `--browser-first`) creates the `LogGenesis` pinning `$reducers`, `$permissions` (creator as admin/publisher/finalizer + `admission.hostKey` + `admission.accounts`), `$keys`, `$finality`, and `$publications`, generates epoch 0 key locally, and submits genesis to the host once.
-2. **Host attestation (`challenge` → `enroll`, or `enroll-agent`):** A newcomer proves its Ed25519 signing key and X25519 wrap key to the page host. The host signs a short-lived Ed25519 attestation (`signHostAttestationV2`) binding the account, email, device key, wrap key, and optional invite ID. The host never signs `$permissions` or sees epoch keys.
-3. **Atomic admission (`session.admitMember`):** Any online administrator verifies the attestation against `$permissions.admission` and calls `session.admitMember(member, { attestation })`. In **one atomic public-control operation** updating both `$permissions` and `$keys`:
-   - `chronolog/permissions` verifies the host's Ed25519 signature via `verifyEd25519` inside QuickJS-NG and adds the member, AND
-   - `chronolog/keys` (`grantBoxes`) seals HPKE lockboxes for **all retained historical epochs (`0..N` or `checkpointEpoch..N`)** so a fresh device can immediately decrypt historical encrypted operations and rebuild full state!
-4. **Unlocking (`session.unlockEpochsFromKeysTopic`):** The newcomer syncs public-control ops from the host or any peer, opens its HPKE lockboxes from `$keys` with its local X25519 private key, and immediately decrypts and materializes the full application state.
+Members carry `reader`, `writer`, `administrator`, `publisher`, optional `scopes` and `expiresAtMs`, and `admittedBy` (the member that admitted them). History-admission signers are administrators or members holding the schedule's `scope`.
 
-## Revocation, rotation & reconnect rewrapping
+Reducers check membership with `ctx.can(capability[, actor])`: `ctx.can('writer')`, `ctx.can('administrator', pk)`, `ctx.can('scope:drafts:write', tx.author)`. SQL uses `chronolog_can('writer')`. Every reducer ctx also exposes `ctx.logId`. The session mirror is `await session.can(capability, actor?)`.
 
-Removing a device calls `session.removeMember(publicKey, { rotate: true })`:
-- Atomically removes the member from `$permissions` AND creates epoch `N+1` in `$keys` with HPKE lockboxes sealed *only* to the remaining readers.
-- The Tendriller blind host immediately closes any open discovery, relay, or rendezvous WebSockets for the revoked peer upon syncing the public-control op.
-- **Offline writes across rotation:** If a still-authorized writer authored an encrypted operation offline under epoch `N` after rotation to `N+1`, its replica automatically **rewraps** the exact original signed operation bytes (`SignedOperation` — same `authorTimestampMs`, `author`, `opId`, and signature!) into a fresh epoch `N+1` envelope when reconnecting. Envelopes reconcile by `encryptedEnvelopeDigest` (not just `opId`), so peers holding an unreadable old envelope cleanly fetch the decryptable rewrap.
-- **Security note on `finality: none`:** Key disclosure to a recipient cannot be undone retroactively, and under `finality: none` a revoked reader who already possessed epoch `N` could decrypt any ciphertext distributed under epoch `N`. For strict post-revocation confidentiality on untrusted networks, rotate before distributing new ciphertexts or enable an active `$finality` policy.
+## Genesis & 1-RTT admission lifecycle
 
-## A-la-carte governance (`$permissions` reducers)
+1. **Genesis (`createPageGenesis` / `openPageGenesis`):** The creator (the agent by default via `npm run init -- <slug>`, or the owner's first browser with `--browser-first`) creates the `LogGenesis` pinning `$reducers`, `$admission` (creator as administrator/publisher, `admission.hostKey`, `admission.accounts`, optional `schedule`), `$seals`, `$keys` (optional `keysPolicy`), and `$publications`, generates the epoch 0 key of the `default` group locally, and submits genesis to the host once. `openPageGenesis` requires the page's `applicationId` and passes through `packages`, `bundle`, `privateImports`, `builders`, `enableMounts`, `frozenReducers`, `seals`, `admissionSchedule`, `keysPolicy` and `salt`. Cold browsers bootstrap genesis + control state in **1 RTT** (`GET _tendril/application?bootstrap=1`).
+2. **Host attestation v2 (`enroll` or `enroll-agent`):** A signed-in browser signs a fresh `EnrollmentRequest` (single-use `issuedAt` + `nonce`) carrying its Ed25519 signing key, X25519 `wrapKey`, and hybrid post-quantum X-Wing `pqWrapKey`. The host signs a short-lived `chronolog/host-attestation/v2` payload `{ logId, publicKey, expiresAtMs, wrapKey?, pqWrapKey?, accountId, ... }` (`signHostAttestationV2`). It is bound to this log and an expiry; `verifyHostAttestationV2(att, hostKey, { logId, atMs })` rejects another log (`attestation_log_mismatch`), expiry (`attestation_expired`) and an admitted wrap key that differs from the attested one (`attestation_wrap_key_mismatch`). The host never signs `$admission` and never sees epoch keys.
+3. **Atomic admission (`session.admitMember`):** Any online key-holding member verifies the attestation against `$admission.admission` and calls `session.admitMember(member, { attestation })`. In **one atomic public-control operation**:
+   - `chronolog/admission` verifies the host signature inside QuickJS-NG and adds the member with `admittedBy`, and
+   - `chronolog/groups` (`grantGroupBoxes`) seals lockboxes of the `default` group for every retained epoch, using hybrid X-Wing whenever the recipient has a `pqWrapKey`.
+4. **Unlocking:** The newcomer syncs public-control ops (and any `treeRef` CAS DAGs), unseals its lockbox or TreeKEM copath box with its local keys, and decrypts and materializes the application state.
 
-Every page chooses its `$permissions` reducer at genesis (`createPageGenesis({ authority })` or `npm run init -- <slug> --authority ...`):
+Every rejection except `operation_conflict` consumes the operation's idempotency key, so a retry after a rejection needs a new operation id.
+
+## Key groups (`chronolog/groups`)
+
+Every distributed key is a key group:
+
+```js
+$keys.groups[groupId] = {
+  distribution: 'flat' | 'tree',
+  policy: { minSuite, paddingBucketBytes, hideEnvelopeAuthor, rotateOnRemove, maxOpsPerEpoch },
+  currentEpoch,
+  epochs: { [n]: { keyCommitment, mailboxVerifyKey?, boxes /* flat */ | treeRef /* tree */ } },
+  admins?, members?,
+}
+```
+
+- **Envelope groups** live in public `$keys` (`chronolog/groups:keyGroups`). `default` is the log key; every other id is an opaque 64-hex id (readable labels are rejected), so public state never names a group's label or its topics. Administrators create (`createGroup`) and rotate (`rotateGroupEpoch`); `grantGroupBoxes` backfills lockboxes. Grants come from an administrator, the member itself, or its `admittedBy` admitter, and recipients must be `$admission` readers.
+- **Topic binding:** a topic joins a group through `$reducers.topics[t].group` (opaque id; unset means `default`). On private logs a binding is immutable (`reducers:group_binding_immutable`), so bind topics when the group is created: `session.groups.create({ members, topics })`. `$keys` never names topics.
+- **Kernel scoping:** an encrypted envelope carries its group id bound into the AEAD AAD (`chronolog/envelope-aad/v2`). An op of group `g` may write only `g`'s topics (`group:mismatch`) and sees only `$*` plus `g`'s topics, outcomes and last-op ids; `maxOpsPerEpoch` is enforced per `(group, epoch)` (`epoch_op_budget_exhausted`).
+- **Private groups** live in an encrypted application topic bound to `chronolog/groups:privateGroups` (conventionally `groups`). Their existence, `admins`, `members` and rotations stay inside the encrypted partition, invisible to blind hosts. Adds are $O(1)$, removals are forward-secret (new-epoch boxes only to remaining members). They key row-level `chronolog-group-box/v1` payloads. Private groups are flat only.
+- **Session API:** `session.groups.create({ registry?, id?, members, admins?, topics?, distribution?, policy? })`, `rotate(group, { members?, excludeMembers?, mode? })`, `addMember(group, pk, { admin?, minEpoch? })`, `removeMember(group, pk)`, `seal(group, payload)`, `unseal(box)`, `unsealRows(result)`, `hasKey(group, epoch?)`, `currentEpoch(group)`, `list()`, `get(group)`, `groupOf(topic)`, `key(group, epoch)`, `installKey(group, epoch, key)`. Pass `{ registry: 'groups' }` to address private groups. `installEpochKey(epoch, key, group?, registry?)`, `rotateEpoch`, `rotateTreeEpoch`, `setKeysPolicy`, `currentEpoch`, `epochKey`, `hasEpochKey` and `keysPolicy` take an optional group.
+- **Partitioned digests:** state and history are committed per partition, `public` (`$*` topics) plus one per group (`partition-state/v1`, `partition-history/v1`). `session.partitionRoots()` returns `{ [partition]: { stateRoot, historyDigest } }`; a blind host holds `public` only and matches every full replica there.
+- **Private path seals:** on private logs `$seals.paths` may name only `$*` topics (`seal:private_path_public`). Application path seals live in the encrypted `chronolog.seals.<group>` topic (`chronolog/seals:privateSeals`) and are enforced inside that group's partition. Read them with `session.privateSeals(group)`.
+
+## Hybrid PQ X-Wing, anonymous padded envelopes, TreeKEM & revocation
+
+- **Hybrid post-quantum X-Wing (`ML-KEM-768 + X25519`):** Devices and agents hold Ed25519 + X25519 + X-Wing keys; the HPKE key schedule follows RFC 9180. Every lockbox names its suite (`hpke-x25519-aes256gcm` or `hpke-xwing-aes256gcm`); a box below the group's `minSuite` is rejected (`box_suite_invalid`), never relabeled. Set `policy.minSuite = 'hpke-xwing-aes256gcm'` to require post-quantum boxes. Members self-rotate wrap keys via `session.rotateWrapKey(...)`.
+- **One AEAD suite:** envelopes use `hkdf-aes-256-gcm` (24-byte nonce as HKDF salt, per-operation AES-256-GCM subkey and IV).
+- **Anonymous padded envelopes:** `paddingBucketBytes` pads ciphertext to power-of-2 buckets. With `hideEnvelopeAuthor: true` the outer `envelope.author` is zeroed and authenticated by a `mailboxTag` signed with the epoch's derived mailbox key. Tendriller's host requires a `mailboxTag` for anonymous authors and verifies it against the per-epoch `mailboxVerifyKey` without learning which member wrote an op or its exact length.
+- **Key-Tagged TreeKEM (`distribution: 'tree'`):** per group, rotation writes $O(\log N)$ structural-sharing CAS nodes (`chronolog-keytree-dag/v1`) and `targetPubKeyHash`-tagged copath boxes, with deterministic healing through `session.keysNeedsRotation()` (returns `staleMembers`, `staleGroups` and per-group `groups` status).
+- **Revocation (`session.removeMember`):** removing a member always rotates every group whose latest epoch it holds, in the same operation (`rotation_required` otherwise), and the host closes revoked peer sockets. Still-authorized offline peers rewrap pending ops under the new epoch while preserving `authorTimestampMs`, `author`, `opId` and signature.
+- **`session.wipeSecrets()`** zeroes held keys on this device.
+- **Security note on `open` history admission:** key disclosure cannot be undone. For strict post-revocation confidentiality, rotate before distributing new ciphertexts or schedule an active history admission policy.
+
+## History admission (`$admission.schedule`)
+
+Ordinary apps use `open` (the default). Optional kinds: `signed-frontier`, `threshold-quorum`, `member-quorum { threshold, scope? }` (by convention `scope: 'admission:attest'`; without a scope, administrators count), `optimistic-challenge`, `merkle-anchor` and `pinned-checkpoint`. History admission never assigns order and never blocks local authoring. The session surface is `session.admission.{status, opStatus, equivocations, schedulePolicy, pinCheckpoint, pinFrontier, createCheckpoint, bootstrapFromCheckpoint, submitEvidence}`; `tendril admission ...` wraps it (see [CLI](tools/CLI.md)).
+
+## A-la-carte governance (`$admission` reducers)
+
+Every page chooses its `$admission` reducer at genesis (`createPageGenesis({ authority })` or `npm run init -- <slug> --authority ...`):
 
 | Mode | Reducer | `privateLog` | Best for | Security UX requirement |
 | --- | --- | --- | --- | --- |
-| **Private attested (default)** | `chronolog/permissions` (`attestedMembers`) | `true` (E2EE) | Personal & team pages with seamless OAuth sign-in and auto-admission. | Default user expectation; no warning banner needed. |
-| **Zero-OAuth public read-only** | `chronolog/permissions` (`openMembers`, `openRead: true, openWrite: false`) | `false` | Public microsites, docs, live dashboards, embeds. Anyone syncs P2P without signing in; only listed writers/admins edit. | Show clear "Public · Read-only (unencrypted)" badge/banner (`mountGovernanceBanner` in `shared/helpers/governance.mjs`). |
-| **Zero-OAuth public open-write** | `chronolog/permissions` (`openMembers`, `openRead: true, openWrite: true`) | `false` | Public guestbooks, polls, open community boards, collaborative demos (pair with `chronolog/rls` write predicates!). | Show explicit warning banner: unencrypted public log, anyone with the link can submit signed entries. |
-| **M-of-N Multisig** | `chronolog/permissions` (`multisigMembers`) | `true` | High-trust team vaults, treasuries, or shared workspaces where membership changes require `M` of `N` signer approvals (`propose` / `approve` / `cancel`). | Show active `M-of-N` threshold and pending proposal count. |
-| **Custom ES Module** | Any hash-pinned ES Module in `$reducers` | `true` or `false` | Custom reputation, token-gated, invite-tree, or time-bounded access policies. | Describe the custom policy clearly to visitors. |
+| **Private attested (default)** | `chronolog/admission` (`attestedAdmission`) | `true` (E2EE) | Personal & team pages with OAuth sign-in, auto-admission, and on-log org-group rules (`groupPolicy`, Team plan). | Default user expectation; no warning banner needed. |
+| **Zero-OAuth public read-only** | `chronolog/admission` (`openAdmission`, `openRead: true, openWrite: false`) | `false` | Public microsites, docs, live dashboards, embeds. Anyone syncs without signing in; only listed writers/admins edit. | Show a "Public · Read-only (unencrypted)" banner (`mountGovernanceBanner` in `shared/helpers/governance.mjs`). |
+| **Zero-OAuth public open-write** | `chronolog/admission` (`openAdmission`, `openRead: true, openWrite: true`) | `false` | Guestbooks, polls, community boards (pair with `chronolog/rls` write predicates). | Show an explicit warning: unencrypted public log, anyone with the link can submit signed entries. |
+| **M-of-N Multisig** | `chronolog/admission` (`multisigAdmission`) | `true` | Shared workspaces where membership/policy changes need `M` of `N` approvals (`propose` / `approve` / `cancel`). | Show the active threshold and pending proposal count. |
+| **Custom ES Module** | `createAdmission({ base, authorize, verify, admit, query })` or `defineAdmission(model)` | `true` or `false` | Reputation, WebAuthn P-256 (`crypto@2` `verifyP256`), token-gated, invite-tree, or cross-topic invariant policies. An overlay `authorize` can only tighten its base. | Describe the custom policy clearly to visitors. |
 
-On `openMembers` pages (`openRead: true`), anonymous visitors automatically connect with `openPublic` read access (never needing GitHub/Google sign-in), and `createAdmission` resolves immediately to `phase: 'admitted'` (`canWrite` reflects `openWrite` or explicit writer membership). Host management (`_tendril/manage`), Hosted MCP (`_tendril/mcp/*`), outbound OAuth (`_tendril/connections/*`), and org-groups (`_tendril/groups/*`) remain strictly `403` for anonymous `openPublic` callers.
+On `openAdmission` pages (`openRead: true`), anonymous visitors connect with `openPublic` read access. Host management (`_tendril/manage`), Hosted MCP (`_tendril/mcp/*`), outbound OAuth (`_tendril/connections/*`), and org groups (`_tendril/groups/*`) remain `403` for anonymous `openPublic` callers. Org group rules live only on the log (`groupPolicy`).
 
 CLI shortcuts:
 - `npm run init -- <slug> --authority open --open-write false` (public read-only)
 - `npm run init -- <slug> --authority open` (public read & write)
 - `npm run init -- <slug> --authority multisig --signers <pk1,pk2> --threshold 2`
-- `tendril permissions set-open '{"openRead":true,"openWrite":false}' --operation perm-1`
-- `tendril permissions multisig-propose '{"kind":"setMember","member":{...}}' --operation ms-1`
-- `tendril permissions multisig-approve <proposalId> --operation ms-2`
+- `tendril --page <slug> admission set-open '{"openRead":true,"openWrite":false}' --operation adm-1`
+- `tendril --page <slug> admission multisig-propose '{"kind":"setMember","member":{...}}' --operation ms-1`
+- `tendril --page <slug> admission multisig-approve <id> --operation ms-2`
+- `tendril --page <slug> admission remove-member <pk> --operation rm-1` (always rotates)
+- `tendril --page <slug> simulate '[{"topic":"$admission","input":{...}}]'` (dry run before a destructive change)
+- `tendril --page <slug> seals seal '{"reducers":["db"],"paths":[{"topic":"$admission","path":"schedule","mode":"frozen"}]}' --operation seal-1`
 
-## Scoped passes, private compartments & social recovery
+## Scoped passes, private groups & social recovery
 
-- **Scoped & expiring passes (`scopes`, `expiresAtMs`):** `session.admitMember` accepts optional `scopes` (e.g., `['drafts:write']`) and `expiresAtMs`. Expiring passes automatically stop working across all peers once `op.authorTimestampMs > expiresAtMs` with zero admin online; `chronolog/sql` enforces `requiredScope` directly against `$permissions`.
-- **Private compartments (`session.createCompartment`):** Create named key rings in `$keys` (such as `'admins'` or `'personal:<pk>'`) bound to specific topics so one shared page can hold confidential tabs with real cryptographic isolation.
-- **Threshold social recovery (`setupTrustedContacts` / `mountRecoveryPanel`):** Configure `M`-of-`N` trusted backup contacts (`session.setupSocialRecovery`). Backup contacts hold only HPKE-sealed Shamir shares and **cannot decrypt page content**. A replacement device requests recovery with a 6-digit match code; once `M` contacts approve, the device reconstructs the recovery vault and restores all epoch and compartment keys.
-- **Quiet public-page anti-spam (`openMembers`):** Admins can enable `requireVouch: true` (`setAntiSpam`) and vouch for trusted authors (`vouchAuthor`) without captchas or forced accounts.
+- **Scoped & expiring passes (`scopes`, `expiresAtMs`):** `session.admitMember` accepts `scopes` (e.g. `['drafts:write']`) and `expiresAtMs`. Expired passes stop working deterministically once `op.authorTimestampMs > expiresAtMs`, with no admin online; `ctx.can('scope:drafts:write', tx.author)` and `chronolog_can('scope:drafts:write')` enforce scopes against `$admission`.
+- **Topic-level confidentiality:** create an envelope group with its topics in one op (`session.groups.create({ members, topics: { 'admin-notes': { module: 'chronolog/sql' } } })`). The kernel rejects any op on those topics not encrypted under that group.
+- **Row-level confidentiality:** bind `groups: { module: 'chronolog/groups', export: 'privateGroups' }`, create a private group with `session.groups.create({ registry: 'groups', members })`, store `session.groups.seal(groupId, payload, { registry: 'groups' })` in a row, enforce it at write time with `chronolog/rls` `groupBoxPolicy(col, groupIdCol, 'groups')`, and hydrate query results with `session.groups.unsealRows(result)` (unauthorized cells become `null`). `session.sealFor()` / `unseal()` seal to explicit recipients (`sealRecipientsPolicy`).
+- **Threshold social recovery (`setupTrustedContacts` / `mountRecoveryPanel`):** configure `M`-of-`N` trusted contacts (`session.setupSocialRecovery`). Guardians hold only HPKE-sealed Shamir shares and **cannot decrypt page content**. A replacement device requests recovery with a 6-digit match code; `completeSocialRecovery()` restores every held group key (`restoredGroups`) once `M` contacts approve.
+- **Quiet public-page anti-spam (`openAdmission`):** admins can enable `requireVouch: true` (`setAntiSpam`) and vouch for authors (`vouchAuthor`) without captchas or forced accounts.
 
 ## Row-level application permissions (`chronolog/rls`)
 
-Cryptographic membership (`reader`, `writer`, `administrator`, `publisher`, `finalizer`) is independent of fine-grained SQL permissions. Inside any `chronolog:sqlite` reducer, install expressive Postgres-style write RLS triggers with `applyRls(db, policies)` using `actor()`, `op_id()`, and `op_time()` — and optionally let non-admin writers create, index, alter, and drop their own tables via `ensureTableOwners` / `getOwnedTables` / `recordTableOwners`! See [State models](STATE_MODELS.md).
+Cryptographic membership (`reader`, `writer`, `administrator`, `publisher`, scopes) is independent of fine-grained SQL permissions. Inside any `chronolog:sqlite` reducer, install Postgres-style write RLS triggers with `applyRls(db, policies)` using `actor()`, `op_id()`, `op_time()`, `chronolog_can()`, `chronolog_topic_query()`, `groupBoxPolicy()` and `sealRecipientsPolicy()`, and optionally let non-admin writers create, index, alter, and drop their own tables via `getOwnedTables` / `recordTableOwners`. See [State models](STATE_MODELS.md).

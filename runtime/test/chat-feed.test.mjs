@@ -1,0 +1,109 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createChatFeed } from '../../session/chat-feed.mjs';
+
+function memoryStorage() {
+  const map = new Map();
+  return { map, getItem: k => map.get(k) ?? null, setItem: (k, v) => map.set(k, String(v)), removeItem: k => map.delete(k) };
+}
+
+function fakeBackend({ failFirst = false, storeDespiteFailure = false, messages = [] } = {}) {
+  const calls = [];
+  const stored = new Map();
+  let fail = failFirst;
+  return {
+    calls, stored,
+    describe: () => ({ commands: [{ name: 'agentMessage' }], queries: [{ name: 'agentFeed' }] }),
+    async command(name, input, options) {
+      calls.push({ name, input, operationId: options?.operationId });
+      if (fail) {
+        fail = false;
+        if (storeDespiteFailure) stored.set(options.operationId, input);
+        throw Object.assign(new Error('ENDPOINT_CLOSED'), { code: 'ENDPOINT_CLOSED' });
+      }
+      stored.set(options.operationId, input);
+      return { id: options.operationId, operationId: options.operationId, stored: true };
+    },
+    async query(name) {
+      assert.equal(name, 'agentFeed');
+      return { value: { messages, activity: [], receipts: {} } };
+    },
+    operations: {
+      async retry(id) {
+        if (!stored.has(id)) throw Object.assign(new Error('OPERATION_UNKNOWN'), { code: 'OPERATION_UNKNOWN' });
+        return { id, operationId: id, stored: true };
+      },
+      get: () => null,
+      async *subscribe() {},
+    },
+    async *changes() {},
+    readView() { throw new Error('the chat feed never re-derives events itself'); },
+    events: { publish() { throw new Error('no events.publish fallback'); }, read() { throw new Error('no event paging'); } },
+    submit() { throw new Error('no submit fallback'); },
+    content: {
+      async put(bytes, options) { return { id: `c-${bytes.byteLength}`, visibility: options.visibility }; },
+      putBlob() { throw new Error('no putBlob fallback'); },
+    },
+  };
+}
+
+test('an uncertain reply whose operation was stored is confirmed through operations.retry, never sent twice', async () => {
+  const backend = fakeBackend({ failFirst: true, storeDespiteFailure: true });
+  const feed = createChatFeed(backend, { storage: memoryStorage(), key: 'k' });
+  const result = await feed.send({ channel: 'chat', to: [], text: 'hi' }, { operationId: 'op-1' });
+  assert.equal(result.resumed, true);
+  assert.equal(backend.calls.length, 1);
+  assert.equal(feed.pending, null);
+});
+
+test('an unsent intent survives reload and resubmits its exact operation ID and payload once', async () => {
+  const storage = memoryStorage();
+  const backend = fakeBackend({ failFirst: true });
+  const first = createChatFeed(backend, { storage, key: 'k' });
+  await assert.rejects(first.send({ channel: 'chat', to: [], text: 'keep me' }, { operationId: 'op-2' }), err => err.operationId === 'op-2');
+  const reloaded = createChatFeed(backend, { storage, key: 'k' });
+  const unsent = await reloaded.reconcile();
+  assert.equal(unsent?.operationId, 'op-2');
+  // A changed payload passed with the retained ID never replaces the original intent.
+  const result = await reloaded.send({ channel: 'chat', to: [], text: 'edited' }, { operationId: 'op-2' });
+  assert.equal(result.resumed, false);
+  assert.deepEqual(backend.calls.map(c => [c.operationId, c.input.text]), [['op-2', 'keep me'], ['op-2', 'keep me']]);
+  assert.equal(storage.map.size, 0);
+  // A fresh operation ID is an ordinary new send.
+  await reloaded.send({ channel: 'chat', to: [], text: 'again' }, { operationId: 'op-3' });
+  assert.equal(backend.calls.length, 3);
+});
+
+test('reconcile clears a retained send that was stored before the reload', async () => {
+  const storage = memoryStorage();
+  const backend = fakeBackend({ failFirst: true, storeDespiteFailure: true });
+  storage.setItem('k', JSON.stringify({ operationId: 'op-4', payload: { channel: 'chat', to: [], text: 'x' }, createdAt: 1 }));
+  backend.stored.set('op-4', {});
+  const feed = createChatFeed(backend, { storage, key: 'k' });
+  assert.equal(await feed.reconcile(), null);
+  assert.equal(storage.map.size, 0);
+});
+
+test('the feed is the declared agentFeed snapshot, with no event-paging cap', async () => {
+  const messages = Array.from({ length: 5000 }, (_, i) => ({ author: 'a'.repeat(64), operationId: `m${i}`, text: `m${i}` }));
+  const feed = createChatFeed(fakeBackend({ messages }));
+  const snapshot = await feed.read();
+  assert.equal(snapshot.messages.length, 5000, 'history beyond 4096 events is kept');
+  assert.equal(snapshot.messages.at(-1).text, 'm4999');
+});
+
+test('an undeclared chat command fails plainly instead of falling back to raw topic writes', async () => {
+  const backend = fakeBackend();
+  backend.describe = () => ({ commands: [{ name: 'other' }], queries: [] });
+  const feed = createChatFeed(backend);
+  await assert.rejects(feed.send({ channel: 'chat', to: [], text: 'x' }), err => err.code === 'CHAT_COMMAND_UNDECLARED');
+  assert.equal(await feed.read(), null);
+  assert.equal(backend.calls.length, 0);
+});
+
+test('attachments use the one content.put path with the log visibility', async () => {
+  const backend = fakeBackend();
+  backend.genesis = { privateLog: false };
+  const stored = await createChatFeed(backend).putAttachment(new Uint8Array(3), { mediaType: 'image/png' });
+  assert.deepEqual(stored, { contentId: 'c-3', ref: { id: 'c-3', visibility: 'public' } });
+});

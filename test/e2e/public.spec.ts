@@ -218,12 +218,10 @@ test('signed page origins isolate storage and reject sibling participant request
   await page.evaluate(() => localStorage.setItem('isolation-proof', 'from-a'));
   expect(await other.evaluate(() => localStorage.getItem('isolation-proof'))).toBeNull();
 
-  const endpoint = `${b.page_url}_tendril/peers/participant`;
+  const endpoint = `${b.page_url}_tendril/sync/control`;
   const blocked = page.waitForResponse(response => response.url() === endpoint && response.request().method() === 'POST');
   await page.evaluate(async ({ endpoint, applicationId }) => {
-    await fetch(endpoint, { method: 'POST', credentials: 'include', mode: 'no-cors', body: JSON.stringify({
-      protocol: 'chronolog-participant-v1', applicationId, requestId: 'sibling-origin', facet: 'publication', action: 'read', payload: {},
-    }) }).catch(() => {});
+    await fetch(endpoint, { method: 'POST', credentials: 'include', mode: 'no-cors', body: new Uint8Array([0xa0]) }).catch(() => {});
   }, { endpoint, applicationId: b.application.id });
   expect((await blocked).status()).toBe(403);
 });

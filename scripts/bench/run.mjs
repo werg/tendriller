@@ -4,7 +4,7 @@
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { cpus, loadavg, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parseArgs, promisify } from 'node:util';
 import { setGlobalDispatcher } from 'undici';
@@ -12,7 +12,7 @@ import { createLocalDispatcher, localCertificatePin, startAgentProgram } from '.
 import { hostLog as createHostLog } from './host.mjs';
 import { buildIdentity, prepareWorld } from './workspace.mjs';
 import { launchBrowser, measureLoad, MILESTONES, newProfile, throttlePage } from './browser.mjs';
-import { aggregateRoutes, medianRun, summarize, summarizeRuns, table } from './stats.mjs';
+import { aggregateRoutes, flattenPerf, medianRun, summarize, summarizeRuns, table } from './stats.mjs';
 
 const root = resolve(import.meta.dirname, '../..');
 const execute = promisify(execFile);
@@ -30,13 +30,15 @@ const USAGE = `Usage: npm run bench -- [options]
                       e.g. a clean git worktree built with npm run build)
   --port N            loopback HTTPS port (default 8795)
   --out FILE          result JSON (default test-results/bench/<timestamp>.json)
+  --cpu-profile       save DevTools CPU profiles (page + workers) of the first cold and fresh-large run
+                      next to the result JSON, and print their top self-time functions
   --headed            show the browser
   --keep              keep the temporary world directory`;
 const { values } = parseArgs({ options: {
   runs: { type: 'string', default: '5' }, ops: { type: 'string', default: '10' }, scenarios: { type: 'string', default: ALL.join(',') },
   items: { type: 'string', default: '200' }, 'small-items': { type: 'string', default: '10' },
   throttle: { type: 'boolean' }, cpu: { type: 'string' }, latency: { type: 'string' },
-  port: { type: 'string', default: '8795' }, root: { type: 'string' }, out: { type: 'string' }, headed: { type: 'boolean' }, keep: { type: 'boolean' },
+  port: { type: 'string', default: '8795' }, root: { type: 'string' }, out: { type: 'string' }, headed: { type: 'boolean' }, keep: { type: 'boolean' }, 'cpu-profile': { type: 'boolean' },
   help: { type: 'boolean' },
 } });
 if (values.help) { console.log(USAGE); process.exit(0); }
@@ -49,6 +51,8 @@ const stamp = new Date().toISOString().replace(/[:.]/g, '-');
 const outPath = resolve(values.out ?? join(root, 'test-results/bench', `${stamp}${throttle.cpu > 1 || throttle.latencyMs ? '-throttled' : ''}.json`));
 
 const measured = resolve(values.root ?? root);
+const profileDir = values['cpu-profile'] ? outPath.replace(/\.json$/, '') + '-profiles' : null;
+const profiled = new Set();
 const dispatcher = createLocalDispatcher();
 setGlobalDispatcher(dispatcher);
 const log = message => console.log(`[${new Date().toISOString().slice(11, 23)}] ${message}`);
@@ -59,7 +63,7 @@ const git = async args => (await execute('git', args, { cwd: measured })).stdout
 const result = {
   format: 'tendriller-bench-v1', startedAt: new Date().toISOString(),
   options: { runs, ops, items, smallItems, scenarios, throttle, port },
-  environment: { measuredRoot: measured, node: process.version, platform: `${process.platform}-${process.arch}`, gitHead: await git(['rev-parse', 'HEAD']),
+  environment: { measuredRoot: measured, cpus: cpus().length, loadAverageAtStart: loadavg().map(v => Math.round(v * 10) / 10), node: process.version, platform: `${process.platform}-${process.arch}`, gitHead: await git(['rev-parse', 'HEAD']),
     gitDirtyFiles: (await git(['status', '--porcelain'])).split('\n').filter(Boolean).length, build },
   setup: {}, scenarios: {}, server: {},
 };
@@ -112,11 +116,26 @@ try {
   if (throttle.latencyMs) await hostLog.setLatency(throttle.latencyMs);
   const scenarioSeq = await hostLog.seq();
 
+  // A failing scenario is recorded and later scenarios still run; results are
+  // checkpointed after every scenario so a crash never loses earlier measurements.
+  const checkpoint = async () => { await mkdir(resolve(outPath, '..'), { recursive: true }); await writeFile(outPath, JSON.stringify(result, null, 2) + '\n'); };
+  const runScenario = async (name, work) => {
+    const started = Date.now();
+    try { await work(); }
+    catch (error) {
+      const message = String(error?.stack ?? error).split('\n').slice(0, 6).join('\n');
+      result.scenarios[name] = { ...result.scenarios[name], error: message };
+      result.failures = [...(result.failures ?? []), name];
+      log(`bench: ${name} FAILED after ${Date.now() - started} ms: ${message.split('\n')[0]}`);
+    }
+    await checkpoint();
+  };
   const loadScenario = (name, loads) => {
     const summary = summarizeRuns(loads.map(load => load.metrics));
+    const phases = summarizeRuns(loads.map(load => flattenPerf(load.perf)));
     const representative = medianRun(loads, 'dataRendered');
     result.scenarios[name] = { runs: loads.map(({ waterfall, hostItems, ...load }) => ({ ...load, hostRoutes: aggregateRoutes(hostItems) })),
-      summary, representative: { run: loads.indexOf(representative), waterfall: representative.waterfall,
+      summary, phases, representative: { run: loads.indexOf(representative), waterfall: representative.waterfall,
         hostRoutes: aggregateRoutes(representative.hostItems) } };
     log(`bench: ${name}: dataRendered median ${summary.dataRendered?.median} ms p90 ${summary.dataRendered?.p90} ms`);
   };
@@ -124,13 +143,25 @@ try {
     const fresh = await profile({ label, expected });
     const page = await fresh.context.newPage();
     await throttlePage(page, throttle);
-    const load = await measureLoad({ profile: fresh, page, url: world.pages[slug].page_url, hostLog });
+    const load = await measureLoad({ profile: fresh, page, url: world.pages[slug].page_url, hostLog,
+      ...(profileDir && !profiled.has(slug) ? { cpuProfile: join(profileDir, `${label}`) } : {}) });
+    profiled.add(slug);
     load.errors = fresh.errors;
+    // The admitting owner tab's timeline during this load, rebased onto the new device's clock
+    // (same machine), so admission shows both sides: attest -> owner admit -> keys arrive.
+    load.ownerEntries = await ownerTabs[slug].evaluate(() => {
+      const perf = window.tendril?.perf?.(); return perf ? { timeOrigin: perf.timeOrigin, entries: perf.entries } : null;
+    }).then(owner => owner ? owner.entries.map(entry => ({ ...entry, t: Math.round((entry.t + owner.timeOrigin - load.timeOrigin) * 10) / 10 }))
+      .filter(entry => entry.t >= 0 && entry.t <= (load.metrics.dataRendered ?? Infinity) + 100) : []).catch(() => []);
+    if (load.perf) for (const entry of load.ownerEntries) {
+      if (entry.ms === undefined) { const key = `owner ${entry.name}`; if (!(key in load.perf.marks)) load.perf.marks[key] = entry.t; }
+      else { const key = `owner ${entry.name}`; if (!(key in load.perf.spans)) load.perf.spans[key] = { start: entry.t, ms: entry.ms }; }
+    }
     return { fresh, page, load };
   };
 
   let warm;
-  if (scenarios.includes('cold')) {
+  if (scenarios.includes('cold')) await runScenario('cold', async () => {
     const loads = [];
     for (let index = 0; index < runs; index++) {
       log(`bench: cold load ${index + 1}/${runs} (fresh profile, small page)`);
@@ -139,8 +170,8 @@ try {
       await fresh.context.close(); profiles.splice(profiles.indexOf(fresh), 1);
     }
     loadScenario('cold', loads);
-  }
-  if (scenarios.includes('warm') || scenarios.includes('converge') || scenarios.includes('agent')) {
+  });
+  if (scenarios.includes('warm') || scenarios.includes('converge') || scenarios.includes('agent')) await runScenario('warm', async () => {
     log('bench: warm profile first visit (untimed admission)');
     warm = await coldLoad('small', smallItems, 'warm');
     if (scenarios.includes('warm')) {
@@ -152,7 +183,7 @@ try {
       }
       loadScenario('warm', loads);
     }
-  }
+  });
 
   // A authors through the real form; B is the admitted warm profile on the same page.
   const converge = async (name, author) => {
@@ -169,7 +200,8 @@ try {
     const after = await warm.page.evaluate(() => document.querySelectorAll('#notes li').length);
     return { samples, notesBefore: seen, notesAfter: after };
   };
-  if (scenarios.includes('converge')) {
+  if (scenarios.includes('converge')) await runScenario('converge', async () => {
+    if (!warm) throw Error('warm profile unavailable');
     log(`bench: two-browser convergence (${ops} ops, owner -> warm profile)`);
     const transportBefore = await hostLog.transport();
     const seq = await hostLog.seq();
@@ -187,9 +219,9 @@ try {
     result.scenarios.converge = { ...outcome, summary: { localMs: summarize(outcome.samples.map(s => s.localMs)), remoteMs: summarize(outcome.samples.map(s => s.remoteMs)) },
       transport: { before: transportBefore, after: await hostLog.transport() }, hostRoutes: aggregateRoutes(await hostLog.since(seq)) };
     log(`bench: converge remote median ${result.scenarios.converge.summary.remoteMs.median} ms`);
-  }
+  });
 
-  if (scenarios.includes('fresh-large')) {
+  if (scenarios.includes('fresh-large')) await runScenario('fresh-large', async () => {
     const loads = [];
     for (let index = 0; index < runs; index++) {
       log(`bench: fresh device on ${items}-note page ${index + 1}/${runs}`);
@@ -198,16 +230,20 @@ try {
       await fresh.context.close(); profiles.splice(profiles.indexOf(fresh), 1);
     }
     loadScenario('fresh-large', loads);
-  }
+  });
 
-  if (scenarios.includes('agent')) {
+  if (scenarios.includes('agent')) await runScenario('agent', async () => {
+    if (!warm) throw Error('warm profile unavailable');
     log('bench: start agent program (admitted by the online owner browser)');
     const events = [], started = Date.now();
     agent = startAgentProgram({ cwd: world.app, preload: world.preload, cli: world.cli, events });
     await agent.waitFor(value => value.hub === 'connected', 'hub connection', 120_000);
     const hubMs = Date.now() - started;
     const small = world.pages.small.id;
-    await agent.waitFor(value => value.page === small && value.canAuthor === true, 'small page admitted', 120_000);
+    await agent.waitFor(value => value.page === small && value.canAuthor === true, 'small page admitted', 120_000).catch(error => {
+      // Keep the agent program's own status reports with the failure.
+      throw Error(`${String(error?.message ?? error).split('\n')[0]}; key diagnoses: ${JSON.stringify(events.filter(event => event.keyDiagnosis))}; last agent events: ${JSON.stringify(events.slice(-12))}`.slice(0, 6000));
+    });
     const admittedMs = Date.now() - started;
     const cli = async args => {
       const begun = Date.now();
@@ -235,17 +271,19 @@ try {
       summary: { cliMs: summarize(samples.map(s => s.cliMs)), remoteMs: summarize(samples.map(s => s.remoteMs)), afterCliMs: summarize(samples.map(s => s.afterCliMs)) },
       hostRoutes: aggregateRoutes(await hostLog.since(seq)) };
     log(`bench: agent -> browser median ${result.scenarios.agent.summary.remoteMs.median} ms (CLI ${result.scenarios.agent.summary.cliMs.median} ms)`);
-  }
+  });
 
   result.server.scenarios = aggregateRoutes(await hostLog.since(scenarioSeq));
   result.server.setupRequests = setupSeq;
   result.finishedAt = new Date().toISOString();
+  result.environment.loadAverageAtEnd = loadavg().map(v => Math.round(v * 10) / 10);
+  if (Math.max(result.environment.loadAverageAtStart[0], result.environment.loadAverageAtEnd[0]) > cpus().length / 2)
+    log(`bench: WARNING load average ${result.environment.loadAverageAtStart[0]} -> ${result.environment.loadAverageAtEnd[0]} on ${cpus().length} CPUs; compare only against runs made under similar load`);
   // The engine is snapshotted at setup, but server/public assets are served live from --root.
   const buildAtEnd = await buildIdentity(measured);
   result.environment.buildChangedDuringRun = buildAtEnd.engineSha256 !== build.engineSha256 || buildAtEnd.workerBuiltAt !== build.workerBuiltAt;
   if (result.environment.buildChangedDuringRun) log('bench: WARNING the measured checkout was rebuilt during the run; use --root with a private build for stable numbers');
-  await mkdir(resolve(outPath, '..'), { recursive: true });
-  await writeFile(outPath, JSON.stringify(result, null, 2) + '\n');
+  await checkpoint();
   printReport(result);
   console.log(`\nbench: wrote ${outPath}`);
 } finally {
@@ -262,16 +300,31 @@ function printReport(result) {
   const loadKeys = ['ttfb', 'domContentLoaded', ...MILESTONES, 'requests', 'transferBytes', 'hostRequests', 'idleGapMs'];
   const rows = [];
   for (const name of ['cold', 'warm', 'fresh-large']) {
-    const scenario = result.scenarios[name]; if (!scenario) continue;
+    const scenario = result.scenarios[name]; if (!scenario?.summary) continue;
     for (const key of loadKeys) if (scenario.summary[key]) rows.push({ scenario: name, metric: key, ...scenario.summary[key] });
   }
   for (const [name, keys] of [['converge', ['localMs', 'remoteMs']], ['agent', ['cliMs', 'remoteMs', 'afterCliMs']]]) {
-    const scenario = result.scenarios[name]; if (!scenario) continue;
+    const scenario = result.scenarios[name]; if (!scenario?.summary) continue;
     for (const key of keys) rows.push({ scenario: name, metric: key, ...scenario.summary[key] });
   }
   console.log('\n' + table(rows, ['scenario', 'metric', 'n', 'median', 'p90', 'min', 'max']));
+  for (const name of ['cold', 'warm', 'fresh-large']) {
+    const phases = result.scenarios[name]?.phases; if (!phases || !Object.keys(phases).length) continue;
+    console.log(`\n${name} boot phases (tendril.perf(): 'at' = ms since navigation start, 'span' = duration; medians over runs):`);
+    console.log(table(Object.entries(phases).filter(([key]) => !key.endsWith('@start'))
+      .map(([key, value]) => ({ phase: key, start: key.startsWith('span ') ? phases[`${key}@start`]?.median : value.median, ...value }))
+      .sort((a, b) => (a.start ?? 0) - (b.start ?? 0)), ['phase', 'n', 'start', 'median', 'p90', 'min', 'max']));
+  }
+  if (result.failures?.length) console.log(`\nFAILED scenarios: ${result.failures.join(', ')}`);
+  for (const name of ['cold', 'fresh-large']) {
+    for (const run of result.scenarios[name]?.runs ?? []) for (const profile of run.cpuProfiles ?? []) {
+      if (!profile.topFunctions) continue;
+      console.log(`\n${name} CPU ${profile.target} (${profile.busyMs} ms busy of ${profile.totalMs} ms; ${profile.file}):`);
+      console.log(table(profile.topFunctions.slice(0, 15), ['name', 'ms']));
+    }
+  }
   for (const name of ['cold', 'warm']) {
-    const scenario = result.scenarios[name]; if (!scenario) continue;
+    const scenario = result.scenarios[name]; if (!scenario?.runs) continue;
     const run = scenario.runs[scenario.representative.run];
     console.log(`\n${name} waterfall (run ${scenario.representative.run}, ms since navigation start; * = worker request):`);
     console.log('milestones: ' + Object.entries(run.marks).sort((a, b) => a[1] - b[1]).map(([key, value]) => `${key} ${Math.round(value)}`).join(' | '));

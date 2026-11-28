@@ -6,7 +6,10 @@ class Socket extends EventTarget {
   readyState = 1; sent = []; closes = [];
   send(value) { this.sent.push(JSON.parse(value)); }
   receive(value) { this.dispatchEvent(new MessageEvent('message', { data: typeof value === 'string' ? value : JSON.stringify(value) })); }
-  close(code, reason) { this.closes.push({ code, reason }); this.readyState = 3; this.dispatchEvent(new Event('close')); }
+  close(code, reason) {
+    // As in browsers: a client may only send 1000 or 3000-4999.
+    if (code !== undefined && code !== 1000 && !(code >= 3000 && code <= 4999)) throw new DOMException(`The close code must be either 1000, or between 3000 and 4999. ${code} is neither.`, 'InvalidAccessError');
+    this.closes.push({ code, reason }); this.readyState = 3; this.dispatchEvent(new Event('close')); }
 }
 const pairing = (socket, role = 'offerer', session = 'session-1') => socket.receive({ t: 'ready', version: 2, session, role });
 const offer = { type: 'offer', sdp: 'v=0\r\n' }, answer = { type: 'answer', sdp: 'v=0\r\n' };
@@ -55,7 +58,7 @@ test('stale session descriptions fail closed without delivering any bytes', asyn
   socket.receive({ t: 'description', session: 'retired', description: answer });
   await assert.rejects(session.messages[Symbol.asyncIterator]().next(), { code: 'invalid_rendezvous' });
   assert.equal(session.stats.receivedDescriptions, 0);
-  assert.equal(socket.closes[0].code, 1008);
+  assert.equal(socket.closes[0].code, 1000, 'a browser client cannot send 1008');
 });
 
 test('abort and deadlines release unpaired sessions and reject waiting readers and senders', async () => {

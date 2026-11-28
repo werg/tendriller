@@ -11,7 +11,7 @@ snapshots and 90-day analytics retention.
 
 ## Fresh storage baseline
 
-Check the current Durable Object schema revision with `node scripts/storage-schema.mjs`: **revision 15** (consolidated page, Chronolog v2 public control ops/CAS/checkpoints, host admission attestations, invite redemptions, publication, agent handle/wrap key and hosted MCP participant tables). A mismatched existing schema is rejected before mutation, so provision a fresh Durable Object namespace.
+Check the current Durable Object schema revision with `node scripts/storage-schema.mjs`: **revision 16** (consolidated page metadata; Chronolog public control ops `control_ops`/`control_cas`; `checkpoints`; the sync-v3 encrypted mailbox `mailbox_ops`/`mailbox_envelopes`/`mailbox_cas`; host admission attestations, invite redemptions, device pairings, publication versions, agent grants and hosted MCP participant tables). Table names and `meta` keys carry no version prefix. A mismatched existing schema is rejected before mutation, so provision a fresh Durable Object namespace.
 
 This pre-release target uses fresh matching storage only — there are no legacy migration paths or compatibility readers:
 1. Initialize fresh D1 `ACCOUNTS` using Wrangler `d1 migrations apply ACCOUNTS --remote --config <selected-config>` and all ordered migrations in `server/migrations/`: `0001_accounts.sql` through `0008_custom_subdomains.sql` establish accounts, agents, broadcasts, limits, billing, OAuth/groups, and domain routing; `0009_premium_grants.sql` adds complimentary grants, mandatory audit triggers, billing exemptions and effective quota guards; `0010_operational_analytics.sql` adds aggregate usage and inventory. The engine exports `@tendriller/engine/{accounts,agents,broadcasts,limits,billing,oauth-groups,custom-domains,custom-subdomains,premium-grants,analytics}-schema`. Verify `d1_migrations` records all ten; applying raw SQL alone leaves the journal empty and makes the next CI apply attempt duplicate table creation. This baseline does not convert legacy storage. An existing current-baseline D1 with migrations 0001–0008 can apply 0009–0010 normally; no reset or new Durable Object namespace is needed for these two additions.
@@ -19,29 +19,30 @@ This pre-release target uses fresh matching storage only — there are no legacy
    - Optional managed billing secrets (Polar.sh MoR): `POLAR_ACCESS_TOKEN`, `POLAR_WEBHOOK_SECRET`, `POLAR_SERVER` (`production` or `sandbox`), `POLAR_PRODUCTS_JSON`, `POLAR_METERS_JSON`.
    - Optional Cloudflare Realtime SFU & TURN secrets: `CF_REALTIME_APP_ID`, `CF_REALTIME_API_TOKEN`, `CF_TURN_KEY_ID`, `CF_TURN_API_TOKEN`. Leave both unset on private/self-hosted hosts if unused; see [Self-hosting](SELF_HOSTING.md).
    - Optional Worker secrets for outbound OAuth & instant org offboarding: `OUTBOUND_OAUTH_CLIENTS_JSON` (JSON map of provider client credentials), `OAUTH_CONFIG_KEY` (envelope-encrypts BYO client secrets and HMAC webhook secrets at rest in D1; falls back to `HOST_ATTESTATION_KEY`), and `GITHUB_ORG_WEBHOOK_SECRET` (HMAC-SHA256 secret for `/api/webhooks/github-org`). Use `node scripts/setup-oauth.mjs` to validate and upload these secrets cleanly. See [outbound OAuth & org tie-ins](OAUTH_CONNECTIONS.md).
-2. Provision fresh `Tendril`, `Admission` and `AgentHub` Durable Object namespaces (`Tendril` and `Admission` matching revision 15; `AgentHub` is one object per agent, holding its single control-traffic connection).
+2. Provision fresh `Tendril`, `Admission` and `AgentHub` Durable Object namespaces (`Tendril` and `Admission` matching revision 16; `AgentHub` is one object per agent, holding its single control-traffic connection).
 3. Missing or mismatched storage fails closed without mutating existing records.
 
 `scripts/provision.mjs` plans and provisions fresh named Worker, D1, R2, and domain resources and writes a complete Wrangler config. Review resource names and page-domain isolation before deploying.
 
-## Storage revision 15 in the existing s11 Workers
+## Storage revision 16 in the existing s11 Workers
 
-Revision 15 keeps the `tendriller-{staging,production}-s11` Worker scripts, their
+Revision 16 keeps the `tendriller-{staging,production}-s11` Worker scripts, their
 secrets, public routes and `FILES` buckets (content-addressed runtime files). It
-binds fresh storage instead: a fresh D1 database `tendriller-{staging,production}-s15-accounts`
-and the Durable Object classes `TendrilS15`, `AdmissionS15` and `AgentHubS15` (migration tag
-`storage-15`, replacing v1 `key_wraps` with Chronolog v2 `v2_public_ops`, `v2_public_cas`, and
-`v2_checkpoints`). The engine exports the same implementations under every earlier name; those
-namespaces are no longer bound, so their data stays inert and is never read, migrated or
-deleted. Pages and agents registered before revision 15 do not open; owners create them again.
+binds fresh storage: a fresh D1 database `tendriller-{staging,production}-s16-accounts`
+and the Durable Object classes `TendrilS16`, `AdmissionS16` and `AgentHubS16` (migration tag
+`storage-16` in `server/wrangler.<env>.jsonc`). Durable Object tables and `meta` keys have
+unprefixed names (`control_ops`, `control_cas`, `checkpoints`, `mailbox_*`, ...). The engine
+exports the same implementations under every earlier class name; those namespaces are not
+bound, so their data is never read, converted or deleted. There is no in-place upgrade:
+pages and agents registered under an earlier revision do not open, and owners create them again.
 
 For each environment:
 
-1. `npx wrangler d1 create tendriller-<env>-s15-accounts`, then put the returned
+1. `npx wrangler d1 create tendriller-<env>-s16-accounts`, then put the returned
    `database_name`/`database_id` in the `ACCOUNTS` binding of
    `server/wrangler.<env>.jsonc`.
-2. Apply the D1 migrations to the fresh database and set its `*_STORAGE_SCHEMA`
-   variable to `15`.
+2. Apply the D1 migrations to the fresh database and set the repository variable
+   `<ENV>_STORAGE_SCHEMA` to `16` (the output of `node scripts/storage-schema.mjs`).
 3. Verify the host attestation key is configured (see the `HOST_ATTESTATION_KEY` section below).
 4. Deploy through the normal workflow, verify readiness (including
    `attestation.available`) and the deployment checks, and only then reopen creation
@@ -212,7 +213,7 @@ no data export, namespace transfer, resource deletion or local process restart.
 
 ## Host attestation key (`HOST_ATTESTATION_KEY`)
 
-The host signs **host attestations**, which are evidence that a signed-in account (or a granted agent) proved possession of a device or agent key for one page. It never signs descriptors or memberships and never sees epoch keys. Every page's genesis membership pins the attestation public key as `admission.hostKey`, and members admit attested devices automatically only under that pinned key.
+The host signs **host attestations**, which are evidence that a signed-in account (or a granted agent) proved possession of a device or agent key for one page. Each attestation is a `chronolog/host-attestation/v2` payload bound to one log id and an expiry (`expiresAtMs`) and carries the attested `wrapKey` and, when present, the X-Wing `pqWrapKey`; members reject an attestation for another log, an expired one, or one whose wrap key differs from the enrolling device's. The attestation key never signs descriptors or memberships. The host never sees epoch keys, with one exception: hosted MCP grants, whose wrap key the server itself generates (see [hosted MCP](MCP_AGENT_GUIDE.md)). Every page's genesis membership pins the attestation public key as `admission.hostKey`, and members admit attested devices automatically only under that pinned key.
 
 The secret is JSON `{"publicKey":"<64 hex>","privateKey":"<PKCS#8 hex>"}` (the `@chronolog/authority` `exportSigningIdentity` format). If it is missing or invalid, browser `enroll`, agent `enroll-agent` and `initialize` fail with `503 attestation_unconfigured`, and `/api/readiness` reports `attestation.available: false`.
 

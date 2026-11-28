@@ -11,7 +11,7 @@ import { createTestPage } from './public-fixture';
 import { ownerHeaders, req } from './helpers';
 
 describe('Tendriller Edge CAS & Derivation Mirror (/_tendril/cas, /_tendril/derivations, /_tendril/trees)', () => {
-  it('stores and serves chronolog-pkg/v1 subgraphs, chronolog-tree/v1 files (with 304), and Ed25519-verified derivation attestations', async () => {
+  it('stores and serves chronolog-pkg/v1 subgraphs, refuses unpublished chronolog-tree/v1 pages, and Ed25519-verified derivation attestations', async () => {
     const page = await createTestPage();
     const mirrorBase = `${page.pageUrl}_tendril`;
     const baseHeaders = ownerHeaders(page.pageUrl);
@@ -58,13 +58,19 @@ describe('Tendriller Edge CAS & Derivation Mirror (/_tendril/cas, /_tendril/deri
     const treeNodes = await localCas.collectSubgraph([tree.hash], { allowedPartition: 'public' });
     expect(await client.pushSubgraph(tree.hash, treeNodes.map(n => ({ hash: n.hash, bytes: n.bytes })))).toBe(true);
 
+    // Uploaded bytes are never served as a page: only the served release's treeRoot is web content
+    // (upstream `isServableTree`); any other tree is an inert, sandboxed, uncached download.
     const htmlRes = await authedFetch(`${mirrorBase}/trees/sha256-${tree.hash}/index.html`);
     expect(htmlRes.status).toBe(200);
-    expect(await htmlRes.text()).toBe('<!doctype html><h1>Mirror Tree</h1>');
-    const html304 = await authedFetch(`${mirrorBase}/trees/sha256-${tree.hash}/index.html`, {
-      headers: { 'If-None-Match': htmlRes.headers.get('ETag')! },
-    });
-    expect(html304.status).toBe(304);
+    expect(htmlRes.headers.get('Content-Type')).toBe('application/octet-stream');
+    expect(htmlRes.headers.get('Content-Disposition')).toMatch(/^attachment/);
+    expect(htmlRes.headers.get('Content-Security-Policy')).toBe('sandbox');
+    expect(htmlRes.headers.get('Cache-Control')).toBe('no-store');
+    const nodeRes = await authedFetch(`${mirrorBase}/cas/sha256-${tree.hash}`);
+    expect(nodeRes.status).toBe(200);
+    expect(nodeRes.headers.get('Content-Security-Policy')).toBe('sandbox');
+    expect(nodeRes.headers.get('X-Content-Type-Options')).toBe('nosniff');
+    expect(nodeRes.headers.get('Cache-Control')).toMatch(/^private/);
 
     // 3. Publish and verify Ed25519 derivation attestation (forged rejected!)
     const builder = await createSigningIdentity();
@@ -142,9 +148,9 @@ describe('Tendriller Edge CAS & Derivation Mirror (/_tendril/cas, /_tendril/deri
     const ctrl = await syncClient.reconcile('control', {
       ids: new FactIdSet(),
       getFacts: async () => [],
-      onReceive: async () => {},
+      onReceive: async () => [],
     });
-    expect(typeof ctrl.meta?.revision).toBe('string');
+    expect(typeof ctrl.meta?.controlRevision).toBe('string');
 
     // 2. Peer A pushes encrypted envelope via binary CBOR sync-v3 /_tendril/sync/mailbox
     const peerAIds = new FactIdSet();
@@ -153,7 +159,7 @@ describe('Tendriller Edge CAS & Derivation Mirror (/_tendril/cas, /_tendril/deri
     const pushRes = await syncClient.reconcile('mailbox', {
       ids: peerAIds,
       getFacts: async ids => ids.includes(envDigest) ? [{ id: envDigest, bytes: envRaw }] : [],
-      onReceive: async items => { peerAReceived.push(...items); },
+      onReceive: async items => { peerAReceived.push(...items); return items.map(item => item.id); },
     });
     expect(pushRes.pushed).toBe(1);
     expect(peerAReceived).toHaveLength(0);
@@ -164,7 +170,7 @@ describe('Tendriller Edge CAS & Derivation Mirror (/_tendril/cas, /_tendril/deri
     const pullRes = await syncClient.reconcile('mailbox', {
       ids: peerBIds,
       getFacts: async () => [],
-      onReceive: async items => { peerBReceived.push(...items); },
+      onReceive: async items => { peerBReceived.push(...items); return items.map(item => item.id); },
     });
     expect(pullRes.pulled).toBe(1);
     expect(peerBReceived).toHaveLength(1);

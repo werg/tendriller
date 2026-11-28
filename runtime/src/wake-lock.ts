@@ -52,6 +52,10 @@ export function createWakeLockLease(
   const acquire = (): Promise<boolean> => {
     if (released || document.visibilityState === "hidden") return Promise.resolve(false);
     if (sentinel && !sentinel.released) return Promise.resolve(true);
+    if (pending) return pending.then(granted => !released && Boolean(granted && !granted.released && sentinel === granted), () => false);
+    const prevHandle = handle;
+    handle = null;
+    prevHandle?.unregister();
     const current = register({
       kind: "wake_lock",
       label,

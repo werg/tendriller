@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir, hostname } from 'node:os';
+import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { p, worker, browser, createPhysicalSession } from '../../collaboration/test/physical-fixture.mjs';
@@ -39,7 +39,8 @@ const definition = p.defineApplication({
 import { packTarGz, unpackTarGz, listTarGz, readTarGzFile } from '../../contract/archive.mjs';
 import { createReleaseDownloader, extractVerifiedTarGz } from '../../contract/release-verify.mjs';
 import { probeCapabilities, detectProxyEnvironment } from '../../contract/transport-probe.mjs';
-import { acquireAtomicLock, resolveUnixSocketPath, resolveWindowsPipePath } from '../../session/ipc.mjs';
+import { resolveUnixSocketPath, resolveWindowsPipePath } from '../../session/ipc.mjs';
+import { openExclusiveSqliteFence } from '@chronolog/peer-session/native';
 import { connectOrStartNativeSession } from '../../session/native.mjs';
 import { buildCompositionV2, COMPOSITION_V2_PROFILES } from '../release-composition.mjs';
 import { CORE_RELEASE } from '../../contract/index.mjs';
@@ -161,23 +162,19 @@ test('composition v2 supports all four explicit profiles including relay-only', 
   assert.equal(comp.profiles['sql-portable-relay-only'].wasmSql, true);
 });
 
-test('cross-platform IPC naming, atomic lock stale recovery, and INSTANCE_UNRESPONSIVE safety', async t => {
+test('cross-platform IPC naming and exclusive SQLite owner fence', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'tendriller-ipc-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   assert.match(resolveWindowsPipePath(dir), /^\\\\\.\\pipe\\tendriller-[a-f0-9]{32}$/);
   const longDir = join(dir, 'a'.repeat(60), 'b'.repeat(60));
   assert.ok(Buffer.byteLength(resolveUnixSocketPath(longDir)) <= 100);
 
-  // Write a stale lock owned by a dead PID and verify automatic reclamation.
-  const stateDir = join(dir, 'stale');
+  // The owner fence is a kernel-released SQLite lock: a second holder is refused, never reclaimed by guesswork.
+  const stateDir = join(dir, 'fenced');
   mkdirSync(stateDir, { recursive: true, mode: 0o700 });
-  writeFileSync(join(stateDir, 'owner.lock'), JSON.stringify({
-    version: 1, lockId: 'dead', pid: 999999999, hostId: hostname(), startedAt: 1, heartbeatAt: 1, leaseTtlMs: 1000,
-  }), { mode: 0o600 });
-  const reclaimed = await acquireAtomicLock(stateDir, { probeReachable: async () => false });
-  // While we hold the lock in this live process with unreachable IPC, a second acquire MUST fail with INSTANCE_UNRESPONSIVE.
-  await assert.rejects(acquireAtomicLock(stateDir, { probeReachable: async () => false }), { code: 'INSTANCE_UNRESPONSIVE' });
-  await reclaimed.release();
+  const fence = openExclusiveSqliteFence(join(stateDir, 'owner.sqlite'));
+  try { assert.throws(() => openExclusiveSqliteFence(join(stateDir, 'owner.sqlite')), { code: 'OWNER_BUSY' }); }
+  finally { fence.close(); }
 });
 
 test('connectOrStartNativeSession supports bounded zero-IPC mode and concurrent shared startup convergence over loopback TCP', async t => {

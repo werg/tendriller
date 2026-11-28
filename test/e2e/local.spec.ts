@@ -308,34 +308,21 @@ test('sibling page origins of one agent isolate storage and cannot mutate each o
     expect(new URL(pa.url()).origin).not.toBe(new URL(pb.url()).origin);
     await pa.evaluate(() => localStorage.setItem('origin-proof', 'a'));
     expect(await pb.evaluate(() => localStorage.getItem('origin-proof'))).toBeNull();
-    const endpoint = `${localPageUrl(b)}_tendril/peers/participant`;
+    const endpoint = `${localPageUrl(b)}_tendril/sync/control`;
     const blocked = pa.waitForResponse(response => response.url() === endpoint && response.request().method() === 'POST');
     await pa.evaluate(async ({ endpoint, applicationId }) => {
-      await fetch(endpoint, { method: 'POST', mode: 'no-cors', credentials: 'include', body: JSON.stringify({
-        protocol: 'chronolog-participant-v1', applicationId, requestId: 'cross-origin', facet: 'publication', action: 'read', payload: {},
-      }) }).catch(() => {});
+      await fetch(endpoint, { method: 'POST', mode: 'no-cors', credentials: 'include', body: new Uint8Array([0xa0]) }).catch(() => {});
     }, { endpoint, applicationId: b.application.id });
     expect((await blocked).status()).toBe(403);
   } finally { await deletePage(b, { revokeAgent: false }); await deletePage(a); }
 });
 
-test('host transport requires a token and rejects ordinary data actions in genuine signed participant requests', async () => {
+test('host sync requires a token and carries only sync-v3 bytes', async () => {
   const handle = await createPage();
   try {
-    // The current wire body is one canonical signed record (hex), signed by the agent's shared key.
-    // Only control.sync is accepted by the blind host participant endpoint.
-    const signed = async (action: string) => authorityRecord(encodeRecord(await signRecord(
-      'chronolog/participant-sync/v2',
-      { applicationId: handle.application.id, requestId: `filtered-${action}`, action },
-      handle.signer,
-    )));
-    const denied = await (await requester()).post(`${handle.api}/peers/participant`, { data: await signed('control.sync') });
+    const denied = await (await requester()).post(`${handle.api}/sync/control`, { data: Buffer.from([0xa0]) });
     expect(denied.status()).toBe(401);
-    for (const action of ['database.submit', 'content.chunk', 'ephemeral.signal']) {
-      const result = await agent(handle, '/peers/participant', 'POST', await signed(action));
-      expect(result.status, action).toBe(400);
-      expect(result.data.error.code, action).toBe('participant_fields_invalid');
-    }
+    for (const path of ['/peers/participant', '/mcp/sync']) expect((await agent(handle, path, 'POST', {})).status, path).toBe(404);
   } finally { await deletePage(handle); }
 });
 
@@ -441,7 +428,7 @@ test('a publication whose app cannot initialize this browser\'s page data gets a
       window.fixture={async snapshot(){
         const raw=await store.get('tendriller/admission/genesis/'+configuration.applicationId),intent=raw&&decodeRecord(raw);
         const genesis=intent&&decodeLogGenesis(intent.genesisBytes);
-        const rootMember=genesis?.initialTopics?.$permissions?.members?.[0]?.publicKey;
+        const rootMember=genesis?.initialTopics?.$admission?.members?.[0]?.publicKey;
         return {profileId,viewId,device:identity.publicKey,draft:view.readDraft('draft'),
           bootstrap:intent&&{publicKey:rootMember,epochKey:Array.from(intent.epoch0Key)}};
       }};

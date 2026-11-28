@@ -71,9 +71,9 @@ export async function mountRecoveryPanel(container, session, { onRecovered } = {
   let isReader = false;
   if (typeof session.isReader === 'function') {
     isReader = Boolean(session.isReader(myPk));
-  } else if (typeof session.permissions === 'function') {
+  } else if (typeof session.admission?.roster === 'function') {
     try {
-      const perms = await session.permissions();
+      const perms = await session.admission.roster();
       isReader = Boolean(perms?.members?.some?.(m => m.publicKey === myPk && m.reader));
     } catch { /* fall back to status */ }
   } else {

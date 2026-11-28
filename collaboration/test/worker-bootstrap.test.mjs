@@ -5,7 +5,8 @@ import { TAB_OWNER_PROTOCOL } from '../../session/browser.mjs';
 
 class Scope extends EventTarget {
   constructor() { super(); this.reply = new Promise(resolve => { this.respond = resolve; }); }
-  postMessage(value) { this.respond(value); }
+  // The Worker's timeline batches are diagnostics, not replies.
+  postMessage(value) { if (value?.type !== 'timeline') this.respond(value); }
   send(data) { this.dispatchEvent(new MessageEvent('message', { data: { protocol: TAB_OWNER_PROTOCOL, ...data } })); }
 }
 

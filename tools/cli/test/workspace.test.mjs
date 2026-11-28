@@ -103,7 +103,7 @@ export async function openPage(context) {
   let key = await device.store.get('fixture/epoch-key');
   if (!retained) {
     const created = await p.createLogGenesis({
-      creator: { publicKey: signer, wrapKey: context.wrapKey.publicKey, reader: true, writer: true, administrator: true, publisher: true, finalizer: true },
+      creator: { publicKey: signer, wrapKey: context.wrapKey.publicKey, reader: true, writer: true, administrator: true, publisher: true },
       imports: { 'app/notes': NOTES_REDUCER },
       topics: { notes: { module: 'app/notes', initialState: { notes: [] } } },
     });

@@ -1,5 +1,5 @@
-// Browser-side helper for opt-in Hosted MCP (OAuth-token-wrapped X25519 keys)
-// and blind encrypted Chronolog envelope sync (`_tendril/mcp/*`).
+// Browser-side helper for opt-in Hosted MCP (OAuth-token-wrapped X25519 keys,
+// `_tendril/mcp/*`) and a one-shot sync-v3 pass (`_tendril/sync/*`) after it writes.
 //
 // Zero plaintext keys ever touch the Tendriller host or the page: the owner Worker
 // (an administrator device) generates a revocable Ed25519 identity, signs its
@@ -16,14 +16,6 @@ function base64url(bytes) {
   let binary = '';
   for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
   return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-}
-
-function unbase64url(encoded) {
-  const padded = encoded.replace(/-/g, '+').replace(/_/g, '/');
-  const raw = atob(padded);
-  const out = new Uint8Array(raw.length);
-  for (let i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
-  return out;
 }
 
 function asBuffer(bytes) {
@@ -78,14 +70,13 @@ export async function sealHostedKeys(wrapPublicKeyHex, material, aadContext) {
  * grant's wrap key. Plaintext keys never reach the page or the host.
  */
 export function hostedMcpExtensions({ session, admission, base = null, fetchImpl = globalThis.fetch }) {
-  const uploadedIds = new Set();
   return Object.freeze({
     async call(name, args) {
       if (name === 'hosted.sync') {
         const [{ base: callBase } = {}] = args ?? [];
         const targetBase = callBase ?? base;
         if (!targetBase) return { supported: false, uploaded: 0, merged: 0 };
-        return syncHostedMcpEnvelopes({ base: targetBase, session, uploadedIds, fetchImpl });
+        return syncHostedMcpEnvelopes({ base: targetBase, session, fetchImpl });
       }
       if (name !== 'hosted.seal') throw Object.assign(Error('EXTENSION_UNKNOWN'), { code: 'EXTENSION_UNKNOWN' });
       const [{ wrapPublicKey, aad, writer = true }] = args;
@@ -169,58 +160,37 @@ export async function disconnectHostedMcpGrant({
 }
 
 /**
- * Exchange blind encrypted Chronolog envelopes with `_tendril/mcp/sync`.
- * Works with any session exposing `exportFacts()` and `mergeFacts()`.
+ * Reconcile this session with the host once over Chronolog sync-v3
+ * (`_tendril/sync/{control,mailbox}`): the hosted MCP participant stores what it
+ * authors there, as every replica does. Needs an owned session (`connectHttpSync`).
  */
-export async function syncHostedMcpEnvelopes({
-  base,
-  session,
-  uploadedIds = new Set(),
-  signal,
-  fetchImpl = globalThis.fetch,
-}) {
-  if (typeof session?.exportFacts !== 'function' || typeof session?.mergeFacts !== 'function') {
+export async function syncHostedMcpEnvelopes({ base, session, signal, fetchImpl = globalThis.fetch }) {
+  if (typeof session?.factIds !== 'function' || typeof session?.mergeFacts !== 'function') {
     return { supported: false, uploaded: 0, merged: 0 };
   }
-  const { bytesToHex, encryptedEnvelopeDigest } = await chronolog();
-  const facts = await session.exportFacts();
-  const localEnvelopes = Array.isArray(facts?.encryptedEnvelopes) ? facts.encryptedEnvelopes : [];
-  const knownIds = [];
-  const outgoing = [];
-  for (const raw of localEnvelopes) {
-    const digest = bytesToHex(encryptedEnvelopeDigest(raw));
-    knownIds.push(digest);
-    if (!uploadedIds.has(digest) && outgoing.length < 256) {
-      outgoing.push(base64url(raw));
-    }
-  }
-  const res = await fetchImpl(`${base}_tendril/mcp/sync`, {
-    method: 'POST',
-    credentials: 'same-origin',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ envelopes: outgoing, knownIds }),
+  const { connectHttpSync } = await chronolog();
+  const link = connectHttpSync(session, {
+    baseUrl: `${base}_tendril`,
+    fetch: (url, init) => fetchImpl(url, init),
+    mode: 'always',
+    intervalMs: 0,
     ...(signal ? { signal } : {}),
   });
-  if (!res.ok) {
-    if (res.status === 409) return { supported: true, uploaded: 0, merged: 0 };
-    const err = await res.json().catch(() => null);
-    throw Error(err?.error?.message || `Hosted MCP envelope sync failed (${res.status})`);
+  try {
+    const result = await link.synchronize();
+    const scopes = [result.control, result.mailbox].filter(Boolean);
+    return {
+      supported: true,
+      uploaded: scopes.reduce((sum, r) => sum + r.pushed, 0),
+      merged: scopes.reduce((sum, r) => sum + r.pulled, 0),
+    };
+  } catch (error) {
+    // 409: the page has no initialized log yet.
+    if (/HTTP_SYNC_FAILED:409/u.test(String(error?.message))) return { supported: true, uploaded: 0, merged: 0 };
+    throw error;
+  } finally {
+    link.close();
   }
-  for (const id of knownIds) uploadedIds.add(id);
-  const data = await res.json();
-  const incoming = [];
-  for (const item of Array.isArray(data?.envelopes) ? data.envelopes : []) {
-    if (typeof item?.envelopeBase64 === 'string') {
-      try {
-        incoming.push(unbase64url(item.envelopeBase64));
-        if (typeof item.digest === 'string') uploadedIds.add(item.digest);
-      } catch { /* ignore malformed envelope */ }
-    }
-  }
-  if (incoming.length > 0) {
-    await session.mergeFacts({ publicOps: [], encryptedEnvelopes: incoming, casNodes: [], retentions: [], evidence: [] });
-  }
-  return { supported: true, uploaded: outgoing.length, merged: incoming.length };
 }
 
 /**
@@ -238,7 +208,6 @@ export function enableHostedMcp({
   if (!runtime?.identity?.base || !session) return { syncNow: async () => ({ supported: false, uploaded: 0, merged: 0 }), close() {} };
   const stop = new AbortController();
   const lifetime = signal ? AbortSignal.any([stop.signal, signal]) : stop.signal;
-  const uploadedIds = new Set();
   let timer = null;
   let inFlight = null;
   let queued = false;
@@ -253,9 +222,9 @@ export function enableHostedMcp({
     const run = typeof session?.extensions?.call === 'function'
       ? session.extensions.call('hosted.sync', [{ base: runtime.identity.base }])
         .catch(err => err?.code === 'EXTENSION_UNKNOWN'
-          ? syncHostedMcpEnvelopes({ base: runtime.identity.base, session, uploadedIds, signal: lifetime, fetchImpl })
+          ? syncHostedMcpEnvelopes({ base: runtime.identity.base, session, signal: lifetime, fetchImpl })
           : Promise.reject(err))
-      : syncHostedMcpEnvelopes({ base: runtime.identity.base, session, uploadedIds, signal: lifetime, fetchImpl });
+      : syncHostedMcpEnvelopes({ base: runtime.identity.base, session, signal: lifetime, fetchImpl });
     inFlight = run
       .catch(() => ({ supported: true, uploaded: 0, merged: 0 }))
       .finally(() => {

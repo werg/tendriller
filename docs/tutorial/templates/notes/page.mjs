@@ -5,13 +5,11 @@ import {mountDevTelemetry} from '../../shared/helpers/dev-telemetry.mjs';
 import { createOperationView } from '../../shared/helpers/operation-view.mjs';
 import { openBrowserOwner } from '@tendriller/core/browser-owner';
 import { createLiveView, createViewStore, createApplicationBackend } from '@chronolog/peer-session/browser';
-import { decodeRecord } from '@chronolog/authority';
-import { authorityRecordBytes } from '@tendriller/core/authority';
 import { browserProfileId } from '../../shared/helpers/browser-profile.mjs';
 import { createSubmissionState } from '../../shared/helpers/submission-state.mjs';
 import { forgetSnapshot, liveViewKey, persistedSnapshot } from '../../shared/helpers/persisted-view.mjs';
 import { mountDevices } from '../../shared/helpers/devices-view.mjs';
-import { mountFinality } from '../../shared/helpers/finality-view.mjs';
+import { mountHistoryAdmission } from '../../shared/helpers/admission-view.mjs';
 import { deriveNotes } from './domain.mjs';
 const $ = selector => document.querySelector(selector);
 const diagnostics=mountDiagnosticsPanel($('main')??document.body,{appName:'Shared notes'});
@@ -27,7 +25,7 @@ const viewKey = liveViewKey(storage, profileId, 'notes');
 const read = (key, fallback) => { try { return local.readDraft(key) ?? fallback; } catch { persistence = false; return fallback; } };
 const save = (key, value) => { try { local.writeDraft(value, key); } catch { persistence = false; $('#draft-help').textContent = 'This browser could not persist the draft. Keep this page open or copy unsent text before leaving.'; } };
 let editor = read('editor', { id: crypto.randomUUID(), isNew: true }), drafts = read('drafts', {}), intents = read('intents', {});
-let attachment, session, live, devices, stopAdmission, notes = [], stale = false, hasSnapshot = false, inspectToken = 0;
+let attachment, session, live, devices, historyAdmission, stopAdmission, notes = [], stale = false, hasSnapshot = false, inspectToken = 0;
 let operationView, observedOperationId, media;
 const nodes = new Map(), selectedId = () => { try { return new URLSearchParams(location.hash.slice(1)).get('note'); } catch { return null; } };
 $('#note').value = drafts[editor.id] ?? ''; $('#editor-heading').textContent = editor.isNew ? 'New note' : 'Edit note';
@@ -77,7 +75,7 @@ function showFacts(inspection) {
   const materialized = inspection.materialized, peerRetention = inspection.retained.filter(item => item.signer !== session.identity.publicKey);
   $('#operation-status').textContent = [
     `Operation: ${inspection.operationId || $('#operation-id').value}`,
-    `Proposal: ${inspection.proposalId}`,
+    `Op ID: ${inspection.opId ?? inspection.proposalId ?? ''}`,
     `Stored locally: ${inspection.stored ? 'yes' : 'no'}`,
     `Materialized locally: ${materialized ? materialized.outcome + (materialized.rejectionCode ? ` (${materialized.rejectionCode})` : '') + ' — revisable at ' + materialized.revision.digest : inspection.excluded ? 'not executed — excluded by verified author-time evidence' : 'pending'}`,
     `Retained by peers: ${peerRetention.length ? peerRetention.map(item => item.signer).join(', ') : 'no authenticated evidence'}`,
@@ -165,7 +163,7 @@ async function connect() {
   telemetry=mountDevTelemetry({session,runtime:window.tendril});
   unregisterFlush=registerLifecycleFlush(()=>telemetry.sendSnapshot());
     devices = mountDevices({ root: $('#devices'), session, pageUrl: configuration.page_url, storage });
-    mountFinality({ root: $('#finality-status').parentElement, session });
+    historyAdmission = mountHistoryAdmission({ root: $('#history-admission'), session });
     // Every current snapshot is persisted for the next launch's first paint.
     live = createLiveView(session, deriveNotes, { onError: viewError, persistKey: viewKey, storage });
     live.subscribe(renderNotes);
@@ -174,8 +172,6 @@ async function connect() {
       blocked:!submission.snapshot.canSubmit,prepareCommit:prepareEvidence,commit:commitEvidence,
       onVoiceDraft:text=>{$('#note').value=[$('#note').value,text].filter(Boolean).join('\n');retainEditor();}});
     window.appRequests=createSignalRequests(session,{peer:configuration.optionalAnalysisPeer});
-    // Metadata/finality labels refresh in background, never before local open.
-    void window.tendril.host.peers.application().then(metadata => { if (metadata.authority) $('#finality-status').textContent = `Configured finality: ${decodeRecord(authorityRecordBytes(metadata.authority)).descriptor.payload.finalityPolicy.kind}. No-finality remains fully local-first. A configured but unavailable finalizer never blocks Save.`; }).catch(() => { $('#finality-status').textContent = 'Remote policy refresh unavailable. Retained local authoring remains independent.'; });
     try { await live.ready({ timeoutMs: 30_000 }); } catch (error) { viewError(error); }
     window.tendril.ready();
     if ($('#operation-id').value) void inspect().catch(report);
@@ -184,7 +180,7 @@ async function connect() {
 $('#reconnect').addEventListener('click', () => { if (session) location.reload(); else void connect(); });
 // Stale-while-revalidate first paint: this device's last snapshot, before the Worker opens.
 { const saved = persistedSnapshot(viewKey, storage); if (saved) renderNotes(saved); }
-window.addEventListener('pagehide', event => { stopOperationObservation(); retainEditor(); if (event.persisted) void attachment?.suspend().catch(report); else { telemetry?.close(); unregisterFlush?.(); media?.close(); window.appRequests?.close(); live?.close(); stopAdmission?.(); devices?.close(); void attachment?.detach().catch(() => {}); } });
+window.addEventListener('pagehide', event => { stopOperationObservation(); retainEditor(); if (event.persisted) void attachment?.suspend().catch(report); else { telemetry?.close(); unregisterFlush?.(); media?.close(); window.appRequests?.close(); live?.close(); stopAdmission?.(); devices?.close(); historyAdmission?.destroy(); void attachment?.detach().catch(() => {}); } });
 window.addEventListener('pageshow', event => { if (event.persisted) void attachment?.resume().then(() => { observeSelectedOperation(); return live?.refresh(); }).catch(report); });
 void connect();
 
@@ -193,7 +189,7 @@ void connect();
 async function prepareEvidence({candidate,reviewed,operationId,signal}) {
  signal.throwIfAborted();const text=reviewed.text?.trim();if(!text||text.length>2000)throw Error('Review an observation of 1–2000 characters');
  let source=reviewed.source;
- if(!source){const bytes=new Uint8Array(await candidate.blob.arrayBuffer());signal.throwIfAborted();let reference;if(typeof session.content.put==='function'){reference=await session.content.put(bytes,{mediaType:candidate.type,signal});}else{const upload=await session.content.stage({bytes:bytes.length,mediaType:candidate.type});for(let offset=0;offset<bytes.length;offset+=65536){signal.throwIfAborted();await upload.write(offset/65536,bytes.slice(offset,offset+65536));}reference=await upload.commit();}source={candidateId:candidate.id,sha256:candidate.sha256,reference};}
+ if(!source){const bytes=new Uint8Array(await candidate.blob.arrayBuffer());signal.throwIfAborted();const reference=await session.content.put(bytes,{mediaType:candidate.type,signal});source={candidateId:candidate.id,sha256:candidate.sha256,reference};}
  if(source.candidateId!==candidate.id||source.sha256!==candidate.sha256||source.reference.applicationId!==session.applicationId)throw Error('Reviewed content belongs to another candidate or application');
  const capturedRevision=JSON.stringify(candidate.context?.revision??{viewCurrent:false});if(capturedRevision.length>16384)throw Error('Captured revision exceeds the reviewed input bound');
  const intent={operationId,command:'addEvidence',input:{noteId:operationId,text,source,capturedRevision}};intents[operationId]=intent;save('intents',intents);save('selected-operation',operationId);$('#operation-id').value=operationId;submission.update({selected:operationId,pending:intent,observed:null});

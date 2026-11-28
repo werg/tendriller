@@ -11,7 +11,10 @@ import { immutableObject } from "./immutable-cache";
 import { emojiIconSvg, iconSvg, maskableEmojiIconSvg, maskableIconSvg } from "./inject";
 import { DEFAULT_THEME_COLOR, iconMediaType, isEmojiIcon } from "./pwa";
 import { currentIconRaster, iconRasterTag } from "./icon-raster";
+import { HttpError } from "./http";
 import { safeEqual } from "./ids";
+import { isLoopbackOrigin } from "./accounts/local-auth";
+import { publicBase } from "./urls";
 
 export interface AuthoredIconRecord {
   href: string;
@@ -41,7 +44,10 @@ function shortTag(input: string): string {
 }
 
 function hmacKeyMaterial(env: Env): string {
-  return env.HOST_ATTESTATION_KEY || env.OAUTH_CONFIG_KEY || env.BROADCAST_ADMIN_TOKEN || "tendriller-dev-icon-secret";
+  const configured = env.HOST_ATTESTATION_KEY || env.OAUTH_CONFIG_KEY || env.BROADCAST_ADMIN_TOKEN;
+  if (configured) return configured;
+  if (!env.PUBLIC_BASE || isLoopbackOrigin(publicBase(env))) return "tendriller-dev-icon-secret";
+  throw new HttpError(503, "icon_secret_unconfigured", "Icon signing secret is not configured");
 }
 
 /** Deterministic 32-hex HMAC capability token scoped to (tendrilId, tag). */
@@ -335,6 +341,7 @@ export async function buildManifestIcons(
 export async function serveIconBlob(t: Tendril, tag: string, file: string, head: boolean): Promise<Response> {
   const baseHeaders = {
     "Cache-Control": "public, max-age=31536000, immutable",
+    "Content-Security-Policy": "default-src 'none'; sandbox",
     "Cross-Origin-Resource-Policy": "cross-origin",
     "X-Content-Type-Options": "nosniff",
   };
@@ -408,7 +415,12 @@ export async function serveIconBlob(t: Tendril, tag: string, file: string, head:
 /** Render the resolved SVG (or maskable SVG) for `_tendril/icon.svg` & `_tendril/icon-maskable.svg`. */
 export async function resolvedSvgResponse(t: Tendril, maskable: boolean, head: boolean): Promise<Response> {
   const resolved = resolvePageIcon(t);
-  const headers = { "Content-Type": "image/svg+xml", "Cache-Control": "private, no-cache", "X-Content-Type-Options": "nosniff" };
+  const headers = {
+    "Content-Type": "image/svg+xml",
+    "Cache-Control": "private, no-cache",
+    "Content-Security-Policy": "default-src 'none'; sandbox",
+    "X-Content-Type-Options": "nosniff",
+  };
   if (resolved.kind === "published" && resolved.type === "image/svg+xml" && !maskable) {
     const obj = await immutableObject(t.env, fileKey(t, resolved.hash), { head, context: t.ctx });
     if (obj) return new Response(head ? null : obj.body, { headers });

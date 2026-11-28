@@ -99,9 +99,7 @@ export interface ApplicationBackend<Program = unknown, QueryResult = unknown, Pa
   readonly events?: ApplicationEvents;
   readonly content?: {
     put?(bytes: Uint8Array, options?: { readonly visibility?: 'public' | 'private'; readonly deduplicate?: boolean; readonly mediaType?: string; readonly signal?: AbortSignal }): Promise<unknown>;
-    putBlob?(bytes: Uint8Array, options?: { readonly signal?: AbortSignal }): Promise<unknown>;
     get?(target: unknown, options?: { readonly cache?: boolean; readonly expectedBytes?: number; readonly maxBytes?: number; readonly signal?: AbortSignal }): Promise<Uint8Array | null>;
-    getBlob?(hash: string, options?: { readonly cache?: boolean; readonly expectedBytes?: number; readonly maxBytes?: number; readonly signal?: AbortSignal }): Promise<Uint8Array | null>;
   };
   readonly genesis?: { readonly privateLog?: boolean } | null;
   changes(options?: ApplicationChangeOptions): AsyncIterable<ApplicationChange>;

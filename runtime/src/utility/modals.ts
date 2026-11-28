@@ -1428,9 +1428,9 @@ export function createDiagnosticsModal(api: RuntimeApi, shared: ShareAgentsShare
       const tone = item.severity === "critical" || item.severity === "urgent" ? "pill danger" : item.severity === "recommended" ? "pill warn" : "pill accent";
       top.append(el("strong", item.title), el("span", `${item.kind} · ${item.severity}`, tone));
       li.append(top, el("p", item.summary, "muted"));
-      if (item.docs_url) {
+      if (item.docs_url && /^https?:\/\//i.test(item.docs_url)) {
         const link = el("a", "Details", "btn sm");
-        link.href = item.docs_url; link.target = "_blank"; link.rel = "noopener";
+        link.href = item.docs_url; link.target = "_blank"; link.rel = "noopener noreferrer";
         li.append(link);
       }
       noticesList.append(li);

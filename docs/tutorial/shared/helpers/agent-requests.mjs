@@ -546,8 +546,9 @@ export function watchAgentsPresence(session, {
 
   const refreshAuthority = async () => {
     try {
-      const auth = typeof session.authority === 'function' ? await session.authority() : null;
-      const members = auth?.bundle?.memberships?.at(-1)?.payload?.members ?? auth?.members ?? [];
+      // `session.admission.roster()`: synchronous in-process, a forwarded promise on attached owners.
+      const roster = typeof session.admission?.roster === 'function' ? await session.admission.roster() : null;
+      const members = roster?.members ?? [];
       if (Array.isArray(members)) enrolledKeys = new Set(members.filter(m => m.reader || m.writer).map(m => m.publicKey));
     } catch { /* Optional authority inspection */ }
   };

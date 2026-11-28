@@ -129,7 +129,7 @@ if (!(automated.headers.get("content-type") || "").includes("application/json"))
 }
 const automatedGuide = await (await get("/agent.md", { "User-Agent": "Python-urllib/3.12" })).text();
 if (!automatedGuide.includes("Tendriller")) throw new Error("Automated clients cannot read the agent guide");
-if (!descriptor.limits?.participant) throw new Error('The service must advertise its filtered participant contract');
+if (!descriptor.limits?.resources) throw new Error('The service must advertise its resource limits');
 const manifest = await (await get(`/_tendril/runtime/${runtime.id}/manifest.json`)).json();
 if(manifest.id!==runtime.id)throw Error("Runtime artifact mismatch");
 if (assistant) {
@@ -179,6 +179,6 @@ if (assistant) {
     throw new Error('Assistant tool access did not require an account grant');
   console.log(`Assistant discovery and authorization smoke check passed: ${base}`);
 }
-console.log(`Matched contract ${descriptor.contract}, runtime ${runtime.id} with the filtered participant transport`);
+console.log(`Matched contract ${descriptor.contract}, runtime ${runtime.id}`);
 if (expected.compositionId) console.log(`Matched deployed source ${expected.sourceCommit} and composition ${expected.compositionId}`);
 console.log(`Deployment and agent onboarding smoke check passed: ${base}`);

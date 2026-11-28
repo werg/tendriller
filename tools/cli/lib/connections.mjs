@@ -68,14 +68,19 @@ export async function listConnections(workspace, signal) {
  */
 export async function pullAgentConnections(workspace, signal) {
   const { connections } = await listConnections(workspace, signal);
-  const wrap = await workspace.wrapKey();
+  const { wrapKey: wrap } = await workspace.wrapKeys();
   const cred = await workspace.credential();
   const dir = join(workspace.paths.secret, 'connections');
   const pulled = [];
 
   for (const conn of connections ?? []) {
     if (!conn.sealed_handoff) continue;
-    const aad = `${conn.id}:${cred.agentId}:${conn.provider}`;
+    if (typeof conn.id !== 'string' || !/^oc_[a-z2-7]{26}$/u.test(conn.id)) {
+      throw new Error(`Invalid connection id from host: ${String(conn.id)}`);
+    }
+    const agentId = cred.agent?.id ?? cred.agentId;
+    if (!agentId) throw new Error('Workspace credential is missing agent id');
+    const aad = `${conn.id}:${agentId}:${conn.provider}`;
     const payload = await unsealAgentTokens(wrap.privateKey, wrap.publicKey, conn.sealed_handoff, aad);
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     const file = join(dir, `${conn.id}.json`);

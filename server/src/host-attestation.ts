@@ -1,8 +1,7 @@
-import {
-  importSigningIdentity, signRecord, verifyRecord, signHostAttestationV2, verifyHostAttestationV2,
-  type Signed, type SigningIdentity,
-} from '@chronolog/authority';
-export { signRecord, verifyRecord, signHostAttestationV2, verifyHostAttestationV2, type Signed, type SigningIdentity };
+import { importSigningIdentity, signRecord, verifyRecord, type Signed, type SigningIdentity } from '@chronolog/authority';
+
+/** Host-signed companion records (org group attestations, departures) use the portable record codec. */
+export { signRecord, verifyRecord, type Signed };
 import type { Env } from './env';
 import { HttpError } from './http';
 
@@ -42,8 +41,9 @@ export function loadHostAttestationIdentity(env: Env): Promise<SigningIdentity |
       try {
         const identity = await importSigningIdentity(value);
         // Verify signing key matches the declared public key.
-        const check = await signHostAttestationV2({ check: true }, identity);
-        if (!await verifyHostAttestationV2(check, value.publicKey)) return null;
+        const domain = 'tendriller/host-key-check/v1';
+        const check = await signRecord(domain, { publicKey: identity.publicKey }, identity);
+        await verifyRecord(domain, check);
         return identity;
       } catch { return null; }
     })();

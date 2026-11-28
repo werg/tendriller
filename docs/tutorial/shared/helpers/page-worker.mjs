@@ -9,8 +9,9 @@ import { serveBrowserOwner } from '@tendriller/core/worker-owner';
 import { participateApplication } from '@tendriller/core/participation';
 import { composeOwnerExtensions } from '@tendriller/core/admission';
 import { recoverPublicationAsset } from '@tendriller/core/publication-blobs';
+import { mark, span } from '@tendriller/core/timeline';
 import { browserProfileId } from './browser-profile.mjs';
-import { admitBrowserSession, bootstrapBrowser, finalizeFirstBrowserGenesis } from './browser-bootstrap.mjs';
+import { admitBrowserSession, bootstrapBrowser, finalizeFirstBrowserGenesis, pageApiBase } from './browser-bootstrap.mjs';
 import { hostedMcpExtensions } from './hosted-mcp.mjs';
 
 const compileWasm = async url => {
@@ -22,7 +23,7 @@ const compileWasm = async url => {
   return WebAssembly.compile(await response.arrayBuffer());
 };
 
-const quickJsWasmPromise = compileWasm(quickJsWasmUrl);
+const quickJsWasmPromise = span('worker:quickjs-compile', () => compileWasm(quickJsWasmUrl));
 
 /**
  * Start the page's dedicated Chronolog browser owner Worker.
@@ -46,7 +47,7 @@ export function servePageWorker({
     async load({ signal, configuration: inlineConfig }) {
       let configuration = inlineConfig;
       if (!configuration || typeof configuration !== 'object' || !configuration.applicationId) {
-        const response = await fetch(new URL(configUrl, self.location.href), { signal });
+        const response = await span('worker:configuration-fetch', () => fetch(new URL(configUrl, self.location.href), { signal }));
         if (!response.ok) throw Error('Application configuration is unavailable');
         configuration = await response.json();
       }
@@ -58,16 +59,18 @@ export function servePageWorker({
           try { return device.identity.publicKey; } finally { await device.close(); }
         },
         async openSession({ signal: openSignal, openDirectConnection, initialNetworkActive = true }) {
-          const device = await openBrowserDevice({ name: profileId, create: true });
+          const device = await span('worker:device-open', () => openBrowserDevice({ name: profileId, create: true }));
           let session, participation, admission;
           try {
             const [opened, wasmModule] = await Promise.all([
-              bootstrapBrowser({ configuration, device, imports, topics, signal: openSignal }),
+              span('worker:genesis', () => bootstrapBrowser({ configuration, device, imports, topics, signal: openSignal })),
               quickJsWasmPromise,
             ]);
+            mark('worker:genesis-opened', { from: opened.created ? 'created' : opened.fromCache ? 'cache' : 'host',
+              ops: opened.publicOps.length, cas: opened.casNodes.length, controlRevision: Boolean(opened.controlRevision) });
             const epochKeys = opened.epoch0Key ? new Map([[0, opened.epoch0Key]]) : undefined;
-            const mirrorBase = new URL('_tendril', configuration.page_url).href.replace(/\/+$/u, '');
-            session = await createApplicationSession({
+            const mirrorBase = new URL('_tendril', pageApiBase(configuration)).href.replace(/\/+$/u, '');
+            session = await span('worker:session-create', () => createApplicationSession({
               device,
               applicationId: configuration.applicationId,
               genesis: opened.genesisBytes,
@@ -77,15 +80,15 @@ export function servePageWorker({
               ...(sqliteWasmLoader ? { sqliteWasmLoader } : {}),
               ...(epochKeys ? { epochKeys } : {}),
               ...(definition ? { definition } : {}),
-            });
+            }));
             if (opened.publicOps.length > 0 || (opened.checkpoints?.length ?? 0) > 0) {
-              await session.mergeFacts({
+              await span('worker:merge-genesis-facts', () => session.mergeFacts({
                 publicOps: opened.publicOps,
                 encryptedEnvelopes: [],
                 casNodes: opened.casNodes,
                 retentions: [],
                 evidence: opened.checkpoints ?? [],
-              });
+              }), { ops: opened.publicOps.length });
             }
             await finalizeFirstBrowserGenesis({ session, opened });
             admission = admitBrowserSession(session, {
@@ -97,9 +100,6 @@ export function servePageWorker({
               peers: opened.peers,
               openDirectConnection,
               active: initialNetworkActive,
-              // The admission controller owns public-control sync; each host push
-              // re-reads only the scopes it changed.
-              syncControl: false,
               onNotification: notification => admission.notify(notification),
             });
             Object.defineProperty(session, 'participation', { value: participation });
@@ -107,25 +107,19 @@ export function servePageWorker({
               async call(name, args) {
                 if (name !== 'publication.recoverAsset') throw Object.assign(Error('EXTENSION_UNKNOWN'), { code: 'EXTENSION_UNKNOWN' });
                 const [req] = args ?? [];
+                // Recovery is keyed only by a content hash the caller already took from
+                // a retained manifest; a path alone never selects peer-supplied bytes.
+                const sha256 = typeof req?.sha256 === 'string' && /^[0-9a-f]{64}$/u.test(req.sha256) ? req.sha256 : null;
+                if (!sha256) return null;
                 const pubState = session.topic?.('$publications');
                 const versions = [pubState?.current, ...(Array.isArray(pubState?.history) ? pubState.history : [])].filter(Boolean);
-                let matched = null;
-                for (const ver of versions) {
-                  for (const f of ver.files ?? []) {
-                    if ((req?.sha256 && f.hash === req.sha256) || (req?.path && f.path === req.path)) {
-                      matched = f;
-                      break;
-                    }
-                  }
-                  if (matched) break;
-                }
-                const target = matched ?? (req?.sha256 ? { hash: req.sha256, size: req.size ?? 0, type: req.type || 'application/octet-stream', path: req.path || '' } : null);
-                if (!target?.hash) return null;
+                const matched = versions.flatMap(ver => ver.files ?? []).find(f => f.hash === sha256);
+                const target = matched ?? { hash: sha256, size: req.size ?? 0, type: req.type || 'application/octet-stream', path: req.path || '' };
                 const found = await recoverPublicationAsset(session, target, { cache: true });
                 return found ? { bytes: found.bytes, type: target.type || 'application/octet-stream', source: found.source } : null;
               },
             });
-            const baseHref = new URL('_tendril/', configuration.page_url).href;
+            const baseHref = new URL('_tendril/', pageApiBase(configuration)).href;
             const custom = typeof extraExtensions === 'function' ? extraExtensions({ session, admission, opened }) : [];
             const extList = [
               admission.extensions,

@@ -9,7 +9,6 @@ export async function signSpecimenGenesis(log, { metadata, identity, members, ke
       writer: true,
       administrator: true,
       publisher: true,
-      finalizer: false,
     },
     members: members
       .filter(publicKey => publicKey !== identity.publicKey)
@@ -19,7 +18,6 @@ export async function signSpecimenGenesis(log, { metadata, identity, members, ke
         writer: true,
         administrator: false,
         publisher: false,
-        finalizer: false,
       })),
     privateLog: true,
     hostPublicKey: metadata.hostAttestationKey,
@@ -28,8 +26,8 @@ export async function signSpecimenGenesis(log, { metadata, identity, members, ke
     topics,
   });
   const genesis = structuredClone(created.genesis);
-  genesis.initialTopics.$permissions = {
-    ...genesis.initialTopics.$permissions,
+  genesis.initialTopics.$admission = {
+    ...genesis.initialTopics.$admission,
     admission: {
       mode: 'attested',
       hostKey: metadata.hostAttestationKey,

@@ -97,7 +97,7 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
     if (principal.openPublic) throw new HttpError(403, 'forbidden');
     return handleManagement(t, req, base, principal);
   }
-  if (sub === 'mcp/grants' || sub === 'mcp/connect' || sub === 'mcp/rekey' || sub === 'mcp/sync' || /^mcp\/[A-Za-z0-9_-]{1,128}$/.test(sub)) {
+  if (sub === 'mcp/grants' || sub === 'mcp/connect' || sub === 'mcp/rekey' || /^mcp\/[A-Za-z0-9_-]{1,128}$/.test(sub)) {
     if (principal.openPublic) throw new HttpError(403, 'forbidden');
     return handlePageMcp(t, req, sub, principal);
   }
@@ -297,7 +297,7 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
     if (b.granted) {
       const agent = (await listAccountAgents(t.env, principal.accountId)).find(row => row.id === b.agent);
       if (!agent) throw new HttpError(404, "not_found", "No such agent on your account");
-      await putAgentGrant(t, principal.accountId, agent.id, agent.handle, agent.bio, agent.public_key, agent.wrap_key, [...AGENT_SCOPES]);
+      await putAgentGrant(t, principal.accountId, agent.id, agent.handle, agent.bio, agent.public_key, agent.wrap_key, agent.pq_wrap_key ?? null, [...AGENT_SCOPES]);
     } else await deleteAgentGrant(t, b.agent, `owner:${principal.accountId}`);
     return json({ agent: b.agent, granted: b.granted, roster: pageAgents(t) });
   }
@@ -381,8 +381,8 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
       files: v > 0 ? versionFiles(t, v).map((f) => f.path) : [],
       publication: publicationManifest(t, v, base),
       visibility: {
-        open_readers: t.db.get<boolean>("v2_open_readers", false),
-        open_writers: t.db.get<boolean>("v2_open_writers", false),
+        open_readers: t.db.get<boolean>("open_readers", false),
+        open_writers: t.db.get<boolean>("open_writers", false),
       },
       features: t.features(),
       ...(principal.role !== "display" ? { agents: pageAgents(t) } : {}),

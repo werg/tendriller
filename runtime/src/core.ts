@@ -1,6 +1,7 @@
 import { createApplicationBinding } from "../../contract/application.mjs";
 import type { ApplicationBackend } from "../../contract/application.mjs";
 import { createPageHost } from "./page-host";
+import { runtimeMark } from "./perf";
 import type { Bus, RuntimeCore, TendrilConfig } from "./types";
 
 export function createBus(): Bus {
@@ -25,8 +26,8 @@ export function createCore(config: TendrilConfig, backend?: ApplicationBackend):
   const application = createApplicationBinding(config.application, backend), bus = createBus();
   const host = createPageHost(config);
   let ready = false;
-  void application.ready().then(() => { bus.emit("application_ready"); });
+  void application.ready().then(() => { runtimeMark("runtime:application-ready"); bus.emit("application_ready"); });
   return { host, bus, config, application,
-    ready() { if (!ready) { ready = true; bus.emit("ready"); } },
+    ready() { if (!ready) { ready = true; runtimeMark("runtime:ready"); bus.emit("ready"); } },
   };
 }

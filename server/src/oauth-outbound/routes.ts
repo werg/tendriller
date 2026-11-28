@@ -9,11 +9,11 @@ import type { Tendril } from '../tendril';
 import type { PagePrincipal } from '../access';
 import { allows } from '../access';
 import { addActivity } from '../activity';
-import { readControlState } from '../authority';
+import { isAdministrator, principalKeys, readControlState } from '../control-state';
 import { serviceSession } from '../accounts/auth';
 import { authenticateAgentRequest, type GrantedAgent } from '../agents';
-import { HttpError, isPlainObject, json, readJson } from '../http';
-import { AGENT_ID_RE, randomB32, sha256Hex, TENDRIL_ID_RE } from '../ids';
+import { HttpError, isPlainObject, json, readBody, readJson } from '../http';
+import { AGENT_ID_RE, randomB32, safeEqual, sha256Hex, TENDRIL_ID_RE } from '../ids';
 import { publicBase } from '../urls';
 import { base64url } from '../accounts/oauth-support';
 import { escapeHtml } from '../inject';
@@ -397,6 +397,7 @@ async function lookupExternalProfile(resolved: ResolvedProvider, accessToken: st
   try {
     const res = await fetch(resolved.spec.profileUrl, {
       headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/json', 'User-Agent': 'Tendriller-OAuth-Broker/1.0' },
+      redirect: 'manual',
     });
     if (!res.ok) return { subject: null, label: null };
     const profile = await res.json() as Record<string, unknown>;
@@ -648,6 +649,7 @@ export async function revokeOutboundConnection(env: Env, accountId: string, conn
           method: 'POST',
           headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
           body,
+          redirect: 'manual',
         }).then(r => r.body?.cancel()).catch(() => {});
       }
     } catch { /* best effort */ }
@@ -703,8 +705,7 @@ export async function routeOutboundOAuthApi(req: Request, env: Env, url: URL): P
       ?? req.headers.get('Linear-Signature')
       ?? '';
     const secretHeader = req.headers.get('X-Tendriller-Webhook-Secret');
-    const rawBody = await req.arrayBuffer();
-    if (rawBody.byteLength > 256 * 1024) throw new HttpError(413, 'payload_too_large', 'Webhook payload too large');
+    const rawBody = await readBody(req, 256 * 1024);
 
     // Stored webhook_secret_hash is either raw HMAC secret (when using X-Hub-Signature-256) or SHA-256 digest.
     // To avoid plaintext secret storage while supporting standard HMAC headers, we support:
@@ -713,7 +714,7 @@ export async function routeOutboundOAuthApi(req: Request, env: Env, url: URL): P
     if (sig && row.webhook_secret_hash.startsWith('hmac:')) {
       const hmacSecret = await unsealHostConfigSecret(env, row.webhook_secret_hash.slice(5), `webhook:${row.id}`);
       verified = await verifyHmacSha256(hmacSecret, rawBody, sig);
-    } else if (secretHeader && (await sha256Hex(secretHeader)) === row.webhook_secret_hash) {
+    } else if (secretHeader && safeEqual(await sha256Hex(secretHeader), row.webhook_secret_hash)) {
       verified = true;
     }
     if (!verified) throw new HttpError(401, 'invalid_signature', 'Webhook signature verification failed');
@@ -1040,13 +1041,7 @@ export async function handlePageConnections(t: Tendril, req: Request, sub: strin
       if (!canRekey && grant.grant_custody === 'page') {
         // Also allow any current Chronolog administrator on `page`-custody connections (e.g. org-admin rotating epoch keys).
         const state = await readControlState(t);
-        if (state) {
-          const adminKeys = state.permissions.administrators;
-          const attestations = t.db.get<Record<string, { payload: { accountId?: string; publicKey?: string } }>>('group_attestations', {});
-          canRekey = Object.values(attestations).some(a =>
-            a.payload?.accountId === principal.accountId && a.payload?.publicKey && adminKeys.has(a.payload.publicKey),
-          );
-        }
+        if (state) canRekey = principalKeys(t, principal).some(key => isAdministrator(state, key));
       }
       if (!canRekey) throw new HttpError(403, 'forbidden');
       const b = await readJson(req, 4096);

@@ -1,4 +1,4 @@
-// Public-package fixtures: real Chronolog v2 genesis, operation set, QuickJS-NG materializer, and owner.
+// Public-package fixtures: real Chronolog genesis, operation set, QuickJS-NG materializer, and owner.
 // In-memory bytes qualify local protocol boundaries, not disk/native/Internet persistence.
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -40,7 +40,6 @@ export async function genesisForDevices(devices, { imports = {}, topics = {}, pr
     writer: true,
     administrator: true,
     publisher: true,
-    finalizer: false,
   };
   const members = devices.slice(1).map(d => ({
     publicKey: d.identity.publicKey,
@@ -49,7 +48,6 @@ export async function genesisForDevices(devices, { imports = {}, topics = {}, pr
     writer: true,
     administrator: false,
     publisher: false,
-    finalizer: false,
   }));
   const created = await p.createLogGenesis({
     creator,

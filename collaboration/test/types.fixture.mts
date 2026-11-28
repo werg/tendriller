@@ -34,7 +34,7 @@ const ownReader=await nativeClient.capture();await ownReader.close();
 // @ts-expect-error thread pagination requires an exact thread identity
 await attachedClient.thread({limit:16});
 const reference=snapshot.value.tasks[0]?.operation;
-if(reference){const proposal:string=reference.proposalId;const author:string=reference.author;await nativeClient.inspectOperation(reference);void proposal;void author;}
+if(reference){const proposal:string=reference.opId;const author:string=reference.author;await nativeClient.inspectOperation(reference);void proposal;void author;}
 const store=createViewStore<{text:string}>({storage:localStorage,applicationId:'app',profileId:'profile',viewId:'view'});
 // @ts-expect-error actor provenance cannot be omitted
 await nativeClient.inspectOperation({applicationId:'app',operationId:'operation'});
@@ -43,7 +43,7 @@ const people:ParticipantEntry[]=[{deviceId:'key',authorized:true,kind:'person'}]
 mountParticipantPanel({container:document.body,participants:people,onSelect:participant=>{const available:boolean=participant.canRequest;void available;}});
 const journal=await createSqliteEffectJournal({path:'effects.db',applicationId:'app',providerId:'provider'});
 const effects=createEffectDispatcher({journal,session:native,authorize:async()=>{},dispatch:async({idempotencyKey})=>({id:idempotencyKey})});
-await effects.execute({effectId:'effect',fence:{claimProposalId:'a'.repeat(64)},input:{}});
+await effects.execute({effectId:'effect',fence:{claimOpId:'a'.repeat(64)},input:{}});
 // @ts-expect-error request policy is a closed domain contract
 await attachedClient.request({kind:'review',title:'Review',input:null,target:{kind:'signer',deviceId:'key'},slots:[],responsePolicy:'all-connected-tabs'});
 // @ts-expect-error claims do not accept an arbitrary operation reference as an epoch

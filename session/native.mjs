@@ -9,7 +9,7 @@ const identifier = value => { if (typeof value !== 'string' || !value.length || 
 const OWNER_PROTOCOL = 'chronolog/authored-session/owner/v1';
 import { createNativeFrames as frames } from './native-transport.mjs';
 import { transportCauseSummary } from './transport-causes.mjs';
-import { acquireAtomicLock, connectLocalIpc, ensurePrivateDirectory, isWindows, listenLocalIpc, readPrivateJson, writePrivateJsonAtomic } from './ipc.mjs';
+import { connectLocalIpc, ensurePrivateDirectory, isWindows, listenLocalIpc, readPrivateJson, writePrivateJsonAtomic } from './ipc.mjs';
 import { retainPublicationBlobs } from './publication-blobs.mjs';
 
 const PROTOCOL = 'tendriller.native-owner.v1';
@@ -51,21 +51,17 @@ async function retainedJSON(root, name, maximum = 131072) {
   } catch (error) { if (error.code === 'ENOENT') return null; throw error; }
 }
 
-/** A lightweight, kernel-released profile fence, independent of lazy application data. */
+/** The single owner fence: Chronolog's OS-level exclusive SQLite lock on `owner.sqlite`. The kernel
+ * releases it when the process dies, so there is no lockfile, stale-lock recovery or PID-reuse hazard. */
 async function ownerFence(root) {
   const path = join(root, 'owner.sqlite');
   try { const file = await open(path, 'wx', 0o600); await file.close(); }
   catch (error) { if (error.code !== 'EEXIST') throw error; }
   await privatePath(path, 'file', 0o600);
-  const { DatabaseSync } = await import('node:sqlite');
-  let database;
-  try {
-    database = new DatabaseSync(path);
-    database.exec('PRAGMA busy_timeout=0; PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE; CREATE TABLE IF NOT EXISTS owner_fence(id INTEGER PRIMARY KEY)');
-    return () => database.close();
-  } catch (error) {
-    try { database?.close(); } catch {}
-    if (/locked|busy/iu.test(error.message)) throw failure('OWNER_BUSY', 'This retained profile already has a live supervisor. Attach to it.');
+  const { openExclusiveSqliteFence } = await import('@chronolog/peer-session/native');
+  try { return openExclusiveSqliteFence(path); }
+  catch (error) {
+    if (error?.code === 'OWNER_BUSY' || /locked|busy/iu.test(error?.message ?? '')) throw failure('OWNER_BUSY', 'This retained profile already has a live supervisor. Attach to it.');
     throw error;
   }
 }
@@ -142,10 +138,7 @@ async function supervise({ directory: path, profileId, openOwner, bindings = [],
   maxClients = bounded(maxClients, 32, 128); maxBindings = bounded(maxBindings, 32, 128);
   maxClientsPerBinding = bounded(maxClientsPerBinding, 4, 8);
   handshakeTimeoutMs = bounded(handshakeTimeoutMs, 3000, 30000);
-  const root = await directory(path, true), lock = await acquireAtomicLock(root);
-  let releaseFence;
-  try { releaseFence = await ownerFence(root); }
-  catch (error) { await lock.release(); throw error; }
+  const root = await directory(path, true), fence = await ownerFence(root);
   const clients = new Set();
   let closeWhenIdle = false;
   const entries = new Map(), admissions = new Set();
@@ -163,10 +156,7 @@ async function supervise({ directory: path, profileId, openOwner, bindings = [],
       const failed = results.find(result => result.status === 'rejected');
       if (failed) throw failed.reason;
     }
-    finally {
-      try { releaseFence(); }
-      finally { await lock.release(); }
-    }
+    finally { fence.close(); }
   })();
   const abort = () => { void close().catch(() => {}); };
   const persist = next => writePrivateJsonAtomic(root, 'bindings.json', { version: 1, profileId, bindings: [...next.values()] });
@@ -386,7 +376,7 @@ async function supervise({ directory: path, profileId, openOwner, bindings = [],
       });
       socket.on('close', () => { clearTimeout(timer); transport.close(); client.stagedAssets.clear(); client.stagedBytes = 0; client.detach?.(); clients.delete(client); if (closeWhenIdle && clients.size === 0) void close(); });
     };
-    listener = await listenLocalIpc(root, onConnection, { preferredTransport });
+    listener = await listenLocalIpc(root, onConnection, { preferredTransport, fence });
     listener.server.on('error', () => { abort(); });
     signal?.addEventListener('abort', abort, { once: true }); signal?.throwIfAborted();
     const shared = {
@@ -572,7 +562,7 @@ const sleep = (ms, signal) => new Promise((resolvePromise, reject) => {
 
 /**
  * Automatic connect-or-start (W2):
- * - `bounded: true`: direct in-process execution under exclusive atomic lockfile with ZERO sockets/pipes.
+ * - `bounded: true`: direct in-process execution under the exclusive SQLite owner fence with ZERO sockets/pipes.
  * - Default shared mode: attaches automatically to an active local instance or starts one with
  *   a trusted-local binding (preserving operationId verbatim), resolving concurrent startup races
  *   with bounded jitter backoff (50ms -> 500ms, max 5s). Never silently mints a new device identity.
@@ -592,7 +582,7 @@ export async function connectOrStartNativeSession({
   signal?.throwIfAborted();
   const root = await ensurePrivateDirectory(path, true);
   if (boundedMode) {
-    const lock = await acquireAtomicLock(root);
+    const fence = await ownerFence(root);
     let owner;
     try {
       owner = await openOwner({ signal, profileId });
@@ -600,12 +590,12 @@ export async function connectOrStartNativeSession({
       signal?.throwIfAborted();
       let closing;
       const close = () => closing ??= (async () => {
-        try { await owner.close(); } finally { await lock.release(); }
+        try { await owner.close(); } finally { fence.close(); }
       })();
       return { session: owner.session, mode: 'bounded', owner, close, detach: close };
     } catch (error) {
       try { await owner?.close(); } catch {}
-      await lock.release();
+      fence.close();
       throw error;
     }
   }
@@ -691,12 +681,8 @@ export async function connectOrStartNativeSession({
         throw error;
       }
     } catch (startError) {
-      const concurrentStartup = startError?.code === 'INSTANCE_UNRESPONSIVE'
-        && startError.endpoint == null
-        && typeof startError.lockAgeMs === 'number'
-        && startError.lockAgeMs < 5000;
-      if (!concurrentStartup && startError?.code === 'INSTANCE_UNRESPONSIVE') throw startError;
-      if ((!concurrentStartup && startError?.code !== 'OWNER_BUSY') || Date.now() >= deadline) throw startError;
+      // OWNER_BUSY: another process holds the fence (it is starting or serving); retry attaching.
+      if (startError?.code !== 'OWNER_BUSY' || Date.now() >= deadline) throw startError;
       const jitter = Math.floor(Math.random() * 40);
       await sleep(Math.min(500, delayMs) + jitter, signal);
       delayMs = Math.min(500, delayMs * 2);

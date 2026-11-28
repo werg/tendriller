@@ -6,11 +6,11 @@ A request to build an app includes setup, signed publication, real device-owned 
 
 Read the exact service's `/api/service`, discovery and `/api/readiness` before package acquisition. Continue only with open creation readiness; stop on a pause or unavailable readiness and keep the same origin. Register the workspace agent once (`tendril workspace init` with the owner's verified email, `workspace join` with a dashboard code, or MCP `register_agent` plus `workspace adopt`; see [Build an app](BUILD_AN_APP.md)). The workspace holds one agent credential, one signing key and one wrap key for every page. Create each page with `npm run page:new` (the creating agent is granted it automatically); an existing page needs the owner's explicit per-agent grant (dashboard checkbox or the page's **Add people & devices → An agent**). Retain the private workspace (`.tendriller/`) across lost replies. The host derives the verified owner.
 
-Choose finality/availability semantics explicitly (`none` by default), prepare the publisher policy (signed by the workspace's one shared signer, an independent right from data access) create the page keys as the agent (`npm run init`), and publish the complete signed UI before owner sign-in. Start `npm run agent`, then give the human the ready page URL without asking for a claimed reply. They perform their own sign-in; the host attests the browser's keys for their account and the agent admits it and wraps its keys. Additional devices, strict-mode approval and invites use the same admission; see [membership](MEMBERSHIP.md#admission).
+Choose history-admission and availability semantics explicitly (the `open` schedule by default), prepare the publisher policy (signed by the workspace's one shared signer, an independent right from data access) create the page keys as the agent (`npm run init`), and publish the complete signed UI before owner sign-in. Start `npm run agent`, then give the human the ready page URL without asking for a claimed reply. They perform their own sign-in; the host attests the browser's keys for their account and the agent admits it and wraps its keys. Additional devices, strict-mode approval and invites use the same admission; see [membership](MEMBERSHIP.md#admission).
 
 ## Browser and optional process lifetime
 
-The browser's owned signer/store can durably author with no peer, agent program or finalizer. Cached local authority/identity/data open before remote refresh/discovery. Live synchronization requires participating devices/routing to be available, and admitting a new device requires one online member holding the keys (the agent program, or an admitted device); stopping them does not revoke an admitted browser's local Save capability.
+The browser's owned signer/store can durably author with no peer, agent program or history-admission signer. Cached local authority/identity/data open before remote refresh/discovery. Live synchronization requires participating devices/routing to be available, and admitting a new device requires one online member holding the keys (the agent program, or an admitted device); stopping them does not revoke an admitted browser's local Save capability.
 
 The workspace's optional local program is:
 
@@ -22,7 +22,7 @@ It holds one hub connection to the host for every page's control traffic (setup 
 
 Report the program's PID/process manager, start command, retained state location and stop/resume behavior only when actually established. A detached child may die when the execution environment ends. Do not call it permanent, resident or resumable merely because an adapter is installed. Root locks protect one physical profile, not global data order.
 
-A configured finalizer can be browser/native/host placed under the same proof contract. Report actual tested provider availability separately from policy configuration. Its absence may delay finality, never local authoring/provisional reads. Explain sealed-time exclusion of unseen offline work and preserve excluded original intents visibly.
+A closing history schedule (`signed-frontier`, `threshold-quorum`, `member-quorum`, `optimistic-challenge`, `merkle-anchor`, `pinned-checkpoint`) names its signers in `$admission`: named public keys, administrators, or members holding the policy's scope. Report actual tested signer availability separately from policy configuration. A missing signer may delay finality, never local authoring/provisional reads. Explain sealed-time exclusion of unseen offline work and preserve excluded original intents visibly.
 
 The page owner, request worker and conversation receiver have separate lifetimes,
 even when they share a machine or signer. Bind `announceAgentPresence` and any
@@ -59,7 +59,7 @@ Provide the ready page URL and concise evidence:
 - A real command acknowledged **stored locally**, then its coherent **materialized locally** result (revisable).
 - Offline graph acknowledgment, disconnect, offline CRUD and reload retaining identity/drafts/operations.
 - A second genuinely separate profile/device shown waiting, then admitted with a **New device signed in** notice on the first; both replicas converge from authenticated operations. Remove device stops it receiving new changes under the rotated key.
-- Authenticated peer retention evidence, separately from execution. Configured finality is `none`, pending, verified finalized, or excluded as actually observed; never report fake finality.
+- Authenticated peer retention evidence, separately from execution. History admission is `open` (the default), pending, verified finalized, or excluded as actually observed; never report fake finality.
 - Late earlier state/schema/outcome revisions and preserved draft/focus/deep links.
 - Actual browser and optional agent-program/provider lifetimes, private-state resume path and explicit untested boundaries.
 
@@ -80,7 +80,7 @@ After the first working version, use this dedicated prompt:
 | Fresh owner | Signed UI already published; with the agent program running, sign-in is admitted automatically, showing only a short waiting state (no approval screen or pasted data); a reload and a second tab reopen locally; no extra ordering approval |
 | New second profile | Waiting state honest while no member is online; admitted and keyed automatically; New device notice on existing devices; strict mode holds it for Approve; Remove device ends its access |
 | Invites | Email/single-use/public link created, copied once, redeemed in another account; revoke and expiry honest |
-| Local Save | Enabled by local signer/store prerequisites even with zero peers, stale view, unavailable agent/finalizer |
+| Local Save | Enabled by local signer/store prerequisites even with zero peers, stale view, unavailable agent or history-admission signer |
 | Offline reload | Complete immutable graph saved; identity/keys/data and separate unsent drafts remain |
 | CRUD/list/detail | Stable entities update/move/disappear; derived counts/detail recompute; selection and local editor remain distinct |
 | Concurrent/late earlier work | Current success/rejection/events revise; original intent remains inspectable; no silent retimestamp/new ID |

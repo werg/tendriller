@@ -206,7 +206,7 @@ test('host activity keeps bounded receipt metadata, fixed labels and no private 
     ['/api/agent/pages/private/peers/relay', 'relay'],
     ['/api/agent/pages/private/setup/watch', 'setup-watch'],
     ['/s/private/publication-ready', 'publication-watch'],
-    ['/api/agent/pages/private/peers/participant', 'peer-participant'],
+    ['/api/agent/pages/private/sync/control', 'host-sync'],
     ['/api/agent/pages/private/peers/bootstrap', 'peer-bootstrap'],
     ['/api/agent/pages/private/application', 'application-control'],
     ['/api/agent/hubs', 'api-control'], ['/api/agent/pages', 'api-control'],
@@ -245,15 +245,15 @@ test('host activity keeps bounded receipt metadata, fixed labels and no private 
 });
 
 
-test('participant discovery and invitation operations remain opaque to path-only receipt classification', () => {
+test('host sync operations remain opaque to path-only receipt classification', () => {
   const activity = createFirstAppRequestActivity();
   for (const method of ['GET', 'PUT', 'POST', 'DELETE']) activity.record({
-    method, url: 'https://private.invalid/api/agent/pages/private/peers/participant',
-    get body() { assert.fail('must never inspect a participant body to classify its action'); },
+    method, url: 'https://private.invalid/api/agent/pages/private/sync/mailbox',
+    get body() { assert.fail('must never inspect a sync body to classify it'); },
     get headers() { assert.fail('must never inspect auth headers'); },
   });
   assert.deepEqual(activity.snapshot().items.map(x => [x.method, x.category]),
-    ['GET', 'PUT', 'POST', 'DELETE'].map(method => [method, 'peer-participant']));
+    ['GET', 'PUT', 'POST', 'DELETE'].map(method => [method, 'host-sync']));
   activity.record(new Request('https://private.invalid/api/agent/pages/private/peers/invitation'));
   assert.equal(activity.snapshot().items.at(-1).category, 'api-control', 'Do not invent a singular invitation route absent from the current contract');
 });

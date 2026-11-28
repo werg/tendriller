@@ -10,8 +10,8 @@ import { Tendril } from "./tendril";
 export { Tendril };
 export { Admission } from "./admission";
 export { AgentHub } from "./agent-hub";
-// Storage revision 15 runs in fresh namespaces of the deployed Workers. Earlier
-// names stay exported only so retired namespaces remain inert.
+// Storage revision 16 runs in fresh namespaces of the deployed Workers.
+// S13–S15 stay exported because applied staging/production migrations declare them; Cloudflare rejects a deploy that drops a migrated class without a `deleted_classes` migration.
 export { Tendril as TendrilS13 };
 export { Admission as AdmissionS13 } from "./admission";
 export { AgentHub as AgentHubS13 } from "./agent-hub";
@@ -21,6 +21,9 @@ export { AgentHub as AgentHubS14 } from "./agent-hub";
 export { Tendril as TendrilS15 };
 export { Admission as AdmissionS15 } from "./admission";
 export { AgentHub as AgentHubS15 } from "./agent-hub";
+export { Tendril as TendrilS16 };
+export { Admission as AdmissionS16 } from "./admission";
+export { AgentHub as AgentHubS16 } from "./agent-hub";
 
 export default {
   fetch(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {

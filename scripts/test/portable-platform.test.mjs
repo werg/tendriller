@@ -5,7 +5,8 @@ import {mkdtemp,rm,stat,realpath} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {once} from 'node:events';
-import {listenLocalIpc,connectLocalIpc,acquireAtomicLock} from '../../session/ipc.mjs';
+import {listenLocalIpc,connectLocalIpc} from '../../session/ipc.mjs';
+import {openExclusiveSqliteFence} from '@chronolog/peer-session/native';
 import {probeCapabilities} from '../../contract/transport-probe.mjs';
 import {packTarGz,unpackTarGz} from '../../contract/archive.mjs';
 import {extractVerifiedTarGz} from '../../contract/release-verify.mjs';
@@ -13,7 +14,8 @@ import {createHash} from 'node:crypto';
 
 for(const preferredTransport of ['auto','loopback-tcp'])test(`real ${preferredTransport} IPC connects, authenticates fallback and closes`,async t=>{
   const directory=await mkdtemp(join(await realpath(tmpdir()),'portable-ipc-'));t.after(()=>rm(directory,{recursive:true,force:true}));
-  const listener=await listenLocalIpc(directory,socket=>{socket.on('error',()=>{});socket.end('ready');},{preferredTransport});
+  const fence=openExclusiveSqliteFence(join(directory,'owner.sqlite'));t.after(()=>fence.close());
+  const listener=await listenLocalIpc(directory,socket=>{socket.on('error',()=>{});socket.end('ready');},{preferredTransport,fence});
   const {socket,descriptor}=await connectLocalIpc(directory);
   try {
     const chunks=[];socket.on('data',chunk=>chunks.push(chunk));
@@ -29,8 +31,8 @@ for(const preferredTransport of ['auto','loopback-tcp'])test(`real ${preferredTr
 
 test('extraction and physical IPC locks need no shell tools',async t=>{
   const directory=await mkdtemp(join(await realpath(tmpdir()),'portable-state-'));t.after(()=>rm(directory,{recursive:true,force:true}));
-  const lock=await acquireAtomicLock(directory,{probeReachable:async()=>false});
-  try{await assert.rejects(acquireAtomicLock(directory,{probeReachable:async()=>false}),{code:'INSTANCE_UNRESPONSIVE'});}finally{await lock.release();}
+  const fence=openExclusiveSqliteFence(join(directory,'owner.sqlite'));
+  try{assert.throws(()=>openExclusiveSqliteFence(join(directory,'owner.sqlite')),{code:'OWNER_BUSY'});}finally{fence.close();}
   const archive=packTarGz([{path:'nested/file.txt',bytes:'portable'}]);
   assert.equal(new TextDecoder().decode(unpackTarGz(archive).get('nested/file.txt')),'portable');
   const result=extractVerifiedTarGz(archive,join(directory,'extract'),{expectedSha256:createHash('sha256').update(archive).digest('hex')});
@@ -52,7 +54,8 @@ test('failed IPC descriptor publication closes the listening socket',async t=>{
   await mkdir(join(directory,'endpoint.json'));
   const servers=()=>process.getActiveResourcesInfo().filter(type=>type==='TCPServerWrap').length;
   const before=servers();
-  await assert.rejects(listenLocalIpc(directory,socket=>socket.destroy(),{preferredTransport:'loopback-tcp'}));
+  const fence=openExclusiveSqliteFence(join(directory,'owner.sqlite'));t.after(()=>fence.close());
+  await assert.rejects(listenLocalIpc(directory,socket=>socket.destroy(),{preferredTransport:'loopback-tcp',fence}));
   // libuv destroys the closed server resource after its close callback.
   for(let turn=0;turn<16 && servers()>before;turn++)await new Promise(resolve=>setImmediate(resolve));
   assert.equal(servers(),before);

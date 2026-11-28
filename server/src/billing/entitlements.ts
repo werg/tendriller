@@ -456,8 +456,6 @@ export interface QuotaErrorInput {
   limit: number;
   message: string;
   status?: number;
-  /** Optional legacy code override (defaults to `quota_exceeded`; callers needing `quota` for existing tests can pass `code: 'quota'`). */
-  code?: string;
   resetsAt?: string | null;
   localAlternative?: string;
 }
@@ -468,7 +466,7 @@ export function quotaError(input: QuotaErrorInput): HttpError {
   const { resetsAt } = currentUsagePeriod();
   return new HttpError(
     input.status ?? 429,
-    input.code ?? "quota_exceeded",
+    "quota_exceeded",
     input.message,
     {
       quota: input.quota,

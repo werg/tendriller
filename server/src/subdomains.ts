@@ -124,51 +124,29 @@ const subdomainRows = new TtlCache<PageSubdomainRow | null>(20_000, 10_000, 2048
 
 export function invalidateSubdomainCache(): void { subdomainRows.clear(); }
 
-/** Look up an active named subdomain for an incoming Worker request on `*.<PAGE_BASE_DOMAIN>`. */
-export async function resolveSubdomainRequest(
-  url: URL,
-  env: Env,
-): Promise<{ record: PageSubdomainRow; host: string; entitlementOk: boolean } | null> {
+/** Cached routing row for a named page label (absent labels are cached too). */
+export async function lookupSubdomainLabel(env: Env, label: string): Promise<PageSubdomainRow | null> {
   if (!env.ACCOUNTS) return null;
-  const label = parsePageHostLabel(url, env);
-  if (!label) return null;
-  const row = await subdomainRows.get(label, async () => {
+  return subdomainRows.get(label, async () => {
     // A failed read is not cached as an absence.
     return await env.ACCOUNTS.prepare(
       "SELECT subdomain, account_id, tendril_id, created_at, updated_at FROM page_subdomains WHERE subdomain = ?",
     ).bind(label).first<PageSubdomainRow>();
   }, env.ACCOUNTS).catch(() => null);
-  if (!row) return null;
+}
 
+/** Look up an active named subdomain for an incoming Worker request on `*.<PAGE_BASE_DOMAIN>`. */
+export async function resolveSubdomainRequest(
+  url: URL,
+  env: Env,
+): Promise<{ record: PageSubdomainRow; host: string; entitlementOk: boolean } | null> {
+  const label = parsePageHostLabel(url, env);
+  if (!label) return null;
+  const row = await lookupSubdomainLabel(env, label);
+  if (!row) return null;
   const ent = await cachedAccountEntitlements(env, row.account_id).catch(() => null);
   const entitlementOk = Boolean(ent && subdomainPlanAllowed(ent));
   return { record: row, host: url.hostname.toLowerCase(), entitlementOk };
-}
-
-/** Strict allow-list check used by `/auth/page` and enrollment so redirects/origins only target a live named subdomain bound to this exact page. */
-export async function isActiveSubdomainForPage(
-  env: Env,
-  rawHost: string | null | undefined,
-  tendrilId: string,
-): Promise<string | null> {
-  if (!env.ACCOUNTS || !rawHost) return null;
-  const cleanHost = rawHost.trim().toLowerCase();
-  if (!cleanHost || cleanHost.includes("/") || cleanHost.includes(":")) return null;
-  let parsed: URL;
-  try {
-    parsed = new URL(`https://${cleanHost}/`);
-  } catch {
-    return null;
-  }
-  const label = parsePageHostLabel(parsed, env);
-  if (!label) return null;
-  const row = await env.ACCOUNTS.prepare(
-    "SELECT account_id FROM page_subdomains WHERE subdomain = ? AND tendril_id = ?",
-  ).bind(label, tendrilId).first<{ account_id: string }>().catch(() => null);
-  if (!row) return null;
-  const ent = await cachedAccountEntitlements(env, row.account_id).catch(() => null);
-  if (!ent || !subdomainPlanAllowed(ent)) return null;
-  return pageHostForLabel(env, label);
 }
 
 /** List all named subdomains owned by an account. */

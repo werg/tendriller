@@ -233,10 +233,14 @@ function collectContentRefs(value, out, depth = 0) {
 }
 
 /**
- * Proactively fetch and pin recent `session.content` references observed in materialized
- * topics and events (e.g. inside `tendril agent run`) under a bounded cache budget, so mobile
- * or offline uploads remain recoverable from the user's always-on agent even after the uploader
- * goes offline.
+ * Proactively fetch and pin `session.content` references held in materialized application
+ * topics (e.g. inside `tendril agent run`), so mobile or offline uploads remain recoverable
+ * from the user's always-on agent after the uploader goes offline.
+ *
+ * Each change rescans only the topics it names. Pins are bounded: a reference that leaves
+ * every topic is unpinned, and when pinned bytes exceed `maxBytes` the oldest pins are
+ * released so `pruneCache` can evict them. Each scan fetches at most `maxRefsPerScan`
+ * new references and schedules a follow-up scan for the rest.
  */
 export function attachAgentContentPinner(session, {
   maxBytes = 128 * 1024 * 1024,
@@ -244,53 +248,103 @@ export function attachAgentContentPinner(session, {
   signal,
 } = {}) {
   if (!session || typeof session.content?.get !== 'function' || typeof session.content?.pin !== 'function') {
-    return Object.freeze({ scanNow: async () => ({ pinned: 0 }), close() {} });
+    return Object.freeze({ scanNow: async () => ({ pinned: 0, unpinned: 0 }), close() {} });
   }
-  const pinnedKeys = new Set();
+  const refsByTopic = new Map(); // topic -> Map<key, ref>
+  const pinned = new Map(); // key -> { ref, bytes }, insertion order = pin age
+  const unavailable = new Set(); // keys no peer could supply; retried on a new peer link
+  const evicted = new Set(); // keys released over budget; never re-pinned while referenced
+  let pinnedBytes = 0;
+  let dirty = null; // null = every application topic
   let inFlight = null;
   let queued = false;
   let closed = false;
 
-  const scanNow = () => {
-    if (closed || signal?.aborted) return Promise.resolve({ pinned: 0 });
-    if (inFlight) { queued = true; return inFlight; }
-    inFlight = (async () => {
-      let pinned = 0;
+  const applicationTopics = () => Object.keys(session.topic?.('$reducers')?.topics ?? {}).filter(name => !name.startsWith('$'));
+  const referenced = key => { for (const refs of refsByTopic.values()) if (refs.has(key)) return true; return false; };
+  const unpin = async key => {
+    const entry = pinned.get(key);
+    if (!entry) return;
+    pinned.delete(key);
+    pinnedBytes -= entry.bytes;
+    if (typeof session.content.unpin === 'function') await session.content.unpin(entry.ref).catch(() => {});
+  };
+
+  const scan = async () => {
+    let pinnedCount = 0, unpinnedCount = 0, remaining = false;
+    const topics = dirty === null ? applicationTopics() : [...dirty];
+    if (dirty === null) for (const name of [...refsByTopic.keys()]) if (!topics.includes(name)) refsByTopic.delete(name);
+    dirty = new Set();
+    for (const name of topics) {
       const refs = new Map();
-      try {
-        const reducers = session.topic?.('$reducers');
-        const topicNames = Object.keys(reducers?.topics ?? {}).filter(name => !name.startsWith('$'));
-        for (const name of topicNames) collectContentRefs(session.topic?.(name), refs);
-        if (typeof session.readEvents === 'function') {
-          const batch = await session.readEvents({ limit: 64 }).catch(() => null);
-          for (const ev of batch?.events ?? []) collectContentRefs(ev.payload, refs);
-        }
-        let processed = 0;
-        for (const [key, ref] of refs) {
-          if (closed || signal?.aborted || processed >= maxRefsPerScan) break;
-          if (pinnedKeys.has(key)) continue;
-          processed++;
-          const bytes = await session.content.get(ref, { cache: true, ...(signal ? { signal } : {}) }).catch(() => null);
-          if (bytes !== null) {
-            await session.content.pin(ref).catch(() => {});
-            pinnedKeys.add(key);
-            pinned++;
-          }
-        }
-        if (typeof session.content.pruneCache === 'function' && Number.isFinite(maxBytes) && maxBytes > 0) {
-          await session.content.pruneCache({ maxBytes }).catch(() => {});
-        }
-      } catch { /* best-effort background pinner */ }
-      return { pinned };
-    })().finally(() => {
+      collectContentRefs(session.topic?.(name), refs);
+      if (refs.size > 0) refsByTopic.set(name, refs); else refsByTopic.delete(name);
+    }
+    for (const key of [...pinned.keys()]) {
+      if (!referenced(key)) { await unpin(key); unpinnedCount++; }
+    }
+    for (const key of [...evicted]) if (!referenced(key)) evicted.delete(key);
+    let processed = 0;
+    outer: for (const refs of refsByTopic.values()) {
+      for (const [key, ref] of refs) {
+        if (closed || signal?.aborted) break outer;
+        if (pinned.has(key) || unavailable.has(key) || evicted.has(key)) continue;
+        if (processed >= maxRefsPerScan) { remaining = true; break outer; }
+        processed++;
+        const bytes = await session.content.get(ref, { cache: true, ...(signal ? { signal } : {}) }).catch(() => null);
+        if (bytes === null) { unavailable.add(key); continue; }
+        await session.content.pin(ref).catch(() => {});
+        pinned.set(key, { ref, bytes: bytes.byteLength });
+        pinnedBytes += bytes.byteLength;
+        pinnedCount++;
+      }
+    }
+    if (Number.isFinite(maxBytes) && maxBytes > 0) {
+      for (const key of [...pinned.keys()]) {
+        if (pinnedBytes <= maxBytes) break;
+        await unpin(key);
+        evicted.add(key);
+        unpinnedCount++;
+      }
+      if (typeof session.content.pruneCache === 'function') await session.content.pruneCache({ maxBytes }).catch(() => {});
+    }
+    if (remaining) queued = true;
+    return { pinned: pinnedCount, unpinned: unpinnedCount };
+  };
+
+  // A scan requested while one runs resolves after one follow-up scan that starts
+  // later, so its caller always observes state at least as new as its request.
+  const idle = { pinned: 0, unpinned: 0 };
+  let followUp = null;
+  const run = () => {
+    inFlight = scan().catch(() => idle).finally(() => {
       inFlight = null;
       if (queued && !closed && !signal?.aborted) { queued = false; void scanNow(); }
     });
     return inFlight;
   };
+  const scanNow = () => {
+    if (closed || signal?.aborted) return Promise.resolve(idle);
+    if (!inFlight) return run();
+    followUp ??= inFlight.then(() => {
+      followUp = null;
+      if (closed || signal?.aborted) return idle;
+      return inFlight ?? run();
+    });
+    return followUp;
+  };
 
-  const offChange = typeof session.onChange === 'function' ? session.onChange(() => { void scanNow(); }) : () => {};
-  const offPeer = typeof session.onPeerLink === 'function' ? session.onPeerLink(ev => { if (ev?.type === 'connected') void scanNow(); }) : () => {};
+  const offChange = typeof session.onChange === 'function' ? session.onChange(change => {
+    const changed = change?.changedTopics;
+    if (!Array.isArray(changed) || changed.includes('$reducers')) dirty = null;
+    else if (dirty !== null) for (const name of changed) if (!name.startsWith('$')) dirty.add(name);
+    void scanNow();
+  }) : () => {};
+  const offPeer = typeof session.onPeerLink === 'function' ? session.onPeerLink(ev => {
+    if (ev?.type !== 'connected') return;
+    unavailable.clear();
+    void scanNow();
+  }) : () => {};
   void scanNow();
 
   const close = () => { closed = true; offChange(); offPeer(); };

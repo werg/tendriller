@@ -9,7 +9,10 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
 class Socket extends EventTarget {
   readyState = 1; sent = []; closes = [];
   send(value) { this.sent.push(value); }
-  close(code, reason) { this.readyState = 3; this.closes.push({code,reason}); }
+  close(code, reason) {
+    // As in browsers: a client may only send 1000 or 3000-4999.
+    if (code !== undefined && code !== 1000 && !(code >= 3000 && code <= 4999)) throw new DOMException(`The close code must be either 1000, or between 3000 and 4999. ${code} is neither.`, 'InvalidAccessError');
+    this.readyState = 3; this.closes.push({code,reason}); }
   receive(value) { this.dispatchEvent(new MessageEvent('message', {data:JSON.stringify(value)})); }
   end(code = 1006) { this.readyState = 3; this.dispatchEvent(Object.assign(new Event('close'), {code})); }
 }
@@ -100,7 +103,7 @@ test('exact notification validation rejects payload data, duplicate readiness, p
   for(const data of ['{"type":"changed"}', 'not json', JSON.stringify({type:'ready',secret:'no'}),' '.repeat(129),new ArrayBuffer(1)]) {
     const f=fixture();f.sockets[0].dispatchEvent(new MessageEvent('message',{data}));
     await assert.rejects(f.watch.ready,{code:'invalid_discovery_notification'});assert.equal((await f.watch.closed).code,1008);
-    assert.equal(f.sockets[0].closes[0].code,1008);
+    assert.equal(f.sockets[0].closes[0].code,1000,'a browser client cannot send 1008');
   }
   const f=fixture();f.sockets[0].receive({type:'ready'});await f.watch.ready;
   f.sockets[0].receive({type:'ready'});assert.equal((await f.watch.closed).code,1008);

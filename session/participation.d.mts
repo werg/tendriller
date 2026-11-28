@@ -39,8 +39,6 @@ export interface ApplicationTransportOptions {
   readonly onNotification?: (notification: Readonly<{ type: string; rev?: string }>) => void;
   /** Delay before the higher identity dials a peer the lower identity should dial. Defaults to 1500 ms. */
   readonly passiveDialDelayMs?: number;
-  /** Set false when another controller (an admission controller) owns public-control sync for this session. Defaults to true. */
-  readonly syncControl?: boolean;
   readonly onTransport?: (event: Readonly<{ peerId: string; kind: 'direct' | 'relay'; reason?: 'direct_failed' | 'direct_timeout' }>) => void;
 }
 export declare function participateApplication(session: ApplicationSession, options: ApplicationTransportOptions): ApplicationParticipation;

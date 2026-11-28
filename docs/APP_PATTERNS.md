@@ -4,9 +4,9 @@ Start with [setup](BUILD_AN_APP.md), [ownership/bootstrap](SESSION_BOOTSTRAP.md)
 
 ## Connect the browser
 
-`worker.mjs` opens retained identity/authority/keys locally, then `createApplicationSession`. `page.mjs` uses `openBrowserOwner` and installs `createApplicationBackend(session)` into the runtime. `shared/helpers/browser-profile.mjs` supplies the same stable profile for every document. Never gate Save on network/discovery/native-provider/finalizer reachability.
+`worker.mjs` opens retained identity/authority/keys locally, then `createApplicationSession`. `page.mjs` uses `openBrowserOwner` and installs `createApplicationBackend(session)` into the runtime. `shared/helpers/browser-profile.mjs` supplies the same stable profile for every document. Never gate Save on network, discovery, native-provider or history-admission signer reachability.
 
-`worker.mjs` also starts the one admission controller (`admitBrowserSession`) and returns its `extensions` with the session. A signed-in browser waits until an online member admits it and wraps its keys; mount `shared/helpers/devices-view.mjs` (`mountDevices({root, session, pageUrl})`) for the waiting banner, devices and agents list, New device notices, Remove device, pending Approve, the strict-mode switch, invites and invite-link redemption. It re-renders each coherent `{topic:'admission', state}` notice; actions run in the owner. No ordering pause exists. SQL permission grants remain ordinary transactions, separate from crypto membership.
+`worker.mjs` also starts the one admission controller (`admitBrowserSession`) and returns its `extensions` with the session. A signed-in browser waits until an online member admits it and wraps its keys; mount `shared/helpers/devices-view.mjs` (`mountDevices({root, session, pageUrl})`) for the waiting banner, devices and agents list, New device notices, Remove device (which always rotates every key group the device held), pending Approve, the strict-mode switch, invites and invite-link redemption. Device linking is one gesture: a waiting computer shows an "admit me" code and a member device shows a single-use invite, each rendered locally with `tendril.qrSvg(text, { sizePx, label })` and shown as a plain link when the URL is too long for a QR code. A same-account device is usually admitted automatically within seconds, so the code appears only after a short grace period. It re-renders each coherent `{topic:'admission', state}` notice; actions run in the owner. No ordering pause exists. SQL permission grants remain ordinary transactions, separate from crypto membership.
 
 ### Match an application-owned palette
 
@@ -307,7 +307,7 @@ for await (const next of session.operations.subscribe({operationId,signal})) {
 }
 ```
 
-`materialized()` is current local execution, not irrevocable success. `retained()` is authenticated availability evidence from named peers, not execution/finality. `finalized()` requires the chosen proof policy and complete replay; on policy `none` it explicitly rejects as unsupported. Optional finalizers never control ordinary Save.
+`materialized()` is current local execution, not irrevocable success. `retained()` is authenticated availability evidence from named peers, not execution/finality. `finalized()` requires a closing history schedule and complete replay; under the default `open` schedule without a pinned frontier it explicitly rejects as unsupported. Optional history-admission signers never control ordinary Save.
 
 ## 3. Preserve uncertain intent before dispatch
 
@@ -377,17 +377,25 @@ closure is not an operation token: an early call followed by a second call in
 original operation; finishing this UI lifecycle does not cancel, retry or declare
 the command accepted. Materialized outcomes remain revisable.
 
-`shared/helpers/submission-state.mjs` deliberately has no peer, current-global-read or finalizer gate. Use `shared/cli-lifetime.mjs`/owned signals for optional native process cleanup. Detaching a view cancels observation, not the durable proposal.
+`shared/helpers/submission-state.mjs` deliberately has no peer, current-global-read or history-admission gate. Use `shared/cli-lifetime.mjs`/owned signals for optional native process cleanup. Detaching a view cancels observation, not the durable proposal.
 
 ## 4. Ordinary schema and permission edits
 
 The SQL starter's `initialize`, `addLabels`, and `grantBinWrites` commands submit the same canonical programs as data edits. Authorized DDL/DML/platform grants share author-time replay and atomic rollback. There is no static schema digest, special initialization channel or mandatory code publication.
 
-A late earlier DDL transaction can revise an already displayed SQL outcome. Do not dependency-sort DDL ahead of author time. Query the current catalog from each captured snapshot and adapt the next form/query. Existing column grants and approved tool schemas do not silently expand when columns appear. Keep creation-namespace/object ALTER/DROP/index/trigger permissions distinct from ordinary data writing and finalizer rights.
+A late earlier DDL transaction can revise an already displayed SQL outcome. Do not dependency-sort DDL ahead of author time. Query the current catalog from each captured snapshot and adapt the next form/query. Existing column grants and approved tool schemas do not silently expand when columns appear. Keep creation-namespace/object ALTER/DROP/index/trigger permissions distinct from ordinary data writing and from `$admission` roles (checked in reducers with `ctx.can('writer')`, `ctx.can('administrator')` or `ctx.can('scope:<name>')`, and in SQL with `chronolog_can(...)`).
 
-## 5. Optional finality, providers and reviewed media
+### Dry-run, guard and introspect
 
-`shared/helpers/finality-view.mjs` exposes an explicit local browser provider action, not an automatic write gate. Warn before closing author time: unseen genuine offline work behind the frontier may be excluded. Fixed-validator quorums require actual votes. Configuration alone is not qualified provider availability.
+- **Dry-run first:** `session.simulate({ updates })` evaluates an operation against the current local state without signing, storing or sending it, and returns `{ ok, outcome, rejectionCode, rejectionDetail?, events, changedTopics, stateRoot }`. The inventory template runs it before **Store delete** and shows a rejection (such as `balance_changed`) instead of authoring. An accepted dry run is a preview only; late earlier work can still revise the signed operation's outcome, so keep its own precondition.
+- **Guarded optimistic concurrency:** `createGuardedTx(session)` from `@chronolog/peer-session` records what the person reviewed and turns it into author-time preconditions: `readRow` captures `based_on_row` (`_last_op_id`) or `row_matches`, `readSql` captures an exact `rows`/`count`/`exists` result, and `requireTopicUnchanged`, `requireOwnHistory` and `requireOp` pin history. `submit(...)` sends the updates with those assumptions; a changed basis rejects (or records a conflict with `onFailed: 'record_conflict'`) at replay instead of overwriting.
+- **SQL introspection:** inside `chronolog:sqlite`, `actor()`, `op_id()`, `operation_id()`, `op_time()`, `tx_visibility()`, `chronolog_can()`, `chronolog_topic()`, `chronolog_topic_last_op()`, `chronolog_op()`, `chronolog_author_last_op()` and `chronolog_topic_query()` read the current transaction and log, and the read-only virtual tables `chronolog_tx`, `chronolog_topics` and query-only `chronolog_history` expose them relationally. `random()`/`randomblob()` are disabled and `datetime('now')` is the operation's UTC `op_time()`, so every replica computes the same rows.
+- **Capabilities:** `ctx.can`, `chronolog_can()`, `session.can` and `{kind: 'can'}` queries take one grammar: `reader`, `writer`, `administrator`, `publisher`, `member`, `guardian` or `scope:<name>`. The roster itself is `session.admission.roster()` (owner RPC `admission.roster`).
+- **No dynamic code in reducers:** `eval` and `Function` throw `EvalError` (`DYNAMIC_CODE_DISABLED`); the QuickJS stack is a deterministic 276 frames, so keep reducers iterative.
+
+## 5. Optional history admission, providers and reviewed media
+
+`shared/helpers/admission-view.mjs` (`mountHistoryAdmission({ root, session })`) shows the `$admission` schedule and offers explicit, consented schedule and checkpoint-closure actions; it is never an automatic write gate. Warn before closing author time: unseen genuine offline work behind the frontier may be excluded. `threshold-quorum` and `member-quorum` policies require actual signatures. Configuration alone is not qualified signer availability.
 
 Camera/file preview and analysis are separate stages. Keep explicit consent before sharing content with a named inference provider, permit cancellation, and let the person edit suggestions before a declared domain command. Missing agents disable only their tools/analysis. Session signals are disposable previews/progress; they do not persist domain state or establish exclusivity. Provisional claims are not authority for irreversible effects. See [reviewed input](AI_INPUT.md), [sensors](SENSORS.md), [signals](APPLICATION_SIGNALS.md), and optional `shared/ui/`/`shared/media/` modules.
 

@@ -1,0 +1,17 @@
+{
+  "slug": "2026-11-28-admission-unification",
+  "date": "2026-11-28",
+  "category": "breaking",
+  "core_version": "0.3.0-rc.17",
+  "title": "Unified $admission and $seals replace $permissions, $finality and $signal_policy",
+  "summary": "Breaking: one on-log $admission reducer now carries membership, history finality and signal policy, and kernel-enforced $seals lock reducers and JSON paths. Presets, session APIs and CLI commands are renamed; envelopes gain hybrid post-quantum key wrapping and anonymous padding.",
+  "body": "Breaking removals for agents and MCP assistants:\n- `$permissions`, `$finality` and `$signal_policy` are gone. Membership, history finality schedules (`schedulePolicy`, signed frontiers, pinned checkpoints), signal policy and org group rules (`setGroupPolicy`) all live in `$admission`; immutability locks live in kernel-enforced `$seals`.\n- Presets are renamed: `attestedMembers`/`openMembers`/`multisigMembers` are now `attestedAdmission`/`openAdmission`/`multisigAdmission`.\n- Reducers authorize with `ctx.can(capability)` against `$admission`; `session.admission` (status, schedule, checkpoints) owns history admission, and `session.simulate()` dry-runs a command without signing.\n- CLI: `tendril admission`, `tendril seals` and `tendril simulate` replace `tendril permissions` and `tendril finality`.\n- Host: enrollment takes one proof form (a fresh timestamped device signature with a single-use nonce; the two-step `challenge` action is removed), org group rules are on-log only (`PUT _tendril/groups/policy` is removed), and public control and private mailbox replication use binary CBOR sync-v3 at `sync/control` and `sync/mailbox`. Hosts run fresh storage revision 16; existing pages must be created again.\n\nSecurity:\n- Hybrid post-quantum X-Wing (X25519 + ML-KEM) epoch-key wrapping; agents may register an optional `pqWrapKey`.\n- Anonymous padded mailbox envelopes authenticated by per-epoch mailbox tags, so the blind host stores and forwards them without seeing the signing key in the outer envelope.\n- The blind host now gates mailbox reads and writes to admitted members, rejects unauthorized control ops from non-members, applies per-uploader and overall quotas with oldest-first eviction, serves CAS trees only for the served release under a sandbox CSP, and lets only writers replace snapshots.",
+  "docs_url": "/docs/MEMBERSHIP.md",
+  "broadcast": true,
+  "severity": "urgent",
+  "audiences": [
+    "agents",
+    "mcp"
+  ],
+  "expires_after_days": 90
+}

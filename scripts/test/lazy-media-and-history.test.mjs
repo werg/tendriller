@@ -8,7 +8,23 @@ import { createApplicationSession, openApplicationDevice } from '@chronolog/peer
 import { MemoryBytesStore } from '@chronolog/peer-session/kernel';
 import { createPageGenesis } from '../../session/admission.mjs';
 import { getMediaBytes, putMedia } from '../../docs/tutorial/shared/helpers/lazy-media.mjs';
-import { listPublicationHistory, rollbackPublication } from '../../docs/tutorial/shared/helpers/publications-view.mjs';
+import { build } from 'esbuild';
+import { fileURLToPath } from 'node:url';
+
+// The starter helper imports the published `@tendriller/core/publication-blobs` subpath;
+// bind it to this checkout's source the way an installed workspace resolves it.
+const root = fileURLToPath(new URL('../../', import.meta.url));
+const publicationsView = await build({
+  entryPoints: [root + 'docs/tutorial/shared/helpers/publications-view.mjs'],
+  bundle: true, write: false, platform: 'node', format: 'esm', logLevel: 'silent',
+  external: ['@chronolog/peer-session'],
+  plugins: [{ name: 'public-core', setup(builder) {
+    builder.onResolve({ filter: /^@tendriller\/core\/publication-blobs$/ }, () => ({ path: root + 'session/publication-blobs.mjs' }));
+  } }],
+});
+const { listPublicationHistory, rollbackPublication } = await import('data:text/javascript;base64,' + Buffer.from(
+  publicationsView.outputFiles[0].text.replaceAll('"@chronolog/peer-session"', JSON.stringify(import.meta.resolve('@chronolog/peer-session'))),
+).toString('base64'));
 import { runSessionCommand } from '../../tools/cli/lib/session.mjs';
 
 test('lazy-media putMedia/getMediaBytes transfers encrypted private and public blobs lazily across connected peers + CLI content put/get', async () => {
@@ -38,7 +54,6 @@ test('lazy-media putMedia/getMediaBytes transfers encrypted private and public b
       writer: true,
       administrator: false,
       publisher: false,
-      finalizer: false,
     });
     await peerB.mergeFacts(await peerA.exportFacts());
     assert.equal(peerB.hasEpochKey(0), true);

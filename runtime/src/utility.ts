@@ -558,9 +558,9 @@ export function mountUtility(api: RuntimeApi): () => void {
       broadcastCard.append(el("p", "Close all tabs of this page and reopen it to apply the update."));
     }
     const row = el("div", undefined, "row");
-    if (current.docs_url) {
+    if (current.docs_url && /^https?:\/\//i.test(current.docs_url)) {
       const detailsLink = el("a", "Details", "btn primary sm");
-      detailsLink.href = current.docs_url; detailsLink.target = "_blank"; detailsLink.rel = "noopener";
+      detailsLink.href = current.docs_url; detailsLink.target = "_blank"; detailsLink.rel = "noopener noreferrer";
       row.append(detailsLink);
     }
     if (current.dismissible) {

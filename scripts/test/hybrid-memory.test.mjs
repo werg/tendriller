@@ -47,7 +47,7 @@ test('knowledge starter supports encrypted FTS5 + sqlite-vec hybrid search, writ
 
     const op2 = await peerA.command('upsertMemory', {
       id: 'mem-crdt',
-      title: 'Chronolog v2 architecture',
+      title: 'Chronolog architecture',
       body: 'Merkle-paged SQLite-CAS with FTS5 full-text search and sqlite-vec vector indexing.',
       tags: ['architecture', 'chronolog'],
     }, { operationId: 'op-2', authorTimestampMs: 1_700_000_002_000n });

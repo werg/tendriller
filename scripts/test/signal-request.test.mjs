@@ -319,12 +319,12 @@ test('generated replies fit the actual public session signed signal encoder', as
     // Browser-owned root and epoch key; this device is only a granted member. Nothing here bootstraps a native root.
     const root = await peer.createSigningIdentity();
     const created = await peer.createLogGenesis({
-      creator: { publicKey: root.publicKey, reader: true, writer: true, administrator: true, publisher: false, finalizer: false },
+      creator: { publicKey: root.publicKey, reader: true, writer: true, administrator: true, publisher: false },
       privateLog: true,
     });
     const genesis = structuredClone(created.genesis);
     genesis.initialTopics.$admission.members.push({
-      publicKey: device.identity.publicKey, reader: true, writer: true, administrator: false, publisher: false, finalizer: false,
+      publicKey: device.identity.publicKey, reader: true, writer: true, administrator: false, publisher: false,
     });
     const genesisBytes = peer.encodeLogGenesis(genesis);
     session = await peer.createApplicationSession({

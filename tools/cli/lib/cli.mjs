@@ -71,10 +71,16 @@ Page application session (attaches to tendril agent run; --page <slug|id>):
   logs [--topics JSON] [--latest]
   signal <topic> <json> [--ttl MILLISECONDS]
   topic <name> | sql <query|exec|migrate|migrate-file|rls|schema|tables|audit|conflicts|resolve-conflict|history> [json|file.sql|opId] [--topic sql] [--table T] [--limit N] [--all] [--op ID|--at MS] [--resolution TEXT] [--policies file.json] [--operation ID]
-  reducers [inspect|set <json>|publish <spec> <file.mjs|.ts> [--pack] [--skip-dry-run] [--bind topic=spec[:export]]] [--operation ID] | permissions [inspect|set-member|remove-member|invite|revoke-invite|set-open|set-admin|set-antispam|vouch-author|compartment|multisig-propose|multisig-approve|multisig-cancel|recovery-status|recovery-setup|recovery-request|recovery-approve|recovery-complete <json|id>] [--operation ID]
+  reducers [inspect|set <json>|publish <spec> <file.mjs|.ts> [--pack] [--skip-dry-run] [--bind topic=spec[:export]]] [--operation ID]
   mount [inspect|set <alias> <json>|remove <alias>] [--operation ID] | builders [inspect|add <pk> [json]|remove <pk>|set-policy <json>] [--operation ID]
   derive <drv-ref|drv-json> [--wasi] | registry init [out.json] [--name TEXT]
-  finality status | finality op <opId> | finality notarize [--include op1,op2] | finality schedule --kind none|signed-frontier|fixed-validator|predicate [--signer PK] [--module SPEC] [--export NAME] [--config JSON] [--effective-after MS] --operation ID | finality close --through MS | finality submit <record>
+  admission [status] | admission op <opId> | admission notarize [--include JSON] | admission close --through MS | admission submit <record>
+  admission schedule --kind open|signed-frontier|threshold-quorum|member-quorum [--signer PK] [--validators PK,PK] [--threshold N] [--effective-after MS] --operation ID
+  admission members | set-member <member-json> | remove-member <pk> (always rotates the epoch key) | invite|revoke-invite|set-open|set-admin|set-antispam|block-author|unblock-author|vouch-author|multisig-propose|multisig-approve|multisig-cancel|recovery-status|recovery-setup|recovery-request|recovery-approve|recovery-complete <json|id> [--operation ID]
+  groups [list] | get <id> | of <topic> | create <json> | rotate <id> [json] | add-member <id> <pk> [--admin] | remove-member <id> <pk>
+         [--registry TOPIC] [--operation ID]   Key groups: per-topic envelope keys ($keys) or sealed private groups
+  seals [inspect] | seals seal <json> --operation ID   Irreversibly freeze reducers or JSON paths ($seals)
+  simulate <topic> <json> | simulate <updates-json-array>   Dry-run against the current state without signing
   blueprint export [out.json] [--title TEXT] [--no-schema]
   definition | publication | publication-history | publication-operation <id> | publication-recover <rev|opId> [dir] | publication-rollback <rev|opId> --operation ID
   content put <file> [--visibility public|private] [--no-dedup] [--type mime] | content get <hash|ref-json> [out]
@@ -85,11 +91,11 @@ tendriller.json above the current folder. --timeout SECONDS bounds an invocation
 (default 30; watch, logs, mcp-stdio and agent run wait until interrupted).
 --pretty formats JSON. Session commands attach to the page owner inside tendril
 agent run; detaching never stops it, and attach failure never opens a second signer.
-Chronolog owns signing, exact retry and durable identity. Finality is optional;
+Chronolog owns signing, exact retry and durable identity. History admission is optional;
 a timed out waiter preserves its original stored proposal and author timestamp.`;
 
 const sessionCommands = new Set(['self', 'endpoints', 'doctor', 'describe', 'query', 'command', 'command-batch', 'operation', 'retry',
-  'events', 'watch', 'logs', 'signal', 'topic', 'sql', 'reducers', 'mount', 'builders', 'derive', 'permissions', 'finality', 'blueprint', 'content',
+  'events', 'watch', 'logs', 'signal', 'topic', 'sql', 'reducers', 'mount', 'builders', 'derive', 'admission', 'groups', 'seals', 'simulate', 'blueprint', 'content',
   'definition', 'publication', 'publication-history', 'publication-operation', 'publication-recover', 'publication-rollback', 'publish']);
 const hostCommands = new Set(['info', 'meta', 'release', 'link', 'notify', 'activity', 'remove']);
 const flagsByCommand = {
@@ -103,8 +109,8 @@ const flagsByCommand = {
   builders: ['operation', 'author-time', 'wait'],
   derive: ['wasi'],
   registry: ['name'],
-  permissions: ['operation', 'author-time', 'wait'],
-  finality: ['through', 'kind', 'signer', 'validators', 'threshold', 'effective-after', 'include', 'operation', 'author-time', 'wait'], blueprint: ['title', 'no-schema'], content: ['visibility', 'no-dedup', 'type'], definition: [], publication: [], 'publication-history': [], 'publication-operation': [],
+  seals: ['operation', 'author-time', 'wait'], simulate: [], groups: ['registry', 'admin', 'operation', 'author-time', 'wait'],
+  admission: ['through', 'kind', 'signer', 'validators', 'threshold', 'effective-after', 'include', 'operation', 'author-time', 'wait'], blueprint: ['title', 'no-schema'], content: ['visibility', 'no-dedup', 'type'], definition: [], publication: [], 'publication-history': [], 'publication-operation': [],
   'publication-recover': [], 'publication-rollback': ['operation', 'author-time', 'wait'], publish: ['operation', 'entry'],
   guide: ['server'], probe: ['server', 'check-network', 'project'],
   handoff: ['project'], checkpoint: ['secret-env'],
@@ -115,8 +121,8 @@ const flagsByCommand = {
 };
 const arity = { self: [0, 0], endpoints: [0, 0], doctor: [0, 0], describe: [0, 0], status: [0, 0], query: [1, 2], command: [2, 2],
   'command-batch': [1, 1], operation: [1, 1], retry: [1, 1],
-  events: [0, 0], watch: [0, 0], logs: [0, 0], signal: [2, 2], topic: [1, 1], sql: [1, 2], reducers: [0, 3], mount: [0, 3], builders: [0, 3], derive: [1, 1], registry: [1, 2], permissions: [0, 2],
-  finality: [1, 2], blueprint: [1, 2], content: [2, 3], definition: [0, 0], publication: [0, 0], 'publication-history': [0, 0],
+  events: [0, 0], watch: [0, 0], logs: [0, 0], signal: [2, 2], topic: [1, 1], sql: [1, 2], reducers: [0, 3], mount: [0, 3], builders: [0, 3], derive: [1, 1], registry: [1, 2], admission: [0, 2], groups: [0, 3], seals: [0, 2], simulate: [1, 2],
+  blueprint: [1, 2], content: [2, 3], definition: [0, 0], publication: [0, 0], 'publication-history': [0, 0],
   'publication-operation': [1, 1], 'publication-recover': [1, 2], 'publication-rollback': [1, 1],
   publish: [1, 1], guide: [0, 0], probe: [0, 0], handoff: [2, 2], checkpoint: [2, 2],
   readiness: [0, 0], service: [0, 0], broadcasts: [0, 0], changelog: [0, 0], workspace: [1, 1], page: [1, 3], agent: [1, 1], connection: [1, 2], 'mcp-stdio': [0, 0],
@@ -249,6 +255,9 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
       });
     }
     throw invalid('Use workspace init, join, key, adopt, verify, upgrade or reenroll');
+  }
+  if (command === 'connection' && args[0] === 'providers' && flags.server) {
+    return listProviders(publicServiceOrigin(flags.server), signal);
   }
   const workspace = await openWorkspace({ root: workspaceDir ?? findWorkspace() });
   if (command === 'status') return describeWorkspace(workspace, { signal });
@@ -442,7 +451,9 @@ async function pageAdmission(workspace, action, slug, value, flags, signal) {
   if (action === 'group') {
     const page = await workspace.page(slug);
     const current = await call('admission.groups');
-    const existingRules = Array.isArray(current?.policy?.payload?.rules) ? [...current.policy.payload.rules] : [];
+    const existingRules = Array.isArray(current?.rules)
+      ? [...current.rules]
+      : (Array.isArray(current?.policy?.payload?.rules) ? [...current.policy.payload.rules] : []);
     if (!flags.add && !flags.remove) return { page: slug, rules: existingRules, departures: current?.departures ?? [] };
     let nextRules = existingRules;
     if (flags.remove) {

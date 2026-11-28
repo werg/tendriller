@@ -261,7 +261,7 @@ export async function handleManagement(t: Tendril, req: Request, base: string, p
         const has = !!localAgentGrant(t, agent.id);
         if (checked.has(agent.id) && !has) {
           await commit(() => {});
-          await putAgentGrant(t, principal.accountId!, agent.id, agent.handle, agent.bio, agent.public_key, agent.wrap_key, [...AGENT_SCOPES]); granted++;
+          await putAgentGrant(t, principal.accountId!, agent.id, agent.handle, agent.bio, agent.public_key, agent.wrap_key, agent.pq_wrap_key ?? null, [...AGENT_SCOPES]); granted++;
         } else if (!checked.has(agent.id) && has) {
           await commit(() => {});
           await deleteAgentGrant(t, agent.id, `owner:${principal.accountId}`); removed++;
@@ -413,8 +413,8 @@ export async function handleManagement(t: Tendril, req: Request, base: string, p
     })),
     shareLinks,
     versions,
-    openReaders: t.db.get<boolean>('v2_open_readers', false),
-    openWriters: t.db.get<boolean>('v2_open_writers', false),
+    openReaders: t.db.get<boolean>('open_readers', false),
+    openWriters: t.db.get<boolean>('open_writers', false),
     subdomain,
     bareUrl,
     fallbackBareUrl,

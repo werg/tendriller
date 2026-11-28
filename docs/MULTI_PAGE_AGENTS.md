@@ -4,7 +4,7 @@ One maintenance agent maintains many pages. It has one account-level identity
 and credential, runs one optional local program, and keeps one connection to the host
 for all control traffic. A single page is a workspace with one page.
 
-The workspace is the only model: one credential, one signing key and one wrap key per agent,
+The workspace is the only model: one credential and one key bundle (Ed25519 signing key, X25519 and hybrid X-Wing wrap keys) per agent,
 and page access by grant.
 
 ## Decisions
@@ -13,19 +13,23 @@ and page access by grant.
   handle (`^[a-z][a-z0-9_-]{1,31}$`, case-insensitively unique per account) and
   optional one-line `bio` (≤160 chars) at registration. Handles can be updated
   later via `PATCH /api/agent` (`tendril agent profile`).
-- **One signing key and one wrap key per agent**, shared by all of its pages.
-  Both public keys are registered with the agent. On a page it creates
+- **One key bundle per agent**, shared by all of its pages: an Ed25519 signing
+  key, an X25519 wrap key and a hybrid post-quantum X-Wing (`ML-KEM-768 + X25519`)
+  wrap key. All public keys are registered with the agent (`pqWrapKey`, 2432 hex;
+  sent to page objects as `x-tendril-agent-pq-wrap-key`). On a page it creates
   (`npm run init`) the signing key is the root principal and first
   administrator; on any other granted page the host attests it (with its wrap
-  key) and an online member admits it into membership and wraps the keys to it.
+  keys) and an online member admits it into membership and seals the epoch keys to it
+  (X-Wing boxes when the page's `minSuite` requires them).
 - **Page access & primary selection:** pages an agent creates are granted to it
   automatically (and the first granted agent becomes the page's default primary
   agent). Existing pages need an explicit owner grant. Each page has at most one
   primary agent (`PUT _tendril/agents/primary`, Manage page, or Dashboard).
 - **One connection for control traffic only:** setup notices, discovery,
   invitations and WebRTC rendezvous share the hub connection, and live roster
-  changes arrive as `'agents-changed'` hub events. Application sync data
-  (WebRTC data channels, relay) keeps per-page connections.
+  changes arrive as `'agents-changed'` hub events. Application facts reach the
+  host only through per-page sync-v3 (`sync/control`, `sync/mailbox`); direct
+  data (WebRTC data channels, relay) keeps per-page connections.
 
 ## Host model
 
@@ -40,6 +44,7 @@ agents(id TEXT PRIMARY KEY,            -- 'ag_' + 26 base32
        token_hash TEXT NOT NULL UNIQUE, -- sha256 hex of 'ta_' token
        public_key TEXT NOT NULL,        -- base64url Ed25519 signing key
        wrap_key TEXT NOT NULL,          -- 64 hex X25519 key-wrap key
+       pq_wrap_key TEXT,                -- 2432 hex X-Wing key-wrap key
        created_at INTEGER NOT NULL, claimed_at INTEGER, revoked_at INTEGER)
 agent_grants(agent_id TEXT, page_id TEXT, scopes TEXT NOT NULL, -- JSON array
              granted_at INTEGER NOT NULL, granted_by TEXT NOT NULL, -- 'creator' | 'owner'
@@ -82,12 +87,12 @@ agent_join_codes(code_hash TEXT PRIMARY KEY, account_id TEXT NOT NULL,
   its ordinary owner claim; a page refused by quota stays an invitation). Claimed agents create pages already owned by the account. The
   creator receives a full grant and becomes the initial primary agent.
 - `/api/agent/pages/<id>/<rest>` — the page routes (metadata, release, links,
-  activity, application, mcp/sync, push, setup/watch, peers/*). The router authenticates the token in D1, requires a
+  activity, application, `sync/control` and `sync/mailbox` (sync-v3, `participants:connect` scope), push, setup/watch, peers/*). The router authenticates the token in D1, requires a
   grant for `<id>`, and forwards to the page object with internal headers
   `x-tendril-agent` (agent id) and `x-tendril-agent-scopes`.
 
 The page object keeps a local mirror of its grants (`agent_grants` table:
-agent id, public key, wrap key, scopes, revision) written through internal routes when a
+agent id, public key, X25519 wrap key, X-Wing `pq_wrap_key`, scopes, revision) written through internal routes when a
 grant changes. `currentPrincipal` checks that mirror synchronously, so
 revocation applies at commit time without a D1 round trip. Creating a grant
 also issues the agent's host attestation into the page's pending admissions, so
@@ -147,12 +152,12 @@ my-pages/
   shared/                  # shared domain helpers and components
   pages/<slug>/            # per-page source: domain.mjs, page.mjs, ... → dist/
   .tendriller/             # private, gitignored
-    agent/                 # identity.sqlite (shared signer), wrap-key.json (shared wrap key), credential.json
+    agent/                 # identity.sqlite (shared signer), wrap-key.json (X25519 + `pqPublicKey`/`pqSecretKey`), credential.json (token, `wrapKey`, `pqWrapKey`)
     pages/<page-id>/       # device.sqlite, descriptor, cursors, page.json, initialized.json after npm run init
 ```
 
 - `tendril workspace init --service <origin> --owner <email> --handle <handle>` creates the
-  workspace, the shared signing and wrap keys and an unclaimed agent credential;
+  workspace, the shared signing and wrap keys (X25519 + X-Wing) and an unclaimed agent credential;
   `workspace join --code <code> --handle <handle>` joins an account with a dashboard code;
   `workspace key` then `workspace adopt --credential <file>` registers through
   an account-linked MCP `register_agent`.
@@ -162,7 +167,7 @@ my-pages/
   run admission actions inside the running agent program's page owner.
 - `tendril agent run` is the one optional local program: one hub
   connection, one Chronolog session per initialized page (each with its own device
-  store, the shared signer and wrap key, and one admission controller), one local socket for attach clients that name
+  store, the shared signer and wrap keys, one sync-v3 link to the host, and one admission controller), one local socket for attach clients that name
   a page, one combined request/event stream with a cursor per page, automatic
   reconnection.
 - `tendril mcp-stdio` serves every page; each tool takes `page`.

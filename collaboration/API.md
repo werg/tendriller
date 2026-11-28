@@ -3,14 +3,14 @@
 Optional import: `@tendriller/core/collaboration`. Consumers provide the matching
 public `@chronolog/peer-session` package. The module never enters the host/kernel.
 
-`createCollaborationDefinition({id, version, administrators: [signerIds], members: [signerIds], limits?})`
-returns `{definition, initializationProgram}`. Create the page as its root principal, then submit
-`initializationProgram` as an ordinary root-authored transaction with a retained
-operation ID. It creates the journal and grants the explicitly named `members`
-table INSERT permission. Page admission (signed membership and wrapped keys) alone
-does not grant SQL permissions.
-Later DDL and grant/revoke programs use the same ordinary transaction path; there
-is no special signed schema initializer. All tools use closed input schemas.
+`createCollaborationDefinition({ id, version, administrators, limits })` returns
+`{ definition, reducerSource, imports, packages, topics }`. Seed genesis with the
+returned `topics` and either `imports` or `packages`. Use the same definition on
+browser and native clients. The collaboration reducer creates its journal on its
+first accepted mutation. Log write rights come from `$admission`. The reducer
+applies the participant, administrator and claim rules at the operation’s authored
+position in history.
+
 Requests are tasks: `taskId` is the original `interactionId`.
 
 | Command | Input |
@@ -18,9 +18,9 @@ Requests are tasks: `taskId` is the original `interactionId`.
 | `collab.request` | `{interactionId, kind, title, input: JSON-string, target: JSON-string, source: JSON-string, context: JSON-string, responsePolicy: 'one'|'allSlots'|'firstAccepted'|'manual', slots:[{slotId, eligibleSigners:[signerIds], label?, agentBindingId?}]}` |
 | `collab.claim` | `{taskId, slotId, claimId, runId, endpointIncarnation, expectedEpoch, taskVersion:1}` |
 | `collab.handoff` | `{taskId,slotId,actionId,expectedEpoch,assignee,reason}`; current claimant, task creator, or configured administrator |
-| `collab.result` | `{taskId,slotId,resultId,claimEpoch,taskVersion:1,claimProposalId,runId,endpointIncarnation,outcome:'succeeded'|'failed',content: JSON-string}` |
+| `collab.result` | `{taskId,slotId,resultId,claimEpoch,taskVersion:1,claimOpId,runId,endpointIncarnation,outcome:'succeeded'|'failed',content: JSON-string}` |
 | `collab.cancel` | `{taskId,actionId,expectedVersion,reason}`; durable request, does not erase dispatched effects |
-| `collab.acknowledgeCancel` | `{taskId,slotId,actionId,claimEpoch,claimProposalId,runId,endpointIncarnation}` |
+| `collab.acknowledgeCancel` | `{taskId,slotId,actionId,claimEpoch,claimOpId,runId,endpointIncarnation}` |
 | `collab.finalize` | `{taskId,actionId,expectedVersion,resultIds:[ids],content:JSON-string,allowPartial:boolean}` |
 | `collab.message` | `{threadId,messageId,text,source:JSON-string,inReplyTo?}`; observation does not execute work |
 
@@ -30,19 +30,17 @@ Requests are tasks: `taskId` is the original `interactionId`.
 `{task, claims, acceptedResults, results, resultsPage}`. Query result wrappers are the ordinary session
 `{value,revision,...}`. A task has `taskId,creator,title,kind,input,target,source,
 context,responsePolicy,slots,version,taskVersion,revision,finality,status,aggregate`.
-A claim has `taskId,slotId,claimEpoch,claimant,runId,endpointIncarnation,claimProposalId,revision,finality,
+A claim has `taskId,slotId,claimEpoch,claimant,runId,endpointIncarnation,claimOpId,revision,finality,
 status` (active, offered, completed, cancelRequested, cancelled).
-A result has `taskId,slotId,resultId,author,runId,claimEpoch,claimProposalId,outcome,
+A result has `taskId,slotId,resultId,author,runId,claimEpoch,claimOpId,outcome,
 content,disposition` (accepted, superseded, cancelled).
 
 Every request, current claim, result, aggregate and message includes an `operation`
-reference with `applicationId`, `author`, `operationId` and stable `proposalId`.
+reference with `applicationId`, `author`, `operationId` and stable `opId`.
 Cancellation and acknowledgement references are exposed through
-`task.cancellation.operation` and `claim.acknowledgement`. These fields join the
-journal's protected binary `proposal_id = chronolog_transaction_id()` to the
-engine-authenticated `chronolog_transactions` record, verifying its original
-actor and accepted outcome. The captured read view supplies authenticated
-application identity. Caller JSON cannot replace any of this provenance.
+`task.cancellation.operation` and `claim.acknowledgement`. The reducer records these fields directly from the authenticated transaction
+context, and the captured view supplies the application ID. Caller JSON cannot
+substitute those values.
 
 Claims and SQL guards describe **current provisional outcomes**, not globally
 exclusive reservations. An earlier operation arriving later can change the winning
@@ -59,7 +57,7 @@ Named-query page helpers are `tasks`, `results`, `messages` and `thread`.
 Command options are `{operationId?, authorTimestampMs?: bigint}`. The timestamp,
 when supplied, is retained exactly; retries never choose a new timestamp or ID.
 The client serializes ordinary JSON input and preserves immutable source context.
-Each operation exposes `stored`, `proposalId`, `reference`, `inspect()`,
+Each operation exposes `stored`, `opId`, `reference`, `inspect()`,
 `materialized()`, `retained()` and `finalized()` independently. Submission completes
 at local durable storage, before engine/network waits. Explicit finality waits
 on a no-finality session fail as unsupported.
@@ -100,7 +98,7 @@ or replicated state. Preserve drafts separately from derived shared snapshots.
 
 `createEffectDispatcher({journal, session, authorize, dispatch, reconcile?})` uses a
 separate durable provider-idempotency journal. By default, the fence's
-`claimProposalId` must inspect as accepted and finalized in the real session before
+`claimOpId` must inspect as accepted and finalized in the real session before
 new irreversible dispatch. `authorize` checks permissions; its return value cannot
 assert finality. Missing finality yields `EFFECT_FINALITY_PENDING` without dispatch.
 `allowProvisionalEffects: true` is an explicit risk policy, never a global exclusion

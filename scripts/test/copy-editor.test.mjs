@@ -116,7 +116,7 @@ test('copy-editor renders all site pages with valid site-copy.json keys and zero
   }
 });
 
-test('copy-editor Chronolog v2 session handles putEdit, undoEdit, submitBatch, and markApplied', async () => {
+test('copy-editor Chronolog session handles putEdit, undoEdit, submitBatch, and markApplied', async () => {
   const admin = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
   const created = await createLogGenesis({
     creator: { publicKey: admin.identity.publicKey, wrapKey: admin.wrapKey.publicKey, reader: true, writer: true, administrator: true, publisher: true },

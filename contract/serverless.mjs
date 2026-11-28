@@ -63,7 +63,7 @@ function project(inspection) {
     opId: text(inspection.opId), operationId: text(inspection.operationId),
     stored: inspection.stored === true, pending: text(inspection.pending),
     materialized: done ? {outcome: text(done.outcome), rejectionCode: text(done.rejectionCode),
-      revision: done.revision ? {digest: text(done.revision.digest), stateRoot: text(done.revision.stateRoot), historyDigest: text(done.revision.historyDigest), view: text(done.revision.view)} : null} : null,
+      revision: done.revision ? {digest: text(done.revision.digest), stateRoot: text(done.revision.stateRoot), historyDigest: text(done.revision.historyDigest), view: text(done.revision.view), orderLength: Number.isSafeInteger(done.revision.orderLength) ? done.revision.orderLength : null} : null} : null,
     retained: Array.isArray(inspection.retained) ? inspection.retained.map(item => ({peer: text(item?.payload?.peer), storageId: text(item?.payload?.storageId)})) : [],
     finalized: inspection.finalized === true, excluded: inspection.excluded === true,
   };
@@ -73,15 +73,14 @@ const handleOf = value => {
   return value;
 };
 const waitValid = wait => wait === undefined || FACTS.includes(wait);
-function supported(session, wait) {
+async function supported(session, wait) {
   if (wait !== 'finalized') return;
-  const st = session?.admission?.status?.();
+  const st = await session.admission?.status();
   if (!st) return;
-  const active = typeof st.hasActiveAdmission === 'boolean'
-    ? st.hasActiveAdmission
-    : Boolean(st.pinnedFrontier) || (Array.isArray(st.schedule) && st.schedule.some(e => e?.policy?.kind && e.policy.kind !== 'open'));
+  // `session.admission.status()`: AdmissionDecision plus the normalized `schedule` and `pinnedFrontier`.
+  const active = Boolean(st.pinnedFrontier) || (Array.isArray(st.schedule) && st.schedule.some(e => e?.policy?.kind && e.policy.kind !== 'open'));
   if (!active) {
-    throw fail('finality_unsupported', 'This application uses an open admission policy; finalized waits are unsupported.', 409);
+    throw fail('admission_unfinalized', 'This application schedules only the open history policy; finalized waits are unsupported.', 409);
   }
 }
 /** Waits for one independent fact. `stored` (the default) performs no network or materialization wait. */
@@ -89,7 +88,7 @@ async function observe(handle, wait, signal, timeoutMs) {
   if (wait === 'materialized') await handle.materialized({signal, timeoutMs});
   else if (wait === 'retained') await handle.retained({signal, timeoutMs});
   else if (wait === 'finalized') await handle.finalized({signal, timeoutMs});
-  return project(handle.inspect());
+  return project(await handle.inspect());
 }
 const operationIdValid = value => typeof value==='string' && value.length>0 && value.length<=512 && [...value].every(character=>character.charCodeAt(0)>=32);
 const commandInput = item => {
@@ -195,14 +194,15 @@ export function createServerlessHostAdapter({applicationId,storage,withLock,open
         if(new Set(commands.map(item=>item.operationId)).size!==commands.length)throw fail('invalid_batch','Each batch operationId must be distinct.',400);
         results=commands.map(item=>({operationId:item.operationId,command:item.command,submission:'not_submitted'}));
         await active(scope.signal,async({session},signal)=>{
-          for(const item of commands)supported(session,item.wait);
+          if(commands.some(item=>item.wait==='finalized'))await supported(session,'finalized');
           for(let index=0;index<commands.length;index++){
             signal.throwIfAborted();const item=commands[index];
             // From this boundary onward a failure may hide a durably stored command.
             results[index]={...results[index],submission:'uncertain'};
             const handle=handleOf(await session.command(item.command,item.input,{operationId:item.operationId}));
             // Returning means the exact signed intent is durable in the owned store.
-            results[index]={...results[index],submission:'stored',operation:project(handle.inspect())};
+            results[index]={...results[index],submission:'stored'};
+            results[index]={...results[index],operation:project(await handle.inspect())};
             signal.throwIfAborted();
             results[index]={...results[index],wait:item.wait??'stored',operation:await observe(handle,item.wait,signal,timeoutMs)};
           }
@@ -217,7 +217,7 @@ export function createServerlessHostAdapter({applicationId,storage,withLock,open
         const operation=await active(scope.signal,async({session},signal)=>{
           const handle=await session.operations.get(operationId);
           if(handle===null||handle===undefined)throw fail('operation_not_found','This device has no such operation.',404);
-          supported(session,wait);
+          await supported(session,wait);
           return observe(handleOf(handle),wait,signal,timeoutMs);
         });
         return {operationId,operation};

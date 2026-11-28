@@ -1,0 +1,169 @@
+/**
+ * The one fact path between a session and its Tendriller host: Chronolog sync-v3
+ * (`connectHttpSync`) against `peers.syncEndpoint` (`<base>/sync/{control,mailbox}`).
+ *
+ * One link per session, shared by participation (which holds it while it owns the
+ * network) and the admission controller (which synchronizes once per pass).
+ * `mode: 'always'`: every new local or peer-delivered fact is pushed to the host
+ * even while peer links are open, so the host's store-and-forward mailbox holds it
+ * for peers that are offline now.
+ *
+ * Public CAS reaches the host beside the facts that need it: a control request that
+ * pushes operations also carries the public CAS subgraphs those operations name, and
+ * whatever the host reports missing (`meta.casWant`). Each node is offered at most
+ * once per link and nodes the host sent are never offered back.
+ */
+import { connectHttpSync } from '@chronolog/peer-session';
+import { decodeHttpSyncPayload, encodeHttpSyncPayload } from '@chronolog/peer-session/mirror';
+
+/** Pushed CAS stays below the host's 4 MiB sync request bound. */
+const REQUEST_BUDGET = 3.5 * 1024 * 1024;
+const MAX_CAS_PER_REQUEST = 256;
+const CAS_REF = /cas:sha256-([0-9a-f]{64})|[0-9a-f]{64}/gu;
+const latin1 = new TextDecoder('latin1');
+
+const links = new WeakMap();
+
+/** CAS hashes an encoded operation names (`cas:sha256-<hex>` refs and bare hashes). */
+function namedHashes(bytes) {
+  const out = new Set();
+  for (const match of latin1.decode(bytes).matchAll(CAS_REF)) out.add(match[1] ?? match[0]);
+  return out;
+}
+
+const emptyReply = () => new Response(encodeHttpSyncPayload({ format: 'chronolog-http-sync/v3', ranges: [], push: [], want: [] }).slice(), {
+  status: 200, headers: { 'Content-Type': 'application/vnd.chronolog.sync-v3+cbor' },
+});
+
+function createEntry(session, endpoint) {
+  if (typeof endpoint?.baseUrl !== 'string' || !endpoint.baseUrl) throw TypeError('The host peers client has no sync endpoint');
+  const transport = endpoint.fetch ?? ((url, init) => globalThis.fetch(url, init));
+  const offered = new Set(), wanted = new Set();
+  const entry = { refs: 0, holdMailbox: null, link: null, running: null, next: null, refusedCas: new Map() };
+
+  async function casFor(push, bodyBytes) {
+    const roots = new Set([...wanted].filter(hash => !offered.has(hash)));
+    for (const item of push) for (const hash of namedHashes(item.bytes)) if (!offered.has(hash)) roots.add(hash);
+    if (!roots.size || typeof session.exportCasNodes !== 'function') return [];
+    const nodes = await session.exportCasNodes([...roots], false, { subgraph: true, maxNodes: MAX_CAS_PER_REQUEST * 2 }).catch(() => []);
+    const out = [];
+    let bytes = bodyBytes;
+    for (const node of nodes) {
+      if (offered.has(node.hash) || node.partition === 'private' || out.some(n => n.hash === node.hash)) continue;
+      if (out.length >= MAX_CAS_PER_REQUEST || bytes + node.bytes.byteLength > REQUEST_BUDGET) break;
+      out.push({ hash: node.hash, bytes: node.bytes });
+      bytes += node.bytes.byteLength + 80;
+    }
+    // A wanted hash this session does not hold cannot be supplied from here.
+    const held = new Set(nodes.map(node => node.hash));
+    for (const hash of wanted) if (!held.has(hash)) wanted.delete(hash);
+    return out;
+  }
+
+  async function fetchWithCas(url, init = {}) {
+    const scope = /\/sync\/(control|mailbox)$/u.exec(String(url))?.[1];
+    if (scope === 'mailbox' && entry.holdMailbox?.()) return emptyReply();
+    if (scope !== 'control' || !(init.body instanceof Uint8Array)) return transport(url, init);
+    const request = decodeHttpSyncPayload(init.body);
+    const cas = await casFor(request.push, init.body.byteLength);
+    const body = cas.length ? encodeHttpSyncPayload({ ...request, casPush: [...(request.casPush ?? []), ...cas] }).slice() : init.body;
+    const response = await transport(url, { ...init, body });
+    if (!response.ok) return response;
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    for (const node of cas) { offered.add(node.hash); wanted.delete(node.hash); }
+    try {
+      const reply = decodeHttpSyncPayload(bytes);
+      for (const node of reply.casPush ?? []) offered.add(node.hash);
+      const want = reply.meta?.casWant;
+      if (Array.isArray(want)) for (const hash of want) if (typeof hash === 'string' && !offered.has(hash)) wanted.add(hash);
+      // Nodes the host refused stay offered (no retry loop on this link) but are reported.
+      // Nested CBOR maps decode as `Map`s.
+      const field = (item, key) => item instanceof Map ? item.get(key) : item?.[key];
+      const rejected = reply.casRejected;
+      if (Array.isArray(rejected)) for (const item of rejected) if (typeof field(item, 'hash') === 'string') entry.refusedCas.set(field(item, 'hash'), String(field(item, 'code') ?? 'refused'));
+    } catch {}
+    return new Response(bytes, { status: response.status, statusText: response.statusText, headers: response.headers });
+  }
+
+  entry.link = connectHttpSync(session, {
+    baseUrl: endpoint.baseUrl,
+    fetch: fetchWithCas,
+    mode: 'always',
+    intervalMs: 0,
+    pushDelayMs: 250,
+    // Leaves room for the CAS a request carries beside its facts.
+    maxPushBytesPerRequest: 2 * 1024 * 1024,
+  });
+  entry.pendingCas = () => wanted.size > 0;
+  return entry;
+}
+
+/** One round: synchronizes again (bounded) while the host still asks for CAS nodes this session holds. */
+function startRound(entry) {
+  const round = (async () => {
+    let result = await entry.link.synchronize();
+    for (let i = 0; i < 3 && entry.pendingCas() && !entry.link.signal.aborted; i++) result = await entry.link.synchronize();
+    return result;
+  })().finally(() => { if (entry.running === round) entry.running = null; });
+  entry.running = round;
+  return round;
+}
+
+/**
+ * A round that includes every fact authored before this call. A round already running
+ * may have read the session before those facts existed, so a caller arriving mid-round
+ * gets one follow-up round after it (shared by all callers arriving meanwhile) instead of
+ * waiting for the link's debounced background push.
+ */
+function synchronize(entry) {
+  if (!entry.running) return startRound(entry);
+  entry.next ??= entry.running.catch(() => {}).then(() => { entry.next = null; return startRound(entry); });
+  return entry.next;
+}
+
+/**
+ * Acquire this session's host sync link. `release()` closes it when the last
+ * holder lets go. `holdMailbox`, when given, defers the encrypted mailbox scope
+ * while it returns true (for example while a fetched snapshot waits for its key).
+ */
+export function acquireHostSync(session, peers, { holdMailbox } = {}) {
+  let entry = links.get(session);
+  if (!entry || entry.link.signal.aborted) {
+    entry = createEntry(session, peers?.syncEndpoint);
+    links.set(session, entry);
+  }
+  entry.refs++;
+  if (holdMailbox) entry.holdMailbox = holdMailbox;
+  let released = false;
+  const current = entry;
+  return Object.freeze({
+    get last() { return current.link.last; },
+    get signal() { return current.link.signal; },
+    /** CAS hashes the host refused on this link, with its reason (`quota`, `size`, ...). */
+    get refusedCas() { return new Map(current.refusedCas); },
+    synchronize: () => synchronize(current),
+    release() {
+      if (released) return;
+      released = true;
+      if (holdMailbox && current.holdMailbox === holdMailbox) current.holdMailbox = null;
+      if (--current.refs > 0) return;
+      current.link.close();
+      if (links.get(session) === current) links.delete(session);
+    },
+  });
+}
+
+/** One synchronization through the session's shared link (opened just for it when nothing holds one). */
+export async function synchronizeHost(session, peers) {
+  const handle = acquireHostSync(session, peers);
+  try { return await handle.synchronize(); } finally { handle.release(); }
+}
+
+/** Host revisions a synchronization result reports, by scope (`control`, `mailbox`). */
+export function syncRevisions(result) {
+  const meta = result?.mailbox?.meta ?? result?.control?.meta;
+  return {
+    ...(typeof meta?.controlRevision === 'string' ? { control: meta.controlRevision } : {}),
+    ...(typeof meta?.mailboxRevision === 'string' ? { mailbox: meta.mailboxRevision } : {}),
+  };
+}

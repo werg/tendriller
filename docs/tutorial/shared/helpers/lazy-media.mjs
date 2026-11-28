@@ -38,14 +38,16 @@ export async function putMedia(session, input, {
   }
   const effectiveVisibility = visibility ?? (session?.genesis?.privateLog === false ? 'public' : 'private');
   let ref, byteLength, effectiveType, effectiveName;
-  if (typeof Blob !== 'undefined' && input instanceof Blob && typeof input.stream === 'function' && typeof session.content.putStream === 'function') {
+  if (typeof Blob !== 'undefined' && input instanceof Blob && typeof input.stream === 'function' && effectiveVisibility === 'private' && !deduplicate) {
+    // Private, non-deduplicated content streams the Blob's chunks without holding the whole file
+    // (`totalBytes` is required; convergent `deduplicate` needs the whole bytes).
     effectiveType = mediaType || input.type || 'application/octet-stream';
     effectiveName = name ?? (typeof input.name === 'string' && input.name ? input.name : undefined);
     byteLength = input.size;
-    ref = await session.content.putStream(input.stream(), {
+    ref = await session.content.put(input.stream(), {
       visibility: effectiveVisibility,
-      deduplicate,
       mediaType: effectiveType,
+      totalBytes: byteLength,
       ...(signal ? { signal } : {}),
     });
   } else {
@@ -78,10 +80,10 @@ export function readMediaStream(session, mediaRefOrTarget, options = {}) {
   const target = mediaRefOrTarget && typeof mediaRefOrTarget === 'object' && mediaRefOrTarget.v === 1 && mediaRefOrTarget.ref
     ? mediaRefOrTarget.ref
     : mediaRefOrTarget;
-  return session.content.readStream(target, options);
+  return session.content.get(target, { ...options, stream: true });
 }
 
-/** Pin a media reference in the local content cache so LRU pruning never evicts it. */
+/** Pin a media reference in the local content cache so LRU pruning never evicts it (in-process sessions; attached owners keep their own cache policy). */
 export function pinMedia(session, mediaRefOrTarget) {
   const target = mediaRefOrTarget?.v === 1 ? mediaRefOrTarget.ref : mediaRefOrTarget;
   return session.content.pin(target);

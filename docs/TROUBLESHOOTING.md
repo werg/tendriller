@@ -38,10 +38,10 @@ Read the selected connector's `tendril_guide` (`start`, `build`, `capabilities`,
 | Publisher denied | Use the separately prepared host publisher policy and the workspace's shared signer. Data membership/root/schema is not a prerequisite for UI publication. |
 | SQL engine/ABI/manifest unsupported | Install the matching qualified browser/native engine and public session composition. Do not replace with stock SQLite or bypass permissions. |
 | SQL table/query missing | Ordinary schema may not exist or may have changed during replay. Label the retained last snapshot not current, preserve local drafts, inspect catalog/outcomes, and submit authorized ordinary DDL if intended. |
-| SQL permission rejection | Crypto writer/administrator/finalizer is not namespace/object/row authority. The authorized signer must submit an explicit normal permission transaction. Existing column/tool approvals do not expand automatically. |
+| SQL permission rejection | An `$admission` writer or administrator role (`ctx.can`, `chronolog_can()`) is not namespace/object/row authority. The authorized signer must submit an explicit normal permission transaction. Existing column/tool approvals do not expand automatically. |
 | Zero peers / discovery or RTC unavailable | Local Save still works after key/storage bootstrap. Inspect optional direct RTC/relay routing, account access and bounded budgets; do not require a native process or current global read. |
 | Optional agent/provider offline | Only its tools/inference dispatch are unavailable. Ordinary browser data edits continue. Preserve provider idempotency and original operation references. |
-| Finality unsupported | Policy `none` deliberately has no finality. Display local revisable materialization and independent retention, not fake finalized status. |
+| Finality unsupported | The default `open` history schedule deliberately has no finality. Display local revisable materialization and independent retention, not fake finalized status. |
 | Finalizer/quorum absent | Keep local authoring/provisional reads enabled. Configure/bring up actual authorized provider(s) and verified evidence; configuration alone is not availability. |
 | Closed-time exclusion | Preserve the original signed intent and show exclusion. Genuine unseen offline work behind a sealed frontier can be excluded; never silently retimestamp/resubmit. |
 
@@ -71,7 +71,7 @@ Unclaimed pages expire after 24 hours. Creating another page is a new applicatio
 
 ## Browser readiness, storage and peer connections
 
-A usable signing identity, verified membership and required keys plus durable local storage permit submission. Neither `connectedPeers`, a successful initial query nor finalizer readiness belongs in the ordinary Save condition. SQL activation/query errors are separate from local durable submission.
+A usable signing identity, verified membership and required keys plus durable local storage permit submission. Neither `connectedPeers`, a successful initial query nor history-admission signer readiness belongs in the ordinary Save condition. SQL activation/query errors are separate from local durable submission.
 
 `OWNER_BUSY` means attach to the existing retained profile owner, not steal its store. `OWNER_STORAGE_UNSUPPORTED` requires the engine's supported Worker mode with the same profile. A lost/stale attachment needs a fresh bounded local owner proof and inspection of original work. Preserve Web Locks/root lifetimes, physical storage fencing and exact signed operation bytes through hide/show, restart and uncertain calls.
 

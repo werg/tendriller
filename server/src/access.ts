@@ -44,11 +44,11 @@ export function requireAccess(principal: Principal, action: AccessAction): void 
 }
 
 /** The page's synchronous mirror of one agent grant. D1 remains the routing index. */
-export interface LocalAgentGrant { agent_id: string; handle: string; bio: string; public_key: string; wrap_key: string; scopes: AgentScope[]; revision: number; granted_by: string; granted_at: number }
+export interface LocalAgentGrant { agent_id: string; handle: string; bio: string; public_key: string; wrap_key: string; pq_wrap_key: string | null; scopes: AgentScope[]; revision: number; granted_by: string; granted_at: number }
 export function localAgentGrant(t: Tendril, agentId: string): LocalAgentGrant | null {
   return t.db.cached(`access:agent:${agentId}`, () => {
     const row = t.db.one<Omit<LocalAgentGrant, 'scopes'> & { scopes: string }>(
-      'SELECT agent_id,handle,bio,public_key,wrap_key,scopes,revision,granted_by,granted_at FROM agent_grants WHERE agent_id=?', agentId);
+      'SELECT agent_id,handle,bio,public_key,wrap_key,pq_wrap_key,scopes,revision,granted_by,granted_at FROM agent_grants WHERE agent_id=?', agentId);
     return row ? Object.freeze({ ...row, scopes: JSON.parse(row.scopes) as AgentScope[] }) : null;
   }, ['agent_grants']);
 }
@@ -73,8 +73,6 @@ export function authenticateAgent(t: Tendril, req: Request): AgentPrincipal {
   return { kind: 'agent', agentId, scopes: [...grant.scopes], revision: grant.revision };
 }
 
-/** No-op compatibility export: policy checks always read authoritative D1 state for immediate revocation. */
-export function invalidatePagePolicyCache(_t: Tendril): void {}
 
 /** Check page-owner and optional visitor account policy in one primary read. */
 export async function pagePolicy(t: Tendril, visitor: string | null = null): Promise<"active" | "page" | "visitor"> {
@@ -124,7 +122,7 @@ function localPagePrincipal(t: Tendril, identity: Omit<PagePrincipal, "kind" | "
   if (identity.role === "display") {
     if (link.created_by_agent || !t.db.get("owner_account", null)) return null;
   } else if (identity.openPublic === true) {
-    if (identity.role !== "guest" || identity.accountId !== null || !t.db.get<boolean>("v2_open_readers", false)) return null;
+    if (identity.role !== "guest" || identity.accountId !== null || !t.db.get<boolean>("open_readers", false)) return null;
   } else {
     const session = identity.sessionHash && localSession(t, identity.sessionHash);
     if (!session || session.account_id !== identity.accountId || session.role !== identity.role || session.expires_at <= t.now()) return null;
@@ -156,7 +154,7 @@ export async function freshPrincipal(t: Tendril, principal: Principal, pageKey?:
 export function participantIdentity(t: Tendril, principal: Principal): { route: string; budget: string } {
   const current = currentPrincipal(t, principal);
   if (!current) throw new HttpError(403, 'forbidden', 'Peer participation requires an authenticated participant');
-  if (current.kind === 'page' && current.openPublic === true && t.db.get<boolean>('v2_open_readers', false)) {
+  if (current.kind === 'page' && current.openPublic === true && t.db.get<boolean>('open_readers', false)) {
     const owner = t.db.get<string | null>('owner_account', null);
     return { route: `public:${current.linkId}`, budget: owner ? `account:${owner}` : `public:${t.tid}` };
   }
@@ -178,7 +176,7 @@ export async function authenticateLocalPage(t: Tendril, req: Request, link: Link
         linkId: link.id, sessionHash: session.hash });
       if (principal) return { principal, session };
     }
-    if (t.db.get<boolean>("v2_open_readers", false)) {
+    if (t.db.get<boolean>("open_readers", false)) {
       const openPrincipal = localPagePrincipal(t, { role: "guest", accountId: null, linkId: link.id, sessionHash: null, openPublic: true });
       if (openPrincipal) return { principal: openPrincipal, session: null };
     }
@@ -188,7 +186,7 @@ export async function authenticateLocalPage(t: Tendril, req: Request, link: Link
   const principal = localPagePrincipal(t, { role, accountId: session?.account_id ?? null,
     linkId: link.id, sessionHash: session?.hash ?? null });
   if (principal) return { principal, session };
-  if (link.role !== "display" && t.db.get<boolean>("v2_open_readers", false)) {
+  if (link.role !== "display" && t.db.get<boolean>("open_readers", false)) {
     const openPrincipal = localPagePrincipal(t, { role: "guest", accountId: null, linkId: link.id, sessionHash: null, openPublic: true });
     if (openPrincipal) return { principal: openPrincipal, session: null };
   }

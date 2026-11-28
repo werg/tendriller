@@ -29,7 +29,7 @@ test('uncertain pre-storage retry retains original inputs/ID, while stored retry
   const wrong = session(); wrong.identity.publicKey = 'other'; assert.throws(() => checkIntentSession(wrong, pending), /another application or signer/); assert.deepEqual(wrong.calls, []);
 });
 
-test('Chronolog v2 SQL page build requires preparation, emits zero legacy engine files, and cleans up on failure', async t => {
+test('Chronolog SQL page build requires preparation, emits zero legacy engine files, and cleans up on failure', async t => {
   const directory = await mkdtemp(tmpdir() + '/sql-ui-build-'), root = pathToFileURL(directory + '/');
   t.after(() => rm(directory, { recursive: true, force: true }));
   const output = new URL('dist/', root);

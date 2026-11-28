@@ -38,7 +38,7 @@ function fixture() {
   };
   return { identity, files, proof, pkg, verify: () => verifyBrowserSqlSession(archive, identity) };
 }
-test('portable browser SQL graph binds exact clean Chronolog v2 source without native engine', () => {
+test('portable browser SQL graph binds exact clean Chronolog source without native engine', () => {
   const f = fixture(); assert.deepEqual(f.verify(), f.identity);
 });
 for (const [name, mutate] of [

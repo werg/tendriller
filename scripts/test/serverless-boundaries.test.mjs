@@ -117,12 +117,18 @@ test('old wait values, basedOn and other undeclared fields are rejected before o
   assert.equal(opens,0);
 });
 
-test('finalized waits are explicitly unsupported under no finality and never submit the command',async()=>{
+test('a scheduled finalizing admission policy permits finalized waits',async()=>{
+  const session={admission:{status:()=>({schedule:[{effectiveAfterMs:0,policy:{kind:'signed-frontier',signer:'ab'.repeat(32)}}],pinnedFrontier:null})},command:async()=>handleFor(id,'original'),operations:{get:async()=>handleFor(id,'original')}};
+  const adapter=createServerlessHostAdapter({...base,openSession:async()=>({session})});
+  assert.notEqual((await adapter.handleRequest(request('operations/original?wait=finalized'))).status,409);
+});
+
+test('finalized waits are explicitly unsupported under an open admission schedule and never submit the command',async()=>{
   let commands=0;
-  const session={admission:{status:()=>({schedule:[{effectiveAfterMs:-1,policy:{kind:'open'}}],pinnedFrontier:null})},command:async()=>{commands++;return handleFor(id,'x');},operations:{get:async()=>handleFor(id,'original')}};
+  const session={admission:{status:async()=>({schedule:[{effectiveAfterMs:-1,policy:{kind:'open'}}],pinnedFrontier:null})},command:async()=>{commands++;return handleFor(id,'x');},operations:{get:async()=>handleFor(id,'original')}};
   const adapter=createServerlessHostAdapter({...base,openSession:async()=>({session})});
   const response=await adapter.handleRequest(request('commands',{...command('original'),wait:'finalized'}));
-  assert.equal(response.status,409);const body=await response.json();assert.equal(body.error.code,'finality_unsupported');assert.equal(body.submission,'not_submitted');assert.equal(commands,0);
+  assert.equal(response.status,409);const body=await response.json();assert.equal(body.error.code,'admission_unfinalized');assert.equal(body.submission,'not_submitted');assert.equal(commands,0);
   assert.equal((await adapter.handleRequest(request('operations/original?wait=finalized'))).status,409);
   assert.equal((await adapter.handleRequest(request('operations/original'))).status,200);
 });

@@ -2,7 +2,7 @@
 //
 //   tendriller.json          { schemaVersion, service, agent: { id, handle, bio }, kit, pages: { <slug>: { id } } }
 //   pages/<slug>/            per-page source (agent.mjs, domain.mjs, page.mjs, ...)
-//   .tendriller/agent/       identity.sqlite (shared signer), wrap-key.json (shared key-wrap key), credential.json, attach.json, owner/ (attach socket)
+//   .tendriller/agent/       identity.sqlite (shared signer), wrap-key.json (shared X25519 + X-Wing key-wrap keys), credential.json, attach.json, owner/ (attach socket)
 //   .tendriller/pages/<id>/  page.json, device.sqlite, descriptor and setup records
 //   .tendriller/checkpoint-retired.json  present once `tendril checkpoint export` moved this workspace away
 import { existsSync } from 'node:fs';
@@ -86,33 +86,45 @@ export async function openSharedSigner(path, { create = false } = {}) {
   try { return device.identity; } finally { await device.close(); }
 }
 
-/** The agent's one X25519 key-wrap key, registered with the host beside its signing key.
- * Members wrap each page's epoch keys to it; the private half never leaves this folder. */
-export async function openWrapKey(path, { create = false } = {}) {
+/** The agent's one key-wrap bundle: an X25519 key and a hybrid post-quantum X-Wing key,
+ * created once and shared by every page device beside the shared signer. Members wrap each
+ * page's epoch keys to them; the private halves never leave this folder. */
+export async function openAgentWrapKeys(path, { create = false } = {}) {
   let saved = await readJson(path, true);
   if (!saved) {
-    if (!create) throw failure('agent_wrap_key_missing', `The workspace key-wrap key ${path} is missing. Restore it from a checkpoint; a new key would not match the registered agent.`);
-    const { createWrapKeyPair } = await import('@chronolog/peer-session');
+    if (!create) throw failure('agent_wrap_key_missing', `The workspace key-wrap keys ${path} are missing. Restore them from a checkpoint; new keys would not match the registered agent.`);
+    const { createWrapKeyPair, createPqWrapKeyPair } = await import('@chronolog/peer-session');
     const pair = await createWrapKeyPair();
-    saved = await savePrivateJson(path, { publicKey: pair.publicKey, privateKey: Buffer.from(pair.privateKey).toString('hex') });
+    const pq = createPqWrapKeyPair();
+    saved = await savePrivateJson(path, {
+      publicKey: pair.publicKey, privateKey: Buffer.from(pair.privateKey).toString('hex'),
+      pqPublicKey: pq.publicKey, pqSecretKey: Buffer.from(pq.secretKey).toString('hex'),
+    });
   }
-  if (!/^[0-9a-f]{64}$/u.test(saved.publicKey ?? '') || !/^[0-9a-f]+$/u.test(saved.privateKey ?? '')) throw failure('agent_wrap_key_invalid', `${path} is damaged; restore it from a checkpoint.`);
+  if (!/^[0-9a-f]{64}$/u.test(saved.publicKey ?? '') || !/^[0-9a-f]+$/u.test(saved.privateKey ?? '')
+      || !/^[0-9a-f]{2432}$/u.test(saved.pqPublicKey ?? '') || !/^[0-9a-f]{64}$/u.test(saved.pqSecretKey ?? '')) {
+    throw failure('agent_wrap_key_invalid', `${path} is damaged; restore it from a checkpoint.`);
+  }
   return saved;
 }
-async function importWrapKey(saved) {
+async function importWrapKeys(saved) {
   const { importWrapPrivateKey } = await import('@chronolog/peer-session');
-  return Object.freeze({ publicKey: saved.publicKey, privateKey: await importWrapPrivateKey(Uint8Array.from(Buffer.from(saved.privateKey, 'hex'))) });
+  return Object.freeze({
+    wrapKey: Object.freeze({ publicKey: saved.publicKey, privateKey: await importWrapPrivateKey(Uint8Array.from(Buffer.from(saved.privateKey, 'hex'))) }),
+    pqWrapKey: Object.freeze({ publicKey: saved.pqPublicKey, secretKey: Uint8Array.from(Buffer.from(saved.pqSecretKey, 'hex')) }),
+  });
 }
 
-/** One page device: its own native store, always signed by the shared agent key and wrap key.
+/** One page device: its own native store, always signed by the shared agent key and wrap keys.
  * Every store is served by Chronolog's one pooled SQLite worker for this process. */
-export async function openPageDevice({ path, signer, wrapKey, create = false }) {
+export async function openPageDevice({ path, signer, wrapKey, pqWrapKey, create = false }) {
   const { openNativeDevice } = await import('@chronolog/peer-session/native');
   await mkdir(dirname(path), { recursive: true, mode: 0o700 });
   return openNativeDevice({
     path,
     managedSigner: signer,
     ...(wrapKey ? { managedWrapKey: wrapKey } : {}),
+    ...(pqWrapKey ? { managedPqWrapKey: pqWrapKey } : {}),
     ...(create ? { create: true } : {}),
   });
 }
@@ -149,7 +161,7 @@ async function enroll(root, { service, handle, bio = '', kit, signal }, request)
     requireService(await describeService(origin, { signal }));
   }
   const signer = await openSharedSigner(paths.identity, { create: !existsSync(paths.identity) });
-  const wrap = await openWrapKey(paths.wrapKey, { create: !existsSync(paths.wrapKey) });
+  const wrap = await openAgentWrapKeys(paths.wrapKey, { create: !existsSync(paths.wrapKey) });
   let credential = retained;
   if (!credential) {
     const cleanHandle = agentHandle(handle);
@@ -159,16 +171,17 @@ async function enroll(root, { service, handle, bio = '', kit, signal }, request)
       ...(cleanBio ? { bio: cleanBio } : {}),
       publicKey: publicKeyBase64url(signer.publicKey),
       wrapKey: wrap.publicKey,
+      pqWrapKey: wrap.pqPublicKey,
     }, { signal });
     credential = await savePrivateJson(paths.credential, {
       schemaVersion: 1, service: origin,
       agent: { id: result.id, handle: result.handle, bio: result.bio ?? cleanBio },
-      token: result.token, publicKey: signer.publicKey, wrapKey: wrap.publicKey,
+      token: result.token, publicKey: signer.publicKey, wrapKey: wrap.publicKey, pqWrapKey: wrap.pqPublicKey,
       accountState: result.account_state ?? null,
     });
   }
   if (credential.publicKey !== signer.publicKey) throw failure('agent_signer_mismatch', 'The retained signer does not match the registered agent key. Restore the original identity.sqlite.');
-  if (credential.wrapKey !== wrap.publicKey) throw failure('agent_wrap_key_mismatch', 'The retained key-wrap key does not match the registered agent. Restore the original wrap-key.json.');
+  if (credential.wrapKey !== wrap.publicKey || credential.pqWrapKey !== wrap.pqPublicKey) throw failure('agent_wrap_key_mismatch', 'The retained key-wrap keys do not match the registered agent. Restore the original wrap-key.json.');
   const config = { schemaVersion: 1, service: origin, agent: credential.agent, ...(kit ? { kit } : {}), pages: {} };
   await replaceJson(paths.config, config);
   await ensureGitignore(root);
@@ -211,10 +224,10 @@ export async function workspaceKey(root, { service, handle, bio = '' } = {}) {
   await requireEmptyWorkspace(root);
   if (existsSync(paths.credential)) throw failure('agent_credential_exists', `${paths.credential} already exists. Resume with tendril workspace adopt or restore tendriller.json.`);
   const signer = await openSharedSigner(paths.identity, { create: !existsSync(paths.identity) });
-  const wrap = await openWrapKey(paths.wrapKey, { create: !existsSync(paths.wrapKey) });
+  const wrap = await openAgentWrapKeys(paths.wrapKey, { create: !existsSync(paths.wrapKey) });
   return {
     service: origin,
-    register_agent: { handle: cleanHandle, ...(cleanBio ? { bio: cleanBio } : {}), publicKey: publicKeyBase64url(signer.publicKey), wrapKey: wrap.publicKey },
+    register_agent: { handle: cleanHandle, ...(cleanBio ? { bio: cleanBio } : {}), publicKey: publicKeyBase64url(signer.publicKey), wrapKey: wrap.publicKey, pqWrapKey: wrap.pqPublicKey },
     next: 'Call register_agent through the account-linked connector for this service with exactly these arguments, save its result privately, then run tendril workspace adopt --service ORIGIN --credential FILE.',
   };
 }
@@ -236,9 +249,8 @@ export async function adoptWorkspace(root, { service, credential: file, kit, sig
 
 /**
  * Re-enroll an existing workspace agent on the host while preserving its Ed25519 signing key
- * (`identity.sqlite`), X25519 wrap key (`wrap-key.json`), authored `pages/` source, and
- * retained `.tendriller/pages/<id>/` device stores. Archives the replaced credential and old
- * page registry instead of deleting data or silently recreating empty pages.
+ * (`identity.sqlite`) and key-wrap keys (`wrap-key.json`). The replaced credential is kept
+ * beside the new one; the previous page registrations are released.
  */
 export async function reenrollWorkspace(root, { service, owner, code, credential: credFile, handle, bio, signal, fetch: fetcher } = {}) {
   const dir = resolve(root), paths = workspacePaths(dir);
@@ -257,7 +269,7 @@ export async function reenrollWorkspace(root, { service, owner, code, credential
     throw failure('agent_wrap_key_missing', `${paths.wrapKey} is missing; cannot re-enroll without the existing agent wrap key.`);
   }
   const signer = await openSharedSigner(paths.identity, { create: false });
-  const wrap = await openWrapKey(paths.wrapKey, { create: false });
+  const wrap = await openAgentWrapKeys(paths.wrapKey, { create: false });
   const cleanHandle = agentHandle(handle ?? existingConfig.agent.handle);
   const cleanBio = agentBio(bio !== undefined ? bio : (existingConfig.agent.bio ?? ''));
   const modes = [Boolean(owner), Boolean(code), Boolean(credFile)].filter(Boolean).length;
@@ -282,6 +294,7 @@ export async function reenrollWorkspace(root, { service, owner, code, credential
       ...(cleanBio ? { bio: cleanBio } : {}),
       publicKey: publicKeyBase64url(signer.publicKey),
       wrapKey: wrap.publicKey,
+      pqWrapKey: wrap.pqPublicKey,
     }, { ...(fetcher ? { fetch: fetcher } : {}), signal });
   } else {
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/u.test(owner ?? '') || owner.length > 254) {
@@ -295,6 +308,7 @@ export async function reenrollWorkspace(root, { service, owner, code, credential
       ...(cleanBio ? { bio: cleanBio } : {}),
       publicKey: publicKeyBase64url(signer.publicKey),
       wrapKey: wrap.publicKey,
+      pqWrapKey: wrap.pqPublicKey,
     }, { ...(fetcher ? { fetch: fetcher } : {}), signal });
   }
 
@@ -305,19 +319,7 @@ export async function reenrollWorkspace(root, { service, owner, code, credential
     archivedCredential = join(paths.agent, `credential.replaced-${stamp}.json`);
     await savePrivateJson(archivedCredential, { replacedAt: new Date().toISOString(), previous: previousCred });
   }
-  const previousPages = existingConfig.pages && typeof existingConfig.pages === 'object' ? existingConfig.pages : {};
-  let archivedPagesFile = null;
-  if (Object.keys(previousPages).length > 0) {
-    archivedPagesFile = join(paths.secret, `migration-archive-${stamp}.json`);
-    await savePrivateJson(archivedPagesFile, {
-      archivedAt: new Date().toISOString(),
-      previousAgent: existingConfig.agent,
-      publicKey: signer.publicKey,
-      wrapKey: wrap.publicKey,
-      pages: previousPages,
-      note: 'Retained prior page references and local .tendriller/pages/<id>/ device stores. Export and import your data before creating replacement pages.',
-    });
-  }
+  const previousPageSlugs = Object.keys(existingConfig.pages && typeof existingConfig.pages === 'object' ? existingConfig.pages : {});
 
   const nextAgent = { id: result.id, handle: result.handle ?? cleanHandle, bio: result.bio ?? cleanBio };
   await replaceJson(paths.credential, {
@@ -327,6 +329,7 @@ export async function reenrollWorkspace(root, { service, owner, code, credential
     token: result.token,
     publicKey: signer.publicKey,
     wrapKey: wrap.publicKey,
+    pqWrapKey: wrap.pqPublicKey,
     accountState: result.account_state ?? null,
     reenrolledAt: new Date().toISOString(),
   }, 0o600);
@@ -346,10 +349,10 @@ export async function reenrollWorkspace(root, { service, owner, code, credential
     agent: nextAgent,
     publicKey: signer.publicKey,
     wrapKey: wrap.publicKey,
+    pqWrapKey: wrap.pqPublicKey,
     archivedCredential,
-    archivedPagesFile,
-    archivedPageSlugs: Object.keys(previousPages),
-    next: 'Existing signing/wrap keys and local .tendriller/pages/ stores were preserved. Export local data, then create replacement v2 pages (npm run page:new / init / deploy) and import your data before acknowledging any migration broadcast.',
+    releasedPageSlugs: previousPageSlugs,
+    next: 'The signing and key-wrap keys were preserved. The previous page registrations were released; create pages with tendril page new.',
   };
 }
 
@@ -380,7 +383,7 @@ export async function openWorkspace({ root = findWorkspace(), fetch: fetcher, We
   const config = await readJson(paths.config);
   if (config?.schemaVersion !== 1 || typeof config.service !== 'string' || !config.agent?.id)
     throw failure('workspace_state_invalid', `${paths.config} is not a Tendriller workspace file.`);
-  let credential, client, signer, wrapKey;
+  let credential, client, signer, wrapKeys;
   const readCredential = async () => {
     credential ??= await readJson(paths.credential, true);
     if (!credential) throw failure('agent_credential_missing', `${paths.credential} is missing. Restore it from a checkpoint; the agent token is never reissued silently.`);
@@ -406,13 +409,14 @@ export async function openWorkspace({ root = findWorkspace(), fetch: fetcher, We
       if (signer.publicKey !== (await readCredential()).publicKey) throw failure('agent_signer_mismatch', 'identity.sqlite does not hold the registered agent key.');
       return signer;
     },
-    async wrapKey() {
-      if (!wrapKey) {
-        const saved = await openWrapKey(paths.wrapKey);
-        if (saved.publicKey !== (await readCredential()).wrapKey) throw failure('agent_wrap_key_mismatch', 'wrap-key.json does not hold the registered agent key-wrap key.');
-        wrapKey = await importWrapKey(saved);
+    async wrapKeys() {
+      if (!wrapKeys) {
+        const saved = await openAgentWrapKeys(paths.wrapKey);
+        const registered = await readCredential();
+        if (saved.publicKey !== registered.wrapKey || saved.pqPublicKey !== registered.pqWrapKey) throw failure('agent_wrap_key_mismatch', 'wrap-key.json does not hold the registered agent key-wrap keys.');
+        wrapKeys = await importWrapKeys(saved);
       }
-      return wrapKey;
+      return wrapKeys;
     },
     /** Resolve --page <slug|id> against the workspace registry. */
     async page(ref) {
@@ -517,7 +521,7 @@ export async function openWorkspace({ root = findWorkspace(), fetch: fetcher, We
     },
     /** Everything a page module needs; it never sees the agent token or private key bytes. */
     async pageContext(ref, { signal, report = () => {}, roster, broadcasts } = {}) {
-      const page = await workspace.page(ref), agent = await getClient(), shared = await workspace.signer(), wrap = await workspace.wrapKey();
+      const page = await workspace.page(ref), agent = await getClient(), shared = await workspace.signer(), { wrapKey: wrap, pqWrapKey: pqWrap } = await workspace.wrapKeys();
       const host = agent.page(page.id, { applicationId: page.application.id });
       const privatePath = name => {
         if (typeof name !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(name)) throw failure('invalid_private_name', 'Private record names are plain file names.');
@@ -545,10 +549,12 @@ export async function openWorkspace({ root = findWorkspace(), fetch: fetcher, We
         // Opaque signing authority stays in the Node-only context; never serialize it
         // into configuration, authored files, diagnostics or a checkpoint record.
         signer: Object.freeze({ publicKey: shared.publicKey, privateKey: shared.privateKey }),
-        // The agent's key-wrap key (opaque, non-extractable private CryptoKey) for receiving wrapped page keys.
+        // The agent's X25519 key-wrap key (opaque, non-extractable private CryptoKey) for receiving wrapped page keys.
         wrapKey: wrap,
+        // The public half of the agent's shared X-Wing key; its secret stays inside openDevice.
+        pqWrapKey: Object.freeze({ publicKey: pqWrap.publicKey }),
         devicePath: join(page.directory, 'device.sqlite'),
-        openDevice: ({ create = false } = {}) => openPageDevice({ path: join(page.directory, 'device.sqlite'), signer: shared, wrapKey: wrap, create }),
+        openDevice: ({ create = false } = {}) => openPageDevice({ path: join(page.directory, 'device.sqlite'), signer: shared, wrapKey: wrap, pqWrapKey: pqWrap, create }),
         readPrivate: (name, optional = false) => readJson(privatePath(name), optional),
         savePrivate: (name, value) => savePrivateJson(privatePath(name), value),
         privatePath,
@@ -640,7 +646,7 @@ export async function syncWorkspaceBroadcasts(workspace, { signal, all = false }
   } catch { /* fall back to cached trusted keys */ }
   const feed = await client.broadcasts({
     audience: 'agents',
-    since: all ? 0 : 0,
+    since: all ? 0 : (state.lastSeq ?? 0),
     verifyKeys: trustedKeys,
     signal,
   });

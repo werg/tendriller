@@ -2,7 +2,7 @@
 // has no transport, signer, delivery queue, event checkpoint or data store.
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve, sep } from 'node:path';
 import { pack } from './pack.mjs';
 import { diagnoseApplicationSession } from '@tendriller/core/diagnostics';
 import { retainPublicationBlobs, recoverPublication } from '@tendriller/core/publication-blobs';
@@ -158,27 +158,25 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
       ...(options.limit === undefined ? {} : { limit: Number(options.limit) }) }); }
     finally { await view.release(); }
   }
-  if (command === 'finality' || command === 'admission') {
+  if (command === 'admission' && ['status', 'op', 'notarize', 'close', 'submit', 'schedule'].includes(args[0] ?? 'status')) {
     const record = async value => {
       const [{ encodeRecord }, { authorityRecord }] = await Promise.all([import('@chronolog/peer-session'), import('@tendriller/core/authority')]);
       return authorityRecord(encodeRecord(value));
     };
-    if (args[0] === 'status') {
-      const status = session.admission.status();
+    if ((args[0] ?? 'status') === 'status') {
+      const status = await session.admission.status();
       return {
-        hasActiveAdmission: status.hasActiveAdmission,
-        hasActiveFinality: status.hasActiveAdmission,
+        hasActiveAdmission: status.hasActiveAdmission ?? (Array.isArray(status.schedule) && status.schedule.some(e => e?.policy?.kind && e.policy.kind !== 'open')),
         closedThroughMs: status.closedThroughMs === null ? null : status.closedThroughMs.toString(),
         evidence: status.verifiedEvidence.length,
-        checkpoints: status.verifiedEvidence.length,
         equivocations: status.equivocations,
       };
     }
     if (args[0] === 'op') {
       const opId = required(args[1], 'an operation ID');
       if (typeof session.admissionStatus !== 'function') throw Error('Admission status lookup is unavailable on this session.');
-      const status = session.admissionStatus(opId);
-      const equivocations = session.admission.status().equivocations;
+      const status = await session.admissionStatus(opId);
+      const equivocations = (await session.admission.status()).equivocations;
       return { opId, status, equivocations };
     }
     if (args[0] === 'notarize') {
@@ -196,7 +194,8 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
     }
     if (args[0] === 'close') {
       const created = await session.admission.createCheckpoint({ throughMs: authorTime(required(options.through, '--through with an explicit author-time frontier')) });
-      return { closedThroughMs: created.payload.closedThroughMs.toString(), checkpoint: await record(created.evidence) };
+      const closedMs = created.evidence?.payload?.closedThroughMs ?? created.payload?.closedThroughMs;
+      return { closedThroughMs: String(closedMs), checkpoint: await record(created.evidence) };
     }
     if (args[0] === 'submit') {
       const [{ decodeRecord }, { authorityRecordBytes }] = await Promise.all([import('@chronolog/peer-session'), import('@tendriller/core/authority')]);
@@ -206,13 +205,13 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
     if (args[0] === 'schedule') {
       const kind = required(options.kind, '--kind open|signed-frontier|threshold-quorum|member-quorum');
       let policy;
-      if (kind === 'open' || kind === 'none') {
+      if (kind === 'open') {
         policy = { kind: 'open' };
       } else if (kind === 'signed-frontier') {
         const signer = options.signer || session.identity?.publicKey || session.device?.identity?.publicKey;
         if (!/^[0-9a-f]{64}$/u.test(signer ?? '')) throw Error('Supply --signer with a 64-hex Ed25519 public key');
         policy = { kind: 'signed-frontier', signer };
-      } else if (kind === 'threshold-quorum' || kind === 'fixed-validator') {
+      } else if (kind === 'threshold-quorum') {
         const validatorsList = String(options.validators ?? '').split(',').map(s => s.trim()).filter(Boolean);
         if (!validatorsList.length || validatorsList.some(v => !/^[0-9a-f]{64}$/u.test(v))) {
           throw Error('Supply --validators with comma-separated 64-hex Ed25519 public keys');
@@ -242,14 +241,13 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
       });
       return observe(op, options, signal);
     }
-    throw Error('Use admission|finality status, op <opId>, notarize, schedule, close, or submit');
   }
   if (command === 'seals') {
     const sub = args[0] ?? 'inspect';
     if (sub === 'inspect') return session.seals();
     if (sub === 'seal') {
-      const payload = jsonInput(args[1], 'seal JSON ({ topic?, path?, mode?, allowMutableReducer? })');
-      const op = await session.seal(payload, { operationId: options.operation });
+      const payload = jsonInput(args[1], 'seal JSON ({ reducers?, paths? })');
+      const op = await session.seal({ ...payload, ...(options.operation ? { operationId: options.operation } : {}) });
       return observe(op, options, signal);
     }
     throw Error('Use seals inspect or seals seal <json> [--operation ID]');
@@ -592,13 +590,13 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
     const target = rawTarget.trim().startsWith('{') ? jsonInput(rawTarget, 'derivation JSON') : rawTarget.trim();
     const { createWasiCasRunner } = await import('@chronolog/peer-session/kernel');
     const result = await session.evaluateDerivation(target, {
-      wasiRunner: createWasiCasRunner(),
+      wasiRunners: { '*': createWasiCasRunner() },
     });
     return result;
   }
-  if (command === 'permissions') {
-    const sub = args[0] ?? 'inspect';
-    if (sub === 'inspect') return session.query('$admission', { kind: 'roster' });
+  if (command === 'admission') {
+    const sub = args[0] ?? 'status';
+    if (sub === 'members') return session.query('$admission', { kind: 'roster' });
     if (sub === 'recovery-status') return session.query('$admission', { kind: 'guardians' });
     if (sub === 'recovery-setup') {
       if (typeof session.setupSocialRecovery !== 'function') throw Error('Social recovery is unavailable on this session.');
@@ -625,19 +623,19 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
       if (typeof session.completeSocialRecovery !== 'function') throw Error('Social recovery is unavailable on this session.');
       return session.completeSocialRecovery();
     }
-    if (sub === 'compartment') {
-      if (typeof session.createCompartment !== 'function') throw Error('Compartment key rings are unavailable on this session.');
-      const payload = jsonInput(args[1], 'compartment JSON ({ ring, members })');
-      const ring = required(payload.ring, 'ring name inside JSON payload');
-      if (!Array.isArray(payload.members)) throw Error('Supply members array ([{ publicKey, wrapKey }]) inside compartment JSON payload');
-      const op = await session.createCompartment(ring, payload.members);
-      return observe(op, options, signal);
+    if (sub === 'set-member') {
+      const member = jsonInput(args[1], 'admission set-member JSON ({ publicKey, wrapKey, pqWrapKey?, writer?, administrator?, ... })');
+      required(member.publicKey, 'publicKey inside the member JSON');
+      return observe(await session.admitMember({ ...member, ...(options.operation ? { operationId: options.operation } : {}) }), options, signal);
     }
-    if (['set-member', 'remove-member', 'invite', 'revoke-invite', 'set-open', 'set-admin', 'block-author', 'multisig-propose', 'set-antispam'].includes(sub)) {
-      const payload = jsonInput(args[1], `permissions ${sub} JSON payload`);
+    if (sub === 'remove-member') {
+      const publicKey = required(args[1], 'a 64-hex member publicKey');
+      // Removal always rotates the epoch key so the removed device cannot read later writes.
+      return observe(await session.removeMember(publicKey, { rotateEpoch: true, ...(options.operation ? { operationId: options.operation } : {}) }), options, signal);
+    }
+    if (['invite', 'revoke-invite', 'set-open', 'set-admin', 'block-author', 'multisig-propose', 'set-antispam'].includes(sub)) {
+      const payload = jsonInput(args[1], `admission ${sub} JSON payload`);
       const actionMap = {
-        'set-member': 'setMember',
-        'remove-member': 'removeMember',
         'invite': 'createInvite',
         'revoke-invite': 'revokeInvite',
         'set-open': 'setOpen',
@@ -671,7 +669,55 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
       });
       return observe(op, options, signal);
     }
-    throw Error('Use permissions inspect|set-member|remove-member|invite|revoke-invite|set-open|set-admin|block-author|unblock-author|set-antispam|vouch-author|compartment|multisig-propose|multisig-approve|multisig-cancel|recovery-status|recovery-setup|recovery-request|recovery-approve|recovery-complete');
+    throw Error('Use admission status|op|notarize|schedule|close|submit|members|set-member|remove-member|invite|revoke-invite|set-open|set-admin|block-author|unblock-author|set-antispam|vouch-author|multisig-propose|multisig-approve|multisig-cancel|recovery-status|recovery-setup|recovery-request|recovery-approve|recovery-complete');
+  }
+  if (command === 'groups') {
+    const groups = session.groups;
+    if (!groups || typeof groups.list !== 'function') throw Error('Key groups are unavailable on this session.');
+    const sub = args[0] ?? 'list';
+    const registry = typeof options.registry === 'string' && options.registry ? { registry: options.registry } : {};
+    const opFields = () => (options.operation ? { operationId: options.operation } : {});
+    const groupId = () => {
+      const id = required(args[1], 'a key group id (see groups list)');
+      // Envelope groups: default or 64 hex; private groups (--registry): 32 hex.
+      if (!/^(?:default|[0-9a-f]{32}|[0-9a-f]{64})$/u.test(id)) throw Error('Key group ids are default or 32/64 lowercase hex characters.');
+      return id;
+    };
+    if (sub === 'list') {
+      // Attached sessions forward `groups.*` asynchronously; in-process sessions answer directly.
+      return Promise.all((await groups.list(registry)).map(async id => {
+        const state = await groups.get(id, registry);
+        return { id, epoch: state?.currentEpoch ?? -1, distribution: state?.distribution ?? 'flat', hasKey: await groups.hasKey(id, undefined, registry) };
+      }));
+    }
+    if (sub === 'get') return groups.get(groupId(), registry);
+    if (sub === 'of') return { topic: required(args[1], 'a topic name'), group: await groups.groupOf(args[1]) };
+    if (sub === 'create') {
+      const payload = jsonInput(args[1], 'group JSON ({ members, admins?, topics?, distribution?, policy?, id? })');
+      if (!Array.isArray(payload.members)) throw Error('Supply a members array (public keys or { publicKey, wrapKey, pqWrapKey }) in the group JSON.');
+      const res = await groups.create({ ...payload, ...registry, ...opFields() });
+      return { groupId: res.groupId, epoch: res.epoch, operation: await observe(res.operation, options, signal) };
+    }
+    if (sub === 'rotate') {
+      const id = groupId();
+      const payload = args[2] ? jsonInput(args[2], 'rotation JSON ({ members?, excludeMembers?, mode? })') : {};
+      const res = await groups.rotate(id, { ...payload, ...registry, ...opFields() });
+      return { groupId: id, epoch: res.epoch, operation: await observe(res.operation, options, signal) };
+    }
+    if (sub === 'add-member') {
+      const id = groupId();
+      const member = required(args[2], 'a 64-hex member public key');
+      const operation = await groups.addMember(id, member, { ...registry, ...(options.admin ? { admin: true } : {}), ...opFields() });
+      return { groupId: id, member, operation: await observe(operation, options, signal) };
+    }
+    if (sub === 'remove-member') {
+      const id = groupId();
+      const member = required(args[2], 'a 64-hex member public key');
+      // Removal always rotates the group so the removed member cannot read later writes.
+      const res = await groups.removeMember(id, member, { ...registry, ...opFields() });
+      return { groupId: id, member, epoch: res.epoch, operation: await observe(res.operation, options, signal) };
+    }
+    throw Error('Use groups list|get <id>|of <topic>|create <json>|rotate <id> [json]|add-member <id> <pk> [--admin]|remove-member <id> <pk> [--registry TOPIC] [--operation ID]');
   }
   if (command === 'publication-history') {
     const res = await session.query('$publications', { history: true });
@@ -731,8 +777,12 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
     }
     const result = await recoverPublication(session, { id: found.opId, payload: { files: found.files } }, { signal });
     if (args[1] && result.complete) {
+      const outRoot = resolve(args[1]);
       for (const file of result.files) {
-        const dest = join(args[1], file.path);
+        const dest = resolve(outRoot, file.path);
+        if (dest !== outRoot && !dest.startsWith(outRoot + sep)) {
+          throw Object.assign(Error(`Refusing unsafe publication file path: ${file.path}`), { code: 'invalid_publication_path' });
+        }
         mkdirSync(dirname(dest), { recursive: true });
         writeFileSync(dest, file.bytes);
       }

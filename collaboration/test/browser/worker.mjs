@@ -67,7 +67,6 @@ serveBrowserOwner({
                 writer: true,
                 administrator: true,
                 publisher: true,
-                finalizer: false,
               },
               imports: { 'app/messages': MSG_REDUCER },
               topics: { messages: { module: 'app/messages', initialState: { count: 0 } } },

@@ -1,6 +1,5 @@
 import { createPeersClient } from '@tendriller/core/peers';
 import { createAdmission, openPageGenesis } from '@tendriller/core/admission';
-import { authorityRecord } from '@tendriller/core/authority';
 
 function decodeBlueprintImports(blueprint) {
   const casList = blueprint?.reducers?.casModules;
@@ -25,13 +24,26 @@ function decodeBlueprintImports(blueprint) {
 }
 
 /**
+ * The page base URL host requests go under. It keeps the configured origin and takes the
+ * `/s/<key>/` link prefix from the current location when there is one (a guest opens the page
+ * through its own link, never the owner's), otherwise `page_url`.
+ */
+export function pageApiBase(configuration, location = globalThis.location) {
+  const configured = new URL(configuration.page_url);
+  let path = null;
+  try { path = location ? new URL(location.href).pathname : null; } catch {}
+  const link = path ? /^\/s\/([A-Za-z0-9_-]+)\//u.exec(path) : null;
+  return link ? new URL(`/s/${link[1]}/`, configured.origin).href : configured.href;
+}
+
+/**
  * Open or initialize a browser device's Chronolog genesis and wrap key.
  * On an uninitialized page, the owner's browser creates genesis (using either the
  * template's imports/topics or an embedded portable `configuration.blueprint`);
  * on an initialized page it pins the host's genesis and opens from local cache first.
  */
 export async function bootstrapBrowser({ configuration, device, imports, topics, authority, signal }) {
-  const base = new URL('_tendril/', configuration.page_url);
+  const base = new URL('_tendril/', pageApiBase(configuration));
   if (base.origin !== globalThis.location.origin) throw Error('Open the signed page at its own authorized origin');
   const peers = createPeersClient({
     base: base.href,
@@ -96,10 +108,7 @@ export async function finalizeFirstBrowserGenesis({ session, opened }) {
           files: opened.seededVersion.files,
           operationId: `browser-first-v${opened.seededVersion.version}`,
         });
-        const facts = await session.exportPublicControlFacts();
-        if (facts.publicOps.length > 0 && typeof opened.peers?.syncControl === 'function') {
-          await opened.peers.syncControl({ publicOps: facts.publicOps.map(authorityRecord) }).catch(() => {});
-        }
+        // The session's host sync-v3 link pushes the signed release with its next facts.
       }
     }
   } catch { /* best-effort; never block local authoring */ }

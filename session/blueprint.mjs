@@ -1,4 +1,4 @@
-// Portable, verifiable Chronolog v2 PageBlueprint export & fresh-log instantiation.
+// Portable, verifiable Chronolog PageBlueprint export & fresh-log instantiation.
 // Captures ONLY application logic (`$reducers` + public CAS ES Modules), optional SQL
 // schema DDL + write-RLS policies (strictly ZERO rows / ZERO private data), and optional
 // `$publications` manifest so any page can be safely shared, audited, or remixed into
@@ -29,7 +29,7 @@ function isStandardModule(spec) {
 }
 
 /**
- * Export a portable, secret-free `PageBlueprint` from an open Chronolog v2 session.
+ * Export a portable, secret-free `PageBlueprint` from an open Chronolog session.
  * Never exports private table rows, encrypted envelopes, epoch keys, device keys, or member PII.
  */
 export async function exportPageBlueprint(session, {
@@ -123,7 +123,7 @@ export async function exportPageBlueprint(session, {
     }
   }
 
-  const perms = session.permissions?.() ?? {};
+  const perms = session?.admission?.roster?.() ?? {};
   const authorityMode = perms.mode === 'open' ? 'open' : perms.mode === 'multisig' ? 'multisig' : 'attested';
 
   return {
@@ -183,7 +183,7 @@ export function validatePageBlueprint(blueprint) {
 }
 
 /**
- * Instantiate a brand-new, independent Chronolog v2 `LogGenesis` (fresh `salt`, fresh `logId`,
+ * Instantiate a brand-new, independent Chronolog `LogGenesis` (fresh `salt`, fresh `logId`,
  * fresh `epoch0Key`) from a verified `PageBlueprint`, returning initial SQL schema migrations
  * ready to apply on first session open.
  */

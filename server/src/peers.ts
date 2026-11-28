@@ -7,7 +7,6 @@ import {
   type HubStreamDataResult, type HubStreamOpenResult, type HubStreamRef, type HubSubscriber,
 } from './hub-streams';
 import type { Tendril } from './tendril';
-import { handlePeerParticipant } from './peer-participant';
 import { handleDiscoveryWatch, exchangeDiscovery } from './discovery';
 import { handleInvitations, sendPeerInvitation } from './peer-invitations';
 import { handleRelay } from './peer-relay';
@@ -15,7 +14,7 @@ import { handleEnrollment, handleSnapshot } from './authority';
 import { exchangePeerPublication } from './peer-publications';
 import { handleRealtimeIce, handleRealtimeSfu } from './realtime';
 
-export const PEER_ROUTE = /^peers\/(?:bootstrap|rendezvous|invitations|participant|relay|enrollment|publication|snapshot|invite|discovery|discovery\/watch|ice|sfu\/(?:sessions|tracks|renegotiate|close|usage|room))$/;
+export const PEER_ROUTE = /^peers\/(?:bootstrap|rendezvous|invitations|relay|enrollment|publication|snapshot|invite|discovery|discovery\/watch|ice|sfu\/(?:sessions|tracks|renegotiate|close|usage|room))$/;
 /** Public connection configuration is read while serving the page, without a second discovery request. */
 export function peerBootstrap(t: Tendril) {
   return validatePeerBootstrap(t.db.get('peer_bootstrap', { version: 2, endpoints: [] }));
@@ -126,7 +125,6 @@ export async function handlePeers(t: Tendril, req: Request, url: URL, path: stri
     if (!['read', 'advertise', 'withdraw'].includes(String(action))) throw new HttpError(400, 'discovery_action_invalid');
     return json(await exchangeDiscovery(t, principal, action as 'read' | 'advertise' | 'withdraw', payload));
   }
-  if (path === 'peers/participant') return handlePeerParticipant(t, req, principal);
   if (path === 'peers/invitations') return handleInvitations(t, req, url, principal);
   if (path === 'peers/relay') return handleRelay(t, req, url, principal);
   if (path === 'peers/ice') return handleRealtimeIce(t, req, principal);

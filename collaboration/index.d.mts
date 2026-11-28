@@ -13,16 +13,16 @@ export declare class CollaborationError extends Error {
   constructor(code:string,message?:string,scope?:Record<string,unknown>);
 }
 export interface EndpointReference { readonly deviceId:string; readonly endpointId:string; readonly endpointIncarnation:string }
-export interface OperationReference { readonly applicationId:string;  readonly author:string; readonly operationId:string; readonly proposalId?:string }
+export interface OperationReference { readonly applicationId:string;  readonly author:string; readonly operationId:string; readonly opId?:string }
 /** Read from immutable domain rows and the engine-owned authenticated transaction log. */
-export interface VerifiedOperationReference extends OperationReference { readonly proposalId:string }
+export interface VerifiedOperationReference extends OperationReference { readonly opId:string }
 export type Target = {readonly kind:'endpoint';readonly endpoint:EndpointReference}|{readonly kind:'signer';readonly deviceId:string}|{readonly kind:'participant';readonly principalId:string}|{readonly kind:'agent';readonly agentBindingId:string}|{readonly kind:'workerGroup';readonly groupId:string;readonly mode:'claimOne'}|{readonly kind:'thread';readonly threadId:string};
 export type ResponsePolicy = 'one'|'allSlots'|'firstAccepted'|'manual';
 export interface ContributionSlot {readonly slotId:string;readonly eligibleSigners:readonly string[];readonly label?:string;readonly agentBindingId?:string}
 export interface RequestInput {readonly interactionId?:string;readonly kind:string;readonly title:string;readonly input:unknown;readonly target:Target;readonly context?:unknown;readonly responsePolicy?:ResponsePolicy;readonly slots:readonly ContributionSlot[]}
 export interface SubmitOptions {readonly operationId?:string;readonly authorTimestampMs?:bigint}
 export interface ClaimInput {readonly taskId:string;readonly slotId:string;readonly claimId?:string;readonly runId?:string;readonly endpointIncarnation?:string;readonly expectedEpoch?:number;readonly taskVersion?:number}
-export interface ClaimFence {readonly taskId:string;readonly slotId:string;readonly claimEpoch:number;readonly claimProposalId:string;readonly runId?:string;readonly endpointIncarnation?:string;readonly taskVersion?:number}
+export interface ClaimFence {readonly taskId:string;readonly slotId:string;readonly claimEpoch:number;readonly claimOpId:string;readonly runId?:string;readonly endpointIncarnation?:string;readonly taskVersion?:number}
 export interface CollaborationIdentities {
   readonly operationId:string;readonly localOperationId:string;readonly interactionId?:string;readonly taskId?:string;readonly slotId?:string;
   readonly claimId?:string;readonly resultId?:string;readonly actionId?:string;readonly threadId?:string;readonly messageId?:string;
@@ -39,7 +39,7 @@ export interface CollaborationSubmissionFailure extends Error {
 export interface CollaborationOperation<Identity extends keyof CollaborationIdentities=never> {
   readonly operationId:string;readonly reference:VerifiedOperationReference;
   readonly identities:CollaborationIdentities&Readonly<Record<Identity,string>>;readonly submission:CollaborationSubmission<Identity>;
-  readonly stored:true;readonly proposalId:string;
+  readonly stored:true;readonly opId:string;
   inspect():OperationInspection|Promise<OperationInspection>;materialized(options?:WaitOptions):Promise<MaterializedOperation>;
   retained(options?:WaitOptions):Promise<readonly RetentionEvidence[]>;
   finalized(options?:WaitOptions):Promise<MaterializedOperation>;
@@ -63,7 +63,7 @@ export interface CollaborationTask {
 }
 export interface CollaborationClaim {
   readonly taskId:string;readonly slotId:string;readonly taskVersion:number;readonly claimEpoch:number;readonly claimant:string;
-  readonly claimProposalId:string;readonly revision:MaterializedRevision;readonly finality:'pending'|'finalized';
+  readonly claimOpId:string;readonly revision:MaterializedRevision;readonly finality:'pending'|'finalized';
   readonly runId:string|null;readonly endpointIncarnation:string|null;readonly operation:VerifiedOperationReference;
   readonly acknowledgement:VerifiedOperationReference|null;
   readonly status:'active'|'offered'|'completed'|'cancelRequested'|'cancelled';
@@ -89,7 +89,7 @@ export interface CollaborationSnapshot {
 export interface CollaborationQuery<Value> {readonly revision:MaterializedRevision;readonly value:Value}
 export interface RetainedOperation {readonly reference:OperationReference;readonly viewId:string;readonly context:Readonly<Record<string,unknown>>}
 export { createViewStore } from '@chronolog/peer-session';
-/** Create a Chronolog v2 collaboration ES Module reducer, genesis topic/import seeds, and ApplicationDefinition. */
+/** Create a Chronolog collaboration ES Module reducer, genesis topic/import seeds, and ApplicationDefinition. */
 export declare function createCollaborationReducerSource(options?:{administrators?:readonly string[];limits?:Partial<typeof COLLABORATION_LIMITS>}):string;
 export declare function createCollaborationDefinition(options?:{id?:string;version?:string;administrators?:readonly string[];limits?:Partial<typeof COLLABORATION_LIMITS>}):{readonly definition:ApplicationDefinition;readonly reducerSource:string;readonly imports:Readonly<Record<string,string>>;readonly topics:Readonly<Record<string,LogTopicSeed>>};
 export interface ApplicationEndpointBinding { readonly endpointId:string;readonly endpointIncarnation:string;readonly ownerInstanceId?:string;readonly context?:Readonly<Record<string,unknown>> }

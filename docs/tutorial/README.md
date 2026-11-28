@@ -1,6 +1,6 @@
 # Agent workspace
 
-One maintenance agent, one account credential, one shared signer and one shared wrap key; any number of explicitly granted pages. One install and optional `tendril agent run` program serve them through one control-only hub and local attach endpoint. Application operations remain on participating browsers/native page stores, never the host database or hub.
+One maintenance agent, one account credential, one shared signer and shared X25519 and X-Wing wrapping keys; any number of explicitly granted pages. One install and optional `tendril agent run` program serve them through one control-only hub and local attach endpoint. Application operations remain on participating browsers/native page stores, never the host database or hub.
 
 ## Layout
 
@@ -10,7 +10,7 @@ setup.mjs                      workspace page lifecycle
 shared/                        maintained browser/native composition and helpers
 templates/notes|inventory|knowledge|call/ page source templates
 pages/<slug>/                  one page source → dist/ authored graph
-.tendriller/agent/             private shared signer, wrap key, account credential and attach state
+.tendriller/agent/             private shared signer, wrap keys, account credential and attach state
 .tendriller/pages/<page-id>/    private page record, signed publication/genesis intents, page data store and initialized.json
 ```
 
@@ -29,13 +29,39 @@ npm run agent        # keep running: it admits the owner's browsers
 
 Alternatively use the account-linked route: `tendril workspace key --service ORIGIN --handle HANDLE`, call `register_agent` with its public arguments, retain the result privately, then `tendril workspace adopt --service ORIGIN --credential FILE`. The account and explicit per-page grants are independent of data membership and keys. Join an existing owner-approved agent with `workspace join`; existing pages need the dashboard's explicit agent grant and `tendril page grant <slug> <id>`. Keep the same service origin, credential and shared key across uncertain replies; never create another agent merely to retry.
 
-`page:new` refuses nonempty source folders. `init` prepares host metadata and creates the Chronolog `LogGenesis` (`$reducers` ES Modules pinned in CAS, `$permissions` pinning the owner account and host attestation key, `$keys`, `$finality`, `$publications`) plus epoch 0 key locally (`shared/helpers/page-data.mjs`), recorded by `initialized.json`. The genesis admission policy makes the owner account's devices administrators unless `--owner-grant writer|reader` says otherwise. `--browser-first` skips agent creation and leaves it to the owner's first browser. `deploy` signs a `$publications` public-control op and uploads the built UI assets from `pages/<slug>/dist/` to R2.
+`page:new` refuses nonempty source folders. `init` prepares host metadata and creates the Chronolog `LogGenesis` (`$reducers` ES Modules pinned in CAS, `$admission` pinning the owner account and host attestation key, `$seals`, `$keys` supporting hybrid PQ X-Wing, TreeKEM, and anonymous padded envelopes, `$publications`) plus epoch 0 key locally (`shared/helpers/page-data.mjs`), recorded by `initialized.json`. The genesis admission policy makes the owner account's devices administrators unless `--owner-grant writer|reader` says otherwise. `--browser-first` skips agent creation and leaves it to the owner's first browser. `deploy` signs a `$publications` public-control op and uploads the built UI assets from `pages/<slug>/dist/` to R2.
 
-The owner signs in on the published page. The browser (`shared/helpers/browser-bootstrap.mjs`) creates its device key and X25519 wrap key and obtains a host-signed Ed25519 attestation (`signHostAttestationV2`); the running agent (or any online administrator) calls `session.admitMember(...)` to atomically add the device to `$permissions` AND seal historical + current epoch HPKE lockboxes into `$keys`. Cached browsers open local state before background discovery.
+The owner signs in on the published page. The browser (`shared/helpers/browser-bootstrap.mjs`) loads genesis + control state in 1 RTT (`application?bootstrap=1`), creates its persistent Ed25519 + X25519 + hybrid PQ X-Wing (`pqWrapKey`) device keys, and obtains a host-signed Ed25519 attestation (`signHostAttestationV2`) in 1 RTT; the running agent (or any online administrator) calls `session.admitMember(...)` to atomically add the device to `$admission` AND seal historical + current epoch lockboxes into `$keys`. Cached browsers open local state before background discovery.
 
 Inventory uses the same lifecycle with `--template inventory` and showcases `chronolog:sqlite` (stock SQLite + FTS5 + `sqlite-vec` over 4 KiB Merkle-paged CAS) alongside Postgres-style write RLS (`chronolog/rls`) and dynamic user-owned tables (`CREATE TABLE` / `ALTER TABLE` / `DROP TABLE` as ordinary signed transactions!). Knowledge (`--template knowledge`) adds local-first encrypted AI memory with combined FTS5 BM25 + `sqlite-vec` k-NN + RRF hybrid search and write RLS (`shared/helpers/hybrid-memory.mjs`). Owners can also remix existing pages or import a portable `PageBlueprint` directly from `/dashboard`.
 
 Call rooms use `--template call` and include URL-addressable, hot-swappable facets (`facets.json`, `facets/stage.mjs`, `facets/notes.mjs`). Editing only `facets/*.mjs` or `facets.json` and running `npm run deploy -- <slug>` updates the live stage inside its Shadow DOM without reloading the call or dropping WebRTC media, and `?view=<id>` links open specific views over the same Chronolog data.
+
+## Genesis choices
+
+`npm run init -- <slug>` accepts two irreversible genesis options for an agent-created page (they cannot be combined with `--browser-first`):
+
+```sh
+npm run init -- notes --admission-schedule '{"kind":"member-quorum","threshold":2,"scope":"admission:attest"}'
+npm run init -- stock --seals '{"reducers":["inventory"]}'
+```
+
+`--admission-schedule` takes one history policy (`open`, `signed-frontier`, `threshold-quorum`, `member-quorum`, `optimistic-challenge`, `merkle-anchor`, `pinned-checkpoint`) or a full `[{effectiveAfterMs, policy}]` schedule. `--seals` writes the initial kernel-enforced `$seals`: `reducers` names topics whose resolved reducer hash is pinned (this also freezes that reducer's import map, so live evolution of a sealed topic ends), and `paths` lists `{topic, path, mode}` entries with `mode` `frozen` or `append-only`. Genesis is public, so on a private page a genesis path seal may name only `$*` topics; seal application paths after creation with `seals seal`, which records them in the topic group's encrypted `chronolog.seals.<group>` topic. Programmatic callers pass the same `admissionSchedule` and `seals` to each template's `initializePage`. Later seals use `npx tendril --page <slug> seals seal <json> --operation ID`; inspect them with `seals inspect`.
+
+The inventory template dry-runs its destructive delete with `session.simulate({ updates })` before signing; use the same pattern (or `npx tendril --page <slug> simulate <topic> <json>`) before any irreversible command.
+
+## Adapt the starter
+
+Notes and Inventory include an optional history-admission panel backed by the
+local session. Open history remains the default. Before scheduling a signer,
+decide how the app will handle work that first arrives behind a closed
+author-time frontier. Device admission, publication and history closure each
+have their own controls.
+
+Use the shared Worker and browser bootstrap when creating another template.
+Pass the page configuration inline and install the matching session facade.
+Same-profile tabs share their retained journal and coordinate network ownership.
+SQLite templates pass the pinned SQLite-CAS WASM URL into the shared Worker.
 
 ## The single agent program
 
@@ -50,11 +76,11 @@ npx tendril mcp-stdio
 
 Attach calls name a page and never open a second signer; detaching does not stop the agent. Hub loss reopens bounded control streams with backoff, while existing local authoring and direct links remain independent. The hub carries no application operations. Native SQL needs its explicit matching native capability only when that optional page executes SQL.
 
-Optional hosted MCP access is opted in per page and OAuth grant on `/connections` (`_tendril/mcp/connect`), using OAuth-token-wrapped X25519 keys with zero plaintext keys stored at rest. Local media preview never shares or stores an image without explicit consent and a configured authorized provider.
+Optional hosted MCP access is opted in per page and OAuth grant on `/connections` (`_tendril/mcp/connect`), using OAuth-token-wrapped X25519 keys with zero plaintext keys stored at rest. Hosted MCP is host-trusted: the server generates the grant's wrap key and seals it under its own OAuth signing key, so a host operator could unwrap the page keys sealed to that grant. Use the local agent program when the host must stay blind. Local media preview never shares or stores an image without explicit consent and a configured authorized provider.
 
 ## Verify facts and lifecycle
 
-Default finality is `none`: stored, coherent/revisable materialization, named-peer retention, finalized inclusion and exclusion are different observations. No-finality waits fail as unsupported. A configured finalizer is not demonstrated availability; sealed time can exclude genuine unseen offline work. Inspect/retry the retained original—never silently change its timestamp, signer, bytes or operation ID.
+History admission defaults to `open`: stored, coherent/revisable materialization, named-peer retention, finalized inclusion and exclusion are different observations. Under an open schedule without a pinned frontier, `finalized()` waits fail as unsupported. A closing schedule (`npm run init -- <slug> --admission-schedule '{"kind":"signed-frontier","signer":"<pk>"}'`) is policy, not demonstrated signer availability; sealed time can exclude genuine unseen offline work. Inspect/retry the retained original—never silently change its timestamp, signer, bytes or operation ID.
 
 Verify desktop and 320px fresh profiles, owner sign-in admitted by the agent, offline graph save/CRUD/reload, second-device admission and Remove device, convergence, actual peer receipts, late earlier DDL/state, denied SQL rights, keyboard/focus/Back/deep links, long content, unavailable optional features and cancellation. Keep before/after screenshots. A static preview or installed adapter is not qualification. Stop all browsers/native processes and live synchronization and new-device admission stop; saved local work does not require them. Report actual process lifetimes and exact untested boundaries. Production rollout is separate.
 

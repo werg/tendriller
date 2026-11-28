@@ -137,7 +137,7 @@ test('multi-tab lock-free browser owners open concurrently over direct MessagePo
   globalThis.Worker = MockWorker;
 
   try {
-    assert.equal(TAB_OWNER_PROTOCOL, 'tendriller/tab-owner/v3');
+    assert.equal(TAB_OWNER_PROTOCOL, 'tendriller/tab-owner');
     const tab1 = await openBrowserOwner({
       workerUrl: 'https://app.example/notes/worker.mjs',
       profileId: 'profile-multi-1',

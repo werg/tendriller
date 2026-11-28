@@ -16,6 +16,7 @@ import { PUBLICATION_WATCH_PROTOCOL } from '../src/publication-watch';
 import { createPremiumGrant } from '../src/billing/premium-grants';
 import { currentUsagePeriod } from '../src/billing/plans';
 import { create, inDO, ownerHeaders } from './helpers';
+import { syncPullAll } from './sync-v3';
 import { clearIsolateCaches } from '../src/isolate-cache';
 
 const ISSUER = 'https://tendriller.dev', RESOURCE = ISSUER + '/mcp';
@@ -126,7 +127,6 @@ async function seedPageGenesisV2(
       writer: true,
       administrator: true,
       publisher: true,
-      finalizer: false,
     },
     privateLog: true,
     hostPublicKey: hostKey,
@@ -136,18 +136,18 @@ async function seedPageGenesisV2(
   const genesis = structuredClone(created.genesis);
   const perms = genesis.initialTopics.$admission as any;
   for (const pk of writers.slice(1)) {
-    perms.members.push({ publicKey: pk, wrapKey: '22'.repeat(32), reader: true, writer: true, administrator: false, publisher: false, finalizer: false });
+    perms.members.push({ publicKey: pk, wrapKey: '22'.repeat(32), reader: true, writer: true, administrator: false, publisher: false });
   }
   const genesisBytes = encodeLogGenesis(genesis);
   const logId = bytesToHex(genesisLogId(genesisBytes));
   await inDO(page.id, t => {
     t.db.set('application', { id: logId });
     t.db.set('application_pinned', true);
-    t.db.set('v2_genesis', authorityRecord(genesisBytes));
+    t.db.set('genesis', authorityRecord(genesisBytes));
     for (const node of created.casNodes) {
       const copy = new Uint8Array(node.bytes.byteLength);
       copy.set(node.bytes);
-      t.db.run('INSERT OR IGNORE INTO v2_public_cas(hash, bytes) VALUES(?, ?)', node.hash, copy.buffer);
+      t.db.run('INSERT OR IGNORE INTO control_cas(hash, bytes) VALUES(?, ?)', node.hash, copy.buffer);
     }
   });
   page.application.id = logId;
@@ -719,7 +719,7 @@ it('executes hosted MCP v2 ES Module reducer in QuickJS-WASM with OAuth-wrapped 
     });
     expect(unknown.result.isError).toBe(true);
     await inDO(f.page.id, t => {
-      expect(t.db.one<{ n: number }>('SELECT COUNT(*) AS n FROM v2_mailbox_envelopes')!.n).toBe(1);
+      expect(t.db.one<{ n: number }>('SELECT COUNT(*) AS n FROM mailbox_envelopes')!.n).toBe(1);
       const sealed = t.db.one<{ v: ArrayBuffer }>("SELECT v FROM mcp_store WHERE k LIKE 'hosted-requests/%'");
       expect(sealed).toBeTruthy();
       expect(new TextDecoder().decode(new Uint8Array(sealed!.v))).not.toContain('op-note-1');
@@ -755,15 +755,11 @@ it('executes hosted MCP v2 ES Module reducer in QuickJS-WASM with OAuth-wrapped 
     expect(httpQuery.status).toBe(200);
     expect(await httpQuery.json()).toMatchObject({ value: [{ id: 'n1', text: 'Zero plaintext keys at rest!' }] });
 
-    // Blind envelope sync returns encrypted envelopes without revealing plaintext
-    const syncResp = await request(pageBase + '_tendril/mcp/sync', f.settings, {
-      method: 'POST',
-      headers: { ...pageOwner, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ envelopes: [], knownIds: [] }),
-    });
-    expect(syncResp.status).toBe(200);
-    const synced = await syncResp.json() as { envelopes: Array<{ digest: string; envelopeBase64: string }> };
-    expect(synced.envelopes.length).toBeGreaterThanOrEqual(2);
+    // The hosted session's writes reach replicas over sync-v3, as encrypted envelopes only
+    const synced = await syncPullAll((scope, body) => request(`${pageBase}_tendril/sync/${scope}`, f.settings, {
+      method: 'POST', headers: { ...pageOwner, 'Content-Type': 'application/vnd.chronolog.sync-v3+cbor' }, body,
+    }), 'mailbox');
+    expect(synced.length).toBeGreaterThanOrEqual(2);
 
     // Zero plaintext signing seed or epoch key stored anywhere in DO SQLite
     const leaked = await inDO(f.page.id, t => {
@@ -972,13 +968,13 @@ it('executes hosted MCP chronolog:sqlite reducer with static sqlite-cas.wasm, se
     expect(afterEvict.result.isError).not.toBe(true);
     expect(afterEvict.value.value).toEqual([{ id: 'bolts', qty: 42 }, { id: 'nuts', qty: 10 }]);
 
-    // Verify describe_application returns live topics & permissionsSummary, and query_multiple_applications fans out safely
+    // Verify describe_application returns live topics & admissionSummary, and query_multiple_applications fans out safely
     const desc = await mcpCall(f.settings, issued.access_token, 'describe_application', {
       applicationId: f.page.application.id,
     });
     expect(desc.result.isError).not.toBe(true);
     expect(desc.value.topics).toHaveProperty('inventory');
-    expect(desc.value.permissionsSummary).toMatchObject({ openReaders: false, openWriters: false });
+    expect(desc.value.admissionSummary).toMatchObject({ openReaders: false, openWriters: false });
     expect(desc.value.builtinTools).toContain('query_sql');
     expect(desc.value.builtinTools).toContain('query_multiple_applications');
 

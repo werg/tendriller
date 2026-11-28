@@ -6,14 +6,20 @@ import {
   createSigningIdentity,
   encodeLogGenesis,
   encodeRecord,
+  encodeSignedOperation,
   genesisLogId,
+  hexToBytes,
+  signOperationCore,
   signRecord,
+  type JsonValue,
+  type SigningIdentity,
 } from '@chronolog/peer-session';
 import { generateWrapKeyPair } from '../src/mcp-crypto';
-import { authorityRecord } from '../../contract/authority.mjs';
+import { authorityRecord, authorityRecordBytes } from '../../contract/authority.mjs';
+import { syncRequest } from './sync-v3';
 import { create, inDO, req } from './helpers';
 import { sha256Hex } from '../src/ids';
-import { GROUP_POLICY_DOMAIN, recordGoogleWorkspaceDomain, syncGitHubOrgGroups } from '../src/groups/org-groups';
+import { recordGoogleWorkspaceDomain, syncGitHubOrgGroups } from '../src/groups/org-groups';
 import { applyPlanToAccount } from '../src/billing/entitlements';
 
 const ENROLLMENT_REQUEST_DOMAIN = 'chronolog/enrollment-request/v2';
@@ -41,7 +47,6 @@ async function initPageAuthority(h: Awaited<ReturnType<typeof create>>) {
       writer: true,
       administrator: true,
       publisher: true,
-      finalizer: false,
     },
     privateLog: true,
     hostPublicKey: appMeta.hostAttestationKey,
@@ -70,6 +75,21 @@ async function initPageAuthority(h: Awaited<ReturnType<typeof create>>) {
   });
   expect(initRes.status).toBe(200);
   return { ownerId, ownerWrap, applicationId, hostKey: appMeta.hostAttestationKey };
+}
+
+/** An `$admission` `setGroupPolicy` control op, as an administrator's session signs it. */
+async function groupPolicyOp(applicationId: string, signer: SigningIdentity, rules: JsonValue[]) {
+  const signed = await signOperationCore({
+    version: 1,
+    logId: hexToBytes(applicationId),
+    author: hexToBytes(signer.publicKey),
+    operationId: crypto.randomUUID(),
+    authorTimestampMs: BigInt(Date.now()),
+    nonce: crypto.getRandomValues(new Uint8Array(16)),
+    visibility: 'public',
+    updates: [{ topic: '$admission', input: { action: 'setGroupPolicy', groupPolicy: { revision: 1, rules } } }],
+  }, signer.privateKey);
+  return authorityRecord(encodeSignedOperation(signed));
 }
 
 async function createUserWithGitHub(ghUserId: number, login: string, email: string) {
@@ -133,42 +153,27 @@ it('admin-signed group policy admits verified org members seamlessly on the page
   const h = await create({ name: 'Acme Eng Board' });
   const { ownerId, applicationId } = await initPageAuthority(h);
 
-  // Reject a policy signed by a non-administrator key
+  const rules = [{ ruleId: 'r_eng', group: 'github-team:acme/eng', role: 'writer', label: 'Acme Engineering' }];
+  const sync = (op: { record: string }) => syncRequest((scope, body) => req(`${h.page_url}_tendril/sync/${scope}`, {
+    method: 'POST', headers: { 'Content-Type': 'application/vnd.chronolog.sync-v3+cbor' }, body,
+  }), 'control', [authorityRecordBytes(op)]);
+  const groupRules = async () => ((await (await req(`${h.page_url}_tendril/groups`)).json()) as { rules: unknown[] }).rules;
+
+  // The host-signed policy route is gone; rules only come from the log.
+  expect((await req(`${h.page_url}_tendril/groups/policy`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: '{}' })).status).toBe(404);
+
+  // A non-administrator's policy op is rejected by `$admission` and, from a non-member, not even stored.
   const rogue = await createSigningIdentity();
-  const forged = await signRecord(GROUP_POLICY_DOMAIN, {
-    pageId: h.id,
-    applicationId,
-    revision: 0,
-    rules: [{ ruleId: 'r_eng', group: 'github-team:acme/eng', role: 'writer' }],
-    updatedAt: Date.now(),
-  }, rogue);
-  expect((await req(`${h.page_url}_tendril/groups/policy`, {
-    method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ policy: forged }),
-  })).status).toBe(403);
+  const rogueSync = await sync(await groupPolicyOp(applicationId, rogue, rules));
+  expect(rogueSync.status).toBe(200);
+  expect(rogueSync.reply!.accepted).toBe(0);
+  expect(rogueSync.rejected).toEqual([expect.objectContaining({ code: 'kernel' })]);
+  expect(await groupRules()).toEqual([]);
 
-  // Owner administrator signs the real group policy: Free tier is gated (402), Team tier succeeds (200)
-  const signedPolicy = await signRecord(GROUP_POLICY_DOMAIN, {
-    pageId: h.id,
-    applicationId,
-    revision: 0,
-    rules: [{ ruleId: 'r_eng', group: 'github-team:acme/eng', role: 'writer', label: 'Acme Engineering' }],
-    updatedAt: Date.now(),
-  }, ownerId);
-  expect((await req(`${h.page_url}_tendril/groups/policy`, {
-    method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ policy: signedPolicy }),
-  })).status).toBe(402);
-
+  // The administrator's on-log policy is mirrored for admission and webhooks.
+  expect((await sync(await groupPolicyOp(applicationId, ownerId, rules))).status).toBe(200);
+  expect(await groupRules()).toEqual(rules);
   await applyPlanToAccount(env, h.account!, 'team');
-  const putRes = await req(`${h.page_url}_tendril/groups/policy`, {
-    method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ policy: signedPolicy }),
-  });
-  expect(putRes.status).toBe(200);
 
   // Alice signs in with GitHub and is verified in github-team:acme/eng
   const alice = await createUserWithGitHub(4242, 'alice-eng', 'alice@acme.test');
@@ -193,14 +198,10 @@ it('admin-signed group policy admits verified org members seamlessly on the page
   // Alice enrolls her device -> host signs companion tendriller-group-attestation-v1
   const aliceDev = await createSigningIdentity();
   const aliceWrap = await generateWrapKeyPair();
-  const chalRes = await req(`${h.page_url}_tendril/peers/enrollment`, {
-    method: 'POST', anonymous: true,
-    headers: { Cookie: alicePageCookie, Origin: aliceOrigin, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ action: 'challenge', publicKey: aliceDev.publicKey }),
-  });
-  expect(chalRes.status).toBe(200);
-  const { challenge } = await chalRes.json() as { challenge: string };
-  const proof = await signRecord(ENROLLMENT_REQUEST_DOMAIN, { applicationId, publicKey: aliceDev.publicKey, wrapKey: aliceWrap.publicKeyHex, challenge }, aliceDev);
+  const proof = await signRecord(ENROLLMENT_REQUEST_DOMAIN, {
+    applicationId, publicKey: aliceDev.publicKey, wrapKey: aliceWrap.publicKeyHex,
+    issuedAt: Date.now(), nonce: bytesToHex(crypto.getRandomValues(new Uint8Array(16))),
+  }, aliceDev);
   const enrollRes = await req(`${h.page_url}_tendril/peers/enrollment`, {
     method: 'POST', anonymous: true,
     headers: { Cookie: alicePageCookie, Origin: aliceOrigin, 'Content-Type': 'application/json' },

@@ -34,8 +34,8 @@ async function fixture(t, { native = true } = {}) {
   mkdirSync(project, { recursive: true }); t.after(() => rmSync(directory, { recursive: true, force: true }));
   const root = await p.createSigningIdentity(), browserSigner = await p.createSigningIdentity(), publisher = await p.createSigningIdentity();
   const created = await p.createLogGenesis({
-    creator: { publicKey: root.publicKey, reader: true, writer: true, administrator: true, publisher: true, finalizer: false },
-    members: [{ publicKey: browserSigner.publicKey, reader: true, writer: true, administrator: false, publisher: false, finalizer: false }],
+    creator: { publicKey: root.publicKey, reader: true, writer: true, administrator: true, publisher: true },
+    members: [{ publicKey: browserSigner.publicKey, reader: true, writer: true, administrator: false, publisher: false }],
     privateLog: true,
   });
   const applicationId = created.logId;
@@ -47,7 +47,7 @@ async function fixture(t, { native = true } = {}) {
     opId: p.hexToBytes(proposalId),
     author: p.hexToBytes(root.publicKey),
     epoch: 0,
-    nonce: Uint8Array.of(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12),
+    nonce: new Uint8Array(24).fill(1),
     ciphertext: Uint8Array.of(3, 4, 5, 6),
   });
   const state = {
@@ -147,13 +147,13 @@ async function fixture(t, { native = true } = {}) {
   };
 }
 
-test('Chronolog v2 genesis verification pins logId and checks writer grants on encrypted envelopes', async t => {
+test('Chronolog genesis verification pins logId and checks writer grants on encrypted envelopes', async t => {
   const f = await fixture(t), authority = await verifiedAuthority(f.created.genesisBytes, f.loaded.descriptor, p);
   assert.equal(authority.logId, f.applicationId);
   await verifySignedOperation(f.rawEnvelope, authority, p);
   const wrongChain = p.encodeEncryptedEnvelope({
     version: 1, logId: p.hexToBytes('00'.repeat(32)), opId: p.hexToBytes(f.state.proposalId),
-    author: p.hexToBytes(f.root.publicKey), epoch: 0, nonce: new Uint8Array(12), ciphertext: Uint8Array.of(1),
+    author: p.hexToBytes(f.root.publicKey), epoch: 0, nonce: new Uint8Array(24), ciphertext: Uint8Array.of(1),
   });
   await assert.rejects(verifySignedOperation(wrongChain, authority, p), /operation-authority-application/);
   const noWriterAuthority = await verifiedAuthority(f.created.genesisBytes, f.loaded.descriptor, p, {
@@ -338,7 +338,7 @@ test('multiple encrypted envelopes preserve one stable proposal and retry select
   const other = p.encodeEncryptedEnvelope({
     version: 1, logId: p.hexToBytes(f.applicationId), opId: p.hexToBytes(f.state.proposalId),
     author: p.hexToBytes(f.root.publicKey), epoch: 1,
-    nonce: Uint8Array.of(9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9), ciphertext: Uint8Array.of(7, 8),
+    nonce: new Uint8Array(24).fill(9), ciphertext: Uint8Array.of(7, 8),
   });
   f.session.exportFacts = async () => ({ publicOps: [], encryptedEnvelopes: [other, f.rawEnvelope], casNodes: [], retentions: [], checkpoints: [] });
   const measured = await sessionMeasurement(f.session, f.loaded, p, { operationId: f.state.operationId, author: f.root.publicKey, expectedProofHash: before.operation.proofHash });
@@ -346,19 +346,17 @@ test('multiple encrypted envelopes preserve one stable proposal and retry select
   assert.equal(measured.operation.state.proposalId, before.operation.state.proposalId);
 });
 
-test('peer retention verifies its signature and actual author/envelope subject, independently of materialization/finality', async t => {
+test('peer retention verifies its signature and batched operation IDs independently of finality', async t => {
   const f = await fixture(t), options = { operationId: f.state.operationId, author: f.root.publicKey };
   const payload = {
-    applicationId: f.state.applicationId, proposalId: f.state.proposalId, author: f.root.publicKey,
-    envelopeDigest: p.bytesToHex(p.encryptedEnvelopeDigest(f.rawEnvelope)), peer: f.browserSigner.publicKey, storageId: 'independent-peer-store',
+    applicationId: f.state.applicationId, items: [f.state.proposalId, 'de'.repeat(32)],
+    peer: f.browserSigner.publicKey, storageId: 'independent-peer-store',
   };
   f.state.retained = [await p.signRecord('operation-retention', payload, f.browserSigner)];
   const measured = await sessionMeasurement(f.session, f.loaded, p, options);
   assert.equal(measured.operation.state.retained.length, 1); assert.equal(measured.operation.state.finalized, false);
-  f.state.retained = [await p.signRecord('operation-retention', { ...payload, envelopeDigest: '00'.repeat(32) }, f.browserSigner)];
-  await assert.rejects(sessionMeasurement(f.session, f.loaded, p, options), /retention-signed-envelope-subject/);
-  f.state.retained = [await p.signRecord('operation-retention', { ...payload, author: f.browserSigner.publicKey }, f.browserSigner)];
-  await assert.rejects(sessionMeasurement(f.session, f.loaded, p, options), /retention-author/);
+  f.state.retained = [await p.signRecord('operation-retention', { ...payload, items: ['00'.repeat(32)] }, f.browserSigner)];
+  await assert.rejects(sessionMeasurement(f.session, f.loaded, p, options), /retention-operation/);
   f.state.retained = [await p.signRecord('operation-retention', payload, f.browserSigner)]; f.state.retained[0].signature = '00'.repeat(64);
   await assert.rejects(sessionMeasurement(f.session, f.loaded, p, options));
 });

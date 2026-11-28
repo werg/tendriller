@@ -76,7 +76,6 @@ async function publisher(h: Handle) {
       writer: true,
       administrator: true,
       publisher: true,
-      finalizer: true,
     },
     privateLog: true,
     hostPublicKey: appMeta.hostAttestationKey,

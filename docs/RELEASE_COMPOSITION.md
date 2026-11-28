@@ -34,7 +34,7 @@ substitute a registry package or rebuild a moving companion branch.
 | SDK, runtime, engine and tools | Archive SHA-256 and size, core source commit/tree, clean provenance, contract and runtime ID |
 | First-app source | Allowlisted starter archive SHA-256 and size, checked byte-for-byte against this core checkpoint |
 | Chronolog session | Public archive SHA-256 and size, full source commit/tree, clean events profile |
-| Chronolog authority | Portable authority/publication/finality package (`chronolog-authority-package/v1`, profile `chronolog-crdt-v1`) with full source commit/tree and clean provenance, also embedded and verified inside the hashed engine archive |
+| Chronolog authority | Portable authority/publication/admission package (`chronolog-authority-package/v2`, profile `chronolog-crdt-v2`) with full source commit/tree and clean provenance, also embedded and verified inside the hashed engine archive |
 
 The versioned `tendriller-first-app-VERSION.tgz` contains that starter,
 `composition.json` and local SDK, tools, authority and session packages. `manifest.json` binds

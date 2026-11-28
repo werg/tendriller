@@ -1,8 +1,11 @@
 import type {
   ApplicationSession, ApplicationDevice, SigningIdentity, ApplicationOwnerExtensions,
-  LogGenesis, SessionCasNode, AdmissionScheduleEntry, LogTopicSeed, SealsTopicState, KeysPolicy,
+  LogGenesis, SessionCasNode, CreateLogGenesisOptions,
 } from '@chronolog/peer-session';
-import type { AuthorityClient } from '../contract/authority.mjs';
+/** Signed `$admission` history evidence (structurally the Chronolog authority record). */
+export interface AdmissionEvidence { readonly kind: string; readonly payload: unknown; readonly data: unknown }
+import type { AuthorityClient, HostApplication } from '../contract/authority.mjs';
+import type { PeersClient } from '../contract/peers.mjs';
 
 export type BytesStore = ApplicationDevice['store'];
 export interface DeviceWrapKey { readonly publicKey: string; readonly privateKey: CryptoKey }
@@ -22,44 +25,39 @@ export type PageAuthorityConfig =
   | { readonly mode: 'multisig'; readonly signers?: readonly string[]; readonly threshold?: number }
   | { readonly mode: 'open'; readonly openRead?: boolean; readonly openWrite?: boolean };
 
-export declare function createPageGenesis(options: {
+type PageGenesisOptions = Pick<CreateLogGenesisOptions,
+  'imports' | 'privateImports' | 'packages' | 'bundle' | 'enableMounts' | 'builders' | 'topics' |
+  'privateLog' | 'admissionSchedule' | 'seals' | 'keysPolicy' | 'frozenReducers' | 'salt'> & {
   readonly identity: SigningIdentity;
-  readonly wrapKey: string;
   readonly pqWrapKey?: string;
+  readonly subject?: 'device' | 'agent';
+  readonly ownerGrant?: OwnerGrant | 'reader' | 'writer' | 'admin';
+  readonly authority?: PageAuthorityConfig;
+};
+
+export declare function createPageGenesis(options: PageGenesisOptions & {
+  readonly wrapKey: string;
   readonly hostKey?: string;
   readonly accounts?: readonly string[];
   readonly mode?: 'attested' | 'strict';
-  readonly ownerGrant?: OwnerGrant | 'reader' | 'writer' | 'admin';
-  readonly authority?: PageAuthorityConfig;
   readonly admission?: null;
-  readonly privateLog?: boolean;
-  readonly imports?: Readonly<Record<string, string>>;
-  readonly topics?: Readonly<Record<string, LogTopicSeed>>;
-  readonly admissionSchedule?: readonly AdmissionScheduleEntry[];
-  readonly seals?: Partial<SealsTopicState>;
-  readonly keysPolicy?: KeysPolicy;
-  readonly frozenReducers?: boolean;
-  readonly salt?: Uint8Array;
 }): Promise<CreatedPageGenesis>;
 
-export declare function openPageGenesis(options: {
+export declare function openPageGenesis(options: PageGenesisOptions & {
   readonly store?: BytesStore;
-  readonly identity: SigningIdentity;
   readonly wrapKey: DeviceWrapKey;
-  readonly pqWrapKey?: string;
   readonly peers: AuthorityClient;
-  readonly applicationId?: string;
+  readonly applicationId: string;
   readonly create?: boolean;
-  readonly ownerGrant?: OwnerGrant | 'reader' | 'writer' | 'admin';
-  readonly authority?: PageAuthorityConfig;
-  readonly imports?: Readonly<Record<string, string>>;
-  readonly topics?: Readonly<Record<string, LogTopicSeed>>;
-  readonly privateLog?: boolean;
-  readonly admissionSchedule?: readonly AdmissionScheduleEntry[];
-  readonly seals?: Partial<SealsTopicState>;
-  readonly keysPolicy?: KeysPolicy;
   readonly signal?: AbortSignal;
-}): Promise<CreatedPageGenesis & { readonly publicOps: readonly Uint8Array[]; readonly checkpoints?: readonly unknown[]; readonly controlRevision?: string; readonly created: boolean }>;
+}): Promise<CreatedPageGenesis & {
+  readonly publicOps: readonly Uint8Array[];
+  readonly checkpoints?: readonly AdmissionEvidence[];
+  readonly controlRevision?: string;
+  readonly created: boolean;
+  readonly fromCache?: boolean;
+  readonly seededVersion?: HostApplication['seededVersion'];
+}>;
 
 export type AdmissionPhase = 'admitted' | 'waiting-admission' | 'waiting-approval' | 'waiting-keys' | 'removed' | 'closed';
 export interface AdmissionMember {
@@ -69,8 +67,8 @@ export interface AdmissionMember {
   readonly writer: boolean;
   readonly administrator: boolean;
   readonly publisher: boolean;
-  readonly finalizer: boolean;
   readonly wrapKey?: string;
+  readonly pqWrapKey?: string;
 }
 export interface AdmissionPending {
   readonly publicKey: string;
@@ -127,7 +125,8 @@ export interface PageAdmission {
   close(): void;
 }
 export declare function createAdmission(session: ApplicationSession, options: {
-  readonly peers: AuthorityClient;
+  /** Host transport; public control facts sync over its `syncEndpoint` (sync-v3). */
+  readonly peers: AuthorityClient & Pick<PeersClient, 'syncEndpoint'>;
   readonly wrapKey?: DeviceWrapKey;
   readonly store?: BytesStore;
   readonly subject?: 'device' | 'agent';
@@ -138,5 +137,7 @@ export declare function createAdmission(session: ApplicationSession, options: {
   readonly pushedWaitingIntervalMs?: number;
   readonly onEvent?: (notice: AdmissionNotice) => void;
   readonly onEpochRotated?: (info: { epoch: number; reason: string; publicKey: string }) => void | Promise<void>;
+  /** Host control revision already read (e.g. by the genesis bootstrap); skips an initial redundant sync. */
+  readonly initialControlRevision?: string | null;
 }): PageAdmission;
 export declare function composeOwnerExtensions(...extensions: readonly ApplicationOwnerExtensions[]): ApplicationOwnerExtensions;

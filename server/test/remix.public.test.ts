@@ -45,7 +45,7 @@ describe('One-click Remix / Fork isolation', () => {
       mcpRows: t.db.all('SELECT k FROM mcp_store').length,
       links: t.db.all('SELECT id FROM links').length,
       grants: t.db.all('SELECT agent_id FROM agent_grants').length,
-      publicOps: t.db.all('SELECT op_id FROM v2_public_ops').length,
+      publicOps: t.db.all('SELECT op_id FROM control_ops').length,
       cfgFile: t.db.one<{ hash: string }>('SELECT hash FROM version_files WHERE version = 1 AND path = ?', 'configuration.json'),
     }));
     expect(leakCheck.mcpRows).toBe(0);
@@ -62,7 +62,7 @@ describe('One-click Remix / Fork isolation', () => {
     expect(parsedCfg.page_url).toBe(remixed.page_url);
 
     // Enabling open_readers allows another signed-in user to remix the public page cleanly
-    await inDO(h.id, t => { t.db.set('v2_open_readers', true); });
+    await inDO(h.id, t => { t.db.set('open_readers', true); });
     await env.ACCOUNTS.prepare('INSERT OR IGNORE INTO accounts (id, email, created_at) VALUES (?, ?, ?)').bind('acct_stranger_123', 'stranger@example.com', Date.now()).run();
     const publicRemix = await remixExistingPage(env, 'acct_stranger_123', h.id);
     expect(publicRemix.id).not.toBe(h.id);

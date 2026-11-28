@@ -75,7 +75,7 @@ export async function sessionMeasurement(session, config, sdk, { operationId, au
   same(session.applicationId, config.applicationId, 'session-application');
   const deviceId = need(session.identity?.publicKey, 'session-public-key');
   same(deviceId, config.native.deviceId, 'session-native-device');
-  const perms = typeof session.permissions === 'function' ? session.permissions() : null;
+  const perms = typeof session.admission?.roster === 'function' ? session.admission.roster() : null;
   const authority = await verifiedAuthority(await sessionGenesisBytes(session), need(config.descriptor, 'pinned-data-descriptor'), sdk, perms);
   const query = need(config.query, 'query-config');
   const snapshot = await session.query(need(query.name, 'query-name'), query.input ?? null);
@@ -120,10 +120,7 @@ export async function sessionMeasurement(session, config, sdk, { operationId, au
     for (const evidence of state.retained) {
       await sdk.verifyRecord('operation-retention', evidence, evidence.payload.peer);
       same(evidence.payload.applicationId, config.applicationId, 'retention-application');
-      same(evidence.payload.opId ?? evidence.payload.proposalId, stateOpId, 'retention-proposal');
-      same(evidence.payload.author, state.author, 'retention-author');
-      const subject = need(parsed.find(item => item.digest === evidence.payload.envelopeDigest), 'retention-signed-envelope-subject');
-      await verifySignedOperation(subject.bytes, authority, sdk);
+      same(Array.isArray(evidence.payload.items) && evidence.payload.items.includes(stateOpId), true, 'retention-operation');
       if (evidence.payload.peer === deviceId || typeof evidence.payload.storageId !== 'string' || !evidence.payload.storageId || evidence.payload.storageId.length > 128) {
         throw new MeasurementError('retention-independent-peer', 'failed');
       }

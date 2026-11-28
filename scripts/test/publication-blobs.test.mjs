@@ -36,6 +36,10 @@ function createMockBlobSession() {
         const key = typeof target === 'string' ? target : (target?.hash ?? target?.id);
         if (key) pinned.add(key);
       },
+      async unpin(target) {
+        const key = typeof target === 'string' ? target : (target?.hash ?? target?.id);
+        pinned.delete(key);
+      },
       async pruneCache() { return { evictedCount: 0, evictedBytes: 0 }; },
     },
   };
@@ -137,7 +141,45 @@ test('recoverPublicationAsset rejects tampered peer bytes and reports missing bl
   pinner.close();
 });
 
-test('recoverPublication works end-to-end across real Chronolog v2 peers over unified lazy content pipe', async () => {
+test('content pinner rescans only changed topics, unpins dropped references and stays within its byte budget', async () => {
+  const session = createMockBlobSession();
+  const items = [];
+  for (const label of ['a', 'b', 'c']) {
+    const bytes = new TextEncoder().encode(`photo-${label}`.padEnd(100, '.'));
+    await session.content.put(bytes);
+    items.push({ profile: 'authored-content-v1', id: sha256Hex(bytes), bytes: bytes.byteLength });
+  }
+  const state = { gallery: { items: [items[0], items[1]] }, notes: { items: [] } };
+  const reads = [];
+  let onChange;
+  session.onChange = listener => { onChange = listener; return () => {}; };
+  session.topic = name => {
+    if (name === '$reducers') return { topics: { gallery: {}, notes: {} } };
+    reads.push(name);
+    return state[name] ?? null;
+  };
+  const pinner = attachAgentContentPinner(session, { maxBytes: 250 });
+  await pinner.scanNow();
+  assert.deepEqual([...session.pinned].sort(), [items[0].id, items[1].id].sort());
+
+  // Only the changed topic is re-read; a reference removed from state is unpinned.
+  reads.length = 0;
+  state.gallery = { items: [items[1]] };
+  onChange({ kind: 'materialized', changedTopics: ['gallery'] });
+  await pinner.scanNow();
+  assert.deepEqual(reads, ['gallery']);
+  assert.equal(session.pinned.has(items[0].id), false);
+
+  // Exceeding the byte budget releases the oldest pin instead of growing without bound.
+  state.notes = { items: [items[0], items[2]] };
+  onChange({ kind: 'materialized', changedTopics: ['notes'] });
+  await pinner.scanNow();
+  assert.ok(session.pinned.size <= 2, 'at most 250 bytes of 100-byte items stay pinned');
+  assert.equal(session.pinned.has(items[1].id), false, 'the oldest pin is released first');
+  pinner.close();
+});
+
+test('recoverPublication works end-to-end across real Chronolog peers over unified lazy content pipe', async () => {
   const {
     createApplicationSession,
     createLogGenesis,

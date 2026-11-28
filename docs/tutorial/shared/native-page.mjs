@@ -1,5 +1,5 @@
 // One optional page inside the workspace's single agent program.
-// Portable QuickJS-NG + sqlite-cas.wasm, and atomic `$permissions` + `$keys` admission.
+// Portable QuickJS-NG + sqlite-cas.wasm, and atomic `$admission` + `$keys` admission.
 import { bytesToHex, createApplicationSession, describeApplication, encodeSignedOperation, genesisLogId, hexToBytes, verifySignedOperation } from '@chronolog/peer-session';
 import { createApplicationOwner } from '@chronolog/peer-session/worker';
 import { authorityRecord, authorityRecordBytes } from '@tendriller/core/authority';
@@ -80,6 +80,7 @@ export async function openNativePage(context, { definition, imports, topics, ass
       store: device.store,
       identity: device.identity,
       wrapKey: context.wrapKey,
+      ...(device.pqWrapKey?.publicKey ? { pqWrapKey: device.pqWrapKey.publicKey } : {}),
       peers: context.host.peers,
       applicationId: context.page.applicationId,
       imports,
@@ -88,8 +89,9 @@ export async function openNativePage(context, { definition, imports, topics, ass
       signal: context.signal,
     });
     const epochKeys = opened.epoch0Key ? new Map([[0, opened.epoch0Key]]) : undefined;
-    const mirrorUrl = context.page?.page_url
-      ? new URL('_tendril', context.page.page_url).href.replace(/\/+$/u, '')
+    const pageUrl = context.page?.pageUrl ?? context.page?.page_url ?? null;
+    const mirrorUrl = pageUrl
+      ? new URL('_tendril', pageUrl).href.replace(/\/+$/u, '')
       : null;
     session = await createApplicationSession({
       device,
@@ -100,18 +102,20 @@ export async function openNativePage(context, { definition, imports, topics, ass
       ...(epochKeys ? { epochKeys } : {}),
       definition,
     });
-    if (opened.publicOps.length > 0) {
+    if (opened.publicOps.length > 0 || (opened.checkpoints?.length ?? 0) > 0) {
       await session.mergeFacts({
         publicOps: opened.publicOps,
         encryptedEnvelopes: [],
         casNodes: opened.casNodes,
         retentions: [],
-        evidence: [],
+        evidence: opened.checkpoints ?? [],
       });
     }
     admission = createAdmission(session, {
       peers: context.host.peers,
       wrapKey: context.wrapKey,
+      ...(device.pqWrapKey?.publicKey ? { pqWrapKey: device.pqWrapKey.publicKey } : {}),
+      ...(opened.controlRevision ? { initialControlRevision: opened.controlRevision } : {}),
       store: device.store,
       subject: 'agent',
       ...(onEpochRotated ? { onEpochRotated } : {}),
@@ -119,7 +123,7 @@ export async function openNativePage(context, { definition, imports, topics, ass
     });
     let phase;
     admission.subscribe(state => { if (state.phase !== phase) { phase = state.phase; context.report({ admission: 'phase', phase }); } });
-    participation = participateNativeApplication(session, { peers: context.host.peers, syncControl: false, onNotification: notification => admission.notify(notification) });
+    participation = participateNativeApplication(session, { peers: context.host.peers, onNotification: notification => admission.notify(notification) });
     let optional = {};
     try { if (assistant) optional = await assistant({ context, session }); }
     catch (error) { context.report({ state: 'optional_assistant_unavailable', code: /^[A-Za-z0-9_]{1,96}$/.test(error?.code ?? '') ? error.code : 'assistant_configuration_unavailable', participantRunning: true }); }

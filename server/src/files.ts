@@ -91,16 +91,16 @@ export async function deleteUnreferencedContent(t: Tendril, hash: string, olderT
   });
 }
 
-/** Remove orphaned v2_pub_version/v2_pub_receipt meta entries pointing to a pruned host version. */
+/** Remove orphaned pub_version/pub_receipt meta entries pointing to a pruned host version. */
 function cleanupPrunedVersionMeta(t: Tendril, prunedVersion: number): void {
   const rows = t.db.all<{ k: string; v: string }>(
-    "SELECT k, v FROM meta WHERE k >= 'v2_pub_version:' AND k < 'v2_pub_version;'",
+    "SELECT k, v FROM meta WHERE k >= 'pub_version:' AND k < 'pub_version;'",
   );
   for (const row of rows) {
     if (Number(row.v) === prunedVersion) {
-      const opId = row.k.slice('v2_pub_version:'.length);
+      const opId = row.k.slice('pub_version:'.length);
       t.db.del(row.k);
-      t.db.del(`v2_pub_receipt:${opId}`);
+      t.db.del(`pub_receipt:${opId}`);
     }
   }
 }
@@ -475,15 +475,16 @@ export async function servePageFile(t: Tendril, req: Request, base: string, rest
   const htmlTag = `W/"${(await sha256Hex(`${file.hash}|${JSON.stringify(config)}`)).slice(0, 24)}"`;
   headers.set("ETag", htmlTag);
   const preloadLinks = [`<${pubManifest.runtime.base}tendril.js>; rel=preload; as=script`];
-  let extraPreloads = 0;
+  const wasmPreload = pubManifest.assets.find(a => /\.wasm$/i.test(a.path) && /quickjs/i.test(a.path));
+  if (wasmPreload) {
+    preloadLinks.push(`<${pubManifest.base}${wasmPreload.path}>; rel=preload; as=fetch`);
+  }
+  let cssPreloads = 0;
   for (const asset of pubManifest.assets) {
-    if (extraPreloads >= 2) break;
+    if (cssPreloads >= 2) break;
     if (asset.type.startsWith("text/css")) {
       preloadLinks.push(`<${pubManifest.base}${asset.path}>; rel=preload; as=style`);
-      extraPreloads++;
-    } else if (/\.wasm$/i.test(asset.path) && /quickjs/i.test(asset.path)) {
-      preloadLinks.push(`<${pubManifest.base}${asset.path}>; rel=preload; as=fetch; crossorigin`);
-      extraPreloads++;
+      cssPreloads++;
     }
   }
   headers.set("Link", preloadLinks.join(", "));

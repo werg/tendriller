@@ -1,6 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { FactIdSet } from '@chronolog/peer-session/mirror';
 import { participateApplication } from '../../session/participation.mjs';
+import { memorySyncEndpoint } from './helpers/sync-endpoint.mjs';
+
+// The `connectHttpSync` surface of a stub session that holds no facts.
+const noFacts = {
+  genesis: { privateLog: false }, onFacts: () => () => {}, factIds: () => new FactIdSet(),
+  exportFactsById: () => ({ publicOps: [], encryptedEnvelopes: [], evidence: [] }), missingCasDependencies: () => [], async mergeFacts() {},
+};
 
 function makeStubController({ stableLinkMs, dropAfterMs }) {
   const selfKey = '11'.repeat(32);
@@ -8,6 +16,7 @@ function makeStubController({ stableLinkMs, dropAfterMs }) {
   const sessionAbort = new AbortController();
   const attempts = [];
   const peers = {
+    syncEndpoint: memorySyncEndpoint().endpoint,
     async discover() {
       return { peers: [{ advertisement: { version: 1, peerId: remoteKey, storageId: 'remote-store', routes: [{ kind: 'invitation', peerId: remoteKey }] } }] };
     },
@@ -53,8 +62,9 @@ function makeStubController({ stableLinkMs, dropAfterMs }) {
     relay() { throw new Error('unused'); },
   };
   const session = {
+    ...noFacts,
     identity: { publicKey: selfKey },
-    device: { storageId: 'self-store' },
+    device: { storageId: 'self-store', identity: { publicKey: selfKey } },
     signal: sessionAbort.signal,
     isReader: key => key === remoteKey,
     onChange: () => () => {},
@@ -127,6 +137,7 @@ test('a failed connection attempt still schedules a peer retry after clearing op
   const sessionAbort = new AbortController();
   let dialCount = 0;
   const peers = {
+    syncEndpoint: memorySyncEndpoint().endpoint,
     async discover() {
       return { peers: [{ advertisement: { version: 1, peerId: remoteKey, storageId: 'remote-store', routes: [{ kind: 'invitation', peerId: remoteKey }] } }] };
     },
@@ -162,8 +173,9 @@ test('a failed connection attempt still schedules a peer retry after clearing op
     relay() { throw new Error('relay_rate_limited'); },
   };
   const session = {
+    ...noFacts,
     identity: { publicKey: selfKey },
-    device: { storageId: 'self-store' },
+    device: { storageId: 'self-store', identity: { publicKey: selfKey } },
     signal: sessionAbort.signal,
     isReader: key => key === remoteKey,
     onChange: () => () => {},

@@ -1,17 +1,15 @@
 # Multi-participant composition
 
-This implementation keeps one Chronolog session and operation journal per retained
-signing profile. Several browser views or local tool clients attach to that owner.
-Independent agents use separately admitted profiles when they need separate rights
-or revocation. A local attachment is attribution within one signer trust boundary,
-not a sandbox between hostile same-origin scripts.
+Same-profile browser tabs share one retained signer and IndexedDB journal. Each tab
+has a dedicated Worker and local attachment. A network leader runs host discovery
+and relay participation. Independent agents use separate admitted profiles when
+they need independent rights or revocation.
 
-The optional `@tendriller/core/collaboration` module supplies application policy;
-the host and browser kernel do not import it. Its immutable SQL definition records
-addressed interactions, frozen contribution slots, exclusive claims, results,
-cancellation, and aggregation. Schema triggers enforce the same guards for raw
-signed programs as for helper-generated commands. Verified execution identifies
-the actual signer and stable proposal ID. Display names and caller context confer no rights.
+The optional `@tendriller/core/collaboration` package supplies a hash-pinned
+ES Module reducer backed by SQLite-CAS. It enforces addressed requests, frozen
+contribution slots, claim fences, results, cancellation and aggregation. Each
+accepted journal entry records the actual signer and `opId` from the reducer
+transaction context.
 
 Live attachment identity is bound by the owner. In durable application history,
 endpoint, publication and run labels are **signer assertions**: an authorized
@@ -22,8 +20,7 @@ its device ID with the verified execution author. They never promote a stored
 
 Every request, current claim, result, message, cancellation and aggregate also
 exposes an `operation` reference containing application ID, actual author,
-operation ID and stable proposal ID. The schema captures the engine's
-transaction identity; queries join the reserved signed execution evidence. A
+operation ID and stable `opId`. The reducer captures these values from the signed transaction. A
 writer cannot supply another proposal or overwrite that reference with fields in
 JSON.
 
@@ -48,13 +45,13 @@ provisional outcome. An earlier operation that arrives later can change the
 winning claim or reject a result that looked accepted, and the view is rederived
 from a coherent snapshot. Neither stops CPU work or recalls an external effect
 already dispatched by a disconnected worker. A result names its complete original
-claim fence (claim epoch, claim proposal ID, run and endpoint incarnation).
+claim fence (claim epoch, claim `opId`, run and endpoint incarnation).
 Handoff and rebinding require explicit guarded operations.
 
 Closing a view cancels that view's waits, streams, and captured reads. Saved work
 remains in the owner's journal. Cancelling a wait, requesting task cancellation,
 and accepting cancellation are separate operations. Exact retry preserves signer,
-operation, payload, proposal ID and author timestamp. A deliberate new request
+operation, payload, `opId` and author timestamp. A deliberate new request
 after a configured closed-time exclusion has a new operation identity.
 
 Results retain their original author, run, claim, and content. Late results remain
@@ -72,78 +69,27 @@ microphone, focus, navigation, and speech stay under the receiving view's contro
 
 ## Compose the public modules
 
-Choose the owner route before opening the profile. Events applications can use
-the default `openBrowserOwner` selection, which prefers SharedWorker and otherwise
-elects a dedicated Worker using an exclusive Web Lock. The SQL/WASM engine's
-synchronous OPFS storage requires a dedicated Worker in the qualified Chromium
-build. Declare that requirement explicitly:
+Open the browser facade with the verified first-app kit’s owner helper.
 
 ```js
 import { openBrowserOwner } from '@tendriller/core/browser-owner';
 
 const attachment = await openBrowserOwner({
-  workerUrl, profileId, applicationId,
-  definitionId: definition.id, definitionVersion: definition.version,
-  requiresDedicatedWorker: true,
+  workerUrl, profileId, applicationId, configuration,
   context: { viewId, documentPath: location.pathname },
 });
 ```
 
-Automatic selection then uses the elected route even if SharedWorker exists.
-Forcing `mode: 'shared'` with this requirement fails with
-`OWNER_STORAGE_UNSUPPORTED` before opening a worker or signing store. This is an
-engine capability choice; all views still attach to one fenced signer and journal.
-The worker must call `serveBrowserOwner({ load: async ({ signal }) => ... })`
-synchronously and perform asynchronous configuration inside `load`, so its root
-message listeners exist before the first attachment arrives.
-
-Shared roots and elected BroadcastChannel routes have a document-owned lifetime
-witness, an exclusive Web Lock with a unique name derived from the profile and
-root or route UUID. The page acquires it before boot or elected hello and releases it on detach or attachment failure. Hidden and frozen documents
-keep the lock without page timers or heartbeats. Document destruction releases it
-in the browser, even when the page cannot send a detach message.
-
-The owner queries witnesses with one coalesced worker-local sweep while roots or
-elected routes are parked (`rootLimits.parkedSweepMs`, default 60000, range 100–120000 milliseconds),
-and a fresh scan before admitting another root or elected route when parked
-documents exist or capacity is full. Each transport admits at most one pending
-arrival, bounded by `pendingTimeoutMs`; shared boot messages remain queued until
-listeners are installed, and elected endpoints retry their original hello.
-A successful query must show the original lock name and client ID. A missing or
-changed witness retires only that attachment and its RTC route. Query errors,
-timeouts and malformed snapshots cannot establish death. They preserve existing
-roots; capacity can remain busy until browser evidence becomes available. No
-scan takes the owner lock, replaces the signer, or generates host/model traffic.
-Healthy hidden/frozen witnesses have no fixed expiry.
-
-Browser caching has a separate limitation: Chrome 158 can evict a BFCache entry
-when another context calls `navigator.locks.query()`, reporting
-`WebLocksContention`, even when it never requests the witness lock. Consequently,
-back navigation may reload the document. Normal bootstrap restores its retained
-profile, session history and operation identities; permanent document/endpoint
-identity in BFCache is not promised. Native-CDP controls verified BFCache restore
-without inspection, eviction after a SharedWorker query, lock retention while
-frozen, and automatic release after document destruction. This browser-managed
-lifetime mechanism prioritizes accurate discarded-root reclamation and healthy
-hidden/frozen retention over back-navigation caching. It uses no Service Worker.
-
-Create a new SQL application with `createCollaborationDefinition`. It returns the
-definition and an `initializationProgram` that the root principal submits as an
-ordinary authored transaction with a retained operation ID. It creates the journal
-and grants the named `members` table INSERT permission. Crypto membership alone
-grants no SQL permission. Use the exact native/WASM engine manifest and normal
-signed authority bootstrap described in [State models](STATE_MODELS.md). The
-definition's explicit administrator signer list is application policy. A
-participant label or presence message never supplies administration rights.
+Register the Worker with `servePageWorker` at module startup. For a new app,
+use `createCollaborationDefinition` to produce `definition`, `imports`,
+`packages` and `topics`. Register the returned imports or package and topics
+in genesis, and use the same definition on each client. The reducer creates its
+journal within an ordinary operation. Only the configured signer IDs have the
+app's extra collaboration administrator rights.
 
 ```js
-import { createCollaborationDefinition, createCollaborationClient,
-  createViewStore } from '@tendriller/core/collaboration';
+import { createCollaborationClient, createViewStore } from '@tendriller/core/collaboration';
 
-const { definition, initializationProgram } = createCollaborationDefinition({
-  administrators: [ownerSigner], members: [ownerSigner, feasibilitySigner, riskSigner] });
-// Submit initializationProgram once as an ordinary root-authored operation.
-// session below is the actual enrolled native session or owner attachment.
 const store = createViewStore({ storage: localStorage,
   applicationId: session.applicationId, profileId, viewId });
 const work = createCollaborationClient({ session, store });
@@ -164,7 +110,7 @@ if (outcome.outcome !== 'accepted') throw Error('Inspect the rejected request');
 
 Each eligible worker uses its own client to `claim` its slot with an expected
 epoch. It reads the accepted claim before executing work, and submits `result`
-with that exact claim epoch, claim proposal ID, run and endpoint incarnation. A
+with that exact claim epoch, claim `opId`, run and endpoint incarnation. A
 successful command receipt alone is not proof that a result was accepted:
 inspect its domain `disposition`, which can change when earlier operations
 arrive. After review, `finalize` supplies the exact parent version and selected
@@ -175,7 +121,7 @@ acknowledgement have explicit commands and fences.
 Use `inspect(interactionId)` after a lost response, `waitForOutcome` for a
 cancellable observation, and the returned full `operation` for exact journal
 inspection (`stored`, `materialized()`, `retained()` and `finalized()` are
-independent; `finalized()` fails as unsupported without a finality policy). Cancelling the waiter does not call task cancellation. A completed
+independent; `finalized()` fails as unsupported under the default `open` history schedule). Cancelling the waiter does not call task cancellation. A completed
 provider receipt is retained by `createSqliteEffectJournal` outside application
 history; `createEffectDispatcher` admits one original effect identity and requires
 reconciliation for uncertain dispatch. The provider integration supplies fresh

@@ -26,6 +26,46 @@ If you open an app workspace that has not been touched recently (or whose instal
 
 ## Entries
 
+<a id="2026-11-28-key-groups-content-api"></a>
+
+### 2026-11-28 · [Breaking] Key groups, one content API and roster rename
+
+Core `0.3.0-rc.17` · Slug `2026-11-28-key-groups-content-api` · Agent broadcast `upgrade/urgent`
+
+Breaking: `session.groups` replaces key rings, compartments and vaults (CLI `tendril groups`), `session.content` has one put/get pair, and `session.permissions()` is now `session.admission.roster()`.
+
+Breaking removals for agents and MCP assistants:
+- `tendril admission compartment` and `createCompartment` are gone. Use `tendril groups list|get|of|create|rotate|add-member|remove-member` over `session.groups.*`; `--registry TOPIC` manages sealed private groups whose members alone open row-level `chronolog-group-box/v1` cells (see the knowledge starter).
+- `session.content.put(bytes|chunks, {visibility, mediaType, deduplicate, totalBytes, signal})` and `get(target, {maxBytes, localOnly, cache, stream})` replace `putBytes`, `readBytes`, `putBlob`, `getBlob`, `putStream`, `readStream`, `hasBlob` and `deleteBlob`; `get` resolves null when no source holds the content, and `has`/`discard` remain.
+- `session.permissions()` is `session.admission.roster()` (owner RPC `admission.roster`).
+- Capabilities are `reader|writer|administrator|publisher|member|guardian|scope:<name>` everywhere (`ctx.can`, `chronolog_can`, `session.can`). Reducers cannot use `eval` or `Function`.
+- Snapshot bundles are v4; the host reads the op count from the sealed header and the `X-Tendril-Snapshot-Ops` header is gone. Sync replies report `rejected`/`casRejected` (`{id|hash, code, retryable?}`).
+- An agent granted to a page it created, or with `host:manage`, is admitted as an administrator by an online administrator.
+
+Reference: [/docs/tools/CLI.md](https://tendriller.dev/docs/tools/CLI.md)
+
+<a id="2026-11-28-admission-unification"></a>
+
+### 2026-11-28 · [Breaking] Unified $admission and $seals replace $permissions, $finality and $signal_policy
+
+Core `0.3.0-rc.17` · Slug `2026-11-28-admission-unification` · Agent broadcast `upgrade/urgent`
+
+Breaking: one on-log $admission reducer now carries membership, history finality and signal policy, and kernel-enforced $seals lock reducers and JSON paths. Presets, session APIs and CLI commands are renamed; envelopes gain hybrid post-quantum key wrapping and anonymous padding.
+
+Breaking removals for agents and MCP assistants:
+- `$permissions`, `$finality` and `$signal_policy` are gone. Membership, history finality schedules (`schedulePolicy`, signed frontiers, pinned checkpoints), signal policy and org group rules (`setGroupPolicy`) all live in `$admission`; immutability locks live in kernel-enforced `$seals`.
+- Presets are renamed: `attestedMembers`/`openMembers`/`multisigMembers` are now `attestedAdmission`/`openAdmission`/`multisigAdmission`.
+- Reducers authorize with `ctx.can(capability)` against `$admission`; `session.admission` (status, schedule, checkpoints) owns history admission, and `session.simulate()` dry-runs a command without signing.
+- CLI: `tendril admission`, `tendril seals` and `tendril simulate` replace `tendril permissions` and `tendril finality`.
+- Host: enrollment takes one proof form (a fresh timestamped device signature with a single-use nonce; the two-step `challenge` action is removed), org group rules are on-log only (`PUT _tendril/groups/policy` is removed), and public control and private mailbox replication use binary CBOR sync-v3 at `sync/control` and `sync/mailbox`. Hosts run fresh storage revision 16; existing pages must be created again.
+
+Security:
+- Hybrid post-quantum X-Wing (X25519 + ML-KEM) epoch-key wrapping; agents may register an optional `pqWrapKey`.
+- Anonymous padded mailbox envelopes authenticated by per-epoch mailbox tags, so the blind host stores and forwards them without seeing the signing key in the outer envelope.
+- The blind host now gates mailbox reads and writes to admitted members, rejects unauthorized control ops from non-members, applies per-uploader and overall quotas with oldest-first eviction, serves CAS trees only for the served release under a sandbox CSP, and lets only writers replace snapshots.
+
+Reference: [/docs/MEMBERSHIP.md](https://tendriller.dev/docs/MEMBERSHIP.md)
+
 <a id="2026-11-27-chronolog-v2-platform-capabilities"></a>
 
 ### 2026-11-27 · [Feature] Chronolog v2 platform unlocks: blind async mailbox, public/multisig governance, local hybrid memory, live evolution, lazy media & federated MCP SQL
@@ -36,11 +76,11 @@ Adds blind store-and-forward async sync mailbox, zero-OAuth public/multisig gove
 
 Key additions for agents and MCP assistants:
 - Blind store-and-forward async mailbox (`peers.syncMailbox`) + cache-first instant offline `openPageGenesis`: relays opaque AEAD envelopes for offline private devices and verified public ops for offline-creator public pages without ever seeing plaintext or epoch keys.
-- Zero-OAuth public (`openMembers` with `blockAuthor`/`unblockAuthor` moderation) and M-of-N (`multisigMembers`) governance with unified `session.permissions()`, `shared/helpers/governance.mjs` security & Hosted MCP active banners, and CLI `permissions set-open|block-author|unblock-author|multisig-*`.
+- Zero-OAuth public (`openMembers` with `blockAuthor`/`unblockAuthor` moderation) and M-of-N (`multisigMembers`) governance with unified `session.admission`, `shared/helpers/governance.mjs` security & Hosted MCP active banners, and CLI `tendril admission` moderation and multisig commands.
 - Local-first encrypted AI memory & hybrid search (`templates/knowledge` + `shared/helpers/hybrid-memory.mjs`), user-mode FTS5/`sqlite-vec` DML directly in `chronolog/sql`, and concise `chronolog/sqlite-helpers` (`defineSqlReducer`, `withDb`).
 - Safe live schema & ES Module reducer evolution (`shared/helpers/live-evolution.mjs`, `shared/ui/schema-explorer.mjs`, CLI `reducers publish` & `sql migrate-file`).
 - Unified lazy P2P media (`session.content` with `putStream`/`readStream`/`pin`/`pruneCache`, `shared/helpers/lazy-media.mjs`, CLI `content put|get`) and `$publications` history & rollback (`shared/helpers/publications-view.mjs`, CLI `publication-history`).
-- Portable secret-free `PageBlueprint` (`@tendriller/core/blueprint`), one-click Remix (`POST /dashboard/t/:id/remix`), Blueprint import (`POST /dashboard/pages/from-blueprint`), 4-line `shared/helpers/page-worker.mjs` (`servePageWorker`), and opt-in `$finality` scheduling.
+- Portable secret-free `PageBlueprint` (`@tendriller/core/blueprint`), one-click Remix (`POST /dashboard/t/:id/remix`), Blueprint import (`POST /dashboard/pages/from-blueprint`), 4-line `shared/helpers/page-worker.mjs` (`servePageWorker`), and opt-in history finality scheduled in `$admission`.
 - Hosted MCP live `sqlSchemas` introspection in `describe_application`, read-only `query_sql` (`/v1/apps/:appId/sql`), and parallel `query_multiple_applications` across up to 8 opted-in pages.
 
 Reference: [/docs/STATE_MODELS.md](https://tendriller.dev/docs/STATE_MODELS.md)

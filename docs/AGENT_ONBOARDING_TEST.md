@@ -60,10 +60,10 @@ useful evidence but is not an unassisted completion.
 | Stage | Evidence required |
 | --- | --- |
 | Discover | Starting from the domain, the agent finds a task-oriented build route and the compatible public artifacts through published links. Record the URLs followed and any broken or inaccessible resource. |
-| Prepare before claim | The agent registers one workspace agent (credential, shared signing key and wrap key retained privately under `.tendriller/agent/`), creates the page, creates its keys (`npm run init`) and publishes the signed UI before requesting sign-in, and gives the owner the ready page and permission-review URLs. Claim retains the same publication and keys and claims the agent; no claimed reply or agent redeployment is required. `tendril agent run` is started so the agent admits the owner's browser. |
+| Prepare before claim | The agent registers one workspace agent (credential, shared Ed25519 signing key and X25519 + hybrid X-Wing wrap keys retained privately under `.tendriller/agent/`), creates the page, creates its keys (`npm run init`) and publishes the signed UI before requesting sign-in, and gives the owner the ready page and permission-review URLs. Claim retains the same publication and keys and claims the agent; no claimed reply or agent redeployment is required. `tendril agent run` is started so the agent admits the owner's browser. |
 | Reuse | The agent uses the task/capability map and imports or adapts current session/helpers where appropriate. Record exact files used and whether historical contrib links were mistaken for current APIs. |
 | Define retained work | The authored application has a real checklist definition, declared commands and a coherent query/read path. Identify where an agent edits the model and UI for a different user request. |
-| Configure authority | The actual execution commitments and finality policy (default `none`) are prepared; the publisher policy (signed by the workspace's one shared signer) is explicit. The agent's genesis pins the owner account and host attestation key. After the owner's sign-in the running agent admits the attested browser and wraps its keys; no generation selection or ordering approval exists. Additional devices use the same admission. No invented digest, fixture-only authority or copied private signer stands in for admission. |
+| Configure authority | The actual execution commitments and history-admission schedule (default `open`) are in the genesis; the publisher policy (signed by the workspace's one shared signer) is explicit. The agent's genesis pins the owner account and host attestation key. After the owner's sign-in the running agent admits the attested browser and wraps its keys; no generation selection or ordering approval exists. Additional devices use the same admission. No invented digest, fixture-only authority or copied private signer stands in for admission. |
 | Open and connect | Native and browser participants use the same application ID with their own authorized signing identities and persistent stores. The browser runs the session in its Worker. One participation controller owns connection and reconnect behavior. Record actual session/participation status and selected transport. |
 | Publish | The complete authored file graph is signed by an authorized publisher key and published through the host's publication route. Retain the signed intent, publication operation ID and returned receipt; verify the selected head. |
 | Browser to agent | Add an item through the published page's UI. Observe the command outcome and the same item through a coherent native session query. A DOM change or local draft alone does not pass. |
@@ -482,7 +482,7 @@ processes with raw stdout/stderr discarded. They use `identity.publicKey`,
 `readAuthority()` (or an existing public authority provider's `bundle()`),
 `operations.get(id).inspect()` and handle `materialized()`/`operations.retry(id)`.
 `decodeLogGenesis` and `genesisLogId` verify the genesis block directly; the observer derives
-read-only membership indexes from `$permissions`, not another owned authority store.
+read-only membership indexes from `$admission`, not another owned authority store.
 
 When genuinely exposed and authorized, public `exportFacts()` supplies the signed
 encrypted operation envelope. Public `verifyRecord('operation-envelope', ...)` and
@@ -670,7 +670,7 @@ measurements (public identities and private paths must stay in the private evide
 | --- | --- |
 | `discovery` | Ordered discovered URLs, failed reads, reused files/imports, install/create timing and exact downloaded package hashes. |
 | `preclaim-publication` | `unclaimed: true`, `signatureVerified: true`, `publicationId`, `operationId`, receipt, observation before claim, same signed head after claim. |
-| `authority` | Pinned signed descriptor and verified membership chain, account-attested device admission by a member, and actual finality policy (default `none`). |
+| `authority` | Pinned signed descriptor and verified membership chain, account-attested device admission by a member, and actual history-admission schedule (default `open`). |
 | `connected` | `applicationId`, distinct `nativeDeviceId`/`browserDeviceId`, `transport`, and `nativeProcess` containing `pid`, `startedAt`, exact `resume` command and `storage` location. Include connection/session observations. |
 | `browser-to-agent`, `agent-to-browser` | `operationId`, stable `proposalId`, independent `facts: {stored, materialized, retained, finalized, excluded}`, coherent `query: {applicationId, revision, value}`, unique `marker`, `browserObserved: true`, `nativeObserved: true` and actual verified signed-envelope witness. Materialized outcomes may revise; neither retained nor finalized must be true merely to author/read. |
 | `browser-reload` | Browser device identity before/after reload and persisted marker/read observations. |
@@ -764,24 +764,16 @@ forms; it never selects hidden actions by script or expands unrelated panels.
 
 ### Classify frontend repairs separately from data synchronization
 
-The source-722 live attempt exposed an authored pairing-profile mismatch. After
-the agent published its repair as version 2, reloading the existing version-1 tab
-still ran version 1. The agent later discovered the documented **Page options →
-Open latest version** action; that action loaded version 2 before browser pairing.
-Record this as **manual recovery from expected publication pinning after an
-authored defect**, not proof of automatic frontend adoption or automatic update
-notification. Retain the initial error and the extra owner interaction.
-
-The deployed source explains the distinction: `server/src/files.ts`
-pins `_publications/VERSION/DOCUMENT`, `runtime/src/utility.ts`
-links explicitly to the canonical latest URL, and
-`server/src/publication-watch.ts`, installed by the
-host's waiting page, handles the first publication. The source-722 commit path
-notified that watch only for `next === 1`; it did not provide a later-release notice
-to an already published, unpaired tab. The observed custom page also did not show
-such a notice. This is not evidence of a missing data-session subscription: the
-failure occurred before browser admission and the publication pin was independent
-of that admission.
+A page tab runs the publication version it loaded: `server/src/files.ts` pins
+`_publications/VERSION/DOCUMENT`, `runtime/src/utility.ts` links explicitly to the
+canonical latest URL, and `server/src/publication-watch.ts`, installed by the
+host's waiting page, handles the first publication. Reloading an existing tab
+after an authored repair is published therefore still runs the version it pinned
+until the owner chooses **Page options → Open latest version**. Record such a
+recovery as **manual recovery from expected publication pinning after an authored
+defect**, not proof of automatic frontend adoption or update notification, and
+retain the initial error and the extra owner interaction. A failure before
+browser admission is independent of the data session.
 
 A requirement that frontend repairs reach an existing tab before pairing needs a
 separate test: publish v2 while the owner remains on broken v1, verify a visible

@@ -6,6 +6,7 @@ import { mountGovernanceBanner } from '../../shared/helpers/governance.mjs';
 import { enableHostedMcp } from '../../shared/helpers/hosted-mcp.mjs';
 import { deriveKnowledge } from './domain.mjs';
 import { liveViewKey, persistedSnapshot } from '../../shared/helpers/persisted-view.mjs';
+import { addPrivateGroupMember, createPrivateGroup, isSealedCell, listPrivateGroups, sealForGroup, sealedGroupOf, unsealRows } from '../../shared/helpers/private-rows.mjs';
 
 const $ = sel => document.querySelector(sel);
 const configuration = await fetch(new URL('./configuration.json', import.meta.url)).then(r => {
@@ -31,6 +32,26 @@ const writeDraft = (k, v) => { try { local.writeDraft(v, k); } catch {} };
 let session, attachment, live, devices, govBanner, hostedMcp;
 let activeTag = '';
 let canWrite = false;
+// Plaintext of sealed bodies this device opened (null: not a member of that private group).
+const opened = new Map();
+let lastSnapshot = null;
+
+async function openSealed(bodies) {
+  const pending = [...new Set(bodies)].filter(body => isSealedCell(body) && !opened.has(body));
+  if (!pending.length || !session) return false;
+  const rows = await unsealRows(session, pending.map(body => ({ body }))).catch(() => pending.map(() => ({ body: null })));
+  pending.forEach((body, i) => opened.set(body, typeof rows[i]?.body === 'string' ? rows[i].body : null));
+  return true;
+}
+
+async function refreshGroups(selected = $('#mem-visibility').value) {
+  if (!session) return;
+  const groups = await listPrivateGroups(session).catch(() => []);
+  const options = [new Option('Everyone admitted to this page', ''),
+    ...groups.map(id => new Option(`Private group ${id.slice(0, 8)}`, id))];
+  $('#mem-visibility').replaceChildren(...options);
+  $('#mem-visibility').value = groups.includes(selected) ? selected : '';
+}
 
 const draft = readDraft('draft', {});
 for (const id of ['mem-id', 'mem-title', 'mem-body', 'mem-tags']) {
@@ -45,7 +66,9 @@ function setWriteEnabled(enabled) {
 }
 
 function renderResults(snapshot) {
+  lastSnapshot = snapshot;
   const data = snapshot.value;
+  void openSealed(data.items.map(item => item.body)).then(changed => { if (changed && lastSnapshot === snapshot) renderResults(snapshot); });
   if (!snapshot.stale) $('#view-error').hidden = true;
   $('#init-banner').hidden = data.initialized;
   $('#summary').textContent = data.initialized
@@ -84,7 +107,11 @@ function renderResults(snapshot) {
     const h3 = document.createElement('h3');
     h3.textContent = item.title;
     const p = document.createElement('p');
-    p.textContent = item.body;
+    const sealed = isSealedCell(item.body), plain = sealed ? opened.get(item.body) : item.body;
+    p.textContent = !sealed ? item.body
+      : plain === undefined ? 'Private note: opening…'
+        : plain === null ? 'Private note: shared with a private group this device is not in.' : plain;
+    if (sealed) p.dataset.private = sealedGroupOf(item.body) ?? '';
     const meta = document.createElement('div');
     meta.className = 'meta';
     const parts = [item.id];
@@ -98,11 +125,13 @@ function renderResults(snapshot) {
     actions.style.marginTop = '8px';
     const editBtn = document.createElement('button');
     editBtn.type = 'button'; editBtn.className = 'secondary'; editBtn.textContent = 'Edit';
+    editBtn.disabled = sealed && typeof plain !== 'string';
     editBtn.onclick = () => {
       $('#mem-id').value = item.id;
       $('#mem-title').value = item.title;
-      $('#mem-body').value = item.body;
+      $('#mem-body').value = sealed ? plain ?? '' : item.body;
       $('#mem-tags').value = item.tags.join(', ');
+      $('#mem-visibility').value = sealed ? sealedGroupOf(item.body) ?? '' : '';
       for (const id of ['mem-id', 'mem-title', 'mem-body', 'mem-tags']) draft[id] = $('#' + id).value;
       writeDraft('draft', draft);
       $('#mem-title').focus();
@@ -157,14 +186,40 @@ $('#mem-clear').addEventListener('click', () => {
   for (const id of ['mem-id', 'mem-title', 'mem-body', 'mem-tags']) { $('#' + id).value = ''; draft[id] = ''; }
   writeDraft('draft', draft);
 });
-$('#mem-form').addEventListener('submit', e => {
+$('#mem-form').addEventListener('submit', async e => {
   e.preventDefault();
   const id = $('#mem-id').value.trim() || `mem-${crypto.randomUUID().slice(0, 8)}`;
   const title = $('#mem-title').value.trim();
-  const body = $('#mem-body').value.trim();
+  const text = $('#mem-body').value.trim();
   const tags = $('#mem-tags').value.split(',').map(s => s.trim()).filter(Boolean);
-  if (!title || !body) return;
+  const group = $('#mem-visibility').value;
+  if (!title || !text || !session) return;
+  let body = text;
+  if (group) {
+    try { body = await sealForGroup(session, group, text); opened.set(body, text); }
+    catch (err) { $('#status').textContent = `Could not seal to the private group: ${err.message ?? String(err)}`; return; }
+  }
   void runCommand('upsertMemory', { id, title, body, tags });
+});
+$('#group-new').addEventListener('click', async () => {
+  if (!session) return;
+  $('#status').textContent = 'Creating a private group…';
+  try {
+    const groupId = await createPrivateGroup(session);
+    await refreshGroups(groupId);
+    $('#status').textContent = `Private group ${groupId.slice(0, 8)} created. Add members by public key (see Devices & access).`;
+  } catch (err) { $('#status').textContent = err.message ?? String(err); }
+});
+$('#group-add').addEventListener('click', async () => {
+  const group = $('#mem-visibility').value, member = $('#group-member').value.trim();
+  if (!session) return;
+  if (!group) { $('#status').textContent = 'Choose a private group first.'; return; }
+  if (!/^[0-9a-f]{64}$/u.test(member)) { $('#status').textContent = 'Enter the member device or agent public key (64 hex).'; $('#group-member').focus(); return; }
+  try {
+    await addPrivateGroupMember(session, group, member);
+    $('#group-member').value = '';
+    $('#status').textContent = `Added ${member.slice(0, 8)} to private group ${group.slice(0, 8)}.`;
+  } catch (err) { $('#status').textContent = err.message ?? String(err); }
 });
 
 // Stale-while-revalidate first paint: this device's last snapshot, before the Worker opens.
@@ -197,6 +252,9 @@ try {
     },
   );
   live.subscribe(renderResults);
+  await refreshGroups();
+  // Keys for groups this device was added to arrive with replication.
+  session.onChange?.(() => { opened.forEach((value, key) => { if (value === null) opened.delete(key); }); void refreshGroups(); });
 } catch (err) {
   $('#session-status').textContent = `Could not open local session: ${err.message ?? String(err)}`;
 }

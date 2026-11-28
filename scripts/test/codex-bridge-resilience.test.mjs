@@ -65,7 +65,7 @@ function createMockSignalPair(agentPublicKey = deviceId) {
       signal: stop.signal,
       get status() { return { connectedPeers: peers[side], connectionRevision: 1 }; },
       onStatus(fn) { statusListeners[side].add(fn); return () => statusListeners[side].delete(fn); },
-      async authority() { return { members: [{ publicKey: agentPublicKey, reader: true, writer: true }] }; },
+      admission: { roster: () => ({ members: [{ publicKey: agentPublicKey, reader: true, writer: true }] }) },
       signals: {
         async send(topic, payload, options = {}) {
           const frame = {

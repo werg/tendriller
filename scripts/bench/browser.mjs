@@ -11,6 +11,8 @@
 //   dataRendered     #notes li count >= the expected number of existing notes
 // Every request of the context (page and workers) is recorded through Playwright.
 import { chromium } from '@playwright/test';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { dirname } from 'node:path';
 import { fixtureBrowserOptions, FIXTURE_OWNER } from '../first-app-fixture.mjs';
 
 export const MILESTONES = ['runtimeDefined', 'applicationReady', 'sessionStatus', 'canAuthor', 'tendrilReady', 'firstItem', 'dataRendered'];
@@ -96,7 +98,8 @@ async function waitForMark(page, name, timeoutMs) {
  * Navigate (or reload) and collect milestones, navigation/resource timing and
  * the context's requests up to dataRendered. `hostLog` attributes host requests to the load.
  */
-export async function measureLoad({ profile, page, url, reload = false, until = 'dataRendered', timeoutMs = 120_000, hostLog, settleMs = 750 }) {
+export async function measureLoad({ profile, page, url, reload = false, until = 'dataRendered', timeoutMs = 120_000, hostLog, settleMs = 750, cpuProfile = null }) {
+  const profiler = cpuProfile ? await startCpuProfiles(page) : null;
   const fromRequest = profile.requests.length;
   const hostSeq = hostLog ? await hostLog.seq() : 0;
   const wallStart = Date.now();
@@ -108,6 +111,7 @@ export async function measureLoad({ profile, page, url, reload = false, until = 
   // A persisted (stale-while-revalidate) first paint can render the data before the
   // session opens; still record when the page's current data is ready.
   if (!timedOut && until !== 'tendrilReady') await waitForMark(page, 'tendrilReady', timeoutMs).catch(() => {});
+  const profiles = profiler ? await profiler.stop(cpuProfile).catch(error => ({ error: String(error?.message ?? error) })) : null;
   await page.waitForTimeout(settleMs);
   const snapshot = await page.evaluate(() => {
     const navigation = performance.getEntriesByType('navigation')[0]?.toJSON() ?? null;
@@ -142,7 +146,7 @@ export async function measureLoad({ profile, page, url, reload = false, until = 
   if (hostLog) { metrics.hostRequests = hostItems.length; metrics.hostWebSockets = hostItems.filter(item => item.ws).length; }
   const waterfall = buildWaterfall({ navigation, contextRequests, resources: pageResources, timeOrigin, doneAt });
   metrics.idleGapMs = waterfall.idleGapMs;
-  return { metrics, marks, timedOut, notes: snapshot.notes, perf: snapshot.perf, waterfall, hostItems, timeOrigin };
+  return { metrics, marks, timedOut, notes: snapshot.notes, perf: snapshot.perf, waterfall, hostItems, timeOrigin, ...(profiles ? { cpuProfiles: profiles } : {}) };
 }
 
 const shortUrl = url => {
@@ -186,3 +190,90 @@ export function buildWaterfall({ navigation, contextRequests, resources, timeOri
   return { rows, gaps, idleGapMs: round(idleGapMs), timeOrigin };
 }
 const round = value => Math.round(value * 10) / 10;
+
+/**
+ * Sample CPU profiles of a page and every Worker it starts (dedicated workers are paused on
+ * start until their profiler runs, so module evaluation is included). Playwright has no CDP
+ * session for workers, so child targets are driven through Target.sendMessageToTarget.
+ */
+export async function startCpuProfiles(page, { intervalUs = 200 } = {}) {
+  const cdp = await page.context().newCDPSession(page);
+  const children = new Map();
+  let nextId = 1;
+  const sendChild = (sessionId, method, params = {}) => new Promise((resolve, reject) => {
+    const child = children.get(sessionId); if (!child) { reject(Error('detached')); return; }
+    const id = nextId++; child.pending.set(id, { resolve, reject });
+    cdp.send('Target.sendMessageToTarget', { sessionId, message: JSON.stringify({ id, method, params }) }).catch(reject);
+  });
+  cdp.on('Target.receivedMessageFromTarget', ({ sessionId, message }) => {
+    const child = children.get(sessionId); if (!child) return;
+    const value = JSON.parse(message); if (!value.id) return;
+    const pending = child.pending.get(value.id); if (!pending) return;
+    child.pending.delete(value.id);
+    if (value.error) pending.reject(Error(value.error.message)); else pending.resolve(value.result);
+  });
+  cdp.on('Target.detachedFromTarget', ({ sessionId }) => { const child = children.get(sessionId); if (child) child.detached = true; });
+  cdp.on('Target.attachedToTarget', async ({ sessionId, targetInfo, waitingForDebugger }) => {
+    const child = { targetInfo, pending: new Map(), started: false, detached: false };
+    children.set(sessionId, child);
+    try {
+      await sendChild(sessionId, 'Profiler.enable');
+      await sendChild(sessionId, 'Profiler.setSamplingInterval', { interval: intervalUs });
+      await sendChild(sessionId, 'Profiler.start');
+      child.started = true;
+    } catch { /* Target went away. */ }
+    if (waitingForDebugger) sendChild(sessionId, 'Runtime.runIfWaitingForDebugger').catch(() => {});
+  });
+  await cdp.send('Profiler.enable');
+  await cdp.send('Profiler.setSamplingInterval', { interval: intervalUs });
+  await cdp.send('Profiler.start');
+  await cdp.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: false });
+  return {
+    /** Stop every profiler, write `<prefix>-<target>.cpuprofile`, return per-target top self time. */
+    async stop(prefix) {
+      const targets = [{ label: 'page', stop: () => cdp.send('Profiler.stop') }];
+      let index = 0;
+      for (const [sessionId, child] of children) {
+        if (!child.started || child.detached) continue;
+        targets.push({ label: `${child.targetInfo.type}-${index++}`, url: child.targetInfo.url, stop: () => sendChild(sessionId, 'Profiler.stop') });
+      }
+      const out = [];
+      await mkdir(dirname(prefix), { recursive: true });
+      for (const target of targets) {
+        const stopped = await target.stop().catch(() => null);
+        if (!stopped?.profile) continue;
+        const file = `${prefix}-${target.label}.cpuprofile`;
+        await writeFile(file, JSON.stringify(stopped.profile));
+        out.push({ target: target.label, url: target.url ?? null, file, ...summarizeCpuProfile(stopped.profile) });
+      }
+      // Turning auto-attach off detaches the workers, so only after their profilers stopped.
+      await cdp.send('Target.setAutoAttach', { autoAttach: false, waitForDebuggerOnStart: false, flatten: false }).catch(() => {});
+      await cdp.detach().catch(() => {});
+      return out;
+    },
+  };
+}
+
+/** Self time per function and per script of a DevTools CPU profile (ms). */
+export function summarizeCpuProfile(profile, top = 25) {
+  const byId = new Map(profile.nodes.map(node => [node.id, node]));
+  const self = new Map();
+  const deltas = profile.timeDeltas ?? [];
+  for (let index = 0; index < (profile.samples ?? []).length; index++) {
+    const ms = (deltas[index + 1] ?? deltas[index] ?? 0) / 1000;
+    self.set(profile.samples[index], (self.get(profile.samples[index]) ?? 0) + ms);
+  }
+  const functions = new Map(), scripts = new Map();
+  let totalMs = 0, idleMs = 0;
+  for (const [id, ms] of self) {
+    const frame = byId.get(id)?.callFrame; if (!frame) continue;
+    totalMs += ms;
+    if (frame.functionName === '(idle)' || frame.functionName === '(program)') { if (frame.functionName === '(idle)') idleMs += ms; }
+    const script = frame.url ? frame.url.replace(/^.*\//, '').slice(0, 60) : frame.functionName.startsWith('(') ? frame.functionName : '(native)';
+    const key = `${frame.functionName || '(anonymous)'} ${script}${frame.url ? ':' + (frame.lineNumber + 1) : ''}`;
+    functions.set(key, (functions.get(key) ?? 0) + ms);
+    scripts.set(script, (scripts.get(script) ?? 0) + ms);
+  }
+  const ranked = map => [...map].sort((a, b) => b[1] - a[1]).slice(0, top).map(([name, ms]) => ({ name, ms: Math.round(ms * 10) / 10 }));
+  return { totalMs: Math.round(totalMs), busyMs: Math.round(totalMs - idleMs), topFunctions: ranked(functions), topScripts: ranked(scripts) };
+}

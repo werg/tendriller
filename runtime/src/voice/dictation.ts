@@ -279,24 +279,29 @@ export async function transcribeAudio(
   if (options.signal?.aborted) throw new DOMException("Transcription cancelled", "AbortError");
   const speech = await loadSpeechResources(runtime, options.signal);
   const worker = getSharedSpeechWorker(runtime.assetUrl("voice-worker.js"), speech.sha256);
-  const [pcm] = await Promise.all([
-    decodeAudioToPcm16k(audio, options.sampleRate ?? 16000),
-    worker.ensureInit(speech, { onProgress: options.onProgress, signal: options.signal }),
-  ]);
-  const windowSamples = 16_000 * 28;
-  const parts: string[] = [];
-  for (let offset = 0; offset < pcm.length; offset += windowSamples) {
-    if (options.signal?.aborted) throw new DOMException("Transcription cancelled", "AbortError");
-    const slice = pcm.subarray(offset, Math.min(pcm.length, offset + windowSamples));
-    if (slice.length < 160) continue; // ignore <10ms trailing sliver
-    const chunkText = await worker.transcribe(slice, language, { signal: options.signal });
-    if (chunkText) parts.push(chunkText);
+  const release = worker.retain();
+  try {
+    const [pcm] = await Promise.all([
+      decodeAudioToPcm16k(audio, options.sampleRate ?? 16000),
+      worker.ensureInit(speech, { onProgress: options.onProgress, signal: options.signal }),
+    ]);
+    const windowSamples = 16_000 * 28;
+    const parts: string[] = [];
+    for (let offset = 0; offset < pcm.length; offset += windowSamples) {
+      if (options.signal?.aborted) throw new DOMException("Transcription cancelled", "AbortError");
+      const slice = pcm.subarray(offset, Math.min(pcm.length, offset + windowSamples));
+      if (slice.length < 160) continue; // ignore <10ms trailing sliver
+      const chunkText = await worker.transcribe(slice, language, { signal: options.signal });
+      if (chunkText) parts.push(chunkText);
+    }
+    return {
+      text: parts.join(" ").trim(),
+      language,
+      durationMs: Math.round((pcm.length / 16000) * 1000),
+    };
+  } finally {
+    release();
   }
-  return {
-    text: parts.join(" ").trim(),
-    language,
-    durationMs: Math.round((pcm.length / 16000) * 1000),
-  };
 }
 
 export interface BindDictationOptions {

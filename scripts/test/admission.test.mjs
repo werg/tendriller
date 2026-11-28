@@ -1,15 +1,16 @@
-// Chronolog v2 page genesis and admission flows over the admission wire contract, with real
-// Chronolog v2 sessions, Ed25519 signatures, HPKE lockboxes, and a blind TopicKernel host.
+// Chronolog page genesis and admission flows over the admission wire contract, with real
+// Chronolog sessions, Ed25519 signatures, HPKE lockboxes, and a blind TopicKernel host.
 // The host double never holds data keys and never signs membership.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   bytesToHex, createApplicationSession, createSigningIdentity, defineApplication, defineCommand,
-  defineQuery, encodeSignedOperation, hexToBytes, openApplicationDevice, signOperationCore,
+  defineQuery, encodeSignedOperation, hexToBytes, httpSyncFactId, openApplicationDevice, signOperationCore,
 } from '@chronolog/peer-session';
 import { createAdmission, openPageGenesis } from '../../session/admission.mjs';
 import { authorityRecord } from '../../contract/authority.mjs';
 import { createAdmissionHost } from './helpers/admission-host.mjs';
+import { createHttpSyncClient, FactIdSet } from '@chronolog/peer-session/mirror';
 
 class MemoryStore {
   #map = new Map();
@@ -63,7 +64,8 @@ const until = async (predicate, label, timeoutMs = 20_000) => {
 async function world({ owner } = {}) {
   const host = await createAdmissionHost({ ...(owner ? { owner } : {}) });
   const opened = [];
-  async function participant({ principal, subject = 'device', create = true, signer, store = new MemoryStore(), ownerGrant } = {}) {
+  // `pq`: pass the device's X-Wing key like the browser bootstrap does (PQ epoch lockboxes).
+  async function participant({ principal, subject = 'device', create = true, signer, store = new MemoryStore(), ownerGrant, pq = false } = {}) {
     const device = await openApplicationDevice({ store, create: true, ...(signer ? { managedSigner: signer } : {}) });
     const wrapKey = device.wrapKey;
     const peers = host.client(principal);
@@ -71,6 +73,7 @@ async function world({ owner } = {}) {
       store: device.store,
       identity: device.identity,
       wrapKey,
+      ...(pq && device.pqWrapKey?.publicKey ? { pqWrapKey: device.pqWrapKey.publicKey } : {}),
       peers,
       applicationId: host.state.applicationId,
       create,
@@ -125,7 +128,7 @@ test('agent-first: the agent creates keys and imports data before any browser; t
     const agent = await w.participant({ principal: { agent: { publicKey: signer.publicKey } }, subject: 'agent', signer });
     assert.equal(agent.created, true);
     assert.equal(agent.session.status.canAuthor, true);
-    const perms = agent.session.permissions();
+    const perms = agent.session.admission.roster();
     assert.equal(perms.members[0].publicKey, signer.publicKey);
     assert.deepEqual(perms.admission.accounts, ['acct_owner', 'email:owner@example.test']);
     assert.deepEqual(perms.admission.grant, { reader: true, writer: true, administrator: true }, 'the signed genesis policy states the owner-device grant explicitly');
@@ -167,7 +170,7 @@ test('browser-first: the owner browser creates; the agent is admitted from its s
   try {
     const browser = await w.participant({ principal: owner });
     assert.equal(browser.created, true);
-    assert.equal(browser.session.permissions().members[0].publicKey, browser.device.identity.publicKey);
+    assert.equal(browser.session.admission.roster().members[0].publicKey, browser.device.identity.publicKey);
     const note = await browser.session.command('say', 'browser first', { operationId: 'b-1' });
     await note.materialized();
 
@@ -179,11 +182,57 @@ test('browser-first: the owner browser creates; the agent is admitted from its s
 
     const agent = await w.participant({ principal: { agent: { publicKey: signer.publicKey } }, subject: 'agent', signer, store, create: false });
     await until(() => agent.admission.state.phase === 'admitted', 'agent admitted');
-    // Agents admitted from a signed host grant keep editor rights; they never become administrators automatically.
+    // An agent whose grant carries no administrator role keeps editor rights and is never promoted automatically.
     const agentGrant = agent.session.member(signer.publicKey);
     assert.deepEqual([agentGrant.reader, agentGrant.writer, agentGrant.administrator], [true, true, false]);
+    await assert.rejects(agent.admission.call('admission.mode', 'strict'), error =>
+      error.code === 'ADMINISTRATOR_REQUIRED' && /this agent is a writer/u.test(error.message) && /host:manage/u.test(error.message));
     await relay(browser, agent);
     assert.deepEqual(await messages(agent), ['browser first']);
+  } finally { await w.close(); }
+});
+
+test('browser-first: the agent that created the page is admitted as an administrator and approves a pending device', async () => {
+  const w = await world();
+  try {
+    const browser = await w.participant({ principal: owner });
+    await browser.admission.call('admission.mode', 'strict');
+    const signer = await createSigningIdentity(), store = new MemoryStore();
+    const agentDevice = await openApplicationDevice({ store, create: true, managedSigner: signer });
+    const agentWrap = agentDevice.wrapKey;
+    await agentDevice.close();
+    // The host's creator grant attests the agent's key with role 'admin'; the online administrator admits it so.
+    await w.host.grantAgent({ publicKey: signer.publicKey, wrapKey: agentWrap.publicKey, handle: 'atlas', role: 'admin' });
+    const agent = await w.participant({ principal: { agent: { publicKey: signer.publicKey } }, subject: 'agent', signer, store, create: false });
+    await until(() => browser.admission.state.pending.some(entry => entry.publicKey === signer.publicKey), 'strict mode holds the agent for approval');
+    await browser.admission.call('admission.approve', signer.publicKey, { administrator: true });
+    await until(() => agent.admission.state.phase === 'admitted' && agent.admission.state.administrator === true, 'agent admitted as administrator');
+    browser.admission.close();
+
+    const phone = await w.participant({ principal: owner });
+    await until(() => agent.admission.state.pending.some(entry => entry.publicKey === phone.device.identity.publicKey), 'agent sees the pending phone');
+    await agent.admission.call('admission.approve', phone.device.identity.publicKey);
+    await until(() => phone.admission.state.phase === 'admitted', 'phone approved by the agent');
+  } finally { await w.close(); }
+});
+
+test('attested mode: an online administrator admits a creator-granted agent as an administrator', async () => {
+  const w = await world();
+  try {
+    const browser = await w.participant({ principal: owner });
+    const signer = await createSigningIdentity(), store = new MemoryStore();
+    const agentDevice = await openApplicationDevice({ store, create: true, managedSigner: signer });
+    const agentWrap = agentDevice.wrapKey;
+    await agentDevice.close();
+    await w.host.grantAgent({ publicKey: signer.publicKey, wrapKey: agentWrap.publicKey, handle: 'atlas', role: 'admin' });
+    const agent = await w.participant({ principal: { agent: { publicKey: signer.publicKey } }, subject: 'agent', signer, store, create: false });
+    await until(() => agent.admission.state.phase === 'admitted', 'agent admitted');
+    assert.equal(browser.session.member(signer.publicKey).administrator, true);
+    await agent.admission.call('admission.mode', 'strict');
+    const phone = await w.participant({ principal: owner });
+    await until(() => agent.admission.state.pending.some(entry => entry.publicKey === phone.device.identity.publicKey), 'agent sees the pending phone');
+    await agent.admission.call('admission.approve', phone.device.identity.publicKey);
+    await until(() => phone.admission.state.phase === 'admitted', 'phone approved by the agent');
   } finally { await w.close(); }
 });
 
@@ -201,7 +250,7 @@ test('concurrent admission by two members is idempotent and converges on identic
     const expected = [first, second, third].map(p => p.device.identity.publicKey).sort();
     assert.deepEqual(w.host.state.control.permissions.members.map(m => m.publicKey).sort(), expected);
     for (const p of [first, second, third]) {
-      assert.deepEqual(p.session.permissions().members.map(m => m.publicKey).sort(), expected);
+      assert.deepEqual(p.session.admission.roster().members.map(m => m.publicKey).sort(), expected);
     }
   } finally { await w.close(); }
 });
@@ -263,7 +312,7 @@ test('strict mode keeps an attested device pending until an administrator approv
   try {
     const admin = await w.participant({ principal: owner });
     await admin.admission.call('admission.mode', 'strict');
-    assert.equal(admin.session.permissions().admission.mode, 'strict');
+    assert.equal(admin.session.admission.roster().admission.mode, 'strict');
     const phone = await w.participant({ principal: owner });
     await until(() => admin.admission.state.pending.some(entry => entry.publicKey === phone.device.identity.publicKey), 'admin sees pending device');
     await admin.admission.refresh();
@@ -300,8 +349,8 @@ test('owner-account devices admitted by attestation are administrators by defaul
 
     // The attested administrator administers the page from its own device.
     await laptop.admission.call('admission.ownerGrant', 'writer');
-    await until(() => creator.session.permissions().admission.grant.administrator === false, 'creator sees the narrowed grant');
-    assert.deepEqual(laptop.session.permissions().admission.grant, { reader: true, writer: true, administrator: false });
+    await until(() => creator.session.admission.roster().admission.grant.administrator === false, 'creator sees the narrowed grant');
+    assert.deepEqual(laptop.session.admission.roster().admission.grant, { reader: true, writer: true, administrator: false });
     await assert.rejects(laptop.admission.call('admission.ownerGrant', 'owner'), { code: 'ADMISSION_GRANT_INVALID' });
 
     const phone = await w.participant({ principal: owner });
@@ -317,8 +366,8 @@ test('the host cannot admit: it has no membership key, and its attestation of an
   try {
     const admin = await w.participant({ principal: owner });
     const intruder = await createSigningIdentity();
-    // Even if the host signs a $permissions op with its own key, the deterministic $permissions
-    // reducer rejects non-administrator authors!
+    // Even if the host signs an `$admission` op with its own key, the deterministic `$admission`
+    // reducer rejects non-administrator authors.
     const forged = await signOperationCore({
       version: 1,
       logId: hexToBytes(admin.session.applicationId),
@@ -331,11 +380,16 @@ test('the host cannot admit: it has no membership key, and its attestation of an
         topic: '$admission',
         input: {
           action: 'setMember',
-          member: { publicKey: intruder.publicKey, wrapKey: 'ab'.repeat(32), reader: true, writer: true, administrator: true, publisher: false, finalizer: false },
+          member: { publicKey: intruder.publicKey, wrapKey: 'ab'.repeat(32), reader: true, writer: true, administrator: true, publisher: false },
         },
       }],
     }, w.host.host.privateKey);
-    await w.host.client(owner).syncControl({ publicOps: [authorityRecord(encodeSignedOperation(forged))] });
+    const forgedRaw = encodeSignedOperation(forged), forgedId = await httpSyncFactId('control', forgedRaw);
+    const endpoint = w.host.client(owner).syncEndpoint, ids = new FactIdSet();
+    ids.add(forgedId);
+    await createHttpSyncClient(endpoint.baseUrl, { fetch: endpoint.fetch }).reconcile('control', {
+      ids, getFacts: async () => [{ id: forgedId, bytes: forgedRaw }], onReceive: async () => [],
+    });
     assert.equal(w.host.state.control.permissions.members.some(m => m.publicKey === intruder.publicKey), false);
 
     // A host-signed attestation without the owner account stays pending in attested mode.
@@ -361,7 +415,7 @@ test('invites: email, single-use and public links admit with their role through 
     const openInvite = await admin.admission.call('admission.invite', { binding: { kind: 'open' }, role: 'writer' });
     const publicInvite = await admin.admission.call('admission.invite', { binding: { kind: 'public', max: 1 } });
     assert.equal(publicInvite.role, 'reader');
-    assert.ok(!JSON.stringify(admin.session.permissions()).includes(openInvite.fragment.split('.')[1]), 'state holds only the secret digest');
+    assert.ok(!JSON.stringify(admin.session.admission.roster()).includes(openInvite.fragment.split('.')[1]), 'state holds only the secret digest');
 
     const friend = await w.participant({ principal: { account: { accountId: 'acct_friend', email: 'friend@example.test' } } });
     await friend.admission.call('admission.redeem', `#${emailInvite.fragment}`);
@@ -412,7 +466,7 @@ test('an unclaimed page pins the intended owner email and admits that account’
   try {
     const signer = await createSigningIdentity();
     const agent = await w.participant({ principal: { agent: { publicKey: signer.publicKey } }, subject: 'agent', signer });
-    assert.ok(agent.session.permissions().admission.accounts.includes('email:owner@example.test'));
+    assert.ok(agent.session.admission.roster().admission.accounts.includes('email:owner@example.test'));
     const browser = await w.participant({ principal: { account: { accountId: 'acct_new_owner', email: 'owner@example.test' } } });
     await until(() => browser.admission.state.phase === 'admitted', 'owner by email admitted');
   } finally { await w.close(); }
@@ -453,7 +507,7 @@ test('admission surfaces a rejected notice when a pending attestation fails host
     const rogueAtt = await (await import('@chronolog/authority')).signHostAttestationV2({
       subject: 'device',
       pageId: 'test',
-      applicationId: admin.session.logId,
+      logId: admin.session.logId,
       accountId: 'acct_owner',
       email: 'owner@example.test',
       publicKey: rogue.publicKey,
@@ -461,7 +515,7 @@ test('admission surfaces a rejected notice when a pending attestation fails host
       label: 'Bad-host device',
       inviteId: null,
       issuedAt: Date.now(),
-      expiresAt: Date.now() + 60_000,
+      expiresAtMs: Date.now() + 60_000,
       nonce: '00'.repeat(32),
     }, rogue);
     const { authorityRecord } = await import('../../contract/authority.mjs');
@@ -472,5 +526,85 @@ test('admission surfaces a rejected notice when a pending attestation fails host
       admin.admission.state.notices.some(n => n.kind === 'rejected' && n.publicKey === rogue.publicKey && n.reason === 'attestation_signature_invalid'),
       'rejected notice must surface host-key signature mismatch',
     );
+  } finally { await w.close(); }
+});
+
+test('an agent admitted while two administrator devices are online unseals its epoch key and can write', async () => {
+  const w = await world();
+  try {
+    const first = await w.participant({ principal: owner });
+    const second = await w.participant({ principal: owner });
+    await until(() => second.admission.state.phase === 'admitted', 'second admitted');
+    const note = await first.session.command('say', 'before the agent', { operationId: 'two-admins-1' });
+    await note.materialized();
+
+    const signer = await createSigningIdentity(), store = new MemoryStore();
+    const agentDevice = await openApplicationDevice({ store, create: true, managedSigner: signer });
+    const agentWrap = agentDevice.wrapKey;
+    await agentDevice.close();
+    await w.host.grantAgent({ publicKey: signer.publicKey, wrapKey: agentWrap.publicKey, handle: 'atlas' });
+    const agent = await w.participant({ principal: { agent: { publicKey: signer.publicKey } }, subject: 'agent', signer, store, create: false });
+    // Both administrators race to admit (and heal lockboxes for) the agent.
+    await Promise.all([first.admission.refresh(), second.admission.refresh(), agent.admission.refresh()]);
+    await until(() => agent.admission.state.phase === 'admitted', 'agent admitted');
+    await Promise.all([first.admission.refresh(), second.admission.refresh(), agent.admission.refresh()]);
+    await until(() => agent.session.status.keyState === 'ready', `agent unsealed its epoch key (keyState ${agent.session.status.keyState})`, 10_000);
+    assert.equal(agent.session.status.canAuthorData, true);
+    await relay(first, agent);
+    assert.deepEqual(await messages(agent), ['before the agent']);
+  } finally { await w.close(); }
+});
+
+test('a member without a PQ wrap key can open the lockbox sealed for it in an X-Wing epoch', async () => {
+  // Chronolog serializes X25519 lockboxes without `suite`; the $keys reducer must not label such a
+  // box with the epoch's (X-Wing) suite, or no device can ever open it (keyState 'pending-unseal').
+  const chronolog = await import('@chronolog/peer-session');
+  const w = await world();
+  try {
+    const first = await w.participant({ principal: owner, pq: true });
+    // A PQ-capable second device is admitted first, so the epoch's lockboxes (and suite) are X-Wing.
+    const second = await w.participant({ principal: owner, pq: true });
+    await until(() => second.admission.state.phase === 'admitted' && second.session.status.keyState === 'ready', 'PQ device admitted');
+    const epoch = first.session.currentEpoch();
+    const member = await openApplicationDevice({ store: new MemoryStore(), create: true });
+    await first.session.admitMember({ publicKey: member.identity.publicKey, wrapKey: member.wrapKey.publicKey,
+      label: 'classical-only member', subject: 'agent', reader: true, writer: true, administrator: false });
+    const keys = first.session.keysState();
+    const entry = keys.epochs?.[String(epoch)] ?? Object.values(keys.groups ?? {})[0]?.epochs?.[String(epoch)];
+    assert.ok(entry, `epoch ${epoch} in keysState: ${JSON.stringify(Object.keys(keys))}`);
+    const box = entry.boxes[member.identity.publicKey];
+    assert.ok(box, 'a lockbox was sealed for the member');
+    const opened = await chronolog.hpkeOpenEpochKey(member.wrapKey.privateKey, member.wrapKey.publicKey, box, first.session.logId, epoch, member.pqWrapKey?.secretKey)
+      .catch(error => error);
+    assert.ok(opened instanceof Uint8Array, `the member opens its lockbox (epoch suite ${entry.suite ?? 'x25519'}, box suite ${box.suite ?? 'x25519'}, encapsulated key ${box.encapsulatedKey.length / 2} bytes): ${opened?.message ?? ''}`);
+    if (typeof chronolog.epochKeyCommitmentV2 === 'function') assert.equal(chronolog.epochKeyCommitmentV2(opened), entry.keyCommitment);
+    await member.close();
+  } finally { await w.close(); }
+});
+
+test('a classical X25519 lockbox granted into an X-Wing epoch (grantBoxes, as backfill does) still opens', async () => {
+  // Every lockbox names its suite: a classical box granted into an X-Wing epoch keeps its own
+  // suite (never relabeled from the epoch) and opens, as long as the group's minSuite allows it.
+  const chronolog = await import('@chronolog/peer-session');
+  const w = await world();
+  try {
+    const first = await w.participant({ principal: owner, pq: true });
+    const second = await w.participant({ principal: owner, pq: true });
+    await until(() => second.admission.state.phase === 'admitted' && second.session.status.keyState === 'ready', 'PQ device admitted');
+    const epoch = first.session.currentEpoch(), logId = first.session.logId;
+    const ownBox = first.session.keysState().groups.default.epochs[String(epoch)].boxes[first.device.identity.publicKey];
+    const epochKey = await chronolog.hpkeOpenEpochKey(first.device.wrapKey.privateKey, first.device.wrapKey.publicKey, ownBox, logId, epoch, first.device.pqWrapKey?.secretKey);
+    const member = await openApplicationDevice({ store: new MemoryStore(), create: true });
+    await first.session.admitMember({ publicKey: member.identity.publicKey, wrapKey: member.wrapKey.publicKey,
+      label: 'classical-only member', subject: 'agent', reader: true, writer: true, administrator: false });
+    const classical = await chronolog.hpkeSealEpochKey(member.wrapKey.publicKey, epochKey, logId, epoch);
+    await first.session.submit({ awaitMaterialized: true, updates: [{ topic: '$keys',
+      input: { action: 'grantGroupBoxes', member: member.identity.publicKey, epochBoxes: { [String(epoch)]: classical }, replace: true } }] });
+    const entry = first.session.keysState().groups.default.epochs[String(epoch)];
+    const box = entry.boxes[member.identity.publicKey];
+    const opened = await chronolog.hpkeOpenEpochKey(member.wrapKey.privateKey, member.wrapKey.publicKey, box, logId, epoch, member.pqWrapKey?.secretKey)
+      .catch(error => error);
+    assert.ok(opened instanceof Uint8Array, `the member opens its granted lockbox (epoch suite ${entry.suite ?? 'x25519'}, stored box suite ${box.suite ?? 'x25519'}, encapsulated key ${box.encapsulatedKey.length / 2} bytes): ${opened?.message ?? ''}`);
+    await member.close();
   } finally { await w.close(); }
 });

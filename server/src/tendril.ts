@@ -27,7 +27,7 @@ import { Transactions, type CommitEffect } from './transactions';
 import { createVersion, deleteUnreferencedContent, servedVersion, storeContent, versionFiles, type VersionFile } from './files';
 import { HttpError, json, readJson, toErrorResponse } from './http';
 import { parseShareExpiry } from './sharing';
-import { AGENT_PUBLIC_KEY_RE, AGENT_WRAP_KEY_RE, handleAgentGrants, mirroredAgents, notifyAgentHub, notifyGrantedAgents, validAgentBio, validAgentHandle, writeLocalGrant } from './agent-grants';
+import { AGENT_PQ_WRAP_KEY_RE, AGENT_PUBLIC_KEY_RE, AGENT_WRAP_KEY_RE, handleAgentGrants, mirroredAgents, notifyAgentHub, notifyGrantedAgents, validAgentBio, validAgentHandle, writeLocalGrant } from './agent-grants';
 import { AGENT_ID_RE, newLinkId, newPageKey, sha256Hex, safeEqual } from './ids';
 import type { Features } from './inject';
 import { ACCESS_WRITE_INTERVAL, ACCOUNT_STORAGE_LIMIT, AD_HOC_IDLE, DAY, HOUR, PAGE_LIMIT, RESIDENT_LIMIT } from './limits';
@@ -38,7 +38,7 @@ import { dashboardIconUrl, serveIconBlob } from './page-icon';
 import { isEmojiIcon } from './pwa';
 import { enforceOrgDepartureOnPage, matchingPageGroupRule } from './groups/org-groups';
 import { agentPageApi, barePageUrl, pageUrl, publicBase } from './urls';
-import { AGENT_HEADER, AGENT_SCOPES, authenticateAgent, authenticateLocalPage, currentPrincipal, invalidatePagePolicyCache, pagePolicy, readPageSession, requireAgentScope } from './access';
+import { AGENT_HEADER, AGENT_SCOPES, authenticateAgent, authenticateLocalPage, currentPrincipal, pagePolicy, readPageSession, requireAgentScope } from './access';
 import { agentPageSummary } from './agent';
 import { claimCreatorAgents } from './agents';
 import type { Role } from '../../contract/index.mjs';
@@ -185,7 +185,6 @@ export class Tendril extends DurableObject<Env> {
         const body = await readJson(req, 4096);
         if (body.disabled !== true && body.disabled !== false) throw new HttpError(400, "bad_request");
         this.db.set("disabled", body.disabled);
-        invalidatePagePolicyCache(this);
         if (body.disabled) this.db.set("disabled_at", this.db.get<number | null>("disabled_at", null) ?? this.now());
         else this.db.del("disabled_at");
         if (body.disabled) {
@@ -240,8 +239,8 @@ export class Tendril extends DurableObject<Env> {
               + (this.db.one<{ n: number }>("SELECT COUNT(*) AS n FROM mcp_connections")?.n ?? 0),
             primary_agent_id: this.db.get<string | null>("primary_agent_id", null),
             guests_waiting: this.db.one<{ n: number }>("SELECT COUNT(*) AS n FROM guest_accounts WHERE approved = 0")?.n ?? 0,
-            open_readers: this.db.get<boolean>("v2_open_readers", false),
-            open_writers: this.db.get<boolean>("v2_open_writers", false),
+            open_readers: this.db.get<boolean>("open_readers", false),
+            open_writers: this.db.get<boolean>("open_writers", false),
             last_activity: this.db.one<{ ts: number; summary: string }>("SELECT ts, summary FROM activity ORDER BY seq DESC LIMIT 1"),
           });
         }
@@ -461,7 +460,9 @@ export class Tendril extends DurableObject<Env> {
     const id = req.headers.get("x-tendril-id")!;
     const agentId = req.headers.get(AGENT_HEADER) ?? "", publicKey = req.headers.get("x-tendril-agent-key") ?? "";
     const wrapKey = req.headers.get("x-tendril-agent-wrap-key") ?? "";
-    if (!AGENT_ID_RE.test(agentId) || !AGENT_PUBLIC_KEY_RE.test(publicKey) || !AGENT_WRAP_KEY_RE.test(wrapKey)) throw new HttpError(400, "invalid_agent");
+    const pqWrapKey = req.headers.get("x-tendril-agent-pq-wrap-key");
+    if (!AGENT_ID_RE.test(agentId) || !AGENT_PUBLIC_KEY_RE.test(publicKey) || !AGENT_WRAP_KEY_RE.test(wrapKey) ||
+      (pqWrapKey !== null && !AGENT_PQ_WRAP_KEY_RE.test(pqWrapKey))) throw new HttpError(400, "invalid_agent");
     const handle = validAgentHandle(req.headers.get("x-tendril-agent-handle") ?? "");
     const bio = validAgentBio(req.headers.get("x-tendril-agent-bio") ?? "");
     const account = req.headers.get("x-account-id");
@@ -507,7 +508,7 @@ export class Tendril extends DurableObject<Env> {
         key, keyHash, now,
       );
       addActivity(this, { kind: "created", summary: `Tendril "${name}" created by @${handle}` });
-      return writeLocalGrant(this, agentId, handle, bio, publicKey, wrapKey, [...AGENT_SCOPES], "creator");
+      return writeLocalGrant(this, agentId, handle, bio, publicKey, wrapKey, pqWrapKey, [...AGENT_SCOPES], "creator");
     });
     // The creator grant carries host evidence for the agent's keys from the start.
     await attestGrantedAgent(this, agentId);
@@ -602,6 +603,10 @@ export class Tendril extends DurableObject<Env> {
       });
     }
 
+    if (rawFiles.length === 0) {
+      if (body.blueprint && typeof body.blueprint === "object") this.db.set("pending_blueprint", body.blueprint);
+      if (authorityHint) this.db.set("pending_authority_hint", authorityHint);
+    }
     this.recordAccess();
     this.scheduleAlarm();
     return json({ id, name, page_url: pageUrlValue, version, application: { id: appId } }, 201);
@@ -611,7 +616,7 @@ export class Tendril extends DurableObject<Env> {
   private remixSource(req: Request): Response {
     const requester = req.headers.get("x-account-id") ?? "";
     const owner = this.db.get<string | null>("owner_account", null);
-    const openReaders = this.db.get<boolean>("v2_open_readers", false);
+    const openReaders = this.db.get<boolean>("open_readers", false);
     if (this.db.get<boolean>("disabled", false)) throw new HttpError(403, "disabled", "This page is unavailable");
     if (!requester || (requester !== owner && !openReaders)) {
       throw new HttpError(403, "forbidden", "Only the owner (or any signed-in user on a public page) can remix this page.");
@@ -781,7 +786,7 @@ export class Tendril extends DurableObject<Env> {
     if (url.pathname === "/claim/bare-info" && req.method === "GET") {
       return json({
         claimed: !!this.db.get<string | null>("owner_account", null),
-        open_readers: this.db.get<boolean>("v2_open_readers", false),
+        open_readers: this.db.get<boolean>("open_readers", false),
       });
     }
     const bare = req.headers.get("x-tendril-bare") === "1";
@@ -917,14 +922,14 @@ export class Tendril extends DurableObject<Env> {
           const plan = ent?.plan ?? "free";
           if (msg.includes("account_residents_full")) {
             const limit = limits.residents ?? RESIDENT_LIMIT;
-            throw quotaError({ env: this.env, code: "quota", status: 429, quota: "residents", plan, used: limit, limit, resetsAt: null, message: "Account resident tendril limit reached" });
+            throw quotaError({ env: this.env, status: 429, quota: "residents", plan, used: limit, limit, resetsAt: null, message: "Account resident tendril limit reached" });
           }
           if (msg.includes("account_tendrils_full")) {
             const limit = limits.pages ?? PAGE_LIMIT;
-            throw quotaError({ env: this.env, code: "quota", status: 429, quota: "pages", plan, used: limit, limit, resetsAt: null, message: "Account tendril limit reached" });
+            throw quotaError({ env: this.env, status: 429, quota: "pages", plan, used: limit, limit, resetsAt: null, message: "Account tendril limit reached" });
           }
           const limit = limits.storage ?? ACCOUNT_STORAGE_LIMIT;
-          throw quotaError({ env: this.env, code: "quota", status: 413, quota: "storage", plan, used: limit, limit, resetsAt: null, message: "Account storage limit reached" });
+          throw quotaError({ env: this.env, status: 413, quota: "storage", plan, used: limit, limit, resetsAt: null, message: "Account storage limit reached" });
         }
         throw err;
       }
@@ -998,8 +1003,7 @@ export class Tendril extends DurableObject<Env> {
 
   checkLocalStorage(additional: number, pageLimit: number = RESOURCE_LIMITS.page_bytes): void {
     const limit = pageLimit;
-    const used = this.storageUsed()
-      + this.db.one<{ n: number }>('SELECT COALESCE(SUM(length(value)),0) AS n FROM participant_records')!.n;
+    const used = this.storageUsed();
     if (used + additional > limit) throw new HttpError(413, "quota", "Tendril storage limit reached", { limit, used });
   }
 
@@ -1034,7 +1038,6 @@ export class Tendril extends DurableObject<Env> {
         const limit = limits.storage ?? ACCOUNT_STORAGE_LIMIT;
         throw quotaError({
           env: this.env,
-          code: "quota",
           status: 413,
           quota: "storage",
           plan: ent?.plan ?? "free",
@@ -1183,7 +1186,7 @@ export class Tendril extends DurableObject<Env> {
     await this.pruneOrphanFiles(now);
     await this.reconcileStorage();
     this.db.run('DELETE FROM links WHERE expires_at IS NOT NULL AND expires_at < ?', now);
-    this.db.run('DELETE FROM guest_accounts WHERE link_id NOT IN (SELECT id FROM links)');
+    this.db.run("DELETE FROM guest_accounts WHERE link_id != '__org__' AND link_id NOT IN (SELECT id FROM links)");
     this.db.run('DELETE FROM page_sessions WHERE expires_at < ?', now);
     this.db.set('next_cleanup', now + DAY);
   }

@@ -13,9 +13,9 @@ const SETTLEMENT_LABELS = Object.freeze({
  * Works identically on both Node ApplicationSession and browser WorkerApplicationSession.
  */
 export async function describeOpSettlement(session, opId) {
-  const status = typeof session.admissionStatus === 'function' ? await session.admissionStatus(opId) : 'local';
+  const status = await session.admission.opStatus(opId);
   const meta = SETTLEMENT_LABELS[status] ?? SETTLEMENT_LABELS.local;
-  const admStatus = session.admission?.status?.();
+  const admStatus = await session.admission?.status?.();
   const proofs = Array.isArray(admStatus?.equivocations) ? admStatus.equivocations : [];
   return {
     status,
@@ -28,7 +28,7 @@ export async function describeOpSettlement(session, opId) {
  * List unresolved assumption/precondition conflicts recorded in a chronolog/sql topic.
  */
 export async function listUnresolvedConflicts(session, sqlTopic = 'db') {
-  const res = await session.query(sqlTopic, { kind: 'conflicts', unresolvedOnly: true });
+  const res = await session.query(`${sqlTopic}:conflicts`, { unresolvedOnly: true });
   return Array.isArray(res?.value?.conflicts) ? res.value.conflicts : [];
 }
 

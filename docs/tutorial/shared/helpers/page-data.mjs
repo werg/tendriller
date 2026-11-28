@@ -1,6 +1,6 @@
-// Agent-first Chronolog page data. `npm run init -- <slug>` creates the page's
-// v2 LogGenesis (pinning `$reducers` ES Modules, `$permissions`, `$keys`, `$finality`,
-// `$publications`, and the host attestation key) and epoch 0 key before any browser exists.
+// Agent-first page data. `npm run init -- <slug>` creates the page's LogGenesis
+// (pinning `$reducers` ES Modules, `$admission`, `$keys`, `$seals`, `$publications`,
+// and the host attestation key) and epoch 0 key before any browser exists.
 import { openPageGenesis } from '@tendriller/core/admission';
 
 export async function initializePageData(context, { imports, topics, browserFirst = false, ownerGrant, authority, privateLog, admissionSchedule, seals } = {}) {
@@ -18,6 +18,7 @@ export async function initializePageData(context, { imports, topics, browserFirs
         store: device.store,
         identity: device.identity,
         wrapKey: context.wrapKey,
+        ...(device.pqWrapKey?.publicKey ? { pqWrapKey: device.pqWrapKey.publicKey } : {}),
         peers: context.host.peers,
         applicationId: context.page.applicationId,
         imports,

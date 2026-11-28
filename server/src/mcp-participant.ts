@@ -14,7 +14,7 @@
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import sqliteCasWasm from '@chronolog/peer-session/sqlite-cas.wasm';
 import {
-  bytesToHex, decodeRecord, encryptedEnvelopeDigest, importSigningIdentity,
+  bytesToHex, decodeRecord, importSigningIdentity,
   type AdmissionEvidence, type ApplicationSession,
 } from '@chronolog/peer-session';
 import { runEphemeralHostedSession } from '@chronolog/peer-session/kernel';
@@ -23,20 +23,19 @@ import { allows, type PagePrincipal } from './access';
 import { addActivity } from './activity';
 import { notifyRosterChanged, pageAgents, reconcilePrimaryAgent, validAgentBio, validAgentHandle } from './agent-grants';
 import { selectedApplication } from './application';
+import { withAuthorityMutation } from './authority';
+import { storeSyncFacts, type SyncWriter } from './sync-store';
+import { asBytes } from './bytes';
 import {
-  listCheckpointRows, listMailboxEnvelopeRows, listMailboxPublicCasRows, listMailboxPublicOpRows,
-  listPublicCasRows, listPublicOpRows, readStoredGenesisBytes,
-  reconcileHostEffects, readControlState, validateMailboxEnvelopes,
-} from './authority';
-import { notifyDiscoveryWatchers } from './discovery';
+  listCheckpointRows, listControlCasRows, listControlOpRows, readStoredGenesisBytes,
+} from './control-state';
+import { listMailboxCasRows, listMailboxEnvelopeRows, listMailboxOpRows } from './mailbox';
 import { HttpError, isPlainObject, json, readJson } from './http';
-import { base64url } from './accounts/oauth-support';
 import {
   hexToBytes as parseHex, normalizeEd25519Pkcs8Hex, sealHostedRequests, unbase64url,
   unsealHostedKeys, unsealHostedRequests,
 } from './mcp-crypto';
 import { mcpOAuth, REQUEST_LIMIT, requireScope, string, type McpPrincipal } from './mcp-shared';
-import { notifyMcpSyncWatchers } from './publication-watch';
 import { requireWritesOpen } from './service-state';
 import { notifySetupChanged } from './setup-watch';
 import type { Tendril } from './tendril';
@@ -116,10 +115,6 @@ async function computeRequestFingerprint(kind: string, name: string, input: unkn
   return bytesToHex(hash);
 }
 
-function asBytes(value: ArrayBuffer | Uint8Array): Uint8Array {
-  return value instanceof Uint8Array ? value.slice() : new Uint8Array(value).slice();
-}
-
 function parseCapabilities(raw: unknown): McpCapabilities {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { ...DEFAULT_CAPABILITIES };
   const input = raw as Record<string, unknown>;
@@ -158,17 +153,13 @@ function listSealedPrivCasRows(t: Tendril, grantId: string): Array<{ hash: strin
 
 function mcpStoreBytes(t: Tendril): number {
   const storeBytes = t.db.one<{ n: number }>('SELECT COALESCE(SUM(LENGTH(v)), 0) AS n FROM mcp_store')?.n ?? 0;
-  const mailboxBytes = t.db.one<{ n: number }>('SELECT COALESCE(SUM(LENGTH(raw)), 0) AS n FROM v2_mailbox_envelopes')?.n ?? 0;
+  const mailboxBytes = t.db.one<{ n: number }>('SELECT COALESCE(SUM(LENGTH(raw)), 0) AS n FROM mailbox_envelopes')?.n ?? 0;
   return storeBytes + mailboxBytes;
 }
 
 /** Browser-facing opt-in enrollment and encrypted envelope sync routes under `_tendril/mcp/*`. */
 export async function handlePageMcp(t: Tendril, req: Request, sub: string, principal: PagePrincipal): Promise<Response> {
   const m = req.method;
-  if (sub === 'mcp/sync' && m === 'POST') {
-    if (!allows(principal, 'page.write')) throw new HttpError(403, 'forbidden');
-    return handleEnvelopeSync(t, req);
-  }
   if (!allows(principal, 'page.owner') || !principal.accountId) {
     throw new HttpError(403, 'forbidden', 'Only the page owner can manage hosted MCP connections.');
   }
@@ -297,74 +288,62 @@ export async function handlePageMcp(t: Tendril, req: Request, sub: string, princ
   throw new HttpError(404, 'not_found');
 }
 
-/**
- * Blind encrypted-envelope sync for browsers and workspace agents.
- * Validates `logId` against the stored v2 genesis WITHOUT needing any decryption key,
- * retaining encrypted `EncryptedOperationEnvelope` records keyed by `encryptedEnvelopeDigest`
- * so rewrapped envelopes reconcile cleanly too.
- */
-export async function handleEnvelopeSync(t: Tendril, req: Request): Promise<Response> {
-  const body = await readJson(req, 2 * 1024 * 1024);
-  const incoming = Array.isArray(body.envelopes) ? body.envelopes : [];
-  const known = new Set<string>(Array.isArray(body.knownIds) ? body.knownIds.filter((x: unknown): x is string => typeof x === 'string') : []);
-  if (incoming.length > 256) throw new HttpError(400, 'too_many_envelopes', 'Sync at most 256 envelopes per call.');
-
-  const state = await readControlState(t);
-  if (!state) throw new HttpError(409, 'application_uninitialized', 'Application genesis is not initialized yet.');
-
+/** Refuse growth past the owner plan's hosted MCP store allowance. */
+async function requireMcpStoreRoom(t: Tendril, addedBytes: number): Promise<void> {
+  if (addedBytes <= 0) return;
   const ownerAccount = t.db.get<string | null>('owner_account', null);
   const ent = ownerAccount ? await getAccountEntitlements(t.env, ownerAccount, t.now()) : null;
   const storeCap = ent?.quotas.mcpStoreBytes ?? null;
-  let currentStoreBytes = storeCap !== null ? mcpStoreBytes(t) : 0;
+  if (storeCap === null) return;
+  const used = mcpStoreBytes(t);
+  if (used + addedBytes <= storeCap) return;
+  throw quotaError({
+    env: t.env,
+    status: 413,
+    quota: 'mcp_store',
+    plan: ent?.plan ?? 'free',
+    used,
+    limit: storeCap,
+    resetsAt: null,
+    message: `Hosted MCP encrypted sync storage limit reached for this page (${Math.round(storeCap / (1024 * 1024))} MB on ${ent?.plan ?? 'free'}).`,
+    localAlternative: 'Your local browser and native Chronolog storage are unaffected; run `npm run agent` locally or upgrade for larger hosted MCP retention.',
+  });
+}
 
-  const decodedItems: Uint8Array[] = [];
-  for (const item of incoming) {
-    if (typeof item !== 'string' || item.length > 256 * 1024) throw new HttpError(400, 'invalid_envelope');
-    const raw = unbase64url(item);
-    decodedItems.push(raw);
-    try { known.add(bytesToHex(encryptedEnvelopeDigest(raw))); } catch { /* validated below */ }
-  }
-  const accepted = validateMailboxEnvelopes(t, state, decodedItems);
-
-  let stored = 0;
-  const now = t.now();
-  for (const env of accepted) {
-    if (storeCap !== null && currentStoreBytes + env.raw.byteLength > storeCap) {
-      throw quotaError({
-        env: t.env,
-        status: 413,
-        quota: 'mcp_store',
-        plan: ent?.plan ?? 'free',
-        used: currentStoreBytes,
-        limit: storeCap,
-        resetsAt: null,
-        message: `Hosted MCP encrypted sync storage limit reached for this page (${Math.round(storeCap / (1024 * 1024))} MB on ${ent?.plan ?? 'free'}).`,
-        localAlternative: 'Your local browser and native Chronolog storage are unaffected; run `npm run agent` locally or upgrade for larger hosted MCP retention.',
-      });
+/**
+ * Persist what one hosted session authored: control ops merge through the
+ * blind control verifier, public-log application ops and envelopes through the
+ * shared mailbox store, all serialized with every other host writer. Failures
+ * propagate so a call never reports success for writes the host dropped.
+ */
+async function exportHostedDelta(t: Tendril, grantId: string, delta: Awaited<ReturnType<typeof runEphemeralHostedSession>>['delta'],
+  sealed: { requests?: Uint8Array; requestsKey: string; snapshotKey: string }): Promise<void> {
+  const publicCas = ((delta as { newPublicCasNodes?: readonly { hash: string; bytes: Uint8Array }[] }).newPublicCasNodes ?? [])
+    .map(node => ({ hash: node.hash, bytes: node.bytes }));
+  const writer: SyncWriter = { principal: null, writer: { uploader: `mcp:${grantId}`, owner: true } };
+  await withAuthorityMutation(t, async () => {
+    await requireMcpStoreRoom(t, delta.newEnvelopes.reduce((sum, env) => sum + env.raw.byteLength, 0) +
+      delta.newSealedPrivateCas.reduce((sum, item) => sum + item.sealed.byteLength, 0));
+    // The same sync-v3 store every replica writes through.
+    if (delta.newPublicOps.length || publicCas.length) {
+      const pub = await storeSyncFacts(t, 'control', delta.newPublicOps, publicCas, writer);
+      if (pub.rejected || pub.refused) throw new HttpError(409, 'mcp_export_rejected', 'The host refused operations this hosted session authored');
     }
-    const copy = new Uint8Array(env.raw.byteLength);
-    copy.set(env.raw);
-    t.db.run(
-      'INSERT OR IGNORE INTO v2_mailbox_envelopes(digest, epoch, author, raw, stored_at) VALUES(?, ?, ?, ?, ?)',
-      env.digest, env.epoch, env.author, copy.buffer, now,
-    );
-    currentStoreBytes += copy.byteLength;
-    stored++;
-    known.add(env.digest);
-  }
-  if (stored > 0) {
-    notifyMcpSyncWatchers(t);
-    notifyDiscoveryWatchers(t, 'm');
-  }
-
-  const missing: Array<{ digest: string; envelopeBase64: string }> = [];
-  for (const row of listMailboxEnvelopeRows(t)) {
-    if (!known.has(row.digest)) {
-      missing.push({ digest: row.digest, envelopeBase64: base64url(row.raw) });
-      if (missing.length >= 256) break;
+    if (delta.newEnvelopes.length) {
+      const env = await storeSyncFacts(t, 'mailbox', delta.newEnvelopes.map(item => item.raw), [], writer);
+      if (env.rejected) throw new HttpError(409, 'mcp_export_rejected', 'The host refused envelopes this hosted session authored');
     }
-  }
-  return json({ stored, envelopes: missing });
+    t.transaction(() => {
+      if (sealed.requests) t.db.run('INSERT OR REPLACE INTO mcp_store(k, v) VALUES(?, ?)', sealed.requestsKey, sealed.requests.slice().buffer);
+      for (const item of delta.newSealedPrivateCas) {
+        t.db.run('INSERT OR IGNORE INTO mcp_store(k, v) VALUES(?, ?)', `${PRIV_CAS_PREFIX}${grantId}/${item.hash}`, item.sealed.slice().buffer);
+      }
+      if (delta.prunedPrivateCasHashes.length > 32) {
+        for (const oldHash of delta.prunedPrivateCasHashes) t.db.run('DELETE FROM mcp_store WHERE k = ?', `${PRIV_CAS_PREFIX}${grantId}/${oldHash}`);
+      }
+      if (delta.snapshot) t.db.run('INSERT OR REPLACE INTO mcp_store(k, v) VALUES(?, ?)', sealed.snapshotKey, delta.snapshot.slice().buffer);
+    });
+  });
 }
 
 /**
@@ -407,16 +386,16 @@ async function withHostedSession<T>(
   }
 
   const publicCasMap = new Map<string, { hash: string; bytes: Uint8Array }>();
-  for (const r of listPublicCasRows(t)) publicCasMap.set(r.hash, { hash: r.hash, bytes: r.bytes });
-  for (const r of listMailboxPublicCasRows(t)) {
+  for (const r of listControlCasRows(t)) publicCasMap.set(r.hash, { hash: r.hash, bytes: r.bytes });
+  for (const r of listMailboxCasRows(t)) {
     if (!publicCasMap.has(r.hash)) publicCasMap.set(r.hash, { hash: r.hash, bytes: r.bytes });
   }
   const publicCasNodes = [...publicCasMap.values()];
   const casContext = `${t.tid}:${applicationId}:${row.grant_id}:${row.public_key}:cas`;
   const sealedPrivateCas = listSealedPrivCasRows(t, row.grant_id);
 
-  const controlPublicOpRows = listPublicOpRows(t);
-  const mailboxPublicOpRows = listMailboxPublicOpRows(t);
+  const controlPublicOpRows = listControlOpRows(t);
+  const mailboxPublicOpRows = listMailboxOpRows(t);
   const publicOps = [...controlPublicOpRows.map(r => r.raw), ...mailboxPublicOpRows.map(r => r.raw)];
   const envelopeRows = listMailboxEnvelopeRows(t);
   const evidence = listCheckpointRows(t).map(r => decodeRecord<AdmissionEvidence>(r.raw));
@@ -441,67 +420,34 @@ async function withHostedSession<T>(
     }
   }
 
-  const { value, delta } = await runEphemeralHostedSession(
-    {
-      genesisBytes,
-      signer,
-      epochKeys,
-      publicOps,
-      encryptedEnvelopes: envelopeRows.map(r => r.raw),
-      publicCasNodes,
-      sealedPrivateCas,
-      evidence,
-      ...(materializedSnapshot ? { materializedSnapshot } : {}),
-      wasmModule: quickJsWasm,
-      sqliteWasmModule: sqliteCasWasm,
-      unsealPrivateCas: (hash, sealed) => unsealHostedRequests(material.signingSeedHex, `${casContext}:${hash}`, sealed),
-      sealPrivateCas: (hash, plain) => sealHostedRequests(material.signingSeedHex, `${casContext}:${hash}`, plain),
-    },
-    session => work({ session, roster: pageAgents(t), requests, markRequestsDirty: () => { requestsDirty = true; } }),
-  );
-
-  const now = t.now();
   try {
-    if (requestsDirty) {
-      const sealedReq = await sealHostedRequests(material.signingSeedHex, requestsContext, new TextEncoder().encode(JSON.stringify(requests)));
-      const copy = new Uint8Array(sealedReq.byteLength);
-      copy.set(sealedReq);
-      t.db.run('INSERT OR REPLACE INTO mcp_store(k, v) VALUES(?, ?)', requestsKey, copy.buffer);
-    }
-    for (const env of delta.newEnvelopes) {
-      const copy = new Uint8Array(env.raw.byteLength);
-      copy.set(env.raw);
-      t.db.run(
-        'INSERT OR IGNORE INTO v2_mailbox_envelopes(digest, epoch, author, raw, stored_at) VALUES(?, ?, ?, ?, ?)',
-        env.digest, env.epoch, env.author, copy.buffer, now,
-      );
-    }
-    for (const item of delta.newSealedPrivateCas) {
-      const copy = new Uint8Array(item.sealed.byteLength);
-      copy.set(item.sealed);
-      t.db.run('INSERT OR IGNORE INTO mcp_store(k, v) VALUES(?, ?)', `${PRIV_CAS_PREFIX}${row.grant_id}/${item.hash}`, copy.buffer);
-    }
-    if (delta.prunedPrivateCasHashes.length > 32) {
-      for (const oldHash of delta.prunedPrivateCasHashes) {
-        t.db.run('DELETE FROM mcp_store WHERE k = ?', `${PRIV_CAS_PREFIX}${row.grant_id}/${oldHash}`);
-      }
-    }
-    if (delta.snapshot) {
-      const copy = new Uint8Array(delta.snapshot.byteLength);
-      copy.set(delta.snapshot);
-      t.db.run('INSERT OR REPLACE INTO mcp_store(k, v) VALUES(?, ?)', snapshotKey, copy.buffer);
-    }
-    if (delta.newPublicOps.length > 0) {
-      const state = await readControlState(t);
-      if (state) reconcileHostEffects(t, state);
-    }
-  } catch { /* Best-effort encrypted export */ }
-  if (delta.newEnvelopes.length > 0) {
-    notifyMcpSyncWatchers(t);
-    notifyDiscoveryWatchers(t, 'm');
+    const { value, delta } = await runEphemeralHostedSession(
+      {
+        genesisBytes,
+        signer,
+        epochKeys,
+        publicOps,
+        encryptedEnvelopes: envelopeRows.map(r => r.raw),
+        publicCasNodes,
+        sealedPrivateCas,
+        evidence,
+        ...(materializedSnapshot ? { materializedSnapshot } : {}),
+        wasmModule: quickJsWasm,
+        sqliteWasmModule: sqliteCasWasm,
+        unsealPrivateCas: (hash, sealed) => unsealHostedRequests(material.signingSeedHex, `${casContext}:${hash}`, sealed),
+        sealPrivateCas: (hash, plain) => sealHostedRequests(material.signingSeedHex, `${casContext}:${hash}`, plain),
+      },
+      session => work({ session, roster: pageAgents(t), requests, markRequestsDirty: () => { requestsDirty = true; } }),
+    );
+    const sealedRequests = requestsDirty
+      ? await sealHostedRequests(material.signingSeedHex, requestsContext, new TextEncoder().encode(JSON.stringify(requests)))
+      : undefined;
+    await exportHostedDelta(t, row.grant_id, delta, { requests: sealedRequests, requestsKey, snapshotKey });
+    return value;
+  } finally {
+    for (const key of epochKeys.values()) key.fill(0);
+    epochKeys.clear();
   }
-  epochKeys.clear();
-  return value;
 }
 
 /** DO-side handler for authenticated `/mcp` and `/v1/apps/:appId/*` calls. */
@@ -580,7 +526,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
     let described: { queries: readonly any[]; commands: readonly any[] } | null = null;
     let topics: Record<string, unknown> = {};
     let sqlSchemas: Record<string, unknown> = {};
-    let permissionsSummary: { openReaders: boolean; openWriters: boolean; memberCount: number } | null = null;
+    let admissionSummary: { openReaders: boolean; openWriters: boolean; memberCount: number } | null = null;
     if (principal.wrapPrivateKey && readStoredGenesisBytes(t)) {
       const inspected = await t.serializeMcp(() =>
         withHostedSession(t, conn, principal.wrapPublicKey, principal.wrapPrivateKey!, async ({ session }) => {
@@ -604,12 +550,12 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
               }
             }
           }
-          const perms = session.permissions() as unknown as { openReaders?: boolean; openWriters?: boolean; members?: readonly unknown[] };
+          const perms = session.admission.roster();
           return {
             desc,
             appTopics,
             schemas,
-            permsSummary: {
+            admissionSummary: {
               openReaders: Boolean(perms?.openReaders),
               openWriters: Boolean(perms?.openWriters),
               memberCount: Array.isArray(perms?.members) ? perms.members.length : 0,
@@ -621,7 +567,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
         described = inspected.desc;
         topics = inspected.appTopics;
         sqlSchemas = inspected.schemas;
-        permissionsSummary = inspected.permsSummary;
+        admissionSummary = inspected.admissionSummary;
       }
     }
     const configTools = t.db.get<{ tools?: { queries?: any[]; commands?: any[] } } | null>('application_configuration', null)?.tools;
@@ -646,7 +592,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
         roster,
         topics,
         sqlSchemas,
-        ...(permissionsSummary ? { permissionsSummary } : {}),
+        ...(admissionSummary ? { admissionSummary } : {}),
         queries,
         commands,
         builtinTools: ['agents_list', 'agent_message', 'agent_feed', 'query_sql', 'query_as_of', 'list_conflicts', 'propose_sql_branch', 'query_multiple_applications', 'read_application_events', 'inspect_application_operation'],

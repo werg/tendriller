@@ -17,7 +17,9 @@ from its other participant before reporting it available.
 | Windows logon task | While the registered user is logged on and the task runs | That user's private workspace `.tendriller/` |
 | Container | While its orchestrator runs it | Volume mounted at `/app/.tendriller` |
 
-A remote MCP client still needs a running authorized agent program.
+A remote MCP client still needs a running authorized agent program, unless the owner
+connects the page to the [hosted MCP participant](CLOUDFLARE_ASSISTANT.md), which runs
+inside the host and is host-trusted rather than blind.
 The [request adapter](SERVERLESS_HOST.md) in `@tendriller/core/serverless` is an application integration
 primitive; it does not automatically turn an ordinary starter into an on-demand
 Chronolog participant. Do not describe a template as qualifying such a deployment.

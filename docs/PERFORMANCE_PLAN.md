@@ -58,11 +58,11 @@ incremental control-state replay (no re-verify of stored ops, no full-blob reads
 CPU, lazy cold route modules.
 
 Client: inline configuration, `modulepreload` hints, non-blocking runtime script, parallel
-participation refresh, single boot `syncControl`, shorter dial delays, stale-while-revalidate first paint.
+participation refresh, inlined cold-boot control bundle, shorter dial delays, stale-while-revalidate first paint.
 
 ## 5. Results so far (2026-11-28)
 
-**Chronolog sync v3** (chronolog `bffd52c`, `docs/PERFORMANCE.md`; not yet vendored into Tendriller):
+**Chronolog sync v3** (library benchmark at Chronolog `bffd52c`, `docs/PERFORMANCE.md`):
 
 | N=400 | KV before | KV after | SQL before | SQL after |
 |---|---|---|---|---|
@@ -98,8 +98,9 @@ first reply), so the Worker keeps its chunks. The remaining cold time is admissi
 back to back on a shared loaded machine, load average 7–26): discovery notifications now carry a
 per-scope host revision vector (`{"type":"changed","rev":"<nonce>.<control>.<admissions>.<directory>.<mailbox>"}`);
 sync, admissions, directory and mailbox replies carry the revision they read at, so a push costs a
-request only for the scopes it changed and the boot does one control sync (the admission controller owns
-it; participation passes `syncControl: false`). Peer discovery no longer waits behind control, snapshot
+request only for the scopes it changed. This measured revision deduplicated independent boot control requests.
+The current browser boot uses the inlined control bundle and the controllers share a sync-v3 link afterward.
+Peer discovery no longer waits behind control, snapshot
 and mailbox transfers; a not-yet-member attests in parallel with its first control sync; admins read
 pending admissions and org groups in parallel; a waiting device's fallback poll is 15 s once pushes arrive.
 
@@ -112,6 +113,40 @@ pending admissions and org groups in parallel; a waiting device's fallback poll 
 | `peers/enrollment` requests, all scenarios | 377 | 141 | 412 | 145 |
 | `peers/discovery` requests, all scenarios | 132 | 82 | 134 | 88 |
 | `groups` requests, all scenarios | 78 | 30 | 82 | 30 |
+
+**Optimization drive 2 (branch `perf/timeline`, 2026-11-28, loopback, machine load 13–40 on 16 CPUs).**
+
+Instruments added: the `tendril:*` boot/admission timeline (`@tendriller/core/timeline`, `tendril.perf()`,
+session-Worker phases replayed onto the page, DevTools Timings track); bench boot-phase tables, the admitting
+owner's timeline merged into each cold run, `--cpu-profile` (page + Workers from start), host RPC routes split
+by `action` with request bytes, per-scenario failure isolation with checkpointed JSON, load-average recording,
+and `npm run bench:compare` (Mann-Whitney U per metric). See `scripts/bench/README.md`.
+
+Findings and fixes:
+- Snapshot bootstrap was dead since the Chronolog v3 vendoring: the host rejected every v3 Snapshot Bundle
+  (`payload.version !== 2`, 400 on all uploads), so every new device replayed the whole log. The host now
+  validates the v3 envelope (blind: version, log id, epoch; public-log signer), the op count travels in
+  `X-Tendril-Snapshot-Ops`. Fresh 200-note device: 9–20 s → 3.5–4.8 s once a snapshot exists (admission merge
+  11–13 s → ~180 ms, import 100–220 ms).
+- A waiting device now fetches the encrypted snapshot during admission and holds back the mailbox download
+  until it is adopted (stored envelopes otherwise disable snapshot bootstrap).
+- Control sync stopped re-transferring facts both sides hold: bootstrap facts seed the uploaded sets, known CAS
+  includes host-held nodes (no ~22-node resend per sync), signatures are verified only for unindexed ops.
+  Request bytes per cold load −12% (p < 0.001); cold load unchanged within noise.
+- Agents reported `canAuthor` (Chronolog's data-or-control flag) before page keys arrived; the agent program now
+  reports data readiness plus `canAuthorControl` and `keyState`. This exposed a real bug: on a page where two
+  members could admit it, the agent stays at `keyState: pending-unseal` (lockbox present, unseal fails silently).
+
+Agent `pending-unseal` root cause: (1) at 5c7268ea the server dropped agents' X-Wing wrap keys (no
+`pq_wrap_key` in grants or attestations), so admitters sealed classical boxes; (2) Chronolog's `$keys` reducer
+labels a box without `suite` with the epoch's suite, so a classical box in an X-Wing epoch can never be opened.
+The agent program reports `keyDiagnosis` for such a lockbox; `scripts/test/admission.test.mjs` covers it.
+
+Open (owner in parentheses): `$keys` box relabeling and PQ admission on the revendored Chronolog (Chronolog
+key-group refactor); agent snapshot 401 and mailbox re-uploads (sync-v3 collapse); the admission hops: pending
+attestation in the member notification, admit op pushed to the waiting device (after the sync collapse);
+merging 2 genesis ops costs ~250–500 ms (first reducer run, Chronolog); passkey unlock (`docs/PASSKEY_UNLOCK.md`,
+needs a `$keys` lockbox kind).
 
 ## 6. Next steps
 

@@ -6,10 +6,10 @@ import {pathToFileURL} from 'node:url';
 import {parseArgs} from 'node:util';
 import {describeReadiness,requireCreationReady} from '@tendriller/core';
 import {requireEmptyPageFolder,requireSlug,workspace,workspaceRoot} from './shared/local.mjs';
-export const TEMPLATES=Object.freeze(['notes','inventory','knowledge']);
+export const TEMPLATES=Object.freeze(['notes','inventory','knowledge','call']);
 const templateRoot=new URL('./templates/',import.meta.url);
 const pageModule=(slug,name)=>import(pathToFileURL(join(workspaceRoot,'pages',slug,name)).href);
-const DEFAULT_NAMES=Object.freeze({notes:'Shared notes',inventory:'Shared inventory',knowledge:'Knowledge & AI memory'});
+const DEFAULT_NAMES=Object.freeze({notes:'Shared notes',inventory:'Shared inventory',knowledge:'Knowledge & AI memory',call:'Live call & notes'});
 export async function createPage(slug,{template='notes',name,icon,'theme-color':themeColor}={}) {
  requireSlug(slug);if(!TEMPLATES.includes(template))throw Error(`Choose --template ${TEMPLATES.join(', ')}`);
  const selected=await workspace();
@@ -54,14 +54,31 @@ function parseAuthorityOption(values) {
   }
   throw Error('Choose --authority attested, multisig, or open');
 }
+/**
+ * Optional genesis choices for an agent-created page: `--admission-schedule` takes one history
+ * policy (`{"kind":"signed-frontier","signer":"<pk>"}`) or a full `[{effectiveAfterMs,policy}]`
+ * schedule; `--seals` takes `{"reducers":[topic,...],"paths":[{topic,path,mode}]}` and is irreversible.
+ */
+function parseGenesisOptions(values) {
+  const json = (flag) => { try { return JSON.parse(values[flag]); } catch { throw Error(`--${flag} takes JSON`); } };
+  const out = {};
+  if (values['admission-schedule'] !== undefined) {
+    const value = json('admission-schedule');
+    out.admissionSchedule = Array.isArray(value) ? value : [{ effectiveAfterMs: 0, policy: value }];
+  }
+  if (values.seals !== undefined) out.seals = json('seals');
+  if (Object.keys(out).length && values['browser-first'] === true) throw Error('--admission-schedule and --seals apply to an agent-created genesis; drop --browser-first');
+  return out;
+}
 export async function run(action,args) {
- const{values,positionals}=parseArgs({args,allowPositionals:true,strict:true,options:{template:{type:'string'},name:{type:'string'},icon:{type:'string'},'theme-color':{type:'string'},events:{type:'boolean'},'browser-finalizer':{type:'boolean'},'browser-first':{type:'boolean'},'owner-grant':{type:'string'},authority:{type:'string'},'open-read':{type:'string'},'open-write':{type:'string'},signers:{type:'string'},threshold:{type:'string'}}});
+ const{values,positionals}=parseArgs({args,allowPositionals:true,strict:true,options:{template:{type:'string'},name:{type:'string'},icon:{type:'string'},'theme-color':{type:'string'},events:{type:'boolean'},'admission-schedule':{type:'string'},seals:{type:'string'},'browser-first':{type:'boolean'},'owner-grant':{type:'string'},authority:{type:'string'},'open-read':{type:'string'},'open-write':{type:'string'},signers:{type:'string'},threshold:{type:'string'}}});
  const[slug]=positionals;if(action==='new')return createPage(slug,values);
  const selected=await workspace(),context=await selected.pageContext(requireSlug(slug));
  if(action==='demo'){await pageModule(slug,'demo.mjs');return;}
  if(action==='init'){
   const authority=parseAuthorityOption(values);
-  const result=await(await pageModule(slug,'setup.mjs')).initializePage(context,{...(values['browser-finalizer']?{requestedFinality:{kind:'browser-signed-frontier'}}:{}),browserFirst:values['browser-first']===true||values['browser-finalizer']===true,...(values['owner-grant']===undefined?{}:{ownerGrant:values['owner-grant']}),...(authority===undefined?{}:{authority})}); // a browser finalizer is the browser creator's key
+  const genesis=parseGenesisOptions(values);
+  const result=await(await pageModule(slug,'setup.mjs')).initializePage(context,{...genesis,browserFirst:values['browser-first']===true,...(values['owner-grant']===undefined?{}:{ownerGrant:values['owner-grant']}),...(authority===undefined?{}:{authority})});
   return{...result,next:result.creator==='agent'?`npm run deploy -- ${slug}, then give the owner the page URL. Keep npm run agent running so this agent admits the owner's browsers; it already holds this page's keys and can import data now.`:`npm run deploy -- ${slug}, then give the owner the page URL. Their first browser creates the page data; npm run agent is admitted from its signed grant once a holder is online.`};
  }
  if(action==='build'||action==='deploy'){

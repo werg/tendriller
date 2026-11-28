@@ -1,54 +1,75 @@
 # Host participant protocol
 
-Tendriller is a light Chronolog participant over authenticated HTTP. The application session and host use the same request/response envelope. Transport policy and participant rights define what the host receives.
+Tendriller is a blind Chronolog public-control participant over authenticated HTTP. Every application runs over one owned Chronolog session (`@chronolog/peer-session`); the Cloudflare Worker Durable Object replays ONLY public `$*` control operations (`TopicKernel({ blindHostMode: true })`) with zero decryption keys and zero application database. Opt-in hosted MCP is the one host-trusted exception: the server generates each grant's wrap key and seals it under its own OAuth signing key, so a host operator could unwrap it.
 
 ## Envelope and routes
 
-Agent credentials use `POST /api/agent/pages/<page>/peers/<route>`. The corresponding page route is `<page_url>_tendril/peers/<route>`, authenticated by the page's account session. Both dispatch the same implementation. The routes are `application` (read and prepare), `peers/enrollment` (`challenge`, `enroll`, `enroll-agent`, `initialize`, `membership`, `admissions`, `wrap`, `wraps`), `peers/participant`, `peers/publication` (`read`, `publish`) and the relay.
-
-Two wire encodings are in use and must not be confused. The `peers/participant` route carries a bounded signed authority/finality request as `{record: lowercaseHexBytes}`, containing canonical tagged-JSON bytes from `@chronolog/authority.encodeRecord` (not CBOR). Enrollment uses JSON action envelopes: challenge, invite and recipient inputs are JSON fields, while signed `proof`, `bundle` and `wrap` fields use the canonical record wrapper. Enrollment metadata replies are JSON containing wrapped signed authority records. The `peers/publication` route is plain JSON: `{action:"read", id?}` or `{action:"publish", publication, assets}`, where `publication` is the raw `SignedPublication` JSON value exactly as `@chronolog/authority` produced it and each asset is `{hash, bytes}` with canonical base64 `bytes`. A publication request wrapped as `{record: hex}` is not accepted, and the response is a JSON `{publication, version}` receipt. The host verifies it against the pinned descriptor and its retained authority. Application programs, ciphertext and epoch keys are never accepted. Participant replies use canonical records; publication receipts and enrollment metadata retain the JSON shapes above. Transport failures remain typed errors, and the SDK rejects unsupported requests before network I/O while the host independently enforces the same role policy. See [Authority records and signed publications](AUTHORITY_AND_PUBLICATIONS.md).
+Agent credentials use `/api/agent/pages/<page>/` as the API base. Browsers use `/_tendril/` on the page origin with the page's account session. The relative routes below use the same host implementation.
 
 | Surface | Allowed actions | Content |
 | --- | --- | --- |
-| Authority (`application`, enrollment, participant) | read, prepare, challenge, enroll, enroll-agent, initialize, membership, admissions, wrap, wraps, signed participant requests | Signed descriptors, membership chain, host attestations, member-signed key wraps, optional finality proofs |
-| Publication | `read`, `publish` | Immutable signed page-code release chain and assets |
-| Discovery | `read`, `advertise`, `withdraw` | Bounded expiring routing hints |
-| Invitations | `invite` | Small on-demand connection introduction |
+| Application (`GET _tendril/application?bootstrap=1`, `POST`) | read (+ 1-RTT control bootstrap), prepare | `LogGenesis`, blind-host `stateRoot`/`historyDigest`, `hostAttestationKey`, `admissionAccounts`, and initial public-control ops/CAS/evidence |
+| Enrollment (`POST peers/enrollment`) | `enroll` (1-RTT single-use `issuedAt` + `nonce` proof with `pqWrapKey`), `enroll-agent`, `initialize`, `admissions`, `join_request`, `join_requests`, `notary` | Genesis, host attestations, pending device and join requests, and optional host checkpoints |
+| Control sync (`POST sync/control`) | Chronolog binary CBOR sync-v3 (same-origin page code, or agents with the `participants:connect` scope) | Signed public `$*` control ops, admission evidence, referenced public CAS nodes (including `chronolog-keytree-dag/v1`), and signed application ops on public logs |
+| Mailbox sync (`POST sync/mailbox`) | Chronolog binary CBOR sync-v3 for admitted readers | Opaque AEAD envelopes for private logs; each must name this log and a reached epoch, anonymous authors need a `mailboxTag`, per-uploader quotas apply with oldest-first eviction |
+| Publication (`peers/publication`) | `read`, `publish` | Signed `$publications` public-control op + immutable R2 UI assets (`chronolog-tree/v1` `treeRoot` + SHA-256 file graph) |
+| CAS & Derivation Mirror (`/_tendril/{cas,derivations,audits,trees}/*` on the page origin) | `GET` | WinterCG content-addressed mirror (`@chronolog/peer-session/mirror`), public partition only; trees only for the served release |
+| Discovery & Invitations | `read`, `advertise`, `withdraw`, `invite` | Bounded expiring routing hints and WebRTC introductions |
 
-Database operations, operation histories, generic content chunks and live application signals are refused. They are not retained in host tables. The host has no alternate ordinary command endpoint or application extension registry.
+These two routes are the only fact path between a session and the host: one
+`connectHttpSync` link per session (`session/host-sync.mjs`, server
+`server/src/sync-store.ts`). Sync compares compact fingerprints of fact ID
+ranges to discover records missing on either side; the server continues long
+exchanges with `more`. Replies report `accepted`, `rejected` and `casRejected`
+facts with retryable flags (the client re-sends retryable refusals with backoff
+and surfaces permanent ones) and carry `controlRevision`, `mailboxRevision` and
+`casWant`. Requests are bounded by `SYNC_LIMITS` and `CONTROL_CAS_LIMITS`; a busy
+host answers 429 `sync_busy`. The CAS mirror resolves an already-known hash to
+its bytes. Control sync also carries the public CAS nodes its records name.
+Epoch keys and private-group contents stay with the readers of the relevant
+encrypted partition.
 
-## Identity and authorization
+Snapshots: bundle v4 is CBOR `[4, logId, sealing 0|1, epoch|null, sealer,
+signature, header, body]`. The host verifies the sealed header with
+`readSnapshotBundleHeader` and takes the op count from it. The sealer must be an
+admitted writer and private bundles must be at the current epoch. Storing a
+snapshot compacts the mailbox only for envelopes the header covers, when the
+sealer is a writing member and the embedded admission evidence verifies for
+exactly that frontier. A device waiting for its key
+prefetches the snapshot and holds back the mailbox download until it has
+adopted it. A session trusts a snapshot only when it is local or bound to
+verified admission evidence; otherwise it is a provisional first paint that
+replay confirms.
 
-The page records one independent application ID at creation. Before authority configuration it returns explicit unconfigured control state. A descriptor binds the application, root principal, authority key, execution manifest and finality policy. It does not freeze an application schema. Chronolog verifies signed authority against the pinned descriptor.
+With a key group's `hideEnvelopeAuthor` policy enabled, the mailbox verifies the
+`mailboxTag` against that group's per-epoch `mailboxVerifyKey` and the envelope
+carries no device author key. `paddingBucketBytes` buckets obscure exact payload
+size. The service still sees the authenticated upload session, upload timing,
+epoch, opaque group id and padded size. Device attribution is
+verified after peers decrypt the inner operation.
 
-Host account access and membership grants are independent. The host attests a signed-in account's device key and wrap key (an attestation, never a membership grant); page members admit attested devices into signed membership according to its admission policy (see [session bootstrap](SESSION_BOOTSTRAP.md#admission-wire-contract)). Signed device identities author application operations and, with a publisher grant, sign code releases according to their grants. An account login alone does not become a signing device. Every mutation rechecks local account/credential revocation after asynchronous work before committing.
+## Identity, admission, and ordering
 
-## Authority and ordering
+Host account access and Chronolog membership grants are independent:
+- The host attests a signed-in account's Ed25519 signing key, X25519 `wrapKey`, and hybrid PQ X-Wing `pqWrapKey` via `signHostAttestationV2` (evidence only — never a membership grant).
+- Any online key-holding member verifies attestations (`verifyHostAttestationV2`, rejecting a wrong log, an expired attestation or a mismatched wrap key) or on-log org-group rules in `$admission.admission.groupPolicy.rules` (Team plan), and atomically updates `$admission` and `$keys` via `session.admitMember(...)`.
+- Ordinary work requires no host request. Peers order operations solely by `(signed authorTimestampMs, author public key, stable opId)`. Direct WebRTC connections bypass the host. The relay carries encrypted peer frames. Host sync supports delivery to peers that were offline when the operations were signed.
 
-A creator- or member-signed membership revision records device rights and wrap keys, an author-time activation floor, the key epoch commitment, the admission policy and invites. The host never signs one. Exact retries return retained evidence, and competing predecessors conflict. The host's declared control-only role cannot read, write, coordinate or order application operations.
-
-Ordinary work requires no host request. Peers order operations themselves by signed author time, signing public key and stable proposal ID. Direct connections bypass the host. Fallback WebSocket connections use its opaque relay transport and consume host bandwidth. Discovery advertisements are hints, not membership or retention evidence. Clients retain signed local operations while peers are unreachable and deliver them on reconnect, so a late earlier operation can revise provisional results.
+The optional host notary checks each inclusion, requires readers, and signs over the eligible inclusion set and a replay of
+the included public control operations. For envelopes with an explicit author,
+a reader may supply an inclusion reference to bytes the mailbox actually holds.
+The host’s checkpoint commits to the public control projection. Peers holding
+the keys can materialize the included encrypted history. A later host checkpoint
+preserves the existing closed prefix.
 
 ## Opaque peer relay
 
-`GET .../peers/relay?channel=...&peerId=...&remotePeerId=...&lane=reliable|live` upgrades with `tendriller.relay.v1` after account or agent authentication. Agent credentials remain in the TLS-protected subprotocol header. Four sockets form exactly one reciprocal peer pair with separate reliable and disposable lanes. Public identity hints route the connection; Chronolog independently proves the signing identities and encrypts every post-handshake channel above the transport.
+`GET .../peers/relay?channel=...&peerId=...&remotePeerId=...&lane=reliable|live` upgrades with `tendriller.relay.v1` after account or agent authentication. Four sockets form one reciprocal peer pair with separate reliable and disposable lanes. Chronolog independently proves signing identities and encrypts every post-handshake channel above the transport. Revoked members' sockets are closed immediately when the revocation op syncs to the host.
 
-The relay parses bounded admission, sequence and recipient-receipt metadata only. It forwards application ciphertext unchanged and stores no payloads durably. Unpredictable per-packet recipient receipts bound outstanding egress; live pressure drops packets while reliable overflow closes the session. Local credential revocation is checked per packet. Account admission is valid for 30 seconds from the start of its policy read; after expiry, the next traffic triggers a shared reauthorization before forwarding. A bounded transient queue holds that traffic for at most five seconds; failure, disconnect, revocation or overflow discards it and closes the session. Idle sockets do not renew admission. Alarms still expire incomplete pairs, stalled receipts and old sessions. The filtered HTTP control participant retains its existing facet policy and never executes relayed commands.
+## Signed code release (`$publications`)
 
-## Signed code release
-
-The publication manifest binds the application, publisher grant, execution manifest digest, publisher author, operation ID, monotonically increasing revision, previous release ID, HTML entry and sorted complete file graph. Assets are referenced by digest and size, with canonical media types.
-
-The host verifies the signature and current publisher grant, checks predecessor CAS, bounds the manifest and release history, verifies all supplied bytes, and rechecks account access around storage effects. Publication rights are independent of administration, finalization and application data rights; the host's control-only identity receives no publisher grant. A single database transaction selects the immutable code version and signed publication head. A failure leaves the previous head selected.
-
-An exact retained operation retry returns its original `{publication,version}` receipt. Changed intent under the same operation ID fails. A missing byte or stale predecessor fails explicitly. `publication/read` with `{}` returns the head; `{id}` returns that exact retained release or null. The session verifies the chain and persists the selected head separately from application operations.
-
-The manifest's file digests cover the **authored** bytes. The host deliberately injects runtime tags (`<base>`, runtime configuration and entry) into served HTML at request time, so a browser-rendered document or a hash of the served response differs from the authored entry's signed digest by design. Verify publication by the signed manifest, publisher grant, selected receipt and authored asset hashes, never by hashing the rendered page.
-
-Old code remains at its immutable publication URL. The host never selects old code because of health diagnostics, static review or an unsigned management action. Restore requires a new signed release. The code chain and application operations are independent.
+Publishing UI code signs a public-control operation targeting `$publications` naming `entry` and the exact `{ path, hash, size, type }` file graph (with optional `expectedRevision` and `treeRoot`). The host verifies the signature and replays the op through `TopicKernel({ blindHostMode: true })` to enforce `$admission`, `$seals`, and revision guards, uploads new immutable bytes to R2, and commits the version atomically. Served HTML injects runtime tags (`<base>`, config, `Link` preload hints for `tendril.js`, QuickJS WASM, and CSS) at request time while the signed manifest covers the authored bytes.
 
 ## Storage and lifecycle
 
-Fresh host storage contains account access, signed authority records, code versions/assets and bounded host audit metadata. It has no ordinary application state, event log, command receipts, operation history or delivery queue. File storage is content-addressed; release references retain bytes. A configured peer application retains its resident lifetime and owner account; generic claim release is rejected. Page/account deletion deliberately removes their hosted control/code resources.
-
-One pre-release schema is supported. A mismatched existing schema is rejected before mutation; provision fresh resources. No migration, compatibility routing or alternate application pipeline is provided.
+Host storage (DO schema revision 16) contains account access, `LogGenesis`, verified `$*` public-control ops & public CAS, admission evidence, opaque blind-mailbox envelopes, R2 code assets, and bounded audit metadata. The host keeps delivery records and public control state. Readers materialize their own application databases and hold epoch keys.

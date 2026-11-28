@@ -28,12 +28,20 @@ test('the host package exports introductions without a second application framin
   assert.equal(typeof peers.createPeerRendezvous, 'function');
 });
 
-test('the host control client refuses raw application data before HTTP and exposes no data/order actions', async () => {
-  let requests = 0;
-  const client = peers.createPeersClient({ base: 'https://host.test', request: async () => { requests++; } });
-  for (const input of [{ facet: 'database', action: 'submit', payload: { program: 'not host data' } }, { record: '00', applicationData: [] }, { record: 'AA' }]) await assert.rejects(client.participant(input), { code: 'authority_record_invalid' });
-  assert.equal(requests, 0);
-  for (const name of ['submit', 'range', 'coverage', 'selectGeneration', 'administerGeneration']) assert.equal(client[name], undefined);
+test('the host client exposes no data/order actions and one sync-v3 endpoint for facts', async () => {
+  const transport = async () => new Response(null, { status: 204 });
+  const client = peers.createPeersClient({ base: 'https://host.test/_tendril/', request: async () => {}, fetch: transport });
+  for (const name of ['submit', 'range', 'coverage', 'selectGeneration', 'administerGeneration', 'participant', 'syncControl', 'syncMailbox']) assert.equal(client[name], undefined);
   assert.equal(typeof client.prepare, 'function'); assert.equal(typeof client.enroll, 'function'); assert.equal(client.grant, undefined);
-  for (const name of ['enrollAgent', 'initialize', 'syncControl', 'admissions', 'publish', 'publication']) assert.equal(typeof client[name], 'function');
+  for (const name of ['enrollAgent', 'initialize', 'admissions', 'publish', 'publication']) assert.equal(typeof client[name], 'function');
+  assert.deepEqual(client.syncEndpoint, { baseUrl: 'https://host.test/_tendril', fetch: transport });
+  assert.equal(peers.createPeersClient({ base: 'https://host.test', request: async () => {} }).syncEndpoint.fetch, undefined);
+});
+
+test('snapshot requests use the authenticated page transport (agents)', async () => {
+  const seen = [];
+  const client = peers.createPeersClient({ base: 'https://host.test/api/agent/pages/p', request: async () => {},
+    fetch: async (url, init) => { seen.push([url, init.method]); return new Response(null, { status: 204 }); } });
+  assert.equal(await client.fetchSnapshot(), null);
+  assert.deepEqual(seen, [['https://host.test/api/agent/pages/p/peers/snapshot', 'GET']]);
 });

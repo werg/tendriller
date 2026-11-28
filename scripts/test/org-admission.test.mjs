@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import * as p from '@chronolog/peer-session';
 import { ContentAddressedStore, MemoryBytesStore, TopicKernel, computeCasHash, decodeCasNode, hashCasNode, seedStandardModules } from '@chronolog/peer-session/kernel';
 import { openNativeDevice } from '@chronolog/peer-session/native';
+import { createHttpSyncHandler } from '@chronolog/peer-session/mirror';
 import { createAdmission, openPageGenesis } from '../../session/admission.mjs';
 import { authorityRecord, authorityRecordBytes } from '../../contract/authority.mjs';
 import { pageConnectionCommands, pageConnectionQueries, rekeyAllPageConnections } from '../../docs/tutorial/shared/helpers/connections.mjs';
@@ -58,8 +59,12 @@ function createInMemoryHost({ hostIdentity, ownerAccount }) {
       else await cas.put(bytes, [], 'public');
     }
     const kernel = new TopicKernel({ genesis: genesisBytes, cas, blindHostMode: true });
-    await kernel.materialize([...publicOps.values()].map(o => o.kernelInput));
-    controlPerms = kernel.topics.$admission ?? { members: [], admission: null };
+    try {
+      await kernel.materialize([...publicOps.values()].map(o => o.kernelInput));
+      controlPerms = kernel.topics.$admission ?? { members: [], admission: null };
+    } finally {
+      kernel.dispose();
+    }
   }
 
   const isMember = pk => (controlPerms.members ?? []).some(m => m.publicKey === pk);
@@ -72,8 +77,33 @@ function createInMemoryHost({ hostIdentity, ownerAccount }) {
     admissionAccounts: [ownerAccount],
   });
 
+  const controlFacts = () => ({
+    publicOps: [...publicOps.values()].map(v => authorityRecord(v.raw)),
+    casNodes: [...publicCas.entries()].map(([hash, bytes]) => ({ hash, bytes: p.bytesToHex(bytes) })),
+    checkpoints: [],
+  });
+
+  const syncHandler = createHttpSyncHandler({ basePath: '/_tendril', store: {
+    async listIds(scope) { return scope === 'control' ? [...publicOps.keys()] : []; },
+    async getFacts(scope, ids) { return scope === 'control' ? ids.filter(id => publicOps.has(id)).map(id => ({ id, bytes: publicOps.get(id).raw })) : []; },
+    async putFacts(scope, items, casPush) {
+      for (const node of casPush) publicCas.set(node.hash, node.bytes);
+      if (scope === 'control') {
+        for (const { bytes: raw } of items) {
+          const { core, opId } = await p.verifySignedOperation(p.decodeSignedOperation(raw));
+          publicOps.set(p.bytesToHex(opId), { raw, kernelInput: { opId, core } });
+        }
+        await replay();
+        for (const pk of pending.keys()) if (isMember(pk)) pending.delete(pk);
+      }
+      return { accepted: items.length };
+    },
+    async getCasNodes(_scope, hashes) { return hashes.filter(h => publicCas.has(h)).map(hash => ({ hash, bytes: publicCas.get(hash) })); },
+  } });
   const peersFor = accountId => ({
-    async application() { return metadata(); },
+    async application({ bootstrap } = {}) {
+      return { ...metadata(), ...(bootstrap && genesis ? { control: controlFacts() } : {}) };
+    },
     async initialize({ genesis: rec, casNodes = [] }) {
       genesisBytes = authorityRecordBytes(rec, 1024 * 1024);
       genesis = rec;
@@ -86,36 +116,14 @@ function createInMemoryHost({ hostIdentity, ownerAccount }) {
       await replay();
       return metadata();
     },
-    async syncControl(input = {}) {
-      for (const n of input.casNodes ?? []) {
-        const bytes = p.hexToBytes(n.bytes);
-        publicCas.set(n.hash, bytes);
-      }
-      for (const opRec of input.publicOps ?? []) {
-        const raw = authorityRecordBytes(opRec, 256 * 1024);
-        const signed = p.decodeSignedOperation(raw);
-        const { core, opId } = await p.verifySignedOperation(signed);
-        publicOps.set(p.bytesToHex(opId), { raw, kernelInput: { opId, core } });
-      }
-      await replay();
-      for (const pk of pending.keys()) if (isMember(pk)) pending.delete(pk);
-      return {
-        ...metadata(),
-        publicOps: [...publicOps.values()].map(v => authorityRecord(v.raw)),
-        casNodes: [...publicCas.entries()].map(([hash, bytes]) => ({ hash, bytes: p.bytesToHex(bytes) })),
-        checkpoints: [],
-      };
-    },
-    async challenge(publicKey) {
-      return { applicationId: logId, publicKey, challenge: '11'.repeat(32), expiresAt: Date.now() + 60_000 };
-    },
+    syncEndpoint: { baseUrl: 'https://host.test/_tendril', fetch: (url, init) => syncHandler(new Request(url, init)) },
     async enroll(proofRec) {
       const proof = decode(proofRec);
       const now = Date.now();
       const att = await p.signHostAttestationV2({
         subject: 'device',
         pageId: 'aaaaaaaaaaaa',
-        applicationId: logId,
+        logId,
         accountId,
         email: `${accountId}@acme.test`,
         publicKey: proof.payload.publicKey,
@@ -123,7 +131,7 @@ function createInMemoryHost({ hostIdentity, ownerAccount }) {
         label: `Device (${accountId})`,
         inviteId: null,
         issuedAt: now,
-        expiresAt: now + 60_000,
+        expiresAtMs: now + 60_000,
         nonce: p.bytesToHex(crypto.getRandomValues(new Uint8Array(32))),
       }, hostIdentity);
       pending.set(proof.payload.publicKey, att);
@@ -154,10 +162,6 @@ function createInMemoryHost({ hostIdentity, ownerAccount }) {
         group_attestations: [...groupAttestations.values()],
         departures: [...departures.values()],
       };
-    },
-    async setGroupPolicy(signed) {
-      groupPolicy = signed;
-      return { policy: signed };
     },
     async ackDeparture(publicKey) {
       departures.delete(publicKey);
@@ -200,6 +204,7 @@ test('createAdmission seamlessly admits org members via admin-signed group polic
     identity: ownerDev.identity,
     wrapKey: ownerWrap,
     peers: ownerPeers,
+    applicationId: 'org-page',
     imports,
     topics,
     create: true,
@@ -236,6 +241,7 @@ test('createAdmission seamlessly admits org members via admin-signed group polic
     identity: aliceDev.identity,
     wrapKey: aliceWrap,
     peers: alicePeers,
+    applicationId: 'org-page',
     create: false,
   });
   const aliceSession = await p.createApplicationSession({

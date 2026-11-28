@@ -1,17 +1,40 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp, writeFile, readFile, rm} from 'node:fs/promises';
-import {tmpdir, hostname} from 'node:os';
+import {mkdtemp, rm, lstat} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {acquireAtomicLock} from '../../session/ipc.mjs';
+import {openExclusiveSqliteFence} from '@chronolog/peer-session/native';
+import {listenLocalIpc, resolveUnixSocketPath} from '../../session/ipc.mjs';
 
-test('expired heartbeat never replaces a live same-host owner with unreachable IPC', async t => {
-  const root = await mkdtemp(join(tmpdir(), 'ipc-live-lock-'));
+test('the SQLite owner fence admits exactly one holder and releases on close', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'ipc-fence-'));
   t.after(() => rm(root, {recursive:true, force:true}));
-  const record = {version:1,lockId:'original',pid:process.pid,hostId:hostname(),startedAt:1,heartbeatAt:1,leaseTtlMs:1000};
-  await writeFile(join(root,'owner.lock'),JSON.stringify(record),{mode:0o600});
-  await assert.rejects(acquireAtomicLock(root,{probeReachable:async()=>false}),{code:'INSTANCE_UNRESPONSIVE'});
-  assert.deepEqual(JSON.parse(await readFile(join(root,'owner.lock'),'utf8')),record);
+  const path = join(root, 'owner.sqlite');
+  const first = openExclusiveSqliteFence(path);
+  try {
+    assert.equal(first.held, true);
+    assert.throws(() => openExclusiveSqliteFence(path), {code:'OWNER_BUSY'});
+  } finally { first.close(); }
+  assert.equal(first.held, false);
+  const second = openExclusiveSqliteFence(path);
+  assert.equal(second.held, true);
+  second.close();
+});
+
+test('listening requires a held fence and never unlinks a socket without it', async t => {
+  if (process.platform === 'win32') return;
+  const root = await mkdtemp(join(tmpdir(), 'ipc-fence-listen-'));
+  t.after(() => rm(root, {recursive:true, force:true}));
+  await assert.rejects(listenLocalIpc(root, socket => socket.destroy()), {code:'OWNER_FENCE_REQUIRED'});
+  const fence = openExclusiveSqliteFence(join(root, 'owner.sqlite'));
+  const listener = await listenLocalIpc(root, socket => socket.destroy(), {fence});
+  try {
+    assert.equal(listener.descriptor.transport, 'unix-socket');
+    // A released fence is not proof of ownership: a second listener must not replace the live socket.
+    fence.close();
+    await assert.rejects(listenLocalIpc(root, socket => socket.destroy(), {fence}), {code:'OWNER_FENCE_REQUIRED'});
+    assert.ok((await lstat(resolveUnixSocketPath(root))).isSocket());
+  } finally { await listener.close(); }
 });
 
 test('private metadata serialization failure removes its temporary file',async t=>{
@@ -20,29 +43,4 @@ test('private metadata serialization failure removes its temporary file',async t
   const root=await mkdtemp(join(tmpdir(),'ipc-serialization-'));t.after(()=>rm(root,{recursive:true,force:true}));
   await assert.rejects(writePrivateJsonAtomic(root,'state.json',{unsupported:1n}),TypeError);
   assert.deepEqual(await readdir(root),[]);
-});
-
-test('concurrent stale reclaimers cannot remove the winning live lock',async t=>{
-  const root=await mkdtemp(join(tmpdir(),'ipc-reclaim-race-'));t.after(()=>rm(root,{recursive:true,force:true}));
-  await writeFile(join(root,'owner.lock'),JSON.stringify({version:1,lockId:'dead',pid:999999999,hostId:hostname()}),{mode:0o600});
-  // Both contenders finish the stale endpoint probe before either reclaims.
-  let arrivals=0,release;const barrier=new Promise(resolve=>release=resolve);
-  const probeReachable=async()=>{if(++arrivals===2)release();await barrier;return false;};
-  const results=await Promise.allSettled([acquireAtomicLock(root,{probeReachable}),acquireAtomicLock(root,{probeReachable})]);
-  const winners=results.filter(result=>result.status==='fulfilled');
-  try {
-    assert.equal(winners.length,1);
-    const current=JSON.parse(await readFile(join(root,'owner.lock'),'utf8'));
-    assert.equal(current.lockId,winners[0].value.lockId);assert.equal(current.pid,process.pid);
-  } finally {await Promise.all(winners.map(result=>result.value.release()));}
-});
-
-test('incomplete and foreign-host locks are never guessed dead',async t=>{
-  const root=await mkdtemp(join(tmpdir(),'ipc-unverified-lock-'));t.after(()=>rm(root,{recursive:true,force:true}));
-  await writeFile(join(root,'owner.lock'),'',{mode:0o600});
-  await assert.rejects(acquireAtomicLock(root,{probeReachable:async()=>false}),{code:'OWNER_BUSY'});
-  const foreign=JSON.stringify({lockId:'foreign',pid:999999999,hostId:'different-host',heartbeatAt:1});
-  await writeFile(join(root,'owner.lock'),foreign);
-  await assert.rejects(acquireAtomicLock(root,{probeReachable:async()=>false}),{code:'INSTANCE_UNRESPONSIVE'});
-  assert.equal(await readFile(join(root,'owner.lock'),'utf8'),foreign);
 });

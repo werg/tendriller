@@ -3,6 +3,7 @@ import type { Role } from "../../contract/index.mjs";
 import type { Env } from "./env";
 import type { Tendril } from "./tendril";
 import { HttpError } from "./http";
+import { assertSafeExternalUrl } from "./oauth-outbound/providers";
 import { isSafeRelativePageUrl } from "./pwa";
 
 const MAX_SUBSCRIPTIONS = 16;
@@ -189,6 +190,7 @@ export function validatePushSubscriptionInput(raw: unknown): { endpoint: string;
   if (parsed.protocol !== "https:" || !parsed.hostname || isDisallowedPushHost(parsed.hostname)) {
     throw new HttpError(400, "bad_request", "Push endpoint must be a public HTTPS URL");
   }
+  assertSafeExternalUrl(parsed.href);
   const p256dh = typeof rec.keys?.p256dh === "string" ? rec.keys.p256dh.trim() : "";
   const auth = typeof rec.keys?.auth === "string" ? rec.keys.auth.trim() : "";
   try {
@@ -327,7 +329,7 @@ export async function sendPushNotification(
         "Authorization": `vapid t=${jwt}, k=${cfg.publicKey}`,
       };
       if (payload.tag) headers["Topic"] = payload.tag.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 32);
-      const res = await fetchFn(sub.endpoint, { method: "POST", headers, body: encrypted });
+      const res = await fetchFn(sub.endpoint, { method: "POST", headers, body: encrypted, redirect: "manual", signal: AbortSignal.timeout(10_000) });
       await res.body?.cancel();
       if (res.status === 404 || res.status === 410) {
         deadEndpoints.add(sub.endpoint);

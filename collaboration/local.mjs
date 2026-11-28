@@ -14,11 +14,11 @@ export function createEffectDispatcher({ journal, dispatch, reconcile, authorize
       // Default irreversible dispatch requires the kernel's independently verified fact.
       let inspection = null;
       if (!allowProvisionalEffects) {
-        const proposalId = fence?.claimProposalId;
-        if (typeof proposalId !== 'string' || !/^[a-f0-9]{64}$/u.test(proposalId)) throw new CollaborationError('INVALID_EFFECT_FENCE');
-        const operation = await session.operations.get(proposalId);
+        const opId = fence?.claimOpId;
+        if (typeof opId !== 'string' || !/^[a-f0-9]{64}$/u.test(opId)) throw new CollaborationError('INVALID_EFFECT_FENCE');
+        const operation = await session.operations.get(opId);
         inspection = operation ? await operation.inspect() : null;
-        if (inspection && (inspection.opId !== proposalId || inspection.applicationId !== session.applicationId)) throw new CollaborationError('OPERATION_REFERENCE_CONFLICT');
+        if (inspection && (inspection.opId !== opId || inspection.applicationId !== session.applicationId)) throw new CollaborationError('OPERATION_REFERENCE_CONFLICT');
       }
       const admitted = await journal.transact(effectId, previous => {
         if (previous) {
@@ -26,7 +26,7 @@ export function createEffectDispatcher({ journal, dispatch, reconcile, authorize
           return { record: previous, value: { existing: true, record: previous } };
         }
         if (!allowProvisionalEffects && (!inspection?.finalized || inspection.excluded || inspection.materialized?.outcome !== 'accepted'))
-          throw new CollaborationError('EFFECT_FINALITY_PENDING', 'Current provisional claims do not authorize irreversible effects', { proposalId: fence.claimProposalId, observation: inspection });
+          throw new CollaborationError('EFFECT_FINALITY_PENDING', 'Current provisional claims do not authorize irreversible effects', { opId: fence.claimOpId, observation: inspection });
         const record = { effectId, idempotencyKey: journal.idempotencyKey?.(effectId) ?? effectId, payload, fence, status: 'dispatching' };
         return { record, value: { existing: false, record } };
       });

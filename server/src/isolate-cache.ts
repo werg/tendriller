@@ -12,16 +12,17 @@
 const caches = new Set<TtlCache<unknown>>();
 
 interface Entry<V> { value: V; expiresAt: number }
+/** Every scope's entry for one key, so one key can be forgotten in all scopes. */
+interface Slot<V> { scoped: WeakMap<object, Entry<V>>; unscoped?: Entry<V> }
 
 export class TtlCache<V> {
-  private scopes = new WeakMap<object, Map<string, Entry<V>>>();
-  private readonly unscoped = new Map<string, Entry<V>>();
+  private slots = new Map<string, Slot<V>>();
   private generation = 0;
 
   /**
    * @param ttlMs lifetime of a present value
    * @param negativeTtlMs lifetime of a `null`/`undefined` (absent) value
-   * @param max entry bound per scope; the oldest insertion is evicted first
+   * @param max bound on remembered keys; the oldest insertion is evicted first
    */
   constructor(readonly ttlMs: number, readonly negativeTtlMs = ttlMs, readonly max = 1024) {
     caches.add(this as TtlCache<unknown>);
@@ -32,48 +33,47 @@ export class TtlCache<V> {
    * (for example `env.ACCOUNTS`), so a different database never sees another
    * one's answers.
    */
-  private entries(scope?: object): Map<string, Entry<V>> {
-    if (!scope) return this.unscoped;
-    let map = this.scopes.get(scope);
-    if (!map) this.scopes.set(scope, map = new Map());
-    return map;
+  private entry(slot: Slot<V> | undefined, scope?: object): Entry<V> | undefined {
+    return slot && (scope ? slot.scoped.get(scope) : slot.unscoped);
   }
 
   async get(key: string, load: () => Promise<V>, scope?: object): Promise<V> {
-    const entries = this.entries(scope);
-    const hit = entries.get(key);
+    const hit = this.entry(this.slots.get(key), scope);
     if (hit && hit.expiresAt > Date.now()) return hit.value;
-    if (hit) entries.delete(key);
-    const generation = this.generation;
+    const generation = this.generation, before = this.slots.get(key);
     const value = await load();
     // A delete or clear during the load means the loaded value may predate it.
-    if (generation === this.generation) {
-      const ttl = value === null || value === undefined ? this.negativeTtlMs : this.ttlMs;
-      if (ttl > 0) {
-        if (!entries.has(key) && entries.size >= this.max) entries.delete(entries.keys().next().value!);
-        entries.set(key, { value, expiresAt: Date.now() + ttl });
-      }
+    if (generation !== this.generation || this.slots.get(key) !== before) return value;
+    const ttl = value === null || value === undefined ? this.negativeTtlMs : this.ttlMs;
+    if (ttl <= 0) return value;
+    let slot = this.slots.get(key);
+    if (!slot) {
+      if (this.slots.size >= this.max) this.slots.delete(this.slots.keys().next().value!);
+      this.slots.set(key, slot = { scoped: new WeakMap() });
     }
+    const entry = { value, expiresAt: Date.now() + ttl };
+    if (scope) slot.scoped.set(scope, entry); else slot.unscoped = entry;
     return value;
   }
 
   /** Synchronous peek used by tests and diagnostics. */
   peek(key: string, scope?: object): V | undefined {
-    const hit = this.entries(scope).get(key);
+    const hit = this.entry(this.slots.get(key), scope);
     return hit && hit.expiresAt > Date.now() ? hit.value : undefined;
   }
 
-  /** Forget `key` in every scope. */
+  /**
+   * Forget `key` in every scope, leaving other keys cached. The key gets a fresh
+   * empty slot so a load already in flight sees the change and is not cached.
+   */
   delete(key: string): void {
-    // Scopes are weakly held and cannot be enumerated; advancing the generation
-    // and dropping them all is the bounded way to forget one key everywhere.
-    this.clear();
-    void key;
+    this.slots.delete(key);
+    if (this.slots.size >= this.max) this.slots.delete(this.slots.keys().next().value!);
+    this.slots.set(key, { scoped: new WeakMap() });
   }
 
   clear(): void {
-    this.scopes = new WeakMap();
-    this.unscoped.clear();
+    this.slots.clear();
     this.generation++;
   }
 }

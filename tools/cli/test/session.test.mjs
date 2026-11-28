@@ -152,30 +152,29 @@ test('finality status, close and submit keep exact int64 author times through ca
     submitEvidence: async value => { calls.push(['submit', value]); return { admitted: true, closedThroughMs: closed, evidence: value }; },
   } };
   const decoded = wrapped => decodeRecord(authorityRecordBytes(wrapped));
-  const statusResult = await runSessionCommand({ session }, 'finality', ['status'], {});
-  assert.deepEqual(statusResult, { hasActiveAdmission: true, hasActiveFinality: true, closedThroughMs: closed.toString(), evidence: 1, checkpoints: 1, equivocations: [] });
-  const closeResult = await runSessionCommand({ session }, 'finality', ['close'], { through: MAX.toString() });
+  const statusResult = await runSessionCommand({ session }, 'admission', ['status'], {});
+  assert.deepEqual(statusResult, { hasActiveAdmission: true, closedThroughMs: closed.toString(), evidence: 1, equivocations: [] });
+  const closeResult = await runSessionCommand({ session }, 'admission', ['close'], { through: MAX.toString() });
   assert.deepEqual(calls.shift(), ['close', { throughMs: MAX }], 'the exact int64 frontier reaches the provider');
   assert.equal(closeResult.closedThroughMs, closed.toString(), 'the closed frontier is an exact decimal string');
   assert.doesNotThrow(() => JSON.stringify(closeResult), 'the result is JSON-safe after certification');
   assert.deepEqual(decoded(closeResult.checkpoint), checkpoint, 'signed checkpoints and their bigint times decode exactly from canonical bytes');
   const wrapped = closeResult.checkpoint;
-  const submitted = await runSessionCommand({ session }, 'finality', ['submit', JSON.stringify(wrapped)], {});
+  const submitted = await runSessionCommand({ session }, 'admission', ['submit', JSON.stringify(wrapped)], {});
   const [, handed] = calls.shift();
   assert.deepEqual(handed, [checkpoint]); assert.equal(handed[0].payload.throughMs, MAX);
   assert.equal(submitted.closedThroughMs, closed);
   assert.equal(encodeRecord(handed[0]).length, encodeRecord(checkpoint).length);
-  await assert.rejects(runSessionCommand({ session }, 'finality', ['close'], { through: (MAX + 1n).toString() }), /exact nonnegative int64/);
+  await assert.rejects(runSessionCommand({ session }, 'admission', ['close'], { through: (MAX + 1n).toString() }), /exact nonnegative int64/);
   assert.equal(calls.length, 0, 'an out-of-range frontier never reaches the provider');
 });
 
-test('optional finality is an explicit author-time provider request, not a write gate, and unknown subcommands throw', async () => {
+test('optional history admission is an explicit author-time provider request, not a write gate, and unknown subcommands throw', async () => {
   const calls = [], session = { admission: { createCheckpoint: async input => { calls.push(input); const payload = { closedThroughMs: input.throughMs }; return { payload, evidence: { kind: 'checkpoint', payload, data: { signatures: [] } } }; } } };
-  const result = await runSessionCommand({ session }, 'finality', ['close'], { through: '123' });
+  const result = await runSessionCommand({ session }, 'admission', ['close'], { through: '123' });
   assert.equal(result.closedThroughMs, '123'); assert.deepEqual(calls, [{ throughMs: 123n }]);
-  await assert.rejects(runSessionCommand({ session }, 'finality', ['close'], {}), /--through/);
-  await assert.rejects(runSessionCommand({ session }, 'finality', [], {}), /Use admission\|finality status/);
-  await assert.rejects(runSessionCommand({ session }, 'finality', ['elect'], {}), /Use admission\|finality status/);
+  await assert.rejects(runSessionCommand({ session }, 'admission', ['close'], {}), /--through/);
+  await assert.rejects(runSessionCommand({ session }, 'admission', ['elect'], {}), /Use admission status/);
 });
 
 test('publication sends a complete signed graph through the owned control participant', async t => {
@@ -246,16 +245,25 @@ test('extended sql, finality, and permissions CLI subcommands delegate to Chrono
     requestSocialRecovery: async opts => { calls.push(['requestSocialRecovery', opts]); return { requestId: 'req-1', verificationCode: '123456', operation: fakeOp('rec-req') }; },
     approveSocialRecovery: async id => { calls.push(['approveSocialRecovery', id]); return fakeOp('rec-app'); },
     completeSocialRecovery: async () => { calls.push(['completeSocialRecovery']); return { restoredEpochs: 2 }; },
-    createCompartment: async (ring, members) => { calls.push(['createCompartment', ring, members]); return fakeOp('comp-1'); },
+    groups: {
+      list: async () => ['default', 'ab'.repeat(32)],
+      get: async id => ({ currentEpoch: id === 'default' ? 1 : 0, distribution: 'flat' }),
+      hasKey: async () => true,
+      groupOf: async topic => (topic === 'hr' ? 'ab'.repeat(32) : 'default'),
+      create: async options => { calls.push(['groups.create', options]); return { groupId: 'ab'.repeat(32), epoch: 0, operation: fakeOp('grp-1') }; },
+      rotate: async (id, options) => { calls.push(['groups.rotate', id, options]); return { epoch: 1, operation: fakeOp('grp-2') }; },
+      addMember: async (id, pk, options) => { calls.push(['groups.addMember', id, pk, options]); return fakeOp('grp-3'); },
+      removeMember: async (id, pk, options) => { calls.push(['groups.removeMember', id, pk, options]); return { epoch: 2, operation: fakeOp('grp-4') }; },
+    },
   };
 
   await runSessionCommand({ session }, 'sql', ['audit'], { topic: 'db', table: 'items', limit: '20' });
   await runSessionCommand({ session }, 'sql', ['conflicts'], { topic: 'db' });
   await runSessionCommand({ session }, 'sql', ['resolve-conflict', 'op-bad'], { topic: 'db', resolution: 'kept-mine', operation: 'res-1' });
   await runSessionCommand({ session }, 'sql', ['history', 'SELECT * FROM items'], { topic: 'db', op: 'op-123' });
-  const fOp = await runSessionCommand({ session }, 'finality', ['op', 'op-123']);
+  const fOp = await runSessionCommand({ session }, 'admission', ['op', 'op-123']);
   assert.equal(fOp.status, 'finalized');
-  const fStatus = await runSessionCommand({ session }, 'finality', ['status']);
+  const fStatus = await runSessionCommand({ session }, 'admission', ['status']);
   assert.deepEqual(fStatus.equivocations, []);
 
   const [{ encodeRecord }, { authorityRecord }] = await Promise.all([import('@chronolog/peer-session'), import('@tendriller/core/authority')]);
@@ -265,21 +273,48 @@ test('extended sql, finality, and permissions CLI subcommands delegate to Chrono
       calls.push(['notarizeFrontier', input]);
       return { checkpoint: authorityRecord(encodeRecord({ kind: 'cp', n: 1 })), closedThroughMs: '900', includedCount: 1 };
     },
-  }, 'finality', ['notarize'], { include: JSON.stringify([{ opId: '11'.repeat(32), authorTimestampMs: 100, author: '22'.repeat(32) }]) });
+  }, 'admission', ['notarize'], { include: JSON.stringify([{ opId: '11'.repeat(32), authorTimestampMs: 100, author: '22'.repeat(32) }]) });
   assert.deepEqual(notarizeRes.submitted, { added: 1 });
 
-  await runSessionCommand({ session }, 'permissions', ['recovery-status']);
-  await runSessionCommand({ session }, 'permissions', ['recovery-setup', JSON.stringify({ threshold: 2, guardians: [] })]);
-  const reqRes = await runSessionCommand({ session }, 'permissions', ['recovery-request', JSON.stringify({ label: 'Laptop' })]);
+  await runSessionCommand({ session }, 'admission', ['recovery-status']);
+  await runSessionCommand({ session }, 'admission', ['recovery-setup', JSON.stringify({ threshold: 2, guardians: [] })]);
+  const reqRes = await runSessionCommand({ session }, 'admission', ['recovery-request', JSON.stringify({ label: 'Laptop' })]);
   assert.equal(reqRes.verificationCode, '123456');
-  await runSessionCommand({ session }, 'permissions', ['recovery-approve', 'req-1']);
-  assert.deepEqual(await runSessionCommand({ session }, 'permissions', ['recovery-complete']), { restoredEpochs: 2 });
-  await runSessionCommand({ session }, 'permissions', ['compartment', JSON.stringify({ ring: 'hr', members: [] })]);
-  await runSessionCommand({ session }, 'permissions', ['set-antispam', JSON.stringify({ minPowBits: 8 })], { operation: 'as-1' });
-  await runSessionCommand({ session }, 'permissions', ['vouch-author', 'ab'.repeat(32)], { operation: 'va-1' });
+  await runSessionCommand({ session }, 'admission', ['recovery-approve', 'req-1']);
+  assert.deepEqual(await runSessionCommand({ session }, 'admission', ['recovery-complete']), { restoredEpochs: 2 });
+  const group = 'ab'.repeat(32), member = 'cd'.repeat(32);
+  assert.deepEqual(await runSessionCommand({ session }, 'groups', ['list']), [
+    { id: 'default', epoch: 1, distribution: 'flat', hasKey: true }, { id: group, epoch: 0, distribution: 'flat', hasKey: true }]);
+  assert.deepEqual(await runSessionCommand({ session }, 'groups', ['of', 'hr']), { topic: 'hr', group });
+  const created = await runSessionCommand({ session }, 'groups', ['create', JSON.stringify({ members: [member], topics: { hr: { module: 'app/hr' } } })], { operation: 'g-1' });
+  assert.equal(created.groupId, group);
+  await runSessionCommand({ session }, 'groups', ['rotate', group]);
+  await runSessionCommand({ session }, 'groups', ['add-member', group, member], { admin: true, registry: 'teams' });
+  assert.equal((await runSessionCommand({ session }, 'groups', ['remove-member', group, member])).epoch, 2);
+  await assert.rejects(runSessionCommand({ session }, 'groups', ['rotate', 'hr']), /32\/64 lowercase hex/u);
+  await assert.rejects(runSessionCommand({ session }, 'admission', ['compartment', '{}']), /Use admission/u);
+  await runSessionCommand({ session }, 'admission', ['set-antispam', JSON.stringify({ minPowBits: 8 })], { operation: 'as-1' });
+  await runSessionCommand({ session }, 'admission', ['vouch-author', 'ab'.repeat(32)], { operation: 'va-1' });
 
   assert.ok(calls.some(c => c[0] === 'queryAsOf' && c[3].opId === 'op-123'));
   assert.ok(calls.some(c => c[0] === 'notarizeFrontier' && c[1].extraInclusions.length === 1));
-  assert.ok(calls.some(c => c[0] === 'createCompartment' && c[1] === 'hr'));
+  assert.ok(calls.some(c => c[0] === 'groups.create' && c[1].operationId === 'g-1' && c[1].topics.hr.module === 'app/hr'));
+  assert.ok(calls.some(c => c[0] === 'groups.addMember' && c[3].admin === true && c[3].registry === 'teams'));
+  assert.ok(calls.some(c => c[0] === 'groups.removeMember' && c[1] === group && c[2] === member));
   assert.ok(calls.some(c => c[0] === 'submit' && c[1].updates[0].input.action === 'vouchAuthor'));
+});
+
+test('admission member changes go through key-aware helpers: admit seals lockboxes, removal always rotates', async () => {
+  const calls = [];
+  const op = { inspect: () => ({ operationId: 'op-1' }) };
+  const session = {
+    admitMember: async input => { calls.push(['admit', input]); return op; },
+    removeMember: async (pk, opts) => { calls.push(['remove', pk, opts]); return op; },
+    submit: async () => { throw Error('raw $admission member actions must not be submitted'); },
+  };
+  const pk = 'ab'.repeat(32);
+  await runSessionCommand({ session }, 'admission', ['set-member', JSON.stringify({ publicKey: pk, wrapKey: 'cd'.repeat(32), writer: true })], { operation: 'm-1' });
+  await runSessionCommand({ session }, 'admission', ['remove-member', pk], { operation: 'm-2' });
+  assert.deepEqual(calls[0], ['admit', { publicKey: pk, wrapKey: 'cd'.repeat(32), writer: true, operationId: 'm-1' }]);
+  assert.deepEqual(calls[1], ['remove', pk, { rotateEpoch: true, operationId: 'm-2' }]);
 });

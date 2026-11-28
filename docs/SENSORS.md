@@ -192,7 +192,7 @@ while keeping consent and review strictly local:
    revision.
 5. **Agent observes the result** via `session.changes`, `session.signals.subscribe`,
    or `read_application_events`, fetches any referenced bytes via
-   `session.content.read(reference)`, and continues its work.
+   `session.content.get(reference)` (null when no source holds it), and continues its work.
 
 ## Runnable reference and modality cookbooks
 
@@ -212,19 +212,16 @@ physical-device qualification.
 
 ## Bounded content and local retention
 
-New Chronolog session builds offer `content.putBytes(bytes, { mediaType, signal })`
-and `content.readBytes(ref, { maxBytes, signal })` over the same encrypted chunk
-transport. Always choose an explicit `maxBytes` before allocating a read.
-The starter's streaming `stage/write/commit` and `read({ offset, length })` paths
-remain compatible with its pinned public session archive.
+`session.content.put(bytes | chunks, { visibility, mediaType, deduplicate, totalBytes, signal })`
+stores content and `session.content.get(ref, { maxBytes, localOnly, cache, stream, signal })`
+reads it (null when missing; `stream: true` yields verified chunks). Always choose
+an explicit `maxBytes` before allocating a read. `has(ref)` and `discard(ref)`
+check and drop local copies.
 
-Use `await session.content.prune(ref)` to evict a discarded local observation
-when using a session build with the pruning API. This is local cache/storage
-cleanup, not remote erasure or deletion of an application command. Authorized
-peers may retain their copies, and a later explicit read can fetch content again.
-New content uses per-reference storage and can reclaim its own payloads completely.
-Ambiguous shared ciphertext in legacy stores is preserved to avoid deleting another
-offline reference; pruning still removes the selected manifest and metadata.
+Use `await session.content.discard(ref)` to drop a discarded local observation.
+This is local cache/storage cleanup, not remote erasure or deletion of an
+application command. Authorized peers may retain their copies, and a later
+explicit read can fetch content again.
 Choose retention deliberately; durable commands should not silently retain every
 live sample.
 

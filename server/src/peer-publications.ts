@@ -7,19 +7,17 @@
  * `TopicKernel({ blindHostMode: true })` so publisher/admin rights, revision guards,
  * and late-revocation reconciliation obey the exact same CRDT semantics as every replica.
  */
-import { bytesToHex, decodeRecord, type AdmissionEvidence } from '@chronolog/authority';
-import { computeBlobDagHash, decodeCasNode, type KernelOperationInput } from '@chronolog/peer-session/kernel';
+import { computeBlobDagHash, decodeCasNode } from '@chronolog/peer-session/kernel';
 import { sha256Hex } from './ids';
 import { authorityRecordBytes } from '../../contract/authority.mjs';
 import { assertFilePath } from '../../contract/index.mjs';
 import { RESOURCE_LIMITS } from '../../contract/limits.mjs';
 import { requireAgentScope, type Principal } from './access';
+import { authorityAccount, authorityError, freshAuthorityAccess, reconcileHostEffects, withAuthorityMutation } from './authority';
 import {
-  activeLogId, authorityAccount, authorityError, freshAuthorityAccess, listCheckpointRows,
-  listPublicCasRows, listPublicOpRows, readControlState, readStoredGenesisBytes, storedKernelOp,
-  reconcileHostEffects, replayBlindHostControl, verifyPublicControlOp, withAuthorityMutation,
-  type ControlRelease,
-} from './authority';
+  activeLogId, canPublish, finalizedPublications, hasFinalizingPolicy, publications, readControlState, readStoredGenesisBytes,
+  rememberControlState, replayStoredControl, servedRelease, verifyPublicControlOp, type ControlRelease,
+} from './control-state';
 import type { HostAppConfig } from '../../contract/authority.mjs';
 import { notifyDiscoveryWatchers } from './discovery';
 import { createVersion, storeContent, type VersionFile } from './files';
@@ -104,20 +102,20 @@ export async function exchangePeerPublication(
         throw new HttpError(400, 'peer_publication_id_invalid');
       }
       if (query.id !== undefined) {
-        return structuredClone(t.db.get<PeerPublicationReceipt | null>(`v2_pub_receipt:${query.id}`, null));
+        return structuredClone(t.db.get<PeerPublicationReceipt | null>(`pub_receipt:${query.id}`, null));
       }
       if (!state) {
-        return structuredClone(t.db.get<PeerPublicationReceipt | null>('v2_bootstrap_pub_receipt', null));
+        return structuredClone(t.db.get<PeerPublicationReceipt | null>('bootstrap_pub_receipt', null));
       }
-      const effective = state.hasActiveFinality ? state.finalizedPublications?.current ?? null : state.publications.current;
-      if (!effective) return structuredClone(t.db.get<PeerPublicationReceipt | null>('v2_bootstrap_pub_receipt', null));
-      const version = t.db.get<number | null>(`v2_pub_version:${effective.opId}`, null) ?? 0;
+      const effective = servedRelease(state);
+      if (!effective) return structuredClone(t.db.get<PeerPublicationReceipt | null>('bootstrap_pub_receipt', null));
+      const version = t.db.get<number | null>(`pub_version:${effective.opId}`, null) ?? 0;
       const receipt: PeerPublicationReceipt = {
         opId: effective.opId,
         revision: effective.revision,
         version,
         release: effective,
-        finalized: state.hasActiveFinality && state.finalizedPublications?.current?.opId === effective.opId,
+        finalized: hasFinalizingPolicy(state) && finalizedPublications(state)?.current?.opId === effective.opId,
       };
       return structuredClone(receipt);
     }
@@ -135,7 +133,7 @@ export async function exchangePeerPublication(
     }
 
     // Idempotent retry of an already-stored publication op.
-    const existingReceipt = t.db.get<PeerPublicationReceipt | null>(`v2_pub_receipt:${parsed.opId}`, null);
+    const existingReceipt = t.db.get<PeerPublicationReceipt | null>(`pub_receipt:${parsed.opId}`, null);
     if (existingReceipt) return structuredClone(existingReceipt);
 
     const payload = pubUpdate.input as { action?: unknown; entry?: unknown; files?: unknown };
@@ -195,7 +193,7 @@ export async function exchangePeerPublication(
       if (stored?.status === 'ready' && stored.size === file.size) continue;
       if (!supplied.has(hash)) {
         // Check if the asset was already uploaded into unified public CAS (e.g. via POST /_tendril/cas/batch)
-        const casRow = t.db.one<{ bytes: ArrayBuffer | Uint8Array }>('SELECT bytes FROM v2_public_cas WHERE hash=?', hash);
+        const casRow = t.db.one<{ bytes: ArrayBuffer | Uint8Array }>('SELECT bytes FROM control_cas WHERE hash=?', hash);
         if (casRow) {
           try {
             const raw = casRow.bytes instanceof Uint8Array ? casRow.bytes : new Uint8Array(casRow.bytes);
@@ -230,10 +228,10 @@ export async function exchangePeerPublication(
         entry: payload.entry,
         beforeCommit: () => freshAuthorityAccess(t, principal),
         commit(version) {
-          t.db.set(`v2_pub_version:${parsed.opId}`, version);
+          t.db.set(`pub_version:${parsed.opId}`, version);
           receipt = { opId: parsed.opId, revision: 0, version, release, finalized: false };
-          t.db.set(`v2_pub_receipt:${parsed.opId}`, receipt);
-          t.db.set('v2_bootstrap_pub_receipt', receipt);
+          t.db.set(`pub_receipt:${parsed.opId}`, receipt);
+          t.db.set('bootstrap_pub_receipt', receipt);
           notifyDiscoveryWatchers(t, 'c');
         },
       });
@@ -241,33 +239,23 @@ export async function exchangePeerPublication(
       return structuredClone(receipt);
     }
 
-    // Replay the candidate publication op through TopicKernel BEFORE writing assets or versions!
-    // Stored control ops were verified when inserted.
-    const allOps: KernelOperationInput[] = listPublicOpRows(t).map(storedKernelOp);
-    allOps.push(parsed.kernelInput);
-    const checkpoints = listCheckpointRows(t).map(r => decodeRecord<AdmissionEvidence>(r.raw));
-    const nextState = await replayBlindHostControl({
-      genesisBytes,
-      publicCas: listPublicCasRows(t),
-      publicOps: allOps,
-      checkpoints,
-    });
-    const accepted = nextState.publications.current?.opId === parsed.opId ||
-      nextState.publications.history.some(h => h.opId === parsed.opId);
+    // Replay the candidate publication op before writing assets or versions.
+    const nextState = await replayStoredControl(t, genesisBytes, { publicOps: [parsed.kernelInput] });
+    const nextPublications = publications(nextState);
+    const accepted = nextPublications.current?.opId === parsed.opId || nextPublications.history.some(h => h.opId === parsed.opId);
     if (!accepted) {
       // Distinguish unauthorized publisher vs revision conflict for clear caller errors.
-      const isPub = state.permissions.publishers.has(parsed.author) || state.permissions.administrators.has(parsed.author);
-      if (!isPub) throw new HttpError(403, 'publisher_required', 'Author is not an authorized publisher or administrator');
+      if (!canPublish(state, parsed.author)) throw new HttpError(403, 'publisher_required', 'Author is not an authorized publisher or administrator');
       throw new HttpError(409, 'peer_publication_rejected', 'The $publications reducer rejected this release');
     }
 
     // Store all referenced assets in R2 before creating the DO version.
     await storeSuppliedAssets(t, principal, supplied, required);
 
-    const release: ControlRelease = nextState.publications.current?.opId === parsed.opId
-      ? nextState.publications.current
+    const release: ControlRelease = nextPublications.current?.opId === parsed.opId
+      ? nextPublications.current
       : {
-          revision: nextState.publications.revision,
+          revision: nextPublications.revision,
           opId: parsed.opId,
           author: parsed.author,
           timestampMs: Number(parsed.authorTimestampMs),
@@ -280,21 +268,21 @@ export async function exchangePeerPublication(
       entry: payload.entry,
       beforeCommit: () => freshAuthorityAccess(t, principal),
       commit(version) {
-        const copy = new Uint8Array(rawOp.byteLength); copy.set(rawOp);
-        t.db.run('INSERT OR IGNORE INTO v2_public_ops(op_id, author, author_ts, raw) VALUES(?, ?, ?, ?)',
-          parsed.opId, parsed.author, Number(parsed.authorTimestampMs), copy.buffer);
-        t.db.set('v2_publications_managed', true);
-        t.db.set(`v2_pub_version:${parsed.opId}`, version);
-        const finalized = nextState.hasActiveFinality && nextState.finalizedPublications?.current?.opId === parsed.opId;
+        t.db.run('INSERT OR IGNORE INTO control_ops(op_id, author, author_ts, raw) VALUES(?, ?, ?, ?)',
+          parsed.opId, parsed.author, Number(parsed.authorTimestampMs), rawOp.slice().buffer);
+        t.db.set('publications_managed', true);
+        t.db.set(`pub_version:${parsed.opId}`, version);
+        const finalized = hasFinalizingPolicy(nextState) && finalizedPublications(nextState)?.current?.opId === parsed.opId;
         receipt = { opId: parsed.opId, revision: release.revision, version, release, finalized };
-        t.db.set(`v2_pub_receipt:${parsed.opId}`, receipt);
-        // Reconcile `current` according to finality policy (if finality is active and this release is not yet finalized,
-        // `current` stays on the last finalized version rather than advancing provisionally!).
+        t.db.set(`pub_receipt:${parsed.opId}`, receipt);
+        // Under a finalizing `$admission` schedule `current` stays on the last finalized
+        // release until this one is finalized.
         reconcileHostEffects(t, nextState);
         notifyDiscoveryWatchers(t, 'c');
       },
     });
     if (receipt === null) throw new HttpError(500, 'peer_publication_receipt_missing');
+    await rememberControlState(t, nextState);
     return structuredClone(receipt);
   }).catch(authorityError);
 }
