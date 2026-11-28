@@ -51,6 +51,26 @@ export function authFormAction(env: Env, customOrigin?: string | null): string {
   return `'self' https://*.${domain}${extra}`;
 }
 
+/**
+ * The OAuth provider this browser last signed in with. It names only a provider, never an
+ * account, so it outlives sessions (and storage cutovers) and lets a page sign-in continue
+ * with that provider at once: GitHub and Google return immediately for someone already
+ * signed in there who has authorized Tendriller.
+ */
+export type OAuthProvider = "github" | "google";
+export function lastProviderCookieHeader(provider: OAuthProvider | null, env: Env): string {
+  const value = provider ?? "";
+  const maxAge = provider ? 31_536_000 : 0;
+  if (usesPlainHttpLoopback(env)) return `tendriller_provider_local=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}`;
+  return `__Host-tendriller-provider=${value}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=${maxAge}`;
+}
+export function readLastProvider(req: Request, env: Env): OAuthProvider | null {
+  const header = req.headers.get("Cookie") ?? "";
+  const name = usesPlainHttpLoopback(env) ? "tendriller_provider_local" : "__Host-tendriller-provider";
+  const value = new RegExp(`(?:^|;\\s*)${name}=([^;]+)`).exec(header)?.[1];
+  return value === "github" || value === "google" ? value : null;
+}
+
 export function sessionCookieHeader(value: string, maxAgeSeconds: number, env: Env): string {
   if (usesPlainHttpLoopback(env)) {
     return `tendriller_local=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSeconds}`;
@@ -140,6 +160,11 @@ export async function verifyPassword(password: string, encoded: string): Promise
 }
 
 /** Renders the configured sign-in methods uniformly for `/auth` and `/auth/page`. */
+/** Whether an (optionally masked, e.g. `w***@gmail.com`) address is a Google consumer mailbox. */
+export function isGoogleMailAddress(email: string | null | undefined): boolean {
+  return typeof email === "string" && /@(?:gmail|googlemail)\.com$/iu.test(email.trim());
+}
+
 export function renderAuthControls(
   env: Env,
   returnTo: string,
@@ -155,12 +180,13 @@ export function renderAuthControls(
     parts.push(`<p class="notice danger" role="alert">Enter a valid email address to continue locally.</p>`);
   }
 
+  // The expected account's provider, when the address shows it, goes first as the primary button.
+  const order: Array<"github" | "google"> = isGoogleMailAddress(options?.expectedEmail) ? ["google", "github"] : ["github", "google"];
   const oauthButtons: string[] = [];
-  if (providers.github) {
-    oauthButtons.push(`<a class="button${options?.compact ? "" : " lg"}" href="/auth/github?return_to=${back}">Continue with GitHub</a>`);
-  }
-  if (providers.google) {
-    oauthButtons.push(`<a class="button ${oauthButtons.length ? "secondary" : ""}${options?.compact ? "" : " lg"}" href="/auth/google?return_to=${back}">Continue with Google</a>`);
+  for (const provider of order) {
+    if (!providers[provider]) continue;
+    const label = provider === "github" ? "GitHub" : "Google";
+    oauthButtons.push(`<a class="button${oauthButtons.length ? " secondary" : ""}${options?.compact ? "" : " lg"}" href="/auth/${provider}?return_to=${back}">Continue with ${label}</a>`);
   }
   if (oauthButtons.length) {
     parts.push(`<div class="actions">${oauthButtons.join("")}</div>`);
