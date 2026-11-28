@@ -53,6 +53,9 @@ export interface ControlInvite {
   readonly expiresAt: number;
   readonly secretDigest: string;
   readonly revoked: boolean;
+  /** Members the invite may admit; the kernel counts `uses` and refuses non-admin admissions past it. */
+  readonly maxUses?: number;
+  readonly uses?: number;
 }
 
 export interface ControlGroupRule {

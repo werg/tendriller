@@ -86,6 +86,7 @@ tendril page approve notes PUBLIC_KEY [--writer] [--admin]
 tendril page remove-device notes PUBLIC_KEY      # revoke and rotate the page key
 tendril page mode notes attested|strict
 tendril page owner-grant notes admin|writer|reader   # rights your own signed-in devices get
+tendril page agent-grant notes admin|writer|reader   # rights your attested agents get (default writer)
 tendril page invite notes --email friend@example.com | --open | --public [--max N] [--expires DAYS] [--role reader|writer|admin]
 tendril page revoke-invite notes INVITE_ID
 tendril page signals notes [writers|readers|open]   # who may publish presence/live signals
@@ -112,12 +113,12 @@ by the agent program once `.tendriller/pages/<page-id>/initialized.json` exists;
 
 The admission commands attach to the page owner inside the running agent program
 and call its admission actions with the agent's own signer; the host never signs
-membership. `page devices` returns `{phase, mode, ownerGrant, administrator, members,
+membership. `page devices` returns `{phase, mode, ownerGrant, agentGrant, signalPolicy, administrator, members,
 pending, invites}`. Only a page administrator can approve, remove, invite or change
-the mode; the error names this device's role. The page creator is an administrator;
-an agent granted to an existing page is admitted as an administrator when it created
-the page or its grant includes `host:manage` (an online administrator admits it),
-otherwise as a writer. `approve` admits a pending device (strict mode, another
+the mode; the error names this device's role. The page creator is an administrator
+(the agent that ran `init`). Any other agent granted to the page is admitted by any
+online member with exactly the page's agent grant: a publishing writer by default,
+an administrator after `agent-grant admin`. `approve` admits a pending device (strict mode, another
 account, a previously removed key): an owner-account device gets the policy
 grant (administrator by default), another account's device can read and
 write; `--admin` grants administration. `owner-grant` signs
@@ -128,16 +129,19 @@ whose latest epoch it held, sealed only to the remaining members; it does not si
 strict` holds every new device for an administrator's approval; `mode attested`
 lets any online member admit the owner account's devices automatically. `invite`
 signs an invite into membership (`--email` binds one verified address, `--open`
-one account, `--public` up to `--max` accounts; default 7 days, role `writer`, or
+one member, `--public` up to `--max` members, counted and capped on the log; default 7 days, role `writer`, or
 `reader` for public links) and prints the link:
 `https://<service>/invite/<page-id>/<invite-id>#invite=<id>.<secret>`, never the
-owner page URL. The invitee signs in there; the host checks the binding and single
-use, opens the page for that account, and an online member (a writer is enough)
+owner page URL. The invitee signs in there; the host checks the binding and expiry
+(and refuses a used-up invite early), opens the page for that account, and an online member (any reader)
 admits the device; in strict mode it waits for an administrator. The fragment is
 the only copy of the secret; share it only with the invitee. On the log an email
 binding is only an HMAC under that secret. `revoke-invite` signs it revoked.
-`signals` sets who may publish presence and live frames: `writers` (the default),
-`readers` or `open`; clients accept `agent/*` streams only from agents. All but
+Each of `mode`, `owner-grant`, `agent-grant`, `invite` and `revoke-invite` signs one
+item-level `$admission` action, so changes made on different devices merge field by
+field. `signals` sets who may publish presence and live frames: `writers` (the default),
+`readers` or `open`. In every preset the page's rules accept `agent/*` signals only from
+agent members (viewers may still send `agent/presence/ping` and `agent/rpc/req`); every peer enforces this. All but
 `devices` and `signals` without a value need an administrator: the creator agent is
 one; owner devices are not unless promoted. See
 [security scenarios](../SECURITY_SCENARIOS.md).

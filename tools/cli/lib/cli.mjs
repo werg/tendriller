@@ -40,6 +40,7 @@ Workspace (one agent credential and signing key for many pages):
   page remove-device <slug> <public-key>  Remove a device or agent and rotate the page key
   page mode <slug> attested|strict      Auto-admit owner devices, or require approval
   page owner-grant <slug> admin|writer|reader   Rights owner-account devices get on admission (default admin)
+  page agent-grant <slug> admin|writer|reader   Rights the owner's attested agents get on admission (default writer)
   page invite <slug> --email ADDRESS | --open | --public [--max N] [--expires DAYS] [--role reader|writer|admin]
                                         Prints the dedicated invite link (service /invite/<page>/<invite>#invite=…); an online member admits the invitee
   page revoke-invite <slug> <invite-id> Stop an invite (signed in page state; the host stops redemptions)
@@ -310,8 +311,8 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
       const page = await workspace.registerPage(slug, granted);
       return { slug, id: page.id, name: page.name, source: page.source };
     }
-    if (['devices', 'approve', 'remove-device', 'mode', 'owner-grant', 'invite', 'revoke-invite', 'group', 'signals'].includes(action)) return pageAdmission(workspace, action, slug, id, flags, signal);
-    throw invalid('Use page new|subdomain|grant|list|devices|approve|remove-device|mode|owner-grant|invite|revoke-invite|group|signals; see --help');
+    if (['devices', 'approve', 'remove-device', 'mode', 'owner-grant', 'agent-grant', 'invite', 'revoke-invite', 'group', 'signals'].includes(action)) return pageAdmission(workspace, action, slug, id, flags, signal);
+    throw invalid('Use page new|subdomain|grant|list|devices|approve|remove-device|mode|owner-grant|agent-grant|invite|revoke-invite|group|signals; see --help');
   }
   if (command === 'agent') {
     if (args[0] === 'profile') {
@@ -440,7 +441,7 @@ async function pageAdmission(workspace, action, slug, value, flags, signal) {
   };
   if (action === 'devices') {
     const state = await call('admission.state');
-    return { page: slug, phase: state.phase, mode: state.mode, ownerGrant: state.ownerGrant, signalPolicy: state.signalPolicy, administrator: state.administrator, members: state.members, pending: state.pending, invites: state.invites };
+    return { page: slug, phase: state.phase, mode: state.mode, ownerGrant: state.ownerGrant, agentGrant: state.agentGrant, signalPolicy: state.signalPolicy, administrator: state.administrator, members: state.members, pending: state.pending, invites: state.invites };
   }
   if (action === 'approve' || action === 'remove-device') {
     if (!KEY_RE.test(value ?? '')) throw invalid(`page ${action} requires the device's 64-hex public key (see page devices)`);
@@ -449,6 +450,7 @@ async function pageAdmission(workspace, action, slug, value, flags, signal) {
   }
   if (action === 'mode') { if (!['attested', 'strict'].includes(value)) throw invalid('page mode takes attested or strict'); return call('admission.mode', value); }
   if (action === 'owner-grant') { if (!['admin', 'writer', 'reader'].includes(value)) throw invalid('page owner-grant takes admin, writer or reader'); return call('admission.ownerGrant', value); }
+  if (action === 'agent-grant') { if (!['admin', 'writer', 'reader'].includes(value)) throw invalid('page agent-grant takes admin, writer or reader'); return call('admission.agentGrant', value); }
   if (action === 'signals') {
     if (value !== undefined && !['writers', 'readers', 'open'].includes(value)) throw invalid('page signals takes writers, readers or open');
     return { page: slug, ...await call('admission.signalPolicy', value ?? null) };

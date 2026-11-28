@@ -32,7 +32,8 @@ Read the selected connector's `tendril_guide` (`start`, `build`, `capabilities`,
 | `invite_invalid`, `invite_unknown`, `invite_secret_invalid` or `INVITE_LINK_INVALID` | The invite link is malformed, incomplete or for another page. Ask for a new link. |
 | `invite_revoked` or `invite_expired` | The invite is no longer usable; an administrator creates a new one with `tendril page invite`. |
 | `invite_email_mismatch` | Sign in with the invited verified email address. |
-| `invite_redeemed` or `invite_exhausted` | A single-use invite was used by another account, or a public link reached its limit. An administrator approves the pending device or issues a new invite. A pending `invite_already_redeemed` entry indicates possible double redemption by the host; inspect before approving. |
+| `invite_redeemed` or `invite_exhausted` | A single-use invite was used by another account, or a public link reached its limit (`maxUses`, counted on the log). Members other than administrators cannot admit past the limit; an administrator approves the pending device or issues a new invite. |
+| `ADMISSION_POLICY_REJECTED` | The page refused a mode, grant, host-key or invite change; the message names the kernel code (for example `invite_exists` or `invalid_grant`). |
 | `agent_wrap_key_missing`, `agent_wrap_key_invalid` or `agent_wrap_key_mismatch` | `.tendriller/agent/wrap-key.json` is absent, damaged or not the registered key. Restore the workspace checkpoint; a new key would not match the registered agent. |
 | `membership_head_changed` | Another member extended membership first. The controller re-reads the head and retries; this is not a data-order transition. |
 | Publisher denied | Use the separately prepared host publisher policy and the workspace's shared signer. Data membership/root/schema is not a prerequisite for UI publication. |

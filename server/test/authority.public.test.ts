@@ -17,6 +17,7 @@ import { requireHostAttestationIdentity } from '../src/host-attestation';
 import type { SignedHostAttestationV2 } from '../src/admissions';
 import { sha256Hex } from '../src/ids';
 import { inviteEmailDigest } from '../src/admissions';
+import { routeInvite } from '../src/accounts/page';
 
 const hostKey = JSON.parse(env.HOST_ATTESTATION_KEY!).publicKey as string;
 const ENROLLMENT_REQUEST_DOMAIN = 'chronolog/enrollment-request/v2';
@@ -380,7 +381,8 @@ describe('public-control sync, invites, and late-revocation host reconciliation'
       // An email binding is never plaintext on the log: HMAC(secret, address), as the session computes it.
       if (binding.kind === 'email') binding = { kind: 'email', email: await inviteEmailDigest(secret, binding.email) };
       return {
-        entry: { inviteId, role: 'writer', binding, expiresAt: Date.now() + 86_400_000, secretDigest, revoked: false, ...extra },
+        // As the session creates it: email/open invites admit one member, a public one up to `max`.
+        entry: { inviteId, role: 'writer', binding, expiresAt: Date.now() + 86_400_000, secretDigest, maxUses: binding.kind === 'public' ? binding.max : 1, ...extra },
         redemption: { inviteId, secret },
       };
     };
@@ -389,23 +391,14 @@ describe('public-control sync, invites, and late-revocation host reconciliation'
     const invitee = await page.participant();
     const boundInv = await makeInvite({ kind: 'email', email: `${invitee.account.toUpperCase()}@Example.test` });
     const pubInv = await makeInvite({ kind: 'public', max: 2 });
-    const revokedInv = await makeInvite({ kind: 'open' }, { revoked: true });
+    const revokedInv = await makeInvite({ kind: 'open' });
     const expiredInv = await makeInvite({ kind: 'open' }, { expiresAt: Date.now() - 1000 });
     const meta = await body(await page.ownerApi('GET', 'application'));
-    const invOp = await signControlOp(fixture.logIdBytes, root.identity, [{
-      topic: '$admission',
-      input: {
-        action: 'setAdmission',
-        admission: {
-          mode: 'attested',
-          hostKey,
-          accounts: meta.admissionAccounts,
-          grant: { reader: true, writer: true, administrator: true },
-          invites: [openInv.entry, emailInv.entry, boundInv.entry, pubInv.entry, revokedInv.entry, expiredInv.entry],
-        },
-      },
-    }]);
-    await syncOps(page.ownerSync, [invOp]);
+    const invOp = await signControlOp(fixture.logIdBytes, root.identity, [
+      ...[openInv, emailInv, boundInv, pubInv, revokedInv, expiredInv].map(inv => ({ topic: '$admission', input: { action: 'createInvite', invite: inv.entry } })),
+      { topic: '$admission', input: { action: 'revokeInvite', inviteId: revokedInv.entry.inviteId } },
+    ]);
+    expect((await syncOps(page.ownerSync, [invOp])).accepted).toBe(1);
 
     const guest = await page.participant();
     const other = await page.participant();
@@ -440,7 +433,7 @@ describe('public-control sync, invites, and late-revocation host reconciliation'
     expect(meta.inviteBase).toMatch(new RegExp(`/invite/${pageId}/$`, 'u'));
     const invOp = await signControlOp(fixture.logIdBytes, root.identity, [{
       topic: '$admission',
-      input: { action: 'createInvite', invite: { inviteId, role: 'writer', binding: { kind: 'open' }, expiresAt: Date.now() + 86_400_000, secretDigest: await sha256Hex(hexToBytes(secret)) } },
+      input: { action: 'createInvite', invite: { inviteId, role: 'writer', binding: { kind: 'open' }, maxUses: 1, expiresAt: Date.now() + 86_400_000, secretDigest: await sha256Hex(hexToBytes(secret)) } },
     }]);
     await syncOps(page.ownerSync, [invOp]);
     const accounts = [crypto.randomUUID(), crypto.randomUUID()];
@@ -459,6 +452,14 @@ describe('public-control sync, invites, and late-revocation host reconciliation'
     const gate = await inDO(pageId, t => t.db.one<{ n: number }>(`SELECT COUNT(*) AS n FROM guest_accounts g JOIN links l ON l.id = g.link_id
       WHERE g.account_id = ? AND g.approved = 1 AND l.key = ?`, accounts[0], first.body.key)?.n ?? 0);
     expect(gate).toBe(1);
+  });
+
+  it('the invite page ships its redemption code as an executable script, never as visible text', async () => {
+    const url = new URL(`${BASE}/invite/abcdefghijkm/${'ab'.repeat(16)}`);
+    const html = await (await routeInvite(new Request(url), env as never, url)).text();
+    expect(html).toMatch(/<script>\(\(\)=>\{const c=document\.getElementById\('invite-context'\)/u);
+    const visible = html.replace(/<script[\s\S]*?<\/script>/gu, '');
+    expect(visible).not.toContain("document.getElementById('invite-context')");
   });
 
   it('publishes signed $publications releases and rolls back a provisional release on late earlier revocation', async () => {

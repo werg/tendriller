@@ -14,7 +14,7 @@ const WAITING = {
   removed: 'This browser was removed from the page. Its earlier local data stays here, but new changes are no longer shared with it.',
 };
 const REASONS = { strict_mode: 'Needs approval (strict mode)', account_not_authorized: 'Another account — approve only if you know them',
-  invite_invalid: 'Invite revoked, expired or for another email', invite_already_redeemed: 'Invite already used — possible double redemption', previously_removed: 'Was removed earlier — approve to readmit',
+  invite_invalid: 'Invite revoked, expired or for another email', invite_exhausted: 'Invite already used up — approve to admit anyway', previously_removed: 'Was removed earlier — approve to readmit',
   attestation_signature_invalid: 'Host attestation signature did not match this page’s pinned host key',
   application_id_mismatch: 'Host attestation was issued for a different chain',
   attestation_expired: 'Host attestation expired before admission',
@@ -127,7 +127,7 @@ export function mountDevices({ root, session, pageUrl = location.href, storage }
     mode.checked = value.mode === 'strict'; mode.disabled = !value.administrator;
     if (document.activeElement !== ownerGrant) ownerGrant.value = grantRole(value.ownerGrant); ownerGrant.disabled = !value.administrator;
     renderList(invites, value.invites, item => item.inviteId, item => element('li', {},
-      `${item.binding.kind === 'email' ? `For ${item.binding.email}` : item.binding.kind === 'open' ? 'Single-use link' : `Public link${item.capacity ? ` (up to ${item.capacity})` : ''}`} · ${item.role === 'admin' ? 'administrator' : item.role === 'writer' ? 'can edit' : 'can read'} · used ${item.redemptions}${item.capacity ? `/${item.capacity}` : ''} · ${item.revoked ? 'revoked' : item.expired ? 'expired' : `expires ${new Date(Number(item.expiresAt)).toLocaleDateString()}`}`,
+      `${item.binding.kind === 'email' ? `For ${item.binding.email}` : item.binding.kind === 'open' ? 'Single-use link' : `Public link${item.maxUses ? ` (up to ${item.maxUses})` : ''}`} · ${item.role === 'admin' ? 'administrator' : item.role === 'writer' ? 'can edit' : 'can read'} · used ${item.redemptions}${item.maxUses ? `/${item.maxUses}` : ''} · ${item.revoked ? 'revoked' : item.expired ? 'expired' : `expires ${new Date(Number(item.expiresAt)).toLocaleDateString()}`}`,
       !item.revoked && !item.expired ? button('Revoke', () => void call('admission.revokeInvite', item.inviteId).catch(() => {}), { dataset: { action: 'revoke' } }) : null));
   }
   function renderLink(value) {

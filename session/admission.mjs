@@ -26,17 +26,18 @@ const randomHex = bytes => bytesToHex(crypto.getRandomValues(new Uint8Array(byte
 const sha256Hex = async bytes => bytesToHex(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)));
 const conflict = error => error?.status === 409 || /CONFLICT|initialized/iu.test(codeOf(error));
 
-// Every grant names `publisher` explicitly: the kernel's non-admin admission check
-// (`attestedMatchesPolicy`) compares it, so a writer can admit an attested device or
-// agent only when the member record matches the policy grant field for field.
+// Every grant names each flag explicitly: the kernel's non-admin admission check compares the
+// member record with the pre-authorized policy grant field for field.
 export const DEFAULT_OWNER_GRANT = Object.freeze({ reader: true, writer: true, administrator: true, publisher: true });
 const ROLE_GRANTS = Object.freeze({
   reader: Object.freeze({ reader: true, writer: false, administrator: false, publisher: false }),
   writer: Object.freeze({ reader: true, writer: true, administrator: false, publisher: false }),
   admin: DEFAULT_OWNER_GRANT,
 });
-/** Agents attested for an owner account are admitted as non-admin publishing writers by any member. */
-export const DEFAULT_AGENT_GRANT = Object.freeze({ publisher: true });
+/** Agents attested for an owner account are admitted as non-admin publishing writers by any reader. */
+export const DEFAULT_AGENT_GRANT = Object.freeze({ reader: true, writer: true, administrator: false, publisher: true });
+// The kernel's defaults for unset policy-grant flags (`chronolog/admission` normalizeGrant).
+const KERNEL_AGENT_DEFAULT = Object.freeze({ reader: true, writer: true, administrator: false });
 
 function policyGrant(input) {
   const value = typeof input === 'string' ? ROLE_GRANTS[input] : input;
@@ -45,29 +46,31 @@ function policyGrant(input) {
       !['reader', 'writer', 'administrator'].every(key => typeof value[key] === 'boolean') ||
       (value.publisher !== undefined && typeof value.publisher !== 'boolean') ||
       !value.reader && (value.writer || value.administrator)) {
-    throw failure('ADMISSION_GRANT_INVALID', 'The owner-device grant is reader, writer or admin (or {reader,writer,administrator[,publisher]} booleans).');
+    throw failure('ADMISSION_GRANT_INVALID', 'A grant is reader, writer or admin (or {reader,writer,administrator[,publisher]} booleans).');
   }
   return { reader: value.reader, writer: value.writer, administrator: value.administrator, publisher: value.publisher ?? value.administrator };
 }
 
-/** An on-log policy grant as the kernel reads it (`publisher` defaults to `administrator`). */
-function onLogGrant(grant) {
-  const value = grant && typeof grant === 'object' ? grant : DEFAULT_OWNER_GRANT;
-  const scopes = Array.isArray(value.scopes) ? value.scopes.filter(item => typeof item === 'string' && item) : [];
+/** An on-log policy grant as the kernel reads it (unset flags take `defaults`; `publisher` follows `administrator`). */
+function onLogGrant(grant, defaults = DEFAULT_OWNER_GRANT) {
+  const value = grant && typeof grant === 'object' ? grant : {};
+  const flag = key => typeof value[key] === 'boolean' ? value[key] : defaults[key];
+  const scopes = Array.isArray(value.scopes) ? [...new Set(value.scopes.filter(item => typeof item === 'string' && item))].sort() : [];
   return {
-    reader: Boolean(value.reader), writer: Boolean(value.writer), administrator: Boolean(value.administrator),
-    publisher: Boolean(value.publisher !== undefined ? value.publisher : value.administrator),
+    reader: flag('reader'), writer: flag('writer'), administrator: flag('administrator'),
+    publisher: typeof value.publisher === 'boolean' ? value.publisher : flag('administrator'),
     ...(scopes.length ? { scopes } : {}),
   };
 }
 
 // ---- signal policy -------------------------------------------------------------------------
-// Chronolog signal rules name explicit author keys (or '*'), so a role-based preset is kept as
-// a derived author list. The first rule is an inert marker naming the preset; online
-// administrators re-derive the list whenever membership changes (`reconcileSignalPolicy`).
+// A preset is a fixed list of Chronolog role rules (first match decides, unmatched is denied).
+// Rules name capabilities, not keys, so they hold as membership changes without rewrites.
 export const SIGNAL_POLICIES = Object.freeze(['writers', 'readers', 'open']);
-const SIGNAL_MARKER = 'tendriller/signal-policy/';
 const SIGNAL_TTL_MS = 30_000;
+// `agent/*` signals a viewer sends to agents (`agent-requests.mjs` presence ping, `signal-request.mjs` RPC).
+const VIEWER_AGENT_TOPICS = Object.freeze(['agent/presence/ping', 'agent/rpc/req']);
+const PRESET_AUTHORS = Object.freeze({ writers: 'writer', readers: 'reader', open: '*' });
 
 function signalPreset(value) {
   const preset = value ?? 'writers';
@@ -75,41 +78,29 @@ function signalPreset(value) {
   return preset;
 }
 
-/** The managed preset named by a `$admission.signals` rule list, or null for a custom (or absent) list. */
-export function signalPolicyPreset(signals) {
-  const marker = Array.isArray(signals?.rules) ? signals.rules[0]?.topicPattern : null;
-  const preset = typeof marker === 'string' && marker.startsWith(SIGNAL_MARKER) ? marker.slice(SIGNAL_MARKER.length) : null;
-  return SIGNAL_POLICIES.includes(preset) ? preset : null;
-}
-
 /**
- * Signal rules for a preset over a roster's `readers`/`writers` lists (keys or '*'):
- * `writers` (default) lets only members who can write publish presence and live frames;
- * `readers` lets any reader publish; `open` lets anyone publish (public pages).
- * Agent stream topics (`agent/*`) are additionally accepted only from agent members by
- * Tendriller clients (`isAgentSignalAuthor`), because Chronolog rules cannot exclude a topic.
+ * Signal rules for a preset: `writers` (default) lets members who can write publish presence
+ * and live frames, `readers` any reader, `open` anyone (public pages). Agent topics (`agent/*`:
+ * streams, presence, RPC replies) are accepted only from agent members, except the two that
+ * viewers send to agents: the presence ping and an RPC request.
  */
-export function signalRules(preset, { readers = [], writers = [] } = {}) {
-  const name = signalPreset(preset);
-  const authors = name === 'open' ? ['*'] : [...new Set((name === 'readers' ? readers : writers).filter(key => typeof key === 'string'))].sort();
+export function signalRules(preset) {
+  const authors = [PRESET_AUTHORS[signalPreset(preset)]];
   return [
-    { topicPattern: `${SIGNAL_MARKER}${name}`, allowedAuthors: [], maxTtlMs: SIGNAL_TTL_MS, allowRelay: false },
-    { topicPattern: '*', allowedAuthors: authors.includes('*') ? ['*'] : authors, maxTtlMs: SIGNAL_TTL_MS, allowRelay: true },
+    ...VIEWER_AGENT_TOPICS.map(topicPattern => ({ topicPattern, effect: 'allow', authors, maxTtlMs: SIGNAL_TTL_MS, allowRelay: true })),
+    { topicPattern: 'agent/*', effect: 'allow', authors: ['agent'], maxTtlMs: SIGNAL_TTL_MS, allowRelay: true },
+    { topicPattern: 'agent/*', effect: 'deny', authors: ['*'], maxTtlMs: SIGNAL_TTL_MS, allowRelay: true },
+    { topicPattern: '*', effect: 'allow', authors, maxTtlMs: SIGNAL_TTL_MS, allowRelay: true },
   ];
 }
 
-// Stored control state comes back canonically encoded (sorted keys): compare field by field.
-function sameRules(a, b) {
-  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
-  return a.every((rule, i) => rule.topicPattern === b[i]?.topicPattern && rule.maxTtlMs === b[i]?.maxTtlMs &&
-    rule.allowRelay === b[i]?.allowRelay && Array.isArray(b[i]?.allowedAuthors) &&
-    rule.allowedAuthors.length === b[i].allowedAuthors.length && rule.allowedAuthors.every((key, j) => key === b[i].allowedAuthors[j]));
-}
+// Stored control state is canonically encoded (sorted keys); compare rules by their fields.
+const ruleKey = rule => JSON.stringify([rule?.topicPattern, rule?.effect, rule?.authors, rule?.maxTtlMs, rule?.allowRelay]);
 
-/** Whether a signal on an `agent/*` topic comes from an agent member; other topics are not restricted here. */
-export function isAgentSignalAuthor(roster, topic, authorId) {
-  if (typeof topic !== 'string' || !topic.startsWith('agent/')) return true;
-  return (roster?.members ?? []).some(m => m.publicKey === authorId && m.subject === 'agent' && (m.writer || m.administrator));
+/** The preset a `$admission.signals` rule list equals, or null for a custom (or absent) list. */
+export function signalPolicyPreset(signals) {
+  const stored = Array.isArray(signals?.rules) ? signals.rules.map(ruleKey).join('\n') : null;
+  return stored === null ? null : SIGNAL_POLICIES.find(name => signalRules(name).map(ruleKey).join('\n') === stored) ?? null;
 }
 
 // ---- email digests -------------------------------------------------------------------------
@@ -198,14 +189,7 @@ export async function createPageGenesis({
   // A Tendriller-managed signal preset applies to attested and open pages; multisig pages and
   // custom `$admission` reducers keep their own signal rules.
   const callerAdmission = Boolean(topics && Object.hasOwn(topics, '$admission'));
-  const openWriters = authority?.mode === 'open' && authority.openWrite !== false;
-  const openReaders = authority?.mode === 'open' && authority.openRead !== false;
-  const signals = authority?.mode === 'multisig' || callerAdmission ? undefined : {
-    rules: signalRules(signalPolicy, {
-      readers: openReaders ? ['*'] : [identity.publicKey],
-      writers: openWriters ? ['*'] : [identity.publicKey],
-    }),
-  };
+  const signals = authority?.mode === 'multisig' || callerAdmission ? undefined : { rules: signalRules(signalPolicy) };
   const resolvedTopics = builtAuthority && !callerAdmission
     ? { ...(topics ?? {}), $admission: signals && builtAuthority.topic.initialState
       ? { ...builtAuthority.topic, initialState: { ...builtAuthority.topic.initialState, signals } }
@@ -578,6 +562,7 @@ export function createAdmission(session, {
       mode: admission.mode ?? 'attested',
       accounts: [...(admission.accounts ?? [])],
       ownerGrant: Object.freeze({ ...(admission.grant ?? DEFAULT_OWNER_GRANT) }),
+      agentGrant: Object.freeze(onLogGrant(admission.agentGrant, KERNEL_AGENT_DEFAULT)),
       signalPolicy: signalPolicyPreset(session.topic?.('$admission')?.signals),
       epoch,
       administrator: isAdmin,
@@ -698,13 +683,14 @@ export function createAdmission(session, {
     const invites = perms.admission?.invites ?? [];
     const matchedInvite = payload.inviteId ? invites.find(i => i.inviteId === payload.inviteId) : null;
     if (matchedInvite) {
-      // Email and open invites admit one account; a public invite admits up to `max` accounts.
-      // Another device of an account that already redeemed it is not a further use.
-      const maxRedemptions = matchedInvite.binding?.kind === 'public' ? (matchedInvite.binding.max ?? Number.MAX_SAFE_INTEGER) : 1;
-      const redeemed = inviteRedemptions(matchedInvite.inviteId);
+      // The kernel counts each member admitted by an invite (`uses`) and refuses a non-administrator
+      // admission past `maxUses`. An administrator may still admit another device of an account
+      // that already redeemed it.
+      const exhausted = Number.isSafeInteger(matchedInvite.maxUses) && (matchedInvite.uses ?? 0) >= matchedInvite.maxUses;
+      const again = inviteRedemptions(matchedInvite.inviteId).has(payload.accountId) && session.isAdministrator(identity.publicKey);
       if (matchedInvite.revoked) reason = 'invite_revoked';
       else if (now() >= matchedInvite.expiresAt) reason = 'invite_expired';
-      else if (!redeemed.has(payload.accountId) && redeemed.size >= maxRedemptions) reason = 'invite_already_redeemed';
+      else if (exhausted && !again) reason = 'invite_exhausted';
       else if (matchedInvite.binding?.kind === 'email' && payload.email !== matchedInvite.binding.email) reason = 'invite_email_mismatch';
       else via = 'invited';
     } else if (attestedAccountAuthorized(perms.admission, payload)) {
@@ -761,7 +747,7 @@ export function createAdmission(session, {
       if (session.isMember(entry.payload.publicKey)) continue;
       const roleGrant = entry.invite
         ? inviteGrant(entry.invite)
-        : entry.payload.subject === 'agent' ? agentGrant(entry.payload, policy) : grantDefault;
+        : entry.payload.subject === 'agent' ? agentGrant(policy) : grantDefault;
       await span('admission:admit-member', () => session.admitMember({
         publicKey: entry.payload.publicKey,
         wrapKey: entry.payload.wrapKey,
@@ -839,23 +825,7 @@ export function createAdmission(session, {
         }
       }
     }
-    if (await reconcileSignalPolicy()) changed = true;
     if (changed) await syncWithHost();
-  }
-
-  // Keep a managed signal preset's author list equal to the roster it derives from. Any online
-  // administrator converges it; concurrent rewrites are harmless because each derives from the
-  // merged roster on its next pass.
-  async function reconcileSignalPolicy() {
-    if (!session.isAdministrator(identity.publicKey)) return false;
-    const signals = session.topic?.('$admission')?.signals;
-    const preset = signalPolicyPreset(signals);
-    if (preset === null) return false;
-    const perms = roster();
-    const rules = signalRules(preset, { readers: perms.readers ?? [], writers: perms.writers ?? [] });
-    if (sameRules(rules, signals.rules)) return false;
-    await session.submit({ visibility: 'public', awaitMaterialized: true, updates: [{ topic: '$admission', input: { action: 'setSignalPolicy', rules } }] });
-    return true;
   }
 
   function observeMembership() {
@@ -961,44 +931,20 @@ export function createAdmission(session, {
     evaluateNotification();
   }
 
-  // A granted agent's role comes from its host attestation (`role`, from the owner's grant: the
-  // agent that created the page, or one granted `host:manage`, is an administrator). `$admission`
-  // lets only an administrator admit another administrator, so a non-admin member admits it as a writer.
-  // A non-admin admits it exactly as the on-log `agentGrant` says, which the kernel checks.
-  const agentGrant = (payload, policy = roster().admission ?? {}) => {
-    if (payload.role === 'admin' && session.isAdministrator(identity.publicKey)) return { ...DEFAULT_OWNER_GRANT };
-    const scopes = Array.isArray(policy.agentGrant?.scopes) ? policy.agentGrant.scopes : [];
-    return { reader: true, writer: true, administrator: false, publisher: Boolean(policy.agentGrant?.publisher), ...(scopes.length ? { scopes } : {}) };
-  };
+  // An attested agent is admitted with exactly the on-log `agentGrant`, which the kernel checks
+  // for a non-administrator admitter. The agent that created the page is its genesis administrator.
+  const agentGrant = (policy = roster().admission ?? {}) => onLogGrant(policy.agentGrant, KERNEL_AGENT_DEFAULT);
   // The grant an invite's role gives, as the kernel's invite check expects it.
   const inviteGrant = invite => ({ ...(ROLE_GRANTS[invite.role] ?? ROLE_GRANTS.writer), ...(invite.publisher === undefined ? {} : { publisher: invite.publisher === true }) });
 
-  /**
-   * Change admission policy fields that Chronolog has no item-level action for (mode, owner
-   * grant, host key). The rewrite is guarded: it applies only if no other `$admission` op
-   * was ordered between the state it was computed from and itself, so a concurrent or
-   * offline administrator's write can never drop a removal or un-revoke an invite. A
-   * superseded change is rejected and reported; retry it against the merged state.
-   */
-  async function setPolicyFields(fields, attempts = 4) {
-    for (let attempt = 1; ; attempt++) {
-      // Read the policy and its last op from one fully materialized revision.
-      (await session.readView()).release();
-      const cur = session.admission.roster().admission ?? {};
-      const lastOpId = session.topicLastOpId('$admission') ?? null;
-      const op = await session.submit({
-        visibility: 'public',
-        awaitMaterialized: true,
-        assumptions: { checks: [{ kind: 'topic_revision', topic: '$admission', lastOpId }] },
-        updates: [{ topic: '$admission', input: { action: 'setAdmission', admission: { ...cur, ...fields } } }],
-      });
-      const outcome = op.inspect().materialized;
-      if (!outcome || outcome.outcome === 'accepted') return op;
-      // Another `$admission` op (often a peer's routine admission) landed first: rebase and retry.
-      if (outcome.rejectionCode !== 'assumption:topic_modified' || attempt >= attempts) {
-        throw failure('ADMISSION_POLICY_SUPERSEDED', 'Another administrator changed page access at the same time; retry this change.', { rejectionCode: outcome.rejectionCode });
-      }
+  /** Sign one item-level `$admission` policy action (last writer wins per field in canonical order). */
+  async function setPolicy(input) {
+    const op = await session.submit({ visibility: 'public', awaitMaterialized: true, updates: [{ topic: '$admission', input }] });
+    const outcome = op.inspect?.().materialized;
+    if (outcome && outcome.outcome !== 'accepted') {
+      throw failure('ADMISSION_POLICY_REJECTED', `The page refused this access change (${outcome.rejectionCode ?? 'rejected'}).`, { rejectionCode: outcome.rejectionCode });
     }
+    return op;
   }
 
   const requireAdmin = () => {
@@ -1007,7 +953,7 @@ export function createAdmission(session, {
       const role = !me ? 'not a member' : me.writer ? 'a writer' : 'a reader';
       throw failure('ADMINISTRATOR_REQUIRED', `Only a page administrator can do this; this ${subject} is ${role}. ` +
         'The page creator is an administrator, and an administrator can promote others (page approve --admin). ' +
-        'An agent is admitted as an administrator when it created the page or its grant includes host:manage.');
+        'An agent is an administrator when it created the page, or when the page\u2019s agent grant (page agent-grant admin) makes agents administrators.');
     }
   };
 
@@ -1063,7 +1009,6 @@ export function createAdmission(session, {
         if (publicKey === identity.publicKey) throw failure('ADMISSION_SELF_REMOVAL', 'Remove this device from another administrator device.');
         // `removeMember` records the key in `$admission.admission.removed` itself (item-level).
         await session.removeMember(publicKey, { rotateEpoch: session.genesis.privateLog });
-        await reconcileSignalPolicy().catch(() => false);
         const epoch = session.currentEpoch();
         if (typeof onEpochRotated === 'function') {
           try { await onEpochRotated({ epoch, reason: 'removed', publicKey }); } catch {}
@@ -1074,22 +1019,30 @@ export function createAdmission(session, {
     async 'admission.mode'(mode) {
       if (mode !== 'attested' && mode !== 'strict') throw failure('ADMISSION_MODE_INVALID');
       return administer(async () => {
-        await setPolicyFields({ mode });
+        await setPolicy({ action: 'setMode', mode });
         return { mode };
       });
     },
     async 'admission.ownerGrant'(input) {
       const grant = policyGrant(input);
       return administer(async () => {
-        await setPolicyFields({ grant });
+        await setPolicy({ action: 'setOwnerGrant', grant });
         return { ownerGrant: grant };
+      });
+    },
+    async 'admission.agentGrant'(input) {
+      // An agent `writer` publishes too (the genesis default); `admin` makes attested agents administrators.
+      const grant = input === 'writer' ? { ...DEFAULT_AGENT_GRANT } : policyGrant(input);
+      return administer(async () => {
+        await setPolicy({ action: 'setAgentGrant', grant });
+        return { agentGrant: grant };
       });
     },
     async 'admission.pinHostKey'() {
       return administer(async () => {
         const metadata = await peers.application({ signal: lifetime.signal });
         if (!HEX.test(metadata.hostAttestationKey ?? '')) throw failure('attestation_unconfigured');
-        await setPolicyFields({ hostKey: metadata.hostAttestationKey });
+        await setPolicy({ action: 'pinHostKey', hostKey: metadata.hostAttestationKey });
         return { hostKey: metadata.hostAttestationKey };
       });
     },
@@ -1105,7 +1058,6 @@ export function createAdmission(session, {
           awaitMaterialized: true,
           updates: [{ topic: '$admission', input: { action: 'setMember', member: { ...existing, writer, administrator, publisher } } }],
         });
-        await reconcileSignalPolicy().catch(() => false);
         return { publicKey, writer, administrator, publisher };
       });
     },
@@ -1124,7 +1076,6 @@ export function createAdmission(session, {
           administrator: flags.administrator === true,
           publisher: flags.publisher ?? flags.administrator === true,
         });
-        await reconcileSignalPolicy().catch(() => false);
         return { publicKey };
       });
     },
@@ -1141,12 +1092,13 @@ export function createAdmission(session, {
         const inviteId = randomHex(16);
         // The on-log binding names the invitee only by an HMAC under the link secret.
         const normalized = kind === 'email' ? { kind, email: await inviteEmailDigest(secret, email) } : kind === 'open' ? { kind } : { kind, max };
-        const entry = { inviteId, role, binding: normalized, expiresAt: now() + expiresInMs, secretDigest: await sha256Hex(secret) };
-        await session.submit({
-          visibility: 'public',
-          awaitMaterialized: true,
-          updates: [{ topic: '$admission', input: { action: 'createInvite', invite: entry } }],
-        });
+        // Email and open invites admit one member; a public invite admits up to `max` (kernel-enforced).
+        const maxUses = kind === 'public' ? max : 1;
+        const entry = {
+          inviteId, role, binding: normalized, expiresAt: now() + expiresInMs, secretDigest: await sha256Hex(secret),
+          ...(maxUses === null ? {} : { maxUses }),
+        };
+        await setPolicy({ action: 'createInvite', invite: entry });
         const fragment = `invite=${inviteId}.${bytesToHex(secret)}`;
         // The shareable link is the host's dedicated invite route, never the owner page link.
         const inviteBase = await peers.application({ signal: lifetime.signal }).then(meta => meta?.inviteBase ?? null, () => null);
@@ -1199,8 +1151,7 @@ export function createAdmission(session, {
       if (preset === undefined || preset === null) return { signalPolicy: signalPolicyPreset(session.topic?.('$admission')?.signals) };
       const name = signalPreset(preset);
       return administer(async () => {
-        const perms = roster();
-        const rules = signalRules(name, { readers: perms.readers ?? [], writers: perms.writers ?? [] });
+        const rules = signalRules(name);
         await session.submit({ visibility: 'public', awaitMaterialized: true, updates: [{ topic: '$admission', input: { action: 'setSignalPolicy', rules } }] });
         return { signalPolicy: name };
       });

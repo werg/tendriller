@@ -106,7 +106,7 @@ async function openFixture(t) {
   return { appId: opened.logId, opened, session, page, peers, host, admission, epochKey: opened.epoch0Key };
 }
 
-test('connectHostedMcpGrant adds a revocable identity through the owner and X25519-seals epoch keys; the page never sees them', async t => {
+test('connectHostedMcpGrant adds a revocable identity through the owner, sealed to the grant key; the page never sees its keys', async t => {
   const f = await openFixture(t);
   const wrapPair = await crypto.subtle.generateKey({ name: 'X25519' }, true, ['deriveBits']);
   const wrapPubRaw = new Uint8Array(await crypto.subtle.exportKey('raw', wrapPair.publicKey));
@@ -169,7 +169,9 @@ test('connectHostedMcpGrant adds a revocable identity through the owner and X255
   const material = JSON.parse(new TextDecoder().decode(plain));
   assert.equal(material.signingPublicKey, postedConnect.publicKey);
   assert.match(material.signingSeedHex, /^[a-f0-9]{96}$/u);
-  assert.equal(material.epochKeys['0'], bytesToHex(f.epochKey));
+  // Epoch keys travel only as `$keys` lockboxes addressed to the grant's wrap key, never in the sealed material.
+  assert.equal(material.epochKeys, undefined);
+  assert.ok(f.session.topic('$keys').groups.default.epochs['0'].boxes[postedConnect.publicKey], 'the epoch 0 lockbox is sealed to the hosted identity');
   // The hosted identity is an ordinary administrator-signed member, visible on both session and blind host.
   const added = f.session.member(postedConnect.publicKey);
   assert.deepEqual([added.reader, added.writer, added.administrator], [true, true, false]);

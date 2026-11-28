@@ -4,11 +4,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  bytesToHex, createApplicationSession, createSigningIdentity, defineApplication, defineCommand,
+  bytesToHex, createApplicationSession, createSigningIdentity, decodeRecord, defineApplication, defineCommand,
   defineQuery, encodeSignedOperation, hexToBytes, httpSyncFactId, openApplicationDevice, signOperationCore,
 } from '@chronolog/peer-session';
 import { createAdmission, openPageGenesis } from '../../session/admission.mjs';
-import { authorityRecord } from '../../contract/authority.mjs';
+import { authorityRecord, authorityRecordBytes } from '../../contract/authority.mjs';
 import { createAdmissionHost } from './helpers/admission-host.mjs';
 import { createHttpSyncClient, FactIdSet } from '@chronolog/peer-session/mirror';
 
@@ -136,7 +136,7 @@ test('agent-first: the agent creates keys and imports data before any browser; t
     assert.deepEqual(perms.admission.accounts, ['acct_owner', `email:${await w.host.emailDigest('owner@example.test')}`]);
     assert.ok(!JSON.stringify(perms).includes('owner@example.test'), 'public control state holds no plaintext email');
     assert.deepEqual(perms.admission.grant, { reader: true, writer: true, administrator: true, publisher: true }, 'the signed genesis policy states the owner-device grant explicitly');
-    assert.deepEqual(perms.admission.agentGrant, { publisher: true }, 'the genesis policy pins the attested agent grant');
+    assert.deepEqual(perms.admission.agentGrant, { reader: true, writer: true, administrator: false, publisher: true }, 'the genesis policy pins the attested agent grant');
     assert.deepEqual(agent.admission.state.ownerGrant, { reader: true, writer: true, administrator: true, publisher: true });
 
     const imported = await agent.session.command('say', 'imported by the agent', { operationId: 'import-1' });
@@ -187,11 +187,11 @@ test('browser-first: the owner browser creates; the agent is admitted from its s
 
     const agent = await w.participant({ principal: { agent: { publicKey: signer.publicKey } }, subject: 'agent', signer, store, create: false });
     await until(() => agent.admission.state.phase === 'admitted', 'agent admitted');
-    // An agent whose grant carries no administrator role keeps editor rights and is never promoted automatically.
+    // An attested agent gets exactly the page's agent grant: an editor, never promoted automatically.
     const agentGrant = agent.session.member(signer.publicKey);
     assert.deepEqual([agentGrant.reader, agentGrant.writer, agentGrant.administrator], [true, true, false]);
     await assert.rejects(agent.admission.call('admission.mode', 'strict'), error =>
-      error.code === 'ADMINISTRATOR_REQUIRED' && /this agent is a writer/u.test(error.message) && /host:manage/u.test(error.message));
+      error.code === 'ADMINISTRATOR_REQUIRED' && /this agent is a writer/u.test(error.message) && /agent-grant/u.test(error.message));
     await relay(browser, agent);
     assert.deepEqual(await messages(agent), ['browser first']);
   } finally { await w.close(); }
@@ -206,8 +206,8 @@ test('browser-first: the agent that created the page is admitted as an administr
     const agentDevice = await openApplicationDevice({ store, create: true, managedSigner: signer });
     const agentWrap = agentDevice.wrapKey;
     await agentDevice.close();
-    // The host's creator grant attests the agent's key with role 'admin'; the online administrator admits it so.
-    await w.host.grantAgent({ publicKey: signer.publicKey, wrapKey: agentWrap.publicKey, handle: 'atlas', role: 'admin' });
+    // Strict mode holds the attested agent; the administrator approves it as an administrator.
+    await w.host.grantAgent({ publicKey: signer.publicKey, wrapKey: agentWrap.publicKey, handle: 'atlas' });
     const agent = await w.participant({ principal: { agent: { publicKey: signer.publicKey } }, subject: 'agent', signer, store, create: false });
     await until(() => browser.admission.state.pending.some(entry => entry.publicKey === signer.publicKey), 'strict mode holds the agent for approval');
     await browser.admission.call('admission.approve', signer.publicKey, { administrator: true });
@@ -221,15 +221,17 @@ test('browser-first: the agent that created the page is admitted as an administr
   } finally { await w.close(); }
 });
 
-test('attested mode: an online administrator admits a creator-granted agent as an administrator', async () => {
+test('attested mode: with agent grant admin, an online member admits an attested agent as an administrator', async () => {
   const w = await world();
   try {
     const browser = await w.participant({ principal: owner });
+    await browser.admission.call('admission.agentGrant', 'admin');
+    assert.deepEqual(browser.admission.state.agentGrant, { reader: true, writer: true, administrator: true, publisher: true });
     const signer = await createSigningIdentity(), store = new MemoryStore();
     const agentDevice = await openApplicationDevice({ store, create: true, managedSigner: signer });
     const agentWrap = agentDevice.wrapKey;
     await agentDevice.close();
-    await w.host.grantAgent({ publicKey: signer.publicKey, wrapKey: agentWrap.publicKey, handle: 'atlas', role: 'admin' });
+    await w.host.grantAgent({ publicKey: signer.publicKey, wrapKey: agentWrap.publicKey, handle: 'atlas' });
     const agent = await w.participant({ principal: { agent: { publicKey: signer.publicKey } }, subject: 'agent', signer, store, create: false });
     await until(() => agent.admission.state.phase === 'admitted', 'agent admitted');
     assert.equal(browser.session.member(signer.publicKey).administrator, true);
@@ -450,7 +452,7 @@ test('invites: email, single-use and public links admit with their role through 
     await w.host.forge({ subject: 'device', accountId: 'acct_b', email: null, publicKey: b.device.identity.publicKey, wrapKey: b.wrapKey.publicKey, label: 'double', inviteId: openInvite.inviteId });
     await admin.admission.refresh();
     assert.equal(admin.session.member(b.device.identity.publicKey), null);
-    assert.equal(admin.admission.state.pending.find(entry => entry.publicKey === b.device.identity.publicKey)?.reason, 'invite_already_redeemed');
+    assert.equal(admin.admission.state.pending.find(entry => entry.publicKey === b.device.identity.publicKey)?.reason, 'invite_exhausted');
     assert.equal(admin.admission.state.invites.find(item => item.inviteId === openInvite.inviteId).redemptions, 1);
 
     const p1 = await w.participant({ principal: { account: { accountId: 'acct_p1', email: null } } });
@@ -617,9 +619,9 @@ test('a classical X25519 lockbox granted into an X-Wing epoch (grantBoxes, as ba
   } finally { await w.close(); }
 });
 
-import { isAgentSignalAuthor, signalRules } from '../../session/admission.mjs';
+import { signalRules } from '../../session/admission.mjs';
 
-test('an offline administrator\u2019s policy rewrite never drops a concurrent removal or revocation', async () => {
+test('an offline administrator\u2019s policy change merges field by field and never drops a concurrent removal or revocation', async () => {
   const w = await world();
   try {
     const offline = { value: false };
@@ -646,7 +648,7 @@ test('an offline administrator\u2019s policy rewrite never drops a concurrent re
       const policy = p.session.admission.roster().admission;
       assert.ok(policy.removed.includes(victim), 'the removal survives the merge');
       assert.equal(policy.invites.find(i => i.inviteId === invite.inviteId).revoked, true, 'the revocation survives the merge');
-      assert.equal(policy.mode, 'attested', 'the stale rewrite is rejected, not merged');
+      assert.equal(policy.mode, 'strict', 'the offline mode change merges as one field');
     }
     const host = w.host.state.control.permissions.admission;
     assert.ok(host.removed.includes(victim));
@@ -668,9 +670,10 @@ test('with only a writer online, an attested owner device and an attested agent 
     const agentDevice = await openApplicationDevice({ store, create: true, managedSigner: signer });
     const agentWrap = agentDevice.wrapKey;
     await agentDevice.close();
-    await w.host.grantAgent({ publicKey: signer.publicKey, wrapKey: agentWrap.publicKey, handle: 'atlas', role: 'admin' });
+    await w.host.grantAgent({ publicKey: signer.publicKey, wrapKey: agentWrap.publicKey, handle: 'atlas' });
     const agent = await w.participant({ principal: { agent: { publicKey: signer.publicKey } }, subject: 'agent', signer, store, create: false });
     await until(async () => { await writer.admission.refresh(); return agent.admission.state.phase === 'admitted'; }, 'the writer admits the attested agent');
+    assert.equal(writer.session.member(signer.publicKey).subject, 'agent', 'the member carries the attested subject');
     const record = writer.session.member(signer.publicKey);
     assert.deepEqual([record.writer, record.administrator, record.publisher], [true, false, true]);
     await agent.session.command('say', 'agent can write');
@@ -714,6 +717,7 @@ test('default signal policy: only writers publish, readers and strangers cannot,
   try {
     const admin = await w.participant({ principal: owner });
     assert.equal(admin.admission.state.signalPolicy, 'writers');
+    assert.deepEqual(admin.session.topic('$admission').signals.rules, signalRules('writers'), 'genesis stores the fixed role rules');
     const readerInvite = await admin.admission.call('admission.invite', { binding: { kind: 'open' }, role: 'reader' });
     const writerInvite = await admin.admission.call('admission.invite', { binding: { kind: 'open' }, role: 'writer' });
     const reader = await w.participant({ principal: { account: { accountId: 'acct_reader', email: null } } });
@@ -721,24 +725,62 @@ test('default signal policy: only writers publish, readers and strangers cannot,
     await reader.admission.call('admission.redeem', readerInvite.fragment);
     await writer.admission.call('admission.redeem', writerInvite.fragment);
     await until(() => reader.admission.state.phase === 'admitted' && writer.admission.state.phase === 'admitted', 'both admitted');
-    const writerKey = writer.device.identity.publicKey;
-    await until(async () => {
-      await admin.admission.refresh(); await writer.admission.refresh(); await reader.admission.refresh();
-      return (writer.session.topic('$admission').signals?.rules?.[1]?.allowedAuthors ?? []).includes(writerKey);
-    }, 'the administrator adds the writer to the signal authors');
+    // Role rules hold for a new writer at once: no administrator rewrites the policy.
     await writer.session.signals.send('presence', { here: true });
     await assert.rejects(reader.session.signals.send('presence', { here: true }), /SIGNAL_UNAUTHORIZED/u);
     const stranger = await w.participant({ principal: { account: { accountId: 'acct_stranger', email: null } } });
     await assert.rejects(stranger.session.signals.send('presence', { spoof: true }), /SIGNAL_UNAUTHORIZED/u);
-    const roster = admin.session.admission.roster();
-    assert.equal(isAgentSignalAuthor(roster, 'agent/stream', writerKey), false, 'a human writer cannot pose as an agent stream');
-    assert.equal(isAgentSignalAuthor(roster, 'presence', writerKey), true);
+    // The protocol, not the client, keeps agent topics agent-only; viewers may still ping agents.
+    await assert.rejects(writer.session.signals.send('agent/stream', { text: 'spoof' }), /SIGNAL_UNAUTHORIZED/u, 'a human writer cannot pose as an agent stream');
+    await assert.rejects(admin.session.signals.send('agent/stream', { text: 'spoof' }), /SIGNAL_UNAUTHORIZED/u, 'administrators are not agents');
+    await writer.session.signals.send('agent/presence/ping', { atMs: Date.now() });
+    const signer = await createSigningIdentity(), store = new MemoryStore();
+    const agentDevice = await openApplicationDevice({ store, create: true, managedSigner: signer });
+    const agentWrap = agentDevice.wrapKey;
+    await agentDevice.close();
+    await w.host.grantAgent({ publicKey: signer.publicKey, wrapKey: agentWrap.publicKey, handle: 'atlas' });
+    const agent = await w.participant({ principal: { agent: { publicKey: signer.publicKey } }, subject: 'agent', signer, store, create: false });
+    await until(async () => { await admin.admission.refresh(); return agent.admission.state.phase === 'admitted'; }, 'agent admitted');
+    await agent.session.signals.send('agent/stream', { text: 'hello' });
     // An owner can switch presets; the CLI calls the same action.
     await admin.admission.call('admission.signalPolicy', 'readers');
-    await reader.admission.refresh();
     await until(async () => { await reader.admission.refresh(); return reader.admission.state.signalPolicy === 'readers'; }, 'reader sees the readers preset');
     await reader.session.signals.send('presence', { here: true });
-    assert.deepEqual(signalRules('open')[1].allowedAuthors, ['*']);
+    await assert.rejects(reader.session.signals.send('agent/stream', { text: 'spoof' }), /SIGNAL_UNAUTHORIZED/u);
+    assert.deepEqual(signalRules('open').at(-1).authors, ['*']);
+  } finally { await w.close(); }
+});
+
+test('the kernel caps invite admissions and requires the attested subject', async () => {
+  const w = await world();
+  try {
+    const admin = await w.participant({ principal: owner });
+    const invite = await admin.admission.call('admission.invite', { binding: { kind: 'open' }, role: 'writer' });
+    assert.equal(admin.session.admission.roster().admission.invites.find(i => i.inviteId === invite.inviteId).maxUses, 1, 'an open invite admits one member');
+    const helperInvite = await admin.admission.call('admission.invite', { binding: { kind: 'public', max: 5 }, role: 'writer' });
+    assert.equal(admin.session.admission.roster().admission.invites.find(i => i.inviteId === helperInvite.inviteId).maxUses, 5);
+    const helper = await w.participant({ principal: { account: { accountId: 'acct_helper', email: null } } });
+    await helper.admission.call('admission.redeem', helperInvite.fragment);
+    await until(() => helper.admission.state.phase === 'admitted', 'writer helper admitted');
+    const first = await w.participant({ principal: { account: { accountId: 'acct_first', email: null } } });
+    await first.admission.call('admission.redeem', invite.fragment);
+    await until(() => first.admission.state.phase === 'admitted', 'first invitee admitted');
+    await until(async () => { await helper.admission.refresh(); return helper.session.admission.roster().admission.invites.find(i => i.inviteId === invite.inviteId).uses === 1; }, 'the use is counted');
+    // A second key past the cap: the host would refuse it; forge its attestation to reach the kernel.
+    const extra = await createSigningIdentity(), extraWrap = await createWrapKeyPair();
+    const forged = decodeRecord(authorityRecordBytes((await w.host.forge({
+      subject: 'device', accountId: 'acct_other', email: null, publicKey: extra.publicKey, wrapKey: extraWrap.publicKey, label: 'Other', inviteId: invite.inviteId,
+    })).attestation));
+    const member = { publicKey: extra.publicKey, wrapKey: extraWrap.publicKey, subject: 'device', reader: true, writer: true, administrator: false, publisher: false };
+    const outcomeOf = async input => (await helper.session.submit({ visibility: 'public', awaitMaterialized: true, updates: [{ topic: '$admission', input }] })).inspect().materialized;
+    assert.equal((await outcomeOf({ action: 'setMember', member, attestation: forged })).rejectionCode, 'invite_exhausted');
+    // An attested device admitted as an agent (or any other subject) is refused.
+    const phone = await createSigningIdentity(), phoneWrap = await createWrapKeyPair();
+    const phoneAtt = decodeRecord(authorityRecordBytes((await w.host.forge({
+      subject: 'device', accountId: 'acct_nobody', email: null, publicKey: phone.publicKey, wrapKey: phoneWrap.publicKey, label: 'Phone',
+    })).attestation));
+    const asAgent = { publicKey: phone.publicKey, wrapKey: phoneWrap.publicKey, subject: 'agent', reader: true, writer: true, administrator: false, publisher: true };
+    assert.equal((await outcomeOf({ action: 'setMember', member: asAgent, attestation: phoneAtt })).rejectionCode, 'attestation_subject_mismatch');
   } finally { await w.close(); }
 });
 

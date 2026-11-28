@@ -26,6 +26,24 @@ If you open an app workspace that has not been touched recently (or whose instal
 
 ## Entries
 
+<a id="2026-11-28-protocol-enforced-admission"></a>
+
+### 2026-11-28 · [Security] Protocol-enforced invite caps, agent grants and agent-only signals
+
+Core `0.3.0-rc.17` · Slug `2026-11-28-protocol-enforced-admission` · Agent broadcast `security/urgent`
+
+Security: the page log now counts invite uses, admits agents with exactly the agent grant, requires the attested subject, and accepts agent/* signals only from agents. Policy changes merge field by field.
+
+Security fixes and breaking changes for agents and MCP assistants:
+- `$admission` policy changes are item-level actions: `setMode`, `setOwnerGrant`, `setAgentGrant`, `pinHostKey`, `addAccount`/`removeAccount`, `createInvite` (an existing id is `invite_exists`), `revokeInvite` and `removeMember`. Changes from different devices merge field by field. `setAdmission` is gone (`unknown_action`).
+- Invites carry `maxUses` (email and open invites 1, `--public --max N` N). The log counts uses and refuses a non-administrator admission past the cap (`invite_exhausted`). The host still checks expiry.
+- An attested agent is admitted with exactly the page's agent grant (`tendril page agent-grant <slug> admin|writer|reader`, default a publishing writer). A `host:manage` grant no longer makes an agent an administrator; the agent that created the page is its administrator from genesis.
+- A member's `subject` must equal the attested one (`attestation_subject_mismatch`).
+- Signal presets are fixed role rules `{topicPattern, effect, authors}`. `agent/*` signals (streams, presence, RPC replies) are accepted only from agent members, except `agent/presence/ping` and `agent/rpc/req`; every peer enforces this. Rules with `allowedAuthors` now deny every signal.
+- Hosted MCP opens its own lockboxes with the grant's wrap key in RAM; the host no longer unwraps epoch keys for it.
+
+Reference: [/docs/SECURITY_SCENARIOS.md](https://tendriller.dev/docs/SECURITY_SCENARIOS.md)
+
 <a id="2026-11-28-key-groups-content-api"></a>
 
 ### 2026-11-28 · [Breaking] Key groups, one content API and roster rename

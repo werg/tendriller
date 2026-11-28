@@ -80,11 +80,12 @@ The controller returns `{state,subscribe,refresh,extensions,call,close}`. Pass `
 
 | Action | Effect |
 | --- | --- |
-| `admission.state` / `admission.refresh` | Current `AdmissionState` (phase, mode, ownerGrant, members, pending, invites, notices) |
+| `admission.state` / `admission.refresh` | Current `AdmissionState` (phase, mode, ownerGrant, agentGrant, signalPolicy, members, pending, invites, notices) |
 | `admission.approve(publicKey,{writer?,administrator?})` | Administrator: admit a pending device (strict mode, other accounts, previously removed keys); without flags an owner-account device gets the policy grant, an invitee its role, another account editor rights |
 | `admission.remove(publicKey)` | Administrator: sign the member's revocation and a new epoch wrapped only to the remaining members |
 | `admission.mode('attested'\|'strict')` | Administrator: auto-admit owner devices, or require approval |
 | `admission.ownerGrant('admin'\|'writer'\|'reader')` | Administrator: sign the policy grant owner-account devices receive on admission (default `admin`) |
+| `admission.agentGrant('admin'\|'writer'\|'reader')` | Administrator: sign the policy grant attested owner agents receive (default `writer`, which publishes); any member admits an attested agent with exactly it |
 | `admission.grant(publicKey,{writer?,administrator?})` | Administrator: change a member's rights |
 | `admission.addKey(publicKey,wrapKey?,{writer?})` | Administrator: add a key no host attests, such as the hosted MCP identity an owner device creates (no wrap key means it never receives wrapped keys) |
 | `admission.invite({binding,role,expiresInMs})` | Administrator: sign an invite; returns `{inviteId,fragment}` for the link `PAGE_URL#invite=<id>.<secret>` |
@@ -170,7 +171,7 @@ Record shapes (hex keys, bigint milliseconds):
 - `$admission` members also record `admittedBy`. Host attestations are `chronolog/host-attestation/v2` payloads bound to `logId` and `expiresAtMs`; a member's admitted wrap key must match the attested one (`attestation_wrap_key_mismatch`).
 - `$keys.groups[id]` holds each key group's lockboxes (every box names its suite) or TreeKEM CAS references per epoch. `session.admitMember(...)` appends the grant and the `default` group's active and retained historical keys atomically. See [membership](MEMBERSHIP.md#key-groups-chronologgroups).
 
-`enroll` with an invite checks, in the page transaction, that the head holds that invite unrevoked and unexpired, the secret digest, the email binding against the account's verified email, and redemptions (`open`/`email`: one account, idempotent for it; `public`: up to `max` accounts). Errors are `invite_invalid` (malformed), `invite_unknown`, `invite_revoked`, `invite_expired`, `invite_secret_invalid`, `invite_email_mismatch`, `invite_redeemed` and `invite_exhausted`. Without a configured attestation key the enrollment actions fail 503 `attestation_unconfigured`.
+`enroll` with an invite checks, in the page transaction, that the head holds that invite unrevoked and unexpired, the secret digest, the email binding against the account's verified email, and an early cap check (`maxUses`: one member for `open`/`email`, idempotent for the redeeming account; `public`: up to `max`). The cap itself is enforced by the `$admission` kernel, which counts `uses` and refuses a non-administrator admission past it (`invite_exhausted`); expiry is enforced only by the host. Errors are `invite_invalid` (malformed), `invite_unknown`, `invite_revoked`, `invite_expired`, `invite_secret_invalid`, `invite_email_mismatch`, `invite_redeemed` and `invite_exhausted`. Without a configured attestation key the enrollment actions fail 503 `attestation_unconfigured`.
 
 - `POST peers/publication`: independent signed publisher manifests and referenced immutable code assets. Code-revision concurrency is separate from data chronology.
 

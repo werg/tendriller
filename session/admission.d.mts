@@ -12,18 +12,24 @@ export interface DeviceWrapKey { readonly publicKey: string; readonly privateKey
 export interface OwnerGrant { readonly reader: boolean; readonly writer: boolean; readonly administrator: boolean; readonly publisher?: boolean }
 export declare const DEFAULT_OWNER_GRANT: Required<OwnerGrant>;
 /** The on-log `agentGrant` a genesis pins: attested owner agents are admitted as publishing writers. */
-export declare const DEFAULT_AGENT_GRANT: { readonly publisher: boolean };
+export declare const DEFAULT_AGENT_GRANT: Required<OwnerGrant>;
 
 /** Managed signal presets: `writers` (default), `readers` or `open`. */
 export type SignalPolicyPreset = 'writers' | 'readers' | 'open';
 export declare const SIGNAL_POLICIES: readonly SignalPolicyPreset[];
-export interface SignalRule { readonly topicPattern: string; readonly allowedAuthors: readonly string[]; readonly maxTtlMs: number; readonly allowRelay: boolean }
-/** Rules for a preset over a roster's reader/writer key lists (keys or `'*'`); the first rule is an inert preset marker. */
-export declare function signalRules(preset: SignalPolicyPreset, roster?: { readonly readers?: readonly string[]; readonly writers?: readonly string[] }): SignalRule[];
-/** The managed preset a `$admission.signals` value names, or null for a custom or absent rule list. */
+/** A Chronolog `$admission` signal rule (first match by topic among the rules whose authors hold decides). */
+export interface SignalRule {
+  readonly topicPattern: string;
+  readonly effect: 'allow' | 'deny';
+  /** `'*'`, a 64-hex key, a capability (`reader`, `writer`, `agent`, `scope:<name>`, ...), or an array that must all hold. */
+  readonly authors: readonly (string | readonly string[])[];
+  readonly maxTtlMs: number;
+  readonly allowRelay: boolean;
+}
+/** The fixed role rules of a preset: `agent/*` only from agent members (viewers may ping), then the preset's role. */
+export declare function signalRules(preset: SignalPolicyPreset): SignalRule[];
+/** The preset a `$admission.signals` rule list equals, or null for a custom or absent rule list. */
 export declare function signalPolicyPreset(signals: unknown): SignalPolicyPreset | null;
-/** Whether a signal on an `agent/*` topic comes from an agent member (other topics: true). */
-export declare function isAgentSignalAuthor(roster: { readonly members?: readonly { publicKey: string; subject?: string; writer?: boolean; administrator?: boolean }[] } | null | undefined, topic: string, authorId: string): boolean;
 /** On-log email invite binding: `i1:` + HMAC-SHA256(invite secret, normalized email). */
 export declare function inviteEmailDigest(secret: Uint8Array, email: string): Promise<string>;
 
@@ -119,6 +125,8 @@ export interface AdmissionState {
   readonly mode: 'attested' | 'strict';
   readonly accounts: readonly string[];
   readonly ownerGrant: OwnerGrant;
+  /** The grant attested agents receive (`admission.agentGrant`), as the kernel applies it. */
+  readonly agentGrant: Required<OwnerGrant> & { readonly scopes?: readonly string[] };
   /** Managed signal preset on the log, or null when the page uses custom signal rules. */
   readonly signalPolicy: SignalPolicyPreset | null;
   readonly epoch: number;

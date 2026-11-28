@@ -342,13 +342,13 @@ export async function routeInvite(req: Request, env: Env, url: URL): Promise<Res
   const body = `<section class="card"><span class="eyebrow">Invitation</span><h1>Join a shared page</h1>
 <p class="lead" id="invite-status" role="status">${session ? "Checking your invitation…" : "Sign in to accept this invitation. Use the account the invitation was sent to."}</p>${controls}
 <span hidden id="invite-context" data-tendril="${id}" data-invite="${inviteId}" data-signed-in="${session ? "1" : "0"}"></span></section>`;
-  const script = `(()=>{const c=document.getElementById('invite-context').dataset,s=document.getElementById('invite-status'),k='tendril-invite:'+c.invite;
+  const script = `<script>(()=>{const c=document.getElementById('invite-context').dataset,s=document.getElementById('invite-status'),k='tendril-invite:'+c.invite;
 let f=location.hash.slice(1);const ok=v=>/^invite=[0-9a-f]{32}\\.[0-9a-f]{64}$/.test(v||'')&&v.slice(7,39)===c.invite;
 if(ok(f)){try{sessionStorage.setItem(k,f)}catch{}history.replaceState(null,'',location.pathname)}else{try{f=sessionStorage.getItem(k)||''}catch{f=''}}
 if(!ok(f)){s.textContent='This invitation link is incomplete. Ask the person who invited you for a new link.';return}
 if(c.signedIn!=='1')return;
 fetch('/api/invites/redeem',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({tendril:c.tendril,fragment:f})})
 .then(r=>r.json().catch(()=>null).then(d=>{if(!r.ok||!d||!d.url){s.textContent=(d&&d.error&&d.error.message)||'This invitation cannot be used.';return}
-try{sessionStorage.removeItem(k)}catch{}location.replace(d.url+'#'+f)})).catch(()=>{s.textContent='Could not reach the service. Reload to try again.'})})();`;
+try{sessionStorage.removeItem(k)}catch{}location.replace(d.url+'#'+f)})).catch(()=>{s.textContent='Could not reach the service. Reload to try again.'})})();</script>`;
   return html(body, 200, script, env);
 }
