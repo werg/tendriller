@@ -18,6 +18,22 @@ export function confirmedRemoval(state: unknown): boolean {
   return !!value && typeof value === "object" && value.phase === "removed" && value.selfRemoved === true;
 }
 
+/** After a removal wipe starts, `localStorage.setItem` and `sessionStorage.setItem` do nothing in this document (removal still works). */
+function freezeWebStorage(): void {
+  try {
+    const proto = (globalThis as { Storage?: { prototype: Storage } }).Storage?.prototype;
+    if (proto) Object.defineProperty(proto, "setItem", { value: function setItem() { /* Local data removed. */ }, configurable: true, writable: true });
+  } catch { /* No Web Storage. */ }
+}
+
+/** After the wipes, opening an IndexedDB database in this document fails instead of recreating a removed one. */
+function freezeIndexedDb(): void {
+  try {
+    const proto = (globalThis as { IDBFactory?: { prototype: IDBFactory } }).IDBFactory?.prototype;
+    if (proto) Object.defineProperty(proto, "open", { value: function open() { throw new DOMException("This page's local data was removed from this device", "InvalidStateError"); }, configurable: true, writable: true });
+  } catch { /* No IndexedDB. */ }
+}
+
 /** A device's undelivered write needs durable storage while it cannot reach the host. */
 export function writeUndeliverable(input: { online: boolean; session: "active" | "expired"; hostReachable: boolean }): boolean {
   return !input.online || input.session === "expired" || !input.hostReachable;
@@ -41,6 +57,9 @@ export function createDevice(cfg: TendrilConfig, { bus, installation }: { bus: B
   let session: "active" | "expired" = "active", hostReachable = true, forgetting: Promise<void> | undefined;
   let noticeVisible = false;
   const sessionListeners = new Set<(value: "active" | "expired") => void>();
+  // Closed: this document's local data is being (or was) removed. Final for the document.
+  let closed = false;
+  const closeListeners = new Set<() => void>();
   const localData = new Set<() => Promise<unknown>>();
   const base = new URL(cfg.base, location.href).href;
   const dismissedKey = "tendril:storage-notice:" + base;
@@ -122,12 +141,32 @@ export function createDevice(cfg: TendrilConfig, { bus, installation }: { bus: B
     } catch { /* Storage unavailable. */ }
   };
 
+  // From the first moment of a removal wipe, nothing in this document may write local data
+  // again: `closed` turns true and close listeners run synchronously (starter helpers turn
+  // their view store, draft, snapshot and flush paths into no-ops), and Web Storage writes
+  // in this document become no-ops, so a late `pagehide` save cannot leave fresh data.
+  // Every wipe registered when local data closes still runs, even one whose owner detaches
+  // (and unregisters it) from a close listener.
+  let wipesAtClose: Array<() => Promise<unknown>> = [];
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    wipesAtClose = [...localData];
+    for (const listener of [...closeListeners]) { try { listener(); } catch (error) { console.warn("[tendril] local close listener failed:", error); } }
+    closeListeners.clear();
+    freezeWebStorage();
+  };
+
   // Sibling tabs of this page hold the same profile open; each detaches and wipes too.
   let siblings: BroadcastChannel | undefined;
   try { siblings = new BroadcastChannel("tendril-local:" + base); } catch { /* Single tab only. */ }
   const forget: RuntimeLocalCopy["forget"] = ({ reason }) => forgetting ??= (async () => {
+    close();
+    const wipes = new Set([...wipesAtClose, ...localData]);
     try { siblings?.postMessage({ t: "forget", reason }); } catch { /* Channel closed. */ }
-    for (const wipe of [...localData]) { try { await wipe(); } catch (error) { console.warn("[tendril] local data wipe failed:", error); } }
+    for (const wipe of wipes) { try { await wipe(); } catch (error) { console.warn("[tendril] local data wipe failed:", error); } }
+    // The profile's databases are gone; opening any database now would recreate one.
+    freezeIndexedDb();
     await forgetServiceWorker().catch(() => {});
     forgetRuntimeKeys();
     setNotice(false);
@@ -141,6 +180,13 @@ export function createDevice(cfg: TendrilConfig, { bus, installation }: { bus: B
 
   const api: RuntimeLocalCopy = Object.freeze({
     get session() { return session; },
+    get closed() { return closed; },
+    onClose(listener: () => void) {
+      if (typeof listener !== "function") throw TypeError("Provide a close listener");
+      if (closed) { listener(); return () => {}; }
+      closeListeners.add(listener);
+      return () => { closeListeners.delete(listener); };
+    },
     onSession(listener: (value: "active" | "expired") => void) { sessionListeners.add(listener); return () => { sessionListeners.delete(listener); }; },
     signInUrl,
     registerWipe(wipe: () => Promise<unknown>) {
@@ -150,6 +196,8 @@ export function createDevice(cfg: TendrilConfig, { bus, installation }: { bus: B
     },
     forget,
     async signOut(options: { readonly removeData?: boolean } = {}) {
+      // Removing this device's copy closes local data before the logout round trip.
+      if (options.removeData) close();
       // Ending an already-expired session answers 401; either way this page is signed out.
       try {
         const response = await fetch(cfg.base + "_tendril/auth/logout", { method: "POST", credentials: "same-origin", cache: "no-store", redirect: "manual" });

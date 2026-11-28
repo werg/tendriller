@@ -1,4 +1,5 @@
 import { persistentStorageState } from '@chronolog/peer-session/browser';
+import { localDataClosed } from './page-storage.mjs';
 // DevTools-free in-page diagnostics surface (W4).
 // Publishes a machine-readable JSON snapshot in <script type="application/json" id="tendriller-diagnostics">
 // and a lightweight toggleable panel so browser agents without JS injection or DevTools can inspect health.
@@ -89,12 +90,13 @@ export function mountDiagnosticsPanel(container, { appName = 'Tendriller app' } 
  * Best-effort lifecycle notification only. Callers must supply a real flush; a no-op
  * does not flush storage or create a checkpoint. Browsers need not await promises
  * during eviction. Durable intent must already be saved before sending commands.
+ * Once this page's local data is removed (`tendril.local.closed`), it never flushes again.
  */
-export function registerLifecycleFlush(onFlush, { onError = () => {} } = {}) {
+export function registerLifecycleFlush(onFlush, { onError = () => {}, runtime = globalThis.tendril } = {}) {
   if (typeof onFlush !== 'function') throw TypeError('Provide a lifecycle flush callback.');
   // Observe asynchronous failures too, including a rejecting error reporter.
   const failed = error => { try { Promise.resolve(onError(error)).catch(() => {}); } catch {} };
-  const flush = () => { try { Promise.resolve(onFlush()).catch(failed); } catch (error) { failed(error); } };
+  const flush = () => { if (localDataClosed(runtime)) return; try { Promise.resolve(onFlush()).catch(failed); } catch (error) { failed(error); } };
   const onVisibility = () => { if (document.visibilityState === 'hidden') flush(); };
   document.addEventListener('visibilitychange', onVisibility);
   window.addEventListener('pagehide', flush);

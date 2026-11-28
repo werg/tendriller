@@ -1,0 +1,88 @@
+// This page's own browser storage (drafts, retained operation references, small view state),
+// scoped to one browser profile and closed for good when this device's local data is removed.
+//
+// `openPageStorage({ profileId })` returns `{ storage, viewId, persistent }`:
+// - `storage` is a Web Storage-shaped object for `createViewStore({ storage, ... })` and
+//   helpers such as `mountDevices({ storage })`. Its keys live under one per-profile namespace
+//   of `localStorage`, so the removal wipe deletes every one of them.
+// - `viewId` is this tab's view id (kept in `sessionStorage` across reloads of the tab).
+// - `persistent` is false when browser storage is unavailable and drafts last only while
+//   the page stays open.
+//
+// Once `tendril.local.closed` turns true (a confirmed removal, or "Sign out and remove this
+// page's data from this device"), writes through `storage` do nothing and reads return null,
+// so a late `pagehide`, `visibilitychange` or input save cannot put data back after the wipe.
+// Templates need no checks of their own. See docs/LOCAL_FIRST.md.
+
+const NAMESPACE = 'tendril-page:';
+
+/** Whether this page's local data was removed from this device (writes must be no-ops). */
+export function localDataClosed(runtime = globalThis.tendril) {
+  return runtime?.local?.closed === true;
+}
+
+/**
+ * Wrap a Web Storage-shaped `storage` so it stops at removal: after `tendril.local.closed`,
+ * `setItem` does nothing, `getItem`/`key` return null and `length` is 0.
+ */
+export function guardStorage(storage, { runtime = globalThis.tendril } = {}) {
+  const open = () => !localDataClosed(runtime);
+  return Object.freeze({
+    get length() { return open() ? storage.length : 0; },
+    key: index => (open() ? storage.key(index) : null),
+    getItem: key => (open() ? storage.getItem(key) : null),
+    setItem(key, value) { if (open()) storage.setItem(key, value); },
+    removeItem(key) { storage.removeItem(key); },
+  });
+}
+
+function memoryStorage() {
+  const map = new Map();
+  return {
+    get length() { return map.size; }, key: index => [...map.keys()][index] ?? null,
+    getItem: key => map.get(key) ?? null, setItem: (key, value) => { map.set(key, String(value)); }, removeItem: key => { map.delete(key); },
+  };
+}
+
+// The keys of `prefix` in `base`, presented without the prefix.
+function namespaced(base, prefix) {
+  const own = () => {
+    const keys = [];
+    for (let index = 0; index < base.length; index++) { const key = base.key(index); if (key?.startsWith(prefix)) keys.push(key.slice(prefix.length)); }
+    return keys;
+  };
+  return {
+    get length() { return own().length; },
+    key: index => own()[index] ?? null,
+    getItem: key => base.getItem(prefix + key),
+    setItem: (key, value) => base.setItem(prefix + key, value),
+    removeItem: key => base.removeItem(prefix + key),
+    clear() { for (const key of own()) base.removeItem(prefix + key); },
+  };
+}
+
+/**
+ * Open this page's storage for browser profile `profileId` (see the module comment). With a
+ * page runtime (`globalThis.tendril` by default), the removal wipe also deletes these keys
+ * and this tab's view id.
+ */
+export function openPageStorage({ profileId, runtime = globalThis.tendril } = {}) {
+  if (typeof profileId !== 'string' || !profileId) throw TypeError('openPageStorage needs the browser profileId');
+  const viewKey = `${NAMESPACE}${profileId}:view`;
+  let base, tab, viewId, persistent = true;
+  try {
+    base = globalThis.localStorage; tab = globalThis.sessionStorage;
+    viewId = tab.getItem(viewKey) || crypto.randomUUID();
+    if (!localDataClosed(runtime)) tab.setItem(viewKey, viewId);
+  } catch {
+    base = memoryStorage(); tab = undefined; viewId = crypto.randomUUID(); persistent = false;
+  }
+  const scoped = namespaced(base, `${NAMESPACE}${profileId}:`);
+  try {
+    runtime?.local?.registerWipe?.(async () => {
+      try { scoped.clear(); } catch { /* Storage unavailable. */ }
+      try { tab?.removeItem(viewKey); } catch { /* Storage unavailable. */ }
+    });
+  } catch { /* No page runtime. */ }
+  return Object.freeze({ storage: guardStorage(scoped, { runtime }), viewId, persistent });
+}

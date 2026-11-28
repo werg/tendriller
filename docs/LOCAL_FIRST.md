@@ -9,7 +9,7 @@ A page opens from two things the device already holds:
 | Layer | Where it lives | How it opens |
 | --- | --- | --- |
 | Code: the signed, immutable release | Service worker cache | A saved, complete release opens at once, online or offline. The network response only refreshes the cache for the next launch (stale-while-revalidate). |
-| Data: Chronolog state | IndexedDB: device keys, the encrypted journal, and a materialized view snapshot | `createLiveView(session, derive, { persistKey, profileId })` stores each coherent snapshot in the profile's `chronolog-views:<profileId>` database. `shared/helpers/persisted-view.mjs` reads it at startup and paints it, marked stale, before the worker has opened. |
+| Data: Chronolog state | IndexedDB: device keys, the encrypted journal, and a materialized view snapshot | `createLiveView(session, derive, { persistKey, storage: liveViewStorage(profileId) })` stores each coherent snapshot in the profile's `chronolog-views:<profileId>` database. `shared/helpers/persisted-view.mjs` reads it at startup and paints it, marked stale, before the worker has opened. |
 
 The network never sits on the launch path. The only exceptions are the first visit, and an explicit forced refresh, which waits at most 3 s before falling back to the saved release. A device that already holds the page opens its session from the local copy without the host. An open that still fails for a transient reason (host unreachable, timeout, 429, 5xx) retries by itself with jittered backoff from 1 s doubling to 30 s, honouring Retry-After (`openBrowserOwner`'s `onRetry` reports each wait); permanent causes such as an expired sign-in or a missing page do not retry. A Worker script that fails to load (`WORKER_LOAD_FAILED`) or never reports ready (`BOOT_TIMEOUT`) is transient too: that Worker is terminated and a new one opens on the same backoff.
 
@@ -95,6 +95,21 @@ Removal is never inferred from a host reply or a transient phase. The admission 
 - two consecutive completed host control syncs agreed.
 
 A device that learns of its removal from a peer while the host is unreachable waits until the host syncs before it wipes anything. A device that is merely waiting for admission is never `removed`.
+
+### Nothing is written after the wipe starts
+
+From the moment a removal wipe starts (a confirmed removal, or **Sign out and remove this page's data from this device**), the document writes no more local data. A late `pagehide`, `visibilitychange` or input handler cannot leave fresh data on a removed device.
+
+- **`tendril.local.closed`** turns true synchronously, before any wipe runs, and stays true for the life of the document. `tendril.local.onClose(listener)` runs each listener once, at that moment. For sign-out, it turns true before the logout request.
+- **Every wipe registered when the removal starts still runs**, including one whose owner unregisters it from a close listener.
+- **The runtime blocks writes in the document.** Right after the close, `localStorage.setItem` and `sessionStorage.setItem` do nothing (removal still works). Once the wipes finish, `indexedDB.open` throws `InvalidStateError`, so nothing recreates a deleted `chronolog-*` database.
+- **The starter helpers stop at the close**, so templates need no checks of their own:
+  - `openPageStorage({ profileId })` (`shared/helpers/page-storage.mjs`) gives `{ storage, viewId, persistent }`. Pass its `storage` to `createViewStore` and `mountDevices`. Its keys live under one per-profile namespace, `tendril-page:<profileId>:`. After the close, writes are no-ops and reads return null. The wipe deletes the whole namespace and the tab's view id.
+  - `liveViewStorage(profileId)` (`persisted-view.mjs`) neither reads nor writes IndexedDB after the close. This covers both live-view snapshots and `persistedSnapshot`.
+  - After the close, `registerLifecycleFlush` never flushes, `mountDevTelemetry` closes, and `mountObservations` closes. The wipe deletes the panel's pending observation.
+- **The templates shut down in a close listener.** Each template stops its live view, its listeners and its attachment from `tendril.local.onClose`, before the removal page replaces the document. Its `pagehide` handlers null-guard the DOM reads they make.
+
+Afterwards the device holds no `chronolog-*` IndexedDB database and no key of this page in `localStorage`.
 
 ## Durable storage
 

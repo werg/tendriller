@@ -5,29 +5,22 @@ import { mountDevices } from '../../shared/helpers/devices-view.mjs';
 import { mountGovernanceBanner } from '../../shared/helpers/governance.mjs';
 import { enableHostedMcp } from '../../shared/helpers/hosted-mcp.mjs';
 import { deriveKnowledge } from './domain.mjs';
-import { liveViewKey, persistedSnapshot } from '../../shared/helpers/persisted-view.mjs';
+import { liveViewKey, liveViewStorage, persistedSnapshot } from '../../shared/helpers/persisted-view.mjs';
+import { openPageStorage } from '../../shared/helpers/page-storage.mjs';
 import { addPrivateGroupMember, createPrivateGroup, isSealedCell, listPrivateGroups, sealForGroup, sealedGroupOf, unsealRows } from '../../shared/helpers/private-rows.mjs';
 
 import { loadPublicConfiguration } from '../../shared/helpers/boot-fetch.mjs';
 const $ = sel => document.querySelector(sel);
 const configuration = await loadPublicConfiguration({ url: new URL('./configuration.json', import.meta.url) });
 const profileId = browserProfileId(configuration.applicationId);
-let storage, viewId;
-try {
-  storage = localStorage;
-  viewId = sessionStorage.getItem(`${profileId}:view`) || crypto.randomUUID();
-  sessionStorage.setItem(`${profileId}:view`, viewId);
-} catch {
-  const m = new Map();
-  storage = { get length() { return m.size; }, key: i => [...m.keys()][i], getItem: k => m.get(k) ?? null, setItem: (k, v) => m.set(k, v), removeItem: k => m.delete(k) };
-  viewId = crypto.randomUUID();
-}
+// Drafts; every write is a no-op once a removal wipe starts.
+const { storage, viewId } = openPageStorage({ profileId });
 const local = createViewStore({ storage, applicationId: configuration.applicationId, profileId, viewId });
 const viewKey = liveViewKey('knowledge');
 const readDraft = (k, fb) => { try { return local.readDraft(k) ?? fb; } catch { return fb; } };
 const writeDraft = (k, v) => { try { local.writeDraft(v, k); } catch {} };
 
-let session, attachment, live, devices, govBanner, hostedMcp;
+let session, attachment, live, devices, govBanner, hostedMcp, offChange;
 let activeTag = '';
 let canWrite = false;
 // Plaintext of sealed bodies this device opened (null: not a member of that private group).
@@ -249,14 +242,19 @@ try {
     view => deriveKnowledge(view, { query: $('#search-q').value, mode: $('#search-mode').value, tag: activeTag }),
     {
       persistKey: viewKey,
-      profileId,
+      storage: liveViewStorage(profileId),
       onError(err) { $('#view-error').hidden = false; $('#view-error').textContent = err.message ?? String(err); },
     },
   );
   live.subscribe(renderResults);
   await refreshGroups();
   // Keys for groups this device was added to arrive with replication.
-  session.onChange?.(() => { opened.forEach((value, key) => { if (value === null) opened.delete(key); }); void refreshGroups(); });
+  offChange = session.onChange?.(() => { opened.forEach((value, key) => { if (value === null) opened.delete(key); }); void refreshGroups(); });
 } catch (err) {
   $('#session-status').textContent = `Could not open local session: ${err.message ?? String(err)}`;
 }
+let shutDown = false;
+function shutdown() { if (shutDown) return; shutDown = true; offChange?.(); live?.close(); devices?.close(); govBanner?.destroy(); hostedMcp?.close(); void attachment?.detach().catch(() => {}); }
+window.addEventListener('pagehide', event => { if (!event.persisted) shutdown(); });
+// A removal wipe (or "Sign out and remove") replaces this document: stop every view and listener first.
+window.tendril?.local?.onClose?.(shutdown);

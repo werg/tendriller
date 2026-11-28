@@ -29,8 +29,9 @@ async function bundles() {
       builder.onLoad({ filter: /.*/, namespace: 'fixture-session' }, () => ({ resolveDir: root, contents:
         `export * from ${JSON.stringify(session)}; export const createApplicationBackend = () => ({});
          export { createIndexedDbSnapshotStorage, persistentStorageState } from ${JSON.stringify(root + 'node_modules/@chronolog/peer-session/browser.mjs')};` }));
-      builder.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({ contents: `
-        export async function openBrowserOwner({ context }) {
+      builder.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({ resolveDir: root, contents: `
+        import { wipeBrowserProfile } from ${JSON.stringify(root + 'node_modules/@chronolog/peer-session/browser.mjs')};
+        export async function openBrowserOwner({ context, profileId }) {
           window.ownerAttachments = (window.ownerAttachments ?? 0) + 1;
           if (sessionStorage.getItem('fixture-fail-open')) throw Object.assign(Error('Owner unreachable'), { code: 'OWNER_UNREACHABLE' });
           const author = 'b'.repeat(64), other = 'd'.repeat(64), applicationId = 'c'.repeat(64);
@@ -39,7 +40,7 @@ async function bundles() {
           const persist = () => localStorage.setItem('fixture-store', JSON.stringify(store));
           const status = { canAuthor: true, phase: 'ready', database: 'ready', connectedPeers: 0, pendingOperations: 0, materializationError: null,
             extensions: { history: sessionStorage.getItem('fixture-history') || 'current' } };
-          const statusListeners = new Set(), changeListeners = new Set(), factListeners = new Set(), calls = [];
+          const statusListeners = new Set(), changeListeners = new Set(), factListeners = new Set(), admissionListeners = new Set(), calls = [];
           const mode = { hold: false, failRead: false, loseReply: false, beforeSave: false, rejectOnRetry: false };
           let readGate, releaseRead; const gate = () => { readGate = new Promise(resolve => { releaseRead = resolve; }); }; gate();
           const emitStatus = () => { for (const fn of [...statusListeners]) fn({ ...status }); };
@@ -61,7 +62,7 @@ async function bundles() {
               return { phase: 'admitted', publicKey: author, wrapKey: 'd'.repeat(64), subject: 'device', mode: 'attested', accounts: ['acct_owner'], ownerGrant: { reader: true, writer: true, administrator: true }, epoch: 0, revision: 0,
                 administrator: true, canAdmit: true, members: [{ publicKey: author, self: true, reader: true, writer: true, administrator: true, wrapKey: 'd'.repeat(64), via: 'creator', subject: 'creator', label: 'Browser device' }],
                 pending: [], invites: [], notices: [], attestationExpiresAt: null, error: null }; },
-              subscribe() { return () => {}; } },
+              subscribe(fn) { admissionListeners.add(fn); return () => admissionListeners.delete(fn); } },
             endpoint: { context }, signals: {}, signal: new AbortController().signal,
             get status() { return { ...status }; },
             onStatus(fn) { statusListeners.add(fn); fn({ ...status }); return () => statusListeners.delete(fn); },
@@ -125,18 +126,24 @@ async function bundles() {
             peerNote(noteId, text) { store.events.push({ id: 'peer-' + noteId, opId: 'q'.repeat(64), operationId: 'peer-op-' + noteId, author: other, authorTimestampMs: '2000', topic: 'note.put', payload: { noteId, text } }); store.version++; persist(); changed(); },
             removeNote(noteId) { store.events = store.events.filter(event => event.payload.noteId !== noteId); store.version++; persist(); changed(); },
           };
+          // Like openBrowserOwner: the profile wipe registers with the page runtime, which watches admission.
+          window.fixture.removed = () => { for (const fn of [...admissionListeners]) fn({ topic: 'admission', state: { phase: 'removed', selfRemoved: true } }); };
+          window.tendril.local?.registerWipe(async () => { localStorage.removeItem('fixture-store'); await wipeBrowserProfile(profileId, { viewStorage: localStorage }); });
+          window.tendrilDevice?.attach(owner);
           return { session: owner, detach: async () => {}, suspend: async () => {}, resume: async () => {} };
         }
       ` }));
     } }] });
-  return { transport: transport.outputFiles[0].text, page: page.outputFiles[0].text, html: await readFile(root + 'docs/tutorial/templates/notes/index.html') };
+  // The runtime's real local-copy controller (removal wipe, tendril.local.closed).
+  const device = await build({ entryPoints: [root + 'runtime/src/device.ts'], bundle: true, write: false, format: 'iife', globalName: 'FixtureDevice', platform: 'browser' });
+  return { transport: transport.outputFiles[0].text, device: device.outputFiles[0].text, page: page.outputFiles[0].text, html: await readFile(root + 'docs/tutorial/templates/notes/index.html') };
 }
 
 const built = await bundles();
 const server = createServer((req, res) => {
   const path = new URL(req.url, 'http://fixture').pathname;
   res.setHeader('Content-Type', path === '/page.mjs' ? 'text/javascript' : path === '/configuration.json' ? 'application/json' : 'text/html');
-  res.end(path === '/page.mjs' ? built.page : path === '/configuration.json'
+  res.end(path === '/probe' ? '<!doctype html><title>probe</title>' : path === '/page.mjs' ? built.page : path === '/configuration.json'
     ? JSON.stringify({ applicationId: 'c'.repeat(64), page_url: `http://127.0.0.1:${server.address().port}/` }) : built.html);
 });
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -144,7 +151,7 @@ const browser = await chromium.launch({ headless: true, executablePath: process.
 test.after(async () => { await browser.close(); server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); });
 const url = `http://127.0.0.1:${server.address().port}/`;
 
-async function open(t, { failOpen = false, viewport = { width: 390, height: 844 }, history, configurationFaults = [] } = {}) {
+async function open(t, { failOpen = false, viewport = { width: 390, height: 844 }, history, configurationFaults = [], local = false } = {}) {
   const context = await browser.newContext({ viewport });
   t.after(() => context.close());
   const page = await context.newPage(), errors = [];
@@ -168,6 +175,9 @@ async function open(t, { failOpen = false, viewport = { width: 390, height: 844 
       sensors: { status: () => ({ active: [], pending: [] }), on: () => () => {}, stopAll() {} } };
   };
   await page.addInitScript({ content: built.transport + ';(' + runtimeFixture.toString() + ')();' });
+  if (local) await page.addInitScript({ content: built.device + `;window.tendrilDevice = FixtureDevice.createDevice({ base: '/' }, {
+    bus: { on: () => () => {}, emit() {} }, installation: { status: () => ({ state: 'manual' }), on: () => () => {} } });
+    window.tendril.local = window.tendrilDevice.api;` });
   if (failOpen) await page.addInitScript(() => sessionStorage.setItem('fixture-fail-open', '1'));
   if (history) await page.addInitScript(value => sessionStorage.setItem('fixture-history', value), history);
   await page.goto(url);
@@ -420,3 +430,27 @@ for (const [label, viewport] of [['phone', { width: 390, height: 844 }], ['deskt
     assert.deepEqual(errors, []);
   });
 }
+
+test('a removed device writes nothing more: pagehide and closing the tab leave no Chronolog database and no app key', { timeout: 30000 }, async t => {
+  const { page, errors, context } = await open(t, { local: true });
+  await settled(page);
+  await page.locator('#note').fill('Unsent draft on a removed device');
+  // The live view persisted its snapshot and the draft is stored before the removal.
+  await page.waitForFunction(async () => (await indexedDB.databases()).some(db => db.name.startsWith('chronolog-views:')));
+  assert.ok(await page.evaluate(() => Object.keys(localStorage).some(key => key.startsWith('tendril-page:'))));
+  await page.evaluate(() => fixture.removed());
+  await page.getByRole('heading', { name: 'This device was removed' }).waitFor();
+  assert.equal(await page.evaluate(() => tendril.local.closed), true);
+  // The template's pagehide save runs against the removal page (no #note) and must neither throw nor write.
+  await page.evaluate(() => {
+    window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: false }));
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await page.close({ runBeforeUnload: true });
+  const probe = await context.newPage();
+  probe.on('pageerror', error => errors.push(error.message));
+  await probe.goto(url + 'probe');
+  const left = await probe.evaluate(async () => ({ databases: (await indexedDB.databases()).map(db => db.name).filter(name => name.startsWith('chronolog-')), keys: Object.keys(localStorage) }));
+  assert.deepEqual(left, { databases: [], keys: [] });
+  assert.deepEqual(errors, []);
+});

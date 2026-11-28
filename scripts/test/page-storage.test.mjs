@@ -1,0 +1,119 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createViewStore } from '@chronolog/peer-session';
+import { guardStorage, localDataClosed, openPageStorage } from '../../docs/tutorial/shared/helpers/page-storage.mjs';
+import { liveViewStorage, persistedSnapshot } from '../../docs/tutorial/shared/helpers/persisted-view.mjs';
+import { registerLifecycleFlush } from '../../docs/tutorial/shared/helpers/diagnostics-panel.mjs';
+import { mountDevTelemetry } from '../../docs/tutorial/shared/helpers/dev-telemetry.mjs';
+
+// The starter's local write paths stop for good once this page's local data closes
+// (`tendril.local.closed`: a confirmed removal or "Sign out and remove"), and the removal
+// wipe deletes every key the page stored. See docs/LOCAL_FIRST.md.
+
+function webStorage(entries = []) {
+  const map = new Map(entries), writes = [];
+  return { map, writes,
+    get length() { return map.size; }, key: index => [...map.keys()][index] ?? null,
+    getItem: key => map.get(key) ?? null, setItem(key, value) { writes.push(key); map.set(key, String(value)); }, removeItem: key => { map.delete(key); } };
+}
+
+function runtime() {
+  const wipes = [], listeners = [];
+  const local = { closed: false,
+    registerWipe(wipe) { wipes.push(wipe); return () => {}; },
+    onClose(listener) { if (local.closed) listener(); else listeners.push(listener); return () => {}; } };
+  return { local, async remove() { local.closed = true; for (const listener of listeners) listener(); for (const wipe of wipes) await wipe(); } };
+}
+
+const reference = { applicationId: 'a'.repeat(64), author: 'b'.repeat(64), operationId: 'op-1', opId: 'c'.repeat(64) };
+
+test('after the wipe starts, view store drafts and retained operations never touch storage, and the wipe removes every page key', async t => {
+  const local = webStorage([['unrelated', 'kept']]), tab = webStorage();
+  globalThis.localStorage = local; globalThis.sessionStorage = tab;
+  t.after(() => { delete globalThis.localStorage; delete globalThis.sessionStorage; });
+  const page = runtime();
+  const { storage, viewId, persistent } = openPageStorage({ profileId: 'profile-1', runtime: page });
+  assert.equal(persistent, true);
+  assert.equal(tab.getItem('tendril-page:profile-1:view'), viewId);
+  const store = createViewStore({ storage, applicationId: reference.applicationId, profileId: 'profile-1', viewId });
+  store.writeDraft({ text: 'before' }, 'editor');
+  store.retainOperation(reference, { text: 'before' });
+  storage.setItem('admission:seen', '[]');
+  assert.deepEqual(store.readDraft('editor'), { text: 'before' });
+  assert.ok([...local.map.keys()].filter(key => key !== 'unrelated').every(key => key.startsWith('tendril-page:profile-1:')), 'every page key is in the profile namespace');
+
+  await page.remove();
+  assert.equal(localDataClosed(page), true);
+  const writes = local.writes.length;
+  store.writeDraft({ text: 'after' }, 'editor');
+  store.writeDraft({ text: 'after' }, 'drafts');
+  store.retainOperation({ ...reference, operationId: 'op-2', opId: 'd'.repeat(64) }, { text: 'after' });
+  storage.setItem('admission:seen', '["x"]');
+  assert.equal(local.writes.length, writes, 'no write reaches localStorage after the close');
+  assert.equal(store.readDraft('editor'), null);
+  assert.deepEqual([...local.map.keys()], ['unrelated'], 'the wipe removed drafts, retained operations and page view state');
+  assert.equal(tab.getItem('tendril-page:profile-1:view'), null, 'and this tab\'s view id');
+});
+
+test('a page opened after the close neither writes its view id nor fails without browser storage', t => {
+  const page = runtime(); page.local.closed = true;
+  const tab = webStorage();
+  globalThis.localStorage = webStorage(); globalThis.sessionStorage = tab;
+  t.after(() => { delete globalThis.localStorage; delete globalThis.sessionStorage; });
+  openPageStorage({ profileId: 'profile-2', runtime: page });
+  assert.deepEqual(tab.writes, []);
+  delete globalThis.localStorage; delete globalThis.sessionStorage;
+  const volatile = openPageStorage({ profileId: 'profile-3', runtime: runtime() });
+  assert.equal(volatile.persistent, false);
+  volatile.storage.setItem('k', 'v');
+  assert.equal(volatile.storage.getItem('k'), 'v');
+});
+
+test('guardStorage passes writes through until the close, then drops them', () => {
+  const page = runtime(), base = webStorage();
+  const guarded = guardStorage(base, { runtime: page });
+  guarded.setItem('a', '1');
+  page.local.closed = true;
+  guarded.setItem('b', '2');
+  assert.deepEqual(base.writes, ['a']);
+  assert.equal(guarded.getItem('a'), null);
+  assert.equal(guarded.length, 0);
+});
+
+test('closed live-view snapshot storage neither reads nor writes IndexedDB', async t => {
+  // No IndexedDB in Node: touching the database would reject.
+  const previous = globalThis.tendril;
+  globalThis.tendril = { local: { closed: true } };
+  t.after(() => { globalThis.tendril = previous; });
+  const snapshots = liveViewStorage('profile-closed');
+  assert.equal(await snapshots.getItem('tendril-live:notes:p'), null);
+  await snapshots.setItem('tendril-live:notes:p', '{}');
+  assert.equal(await persistedSnapshot('tendril-live:notes:p', 'profile-closed'), null);
+});
+
+test('lifecycle flushes and dev telemetry stop once local data closes', async t => {
+  const document = new EventTarget(), window = new EventTarget();
+  document.visibilityState = 'hidden';
+  globalThis.document = document; globalThis.window = window;
+  t.after(() => { delete globalThis.document; delete globalThis.window; });
+  const page = runtime();
+  let flushes = 0;
+  registerLifecycleFlush(() => { flushes++; }, { runtime: page });
+  window.dispatchEvent(new Event('pagehide'));
+  assert.equal(flushes, 1);
+
+  const sent = [];
+  const session = { status: { connectedPeers: 1 }, onStatus: () => () => {}, signals: { async send(topic, payload) { sent.push(payload.kind); } } };
+  const telemetry = mountDevTelemetry({ session, runtime: { ...page, errors: { on: () => () => {}, list: () => [] } }, captureConsoleError: false });
+  await new Promise(resolve => setImmediate(resolve));
+  const before = sent.length;
+  assert.ok(before > 0);
+
+  await page.remove();
+  window.dispatchEvent(new Event('pagehide'));
+  document.dispatchEvent(new Event('visibilitychange'));
+  telemetry.sendSnapshot();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(flushes, 1, 'no flush after the close');
+  assert.equal(sent.length, before, 'no telemetry after the close');
+});

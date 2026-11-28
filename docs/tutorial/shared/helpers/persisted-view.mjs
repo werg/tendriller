@@ -1,4 +1,5 @@
-// Stale-while-revalidate first paint for `createLiveView(session, derive, { persistKey, profileId })`.
+// Stale-while-revalidate first paint for
+// `createLiveView(session, derive, { persistKey, storage: liveViewStorage(profileId) })`.
 //
 // The live view writes every coherent snapshot it derives to this profile's IndexedDB
 // database `chronolog-views:<profileId>`. A page reads that copy at startup and paints it,
@@ -7,8 +8,11 @@
 // current read (normally well under a second on a warm device). The copy is device-local
 // derived data, keyed by publication (a new release never renders an older release's value
 // shape). `wipeBrowserProfile` deletes it with the rest of the profile when this device is
-// removed or signs out and removes its data. See docs/LOCAL_FIRST.md.
+// removed or signs out and removes its data; from then on (`tendril.local.closed`)
+// `liveViewStorage` neither reads nor writes, so nothing recreates the database. See
+// docs/LOCAL_FIRST.md.
 import { createIndexedDbSnapshotStorage } from '@chronolog/peer-session/browser';
+import { localDataClosed } from './page-storage.mjs';
 
 const PREFIX = 'tendril-live:';
 
@@ -18,10 +22,32 @@ export function liveViewKey(name) {
   return `${PREFIX}${name}:${publication}`;
 }
 
-/** The persisted snapshot `{ revision, value, stale: true }`, or null. Never throws. */
+const snapshotStores = new Map();
+
+/**
+ * This profile's live-view snapshot storage (one IndexedDB connection per profile), for
+ * `createLiveView`'s `storage` option and `persistedSnapshot`. Once this page's local data is
+ * closed (`tendril.local.closed`), reads return null and writes do nothing without opening the
+ * database.
+ */
+export function liveViewStorage(profileId, { runtime = globalThis.tendril } = {}) {
+  let store = snapshotStores.get(profileId);
+  if (!store) {
+    let inner;
+    const database = () => (inner ??= createIndexedDbSnapshotStorage(profileId));
+    store = Object.freeze({
+      async getItem(key) { return localDataClosed(runtime) ? null : database().getItem(key); },
+      async setItem(key, value) { if (!localDataClosed(runtime)) await database().setItem(key, value); },
+    });
+    snapshotStores.set(profileId, store);
+  }
+  return store;
+}
+
+/** The persisted snapshot `{ revision, value, stale: true }` from `liveViewStorage(profileId)`, or null. Never throws. */
 export async function persistedSnapshot(key, profileId) {
   try {
-    const raw = await createIndexedDbSnapshotStorage(profileId).getItem(key);
+    const raw = await liveViewStorage(profileId).getItem(key);
     if (!raw) return null;
     const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object' || typeof parsed.revision?.digest !== 'string') return null;

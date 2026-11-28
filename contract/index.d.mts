@@ -249,6 +249,17 @@ export interface RuntimeLocalCopy {
   onSession(listener: (session: "active" | "expired") => void): () => void;
   /** A navigation that signs this device in again and returns to this page. */
   readonly signInUrl: string;
+  /**
+   * True from the moment this page's local data starts being removed from this device (confirmed
+   * removal, or "Sign out and remove this page's data"), for the rest of this document's life.
+   * From then on every local write must be a no-op: the starter helpers (`openPageStorage`,
+   * `liveViewStorage`, `registerLifecycleFlush`, `mountDevTelemetry`) check it, and the runtime
+   * makes `localStorage`/`sessionStorage` `setItem` do nothing and, once the wipes finish,
+   * `indexedDB.open` throw in this document.
+   */
+  readonly closed: boolean;
+  /** Run `listener` once, synchronously, when local data closes (immediately if it already has). */
+  onClose(listener: () => void): () => void;
   /** Register this page's local data wipe (for example `openBrowserOwner`'s `wipe`). Called on confirmed removal or "Sign out and remove". */
   registerWipe(wipe: () => Promise<unknown>): () => void;
   /**
