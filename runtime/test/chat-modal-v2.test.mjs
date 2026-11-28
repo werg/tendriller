@@ -494,7 +494,7 @@ test('chat presence distinguishes online, busy, stopped, offline, and unknown ho
   assert.match(mounted.controller.headerSub.textContent, /Status unknown/);
 
   // Confirmed online
-  mounted.updateRoster({ live: { [agentKey]: { state: 'online', route: 'same-conversation', idleWakeReachable: true } } });
+  mounted.updateRoster({ live: { [agentKey]: { state: 'online', route: 'same-conversation', routeReachable: true } } });
   assert.equal(mounted.controller.getDockState().presenceStatus, 'online');
   assert.match(mounted.controller.headerSub.textContent, /Online/);
 

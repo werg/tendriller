@@ -63,43 +63,53 @@ test('live switches immediately when idle (focus and programmatic values never b
   expect(await page.locator('tendril-utility').evaluate(host => (host.shadowRoot!.querySelector('[aria-label="Publication update"]') as HTMLElement).hidden)).toBe(true);
 });
 
-test('live deterministically shows the update card with zero timer when a typed draft defers navigation, and manual button triggers update()', async ({ page }) => {
+// A deferred update starts collapsed into Page options (dot + accessible name + menu banner).
+async function expectCollapsedUpdate(page: Page, reason: string) {
+  const card = page.locator('tendril-utility').locator('[aria-label="Publication update"]');
+  await expect(card).toBeHidden();
+  const options = page.getByRole('button', { name: 'Page options, new version available', exact: true });
+  await expect(options).toBeVisible();
+  await options.click();
+  const banner = page.locator('tendril-utility').locator('#page-options .pop-banner');
+  await expect(banner).toBeVisible();
+  await expect(banner).toContainText(reason);
+  return banner;
+}
+
+test('live collapses a deferred update into Page options with zero timer when a typed draft defers navigation', async ({ page }) => {
   const notice = await setupUpdates(page, '<textarea id="composer"></textarea>');
   await mountUtility(page);
   await page.locator('#composer').pressSequentially('unfinished draft');
   await notice(2);
   // Zero 300ms timer wait: deferred phase is emitted immediately!
   expect(await reloads(page)).toBe(0);
-  const card = page.locator('tendril-utility').locator('[aria-label="Publication update"]');
-  await expect(card).toBeVisible();
-  await expect(card).toContainText('New version published');
-  await expect(card).toContainText('Unsaved text draft');
+  await expectCollapsedUpdate(page, 'Unsaved text draft');
+  await page.keyboard.press('Escape');
 
   // Clearing the draft lets live auto-update proceed.
   await page.locator('#composer').fill('');
   await expect.poll(() => reloads(page)).toBe(1);
 });
 
-test('a held update surfaces the explicit hold reason immediately, allows clicking Update now, and clears on rollback', async ({ page }) => {
+test('a held update surfaces the explicit hold reason in Page options, allows Update now, and clears on rollback', async ({ page }) => {
   const notice = await setupUpdates(page, '<button>Outside</button>');
   await mountUtility(page);
   await page.evaluate(() => { (window as any).release = (window as any).updates.hold('Active voice call'); });
   await notice(2);
-  const card = page.locator('tendril-utility').locator('[aria-label="Publication update"]');
-  await expect(card).toBeVisible();
-  await expect(card).toContainText('Active voice call');
+  const banner = await expectCollapsedUpdate(page, 'Active voice call');
+  await page.keyboard.press('Escape');
 
-  // Rollback withdraws the card cleanly.
+  // Rollback withdraws the notice cleanly.
   await notice(1);
-  await expect(card).toBeHidden();
+  await expect(page.getByRole('button', { name: 'Page options', exact: true })).toBeVisible();
   await page.evaluate(() => (window as any).release());
   expect(await reloads(page)).toBe(0);
 
   // Re-hold and click Update now button explicitly.
   await page.evaluate(() => { (window as any).release2 = (window as any).updates.hold('Unsaved form'); });
   await notice(3);
-  await expect(card).toBeVisible();
-  await card.getByRole('button', { name: 'Update now' }).click();
+  await expectCollapsedUpdate(page, 'Unsaved form');
+  await banner.getByRole('button', { name: 'Update now' }).click();
   expect(await reloads(page)).toBe(1);
 });
 
@@ -214,8 +224,9 @@ test('onBeforeReload flushes async drafts and transitions applying -> deferred w
   await expect.poll(() => page.evaluate(() => (window as any).flushed)).toBe(1);
   expect(await reloads(page)).toBe(0);
   expect(await page.evaluate(() => (window as any).updates.phase)).toBe('deferred');
-  const card = page.locator('tendril-utility').locator('[aria-label="Publication update"]');
-  await expect(card).toBeVisible();
+  // Collapsed into Page options; not opened here, since a click is itself a safety-check trigger.
+  await expect(page.locator('tendril-utility').locator('[aria-label="Publication update"]')).toBeHidden();
+  await expect(page.getByRole('button', { name: 'Page options, new version available', exact: true })).toBeVisible();
 
   await page.evaluate(() => {
     const w = window as any;
