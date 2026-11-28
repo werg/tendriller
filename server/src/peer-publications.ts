@@ -15,9 +15,10 @@ import { RESOURCE_LIMITS } from '../../contract/limits.mjs';
 import { requireAgentScope, type Principal } from './access';
 import { authorityAccount, authorityError, freshAuthorityAccess, reconcileHostEffects, withAuthorityMutation } from './authority';
 import {
-  activeLogId, canPublish, finalizedPublications, hasFinalizingPolicy, publications, readControlState, readStoredGenesisBytes,
-  rememberControlState, replayStoredControl, servedRelease, verifyPublicControlOp, type ControlRelease,
+  activeLogId, canPublish, finalizedPublications, hasFinalizingPolicy, publications, readStoredGenesisBytes,
+  servedRelease, verifyPublicControlOp, type ControlRelease,
 } from './control-state';
+import { readControlState, withControlCandidate } from './control-replay';
 import type { HostAppConfig } from '../../contract/authority.mjs';
 import { notifyDiscoveryWatchers } from './discovery';
 import { createVersion, storeContent, type VersionFile } from './files';
@@ -239,50 +240,53 @@ export async function exchangePeerPublication(
       return structuredClone(receipt);
     }
 
-    // Replay the candidate publication op before writing assets or versions.
-    const nextState = await replayStoredControl(t, genesisBytes, { publicOps: [parsed.kernelInput] });
-    const nextPublications = publications(nextState);
-    const accepted = nextPublications.current?.opId === parsed.opId || nextPublications.history.some(h => h.opId === parsed.opId);
-    if (!accepted) {
-      // Distinguish unauthorized publisher vs revision conflict for clear caller errors.
-      if (!canPublish(state, parsed.author)) throw new HttpError(403, 'publisher_required', 'Author is not an authorized publisher or administrator');
-      throw new HttpError(409, 'peer_publication_rejected', 'The $publications reducer rejected this release');
-    }
+    // Judge the candidate publication op before writing assets or versions.
+    const candidate = { publicOps: [parsed], publicCas: [], checkpoints: [] };
+    const entry = payload.entry;
+    return withControlCandidate(t, genesisBytes, candidate, () => false, async ({ state: nextState, commit }) => {
+      const nextPublications = publications(nextState);
+      const accepted = nextPublications.current?.opId === parsed.opId || nextPublications.history.some(h => h.opId === parsed.opId);
+      if (!accepted) {
+        // Distinguish unauthorized publisher vs revision conflict for clear caller errors.
+        if (!canPublish(state, parsed.author)) throw new HttpError(403, 'publisher_required', 'Author is not an authorized publisher or administrator');
+        throw new HttpError(409, 'peer_publication_rejected', 'The $publications reducer rejected this release');
+      }
 
-    // Store all referenced assets in R2 before creating the DO version.
-    await storeSuppliedAssets(t, principal, supplied, required);
+      // Store all referenced assets in R2 before creating the DO version.
+      await storeSuppliedAssets(t, principal, supplied, required);
 
-    const release: ControlRelease = nextPublications.current?.opId === parsed.opId
-      ? nextPublications.current
-      : {
-          revision: nextPublications.revision,
-          opId: parsed.opId,
-          author: parsed.author,
-          timestampMs: Number(parsed.authorTimestampMs),
-          entry: payload.entry,
-          files: [...files.values()],
-        };
+      const release: ControlRelease = nextPublications.current?.opId === parsed.opId
+        ? nextPublications.current
+        : {
+            revision: nextPublications.revision,
+            opId: parsed.opId,
+            author: parsed.author,
+            timestampMs: Number(parsed.authorTimestampMs),
+            entry,
+            files: [...files.values()],
+          };
 
-    let receipt: PeerPublicationReceipt | null = null;
-    await createVersion(t, files, null, parsed.author, {
-      entry: payload.entry,
-      beforeCommit: () => freshAuthorityAccess(t, principal),
-      commit(version) {
-        t.db.run('INSERT OR IGNORE INTO control_ops(op_id, author, author_ts, raw) VALUES(?, ?, ?, ?)',
-          parsed.opId, parsed.author, Number(parsed.authorTimestampMs), rawOp.slice().buffer);
-        t.db.set('publications_managed', true);
-        t.db.set(`pub_version:${parsed.opId}`, version);
-        const finalized = hasFinalizingPolicy(nextState) && finalizedPublications(nextState)?.current?.opId === parsed.opId;
-        receipt = { opId: parsed.opId, revision: release.revision, version, release, finalized };
-        t.db.set(`pub_receipt:${parsed.opId}`, receipt);
-        // Under a finalizing `$admission` schedule `current` stays on the last finalized
-        // release until this one is finalized.
-        reconcileHostEffects(t, nextState);
-        notifyDiscoveryWatchers(t, 'c');
-      },
+      let receipt: PeerPublicationReceipt | null = null;
+      await createVersion(t, files, null, parsed.author, {
+        entry,
+        beforeCommit: () => freshAuthorityAccess(t, principal),
+        commit(version) {
+          t.db.run('INSERT OR IGNORE INTO control_ops(op_id, author, author_ts, raw) VALUES(?, ?, ?, ?)',
+            parsed.opId, parsed.author, Number(parsed.authorTimestampMs), rawOp.slice().buffer);
+          t.db.set('publications_managed', true);
+          t.db.set(`pub_version:${parsed.opId}`, version);
+          const finalized = hasFinalizingPolicy(nextState) && finalizedPublications(nextState)?.current?.opId === parsed.opId;
+          receipt = { opId: parsed.opId, revision: release.revision, version, release, finalized };
+          t.db.set(`pub_receipt:${parsed.opId}`, receipt);
+          // Under a finalizing `$admission` schedule `current` stays on the last finalized
+          // release until this one is finalized.
+          reconcileHostEffects(t, nextState);
+          notifyDiscoveryWatchers(t, 'c');
+          commit();
+        },
+      });
+      if (receipt === null) throw new HttpError(500, 'peer_publication_receipt_missing');
+      return structuredClone(receipt);
     });
-    if (receipt === null) throw new HttpError(500, 'peer_publication_receipt_missing');
-    await rememberControlState(t, nextState);
-    return structuredClone(receipt);
   }).catch(authorityError);
 }

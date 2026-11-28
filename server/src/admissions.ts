@@ -12,7 +12,8 @@ import { requireHostAttestationIdentity } from './host-attestation';
 import { HttpError } from './http';
 import { notifyDiscoveryWatchers } from './discovery';
 import { withAuthorityMutation } from './authority';
-import { activeLogId, admissionPolicy, readControlState, recordMemberAccount, rosterMembers, type ControlInvite, type ControlState } from './control-state';
+import { activeLogId, admissionPolicy, recordMemberAccount, rosterMembers, type ControlInvite, type ControlState } from './control-state';
+import { readControlState } from './control-replay';
 import { maybeSignGroupAttestation } from './groups/org-groups';
 import type { Tendril } from './tendril';
 

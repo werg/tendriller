@@ -241,6 +241,15 @@ export class Db {
   /** Discard one cached read, e.g. after a dependency changed outside SQL. */
   forget(key: string): void { this.reads.delete(key); }
 
+  /** Replace one cached read with a value already derived from the committed dependencies. */
+  remember<T>(key: string, value: T, deps?: CacheDeps): void {
+    this.reads.delete(key);
+    this.cached(key, () => value, deps);
+  }
+
+  /** The cached read for `key`, without computing it. */
+  peek<T>(key: string): T | undefined { return this.reads.get(key)?.value as T | undefined; }
+
   get<T>(k: string, def: T): T {
     if (this.cache.has(k)) {
       const value = this.cache.get(k);
