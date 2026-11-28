@@ -461,18 +461,21 @@ test('a publication whose app cannot initialize this browser\'s page data gets a
     const enrollmentBefore=enrollmentRequests();expect(enrollmentBefore).toBeGreaterThan(0);
     const pinned=page.url();const quietBaseline=requests.length;
     await publishFiles(handle,assets('Repaired v2'));
-    const notice=page.getByRole('status',{name:'Publication update'});
-    await expect(notice).toBeVisible();await expect(notice).toContainText('New version published');
+    // A deferred update (a typed draft holds it) starts collapsed into Page options: no card covers the page.
+    const options=page.getByRole('button',{name:'Page options, new version available',exact:true});
+    await expect(options).toBeVisible();
+    await expect(page.locator('tendril-utility').locator('[aria-label="Publication update"]')).toBeHidden();
     await expect(page.getByRole('textbox')).toHaveValue(before.draft);expect(page.url()).toBe(pinned);
     expect(await page.evaluate(()=>(window as any).fixture.snapshot())).toEqual(before);
     expect(requests.slice(quietBaseline)).toEqual([]);expect(sentFrames).toBe(0);
-    const update=page.getByRole('button',{name:'Update now',exact:true});
+    await options.click();
+    const update=page.locator('tendril-utility').locator('#page-options').getByRole('button',{name:'Update now',exact:true});
     await expect(update).toBeVisible();
     await update.click();await expect(page.getByRole('heading',{name:'Repaired v2'})).toBeVisible();
     await expect(page.getByRole('textbox')).toHaveValue(before.draft);
     // The resumed document keeps the same device and original genesis; no update retries initialization or replaces it.
     expect(await page.evaluate(()=>(window as any).fixture.snapshot())).toEqual(before);
     expect(enrollmentRequests()).toBe(enrollmentBefore);
-    await expect(page.getByRole('status',{name:'Publication update'})).toBeHidden();
+    await expect(page.getByRole('button',{name:'Page options',exact:true})).toBeVisible();
   } finally { await deletePage(handle); }
 });
