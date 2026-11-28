@@ -371,7 +371,9 @@ export const EXECUTORS = {
     });
     // Operations of other devices count as "after the removal" only beyond the agent's
     // clock skew plus a delivery margin (canonical order is by author timestamp).
-    runtime.removals.push({ profile: params.profile, slug: params.slug, device: key, at: Date.now(), marginMs: 10_000 + Math.abs(model?.agentSkewMs ?? 0), step: runtime.step });
+    const removal = { profile: params.profile, slug: params.slug, device: key, at: Date.now(), marginMs: 10_000 + Math.abs(model?.agentSkewMs ?? 0), step: runtime.step };
+    runtime.removals.push(removal);
+    watchRemovalWipe(runtime, removal, model);
     sample(runtime, 'admission.remove', Date.now() - started);
     return { removed: true, ms: Date.now() - started };
   },
@@ -740,4 +742,54 @@ export async function readLocalData(page) {
     const workers = navigator.serviceWorker ? (await navigator.serviceWorker.getRegistrations()).length : 0;
     return { databases, caches: cacheKeys, localStorage: keys, serviceWorkers: workers };
   }).catch(error => ({ error: String(error?.message ?? error).slice(0, 200) }));
+}
+
+/**
+ * Time how fast a removed device learns of its removal and wipes, in the background (the chaos
+ * run continues): every 250 ms for up to 120 s, each open tab of the removed profile on that page
+ * is read for `tendril.local.closed` / the removal page (`removal.closed`) and for an empty origin
+ * (`removal.wipe`). The first tab's admission timeline over that window is kept for diagnosis.
+ */
+function watchRemovalWipe(runtime, removal, model) {
+  const handle = runtime.profiles.get(removal.profile);
+  const profile = model?.profiles.find(item => item.id === removal.profile);
+  const pages = (profile?.tabs ?? []).filter(tab => tab.slug === removal.slug).map(tab => handle?.tabs.get(tab.id)).filter(page => page && !page.isClosed());
+  if (!pages.length) return;
+  // Console output of the removed profile's tabs while it learns and wipes (warnings included).
+  removal.console = [];
+  const listeners = pages.map(page => { const listener = message => { if (removal.console.length < 60) removal.console.push({ t: Date.now() - removal.at, type: message.type(), text: message.text().slice(0, 300) }); }; page.on('console', listener); return [page, listener]; });
+  removal.watch = (async () => {
+    const page = pages[0];
+    for (const deadline = removal.at + 120_000; Date.now() < deadline;) {
+      if (page.isClosed()) return;
+      const closed = await page.evaluate(() => Boolean(window.tendril?.local?.closed) || /This device was removed/.test(document.body?.innerText?.slice(0, 2000) ?? '')).catch(() => false);
+      if (closed && !removal.closedAt) {
+        removal.closedAt = Date.now(); sample(runtime, 'removal.closed', removal.closedAt - removal.at);
+        removal.timeline = await removedTimeline(page, removal.at).catch(() => null);
+      }
+      if (closed) {
+        const data = await readLocalData(page);
+        const left = data && !data.error && !(data.databases ?? []).some(name => /^chronolog/i.test(name)) && !(data.caches ?? []).length
+          && !(data.localStorage ?? []).some(key => /^(chronolog:|tendril:)/.test(key) && !key.startsWith('tendril:storage-notice:')) && !data.serviceWorkers;
+        if (left) {
+          removal.wipedAt = Date.now(); sample(runtime, 'removal.wipe', removal.wipedAt - removal.at);
+          return;
+        }
+      }
+      await new Promise(resolve => setTimeout(resolve, 250));
+    }
+    removal.watchTimedOut = true;
+    removal.timeline = await removedTimeline(page, removal.at).catch(() => null);
+  })().catch(error => { removal.watchError = String(error?.message ?? error).slice(0, 200); })
+    .finally(() => { for (const [page, listener] of listeners) page.off('console', listener); });
+}
+
+/** The removed tab's timeline entries since the removal (ms after it), plus what is still open. */
+async function removedTimeline(page, at) {
+  return page.evaluate(at => {
+    const perf = window.tendril?.perf?.();
+    const entries = (perf?.entries ?? []).map(e => ({ t: Math.round(perf.timeOrigin + e.t - at), name: e.name, ...(e.ms !== undefined ? { ms: Math.round(e.ms) } : {}), ...(e.detail?.scopes ? { scopes: e.detail.scopes } : {}), ...(e.detail?.error ? { error: e.detail.error } : {}) }))
+      .filter(e => e.t >= -2_000);
+    return { entries: entries.slice(-80), closed: Boolean(window.tendril?.local?.closed) };
+  }, at);
 }
