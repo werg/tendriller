@@ -165,8 +165,14 @@ export declare function createAdmission(session: ApplicationSession, options: {
   readonly now?: () => number;
   /** Full re-read interval for members (default 0: members rely on host pushes). */
   readonly memberIntervalMs?: number;
-  /** Jittered fallback re-read of pending admissions for members able to admit (default 20 s; 0 disables). A discovery `ready` (socket reconnect) always re-reads at once. */
-  readonly memberAdmissionsIntervalMs?: number;
+  /**
+   * While waiting with a still-valid attestation, re-present it this often (default the
+   * pushed-waiting interval, doubling to `maxNudgeIntervalMs`, default 2 min; 0 disables). The
+   * host replaces its pending row and pushes members again, covering a member's missed push.
+   * Members never poll; they re-read at once when the discovery socket (re)connects.
+   */
+  readonly nudgeIntervalMs?: number;
+  readonly maxNudgeIntervalMs?: number;
   readonly waitingIntervalMs?: number;
   /** Fallback poll while waiting once host pushes have been observed. Defaults to 15 seconds. */
   readonly pushedWaitingIntervalMs?: number;

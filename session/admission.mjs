@@ -435,9 +435,13 @@ export function createAdmission(session, {
   // `waitingIntervalMs` is the poll while no host push has been observed; once the
   // discovery watch delivers notifications (`notify`), a waiting device only polls
   // every `pushedWaitingIntervalMs` as a fallback for a silently dead socket.
-  // Members rely on host pushes, with a slow jittered fallback re-read of pending admissions
-  // (`memberAdmissionsIntervalMs`) so a missed push never leaves a newcomer waiting forever.
-  memberIntervalMs = 0, memberAdmissionsIntervalMs = 20_000, waitingIntervalMs = 3_000, pushedWaitingIntervalMs = 15_000, onEvent = () => {}, onEpochRotated = null,
+  // Members never poll: an idle page makes no host requests. They re-read on host pushes and
+  // whenever the discovery socket (re)connects. A push a member silently missed is covered by
+  // the waiting device (which is not idle): it re-presents its attestation at `nudgeIntervalMs`
+  // (doubling to `maxNudgeIntervalMs`), which bumps the host's admissions revision and pushes
+  // members again.
+  memberIntervalMs = 0, waitingIntervalMs = 3_000, pushedWaitingIntervalMs = 15_000,
+  nudgeIntervalMs = pushedWaitingIntervalMs, maxNudgeIntervalMs = 120_000, onEvent = () => {}, onEpochRotated = null,
   initialControlRevision = null,
 } = {}) {
   const identity = session.device.identity;
@@ -625,12 +629,19 @@ export function createAdmission(session, {
     await span('admission:control-sync:index', () => indexPublicOpsMeta(facts.publicOps), { ops: facts.publicOps.length });
   }
 
+  // Re-presenting a still-valid attestation replaces the host's one pending row for this key
+  // and notifies members (`admissions` revision), so a member whose push was lost hears again.
+  let nextNudgeAt = 0, nudgeDelay = nudgeIntervalMs;
   const attest = () => span('admission:attest', attestOnce);
   async function attestOnce() {
     if (attestation !== null) {
       const { issuedAt, expiresAtMs } = attestation.payload;
-      if (now() < issuedAt + (expiresAtMs - issuedAt) / 2) return;
+      const fresh = now() < issuedAt + (expiresAtMs - issuedAt) / 2;
+      const nudge = nudgeIntervalMs > 0 && now() >= nextNudgeAt;
+      if (fresh && !nudge) return;
+      if (fresh) { mark('admission:nudge', { delayMs: nudgeDelay }); nudgeDelay = Math.min(maxNudgeIntervalMs, nudgeDelay * 2); }
     }
+    nextNudgeAt = now() + nudgeDelay;
     await loadInvite();
     // An invite presented while this request is in flight supersedes its result: the
     // attestation must carry the invite, or no member can admit this device by it.
@@ -925,11 +936,7 @@ export function createAdmission(session, {
         await tick(want);
       }
       const waiting = state.phase !== 'admitted';
-      if (lastError || waiting || memberIntervalMs > 0) {
-        schedule(lastError ? Math.min(30_000, waitingIntervalMs * 4) : waiting ? (pushed ? pushedWaitingIntervalMs : waitingIntervalMs) : memberIntervalMs);
-      } else if (adminReadCapable && memberAdmissionsIntervalMs > 0) {
-        schedule(Math.round(memberAdmissionsIntervalMs * (0.75 + Math.random() * 0.5)), ['admissions']);
-      } else schedule(0);
+      schedule(lastError ? Math.min(30_000, waitingIntervalMs * 4) : waiting ? (pushed ? pushedWaitingIntervalMs : waitingIntervalMs) : memberIntervalMs);
       return state;
     })().finally(() => { running = undefined; evaluateNotification(); });
     return running;
