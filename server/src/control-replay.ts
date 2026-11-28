@@ -1,0 +1,354 @@
+/**
+ * Every blind-host control replay, and the materialized control state cache.
+ *
+ * All replays of the stored public control inputs (`control-state.ts`) go
+ * through this module:
+ * - a kept `BlindHostControl` replica per page and isolate judges pushes: a push
+ *   folds only the ops sorting after its earliest new op, and per-op outcomes
+ *   decide what is kept (`withControlCandidate`). A cold isolate, or any change
+ *   to the stored inputs this module did not commit, rebuilds it once from the
+ *   stored inputs;
+ * - `replayBlindHostControl` / `replayStoredControl` are one-shot replays of
+ *   explicit inputs (genesis initialization, notary frontiers, snapshot checks);
+ * - `readControlState` / the candidate's `commit()` serve and adopt the current state.
+ *
+ * The current state is memoized per isolate and persisted (`control_cache`)
+ * across hibernation. After a commit the memo is replaced by the state that
+ * commit was judged against, and the persisted copy (input digest plus encoded
+ * state) is written after the response. A read before that write uses the memo,
+ * or, if the memo is gone, finds the persisted fingerprint stale and rederives.
+ */
+import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
+import { bytesToHex, decodeRecord, hexToBytes, type AdmissionEvidence } from '@chronolog/authority';
+import {
+  decodeLogGenesis, genesisLogId, openBlindHostControl, replayBlindHostControl as chronologReplayBlindHostControl,
+  type BlindHostControl, type BlindHostControlResult, type KernelOperationInput, type KernelOperationOutcome,
+} from '@chronolog/peer-session/kernel';
+import {
+  GENESIS_KEY, listCheckpointRows, listControlCasRows, listControlOpRows, readStoredGenesisBytes, storedKernelOp,
+  type ControlState, type VerifiedControlOp,
+} from './control-state';
+import { sha256Hex } from './ids';
+import runtimeRelease from './runtime-release.json';
+import type { Tendril } from './tendril';
+
+const CONTROL_CACHE_KEY = 'control_cache';
+/** Bump when the persisted encoding below changes. */
+const CONTROL_CACHE_FORMAT = 'control-cache/3';
+const MEMO = 'control-state';
+/** Cached-read key whose presence means the kept replica holds exactly the stored inputs. */
+const REPLICA_TOKEN = 'control-replica';
+/** Every input of the materialized control state. */
+const CONTROL_STATE_DEPS = ['control_ops', 'control_cas', 'checkpoints', `meta:${GENESIS_KEY}`] as const;
+
+type CasInput = { readonly hash: string; readonly bytes: Uint8Array };
+
+// ---------------------------------------------------------------------------
+// One-shot replay
+
+/** Deterministic one-shot blind-host materialization by Chronolog's `replayBlindHostControl()`. */
+export async function replayBlindHostControl(input: {
+  genesisBytes: Uint8Array;
+  publicCas: readonly CasInput[];
+  publicOps: readonly KernelOperationInput[];
+  checkpoints: readonly AdmissionEvidence[];
+}): Promise<ControlState> {
+  const genesis = decodeLogGenesis(input.genesisBytes);
+  const control = await chronologReplayBlindHostControl({
+    genesis,
+    publicOps: input.publicOps,
+    publicCasNodes: input.publicCas,
+    evidence: input.checkpoints,
+    wasmModule: quickJsWasm,
+  });
+  return { logId: bytesToHex(genesisLogId(input.genesisBytes)), genesis, genesisBytes: input.genesisBytes, control };
+}
+
+/** One-shot replay of the stored inputs, optionally restricted or with additions; never touches the kept replica. */
+export async function replayStoredControl(t: Tendril, genesisBytes: Uint8Array, extra: {
+  publicCas?: readonly CasInput[];
+  publicOps?: readonly KernelOperationInput[];
+  checkpoints?: readonly AdmissionEvidence[];
+  includedOpIds?: ReadonlySet<string>;
+} = {}): Promise<ControlState> {
+  const cas = new Map(listControlCasRows(t).map(row => [row.hash, row.bytes]));
+  for (const node of extra.publicCas ?? []) cas.set(node.hash, node.bytes);
+  const rows = listControlOpRows(t).filter(row => extra.includedOpIds === undefined || extra.includedOpIds.has(row.op_id));
+  return replayBlindHostControl({
+    genesisBytes,
+    publicCas: [...cas].map(([hash, bytes]) => ({ hash, bytes })),
+    publicOps: [...rows.map(storedKernelOp), ...(extra.publicOps ?? [])],
+    checkpoints: [...listCheckpointRows(t).map(row => decodeRecord<AdmissionEvidence>(row.raw)), ...(extra.checkpoints ?? [])],
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Kept replica
+
+/** Admission evidence as stored: one checkpoint per scope. */
+export interface ScopedEvidence {
+  readonly scopeId: string;
+  readonly closedThroughMs: number;
+  readonly raw: Uint8Array;
+  readonly evidence: AdmissionEvidence;
+}
+
+interface Replica {
+  readonly control: BlindHostControl;
+  /** The evidence the replica folds, equal to the stored `checkpoints` rows. */
+  evidence: readonly ScopedEvidence[];
+  token: object;
+}
+
+const replicas = new WeakMap<Tendril, Replica>();
+const replicaTails = new WeakMap<Tendril, Promise<unknown>>();
+/** Candidate passes queued or running per page; a read never waits behind one. */
+const candidatesPending = new WeakMap<Tendril, number>();
+
+function withReplicaLock<T>(t: Tendril, work: () => Promise<T>): Promise<T> {
+  const result = (replicaTails.get(t) ?? Promise.resolve()).then(work);
+  replicaTails.set(t, result.catch(() => undefined));
+  return result;
+}
+
+const storedEvidence = (t: Tendril): ScopedEvidence[] => listCheckpointRows(t).map(row => ({
+  scopeId: row.scope_id, closedThroughMs: row.closed_through, raw: row.raw, evidence: decodeRecord<AdmissionEvidence>(row.raw),
+}));
+
+/** Stored evidence with `added` replacing each scope's checkpoint, in stored row order. */
+function mergeEvidence(stored: readonly ScopedEvidence[], added: readonly ScopedEvidence[]): ScopedEvidence[] {
+  const byScope = new Map(stored.map(item => [item.scopeId, item]));
+  for (const item of added) byScope.set(item.scopeId, item);
+  return [...byScope.values()].sort((a, b) => a.closedThroughMs - b.closedThroughMs || (a.scopeId < b.scopeId ? -1 : a.scopeId > b.scopeId ? 1 : 0));
+}
+
+function dropReplica(t: Tendril): void {
+  replicas.get(t)?.control.dispose();
+  replicas.delete(t);
+}
+
+/** The kept replica, rebuilt from the stored inputs when they changed outside this module. Call under the replica lock. */
+async function currentReplica(t: Tendril, genesisBytes: Uint8Array): Promise<Replica> {
+  const kept = replicas.get(t);
+  if (kept && t.db.peek(REPLICA_TOKEN) === kept.token) return kept;
+  dropReplica(t);
+  for (;;) {
+    // Claim the token before reading the inputs: any write while the replica builds discards it.
+    const token = {};
+    t.db.remember(REPLICA_TOKEN, token, CONTROL_STATE_DEPS);
+    const cas = listControlCasRows(t), ops = listControlOpRows(t).map(storedKernelOp), evidence = storedEvidence(t);
+    const control = await openBlindHostControl({ genesis: decodeLogGenesis(genesisBytes), publicCasNodes: cas, wasmModule: quickJsWasm });
+    try {
+      await control.apply({ publicOps: ops, evidence: evidence.map(item => item.evidence) });
+    } catch (error) {
+      control.dispose();
+      throw error;
+    }
+    if (t.db.peek(REPLICA_TOKEN) === token) {
+      const replica: Replica = { control, evidence, token };
+      replicas.set(t, replica);
+      return replica;
+    }
+    control.dispose();
+  }
+}
+
+async function replicaState(replica: Replica, genesisBytes: Uint8Array): Promise<ControlState> {
+  return {
+    logId: bytesToHex(genesisLogId(genesisBytes)), genesis: replica.control.genesis, genesisBytes,
+    control: await replica.control.summary(),
+  };
+}
+
+export interface ControlCandidate {
+  readonly publicOps: readonly VerifiedControlOp[];
+  readonly publicCas: readonly CasInput[];
+  /** New admission evidence; each replaces its scope's stored checkpoint. */
+  readonly checkpoints: readonly ScopedEvidence[];
+}
+
+export interface JudgedControlCandidate {
+  /** The state of exactly the stored inputs plus `acceptedOps`, the candidate CAS and evidence. */
+  readonly state: ControlState;
+  readonly acceptedOps: readonly VerifiedControlOp[];
+  /** Kernel outcome of every candidate op. */
+  readonly outcomes: ReadonlyMap<string, KernelOperationOutcome>;
+  /**
+   * Adopt `state` as the current control state. Call inside the transaction
+   * that stores exactly those inputs. `casStored: false` reports that some
+   * candidate CAS node was not stored, so the replica is rebuilt next time.
+   */
+  commit(options?: { readonly casStored?: boolean }): void;
+}
+
+/**
+ * Judge candidate additions on the kept replica in one incremental pass.
+ * `retain` sees each op the kernel rejected; ops it declines are retracted.
+ * `work` stores what it accepts and calls `commit()` in that transaction. If it
+ * throws or does not commit, the replica is restored to the stored inputs.
+ * Candidate passes run one at a time per page.
+ */
+export function withControlCandidate<T>(
+  t: Tendril,
+  genesisBytes: Uint8Array,
+  candidate: ControlCandidate,
+  retain: (op: VerifiedControlOp, outcome: KernelOperationOutcome, judged: ControlState) => boolean,
+  work: (judged: JudgedControlCandidate) => Promise<T> | T,
+): Promise<T> {
+  candidatesPending.set(t, (candidatesPending.get(t) ?? 0) + 1);
+  return withReplicaLock(t, async () => {
+    const replica = await currentReplica(t, genesisBytes);
+    const before = replica.evidence;
+    const evidence = candidate.checkpoints.length ? mergeEvidence(before, candidate.checkpoints) : before;
+    const ids = candidate.publicOps.map(op => op.opId);
+    let committed = false;
+    const applied = await replica.control.apply({
+      publicOps: candidate.publicOps.map(op => op.kernelInput),
+      publicCasNodes: candidate.publicCas,
+      ...(evidence !== before ? { evidence: evidence.map(item => item.evidence) } : {}),
+    }).catch(error => { dropReplica(t); throw error; });
+    try {
+      const outcomes = new Map(ids.flatMap(id => {
+        const outcome = applied.outcomes.get(id) ?? replica.control.outcome(id);
+        return outcome ? [[id, outcome] as const] : [];
+      }));
+      let state = await replicaState(replica, genesisBytes);
+      const judged = state;
+      const acceptedOps = candidate.publicOps.filter(op => {
+        const outcome = outcomes.get(op.opId);
+        return outcome?.outcome !== 'rejected' || retain(op, outcome, judged);
+      });
+      if (acceptedOps.length !== candidate.publicOps.length) {
+        const kept = new Set(acceptedOps.map(op => op.opId));
+        await replica.control.retract(ids.filter(id => !kept.has(id)));
+        state = await replicaState(replica, genesisBytes);
+      }
+      return await work({
+        state, acceptedOps, outcomes,
+        commit({ casStored = true } = {}) {
+          t.afterCommit(() => {
+            committed = true;
+            replica.evidence = evidence;
+            if (!casStored) dropReplica(t);
+            else t.db.remember(REPLICA_TOKEN, replica.token = {}, CONTROL_STATE_DEPS);
+            adoptControlState(t, state);
+          });
+        },
+      });
+    } finally {
+      if (!committed && replicas.get(t) === replica) {
+        try {
+          if (evidence !== before) await replica.control.apply({ publicOps: [], evidence: before.map(item => item.evidence) });
+          if (ids.length) await replica.control.retract(ids);
+        } catch {
+          dropReplica(t);
+        }
+      }
+    }
+  }).finally(() => {
+    const pending = (candidatesPending.get(t) ?? 1) - 1;
+    if (pending > 0) candidatesPending.set(t, pending); else candidatesPending.delete(t);
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Current state cache
+
+/** Digest of every replay input: op IDs, CAS hashes and exact checkpoint bytes. */
+async function controlInputDigest(t: Tendril, logId: string): Promise<string> {
+  const ops = t.db.all<{ op_id: string }>('SELECT op_id FROM control_ops ORDER BY op_id').map(row => row.op_id);
+  const cas = t.db.all<{ hash: string }>('SELECT hash FROM control_cas ORDER BY hash').map(row => row.hash);
+  const checkpoints = await Promise.all(listCheckpointRows(t).map(async row => `${row.scope_id}:${row.closed_through}:${await sha256Hex(row.raw)}`));
+  return sha256Hex(JSON.stringify([CONTROL_CACHE_FORMAT, runtimeRelease.chronologSession, logId, ops, cas, checkpoints]));
+}
+
+const TAG = '\u0000chronolog-cache';
+function encodeCache(fingerprint: string, control: BlindHostControlResult): string {
+  return JSON.stringify({ fingerprint, control }, (_key, value) => {
+    if (typeof value === 'bigint') return { [TAG]: 'bigint', v: value.toString() };
+    if (value instanceof Set) return { [TAG]: 'set', v: [...value] };
+    if (value instanceof Uint8Array) return { [TAG]: 'bytes', v: bytesToHex(value) };
+    if (value && typeof value === 'object' && Object.hasOwn(value, TAG)) return { [TAG]: 'object', v: Object.entries(value) };
+    return value;
+  });
+}
+function decodeCache(text: string): { fingerprint: string; control: BlindHostControlResult } | null {
+  try {
+    return JSON.parse(text, (_key, value) => {
+      if (value && typeof value === 'object' && !Array.isArray(value) && typeof value[TAG] === 'string') {
+        if (value[TAG] === 'bigint') return BigInt(value.v);
+        if (value[TAG] === 'set') return new Set(value.v);
+        if (value[TAG] === 'bytes') return hexToBytes(value.v);
+        if (value[TAG] === 'object') return Object.fromEntries(value.v);
+      }
+      return value;
+    });
+  } catch { return null; }
+}
+
+/** True while the isolate's memo still holds `state`, i.e. no control input changed since it was derived. */
+async function memoHolds(t: Tendril, state: ControlState): Promise<boolean> {
+  const memo = t.db.peek<Promise<ControlState | null>>(MEMO);
+  return memo !== undefined && await memo.catch(() => null) === state;
+}
+
+/**
+ * Persist `state` for the stored inputs after the current request has been
+ * answered. Skipped if any control input changes first: that change adopts or
+ * derives its own state, and a later read replays rather than trust this one.
+ */
+function persistLater(t: Tendril, state: ControlState): void {
+  t.ctx.waitUntil((async () => {
+    await new Promise(resolve => setTimeout(resolve, 0));
+    if (!await memoHolds(t, state)) return;
+    const fingerprint = await controlInputDigest(t, state.logId);
+    // The digest awaited; the inputs it listed must still be the ones `state` was replayed from.
+    if (!await memoHolds(t, state)) return;
+    // A replay larger than one metadata row is simply not persisted.
+    try { t.db.set(CONTROL_CACHE_KEY, encodeCache(fingerprint, state.control)); } catch {}
+  })().catch(error => console.error('Control state persistence failed', error)));
+}
+
+/**
+ * Current control state, memoized per isolate and persisted across hibernation.
+ * The persisted copy is keyed by the vendored kernel identity and a digest of
+ * every stored input, so replaced checkpoints or a kernel upgrade force a
+ * rederivation: from the kept replica (built once if absent), or, while a
+ * candidate pass holds the replica, by a one-shot replay.
+ */
+export function readControlState(t: Tendril): Promise<ControlState | null> {
+  return t.db.cachedAsync(MEMO, async () => {
+    const genesisBytes = readStoredGenesisBytes(t);
+    if (!genesisBytes) return null;
+    const logId = bytesToHex(genesisLogId(genesisBytes));
+    const persisted = t.db.get<string | null>(CONTROL_CACHE_KEY, null);
+    if (persisted) {
+      const cached = decodeCache(persisted);
+      if (cached && cached.fingerprint === await controlInputDigest(t, logId)) {
+        return { logId, genesis: decodeLogGenesis(genesisBytes), genesisBytes, control: cached.control };
+      }
+    }
+    const state = candidatesPending.has(t)
+      ? await replayStoredControl(t, genesisBytes)
+      : await withReplicaLock(t, async () => replicaState(await currentReplica(t, genesisBytes), genesisBytes));
+    persistLater(t, state);
+    return state;
+  // Writing the persisted copy (`control_cache`) must not discard this memo.
+  }, CONTROL_STATE_DEPS);
+}
+
+/**
+ * Adopt `state`, derived from exactly the inputs the enclosing transaction
+ * commits, as the current control state. Call inside that transaction: on
+ * commit the memo holds `state` before any other request runs, and the
+ * persisted copy follows after the response; on rollback nothing changes.
+ * Inputs committed this way, outside `withControlCandidate`, rebuild the replica.
+ */
+export function commitControlState(t: Tendril, state: ControlState): void {
+  t.afterCommit(() => adoptControlState(t, state));
+}
+
+function adoptControlState(t: Tendril, state: ControlState): void {
+  t.db.remember(MEMO, Promise.resolve(state), CONTROL_STATE_DEPS);
+  persistLater(t, state);
+}

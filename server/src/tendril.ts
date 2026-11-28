@@ -2,7 +2,7 @@ import { isDiscoverySocket, closeDiscoverySocket, openDiscoveryHubStream, closeD
 import { isSetupWatch, notifySetupChanged, openSetupHubStream } from './setup-watch';
 import { applicationPrepared, withAuthorityMutation } from './authority';
 import { accountEmails, attestGrantedAgent, checkInvite, issueAgentAttestation, ownerAdmissionEmail, recordInviteRedemption } from './admissions';
-import { readControlState } from './control-state';
+import { readControlState } from './control-replay';
 import { isPublicationWatch, notifyPublicationWatchers } from "./publication-watch";
 import { lifetimeChangePending, recoverLifetimeChange } from './lifetime';
 import { isPeerSocket, handlePeerMessage, closePeer, nextPeerDeadline, expirePeers, openRendezvousHubStream, handlePeerHubData, closePeerHubStream, type PeerState } from './peers';

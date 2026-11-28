@@ -28,10 +28,11 @@ import { selectedApplication } from './application';
 import { blob, isHex32, parseCasNodesInput, verifyCasNodes, type CasNodeInput } from './bytes';
 import {
   GENESIS_KEY, activeLogId, admissionPolicy, admissionSchedule, canWrite, closedThroughMs, currentEpoch, isAdministrator,
-  isBlocked, isReader, listCheckpointRows, listControlCasRows, listControlOpRows, principalHasRole, principalKeys, reachedEpoch, readControlState, readStoredGenesisBytes, recordMemberAccount, rememberControlState,
-  replayBlindHostControl, replayStoredControl, requirePrincipalRole, rosterKeys, servedRelease, verifyPublicControlOp,
+  isBlocked, isReader, listCheckpointRows, listControlCasRows, listControlOpRows, principalHasRole, principalKeys, reachedEpoch, readStoredGenesisBytes, recordMemberAccount,
+  requirePrincipalRole, rosterKeys, servedRelease, verifyPublicControlOp,
   type ControlState, type VerifiedControlOp,
 } from './control-state';
+import { commitControlState, readControlState, replayBlindHostControl, replayStoredControl, withControlCandidate } from './control-replay';
 import { closeDiscoveryHubStream, hostRevision, notifyDiscoveryWatchers, type DiscoveryState } from './discovery';
 import { closeHubSubscriber, listHubSubscribers, type HubSubscriber } from './hub-streams';
 import { closePeerHubStream, type PeerState } from './peers';
@@ -407,63 +408,62 @@ export async function syncControlState(
   const limit = nonAdministrator ? MAX_PUBLIC_OPS - ADMINISTRATOR_RESERVE : MAX_PUBLIC_OPS;
   if (storedOpIds.size + newOps.length > limit) throw new HttpError(413, 'public_ops_limit');
 
-  const replay = (ops: readonly VerifiedControlOp[]) => replayStoredControl(t, genesisBytes, {
-    publicCas: newCas, publicOps: ops.map(op => op.kernelInput), checkpoints: decodedCheckpoints.map(d => d.cp),
-  });
-  let acceptedOps = newOps;
-  let state = await replay(acceptedOps);
+  const candidate = {
+    publicOps: newOps, publicCas: newCas,
+    checkpoints: decodedCheckpoints.map(d => ({ scopeId: d.scopeId, closedThroughMs: d.closedThroughMs, raw: d.raw, evidence: d.cp })),
+  };
   // Rejected ops from outside the membership carry no history worth retaining.
-  const outcomes = new Map(state.control.outcomes.map(o => [o.opId, o.outcome]));
-  acceptedOps = newOps.filter(op => outcomes.get(op.opId) !== 'rejected' || memberKey(current, op.author) || memberKey(state, op.author));
-  if (acceptedOps.length !== newOps.length) state = await replay(acceptedOps);
+  const retain = (op: VerifiedControlOp, _outcome: unknown, judged: ControlState) => memberKey(current, op.author) || memberKey(judged, op.author);
+  return withControlCandidate(t, genesisBytes, candidate, retain, async ({ state, acceptedOps, commit }) => {
 
-  const newCps: typeof decodedCheckpoints = [];
-  if (decodedCheckpoints.length > 0) {
-    if (state.control.admission.equivocations.length > 0) throw new HttpError(403, 'checkpoint_unverified', 'Admission evidence triggered equivocation');
-    const verifiedDigests = new Set(await Promise.all(state.control.admission.verifiedEvidence.map(ev => evidenceDigest(ev))));
-    for (const item of decodedCheckpoints) {
-      if (!verifiedDigests.has(await evidenceDigest(item.cp))) {
-        throw new HttpError(403, 'checkpoint_unverified', 'Admission evidence failed policy or handoff verification');
+    const newCps: typeof decodedCheckpoints = [];
+    if (decodedCheckpoints.length > 0) {
+      if (state.control.admission.equivocations.length > 0) throw new HttpError(403, 'checkpoint_unverified', 'Admission evidence triggered equivocation');
+      const verifiedDigests = new Set(await Promise.all(state.control.admission.verifiedEvidence.map(ev => evidenceDigest(ev))));
+      for (const item of decodedCheckpoints) {
+        if (!verifiedDigests.has(await evidenceDigest(item.cp))) {
+          throw new HttpError(403, 'checkpoint_unverified', 'Admission evidence failed policy or handoff verification');
+        }
+        newCps.push(item);
       }
-      newCps.push(item);
     }
-  }
-  const existingCheckpoints = t.db.one<{ n: number }>('SELECT COUNT(*) AS n FROM checkpoints')?.n ?? 0;
-  if (existingCheckpoints + newCps.length > MAX_CHECKPOINTS) throw new HttpError(413, 'checkpoints_limit');
+    const existingCheckpoints = t.db.one<{ n: number }>('SELECT COUNT(*) AS n FROM checkpoints')?.n ?? 0;
+    if (existingCheckpoints + newCps.length > MAX_CHECKPOINTS) throw new HttpError(413, 'checkpoints_limit');
 
-  const referenced = state.control.referencedCasHashes;
-  const staleCas = [...storedCasHashes].filter(hash => !referenced.has(hash));
-  const kept = t.db.all<{ hash: string; n: number }>('SELECT hash, LENGTH(bytes) AS n FROM control_cas').filter(row => referenced.has(row.hash));
-  let keptNodes = kept.length, keptBytes = kept.reduce((sum, row) => sum + row.n, 0);
-  // Each offered node is judged on its own: unreferenced nodes are not retained, and
-  // nodes beyond the quota are refused by hash instead of failing the whole batch.
-  const acceptedNewCas: CasNodeInput[] = [];
-  const refusedCas: CasRefusal[] = [...oversize];
-  for (const node of newCas) {
-    if (!referenced.has(node.hash)) { refusedCas.push({ hash: node.hash, reason: 'unreferenced' }); continue; }
-    if (keptNodes + 1 > CONTROL_CAS_LIMITS.nodes || keptBytes + node.bytes.byteLength > CONTROL_CAS_LIMITS.totalBytes) {
-      refusedCas.push({ hash: node.hash, reason: 'quota' }); continue;
+    const referenced = state.control.referencedCasHashes;
+    const staleCas = [...storedCasHashes].filter(hash => !referenced.has(hash));
+    const kept = t.db.all<{ hash: string; n: number }>('SELECT hash, LENGTH(bytes) AS n FROM control_cas').filter(row => referenced.has(row.hash));
+    let keptNodes = kept.length, keptBytes = kept.reduce((sum, row) => sum + row.n, 0);
+    // Each offered node is judged on its own: unreferenced nodes are not retained, and
+    // nodes beyond the quota are refused by hash instead of failing the whole batch.
+    const acceptedNewCas: CasNodeInput[] = [];
+    const refusedCas: CasRefusal[] = [...oversize];
+    for (const node of newCas) {
+      if (!referenced.has(node.hash)) { refusedCas.push({ hash: node.hash, reason: 'unreferenced' }); continue; }
+      if (keptNodes + 1 > CONTROL_CAS_LIMITS.nodes || keptBytes + node.bytes.byteLength > CONTROL_CAS_LIMITS.totalBytes) {
+        refusedCas.push({ hash: node.hash, reason: 'quota' }); continue;
+      }
+      acceptedNewCas.push(node); keptNodes++; keptBytes += node.bytes.byteLength;
     }
-    acceptedNewCas.push(node); keptNodes++; keptBytes += node.bytes.byteLength;
-  }
 
-  await fresh();
-  t.transaction(() => {
-    if (principal) authorityAccount(t, principal);
-    for (const hash of staleCas) t.db.run('DELETE FROM control_cas WHERE hash = ?', hash);
-    for (const node of acceptedNewCas) t.db.run('INSERT OR IGNORE INTO control_cas(hash, bytes) VALUES(?, ?)', node.hash, blob(node.bytes));
-    for (const op of acceptedOps) {
-      t.db.run('INSERT OR IGNORE INTO control_ops(op_id, author, author_ts, raw) VALUES(?, ?, ?, ?)', op.opId, op.author, Number(op.authorTimestampMs), blob(op.raw));
-    }
-    for (const item of newCps) {
-      t.db.run('INSERT OR REPLACE INTO checkpoints(scope_id, closed_through, raw) VALUES(?, ?, ?)', item.scopeId, item.closedThroughMs, blob(item.raw));
-    }
-    prunePendingAdmissions(t, state);
-    reconcileHostEffects(t, state);
-    notifyDiscoveryWatchers(t, 'c');
+    await fresh();
+    t.transaction(() => {
+      if (principal) authorityAccount(t, principal);
+      for (const hash of staleCas) t.db.run('DELETE FROM control_cas WHERE hash = ?', hash);
+      for (const node of acceptedNewCas) t.db.run('INSERT OR IGNORE INTO control_cas(hash, bytes) VALUES(?, ?)', node.hash, blob(node.bytes));
+      for (const op of acceptedOps) {
+        t.db.run('INSERT OR IGNORE INTO control_ops(op_id, author, author_ts, raw) VALUES(?, ?, ?, ?)', op.opId, op.author, Number(op.authorTimestampMs), blob(op.raw));
+      }
+      for (const item of newCps) {
+        t.db.run('INSERT OR REPLACE INTO checkpoints(scope_id, closed_through, raw) VALUES(?, ?, ?)', item.scopeId, item.closedThroughMs, blob(item.raw));
+      }
+      prunePendingAdmissions(t, state);
+      reconcileHostEffects(t, state);
+      notifyDiscoveryWatchers(t, 'c');
+      commit({ casStored: !refusedCas.some(r => r.reason === 'quota') });
+    });
+    return { state, addedOps: acceptedOps.length, addedCasNodes: acceptedNewCas.length, addedCheckpoints: newCps.length, refusedCas };
   });
-  await rememberControlState(t, state);
-  return { state, addedOps: acceptedOps.length, addedCasNodes: acceptedNewCas.length, addedCheckpoints: newCps.length, refusedCas };
 }
 
 const ENROLLMENT_FIELDS = ['action', 'proof', 'invite', 'genesis', 'casNodes', 'publicOps', 'request', 'extraInclusions'];
@@ -716,8 +716,8 @@ async function initializeGenesis(
     prunePendingAdmissions(t, state);
     reconcileHostEffects(t, state);
     notifyDiscoveryWatchers(t, 'c');
+    commitControlState(t, state);
   });
-  await rememberControlState(t, state);
   return applicationMetadata(t);
 }
 
@@ -801,18 +801,20 @@ export async function notarizeBlindFrontier(
     inclusions,
   };
   const checkpoint: AdmissionEvidence = { kind: 'checkpoint', payload, data: { signatures: [await signAdmissionCheckpoint(payload, hostIdentity)] } };
-  const verified = await replayStoredControl(t, state.genesisBytes, { checkpoints: [checkpoint] });
-  if (verified.control.admission.equivocations.length > 0) throw new HttpError(500, 'notary_equivocation_guard');
-  if (verified.control.admission.closedThroughMs !== closedThrough) throw new HttpError(409, 'notary_checkpoint_unverified');
   const rawCp = encodeRecord(checkpoint);
-  await freshAuthorityAccess(t, principal);
-  t.transaction(() => {
-    authorityAccount(t, principal);
-    t.db.run('INSERT OR REPLACE INTO checkpoints(scope_id, closed_through, raw) VALUES(?, ?, ?)', scopeId, Number(closedThrough), blob(rawCp));
-    reconcileHostEffects(t, verified);
-    notifyDiscoveryWatchers(t, 'c');
+  const candidate = { publicOps: [], publicCas: [], checkpoints: [{ scopeId, closedThroughMs: Number(closedThrough), raw: rawCp, evidence: checkpoint }] };
+  await withControlCandidate(t, state.genesisBytes, candidate, () => false, async ({ state: verified, commit }) => {
+    if (verified.control.admission.equivocations.length > 0) throw new HttpError(500, 'notary_equivocation_guard');
+    if (verified.control.admission.closedThroughMs !== closedThrough) throw new HttpError(409, 'notary_checkpoint_unverified');
+    await freshAuthorityAccess(t, principal);
+    t.transaction(() => {
+      authorityAccount(t, principal);
+      t.db.run('INSERT OR REPLACE INTO checkpoints(scope_id, closed_through, raw) VALUES(?, ?, ?)', scopeId, Number(closedThrough), blob(rawCp));
+      reconcileHostEffects(t, verified);
+      notifyDiscoveryWatchers(t, 'c');
+      commit();
+    });
   });
-  await rememberControlState(t, verified);
   return { checkpoint: authorityRecord(rawCp), closedThroughMs: closedThrough.toString(), includedCount: inclusions.length };
 }
 

@@ -693,7 +693,8 @@ describe('public-control sync, invites, and late-revocation host reconciliation'
     // The blind host's own roster decides who reads the mailbox.
     const msId = (await body(await msPage.api('GET', ''))).id;
     const hostReads = (key: string) => inDO(msId, async t => {
-      const { isReader, readControlState } = await import('../src/control-state');
+      const { isReader } = await import('../src/control-state');
+      const { readControlState } = await import('../src/control-replay');
       return isReader((await readControlState(t))!, key);
     });
     expect(await hostReads(newcomer.identity.publicKey)).toBe(false);

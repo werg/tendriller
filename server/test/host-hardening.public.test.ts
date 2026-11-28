@@ -93,7 +93,7 @@ describe('blind host hardening', () => {
     try {
       const quota = await inDO(id, async t => {
         const { syncControlState } = await import('../src/authority');
-        const { readControlState } = await import('../src/control-state');
+        const { readControlState } = await import('../src/control-replay');
         const state = (await readControlState(t))!;
         const referenced = [...state.control.referencedCasHashes];
         const held = t.db.all<{ hash: string; bytes: ArrayBuffer }>('SELECT hash, bytes FROM control_cas');

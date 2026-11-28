@@ -24,7 +24,8 @@ import {
 import { allows, currentPrincipal, hasAgentScope, participantIdentity, type Principal } from './access';
 import { authorityError, freshAuthorityAccess, isAnonymousPrincipal, isPageOrigin, withAuthorityMutation } from './authority';
 import { asBytes, blob } from './bytes';
-import { canPublish, principalHasRole, principalKeys, readControlState, servedRelease, type ControlState } from './control-state';
+import { canPublish, principalHasRole, principalKeys, servedRelease, type ControlState } from './control-state';
+import { readControlState } from './control-replay';
 import { fileKey } from './files';
 import { errorResponse, HttpError } from './http';
 import { immutableObject } from './immutable-cache';

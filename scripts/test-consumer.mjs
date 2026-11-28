@@ -172,7 +172,7 @@ const stored:boolean=inspection.stored;
 if (inspection.materialized) { const outcome:'accepted'|'rejected'=inspection.materialized.outcome; void outcome; }
 const view = await binding.backend.readView();
 const viewKind:'local'|'final'=view.revision.view;
-await view.query('items'); await view.readEvents(); await view.release();
+try { await view.query('items'); await view.readEvents(); } finally { await view.release(); }
 application.onStatus(status => { const canAuthor:boolean=status.canAuthor; const peers:number=status.connectedPeers; void canAuthor; void peers; });
 const finalView=await application.readView({view:'final'}); await finalView.release();
 void application.operations.get(operation.operationId); void stored;

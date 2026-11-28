@@ -30,9 +30,8 @@ import { selectedApplication } from './application';
 import { withAuthorityMutation } from './authority';
 import { storeSyncFacts, type SyncWriter } from './sync-store';
 import { asBytes } from './bytes';
-import {
-  listCheckpointRows, listControlCasRows, listControlOpRows, readControlState, readStoredGenesisBytes, rosterMembers,
-} from './control-state';
+import { listCheckpointRows, listControlCasRows, listControlOpRows, readStoredGenesisBytes, rosterMembers } from './control-state';
+import { readControlState } from './control-replay';
 import { listMailboxCasRows, listMailboxEnvelopeRows, listMailboxOpRows } from './mailbox';
 import { HttpError, isPlainObject, json, readJson } from './http';
 import {

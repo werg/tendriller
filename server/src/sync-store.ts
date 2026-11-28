@@ -22,7 +22,8 @@ import type { BlindSyncStore, HttpSyncFactItem, HttpSyncScope, MirrorCasNode } f
 import type { Principal } from './access';
 import { isAnonymousPrincipal, syncControlState, type CasRefusal } from './authority';
 import { asBytes, type CasNodeInput } from './bytes';
-import { principalHasRole, readControlState, type ControlState } from './control-state';
+import { principalHasRole, type ControlState } from './control-state';
+import { readControlState } from './control-replay';
 import { hostRevision } from './discovery';
 import { HttpError } from './http';
 import {
