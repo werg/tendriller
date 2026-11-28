@@ -4,7 +4,7 @@ import { performance } from 'node:perf_hooks';
 import { createFaults } from './faults.mjs';
 import { createBrowserNetworkControls } from './browser-controls.mjs';
 import { runNetworkScenario } from './scenarios.mjs';
-import { activityTimeline, counterDelta, assertDirectWork } from './evidence.mjs';
+import { activityTimeline, counterDelta, assertDirectWork, waitForHostQuiet, requestsInSegment } from './evidence.mjs';
 import { progressWriter } from './idle-progress.mjs';
 import { waitForDirectEvidence } from './wait-direct.mjs';
 
@@ -35,6 +35,7 @@ export async function qualifyFirstAppNetwork({ page, context, peer, expect, tran
   let initialRouteEvidence;
   let hostTraffic;
   let setupReadiness;
+  let settleQuiet;
   const routeWaits = [];
   const adapter = {
     faults, ...browser,
@@ -251,6 +252,13 @@ export async function qualifyFirstAppNetwork({ page, context, peer, expect, tran
       // prerequisites. Peer routes and finality are reported separately, never required here.
       setupReadiness = await peer.request('setup-ready', {}, 60_000);
       assert.equal(setupReadiness.after.ready, true);
+      // Converged includes tail work after the last sync (e.g. a snapshot upload a few hundred ms
+      // later). Wait for the host to go quiet; the requests waited out are kept as evidence.
+      settleQuiet = await waitForHostQuiet({ counters: transportCounters, signal });
+    },
+    // Name what a closed segment counted, from the final snapshot's activity ring (no extra read).
+    async requestsBetween(before, after, { startedAt } = {}) {
+      return requestsInSegment(before, after, hostTraffic?.requestActivity, startedAt).items;
     },
     async cleanup() {
       if (cleaned) return;
@@ -286,6 +294,7 @@ export async function qualifyFirstAppNetwork({ page, context, peer, expect, tran
     report.routeWaits = routeWaits;
     report.hostTraffic = hostTraffic;
     report.setupReadiness = setupReadiness;
+    report.settleQuiet = settleQuiet;
     assert.equal(report.success, true, 'Requested network profile is unsupported in this browser');
     return report;
   } catch (error) {
@@ -300,6 +309,7 @@ export async function qualifyFirstAppNetwork({ page, context, peer, expect, tran
     error.networkReport.routeWaits = routeWaits;
     error.networkReport.hostTraffic = hostTraffic;
     error.networkReport.setupReadiness = setupReadiness;
+    error.networkReport.settleQuiet = settleQuiet;
     throw error;
   } finally { await adapter.cleanup(); }
 }

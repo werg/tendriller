@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createFaults } from './faults.mjs';
-import { activityTimeline, assertDirectWork, assertIdle, counterDelta } from './evidence.mjs';
+import { activityTimeline, assertDirectWork, assertIdle, counterDelta, waitForHostQuiet, requestsInSegment } from './evidence.mjs';
 import { runNetworkScenario } from './scenarios.mjs';
 import { observeIdleDuration, progressWriter } from './idle-progress.mjs';
 import { releaseAnchor, selectedProductVersion, sha256 } from './anchor.mjs';
@@ -191,6 +191,46 @@ test('nonzero closed idle segment retains exact counts and elapsed time in failu
     assert.ok(error.networkReport.idle.observedMs >= 1000);
     return true;
   });
+});
+
+test('a nonzero idle segment names each counted request by fixed labels in the assertion and report', async () => {
+  const { adapter } = fakeApplication();
+  const snapshot = adapter.snapshot;
+  let calls = 0;
+  adapter.snapshot = async options => {
+    const value = await snapshot(options);
+    if (++calls === 5) value.hostRequests++;
+    return value;
+  };
+  adapter.requestsBetween = async (before, after) => [{ sequence: after.hostRequests, receivedAt: 1, method: 'POST', category: 'snapshot', surface: 'page' }];
+  await assert.rejects(runNetworkScenario(adapter, { profile: 'idle', idleMs: 1000 }), error => {
+    assert.match(error.message, /^Idle segment made host requests: #11 POST snapshot \(page\)/);
+    assert.deepEqual(error.networkReport.idle.requests.map(x => x.category), ['snapshot']);
+    return true;
+  });
+});
+
+test('segment receipts are the activity ring entries between the two counter reads', () => {
+  const activity = { items: [9, 10, 11, 12].map(sequence => ({ sequence, receivedAt: 1000 + sequence, method: 'POST', category: 'other' })) };
+  const value = requestsInSegment({ hostRequests: 10 }, { hostRequests: 13 }, activity, new Date(1005).toISOString());
+  assert.deepEqual(value.items.map(x => [x.sequence, x.idleOffsetMs]), [[11, 6], [12, 7]]);
+  assert.equal(value.unrecorded, 1);
+});
+
+test('settle waits out tail requests until the host is quiet, and reports them', async () => {
+  let clock = 0, requests = 5;
+  const tail = [];
+  const counters = async () => ({ instance: 'i', httpRequests: requests, requestActivity: { items: tail.slice() } });
+  const wait = async ms => { clock += ms; if (clock === 500) { requests++; tail.push({ sequence: 6, method: 'POST', category: 'snapshot' }); } };
+  const value = await waitForHostQuiet({ counters, quietMs: 2000, pollMs: 250, now: () => clock, wait });
+  assert.equal(value.quiet, true);
+  assert.equal(value.tailRequests, 1);
+  assert.deepEqual(value.requests.map(x => x.category), ['snapshot']);
+  assert.ok(clock >= 2500, 'quiet is measured from the last request');
+  clock = 0;
+  const busy = await waitForHostQuiet({ counters: async () => ({ instance: 'i', httpRequests: ++requests }), quietMs: 2000,
+    timeoutMs: 5000, now: () => clock, wait: async ms => { clock += ms; } });
+  assert.equal(busy.quiet, false, 'a persistent poller is bounded and left for the idle assertion');
 });
 
 test('release anchor rejects changed bytes and traversal without launching the application', async t => {

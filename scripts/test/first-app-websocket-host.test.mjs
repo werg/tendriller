@@ -208,6 +208,12 @@ test('host activity keeps bounded receipt metadata, fixed labels and no private 
     ['/s/private/publication-ready', 'publication-watch'],
     ['/api/agent/pages/private/sync/control', 'host-sync'],
     ['/api/agent/pages/private/peers/bootstrap', 'peer-bootstrap'],
+    ['/api/agent/pages/private/peers/snapshot', 'snapshot'],
+    ['/s/private/_tendril/peers/snapshot', 'snapshot'],
+    ['/s/private/_tendril/peers/publication', 'publication'],
+    ['/s/private/_tendril/icon-raster', 'icon-raster'],
+    ['/s/private/_tendril/push/subscribe', 'push'],
+    ['/s/private/_tendril/auth/logout', 'auth'],
     ['/api/agent/pages/private/application', 'application-control'],
     ['/api/agent/hubs', 'api-control'], ['/api/agent/pages', 'api-control'],
     ['/s/private/peers/pairing', 'peer-pairing'],
@@ -230,7 +236,12 @@ test('host activity keeps bounded receipt metadata, fixed labels and no private 
   assert.deepEqual(snapshot.items.slice(0, paths.length).map(x => x.category), paths.map(x => x[1]));
   assert.equal(snapshot.items.at(-1).method, 'OTHER');
   assert.ok(snapshot.items.every(x => x.receivedAt >= before && x.receivedAt <= Date.now()));
-  assert.ok(snapshot.items.every(x => JSON.stringify(Object.keys(x)) === JSON.stringify(['sequence', 'receivedAt', 'method', 'category'])));
+  assert.ok(snapshot.items.every(x => JSON.stringify(Object.keys(x)) === JSON.stringify(['sequence', 'receivedAt', 'method', 'category', 'surface'])));
+  const surfaceOf = path => snapshot.items[paths.findIndex(x => x[0] === path)].surface;
+  assert.equal(surfaceOf('/api/agent/pages/private/peers/snapshot'), 'agent-api');
+  assert.equal(surfaceOf('/s/private/_tendril/peers/snapshot'), 'page');
+  assert.equal(surfaceOf('/api/private'), 'api');
+  assert.equal(surfaceOf('/favicon.ico'), 'other');
   for (const secret of ['private', 'token', 'Authorization', 'Bearer', 'private-body', 'PRIVATE-METHOD', 'secret']) {
     assert.ok(!JSON.stringify(snapshot).includes(secret));
   }
