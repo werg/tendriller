@@ -74,7 +74,7 @@ function delay() {
   const base = benchConfig.latencyMs || 0, jitter = benchConfig.jitterMs || 0;
   return Math.max(0, Math.round(base + (jitter ? (random() * 2 - 1) * jitter : 0)));
 }
-function forwardSocket(response, route) {
+function forwardSocket(response, route, peer) {
   const opened = Date.now(); let recorded = false;
   // One-way latency of half the shaped RTT on each message, order preserved per direction.
   const upstream = response.webSocket;
@@ -97,7 +97,7 @@ function forwardSocket(response, route) {
       if (!recorded) {
         recorded = true;
         if (socketCloses.length === CLOSES_MAX) socketCloses.shift();
-        socketCloses.push({ t: Date.now(), route, by: from === upstream ? 'host' : 'client', code: event.code, reason: String(event.reason ?? '').slice(0, 120), lifeMs: Date.now() - opened });
+        socketCloses.push({ t: Date.now(), route, ...(peer ? { peer } : {}), by: from === upstream ? 'host' : 'client', code: event.code, reason: String(event.reason ?? '').slice(0, 120), lifeMs: Date.now() - opened });
       }
       const wait = Math.max(0, last - Date.now());
       setTimeout(() => {
@@ -152,6 +152,8 @@ export default {
     }
     const websocket = request.headers.get('Upgrade')?.toLowerCase() === 'websocket';
     const item = { seq: ++benchSeq, t: Date.now(), method: request.method, route: benchRoute(url), ws: websocket };
+    // Which participant (peer id prefix) a peer route belongs to, for attributing reconnect churn.
+    const peer = url.searchParams.get('peerId'); if (peer) item.peer = peer.slice(0, 12);
     // Action-multiplexed RPC routes (peers/enrollment, peers/discovery) aggregate per action.
     if (request.method === 'POST' && (url.pathname.endsWith('/peers/enrollment') || url.pathname.endsWith('/peers/discovery')) && /json/.test(request.headers.get('Content-Type') ?? '')) {
       try {
@@ -182,7 +184,7 @@ export default {
     const timing = response.headers.get('Server-Timing'); if (timing) item.serverTiming = timing.slice(0, 600);
     const length = response.headers.get('Content-Length'); if (length) item.bytes = Number(length);
     const cache = response.headers.get('Cache-Control'); if (cache) item.cacheControl = cache.slice(0, 80);
-    if (response.webSocket) return (TRACK_SOCKETS || (shaped && (benchConfig.latencyMs > 0 || benchConfig.jitterMs > 0))) ? forwardSocket(response, item.route) : response;
+    if (response.webSocket) return (TRACK_SOCKETS || (shaped && (benchConfig.latencyMs > 0 || benchConfig.jitterMs > 0))) ? forwardSocket(response, item.route, item.peer) : response;
     if (shaped && benchConfig.truncateRate > 0 && response.body && random() < benchConfig.truncateRate) {
       item.fault = 'truncated'; faultCounts.truncated++;
       return truncated(response);

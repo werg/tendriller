@@ -94,7 +94,10 @@ Traffic shaping happens in the shared front Worker (`scripts/harness/front-worke
 by `npm run bench`). It shapes HTTP requests and WebSocket messages between browsers or the
 agent program and the host. It does not touch direct peer-to-peer RTC traffic; packet-level
 faults remain the Docker lab's job. Its random draws are seeded, but which request draws which
-number depends on timing, so shaping is reproducible in kind and rate, not request by request.
+number depends on timing, so shaping is reproducible in kind and rate, not request by request. The front
+Worker also attributes peer routes to their participant (`peer`, a peer-id prefix) and records
+every WebSocket close (side, code, reason, lifetime) at `/__bench/sockets/closes`, which is how
+reconnect churn shows up (`hostControl(service).socketCloses()`).
 
 Navigation-type actions (reload, new tab, navigate) only pick online profiles: page
 code is not saved for offline use by default, so an offline navigation is expected to
