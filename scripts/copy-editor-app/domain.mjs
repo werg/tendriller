@@ -30,7 +30,7 @@ export default {
         before: input.before,
         after: input.after,
         author: tx.author,
-        proposalId: tx.opId,
+        opId: tx.opId,
         operationId: tx.operationId,
         authorTimestampMs: String(tx.authorTimestampMs),
       };
@@ -62,7 +62,7 @@ export default {
         note: typeof input.note === 'string' ? input.note : '',
         edits: input.edits,
         author: tx.author,
-        proposalId: tx.opId,
+        opId: tx.opId,
         operationId: tx.operationId,
         authorTimestampMs: String(tx.authorTimestampMs),
       };

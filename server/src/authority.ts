@@ -41,7 +41,7 @@ import { HttpError, json, readBody, readJson } from './http';
 import { sha256Hex } from './ids';
 import { etagMatches, immutableObject } from './immutable-cache';
 import { MailboxInputError } from './mailbox';
-import { pageUrl } from './urls';
+import { pageUrl, publicBase } from './urls';
 import type { Tendril } from './tendril';
 
 const CONFIG = 'application_configuration';
@@ -237,6 +237,7 @@ export async function applicationMetadata(t: Tendril, options: { readonly includ
     closedThroughMs: state ? closedThroughMs(state) : null,
     hostAttestationKey: hostAttestationKey(t.env),
     admissionAccounts: await admissionAccounts(t),
+    inviteBase: `${publicBase(t.env)}/invite/${t.tid}/`,
     ...(seededVersion ? { seededVersion } : {}),
     ...(options.includeControl && genesisRec !== null ? {
       control: {

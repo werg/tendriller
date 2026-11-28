@@ -487,7 +487,7 @@ read-only membership indexes from `$admission`, not another owned authority stor
 When genuinely exposed and authorized, public `exportFacts()` supplies the signed
 encrypted operation envelope. Public `verifyRecord('operation-envelope', ...)` and
 `writerAuthorizedAt` verify its signature, application/execution scope and historical
-writer grant. `proposalId` is the primary stable core identity. `proofHash` hashes
+writer grant. `opId` is the primary stable core identity. `proofHash` hashes
 only the exact signed encrypted **outer envelope**; it does not independently verify
 the encrypted canonical core, command name or decrypted operation ID. Those remain
 explicit local execution observations, joined through proposal-bound events/rows.
@@ -672,10 +672,10 @@ measurements (public identities and private paths must stay in the private evide
 | `preclaim-publication` | `unclaimed: true`, `signatureVerified: true`, `publicationId`, `operationId`, receipt, observation before claim, same signed head after claim. |
 | `authority` | Pinned signed descriptor and verified membership chain, account-attested device admission by a member, and actual history-admission schedule (default `open`). |
 | `connected` | `applicationId`, distinct `nativeDeviceId`/`browserDeviceId`, `transport`, and `nativeProcess` containing `pid`, `startedAt`, exact `resume` command and `storage` location. Include connection/session observations. |
-| `browser-to-agent`, `agent-to-browser` | `operationId`, stable `proposalId`, independent `facts: {stored, materialized, retained, finalized, excluded}`, coherent `query: {applicationId, revision, value}`, unique `marker`, `browserObserved: true`, `nativeObserved: true` and actual verified signed-envelope witness. Materialized outcomes may revise; neither retained nor finalized must be true merely to author/read. |
+| `browser-to-agent`, `agent-to-browser` | `operationId`, stable `opId`, independent `facts: {stored, materialized, retained, finalized, excluded}`, coherent `query: {applicationId, revision, value}`, unique `marker`, `browserObserved: true`, `nativeObserved: true` and actual verified signed-envelope witness. Materialized outcomes may revise; neither retained nor finalized must be true merely to author/read. |
 | `browser-reload` | Browser device identity before/after reload and persisted marker/read observations. |
 | `native-reopen` | `beforeDeviceId`, identical `afterDeviceId`, `localDurable: true`; stopped/restarted PID, exact store/resume command, actual reopened query. |
-| `lost-command-response` | `responseLost: true`, equal original/retry `operationId`, `proposalId` and outer-envelope `proofHash`, `proofScope: "signed-encrypted-envelope"`, `materializedCount: 1`, plus coherent round-trip facts. Retrying preserves the original author timestamp and does not resubmit. |
+| `lost-command-response` | `responseLost: true`, equal original/retry `operationId`, `opId` and outer-envelope `proofHash`, `proofScope: "signed-encrypted-envelope"`, `materializedCount: 1`, plus coherent round-trip facts. Retrying preserves the original author timestamp and does not resubmit. |
 | `lost-publication-response` | Original/retry `operationId`, equal `publicationHash`/`retryPublicationHash`, `receiptCount: 1`, equal `receiptId`/`retryReceiptId`; the exact signed publication and original versioned receipt. Publication counters do not order application operations. |
 | `unavailable-peer` | Actual browser-network outage or optional-native exit, a new browser-local stored/materialized proposal and unchanged intent after outage. Separate peer observations establish convergence. |
 | `missing-setup` | Separate fresh attempt identifier, omitted prerequisite, actual diagnosis and next action; do not break the baseline's authority. |

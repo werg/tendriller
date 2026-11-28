@@ -36,7 +36,7 @@ function fixture() {
     try { while (!signal.aborted) { if (!dirty) await new Promise(resolve => { wake = resolve; }); if (signal.aborted) break; dirty = false; const op = await session.operations.get(operationId); if (op) yield await op.inspect(); } }
     finally { stopStatus(); stopChange(); signal.removeEventListener('abort', changed); }
   };
-  return { session, change() { const change = { kind: 'materialized', revision: revision('revised'), revisedProposalIds: [] }; for (const listener of changes) listener(change); for (const stream of streams) stream.push(change); },
+  return { session, change() { const change = { kind: 'materialized', revision: revision('revised'), revisedOpIds: [] }; for (const listener of changes) listener(change); for (const stream of streams) stream.push(change); },
     status(value) { status = { ...status, ...value }; for (const fn of statuses) fn(status); }, get observers() { return statuses.size + changes.size + streams.size; }, get closedSessions() { return closedSessions; } };
 }
 test('live views coalesce late-operation invalidations and never paint an obsolete captured read', async () => {
@@ -58,7 +58,7 @@ test('schema/query failure retains the last successful domain snapshot and does 
 });
 test('operation facts revise materialization without conflating authenticated retention or finality', async () => {
   const f = fixture(), retries = [], retained = deferred();
-  let inspection = { applicationId: 'app', author: 'signer', proposalId: 'proposal', operationId: 'original', stored: true, pending: null, materialized: { outcome: 'accepted', revision: revision('first') }, retained: [], finalized: false, excluded: false };
+  let inspection = { applicationId: 'app', author: 'signer', opId: 'proposal', operationId: 'original', stored: true, pending: null, materialized: { outcome: 'accepted', revision: revision('first') }, retained: [], finalized: false, excluded: false };
   const operation = { inspect: async () => inspection, retained: () => retained.promise, finalized: async () => { throw Error('FINALITY_UNSUPPORTED'); } };
   f.session.operations.get = async () => operation; f.session.operations.retry = async id => { retries.push(id); return operation; };
   const view = createOperationView(f.session, { operationId: 'original' }); await tick(); assert.equal(view.snapshot.inspection.stored, true);
@@ -71,7 +71,7 @@ test('operation facts revise materialization without conflating authenticated re
   await view.retry(); assert.deepEqual(retries, ['original']); view.close(); await tick(); assert.equal(f.observers, 0); assert.equal(f.closedSessions, 0);
 });
 test('pure authenticated retention/finality notifications update an operation view without a new materialized revision or manual refresh', async () => {
-  const f=fixture();let state={applicationId:'app',operationId:'facts-only',proposalId:'p',stored:true,materialized:{outcome:'accepted',revision:revision('same')},retained:[],finalized:false,excluded:false};
+  const f=fixture();let state={applicationId:'app',operationId:'facts-only',opId:'p',stored:true,materialized:{outcome:'accepted',revision:revision('same')},retained:[],finalized:false,excluded:false};
   f.session.operations.get=async()=>({inspect:async()=>state});const painted=[];
   const view=createOperationView(f.session,{operationId:'facts-only',onChange:value=>painted.push(value)});await tick();
   state={...state,retained:[{signer:'actual-peer'}]};f.status({});await tick();assert.equal(view.snapshot.inspection.retained.length,1);

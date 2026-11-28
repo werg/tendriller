@@ -41,7 +41,9 @@ Workspace (one agent credential and signing key for many pages):
   page mode <slug> attested|strict      Auto-admit owner devices, or require approval
   page owner-grant <slug> admin|writer|reader   Rights owner-account devices get on admission (default admin)
   page invite <slug> --email ADDRESS | --open | --public [--max N] [--expires DAYS] [--role reader|writer|admin]
+                                        Prints the dedicated invite link (service /invite/<page>/<invite>#invite=…); an online member admits the invitee
   page revoke-invite <slug> <invite-id> Stop an invite (signed in page state; the host stops redemptions)
+  page signals <slug> [writers|readers|open]  Who may publish presence/live signals (default writers); no value prints it
   page group <slug> [--add GROUP --role reader|writer|admin] [--remove RULE_ID]  Manage org/team admission rules
   status                                Workspace, agent, grants and the agent program
   agent run                             The only long-running program: hub, one session per page, attach socket
@@ -308,8 +310,8 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
       const page = await workspace.registerPage(slug, granted);
       return { slug, id: page.id, name: page.name, source: page.source };
     }
-    if (['devices', 'approve', 'remove-device', 'mode', 'owner-grant', 'invite', 'revoke-invite', 'group'].includes(action)) return pageAdmission(workspace, action, slug, id, flags, signal);
-    throw invalid('Use page new|subdomain|grant|list|devices|approve|remove-device|mode|owner-grant|invite|revoke-invite|group; see --help');
+    if (['devices', 'approve', 'remove-device', 'mode', 'owner-grant', 'invite', 'revoke-invite', 'group', 'signals'].includes(action)) return pageAdmission(workspace, action, slug, id, flags, signal);
+    throw invalid('Use page new|subdomain|grant|list|devices|approve|remove-device|mode|owner-grant|invite|revoke-invite|group|signals; see --help');
   }
   if (command === 'agent') {
     if (args[0] === 'profile') {
@@ -438,7 +440,7 @@ async function pageAdmission(workspace, action, slug, value, flags, signal) {
   };
   if (action === 'devices') {
     const state = await call('admission.state');
-    return { page: slug, phase: state.phase, mode: state.mode, ownerGrant: state.ownerGrant, administrator: state.administrator, members: state.members, pending: state.pending, invites: state.invites };
+    return { page: slug, phase: state.phase, mode: state.mode, ownerGrant: state.ownerGrant, signalPolicy: state.signalPolicy, administrator: state.administrator, members: state.members, pending: state.pending, invites: state.invites };
   }
   if (action === 'approve' || action === 'remove-device') {
     if (!KEY_RE.test(value ?? '')) throw invalid(`page ${action} requires the device's 64-hex public key (see page devices)`);
@@ -447,6 +449,10 @@ async function pageAdmission(workspace, action, slug, value, flags, signal) {
   }
   if (action === 'mode') { if (!['attested', 'strict'].includes(value)) throw invalid('page mode takes attested or strict'); return call('admission.mode', value); }
   if (action === 'owner-grant') { if (!['admin', 'writer', 'reader'].includes(value)) throw invalid('page owner-grant takes admin, writer or reader'); return call('admission.ownerGrant', value); }
+  if (action === 'signals') {
+    if (value !== undefined && !['writers', 'readers', 'open'].includes(value)) throw invalid('page signals takes writers, readers or open');
+    return { page: slug, ...await call('admission.signalPolicy', value ?? null) };
+  }
   if (action === 'revoke-invite') { if (!/^[0-9a-f]{32}$/u.test(value ?? '')) throw invalid('page revoke-invite requires the invite id'); return call('admission.revokeInvite', value); }
   if (action === 'group') {
     const page = await workspace.page(slug);
@@ -474,8 +480,11 @@ async function pageAdmission(workspace, action, slug, value, flags, signal) {
   const binding = kinds[0] === 'email' ? { kind: 'email', email: flags.email } : kinds[0] === 'open' ? { kind: 'open' } : { kind: 'public', max: flags.max === undefined ? null : intFlag(flags.max, 'max') };
   const days = flags.expires === undefined ? 7 : intFlag(flags.expires, 'expires');
   const created = await call('admission.invite', { binding, ...(flags.role ? { role: flags.role } : {}), expiresInMs: days * 86_400_000 });
-  const page = await workspace.page(slug), link = new URL(page.page_url); link.hash = created.fragment;
-  return { inviteId: created.inviteId, role: created.role, binding: created.binding, expiresAt: String(created.expiresAt), link: link.href,
+  // The dedicated invite route on the service, never the owner page link: the invitee signs in
+  // there, the host checks the signed invite, and the page opens with the fragment carried on.
+  const page = await workspace.page(slug);
+  const link = created.link ?? `${new URL(`/invite/${page.id}/${created.inviteId}`, workspace.config.service).href}#${created.fragment}`;
+  return { inviteId: created.inviteId, role: created.role, binding: created.binding, expiresAt: String(created.expiresAt), link,
     note: 'The link fragment carries the invite secret; share it only with the invitee. Revoke with page revoke-invite.' };
 }
 

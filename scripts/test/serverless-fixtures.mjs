@@ -3,7 +3,7 @@
 // ApplicationOperation-like handle once the intent is durable, and facts are
 // observed independently through inspect()/materialized()/retained()/finalized().
 export const inspection = (applicationId, operationId, extra = {}) => ({
-  applicationId, author: 'ab'.repeat(32), authorTimestampMs: '1700000000000', proposalId: 'c'.repeat(64), operationId,
+  applicationId, author: 'ab'.repeat(32), authorTimestampMs: '1700000000000', opId: 'c'.repeat(64), operationId,
   stored: true, pending: null, materialized: null, retained: [], finalized: false, excluded: false, ...extra,
 });
 export const accepted = {outcome: 'accepted', rejectionCode: null, failingStatementIndex: null,

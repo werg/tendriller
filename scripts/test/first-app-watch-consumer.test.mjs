@@ -50,9 +50,9 @@ test('the consumer accepts the real watch stream across a materialization revisi
   let current = 'a'; const revised = Promise.withResolvers(), stop = new AbortController();
   const session = { signal: new AbortController().signal, status: { canAuthor: true },
     async *changes({ signal }) {
-      yield { kind: 'materialized', revision: revision('a'), revisedProposalIds: [] };
+      yield { kind: 'materialized', revision: revision('a'), revisedOpIds: [] };
       await Promise.race([revised.promise, new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }))]);
-      if (!signal.aborted) yield { kind: 'materialized', revision: revision('d'), revisedProposalIds: ['two'] };
+      if (!signal.aborted) yield { kind: 'materialized', revision: revision('d'), revisedOpIds: ['two'] };
       await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }));
     },
     async readView() {

@@ -16,6 +16,7 @@ import { advance, create, api, req, inDO, ownerHeaders, base64urlKey, testWrapKe
 import { requireHostAttestationIdentity } from '../src/host-attestation';
 import type { SignedHostAttestationV2 } from '../src/admissions';
 import { sha256Hex } from '../src/ids';
+import { inviteEmailDigest } from '../src/admissions';
 
 const hostKey = JSON.parse(env.HOST_ATTESTATION_KEY!).publicKey as string;
 const ENROLLMENT_REQUEST_DOMAIN = 'chronolog/enrollment-request/v2';
@@ -171,9 +172,10 @@ describe('host attestation key and published metadata', () => {
     expect(metadata.hostAttestationKey).toBe(hostKey);
     expect(metadata.genesis).toBeNull();
     const owner = await inDO((await body(await page.api('GET', ''))).id, t => t.db.get<string>('owner_account', ''));
-    expect(metadata.admissionAccounts).toEqual([owner, expect.stringMatching(/^email:owner-.*@example\.com$/)]);
+    expect(metadata.admissionAccounts).toEqual([owner, expect.stringMatching(/^email:h1:[0-9a-f]{64}$/)]);
+    expect(JSON.stringify(metadata.admissionAccounts)).not.toContain('@');
     const unclaimed = await create({ claim: false });
-    expect((await body(await api(unclaimed, 'GET', 'application'))).admissionAccounts).toEqual([`email:${await inDO(unclaimed.id, t => t.db.get<string>('intended_owner', ''))}`]);
+    expect((await body(await api(unclaimed, 'GET', 'application'))).admissionAccounts).toEqual([expect.stringMatching(/^email:h1:[0-9a-f]{64}$/)]);
   });
 
   it('fails closed with attestation_unconfigured without a valid secret', async () => {
@@ -203,7 +205,7 @@ describe('browser device enrollment', () => {
       label: 'Browser device',
       inviteId: null,
     });
-    expect(signed.payload.email).toMatch(/^owner-.*@example\.com$/);
+    expect(signed.payload.email).toMatch(/^h1:[0-9a-f]{64}$/u);
     expect(signed.payload.expiresAtMs - signed.payload.issuedAt).toBe(600_000);
     expect(signed.payload.nonce).toMatch(/^[0-9a-f]{64}$/);
     for (const forged of [
@@ -298,7 +300,7 @@ describe('v2 genesis initialization', () => {
     const handle = await create({ claim: false, agentKeys: { publicKey: base64urlKey(agent.identity.publicKey), wrapKey: agent.wrapKey } });
     const send: Send = (method, path, input) => api(handle, method, path, input);
     const accounts = (await body(await send('GET', 'application'))).admissionAccounts as string[];
-    expect(accounts).toEqual([expect.stringMatching(/^email:owner-/)]);
+    expect(accounts).toEqual([expect.stringMatching(/^email:h1:[0-9a-f]{64}$/)]);
     const stranger = await device();
     const badFixture = await buildGenesis(stranger, { accounts });
     expect(await failure(await send('POST', 'peers/enrollment', {
@@ -328,7 +330,7 @@ describe('agent attestation', () => {
     const enrolled = await body(await send('POST', 'peers/enrollment', { action: 'enroll-agent' }));
     const signed = dec<SignedHostAttestationV2>(enrolled.attestation);
     expect(await verifyHostAttestationV2(signed, hostKey, { logId: enrolled.selection.id, atMs: signed.payload.issuedAt })).toBe(true);
-    expect(signed.payload).toMatchObject({ subject: 'agent', accountId: owner, pageId: handle.id, email: expect.stringMatching(/^owner-/) });
+    expect(signed.payload).toMatchObject({ subject: 'agent', accountId: owner, pageId: handle.id, email: expect.stringMatching(/^h1:[0-9a-f]{64}$/) });
     const helperKeys = await device();
     const helper = await joinAccountAgent(handle, 'helper', '', { publicKey: base64urlKey(helperKeys.identity.publicKey), wrapKey: helperKeys.wrapKey });
     await grantAgent(handle, helper);
@@ -341,7 +343,7 @@ describe('agent attestation', () => {
   it('binds an unclaimed page agent to the intended owner placeholder and requires wrap keys at registration', async () => {
     const handle = await create({ claim: false });
     const { attestation } = await body(await api(handle, 'POST', 'peers/enrollment', { action: 'enroll-agent' }));
-    expect(dec<SignedHostAttestationV2>(attestation).payload).toMatchObject({ accountId: `pending:${handle.id}`, email: expect.stringMatching(/^owner-.*@example\.com$/) });
+    expect(dec<SignedHostAttestationV2>(attestation).payload).toMatchObject({ accountId: `pending:${handle.id}`, email: expect.stringMatching(/^h1:[0-9a-f]{64}$/) });
     const response = await req('/api/agents', {
       method: 'POST', anonymous: true, headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '198.18.40.1' },
       body: JSON.stringify({ owner: 'wrap-owner@example.com', handle: 'nowrap', publicKey: base64urlKey('ab'.repeat(32)) }),
@@ -375,6 +377,8 @@ describe('public-control sync, invites, and late-revocation host reconciliation'
       const secret = bytesToHex(crypto.getRandomValues(new Uint8Array(32)));
       const inviteId = bytesToHex(crypto.getRandomValues(new Uint8Array(16)));
       const secretDigest = await sha256Hex(hexToBytes(secret));
+      // An email binding is never plaintext on the log: HMAC(secret, address), as the session computes it.
+      if (binding.kind === 'email') binding = { kind: 'email', email: await inviteEmailDigest(secret, binding.email) };
       return {
         entry: { inviteId, role: 'writer', binding, expiresAt: Date.now() + 86_400_000, secretDigest, revoked: false, ...extra },
         redemption: { inviteId, secret },
@@ -382,6 +386,8 @@ describe('public-control sync, invites, and late-revocation host reconciliation'
     };
     const openInv = await makeInvite({ kind: 'open' });
     const emailInv = await makeInvite({ kind: 'email', email: 'invitee@example.com' });
+    const invitee = await page.participant();
+    const boundInv = await makeInvite({ kind: 'email', email: `${invitee.account.toUpperCase()}@Example.test` });
     const pubInv = await makeInvite({ kind: 'public', max: 2 });
     const revokedInv = await makeInvite({ kind: 'open' }, { revoked: true });
     const expiredInv = await makeInvite({ kind: 'open' }, { expiresAt: Date.now() - 1000 });
@@ -395,7 +401,7 @@ describe('public-control sync, invites, and late-revocation host reconciliation'
           hostKey,
           accounts: meta.admissionAccounts,
           grant: { reader: true, writer: true, administrator: true },
-          invites: [openInv.entry, emailInv.entry, pubInv.entry, revokedInv.entry, expiredInv.entry],
+          invites: [openInv.entry, emailInv.entry, boundInv.entry, pubInv.entry, revokedInv.entry, expiredInv.entry],
         },
       },
     }]);
@@ -410,11 +416,49 @@ describe('public-control sync, invites, and late-revocation host reconciliation'
 
     expect(await failure(await enrollRaw(guest.api, fixture.logId, await device(), { ...emailInv.redemption, secret: 'ff'.repeat(32) }))).toEqual({ status: 403, code: 'invite_secret_invalid' });
     expect(await failure(await enrollRaw(guest.api, fixture.logId, await device(), emailInv.redemption))).toEqual({ status: 403, code: 'invite_email_mismatch' });
+    const boundAtt = await enroll(invitee.api, fixture.logId, await device(), boundInv.redemption);
+    expect(boundAtt.payload.email).toBe(boundInv.entry.binding.email);
+    // Neither attestations nor the public control state carry a plaintext address.
+    expect(guestAtt.payload.email).toMatch(/^h1:[0-9a-f]{64}$/u);
+    const control = JSON.stringify(await body(await page.ownerApi('GET', 'application')));
+    expect(control).not.toContain('@example');
+    expect(JSON.stringify(meta.admissionAccounts)).not.toContain('@');
     expect(await failure(await enrollRaw(guest.api, fixture.logId, await device(), { inviteId: 'ab'.repeat(16), secret: 'ab'.repeat(32) }))).toEqual({ status: 404, code: 'invite_unknown' });
     for (let i = 0; i < 2; i++) await enroll((await page.participant()).api, fixture.logId, await device(), pubInv.redemption);
     expect(await failure(await enrollRaw((await page.participant()).api, fixture.logId, await device(), pubInv.redemption))).toEqual({ status: 409, code: 'invite_exhausted' });
     expect(await failure(await enrollRaw((await page.participant()).api, fixture.logId, await device(), expiredInv.redemption))).toEqual({ status: 410, code: 'invite_expired' });
     expect(await failure(await enrollRaw((await page.participant()).api, fixture.logId, await device(), revokedInv.redemption))).toEqual({ status: 410, code: 'invite_revoked' });
+  });
+
+  it('the invite route checks the signed invite, records one use atomically and opens the page gate for that account', async () => {
+    const page = await createTestPage();
+    const { root, fixture } = await ownerRooted(page);
+    const secret = bytesToHex(crypto.getRandomValues(new Uint8Array(32)));
+    const inviteId = bytesToHex(crypto.getRandomValues(new Uint8Array(16)));
+    const meta = await body(await page.ownerApi('GET', 'application'));
+    const pageId = (await body(await page.api('GET', ''))).id as string;
+    expect(meta.inviteBase).toMatch(new RegExp(`/invite/${pageId}/$`, 'u'));
+    const invOp = await signControlOp(fixture.logIdBytes, root.identity, [{
+      topic: '$admission',
+      input: { action: 'createInvite', invite: { inviteId, role: 'writer', binding: { kind: 'open' }, expiresAt: Date.now() + 86_400_000, secretDigest: await sha256Hex(hexToBytes(secret)) } },
+    }]);
+    await syncOps(page.ownerSync, [invOp]);
+    const accounts = [crypto.randomUUID(), crypto.randomUUID()];
+    for (const account of accounts) await env.ACCOUNTS.prepare('INSERT INTO accounts(id,created_at,email) VALUES(?,?,?)').bind(account, Date.now(), `${account}@example.test`).run();
+    const redeem = (account: string, value = secret) => inDO(pageId, async t => {
+      const res = await t.fetch(new Request('https://tendril.internal/claim/invite', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ account_id: account, invite_id: inviteId, secret: value }) }));
+      return { status: res.status, body: await res.json() as any };
+    });
+    expect((await redeem(accounts[0], 'ff'.repeat(32))).body.error.code).toBe('invite_secret_invalid');
+    const first = await redeem(accounts[0]);
+    expect(first.status).toBe(200);
+    expect(first.body.role).toBe('guest');
+    expect((await redeem(accounts[0])).status).toBe(200); // the same account again (another device) is not a further use
+    expect((await redeem(accounts[1])).body.error.code).toBe('invite_redeemed');
+    const gate = await inDO(pageId, t => t.db.one<{ n: number }>(`SELECT COUNT(*) AS n FROM guest_accounts g JOIN links l ON l.id = g.link_id
+      WHERE g.account_id = ? AND g.approved = 1 AND l.key = ?`, accounts[0], first.body.key)?.n ?? 0);
+    expect(gate).toBe(1);
   });
 
   it('publishes signed $publications releases and rolls back a provisional release on late earlier revocation', async () => {

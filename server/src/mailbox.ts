@@ -86,7 +86,7 @@ function usage(t: Tendril, table: Table, uploader?: string): { n: number; bytes:
  * Make room for one `size`-byte row: first within the uploader's share, then
  * within the total. Returns false only when a single row cannot fit at all.
  */
-function makeRoom(t: Tendril, table: Table, writer: MailboxWriter, size: number, maxItems: number, maxBytes: number): boolean {
+function makeRoom(t: Tendril, table: Table, writer: MailboxWriter, size: number, maxItems: number, maxBytes: number, defaultGroupOnly = true): boolean {
   if (size > maxBytes) return false;
   const evict = (where: string, args: unknown[], fits: () => boolean, order = 'seq ASC') => {
     while (!fits()) {
@@ -102,11 +102,14 @@ function makeRoom(t: Tendril, table: Table, writer: MailboxWriter, size: number,
       return own.n + 1 <= share.items && own.bytes + size <= share.bytes;
     });
   }
-  const snapshotEpoch = table === 'mailbox_envelopes' ? t.db.get<{ epoch: number } | null>('latest_snapshot', null)?.epoch ?? -1 : -1;
+  // The materialized snapshot covers the default key group only, and every key group counts
+  // its epochs independently. Envelopes older than the snapshot epoch are evicted first only
+  // while the log has no other key group, whose epoch numbers would be meaningless here.
+  const snapshotEpoch = table === 'mailbox_envelopes' && defaultGroupOnly ? t.db.get<{ epoch: number } | null>('latest_snapshot', null)?.epoch ?? -1 : -1;
   evict('', [], () => {
     const all = usage(t, table);
     return all.n + 1 <= maxItems && all.bytes + size <= maxBytes;
-  }, table === 'mailbox_envelopes' ? `(epoch < ${Math.trunc(snapshotEpoch)}) DESC, seq ASC` : 'seq ASC');
+  }, snapshotEpoch >= 0 ? `(epoch < ${Math.trunc(snapshotEpoch)}) DESC, seq ASC` : 'seq ASC');
   return true;
 }
 
@@ -130,6 +133,8 @@ export function storeMailboxEnvelopes(t: Tendril, state: ControlState, raws: rea
   const added: string[] = [], known: string[] = [], refused: MailboxRefusal[] = [];
   if (!state.genesis.privateLog) return { added, known, rejected: raws.length, refused: raws.map(raw => ({ id: bytesToHex(encryptedEnvelopeDigest(raw)), reason: 'policy' as const })) };
   const now = t.now();
+  const groups = (state.control.topics.$keys as { groups?: Record<string, unknown> } | null)?.groups ?? {};
+  const defaultGroupOnly = Object.keys(groups).every(name => name === 'default');
   for (const raw of raws) {
     let env;
     try { env = decodeEncryptedEnvelope(raw); } catch { throw new MailboxInputError('mailbox_envelope_invalid'); }
@@ -147,7 +152,7 @@ export function storeMailboxEnvelopes(t: Tendril, state: ControlState, raws: rea
         !verifyEd25519Sync(hexToBytes(verifyKey), envelopeMailboxSigningBytes(env), env.mailboxTag)) { refuse('signature'); continue; }
     }
     if (author !== ANONYMOUS_HEX && !canWrite(state, author)) { refuse('auth'); continue; }
-    if (!makeRoom(t, 'mailbox_envelopes', writer, raw.byteLength, MAILBOX_LIMITS.items, MAILBOX_LIMITS.totalBytes)) { refuse('quota'); continue; }
+    if (!makeRoom(t, 'mailbox_envelopes', writer, raw.byteLength, MAILBOX_LIMITS.items, MAILBOX_LIMITS.totalBytes, defaultGroupOnly)) { refuse('quota'); continue; }
     t.db.run('INSERT INTO mailbox_envelopes(seq, digest, op_id, epoch, author, uploader, raw, stored_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?)',
       nextSeq(t), digest, bytesToHex(env.opId), env.epoch, author, writer.uploader, blob(raw), now);
     added.push(digest);

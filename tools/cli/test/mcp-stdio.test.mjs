@@ -5,7 +5,7 @@ import { handleStdioMcpMessage, serveStdioMcp } from '../lib/mcp-stdio.mjs';
 
 const call = (name, args) => ({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: { page: 'notes', ...args } } });
 const pagesOf = owned => ({ list: async () => [{ slug: 'notes', id: 'aaaaaaaaaaaa' }], open: async page => { assert.equal(page, 'notes'); return owned; } });
-const stored = operationId => ({ proposalId:'a'.repeat(64),operationId,stored:true,pending:'materializer',materialized:null,retained:[],finalized:false,excluded:false });
+const stored = operationId => ({ opId:'a'.repeat(64),operationId,stored:true,pending:'materializer',materialized:null,retained:[],finalized:false,excluded:false });
 const mcp = (owned, message) => handleStdioMcpMessage(pagesOf(owned), message);
 test('invalid complete batches submit no commands, including malformed later entries', async () => {
   let calls = 0;
@@ -40,7 +40,7 @@ test('a lost command admission response remains inspectable under its original l
 });
 test('default command success acknowledges storage without network, materializer or finality waits',async()=>{
   const state=stored('original');let waits=0;
-  const response=await mcp({session:{command:async()=>({id:state.proposalId,operationId:'original',inspect:()=>state,
+  const response=await mcp({session:{command:async()=>({id:state.opId,operationId:'original',inspect:()=>state,
     materialized:async()=>{waits++;throw Error('offline');},retained:async()=>{waits++;throw Error('offline');},finalized:async()=>{waits++;throw Error('unsupported');}})}},
     call('command_submit',{command:'add',input:{},operationId:'original'}));
   assert.equal(response.result.structuredContent.stored,true);assert.equal(response.result.structuredContent.materialized,null);assert.equal(waits,0);

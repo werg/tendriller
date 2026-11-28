@@ -136,7 +136,7 @@ test('finalized waits are explicitly unsupported under an open admission schedul
 test('inspection reports independent facts as plain data and never serializes handles, sessions or signatures',async()=>{
   const secret=Symbol('private');
   const handle=handleFor(id,'original',{
-    inspect:()=>inspection(id,'original',{materialized:accepted,retained:[{payload:{peer:'p1',storageId:'s1',proposalId:'c'.repeat(64)},signer:'p1',signature:'SIGNATURE-BYTES'}],finalized:false,excluded:false}),
+    inspect:()=>inspection(id,'original',{materialized:accepted,retained:[{payload:{peer:'p1',storageId:'s1',items:['c'.repeat(64)]},signer:'p1',signature:'SIGNATURE-BYTES'}],finalized:false,excluded:false}),
     owner:{secret:'PRIVATE-OWNER'},privateKey:'PRIVATE-KEY',[secret]:true,
   });
   handle.session={handle};

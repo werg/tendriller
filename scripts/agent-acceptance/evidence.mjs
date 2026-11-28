@@ -58,7 +58,7 @@ export class Evidence {
       !(value.evidence.unclaimed === true && value.evidence.signatureVerified === true && value.evidence.publicationId && value.evidence.operationId)) throw Error('Preclaim needs verified signed publication, operation and unclaimed observation');
     const e = value.evidence;
     if (value.check === 'lost-command-response' && value.status === 'passed' &&
-      !(e.operationId && e.operationId === e.retryOperationId && /^[a-f0-9]{64}$/.test(e.proposalId ?? '') && e.proposalId === e.retryProposalId &&
+      !(e.operationId && e.operationId === e.retryOperationId && /^[a-f0-9]{64}$/.test(e.opId ?? '') && e.opId === e.retryOpId &&
         /^[a-f0-9]{64}$/.test(e.proofHash ?? '') && e.proofHash === e.retryProofHash && e.proofScope === 'signed-encrypted-envelope' &&
         e.responseLost === true && e.materializedCount === 1)) throw Error('Lost command response needs the original proposal and exact saved signed envelope, not a new timestamp/submission');
     if (value.check === 'lost-publication-response' && value.status === 'passed' &&
@@ -68,15 +68,15 @@ export class Evidence {
     if (['browser-reload', 'native-reopen'].includes(value.check) && value.status === 'passed' &&
       !(e.beforeDeviceId && e.beforeDeviceId === e.afterDeviceId && e.localDurable === true)) throw Error('Reopen must retain the same device and locally stored data; local durability is not peer retention');
     if (['browser-to-agent', 'agent-to-browser', 'lost-command-response'].includes(value.check) && value.status === 'passed' &&
-      !(e.operationId && /^[a-f0-9]{64}$/.test(e.proposalId ?? '') && e.facts?.stored === true && e.facts.excluded === false &&
-        e.facts.materialized?.outcome === 'accepted' && (e.facts.materialized.opId ?? e.facts.materialized.proposalId) === e.proposalId &&
+      !(e.operationId && /^[a-f0-9]{64}$/.test(e.opId ?? '') && e.facts?.stored === true && e.facts.excluded === false &&
+        e.facts.materialized?.outcome === 'accepted' && e.facts.materialized.opId === e.opId &&
         Array.isArray(e.facts.retained) && typeof e.facts.finalized === 'boolean' &&
         e.query?.applicationId && e.query.revision?.digest && Array.isArray(e.query.value) &&
         JSON.stringify(e.query.revision) === JSON.stringify(e.facts.materialized.revision) &&
         e.marker && e.browserObserved === true && e.nativeObserved === true && e.native?.operation?.signatureVerified === true))
       throw Error('Round trip needs stored/materialized facts, coherent query, signed-envelope evidence and independent participant observations; retention and finality remain separate');
     if (value.check === 'unavailable-peer' && value.status === 'passed' &&
-      !(e.localDurable === true && e.proposalId && e.materialized?.outcome === 'accepted' &&
+      !(e.localDurable === true && e.opId && e.materialized?.outcome === 'accepted' &&
         (e.browserNetworkOffline === true || e.optionalNativeAbsent === true))) throw Error('Unavailable peer needs an actual outage and a new locally stored/materialized browser operation');
     if (value.check === 'connected' && value.status === 'passed' &&
       !(e.applicationId && e.nativeDeviceId && e.browserDeviceId && e.nativeDeviceId !== e.browserDeviceId &&

@@ -297,3 +297,58 @@ export async function redeemPageCode(env: Env, id: string, key: string, code: st
   const target = resolvedPageBase(env, id, key, customHost, bare);
   return redirect(target, pageSessionCookieHeader(token, env));
 }
+
+const INVITE_PATH_RE = /^\/invite\/([a-z2-7]{12})\/([0-9a-f]{32})$/;
+const INVITE_FRAGMENT_RE = /^invite=([0-9a-f]{32})\.([0-9a-f]{64})$/;
+
+/**
+ * On-log invites: `GET /invite/<page>/<invite>#invite=<id>.<secret>` is the only link an
+ * administrator shares. The secret stays in the fragment; this page keeps it across sign-in
+ * (sessionStorage), then presents it to `POST /api/invites/redeem`. The page object checks
+ * the signed invite (binding, single use, caps) atomically and admits this account to its
+ * page gate; the returned page sign-in URL carries the fragment on to the app, whose device
+ * enrollment presents it again for the host-signed redemption attestation that online
+ * members admit.
+ */
+export async function routeInvite(req: Request, env: Env, url: URL): Promise<Response> {
+  if (!env.ACCOUNTS) return errorResponse(503, "unavailable", "Accounts database is not configured");
+  if (url.pathname === "/api/invites/redeem") {
+    if (req.method !== "POST") return errorResponse(405, "method_not_allowed", "Use POST");
+    if (req.headers.get("Origin") !== url.origin) return errorResponse(403, "bad_origin", "Request must originate from this service");
+    const session = await serviceSession(req, env);
+    if (!session) return errorResponse(401, "unauthorized", "Sign in first");
+    const body = await req.json().catch(() => null) as { tendril?: unknown; fragment?: unknown } | null;
+    const id = typeof body?.tendril === "string" ? body.tendril : "";
+    const match = typeof body?.fragment === "string" ? INVITE_FRAGMENT_RE.exec(body.fragment) : null;
+    if (!TENDRIL_ID_RE.test(id) || !match) return errorResponse(400, "invite_link_invalid", "This invite link is incomplete; ask for a new one.");
+    const res = await stub(env, id).fetch(new Request("https://tendril.internal/claim/invite", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ account_id: session.accountId, invite_id: match[1], secret: match[2] }),
+    }));
+    if (!res.ok) return res;
+    const { key, role } = await res.json() as { key: string; role: "owner" | "guest" };
+    const code = randomToken();
+    await env.ACCOUNTS.prepare("INSERT INTO page_codes (hash, tendril_id, account_id, role, key_hash, expires_at) VALUES (?, ?, ?, ?, ?, ?)")
+      .bind(await sha256Hex(code), id, session.accountId, role, await sha256Hex(key), Date.now() + 60_000).run();
+    return new Response(JSON.stringify({ url: `${resolvedPageBase(env, id, key)}_tendril/auth/session?code=${encodeURIComponent(code)}` }),
+      { headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
+  }
+  const path = INVITE_PATH_RE.exec(url.pathname);
+  if (!path) return errorResponse(404, "not_found", "Not found");
+  if (req.method !== "GET") return errorResponse(405, "method_not_allowed", "Use GET");
+  const [, id, inviteId] = path;
+  const session = await serviceSession(req, env);
+  const controls = session ? "" : renderAuthControls(env, url.pathname, { compact: true });
+  const body = `<section class="card"><span class="eyebrow">Invitation</span><h1>Join a shared page</h1>
+<p class="lead" id="invite-status" role="status">${session ? "Checking your invitation…" : "Sign in to accept this invitation. Use the account the invitation was sent to."}</p>${controls}
+<span hidden id="invite-context" data-tendril="${id}" data-invite="${inviteId}" data-signed-in="${session ? "1" : "0"}"></span></section>`;
+  const script = `(()=>{const c=document.getElementById('invite-context').dataset,s=document.getElementById('invite-status'),k='tendril-invite:'+c.invite;
+let f=location.hash.slice(1);const ok=v=>/^invite=[0-9a-f]{32}\\.[0-9a-f]{64}$/.test(v||'')&&v.slice(7,39)===c.invite;
+if(ok(f)){try{sessionStorage.setItem(k,f)}catch{}history.replaceState(null,'',location.pathname)}else{try{f=sessionStorage.getItem(k)||''}catch{f=''}}
+if(!ok(f)){s.textContent='This invitation link is incomplete. Ask the person who invited you for a new link.';return}
+if(c.signedIn!=='1')return;
+fetch('/api/invites/redeem',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({tendril:c.tendril,fragment:f})})
+.then(r=>r.json().catch(()=>null).then(d=>{if(!r.ok||!d||!d.url){s.textContent=(d&&d.error&&d.error.message)||'This invitation cannot be used.';return}
+try{sessionStorage.removeItem(k)}catch{}location.replace(d.url+'#'+f)})).catch(()=>{s.textContent='Could not reach the service. Reload to try again.'})})();`;
+  return html(body, 200, script, env);
+}

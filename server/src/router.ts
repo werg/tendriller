@@ -19,7 +19,7 @@ import { budgetWebhook } from "./budget";
 import { polarWebhookRoute, pricingPage, routeBillingDashboard, selfHostPage } from "./billing/routes";
 import { resolveCustomDomainRequest, routeCustomDomains } from "./custom-domains";
 import { resolveSubdomainRequest } from "./subdomains";
-import { redeemPageCode, routePageAuth } from "./accounts/page";
+import { redeemPageCode, routeInvite, routePageAuth } from "./accounts/page";
 import { CORS_HEADERS, errorResponse, json, readJson, toErrorResponse, withCors } from "./http";
 import { escapeHtml, landingPage } from "./inject";
 import { etagMatches } from "./immutable-cache";
@@ -273,6 +273,7 @@ async function routeInner(
   }
 
   if (path === "/api/webhooks/polar") return polarWebhookRoute(req, env);
+  if (path === "/api/invites/redeem" || path.startsWith("/invite/")) return routeInvite(req, env, url);
   if (path.startsWith("/api/")) {
     if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS_HEADERS });
     return withCors(await api(req, env, url));

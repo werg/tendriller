@@ -88,6 +88,7 @@ tendril page mode notes attested|strict
 tendril page owner-grant notes admin|writer|reader   # rights your own signed-in devices get
 tendril page invite notes --email friend@example.com | --open | --public [--max N] [--expires DAYS] [--role reader|writer|admin]
 tendril page revoke-invite notes INVITE_ID
+tendril page signals notes [writers|readers|open]   # who may publish presence/live signals
 tendril page group notes [--add github-team:acme/eng --role writer] [--remove RULE_ID]
 tendril connection providers [--server https://YOUR_HOST]
 tendril connection connect github --tier agent-held|host-brokered [--custody personal|page] [--scopes s1,s2] [--page notes]
@@ -128,10 +129,18 @@ strict` holds every new device for an administrator's approval; `mode attested`
 lets any online member admit the owner account's devices automatically. `invite`
 signs an invite into membership (`--email` binds one verified address, `--open`
 one account, `--public` up to `--max` accounts; default 7 days, role `writer`, or
-`reader` for public links) and prints the link: the page URL with
-`#invite=<id>.<secret>`. The fragment is the only copy of the secret; share it
-only with the invitee. `revoke-invite` signs it revoked. All but `devices` need an
-administrator: the creator agent is one; owner devices are not unless promoted.
+`reader` for public links) and prints the link:
+`https://<service>/invite/<page-id>/<invite-id>#invite=<id>.<secret>`, never the
+owner page URL. The invitee signs in there; the host checks the binding and single
+use, opens the page for that account, and an online member (a writer is enough)
+admits the device; in strict mode it waits for an administrator. The fragment is
+the only copy of the secret; share it only with the invitee. On the log an email
+binding is only an HMAC under that secret. `revoke-invite` signs it revoked.
+`signals` sets who may publish presence and live frames: `writers` (the default),
+`readers` or `open`; clients accept `agent/*` streams only from agents. All but
+`devices` and `signals` without a value need an administrator: the creator agent is
+one; owner devices are not unless promoted. See
+[security scenarios](../SECURITY_SCENARIOS.md).
 
 ## Agent-first publication
 

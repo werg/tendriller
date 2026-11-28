@@ -261,7 +261,7 @@ test('local Stdio MCP batch acknowledges locally stored operations without confl
 });
 test('ServerlessHostAdapter acknowledges stored operations with independent facts and reads them back', async () => {
   const ops = new Map(), id = '33'.repeat(32);
-  const inspection = (operationId, input) => ({ applicationId: id, author: 'author', proposalId: 'p'.repeat(64), operationId, stored: true, pending: 'materializer', materialized: null, retained: [], finalized: false, excluded: false, input });
+  const inspection = (operationId, input) => ({ applicationId: id, author: 'author', opId: 'p'.repeat(64), operationId, stored: true, pending: 'materializer', materialized: null, retained: [], finalized: false, excluded: false, input });
   const fakeSession = {
     applicationId: id, identity: { publicKey: '44'.repeat(32) }, status: { canAuthor: true },
     async query() { return { applicationId: id, revision: { digest: 'a'.repeat(64) }, value: { count: ops.size } }; },

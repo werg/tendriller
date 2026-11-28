@@ -9,8 +9,23 @@ import type { PeersClient } from '../contract/peers.mjs';
 
 export type BytesStore = ApplicationDevice['store'];
 export interface DeviceWrapKey { readonly publicKey: string; readonly privateKey: CryptoKey }
-export interface OwnerGrant { readonly reader: boolean; readonly writer: boolean; readonly administrator: boolean }
-export declare const DEFAULT_OWNER_GRANT: OwnerGrant;
+export interface OwnerGrant { readonly reader: boolean; readonly writer: boolean; readonly administrator: boolean; readonly publisher?: boolean }
+export declare const DEFAULT_OWNER_GRANT: Required<OwnerGrant>;
+/** The on-log `agentGrant` a genesis pins: attested owner agents are admitted as publishing writers. */
+export declare const DEFAULT_AGENT_GRANT: { readonly publisher: boolean };
+
+/** Managed signal presets: `writers` (default), `readers` or `open`. */
+export type SignalPolicyPreset = 'writers' | 'readers' | 'open';
+export declare const SIGNAL_POLICIES: readonly SignalPolicyPreset[];
+export interface SignalRule { readonly topicPattern: string; readonly allowedAuthors: readonly string[]; readonly maxTtlMs: number; readonly allowRelay: boolean }
+/** Rules for a preset over a roster's reader/writer key lists (keys or `'*'`); the first rule is an inert preset marker. */
+export declare function signalRules(preset: SignalPolicyPreset, roster?: { readonly readers?: readonly string[]; readonly writers?: readonly string[] }): SignalRule[];
+/** The managed preset a `$admission.signals` value names, or null for a custom or absent rule list. */
+export declare function signalPolicyPreset(signals: unknown): SignalPolicyPreset | null;
+/** Whether a signal on an `agent/*` topic comes from an agent member (other topics: true). */
+export declare function isAgentSignalAuthor(roster: { readonly members?: readonly { publicKey: string; subject?: string; writer?: boolean; administrator?: boolean }[] } | null | undefined, topic: string, authorId: string): boolean;
+/** On-log email invite binding: `i1:` + HMAC-SHA256(invite secret, normalized email). */
+export declare function inviteEmailDigest(secret: Uint8Array, email: string): Promise<string>;
 
 export interface CreatedPageGenesis {
   readonly logId: string;
@@ -33,6 +48,8 @@ type PageGenesisOptions = Pick<CreateLogGenesisOptions,
   readonly subject?: 'device' | 'agent';
   readonly ownerGrant?: OwnerGrant | 'reader' | 'writer' | 'admin';
   readonly authority?: PageAuthorityConfig;
+  /** Who may publish presence/live signals (default `writers`); ignored for multisig and custom `$admission`. */
+  readonly signalPolicy?: SignalPolicyPreset;
 };
 
 export declare function createPageGenesis(options: PageGenesisOptions & {
@@ -75,7 +92,6 @@ export interface AdmissionPending {
   readonly subject: 'device' | 'agent';
   readonly label: string;
   readonly accountId: string;
-  readonly email: string | null;
   readonly inviteId: string | null;
   readonly issuedAt: number;
   readonly expiresAt: number;
@@ -103,6 +119,8 @@ export interface AdmissionState {
   readonly mode: 'attested' | 'strict';
   readonly accounts: readonly string[];
   readonly ownerGrant: OwnerGrant;
+  /** Managed signal preset on the log, or null when the page uses custom signal rules. */
+  readonly signalPolicy: SignalPolicyPreset | null;
   readonly epoch: number;
   readonly administrator: boolean;
   readonly canAdmit: boolean;

@@ -3,7 +3,7 @@ export const ASSISTANT_GUIDES = Object.freeze({
   start: '/docs/MCP_AGENT_GUIDE.md', build: '/docs/BUILD_AN_APP.md',
   capabilities: '/docs/CAPABILITIES.md', sensors: '/docs/SENSORS.md', connect: '/docs/CLOUDFLARE_ASSISTANT.md',
   deployment: '/docs/DEPLOYMENT_GUIDE.md', delivery: '/docs/AGENT_DELIVERY.md', conversation: '/docs/CONVERSATION_DELIVERY.md',
-  oauth: '/docs/OAUTH_CONNECTIONS.md', pricing: '/docs/PRICING.md', self_hosting: '/docs/SELF_HOSTING.md', changelog: '/docs/CHANGELOG.md', troubleshooting: '/docs/TROUBLESHOOTING.md',
+  oauth: '/docs/OAUTH_CONNECTIONS.md', pricing: '/docs/PRICING.md', self_hosting: '/docs/SELF_HOSTING.md', changelog: '/docs/CHANGELOG.md', troubleshooting: '/docs/TROUBLESHOOTING.md', security: '/docs/SECURITY_SCENARIOS.md',
 });
 
 // Build substitutes the exact checkout into both packed SDK and host.

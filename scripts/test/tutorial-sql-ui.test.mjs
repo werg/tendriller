@@ -8,10 +8,10 @@ import { buildPage } from '../../docs/tutorial/templates/inventory/build.mjs';
 import { registerLifecycleFlush } from '../../docs/tutorial/shared/helpers/diagnostics-panel.mjs';
 
 const snapshot = () => ({ revision: { digest: 'reviewed', view: 'local', stateRoot: 'engine', historyDigest: 'none' }, value: { stock: [{ id: 'source', units: 10 }, { id: 'destination', units: 0 }] } });
-const reference = { applicationId: 'app', author: 'device', operationId: 'op', proposalId: 'proposal' };
+const reference = { applicationId: 'app', author: 'device', operationId: 'op', opId: 'proposal' };
 function retained() { return { ...transferIntent(snapshot(), { from: 'source', to: 'destination', units: 2 }, 'op'), reference }; }
 function session(stored = false) {
-  const calls = [], inspection = { stored, operationId: 'op', proposalId: 'proposal', materialized: null, retained: [], finalized: false, excluded: false }, operation = { inspect: async () => inspection };
+  const calls = [], inspection = { stored, operationId: 'op', opId: 'proposal', materialized: null, retained: [], finalized: false, excluded: false }, operation = { inspect: async () => inspection };
   return { applicationId: 'app', identity: { publicKey: 'device' }, calls, operations: { get: async id => { calls.push(['get', id]); return stored ? operation : null; }, retry: async id => { calls.push(['retry', id]); return operation; } }, command: async (...args) => { calls.push(['command', ...args]); return operation; } };
 }
 

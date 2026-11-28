@@ -1,7 +1,8 @@
 import { isDiscoverySocket, closeDiscoverySocket, openDiscoveryHubStream, closeDiscoveryHubStream, type DiscoveryState } from './discovery';
 import { isSetupWatch, notifySetupChanged, openSetupHubStream } from './setup-watch';
 import { applicationPrepared, withAuthorityMutation } from './authority';
-import { attestGrantedAgent, issueAgentAttestation, ownerAdmissionEmail } from './admissions';
+import { accountEmails, attestGrantedAgent, checkInvite, issueAgentAttestation, ownerAdmissionEmail, recordInviteRedemption } from './admissions';
+import { readControlState } from './control-state';
 import { isPublicationWatch, notifyPublicationWatchers } from "./publication-watch";
 import { lifetimeChangePending, recoverLifetimeChange } from './lifetime';
 import { isPeerSocket, handlePeerMessage, closePeer, nextPeerDeadline, expirePeers, openRendezvousHubStream, handlePeerHubData, closePeerHubStream, type PeerState } from './peers';
@@ -789,6 +790,7 @@ export class Tendril extends DurableObject<Env> {
         open_readers: this.db.get<boolean>("open_readers", false),
       });
     }
+    if (url.pathname === "/claim/invite" && req.method === "POST") return this.claimInvite(req);
     const bare = req.headers.get("x-tendril-bare") === "1";
     const key = req.headers.get("x-tendril-key") ?? "";
     const link = bare ? this.mainLink() : await this.linkForKey(key);
@@ -857,25 +859,7 @@ export class Tendril extends DurableObject<Env> {
         }
       }
       const existingGuest = this.db.one<{ approved: number }>("SELECT approved FROM guest_accounts WHERE account_id = ? AND link_id = ?", b.account_id, link.id);
-      if (!existingGuest) {
-        const pageOwner = this.db.get<string | null>("owner_account", null);
-        const ent = pageOwner ? await getAccountEntitlements(this.env, pageOwner, this.now()).catch(() => null) : null;
-        if (ent && ent.quotas.guestsPerPage !== null) {
-          const distinctGuests = this.db.one<{ n: number }>("SELECT COUNT(DISTINCT account_id) AS n FROM guest_accounts WHERE approved = 1 AND account_id != ?", b.account_id)?.n ?? 0;
-          if (distinctGuests >= ent.quotas.guestsPerPage) {
-            throw quotaError({
-              env: this.env,
-              quota: "guests",
-              plan: ent.plan,
-              used: distinctGuests,
-              limit: ent.quotas.guestsPerPage,
-              resetsAt: null,
-              message: `This page has reached its guest limit (${ent.quotas.guestsPerPage} guests on ${ent.plan}).`,
-              localAlternative: "The page owner can remove an unused guest, upgrade for more guests per page, or self-host on Cloudflare.",
-            });
-          }
-        }
-      }
+      if (!existingGuest) await this.requireGuestRoom(b.account_id);
       this.db.run("INSERT OR IGNORE INTO guest_accounts (account_id, link_id, approved, created_at) VALUES (?, ?, 1, ?)",
         b.account_id, link.id, this.now());
       const row = this.db.one<{ approved: number }>("SELECT approved FROM guest_accounts WHERE account_id = ? AND link_id = ?", b.account_id, link.id);
@@ -1063,6 +1047,69 @@ export class Tendril extends DurableObject<Env> {
   }
 
   // ---------------------------------------------------------------- links
+
+  /** Refuse a new approved guest account past the owner plan's guests-per-page quota. */
+  private async requireGuestRoom(accountId: string): Promise<void> {
+    const pageOwner = this.db.get<string | null>("owner_account", null);
+    const ent = pageOwner ? await getAccountEntitlements(this.env, pageOwner, this.now()).catch(() => null) : null;
+    if (ent && ent.quotas.guestsPerPage !== null) {
+      const distinctGuests = this.db.one<{ n: number }>("SELECT COUNT(DISTINCT account_id) AS n FROM guest_accounts WHERE approved = 1 AND account_id != ?", accountId)?.n ?? 0;
+      if (distinctGuests >= ent.quotas.guestsPerPage) {
+        throw quotaError({
+          env: this.env,
+          quota: "guests",
+          plan: ent.plan,
+          used: distinctGuests,
+          limit: ent.quotas.guestsPerPage,
+          resetsAt: null,
+          message: `This page has reached its guest limit (${ent.quotas.guestsPerPage} guests on ${ent.plan}).`,
+          localAlternative: "The page owner can remove an unused guest, upgrade for more guests per page, or self-host on Cloudflare.",
+        });
+      }
+    }
+  }
+
+  /**
+   * Redeem an on-log invite for a signed-in account (service-origin `/api/invites/redeem`):
+   * verify it against the signed `$admission` policy, record the use atomically (single use,
+   * public caps) and admit the account to the page gate through the invite's own guest link.
+   */
+  private async claimInvite(req: Request): Promise<Response> {
+    const b = await readJson(req, 8192);
+    const accountId = b.account_id, inviteId = b.invite_id, secret = b.secret;
+    if (typeof accountId !== "string" || typeof inviteId !== "string" || !/^[0-9a-f]{32}$/.test(inviteId) ||
+      typeof secret !== "string" || !/^[0-9a-f]{64}$/.test(secret)) throw new HttpError(400, "invite_link_invalid", "This invite link is incomplete; ask for a new one.");
+    if (!this.db.get<string | null>("owner_account", null)) throw new HttpError(403, "forbidden", "Waiting for the owner to claim this page");
+    const state = await readControlState(this);
+    const { invite } = await checkInvite(this, state, { inviteId, secret }, accountId, (await accountEmails(this, accountId)).all);
+    // The owner's own account (a new device of theirs) opens through the owner link.
+    const main = this.mainLink();
+    if (main && accountId === this.db.get<string | null>("owner_account", null)) return json({ key: main.key, role: "owner" });
+    const linkKey = `invite_link:${inviteId}`;
+    let link = await this.inviteLink(linkKey);
+    if (!this.db.one("SELECT 1 AS x FROM guest_accounts WHERE account_id = ? AND approved = 1", accountId)) await this.requireGuestRoom(accountId);
+    if (!link) {
+      const created = await this.createLink("guest", `Invite ${inviteId.slice(0, 8)}`, Math.max(1, Math.ceil((invite.expiresAt - this.now()) / 1000)), false, () => {
+        if (this.db.get<string | null>(linkKey, null)) throw new HttpError(409, "invite_busy", "Retry the invitation.");
+      });
+      this.db.set(linkKey, created.id);
+      link = created;
+    }
+    const linkId = link.id;
+    this.transaction(() => {
+      recordInviteRedemption(this, invite, accountId, null);
+      this.db.run("INSERT OR REPLACE INTO guest_accounts (account_id, link_id, approved, created_at) VALUES (?, ?, 1, ?)", accountId, linkId, this.now());
+    });
+    await this.recordVisitorSignal("guest", accountId);
+    addActivity(this, { kind: "invite", summary: `Invitation ${inviteId.slice(0, 8)} redeemed`, by: `account:${accountId}` });
+    return json({ key: link.key, role: "guest" });
+  }
+
+  private async inviteLink(linkKey: string): Promise<{ id: string; key: string } | null> {
+    const id = this.db.get<string | null>(linkKey, null);
+    const row = id ? this.db.one<{ id: string; key: string; expires_at: number | null }>("SELECT id, key, expires_at FROM links WHERE id = ?", id) : null;
+    return row && (row.expires_at === null || row.expires_at > this.now()) ? row : null;
+  }
 
   async createLink(role: Role, label: string | null, expiresIn: number | null, fromAgent = false, beforeInsert?: () => void, expectedEmail: string | null = null, targetView: string | null = null): Promise<Link> {
     if (expectedEmail !== null && role !== "guest") throw new HttpError(400, "bad_request", "Email restriction is only supported on guest invite links");

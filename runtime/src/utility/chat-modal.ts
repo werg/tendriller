@@ -1153,12 +1153,13 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
           for await (const frame of api.signals.subscribe({ topics: ["agent/stream"], mode: "all", signal })) {
             const val = frame.payload as { handle?: string; text?: string; done?: boolean } | null;
             if (!val || typeof val !== "object") continue;
+            // Agent streams are agent-only: a frame from any other member is dropped, whatever
+            // handle it claims (signal rules admit every writer, so the client enforces this).
+            const authorHex = normalizeKeyHex(frame.authorId) ?? frame.authorId;
+            const agent = rosterSnap().agents.find(a => a.public_key === frame.authorId || normalizeKeyHex(a.public_key) === authorHex);
+            if (!agent) continue;
             if (val.done || !String(val.text ?? "").trim()) liveStreams.delete(frame.authorId);
-            else {
-              const authorHex = normalizeKeyHex(frame.authorId) ?? frame.authorId;
-              const agent = rosterSnap().agents.find(a => a.public_key === frame.authorId || normalizeKeyHex(a.public_key) === authorHex);
-              liveStreams.set(frame.authorId, { id: frame.authorId, senderHandle: val.handle || agent?.handle, text: String(val.text).slice(0, 8000) });
-            }
+            else liveStreams.set(frame.authorId, { id: frame.authorId, senderHandle: agent.handle, text: String(val.text).slice(0, 8000) });
             sessionStreams = [...liveStreams.values()];
             renderMessages();
           }

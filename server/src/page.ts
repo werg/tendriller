@@ -10,7 +10,8 @@ import { servePageFile, servedVersion, versionFiles, publicationManifest } from 
 import { HttpError, json, readBody, readJson } from "./http";
 import { emojiIconSvg, iconSvg, maskableEmojiIconSvg, maskableIconSvg } from "./inject";
 import { serviceDescriptor } from "./descriptor";
-import { AGENT_SCOPES, accountActive, allows, authenticateLocalPage, currentPrincipal } from "./access";
+import { AGENT_SCOPES, accountActive, allows, authenticateLocalPage, currentPrincipal, type Principal } from "./access";
+import { isAdministrator, principalKeys, readControlState } from "./control-state";
 import { handleManagement } from "./management";
 import { currentIconRaster, iconRasterResponse, iconRasterTag, remoteIconSize, storeIconRaster } from "./icon-raster";
 import { buildManifestIcons, resolvedSvgResponse } from "./page-icon";
@@ -31,6 +32,17 @@ import { deletePushSubscription, savePushSubscription, validatePushSubscriptionI
 import { listActiveBroadcasts } from "./broadcasts";
 import { etagMatches } from "./immutable-cache";
 import { requestTiming } from "./server-timing";
+
+/**
+ * Page management (links, guests, agent grants, primary agent) is open to the owner account
+ * and to any signed-in account whose device keys are administrators in the on-log `$admission`.
+ */
+async function canManagePage(t: Tendril, principal: Principal): Promise<boolean> {
+  if (allows(principal, "page.owner")) return true;
+  if (principal.kind !== "page" || !principal.accountId || principal.openPublic === true || principal.role === "display") return false;
+  const state = await readControlState(t);
+  return state !== null && principalKeys(t, principal).some(key => isAdministrator(state, key));
+}
 
 /** Internal admission result; the Worker consumes it before returning a page response. */
 export const PAGE_ACCESS_HEADER = "x-tendril-page-access";
@@ -97,7 +109,7 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
     if (principal.openPublic) throw new HttpError(403, 'forbidden');
     return handleManagement(t, req, base, principal);
   }
-  if (sub === 'mcp/grants' || sub === 'mcp/connect' || sub === 'mcp/rekey' || /^mcp\/[A-Za-z0-9_-]{1,128}$/.test(sub)) {
+  if (sub === 'mcp/grants' || sub === 'mcp/connect' || /^mcp\/[A-Za-z0-9_-]{1,128}$/.test(sub)) {
     if (principal.openPublic) throw new HttpError(403, 'forbidden');
     return handlePageMcp(t, req, sub, principal);
   }
@@ -184,7 +196,7 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
   if (sub === "agents" && m === "GET") {
     if (principal.role === "display") throw new HttpError(403, "forbidden");
     const roster = pageAgents(t);
-    const isOwner = allows(principal, "page.owner") && !!principal.accountId;
+    const isOwner = await canManagePage(t, principal) && principal.kind === "page" && !!principal.accountId;
     const granted = new Set(mirroredAgents(t));
     const account_agents = isOwner
       ? (await listAccountAgents(t.env, principal.accountId!)).map(agent => ({
@@ -278,7 +290,7 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
     }, 201, { "Cache-Control": "no-store" });
   }
   if (sub === "agents/primary" && m === "PUT") {
-    if (!allows(principal, "page.owner") || !principal.accountId) throw new HttpError(403, "forbidden");
+    if (!await canManagePage(t, principal) || principal.kind !== "page" || !principal.accountId) throw new HttpError(403, "forbidden");
     await requireWritesOpen(t.env);
     const b = await readJson(req, 4096);
     if (b.agent_id !== null && typeof b.agent_id !== "string") {
@@ -289,7 +301,7 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
     return json(roster, 200, { "Cache-Control": "no-store" });
   }
   if (sub === "agents" && m === "POST") {
-    if (!allows(principal, "page.owner") || !principal.accountId) throw new HttpError(403, "forbidden");
+    if (!await canManagePage(t, principal) || principal.kind !== "page" || !principal.accountId) throw new HttpError(403, "forbidden");
     await requireWritesOpen(t.env);
     const b = await readJson(req, 4096);
     if (typeof b.agent !== "string" || typeof b.granted !== "boolean") throw new HttpError(400, "bad_request", "Expected { agent, granted }");
@@ -302,13 +314,15 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
     return json({ agent: b.agent, granted: b.granted, roster: pageAgents(t) });
   }
   if (sub === "links" && m === "GET") {
-    if (!allows(principal, "page.owner")) throw new HttpError(403, "forbidden");
-    return json({ name: t.db.get("name", "Tendril"), links: t.listLinks() });
+    if (!await canManagePage(t, principal)) throw new HttpError(403, "forbidden");
+    const owner = allows(principal, "page.owner");
+    return json({ name: t.db.get("name", "Tendril"), links: t.listLinks().filter(link => owner || link.role === "guest") });
   }
   if (sub === "links" && m === "POST") {
-    if (!allows(principal, "page.owner")) throw new HttpError(403, "forbidden");
+    if (!await canManagePage(t, principal)) throw new HttpError(403, "forbidden");
     const b = await readJson(req, 4096);
     if (b.role !== "guest" && b.role !== "display") throw new HttpError(400, "bad_request", "role must be guest or display");
+    if (b.role === "display" && !allows(principal, "page.owner")) throw new HttpError(403, "forbidden", "Only the owner can create display links");
     const total = t.db.one<{ n: number }>("SELECT COUNT(*) AS n FROM links")?.n ?? 0;
     if (total >= 50) throw new HttpError(429, "link_limit", "At most 50 links are allowed per page");
     const expiresIn = b.expires_in === undefined || b.expires_in === null ? null : Number(b.expires_in);
@@ -330,11 +344,12 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
   }
   const deleteLink = /^links\/([A-Za-z0-9_-]{1,64})$/.exec(sub);
   if (deleteLink && m === "DELETE") {
-    if (!allows(principal, "page.owner")) throw new HttpError(403, "forbidden");
+    if (!await canManagePage(t, principal)) throw new HttpError(403, "forbidden");
     const id = deleteLink[1];
     if (id === "l_main") throw new HttpError(400, "cannot_delete", "The main owner link cannot be deleted");
     const existing = t.db.one<{ role: string; label: string | null }>("SELECT role, label FROM links WHERE id = ?", id);
     if (!existing) throw new HttpError(404, "not_found", "No such link");
+    if (existing.role !== "guest" && !allows(principal, "page.owner")) throw new HttpError(403, "forbidden", "Only the owner can manage this link");
     t.db.run("DELETE FROM links WHERE id = ?", id);
     t.db.del(`link_email:${id}`);
     t.db.del(`link_view:${id}`);
@@ -345,7 +360,7 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
   }
 
   if (sub === "guests" && m === "GET") {
-    if (!allows(principal, "page.owner")) throw new HttpError(403, "forbidden");
+    if (!await canManagePage(t, principal)) throw new HttpError(403, "forbidden");
     const pending = t.db.all<{ account_id: string; link_id: string; created_at: number }>("SELECT account_id, link_id, created_at FROM guest_accounts WHERE approved = 0 ORDER BY created_at");
     const guests = await Promise.all(pending.map(async (row) => ({ ...row,
       email: (await t.env.ACCOUNTS?.prepare("SELECT email FROM accounts WHERE id = ?").bind(row.account_id).first<{ email: string | null }>())?.email ?? null,
@@ -354,7 +369,7 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
   }
   const approveGuest = /^guests\/([^/]+)\/([^/]+)\/approve$/.exec(sub);
   if (approveGuest && m === "POST") {
-    if (!allows(principal, "page.owner")) throw new HttpError(403, "forbidden");
+    if (!await canManagePage(t, principal)) throw new HttpError(403, "forbidden");
     const exists = t.db.one("SELECT 1 AS x FROM guest_accounts WHERE account_id = ? AND link_id = ? AND approved = 0", approveGuest[1], approveGuest[2]);
     if (!exists) throw new HttpError(404, "not_found", "No pending guest");
     t.db.run("UPDATE guest_accounts SET approved = 1 WHERE account_id = ? AND link_id = ?", approveGuest[1], approveGuest[2]);
@@ -362,7 +377,7 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
   }
   const declineGuest = /^guests\/([^/]+)\/([^/]+)\/decline$/.exec(sub);
   if (declineGuest && m === "POST") {
-    if (!allows(principal, "page.owner")) throw new HttpError(403, "forbidden");
+    if (!await canManagePage(t, principal)) throw new HttpError(403, "forbidden");
     const exists = t.db.one("SELECT 1 AS x FROM guest_accounts WHERE account_id = ? AND link_id = ? AND approved = 0", declineGuest[1], declineGuest[2]);
     if (!exists) throw new HttpError(404, "not_found", "No pending guest");
     t.db.run("UPDATE guest_accounts SET approved = -1 WHERE account_id = ? AND link_id = ?", declineGuest[1], declineGuest[2]);

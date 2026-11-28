@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 const run = promisify(execFile);
 const cli = fileURLToPath(new URL('./support/run-cli.mjs', import.meta.url));
 const revision = {"digest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","view":"local","executionManifestDigest":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","policyDigest":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"};
-const change = { kind: 'materialized', revision, revisedProposalIds: [] };
+const change = { kind: 'materialized', revision, revisedOpIds: [] };
 
 test('quiet retained owners produce an initial captured event snapshot without waiting for a new operation', async () => {
   const stop = new AbortController(); let subscribed = false, released = 0;
@@ -148,7 +148,7 @@ test('watch CLI timeout succeeds with progress after cleanup; unexpected end and
   await writeFile(module, `
 export async function attach({signal}) {
   return {session:{async *changes(){
-    yield {kind:'materialized',revision:{"digest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","view":"local","executionManifestDigest":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","policyDigest":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"},revisedProposalIds:[]};
+    yield {kind:'materialized',revision:{"digest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","view":"local","executionManifestDigest":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","policyDigest":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"},revisedOpIds:[]};
     if(process.env.FIXTURE_END)return;
     await new Promise((resolve,reject)=>{if(signal.aborted)reject(signal.reason);else signal.addEventListener('abort',()=>reject(signal.reason),{once:true});});
   }},detach(){if(process.env.FIXTURE_CLEANUP_FAIL)throw Object.assign(Error('detach failed'),{code:'CLEANUP_FAILED'});}};
@@ -206,7 +206,7 @@ test('event watch CLI timeout cannot hide failed view cleanup or its primary rea
   t.after(() => rm(directory, { recursive: true, force: true }));
   await writeFile(module, `
 export async function attach({signal}) {
-  return {session:{async *changes(){yield {kind:'materialized',revision:{"digest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","view":"local","executionManifestDigest":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","policyDigest":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"},revisedProposalIds:[]};},
+  return {session:{async *changes(){yield {kind:'materialized',revision:{"digest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","view":"local","executionManifestDigest":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","policyDigest":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"},revisedOpIds:[]};},
     readView:async()=>({ revision: {"digest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","view":"local","executionManifestDigest":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","policyDigest":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"},
       readEvents:()=>new Promise((resolve,reject)=>{
         const aborted=()=>process.env.FIXTURE_ABORT_READ_FAILURE ? reject(signal.reason)
@@ -276,7 +276,7 @@ test('watch CLI preserves a read error when its deadline expires during successf
   t.after(() => rm(directory, { recursive: true, force: true }));
   await writeFile(module, `
 export async function attach({signal}) {
-  return {session:{async *changes(){yield {kind:'materialized',revision:{"digest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","view":"local","executionManifestDigest":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","policyDigest":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"},revisedProposalIds:[]};},
+  return {session:{async *changes(){yield {kind:'materialized',revision:{"digest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","view":"local","executionManifestDigest":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","policyDigest":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"},revisedOpIds:[]};},
     readView:async()=>({ revision: {"digest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","view":"local","executionManifestDigest":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","policyDigest":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"},
       readEvents(){throw Object.assign(Error('cursor recovered before the deadline'),{code:'EVENT_CURSOR_STALE'});},
       release:()=>new Promise(resolve=>{if(signal.aborted)resolve();else signal.addEventListener('abort',resolve,{once:true});})
@@ -319,7 +319,7 @@ test('watch CLI reports a stale cursor after a revised projection with the curre
   // projection is stale. There is no generation, recovery or adoption evidence, only the new revision identity.
   const nextRevision = { digest: 'd'.repeat(64), view: 'local', executionManifestDigest: 'e'.repeat(64), policyDigest: 'f'.repeat(64) };
   await writeFile(module, 'export async function attach() { return { session: {'
-    + 'async *changes() { yield { kind:"materialized", revision:' + JSON.stringify(nextRevision) + ', revisedProposalIds:["earlier-operation"] }; },'
+    + 'async *changes() { yield { kind:"materialized", revision:' + JSON.stringify(nextRevision) + ', revisedOpIds:["earlier-operation"] }; },'
     + 'async readView() { return { readEvents() { throw Object.assign(Error("cursor belongs to an earlier projection"), {'
     + 'code:"EVENT_CURSOR_STALE",revision:' + JSON.stringify(nextRevision) + '}); },'
     + 'release() { if (process.env.RELEASE_FAILS) throw Object.assign(Error("view release failed"), { code:"VIEW_RELEASE_FAILED" }); } }; } }, detach() {} }; }');

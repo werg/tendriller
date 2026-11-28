@@ -41,7 +41,7 @@ export default {
         id: input.noteId,
         text: input.text,
         author: tx.author,
-        proposalId: tx.opId,
+        opId: tx.opId,
         operationId: tx.operationId,
         authorTimestampMs: String(tx.authorTimestampMs),
         ...(input.source ? { source: input.source, capturedRevision: input.capturedRevision } : {}),

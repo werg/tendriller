@@ -19,18 +19,21 @@ page data, and only for pages you connect to an OAuth grant. Every other path
   operator holding that secret could therefore unwrap the grant's keys.
 - **Connecting a page:** When you connect a page to an OAuth grant
   (`POST _tendril/mcp/connect`), your browser generates a dedicated Ed25519
-  signing key for that hosted participant, admits it to the page's `$admission`
-  membership, and seals `{ signingSeedHex, signingPublicKey, epochKeys }` to the
-  grant's `wrap_public_key` (stored in `mcp_connections.wrapped_keys`).
+  signing key for that hosted participant and admits it to the page's `$admission`
+  membership as an agent whose wrap key is the grant's `wrap_public_key`. Every
+  later epoch, including key rotations, is sealed to it in `$keys` like any other
+  member. Its signing seed and the epoch keys current at connect are sealed to the
+  same key (stored in `mcp_connections.wrapped_keys`).
 - **Keys exist only in RAM during a call:** On each authenticated `/mcp` request,
   the Durable Object unwraps the keys in RAM, restores from its cached
   epoch-encrypted snapshot, runs the request, writes the resulting encrypted
   envelopes through the same sync-v3 store every replica uses (`sync-store.ts`;
   export errors propagate to the caller), and zeroes all plaintext keys in `finally`.
-- **Instant revocation:** Revoking the OAuth grant on `/connections` or
-  disconnecting the page invalidates the token and removes its wrapped keys.
-  Remove the hosted participant's member key from the page to rotate it out of
-  future epochs.
+- **Instant revocation:** Disconnecting the page (an administrator device must be
+  open) removes the hosted identity from `$admission`, rotates the page key, and
+  deletes its wrapped keys. Revoking the OAuth grant on `/connections` invalidates
+  the token; also disconnect the page so the roster and key rotation follow.
+  Hosted MCP is host-trusted: the host holds its keys in RAM during each call.
 
 ## Guides and conversation delivery
 

@@ -96,9 +96,9 @@ test('observation contracts reject fabricated retry, reopen, shared-read, precla
   for (const name of ['preclaim-publication', 'native-reopen', 'lost-command-response', 'lost-publication-response', 'connected', 'browser-to-agent', 'agent-to-browser', 'cleanup'])
     assert.throws(() => evidence.observation(observation(name), 'test'));
   const revision = { digest: 'd'.repeat(64), view: 'local' };
-  const retry = { operationId: 'op', retryOperationId: 'changed', proposalId: 'b'.repeat(64), retryProposalId: 'b'.repeat(64),
+  const retry = { operationId: 'op', retryOperationId: 'changed', opId: 'b'.repeat(64), retryOpId: 'b'.repeat(64),
     proofHash: 'a'.repeat(64), retryProofHash: 'a'.repeat(64), proofScope: 'signed-encrypted-envelope', responseLost: true, materializedCount: 1,
-    facts: { stored: true, materialized: { proposalId: 'b'.repeat(64), revision, outcome: 'accepted' }, retained: [], finalized: false, excluded: false },
+    facts: { stored: true, materialized: { opId: 'b'.repeat(64), revision, outcome: 'accepted' }, retained: [], finalized: false, excluded: false },
     query: { applicationId: 'c'.repeat(64), revision, value: [{}] }, marker: 'marker', browserObserved: true, nativeObserved: true,
     native: { operation: { signatureVerified: true } } };
   assert.throws(() => evidence.observation(observation('lost-command-response', retry), 'test'));

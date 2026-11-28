@@ -111,7 +111,7 @@ try {
     report.operationId = retained.operationId;
     const reviewedAttempt = await page.evaluate(() => JSON.parse(localStorage.getItem(`observation-pending:${window.session.applicationId}:${window.session.identity.publicKey}`)));
     assert.equal(reviewedAttempt.operationId, report.operationId);
-    const { author, operationId, proposalId, ...retainedInput } = retained;
+    const { author, operationId, opId, ...retainedInput } = retained;
     assert.equal(author, ready.publicKey); assert.equal(operationId, report.operationId);
     assert.deepEqual(retainedInput, reviewedAttempt.input); // Exact reviewed sample/text, not a later live arrival.
     const inspection = await page.evaluate(async operationId => {
@@ -120,7 +120,7 @@ try {
       return operation.inspect();
     }, report.operationId);
     assert.equal(inspection.stored, true); assert.equal(inspection.materialized.outcome, 'accepted'); assert.equal(inspection.finalized, false);
-    assert.equal(inspection.proposalId, proposalId);
+    assert.equal(inspection.opId, opId);
     assert(inspection.retained.some(row => row.signer === session.identity.publicKey && row.payload.peer === session.identity.publicKey));
     report.operation = inspection;
     await page.locator('#observation-inspect').click();
@@ -176,8 +176,8 @@ try {
     device = await openNativeDevice({ path: join(temporary, 'native.sqlite') });
     session = await p.createApplicationSession({ device, definition, applicationId: authority.descriptor.payload.applicationId });
     const retained = (await session.query('observations', null)).value; assert.equal(retained.length, 1); assert.equal(retained[0].operationId, report.operationId);
-    assert.equal(retained[0].proposalId, report.operation.proposalId);
-    assert.equal(session.operations.get(report.operation.proposalId).inspect().materialized.outcome, 'accepted');
+    assert.equal(retained[0].opId, report.operation.opId);
+    assert.equal(session.operations.get(report.operation.opId).inspect().materialized.outcome, 'accepted');
   });
   assert.deepEqual(errors, []); assert.equal(await page.evaluate(() => window.mediaError ?? null), null);
   report.status = 'passed'; report.stage = 'complete'; console.log(JSON.stringify(report, null, 2));

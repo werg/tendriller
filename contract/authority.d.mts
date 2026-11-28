@@ -20,7 +20,10 @@ export interface HostApplication {
   readonly closedThroughMs: string | null;
   /** The host's Ed25519 attestation public key (hex) pinned in `$admission.admission.hostKey`. */
   readonly hostAttestationKey: string | null;
+  /** Owner principals pinned in genesis: account ids and `email:h1:<hex>` salted digests (never plaintext). */
   readonly admissionAccounts: readonly string[];
+  /** Service-origin prefix of this page's invite links: `<inviteBase><inviteId>#invite=<id>.<secret>`. */
+  readonly inviteBase: string;
   /** Seeded v1 file manifest on browser-first pages prior to the first signed `$publications` op. */
   readonly seededVersion?: {
     readonly version: number;

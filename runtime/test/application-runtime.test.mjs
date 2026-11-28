@@ -20,13 +20,13 @@ function backend() {
   const operations = new Map(), applicationId = '12'.repeat(32), revision = { digest: 'one', view: 'local', executionManifestDigest: 'execution', policyDigest: 'none' };
   const submit = async ({ program, operationId }) => {
     if (!operations.has(operationId)) {
-      const inspection = { applicationId, author: 'author', proposalId: `proposal:${operationId}`, operationId, stored: true, pending: null, materialized: null, retained: [], finalized: false, excluded: false };
-      operations.set(operationId, { operationId, id: inspection.proposalId, stored: true, program: structuredClone(program), inspect: () => inspection });
+      const inspection = { applicationId, author: 'author', opId: `proposal:${operationId}`, operationId, stored: true, pending: null, materialized: null, retained: [], finalized: false, excluded: false };
+      operations.set(operationId, { operationId, id: inspection.opId, stored: true, program: structuredClone(program), inspect: () => inspection });
     }
     return operations.get(operationId);
   };
   return { applicationId, submit, status: { canAuthor: true, phase: 'ready', database: 'ready', connectedPeers: 0, pendingOperations: 0, materializationError: null },
-    onStatus() { return () => {}; }, async *changes() { yield { kind: 'materialized', revision, revisedProposalIds: [] }; },
+    onStatus() { return () => {}; }, async *changes() { yield { kind: 'materialized', revision, revisedOpIds: [] }; },
     readView: () => ({ applicationId, revision, query: () => [...operations.keys()], readEvents: async () => ({ revision, events: [], cursor: 'one', hasMore: false }), release() {} }),
     events: { publish: (topic, payload, options) => submit({ program: { version: 3, steps: [{ op: 'emit', topic, payload }] }, ...options }), read: async () => ({}), async *subscribe() {} },
     operations: { get: id => operations.get(id), retry: async id => operations.get(id), async *subscribe({ operationId }) { yield operations.get(operationId)?.inspect(); } },

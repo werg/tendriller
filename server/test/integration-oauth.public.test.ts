@@ -702,7 +702,8 @@ it('executes hosted MCP v2 ES Module reducer in QuickJS-WASM with OAuth-wrapped 
       applicationId: f.page.application.id, command: 'putNote', input: { id: 'n1', text: 'Zero plaintext keys at rest!' }, operationId: 'op-note-1',
     });
     expect(retry.result.isError).not.toBe(true);
-    expect(retry.value.proposalId).toBe(write.value.proposalId);
+    expect(write.value.opId).toMatch(/^[0-9a-f-]+$/);
+    expect(retry.value.opId).toBe(write.value.opId);
     const reused = await mcpCall(f.settings, issued.access_token, 'call_application_command', {
       applicationId: f.page.application.id, command: 'putNote', input: { id: 'n1', text: 'changed' }, operationId: 'op-note-1',
     });

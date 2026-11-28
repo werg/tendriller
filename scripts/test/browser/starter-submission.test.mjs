@@ -41,16 +41,16 @@ async function bundles() {
           const mode = { hold: false, failRead: false, loseReply: false, beforeSave: false, rejectOnRetry: false };
           let readGate, releaseRead; const gate = () => { readGate = new Promise(resolve => { releaseRead = resolve; }); }; gate();
           const emitStatus = () => { for (const fn of [...statusListeners]) fn({ ...status }); };
-          const changed = () => { for (const fn of [...changeListeners]) fn({ kind: 'materialized', revision: revision(), revisedProposalIds: [] }); for (const fn of [...factListeners]) fn(); };
+          const changed = () => { for (const fn of [...changeListeners]) fn({ kind: 'materialized', revision: revision(), revisedOpIds: [] }); for (const fn of [...factListeners]) fn(); };
           const revision = () => ({ digest: 'revision-' + store.version, view: 'local', executionManifestDigest: 'e'.repeat(64), policyDigest: 'f'.repeat(64) });
-          const find = id => store.ops.find(op => op.operationId === id || op.proposalId === id);
-          const inspection = op => ({ applicationId, author, authorTimestampMs: '1000', proposalId: op.proposalId, operationId: op.operationId,
-            stored: true, pending: null, materialized: op.materialized ? { proposalId: op.proposalId, revision: revision(), failingStatementIndex: null, ...op.materialized } : null,
+          const find = id => store.ops.find(op => op.operationId === id || op.opId === id);
+          const inspection = op => ({ applicationId, author, authorTimestampMs: '1000', opId: op.opId, operationId: op.operationId,
+            stored: true, pending: null, materialized: op.materialized ? { opId: op.opId, revision: revision(), failingStatementIndex: null, ...op.materialized } : null,
             retained: (op.retained ?? []).map(signer => ({ signer })), finalized: op.finalized === true, excluded: op.excluded === true });
-          const handle = op => ({ id: op.proposalId, operationId: op.operationId, stored: true, inspect: () => inspection(op) });
+          const handle = op => ({ id: op.opId, operationId: op.operationId, stored: true, inspect: () => inspection(op) });
           const apply = op => {
             store.events = store.events.filter(event => event.operationId !== op.operationId);
-            if (op.materialized?.outcome === 'accepted') store.events.push({ id: 'event-' + op.proposalId, proposalId: op.proposalId, operationId: op.operationId, author, authorTimestampMs: '1000', topic: op.topic, payload: op.input });
+            if (op.materialized?.outcome === 'accepted') store.events.push({ id: 'event-' + op.opId, opId: op.opId, operationId: op.operationId, author, authorTimestampMs: '1000', topic: op.topic, payload: op.input });
             store.version++; persist(); changed();
           };
           const owner = { applicationId, historyId: 'history', identity: { publicKey: author },
@@ -74,7 +74,7 @@ async function bundles() {
                   if (topic === 'notes') {
                     const byId = new Map();
                     for (const ev of store.events) {
-                      if (ev.topic === 'note.put') byId.set(ev.payload.noteId, { id: ev.payload.noteId, text: ev.payload.text, author: ev.author, proposalId: ev.proposalId, operationId: ev.operationId, authorTimestampMs: ev.authorTimestampMs });
+                      if (ev.topic === 'note.put') byId.set(ev.payload.noteId, { id: ev.payload.noteId, text: ev.payload.text, author: ev.author, opId: ev.opId, operationId: ev.operationId, authorTimestampMs: ev.authorTimestampMs });
                       else if (ev.topic === 'note.deleted') byId.delete(ev.payload.noteId);
                     }
                     return [...byId.values()].sort((a, b) => {
@@ -90,7 +90,7 @@ async function bundles() {
             async command(name, input, options) {
               calls.push({ name, input, options });
               if (mode.beforeSave) throw Error('Intent retained but no saved acknowledgment');
-              const op = { operationId: options.operationId, proposalId: 'p'.repeat(60) + String(store.ops.length).padStart(4, '0'), name, input,
+              const op = { operationId: options.operationId, opId: 'p'.repeat(60) + String(store.ops.length).padStart(4, '0'), name, input,
                 topic: name === 'putNote' ? 'note.put' : 'note.deleted', materialized: { outcome: 'accepted', rejectionCode: null }, retained: [], finalized: false, excluded: false };
               store.ops.push(op); apply(op);
               if (mode.loseReply) throw Error('Reply lost');
@@ -119,7 +119,7 @@ async function bundles() {
             holdRead(value) { mode.hold = value; if (value) gate(); else releaseRead(); }, failRead(value) { mode.failRead = value; changed(); },
             loseReply(value) { mode.loseReply = value; }, beforeSave(value) { mode.beforeSave = value; }, rejectOnRetry(value) { mode.rejectOnRetry = value; },
             fact(operationId, patch) { Object.assign(find(operationId), patch); store.version++; persist(); changed(); },
-            peerNote(noteId, text) { store.events.push({ id: 'peer-' + noteId, proposalId: 'q'.repeat(64), operationId: 'peer-op-' + noteId, author: other, authorTimestampMs: '2000', topic: 'note.put', payload: { noteId, text } }); store.version++; persist(); changed(); },
+            peerNote(noteId, text) { store.events.push({ id: 'peer-' + noteId, opId: 'q'.repeat(64), operationId: 'peer-op-' + noteId, author: other, authorTimestampMs: '2000', topic: 'note.put', payload: { noteId, text } }); store.version++; persist(); changed(); },
             removeNote(noteId) { store.events = store.events.filter(event => event.payload.noteId !== noteId); store.version++; persist(); changed(); },
           };
           return { session: owner, detach: async () => {}, suspend: async () => {}, resume: async () => {} };

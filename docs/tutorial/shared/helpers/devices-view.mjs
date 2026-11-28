@@ -173,7 +173,7 @@ export function mountDevices({ root, session, pageUrl = location.href, storage }
       if (current && current.phase !== 'admitted') { banner.textContent = 'This device is not in yet either. Open the code with a device that already has this page.'; return; }
       const entry = current?.canAdmit ? current.pending.find(item => item.publicKey === publicKey) : null;
       if (entry) {
-        const who = [entry.label, entry.email ?? entry.accountId].filter(Boolean).join(', ') || 'this device';
+        const who = [entry.label, entry.accountId].filter(Boolean).join(', ') || 'this device';
         if (!confirm(`Let in ${who}? Its screen shows check code ${checkCode(publicKey)}. Only accept if they match.`)) { banner.textContent = 'Not let in.'; return; }
         await call('admission.approve', publicKey).then(() => { banner.textContent = 'Done: that device is in.'; }).catch(() => { banner.textContent = 'Could not let that device in; ask it to reload and scan again.'; });
         return;
@@ -190,10 +190,11 @@ export function mountDevices({ root, session, pageUrl = location.href, storage }
     event.preventDefault();
     const binding = kind.value === 'email' ? { kind: 'email', email: email.value } : kind.value === 'open' ? { kind: 'open' } : { kind: 'public', max: max.value ? Number(max.value) : null };
     void call('admission.invite', { binding, role: role.value, expiresInMs: Number(days.value || 7) * 86_400_000 }).then(invite => {
-      const link = new URL(pageUrl); link.hash = invite.fragment;
-      const field = element('input', { readOnly: true, value: link.href, ariaLabel: 'Invite link' });
+      // Invitees use the service's invite route (`invite.link`): it signs them in and opens the page for them.
+      const href = invite.link ?? Object.assign(new URL(pageUrl), { hash: invite.fragment }).href;
+      const field = element('input', { readOnly: true, value: href, ariaLabel: 'Invite link' });
       created.replaceChildren('Share this link only with the invitee. It carries the invite secret; this page will not show it again. ', field,
-        button('Copy link', () => void navigator.clipboard?.writeText(link.href).then(() => { created.append(' Copied.'); }).catch(() => field.select())));
+        button('Copy link', () => void navigator.clipboard?.writeText(href).then(() => { created.append(' Copied.'); }).catch(() => field.select())));
       field.focus(); field.select(); email.value = '';
     }).catch(() => {});
   });

@@ -96,7 +96,7 @@ export async function sessionMeasurement(session, config, sdk, { operationId, au
     const state = await handle.inspect();
     same(state.applicationId, config.applicationId, 'operation-application');
     same(state.author, need(author, 'expected-operation-author'), 'operation-author');
-    const stateOpId = state.opId ?? state.proposalId;
+    const stateOpId = state.opId;
     same(stateOpId, handle.id, 'operation-proposal-id');
     if (operationId !== stateOpId) same(state.operationId, operationId, 'requested-operation-id');
     if (typeof session.exportFacts !== 'function') throw new MeasurementError('signed-operation-evidence-unsupported');
@@ -144,7 +144,7 @@ export async function sessionMeasurement(session, config, sdk, { operationId, au
           if (page >= 64) throw new MeasurementError('event-scan-bound');
           const batch = await view.readEvents({ limit: 128, ...(cursor ? { cursor } : {}), ...(config.query.eventTopic ? { topics: [config.query.eventTopic] } : {}) });
           if (JSON.stringify(batch.revision) !== JSON.stringify(view.revision)) throw new MeasurementError('coherent-event-batch', 'failed');
-          events.push(...batch.events.filter(event => (event.opId ?? event.proposalId) === stateOpId && event.operationId === state.operationId && event.author === state.author));
+          events.push(...batch.events.filter(event => event.opId === stateOpId && event.operationId === state.operationId && event.author === state.author));
           if (!batch.hasMore) break;
           if (!batch.cursor || batch.cursor === cursor) throw new MeasurementError('event-cursor-stalled', 'failed');
           cursor = batch.cursor;
@@ -188,14 +188,14 @@ export async function probe(config, options, { packages = importReviewPackages, 
       } else await operation.materialized({ signal });
       author = session.identity.publicKey;
       const result = await sessionMeasurement(session, config, sdk, { ...options, operationId, author });
-      same(saved.opId ?? saved.proposalId, result.operation.state.opId ?? result.operation.state.proposalId, 'saved-proposal-changed');
+      same(saved.opId, result.operation.state.opId, 'saved-proposal-changed');
       return { ...result, clientOperationId: operationId, waiterInterrupted };
     }
     if (options.action === 'retry') {
       const before = await sessionMeasurement(session, config, sdk, { ...options, operationId, author });
       same(before.operation.proofHash, options.expectedProofHash, 'retry-envelope-changed');
-      const beforeOpId = before.operation.state.opId ?? before.operation.state.proposalId;
-      same(beforeOpId, options.expectedProposalId, 'retry-proposal-changed');
+      const beforeOpId = before.operation.state.opId;
+      same(beforeOpId, options.expectedOpId, 'retry-proposal-changed');
       const operation = await session.operations.retry(beforeOpId);
       same(operation.id, beforeOpId, 'retry-handle-changed');
       await operation.materialized({ signal });
