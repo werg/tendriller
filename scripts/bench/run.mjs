@@ -3,10 +3,11 @@
 // starter pages + real Chromium profiles. See scripts/bench/README.md.
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { cpus, loadavg, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parseArgs, promisify } from 'node:util';
+import { pathToFileURL } from 'node:url';
 import { setGlobalDispatcher } from 'undici';
 import { createLocalDispatcher, localCertificatePin, startAgentProgram } from '../first-app-fixture.mjs';
 import { hostLog as createHostLog } from './host.mjs';
@@ -32,6 +33,7 @@ const USAGE = `Usage: npm run bench -- [options]
                       e.g. a clean git worktree built with npm run build)
   --port N            loopback HTTPS port (default 8795)
   --out FILE          result JSON (default test-results/bench/<timestamp>.json)
+  --frames            proxy WebSockets and record host-to-client frames (cold-agent runs keep them)
   --cpu-profile       save DevTools CPU profiles (page + workers) of the first cold and fresh-large run
                       next to the result JSON, and print their top self-time functions
   --headed            show the browser
@@ -40,7 +42,7 @@ const { values } = parseArgs({ options: {
   runs: { type: 'string', default: '5' }, ops: { type: 'string', default: '10' }, scenarios: { type: 'string', default: ALL.join(',') },
   items: { type: 'string', default: '200' }, 'small-items': { type: 'string', default: '10' }, shape: { type: 'string', default: 'plain' },
   throttle: { type: 'boolean' }, cpu: { type: 'string' }, latency: { type: 'string' },
-  port: { type: 'string', default: '8795' }, root: { type: 'string' }, out: { type: 'string' }, headed: { type: 'boolean' }, keep: { type: 'boolean' }, 'cpu-profile': { type: 'boolean' },
+  port: { type: 'string', default: '8795' }, root: { type: 'string' }, out: { type: 'string' }, headed: { type: 'boolean' }, keep: { type: 'boolean' }, 'cpu-profile': { type: 'boolean' }, frames: { type: 'boolean' },
   help: { type: 'boolean' },
 } });
 if (values.help) { console.log(USAGE); process.exit(0); }
@@ -80,7 +82,7 @@ const agentLines = [];
 const profiles = [];
 try {
   const setupStarted = Date.now();
-  world = await prepareWorld({ root: measured, directory, port, pages: ['small', 'large'], log });
+  world = await prepareWorld({ root: measured, directory, port, pages: ['small', 'large'], log, frames: Boolean(values.frames) });
   result.setup.worldMs = Date.now() - setupStarted;
   result.setup.pages = world.pages;
   result.setup.chronolog = world.chronolog;
@@ -152,12 +154,30 @@ try {
   const startAgent = () => agentStart ??= (async () => {
     log('bench: start agent program (admitted by the online owner browser)');
     const events = [], started = Date.now();
-    agent = startAgentProgram({ cwd: world.app, preload: world.preload, cli: world.cli, events,
+    // The agent's own boot/admission timeline (same clock as the browser's), one JSON line per entry.
+    const agentPreload = join(directory, 'agent-timeline.mjs');
+    await writeFile(agentPreload, `import ${JSON.stringify(pathToFileURL(world.preload).href)};
+import { appendFileSync } from 'node:fs';
+const { onTimeline } = await import(${JSON.stringify(pathToFileURL(join(world.app, 'node_modules/@tendriller/core/session/timeline.mjs')).href)});
+const sink = ${JSON.stringify(join(directory, 'agent-timeline.jsonl'))};
+onTimeline(entry => { try { appendFileSync(sink, JSON.stringify(entry) + '\\n'); } catch {} });
+// Event-loop stalls of 100 ms or more, as spans on the same clock (QuickJS replay and other
+// synchronous work blocks every page this program serves).
+const { performance } = await import('node:perf_hooks');
+let expected = performance.timeOrigin + performance.now() + 20;
+setInterval(() => {
+  const now = performance.timeOrigin + performance.now(), late = now - expected;
+  if (late >= 100) { try { appendFileSync(sink, JSON.stringify({ name: 'agent:event-loop-stall', at: expected, ms: Math.round(late) }) + '\\n'); } catch {} }
+  expected = now + 20;
+}, 20).unref();
+`);
+    agent = startAgentProgram({ cwd: world.app, preload: agentPreload, cli: world.cli, events,
       onLine: line => { try { agentLines.push({ at: Date.now(), value: JSON.parse(line) }); } catch {} } });
     await agent.waitFor(value => value.hub === 'connected', 'hub connection', 120_000);
     const hubMs = Date.now() - started;
     const small = world.pages.small.id;
-    await agent.waitFor(value => value.page === small && value.canAuthor === true, 'small page admitted', 120_000).catch(error => {
+    // Every page this program serves must be open: a page still replaying blocks the others.
+    for (const slug of Object.keys(world.pages)) await agent.waitFor(value => value.page === world.pages[slug].id && value.canAuthor === true, `${slug} page admitted`, 180_000).catch(error => {
       // Keep the agent program's own status reports with the failure.
       throw Error(`${String(error?.message ?? error).split('\n')[0]}; key diagnoses: ${JSON.stringify(events.filter(event => event.keyDiagnosis))}; last agent events: ${JSON.stringify(events.slice(-12))}`.slice(0, 6000));
     });
@@ -324,6 +344,12 @@ try {
       load.agentActivity = load.hostItems.filter(item => /service \/api\/agent/.test(item.route)).map(item => ({ t: at(item.t), route: item.route.replace(/^service \/api\/agent\/pages\/:id\//, ''),
         ws: item.ws || undefined, status: item.status, ...(item.target ? { target: item.target } : {}) }));
       load.deviceKey = key.slice(0, 12);
+      load.agentTimeline = (await readFile(join(directory, 'agent-timeline.jsonl'), 'utf8').catch(() => '')).split('\n').filter(Boolean)
+        .map(line => { try { return JSON.parse(line); } catch { return null; } })
+        .filter(entry => entry && entry.at >= load.timeOrigin && entry.at <= load.timeOrigin + (load.metrics.dataRendered ?? 120_000) + 1_000)
+        .map(entry => ({ ...entry, t: Math.round(entry.at - load.timeOrigin) }));
+      if (values.frames) load.frames = (await hostLog.socketFrames(load.timeOrigin - 1)).filter(frame => frame.t <= load.timeOrigin + (load.metrics.dataRendered ?? 120_000) + 1_000)
+        .map(frame => ({ ...frame, t: at(frame.t) }));
       load.agentLines = agentLines.filter(line => line.at >= load.timeOrigin && line.at <= load.timeOrigin + (load.metrics.dataRendered ?? 120_000) + 1_000)
         .map(line => ({ t: at(line.at), ...line.value }));
       loads.push(load);

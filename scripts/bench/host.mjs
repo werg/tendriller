@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { frontWorkerSource, hostControl } from '../harness/front-worker.mjs';
 
 /** Front Worker source: request log + optional latency around the first-app proxy (scripts/harness/front-worker.mjs). */
-export const benchProxyWorker = () => frontWorkerSource();
+export const benchProxyWorker = ({ frames = false } = {}) => frontWorkerSource({ frames });
 
 /**
  * Write a copy of server/wrangler.jsonc whose relative paths are absolute and

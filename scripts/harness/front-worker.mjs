@@ -13,6 +13,7 @@
 //   GET|POST /__bench/config           read or merge the shaping configuration
 //   POST /__bench/sockets/drop         close every tracked WebSocket (code 1012)
 //   GET  /__bench/sockets/closes?since=MS  recent closes of tracked WebSockets (side, code, reason, lifetime)
+//   GET  /__bench/sockets/frames?since=MS  host-to-client text frames of tracked WebSockets (first 160 chars), with frames: true
 import { createFirstAppWebsocketProxyWorker } from '../first-app-websocket-host.mjs';
 
 /** Shaping configuration with nothing injected. */
@@ -32,16 +33,18 @@ export const ROUTE_CLASSES = Object.freeze({
  * Front Worker source. `trackSockets` wraps every forwarded WebSocket (needed for
  * `/__bench/sockets/drop`); without it only latency shaping wraps sockets.
  */
-export function frontWorkerSource({ trackSockets = false } = {}) {
+export function frontWorkerSource({ trackSockets = false, frames = false } = {}) {
   const inner = createFirstAppWebsocketProxyWorker();
   if (!inner.includes('export default {')) throw Error('Unexpected first-app proxy shape');
   return inner.replace('export default {', 'const innerWorker = {') + `
 const benchLog = []; let benchSeq = 0; const BENCH_MAX = 100000;
-const TRACK_SOCKETS = ${JSON.stringify(Boolean(trackSockets))};
+const TRACK_SOCKETS = ${JSON.stringify(Boolean(trackSockets || frames))};
+const LOG_FRAMES = ${JSON.stringify(Boolean(frames))};
 const benchConfig = ${JSON.stringify(NO_SHAPING)};
 const sockets = new Set();
 // Recent WebSocket closes (which side, code, reason, lifetime) for diagnosing reconnect churn.
 const socketCloses = []; const CLOSES_MAX = 2000;
+const socketFrames = []; const FRAMES_MAX = 5000;
 const faultCounts = { failed: 0, truncated: 0, delayed: 0, socketsDropped: 0 };
 let rngState = 1;
 function reseed(seed) { rngState = (Number(seed) >>> 0) || 1; }
@@ -86,6 +89,10 @@ function forwardSocket(response, route, peer) {
   for (const [from, to] of [[upstream, server], [server, upstream]]) {
     let last = 0;
     from.addEventListener('message', event => {
+      if (LOG_FRAMES && from === upstream && typeof event.data === 'string') {
+        if (socketFrames.length === FRAMES_MAX) socketFrames.shift();
+        socketFrames.push({ t: Date.now(), route, ...(peer ? { peer } : {}), text: event.data.slice(0, 160) });
+      }
       const half = Math.round(delay() / 2);
       // Never reorder: a message leaves no earlier than the previous one in this direction.
       const at = Math.max(Date.now() + half, last); last = at;
@@ -136,6 +143,10 @@ export default {
     if (url.pathname === '/__bench/config') {
       if (request.method === 'POST') applyConfig(await request.json());
       return json({ ...benchConfig, faults: faultCounts, sockets: sockets.size });
+    }
+    if (url.pathname === '/__bench/sockets/frames') {
+      const since = Number(url.searchParams.get('since') ?? 0);
+      return json({ frames: socketFrames.filter(item => item.t > since) });
     }
     if (url.pathname === '/__bench/sockets/closes') {
       const since = Number(url.searchParams.get('since') ?? 0);
@@ -226,6 +237,7 @@ export function hostControl(service) {
     config() { return get('/__bench/config'); },
     dropSockets() { return post('/__bench/sockets/drop'); },
     async socketCloses(since = 0) { return (await get('/__bench/sockets/closes?since=' + since)).closes; },
+    async socketFrames(since = 0) { return (await get('/__bench/sockets/frames?since=' + since)).frames; },
     async transport() {
       const response = await fetch(service + '/__first_app_transport', { cache: 'no-store' });
       if (!response.ok) return null;
