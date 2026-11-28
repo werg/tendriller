@@ -26,7 +26,7 @@ export const WORKSPACE_FILE = 'tendriller.json';
 export const SLUG = /^[a-z0-9][a-z0-9-]{0,47}$/u;
 const PAGE_ID = /^[a-z2-7]{12}$/u;
 const AGENT_TOKEN = /^ta_[a-z2-7]{32}$/u;
-export const ATTACH_POLICY = Object.freeze({ capabilities: ['commands', 'queries', 'events', 'content', 'signals', 'operations', 'diagnostics', 'finality', 'extensions', 'publish'] });
+export const ATTACH_POLICY = Object.freeze({ capabilities: ['commands', 'queries', 'events', 'content', 'signals', 'operations', 'diagnostics', 'admission', 'extensions', 'publish'] });
 const failure = (code, message, exit) => Object.assign(new Error(message), { code, ...(exit ? { exit } : {}) });
 
 async function readJson(path, optional = false) {

@@ -52,7 +52,7 @@ serveBrowserOwner({
               encryptedEnvelopes: [],
               casNodes: opened.casNodes,
               retentions: [],
-              checkpoints: [],
+              evidence: [],
             });
           }
           admission = admitBrowserSession(session, { peers: opened.peers, wrapKey: opened.wrapKey });

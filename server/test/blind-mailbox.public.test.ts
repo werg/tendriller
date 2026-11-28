@@ -117,7 +117,7 @@ describe('Chronolog v2 blind store-and-forward mailbox & blockedAuthors moderati
           bytes: Uint8Array.from(n.bytes.match(/../g) ?? [], b => parseInt(b, 16)),
         })),
         retentions: [],
-        checkpoints: [],
+        evidence: [],
       });
       const bobRows = await bob.query('sql', { sql: 'SELECT id, msg FROM inbox', format: 'objects' });
       expect((bobRows.value as { rows: unknown[] }).rows).toEqual([{ id: 'm1', msg: 'Secret async message' }]);
@@ -174,11 +174,11 @@ describe('Chronolog v2 blind store-and-forward mailbox & blockedAuthors moderati
       expect(pushRes.status).toBe(200);
       expect(((await pushRes.json()) as { addedOps: number }).addedOps).toBe(2);
 
-      // Admin blocks spammer via $permissions -> host reconciles & immediately purges spammer's mailbox ops!
+      // Admin blocks spammer via $admission -> host reconciles & immediately purges spammer's mailbox ops!
       const blkOp = await admin.submit({
         visibility: 'public',
         operationId: 'block-spammer',
-        updates: [{ topic: '$permissions', input: { action: 'blockAuthor', publicKey: spamDev.identity.publicKey, reason: 'spam' } }],
+        updates: [{ topic: '$admission', input: { action: 'blockAuthor', publicKey: spamDev.identity.publicKey, reason: 'spam' } }],
       });
       expect((await blkOp.materialized()).outcome).toBe('accepted');
       const ctrlFacts = await admin.exportPublicControlFacts();
@@ -199,7 +199,7 @@ describe('Chronolog v2 blind store-and-forward mailbox & blockedAuthors moderati
         encryptedEnvelopes: [],
         casNodes: [],
         retentions: [],
-        checkpoints: [],
+        evidence: [],
       });
       const rows = await guest.query('sql', { sql: 'SELECT id, body FROM posts', format: 'objects' });
       expect((rows.value as { rows: unknown[] }).rows).toEqual([{ id: 'p1', body: 'Welcome everyone' }]);
@@ -256,5 +256,112 @@ describe('Chronolog v2 blind store-and-forward mailbox & blockedAuthors moderati
       wrapKey: wrapCand.publicKey,
       label: 'Alice phone',
     });
+  });
+
+  it('verifies anonymous-author padded PQ envelopes via mailboxTag, supports 1-RTT application?bootstrap=1, and direct 1-RTT enrollment', async () => {
+    const h = await create();
+    const adminDev = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
+    const peerDev = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
+
+    const meta = await (await req(`${h.page_url}_tendril/application`)).json() as { hostAttestationKey: string; admissionAccounts: string[] };
+    const created = await createPageGenesis({
+      identity: adminDev.identity,
+      wrapKey: adminDev.wrapKey.publicKey,
+      pqWrapKey: adminDev.pqWrapKey!.publicKey,
+      hostKey: meta.hostAttestationKey,
+      accounts: meta.admissionAccounts,
+      privateLog: true,
+      keysPolicy: {
+        minSuite: 'hpke-xwing-aes256gcm',
+        paddingBucketBytes: 512,
+        hideEnvelopeAuthor: true,
+      },
+      topics: { notes: { module: 'chronolog/crdt', export: 'lwwMap' } },
+    });
+
+    const initRes = await enrollReq(h, {
+      action: 'initialize',
+      genesis: authorityRecord(created.genesisBytes),
+      casNodes: created.casNodes.map(n => ({ hash: n.hash, bytes: bytesToHex(n.bytes) })),
+    });
+    expect(initRes.status).toBe(200);
+
+    // Direct 1-RTT thin-participant enrollment (zero prior challenge RTT!) carrying pqWrapKey
+    const directProof = await signRecord('chronolog/enrollment-request/v2', {
+      applicationId: created.logId,
+      publicKey: peerDev.identity.publicKey,
+      wrapKey: peerDev.wrapKey.publicKey,
+      pqWrapKey: peerDev.pqWrapKey!.publicKey,
+      issuedAt: Date.now(),
+      nonce: bytesToHex(crypto.getRandomValues(new Uint8Array(16))),
+    }, peerDev.identity);
+    const enrollRes = await enrollReq(h, {
+      action: 'enroll',
+      proof: authorityRecord(encodeRecord(directProof)),
+    });
+    expect(enrollRes.status).toBe(200);
+
+    const admin = await createApplicationSession({
+      device: adminDev,
+      genesis: created.genesisBytes,
+      casNodes: created.casNodes,
+      epochKeys: new Map([[0, created.epoch0Key!]]),
+      wasmModule: quickJsWasm,
+    });
+    const peer = await createApplicationSession({
+      device: peerDev,
+      genesis: created.genesisBytes,
+      casNodes: created.casNodes,
+      wasmModule: quickJsWasm,
+    });
+    try {
+      // Admit peer with PQ key -> creates epoch 0 with X-Wing suite + mailboxVerifyKey
+      await (await admin.admitMember({
+        publicKey: peerDev.identity.publicKey,
+        wrapKey: peerDev.wrapKey.publicKey,
+        pqWrapKey: peerDev.pqWrapKey!.publicKey,
+      })).materialized();
+
+      const ctrl = await admin.exportPublicControlFacts();
+      const syncCtrl = await enrollReq(h, {
+        action: 'sync',
+        publicOps: ctrl.publicOps.map(authorityRecord),
+        casNodes: ctrl.casNodes.map(n => ({ hash: n.hash, bytes: bytesToHex(n.bytes) })),
+      });
+      expect(syncCtrl.status).toBe(200);
+
+      // Single-RTT GET _tendril/application?bootstrap=1 returns genesis + control ops + revision!
+      const bootRes = await req(`${h.page_url}_tendril/application?bootstrap=1`);
+      expect(bootRes.status).toBe(200);
+      const bootJson = await bootRes.json() as { genesis: unknown; control?: { publicOps: Array<{ record: string }>; revision: string } };
+      expect(bootJson.genesis).toBeTruthy();
+      expect(bootJson.control?.publicOps.length).toBeGreaterThanOrEqual(1);
+      expect(typeof bootJson.control?.revision).toBe('string');
+
+      // Peer hydrates control state, unseals PQ epoch 0, and authors an anonymous padded envelope
+      await peer.mergeFacts({
+        publicOps: bootJson.control!.publicOps.map(r => authorityRecordBytes(r)),
+        encryptedEnvelopes: [],
+        casNodes: [],
+        retentions: [],
+        evidence: [],
+      });
+      expect(peer.hasEpochKey(0)).toBe(true);
+      await (await peer.command('notes:set', { key: 'k', value: 'hidden-author-pq' })).materialized();
+
+      const peerFacts = await peer.exportFacts();
+      expect(peerFacts.encryptedEnvelopes).toHaveLength(1);
+      // Blind host accepts the anonymous envelope via mailboxTag verification!
+      const mbPush = await enrollReq(h, {
+        action: 'mailbox',
+        encryptedEnvelopes: peerFacts.encryptedEnvelopes.map(authorityRecord),
+        knownEnvelopeDigests: [],
+      });
+      expect(mbPush.status).toBe(200);
+      expect(((await mbPush.json()) as { addedEnvelopes: number }).addedEnvelopes).toBe(1);
+    } finally {
+      await admin.close();
+      await peer.close();
+    }
   });
 });

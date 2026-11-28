@@ -4,7 +4,7 @@ import { createCollaborationClient } from '../client.mjs';
 import { createEffectDispatcher } from '../local.mjs';
 
 const signer = 'a'.repeat(64), app = 'c'.repeat(64), proposalId = '1'.repeat(64);
-const inspection = (operationId='original',author=signer) => ({applicationId:app,author,operationId,proposalId,stored:true,pending:'materializer',materialized:null,retained:[],finalized:false,excluded:false});
+const inspection = (operationId='original',author=signer) => ({applicationId:app,author,operationId,opId:proposalId,stored:true,pending:'materializer',materialized:null,retained:[],finalized:false,excluded:false});
 test('a client cannot silently select a different run than its owner binding', () => {
   assert.throws(()=>createCollaborationClient({session:{command(){},query(){}},endpoint:{context:{runId:'bound-run'}},runId:'other-run'}),{code:'RUN_SCOPE_MISMATCH'});
 });
@@ -38,7 +38,7 @@ test('generated request identities and submitted input remain immutable across a
   assert.equal(operation.identities.operationId,'original');assert.equal(operation.submission.command,'collab.request');
   assert.equal(operation.submission,retained);assert.equal(operation.submission.input,submitted.input);
   assert.deepEqual(submitted.input.slots[0].eligibleSigners,[signer]);assert.equal(submitted.input.input,'{"proposal":1}');
-  assert.equal(operation.reference.proposalId,'1'.repeat(64));assert.ok(Object.isFrozen(operation));
+  assert.equal(operation.reference.opId,'1'.repeat(64));assert.ok(Object.isFrozen(operation));
   assert.throws(()=>{operation.identities.interactionId='replacement';},TypeError);
   assert.throws(()=>{operation.submission.input.slots[0].eligibleSigners.push('c'.repeat(64));},TypeError);
 });
@@ -79,7 +79,7 @@ test('a local post-save failure retains the signed attempt and generated identit
   }};
   const client=createCollaborationClient({session,store:{writeDraft(){writes++;},retainOperation(){if(++writes===2)throw Object.assign(Error('storage unavailable'),{code:'LOCAL_STORAGE_UNAVAILABLE'});}}});
   await assert.rejects(client.message({threadId:'thread',text:'hello'},{operationId:'original'}),error=>{
-    assert.equal(error.code,'LOCAL_STORAGE_UNAVAILABLE');assert.equal(error.operationReference.proposalId,'1'.repeat(64));
+    assert.equal(error.code,'LOCAL_STORAGE_UNAVAILABLE');assert.equal(error.operationReference.opId,'1'.repeat(64));
     assert.equal(error.operationIdentities.messageId,error.operationSubmission.input.messageId);return true;
   });
 });
@@ -91,19 +91,19 @@ test('a lost command response preserves its exact handle and retry uses only its
     operations:{get:async id=>{assert.equal(id,'original');return{inspect:()=>inspection()};},async retry(id){assert.equal(id,'original');retried++;}}};
   const client=createCollaborationClient({session,store:{writeDraft(value){retained=value;}}});let reference;
   await assert.rejects(client.message({threadId:'thread',text:'hello'},{operationId:'original'}),error=>{reference=error.operationReference;return error.code==='TIMEOUT';});
-  assert.equal(submitted,'original');assert.equal(reference.proposalId,undefined);await client.retry(reference);assert.equal(retried,1);
+  assert.equal(submitted,'original');assert.equal(reference.opId,undefined);await client.retry(reference);assert.equal(retried,1);
 });
 
 test('inspection verifies original authenticated proposal and actor rather than caller-supplied labels', async () => {
   const other='b'.repeat(64),calls=[],retried=[];let state=inspection('original',other);
   const session={applicationId:app,identity:{publicKey:signer},command(){},query(){},
     operations:{get:async id=>{calls.push(id);return state?{inspect:()=>state}:null;},async retry(id){retried.push(id);}}};
-  const client=createCollaborationClient({session}),reference={applicationId:app,author:other,operationId:'original',proposalId};
+  const client=createCollaborationClient({session}),reference={applicationId:app,author:other,operationId:'original',opId:proposalId};
   assert.equal((await client.inspectOperation(reference)).author,other);assert.deepEqual(calls,[proposalId]);
   await assert.rejects(client.retry(reference),{code:'ORIGINAL_SIGNER_REQUIRED'});
   const own={...reference,author:signer};state=inspection();await client.retry(own);assert.deepEqual(retried,[proposalId]);
   await assert.rejects(client.inspectOperation({...own,applicationId:'d'.repeat(64)}),{code:'OPERATION_SCOPE_MISMATCH'});
-  for(const changed of [{...own,proposalId:'3'.repeat(64)},{...own,operationId:'changed'},{...own,author:other}])
+  for(const changed of [{...own,opId:'3'.repeat(64)},{...own,operationId:'changed'},{...own,author:other}])
     await assert.rejects(client.inspectOperation(changed),{code:'OPERATION_REFERENCE_CONFLICT'});
   state=null;assert.equal(await client.inspectOperation(own),null);await assert.rejects(client.retry(own),{code:'OPERATION_UNAVAILABLE'});
   state=inspection('original',other);await assert.rejects(client.retry(own),{code:'OPERATION_REFERENCE_CONFLICT'});assert.deepEqual(retried,[proposalId]);
@@ -162,7 +162,7 @@ test('ordinary storage never waits for a network or finalizer and the operation 
     return{stored:true,inspect:()=>inspection(options.operationId),materialized:async()=>{calls.push('materialized');return{outcome:'accepted'};},
       retained:async()=>{calls.push('retained');return[];},finalized:async()=>{calls.push('finalized');throw Object.assign(Error('unsupported'),{code:'FINALITY_UNSUPPORTED'});}};}};
   const operation=await createCollaborationClient({session}).message({threadId:'thread',text:'Offline'},{operationId:'original'});
-  assert.deepEqual(calls,[]);assert.equal(operation.stored,true);assert.equal(operation.proposalId,proposalId);
+  assert.deepEqual(calls,[]);assert.equal(operation.stored,true);assert.equal(operation.opId,proposalId);
   assert.equal('applied' in operation,false);assert.equal('shared' in operation,false);
   await assert.rejects(operation.finalized(),{code:'FINALITY_UNSUPPORTED'});assert.deepEqual(calls,['finalized']);
 });

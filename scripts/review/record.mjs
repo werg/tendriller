@@ -102,7 +102,7 @@ export async function recordReview({ project, accessPath, output, composition, v
       for (;;) {
         const result = await call('read_application_events', { ...app, topics: ['completed'] }); assert(!result.isError);
         const events = result.structuredContent.value.events.filter(event => event.payload?.id === 'check-labels');
-        if (events.length) { assert.equal(events.length, 1); return { retainedEvents: events.map(event => ({ proposalId: event.proposalId, operationId: event.operationId, topic: event.topic, payload: event.payload })), duplicateEvents: 0 }; }
+        if (events.length) { assert.equal(events.length, 1); return { retainedEvents: events.map(event => ({ opId: event.opId, operationId: event.operationId, topic: event.topic, payload: event.payload })), duplicateEvents: 0 }; }
         assert(Date.now() < deadline); await new Promise(done => setTimeout(done, 200));
       }
     });

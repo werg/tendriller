@@ -60,7 +60,7 @@ function project(inspection) {
   const done = inspection.materialized;
   return {
     applicationId: text(inspection.applicationId), author: text(inspection.author), authorTimestampMs: text(inspection.authorTimestampMs),
-    proposalId: text(inspection.proposalId), operationId: text(inspection.operationId),
+    opId: text(inspection.opId), operationId: text(inspection.operationId),
     stored: inspection.stored === true, pending: text(inspection.pending),
     materialized: done ? {outcome: text(done.outcome), rejectionCode: text(done.rejectionCode),
       revision: done.revision ? {digest: text(done.revision.digest), stateRoot: text(done.revision.stateRoot), historyDigest: text(done.revision.historyDigest), view: text(done.revision.view)} : null} : null,
@@ -74,8 +74,15 @@ const handleOf = value => {
 };
 const waitValid = wait => wait === undefined || FACTS.includes(wait);
 function supported(session, wait) {
-  if (wait === 'finalized' && session?.finality?.status?.().hasActiveFinality === false)
-    throw fail('finality_unsupported', 'This application uses the no-finality policy; finalized waits are unsupported.', 409);
+  if (wait !== 'finalized') return;
+  const st = session?.admission?.status?.();
+  if (!st) return;
+  const active = typeof st.hasActiveAdmission === 'boolean'
+    ? st.hasActiveAdmission
+    : Boolean(st.pinnedFrontier) || (Array.isArray(st.schedule) && st.schedule.some(e => e?.policy?.kind && e.policy.kind !== 'open'));
+  if (!active) {
+    throw fail('finality_unsupported', 'This application uses an open admission policy; finalized waits are unsupported.', 409);
+  }
 }
 /** Waits for one independent fact. `stored` (the default) performs no network or materialization wait. */
 async function observe(handle, wait, signal, timeoutMs) {

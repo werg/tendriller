@@ -97,8 +97,7 @@ const DIMS = ${d};
 const ALLOW_SHARED = ${allowSharedEdits ? 'true' : 'false'};
 
 function hasCap(ctx, cap, actor) {
-  const checked = ctx.query('$permissions', { check: cap, actor });
-  return checked === true;
+  return ctx.can(cap, actor);
 }
 
 function fnv1a32(str) {

@@ -134,7 +134,7 @@ async function seedPageGenesisV2(
     topics,
   });
   const genesis = structuredClone(created.genesis);
-  const perms = genesis.initialTopics.$permissions as any;
+  const perms = genesis.initialTopics.$admission as any;
   for (const pk of writers.slice(1)) {
     perms.members.push({ publicKey: pk, wrapKey: '22'.repeat(32), reader: true, writer: true, administrator: false, publisher: false, finalizer: false });
   }

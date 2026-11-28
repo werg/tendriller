@@ -13,7 +13,7 @@ export interface ServerlessSessionInspection {
   readonly applicationId: string;
   readonly author: string;
   readonly authorTimestampMs: string | null;
-  readonly proposalId: string;
+  readonly opId: string;
   readonly operationId: string;
   readonly stored: boolean;
   readonly pending: 'body' | 'key' | 'authority' | 'materializer' | null;
@@ -39,7 +39,7 @@ export interface ServerlessOperationFacts {
   readonly applicationId: string | null;
   readonly author: string | null;
   readonly authorTimestampMs: string | null;
-  readonly proposalId: string | null;
+  readonly opId: string | null;
   readonly operationId: string | null;
   readonly stored: boolean;
   readonly pending: string | null;

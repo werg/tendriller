@@ -426,11 +426,11 @@ try {
     const grantOperation=await page.locator('#op-id').inputValue();
     await expect(page.locator('#result')).toContainText(grantOperation,{timeout:30000});
     await expect(page.locator('#result')).toContainText('accepted', { timeout: 30_000 });
-    if(values['ux-second-pass'])report.ux_second_pass.sql_grant=await page.evaluate(async id=>{const value=await(await window.tendril.application.backend.operations.get(id)).inspect();return{operationId:value.operationId,proposalId:value.proposalId,authorTimestampMs:value.authorTimestampMs,materialized:value.materialized?.outcome};},grantOperation);
+    if(values['ux-second-pass'])report.ux_second_pass.sql_grant=await page.evaluate(async id=>{const value=await(await window.tendril.application.backend.operations.get(id)).inspect();return{operationId:value.operationId,opId:value.opId,authorTimestampMs:value.authorTimestampMs,materialized:value.materialized?.outcome};},grantOperation);
     if(values['ux-second-pass']){
       const before=await second.page.evaluate(async id=>(await(await window.tendril.application.backend.operations.get(id)).inspect()),uxDeniedOperation);
       await second.page.locator('#retry').click();await expect(second.page.locator('#result')).toContainText('rejected');
-      const after=await second.page.evaluate(async id=>(await(await window.tendril.application.backend.operations.get(id)).inspect()),uxDeniedOperation);assert.equal(after.proposalId,before.proposalId);assert.equal(after.authorTimestampMs,before.authorTimestampMs);report.ux_second_pass.sql_original_retry={original:{operationId:before.operationId,proposalId:before.proposalId,authorTimestampMs:before.authorTimestampMs,outcome:before.materialized?.outcome},retried:{operationId:after.operationId,proposalId:after.proposalId,authorTimestampMs:after.authorTimestampMs,outcome:after.materialized?.outcome}};await expect(second.page.locator('#bin-id')).toHaveValue('source');
+      const after=await second.page.evaluate(async id=>(await(await window.tendril.application.backend.operations.get(id)).inspect()),uxDeniedOperation);assert.equal(after.opId,before.opId);assert.equal(after.authorTimestampMs,before.authorTimestampMs);report.ux_second_pass.sql_original_retry={original:{operationId:before.operationId,opId:before.opId,authorTimestampMs:before.authorTimestampMs,outcome:before.materialized?.outcome},retried:{operationId:after.operationId,opId:after.opId,authorTimestampMs:after.authorTimestampMs,outcome:after.materialized?.outcome}};await expect(second.page.locator('#bin-id')).toHaveValue('source');
       uxPassed('retry retains the exact rejected proposal/time/ID and reviewed draft after a later SQL grant; no silent retimestamp');
     }
     await second.page.locator('#from').fill('source'); await second.page.locator('#to').fill('destination'); await second.page.locator('#units').fill('2');
@@ -478,8 +478,8 @@ try {
     const operationId=await second.page.locator(sqlBrowser?'#op-id':'#operation-id').inputValue();
     await expect.poll(()=>second.page.evaluate(async id=>(await(await window.tendril.application.backend.operations.get(id)).inspect()).retained.length,operationId),{timeout:30000}).toBeGreaterThan(0);
     const actual=await second.page.evaluate(async id=>(await(await window.tendril.application.backend.operations.get(id)).inspect()),operationId),visible=await second.page.locator(sqlBrowser?'#result':'#operation-status').innerText();
-    report.ux_second_pass.selected_operation={operationId,actual:{authorTimestampMs:actual.authorTimestampMs,proposalId:actual.proposalId,stored:actual.stored,materialized:actual.materialized?.outcome,retained:actual.retained.length,finalized:actual.finalized,excluded:actual.excluded},visible};
-    if(sqlBrowser){report.ux_second_pass.sql_new_transfer={operationId:actual.operationId,proposalId:actual.proposalId,authorTimestampMs:actual.authorTimestampMs,outcome:actual.materialized?.outcome};assert(BigInt(actual.authorTimestampMs)>=BigInt(report.ux_second_pass.sql_grant.authorTimestampMs),'The genuinely new transfer is authored after the actual grant; the original retry keeps its earlier time');}
+    report.ux_second_pass.selected_operation={operationId,actual:{authorTimestampMs:actual.authorTimestampMs,opId:actual.opId,stored:actual.stored,materialized:actual.materialized?.outcome,retained:actual.retained.length,finalized:actual.finalized,excluded:actual.excluded},visible};
+    if(sqlBrowser){report.ux_second_pass.sql_new_transfer={operationId:actual.operationId,opId:actual.opId,authorTimestampMs:actual.authorTimestampMs,outcome:actual.materialized?.outcome};assert(BigInt(actual.authorTimestampMs)>=BigInt(report.ux_second_pass.sql_grant.authorTimestampMs),'The genuinely new transfer is authored after the actual grant; the original retry keeps its earlier time');}
     await screenshot(second.page,'ux-phone-facts-before');
     for(const evidence of actual.retained.filter(row=>row.signer!==secondKey))await expect(second.page.locator(sqlBrowser?'#result':'#operation-status')).toContainText(evidence.signer,{timeout:3000});
     await expect(second.page.locator(sqlBrowser?'#result':'#operation-status')).toContainText(actual.materialized.outcome);
@@ -521,9 +521,9 @@ try {
     }, through);
     await expect.poll(() => page.evaluate(async id => (await (await window.tendril.application.backend.operations.get(id)).inspect()).excluded, excluded.operationId), { timeout: 30_000 }).toBe(true);
     const original = await page.evaluate(async id => (await (await window.tendril.application.backend.operations.get(id)).inspect()), excluded.operationId);
-    assert.equal(original.stored, true); assert.equal(original.authorTimestampMs, through); assert.equal(original.proposalId, excluded.proposalId);
+    assert.equal(original.stored, true); assert.equal(original.authorTimestampMs, through); assert.equal(original.opId, excluded.proposalId);
     const retried = await page.evaluate(async id => (await window.tendril.application.backend.operations.retry(id)).inspect(), excluded.operationId);
-    assert.equal(retried.proposalId, excluded.proposalId); assert.equal(retried.authorTimestampMs, through); assert.equal(retried.excluded, true);
+    assert.equal(retried.opId, excluded.proposalId); assert.equal(retried.authorTimestampMs, through); assert.equal(retried.excluded, true);
     const finalRevision = await page.evaluate(async () => { const view = await window.tendril.application.backend.readView({ view: 'final' }); try { return view.revision; } finally { await view.release(); } });
     assert.equal(finalRevision.view, 'final');
     await page.locator('#operation-id').fill(excluded.operationId);await page.locator('#inspect').click();await expect(page.locator('#operation-status')).toContainText('Excluded: yes');await expect(page.locator('#operation-status')).toContainText('not executed — excluded');await expect(page.locator('#operation-status')).toContainText(excluded.proposalId);

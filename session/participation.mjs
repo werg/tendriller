@@ -393,7 +393,7 @@ export function participateApplication(session, {
                 encryptedEnvelopes: incomingEnvelopes,
                 casNodes: incomingCas,
                 retentions: [],
-                checkpoints: [],
+                evidence: [],
               });
             } finally {
               mergingFromMailbox = false;
@@ -448,7 +448,7 @@ export function participateApplication(session, {
         encryptedEnvelopes: [],
         casNodes: incomingCas,
         retentions: [],
-        checkpoints: (synced.checkpoints ?? []).map(r => decodeRecord(authorityRecordBytes(r, 256 * 1024))),
+        evidence: (synced.checkpoints ?? []).map(r => decodeRecord(authorityRecordBytes(r, 256 * 1024))),
       });
     }
   }

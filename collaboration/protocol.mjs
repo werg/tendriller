@@ -16,7 +16,7 @@ export function operationReference(session, operationId, inspection) {
   operationId = typeof session.scopeOperationId === 'function' ? session.scopeOperationId(operationId) : operationId;
   if (inspection && (inspection.applicationId !== applicationId || inspection.author !== author || inspection.operationId !== operationId))
     throw new CollaborationError('OPERATION_REFERENCE_CONFLICT');
-  return Object.freeze({ applicationId, author, operationId, ...(inspection ? { proposalId: signerId(inspection.proposalId) } : {}) });
+  return Object.freeze({ applicationId, author, operationId, ...(inspection ? { opId: signerId(inspection.opId) } : {}) });
 }
 
 export const COLLABORATION_PROTOCOL = 'tendriller.collaboration.v1';

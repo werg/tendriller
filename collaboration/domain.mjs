@@ -49,10 +49,7 @@ function ensureSchema(db) {
 function isAdmin(ctx, author) {
   const staticAdmins = ctx && ctx.config && Array.isArray(ctx.config.administrators) ? ctx.config.administrators : null;
   if (staticAdmins && staticAdmins.includes(author)) return true;
-  const checked = ctx.query('$permissions', { check: 'administrator', actor: author });
-  if (typeof checked === 'boolean') return checked;
-  const perms = ctx.topic('$permissions');
-  return Boolean(perms && Array.isArray(perms.members) && perms.members.some(m => m.publicKey === author && m.administrator === true));
+  return ctx.can('administrator', author);
 }
 
 function latestClaim(db, taskId, slotId) {

@@ -50,7 +50,7 @@ await attachedClient.request({kind:'review',title:'Review',input:null,target:{ki
 await attachedClient.claim({taskId:'task',slotId:'slot',expectedEpoch:'latest'});
 
 const locallyStored:boolean=generated.stored;
-const current=await generated.inspect();const signedProposal:string=current.proposalId;
+const current=await generated.inspect();const signedProposal:string=current.opId;
 const materialized=await generated.materialized();const digest:string=materialized.revision.digest;
 const coverage=await generated.retained();const finalized=await generated.finalized();
 // @ts-expect-error there is no ambiguous applied alias

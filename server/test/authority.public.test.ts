@@ -2,10 +2,10 @@ import { describe, it, expect } from 'vitest';
 import { env } from 'cloudflare:workers';
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import {
-  bytesToHex, createLogGenesis, createSigningIdentity, decodeRecord, encodeLogGenesis, encodeRecord,
-  encodeSignedOperation, genesisLogId, hexToBytes, signFinalityCheckpoint, signOperationCore, signRecord,
-  verifyHostAttestationV2, policyScopeId, computeIncludedSetDigest,
-  type FinalityCheckpoint, type FinalityPolicyV2, type ScheduledFinalityEntry, type SigningIdentity,
+  bytesToHex, computeAdmissionScopeId, createLogGenesis, createSigningIdentity, decodeRecord, encodeLogGenesis, encodeRecord,
+  encodeSignedOperation, genesisLogId, hexToBytes, signAdmissionCheckpoint, signOperationCore, signRecord,
+  verifyHostAttestationV2, computeIncludedSetDigest,
+  type AdmissionCheckpointPayload, type AdmissionEvidence, type AdmissionScheduleEntry, type JsonValue, type SigningIdentity,
   type TopicUpdate,
 } from '@chronolog/peer-session';
 import { TopicKernel, ContentAddressedStore, MemoryBytesStore, seedStandardModules, operationIdDigest } from '@chronolog/peer-session/kernel';
@@ -65,7 +65,7 @@ async function buildGenesis(
     accounts: string[];
     hostKey?: string;
     mode?: 'attested' | 'strict';
-    finalitySchedule?: readonly ScheduledFinalityEntry[];
+    admissionSchedule?: readonly AdmissionScheduleEntry[];
     finalizer?: boolean;
     publisher?: boolean;
     extraMembers?: Array<Record<string, unknown>>;
@@ -84,11 +84,11 @@ async function buildGenesis(
     },
     privateLog: true,
     hostPublicKey: options.hostKey ?? hostKey,
-    ...(options.finalitySchedule ? { finalitySchedule: options.finalitySchedule } : {}),
+    ...(options.admissionSchedule ? { admissionSchedule: options.admissionSchedule } : {}),
     ...(options.salt ? { salt: options.salt } : {}),
   });
   const genesis = structuredClone(created.genesis);
-  const perms = genesis.initialTopics.$permissions as any;
+  const perms = genesis.initialTopics.$admission as any;
   if (options.extraMembers?.length) {
     perms.members = [...perms.members, ...options.extraMembers];
   }
@@ -367,7 +367,7 @@ describe('public-control sync, invites, and late-revocation host reconciliation'
     const laptopAtt = await enroll(page.ownerApi, fixture.logId, laptop);
 
     const admitOp = await signControlOp(fixture.logIdBytes, root.identity, [{
-      topic: '$permissions',
+      topic: '$admission',
       input: {
         action: 'setMember',
         member: { publicKey: laptop.identity.publicKey, wrapKey: laptop.wrapKey, reader: true, writer: true, administrator: false, publisher: false, finalizer: false },
@@ -396,7 +396,7 @@ describe('public-control sync, invites, and late-revocation host reconciliation'
     const expiredInv = await makeInvite({ kind: 'open' }, { expiresAt: Date.now() - 1000 });
     const meta = await body(await page.ownerApi('GET', 'application'));
     const invOp = await signControlOp(fixture.logIdBytes, root.identity, [{
-      topic: '$permissions',
+      topic: '$admission',
       input: {
         action: 'setAdmission',
         admission: {
@@ -472,7 +472,7 @@ describe('public-control sync, invites, and late-revocation host reconciliation'
 
     // Now a LATE-ARRIVING earlier revocation signed by root at t0 + 200 arrives (before pub2's release at t0 + 300)!
     const revokeOp = await signControlOp(fixture.logIdBytes, root.identity, [{
-      topic: '$permissions',
+      topic: '$admission',
       input: { action: 'removeMember', publicKey: pub2.identity.publicKey },
     }], { authorTimestampMs: t0 + 200n });
     await body(await syncOps(page.ownerApi, [revokeOp]));
@@ -524,15 +524,15 @@ describe('public-control sync, invites, and late-revocation host reconciliation'
     }))).toEqual({ status: 400, code: 'control_topic_required' });
   });
 
-  it('verifies v2 finality checkpoints and waits for finalized releases when $finality is active', async () => {
+  it('verifies v2 admission checkpoints and waits for finalized releases when $admission history policy is active', async () => {
     const page = await createTestPage();
     const root = await device();
     const meta = await body(await page.ownerApi('GET', 'application'));
-    const policy: FinalityPolicyV2 = { kind: 'signed-frontier', signer: root.identity.publicKey };
+    const policy: JsonValue = { kind: 'signed-frontier', signer: root.identity.publicKey };
     const fixture = await buildGenesis(root, {
       accounts: meta.admissionAccounts,
       finalizer: true,
-      finalitySchedule: [{ effectiveAfterMs: -1n, policy }],
+      admissionSchedule: [{ effectiveAfterMs: -1, policy }],
     });
     await body(await page.ownerApi('POST', 'peers/enrollment', {
       action: 'initialize',
@@ -557,30 +557,30 @@ describe('public-control sync, invites, and late-revocation host reconciliation'
     // Served release is not yet active before checkpoint!
     expect(await body(await page.ownerApi('POST', 'peers/publication', { action: 'read' }))).toBeNull();
 
-    // Compute exact deterministic snapshot using TopicKernel and sign a valid FinalityCheckpoint!
+    // Compute exact deterministic snapshot using TopicKernel and sign a valid AdmissionEvidence checkpoint!
     const cas = new ContentAddressedStore({ store: new MemoryBytesStore() });
     await seedStandardModules(cas);
     for (const n of fixture.casNodes) await cas.put(n.bytes, [], 'public');
     const kernel = new TopicKernel({ genesis: fixture.genesisBytes, cas, blindHostMode: true, wasmModule: quickJsWasm });
     await kernel.materialize([{ opId: operationIdDigest(pubOp.signed.coreBytes), core: (await import('@chronolog/peer-session/kernel')).decodeOperationCore(pubOp.signed.coreBytes) }]);
     const snap = kernel.snapshot();
-    const scopeId = await policyScopeId(fixture.logId, { effectiveAfterMs: -1n, policy });
-    const checkpointPayload = {
+    const scopeId = computeAdmissionScopeId(fixture.logId, -1, policy);
+    const checkpointPayload: AdmissionCheckpointPayload = {
       logId: fixture.logId,
-      policyScopeId: scopeId,
+      scopeId,
       closedThroughMs: pubTs + 10n,
       includedSetDigest: computeIncludedSetDigest([pubOp.opId]),
       historyDigest: snap.historyDigest,
       stateRoot: snap.stateRoot,
       inclusions: [{ opId: pubOp.opId, authorTimestampMs: pubTs, author: root.identity.publicKey }],
     };
-    const sig = await signFinalityCheckpoint(checkpointPayload, root.identity);
-    const checkpoint: FinalityCheckpoint = { payload: checkpointPayload, attestation: { kind: 'signatures', signatures: [sig] } };
+    const sig = await signAdmissionCheckpoint(checkpointPayload, root.identity);
+    const checkpoint: AdmissionEvidence = { kind: 'checkpoint', payload: checkpointPayload, data: { signatures: [sig] } };
 
     // A checkpoint signed by an unauthorized key is rejected.
     const rogue = await createSigningIdentity();
-    const rogueSig = await signFinalityCheckpoint(checkpointPayload, rogue);
-    expect(await failure(await syncOps(page.ownerApi, [], [rec({ payload: checkpointPayload, attestation: { kind: 'signatures', signatures: [rogueSig] } })])))
+    const rogueSig = await signAdmissionCheckpoint(checkpointPayload, rogue);
+    expect(await failure(await syncOps(page.ownerApi, [], [rec({ kind: 'checkpoint', payload: checkpointPayload, data: { signatures: [rogueSig] } })])))
       .toEqual({ status: 403, code: 'checkpoint_unverified' });
 
     // Valid checkpoint promotes the finalized release!
@@ -610,7 +610,7 @@ describe('public-control sync, invites, and late-revocation host reconciliation'
     }
   });
 
-  it('initializes and syncs non-host-attested multisigMembers (2-of-3 quorum) and openMembers chains via $permissions.query()', async () => {
+  it('initializes and syncs non-host-attested multisigAdmission (2-of-3 quorum) and openAdmission chains via $admission.query()', async () => {
     const s1 = await device();
     const s2 = await device();
     const s3 = await device();
@@ -622,9 +622,9 @@ describe('public-control sync, invites, and late-revocation host reconciliation'
       creator: { publicKey: s1.identity.publicKey, wrapKey: s1.wrapKey, reader: true, writer: true, administrator: true },
       privateLog: true,
       topics: {
-        $permissions: {
-          module: 'chronolog/permissions',
-          export: 'multisigMembers',
+        $admission: {
+          module: 'chronolog/admission',
+          export: 'multisigAdmission',
           initialState: {
             threshold: 2,
             signers: [s1.identity.publicKey, s2.identity.publicKey, s3.identity.publicKey],
@@ -656,10 +656,10 @@ describe('public-control sync, invites, and late-revocation host reconciliation'
     // Signer 1 proposes admitting newcomer (1/2 approvals — still not admitted)
     const logIdBytes = hexToBytes(msCreated.logId);
     const propOp = await signControlOp(logIdBytes, s1.identity, [{
-      topic: '$permissions',
+      topic: '$admission',
       input: {
         action: 'propose',
-        proposalId: 'add-newcomer',
+        id: 'add-newcomer',
         kind: 'setMember',
         member: { publicKey: newcomer.identity.publicKey, wrapKey: newcomer.wrapKey, reader: true, writer: true, administrator: false, publisher: false, finalizer: false },
       },
@@ -667,10 +667,10 @@ describe('public-control sync, invites, and late-revocation host reconciliation'
     await body(await syncOps(msPage.ownerApi, [propOp]));
     expect(await failure(await makeParticipantSync(newcomer, msCreated.logId))).toEqual({ status: 403, code: 'participant_member_required' });
 
-    // Signer 2 approves -> 2/2 quorum executes atomically; blind host recognizes newcomer via $permissions.query()!
+    // Signer 2 approves -> 2/2 quorum executes atomically; blind host recognizes newcomer via $admission.query()!
     const approveOp = await signControlOp(logIdBytes, s2.identity, [{
-      topic: '$permissions',
-      input: { action: 'approve', proposalId: 'add-newcomer' },
+      topic: '$admission',
+      input: { action: 'approve', id: 'add-newcomer' },
     }], { authorTimestampMs: 2000n });
     await body(await syncOps(msPage.ownerApi, [approveOp]));
     expect((await makeParticipantSync(newcomer, msCreated.logId)).status).toBe(200);
@@ -681,9 +681,9 @@ describe('public-control sync, invites, and late-revocation host reconciliation'
       creator: { publicKey: s1.identity.publicKey, wrapKey: s1.wrapKey, reader: true, writer: true, administrator: true },
       privateLog: false,
       topics: {
-        $permissions: {
-          module: 'chronolog/permissions',
-          export: 'openMembers',
+        $admission: {
+          module: 'chronolog/admission',
+          export: 'openAdmission',
           initialState: {
             admins: [s1.identity.publicKey],
             members: [],
@@ -728,7 +728,7 @@ describe('public-control sync, invites, and late-revocation host reconciliation'
   it('signs blind-host finality checkpoints via peers/enrollment action=notary without ever decrypting private payloads', async () => {
     const page = await createTestPage();
     const { root } = await ownerRooted(page, {
-      finalitySchedule: [{ effectiveAfterMs: 0n, policy: { kind: 'signed-frontier', signer: hostKey } }],
+      admissionSchedule: [{ effectiveAfterMs: 0, policy: { kind: 'signed-frontier', signer: hostKey } }],
     });
     const opId = '11'.repeat(32);
     const notarized = await body(await page.ownerApi('POST', 'peers/enrollment', {
@@ -736,12 +736,12 @@ describe('public-control sync, invites, and late-revocation host reconciliation'
       extraInclusions: [{ opId, authorTimestampMs: 100, author: root.identity.publicKey }],
     }));
     expect(notarized.includedCount).toBeGreaterThanOrEqual(1);
-    const cp = dec<FinalityCheckpoint>(notarized.checkpoint);
-    expect(cp.attestation.kind).toBe('signatures');
-    if (cp.attestation.kind === 'signatures') {
-      expect(cp.attestation.signatures[0]?.signer).toBe(hostKey);
-    }
-    expect(cp.payload.inclusions.some(inc => inc.opId === opId)).toBe(true);
+    const cp = dec<AdmissionEvidence>(notarized.checkpoint);
+    expect(cp.kind).toBe('checkpoint');
+    const data = cp.data as { signatures?: Array<{ signer: string; signature: string }> };
+    expect(data.signatures?.[0]?.signer).toBe(hostKey);
+    const payload = cp.payload as AdmissionCheckpointPayload;
+    expect(payload.inclusions.some(inc => inc.opId === opId)).toBe(true);
   });
 });
 
@@ -753,7 +753,7 @@ describe('stored control operation decoding', () => {
     const signed = await signOperationCore({
       version: 1, logId: new Uint8Array(32), author: hexToBytes(identity.publicKey), operationId: 'stored-decode',
       authorTimestampMs: 1n, nonce: new Uint8Array(16), visibility: 'public',
-      updates: [{ topic: '$permissions', input: { action: 'noop' } }],
+      updates: [{ topic: '$admission', input: { action: 'noop' } }],
     }, identity.privateKey);
     const raw = encodeSignedOperation(signed);
     const verified = await verifySignedOperation(signed);

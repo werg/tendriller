@@ -323,7 +323,7 @@ test('generated replies fit the actual public session signed signal encoder', as
       privateLog: true,
     });
     const genesis = structuredClone(created.genesis);
-    genesis.initialTopics.$permissions.members.push({
+    genesis.initialTopics.$admission.members.push({
       publicKey: device.identity.publicKey, reader: true, writer: true, administrator: false, publisher: false, finalizer: false,
     });
     const genesisBytes = peer.encodeLogGenesis(genesis);

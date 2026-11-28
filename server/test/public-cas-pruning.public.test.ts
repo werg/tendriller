@@ -63,7 +63,7 @@ describe('collectReferencedPublicCasHashes', () => {
 
     const kept = await collectReferencedPublicCasHashes(genesis, [], {
       $reducers: genesis.initialTopics.$reducers,
-      $permissions: { members: [] },
+      $admission: { members: [] },
       $mounts: { mounts: { registry: { logId: '11'.repeat(32), stateRoot: '22'.repeat(32), casRoots: [mountedRootHash] } } },
     }, casMap);
 

@@ -157,7 +157,7 @@ export async function publishReducerModule(session, {
     encryptedEnvelopes: [],
     casNodes: [{ hash, bytes, partition: 'public' }],
     retentions: [],
-    checkpoints: [],
+    evidence: [],
   });
 
   const payload = {

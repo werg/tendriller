@@ -7,7 +7,7 @@
  * `TopicKernel({ blindHostMode: true })` so publisher/admin rights, revision guards,
  * and late-revocation reconciliation obey the exact same CRDT semantics as every replica.
  */
-import { bytesToHex, decodeRecord, type FinalityCheckpoint } from '@chronolog/authority';
+import { bytesToHex, decodeRecord, type AdmissionEvidence } from '@chronolog/authority';
 import { computeBlobDagHash, decodeCasNode, type KernelOperationInput } from '@chronolog/peer-session/kernel';
 import { sha256Hex } from './ids';
 import { authorityRecordBytes } from '../../contract/authority.mjs';
@@ -245,7 +245,7 @@ export async function exchangePeerPublication(
     // Stored control ops were verified when inserted.
     const allOps: KernelOperationInput[] = listPublicOpRows(t).map(storedKernelOp);
     allOps.push(parsed.kernelInput);
-    const checkpoints = listCheckpointRows(t).map(r => decodeRecord<FinalityCheckpoint>(r.raw));
+    const checkpoints = listCheckpointRows(t).map(r => decodeRecord<AdmissionEvidence>(r.raw));
     const nextState = await replayBlindHostControl({
       genesisBytes,
       publicCas: listPublicCasRows(t),

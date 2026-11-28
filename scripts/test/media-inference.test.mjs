@@ -249,7 +249,7 @@ test('recorder MIME parameters cross actual public-session content and signal AP
     privateLog: true,
   });
   const genesis = structuredClone(created.genesis);
-  genesis.initialTopics.$permissions.members.push({
+  genesis.initialTopics.$admission.members.push({
     publicKey: pageDevice.identity.publicKey, reader: true, writer: true, administrator: false, publisher: false, finalizer: false,
   });
   const genesisBytes = peer.encodeLogGenesis(genesis);

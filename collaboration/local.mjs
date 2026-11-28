@@ -18,7 +18,7 @@ export function createEffectDispatcher({ journal, dispatch, reconcile, authorize
         if (typeof proposalId !== 'string' || !/^[a-f0-9]{64}$/u.test(proposalId)) throw new CollaborationError('INVALID_EFFECT_FENCE');
         const operation = await session.operations.get(proposalId);
         inspection = operation ? await operation.inspect() : null;
-        if (inspection && (inspection.proposalId !== proposalId || inspection.applicationId !== session.applicationId)) throw new CollaborationError('OPERATION_REFERENCE_CONFLICT');
+        if (inspection && (inspection.opId !== proposalId || inspection.applicationId !== session.applicationId)) throw new CollaborationError('OPERATION_REFERENCE_CONFLICT');
       }
       const admitted = await journal.transact(effectId, previous => {
         if (previous) {

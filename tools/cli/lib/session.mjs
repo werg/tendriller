@@ -158,28 +158,28 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
       ...(options.limit === undefined ? {} : { limit: Number(options.limit) }) }); }
     finally { await view.release(); }
   }
-  if (command === 'finality') {
+  if (command === 'finality' || command === 'admission') {
     const record = async value => {
       const [{ encodeRecord }, { authorityRecord }] = await Promise.all([import('@chronolog/peer-session'), import('@tendriller/core/authority')]);
       return authorityRecord(encodeRecord(value));
     };
     if (args[0] === 'status') {
-      const status = session.finality.status();
+      const status = session.admission.status();
       return {
-        hasActiveFinality: status.hasActiveFinality,
+        hasActiveAdmission: status.hasActiveAdmission,
+        hasActiveFinality: status.hasActiveAdmission,
         closedThroughMs: status.closedThroughMs === null ? null : status.closedThroughMs.toString(),
-        checkpoints: status.checkpoints.length,
-        ...(typeof session.equivocationProofs === 'function' ? { equivocationProofs: await session.equivocationProofs() } : {}),
+        evidence: status.verifiedEvidence.length,
+        checkpoints: status.verifiedEvidence.length,
+        equivocations: status.equivocations,
       };
     }
     if (args[0] === 'op') {
       const opId = required(args[1], 'an operation ID');
-      if (typeof session.finalityStatus !== 'function') throw Error('Finality status lookup is unavailable on this session.');
-      const [status, equivocationProofs] = await Promise.all([
-        session.finalityStatus(opId),
-        typeof session.equivocationProofs === 'function' ? session.equivocationProofs() : [],
-      ]);
-      return { opId, status, equivocationProofs };
+      if (typeof session.admissionStatus !== 'function') throw Error('Admission status lookup is unavailable on this session.');
+      const status = session.admissionStatus(opId);
+      const equivocations = session.admission.status().equivocations;
+      return { opId, status, equivocations };
     }
     if (args[0] === 'notarize') {
       if (typeof owned.notarizeFrontier !== 'function') {
@@ -191,49 +191,43 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
       const notarized = await owned.notarizeFrontier(extraInclusions ? { extraInclusions } : {}, { signal });
       const [{ decodeRecord }, { authorityRecordBytes }] = await Promise.all([import('@chronolog/peer-session'), import('@tendriller/core/authority')]);
       const checkpoint = decodeRecord(authorityRecordBytes(notarized.checkpoint));
-      const submitted = await session.finality.submitCheckpoints([checkpoint]);
+      const submitted = await session.admission.submitEvidence([checkpoint]);
       return { ...notarized, submitted };
     }
     if (args[0] === 'close') {
-      const checkpoint = await session.finality.createCheckpoint({ throughMs: authorTime(required(options.through, '--through with an explicit author-time frontier')) });
-      return { closedThroughMs: checkpoint.payload.closedThroughMs.toString(), checkpoint: await record(checkpoint) };
+      const created = await session.admission.createCheckpoint({ throughMs: authorTime(required(options.through, '--through with an explicit author-time frontier')) });
+      return { closedThroughMs: created.payload.closedThroughMs.toString(), checkpoint: await record(created.evidence) };
     }
     if (args[0] === 'submit') {
       const [{ decodeRecord }, { authorityRecordBytes }] = await Promise.all([import('@chronolog/peer-session'), import('@tendriller/core/authority')]);
-      const parsed = decodeRecord(authorityRecordBytes(jsonInput(args[1], 'canonical hex finality checkpoint record')));
-      return session.finality.submitCheckpoints(Array.isArray(parsed) ? parsed : [parsed]);
+      const parsed = decodeRecord(authorityRecordBytes(jsonInput(args[1], 'canonical hex admission evidence record')));
+      return session.admission.submitEvidence(Array.isArray(parsed) ? parsed : [parsed]);
     }
     if (args[0] === 'schedule') {
-      const kind = required(options.kind, '--kind none|signed-frontier|fixed-validator');
+      const kind = required(options.kind, '--kind open|signed-frontier|threshold-quorum|member-quorum');
       let policy;
-      if (kind === 'none') {
-        policy = { kind: 'none' };
+      if (kind === 'open' || kind === 'none') {
+        policy = { kind: 'open' };
       } else if (kind === 'signed-frontier') {
         const signer = options.signer || session.identity?.publicKey || session.device?.identity?.publicKey;
         if (!/^[0-9a-f]{64}$/u.test(signer ?? '')) throw Error('Supply --signer with a 64-hex Ed25519 public key');
         policy = { kind: 'signed-frontier', signer };
-      } else if (kind === 'fixed-validator') {
-        const validators = String(options.validators ?? '').split(',').map(s => s.trim()).filter(Boolean);
-        if (!validators.length || validators.some(v => !/^[0-9a-f]{64}$/u.test(v))) {
+      } else if (kind === 'threshold-quorum' || kind === 'fixed-validator') {
+        const validatorsList = String(options.validators ?? '').split(',').map(s => s.trim()).filter(Boolean);
+        if (!validatorsList.length || validatorsList.some(v => !/^[0-9a-f]{64}$/u.test(v))) {
           throw Error('Supply --validators with comma-separated 64-hex Ed25519 public keys');
         }
-        const threshold = options.threshold === undefined ? validators.length : Number(options.threshold);
-        if (!Number.isSafeInteger(threshold) || threshold < 1 || threshold > validators.length) {
-          throw Error(`--threshold must be between 1 and ${validators.length}`);
+        const threshold = options.threshold === undefined ? validatorsList.length : Number(options.threshold);
+        if (!Number.isSafeInteger(threshold) || threshold < 1 || threshold > validatorsList.length) {
+          throw Error(`--threshold must be between 1 and ${validatorsList.length}`);
         }
-        policy = { kind: 'fixed-validator', validators, threshold };
-      } else if (kind === 'predicate') {
-        const mod = required(options.module, '--module specifier (e.g. chronolog/finality-predicates)');
-        const exp = options.export ? String(options.export) : undefined;
-        const cfg = options.config !== undefined ? parseJson(options.config, '--config') : undefined;
-        policy = {
-          kind: 'predicate',
-          module: String(mod),
-          ...(exp ? { export: exp } : {}),
-          ...(cfg !== undefined ? { config: cfg } : {}),
-        };
+        const validators = Object.fromEntries(validatorsList.map(v => [v, 1]));
+        policy = { kind: 'threshold-quorum', validators, threshold };
+      } else if (kind === 'member-quorum') {
+        const threshold = options.threshold === undefined ? 1 : Number(options.threshold);
+        policy = { kind: 'member-quorum', threshold };
       } else {
-        throw Error('Use --kind none, signed-frontier, fixed-validator, or predicate');
+        throw Error('Use --kind open, signed-frontier, threshold-quorum, or member-quorum');
       }
       const effectiveAfterMs = options['effective-after'] !== undefined
         ? Number(options['effective-after'])
@@ -244,11 +238,28 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
       const op = await session.submit({
         visibility: 'public',
         ...identity(options),
-        updates: [{ topic: '$finality', input: { action: 'schedulePolicy', effectiveAfterMs, policy } }],
+        updates: [{ topic: '$admission', input: { action: 'schedulePolicy', effectiveAfterMs, policy } }],
       });
       return observe(op, options, signal);
     }
-    throw Error('Use finality status, op <opId>, notarize, schedule, close, or submit; none is explicitly unsupported and unavailable finalizers never block local submission');
+    throw Error('Use admission|finality status, op <opId>, notarize, schedule, close, or submit');
+  }
+  if (command === 'seals') {
+    const sub = args[0] ?? 'inspect';
+    if (sub === 'inspect') return session.seals();
+    if (sub === 'seal') {
+      const payload = jsonInput(args[1], 'seal JSON ({ topic?, path?, mode?, allowMutableReducer? })');
+      const op = await session.seal(payload, { operationId: options.operation });
+      return observe(op, options, signal);
+    }
+    throw Error('Use seals inspect or seals seal <json> [--operation ID]');
+  }
+  if (command === 'simulate') {
+    const target = required(args[0], 'a command name or JSON updates array');
+    if (target.trim().startsWith('[')) {
+      return session.simulate({ updates: jsonInput(target, 'updates JSON array') });
+    }
+    return session.simulate({ updates: [{ topic: target, input: jsonInput(args[1] ?? '{}') }] });
   }
   if (command === 'blueprint') {
     const sub = required(args[0], 'blueprint subcommand: export');
@@ -499,7 +510,7 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
         encryptedEnvelopes: [],
         casNodes,
         retentions: [],
-        checkpoints: [],
+        evidence: [],
       });
       const op = await session.submit({
         visibility: 'public',
@@ -587,8 +598,8 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
   }
   if (command === 'permissions') {
     const sub = args[0] ?? 'inspect';
-    if (sub === 'inspect') return session.query('$permissions', { summary: true });
-    if (sub === 'recovery-status') return session.query('$permissions', { guardians: true });
+    if (sub === 'inspect') return session.query('$admission', { kind: 'roster' });
+    if (sub === 'recovery-status') return session.query('$admission', { kind: 'guardians' });
     if (sub === 'recovery-setup') {
       if (typeof session.setupSocialRecovery !== 'function') throw Error('Social recovery is unavailable on this session.');
       const payload = jsonInput(args[1], 'recovery setup JSON ({ threshold, guardians })');
@@ -638,7 +649,7 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
       const op = await session.submit({
         visibility: 'public',
         ...identity(options),
-        updates: [{ topic: '$permissions', input: { action: actionMap[sub], ...payload } }],
+        updates: [{ topic: '$admission', input: { action: actionMap[sub], ...payload } }],
       });
       return observe(op, options, signal);
     }
@@ -647,16 +658,16 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
       const op = await session.submit({
         visibility: 'public',
         ...identity(options),
-        updates: [{ topic: '$permissions', input: { action: sub === 'vouch-author' ? 'vouchAuthor' : 'unblockAuthor', publicKey } }],
+        updates: [{ topic: '$admission', input: { action: sub === 'vouch-author' ? 'vouchAuthor' : 'unblockAuthor', publicKey } }],
       });
       return observe(op, options, signal);
     }
     if (sub === 'multisig-approve' || sub === 'multisig-cancel') {
-      const proposalId = required(args[1], 'a multisig proposalId');
+      const id = required(args[1], 'a multisig proposal id');
       const op = await session.submit({
         visibility: 'public',
         ...identity(options),
-        updates: [{ topic: '$permissions', input: { action: sub === 'multisig-approve' ? 'approve' : 'cancel', proposalId } }],
+        updates: [{ topic: '$admission', input: { action: sub === 'multisig-approve' ? 'approve' : 'cancel', id } }],
       });
       return observe(op, options, signal);
     }

@@ -106,7 +106,7 @@ export async function openNativePage(context, { definition, imports, topics, ass
         encryptedEnvelopes: [],
         casNodes: opened.casNodes,
         retentions: [],
-        checkpoints: [],
+        evidence: [],
       });
     }
     admission = createAdmission(session, {

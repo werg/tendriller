@@ -197,7 +197,8 @@ export async function createGenesisFromBlueprint({
   authority,
   admission,
   privateLog,
-  finalitySchedule,
+  admissionSchedule,
+  seals,
 }) {
   const { casNodes } = validatePageBlueprint(blueprint);
   const bundleImports = {};
@@ -223,7 +224,8 @@ export async function createGenesisFromBlueprint({
     privateLog: resolvedPrivateLog,
     ...(Object.keys(bundleImports).length > 0 ? { bundle: { imports: bundleImports, casNodes } } : {}),
     topics: blueprint.reducers.topics,
-    finalitySchedule,
+    admissionSchedule,
+    seals,
   });
 
   const initialMigrations = (blueprint.schemas ?? [])

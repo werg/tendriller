@@ -217,7 +217,7 @@ test('syncHostedMcpEnvelopes and enableHostedMcp exchange blind encrypted envelo
     casNodes: f.opened.casNodes,
     epochKeys: new Map([[0, f.epochKey]]),
   });
-  await peerSession.mergeFacts({ publicOps: exported.publicOps, encryptedEnvelopes: [], casNodes: [], retentions: [], checkpoints: [] });
+  await peerSession.mergeFacts({ publicOps: exported.publicOps, encryptedEnvelopes: [], casNodes: [], retentions: [], evidence: [] });
   t.after(() => peerSession.close());
   const op2 = await peerSession.command('putNote', { text: 'From hosted MCP' }, { operationId: 'op-mcp-1' });
   await op2.materialized({ signal: AbortSignal.timeout(5000) });

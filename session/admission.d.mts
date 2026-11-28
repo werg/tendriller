@@ -1,6 +1,6 @@
 import type {
   ApplicationSession, ApplicationDevice, SigningIdentity, ApplicationOwnerExtensions,
-  LogGenesis, SessionCasNode, ScheduledFinalityEntry, LogTopicSeed,
+  LogGenesis, SessionCasNode, AdmissionScheduleEntry, LogTopicSeed, SealsTopicState, KeysPolicy,
 } from '@chronolog/peer-session';
 import type { AuthorityClient } from '../contract/authority.mjs';
 
@@ -25,6 +25,7 @@ export type PageAuthorityConfig =
 export declare function createPageGenesis(options: {
   readonly identity: SigningIdentity;
   readonly wrapKey: string;
+  readonly pqWrapKey?: string;
   readonly hostKey?: string;
   readonly accounts?: readonly string[];
   readonly mode?: 'attested' | 'strict';
@@ -34,7 +35,9 @@ export declare function createPageGenesis(options: {
   readonly privateLog?: boolean;
   readonly imports?: Readonly<Record<string, string>>;
   readonly topics?: Readonly<Record<string, LogTopicSeed>>;
-  readonly finalitySchedule?: readonly ScheduledFinalityEntry[];
+  readonly admissionSchedule?: readonly AdmissionScheduleEntry[];
+  readonly seals?: Partial<SealsTopicState>;
+  readonly keysPolicy?: KeysPolicy;
   readonly frozenReducers?: boolean;
   readonly salt?: Uint8Array;
 }): Promise<CreatedPageGenesis>;
@@ -43,6 +46,7 @@ export declare function openPageGenesis(options: {
   readonly store?: BytesStore;
   readonly identity: SigningIdentity;
   readonly wrapKey: DeviceWrapKey;
+  readonly pqWrapKey?: string;
   readonly peers: AuthorityClient;
   readonly applicationId?: string;
   readonly create?: boolean;
@@ -51,9 +55,11 @@ export declare function openPageGenesis(options: {
   readonly imports?: Readonly<Record<string, string>>;
   readonly topics?: Readonly<Record<string, LogTopicSeed>>;
   readonly privateLog?: boolean;
-  readonly finalitySchedule?: readonly ScheduledFinalityEntry[];
+  readonly admissionSchedule?: readonly AdmissionScheduleEntry[];
+  readonly seals?: Partial<SealsTopicState>;
+  readonly keysPolicy?: KeysPolicy;
   readonly signal?: AbortSignal;
-}): Promise<CreatedPageGenesis & { readonly publicOps: readonly Uint8Array[]; readonly created: boolean }>;
+}): Promise<CreatedPageGenesis & { readonly publicOps: readonly Uint8Array[]; readonly checkpoints?: readonly unknown[]; readonly controlRevision?: string; readonly created: boolean }>;
 
 export type AdmissionPhase = 'admitted' | 'waiting-admission' | 'waiting-approval' | 'waiting-keys' | 'removed' | 'closed';
 export interface AdmissionMember {

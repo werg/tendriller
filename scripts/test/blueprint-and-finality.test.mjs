@@ -126,7 +126,7 @@ test('PageBlueprint exports reducers + SQL DDL/RLS with ZERO private rows/keys a
       },
     );
     assert.equal(sched.materialized?.outcome, 'accepted');
-    const finTopic = remixedSession.topic('$finality');
+    const finTopic = remixedSession.topic('$admission');
     assert.equal(finTopic.schedule[finTopic.schedule.length - 1].policy.kind, 'signed-frontier');
   } finally {
     rmSync(scratch, { recursive: true, force: true });

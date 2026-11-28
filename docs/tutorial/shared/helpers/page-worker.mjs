@@ -78,17 +78,21 @@ export function servePageWorker({
               ...(epochKeys ? { epochKeys } : {}),
               ...(definition ? { definition } : {}),
             });
-            if (opened.publicOps.length > 0) {
+            if (opened.publicOps.length > 0 || (opened.checkpoints?.length ?? 0) > 0) {
               await session.mergeFacts({
                 publicOps: opened.publicOps,
                 encryptedEnvelopes: [],
                 casNodes: opened.casNodes,
                 retentions: [],
-                checkpoints: [],
+                evidence: opened.checkpoints ?? [],
               });
             }
             await finalizeFirstBrowserGenesis({ session, opened });
-            admission = admitBrowserSession(session, { peers: opened.peers, wrapKey: opened.wrapKey });
+            admission = admitBrowserSession(session, {
+              peers: opened.peers,
+              wrapKey: opened.wrapKey,
+              ...(opened.controlRevision ? { initialControlRevision: opened.controlRevision } : {}),
+            });
             participation = participateApplication(session, {
               peers: opened.peers,
               openDirectConnection,

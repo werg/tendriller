@@ -66,7 +66,7 @@ async function fixture(t, { native = true } = {}) {
     applicationId,
     genesisBytes: created.genesisBytes,
     identity: { publicKey: root.publicKey },
-    permissions: () => created.genesis.initialTopics.$permissions,
+    permissions: () => created.genesis.initialTopics.$admission,
     query: async () => ({ applicationId, revision, value: clone(rows) }),
     status: { connectedPeers: 1, canAuthor: true },
     operations: { get: async id => [proposalId, operationId].includes(id) ? handle : null, retry: async id => { assert.equal(id, proposalId); return handle; } },

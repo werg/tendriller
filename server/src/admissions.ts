@@ -26,6 +26,7 @@ export interface HostAttestationV2Payload {
   readonly email: string | null;
   readonly publicKey: string;
   readonly wrapKey: string;
+  readonly pqWrapKey?: string;
   readonly label: string;
   readonly inviteId: string | null;
   readonly issuedAt: number;
@@ -81,7 +82,7 @@ const randomHex = (bytes: number) => bytesToHex(crypto.getRandomValues(new Uint8
 
 async function signAttestation(
   t: Tendril,
-  fields: Pick<HostAttestationV2Payload, 'subject' | 'accountId' | 'email' | 'publicKey' | 'wrapKey' | 'label' | 'inviteId'>,
+  fields: Pick<HostAttestationV2Payload, 'subject' | 'accountId' | 'email' | 'publicKey' | 'wrapKey' | 'pqWrapKey' | 'label' | 'inviteId'>,
 ): Promise<SignedHostAttestationV2> {
   const host = await requireHostAttestationIdentity(t.env);
   const now = t.now();
@@ -93,6 +94,7 @@ async function signAttestation(
     email: fields.email,
     publicKey: fields.publicKey,
     wrapKey: fields.wrapKey,
+    ...(fields.pqWrapKey ? { pqWrapKey: fields.pqWrapKey } : {}),
     label: fields.label,
     inviteId: fields.inviteId,
     issuedAt: now,
@@ -167,7 +169,7 @@ function redemptionAllowed(t: Tendril, invite: ControlInvite, accountId: string)
 
 export async function attestDevice(
   t: Tendril,
-  input: { accountId: string; publicKey: string; wrapKey: string; invite?: InviteRedemption; commit(): void },
+  input: { accountId: string; publicKey: string; wrapKey: string; pqWrapKey?: string; invite?: InviteRedemption; commit(): void },
 ): Promise<SignedHostAttestationV2> {
   const state = await readControlState(t);
   const emails = await accountEmails(t, input.accountId);
@@ -178,6 +180,7 @@ export async function attestDevice(
     email: attestedEmail(t, emails, checked?.email),
     publicKey: input.publicKey,
     wrapKey: input.wrapKey,
+    ...(input.pqWrapKey ? { pqWrapKey: input.pqWrapKey } : {}),
     label: 'Browser device',
     inviteId: checked?.invite.inviteId ?? null,
   });

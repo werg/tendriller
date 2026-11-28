@@ -135,7 +135,7 @@ export const definition = defineApplication({
   assert.deepEqual(configuration.publisherKeys, [context.signer.publicKey], 'the shared agent key is the independent publisher');
   const { decodeLogGenesis } = await import('@chronolog/peer-session'), { authorityRecordBytes } = await import(pathToFileURL(join(root, 'contract/authority.mjs')).href);
   const stored = (await peers.application()).genesis, genesis = decodeLogGenesis(authorityRecordBytes(stored));
-  const perms = genesis.initialTopics.$permissions;
+  const perms = genesis.initialTopics.$admission;
   assert.equal(perms.admission.hostKey, peers.host().host.publicKey, 'genesis pins the host attestation key');
   assert(perms.admission.accounts.includes('acct_owner'), 'genesis authorizes the owner account for attested admission');
   assert.deepEqual(perms.members.map(member => [member.publicKey, member.wrapKey, member.administrator]), [[context.signer.publicKey, context.wrapKey.publicKey, true]]);

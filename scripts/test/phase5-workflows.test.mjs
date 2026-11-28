@@ -44,9 +44,9 @@ test('Human + Agent Data PRs (proposals.mjs), conflict inbox (finality-ux.mjs), 
     },
     privateLog: false,
     topics: {
-      $permissions: {
-        module: 'chronolog/permissions',
-        export: 'openMembers',
+      $admission: {
+        module: 'chronolog/admission',
+        export: 'openAdmission',
         initialState: { admins: [adminDev.identity.publicKey], members: [], openRead: true, openWrite: true, admission: null },
       },
       db: { module: 'chronolog/sql' },

@@ -56,7 +56,7 @@ export function createCollaborationClient({ session, endpoint = session?.endpoin
       store?.retainOperation(reference, submission);
       // Storage success never fabricates materialization, retention or finality.
       return Object.freeze({ operationId, reference, identities: submission.identities, submission,
-        stored: operation.stored, proposalId: reference.proposalId,
+        stored: operation.stored, opId: reference.opId,
         inspect: (...args) => operation.inspect(...args), materialized: (...args) => operation.materialized(...args),
         retained: (...args) => operation.retained(...args), finalized: (...args) => operation.finalized(...args),
       });
@@ -70,16 +70,16 @@ export function createCollaborationClient({ session, endpoint = session?.endpoin
     if (!reference || reference.applicationId !== session.applicationId) throw new CollaborationError('OPERATION_SCOPE_MISMATCH');
     if (typeof reference.operationId !== 'string' || !reference.operationId || reference.operationId.length > 512 || /[\u0000-\u001f\u007f]/u.test(reference.operationId)) throw new CollaborationError('OPERATION_SCOPE_MISMATCH');
     signerId(reference.author);
-    if (reference.proposalId !== undefined) signerId(reference.proposalId);
+    if (reference.opId !== undefined) signerId(reference.opId);
   }
   async function inspectOperation(reference) {
     operationScope(reference);
     // Look up through the owning public journal, then compare authenticated provenance.
-    const operation = await session.operations.get(reference.proposalId ?? reference.operationId);
+    const operation = await session.operations.get(reference.opId ?? reference.operationId);
     if (!operation) return null;
     const state = await operation.inspect();
     if (state.applicationId !== reference.applicationId || state.author !== reference.author || state.operationId !== reference.operationId ||
-        !/^[a-f0-9]{64}$/u.test(state.proposalId) || reference.proposalId !== undefined && state.proposalId !== reference.proposalId)
+        !/^[a-f0-9]{64}$/u.test(state.opId) || reference.opId !== undefined && state.opId !== reference.opId)
       throw new CollaborationError('OPERATION_REFERENCE_CONFLICT', 'The retained reference does not match the authenticated authored proposal');
     return state;
   }
@@ -130,7 +130,7 @@ export function createCollaborationClient({ session, endpoint = session?.endpoin
         throw new CollaborationError('ORIGINAL_SIGNER_REQUIRED', 'Exact retry must use the original owning journal');
       if (!await inspectOperation(reference))
         throw new CollaborationError('OPERATION_UNAVAILABLE', 'The original owning journal does not retain this operation; do not create a replacement');
-      return session.operations.retry(reference.proposalId ?? reference.operationId);
+      return session.operations.retry(reference.opId ?? reference.operationId);
     },
     async detach() { if(detached)return; detached=true; if(typeof session.detach==='function')await session.detach(); },
   });

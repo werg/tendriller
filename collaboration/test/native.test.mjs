@@ -107,12 +107,12 @@ test('two authenticated native clients share one signer, isolate identical local
   assert.equal(first.session.signal.aborted, false, 'canceling one stream never detaches the owner attachment');
   assert.equal((await second.session.query('notes', null)).value.length, 2);
   await first.detach();
-  assert.equal((await (await second.session.operations.get('same-local-id')).inspect()).proposalId, b.proposalId);
+  assert.equal((await (await second.session.operations.get('same-local-id')).inspect()).opId, b.proposalId);
   await second.detach(); await supervisor.close();
   supervisor = await createNativeSessionSupervisor({ directory: f.ownerDirectory, profileId: 'retained-main', openOwner: f.openOwner });
   const returning = await f.attach(firstKey); t.after(() => returning.detach());
   assert.equal(returning.session.identity.publicKey, f.deviceId);
-  assert.equal((await (await returning.session.operations.get('same-local-id')).inspect()).proposalId, a.proposalId);
+  assert.equal((await (await returning.session.operations.get('same-local-id')).inspect()).opId, a.proposalId);
   assert.equal((await returning.session.query('notes', null)).value.length, 2);
 });
 
@@ -144,7 +144,7 @@ test('native collaboration full references survive a lost response, reconnect an
   assert.deepEqual(store.readDraft(`submission:${before.operationId}`),uncertain.operationSubmission);
   const inspected=await client.inspectOperation(before);
   const full=operationReference(first.session,before.operationId,inspected);
-  assert.equal(full.proposalId,saved.proposalId);assert.equal(full.applicationId,first.session.applicationId);
+  assert.equal(full.proposalId,saved.opId);assert.equal(full.applicationId,first.session.applicationId);
   store.retainOperation(full,uncertain.operationSubmission);assert.equal(store.pending().length,1);
   assert.equal(inspected.author,f.deviceId);
   await assert.rejects(createCollaborationClient({session:other.session}).retry(full),{code:'OPERATION_BINDING_MISMATCH'});
@@ -156,7 +156,7 @@ test('native collaboration full references survive a lost response, reconnect an
   assert.equal(resumed.session.scopeOperationId('same-local-id'),before.operationId);
   const returning=createCollaborationClient({session:resumed.session});
   await returning.retry(full);
-  assert.equal((await returning.inspectOperation(full)).proposalId,saved.proposalId);
+  assert.equal((await returning.inspectOperation(full)).opId,saved.opId);
   const requests=(await resumed.session.query('requests',null)).value;
   assert.equal(requests.length,1);assert.equal(requests[0].interactionId,uncertain.operationIdentities.interactionId);
   assert.equal(f.opened(),1);

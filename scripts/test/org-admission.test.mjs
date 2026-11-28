@@ -59,7 +59,7 @@ function createInMemoryHost({ hostIdentity, ownerAccount }) {
     }
     const kernel = new TopicKernel({ genesis: genesisBytes, cas, blindHostMode: true });
     await kernel.materialize([...publicOps.values()].map(o => o.kernelInput));
-    controlPerms = kernel.topics.$permissions ?? { members: [], admission: null };
+    controlPerms = kernel.topics.$admission ?? { members: [], admission: null };
   }
 
   const isMember = pk => (controlPerms.members ?? []).some(m => m.publicKey === pk);
