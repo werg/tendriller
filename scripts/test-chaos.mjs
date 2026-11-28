@@ -31,14 +31,14 @@ const { values } = parseArgs({ options: {
   headed: { type: 'boolean' }, 'no-trace': { type: 'boolean' },
   'inject-fault': { type: 'string' }, help: { type: 'boolean' },
   preset: { type: 'string', default: 'chaos' }, 'no-accounts': { type: 'boolean' }, 'no-shaping': { type: 'boolean' }, 'no-skew': { type: 'boolean' },
-  'artifact-root': { type: 'string' }, 'rate-limit': { type: 'string' },
+  'artifact-root': { type: 'string' }, 'rate-limit': { type: 'string' }, 'heap-snapshots': { type: 'boolean' },
 } });
 
 const USAGE = `Usage: npm run test:chaos -- [--profile events|sql] [--seed N] [--steps N | --duration 10m] [--browsers N] [--pages N]
   [--first-app-archive dist/tendriller-first-app-VERSION.tgz] [--report FILE] [--transport direct|relay]
   [--replay REPORT.json] [--shrink [--shrink-budget N] [--shrink-attempts N]] [--network] [--heal-every N] [--heal-deadline 120s]
   [--no-host-restart] [--keep-going] [--fixture DIR] [--port 8791] [--keep] [--headed] [--no-trace]
-  [--preset ${Object.keys(PRESETS).join('|')}] [--no-accounts] [--no-shaping] [--no-skew] [--rate-limit N]
+  [--preset ${Object.keys(PRESETS).join('|')}] [--no-accounts] [--no-shaping] [--no-skew] [--rate-limit N] [--heap-snapshots]
   [--artifact-root DIR]   (dist/ and package.json of a clean build, e.g. from npm run artifacts:snapshot)
   [--inject-fault ${Object.keys(INJECTED_FAULTS).join('|')}]   (test-only, demonstrates shrinking)`;
 if (values.help) { console.log(USAGE); process.exit(0); }
@@ -76,6 +76,7 @@ const config = replayed ? { ...replayed.config, failFast: !values['keep-going'] 
   failFast: !values['keep-going'], injectFault: values['inject-fault'] ?? null,
   preset: values.preset, accounts: !values['no-accounts'], shaping: !values['no-shaping'], skew: !values['no-skew'],
   rateLimit: values['rate-limit'] ? positive('rate-limit', values['rate-limit']) : null,
+  heapSnapshots: Boolean(values['heap-snapshots']),
 };
 if (replayed && values['inject-fault']) config.injectFault = values['inject-fault'];
 const reportPath = resolve(values.report ?? join(repository, '.results/chaos', `chaos-${profile === 'sql' ? 'sql-' : ''}${seed}${replayed ? '-replay' : ''}.json`));

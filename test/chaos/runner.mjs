@@ -254,9 +254,11 @@ export async function runChaos({ world, config, planner, replay, injectFault, lo
     const timing = { step: entry.index, ok: converged.ok, ms: convergedAt, msAgent: agentAt, msTabs: tabsAt, msConnected: connectedAt, msUi: uiAt,
       msReloadPersist: persistedAt, required: Object.fromEntries(pages.map(slug => [slug, required[slug].length])),
       uncertainNotes: uncertain.length, parkedNotes: parked, tabs: liveTabs(model).length,
-      requests: await requestSlice(), agentRssKiB: await world.agentRssKiB?.().catch(() => null) ?? null };
+      requests: await requestSlice(), agentRssKiB: await world.agentRssKiB?.().catch(() => null) ?? null, agentMemory: await world.agentMemory?.().catch(() => null) ?? null };
     sample(runtime, 'heal.converge', convergedAt);
-    if (timing.agentRssKiB) runtime.resources.push({ step: entry.index, at: Date.now() - started, agentRssKiB: timing.agentRssKiB, tabs: timing.tabs, profiles: model.profiles.filter(item => item.open).length });
+    // After the heal's measurements: a snapshot blocks the agent for a few seconds.
+    if (config.heapSnapshots) world.agentHeapSnapshot?.();
+    if (timing.agentRssKiB) runtime.resources.push({ step: entry.index, at: Date.now() - started, agentRssKiB: timing.agentRssKiB, ...(timing.agentMemory ? { agentMemory: timing.agentMemory } : {}), tabs: timing.tabs, profiles: model.profiles.filter(item => item.open).length });
     convergence.push(timing);
     log(`chaos heal at #${entry.index}: ${converged.ok ? `converged in ${convergedAt}ms` : 'NOT converged'} agent=${agentAt}ms tabs=${tabsAt}ms connected=${connectedAt}ms ui=${uiAt}ms reload=${persistedAt}ms`);
     return { ...result, timing };

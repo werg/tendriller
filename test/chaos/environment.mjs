@@ -78,6 +78,15 @@ if (Number.isFinite(skew) && skew !== 0) {
   SkewedDate.UTC = RealDate.UTC;
   globalThis.Date = SkewedDate;
 }
+// Memory breakdown every 5 s (JS heap vs external/WASM linear memory), and a heap snapshot on SIGUSR2.
+const memoryLog = process.env.CHAOS_AGENT_MEMORY;
+if (memoryLog) {
+  const { appendFileSync } = await import('node:fs');
+  const sample = () => { try { const m = process.memoryUsage(); appendFileSync(memoryLog, JSON.stringify({ t: Date.now(), pid: process.pid, rss: m.rss, heapUsed: m.heapUsed, heapTotal: m.heapTotal, external: m.external, arrayBuffers: m.arrayBuffers }) + '\\n'); } catch {} };
+  sample(); setInterval(sample, 5_000).unref();
+  const v8 = await import('node:v8');
+  process.on('SIGUSR2', () => { try { v8.writeHeapSnapshot(memoryLog.replace(/\\.jsonl$/, '') + '-' + process.pid + '-' + Date.now() + '.heapsnapshot'); } catch {} });
+}
 `);
   return path;
 }
@@ -331,7 +340,7 @@ export async function openWorld({ golden, goldenDirectory, directory, transport 
       const generation = ++agentGeneration;
       const out = join(logs, `agent-${generation}.stdout.log`), err = join(logs, `agent-${generation}.stderr.log`);
       agent = startAgentProgram({ cwd: app, preload: agentPreload, cli, events, maxEvents: 20_000, stderrLimit: 20_000,
-        env: { CHAOS_CLOCK_SKEW_MS: String(world.agentSkewMs) },
+        env: { CHAOS_CLOCK_SKEW_MS: String(world.agentSkewMs), CHAOS_AGENT_MEMORY: join(logs, `agent-${generation}.memory.jsonl`) },
         onLine: line => { void appendFile(out, line + '\n').catch(() => {}); } });
       agent.generation = generation;
       lifetime('agent-start', { generation, pid: agent.child.pid, skewMs: world.agentSkewMs });
@@ -363,6 +372,15 @@ export async function openWorld({ golden, goldenDirectory, directory, transport 
     signalAgent(signal) { if (!agent) throw Error('No agent program'); agent.child.kill(signal); },
     async restartHost() { lifetime('host-restart-begin'); await host.restart(); lifetime('host-restart-ready'); },
     /** Resident memory (KiB) of the agent program, or null. */
+    /** The agent program's latest memory breakdown (bytes), from its preload's 5 s samples. */
+    async agentMemory() {
+      if (!agent) return null;
+      const text = await readFile(join(logs, `agent-${agent.generation}.memory.jsonl`), 'utf8').catch(() => '');
+      const last = text.trimEnd().split('\n').at(-1);
+      try { return last ? JSON.parse(last) : null; } catch { return null; }
+    },
+    /** Write a V8 heap snapshot of the agent program next to its logs (SIGUSR2). */
+    agentHeapSnapshot() { try { if (world.agentAlive) agent.child.kill('SIGUSR2'); } catch {} },
     async agentRssKiB() {
       const pid = agent?.child.pid;
       if (!pid) return null;
