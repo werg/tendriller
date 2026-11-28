@@ -25,7 +25,7 @@ export interface RuntimeErrors {
   report(error: unknown, context?: string): RuntimeErrorEntry;
   clear(): void;
 }
-export interface RuntimeLocalEventMap { ready: void; application_ready: void; capabilities: CapabilityReport; sensors: SensorStatus; sensors_stopped: { count: number }; error: RuntimeErrorEntry }
+export interface RuntimeLocalEventMap { ready: void; application_ready: void; capabilities: CapabilityReport; sensors: SensorStatus; sensors_stopped: { count: number }; error: RuntimeErrorEntry; session: "active" | "expired"; storage_notice: { visible: boolean } }
 export interface PublicationAsset { path: string; sha256: string; type: string }
 export interface RuntimeArtifactFeatures {
   speech: { model: string; url: string; sha256: string; size?: number; total_size?: number; languages?: string[];
@@ -241,6 +241,40 @@ export interface InstallationStatus {
   state: "installed" | "available" | "manual" | "unavailable";
   platform: "ios" | "android" | "desktop";
 }
+/** This device's copy of the page: host sign-in state, local data removal and durable storage. */
+export interface RuntimeLocalCopy {
+  /** `expired`: the host's sign-in session lapsed. The saved release and local data keep working; sync resumes after sign-in. */
+  readonly session: "active" | "expired";
+  /** Observe session changes. Read `session` for the current value. */
+  onSession(listener: (session: "active" | "expired") => void): () => void;
+  /** A navigation that signs this device in again and returns to this page. */
+  readonly signInUrl: string;
+  /** Register this page's local data wipe (for example `openBrowserOwner`'s `wipe`). Called on confirmed removal or "Sign out and remove". */
+  registerWipe(wipe: () => Promise<unknown>): () => void;
+  /**
+   * Delete this page's local data on this device: every registered wipe (keys, journal, view
+   * snapshots), its saved releases and the service worker, then show a plain removal page.
+   */
+  forget(options: { readonly reason: "removed" | "signed-out" }): Promise<void>;
+  /** End this page's sign-in session. `removeData` also forgets this device's copy; otherwise the copy keeps working offline. */
+  signOut(options?: { readonly removeData?: boolean }): Promise<void>;
+  readonly storage: {
+    /** `navigator.storage.persisted()`; never asks. null when unsupported. */
+    persisted(): Promise<boolean | null>;
+    /** Ask for persistent storage. Call from a user gesture, such as the runtime's own notice button. */
+    request(): Promise<boolean | null>;
+    /**
+     * Facts this device authored that the host has not received yet (from the installed
+     * participant's host link). While they cannot be delivered, the runtime explains and
+     * offers persistent storage once, in its own chrome.
+     */
+    readonly pendingDelivery: number;
+    /** Whether the runtime's "Keep this page's data on this device?" notice is showing (see the `storage_notice` event). */
+    readonly notice: boolean;
+    /** Hide the notice and do not offer it again on this device. */
+    dismissNotice(): void;
+  };
+}
 export interface RuntimeInstallation {
   status(): InstallationStatus;
   /** Observe subsequent changes. Read status() for the initial snapshot. */
@@ -445,6 +479,8 @@ export interface RuntimeServices {
   readonly identity: Readonly<{ page: string; version: number; publication: string | null; documentPath: string | null; base: string; managementUrl: string; role?: Role; defaultView?: string | null }>;
   /** Browser installation state and an explicit native prompt; never registers offline support. */
   readonly installation: RuntimeInstallation;
+  /** Sign-in session state, local data removal and on-demand durable storage for this device's copy. */
+  readonly local: RuntimeLocalCopy;
   /** Pure URL builder for authored document/fragment links; preserves live or explicit pinned navigation. No fetch or navigation. */
   documentUrl(reference: string): string;
   /** Resolve an explicit runtime dependency against the publication-pinned runtime. */

@@ -23,7 +23,7 @@ const built = await build({
     },
   }],
 });
-const { bootstrapBrowser, admitBrowserSession, pageApiBase } = await import(
+const { bootstrapBrowser, admitBrowserSession, pageApiBase, readHostResponse } = await import(
   'data:text/javascript;base64,' + Buffer.from(
     built.outputFiles[0].text
       .replaceAll('"@chronolog/peer-session/mirror"', JSON.stringify(import.meta.resolve('@chronolog/peer-session/mirror')))
@@ -32,6 +32,24 @@ const { bootstrapBrowser, admitBrowserSession, pageApiBase } = await import(
 );
 
 const pageUrl = 'https://aaaaaaaaaaaa.pages.example/s/test/';
+
+test('host error bodies of any type become errors with a status and a retry-class code, never a JSON SyntaxError', async () => {
+  const fail = async response => { try { await readHostResponse(response); } catch (error) { return error; } assert.fail('expected a rejection'); };
+  const proxy = await fail(new Response('<html><body>502 Bad Gateway</body></html>', { status: 502, headers: { 'Content-Type': 'text/html' } }));
+  assert.equal(proxy.name, 'Error');
+  assert.equal(proxy.status, 502); assert.equal(proxy.code, 'host_unavailable'); assert.match(proxy.message, /\(502\)/);
+  const busy = await fail(new Response('Service Unavailable', { status: 503, headers: { 'Content-Type': 'text/plain', 'Retry-After': '7' } }));
+  assert.equal(busy.code, 'host_unavailable'); assert.equal(busy.retryAfterMs, 7000); assert.match(busy.message, /Retry after 7 s/);
+  const limited = await fail(new Response('', { status: 429 }));
+  assert.equal(limited.code, 'rate_limited');
+  const refused = await fail(Response.json({ error: { code: 'disabled', message: 'This page is unavailable' } }, { status: 403 }));
+  assert.equal(refused.code, 'disabled'); assert.equal(refused.status, 403); assert.match(refused.message, /unavailable/);
+  const expired = await fail(Response.json({ error: { code: 'unauthorized', message: 'Page sign-in required' } }, { status: 401 }));
+  assert.equal(expired.code, 'session_expired'); assert.equal(expired.hostCode, 'unauthorized');
+  const redirect = await fail({ type: 'opaqueredirect', status: 0, ok: false, headers: new Headers() });
+  assert.equal(redirect.code, 'session_expired'); assert.equal(redirect.status, 401);
+  assert.deepEqual(await readHostResponse(Response.json({ ok: true })), { ok: true });
+});
 
 test('host requests use the link the page was opened through: a guest link keeps its own prefix', () => {
   const configuration = { page_url: 'https://aaaaaaaaaaaa.pages.example/s/ownerKey123/' };

@@ -25,7 +25,7 @@ try {
   viewId = crypto.randomUUID();
 }
 const local = createViewStore({ storage, applicationId: configuration.applicationId, profileId, viewId });
-const viewKey = liveViewKey(storage, profileId, 'knowledge');
+const viewKey = liveViewKey('knowledge');
 const readDraft = (k, fb) => { try { return local.readDraft(k) ?? fb; } catch { return fb; } };
 const writeDraft = (k, v) => { try { local.writeDraft(v, k); } catch {} };
 
@@ -223,7 +223,7 @@ $('#group-add').addEventListener('click', async () => {
 });
 
 // Stale-while-revalidate first paint: this device's last snapshot, before the Worker opens.
-{ const saved = persistedSnapshot(viewKey, storage); if (saved) try { renderResults(saved); } catch { /* repainted by the live view */ } }
+void persistedSnapshot(viewKey, profileId).then(saved => { if (saved && !live?.snapshot) try { renderResults(saved); } catch { /* repainted by the live view */ } });
 
 try {
   attachment = await openBrowserOwner({
@@ -234,8 +234,12 @@ try {
     requiresDedicatedWorker: true,
     context: { viewId },
     timeoutMs: 30_000,
+    // Transient failures (host unreachable, 429, 5xx, timeouts) retry by themselves.
+    onRetry: ({ delayMs }) => { $('#session-status').textContent = `The host could not be reached. Opening retries in ${Math.ceil(delayMs / 1000)} s.`; },
   });
   session = attachment.session;
+  // Lets the runtime observe this device's admission (confirmed-removal wipe) and host delivery (durable storage).
+  window.tendril?.transport?.install(session);
   govBanner = mountGovernanceBanner({ root: $('#governance-slot'), session });
   hostedMcp = enableHostedMcp({ session, label: 'Knowledge & AI Memory' });
   devices = mountDevices({ root: $('#devices'), session });
@@ -247,7 +251,7 @@ try {
     view => deriveKnowledge(view, { query: $('#search-q').value, mode: $('#search-mode').value, tag: activeTag }),
     {
       persistKey: viewKey,
-      storage,
+      profileId,
       onError(err) { $('#view-error').hidden = false; $('#view-error').textContent = err.message ?? String(err); },
     },
   );

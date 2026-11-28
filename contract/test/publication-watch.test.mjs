@@ -28,9 +28,18 @@ test('only transport failure makes one bounded HEAD observation and reconnect ba
   t.mock.timers.tick(48*3600000);await flush();assert.deepEqual(f.counts(),{reads:1,sends:0,sockets:1});
 });
 test('revoked and malformed watches are terminal and cannot restart after disposal or online events',async t=>{
-  t.mock.timers.enable({apis:['setTimeout']});const f=fixture(t);f.sockets[0].receive(1);f.sockets[0].onclose({code:4003});
+  t.mock.timers.enable({apis:['setTimeout']});const f=fixture(t,{response:new Response(null,{status:403})});f.sockets[0].receive(1);f.sockets[0].onclose({code:4003});await flush();
   f.window.dispatchEvent(new Event('online'));f.window.dispatchEvent(new Event('pageshow'));t.mock.timers.tick(48*3600000);await flush();
-  assert.deepEqual(f.counts(),{reads:0,sends:0,sockets:1});assert(f.statuses.some(x=>x.state==='access_ended'));
+  assert.deepEqual(f.counts(),{reads:1,sends:0,sockets:1});assert(f.statuses.some(x=>x.state==='access_ended'));
+});
+test('an expired sign-in session ends the watch once, as session_expired, with no probing storm',async t=>{
+  for (const response of [new Response(null,{status:401}),{type:'opaqueredirect',status:0,headers:new Headers()}]) {
+    t.mock.timers.enable({apis:['setTimeout']});const f=fixture(t,{response});f.sockets[0].receive(1);f.sockets[0].onclose({code:4003});await flush();
+    f.window.dispatchEvent(new Event('online'));t.mock.timers.tick(48*3600000);await flush();
+    assert.deepEqual(f.counts(),{reads:1,sends:0,sockets:1});
+    assert.deepEqual(f.statuses.map(x=>x.state).filter(x=>x!=='connected'),['session_expired']);
+    f.watch.close();t.mock.timers.reset();
+  }
 });
 test('pagehide fences late responses and BFCache reconnect reconciles the selected publication',async t=>{
   t.mock.timers.enable({apis:['setTimeout']});const f=fixture(t);f.sockets[0].receive(1);

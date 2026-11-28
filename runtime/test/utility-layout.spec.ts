@@ -1204,3 +1204,87 @@ test('Standard Page chat attaches, previews, removes, and sends images via Chron
   await expect(dialog.locator('.chat-img-link img')).toHaveCount(1);
   await expect(dialog.locator('.pending-thumb')).toHaveCount(0);
 });
+
+// Local-first chrome (docs/LOCAL_FIRST.md): the expired-sign-in and durable-storage notices
+// and the two plain sign-out choices, with a scripted `tendril.local`.
+async function withLocalCopy(page: Page) {
+  await page.evaluate(() => {
+    const w = window as any, listeners = new Map<string, Set<(value: unknown) => void>>();
+    w.localCalls = [];
+    w.emit = (type: string, value: unknown) => { for (const fn of listeners.get(type) ?? []) fn(value); };
+    w.api.on = (type: string, fn: (value: unknown) => void) => {
+      if (!listeners.has(type)) listeners.set(type, new Set());
+      listeners.get(type)!.add(fn); return () => listeners.get(type)!.delete(fn);
+    };
+    w.local = { session: 'active', notice: false };
+    w.api.local = {
+      get session() { return w.local.session; },
+      signInUrl: 'https://layout.test/?_tendril_signin=1',
+      async signOut(options: { removeData?: boolean } = {}) {
+        w.localCalls.push(['signOut', Boolean(options.removeData)]);
+        if (!options.removeData) { w.local.session = 'expired'; w.emit('session', 'expired'); }
+      },
+      storage: {
+        get notice() { return w.local.notice; },
+        async request() { w.localCalls.push(['request']); return true; },
+        dismissNotice() { w.localCalls.push(['dismiss']); w.local.notice = false; w.emit('storage_notice', { visible: false }); },
+      },
+    };
+    w.disposeUtility(); w.mount();
+  });
+}
+
+for (const viewport of [{ width: 1280, height: 800 }, { width: 375, height: 740 }]) {
+  test(`expired sign-in and durable-storage notices stay calm and in view at ${viewport.width}px`, async ({ page }, testInfo) => {
+    await page.setViewportSize(viewport); await fixture(page); await withLocalCopy(page);
+    const signIn = page.getByRole('status', { name: 'Sign in to sync' });
+    await expect(signIn).toBeHidden();
+    await page.evaluate(() => { const w = window as any; w.local.session = 'expired'; w.emit('session', 'expired'); });
+    await expect(signIn).toBeVisible();
+    await expect(signIn.getByRole('link', { name: 'Sign in', exact: true })).toHaveAttribute('href', 'https://layout.test/?_tendril_signin=1');
+    // The page stays usable underneath: its own controls still take clicks.
+    await page.getByRole('button', { name: 'Notes', exact: true }).click();
+    expect(await page.evaluate(() => (window as any).tabs)).toEqual(['Notes']);
+
+    await page.evaluate(() => { const w = window as any; w.local.notice = true; w.emit('storage_notice', { visible: true }); });
+    const storage = page.getByRole('status', { name: "Keep this page's data" });
+    await expect(storage).toBeVisible();
+    for (const box of [await signIn.boundingBox(), await storage.boundingBox()]) {
+      expect(box!.x).toBeGreaterThanOrEqual(0);
+      expect(box!.x + box!.width).toBeLessThanOrEqual(viewport.width);
+    }
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(viewport.width);
+    await page.screenshot({ path: testInfo.outputPath('local-first-notices.png') });
+    await storage.getByRole('button', { name: 'Keep data on this device' }).click();
+    await expect(storage).toBeHidden();
+    expect(await page.evaluate(() => (window as any).localCalls)).toEqual([['request'], ['dismiss']]);
+  });
+
+  test(`sign-out offers keeping or removing this device's copy at ${viewport.width}px`, async ({ page }, testInfo) => {
+    await page.setViewportSize(viewport); await fixture(page); await withLocalCopy(page);
+    await page.getByRole('button', { name: 'Page options', exact: true }).click();
+    await page.getByRole('button', { name: 'Sign out', exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: 'Sign out' });
+    await expect(dialog).toBeVisible();
+    const keep = dialog.getByRole('button', { name: 'Sign out', exact: true });
+    const remove = dialog.getByRole('button', { name: "Sign out and remove this page's data from this device" });
+    await expect(keep).toBeVisible(); await expect(remove).toBeVisible();
+    for (const box of [await keep.boundingBox(), await remove.boundingBox()]) expect(box!.x + box!.width).toBeLessThanOrEqual(viewport.width);
+    await page.screenshot({ path: testInfo.outputPath('sign-out-choice.png') });
+    // Keyboard: the choices are reachable and Escape closes the dialog.
+    await keep.focus(); await page.keyboard.press('Tab');
+    await expect(remove).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
+
+    await page.getByRole('button', { name: 'Page options', exact: true }).click();
+    await page.getByRole('button', { name: 'Sign out', exact: true }).click();
+    await page.getByRole('dialog', { name: 'Sign out' }).getByRole('button', { name: 'Sign out', exact: true }).click();
+    await expect(page.getByRole('dialog', { name: 'Sign out' })).toBeHidden();
+    await expect(page.getByRole('status', { name: 'Sign in to sync' })).toBeVisible();
+    await page.getByRole('button', { name: 'Page options', exact: true }).click();
+    await page.getByRole('button', { name: 'Sign out', exact: true }).click();
+    await page.getByRole('dialog', { name: 'Sign out' }).getByRole('button', { name: "Sign out and remove this page's data from this device" }).click();
+    expect(await page.evaluate(() => (window as any).localCalls)).toEqual([['signOut', false], ['signOut', true]]);
+  });
+}

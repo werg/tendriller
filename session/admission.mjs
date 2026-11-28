@@ -68,6 +68,7 @@ function onLogGrant(grant, defaults = DEFAULT_OWNER_GRANT) {
 // Rules name capabilities, not keys, so they hold as membership changes without rewrites.
 export const SIGNAL_POLICIES = Object.freeze(['writers', 'readers', 'open']);
 const SIGNAL_TTL_MS = 30_000;
+const REMOVAL_CONFIRMATIONS = 2;
 // `agent/*` signals a viewer sends to agents (`agent-requests.mjs` presence ping, `signal-request.mjs` RPC).
 const VIEWER_AGENT_TOPICS = Object.freeze(['agent/presence/ping', 'agent/rpc/req']);
 const PRESET_AUTHORS = Object.freeze({ writers: 'writer', readers: 'reader', open: '*' });
@@ -434,7 +435,9 @@ export function createAdmission(session, {
   // `waitingIntervalMs` is the poll while no host push has been observed; once the
   // discovery watch delivers notifications (`notify`), a waiting device only polls
   // every `pushedWaitingIntervalMs` as a fallback for a silently dead socket.
-  memberIntervalMs = 0, waitingIntervalMs = 3_000, pushedWaitingIntervalMs = 15_000, onEvent = () => {}, onEpochRotated = null,
+  // Members rely on host pushes, with a slow jittered fallback re-read of pending admissions
+  // (`memberAdmissionsIntervalMs`) so a missed push never leaves a newcomer waiting forever.
+  memberIntervalMs = 0, memberAdmissionsIntervalMs = 20_000, waitingIntervalMs = 3_000, pushedWaitingIntervalMs = 15_000, onEvent = () => {}, onEpochRotated = null,
   initialControlRevision = null,
 } = {}) {
   const identity = session.device.identity;
@@ -455,7 +458,15 @@ export function createAdmission(session, {
     }
     return rosterMemo;
   };
-  let wasMember = session.isMember(identity.publicKey);
+  // A confirmed removal is on-log: an administrator-signed `removeMember` records the key in
+  // `$admission.admission.removed`, and readmission clears it. Never inferred from a host reply.
+  const removedOnLog = () => !session.isMember(identity.publicKey) &&
+    (roster().admission?.removed ?? []).includes(identity.publicKey);
+  let wasMember = session.isMember(identity.publicKey) || removedOnLog();
+  // Completed host control syncs in a row after which the verified log still showed this
+  // device removed. One is not enough: the sync that delivered the removal may not yet
+  // have delivered a later readmission.
+  let removalSyncs = 0;
   let known = new Set((roster().members ?? []).map(m => m.publicKey));
   let seenPending = new Set();
   let seenRejected = new Set();
@@ -546,6 +557,9 @@ export function createAdmission(session, {
       redemptions: inviteRedemptions(item.inviteId).size,
       expired: now() >= item.expiresAt,
     }));
+    // Confirmed removal: phase `removed`, this key on the verified on-log removed list, and
+    // two consecutive completed control syncs agreeing. Pages wipe local data only on this.
+    const selfRemoved = phase === 'removed' && removedOnLog() && removalSyncs >= REMOVAL_CONFIRMATIONS;
     const blockedAuthors = Object.freeze(Array.isArray(perms.blockedAuthors) ? [...perms.blockedAuthors] : []);
     return Object.freeze({
       phase,
@@ -558,6 +572,8 @@ export function createAdmission(session, {
       blockedAuthors,
       publicKey: identity.publicKey,
       wrapKey: wrapKey.publicKey,
+      /** This device's own key is in the verified on-log `$admission.admission.removed` list. */
+      selfRemoved,
       subject,
       mode: admission.mode ?? 'attested',
       accounts: [...(admission.accounts ?? [])],
@@ -600,6 +616,7 @@ export function createAdmission(session, {
   const syncWithHost = () => span('admission:control-sync', syncWithHostOnce);
   async function syncWithHostOnce() {
     const result = await span('admission:control-sync:request', () => synchronizeHost(session, peers));
+    removalSyncs = removedOnLog() ? removalSyncs + 1 : 0;
     const seen = syncRevisions(result);
     if (typeof seen.control === 'string') revisions.observe('control', seen.control);
     if (!metaDirty) return;
@@ -887,10 +904,10 @@ export function createAdmission(session, {
     emit();
   }
 
-  function schedule(ms) {
+  function schedule(ms, scopes = ALL_SCOPES) {
     clearTimeout(timer);
     if (closed || !ms || ms <= 0) return;
-    timer = setTimeout(() => { void refresh(); }, ms);
+    timer = setTimeout(() => { void refresh(scopes); }, ms);
     timer.unref?.();
   }
 
@@ -908,7 +925,11 @@ export function createAdmission(session, {
         await tick(want);
       }
       const waiting = state.phase !== 'admitted';
-      schedule(lastError ? Math.min(30_000, waitingIntervalMs * 4) : waiting ? (pushed ? pushedWaitingIntervalMs : waitingIntervalMs) : memberIntervalMs);
+      if (lastError || waiting || memberIntervalMs > 0) {
+        schedule(lastError ? Math.min(30_000, waitingIntervalMs * 4) : waiting ? (pushed ? pushedWaitingIntervalMs : waitingIntervalMs) : memberIntervalMs);
+      } else if (adminReadCapable && memberAdmissionsIntervalMs > 0) {
+        schedule(Math.round(memberAdmissionsIntervalMs * (0.75 + Math.random() * 0.5)), ['admissions']);
+      } else schedule(0);
       return state;
     })().finally(() => { running = undefined; evaluateNotification(); });
     return running;
@@ -927,6 +948,8 @@ export function createAdmission(session, {
   function notify(notification) {
     if (closed) return;
     pushed = true;
+    // The discovery socket (re)connected: pushes may have been missed while it was down.
+    if (notification?.type === 'ready') { void refresh(); return; }
     deferredNotification = notification;
     evaluateNotification();
   }

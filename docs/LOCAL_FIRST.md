@@ -1,0 +1,56 @@
+# Local-first page loading
+
+After its first visit, a page opens instantly from the device. It updates itself quietly, and it blocks or disappears only when access is actually lost, never because a sign-in session lapsed.
+
+## Two local layers
+
+A page opens from two things the device already holds:
+
+| Layer | Where it lives | How it opens |
+| --- | --- | --- |
+| Code: the signed, immutable release | Service worker cache | A saved, complete release opens at once, online or offline. The network response only refreshes the cache for the next launch (stale-while-revalidate). |
+| Data: Chronolog state | IndexedDB: device keys, the encrypted journal, and a materialized view snapshot | `createLiveView(session, derive, { persistKey, profileId })` stores each coherent snapshot in the profile's `chronolog-views:<profileId>` database. `shared/helpers/persisted-view.mjs` reads it at startup and paints it, marked stale, before the worker has opened. |
+
+The network never sits on the launch path. The only exceptions are the first visit, and an explicit forced refresh, which waits at most 3 s before falling back to the saved release. A device that already holds the page opens its session from the local copy without the host. An open that still fails for a transient reason (host unreachable, timeout, 429, 5xx) retries by itself with jittered backoff from 1 s doubling to 30 s, honouring Retry-After (`openBrowserOwner`'s `onRetry` reports each wait); permanent causes such as an expired sign-in or a missing page do not retry.
+
+## Why stale code is safe
+
+State semantics live on the log: `$reducers` are pinned in the log, not in the release. Every peer, including a tab running an older release, materializes state with the same reducers. An older release can only *display* newer state imperfectly; it cannot corrupt it.
+
+So launch always opens the saved release. A newer release takes over through the live update controller as soon as no application hold, IME composition, pointer gesture or typed draft defers it. Agents should write views that tolerate fields and rows they don't recognise.
+
+## Access changes
+
+| What happened | How the device learns it | What the device does |
+| --- | --- | --- |
+| The sign-in session expired or was reset (including a storage cutover) | Revalidating the navigation returns a sign-in redirect or 401 (the service worker posts `session_expired`), or the publication watch's probe sees one | Keeps the saved release and local data. The page opens normally, with a "Sign in to sync" notice in the page chrome (`tendril.local.session === 'expired'`). Its **Sign in** link adds `?_tendril_signin=1`, which the service worker always sends to the host, so the browser follows the host's sign-in redirect and comes back to the page's main address. Local authoring continues and syncs after sign-in. Nothing new is granted, because the host still authenticates every request. |
+| The device was removed from the page | The admission state reports `selfRemoved: true` | Wipes this page's local data and keys on this device (`wipeBrowserProfile`), plus its saved releases and service worker, in every open tab of the page, and shows a removal page. |
+| The page was deleted or suspended | Revalidation returns 404 or 410, or 403 "unavailable" | Drops the saved document and reloads, so the host's own page shows. |
+| The user signs out | Page options → Sign out | Offers two choices: **Sign out**, which ends this browser's page session (`POST _tendril/auth/logout`) and keeps this device's copy, or **Sign out and remove this page's data from this device**, for shared computers. Neither signs the account out of the service. |
+
+### While the sign-in has expired
+
+The page behaves as if the host were unreachable. Page API requests use manual redirects, so a sign-in redirect surfaces as `session_expired` rather than a cross-origin network error. The publication watch stops after one probe. The host sync link and peer discovery back off as they do offline. Nothing reloads: every navigation opens the saved release again and repeats the notice.
+
+### The removal trigger
+
+Removal is never inferred from a host reply or a transient phase. The admission controller sets `selfRemoved` only when all of these hold:
+
+- the phase is `removed`;
+- this device's key is on the verified on-log `$admission.admission.removed` list, which an administrator-signed `removeMember` writes and readmission clears;
+- two consecutive completed host control syncs agreed.
+
+A device that learns of its removal from a peer while the host is unreachable waits until the host syncs before it wipes anything. A device that is merely waiting for admission is never `removed`.
+
+## Durable storage
+
+A local-first page is only reliable if the browser won't evict its storage. Browsers keep "best-effort" storage until disk pressure, so a page asks for persistent storage only when it protects something real:
+
+- **When the app is installed.** Chromium grants persistence to installed apps without a prompt.
+- **The first time this device holds local writes it could not deliver,** because it is offline or the host is unreachable. The session's host link counts facts the host has not received (`HttpSyncLink.pendingDelivery`, forwarded to the tab as the `delivery` owner extension). The runtime shows "Keep this page's data on this device?" in its own chrome when that count is above zero while offline, signed out or with the host unreachable, or for more than 10 s otherwise. Its button calls `tendril.local.storage.request()` (`navigator.storage.persist()`, like Chronolog's `requestPersistentStorage()`), so the browser prompt follows a user gesture. The notice is offered once per device.
+
+Pages never request persistence at boot; `openBrowserOwner` no longer has a `persistStorage` option. Diagnostics read `persistentStorageState()` and never request.
+
+## Rollout
+
+Published releases bundle their own Chronolog and Tendriller browser code, so existing pages pick these changes up when their agent updates its packages and republishes.

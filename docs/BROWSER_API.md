@@ -356,6 +356,20 @@ button.addEventListener('click', async () => {
 
 A Home Screen app may need sign-in or device connection again. On iOS/iPadOS, installation can copy cookies but does not copy localStorage or IndexedDB, and subsequent storage is separate. The installed app is a new device: it signs in and is admitted by an online member like any other; installing an icon does not transfer its device signer or application data. See [WebKit's storage behavior](https://webkit.org/blog/14787/webkit-features-in-safari-17-2/).
 
+## This device's copy (`tendril.local`)
+
+`tendril.local` covers the device copy's sign-in and lifetime, never its signing identity. The default runtime renders all of it in its own chrome; authored UI only needs it for custom controls. See [local-first page loading](LOCAL_FIRST.md).
+
+| Member | Meaning |
+| --- | --- |
+| `session`, `onSession(listener)`, the `session` event | `'expired'` once the host sign-in lapsed; the page keeps working locally |
+| `signInUrl` | A navigation that reaches the host's sign-in and returns to the page |
+| `signOut({ removeData })` | Ends this browser's page session; `removeData: true` also forgets this device's copy |
+| `forget({ reason })` | Runs every registered wipe, drops the saved releases and service worker, then shows a removal page |
+| `registerWipe(wipe)` | `openBrowserOwner` registers its `attachment.wipe` here automatically |
+| `storage.persisted()`, `storage.request()` | Read or (from a user gesture) ask for persistent storage |
+| `storage.pendingDelivery`, `storage.notice`, `storage.dismissNotice()`, the `storage_notice` event | Writes the host has not received, and the runtime's "Keep this page's data on this device?" notice |
+
 ## Connection lifecycle
 
 Install `participateApplication(session, ...)` with the [host introduction adapter](PEER_CONNECTIONS.md). For browser RTC, `openWorkerWebRtcConnection` and the page's `serveWorkerWebRtcConnections` bridge keep the connection's authentication and replication inside the owned Worker. The runtime remains a view and utility binding; it starts no second controller. Show participation status instead of implementing local polling or elections. Connection loss never blocks local Save.
@@ -465,9 +479,10 @@ The holding page uses the same publication watch to open the first selected sign
 ## Storage durability of a browser device
 
 A browser device keeps its only signing key, its journal and its unsent signed work in
-origin storage. The SDK (`openBrowserOwner`, `createBrowserIdentity`) asks the browser to
-persist that storage (`requestPersistentStorage()`; the attachment's `storagePersisted`;
-`persistStorage: false` opts out).
+origin storage. Opening (`openBrowserOwner`, `createBrowserIdentity`) never asks the
+browser to persist it. The page runtime asks when the app is installed, or offers it the
+first time this device holds writes the host has not received; `persistentStorageState()`
+reads the grant without asking. See [local-first page loading](LOCAL_FIRST.md).
 
 Chromium's in-memory storage (private windows and automation contexts) drops the files
 of an origin-private (OPFS) directory that nothing has touched for about ten minutes,

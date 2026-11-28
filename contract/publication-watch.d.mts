@@ -23,5 +23,5 @@ export function watchPublicationUpdates(options: { base: string; signal?: AbortS
   onCurrent(notice: PublicationSelectionNotice): void;
   onAgents?(notice: AgentsRosterNotice): void;
   onMcpSync?(notice: McpSyncNotice): void;
-  onStatus?(status: { state: 'connected' | 'reconnecting' | 'access_ended' | 'protocol_error'; retryInMs?: number }): void;
+  onStatus?(status: { state: 'connected' | 'reconnecting' | 'session_expired' | 'access_ended' | 'protocol_error'; retryInMs?: number }): void;
 }): { close(): void };

@@ -36,15 +36,20 @@ export function watchPublicationUpdates({ base, onCurrent, onAgents = () => {}, 
     recovering = true; clearTimeout(timer);
     const previous = socket; socket = undefined;
     try { previous?.close(); } catch { /* already closed */ }
-    if ([1008, 4001, 4003].includes(code)) { close(); onStatus({ state: 'access_ended' }); return; }
-    onStatus({ state: 'reconnecting' });
+    // A policy close (1008/4001/4003) may mean an expired sign-in or lost access; the one
+    // probe below tells them apart.
+    const policyClose = [1008, 4001, 4003].includes(code);
+    if (!policyClose) onStatus({ state: 'reconnecting' });
     const controller = probe = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 8000);
     try {
       // One observation after failure, never a healthy polling or heartbeat lease.
       const response = await fetch(endpoint, { method: 'HEAD', cache: 'no-store', redirect: 'manual', signal: controller.signal });
       if (stopped || paused || attempt !== epoch) return;
-      if ([401, 403, 404].includes(response.status) || response.type === 'opaqueredirect') { close(); onStatus({ state: 'access_ended' }); return; }
+      // Only the sign-in session lapsed (the page itself still exists): the page keeps
+      // working locally and offers sign-in. No further probing until it does.
+      if (response.status === 401 || response.type === 'opaqueredirect') { close(); onStatus({ state: 'session_expired' }); return; }
+      if ([403, 404, 410].includes(response.status)) { close(); onStatus({ state: 'access_ended' }); return; }
       const header = response.headers.get('Tendril-Publication-Version');
       if ([202, 204].includes(response.status) && header !== null && /^(0|[1-9][0-9]*)$/.test(header))
         notify({ type: 'publication', version: 1, current: Number(header) });

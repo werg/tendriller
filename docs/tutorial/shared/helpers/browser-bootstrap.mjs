@@ -37,6 +37,35 @@ export function pageApiBase(configuration, location = globalThis.location) {
 }
 
 /**
+ * Read a page-API response. Any non-2xx answer throws an Error carrying `status` and a
+ * `code`, whatever the body type (proxy 502/503 HTML and text/plain bodies included); a JSON
+ * body adds the host's message and `hostCode`. Only the code and message cross the Worker
+ * boundary, so the code names the retry class: `host_unavailable` (5xx), `rate_limited`
+ * (429), `host_timeout` (408) and `session_expired` (401 or a manual-mode sign-in redirect).
+ * Retry-After is carried as `retryAfterMs` and in the message.
+ */
+export async function readHostResponse(response) {
+  if (response.type === 'opaqueredirect' || (response.status >= 300 && response.status < 400)) {
+    throw Object.assign(Error('Your sign-in expired. Sign in to sync this page.'), { status: 401, code: 'session_expired' });
+  }
+  const text = await response.text().catch(() => '');
+  let value = null;
+  try { value = text ? JSON.parse(text) : null; } catch { /* Not JSON: an error page from a proxy or the host. */ }
+  if (!response.ok) {
+    const status = response.status, hostCode = value?.error?.code;
+    const code = status >= 500 ? 'host_unavailable' : status === 429 ? 'rate_limited' : status === 408 ? 'host_timeout'
+      : status === 401 ? 'session_expired' : hostCode ?? `http_${status}`;
+    const header = response.headers?.get?.('Retry-After');
+    const seconds = header == null ? NaN : /^\d+$/u.test(header.trim()) ? Number(header) : (Date.parse(header) - Date.now()) / 1000;
+    const retryAfterMs = Number.isFinite(seconds) && seconds > 0 ? Math.ceil(seconds) * 1000 : undefined;
+    const message = `${value?.error?.message ?? 'Host request failed'} (${status})${retryAfterMs ? ` Retry after ${retryAfterMs / 1000} s.` : ''}`;
+    throw Object.assign(Error(message), { status, code, ...(hostCode ? { hostCode } : {}), ...(retryAfterMs ? { retryAfterMs } : {}) });
+  }
+  if (value === null && text) throw Object.assign(Error('The host answered with a non-JSON body'), { status: response.status, code: 'invalid_host_response' });
+  return value;
+}
+
+/**
  * Open or initialize a browser device's Chronolog genesis and wrap key.
  * On an uninitialized page, the owner's browser creates genesis (using either the
  * template's imports/topics or an embedded portable `configuration.blueprint`);
@@ -49,18 +78,23 @@ export async function bootstrapBrowser({ configuration, device, imports, topics,
     base: base.href,
     applicationId: configuration.applicationId,
     async request(path, { method = 'GET', body, signal: requestSignal } = {}) {
-      const response = await fetch(new URL(path, base), {
-        method,
-        credentials: 'same-origin',
-        cache: 'no-store',
-        signal: AbortSignal.any([signal, AbortSignal.timeout(20_000), ...[requestSignal].filter(Boolean)]),
-        ...(body === undefined ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
-      });
-      const value = await response.json();
-      if (!response.ok) {
-        throw Object.assign(Error(value.error?.message ?? `Host request failed (${response.status})`), { code: value.error?.code, status: response.status });
+      let response;
+      try {
+        response = await fetch(new URL(path, base), {
+          method,
+          credentials: 'same-origin',
+          cache: 'no-store',
+          // A sign-in redirect must surface as an expired session, not a cross-origin network error.
+          redirect: 'manual',
+          signal: AbortSignal.any([signal, AbortSignal.timeout(20_000), ...[requestSignal].filter(Boolean)]),
+          ...(body === undefined ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
+        });
+      } catch (error) {
+        if (signal?.aborted || requestSignal?.aborted) throw error;
+        // Offline, DNS or a dropped connection, or the 20 s request bound.
+        throw Object.assign(Error(`The host could not be reached: ${error?.message ?? error}`), { code: error?.name === 'TimeoutError' ? 'host_timeout' : 'host_unreachable', cause: error });
       }
-      return value;
+      return readHostResponse(response);
     },
   });
   const wrapKey = device.wrapKey;

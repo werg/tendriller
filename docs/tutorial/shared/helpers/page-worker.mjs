@@ -81,6 +81,7 @@ export function servePageWorker({
               ...(epochKeys ? { epochKeys } : {}),
               ...(definition ? { definition } : {}),
             }));
+            mark('worker:materialized-cache', { hits: session.materializedCacheHits ?? null });
             if (opened.publicOps.length > 0 || (opened.checkpoints?.length ?? 0) > 0) {
               await span('worker:merge-genesis-facts', () => session.mergeFacts({
                 publicOps: opened.publicOps,
@@ -123,6 +124,7 @@ export function servePageWorker({
             const custom = typeof extraExtensions === 'function' ? extraExtensions({ session, admission, opened }) : [];
             const extList = [
               admission.extensions,
+              participation.extensions,
               hostedMcpExtensions({ session, admission, base: baseHref }),
               pubRecoveryExtension,
               ...(Array.isArray(custom) ? custom : custom ? [custom] : []),

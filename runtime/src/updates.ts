@@ -118,6 +118,7 @@ export function explicitlyPinned(cfg: TendrilConfig, href = location.href): bool
 
 const holdingStatus = (state: string) => state === "connected" ? "Your agent is preparing the first version. It will open here automatically."
   : state === "reconnecting" ? "Connection interrupted. Retrying automatically."
+  : state === "session_expired" ? "Your sign-in expired. Reload this page to sign in again."
   : "This page could not be opened. Select Check now to try again.";
 
 export function watchPublicationUpdates(cfg: TendrilConfig, options: {
@@ -127,6 +128,10 @@ export function watchPublicationUpdates(cfg: TendrilConfig, options: {
   beforeReloadTimeoutMs?: number;
   onAgents?: (notice: AgentsRosterNotice) => void;
   onMcpSync?: (notice: McpSyncNotice) => void;
+  /** The watch found the host's sign-in session expired (401 or sign-in redirect). */
+  onSessionExpired?: () => void;
+  /** The watch link to the host is up (true) or interrupted (false). */
+  onHostReachable?: (reachable: boolean) => void;
   hasHotSwappableSlots?: () => boolean;
   onBeforeSwitch?: (version: number) => Promise<PublicationChangeOutcome>;
 } = { pinned: false }): PublicationUpdates {
@@ -336,7 +341,11 @@ export function watchPublicationUpdates(cfg: TendrilConfig, options: {
         if (!closed) options.onMcpSync?.(notice);
       },
       onStatus({ state }: { state: string }) {
-        if (closed || cfg.version !== 0) return;
+        if (closed) return;
+        if (state === "connected") options.onHostReachable?.(true);
+        else if (state === "reconnecting") options.onHostReachable?.(false);
+        else if (state === "session_expired") options.onSessionExpired?.();
+        if (cfg.version !== 0) return;
         const status = document.getElementById("publication-status");
         if (status) status.textContent = holdingStatus(state);
       } });

@@ -65,7 +65,7 @@ async function world({ owner } = {}) {
   const host = await createAdmissionHost({ ...(owner ? { owner } : {}) });
   const opened = [];
   // `pq`: pass the device's X-Wing key like the browser bootstrap does (PQ epoch lockboxes).
-  async function participant({ principal, subject = 'device', create = true, signer, store = new MemoryStore(), ownerGrant, pq = false, offline = null, wrapPeers = value => value } = {}) {
+  async function participant({ principal, subject = 'device', create = true, signer, store = new MemoryStore(), ownerGrant, pq = false, offline = null, wrapPeers = value => value, admissionOptions = {} } = {}) {
     const device = await openApplicationDevice({ store, create: true, ...(signer ? { managedSigner: signer } : {}) });
     const wrapKey = device.wrapKey;
     const base = host.client(principal);
@@ -99,6 +99,7 @@ async function world({ owner } = {}) {
       subject,
       memberIntervalMs: 50,
       waitingIntervalMs: 20,
+      ...admissionOptions,
     });
     const value = {
       device,
@@ -311,6 +312,44 @@ test('remove device writes a signed revocation and rotates; the removed device c
     await kept.admission.refresh();
     assert.equal(admin.session.member(lost.device.identity.publicKey), null);
     assert.ok(admin.admission.state.pending.some(entry => entry.publicKey === lost.device.identity.publicKey && entry.reason === 'previously_removed'));
+  } finally { await w.close(); }
+});
+
+test('removal is confirmed for a local wipe only from the verified log after two completed host syncs', async () => {
+  const w = await world();
+  try {
+    const admin = await w.participant({ principal: owner, ownerGrant: 'writer' });
+    const offline = { value: false };
+    const lost = await w.participant({ principal: owner, offline });
+    await until(() => lost.admission.state.phase === 'admitted', 'admitted');
+    assert.equal(lost.admission.state.selfRemoved, false);
+    // The device learns of its removal from a peer while the host is unreachable: the phase
+    // shows it, but no completed host sync has confirmed it, so nothing may be wiped yet.
+    offline.value = true;
+    await admin.admission.call('admission.remove', lost.device.identity.publicKey);
+    await relay(admin, lost);
+    await until(() => lost.admission.state.phase === 'removed', 'removed phase from peer facts');
+    await new Promise(resolve => setTimeout(resolve, 200));
+    assert.equal(lost.admission.state.selfRemoved, false, 'an unconfirmed removal never triggers a wipe');
+    offline.value = false;
+    await until(() => lost.admission.state.selfRemoved === true, 'confirmed after host syncs');
+    // A device that is merely not admitted yet is never "removed".
+    const newcomer = await w.participant({ principal: { account: { accountId: 'acct_other', email: 'other@example.test' } } });
+    await new Promise(resolve => setTimeout(resolve, 200));
+    assert.notEqual(newcomer.admission.state.phase, 'removed');
+    assert.equal(newcomer.admission.state.selfRemoved, false);
+  } finally { await w.close(); }
+});
+
+test('a member whose host push was dropped still admits a waiting attested device within its fallback interval', async () => {
+  const w = await world();
+  try {
+    // Members never poll in full; nothing calls notify(), as if every push were lost.
+    const admin = await w.participant({ principal: owner, admissionOptions: { memberIntervalMs: 0, memberAdmissionsIntervalMs: 300 } });
+    await until(() => admin.admission.state.phase === 'admitted', 'creator admitted');
+    await admin.admission.refresh();
+    const newcomer = await w.participant({ principal: owner });
+    await until(() => newcomer.admission.state.phase === 'admitted', 'newcomer admitted by the fallback re-read', 5_000);
   } finally { await w.close(); }
 });
 

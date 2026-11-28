@@ -81,6 +81,8 @@ async function worker(net, stores = new Map(), clients = new Map(), { beforePut,
         ports: replies ? [{ postMessage(value) { replies.push(structuredClone(value)); } }] : [] });
     },
     request: (path, clientId = "a", navigation = false, extra = {}) => dispatch("fetch", { request: { url: absolute(path), method: "GET", headers: new Headers(), mode: navigation ? "navigate" : "cors", ...extra }, clientId: navigation ? "" : clientId, replacesClientId: navigation ? clientId : "", resultingClientId: navigation ? clientId : "" }),
+    message: (clientId, data, replies) => dispatch("message", { data, source: { id: clientId, url: scope },
+      ports: replies ? [{ postMessage(value) { replies.push(structuredClone(value)); } }] : [] }),
     refresh: clientId => dispatch("message", { data: { t: "publication_refresh" }, source: { id: clientId, url: scope }, ports: [] }),
   };
 }
@@ -235,20 +237,60 @@ test("a saved release opens immediately and its navigation refreshes resident in
   assert.equal(await (await restarted.request(a.publication.base + "app.js", "a")).text(), "app-1");
 });
 
-test("a revalidation that shows changed access drops the saved document and asks the page to reload", async () => {
+test("a sign-in redirect or 401 keeps the saved release and tells the page its session expired", async () => {
   const a = release("1"), net = network(a), sw = await worker(net), url = a.publication.base + "index.html";
   await sw.install(); await sw.announce("a", a.publication);
   const cache = await sw.caches.open(cacheName("1"));
-  for (const status of [302, 401]) {
+  for (const response of [
+    () => new Response(null, { status: 302, headers: { Location: "https://accounts.example/auth/page" } }),
+    // What a manual-redirect navigation fetch returns for the host's sign-in redirect.
+    () => ({ type: "opaqueredirect", status: 0, ok: false, headers: new Headers(), clone() { return this; } }),
+    () => new Response(null, { status: 401 }),
+  ]) {
+    net.resources.set(url, response);
+    sw.sent.length = 0;
+    assert.match(await (await sw.request(url, "a", true)).text(), /<h1>1<\/h1>/, "the saved document opens immediately");
+    assert.ok(await cache.match(url), "an expired session never drops the saved document");
+    assert.deepEqual(sw.sent.map(entry => entry.data.t), ["session_expired"]);
+    assert.match(await (await sw.request(url, "a", true)).text(), /<h1>1<\/h1>/, "the next launch still opens locally: no reload loop");
+    // A tab that announces before it listened hears the notice again, and keeps its release.
+    sw.sent.length = 0;
+    await sw.announce("a", a.publication);
+    assert.deepEqual(sw.sent.map(entry => entry.data.t).filter(t => t !== "publication_request"), ["session_expired"]);
+  }
+  // The explicit sign-in navigation reaches the host, whose redirect the browser follows.
+  net.resources.set(url + "?_tendril_signin=1", () => new Response(null, { status: 302, headers: { Location: "https://accounts.example/auth/page" } }));
+  assert.equal((await sw.request(url + "?_tendril_signin=1", "a", true)).status, 302);
+  net.resources.set(url, a.resources.get(url));
+});
+
+test("403, 404 or 410 drops the saved document and asks the page to reload", async () => {
+  const a = release("1"), net = network(a), sw = await worker(net), url = a.publication.base + "index.html";
+  await sw.install(); await sw.announce("a", a.publication);
+  const cache = await sw.caches.open(cacheName("1"));
+  for (const status of [403, 404, 410]) {
     await sw.announce("a", a.publication);
     assert.ok(await cache.match(url));
-    net.resources.set(url, () => new Response(null, { status, headers: status === 302 ? { Location: "https://accounts.example/sign-in" } : {} }));
+    net.resources.set(url, () => new Response("This page is unavailable pending review.", { status }));
     assert.match(await (await sw.request(url, "a", true)).text(), /<h1>1<\/h1>/, "the saved document still opens immediately");
     assert.equal(await cache.match(url), undefined, "the saved document is dropped");
     assert.equal(JSON.stringify(sw.sent.at(-1)), JSON.stringify({ id: "a", data: { t: "navigation_stale" } }));
     assert.equal((await sw.request(url, "a", true)).status, status, "the next navigation reaches the host");
     net.resources.set(url, a.resources.get(url));
   }
+});
+
+test("forgetting this page's data drops every saved release, the registry and the share inbox", async () => {
+  const a = release("1"), net = network(a), sw = await worker(net), url = a.publication.base + "index.html";
+  await sw.install(); await sw.announce("a", a.publication);
+  await (await sw.caches.open(`tendril-share-inbox:${encodeURIComponent(scope)}`)).put(scope + "_tendril/share-inbox/x/meta.json", json({}));
+  const replies = [];
+  await sw.message("a", { t: "forget" }, replies);
+  assert.deepEqual(replies, [{ t: "forget", status: "done" }]);
+  assert.deepEqual([...sw.stores.keys()].filter(name => name !== "tendril-metadata"), []);
+  assert.equal(await (await sw.caches.open("tendril-metadata")).match(absolute("_tendril/publications")), undefined);
+  net.online = false;
+  assert.equal((await sw.request(url, "a", true)).status, 503, "nothing of this page remains to open offline");
 });
 
 test("saving reads immutable files through the HTTP cache and re-reads a mismatching cached copy once", async () => {

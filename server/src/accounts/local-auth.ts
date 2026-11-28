@@ -95,6 +95,12 @@ export function pageSessionCookieHeader(token: string, env: Env): string {
   return `__Host-tendril=${token}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=2592000`;
 }
 
+/** Expires this browser's page session cookie (page sign-out). */
+export function clearPageSessionCookieHeader(env: Env): string {
+  if (usesPlainHttpLoopback(env)) return "tendril_local=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0";
+  return "__Host-tendril=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0";
+}
+
 export function readPageSessionCookie(req: Request, env: Env): string | null {
   const header = req.headers.get("Cookie") ?? "";
   const secure = /(?:^|;\s*)__Host-tendril=([^;]+)/.exec(header)?.[1];

@@ -32,6 +32,7 @@ import { deletePushSubscription, savePushSubscription, validatePushSubscriptionI
 import { listActiveBroadcasts } from "./broadcasts";
 import { etagMatches } from "./immutable-cache";
 import { requestTiming } from "./server-timing";
+import { clearPageSessionCookieHeader } from "./accounts/local-auth";
 
 /**
  * Page management (links, guests, agent grants, primary agent) is open to the owner account
@@ -89,7 +90,8 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
   if (policy === "visitor" || !currentPrincipal(t, principal, effectiveKey)) return pageAccessDenied(401);
   // Only an active account may charge the shared page and owner budgets.
   await admitPageTraffic(t.env, t.tid, t.db.get<string | null>("owner_account", null));
-  if (writes && !(upgrade && rest === "_tendril/publication-ready")) await requireWritesOpen(t.env);
+  const signOut = rest === "_tendril/auth/logout" && req.method === "POST";
+  if (writes && !signOut && !(upgrade && rest === "_tendril/publication-ready")) await requireWritesOpen(t.env);
   // Guest suspension does not necessarily invalidate this object's SQL.
   const active = principal.role !== "guest" || !principal.accountId || await accountActive(t, principal.accountId);
   if (!active || !currentPrincipal(t, principal, effectiveKey)) return pageAccessDenied(t.db.get("disabled", false) ? 403 : 401);
@@ -102,6 +104,13 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
 
   const sub = rest.slice("_tendril/".length);
   const m = req.method;
+  // Page sign-out ends only this browser's page session. The device keeps its local copy
+  // unless the page also removes it ("Sign out and remove this page's data").
+  if (signOut) {
+    if (principal.kind === "page" && principal.sessionHash) t.db.run("DELETE FROM page_sessions WHERE hash = ?", principal.sessionHash);
+    return new Response(JSON.stringify({ ok: true }), { headers: {
+      "Content-Type": "application/json", "Cache-Control": "no-store", "Set-Cookie": clearPageSessionCookieHeader(t.env) } });
+  }
   if (PEER_ROUTE.test(sub)) return handlePeers(t, req, url, sub, principal);
   if (CAS_MIRROR_ROUTE.test(sub)) return handleCasMirror(t, req, sub, principal);
   if (sub === "application") return handleApplication(t, req, principal);

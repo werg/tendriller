@@ -14,7 +14,7 @@ const admissionOf = (value: unknown): AdmissionMembers | null =>
   value && typeof value === 'object' && Array.isArray((value as AdmissionMembers).members) ? value as AdmissionMembers : null;
 
 /** One page registers its participant, without granting the runtime data access. */
-export function createTransportBinding(): { api: RuntimeTransport; suspend(): void; resume(): void } {
+export function createTransportBinding({ onInstall }: { onInstall?: (participation: TransportDiagnosticSource) => void } = {}): { api: RuntimeTransport; suspend(): void; resume(): void } {
   let roster: AgentRoster | null = null, admission: AdmissionMembers | null = null;
   const describePeer = (peerId: string) => {
     let agents: PeerDirectory['agents'] = [];
@@ -50,6 +50,7 @@ export function createTransportBinding(): { api: RuntimeTransport; suspend(): vo
       if (!participation || typeof participation !== 'object') throw TypeError('Register an owned application participant');
       if (source) { if (source === participation) return; throw Error('TRANSPORT_ALREADY_INSTALLED'); }
       source = participation; off(); inspector.close(); if (!suspended) observe();
+      try { onInstall?.(participation); } catch { /* Observers never block installation. */ }
     },
     status: () => inspector.status(),
     async refresh() {

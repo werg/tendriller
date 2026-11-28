@@ -1,11 +1,14 @@
 import { createPeerIntroductions } from '../contract/introductions.mjs';
 import { openWebSocketConnection } from '@chronolog/peer-session/websocket';
-import { acquireHostSync, syncRevisions } from './host-sync.mjs';
+import { acquireHostSync, hostPendingDelivery, onHostPendingDelivery, syncRevisions } from './host-sync.mjs';
 import { PEER_TRANSPORT_POLICY } from '../contract/transport-policy.mjs';
 import { createHostRevisionTracker } from '../contract/discovery-watch.mjs';
 import { markOnce, measure, now as timelineNow, span } from './timeline.mjs';
 export { PEER_TRANSPORT_POLICY };
 const failureCode = (cause, fallback) => { const code = cause?.code ?? cause?.message; return typeof code === 'string' && /^[A-Za-z][A-Za-z0-9_]{0,95}$/.test(code) ? code : fallback; };
+// `peers/invite` answers 404 `peer_unavailable` when the peer has no live invitation
+// listener (it left): the directory hint is stale, not the route temporarily down.
+const staleHint = cause => [cause, cause?.cause].some(value => value?.code === 'peer_unavailable');
 const pause = (ms, signal) => new Promise(resolve => {
   const done = () => { clearTimeout(timer); signal.removeEventListener('abort', done); resolve(); };
   const timer = setTimeout(done, ms); timer.unref?.(); signal.addEventListener('abort', done, { once: true });
@@ -196,7 +199,11 @@ export function participateApplication(session, {
         if (code === 'PEER_MESSAGE_FRAME_TOO_LARGE') {
           void maybeCollectGarbage({ force: true });
         }
-        shouldRetryPeer = true;
+        if (staleHint(cause)) {
+          // Forget the hint and its backoff; the next directory read decides whether to dial again.
+          clearPeerRetry(peer.identity); peerRetryCounts.delete(peer.identity);
+          lastDirectory = lastDirectory.filter(entry => entry.identity !== peer.identity);
+        } else shouldRetryPeer = true;
       }
     } finally {
       if (opening.get(peer.identity) === controller) opening.delete(peer.identity);
@@ -489,9 +496,22 @@ export function participateApplication(session, {
     if (signal.aborted) shutdown();
   });
 
+  // Owner extension forwarding host delivery to the tab: `delivery.pending` and
+  // `{ topic: 'delivery', state: { pending } }` (the page runtime's durable-storage signal).
+  const deliveryExtension = Object.freeze({
+    async call(name) {
+      if (name !== 'delivery.pending') throw Object.assign(Error('EXTENSION_UNKNOWN'), { code: 'EXTENSION_UNKNOWN' });
+      return { pending: hostPendingDelivery(session) };
+    },
+    subscribe(listener) {
+      return onHostPendingDelivery(session, pending => { try { listener({ topic: 'delivery', state: { pending } }); } catch {} });
+    },
+  });
+
   return Object.freeze({
     get status() { return status(); },
     get active() { return networkActive; },
+    extensions: deliveryExtension,
     signal,
     closed,
     onStatus(listener) { listeners.add(listener); try { listener(status()); } catch {} return () => listeners.delete(listener); },

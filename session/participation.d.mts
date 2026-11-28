@@ -23,6 +23,8 @@ export interface ApplicationParticipation {
    * While the controller runs, the owned session's own `diagnostics()` returns the same rows. */
   diagnostics(): Promise<readonly ApplicationLinkDiagnostics[]>;
   reconsiderConnections(): Promise<void>;
+  /** Owner extension: `delivery.pending` and `{ topic: 'delivery', state: { pending } }` pushes (facts the host has not received yet). */
+  readonly extensions: { call(name: string, args?: unknown[]): Promise<unknown>; subscribe(listener: (message: unknown) => void): () => void };
   resume(): Promise<void>;
   close(): Promise<void>;
 }

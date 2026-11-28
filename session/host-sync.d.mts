@@ -22,3 +22,7 @@ export declare function acquireHostSync(
 export declare function synchronizeHost(session: ApplicationSession, peers: Pick<PeersClient, 'syncEndpoint'>): Promise<HttpSyncLinkResult>;
 /** Host revisions a synchronization result reports, by scope. */
 export declare function syncRevisions(result: HttpSyncLinkResult | null | undefined): { readonly control?: string; readonly mailbox?: string };
+/** Facts this session authored that its host has not yet received or refused; stays > 0 while the host is unreachable. */
+export declare function hostPendingDelivery(session: ApplicationSession): number;
+/** Observe `hostPendingDelivery(session)` changes. */
+export declare function onHostPendingDelivery(session: ApplicationSession, listener: (count: number) => void): () => void;

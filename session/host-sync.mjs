@@ -23,6 +23,29 @@ const CAS_REF = /cas:sha256-([0-9a-f]{64})|[0-9a-f]{64}/gu;
 const latin1 = new TextDecoder('latin1');
 
 const links = new WeakMap();
+// Per session: facts it authored that the host has not yet received or refused
+// (`HttpSyncLink.pendingDelivery`), carried across link reopenings.
+const deliveries = new WeakMap();
+const deliveryOf = session => {
+  let value = deliveries.get(session);
+  if (!value) deliveries.set(session, value = { count: 0, listeners: new Set() });
+  return value;
+};
+function setDelivery(session, count) {
+  const value = deliveryOf(session);
+  if (value.count === count) return;
+  value.count = count;
+  for (const listener of [...value.listeners]) { try { listener(count); } catch {} }
+}
+
+/** Facts this session authored that its host has not received yet (stays > 0 while the host is unreachable). */
+export function hostPendingDelivery(session) { return deliveryOf(session).count; }
+/** Observe `hostPendingDelivery(session)` changes. */
+export function onHostPendingDelivery(session, listener) {
+  const value = deliveryOf(session);
+  value.listeners.add(listener);
+  return () => { value.listeners.delete(listener); };
+}
 
 /** CAS hashes an encoded operation names (`cas:sha256-<hex>` refs and bare hashes). */
 function namedHashes(bytes) {
@@ -95,6 +118,8 @@ function createEntry(session, endpoint) {
     maxPushBytesPerRequest: 2 * 1024 * 1024,
   });
   entry.pendingCas = () => wanted.size > 0;
+  setDelivery(session, entry.link.pendingDelivery ?? 0);
+  entry.link.onPendingDelivery?.(count => setDelivery(session, count));
   return entry;
 }
 

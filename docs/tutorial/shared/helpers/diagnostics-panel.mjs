@@ -1,3 +1,4 @@
+import { persistentStorageState } from '@chronolog/peer-session/browser';
 // DevTools-free in-page diagnostics surface (W4).
 // Publishes a machine-readable JSON snapshot in <script type="application/json" id="tendriller-diagnostics">
 // and a lightweight toggleable panel so browser agents without JS injection or DevTools can inspect health.
@@ -54,13 +55,11 @@ export function mountDiagnosticsPanel(container, { appName = 'Tendriller app' } 
   async function probePersistence() {
     try {
       if (typeof navigator !== 'undefined' && navigator.storage) {
-        const persisted = typeof navigator.storage.persisted === 'function' ? await navigator.storage.persisted() : false;
-        if (persisted) state.capabilities.storagePersisted = true;
-        else if (typeof navigator.storage.persist === 'function') {
-          state.capabilities.storagePersisted = Boolean(await navigator.storage.persist());
-        } else {
-          state.capabilities.storagePersisted = false;
-        }
+        // Diagnostics only read the grant. The runtime requests persistence when the app is
+        // installed or this device first holds writes it could not deliver (docs/LOCAL_FIRST.md).
+        const persistence = await persistentStorageState();
+        state.capabilities.storagePersisted = persistence === 'persisted';
+        state.capabilities.storagePersistence = persistence;
         state.capabilities.storageBackend = state.capabilities.opfs ? 'opfs-or-indexeddb' : state.capabilities.indexedDb ? 'indexeddb' : 'unavailable';
       }
     } catch {

@@ -39,15 +39,18 @@ function fixture() {
   return { session, change() { const change = { kind: 'materialized', revision: revision('revised'), revisedOpIds: [] }; for (const listener of changes) listener(change); for (const stream of streams) stream.push(change); },
     status(value) { status = { ...status, ...value }; for (const fn of statuses) fn(status); }, get observers() { return statuses.size + changes.size + streams.size; }, get closedSessions() { return closedSessions; } };
 }
-test('live views coalesce late-operation invalidations and never paint an obsolete captured read', async () => {
+// Chronolog publishes a superseded derive (each captured read is a coherent revision) and then
+// rederives once for all invalidations that arrived meanwhile.
+test('live views coalesce late-operation invalidations and paint each coherent captured read in order', async () => {
   const f = fixture(), reads = [], painted = [];
   f.session.readView = () => { const next = deferred(); reads.push(next); return next.promise; };
   const view = createLiveView(f.session, captured => captured.query()); view.subscribe(value => painted.push(value)); await tick();
   f.change(); f.change();
   reads[0].resolve({ revision: revision('obsolete'), query: () => ['obsolete'], release() {} }); await tick();
-  assert.equal(reads.length, 2); assert.deepEqual(painted, []);
+  assert.equal(reads.length, 2, 'two invalidations during one read coalesce into one rederivation');
   reads[1].resolve({ revision: revision('revised'), query: () => ['rederived'], release() {} }); await tick();
-  assert.deepEqual(painted, [{ revision: revision('revised'), value: ['rederived'] }]);
+  assert.deepEqual(painted, [{ revision: revision('obsolete'), value: ['obsolete'] }, { revision: revision('revised'), value: ['rederived'] }]);
+  assert.deepEqual(view.snapshot, { revision: revision('revised'), value: ['rederived'] });
   view.close(); await tick(); assert.equal(f.observers, 0); assert.equal(f.closedSessions, 0);
 });
 test('schema/query failure retains the last successful domain snapshot and does not close the authoring session', async () => {
@@ -158,14 +161,16 @@ for (const reason of ['cancel', 'timeout', 'view-close']) test(`bounded initial 
   if (reason === 'view-close') view.close();
   await rejected; view.close(); assert.equal(f.closedSessions, 0); assert.equal(f.observers, 0);
 });
-test('a late invalidation cannot make an obsolete captured read satisfy initial observation', async () => {
+test('a late invalidation still rederives after the first coherent captured read satisfies initial observation', async () => {
   const f = fixture(), reads = [];
   f.session.readView = () => { const next = deferred(); reads.push(next); return next.promise; };
   const view = createLiveView(f.session, captured => captured.query());
-  const ready = view.ready({ timeoutMs: 1000 }); let settled = false; ready.then(() => { settled = true; });
-  await tick(); f.change(); reads[0].resolve({ revision: revision('obsolete'), query: () => ['old'], release() {} }); await tick();
-  assert.equal(settled, false); reads[1].resolve({ revision: revision('current'), query: () => ['current'], release() {} });
-  assert.deepEqual(await ready, { revision: revision('current'), value: ['current'] }); view.close();
+  const ready = view.ready({ timeoutMs: 1000 });
+  await tick(); f.change(); reads[0].resolve({ revision: revision('obsolete'), query: () => ['old'], release() {} });
+  assert.deepEqual(await ready, { revision: revision('obsolete'), value: ['old'] });
+  await tick(); assert.equal(reads.length, 2, 'the invalidation is not lost');
+  reads[1].resolve({ revision: revision('current'), query: () => ['current'], release() {} }); await tick();
+  assert.deepEqual(view.snapshot, { revision: revision('current'), value: ['current'] }); view.close();
 });
 for (const failure of [Error('query unavailable'), null, undefined, 0]) test(`exact query failure ${String(failure)} stays a view error, not an authoring failure`, async () => {
   const f = fixture(), errors = []; f.session.readView = async () => ({ revision: revision('schema-changed'), query() { throw failure; }, release() {} });

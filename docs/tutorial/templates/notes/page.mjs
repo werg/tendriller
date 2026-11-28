@@ -7,7 +7,7 @@ import { openBrowserOwner } from '@tendriller/core/browser-owner';
 import { createLiveView, createViewStore, createApplicationBackend } from '@chronolog/peer-session/browser';
 import { browserProfileId } from '../../shared/helpers/browser-profile.mjs';
 import { createSubmissionState } from '../../shared/helpers/submission-state.mjs';
-import { forgetSnapshot, liveViewKey, persistedSnapshot } from '../../shared/helpers/persisted-view.mjs';
+import { liveViewKey, persistedSnapshot } from '../../shared/helpers/persisted-view.mjs';
 import { mountDevices } from '../../shared/helpers/devices-view.mjs';
 import { mountHistoryAdmission } from '../../shared/helpers/admission-view.mjs';
 import { deriveNotes } from './domain.mjs';
@@ -21,7 +21,7 @@ let storage, viewId, persistence = true;
 try { storage = localStorage; viewId = sessionStorage.getItem(`${profileId}:view`) || crypto.randomUUID(); sessionStorage.setItem(`${profileId}:view`, viewId); }
 catch { const map = new Map(); storage = { get length() { return map.size; }, key: i => [...map.keys()][i] ?? null, getItem: key => map.get(key) ?? null, setItem: (key, value) => map.set(key, value), removeItem: key => map.delete(key) }; viewId = crypto.randomUUID(); persistence = false; }
 const local = createViewStore({ storage, applicationId: configuration.applicationId, profileId, viewId });
-const viewKey = liveViewKey(storage, profileId, 'notes');
+const viewKey = liveViewKey('notes');
 const read = (key, fallback) => { try { return local.readDraft(key) ?? fallback; } catch { persistence = false; return fallback; } };
 const save = (key, value) => { try { local.writeDraft(value, key); } catch { persistence = false; $('#draft-help').textContent = 'This browser could not persist the draft. Keep this page open or copy unsent text before leaving.'; } };
 let editor = read('editor', { id: crypto.randomUUID(), isNew: true }), drafts = read('drafts', {}), intents = read('intents', {});
@@ -138,6 +138,8 @@ async function connect() {
       configuration,
       context: { viewId },
       timeoutMs: 30_000,
+      // Transient failures (host unreachable, 429, 5xx, timeouts) retry by themselves.
+      onRetry: ({ delayMs }) => { $('#connection-status').textContent = `The host could not be reached. Opening retries in ${Math.ceil(delayMs / 1000)} s; your draft stays on this device.`; },
     });
     session = attachment.session;
     submission.update({ attached: true });
@@ -154,7 +156,7 @@ async function connect() {
     };
     session.onStatus(status => { lastStatus = status; submission.application(status); diagnostics.update({localOwnerStatus:'open',sessionStatus:{phase:status.phase,canAuthor:status.canAuthor,connectedPeers:status.connectedPeers}}); renderConnectionStatus(); });
     stopAdmission?.();
-    stopAdmission = session.extensions?.subscribe?.(message => { if (message?.topic === 'admission' && message.state) { admissionState = message.state; if (admissionState.phase === 'removed') forgetSnapshot(viewKey, storage); submission.admission(admissionState); renderConnectionStatus(); } });
+    stopAdmission = session.extensions?.subscribe?.(message => { if (message?.topic === 'admission' && message.state) { admissionState = message.state; submission.admission(admissionState); renderConnectionStatus(); } });
     void session.extensions?.call?.('admission.state', []).then(next => { if (next) { admissionState = next; submission.admission(admissionState); renderConnectionStatus(); } }).catch(() => {});
 
     window.tendril.application.install(createApplicationBackend(session));
@@ -165,7 +167,7 @@ async function connect() {
     devices = mountDevices({ root: $('#devices'), session, pageUrl: configuration.page_url, storage });
     historyAdmission = mountHistoryAdmission({ root: $('#history-admission'), session });
     // Every current snapshot is persisted for the next launch's first paint.
-    live = createLiveView(session, deriveNotes, { onError: viewError, persistKey: viewKey, storage });
+    live = createLiveView(session, deriveNotes, { onError: viewError, persistKey: viewKey, profileId });
     live.subscribe(renderNotes);
     media=mountReviewedMedia({container:$('#media-panel'),session,runtime:window.tendril,inferenceParticipantKey:configuration.optionalAnalysisPeer,
       getContext:()=>live.snapshot?{revision:live.snapshot.revision,collection:'shared-notes'}:{viewCurrent:false},
@@ -178,8 +180,8 @@ async function connect() {
   } catch (error) { $('#connection-status').textContent = `Local session could not open: ${error.message}. Retain this browser profile and original work.`; $('#reconnect').hidden = false; }
 }
 $('#reconnect').addEventListener('click', () => { if (session) location.reload(); else void connect(); });
-// Stale-while-revalidate first paint: this device's last snapshot, before the Worker opens.
-{ const saved = persistedSnapshot(viewKey, storage); if (saved) renderNotes(saved); }
+// Stale-while-revalidate first paint: this device's last snapshot (IndexedDB), before the Worker opens.
+void persistedSnapshot(viewKey, profileId).then(saved => { if (saved && !live?.snapshot) renderNotes(saved); });
 window.addEventListener('pagehide', event => { stopOperationObservation(); retainEditor(); if (event.persisted) void attachment?.suspend().catch(report); else { telemetry?.close(); unregisterFlush?.(); media?.close(); window.appRequests?.close(); live?.close(); stopAdmission?.(); devices?.close(); historyAdmission?.destroy(); void attachment?.detach().catch(() => {}); } });
 window.addEventListener('pageshow', event => { if (event.persisted) void attachment?.resume().then(() => { observeSelectedOperation(); return live?.refresh(); }).catch(report); });
 void connect();

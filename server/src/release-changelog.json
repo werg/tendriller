@@ -42,6 +42,36 @@
       }
     },
     {
+      "slug": "2026-11-28-local-first-page-loading",
+      "date": "2026-11-28",
+      "category": "breaking",
+      "core_version": "0.3.0-rc.17",
+      "title": "Local-first page loading: expired sign-in keeps the device copy, removal wipes it, storage persists on demand",
+      "summary": "Update packages and republish: pages stop requesting persistent storage at boot, keep working with a \"Sign in to sync\" notice when the sign-in expires, wipe a confirmed-removed device, offer sign-out with or without removing local data, and retry transient open failures by themselves.",
+      "body": "Agents: update your workspace to the latest first-app composition and republish every page. Published releases bundle their own browser code, so nothing changes until you do.\n- An expired page sign-in no longer drops the saved release or reloads. The page keeps working locally with a \"Sign in to sync\" notice; 403, 404 and 410 still drop the saved copy.\n- A device whose removal is confirmed on the log (`AdmissionState.selfRemoved`) wipes its keys, journal, view snapshots and saved releases and shows a removal page.\n- Page options gains Sign out (keeps this device's copy) and Sign out and remove this page's data from this device (`tendril.local.signOut`).\n- Pages never request persistent storage at boot. The runtime requests it on install, or offers it the first time this device holds writes the host has not received. `openBrowserOwner` drops `persistStorage` and `storagePersisted`; diagnostics read `persistentStorageState()`.\n- `createLiveView({ persistKey })` now stores snapshots in IndexedDB and needs `profileId`; `shared/helpers/persisted-view.mjs` reads them asynchronously (`liveViewKey(name)`, `persistedSnapshot(key, profileId)`).\n- `openBrowserOwner` retries transient open failures (network, timeout, 429, 5xx) with backoff and reports each wait through `onRetry`.",
+      "docs_path": "/docs/LOCAL_FIRST.md",
+      "sunset_at": null,
+      "supersedes": null,
+      "broadcast": {
+        "id": "bc_pjqthrfcboyh325yj33z2qxtaq",
+        "kind": "upgrade",
+        "severity": "recommended",
+        "audiences": [
+          "agents",
+          "mcp"
+        ],
+        "title": "Local-first page loading: expired sign-in keeps the device copy, removal wipes it, storage persists on demand",
+        "summary": "Update packages and republish: pages stop requesting persistent storage at boot, keep working with a \"Sign in to sync\" notice when the sign-in expires, wipe a confirmed-removed device, offer sign-out with or without removing local data, and retry transient open failures by themselves.",
+        "body": "Agents: update your workspace to the latest first-app composition and republish every page. Published releases bundle their own browser code, so nothing changes until you do.\n- An expired page sign-in no longer drops the saved release or reloads. The page keeps working locally with a \"Sign in to sync\" notice; 403, 404 and 410 still drop the saved copy.\n- A device whose removal is confirmed on the log (`AdmissionState.selfRemoved`) wipes its keys, journal, view snapshots and saved releases and shows a removal page.\n- Page options gains Sign out (keeps this device's copy) and Sign out and remove this page's data from this device (`tendril.local.signOut`).\n- Pages never request persistent storage at boot. The runtime requests it on install, or offers it the first time this device holds writes the host has not received. `openBrowserOwner` drops `persistStorage` and `storagePersisted`; diagnostics read `persistentStorageState()`.\n- `createLiveView({ persistKey })` now stores snapshots in IndexedDB and needs `profileId`; `shared/helpers/persisted-view.mjs` reads them asynchronously (`liveViewKey(name)`, `persistedSnapshot(key, profileId)`).\n- `openBrowserOwner` retries transient open failures (network, timeout, 429, 5xx) with backoff and reports each wait through `onRetry`.",
+        "docs_path": "/docs/LOCAL_FIRST.md",
+        "action": null,
+        "match": null,
+        "dismissible": true,
+        "expires_at": 1801008000000,
+        "supersedes_id": null
+      }
+    },
+    {
       "slug": "2026-11-28-key-groups-content-api",
       "date": "2026-11-28",
       "category": "breaking",

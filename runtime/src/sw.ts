@@ -33,6 +33,11 @@ let selectionRequest = 0, savedSelectionRequest = 0;
 const REFRESH_NAVIGATION_DEADLINE_MS = 3_000;
 const pendingRefreshClients = new Set<string>();
 const staleClients = new Set<string>();
+// Clients whose saved document opened while the host's sign-in session had expired. A
+// client that has not yet listened is told again when it announces its publication.
+const expiredClients = new Set<string>();
+/** Navigations carrying this query parameter go to the host, which signs the device in again. */
+const SIGN_IN_PARAM = "_tendril_signin";
 let sequence: Promise<void> = Promise.resolve();
 const queued = (task: () => Promise<void>): Promise<void> => {
   const pending = sequence.then(task, task);
@@ -186,10 +191,16 @@ async function cleanup(): Promise<void> {
   await writeRegistry(meta);
 }
 
-/** A navigation answer that means this device's saved document must not be reused:
- * the host now redirects (sign-in), refuses access, or no longer serves the page. */
-function accessChanged(response: Response): boolean {
-  return response.type === "opaqueredirect" || (response.status >= 300 && response.status < 400) || [401, 403, 404, 410].includes(response.status);
+/**
+ * What a navigation revalidation says about access. `expired`: the host answers a page
+ * navigation with a sign-in redirect (a manual-mode navigation sees it as an opaque
+ * redirect) or 401, so only the sign-in session lapsed; the saved release and local data
+ * stay usable. `gone`: 403 (page unavailable), 404 or 410; the saved copy must not be
+ * reused. Anything else leaves the saved copy as it is.
+ */
+function navigationAccess(response: Response): "expired" | "gone" | null {
+  if (response.type === "opaqueredirect" || (response.status >= 300 && response.status < 400) || response.status === 401) return "expired";
+  return [403, 404, 410].includes(response.status) ? "gone" : null;
 }
 function offlinePage(): Response {
   return new Response('<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Offline</title><main style="font:1.2rem system-ui;padding:2rem"><h1>No connection</h1><p>This page has not been saved on this device yet. It will load when the connection is back.</p></main>', { status: 503, headers: { "Content-Type": "text/html; charset=utf-8" } });
@@ -260,8 +271,11 @@ async function navigate(event: FetchEvent): Promise<Response> {
     event.request.cache === "reload" ||
     (replaced ? pendingRefreshClients.delete(replaced) : false) ||
     (event.clientId ? pendingRefreshClients.delete(event.clientId) : false);
-  if (!saved) {
-    if (event.resultingClientId) staleClients.delete(event.resultingClientId);
+  // An explicit sign-in navigation always reaches the host, which redirects to sign-in
+  // (or serves the page when the session is already valid again).
+  const signIn = requested.searchParams.has(SIGN_IN_PARAM);
+  if (!saved || signIn) {
+    if (event.resultingClientId) { staleClients.delete(event.resultingClientId); expiredClients.delete(event.resultingClientId); }
     try { return selectNetwork(await network); }
     catch { return offlinePage(); }
   }
@@ -283,12 +297,20 @@ async function navigate(event: FetchEvent): Promise<Response> {
   // configuration of the previous successful navigation (peer bootstrap, role,
   // broadcast sequence), and a newer release is picked up by the page's publication
   // watch (automatic switch or update prompt) or by the next launch. Host APIs still
-  // authenticate every request; if this revalidation shows that access changed (a
-  // sign-in redirect, refusal or removed page), the saved document is dropped and the
+  // authenticate every request. If this revalidation shows only that the sign-in session
+  // expired, the saved release keeps working and the page is told so (it shows "Sign in
+  // to sync"). If the page is unavailable or gone, the saved document is dropped and the
   // page is told to reload, so the next navigation goes to the network.
   const bound = event.resultingClientId, savedId = publication!.id;
   event.waitUntil(network.then(async response => {
-    if (!accessChanged(response) || !savedURL) return;
+    const access = navigationAccess(response);
+    if (access === "expired") {
+      if (bound) expiredClients.add(bound);
+      const client = bound ? await sw.clients.get(bound) : undefined;
+      client?.postMessage({ t: "session_expired" });
+      return;
+    }
+    if (access !== "gone" || !savedURL) return;
     await queued(async () => {
       await (await caches.open(cacheName(savedId))).delete(savedURL);
       const next = await readRegistry();
@@ -305,6 +327,13 @@ async function navigate(event: FetchEvent): Promise<Response> {
     await writeRegistry(next);
   });
   return saved;
+}
+
+async function forgetScope(): Promise<void> {
+  for (const key of await caches.keys()) if (key.startsWith(PREFIX) || key === SHARE_INBOX_CACHE) await caches.delete(key);
+  await (await caches.open(META_CACHE)).delete(META_KEY);
+  registry = null;
+  staleClients.clear(); expiredClients.clear(); pendingRefreshClients.clear();
 }
 
 function safeDecode(value: string): string | undefined {
@@ -500,6 +529,14 @@ sw.addEventListener("message", event => {
     if (client?.id) pendingRefreshClients.add(client.id);
     return;
   }
+  if (data?.t === "forget") {
+    // This page's data was removed from the device (removal or "Sign out and remove"):
+    // drop every saved release of this scope, the registry and the share inbox.
+    event.waitUntil(queued(forgetScope).then(
+      () => event.ports[0]?.postMessage({ t: "forget", status: "done" }),
+      () => event.ports[0]?.postMessage({ t: "forget", status: "error" })));
+    return;
+  }
   if (data?.t !== "publication") return;
   if (client?.id && staleClients.delete(client.id)) {
     event.waitUntil((async () => {
@@ -507,6 +544,15 @@ sw.addEventListener("message", event => {
       target?.postMessage({ t: "navigation_stale" });
     })());
     return;
+  }
+  // The expiry notice may have been posted before this client listened. Repeat it once;
+  // the client keeps running its saved release, so its announcement is handled normally.
+  if (client?.id && expiredClients.delete(client.id)) {
+    const target = client;
+    event.waitUntil((async () => {
+      const resolved = typeof (target as Client).postMessage === "function" ? target : await sw.clients.get(target.id);
+      resolved?.postMessage({ t: "session_expired" });
+    })());
   }
   const id = typeof data.publication?.id === "string" ? data.publication.id : null;
   const reply = (status: "ready" | "error", error?: { code: string; message: string }) =>
