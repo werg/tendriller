@@ -176,7 +176,7 @@ function buildAuthorityTopic(authority, identity, wrapKey, pqWrapKey) {
         export: 'openAdmission',
         initialState: {
           admins: [identity.publicKey],
-          members: [],
+          members: {},
           openRead: authority.openRead !== false,
           openWrite: authority.openWrite !== false,
           admission: null,
@@ -467,12 +467,18 @@ export function createAdmission(session, {
   memberIntervalMs = 0, waitingIntervalMs = 3_000, pushedWaitingIntervalMs = 15_000,
   nudgeIntervalMs = pushedWaitingIntervalMs, maxNudgeIntervalMs = 120_000, onEvent = () => {}, onEpochRotated = null,
   initialControlRevision = null,
+  // Once the verified log shows this device removed, the confirming control syncs run this
+  // soon (not at the next scheduled poll), doubling to `maxRemovalConfirmDelayMs` while the
+  // host fails, and never sooner than a host Retry-After.
+  removalConfirmDelayMs = 250, maxRemovalConfirmDelayMs = 4_000,
 } = {}) {
   const identity = session.device.identity;
   const applicationId = session.logId ?? session.applicationId;
   const listeners = new Set();
   const lifetime = new AbortController();
-  let attestation = null, invite = null, inviteLoaded = false, timer, running, closed = false;
+  let attestation = null, invite = null, inviteLoaded = false, timer, timerDueAt = Infinity, running, closed = false;
+  // The host's Retry-After on the last failed pass (ms), and the next removal-confirmation delay.
+  let retryAfterMs = 0, removalConfirmDelay = removalConfirmDelayMs;
   let pendingScopes = new Set(), pushed = false, deferredNotification, adminReadCapable = false;
   const revisions = createHostRevisionTracker();
   // One roster snapshot per materialized revision: every read inside a pass shares it,
@@ -498,7 +504,8 @@ export function createAdmission(session, {
   let known = new Set((roster().members ?? []).map(m => m.publicKey));
   let seenPending = new Set();
   let seenRejected = new Set();
-  const creatorKey = session.genesis?.initialTopics?.$admission?.members?.[0]?.publicKey ?? null;
+  // Genesis `$admission.members` is keyed by public key; a Tendriller genesis seeds only the creator.
+  const creatorKey = Object.keys(session.genesis?.initialTopics?.$admission?.members ?? {})[0] ?? null;
   const admittedMeta = new Map();
   const seenMetaOps = new Set();
   // Public facts arrived since admission metadata was last indexed (host sync or peers).
@@ -948,9 +955,11 @@ export function createAdmission(session, {
       }
       lastError = null;
       lastReportedError = null;
+      retryAfterMs = 0;
     } catch (error) {
       if (!lifetime.signal.aborted) {
         lastError = codeOf(error);
+        retryAfterMs = Number.isFinite(error?.retryAfterMs) ? Math.min(300_000, Math.max(0, error.retryAfterMs)) : 0;
         if (lastError !== lastReportedError) {
           lastReportedError = lastError;
           notice({ kind: 'error', publicKey: identity.publicKey, error: lastError });
@@ -965,9 +974,26 @@ export function createAdmission(session, {
 
   function schedule(ms, scopes = ALL_SCOPES) {
     clearTimeout(timer);
+    timerDueAt = Infinity;
     if (closed || !ms || ms <= 0) return;
-    timer = setTimeout(() => { void refresh(scopes); }, ms);
+    timerDueAt = Date.now() + ms;
+    timer = setTimeout(() => { timerDueAt = Infinity; void refresh(scopes); }, ms);
     timer.unref?.();
+  }
+
+  // The verified log shows this device removed, but fewer than REMOVAL_CONFIRMATIONS completed
+  // host syncs have agreed yet. The confirming control rounds run at once, not at the next poll.
+  const confirmingRemoval = () => !closed && state.phase === 'removed' && removedOnLog() && removalSyncs < REMOVAL_CONFIRMATIONS;
+  /** Schedule the next confirming control round after a pass; failures back off (Retry-After first). */
+  function scheduleRemovalConfirmation() {
+    const delay = lastError ? Math.max(removalConfirmDelay, retryAfterMs) : removalConfirmDelayMs;
+    removalConfirmDelay = lastError ? Math.min(maxRemovalConfirmDelayMs, removalConfirmDelay * 2) : removalConfirmDelayMs;
+    schedule(delay, ['control']);
+  }
+  /** Peer facts just showed the removal: confirm soon unless a pass or an earlier timer covers it. */
+  function confirmRemovalSoon() {
+    if (running || !confirmingRemoval() || timerDueAt <= Date.now() + removalConfirmDelayMs) return;
+    schedule(removalConfirmDelayMs, ['control']);
   }
 
   const ALL_SCOPES = Object.freeze(['control', 'admissions']);
@@ -983,8 +1009,13 @@ export function createAdmission(session, {
         pendingScopes = new Set();
         await tick(want);
       }
-      const waiting = state.phase !== 'admitted';
-      schedule(lastError ? Math.min(30_000, waitingIntervalMs * 4) : waiting ? (pushed ? pushedWaitingIntervalMs : waitingIntervalMs) : memberIntervalMs);
+      if (confirmingRemoval()) scheduleRemovalConfirmation();
+      else {
+        removalConfirmDelay = removalConfirmDelayMs;
+        const waiting = state.phase !== 'admitted';
+        schedule(lastError ? Math.max(Math.min(30_000, waitingIntervalMs * 4), retryAfterMs)
+          : waiting ? (pushed ? pushedWaitingIntervalMs : waitingIntervalMs) : memberIntervalMs);
+      }
       return state;
     })().finally(() => { running = undefined; evaluateNotification(); });
     return running;
@@ -1310,7 +1341,7 @@ export function createAdmission(session, {
     },
   };
 
-  const stopChanges = session.onChange(() => { observeMembership(); emit(); });
+  const stopChanges = session.onChange(() => { observeMembership(); emit(); confirmRemovalSoon(); });
   const stopStatus = session.onStatus?.(status => { if (observeSnapshotRejections(status)) emit(); }) ?? (() => {});
   // If openPageGenesis already fetched fresh control state in its bootstrap RTT, record its
   // revision so the initial admission pass avoids a redundant second control synchronization.
@@ -1330,6 +1361,6 @@ export function createAdmission(session, {
       subscribe(listener) { const wrapped = value => listener({ topic: 'admission', state: value }); listeners.add(wrapped); return () => listeners.delete(wrapped); },
     }),
     call: (name, ...args) => actions[name] ? actions[name](...args) : Promise.reject(failure('EXTENSION_UNKNOWN')),
-    close() { if (closed) return; closed = true; clearTimeout(timer); stopChanges(); stopStatus(); stopFactsWatch(); lifetime.abort(failure('ADMISSION_CLOSED')); listeners.clear(); },
+    close() { if (closed) return; closed = true; clearTimeout(timer); timerDueAt = Infinity; stopChanges(); stopStatus(); stopFactsWatch(); lifetime.abort(failure('ADMISSION_CLOSED')); listeners.clear(); },
   });
 }

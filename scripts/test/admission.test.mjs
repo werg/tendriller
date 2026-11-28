@@ -257,7 +257,7 @@ test('concurrent admission by two members is idempotent and converges on identic
     await until(() => third.admission.state.phase === 'admitted', 'third admitted');
     await Promise.all([first.admission.refresh(), second.admission.refresh(), third.admission.refresh()]);
     const expected = [first, second, third].map(p => p.device.identity.publicKey).sort();
-    assert.deepEqual(w.host.state.control.permissions.members.map(m => m.publicKey).sort(), expected);
+    assert.deepEqual(Object.keys(w.host.state.control.permissions.members).sort(), expected);
     for (const p of [first, second, third]) {
       assert.deepEqual(p.session.admission.roster().members.map(m => m.publicKey).sort(), expected);
     }
@@ -339,6 +339,50 @@ test('removal is confirmed for a local wipe only from the verified log after two
     await new Promise(resolve => setTimeout(resolve, 200));
     assert.notEqual(newcomer.admission.state.phase, 'removed');
     assert.equal(newcomer.admission.state.selfRemoved, false);
+  } finally { await w.close(); }
+});
+
+test('a removal learned from a peer is confirmed by prompt control syncs, not the next scheduled poll, and still waits for the host', async () => {
+  const w = await world();
+  try {
+    const admin = await w.participant({ principal: owner, ownerGrant: 'writer' });
+    // Production polling: members never poll, waiting devices poll at 3 s / 15 s.
+    const realistic = { memberIntervalMs: 0, waitingIntervalMs: 3_000, pushedWaitingIntervalMs: 15_000 };
+    const reachable = async () => {
+      const link = { offline: false, attempts: 0 };
+      const device = await w.participant({ principal: owner, admissionOptions: realistic, wrapPeers: base => Object.freeze({ ...base,
+        syncEndpoint: Object.freeze({ baseUrl: base.syncEndpoint.baseUrl, fetch: (url, init) => {
+          if (!link.offline) return base.syncEndpoint.fetch(url, init);
+          link.attempts++;
+          return Promise.reject(Object.assign(new Error('offline'), { code: 'OFFLINE' }));
+        } }) }) });
+      await until(() => device.admission.state.phase === 'admitted', 'admitted');
+      return { device, link };
+    };
+
+    // Host reachable: the removal arrives from a peer and is confirmed within ~2 s.
+    const { device: lost } = await reachable();
+    await admin.admission.call('admission.remove', lost.device.identity.publicKey);
+    await relay(admin, lost);
+    const pushedAt = Date.now();
+    await until(() => lost.admission.state.selfRemoved === true, 'prompt removal confirmation', 2_000);
+    assert.ok(Date.now() - pushedAt < 2_000);
+
+    // Host unreachable: the phase shows the removal, but nothing confirms it, and the retries back off.
+    const { device: cut, link } = await reachable();
+    link.offline = true;
+    await admin.admission.call('admission.remove', cut.device.identity.publicKey);
+    await relay(admin, cut);
+    await until(() => cut.admission.state.phase === 'removed', 'removed phase from peer facts');
+    await new Promise(resolve => setTimeout(resolve, 1_500));
+    assert.equal(cut.admission.state.selfRemoved, false, 'no wipe while the host is unreachable');
+    assert.ok(link.attempts >= 2 && link.attempts <= 5, `confirmation retries back off (${link.attempts} attempts in 1.5 s)`);
+    // The host is back (the discovery socket reconnects): two agreeing syncs follow at once.
+    link.offline = false;
+    const backAt = Date.now();
+    cut.admission.notify({ type: 'ready' });
+    await until(() => cut.admission.state.selfRemoved === true, 'confirmed once the host is back', 2_000);
+    assert.ok(Date.now() - backAt < 2_000);
   } finally { await w.close(); }
 });
 
@@ -463,7 +507,7 @@ test('the host cannot admit: it has no membership key, and its attestation of an
     await createHttpSyncClient(endpoint.baseUrl, { fetch: endpoint.fetch }).reconcile('control', {
       ids, getFacts: async () => [{ id: forgedId, bytes: forgedRaw }], onReceive: async () => [],
     });
-    assert.equal(w.host.state.control.permissions.members.some(m => m.publicKey === intruder.publicKey), false);
+    assert.equal(Object.hasOwn(w.host.state.control.permissions.members, intruder.publicKey), false);
 
     // A host-signed attestation without the owner account stays pending in attested mode.
     await w.host.forge({ subject: 'device', accountId: 'acct_stranger', email: 'stranger@example.test', publicKey: intruder.publicKey, wrapKey: 'cd'.repeat(32), label: 'stranger' });

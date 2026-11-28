@@ -138,7 +138,7 @@ export const definition = defineApplication({
   const perms = genesis.initialTopics.$admission;
   assert.equal(perms.admission.hostKey, peers.host().host.publicKey, 'genesis pins the host attestation key');
   assert(perms.admission.accounts.includes('acct_owner'), 'genesis authorizes the owner account for attested admission');
-  assert.deepEqual(perms.members.map(member => [member.publicKey, member.wrapKey, member.administrator]), [[context.signer.publicKey, context.wrapKey.publicKey, true]]);
+  assert.deepEqual(Object.values(perms.members).map(member => [member.publicKey, member.wrapKey, member.administrator]), [[context.signer.publicKey, context.wrapKey.publicKey, true]]);
   assert.deepEqual({ ...await setup.initializePage(context), created: true }, prepared, 'initializing again resumes the same retained page data');
   assert.deepEqual((await peers.application()).genesis, stored, 'a retry never creates a second genesis');
   await assert.rejects(setup.initializePage(context, { admissionSchedule: [{ effectiveAfterMs: 0, policy: { kind: 'member-quorum', threshold: 1 } }] }), /Retained preparation differs/);

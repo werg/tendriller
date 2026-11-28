@@ -70,7 +70,7 @@ export async function createAdmissionHost({
       state.control = {
         stateRoot: res.revision.stateRoot,
         historyDigest: res.revision.historyDigest,
-        permissions: topics.$admission ?? { members: [], admission: null },
+        permissions: topics.$admission ?? { members: {}, admission: null },
         keys: topics.$keys ?? { groups: {} },
       };
     } finally {
@@ -79,8 +79,8 @@ export async function createAdmissionHost({
     return state.control;
   }
 
-  const perms = () => state.control?.permissions ?? { members: [], admission: null };
-  const isMember = publicKey => (perms().members ?? []).some(m => m.publicKey === publicKey);
+  const perms = () => state.control?.permissions ?? { members: {}, admission: null };
+  const isMember = publicKey => Object.hasOwn(perms().members ?? {}, publicKey);
   const controlFacts = (knownOps = new Set(), knownCas = new Set()) => ({
     publicOps: [...state.publicOps.entries()].filter(([id]) => !knownOps.has(id)).map(([, v]) => authorityRecord(v.raw)),
     casNodes: [...state.publicCas.entries()].filter(([h]) => !knownCas.has(h)).map(([hash, bytes]) => ({ hash, bytes: bytesToHex(bytes) })),
@@ -236,7 +236,7 @@ export async function createAdmissionHost({
         const parsed = decodeLogGenesis(genesisBytes);
         const logId = bytesToHex(genesisLogId(genesisBytes));
         const p = parsed.initialTopics.$admission;
-        const admins = (p?.members ?? []).filter(m => m.administrator && m.reader && m.writer);
+        const admins = Object.values(p?.members ?? {}).filter(m => m.administrator && m.reader && m.writer);
         if (!admins.length || p?.admission?.hostKey !== host.publicKey ||
             !admissionAccounts.every(acc => (p?.admission?.accounts ?? []).includes(acc))) {
           fail(400, 'genesis_invalid');

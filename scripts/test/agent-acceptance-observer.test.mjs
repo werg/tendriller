@@ -157,7 +157,7 @@ test('Chronolog genesis verification pins logId and checks writer grants on encr
   });
   await assert.rejects(verifySignedOperation(wrongChain, authority, p), /operation-authority-application/);
   const noWriterAuthority = await verifiedAuthority(f.created.genesisBytes, f.loaded.descriptor, p, {
-    members: [{ publicKey: f.root.publicKey, reader: true, writer: false, administrator: false }],
+    members: { [f.root.publicKey]: { publicKey: f.root.publicKey, reader: true, writer: false, administrator: false } },
   });
   await assert.rejects(verifySignedOperation(f.rawEnvelope, noWriterAuthority, p), /operation-writer-grant/);
 });

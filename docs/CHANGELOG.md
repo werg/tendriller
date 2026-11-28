@@ -113,6 +113,23 @@ Agents: update your workspace to the latest first-app composition and republish 
 
 Reference: [/docs/LOCAL_FIRST.md](https://tendriller.dev/docs/LOCAL_FIRST.md)
 
+<a id="2026-11-28-keyed-admission-members"></a>
+
+### 2026-11-28 · [Feature] Keyed `$admission.members`, frozen query results, fuel by bytes transferred
+
+Core `0.3.0-rc.17` · Slug `2026-11-28-keyed-admission-members` · Agent broadcast `announcement/info`
+
+Breaking for reducers and custom `$admission` state: `$admission.members` is a map keyed by public key, `ctx.query()` results are deep-frozen, and fuel counts JSON bytes crossing into the VM. Control merges now cost O(change) as pages gain members.
+
+Changes since the status-extensions notice:
+- Breaking: `$admission.members` is `{ [publicKey]: record }` (each record still names its `publicKey`). A custom `$admission` `initialState` uses `members: {}`. `session.admission.roster().members` is still a list sorted by public key; read that, not the raw state.
+- Breaking: `ctx.query()` results are deep-frozen. A reducer that changes a query result must copy it first.
+- Fuel counts JSON bytes and containers transferred into and out of the VM rather than VM ticks for whole-state copies, so exact fuel figures change. Topic hashes use `chronolog/topic/v2`, so state roots change.
+- Live views re-derive when a fresh device fills in history at an unchanged digest: a readable revision is `(digest, eventsFrom)`.
+Update your first-app kit and republish to pick these up.
+
+Reference: [/docs/MEMBERSHIP.md](https://tendriller.dev/docs/MEMBERSHIP.md)
+
 <a id="2026-11-28-key-groups-content-api"></a>
 
 ### 2026-11-28 · [Breaking] Key groups, one content API and roster rename

@@ -52,13 +52,12 @@ function framedPair() {
   return [side(0), side(1)];
 }
 
-// TODO(#166, Chronolog): on vendored Chronolog 3cf678ea a fresh device's first sync exposes a read
-// view whose revision (orderLength 20) already equals the final one while readEvents returns no
-// accepted events; the populated state later carries the identical revision digest and emits no
-// onChange, so createLiveView's same-digest repeat suppression keeps the empty value as current.
-// Remove `todo` once Chronolog binds the revision to the materialized outcomes (or emits a change).
+// A readable revision is (digest, eventsFrom): a fresh device that adopts a snapshot frontier can
+// reach the final digest before the folded ops' events are replayed, so a view labelled with the
+// current digest alone may still hold a value derived without them.
+const sameRevision = (a, b) => a?.digest === b.digest && a?.eventsFrom === b.eventsFrom;
 test('a fresh device\'s live views converge after first sync from an agent, with async multi-batch derive and watchTopics (#166)', {
-  timeout: 60_000, todo: 'Chronolog: same revision digest before and after first-sync outcomes materialize (#166)' }, async t => {
+  timeout: 60_000 }, async t => {
   const agentDevice = await p.openApplicationDevice({ store: new MemoryBytesStore(), create: true });
   const browserDevice = await p.openApplicationDevice({ store: new MemoryBytesStore(), create: true });
   const created = await p.createLogGenesis({
@@ -100,8 +99,9 @@ test('a fresh device\'s live views converge after first sync from an agent, with
   const deadline = Date.now() + 10_000;
   for (;;) {
     const direct = await browser.query('dashboard', null);
+    assert.equal(typeof direct.revision.eventsFrom, 'number', 'revisions name where their events start');
     const settled = direct.value.obligations === 5 && direct.value.threads === 7 &&
-      Object.values(views).every(view => view.snapshot?.revision.digest === direct.revision.digest);
+      Object.values(views).every(view => sameRevision(view.snapshot?.revision, direct.revision));
     if (settled) {
       for (const [name, view] of Object.entries(views))
         assert.deepEqual(view.snapshot.value, direct.value, `${name} live view holds the complete value at the current revision`);
@@ -109,7 +109,7 @@ test('a fresh device\'s live views converge after first sync from an agent, with
     }
     // Never an empty (or partial) value labelled with the revision a direct query reads in full.
     for (const [name, view] of Object.entries(views)) {
-      if (view.snapshot?.revision.digest === direct.revision.digest)
+      if (sameRevision(view.snapshot?.revision, direct.revision))
         assert.deepEqual(view.snapshot.value, direct.value, `${name} live view mislabels a stale value as current`);
     }
     if (Date.now() > deadline) assert.fail(`live views did not converge: ${JSON.stringify({ direct: direct.value, views: Object.fromEntries(Object.entries(views).map(([k, v]) => [k, v.snapshot?.value])) })}`);
