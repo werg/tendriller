@@ -60,9 +60,10 @@ export async function launchBrowser({ certificatePin, port, headless = true }) {
 }
 
 /** A fresh browser profile (new device) signed in as the synthetic owner account. */
-export async function newProfile(browser, { expected = 0, viewport = { width: 1280, height: 900 }, label = 'profile' } = {}) {
-  const context = await browser.newContext({ viewport, ignoreHTTPSErrors: false });
-  await context.addCookies([{ name: '__Host-tendriller', value: FIXTURE_OWNER.token, domain: 'service.localhost', path: '/',
+export async function newProfile(browser, { expected = 0, viewport = { width: 1280, height: 900 }, label = 'profile', storageState } = {}) {
+  // `storageState` (e.g. a captured staging sign-in) replaces the loopback owner cookie.
+  const context = await browser.newContext({ viewport, ignoreHTTPSErrors: false, ...(storageState ? { storageState } : {}) });
+  if (!storageState) await context.addCookies([{ name: '__Host-tendriller', value: FIXTURE_OWNER.token, domain: 'service.localhost', path: '/',
     secure: true, httpOnly: true, sameSite: 'Lax' }]);
   await context.addInitScript(instrument, { expected });
   const requests = [], errors = [];

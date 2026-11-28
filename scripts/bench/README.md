@@ -21,6 +21,7 @@ npm run bench:compare -- before.json after.json   # medians, change and Mann-Whi
 | `--ops N` | operations per convergence scenario (default 10) |
 | `--scenarios LIST` | `cold,warm,converge,fresh-large,agent,cold-agent` (default all) |
 | `--items N` / `--small-items N` | existing notes on the large (200) / small (10) page |
+| `--rate-limit N` | raise the host's rate-limit bindings to at least N per minute (default 100000; `0` keeps production values such as PAGE_RATE 600/min) |
 | `--shape email` | seed the small page like a mail dashboard: every other note a 5-16 KB body (use with `--small-items 80`) |
 | `--throttle` | 4x CPU slowdown (CDP, measured page) + 150 ms RTT injected at the host |
 | `--cpu N`, `--latency MS` | override either throttle component |
