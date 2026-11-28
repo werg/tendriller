@@ -120,9 +120,30 @@ export async function measureLoad({ profile, page, url, reload = false, until = 
       transferSize: entry.transferSize, encodedBodySize: entry.encodedBodySize, decodedBodySize: entry.decodedBodySize,
       nextHopProtocol: entry.nextHopProtocol, serverTiming: entry.serverTiming?.map(item => ({ name: item.name, duration: item.duration })) ?? [] }));
     let perf = null; try { perf = window.tendril?.perf?.() ?? null; } catch {}
-    return { timeOrigin: performance.timeOrigin, marks: { ...window.__bench?.marks }, navigation, resources,
+    const paint = Object.fromEntries(performance.getEntriesByType('paint').map(entry => [entry.name, entry.startTime]));
+    return { timeOrigin: performance.timeOrigin, marks: { ...window.__bench?.marks }, navigation, resources, paint,
       perf: perf ? JSON.parse(JSON.stringify(perf)) : null, notes: document.querySelectorAll('#notes li').length };
   });
+  // An event-replaying derive (a full readEvents loop over the live view), as pages that
+  // fold their own events do; timed in the page after its data is ready.
+  const replay = await page.evaluate(async () => {
+    const backend = window.tendril?.application?.backend;
+    if (!backend) return null;
+    const started = performance.now();
+    const view = await backend.readView();
+    const opened = performance.now();
+    let events = 0, bytes = 0, cursor;
+    try {
+      for (;;) {
+        const batch = await view.readEvents({ limit: 128, ...(cursor ? { cursor } : {}) });
+        events += batch.events.length;
+        for (const event of batch.events) bytes += JSON.stringify(event.payload ?? null).length;
+        if (!batch.hasMore || cursor === batch.cursor) break;
+        cursor = batch.cursor;
+      }
+    } finally { await view.release(); }
+    return { readViewMs: opened - started, readEventsMs: performance.now() - opened, events, bytes };
+  }).catch(error => ({ error: String(error?.message ?? error).slice(0, 200) }));
   const { timeOrigin, marks, navigation, resources } = snapshot;
   const doneAt = marks[until] ?? null;
   const metrics = {
@@ -131,6 +152,11 @@ export async function measureLoad({ profile, page, url, reload = false, until = 
     domContentLoaded: navigation?.domContentLoadedEventEnd || null,
     load: navigation?.loadEventEnd || null,
     ...Object.fromEntries(Object.entries(marks).map(([name, value]) => [name, Math.round(value * 10) / 10])),
+    firstContentfulPaint: snapshot.paint['first-contentful-paint'] ?? null,
+    // Where the document came from: the Service Worker's saved copy, the HTTP cache, or the network.
+    documentFromServiceWorker: navigation ? (navigation.workerStart > 0 ? 1 : 0) : null,
+    documentTransferBytes: navigation?.transferSize ?? null,
+    ...(replay && !replay.error ? { readViewMs: round(replay.readViewMs), readEventsMs: round(replay.readEventsMs), readEvents: replay.events, readEventBytes: replay.bytes } : {}),
   };
   // Requests of the whole context (page + workers) started before the milestone (or the timeout).
   const cutoffWall = timeOrigin + (doneAt ?? (Date.now() - timeOrigin));
@@ -146,7 +172,8 @@ export async function measureLoad({ profile, page, url, reload = false, until = 
   if (hostLog) { metrics.hostRequests = hostItems.length; metrics.hostWebSockets = hostItems.filter(item => item.ws).length; }
   const waterfall = buildWaterfall({ navigation, contextRequests, resources: pageResources, timeOrigin, doneAt });
   metrics.idleGapMs = waterfall.idleGapMs;
-  return { metrics, marks, timedOut, notes: snapshot.notes, perf: snapshot.perf, waterfall, hostItems, timeOrigin, ...(profiles ? { cpuProfiles: profiles } : {}) };
+  return { metrics, marks, timedOut, notes: snapshot.notes, perf: snapshot.perf, waterfall, hostItems, timeOrigin,
+    ...(replay?.error ? { replayError: replay.error } : {}), ...(profiles ? { cpuProfiles: profiles } : {}) };
 }
 
 const shortUrl = url => {
