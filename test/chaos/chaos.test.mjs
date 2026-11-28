@@ -8,7 +8,7 @@ import { generateNoteText, expectedRetainedText, NOTE_MAX_LENGTH, TEXT_KINDS, to
 import { ACTIONS, applyEntry, chooseAction, eligibleActions, paramsStillValid, registryFor, PRESETS, undeliveredWithoutTab } from './actions.mjs';
 import { createModel, liveTabs, requiredNotes, parkedNotes, revokedTabs, pendingTabs } from './model.mjs';
 import { createPlanner, runIdForSeed } from './planner.mjs';
-import { checkViewSafety, checkRevocation, checkMembership, compareSnapshots, snapshotDigest, createAppliedTracker, missingFrom, classifyMessages, INVARIANTS, INJECTED_FAULTS, checkFalseEmpty, checkHistoryWhilePending, HISTORY_BY_EMPTY_STATE } from './invariants.mjs';
+import { checkViewSafety, checkRevocation, checkMembership, compareSnapshots, snapshotDigest, createAppliedTracker, missingFrom, classifyMessages, INVARIANTS, INJECTED_FAULTS, checkFalseEmpty, checkHistoryWhilePending, HISTORY_BY_EMPTY_STATE, leftoverLocalData } from './invariants.mjs';
 import { summarizeSamples, samplesAsScenarios } from './report.mjs';
 import { frontWorkerSource, summarizeRequests, NO_SHAPING } from '../../scripts/harness/front-worker.mjs';
 import { ddmin } from './shrink.mjs';
@@ -421,4 +421,13 @@ test('no-false-empty and history-current checks', () => {
   assert.deepEqual(checkHistoryWhilePending({ id: 'b2/t1', slug: 'notes', state: { history: 'awaiting-admission' } }), []);
   assert.equal(HISTORY_BY_EMPTY_STATE.joining, 'awaiting-admission');
   for (const name of ['no-false-empty', 'history-current']) assert.ok(INVARIANTS[name]);
+});
+
+test('removal-wipes-device leftover detection', () => {
+  assert.deepEqual(leftoverLocalData({ databases: ['other'], caches: [], localStorage: ['tendril:storage-notice:/s/x/', 'unrelated'], serviceWorkers: 0 }), {});
+  const left = leftoverLocalData({ databases: ['chronolog-device-abc'], caches: ['release-3'], localStorage: ['chronolog:view:a:b:v:draft:drafts'], serviceWorkers: 1 });
+  assert.deepEqual(left.databases, ['chronolog-device-abc']);
+  assert.deepEqual(left.localStorage, ['chronolog:view:a:b:v:draft:drafts']);
+  assert.equal(left.serviceWorkers, 1);
+  assert.equal(leftoverLocalData({ error: 'closed' }), null);
 });

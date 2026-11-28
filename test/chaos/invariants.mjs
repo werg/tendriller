@@ -11,6 +11,7 @@ export const INVARIANTS = Object.freeze({
   'agent-restarts': 'The agent program restarts and reopens every page after any stop (SIGTERM or SIGKILL).',
   'agent-stays-up': 'The agent program never exits unless the harness stops it (faults, restarts and peers coming and going included).',
   'history-current': 'A tab awaiting admission never reports history `current`; at heal (host reachable, writes quiet) every admitted tab reaches `current` within the deadline.',
+  'removal-wipes-device': 'A device removed from a page ends, in every open tab of that page, with no chronolog IndexedDB databases, no saved releases (non-empty Cache Storage), no app localStorage and no Service Worker for the page.',
   'no-false-empty': 'A tab never shows the empty state while the page held a live note before its last navigation (it shows why the list is empty instead: joining, syncing, offline).',
   'page-isolation': 'A note submitted to one page never appears in another page.',
   'text-integrity': 'A note row carries exactly the text that was saved (unicode round trip).',
@@ -193,4 +194,16 @@ export function checkFalseEmpty({ id, slug, state, rows, heldSince, loadedAt, ma
 /** history-current, safety half: a tab still awaiting admission never claims `current`. */
 export function checkHistoryWhilePending({ id, slug, state }) {
   return state?.history === 'current' ? [{ invariant: 'history-current', tab: id, slug, pending: true, history: state.history }] : [];
+}
+
+/** Local data a removed device still holds for a page's origin (readLocalData); empty means wiped. */
+export function leftoverLocalData(data) {
+  if (!data || data.error) return null;
+  const leftover = {
+    databases: (data.databases ?? []).filter(name => /^chronolog/i.test(name)),
+    caches: data.caches ?? [],
+    localStorage: (data.localStorage ?? []).filter(key => /^(chronolog:|tendril:)/.test(key) && !key.startsWith('tendril:storage-notice:')),
+    serviceWorkers: data.serviceWorkers ?? 0,
+  };
+  return leftover.databases.length || leftover.caches.length || leftover.localStorage.length || leftover.serviceWorkers ? leftover : {};
 }
