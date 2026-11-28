@@ -217,6 +217,12 @@ export const UTILITY_CSS = `
   .float-card strong{display:block;font-size:14px;font-weight:720;margin-bottom:4px}
   .float-card p{margin:0 0 10px;font-size:12.5px;color:var(--t-muted)}
   .broadcast-card{border-left:4px solid var(--t-accent)}
+  .session-card{border-left:4px solid var(--t-warn)}
+  /* The host is click-through; only its visible parts take input, so a persistent card
+     never blocks the page's own controls beside the dock. */
+  .float-card,nav.dock,.popover,.modal-backdrop{pointer-events:auto}
+  a.btn{text-decoration:none}
+  .btn.full{white-space:normal;text-align:center}
   .broadcast-card.warn{border-left-color:var(--t-warn)}
   .broadcast-card.danger{border-left-color:var(--t-danger)}
   .broadcast-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;flex-wrap:wrap}

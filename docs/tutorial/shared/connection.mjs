@@ -3,6 +3,10 @@ const codeOf = error => String(error?.code ?? error?.message ?? error?.name ?? '
 
 export function describeConnectionError(error, { appName = 'this app' } = {}) {
   const code = codeOf(error), technical = code;
+  if (code === 'session_expired')
+    return { title: 'Sign in to sync', detail: `Your sign-in expired. Sign in again to open and sync ${appName} on this device.`, action: 'sign-in', technical };
+  if (['host_unreachable', 'host_timeout', 'host_unavailable', 'rate_limited'].includes(code))
+    return { title: 'Waiting for the host', detail: 'The host could not be reached. Opening retries by itself; your local work stays on this device.', retry: true, technical };
   if (['browser_account_required', 'owner_required', 'unauthorized', 'AUTH_REQUIRED'].includes(code) || error?.status === 401)
     return { title: 'Sign in to initialize this device', detail: `Open the signed ${appName} page with its actual owner/account session.`, action: 'reload', technical };
   if (['AUTHORITY_CACHE_MISSING', 'BOOTSTRAP_KEY_MISSING', 'APPLICATION_DEVICE_KEYS_MISSING'].includes(code))
@@ -23,7 +27,7 @@ export function describeAdmissionStatus(status, admission = null) {
   if (phase === 'waiting-admission') return { phase: 'key-required', admissionPhase: phase, title: 'Device attached; waiting for admission', detail: 'Waiting for one of your already-admitted devices or your agent to come online to admit this browser. Other admitted devices can keep writing offline.' };
   if (phase === 'waiting-approval') return { phase: 'key-required', admissionPhase: phase, title: 'Waiting for approval', detail: 'This page uses strict mode. Approve this browser in Devices and access on one of your already-admitted devices (or via your agent).' };
   if (phase === 'waiting-keys') return { phase: 'key-required', admissionPhase: phase, title: 'Waiting for page keys', detail: 'This browser is already admitted and is fetching or waiting for the latest encrypted page key from another admitted device or agent.' };
-  if (phase === 'removed') return { phase: 'key-required', admissionPhase: phase, title: 'This browser was removed', detail: 'This browser was removed from the page. Earlier local data stays here; another admitted device can approve it again in Devices and access.' };
+  if (phase === 'removed') return { phase: 'key-required', admissionPhase: phase, title: 'This browser was removed', detail: 'This browser was removed from the page. Once the removal is confirmed on the page log, this page deletes its local copy and keys from this device.' };
   if (status?.keyState === 'missing-keys') {
     return { phase: 'key-required', admissionPhase: 'waiting-keys', title: 'Waiting for page keys', detail: 'This browser is admitted and waiting for an online key holder to seal the latest encrypted page key.' };
   }
@@ -49,7 +53,10 @@ export function createOwnerConnection({ configuration, connect, onState = () => 
     emit({ phase: 'opening', title: 'Opening this device…', detail: 'A native participant or peer is not a prerequisite.' });
     opening = (async () => {
       try {
-        const connected = await connect({ signal: lifetime.signal }); lifetime.signal.throwIfAborted();
+        // Pass `onRetry` to `openBrowserOwner`: transient failures retry by themselves.
+        const onRetry = ({ delayMs, error }) => emit({ phase: 'opening', title: 'Waiting for the host',
+          detail: `Opening retries in ${Math.ceil(delayMs / 1000)} s. Your local work stays on this device.`, technical: codeOf(error) });
+        const connected = await connect({ signal: lifetime.signal, onRetry }); lifetime.signal.throwIfAborted();
         const session = connected?.session ?? connected;
         let lastStatus = session?.status, admission = null;
         const render = () => emit(describeAdmissionStatus(lastStatus, admission));
@@ -76,6 +83,7 @@ export function createOwnerConnection({ configuration, connect, onState = () => 
             ...copy,
             phase: 'failed',
             ...(copy.retry ? { action: { label: 'Retry this local attachment', run: start } }
+              : copy.action === 'sign-in' ? { action: { label: 'Sign in', run: () => location.assign(globalThis.tendril?.local?.signInUrl ?? location.href) } }
               : copy.action === 'reload' ? { action: { label: 'Reload and sign in', run: () => location.reload() } }
                 : { action: undefined }),
           });

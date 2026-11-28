@@ -1,6 +1,6 @@
 # Build a Tendriller application
 
-The deliverable is a working signed page, not a preview or an installed adapter. One **agent** (one `ta_` credential and one key bundle: an Ed25519 signing key plus X25519 and hybrid post-quantum X-Wing wrap keys) maintains many pages from one workspace and one optional local program; see [multi-page agents](docs/MULTI_PAGE_AGENTS.md) and [agent credentials and grants](docs/AGENT_BINDINGS.md). Start with [Build an app](docs/BUILD_AN_APP.md), [State models](docs/STATE_MODELS.md), [Capabilities](docs/CAPABILITIES.md), [Session bootstrap](docs/SESSION_BOOTSTRAP.md), and [Delivery](docs/AGENT_DELIVERY.md).
+The deliverable is a working signed page, not a preview or an installed adapter. One **agent** (one `ta_` credential and one key bundle: an Ed25519 signing key plus X25519 and hybrid post-quantum X-Wing wrap keys) maintains many pages from one workspace and one optional local program; see [multi-page agents](docs/MULTI_PAGE_AGENTS.md) and [agent credentials and grants](docs/AGENT_BINDINGS.md). Start with [Build an app](docs/BUILD_AN_APP.md), [State models](docs/STATE_MODELS.md), [Capabilities](docs/CAPABILITIES.md), [Session bootstrap](docs/SESSION_BOOTSTRAP.md), [Local-first page loading](docs/LOCAL_FIRST.md), and [Delivery](docs/AGENT_DELIVERY.md).
 
 For account-linked tools, follow the [MCP agent guide](docs/MCP_AGENT_GUIDE.md).
 

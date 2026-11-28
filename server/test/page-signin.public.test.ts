@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { env } from 'cloudflare:workers';
 import type { Env } from '../src/env';
 import { route } from '../src/router';
-import { BASE, create } from './helpers';
+import { BASE, create, ownerHeaders, req } from './helpers';
 
 const withProviders = { ...env, GOOGLE_CLIENT_ID: 'g', GOOGLE_CLIENT_SECRET: 'g', GITHUB_CLIENT_ID: 'h', GITHUB_CLIENT_SECRET: 'h' } as Env;
 const open = async (owner: string, { cookie, query = '' }: { cookie?: string; query?: string } = {}) => {
@@ -39,5 +39,19 @@ describe('page sign-in prompt', () => {
   it('signing out forgets the remembered provider', async () => {
     const res = await route(new Request(`${BASE}/auth/logout`, { method: 'POST', headers: { Origin: new URL(BASE).origin } }), withProviders);
     expect(res.headers.getSetCookie().some(c => c.startsWith('__Host-tendriller-provider=;') && c.includes('Max-Age=0'))).toBe(true);
+  });
+
+  it('page sign-out ends this browser\'s page session, clears its cookie, and the next navigation asks to sign in again', async () => {
+    const h = await create();
+    const headers = ownerHeaders(h.page_url);
+    expect((await req(h.page_url, { headers, redirect: 'manual' })).status).toBe(200);
+    const out = await req(`${h.page_url}_tendril/auth/logout`, { method: 'POST', headers, redirect: 'manual' });
+    expect(out.status).toBe(200);
+    expect(out.headers.getSetCookie().some(c => c.startsWith('__Host-tendril=;') && c.includes('Max-Age=0'))).toBe(true);
+    const after = await req(h.page_url, { headers, redirect: 'manual' });
+    expect(after.status).toBe(302);
+    expect(after.headers.get('Location')).toContain('/auth/page?');
+    // Signing out again with the ended session is a sign-in failure, never a server error.
+    expect((await req(`${h.page_url}_tendril/auth/logout`, { method: 'POST', headers, redirect: 'manual' })).status).toBe(401);
   });
 });

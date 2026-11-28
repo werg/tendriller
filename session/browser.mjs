@@ -1,14 +1,17 @@
 import {
   connectTabWorkerOwner,
   createTabWorkerIdentity,
+  persistentStorageState,
   requestPersistentStorage,
   SessionError,
+  wipeBrowserProfile,
 } from '@chronolog/peer-session/browser';
 import { startTabRtcHost } from './browser-rtc.mjs';
 import { mark, measure, now, replayTimeline, timeline } from './timeline.mjs';
 
 export const TAB_OWNER_PROTOCOL = 'tendriller/tab-owner';
-export { requestPersistentStorage };
+export { persistentStorageState, requestPersistentStorage, wipeBrowserProfile };
+const WIPE_ATTEMPTS = 5, WIPE_RETRY_MS = 1_000;
 const NAMESPACE = 'tendriller';
 
 /**
@@ -17,8 +20,62 @@ const NAMESPACE = 'tendriller';
  * transferred MessagePort to `createApplicationOwner`, a stealable network leader
  * (`tendriller` namespace), and `pagehide: 'retire'`. Tendriller adds the in-tab WebRTC
  * host the Worker relays to (`attachment.rtc`) and replays the Worker's timeline.
+ *
+ * Opening never asks for persistent storage: the page runtime asks when the app is installed
+ * or when this device first holds writes it could not deliver. The attachment registers
+ * `wipe()` with the page runtime (`runtime.local.registerWipe`, default `globalThis.tendril`),
+ * so a confirmed on-log removal or "Sign out and remove" deletes this profile's local data.
+ *
+ * An open that fails for a transient reason (host unreachable, timeout, 429, 5xx) retries
+ * by itself with jittered backoff from 1 s doubling to 30 s, honouring Retry-After, until it
+ * opens or `signal` aborts; `onRetry({ attempt, delayMs, error })` reports each wait. A
+ * device that already holds the page opens from its local copy without the host at all.
+ * Permanent causes (sign-in, removal, missing page, local storage) reject at once.
  */
 export async function openBrowserOwner(options) {
+  for (let attempt = 1; ; attempt++) {
+    try { return await openOwnerOnce(options); }
+    catch (error) {
+      if (options.retry === false || options.signal?.aborted || !transientOpenError(error)) throw error;
+      const delayMs = openRetryDelay(attempt, error);
+      try { options.onRetry?.({ attempt, delayMs, error }); } catch {}
+      await waitForRetry(delayMs, options.signal);
+    }
+  }
+}
+
+const TRANSIENT_CODES = new Set(['host_unreachable', 'host_timeout', 'host_unavailable', 'rate_limited',
+  'BOOT_TIMEOUT', 'CONNECT_TIMEOUT', 'OWNER_UNREACHABLE', 'OWNER_BUSY', 'ENDPOINT_STALE', 'WORKER_LOAD_FAILED', 'TimeoutError']);
+const errorCode = error => String(error?.code ?? error?.name ?? '');
+const errorText = error => String(error?.message ?? error ?? '');
+
+/** Whether a failed open may succeed by itself later (network, timeout, 408/429/5xx). */
+export function transientOpenError(error) {
+  if (TRANSIENT_CODES.has(errorCode(error))) return true;
+  if (typeof error?.status === 'number') return error.status === 408 || error.status === 429 || error.status >= 500;
+  return /Failed to fetch|NetworkError|Load failed|network connection|\((?:408|429|5\d\d)\)/u.test(errorText(error));
+}
+
+/** Jittered exponential backoff (1 s doubling to 30 s), never shorter than the host's Retry-After. */
+export function openRetryDelay(attempt, error, random = Math.random) {
+  const base = Math.min(30_000, 1_000 * 2 ** Math.max(0, attempt - 1));
+  const jittered = Math.round(base * (0.5 + random() * 0.5));
+  const after = Number(error?.retryAfterMs ?? /Retry after (\d+) s/u.exec(errorText(error))?.[1] * 1000);
+  return Number.isFinite(after) && after > 0 ? Math.max(jittered, Math.min(after, 5 * 60_000)) : jittered;
+}
+
+function waitForRetry(ms, signal) {
+  return new Promise((resolve, reject) => {
+    const done = () => { clearTimeout(timer); globalThis.removeEventListener?.('online', done); signal?.removeEventListener('abort', aborted); resolve(); };
+    const aborted = () => { clearTimeout(timer); globalThis.removeEventListener?.('online', done); reject(signal.reason); };
+    const timer = setTimeout(done, ms);
+    // Coming back online retries at once.
+    globalThis.addEventListener?.('online', done, { once: true });
+    signal?.addEventListener('abort', aborted, { once: true });
+  });
+}
+
+async function openOwnerOnce(options) {
   const tabId = crypto.randomUUID();
   const openedAt = now();
   let readyAt = openedAt;
@@ -35,7 +92,6 @@ export async function openBrowserOwner(options) {
     tabId,
     ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
     ...(options.signal ? { signal: options.signal } : {}),
-    ...(options.persistStorage !== undefined ? { persistStorage: options.persistStorage } : {}),
     pagehide: 'retire',
     onWorker(worker, { signal }) {
       // The Worker forwards its boot/admission timeline; replay it onto this page's timeline.
@@ -59,21 +115,40 @@ export async function openBrowserOwner(options) {
   });
   measure('owner:attach', readyAt);
   const { session } = attachment;
-  let detached = false;
+  let detached = false, wiping;
+  const detach = async () => {
+    detached = true;
+    await attachment.close();
+  };
+  // Detach this tab's owner first so its Worker releases the profile's databases. Sibling
+  // tabs detach on their own runtime's forget; retry while one still holds a database.
+  const wipe = () => wiping ??= (async () => {
+    await detach().catch(() => {});
+    for (let attempt = 1; ; attempt++) {
+      try { return await wipeBrowserProfile(options.profileId, { viewStorage: localStorageOrUndefined() }); }
+      catch (error) {
+        if (error?.code !== 'BROWSER_PROFILE_WIPE_BLOCKED' && error?.message !== 'BROWSER_PROFILE_WIPE_BLOCKED' || attempt >= WIPE_ATTEMPTS) throw error;
+        await new Promise(resolve => setTimeout(resolve, WIPE_RETRY_MS));
+      }
+    }
+  })();
+  const runtime = options.runtime === undefined ? globalThis.tendril : options.runtime;
+  const unregister = typeof runtime?.local?.registerWipe === 'function' ? runtime.local.registerWipe(wipe) : () => {};
   return Object.freeze({
     session,
     mode: 'dedicated',
     rtc: attachment.services.rtc,
-    storagePersisted: attachment.storagePersisted,
     /** Boot/admission timeline of this page and its session Worker (epoch-ms entries). */
     timeline,
     wake: () => attachment.wake(),
     async suspend() { if (!detached) await session.suspend(); },
     async resume() { if (detached) throw new SessionError('ENDPOINT_STALE'); await session.resumeAttachment(); return session; },
     async detach() {
-      detached = true;
-      await attachment.close();
+      try { unregister(); } catch {}
+      await detach();
     },
+    /** Detach and delete this browser profile's local keys, journal and view snapshots on this device. */
+    wipe,
   });
 }
 
@@ -86,6 +161,9 @@ export function createBrowserIdentity(options) {
     ...(options.configuration !== undefined ? { configuration: options.configuration } : {}),
     ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
     ...(options.signal ? { signal: options.signal } : {}),
-    ...(options.persistStorage !== undefined ? { persistStorage: options.persistStorage } : {}),
   });
+}
+
+function localStorageOrUndefined() {
+  try { return globalThis.localStorage ?? undefined; } catch { return undefined; }
 }

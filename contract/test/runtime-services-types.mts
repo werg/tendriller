@@ -23,6 +23,10 @@ void documentHref;
 // @ts-expect-error URL references must be strings.
 runtime.documentUrl({ path: 'other.html' });
 void services;
+// This device's copy of the page: sign-in state, removal and durable storage, never signing identity.
+const sessionState: 'active' | 'expired' = runtime.local.session;
+void sessionState; void runtime.local.signOut({ removeData: true }); void runtime.local.storage.persisted();
+runtime.on('session', state => { const expired: boolean = state === 'expired'; void expired; });
 
 const capabilityFilter = ['camera', 'bluetooth'] as const;
 void runtime.capabilities(capabilityFilter);

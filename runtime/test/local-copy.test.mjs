@@ -1,0 +1,165 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { runInNewContext } from 'node:vm';
+import { build } from 'esbuild';
+
+// The runtime's local-copy controller (runtime/src/device.ts) against browser-like globals:
+// removal wipe trigger, sign-out choices and on-demand durable storage.
+const compiled = await build({ entryPoints: [new URL('../src/device.ts', import.meta.url).pathname],
+  bundle: true, format: 'iife', globalName: 'Local', platform: 'browser', write: false });
+
+function element(tag) {
+  return { tag, children: [], style: {}, textContent: '', append(...nodes) { this.children.push(...nodes); }, focus() {} };
+}
+
+function environment({ installed = false, persisted = false, online = true } = {}) {
+  const calls = { persist: 0, persisted: 0, fetches: [], swMessages: [], unregistered: 0 };
+  const store = new Map([['tendril:utility-corner:https://page.example/s/key/', 'top-left'], ['unrelated', 'kept']]);
+  const localStorage = {
+    get length() { return store.size; }, key: i => [...store.keys()][i] ?? null,
+    getItem: key => store.get(key) ?? null, setItem: (key, value) => store.set(key, String(value)), removeItem: key => store.delete(key),
+  };
+  const worker = { postMessage(data, [port]) { calls.swMessages.push(data); port.postMessage({ t: 'forget', status: 'done' }); } };
+  const navigator = {
+    onLine: online,
+    storage: {
+      async persisted() { calls.persisted++; return persisted; },
+      async persist() { calls.persist++; persisted = true; return true; },
+    },
+    serviceWorker: { async getRegistration() { return { active: worker, async unregister() { calls.unregistered++; return true; } }; } },
+  };
+  const documentElement = { replaced: null, replaceChildren(...nodes) { this.replaced = nodes; } };
+  const window = new EventTarget();
+  const context = { window, navigator, localStorage, URL, MessageChannel, console, setTimeout, clearTimeout,
+    location: new URL('https://page.example/s/key/notes.html#n=1'),
+    document: { documentElement, createElement: element },
+    fetch: async (url, init) => { calls.fetches.push({ url: String(url), method: init?.method }); return new Response(null, { status: 200 }); } };
+  runInNewContext(compiled.outputFiles[0].text, context);
+  const events = [];
+  const bus = { on() { return () => {}; }, emit(type, payload) { events.push({ type, payload }); } };
+  const installListeners = new Set();
+  const installation = { status: () => ({ state: installed ? 'installed' : 'manual', platform: 'android' }),
+    on(listener) { installListeners.add(listener); return () => installListeners.delete(listener); } };
+  const controller = context.Local.createDevice({ base: '/s/key/' }, { bus, installation });
+  return { context, controller, calls, events, store, documentElement, window,
+    install() { installed = true; for (const listener of installListeners) listener({ state: 'installed', platform: 'android' }); } };
+}
+
+const settle = () => new Promise(resolve => setImmediate(resolve));
+const plain = value => JSON.parse(JSON.stringify(value));
+
+function owner() {
+  const listeners = new Set();
+  return {
+    listeners,
+    extensions: {
+      async call(name) { return name === 'delivery.pending' ? { pending: 0 } : null; },
+      subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
+    },
+    push(topic, state) { for (const listener of listeners) listener({ topic, state }); },
+  };
+}
+
+test('only a confirmed on-log removal of this device qualifies for a wipe', () => {
+  const { context } = environment();
+  const { confirmedRemoval } = context.Local;
+  assert.equal(confirmedRemoval({ phase: 'removed', selfRemoved: true }), true);
+  for (const ambiguous of [
+    null, undefined, {}, { phase: 'removed' }, { phase: 'removed', selfRemoved: 'true' }, { phase: 'removed', selfRemoved: false },
+    { phase: 'waiting-admission', selfRemoved: true }, { phase: 'closed', selfRemoved: true }, { phase: 'admitted' },
+  ]) assert.equal(confirmedRemoval(ambiguous), false, JSON.stringify(ambiguous));
+});
+
+test('an ambiguous removal never wipes; a confirmed one wipes keys, saved releases and runtime keys, then shows the removal page', async () => {
+  const env = environment(), source = owner();
+  const wiped = [];
+  env.controller.api.registerWipe(async () => { wiped.push('profile'); });
+  env.controller.attach(source);
+  source.push('admission', { phase: 'removed', selfRemoved: false });
+  source.push('admission', { phase: 'waiting-admission' });
+  await settle();
+  assert.deepEqual(wiped, []);
+  assert.deepEqual(plain(env.calls.swMessages), []);
+  assert.equal(env.documentElement.replaced, null);
+  source.push('admission', { phase: 'removed', selfRemoved: true });
+  source.push('admission', { phase: 'removed', selfRemoved: true });
+  await settle(); await settle();
+  assert.deepEqual(wiped, ['profile'], 'one wipe, however many confirmations arrive');
+  assert.deepEqual(plain(env.calls.swMessages), [{ t: 'forget' }]);
+  assert.equal(env.calls.unregistered, 1);
+  assert.equal(env.store.has('tendril:utility-corner:https://page.example/s/key/'), false);
+  assert.equal(env.store.get('unrelated'), 'kept');
+  const [, body] = env.documentElement.replaced;
+  assert.equal(body.children[0].children[0].textContent, 'This device was removed');
+});
+
+test('sign out keeps the copy and shows "Sign in to sync"; the other choice also removes this page’s data', async () => {
+  const keep = environment();
+  const wiped = [];
+  keep.controller.api.registerWipe(async () => { wiped.push('keep'); });
+  await keep.controller.api.signOut();
+  assert.deepEqual(plain(keep.calls.fetches), [{ url: '/s/key/_tendril/auth/logout', method: 'POST' }]);
+  assert.equal(keep.controller.api.session, 'expired');
+  assert.deepEqual(keep.events.filter(e => e.type === 'session').map(e => e.payload), ['expired']);
+  assert.deepEqual(wiped, []);
+  assert.equal(keep.documentElement.replaced, null);
+  assert.match(keep.controller.api.signInUrl, /^https:\/\/page\.example\/s\/key\/notes\.html\?_tendril_signin=1$/);
+
+  const remove = environment();
+  remove.controller.api.registerWipe(async () => { wiped.push('remove'); });
+  await remove.controller.api.signOut({ removeData: true });
+  assert.deepEqual(wiped, ['remove']);
+  assert.deepEqual(plain(remove.calls.swMessages), [{ t: 'forget' }]);
+  const [, body] = remove.documentElement.replaced;
+  assert.equal(body.children[0].children[0].textContent, 'Signed out');
+});
+
+test('persistence is never requested at boot; installing requests it without a prompt from the page', async () => {
+  const env = environment();
+  await settle();
+  assert.equal(env.calls.persist, 0, 'no request at boot');
+  env.install();
+  await settle();
+  assert.equal(env.calls.persist, 1);
+  const launched = environment({ installed: true });
+  await settle();
+  assert.equal(launched.calls.persist, 1, 'an installed app keeps asking only for itself');
+});
+
+test('the storage notice appears only once this device holds writes it could not deliver', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const env = environment(), source = owner();
+  env.controller.attach(source);
+  // An ordinary write is pushed within the grace period: no notice.
+  source.push('delivery', { pending: 1 });
+  t.mock.timers.tick(2_000);
+  source.push('delivery', { pending: 0 });
+  t.mock.timers.tick(60_000);
+  await settle();
+  assert.equal(env.controller.api.storage.notice, false);
+  // Still undelivered after the grace period: the page chrome explains, and only a click asks.
+  source.push('delivery', { pending: 2 });
+  t.mock.timers.tick(env.context.Local.UNDELIVERED_GRACE_MS);
+  await settle();
+  assert.equal(env.controller.api.storage.notice, true);
+  assert.equal(env.calls.persist, 0, 'the notice itself never asks');
+  assert.equal(await env.controller.api.storage.request(), true);
+  assert.equal(env.controller.api.storage.notice, false);
+
+  const offline = environment({ online: false }), offlineSource = owner();
+  offline.controller.attach(offlineSource);
+  offlineSource.push('delivery', { pending: 1 });
+  await settle();
+  assert.equal(offline.controller.api.storage.notice, true, 'offline: immediately');
+  offline.controller.api.storage.dismissNotice();
+  assert.equal(offline.controller.api.storage.notice, false);
+  offlineSource.push('delivery', { pending: 0 }); offlineSource.push('delivery', { pending: 3 });
+  await settle();
+  assert.equal(offline.controller.api.storage.notice, false, 'a dismissed notice is not offered again');
+
+  const kept = environment({ online: false, persisted: true }), keptSource = owner();
+  kept.controller.attach(keptSource);
+  keptSource.push('delivery', { pending: 1 });
+  await settle();
+  assert.equal(kept.controller.api.storage.notice, false, 'already persistent: nothing to ask');
+});

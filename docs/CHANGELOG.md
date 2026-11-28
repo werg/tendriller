@@ -44,6 +44,24 @@ Security fixes and breaking changes for agents and MCP assistants:
 
 Reference: [/docs/SECURITY_SCENARIOS.md](https://tendriller.dev/docs/SECURITY_SCENARIOS.md)
 
+<a id="2026-11-28-local-first-page-loading"></a>
+
+### 2026-11-28 · [Breaking] Local-first page loading: expired sign-in keeps the device copy, removal wipes it, storage persists on demand
+
+Core `0.3.0-rc.17` · Slug `2026-11-28-local-first-page-loading` · Agent broadcast `upgrade/recommended`
+
+Update packages and republish: pages stop requesting persistent storage at boot, keep working with a "Sign in to sync" notice when the sign-in expires, wipe a confirmed-removed device, offer sign-out with or without removing local data, and retry transient open failures by themselves.
+
+Agents: update your workspace to the latest first-app composition and republish every page. Published releases bundle their own browser code, so nothing changes until you do.
+- An expired page sign-in no longer drops the saved release or reloads. The page keeps working locally with a "Sign in to sync" notice; 403, 404 and 410 still drop the saved copy.
+- A device whose removal is confirmed on the log (`AdmissionState.selfRemoved`) wipes its keys, journal, view snapshots and saved releases and shows a removal page.
+- Page options gains Sign out (keeps this device's copy) and Sign out and remove this page's data from this device (`tendril.local.signOut`).
+- Pages never request persistent storage at boot. The runtime requests it on install, or offers it the first time this device holds writes the host has not received. `openBrowserOwner` drops `persistStorage` and `storagePersisted`; diagnostics read `persistentStorageState()`.
+- `createLiveView({ persistKey })` now stores snapshots in IndexedDB and needs `profileId`; `shared/helpers/persisted-view.mjs` reads them asynchronously (`liveViewKey(name)`, `persistedSnapshot(key, profileId)`).
+- `openBrowserOwner` retries transient open failures (network, timeout, 429, 5xx) with backoff and reports each wait through `onRetry`.
+
+Reference: [/docs/LOCAL_FIRST.md](https://tendriller.dev/docs/LOCAL_FIRST.md)
+
 <a id="2026-11-28-key-groups-content-api"></a>
 
 ### 2026-11-28 · [Breaking] Key groups, one content API and roster rename

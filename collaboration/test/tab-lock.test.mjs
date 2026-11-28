@@ -142,14 +142,12 @@ test('multi-tab lock-free browser owners open concurrently over direct MessagePo
       workerUrl: 'https://app.example/notes/worker.mjs',
       profileId: 'profile-multi-1',
       applicationId: 'a'.repeat(64),
-      persistStorage: false,
     });
     // Opening a second concurrent tab for the same profile succeeds immediately without throwing!
     const tab2 = await openBrowserOwner({
       workerUrl: 'https://app.example/notes/worker.mjs',
       profileId: 'profile-multi-1',
       applicationId: 'a'.repeat(64),
-      persistStorage: false,
     });
     assert.equal(tab1.mode, 'dedicated');
     assert.equal(tab2.mode, 'dedicated');

@@ -11,7 +11,7 @@ const WAITING = {
   'waiting-admission': 'Waiting for one of your devices or your agent to come online to let this browser in. Keep this page open; it retries automatically.',
   'waiting-approval': 'Signed in. An administrator must approve this browser on one of their devices (this page uses strict mode). It retries automatically.',
   'waiting-keys': 'Admitted. Waiting for a device or agent that holds the page keys to send them to this browser.',
-  removed: 'This browser was removed from the page. Its earlier local data stays here, but new changes are no longer shared with it.',
+  removed: 'This browser was removed from the page. New changes are no longer shared with it, and its local copy and keys are deleted from this device once the removal is confirmed.',
 };
 const REASONS = { strict_mode: 'Needs approval (strict mode)', account_not_authorized: 'Another account — approve only if you know them',
   invite_invalid: 'Invite revoked, expired or for another email', invite_exhausted: 'Invite already used up — approve to admit anyway', previously_removed: 'Was removed earlier — approve to readmit',

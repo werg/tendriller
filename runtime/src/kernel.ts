@@ -12,6 +12,7 @@ import { installSensorWrappers } from "./sensors";
 import { runtimeAsset } from "./assets";
 import { savePublicationOffline } from "./publication";
 import { createInstallation } from "./installation";
+import { createDevice, SIGN_IN_PARAM } from "./device";
 import type { TendrilConfig } from "./types";
 import type { RuntimeApi, RuntimeServices } from "../../contract/index.mjs";
 import { createTransportBinding } from "./transport";
@@ -72,6 +73,11 @@ export function startRuntime(cfg: TendrilConfig, options: RuntimeOptions = {}): 
   });
   const broadcasts = createBroadcastsStore(cfg, { autoFetch: options.watchPublication === true });
   const core = createCore(cfg, options.application);
+  // A sign-in navigation reached the host and came back signed in: drop its marker.
+  try {
+    const here = new URL(location.href);
+    if (here.searchParams.has(SIGN_IN_PARAM)) { here.searchParams.delete(SIGN_IN_PARAM); history.replaceState(history.state, "", here.href); }
+  } catch { /* No history in this document. */ }
   const pinned = explicitlyPinned(cfg);
   guardLiveHistoryNavigation(cfg, pinned);
   const fetchLatestPublication = async () => {
@@ -100,6 +106,8 @@ export function startRuntime(cfg: TendrilConfig, options: RuntimeOptions = {}): 
     watch: options.watchPublication === true,
     onAgents: notice => agents.applyNotice(notice),
     onMcpSync: notice => core.bus.emit("mcp-sync", notice),
+    onSessionExpired: () => device.markExpired(),
+    onHostReachable: reachable => device.setHostReachable(reachable),
     hasHotSwappableSlots: () => slotManager.hasRegistrations(),
     onBeforeSwitch: async version => {
       const outcome = await slotManager.handlePublicationChange(version);
@@ -136,7 +144,8 @@ export function startRuntime(cfg: TendrilConfig, options: RuntimeOptions = {}): 
   }
   const tracker = installSensorWrappers();
   const installation = createInstallation();
-  const transport = createTransportBinding();
+  const device = createDevice(cfg, { bus: core.bus, installation: installation.api });
+  const transport = createTransportBinding({ onInstall: source => device.attach(source) });
   const errors = createErrorTracker(cfg.id, entry => core.bus.emit("error", entry));
   const identity = Object.freeze({
     page: cfg.id,
@@ -182,10 +191,11 @@ export function startRuntime(cfg: TendrilConfig, options: RuntimeOptions = {}): 
   if (typeof navigator !== "undefined" && "serviceWorker" in navigator) {
     navigator.serviceWorker.addEventListener("message", event => {
       // The service worker served this document from its saved copy and the
-      // background revalidation found that access changed (sign-in redirect,
-      // refusal, removed page). It already dropped the copy, so one reload reaches
-      // the host's own navigation response.
+      // background revalidation found the page unavailable or gone. It already
+      // dropped the copy, so one reload reaches the host's own navigation response.
       if (event.data?.t === "navigation_stale") { location.reload(); return; }
+      // Only the sign-in session lapsed: keep running locally and offer sign-in.
+      if (event.data?.t === "session_expired") { device.markExpired(); return; }
       if (event.data?.t !== "p2p_asset_request") return;
       const port = event.ports?.[0];
       if (!port) return;
@@ -217,6 +227,7 @@ export function startRuntime(cfg: TendrilConfig, options: RuntimeOptions = {}): 
     version: cfg.version,
     identity,
     installation: installation.api,
+    local: device.api,
     publication: {
       async saveOffline() { await registerOffline(); return savePublicationOffline(cfg.base, slotManager.current ?? cfg.publication); },
       get current() { return slotManager.current; },

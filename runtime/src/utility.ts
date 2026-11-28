@@ -44,7 +44,7 @@ export function sensorSummary(status: SensorStatus) {
   };
 }
 
-type ModalId = "chat" | "share" | "agents" | "voice" | "sync" | "app" | "diagnostics";
+type ModalId = "chat" | "share" | "agents" | "voice" | "sync" | "app" | "diagnostics" | "signout";
 type Corner = "bottom-right" | "bottom-left" | "top-right" | "top-left";
 const CORNERS: ReadonlyArray<[Corner, string]> = [
   ["top-left", "Top left"],
@@ -56,7 +56,7 @@ const CORNERS: ReadonlyArray<[Corner, string]> = [
 /** Reactive floating dock (Talk + Page Options icon), compact menu, and mobile-first modals. */
 export function mountUtility(api: RuntimeApi): () => void {
   const host = document.createElement("tendril-utility");
-  host.style.cssText = `position:fixed!important;inset:auto ${utilityRight} ${utilityBottom} auto!important;z-index:2147483647!important;display:flex!important;flex-direction:column!important;align-items:flex-end!important;max-width:${utilityMaxWidth}!important;max-height:calc(100vh - ${utilityTop} - ${utilityBottom})!important;max-height:calc(100dvh - ${utilityTop} - ${utilityBottom})!important;contain:style!important;`;
+  host.style.cssText = `position:fixed!important;inset:auto ${utilityRight} ${utilityBottom} auto!important;z-index:2147483647!important;display:flex!important;flex-direction:column!important;align-items:flex-end!important;max-width:${utilityMaxWidth}!important;max-height:calc(100vh - ${utilityTop} - ${utilityBottom})!important;max-height:calc(100dvh - ${utilityTop} - ${utilityBottom})!important;contain:style!important;pointer-events:none!important;`;
   const root = host.attachShadow({ mode: "open" });
   const style = document.createElement("style");
   style.textContent = UTILITY_CSS;
@@ -105,6 +105,27 @@ export function mountUtility(api: RuntimeApi): () => void {
   const voiceErrorActions = el("div", undefined, "row");
   voiceErrorActions.append(voiceErrorRetry, voiceErrorDismiss);
   voiceErrorCard.append(voiceErrorTitle, voiceErrorMsg, voiceErrorActions);
+
+  // ── Local-first notices: expired sign-in, durable storage (docs/LOCAL_FIRST.md) ──
+  const signInCard = el("aside", undefined, "float-card session-card"); signInCard.hidden = true;
+  signInCard.setAttribute("aria-label", "Sign in to sync"); signInCard.setAttribute("role", "status");
+  const signInLink = el("a", "Sign in", "btn primary sm") as HTMLAnchorElement;
+  signInLink.href = api.local?.signInUrl ?? api.identity?.base ?? "/";
+  signInCard.append(el("strong", "Sign in to sync"),
+    el("p", "Your sign-in expired. This page keeps working on this device and syncs your changes after you sign in."), signInLink);
+  const renderSignIn = () => { signInCard.hidden = api.local?.session !== "expired"; };
+
+  const storageCard = el("aside", undefined, "float-card"); storageCard.hidden = true;
+  storageCard.setAttribute("aria-label", "Keep this page's data"); storageCard.setAttribute("role", "status");
+  const storageKeep = btn("Keep data on this device", "btn primary sm");
+  const storageLater = btn("Not now", "btn sm");
+  const storageActions = el("div", undefined, "row"); storageActions.append(storageKeep, storageLater);
+  storageCard.append(el("strong", "Keep this page's data on this device?"),
+    el("p", "This device holds changes it could not send yet. Ask the browser not to clear them when space runs low."), storageActions);
+  // The browser prompt follows this click (a user gesture).
+  storageKeep.addEventListener("click", () => { void api.local?.storage.request().then(() => api.local?.storage.dismissNotice()); });
+  storageLater.addEventListener("click", () => api.local?.storage.dismissNotice());
+  const renderStorageNotice = () => { storageCard.hidden = !api.local?.storage.notice; };
 
   const suggestion = el("aside", undefined, "float-card"); suggestion.hidden = true;
   suggestion.setAttribute("aria-label", "Home screen suggestion");
@@ -221,6 +242,12 @@ export function mountUtility(api: RuntimeApi): () => void {
   manage.title = "Page recovery and device management"; manage.target = "_blank"; manage.rel = "noopener";
   if ((api.identity?.version ?? 0) > 0) links.append(latest);
   links.append(manage);
+  // Display links are not signed in. Everyone else may end this browser's page session.
+  if (api.local && api.identity?.role !== "display") {
+    const signOutLink = btn("Sign out", "pop-link");
+    signOutLink.addEventListener("click", () => openModal("signout", optionsBtn));
+    links.append(signOutLink);
+  }
 
   const cornerKey = "tendril:utility-corner:" + (api.identity?.base ?? "");
   let corner: Corner = "bottom-right";
@@ -430,7 +457,29 @@ export function mountUtility(api: RuntimeApi): () => void {
     sync: { icon: "sync", title: "Sync & connections", subtitle: "Authenticated local peer links", closeLabel: "Close sync dialog" },
     app: { icon: "app", title: "Keep this page handy", subtitle: "Install, offline files, notifications & release", closeLabel: "Close app dialog" },
     diagnostics: { icon: "device", title: "Device & diagnostics", subtitle: "Permissions, system notices & error log", closeLabel: "Close diagnostics dialog" },
+    signout: { icon: "device", title: "Sign out", subtitle: "Choose what stays on this device", closeLabel: "Close sign-out dialog" },
   };
+
+  // Sign out: two plain choices. Keeping the copy leaves it usable offline ("Sign in to sync");
+  // removing it is for shared computers.
+  const signOutBody = el("div", undefined, "modal-body");
+  const signOutKeep = btn("Sign out", "btn primary full");
+  const signOutRemove = btn("Sign out and remove this page's data from this device", "btn danger full");
+  const signOutStatus = el("p", "", "muted"); signOutStatus.setAttribute("role", "status");
+  signOutBody.append(
+    el("p", "Sign out keeps this device's copy of the page, so it still opens here, including offline."),
+    signOutKeep,
+    el("p", "On a shared computer, also remove this page's local copy, keys and saved app files."),
+    signOutRemove, signOutStatus);
+  const runSignOut = (removeData: boolean) => {
+    signOutKeep.disabled = signOutRemove.disabled = true;
+    signOutStatus.textContent = removeData ? "Signing out and removing this page's data…" : "Signing out…";
+    void api.local.signOut({ removeData }).then(() => { if (!removeData) closeModal(); }).catch(error => {
+      signOutStatus.textContent = `Could not sign out: ${error instanceof Error ? error.message : String(error)}`;
+    }).finally(() => { signOutKeep.disabled = signOutRemove.disabled = false; });
+  };
+  signOutKeep.addEventListener("click", () => runSignOut(false));
+  signOutRemove.addEventListener("click", () => runSignOut(true));
 
   const closeMenu = (restoreFocus = false) => {
     panel.hidden = true;
@@ -497,6 +546,7 @@ export function mountUtility(api: RuntimeApi): () => void {
         sync: () => { modalContentSlot.append(syncModal.body); syncModal.onOpen(); },
         app: () => { modalContentSlot.append(appModal.body); appModal.onOpen(); },
         diagnostics: () => { modalContentSlot.append(diagModal.body); diagModal.onOpen(); },
+        signout: () => { signOutStatus.textContent = ""; modalContentSlot.append(signOutBody); },
       };
       map[id]();
       modalBackdrop.hidden = false;
@@ -810,7 +860,7 @@ export function mountUtility(api: RuntimeApi): () => void {
   window.addEventListener("pagehide", hide);
   window.addEventListener("pageshow", show);
 
-  root.append(style, themeStyle, broadcastCard, updateCard, voiceErrorCard, suggestion, panel, nav, modalBackdrop);
+  root.append(style, themeStyle, broadcastCard, signInCard, storageCard, updateCard, voiceErrorCard, suggestion, panel, nav, modalBackdrop);
 
   const attach = () => { const parent = document.body || document.documentElement; if (host.parentNode !== parent) parent.append(host); };
   const observer = new MutationObserver(attach);
@@ -819,12 +869,16 @@ export function mountUtility(api: RuntimeApi): () => void {
   const offErrors = api.errors?.on?.(updateMenuMeta) ?? (() => {});
   const offAgentsMeta = api.agents?.onChange?.(updateMenuMeta) ?? (() => {});
   const offTransportMeta = api.transport?.onChange?.(() => updateMenuMeta()) ?? (() => {});
+  const offSession = api.on?.("session", renderSignIn) ?? (() => {});
+  const offStorageNotice = api.on?.("storage_notice", renderStorageNotice) ?? (() => {});
   const offChatOpen = api.chat?.onOpenRequest?.(open => { if (open) openModal("chat", talkBtn); else if (activeModal === "chat") closeModal(false); }) ?? (() => {});
 
   applyCorner();
   renderInstallSuggestion();
   renderSensors();
   renderBroadcastCard();
+  renderSignIn();
+  renderStorageNotice();
   updateMenuMeta();
   applyTalkDockState(chatModal.getDockState());
   attach();
@@ -855,6 +909,8 @@ export function mountUtility(api: RuntimeApi): () => void {
     offAgentsMeta();
     offTransportMeta();
     offChatOpen();
+    offSession();
+    offStorageNotice();
     offTheme();
     cancelSuggestion();
     observer.disconnect();

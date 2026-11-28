@@ -12,7 +12,7 @@ import { listUnresolvedConflicts, resolveConflictEntry } from '../../shared/help
 import { renderProposalCard } from '../../shared/ui/proposal-card.mjs';
 import { mountRecoveryPanel } from '../../shared/ui/recovery-panel.mjs';
 import { definition, deriveInventory } from './domain.mjs';
-import { forgetSnapshot, liveViewKey, persistedSnapshot } from '../../shared/helpers/persisted-view.mjs';
+import { liveViewKey, persistedSnapshot } from '../../shared/helpers/persisted-view.mjs';
 const $ = id => document.querySelector(id);
 const diagnostics = mountDiagnosticsPanel($('main') ?? document.body, { appName: 'Shared inventory' });
 let telemetry, unregisterFlush;
@@ -22,7 +22,7 @@ let storage, viewId;
 try { storage = localStorage; viewId = sessionStorage.getItem(`${profileId}:view`) || crypto.randomUUID(); sessionStorage.setItem(`${profileId}:view`, viewId); }
 catch { const map = new Map(); storage = { get length() { return map.size; }, key: i => [...map.keys()][i], getItem: key => map.get(key) ?? null, setItem: (key, value) => map.set(key, value), removeItem: key => map.delete(key) }; viewId = crypto.randomUUID(); }
 const local = createViewStore({ storage, applicationId: configuration.applicationId, profileId, viewId });
-const viewKey = liveViewKey(storage, profileId, 'inventory');
+const viewKey = liveViewKey('inventory');
 const read = (key, fallback) => { try { return local.readDraft(key) ?? fallback; } catch { return fallback; } };
 const save = (key, value) => { try { local.writeDraft(value, key); } catch { $('#result').textContent = 'Draft/reference storage failed. Copy unsent fields and the original operation ID before leaving this page.'; } };
 const draftIds = ['from', 'to', 'units', 'expected-source', 'expected-destination', 'bin-id', 'bin-units', 'bin-expected', 'bin-label', 'sql-grantee', 'author-time'];
@@ -183,7 +183,7 @@ $('#op-id').addEventListener('input', () => { ++inspectionToken; const id = $('#
 $('#inspect').addEventListener('click', action(inspect));
 $('#retry').addEventListener('click', action(async () => { const id = $('#op-id').value, intent = intents[id]; if (intent) return command(intent.command, intent.input, intent); const operation = await session.operations.retry(id); diagnostics.update({lastStoredOperationId:operation.operationId}); show(await operation.inspect()); observeSelectedOperation(); }));
 // Stale-while-revalidate first paint: this device's last snapshot, before the Worker opens.
-{ const saved = persistedSnapshot(viewKey, storage); if (saved) try { render(saved); } catch { /* repainted by the live view */ } }
+void persistedSnapshot(viewKey, profileId).then(saved => { if (saved && !live?.snapshot) try { render(saved); } catch { /* repainted by the live view */ } });
 $('#offline').addEventListener('click', action(async () => { $('#offline-status').textContent = 'Saving and verifying the complete immutable application and engine graph…'; try { const value = await window.tendril.publication.saveOffline(); $('#offline-status').textContent = `Offline ready: publication ${value.id}. Local identity, keys and operation history are separate retained device state.`; } catch (error) { $('#offline-status').textContent = `Not offline ready: ${error.message}`; } }));
 try {
   attachment = await openBrowserOwner({
@@ -194,6 +194,8 @@ try {
     requiresDedicatedWorker: true,
     context: { viewId },
     timeoutMs: 30_000,
+    // Transient failures (host unreachable, 429, 5xx, timeouts) retry by themselves.
+    onRetry: ({ delayMs }) => { $('#session-status').textContent = `The host could not be reached. Opening retries in ${Math.ceil(delayMs / 1000)} s; local drafts stay on this device.`; },
   });
   session = attachment.session;
   submission.update({ attached: true });
@@ -209,7 +211,7 @@ try {
     $('#session-status').textContent = `${accessLabel} · ${lastStatus.connectedPeers} peers · SQL ${lastStatus.database}. Stored submission does not wait for peers or a read.`;
   };
   session.onStatus(status => { lastStatus = status; submission.application(status); diagnostics.update({localOwnerStatus:'open',sessionStatus:{phase:status.phase,canAuthor:status.canAuthor,connectedPeers:status.connectedPeers}}); renderSessionStatus(); });
-  stopAdmission = session.extensions?.subscribe?.(message => { if (message?.topic === 'admission' && message.state) { admissionState = message.state; if (admissionState.phase === 'removed') forgetSnapshot(viewKey, storage); submission.admission(admissionState); renderSessionStatus(); } });
+  stopAdmission = session.extensions?.subscribe?.(message => { if (message?.topic === 'admission' && message.state) { admissionState = message.state; submission.admission(admissionState); renderSessionStatus(); } });
   void session.extensions?.call?.('admission.state', []).then(next => { if (next) { admissionState = next; submission.admission(admissionState); renderSessionStatus(); } }).catch(() => {});
 
   window.tendril.application.install(createApplicationBackend(session));
@@ -223,7 +225,7 @@ try {
   live = createLiveView(session, deriveInventory, {
     watchTopics: ['inventory'],
     persistKey: viewKey,
-    storage,
+    profileId,
     onError: viewError,
   });
   live.subscribe(render);

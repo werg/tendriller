@@ -307,3 +307,31 @@ test('a reloaded passive peer breaks the dialer zombie-link deadlock via its bou
     await Promise.allSettled(sessions.map(session => session.close()));
   }
 });
+
+test('an invitation answered 404 peer_unavailable forgets the stale directory hint instead of retrying it', async () => {
+  const devices = [await p.openApplicationDevice({ store: memoryStore(), create: true }), await p.openApplicationDevice({ store: memoryStore(), create: true })];
+  const { logId, genesisBytes, casNodes, key } = await genesisForDevices(devices);
+  const sessions = await Promise.all(devices.map(device => p.createApplicationSession({ device, genesis: genesisBytes, casNodes, epochKeys: new Map([[0, key]]),
+    definition: p.defineApplication({ id: 'stale-hint', version: '1', commands: {}, queries: {} }) })));
+  const host = sharedHost(logId);
+  // Only the dialer runs; the other peer advertised once and then left (no invitation listener).
+  const dialer = sessions[0].identity.publicKey < sessions[1].identity.publicKey ? 0 : 1, gone = sessions[1 - dialer];
+  const leaving = participateApplication(gone, { peers: { ...host.peersFor(gone.identity.publicKey), async invite() { throw Error('UNEXPECTED_INVITATION'); } },
+    openDirectConnection: host.openDirectConnection });
+  const end = Date.now() + 4000;
+  while ((await host.peersFor('x').discover()).peers.length === 0) { if (Date.now() > end) throw Error('PARTICIPATION_TEST_DEADLINE'); await new Promise(resolve => setTimeout(resolve, 10)); }
+  await leaving.close();
+  const base = host.peersFor(sessions[dialer].identity.publicKey);
+  let invites = 0, reads = 0;
+  const peers = { ...base, async discover(...args) { reads++; return base.discover(...args); },
+    async invite() { invites++; throw Object.assign(Error('The peer is not listening for invitations'), { code: 'peer_unavailable', status: 404 }); } };
+  const controller = participateApplication(sessions[dialer], { peers, directTimeoutMs: 300, openDirectConnection: host.openDirectConnection });
+  try {
+    await eventually(() => invites >= 1);
+    await new Promise(resolve => setTimeout(resolve, 3_500));
+    // Only a fresh directory read may dial the peer again; the stale hint itself is never retried.
+    assert.ok(invites <= reads, `invites ${invites} > directory reads ${reads}`);
+    assert.ok(invites <= 2, `invites ${invites}`);
+    assert.equal(controller.status.connectedPeers.length, 0);
+  } finally { await controller.close(); await Promise.allSettled(sessions.map(session => session.close())); }
+});

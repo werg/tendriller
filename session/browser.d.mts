@@ -11,8 +11,12 @@ export interface BrowserOwnerOptions {
   createPeerConnection?: (configuration: RTCConfiguration) => RtcPeerConnection;
   signal?: AbortSignal;
   timeoutMs?: number;
-  /** Ask the browser to keep this origin's storage out of best-effort eviction (default true). */
-  persistStorage?: boolean;
+  /** Retry an open that failed for a transient reason (default true). */
+  retry?: boolean;
+  /** Called before each automatic retry wait. */
+  onRetry?: (retry: { readonly attempt: number; readonly delayMs: number; readonly error: unknown }) => void;
+  /** Page runtime that receives `wipe()` through `local.registerWipe` (default `globalThis.tendril`; null to skip). */
+  runtime?: { readonly local?: { registerWipe(wipe: () => Promise<unknown>): () => void } } | null;
 }
 
 export interface BrowserOwnerAttachment {
@@ -20,7 +24,6 @@ export interface BrowserOwnerAttachment {
   readonly mode: 'dedicated';
   /** Direct tab-owned WebRTC peer handles (media tracks + custom `app:*` DataChannels, zero Worker hop). */
   readonly rtc: WorkerWebRtcServer;
-  readonly storagePersisted: Promise<boolean | null>;
   /** Boot/admission timeline of this page and its session Worker (see `@tendriller/core/timeline`). */
   timeline(): import("./timeline.d.mts").TimelineEntry[];
   /** Ask the Worker to resync from the shared store and reconsider its peer connections. */
@@ -28,9 +31,15 @@ export interface BrowserOwnerAttachment {
   suspend(): Promise<void>;
   resume(): Promise<WorkerApplicationSession>;
   detach(): Promise<void>;
+  /** Detach, then delete this browser profile's local keys, journal and persisted views on this device. */
+  wipe(): Promise<void>;
 }
 
+/** Whether a failed open may succeed by itself later (network, timeout, 408/429/5xx). */
+export declare function transientOpenError(error: unknown): boolean;
+/** Jittered backoff for open attempt `attempt` (1 s doubling to 30 s), never shorter than the host's Retry-After. */
+export declare function openRetryDelay(attempt: number, error?: unknown, random?: () => number): number;
 export declare const TAB_OWNER_PROTOCOL: 'tendriller/tab-owner';
 export declare function openBrowserOwner(options: BrowserOwnerOptions): Promise<BrowserOwnerAttachment>;
-export declare function createBrowserIdentity(options: Pick<BrowserOwnerOptions, 'workerUrl' | 'profileId' | 'configuration' | 'signal' | 'timeoutMs' | 'persistStorage'>): Promise<string>;
-export declare function requestPersistentStorage(): Promise<boolean | null>;
+export declare function createBrowserIdentity(options: Pick<BrowserOwnerOptions, 'workerUrl' | 'profileId' | 'configuration' | 'signal' | 'timeoutMs'>): Promise<string>;
+export { persistentStorageState, requestPersistentStorage, wipeBrowserProfile } from '@chronolog/peer-session/browser';

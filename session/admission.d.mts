@@ -121,6 +121,12 @@ export interface AdmissionState {
   readonly blockedAuthors: readonly string[];
   readonly publicKey: string;
   readonly wrapKey: string;
+  /**
+   * Confirmed removal of this device: phase `removed`, this device's key is in the verified
+   * on-log `$admission.admission.removed` list, and two consecutive completed host control
+   * syncs agreed. Pages wipe this device's local data only when this is true.
+   */
+  readonly selfRemoved: boolean;
   readonly subject: 'device' | 'agent';
   readonly mode: 'attested' | 'strict';
   readonly accounts: readonly string[];
@@ -157,7 +163,10 @@ export declare function createAdmission(session: ApplicationSession, options: {
   readonly store?: BytesStore;
   readonly subject?: 'device' | 'agent';
   readonly now?: () => number;
+  /** Full re-read interval for members (default 0: members rely on host pushes). */
   readonly memberIntervalMs?: number;
+  /** Jittered fallback re-read of pending admissions for members able to admit (default 20 s; 0 disables). A discovery `ready` (socket reconnect) always re-reads at once. */
+  readonly memberAdmissionsIntervalMs?: number;
   readonly waitingIntervalMs?: number;
   /** Fallback poll while waiting once host pushes have been observed. Defaults to 15 seconds. */
   readonly pushedWaitingIntervalMs?: number;
