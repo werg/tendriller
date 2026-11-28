@@ -191,7 +191,7 @@ async function observationOf(session, operationId) {
 }
 async function observeSubmission(operation, wait, signal) {
   if (wait !== undefined && wait !== 'stored') await operation[wait]({ signal });
-  return { operationId: operation.operationId, proposalId: operation.id, ...await operation.inspect() };
+  return { operationId: operation.operationId, ...await operation.inspect() };
 }
 
 const invalid = message => Object.assign(new Error(message), { code: 'invalid_arguments' });

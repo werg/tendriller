@@ -20,6 +20,10 @@ const decode = value => decodeRecord(authorityRecordBytes(value));
 const record = value => authorityRecord(encodeRecord(value));
 const sha256 = async bytes => bytesToHex(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)));
 const inviteCapacity = invite => invite.binding?.kind === 'public' ? (invite.binding.max ?? Number.MAX_SAFE_INTEGER) : 1;
+const hmacHex = async (keyBytes, text) => {
+  const key = await crypto.subtle.importKey('raw', keyBytes, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  return bytesToHex(new Uint8Array(await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(text))));
+};
 
 export async function createAdmissionHost({
   applicationId,
@@ -45,7 +49,11 @@ export async function createAdmissionHost({
     agents: new Map(),
     notified: 0,
   };
-  const admissionAccounts = [owner.accountId, ...(owner.email ? [`email:${owner.email}`] : [])];
+  // Like the real host, public control state names emails only by a host-salted digest.
+  const emailSalt = crypto.getRandomValues(new Uint8Array(32));
+  const emailDigest = async email => email ? `h1:${await hmacHex(emailSalt, `tendriller/admission-email/v1:${email.toLowerCase()}`)}` : null;
+  const ownerDigest = await emailDigest(owner.email);
+  const admissionAccounts = [owner.accountId, ...(ownerDigest ? [`email:${ownerDigest}`] : [])];
 
   async function replay() {
     if (!state.genesisBytes) { state.control = null; return null; }
@@ -116,13 +124,17 @@ export async function createAdmissionHost({
     if (value.revoked) fail(410, 'invite_revoked');
     if (now() >= value.expiresAt) fail(410, 'invite_expired');
     if (await sha256(hexToBytes(invite.secret)) !== value.secretDigest) fail(403, 'invite_secret_invalid');
-    if (value.binding.kind === 'email' && account.email !== value.binding.email) fail(403, 'invite_email_mismatch');
+    const bound = value.binding.kind === 'email'
+      ? `i1:${await hmacHex(hexToBytes(invite.secret), `tendriller/invite-email/v1:${String(account.email ?? '').toLowerCase()}`)}`
+      : null;
+    if (value.binding.kind === 'email' && bound !== value.binding.email) fail(403, 'invite_email_mismatch');
     const prior = state.redemptions.filter(item => item.inviteId === value.inviteId);
     const accounts = new Set(prior.map(item => item.accountId));
     if (!accounts.has(account.accountId) && accounts.size >= inviteCapacity(value)) {
       fail(409, value.binding.kind === 'public' ? 'invite_exhausted' : 'invite_redeemed');
     }
     state.redemptions.push({ inviteId: value.inviteId, accountId: account.accountId, publicKey });
+    return bound;
   }
 
   // Sync-v3 store: public facts (control ops, evidence, public-log app ops) and envelopes.
@@ -187,12 +199,12 @@ export async function createAdmissionHost({
         }
         const proofId = `${publicKey}:${nonce}`;
         if (state.enrollmentNonces.has(proofId)) fail(403, 'enrollment_proof_replayed');
-        if (invite) await redeem(invite, principal.account, publicKey);
+        const bound = invite ? await redeem(invite, principal.account, publicKey) : null;
         state.enrollmentNonces.add(proofId);
         return attest({
           subject: 'device',
           accountId: principal.account.accountId,
-          email: principal.account.email ?? null,
+          email: bound ?? await emailDigest(principal.account.email ?? null),
           publicKey,
           wrapKey,
           ...(pqWrapKey ? { pqWrapKey } : {}),
@@ -206,7 +218,7 @@ export async function createAdmissionHost({
         return attest({
           subject: 'agent',
           accountId: owner.accountId,
-          email: owner.email ?? null,
+          email: ownerDigest,
           publicKey: agent.publicKey,
           wrapKey: agent.wrapKey,
           label: `@${agent.handle}`,
@@ -265,5 +277,6 @@ export async function createAdmissionHost({
       return client({ agent: { publicKey } }).enrollAgent();
     },
     forge: attest,
+    emailDigest,
   });
 }

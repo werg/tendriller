@@ -46,6 +46,7 @@ export function createAgentsStore(cfg: TendrilConfig): AgentsStore {
   let pendingGuests: number | undefined;
   let live: Record<string, AgentLiveStatus> = {};
   let mcpConnector: ((input: HostedMcpConnectInput) => Promise<unknown>) | null = null;
+  let mcpDisconnector: ((input: { readonly grantId: string }) => Promise<unknown>) | null = null;
   const listeners = new Set<(roster: PageAgentRoster) => void>();
 
   const snapshot = (): PageAgentRoster => Object.freeze({
@@ -177,6 +178,16 @@ export function createAgentsStore(cfg: TendrilConfig): AgentsStore {
         throw new Error("This page has not registered an in-browser hosted MCP connector yet.");
       }
       return await mcpConnector(input);
+    },
+    registerMcpDisconnector(disconnector: (input: { readonly grantId: string }) => Promise<unknown>) {
+      mcpDisconnector = disconnector;
+      return () => { if (mcpDisconnector === disconnector) mcpDisconnector = null; };
+    },
+    async disconnectMcp(input: { readonly grantId: string }) {
+      // Disconnecting must remove the hosted identity from signed membership, which only the
+      // page's administrator session can sign; the host alone cannot revoke it.
+      if (!mcpDisconnector) throw new Error("Open this page's app on an administrator device to disconnect the hosted assistant.");
+      return await mcpDisconnector(input);
     },
   });
 

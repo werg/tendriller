@@ -19,7 +19,7 @@ function fixture() {
   };
   const view = observeSqlFixture(session, { query: 'board', onSnapshot: value => rendered.push(value), onError: error => errors.push(error) });
   const change = (sequence, tag, kind = 'materialized') => {
-    const value = { done: false, value: { kind, revision: revision(sequence, tag), revisedProposalIds: [] } };
+    const value = { done: false, value: { kind, revision: revision(sequence, tag), revisedOpIds: [] } };
     if (waiting) { const resolve = waiting; waiting = undefined; resolve(value); } else queued.push(value);
   };
   const complete = (index, sequence, tag) => reads[index].resolve({ revision: revision(sequence, tag), value: [sequence] });

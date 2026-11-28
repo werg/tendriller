@@ -52,7 +52,7 @@ function asBuffer(bytes: Uint8Array): ArrayBuffer {
   return copy.buffer;
 }
 
-async function importX25519PrivateKey(raw32: Uint8Array): Promise<CryptoKey> {
+export async function importX25519PrivateKey(raw32: Uint8Array): Promise<CryptoKey> {
   if (raw32.byteLength !== 32) throw new HttpError(400, 'invalid_wrap_key');
   const pkcs8 = new Uint8Array(X25519_PKCS8_PREFIX.length + 32);
   pkcs8.set(X25519_PKCS8_PREFIX, 0);
@@ -93,12 +93,17 @@ export interface HostedKeyMaterial {
   signingSeedHex: string;
   /** 32-byte raw Ed25519 public key (64-hex). */
   signingPublicKey: string;
-  /** Map of epoch number -> 32-byte raw epoch key (hex). */
-  epochKeys: Record<string, string>;
+  /**
+   * Epoch keys the connecting administrator held (epoch -> 32-byte hex), so the assistant
+   * reads at once, before its admission reaches the host. Later epochs come from `$keys`.
+   */
+  epochKeys?: Record<string, string>;
 }
 
 /**
- * Seal a page's hosted MCP signing seed + epoch keys to the OAuth grant's public X25519 key.
+ * Seal a page's hosted MCP signing seed (and the epoch keys current at connect) to the OAuth
+ * grant's public X25519 key. The hosted identity is a member whose wrap key IS that grant key,
+ * so `$keys` lockboxes for every later epoch, including rotations, open with the token's key.
  * Output is UTF-8 JSON bytes suitable for storing as a BLOB in `mcp_connections.wrapped_keys`.
  */
 export async function sealHostedKeys(
@@ -137,7 +142,7 @@ export function normalizeEd25519Pkcs8Hex(hex: string): string {
   throw new HttpError(400, 'invalid_wrapped_keys');
 }
 
-/** Unseal a page's hosted MCP signing seed + epoch keys strictly in RAM using the token-delivered X25519 private key. */
+/** Unseal a page's hosted MCP signing seed strictly in RAM using the token-delivered X25519 private key. */
 export async function unsealHostedKeys(
   wrapPrivateKeyBytes: Uint8Array,
   wrapPublicKeyHex: string,
@@ -178,7 +183,7 @@ export async function unsealHostedKeys(
   const parsed = JSON.parse(decoder.decode(plaintext)) as HostedKeyMaterial;
   if (!parsed || typeof parsed.signingSeedHex !== 'string' || !/^[a-f0-9]{64}([a-f0-9]{32})?$/iu.test(parsed.signingSeedHex) ||
       typeof parsed.signingPublicKey !== 'string' || !/^[a-f0-9]{64}$/iu.test(parsed.signingPublicKey) ||
-      !parsed.epochKeys || typeof parsed.epochKeys !== 'object') {
+      (parsed.epochKeys !== undefined && (!parsed.epochKeys || typeof parsed.epochKeys !== 'object'))) {
     throw new HttpError(400, 'invalid_wrapped_keys');
   }
   return parsed;

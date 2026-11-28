@@ -1,10 +1,12 @@
 // Browser-side helper for opt-in Hosted MCP (OAuth-token-wrapped X25519 keys,
 // `_tendril/mcp/*`) and a one-shot sync-v3 pass (`_tendril/sync/*`) after it writes.
 //
-// Zero plaintext keys ever touch the Tendriller host or the page: the owner Worker
-// (an administrator device) generates a revocable Ed25519 identity, signs its
-// membership grant, X25519-seals it with every epoch key to the OAuth grant's
-// `wrap_public_key`, and discards the ephemeral identity.
+// The owner Worker (an administrator device) generates a revocable Ed25519 identity and
+// admits it as an agent member whose wrap key is the OAuth grant's `wrap_public_key`, so
+// ordinary `$keys` lockboxes (every epoch, including after key rotations) cover it. The
+// signing seed and the epoch keys current at connect are X25519-sealed to that key for the host. Hosted MCP is host-trusted: the
+// host opens the seed and lockboxes in RAM while it serves an authenticated MCP call.
+// Disconnecting removes the identity from `$admission` and rotates the page key.
 // The page imports `enableHostedMcp` at boot, but the Chronolog primitives are only
 // needed when sealing or syncing (normally inside the Worker). Loading them lazily
 // keeps the full peer-session/QuickJS graph out of the page's critical bundle.
@@ -78,16 +80,25 @@ export function hostedMcpExtensions({ session, admission, base = null, fetchImpl
         if (!targetBase) return { supported: false, uploaded: 0, merged: 0 };
         return syncHostedMcpEnvelopes({ base: targetBase, session, fetchImpl });
       }
+      if (name === 'hosted.remove') {
+        // Remove the hosted identity from signed membership; removal always rotates the key.
+        const [{ publicKey }] = args;
+        if (!/^[0-9a-f]{64}$/u.test(publicKey ?? '')) throw Error('HOSTED_MCP_INPUT_INVALID');
+        if (!session.isMember?.(publicKey)) return { removed: null };
+        return admission.call('admission.remove', publicKey);
+      }
       if (name !== 'hosted.seal') throw Object.assign(Error('EXTENSION_UNKNOWN'), { code: 'EXTENSION_UNKNOWN' });
-      const [{ wrapPublicKey, aad, writer = true }] = args;
+      const [{ wrapPublicKey, aad, writer = true, handle }] = args;
       if (!/^[0-9a-f]{64}$/u.test(wrapPublicKey ?? '') || typeof aad !== 'string' || !aad) throw Error('HOSTED_MCP_INPUT_INVALID');
       const { bytesToHex, createSigningIdentity, exportSigningIdentity } = await chronolog();
       const hostedIdentity = await createSigningIdentity(), exported = await exportSigningIdentity(hostedIdentity);
-      await admission.call('admission.addKey', hostedIdentity.publicKey, null, { writer });
+      // The grant's X25519 key is the member wrap key: lockboxes for this and every later epoch open with it.
+      await admission.call('admission.addKey', hostedIdentity.publicKey, wrapPublicKey, {
+        writer, subject: 'agent', label: handle ? `@${handle}` : 'Hosted MCP assistant',
+      });
+      // Current epoch keys let it read at once, before its admission reaches the host.
       const epochKeys = {};
-      if (typeof session.exportEpochKeys === 'function') {
-        for (const [ep, keyBytes] of session.exportEpochKeys()) epochKeys[String(ep)] = bytesToHex(keyBytes);
-      }
+      for (const [ep, keyBytes] of session.exportEpochKeys?.() ?? []) epochKeys[String(ep)] = bytesToHex(keyBytes);
       const sealed = await sealHostedKeys(wrapPublicKey, { signingSeedHex: exported.privateKey, signingPublicKey: exported.publicKey, epochKeys }, aad);
       return { publicKey: exported.publicKey, wrappedKeysBase64: base64url(sealed) };
     },
@@ -119,7 +130,7 @@ export async function connectHostedMcpGrant({
 
   // The page Worker (an administrator device) signs the membership grant and seals the keys.
   const aad = `${runtime.identity.page}:${applicationId}:${grantId}`;
-  const exported = await session.extensions.call('hosted.seal', [{ grantId, wrapPublicKey, aad, writer }]);
+  const exported = await session.extensions.call('hosted.seal', [{ grantId, wrapPublicKey, aad, writer, handle }]);
 
   const res = await fetchImpl(`${runtime.identity.base}_tendril/mcp/connect`, {
     method: 'POST',
@@ -142,13 +153,27 @@ export async function connectHostedMcpGrant({
   return data;
 }
 
-/** Disconnect a hosted MCP grant from this page immediately. */
+/**
+ * Disconnect a hosted MCP grant from this page: an administrator session first removes the
+ * hosted identity from signed membership (rotating the page key, so it cannot read later
+ * data), then the host deletes the sealed signing seed.
+ */
 export async function disconnectHostedMcpGrant({
   runtime = globalThis.window?.tendril,
+  session,
   grantId,
+  publicKey,
   fetchImpl = globalThis.fetch,
 }) {
   if (!runtime?.identity?.base) throw Error('Tendriller runtime identity is required');
+  if (!session?.extensions) throw Error('An attached administrator session is required to remove the hosted identity');
+  let key = publicKey;
+  if (!key) {
+    const listed = await fetchImpl(`${runtime.identity.base}_tendril/mcp/grants`, { credentials: 'same-origin' });
+    const data = await listed.json().catch(() => null);
+    key = data?.connections?.find(item => item.grant_id === grantId)?.public_key;
+  }
+  if (key) await session.extensions.call('hosted.remove', [{ publicKey: key }]);
   const res = await fetchImpl(`${runtime.identity.base}_tendril/mcp/${encodeURIComponent(grantId)}`, {
     method: 'DELETE',
     credentials: 'same-origin',
@@ -260,6 +285,8 @@ export function enableHostedMcp({
     void syncNow();
     return out;
   }) ?? (() => {});
+  const unregisterDisconnector = runtime.agents?.registerMcpDisconnector?.(input =>
+    disconnectHostedMcpGrant({ runtime, session, grantId: input.grantId, fetchImpl })) ?? (() => {});
 
   const offChange = typeof session.onChange === 'function' ? session.onChange(() => scheduleSync()) : () => {};
   const offMcpPush = typeof runtime.on === 'function' ? runtime.on('mcp-sync', () => { void syncNow(); }) : () => {};
@@ -272,6 +299,7 @@ export function enableHostedMcp({
     if (timer !== null) { clearTimeout(timer); timer = null; }
     stop.abort();
     unregisterConnector();
+    unregisterDisconnector();
     offChange();
     offMcpPush();
     offAgents();

@@ -13,7 +13,7 @@ async function directory(t) {
 }
 
 
-const facts = id => ({ applicationId: 'app', author: 'author', proposalId: 'proposal', operationId: id, stored: true, pending: null, materialized: null, retained: [], finalized: false, excluded: false });
+const facts = id => ({ applicationId: 'app', author: 'author', opId: 'proposal', operationId: id, stored: true, pending: null, materialized: null, retained: [], finalized: false, excluded: false });
 test('batch validates every envelope before storing any command', async () => {
   let calls = 0;
   await assert.rejects(runSessionCommand({ session: { command() { calls++; } } }, 'command-batch', [JSON.stringify([{ command: 'add', input: {}, operationId: 'one' }, null])]), /Every batch/);

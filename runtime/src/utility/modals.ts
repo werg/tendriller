@@ -784,9 +784,9 @@ export function createAgentsModal(
           discBtn.disabled = true;
           setStatus(`Disconnecting @${conn.handle}…`);
           try {
-            const res = await fetch(`${api.identity.base}_tendril/mcp/${encodeURIComponent(grant.id)}`, { method: "DELETE", credentials: "same-origin" });
-            if (!res.ok) throw Error("Could not disconnect hosted MCP.");
-            await api.agents?.refresh?.().catch(() => {});
+            if (!api.agents) throw Error("Could not disconnect hosted MCP.");
+            await api.agents.disconnectMcp({ grantId: grant.id });
+            await api.agents.refresh().catch(() => {});
             await refreshMcpGrants();
             if (!disposed) setStatus(`Disconnected @${conn.handle}.`);
           } catch (err) {

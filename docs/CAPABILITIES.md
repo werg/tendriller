@@ -2,6 +2,8 @@
 
 Use the selected service's `/.well-known/tendriller-capabilities.json` and [Build an app](BUILD_AN_APP.md). Discovery is not permission, working hardware, process availability or verified transport. Do not add a separately hosted backend unless the application has a concrete requirement beyond the device-owned session.
 
+Deciding who can read, write, recover and finalize? Work out the app's security scenario first with [Security scenarios](SECURITY_SCENARIOS.md) (decision table plus the exact `init` and `tendril` surfaces).
+
 ## Starter archetypes (pick one first)
 
 - **Shared notes/events:** complete browser-first `domain.mjs`, `setup.mjs`, `publish.mjs`, `worker.mjs`, `page.mjs` running a pure JS ES Module reducer in Chronolog (`$reducers`), powered by the 4-line `shared/helpers/page-worker.mjs` (`servePageWorker`). Event notifications invalidate a coherent domain projection; they are not an arrival-ordered UI database.

@@ -24,6 +24,11 @@ export type HostAttestationV2Payload = HostAttestationPayload & {
   readonly subject: 'device' | 'agent';
   readonly pageId: string;
   readonly accountId: string;
+  /**
+   * Never a plaintext address: `h1:<hex>` (host-salted digest of the account's attested email,
+   * matched against `email:h1:<hex>` in the admission accounts) or, for an email-bound invite
+   * redemption, the invite's `i1:<hex>` binding.
+   */
   readonly email: string | null;
   readonly wrapKey: string;
   readonly label: string;
@@ -51,11 +56,36 @@ export function agentKeyHex(publicKey: string): string {
 
 const intendedOwner = (t: Tendril): string | null => t.db.get<string | null>('intended_owner', null)?.toLowerCase() ?? null;
 
+const hmacHex = async (key: Uint8Array, text: string): Promise<string> => {
+  const imported = await crypto.subtle.importKey('raw', key, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  return bytesToHex(new Uint8Array(await crypto.subtle.sign('HMAC', imported, new TextEncoder().encode(text))));
+};
+
+/**
+ * Public `$admission` names an email only by this page's salted digest. The salt is page
+ * storage the host never publishes, so the digest cannot be reversed by guessing addresses.
+ */
+export async function admissionEmailDigest(t: Tendril, email: string | null): Promise<string | null> {
+  if (!email) return null;
+  let salt = t.db.get<string | null>('admission_email_salt', null);
+  if (!salt) {
+    const fresh = randomHex(32);
+    t.transaction(() => { if (!t.db.get<string | null>('admission_email_salt', null)) t.db.set('admission_email_salt', fresh); });
+    salt = t.db.get<string>('admission_email_salt', fresh);
+  }
+  return `h1:${await hmacHex(hexToBytes(salt), `tendriller/admission-email/v1:${email.toLowerCase()}`)}`;
+}
+
+/** An email-bound invite's on-log binding: HMAC under the invite secret (see session `inviteEmailDigest`). */
+export async function inviteEmailDigest(secretHex: string, email: string): Promise<string> {
+  return `i1:${await hmacHex(hexToBytes(secretHex), `tendriller/invite-email/v1:${email.trim().toLowerCase()}`)}`;
+}
+
 /** Account principals the host requires in a genesis admission policy. */
 export async function admissionAccounts(t: Tendril): Promise<string[]> {
   const owner = t.db.get<string | null>('owner_account', null), intended = intendedOwner(t);
-  if (!owner) return intended ? [`email:${intended}`] : [];
-  const email = await ownerAdmissionEmail(t, owner);
+  if (!owner) return intended ? [`email:${await admissionEmailDigest(t, intended)}`] : [];
+  const email = await admissionEmailDigest(t, await ownerAdmissionEmail(t, owner));
   return email ? [owner, `email:${email}`] : [owner];
 }
 
@@ -75,8 +105,7 @@ export async function accountEmails(t: Tendril, accountId: string): Promise<{ pr
   return { primary: rows.results.find(row => row.primary_email === 1)?.email ?? null, all };
 }
 
-function attestedEmail(t: Tendril, emails: { primary: string | null; all: string[] }, bound?: string): string | null {
-  if (bound !== undefined) return bound;
+function attestedEmail(t: Tendril, emails: { primary: string | null; all: string[] }): string | null {
   const intended = intendedOwner(t);
   return intended && emails.all.includes(intended) ? intended : emails.primary;
 }
@@ -142,7 +171,8 @@ export function pendingAdmissions(t: Tendril, state: ControlState | null): Autho
 
 export interface InviteRedemption { readonly inviteId: string; readonly secret: string }
 
-async function checkInvite(
+/** Verify an invite against the signed policy and this account. Throws the user-facing refusal. */
+export async function checkInvite(
   t: Tendril,
   state: ControlState | null,
   input: InviteRedemption,
@@ -155,11 +185,23 @@ async function checkInvite(
   if (digest !== invite.secretDigest) throw new HttpError(403, 'invite_secret_invalid', 'The invitation link is incomplete or altered.');
   if (invite.revoked) throw new HttpError(410, 'invite_revoked', 'An administrator revoked this invitation.');
   if (invite.expiresAt <= t.now()) throw new HttpError(410, 'invite_expired', 'This invitation has expired.');
-  if (invite.binding.kind === 'email' && !emails.includes(invite.binding.email)) {
-    throw new HttpError(403, 'invite_email_mismatch', 'This invitation is for another email address. Sign in with that address.');
+  if (invite.binding.kind === 'email') {
+    const bound = invite.binding.email;
+    const digests = await Promise.all(emails.map(email => inviteEmailDigest(input.secret, email)));
+    if (!digests.includes(bound)) {
+      throw new HttpError(403, 'invite_email_mismatch', 'This invitation is for another email address. Sign in with that address.');
+    }
   }
   redemptionAllowed(t, invite, accountId);
   return { invite, ...(invite.binding.kind === 'email' ? { email: invite.binding.email } : {}) };
+}
+
+/** Record one account's use of an invite, atomically re-checking single use and caps. Call inside a transaction. */
+export function recordInviteRedemption(t: Tendril, invite: ControlInvite, accountId: string, publicKey: string | null): void {
+  redemptionAllowed(t, invite, accountId);
+  t.db.run(`INSERT INTO invite_redemptions(invite_id,account_id,public_key,redeemed_at) VALUES(?,?,?,?)
+    ON CONFLICT(invite_id,account_id) DO UPDATE SET public_key=CASE WHEN excluded.public_key='' THEN invite_redemptions.public_key ELSE excluded.public_key END`,
+    invite.inviteId, accountId, publicKey ?? '', t.now());
 }
 
 function redemptionAllowed(t: Tendril, invite: ControlInvite, accountId: string): void {
@@ -181,7 +223,7 @@ export async function attestDevice(
   const signed = await signAttestation(t, {
     subject: 'device',
     accountId: input.accountId,
-    email: attestedEmail(t, emails, checked?.email),
+    email: checked?.email ?? await admissionEmailDigest(t, attestedEmail(t, emails)),
     publicKey: input.publicKey,
     wrapKey: input.wrapKey,
     ...(input.pqWrapKey ? { pqWrapKey: input.pqWrapKey } : {}),
@@ -190,12 +232,7 @@ export async function attestDevice(
   });
   t.transaction(() => {
     input.commit();
-    if (checked) {
-      redemptionAllowed(t, checked.invite, input.accountId);
-      t.db.run(`INSERT INTO invite_redemptions(invite_id,account_id,public_key,redeemed_at) VALUES(?,?,?,?)
-        ON CONFLICT(invite_id,account_id) DO UPDATE SET public_key=excluded.public_key`,
-        checked.invite.inviteId, input.accountId, input.publicKey, t.now());
-    }
+    if (checked) recordInviteRedemption(t, checked.invite, input.accountId, input.publicKey);
     recordMemberAccount(t, input.publicKey, input.accountId);
     retainAttestation(t, signed, state);
   });
@@ -212,7 +249,7 @@ export async function issueAgentAttestation(t: Tendril, agentId: string): Promis
   const grant = localAgentGrant(t, agentId);
   if (!grant) throw new HttpError(403, 'agent_grant_required');
   const owner = t.db.get<string | null>('owner_account', null);
-  const email = owner ? await ownerAdmissionEmail(t, owner) : intendedOwner(t);
+  const email = await admissionEmailDigest(t, owner ? await ownerAdmissionEmail(t, owner) : intendedOwner(t));
   const signed = await signAttestation(t, {
     subject: 'agent',
     accountId: owner ?? `pending:${t.tid}`,

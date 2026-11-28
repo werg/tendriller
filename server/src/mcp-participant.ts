@@ -2,7 +2,11 @@
  * Opt-in hosted Chronolog v2 MCP participant inside the Tendril Durable Object.
  *
  * - Zero plaintext keys and zero plaintext application data at rest:
- *   * `mcp_connections.wrapped_keys` holds X25519-sealed `{ signingSeedHex, signingPublicKey, epochKeys }`.
+ *   * `mcp_connections.wrapped_keys` holds the X25519-sealed `{ signingSeedHex, signingPublicKey, epochKeys? }`
+ *     (epoch keys current at connect).
+ *   * The hosted identity is an on-log member whose wrap key is the OAuth grant's X25519 key, so
+ *     its epoch keys are ordinary `$keys` lockboxes: rotations keep it readable while connected,
+ *     and disconnecting removes it from `$admission` (an administrator device signs that).
  *   * `mcp_store` holds encrypted Chronolog v2 operation envelopes (`envelope/<digest>`) and
  *     seed-sealed private CAS chunks (`priv-cas/<hash>`) only.
  * - On an authenticated `/mcp` call, the OAuth Bearer token delivers `wrapPrivateKey` in RAM ->
@@ -14,7 +18,7 @@
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import sqliteCasWasm from '@chronolog/peer-session/sqlite-cas.wasm';
 import {
-  bytesToHex, decodeRecord, importSigningIdentity,
+  bytesToHex, decodeRecord, hpkeOpenEpochKey, importSigningIdentity,
   type AdmissionEvidence, type ApplicationSession,
 } from '@chronolog/peer-session';
 import { runEphemeralHostedSession } from '@chronolog/peer-session/kernel';
@@ -27,12 +31,12 @@ import { withAuthorityMutation } from './authority';
 import { storeSyncFacts, type SyncWriter } from './sync-store';
 import { asBytes } from './bytes';
 import {
-  listCheckpointRows, listControlCasRows, listControlOpRows, readStoredGenesisBytes,
+  listCheckpointRows, listControlCasRows, listControlOpRows, readControlState, readStoredGenesisBytes, rosterMembers,
 } from './control-state';
 import { listMailboxCasRows, listMailboxEnvelopeRows, listMailboxOpRows } from './mailbox';
 import { HttpError, isPlainObject, json, readJson } from './http';
 import {
-  hexToBytes as parseHex, normalizeEd25519Pkcs8Hex, sealHostedRequests, unbase64url,
+  hexToBytes as parseHex, importX25519PrivateKey, normalizeEd25519Pkcs8Hex, sealHostedRequests, unbase64url,
   unsealHostedKeys, unsealHostedRequests,
 } from './mcp-crypto';
 import { mcpOAuth, REQUEST_LIMIT, requireScope, string, type McpPrincipal } from './mcp-shared';
@@ -253,19 +257,6 @@ export async function handlePageMcp(t: Tendril, req: Request, sub: string, princ
     return json({ connected: true, grant_id: grantId, agent_id: `mcp:${grantId}`, handle, bio, public_key: publicKey, label, capabilities }, 201);
   }
 
-  if (sub === 'mcp/rekey' && m === 'POST') {
-    await requireWritesOpen(t.env);
-    const body = await readJson(req, 64 * 1024);
-    const grantId = string(body.grantId, 128);
-    const row = t.db.one<McpConnectionRow>('SELECT * FROM mcp_connections WHERE grant_id=?', grantId);
-    if (!row) throw new HttpError(404, 'not_found', 'No hosted MCP connection for that grant.');
-    const wrappedKeys = unbase64url(string(body.wrappedKeysBase64, 32 * 1024));
-    const copy = new Uint8Array(wrappedKeys.byteLength);
-    copy.set(wrappedKeys);
-    t.db.run('UPDATE mcp_connections SET wrapped_keys=?, updated_at=? WHERE grant_id=?', copy.buffer, t.now(), grantId);
-    return json({ rekeyed: true, grant_id: grantId });
-  }
-
   const delMatch = /^mcp\/([A-Za-z0-9_-]{1,128})$/.exec(sub);
   if (delMatch && m === 'DELETE') {
     const grantId = delMatch[1];
@@ -347,6 +338,29 @@ async function exportHostedDelta(t: Tendril, grantId: string, delta: Awaited<Ret
 }
 
 /**
+ * Open the default key group's lockboxes addressed to the hosted identity with the token's
+ * X25519 key, in RAM only. A hosted identity that is not (or no longer) an on-log reader has
+ * no usable key; key-tree distribution and post-quantum-only policies leave it unable to read
+ * (fail closed), since an OAuth grant carries a classical X25519 key.
+ */
+async function hostedEpochKeys(t: Tendril, publicKey: string, wrapPublicKey: string, wrapPrivateKey: Uint8Array, logId: string): Promise<Map<number, Uint8Array>> {
+  const state = await readControlState(t);
+  const keys = new Map<number, Uint8Array>();
+  if (!state || !state.genesis.privateLog) return keys;
+  const member = rosterMembers(state).find(m => m.publicKey === publicKey);
+  if (!member?.reader) throw new HttpError(403, 'mcp_not_member', 'This hosted MCP assistant is no longer a member of the page; reconnect it from the page.');
+  const group = (state.control.topics.$keys as { groups?: Record<string, { epochs?: Record<string, { boxes?: Record<string, unknown> }> }> } | null)?.groups?.default;
+  const wrapKey = await importX25519PrivateKey(wrapPrivateKey);
+  for (const [epochText, entry] of Object.entries(group?.epochs ?? {})) {
+    const box = entry?.boxes?.[publicKey];
+    const epoch = Number(epochText);
+    if (!box || !Number.isSafeInteger(epoch) || epoch < 0) continue;
+    try { keys.set(epoch, await hpkeOpenEpochKey(wrapKey, wrapPublicKey, box as never, logId, epoch)); } catch { /* another suite or a stale box */ }
+  }
+  return keys;
+}
+
+/**
  * Open an ephemeral in-memory Chronolog v2 `ApplicationSession` for one authenticated `/mcp`
  * call using keys unwrapped strictly in RAM from the OAuth Bearer token.
  * Runs static `quickjs-ng` + `sqlite-cas.wasm` with ZERO plaintext at rest.
@@ -359,7 +373,7 @@ async function withHostedSession<T>(
   work: (ctx: {
     session: ApplicationSession;
     roster: ReturnType<typeof pageAgents>;
-    requests: Record<string, { fingerprint: string; proposalId: string; materialized?: any }>;
+    requests: Record<string, { fingerprint: string; opId: string; materialized?: any }>;
     markRequestsDirty: () => void;
   }) => Promise<T>,
   options: { needsEventHistory?: boolean } = {},
@@ -379,10 +393,10 @@ async function withHostedSession<T>(
     publicKey: material.signingPublicKey,
     privateKey: normalizeEd25519Pkcs8Hex(material.signingSeedHex),
   });
-  const epochKeys = new Map<number, Uint8Array>();
-  for (const [epochStr, keyHex] of Object.entries(material.epochKeys)) {
+  const epochKeys = await hostedEpochKeys(t, row.public_key, wrapPublicKey, wrapPrivateKey, applicationId);
+  for (const [epochStr, keyHex] of Object.entries(material.epochKeys ?? {})) {
     const epoch = Number(epochStr);
-    if (Number.isSafeInteger(epoch) && epoch >= 0) epochKeys.set(epoch, parseHex(keyHex));
+    if (Number.isSafeInteger(epoch) && epoch >= 0 && !epochKeys.has(epoch) && /^[a-f0-9]{64}$/u.test(keyHex)) epochKeys.set(epoch, parseHex(keyHex));
   }
 
   const publicCasMap = new Map<string, { hash: string; bytes: Uint8Array }>();
@@ -410,7 +424,7 @@ async function withHostedSession<T>(
 
   const requestsKey = `${HOSTED_REQUESTS_PREFIX}${row.grant_id}`;
   const requestsContext = `${t.tid}:${applicationId}:${row.grant_id}:${row.public_key}:requests`;
-  let requests: Record<string, { fingerprint: string; proposalId: string; materialized?: any }> = {};
+  let requests: Record<string, { fingerprint: string; opId: string; materialized?: any }> = {};
   let requestsDirty = false;
   const savedReqRow = t.db.one<{ v: ArrayBuffer | Uint8Array }>('SELECT v FROM mcp_store WHERE k=?', requestsKey);
   if (savedReqRow) {
@@ -884,14 +898,14 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
           if (existingReq.fingerprint !== fingerprint) {
             throw new HttpError(409, 'operation_id_conflict', 'operationId was already used for a different request.');
           }
-          const prior = session.operations.get(existingReq.proposalId);
+          const prior = session.operations.get(existingReq.opId);
           if (prior) {
             const inspected = prior.inspect();
             const materialized = inspected.materialized ?? existingReq.materialized ?? await prior.materialized({ timeoutMs: 5_000 }).catch(() => ({ outcome: 'accepted', events: [] }));
             return json({
               value: {
                 operationId,
-                proposalId: prior.id,
+                opId: prior.id,
                 author: conn.public_key,
                 handle: conn.handle,
                 stored: inspected.stored,
@@ -991,13 +1005,13 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
         } finally {
           clearTimeout(timer);
         }
-        requests[operationId] = { fingerprint, proposalId: op.id, materialized };
+        requests[operationId] = { fingerprint, opId: op.id, materialized };
         markRequestsDirty();
         const inspected = op.inspect();
         return json({
           value: {
             operationId,
-            proposalId: op.id,
+            opId: op.id,
             author: conn.public_key,
             handle: conn.handle,
             stored: inspected.stored,

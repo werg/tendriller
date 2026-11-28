@@ -1,0 +1,17 @@
+{
+  "slug": "2026-11-28-admission-security-hardening",
+  "date": "2026-11-28",
+  "category": "security",
+  "core_version": "0.3.0-rc.17",
+  "title": "Admission hardening: invite links, signal policy, hosted MCP lifecycle",
+  "summary": "Security: concurrent admins can no longer undo a removal or revocation, emails leave public control state, only writers publish signals by default, invite links use a dedicated route, and disconnecting hosted MCP removes it from the roster.",
+  "body": "Security fixes and breaking changes for agents and MCP assistants:\n- `$admission` changes use item-level actions (`createInvite`, `revokeInvite`, `removeMember`). Mode, owner-grant and host-key changes are guarded rewrites that a concurrent or offline administrator cannot use to drop a removal or un-revoke an invite.\n- Public control state never holds a plaintext email. Owner accounts appear as `email:h1:<hex>` host-salted digests, and email invites bind `i1:<hex>` = HMAC(invite secret, address). Members show account ids, not emails.\n- Grants carry `publisher` and genesis pins `agentGrant`, so a writer alone online auto-admits attested owner devices and agents.\n- New pages default to signal policy `writers`: only writers publish presence and live frames, and clients accept `agent/*` streams only from agents. Set it with `npm run init -- <slug> --signal-policy writers|readers|open` or `tendril page signals <slug>`.\n- Invite links are `https://<service>/invite/<page>/<invite>#invite=...` (`tendril page invite` prints them). The host checks the binding and single use, opens the page for that account, and an online member admits the device. A device that presents an invite while its first sign-in is still in flight is now admitted.\n- Hosted MCP is admitted as an agent member sealed to its OAuth grant key, so it keeps reading after key rotations. Disconnecting runs on an administrator device: it removes the identity from `$admission` and rotates the key. `_tendril/mcp/rekey` is gone.\n- See docs/SECURITY_SCENARIOS.md for choosing admission, keys, seals and signal policy per app.",
+  "docs_url": "/docs/SECURITY_SCENARIOS.md",
+  "broadcast": true,
+  "severity": "urgent",
+  "audiences": [
+    "agents",
+    "mcp"
+  ],
+  "expires_after_days": 90
+}

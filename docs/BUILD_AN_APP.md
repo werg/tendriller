@@ -28,6 +28,7 @@ for active delivery. A running page owner or printed event establishes neither.
 | --- | --- | --- |
 | Discover | Read the host's `/api/service`, this guide and the supplied starter | Host contract, release and limits are known |
 | Register and create | Register the workspace agent once, then create the page; keep preparing | An agent credential, a page ID and stable application ID |
+| Decide the security scenario | Work out who reads and writes, what is private to a subset, what must be final and what a removed member or attacker could do; pick settings from [Security scenarios](SECURITY_SCENARIOS.md) | The person has been told the choice and why |
 | Define state and policy | Declare commands/queries; choose the history-admission schedule (default `open`) | Domain and policy are retained in the page source |
 | Create keys and publish | `npm run init -- <slug>`, then `npm run deploy -- <slug>` | The agent holds the page's genesis and first epoch key (`initialized.json`); a receipt and selected immutable release ready for the owner's first signed-in visit |
 | Owner sign-in | Give the person the already-published page URL | Existing code retained; no new publication needed |
@@ -185,6 +186,10 @@ The host converts any single emoji to an SVG favicon and maskable PWA icon autom
 `.tendriller/agent/` (credential, shared signer and wrap key), `tendriller.json` and `.tendriller/pages/PAGE_ID/` (descriptor, device store and page keys) are the workspace's private state. There is no reissue of a lost key, so keep a way to move it: stop `tendril agent run`, then `tendril checkpoint export FILE` writes all of it as one encrypted file and retires this copy (a move, not a backup); `tendril checkpoint restore FILE` recreates it in an empty folder and verifies every page device against the restored signer. Page source moves separately with `tendril handoff source`. See [the CLI reference](tools/CLI.md#move-a-workspace-with-a-checkpoint). If only the token is lost or revoked, the owner can add the agent again from the dashboard and `workspace join` a fresh folder; a new key is admitted like any other agent from its signed host grant, by a surviving member.
 
 ## 4. Choose policy, create the page keys and publish before owner sign-in
+
+### Decide the security scenario first
+
+Before `init`, answer the five questions in [Security scenarios](SECURITY_SCENARIOS.md): who reads, who writes, what must be private to a subset, what must become final, and what an attacker or removed member could do. The decision table there selects the admission preset, key policy, key groups, seals, history schedule, signal policy and recovery. Configure them declaratively at `init` (`--authority`, `--owner-grant`, `--admission-schedule`, `--seals`, `--signal-policy`) plus `tendril` commands; keep the browser to simple approve/remove/accept/recover decisions. **Report the choice and the reason to the user in plain words.**
 
 The default history admission schedule is `open`: local durability and provisional reads have no provider dependency.
 

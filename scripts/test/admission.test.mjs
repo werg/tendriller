@@ -65,10 +65,13 @@ async function world({ owner } = {}) {
   const host = await createAdmissionHost({ ...(owner ? { owner } : {}) });
   const opened = [];
   // `pq`: pass the device's X-Wing key like the browser bootstrap does (PQ epoch lockboxes).
-  async function participant({ principal, subject = 'device', create = true, signer, store = new MemoryStore(), ownerGrant, pq = false } = {}) {
+  async function participant({ principal, subject = 'device', create = true, signer, store = new MemoryStore(), ownerGrant, pq = false, offline = null, wrapPeers = value => value } = {}) {
     const device = await openApplicationDevice({ store, create: true, ...(signer ? { managedSigner: signer } : {}) });
     const wrapKey = device.wrapKey;
-    const peers = host.client(principal);
+    const base = host.client(principal);
+    // `offline.value = true` cuts this participant's host sync (control facts), like a lost network.
+    const peers = offline ? Object.freeze({ ...base, syncEndpoint: Object.freeze({ baseUrl: base.syncEndpoint.baseUrl,
+      fetch: (url, init) => offline.value ? Promise.reject(Object.assign(new Error('offline'), { code: 'OFFLINE' })) : base.syncEndpoint.fetch(url, init) }) }) : wrapPeers(base);
     const openedGenesis = await openPageGenesis({
       store: device.store,
       identity: device.identity,
@@ -130,9 +133,11 @@ test('agent-first: the agent creates keys and imports data before any browser; t
     assert.equal(agent.session.status.canAuthor, true);
     const perms = agent.session.admission.roster();
     assert.equal(perms.members[0].publicKey, signer.publicKey);
-    assert.deepEqual(perms.admission.accounts, ['acct_owner', 'email:owner@example.test']);
-    assert.deepEqual(perms.admission.grant, { reader: true, writer: true, administrator: true }, 'the signed genesis policy states the owner-device grant explicitly');
-    assert.deepEqual(agent.admission.state.ownerGrant, { reader: true, writer: true, administrator: true });
+    assert.deepEqual(perms.admission.accounts, ['acct_owner', `email:${await w.host.emailDigest('owner@example.test')}`]);
+    assert.ok(!JSON.stringify(perms).includes('owner@example.test'), 'public control state holds no plaintext email');
+    assert.deepEqual(perms.admission.grant, { reader: true, writer: true, administrator: true, publisher: true }, 'the signed genesis policy states the owner-device grant explicitly');
+    assert.deepEqual(perms.admission.agentGrant, { publisher: true }, 'the genesis policy pins the attested agent grant');
+    assert.deepEqual(agent.admission.state.ownerGrant, { reader: true, writer: true, administrator: true, publisher: true });
 
     const imported = await agent.session.command('say', 'imported by the agent', { operationId: 'import-1' });
     await imported.materialized();
@@ -299,7 +304,7 @@ test('remove device writes a signed revocation and rotates; the removed device c
     assert.ok(!(await messages(lost)).includes('after rotation'));
 
     // Even a fresh host attestation for the removed key is never auto-admitted.
-    await w.host.forge({ subject: 'device', accountId: 'acct_owner', email: 'owner@example.test', publicKey: lost.device.identity.publicKey, wrapKey: lost.wrapKey.publicKey, label: 'again' });
+    await w.host.forge({ subject: 'device', accountId: 'acct_owner', email: await w.host.emailDigest('owner@example.test'), publicKey: lost.device.identity.publicKey, wrapKey: lost.wrapKey.publicKey, label: 'again' });
     await admin.admission.refresh();
     await kept.admission.refresh();
     assert.equal(admin.session.member(lost.device.identity.publicKey), null);
@@ -350,7 +355,7 @@ test('owner-account devices admitted by attestation are administrators by defaul
     // The attested administrator administers the page from its own device.
     await laptop.admission.call('admission.ownerGrant', 'writer');
     await until(() => creator.session.admission.roster().admission.grant.administrator === false, 'creator sees the narrowed grant');
-    assert.deepEqual(laptop.session.admission.roster().admission.grant, { reader: true, writer: true, administrator: false });
+    assert.deepEqual(laptop.session.admission.roster().admission.grant, { reader: true, writer: true, administrator: false, publisher: false });
     await assert.rejects(laptop.admission.call('admission.ownerGrant', 'owner'), { code: 'ADMISSION_GRANT_INVALID' });
 
     const phone = await w.participant({ principal: owner });
@@ -401,7 +406,7 @@ test('the host cannot admit: it has no membership key, and its attestation of an
     // Strict mode: not even an owner-account attestation admits without approval.
     await admin.admission.call('admission.mode', 'strict');
     const other = await createSigningIdentity();
-    await w.host.forge({ subject: 'device', accountId: 'acct_owner', email: 'owner@example.test', publicKey: other.publicKey, wrapKey: 'ef'.repeat(32), label: 'owner?' });
+    await w.host.forge({ subject: 'device', accountId: 'acct_owner', email: await w.host.emailDigest('owner@example.test'), publicKey: other.publicKey, wrapKey: 'ef'.repeat(32), label: 'owner?' });
     await admin.admission.refresh();
     assert.equal(admin.session.member(other.publicKey), null);
   } finally { await w.close(); }
@@ -413,6 +418,9 @@ test('invites: email, single-use and public links admit with their role through 
     const admin = await w.participant({ principal: owner });
     const emailInvite = await admin.admission.call('admission.invite', { binding: { kind: 'email', email: 'Friend@Example.test' }, role: 'reader' });
     const openInvite = await admin.admission.call('admission.invite', { binding: { kind: 'open' }, role: 'writer' });
+    assert.equal(emailInvite.binding.email, 'friend@example.test', 'the inviter sees the address it typed');
+    assert.ok(!JSON.stringify(admin.session.admission.roster()).toLowerCase().includes('friend@example.test'), 'the on-log binding holds only an HMAC of the email');
+    assert.match(admin.session.admission.roster().admission.invites[0].binding.email, /^i1:[0-9a-f]{64}$/u);
     const publicInvite = await admin.admission.call('admission.invite', { binding: { kind: 'public', max: 1 } });
     assert.equal(publicInvite.role, 'reader');
     assert.ok(!JSON.stringify(admin.session.admission.roster()).includes(openInvite.fragment.split('.')[1]), 'state holds only the secret digest');
@@ -466,7 +474,7 @@ test('an unclaimed page pins the intended owner email and admits that account’
   try {
     const signer = await createSigningIdentity();
     const agent = await w.participant({ principal: { agent: { publicKey: signer.publicKey } }, subject: 'agent', signer });
-    assert.ok(agent.session.admission.roster().admission.accounts.includes('email:owner@example.test'));
+    assert.ok(agent.session.admission.roster().admission.accounts.includes(`email:${await w.host.emailDigest('owner@example.test')}`));
     const browser = await w.participant({ principal: { account: { accountId: 'acct_new_owner', email: 'owner@example.test' } } });
     await until(() => browser.admission.state.phase === 'admitted', 'owner by email admitted');
   } finally { await w.close(); }
@@ -606,5 +614,166 @@ test('a classical X25519 lockbox granted into an X-Wing epoch (grantBoxes, as ba
       .catch(error => error);
     assert.ok(opened instanceof Uint8Array, `the member opens its granted lockbox (epoch suite ${entry.suite ?? 'x25519'}, stored box suite ${box.suite ?? 'x25519'}, encapsulated key ${box.encapsulatedKey.length / 2} bytes): ${opened?.message ?? ''}`);
     await member.close();
+  } finally { await w.close(); }
+});
+
+import { isAgentSignalAuthor, signalRules } from '../../session/admission.mjs';
+
+test('an offline administrator\u2019s policy rewrite never drops a concurrent removal or revocation', async () => {
+  const w = await world();
+  try {
+    const offline = { value: false };
+    const a = await w.participant({ principal: owner });
+    const b = await w.participant({ principal: owner, offline });
+    const x = await w.participant({ principal: owner });
+    await until(() => b.admission.state.phase === 'admitted' && x.admission.state.phase === 'admitted', 'b and x admitted');
+    const invite = await a.admission.call('admission.invite', { binding: { kind: 'open' }, role: 'writer' });
+    await b.admission.refresh();
+    await until(() => b.session.admission.roster().admission.invites.some(i => i.inviteId === invite.inviteId), 'b sees the invite');
+    offline.value = true;
+    const victim = x.device.identity.publicKey;
+    await a.admission.call('admission.remove', victim);
+    await a.admission.call('admission.revokeInvite', invite.inviteId);
+    // b acts later, from a stale view, while offline.
+    await new Promise(resolve => setTimeout(resolve, 5));
+    await b.admission.call('admission.mode', 'strict');
+    assert.equal(b.session.admission.roster().admission.mode, 'strict', 'accepted locally while offline');
+    offline.value = false;
+    await b.admission.refresh();
+    await a.admission.refresh();
+    for (const p of [a, b]) {
+      await until(async () => { await p.admission.refresh(); return p.session.member(victim) === null; }, 'removal converged');
+      const policy = p.session.admission.roster().admission;
+      assert.ok(policy.removed.includes(victim), 'the removal survives the merge');
+      assert.equal(policy.invites.find(i => i.inviteId === invite.inviteId).revoked, true, 'the revocation survives the merge');
+      assert.equal(policy.mode, 'attested', 'the stale rewrite is rejected, not merged');
+    }
+    const host = w.host.state.control.permissions.admission;
+    assert.ok(host.removed.includes(victim));
+    assert.equal(host.invites.find(i => i.inviteId === invite.inviteId).revoked, true);
+  } finally { await w.close(); }
+});
+
+test('with only a writer online, an attested owner device and an attested agent are admitted automatically', async () => {
+  const w = await world();
+  try {
+    const creator = await w.participant({ principal: owner, ownerGrant: 'writer' });
+    const writer = await w.participant({ principal: owner });
+    await until(() => writer.admission.state.phase === 'admitted', 'writer admitted by the creator');
+    assert.equal(creator.session.member(writer.device.identity.publicKey).administrator, false);
+    await creator.close();
+    const phone = await w.participant({ principal: owner });
+    await until(async () => { await writer.admission.refresh(); return phone.admission.state.phase === 'admitted'; }, 'the writer admits the attested phone');
+    const signer = await createSigningIdentity(), store = new MemoryStore();
+    const agentDevice = await openApplicationDevice({ store, create: true, managedSigner: signer });
+    const agentWrap = agentDevice.wrapKey;
+    await agentDevice.close();
+    await w.host.grantAgent({ publicKey: signer.publicKey, wrapKey: agentWrap.publicKey, handle: 'atlas', role: 'admin' });
+    const agent = await w.participant({ principal: { agent: { publicKey: signer.publicKey } }, subject: 'agent', signer, store, create: false });
+    await until(async () => { await writer.admission.refresh(); return agent.admission.state.phase === 'admitted'; }, 'the writer admits the attested agent');
+    const record = writer.session.member(signer.publicKey);
+    assert.deepEqual([record.writer, record.administrator, record.publisher], [true, false, true]);
+    await agent.session.command('say', 'agent can write');
+  } finally { await w.close(); }
+});
+
+for (const online of ['admin', 'writer']) {
+  test(`an invitee presenting the link while its first sign-in is in flight is admitted (${online} online)`, async () => {
+    const w = await world();
+    try {
+      const admin = await w.participant({ principal: owner });
+      const invite = await admin.admission.call('admission.invite', { binding: { kind: 'email', email: 'friend@example.test' }, role: 'writer' });
+      let member = admin;
+      if (online === 'writer') {
+        const helper = await w.participant({ principal: { account: { accountId: 'acct_helper', email: null } } });
+        await helper.admission.call('admission.redeem', (await admin.admission.call('admission.invite', { binding: { kind: 'open' }, role: 'writer' })).fragment);
+        await until(() => helper.admission.state.phase === 'admitted', 'writer helper admitted');
+        await admin.close();
+        member = helper;
+      }
+      // The boot pass is still attesting without the invite when the page presents it.
+      let inFlight;
+      const started = new Promise(resolve => { inFlight = resolve; });
+      const friend = await w.participant({
+        principal: { account: { accountId: 'acct_friend', email: 'friend@example.test' } },
+        wrapPeers: peers => ({ ...peers, async enroll(proof, presented) {
+          if (!presented) { inFlight(); await new Promise(resolve => setTimeout(resolve, 150)); }
+          return peers.enroll(proof, presented);
+        } }),
+      });
+      await started;
+      await friend.admission.call('admission.redeem', invite.fragment);
+      await until(async () => { await member.admission.refresh(); return friend.admission.state.phase === 'admitted'; }, 'invitee admitted', 10_000);
+      assert.equal(member.session.member(friend.device.identity.publicKey).writer, true);
+    } finally { await w.close(); }
+  });
+}
+
+test('default signal policy: only writers publish, readers and strangers cannot, agent streams are agent-only', async () => {
+  const w = await world();
+  try {
+    const admin = await w.participant({ principal: owner });
+    assert.equal(admin.admission.state.signalPolicy, 'writers');
+    const readerInvite = await admin.admission.call('admission.invite', { binding: { kind: 'open' }, role: 'reader' });
+    const writerInvite = await admin.admission.call('admission.invite', { binding: { kind: 'open' }, role: 'writer' });
+    const reader = await w.participant({ principal: { account: { accountId: 'acct_reader', email: null } } });
+    const writer = await w.participant({ principal: { account: { accountId: 'acct_writer', email: null } } });
+    await reader.admission.call('admission.redeem', readerInvite.fragment);
+    await writer.admission.call('admission.redeem', writerInvite.fragment);
+    await until(() => reader.admission.state.phase === 'admitted' && writer.admission.state.phase === 'admitted', 'both admitted');
+    const writerKey = writer.device.identity.publicKey;
+    await until(async () => {
+      await admin.admission.refresh(); await writer.admission.refresh(); await reader.admission.refresh();
+      return (writer.session.topic('$admission').signals?.rules?.[1]?.allowedAuthors ?? []).includes(writerKey);
+    }, 'the administrator adds the writer to the signal authors');
+    await writer.session.signals.send('presence', { here: true });
+    await assert.rejects(reader.session.signals.send('presence', { here: true }), /SIGNAL_UNAUTHORIZED/u);
+    const stranger = await w.participant({ principal: { account: { accountId: 'acct_stranger', email: null } } });
+    await assert.rejects(stranger.session.signals.send('presence', { spoof: true }), /SIGNAL_UNAUTHORIZED/u);
+    const roster = admin.session.admission.roster();
+    assert.equal(isAgentSignalAuthor(roster, 'agent/stream', writerKey), false, 'a human writer cannot pose as an agent stream');
+    assert.equal(isAgentSignalAuthor(roster, 'presence', writerKey), true);
+    // An owner can switch presets; the CLI calls the same action.
+    await admin.admission.call('admission.signalPolicy', 'readers');
+    await reader.admission.refresh();
+    await until(async () => { await reader.admission.refresh(); return reader.admission.state.signalPolicy === 'readers'; }, 'reader sees the readers preset');
+    await reader.session.signals.send('presence', { here: true });
+    assert.deepEqual(signalRules('open')[1].allowedAuthors, ['*']);
+  } finally { await w.close(); }
+});
+
+import { createWrapKeyPair, hpkeOpenEpochKey, importWrapPrivateKey } from '@chronolog/peer-session';
+import { hostedMcpExtensions } from '../../docs/tutorial/shared/helpers/hosted-mcp.mjs';
+
+test('hosted MCP: the assistant keeps reading after a rotation; disconnecting removes it and rotates the key', async () => {
+  const w = await world();
+  try {
+    const admin = await w.participant({ principal: owner });
+    const grantWrap = await createWrapKeyPair(); // the OAuth grant's X25519 key pair
+    const hosted = hostedMcpExtensions({ session: admin.session, admission: admin.admission });
+    const { publicKey } = await hosted.call('hosted.seal', [{ wrapPublicKey: grantWrap.publicKey, aad: 'test', handle: 'helper' }]);
+    const record = admin.session.member(publicKey);
+    assert.equal(record.wrapKey, grantWrap.publicKey, 'the hosted identity is sealed to the grant key');
+    assert.equal(record.subject, 'agent');
+    const opens = async epoch => {
+      const box = admin.session.topic('$keys').groups.default.epochs[String(epoch)]?.boxes?.[publicKey];
+      if (!box) return null;
+      return bytesToHex(await hpkeOpenEpochKey(await importWrapPrivateKey(grantWrap.privateKey), grantWrap.publicKey, box, admin.session.logId, epoch));
+    };
+    const keyOf = epoch => bytesToHex(new Map(admin.session.exportEpochKeys()).get(epoch));
+    // Another member leaves: the rotation reseals the new epoch to the hosted identity too.
+    const other = await w.participant({ principal: owner });
+    await until(() => other.admission.state.phase === 'admitted', 'other admitted');
+    await admin.admission.call('admission.remove', other.device.identity.publicKey);
+    const rotated = admin.session.currentEpoch();
+    assert.ok(rotated > 0);
+    assert.equal(await opens(rotated), keyOf(rotated), 'the connected assistant opens the rotated key with its grant key');
+    // Disconnect: signed removal plus rotation; the next epoch has no box for it.
+    await hosted.call('hosted.remove', [{ publicKey }]);
+    assert.equal(admin.session.member(publicKey), null);
+    assert.ok(admin.session.admission.roster().admission.removed.includes(publicKey));
+    const after = admin.session.currentEpoch();
+    assert.ok(after > rotated, 'disconnecting rotates the page key');
+    assert.equal(await opens(after), null, 'a disconnected assistant cannot open later keys');
   } finally { await w.close(); }
 });

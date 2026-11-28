@@ -44,7 +44,8 @@ async function mount(browser, { phase, viewport, mobile = false, hash = '', stat
       async call(name, args) {
         window.calls.push({ name, args });
         if (name === 'admission.state' || name === 'admission.refresh') return state;
-        if (name === 'admission.invite') return { inviteId: '1'.repeat(32), fragment: `invite=${'1'.repeat(32)}.${'2'.repeat(64)}` };
+        if (name === 'admission.invite') return { inviteId: '1'.repeat(32), fragment: `invite=${'1'.repeat(32)}.${'2'.repeat(64)}`,
+          link: `https://service.example/invite/abcdefghijkl/${'1'.repeat(32)}#invite=${'1'.repeat(32)}.${'2'.repeat(64)}` };
         if (name === 'admission.approve') { window.setAdmission({ pending: [], members: [...state.members, { publicKey: args[0], label: 'Linux laptop', reader: true, writer: true, administrator: true, subject: 'device' }] }); return { approved: args[0] }; }
         return state;
       } } };
@@ -123,6 +124,19 @@ test('declining the confirmation lets nobody in', async () => {
   try {
     await page.waitForFunction(() => /not let in/i.test(document.querySelector('.admission-banner')?.textContent ?? ''), null, { timeout: 6000 });
     assert.equal((await page.evaluate(() => window.calls)).some(c => c.name === 'admission.approve'), false);
+  } finally { await context.close(); }
+});
+
+test('an email invite shares the service invite route, never the owner page link', async () => {
+  const { context, page } = await mount(browser, { phase: 'admitted', viewport: { width: 390, height: 844 }, mobile: true });
+  try {
+    await page.getByLabel('Invitee email').fill('friend@example.test');
+    await page.getByRole('button', { name: 'Create invite' }).click();
+    const field = page.getByLabel('Invite link');
+    await field.waitFor();
+    const value = await field.inputValue();
+    assert.match(value, /^https:\/\/service\.example\/invite\/abcdefghijkl\/1{32}#invite=1{32}\.2{64}$/);
+    assert.ok(!value.startsWith('https://notes.pages.example/'));
   } finally { await context.close(); }
 });
 

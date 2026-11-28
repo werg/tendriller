@@ -44,7 +44,7 @@ $('#note').addEventListener('input', retainEditor);
 function renderDetail() {
   const id = selectedId(), note = notes.find(item => item.id === id);
   $('#detail-text').textContent = note?.text ?? (!hasSnapshot ? 'The local snapshot is loading or unavailable. Your draft remains local; Save does not require this read.' : id ? `This note is absent from the ${stale ? 'last known (not current)' : 'current materialized'} snapshot. A late operation may change its outcome.` : 'Select a note to inspect it.');
-  $('#detail-meta').textContent = note ? `Author ${note.author}. Proposal ${note.proposalId}. Author time ${note.authorTimestampMs}. ${stale ? 'Last snapshot, not current.' : 'Current local projection; revisable.'}` : '';
+  $('#detail-meta').textContent = note ? `Author ${note.author}. Op ID ${note.opId}. Author time ${note.authorTimestampMs}. ${stale ? 'Last snapshot, not current.' : 'Current local projection; revisable.'}` : '';
   $('#edit').disabled = !note;
   $('#delete').disabled = !note || !submission.snapshot.canSubmit;
   for (const [key, node] of nodes) node.link.setAttribute('aria-current', String(key === id));
@@ -75,7 +75,7 @@ function showFacts(inspection) {
   const materialized = inspection.materialized, peerRetention = inspection.retained.filter(item => item.signer !== session.identity.publicKey);
   $('#operation-status').textContent = [
     `Operation: ${inspection.operationId || $('#operation-id').value}`,
-    `Op ID: ${inspection.opId ?? inspection.proposalId ?? ''}`,
+    `Op ID: ${inspection.opId ?? ''}`,
     `Stored locally: ${inspection.stored ? 'yes' : 'no'}`,
     `Materialized locally: ${materialized ? materialized.outcome + (materialized.rejectionCode ? ` (${materialized.rejectionCode})` : '') + ' — revisable at ' + materialized.revision.digest : inspection.excluded ? 'not executed — excluded by verified author-time evidence' : 'pending'}`,
     `Retained by peers: ${peerRetention.length ? peerRetention.map(item => item.signer).join(', ') : 'no authenticated evidence'}`,

@@ -69,7 +69,7 @@ async function attachInboxBridge({ session }) {
         edits: batch.edits,
         author: batch.author,
         operationId: batch.operationId,
-        proposalId: batch.proposalId,
+        opId: batch.opId,
         source: 'chronolog',
       };
       appendFileSync(inboxPath, JSON.stringify(entry) + '\n', 'utf8');

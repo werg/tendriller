@@ -40,25 +40,25 @@ async function fixture(t, { native = true } = {}) {
   });
   const applicationId = created.logId;
   const genesisRecord = authorityRecord(created.genesisBytes);
-  const proposalId = 'ab'.repeat(32), operationId = 'original-local-operation';
+  const opId = 'ab'.repeat(32), operationId = 'original-local-operation';
   const rawEnvelope = p.encodeEncryptedEnvelope({
     version: 1,
     logId: p.hexToBytes(applicationId),
-    opId: p.hexToBytes(proposalId),
+    opId: p.hexToBytes(opId),
     author: p.hexToBytes(root.publicKey),
     epoch: 0,
     nonce: new Uint8Array(24).fill(1),
     ciphertext: Uint8Array.of(3, 4, 5, 6),
   });
   const state = {
-    applicationId, proposalId, operationId, author: root.publicKey, authorTimestampMs: '123', stored: true, pending: null,
-    materialized: { proposalId, revision, outcome: 'accepted', rejectionCode: null, failingStatementIndex: null }, retained: [], finalized: false, excluded: false,
+    applicationId, opId, operationId, author: root.publicKey, authorTimestampMs: '123', stored: true, pending: null,
+    materialized: { opId, revision, outcome: 'accepted', rejectionCode: null, failingStatementIndex: null }, retained: [], finalized: false, excluded: false,
   };
   const rows = [{ operationId, author: root.publicKey, text: 'Observer marker' }];
-  const event = { id: proposalId + ':0', proposalId, operationId, author: root.publicKey, authorTimestampMs: '123', topic: 'note', payload: { text: 'Observer marker' } };
+  const event = { id: opId + ':0', opId, operationId, author: root.publicKey, authorTimestampMs: '123', topic: 'note', payload: { text: 'Observer marker' } };
   const stats = { releases: 0, inspections: 0 };
   const handle = {
-    id: proposalId, operationId,
+    id: opId, operationId,
     inspect: async () => { stats.inspections++; return clone(state); },
     materialized: async options => { if (options?.signal?.aborted) throw options.signal.reason; return clone(state.materialized); },
   };
@@ -69,7 +69,7 @@ async function fixture(t, { native = true } = {}) {
     permissions: () => created.genesis.initialTopics.$admission,
     query: async () => ({ applicationId, revision, value: clone(rows) }),
     status: { connectedPeers: 1, canAuthor: true },
-    operations: { get: async id => [proposalId, operationId].includes(id) ? handle : null, retry: async id => { assert.equal(id, proposalId); return handle; } },
+    operations: { get: async id => [opId, operationId].includes(id) ? handle : null, retry: async id => { assert.equal(id, opId); return handle; } },
     exportFacts: async () => ({ publicOps: [], encryptedEnvelopes: [rawEnvelope], casNodes: [], retentions: [], checkpoints: [] }),
     command: async (_command, _input, options) => { assert.deepEqual(options, { operationId }); return handle; },
     readView: async () => ({ applicationId, revision, readEvents: async () => ({ revision, events: [event], hasMore: false }), release: () => { stats.releases++; } }),
@@ -152,7 +152,7 @@ test('Chronolog genesis verification pins logId and checks writer grants on encr
   assert.equal(authority.logId, f.applicationId);
   await verifySignedOperation(f.rawEnvelope, authority, p);
   const wrongChain = p.encodeEncryptedEnvelope({
-    version: 1, logId: p.hexToBytes('00'.repeat(32)), opId: p.hexToBytes(f.state.proposalId),
+    version: 1, logId: p.hexToBytes('00'.repeat(32)), opId: p.hexToBytes(f.state.opId),
     author: p.hexToBytes(f.root.publicKey), epoch: 0, nonce: new Uint8Array(24), ciphertext: Uint8Array.of(1),
   });
   await assert.rejects(verifySignedOperation(wrongChain, authority, p), /operation-authority-application/);
@@ -164,7 +164,7 @@ test('Chronolog genesis verification pins logId and checks writer grants on encr
 
 test('measurement uses get/inspect, coherent top-level applicationId and independent operation facts', async t => {
   const f = await fixture(t), measured = await sessionMeasurement(f.session, f.loaded, p, { operationId: f.state.operationId, author: f.root.publicKey });
-  assert.equal(measured.operation.state.proposalId, f.state.proposalId);
+  assert.equal(measured.operation.state.opId, f.state.opId);
   assert.equal(measured.operation.signatureVerified, true);
   assert.equal(measured.operation.state.stored, true);
   assert.equal(measured.operation.state.finalized, false);
@@ -184,8 +184,8 @@ test('read-only facade without exportFacts precisely blocks crypto evidence, not
 
 test('coherent event evidence binds stable proposal, author and operation, releases pinned view on error', async t => {
   const f = await fixture(t); f.loaded.query.operationId = null;
-  const measured = await sessionMeasurement(f.session, f.loaded, p, { operationId: f.state.proposalId, author: f.root.publicKey });
-  assert.equal(measured.events[0].proposalId, f.state.proposalId); assert.equal(f.stats.releases, 1);
+  const measured = await sessionMeasurement(f.session, f.loaded, p, { operationId: f.state.opId, author: f.root.publicKey });
+  assert.equal(measured.events[0].opId, f.state.opId); assert.equal(f.stats.releases, 1);
   f.session.readView = async () => ({ applicationId: f.state.applicationId, revision: { ...revision, digest: 'changed' }, release: () => { f.stats.releases++; } });
   await assert.rejects(sessionMeasurement(f.session, f.loaded, p, { operationId: f.state.operationId, author: f.root.publicKey }), /coherent-query-event-view/);
   assert.equal(f.stats.releases, 2);
@@ -195,7 +195,7 @@ test('round trip requires real measured signed envelope and coherent domain row,
   const f = await fixture(t), evidence = new Evidence(f.runDirectory, {});
   const passed = await f.observer.observe({ check: 'agent-to-browser' });
   assert.equal(passed.status, 'passed', JSON.stringify(passed)); evidence.observation(passed, 'unit-observer');
-  assert.equal(passed.evidence.proposalId, f.state.proposalId);
+  assert.equal(passed.evidence.opId, f.state.opId);
   f.page.locator = () => ({ count: async () => 1, inputValue: async () => f.browserSigner.publicKey, allInnerTexts: async () => ['Observer marker unrelated'] });
   const wrong = await f.observer.observe({ check: 'agent-to-browser' }); assert.equal(wrong.status, 'failed'); assert.deepEqual(wrong.evidence.mismatches, ['browser-operation-row']);
   evidence.finish(); assert.equal(evidence.data.outcome, 'blocked'); assert(!readFileSync(join(f.runDirectory, 'report.json'), 'utf8').includes(f.credential.token));
@@ -209,8 +209,8 @@ test('lost response checkpoint preserves proposal, timestamp and exact signed-en
   assert.equal((await f.observer.observe({ check: 'lost-command-response', options: { action: 'submit-lost' } })).status, 'blocked');
   const passed = await f.observer.observe({ check: 'lost-command-response', options: { action: 'retry' } });
   assert.equal(passed.status, 'passed', JSON.stringify(passed));
-  assert.equal(passed.evidence.proposalId, passed.evidence.retryProposalId); assert.equal(passed.evidence.proofHash, passed.evidence.retryProofHash);
-  assert.equal(actions.at(-1).expectedProposalId, f.state.proposalId);
+  assert.equal(passed.evidence.opId, passed.evidence.retryOpId); assert.equal(passed.evidence.proofHash, passed.evidence.retryProofHash);
+  assert.equal(actions.at(-1).expectedOpId, f.state.opId);
   new Evidence(f.directory, {}).observation(passed, 'unit-observer');
   f.observer.native = async () => ({ ...clone(measured), operation: { ...clone(measured.operation), proofHash: '00'.repeat(32) } });
   assert.equal((await f.observer.observe({ check: 'lost-command-response', options: { action: 'retry' } })).status, 'failed');
@@ -268,7 +268,7 @@ test('offline browser authoring needs a new stored/materialized proposal and doe
   const f = await fixture(t, { native: false }), options = { operationId: f.state.operationId, author: f.browserSigner.publicKey, marker: 'Observer marker' };
   f.browserLocal.events = [];
   assert.equal((await f.observer.observe({ check: 'unavailable-peer', options: { phase: 'before' } })).status, 'blocked');
-  f.browserLocal.events = [{ proposalId: f.state.proposalId }]; f.setOffline(true);
+  f.browserLocal.events = [{ opId: f.state.opId }]; f.setOffline(true);
   assert.equal((await f.observer.observe({ check: 'unavailable-peer', options: { ...options, phase: 'offline' } })).status, 'blocked');
   const passed = await f.observer.observe({ check: 'unavailable-peer', options });
   assert.equal(passed.status, 'passed', JSON.stringify(passed)); assert.match(passed.evidence.convergence, /Not established/);
@@ -322,8 +322,8 @@ test('probe only attaches/detaches; current retry uses the original proposal han
   const lost = await probe(f.loaded, { ...options, action: 'submit-lost' }, dependencies);
   assert.equal(lost.waiterInterrupted, true); assert.equal(submitted, 1); assert.equal(detached, 1);
   const retried = await probe(f.loaded, { ...options, action: 'retry', author: f.root.publicKey,
-    expectedProposalId: f.state.proposalId, expectedProofHash: lost.operation.proofHash }, dependencies);
-  assert.equal(retried.operation.state.proposalId, lost.operation.state.proposalId);
+    expectedOpId: f.state.opId, expectedProofHash: lost.operation.proofHash }, dependencies);
+  assert.equal(retried.operation.state.opId, lost.operation.state.opId);
   assert.equal(retried.operation.state.authorTimestampMs, lost.operation.state.authorTimestampMs);
   assert.equal(retried.operation.proofHash, lost.operation.proofHash); assert.equal(submitted, 1); assert.equal(detached, 2);
   delete f.session.exportFacts;
@@ -336,20 +336,20 @@ test('multiple encrypted envelopes preserve one stable proposal and retry select
   const f = await fixture(t);
   const before = await sessionMeasurement(f.session, f.loaded, p, { operationId: f.state.operationId, author: f.root.publicKey });
   const other = p.encodeEncryptedEnvelope({
-    version: 1, logId: p.hexToBytes(f.applicationId), opId: p.hexToBytes(f.state.proposalId),
+    version: 1, logId: p.hexToBytes(f.applicationId), opId: p.hexToBytes(f.state.opId),
     author: p.hexToBytes(f.root.publicKey), epoch: 1,
     nonce: new Uint8Array(24).fill(9), ciphertext: Uint8Array.of(7, 8),
   });
   f.session.exportFacts = async () => ({ publicOps: [], encryptedEnvelopes: [other, f.rawEnvelope], casNodes: [], retentions: [], checkpoints: [] });
   const measured = await sessionMeasurement(f.session, f.loaded, p, { operationId: f.state.operationId, author: f.root.publicKey, expectedProofHash: before.operation.proofHash });
   assert.equal(measured.operation.proofHash, before.operation.proofHash);
-  assert.equal(measured.operation.state.proposalId, before.operation.state.proposalId);
+  assert.equal(measured.operation.state.opId, before.operation.state.opId);
 });
 
 test('peer retention verifies its signature and batched operation IDs independently of finality', async t => {
   const f = await fixture(t), options = { operationId: f.state.operationId, author: f.root.publicKey };
   const payload = {
-    applicationId: f.state.applicationId, items: [f.state.proposalId, 'de'.repeat(32)],
+    applicationId: f.state.applicationId, items: [f.state.opId, 'de'.repeat(32)],
     peer: f.browserSigner.publicKey, storageId: 'independent-peer-store',
   };
   f.state.retained = [await p.signRecord('operation-retention', payload, f.browserSigner)];

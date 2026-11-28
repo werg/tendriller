@@ -168,13 +168,13 @@ failure. The caller still owns its native session or attachment lifetime and
 closes/detaches it in its own `finally`. An empty pass still commits its (unchanged)
 cursor, so adapters should treat that commit as idempotent.
 
-A late operation with an earlier signed author time can revise which events are effective, so an event cursor is bound to the materialized projection that produced it. A cursor from another projection fails with `EVENT_CURSOR_STALE` (or `EVENT_CURSOR_INVALID`), which the function propagates with the handled checkpoint unchanged. The caller's adapters then perform the coherent reset described below; `change.revisedProposalIds` names the operations whose outcomes changed. Neither the CLI nor a consumer rewrites the cursor or silently skips to the newest event. Follow [revised-projection review](#review-a-revised-projection-before-resuming). For delivery to a separate service, the public `forwardSessionEvents` helper already supplies a bounded event-forwarding loop. Neither pattern promises exactly-once external effects.
+A late operation with an earlier signed author time can revise which events are effective, so an event cursor is bound to the materialized projection that produced it. A cursor from another projection fails with `EVENT_CURSOR_STALE` (or `EVENT_CURSOR_INVALID`), which the function propagates with the handled checkpoint unchanged. The caller's adapters then perform the coherent reset described below; `change.revisedOpIds` names the operations whose outcomes changed. Neither the CLI nor a consumer rewrites the cursor or silently skips to the newest event. Follow [revised-projection review](#review-a-revised-projection-before-resuming). For delivery to a separate service, the public `forwardSessionEvents` helper already supplies a bounded event-forwarding loop. Neither pattern promises exactly-once external effects.
 
 ## Review a revised projection before resuming
 
 An operation with an earlier author time arriving late, a missing dependency becoming available, or a closed-time exclusion can change effective events without any recovery or generation transition. A cursor bound to the earlier projection can then fail as above, and events you already handled may no longer be effective.
 
-1. Stop work from the superseded view. Retain the old **handled** cursor, pending signed operations and durable effect receipts. Record the error evidence and `revisedProposalIds`.
+1. Stop work from the superseded view. Retain the old **handled** cursor, pending signed operations and durable effect receipts. Record the error evidence and `revisedOpIds`.
 2. Rebuild the application's declared inbox query, or deliberately open a fresh coherent view and rescan the selected projection using the same topic filters. Keep this rescan separate from claiming the old cursor translated safely.
 3. Reconcile work by the application's stable request/operation references. Commit a new handled checkpoint only with durable results. For external effects, reuse the original provider idempotency reference or inspect its existing receipt; an uncertain result is not permission to repeat the effect.
 

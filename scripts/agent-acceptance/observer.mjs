@@ -25,7 +25,7 @@ function operationRows(native, config, operationId, author, marker) {
   if (q.operationId === null) {
     const events = need(native.events, 'coherent-command-events');
     same(events.length, 1, 'operation-event-count');
-    same(events[0].opId ?? events[0].proposalId, native.operation.state.opId ?? native.operation.state.proposalId, 'event-signed-proposal');
+    same(events[0].opId, native.operation.state.opId, 'event-signed-proposal');
     same(events[0].operationId, operationId, 'event-operation'); same(events[0].author, author, 'event-author');
     const id = q.eventIdEncoding === 'author-operation-json' ? JSON.stringify([events[0].author, events[0].operationId])
       : q.eventIdEncoding === 'author-operation-colon' ? `${events[0].author}:${events[0].operationId}`
@@ -40,7 +40,7 @@ function accepted(snapshot) {
   const op = need(snapshot.operation, 'native-operation-proof');
   same(op.state.stored, true, 'command-stored');
   same(op.state.materialized?.outcome, 'accepted', 'command-materialized-accepted');
-  same(op.state.materialized?.opId ?? op.state.materialized?.proposalId, op.state.opId ?? op.state.proposalId, 'materialized-proposal');
+  same(op.state.materialized?.opId, op.state.opId, 'materialized-proposal');
   same(op.state.excluded, false, 'command-excluded');
   if (JSON.stringify(op.state.materialized?.revision) !== JSON.stringify(snapshot.revision)) throw new MeasurementError('coherent-operation-query-revision');
   same(op.signatureVerified, true, 'command-signature'); return op;
@@ -172,13 +172,13 @@ export async function browserLocalMeasurement(owner, config, options = {}) {
     same(state.applicationId, config.applicationId, 'browser-operation-application');
     same(state.stored, true, 'browser-operation-stored');
     same(state.excluded, false, 'browser-operation-excluded');
-    const stateOpId = state.opId ?? state.proposalId;
-    same(state.materialized?.opId ?? state.materialized?.proposalId, stateOpId, 'browser-materialized-proposal');
+    const stateOpId = state.opId;
+    same(state.materialized?.opId, stateOpId, 'browser-materialized-proposal');
     same(state.materialized?.outcome, 'accepted', 'browser-operation-materialized');
     if (options.operationId !== stateOpId) same(state.operationId, options.operationId, 'browser-operation-id');
     same(state.author, need(options.author, 'browser-expected-author'), 'browser-operation-author');
     if (JSON.stringify(state.materialized.revision) !== JSON.stringify(local.revision)) throw new MeasurementError('browser-coherent-operation-query');
-    const rows = operationRows({ ...local, events: local.events.filter(event => (event.opId ?? event.proposalId) === stateOpId && event.operationId === state.operationId && event.author === state.author) },
+    const rows = operationRows({ ...local, events: local.events.filter(event => event.opId === stateOpId && event.operationId === state.operationId && event.author === state.author) },
       config, state.operationId, state.author, need(options.marker, 'browser-marker'));
     const identity = config.query.operationId === null ? String(at(rows[0], config.query.rowId)) : state.operationId;
     same(browserRows(browser, options.marker, identity).length, 1, 'browser-local-rendered-row');
@@ -283,30 +283,30 @@ export class StarterObserver {
     const saved = this.state.checkpoints[check + '-lost'];
     if (options.action === 'retry') need(saved, 'lost-wait-checkpoint');
     const native = await this.native(config, { operationId: need(opId, 'operation-id'), author, command, input: plan?.input,
-      action: options.action, expectedProofHash: saved?.native?.operation?.proofHash, expectedProposalId: saved?.native?.operation?.state?.opId ?? saved?.native?.operation?.state?.proposalId });
+      action: options.action, expectedProofHash: saved?.native?.operation?.proofHash, expectedOpId: saved?.native?.operation?.state?.opId });
     if (options.action === 'submit-lost') {
       same(native.waiterInterrupted, true, 'waiter-not-interrupted');
       this.checkpoint(check + '-lost', { native, marker });
       throw new MeasurementError('saved-wait-interrupted-retry-same-operation');
     }
     const op = accepted(native), header = op.state;
-    const headerOpId = header.opId ?? header.proposalId;
+    const headerOpId = header.opId;
     const materialized = operationRows(native, config, header.operationId, author, need(marker, 'marker'));
     const browser = await this.browser(config);
     // Require the operation and marker in one normal rendered row, not a draft/status message.
     const browserToken = config.query.operationId === null ? String(at(materialized[0], config.query.rowId)) : header.operationId;
     same(browserRows(browser, marker, browserToken).length, 1, 'browser-operation-row');
     if (check === 'browser-to-agent') same(header.author, browser.deviceId, 'browser-command-signer');
-    const evidence = { operationId: header.operationId, clientOperationId: opId, proposalId: headerOpId, facts: { stored: header.stored, materialized: header.materialized, retained: header.retained, finalized: header.finalized, excluded: header.excluded }, query: { applicationId: native.applicationId, name: config.query.name, revision: native.revision, value: materialized },
+    const evidence = { operationId: header.operationId, clientOperationId: opId, opId: headerOpId, facts: { stored: header.stored, materialized: header.materialized, retained: header.retained, finalized: header.finalized, excluded: header.excluded }, query: { applicationId: native.applicationId, name: config.query.name, revision: native.revision, value: materialized },
       marker, nativeObserved: true, browserObserved: true, native, browser };
     if (check === 'lost-command-response') {
       need(saved, 'lost-wait-checkpoint');
-      const savedOpId = saved.native.operation.state.opId ?? saved.native.operation.state.proposalId;
+      const savedOpId = saved.native.operation.state.opId;
       same(op.proofHash, saved.native.operation.proofHash, 'retry-signed-bytes');
       same(header.operationId, saved.native.operation.state.operationId, 'retry-operation-id');
       same(headerOpId, savedOpId, 'retry-proposal-id');
       same(header.authorTimestampMs, saved.native.operation.state.authorTimestampMs, 'retry-author-timestamp');
-      Object.assign(evidence, { responseLost: true, retryOperationId: header.operationId, proofScope: 'signed-encrypted-envelope', proofHash: op.proofHash, retryProofHash: saved.native.operation.proofHash, retryProposalId: savedOpId, materializedCount: materialized.length });
+      Object.assign(evidence, { responseLost: true, retryOperationId: header.operationId, proofScope: 'signed-encrypted-envelope', proofHash: op.proofHash, retryProofHash: saved.native.operation.proofHash, retryOpId: savedOpId, materializedCount: materialized.length });
     }
     return evidence;
   }
@@ -320,13 +320,13 @@ export class StarterObserver {
     const before = need(this.state.checkpoints['browser-reload-before'], 'browser-reload-before-checkpoint');
     same(current.browser.deviceId, before.browser.deviceId, 'reload-browser-device');
     same(current.browser.runtime.publication, before.browser.runtime.publication, 'reload-publication');
-    const curOpId = current.local.operation.state.opId ?? current.local.operation.state.proposalId;
-    const beforeOpId = before.local.operation.state.opId ?? before.local.operation.state.proposalId;
+    const curOpId = current.local.operation.state.opId;
+    const beforeOpId = before.local.operation.state.opId;
     same(curOpId, beforeOpId, 'reload-proposal');
     same(current.local.operation.state.authorTimestampMs, before.local.operation.state.authorTimestampMs, 'reload-author-time');
     if (!(this.owner.actions ?? []).slice(before.browser.actionIndex).some(action => ['reload', 'reopen'].includes(action.action))) throw new MeasurementError('browser-reload-not-observed');
     return { beforeDeviceId: before.browser.deviceId, afterDeviceId: current.browser.deviceId, localDurable: true,
-      proposalId: curOpId, before, after: current, nativeRequired: false };
+      opId: curOpId, before, after: current, nativeRequired: false };
   }
   async retained(config, check, options) {
     if (!config.native) throw new MeasurementError('optional-native-observer-not-configured');
@@ -467,18 +467,18 @@ export class StarterObserver {
         if (!browserOffline && !nativeAbsent) throw new MeasurementError('browser-offline-or-optional-peer-exit-not-observed');
         const state = need(current.local.operation?.state, 'offline-stored-operation');
         same(state.author, current.browser.deviceId, 'offline-browser-author');
-        const stateOpId = state.opId ?? state.proposalId;
-        if (before.snapshot.local.events.some(event => (event.opId ?? event.proposalId) === stateOpId)) throw new MeasurementError('offline-operation-preexists', 'failed');
-        if (!current.local.events.some(event => (event.opId ?? event.proposalId) === stateOpId)) throw new MeasurementError('offline-materialized-event');
+        const stateOpId = state.opId;
+        if (before.snapshot.local.events.some(event => event.opId === stateOpId)) throw new MeasurementError('offline-operation-preexists', 'failed');
+        if (!current.local.events.some(event => event.opId === stateOpId)) throw new MeasurementError('offline-materialized-event');
         this.checkpoint(check + '-offline', { current, browserOffline, nativeAbsent: Boolean(nativeAbsent) });
         throw new MeasurementError('browser-offline-persistence-observation');
       }
       const offline = need(this.state.checkpoints[check + '-offline'], 'peer-offline-checkpoint');
-      const curOffId = current.local.operation?.state.opId ?? current.local.operation?.state.proposalId;
-      const offId = offline.current.local.operation.state.opId ?? offline.current.local.operation.state.proposalId;
+      const curOffId = current.local.operation?.state.opId;
+      const offId = offline.current.local.operation.state.opId;
       same(curOffId, offId, 'offline-proposal-replaced');
       same(current.local.operation?.state.authorTimestampMs, offline.current.local.operation.state.authorTimestampMs, 'offline-intent-retimestamped');
-      return { localDurable: true, materialized: current.local.operation.state.materialized, proposalId: curOffId,
+      return { localDurable: true, materialized: current.local.operation.state.materialized, opId: curOffId,
         browserNetworkOffline: offline.browserOffline, optionalNativeAbsent: offline.nativeAbsent, nativeRequired: false,
         before, offline, after: current, convergence: 'Not established by this check; independent participant round trips are separate evidence' };
     }
