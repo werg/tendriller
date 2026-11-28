@@ -41,7 +41,7 @@ Publishing UI code is just an ordinary signed public-control operation targeting
 
 ## Live hot-swapping & URL-addressable facets
 
-Every release is served immutably at `/_publications/<version>/` with per-file SHA-256 hashes in `_tendril/info` and entry `Link` preload hints for `tendril.js`, QuickJS WASM, and CSS. When a page mounts slots (`tendril.publication.mountSlot`) or facets (`tendril.publication.mountFacets`) and a new version arrives whose changed files all belong to owned slots/facets, the runtime hot-swaps only those modules without reloading WebRTC calls or losing local state.
+Every release is served immutably at `/_publications/<version>/` with per-file SHA-256 hashes in `_tendril/info` and entry `Link` preload hints for `tendril.js` and CSS. When a page mounts slots (`tendril.publication.mountSlot`) or facets (`tendril.publication.mountFacets`) and a new version arrives whose changed files all belong to owned slots/facets, the runtime hot-swaps only those modules without reloading WebRTC calls or losing local state.
 
 ## Served trees and the CAS mirror
 

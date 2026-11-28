@@ -8,6 +8,8 @@ export class HttpError extends Error {
     public code: string,
     message?: string,
     public extra?: Record<string, unknown>,
+    /** Response headers the error carries (for example `Retry-After` on a 429). */
+    public headers?: HeadersInit,
   ) {
     super(message ?? code);
   }
@@ -20,14 +22,14 @@ export function json(body: unknown, status = 200, headers?: HeadersInit): Respon
   return new Response(JSON.stringify(body), { status, headers: h });
 }
 
-export function errorResponse(status: number, code: string, message?: string, extra?: Record<string, unknown>): Response {
+export function errorResponse(status: number, code: string, message?: string, extra?: Record<string, unknown>, headers?: HeadersInit): Response {
   const body: ErrorResponse = { error: { code, message: message ?? code, ...(extra ?? {}) } };
-  return json(body, status);
+  return json(body, status, headers);
 }
 
 export function toErrorResponse(err: unknown): Response {
   if (err instanceof ContractError) return errorResponse(400, err.code, err.message, { details: err.issues });
-  if (err instanceof HttpError) return errorResponse(err.status, err.code, err.message, err.extra);
+  if (err instanceof HttpError) return errorResponse(err.status, err.code, err.message, err.extra, err.headers);
   console.error("internal error", err);
   return errorResponse(500, "internal", "Internal server error");
 }
