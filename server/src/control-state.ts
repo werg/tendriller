@@ -45,7 +45,8 @@ export interface ControlInvite {
   readonly inviteId: string;
   readonly role: 'reader' | 'writer' | 'admin';
   readonly binding: { readonly kind: 'email'; readonly email: string } | { readonly kind: 'open' } | { readonly kind: 'public'; readonly max: number | null };
-  readonly expiresAt: number;
+  /** On-log expiry: the kernel rejects non-administrator admissions authored at or after it (`invite_expired`). */
+  readonly expiresAtMs: number;
   readonly secretDigest: string;
   readonly revoked: boolean;
   /** Members the invite may admit; the kernel counts `uses` and refuses non-admin admissions past it. */

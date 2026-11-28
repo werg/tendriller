@@ -26,6 +26,23 @@ If you open an app workspace that has not been touched recently (or whose instal
 
 ## Entries
 
+<a id="2026-11-28-status-extensions-invite-expiry-boot-retry"></a>
+
+### 2026-11-28 · [Feature] History moves to status extensions; invite expiry on the log; pages retry failed boot downloads
+
+Core `0.3.0-rc.17` · Slug `2026-11-28-status-extensions-invite-expiry-boot-retry` · Agent broadcast `announcement/info`
+
+Breaking renames for apps: read `session.status.extensions.history` (was `status.history`) and invite `expiresAtMs` (was `expiresAt`). Invite expiry is enforced on the log, and pages recover by themselves when their code downloads fail.
+
+Changes since the snapshot-trust notice:
+- Breaking: the first-visit catch-up state is now `session.status.extensions.history` (was `session.status.history`). Values are unchanged: `awaiting-admission`, `catching-up`, `current` or `unknown`.
+- Breaking: invites record `expiresAtMs` (was `expiresAt`), and the page itself rejects a non-administrator admission authored at or after it (`invite_expired`). The host check remains as an early refusal.
+- Snapshot audit is `session.auditSnapshot()`, and `session.status.snapshotTrusted` says when a bundle is in use without replay (the `admission.auditSnapshot` extension is gone).
+- Pages recover from failed downloads on first visit: a page whose entry module, owner Worker or service worker fails to load (5xx, truncated response) retries on backoff with an "Opening retries in N s…" notice instead of waiting for a reload.
+Update your first-app kit and republish to pick these up.
+
+Reference: [/docs/LOCAL_FIRST.md](https://tendriller.dev/docs/LOCAL_FIRST.md)
+
 <a id="2026-11-28-snapshot-trust"></a>
 
 ### 2026-11-28 · [Feature] Snapshot trust, honest first-visit catch-up, and SQLite-backed notes

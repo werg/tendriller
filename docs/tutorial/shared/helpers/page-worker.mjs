@@ -104,7 +104,7 @@ export function servePageWorker({
               onNotification: notification => admission.notify(notification),
             });
             Object.defineProperty(session, 'participation', { value: participation });
-            // `status.history` for the tab: awaiting-admission, catching-up, current or unknown.
+            // `status.extensions.history` for the tab (published by serveBrowserOwner): awaiting-admission, catching-up, current or unknown.
             history = trackHistory(session, { admission, peers: opened.peers });
             const pubRecoveryExtension = Object.freeze({
               async call(name, args) {

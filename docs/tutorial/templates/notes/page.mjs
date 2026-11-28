@@ -26,7 +26,7 @@ const read = (key, fallback) => { try { return local.readDraft(key) ?? fallback;
 const save = (key, value) => { try { local.writeDraft(value, key); } catch { persistence = false; $('#draft-help').textContent = 'This browser could not persist the draft. Keep this page open or copy unsent text before leaving.'; } };
 let editor = read('editor', { id: crypto.randomUUID(), isNew: true }), drafts = read('drafts', {}), intents = read('intents', {});
 let attachment, session, live, devices, historyAdmission, stopAdmission, notes = [], stale = false, hasSnapshot = false, inspectToken = 0;
-// `session.status.history`: only `current` may show the empty state (awaiting-admission, catching-up, unknown say why the list is empty).
+// `session.status.extensions.history`: only `current` may show the empty state (awaiting-admission, catching-up, unknown say why the list is empty).
 let history = null;
 let operationView, observedOperationId, media;
 const nodes = new Map(), selectedId = () => { try { return new URLSearchParams(location.hash.slice(1)).get('note'); } catch { return null; } };
@@ -162,8 +162,8 @@ async function connect() {
     };
     session.onStatus(status => {
       lastStatus = status; submission.application(status);
-      if ((status.history ?? null) !== history) { history = status.history ?? null; renderEmpty(); }
-      diagnostics.update({localOwnerStatus:'open',sessionStatus:{phase:status.phase,canAuthor:status.canAuthor,connectedPeers:status.connectedPeers,history:status.history??null,snapshotRejections:status.snapshotRejections?.length??0}});
+      if ((status.extensions?.history ?? null) !== history) { history = status.extensions?.history ?? null; renderEmpty(); }
+      diagnostics.update({localOwnerStatus:'open',sessionStatus:{phase:status.phase,canAuthor:status.canAuthor,connectedPeers:status.connectedPeers,history:status.extensions?.history??null,snapshotRejections:status.snapshotRejections?.length??0}});
       renderConnectionStatus();
     });
     stopAdmission?.();

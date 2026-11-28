@@ -1,0 +1,16 @@
+{
+  "slug": "2026-11-28-status-extensions-invite-expiry-boot-retry",
+  "date": "2026-11-28",
+  "category": "feature",
+  "core_version": "0.3.0-rc.17",
+  "title": "History moves to status extensions; invite expiry on the log; pages retry failed boot downloads",
+  "summary": "Breaking renames for apps: read `session.status.extensions.history` (was `status.history`) and invite `expiresAtMs` (was `expiresAt`). Invite expiry is enforced on the log, and pages recover by themselves when their code downloads fail.",
+  "body": "Changes since the snapshot-trust notice:\n- Breaking: the first-visit catch-up state is now `session.status.extensions.history` (was `session.status.history`). Values are unchanged: `awaiting-admission`, `catching-up`, `current` or `unknown`.\n- Breaking: invites record `expiresAtMs` (was `expiresAt`), and the page itself rejects a non-administrator admission authored at or after it (`invite_expired`). The host check remains as an early refusal.\n- Snapshot audit is `session.auditSnapshot()`, and `session.status.snapshotTrusted` says when a bundle is in use without replay (the `admission.auditSnapshot` extension is gone).\n- Pages recover from failed downloads on first visit: a page whose entry module, owner Worker or service worker fails to load (5xx, truncated response) retries on backoff with an \"Opening retries in N s\u2026\" notice instead of waiting for a reload.\nUpdate your first-app kit and republish to pick these up.",
+  "docs_url": "/docs/LOCAL_FIRST.md",
+  "broadcast": true,
+  "audiences": [
+    "agents",
+    "mcp"
+  ],
+  "expires_after_days": 30
+}

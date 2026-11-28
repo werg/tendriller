@@ -24,13 +24,13 @@ export function describeConnectionError(error, { appName = 'this app' } = {}) {
 
 /**
  * Connection copy from the owner's session status and admission state. `history` is the
- * session's initial catch-up state (`status.history`: `awaiting-admission`, `catching-up`,
+ * session's initial catch-up state (`status.extensions.history`: `awaiting-admission`, `catching-up`,
  * `current` or `unknown`); a connected device that is still catching up says so, so a view with
  * zero records is never mistaken for an empty page. Local Save is never gated by it.
  */
 export function describeAdmissionStatus(status, admission = null) {
   const described = describeAccess(status, admission);
-  const history = typeof status?.history === 'string' ? status.history : null;
+  const history = typeof status?.extensions?.history === 'string' ? status.extensions.history : null;
   if (described.phase === 'connected' && !described.readOnly && history === 'catching-up') {
     return { ...described, history, syncing: true, title: 'Syncing existing records…', detail: 'This device is fetching the page’s existing records. You can add new ones now; they are saved on this device.' };
   }

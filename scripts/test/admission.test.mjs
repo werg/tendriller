@@ -817,6 +817,29 @@ test('default signal policy: only writers publish, readers and strangers cannot,
   } finally { await w.close(); }
 });
 
+test('invite expiry is on the log: the kernel rejects a non-administrator admission at or after expiresAtMs', async () => {
+  const w = await world();
+  try {
+    const admin = await w.participant({ principal: owner });
+    const invite = await admin.admission.call('admission.invite', { binding: { kind: 'public', max: 5 }, role: 'writer', expiresInMs: 60_000 });
+    const onLog = admin.session.admission.roster().admission.invites.find(i => i.inviteId === invite.inviteId);
+    assert.equal(onLog.expiresAtMs, invite.expiresAtMs, 'admission.invite sends the expiry to the log');
+    const helper = await w.participant({ principal: { account: { accountId: 'acct_helper', email: null } } });
+    await helper.admission.call('admission.redeem', invite.fragment);
+    await until(() => helper.admission.state.phase === 'admitted', 'writer helper admitted before expiry');
+    // An attestation the host would no longer issue: the kernel refuses it by the op's author time.
+    const extra = await createSigningIdentity(), extraWrap = await createWrapKeyPair();
+    const attestation = decodeRecord(authorityRecordBytes((await w.host.forge({
+      subject: 'device', accountId: 'acct_late', email: null, publicKey: extra.publicKey, wrapKey: extraWrap.publicKey, label: 'Late',
+      inviteId: invite.inviteId, expiresAtMs: invite.expiresAtMs + 3_600_000,
+    })).attestation));
+    const member = { publicKey: extra.publicKey, wrapKey: extraWrap.publicKey, subject: 'device', reader: true, writer: true, administrator: false, publisher: false };
+    const late = await helper.session.submit({ visibility: 'public', awaitMaterialized: true, authorTimestampMs: BigInt(invite.expiresAtMs),
+      updates: [{ topic: '$admission', input: { action: 'setMember', member, attestation } }] });
+    assert.equal(late.inspect().materialized.rejectionCode, 'invite_expired');
+  } finally { await w.close(); }
+});
+
 test('the kernel caps invite admissions and requires the attested subject', async () => {
   const w = await world();
   try {
@@ -924,31 +947,59 @@ test('snapshot trust is pinned for open and multisig authority modes too, and de
   assert.equal(attested.genesis.initialTopics.$admission.snapshotTrust, undefined, 'unset means the kernel default, verify');
 });
 
-test('a discarded snapshot surfaces one security notice naming the member that sealed it', async () => {
+test('a forged snapshot bundle a member sealed is rejected by a fresh device in verify mode, with one notice naming the sealer', async () => {
+  const { encodeSnapshotBundle, openSnapshotBundle, snapshotCoverage } = await import('@chronolog/peer-session/testing');
   const w = await world();
   try {
     const admin = await w.participant({ principal: owner });
-    const invite = await admin.admission.call('admission.invite', { binding: { kind: 'open' }, role: 'writer' });
+    const writerInvite = await admin.admission.call('admission.invite', { binding: { kind: 'open' }, role: 'writer' });
     const writer = await w.participant({ principal: { account: { accountId: 'acct_writer', email: null } } });
-    await writer.admission.call('admission.redeem', invite.fragment);
-    await until(() => writer.admission.state.phase === 'admitted', 'writer admitted');
-    await until(async () => { await admin.admission.refresh(); return admin.admission.state.members.length === 2; }, 'admin sees the writer');
+    await writer.admission.call('admission.redeem', writerInvite.fragment);
+    await until(() => writer.admission.state.phase === 'admitted' && writer.session.status.canAuthorData !== false, 'writer admitted');
+    const readerInvite = await admin.admission.call('admission.invite', { binding: { kind: 'open' }, role: 'reader' });
+    const fresh = await w.participant({ principal: { account: { accountId: 'acct_fresh', email: null } } });
+    await fresh.admission.call('admission.redeem', readerInvite.fragment);
+    await until(() => fresh.admission.state.phase === 'admitted' && fresh.session.status.keyState === 'ready', 'fresh device admitted with keys');
+    await relay(fresh, writer);
     const sealer = writer.device.identity.publicKey;
-    // The session reports a bundle its background replay disproved (Chronolog's `snapshot_rejected`).
-    const rejection = { kind: 'snapshot_rejected', sealer, reason: 'replay_mismatch', trusted: false,
-      frontier: { opCount: 4, maxTimestampMs: '1', stateRoot: '9'.repeat(64), historyDigest: '8'.repeat(64) } };
-    const real = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(admin.session), 'status').get;
-    Object.defineProperty(admin.session, 'status', { configurable: true, get() { return Object.freeze({ ...real.call(this), snapshotRejections: [rejection] }); } });
-    admin.session.setConnectedPeers(1);
-    admin.session.setConnectedPeers(0);
-    const notices = admin.admission.state.notices.filter(n => n.kind === 'snapshot-rejected');
+    const { logId } = writer.session;
+    const key = epoch => writer.session.epochKey(epoch) ?? undefined;
+    // What the bundle claims to cover: the writer's history at this point.
+    for (const text of ['one', 'two']) await (await writer.session.command('say', text)).materialized();
+    const covered = await openSnapshotBundle(await writer.session.exportMaterializedSnapshot(), logId, true, key);
+    const coveredFacts = await writer.session.exportFacts();
+    // The state it actually carries: the writer's state after messages nobody else ever receives.
+    for (const text of ['forged-1', 'forged-2']) await (await writer.session.command('say', text)).materialized();
+    const carried = await openSnapshotBundle(await writer.session.exportMaterializedSnapshot(), logId, true, key);
+    const forged = await encodeSnapshotBundle({
+      logId,
+      cache: { ...carried.cache, frontierOpIds: covered.header.ops.ids, frontierMaxTimestampMs: covered.cache.frontierMaxTimestampMs },
+      casNodes: carried.casNodes,
+      partitions: carried.header.partitions,
+      envelopes: snapshotCoverage(covered.header.envelopes.ids),
+      evidence: [],
+      sealer: writer.device.identity,
+      encryption: { epoch: carried.header.epoch, key: key(carried.header.epoch) },
+    });
+    assert.equal(fresh.session.genesis.initialTopics.$admission.snapshotTrust, undefined, 'verify, the default');
+    assert.equal(await fresh.session.importMaterializedSnapshot(forged), true, 'adopted provisionally');
+    assert.equal(fresh.session.snapshotTrusted, false, 'a writer bundle is never trusted without replay');
+    // The covered ops arrive; the background replay disproves the bundle.
+    await fresh.session.mergeFacts(coveredFacts);
+    await fresh.session.settleProvisionalSnapshot().catch(() => {});
+    await until(() => (fresh.session.status.snapshotRejections ?? []).length === 1, 'the replay disproves the bundle');
+    const [rejection] = fresh.session.status.snapshotRejections;
+    assert.equal(rejection.sealer, sealer);
+    assert.equal(rejection.reason, 'replay_mismatch');
+    await until(() => fresh.admission.state.notices.some(n => n.kind === 'snapshot-rejected'), 'the notice is shown');
+    const notices = fresh.admission.state.notices.filter(n => n.kind === 'snapshot-rejected');
     assert.equal(notices.length, 1, 'one notice per rejected bundle, however often the status repeats it');
     assert.equal(notices[0].publicKey, sealer);
-    assert.equal(notices[0].label, admin.admission.state.members.find(m => m.publicKey === sealer).label);
     assert.equal(notices[0].trusted, false);
     assert.match(notices[0].id, /^snapshot-/u, 'a stable id, so a dismissed notice stays dismissed after reload');
-    delete admin.session.status;
-    // Nothing was trusted without replay here, so an audit has nothing to check.
-    assert.deepEqual(await admin.admission.call('admission.auditSnapshot'), { result: 'none', trusted: false });
+    assert.deepEqual((await messages(fresh)).filter(text => text.startsWith('forged')), [], 'the forged state is gone');
+    assert.equal(await fresh.session.importMaterializedSnapshot(forged), false, 'never adopted again');
+    fresh.session.setConnectedPeers(1); fresh.session.setConnectedPeers(0);
+    assert.equal(fresh.admission.state.notices.filter(n => n.kind === 'snapshot-rejected').length, 1);
   } finally { await w.close(); }
 });

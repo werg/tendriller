@@ -143,13 +143,12 @@ async function openOwnerOnce(options) {
     wake: () => attachment.wake(),
     async suspend() { if (!detached) await session.suspend(); },
     /**
-     * Resume after `suspend()` (back/forward cache). The owner re-sends its status and one change
-     * notice (`owner.resumed`), so live views and status listeners re-derive by themselves.
+     * Resume after `suspend()` (back/forward cache). `resumeAttachment()` re-notifies status
+     * listeners and emits one `materialized` change, so live views re-derive by themselves.
      */
     async resume() {
       if (detached) throw new SessionError('ENDPOINT_STALE');
       await session.resumeAttachment();
-      await session.extensions?.call?.('owner.resumed', []).catch(() => {});
       return session;
     },
     async detach() {

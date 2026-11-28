@@ -2,6 +2,10 @@
 import { startRuntime } from "./kernel";
 import { mountUtility } from "./utility";
 import { rasterizeHomeScreenIcon } from "./icon-raster";
+import { installBootRetry } from "./boot-retry";
+
+// First, so a page module script that fails to load is retried even if the rest of boot throws.
+installBootRetry();
 
 if (!window.tendril) {
   const config = window.__TENDRIL__;

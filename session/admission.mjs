@@ -583,7 +583,7 @@ export function createAdmission(session, {
     const invites = (admission.invites ?? []).map(item => Object.freeze({
       ...item,
       redemptions: inviteRedemptions(item.inviteId).size,
-      expired: now() >= item.expiresAt,
+      expired: now() >= item.expiresAtMs,
     }));
     // Confirmed removal: phase `removed`, this key on the verified on-log removed list, and
     // two consecutive completed control syncs agreeing. Pages wipe local data only on this.
@@ -764,7 +764,8 @@ export function createAdmission(session, {
       const exhausted = Number.isSafeInteger(matchedInvite.maxUses) && (matchedInvite.uses ?? 0) >= matchedInvite.maxUses;
       const again = inviteRedemptions(matchedInvite.inviteId).has(payload.accountId) && session.isAdministrator(identity.publicKey);
       if (matchedInvite.revoked) reason = 'invite_revoked';
-      else if (now() >= matchedInvite.expiresAt) reason = 'invite_expired';
+      // The kernel also rejects a non-administrator admission authored at or after `expiresAtMs`.
+      else if (now() >= matchedInvite.expiresAtMs) reason = 'invite_expired';
       else if (exhausted && !again) reason = 'invite_exhausted';
       else if (matchedInvite.binding?.kind === 'email' && payload.email !== matchedInvite.binding.email) reason = 'invite_email_mismatch';
       else via = 'invited';
@@ -1172,7 +1173,7 @@ export function createAdmission(session, {
         // Email and open invites admit one member; a public invite admits up to `max` (kernel-enforced).
         const maxUses = kind === 'public' ? max : 1;
         const entry = {
-          inviteId, role, binding: normalized, expiresAt: now() + expiresInMs, secretDigest: await sha256Hex(secret),
+          inviteId, role, binding: normalized, expiresAtMs: now() + expiresInMs, secretDigest: await sha256Hex(secret),
           ...(maxUses === null ? {} : { maxUses }),
         };
         await setPolicy({ action: 'createInvite', invite: entry });
@@ -1180,7 +1181,7 @@ export function createAdmission(session, {
         // The shareable link is the host's dedicated invite route, never the owner page link.
         const inviteBase = await peers.application({ signal: lifetime.signal }).then(meta => meta?.inviteBase ?? null, () => null);
         return {
-          inviteId, role, binding: kind === 'email' ? { kind, email } : normalized, expiresAt: entry.expiresAt, fragment,
+          inviteId, role, binding: kind === 'email' ? { kind, email } : normalized, expiresAtMs: entry.expiresAtMs, fragment,
           ...(typeof inviteBase === 'string' ? { link: `${inviteBase}${inviteId}#${fragment}` } : {}),
         };
       });
@@ -1240,16 +1241,6 @@ export function createAdmission(session, {
         await session.submit({ visibility: 'public', awaitMaterialized: true, updates: [{ topic: '$admission', input: { action: 'setSnapshotTrust', mode: next } }] });
         return { snapshotTrust: snapshotTrustOf(session.topic?.('$admission')) };
       });
-    },
-    // Replay the ops a bundle trusted without replay covers (`administrators` mode) and compare.
-    // A forged bundle is discarded and reported like a failed verification (a notice here).
-    async 'admission.auditSnapshot'() {
-      if (typeof session.auditSnapshot !== 'function') throw failure('SNAPSHOT_AUDIT_UNAVAILABLE');
-      const trusted = session.snapshotTrusted === true;
-      const result = await session.auditSnapshot();
-      observeSnapshotRejections(session.status);
-      emit();
-      return { result, trusted };
     },
     async 'admission.blockAuthor'(publicKey, reason) {
       if (!HEX.test(publicKey ?? '')) throw failure('MEMBER_KEY_INVALID');
