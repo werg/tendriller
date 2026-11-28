@@ -1,8 +1,8 @@
 // Executes a chaos plan (generated from a seed, or replayed from a log) against
 // an opened world, checking safety after every action and liveness at heals.
 import { ACTIONS, applyEntry, paramsStillValid } from './actions.mjs';
-import { createModel, liveTabs, requiredNotes, parkedNotes, allNotes, revokedTabs } from './model.mjs';
-import { checkViewSafety, checkRevocation, checkMembership, compareSnapshots, snapshotDigest, createAppliedTracker, missingFrom, classifyMessages, INJECTED_FAULTS } from './invariants.mjs';
+import { createModel, liveTabs, requiredNotes, parkedNotes, allNotes, revokedTabs, pendingTabs } from './model.mjs';
+import { checkViewSafety, checkRevocation, checkMembership, compareSnapshots, snapshotDigest, createAppliedTracker, missingFrom, classifyMessages, INJECTED_FAULTS, checkFalseEmpty, checkHistoryWhilePending } from './invariants.mjs';
 export { INJECTED_FAULTS };
 import { EXECUTORS, isConnectedAndReady, isLocallyReady, hasConnectedPeers, createRuntime, completeApprovals, entryUrl, watchPage, openTabOn, poll, readAgentRows, readTabRows, readTabState, readExcludedFacts, sample, waitReady } from './driver.mjs';
 import { summarizeRequests } from '../../scripts/harness/front-worker.mjs';
@@ -63,13 +63,26 @@ export async function runChaos({ world, config, planner, replay, injectFault, lo
       if (!rows) continue;
       // There is no "selected history changed" notice; readTabState records an
       // excluded selected operation or a not-current live view instead (observed or absent).
-      const recovery = await readTabState(page).then(state => state.recovery, () => null);
+      const state = await readTabState(page).catch(() => null);
+      const recovery = state?.recovery ?? null;
       const key = `${profile.id}/${tab.id}`;
+      if (state && !(profile.revoked ?? []).includes(tab.slug)) {
+        count('no-false-empty');
+        found.push(...checkFalseEmpty({ id: key, slug: tab.slug, state, rows, heldSince: runtime.heldSince.get(tab.slug) ?? null, loadedAt: runtime.loadedAt.get(key) ?? null }));
+      }
       if (recovery && runtime.recoveries.findLast(item => item.tab === key)?.text !== recovery.slice(0, 400))
         runtime.recoveries.push({ tab: key, slug: tab.slug, step: entry.index, text: recovery.slice(0, 400) });
       count('unique-operation-ids'); count('single-application-per-intent'); count('known-authors'); count('page-isolation'); count('text-integrity');
       found.push(...checkViewSafety({ kind: 'tab', id: `${profile.id}/${tab.id}`, slug: tab.slug, rows }, context));
       found.push(...revocation({ id: `${profile.id}/${tab.id}`, slug: tab.slug, rows }, notes));
+    }
+    for (const { profile, tab } of pendingTabs(model)) {
+      const page = runtime.profiles.get(profile.id)?.tabs.get(tab.id);
+      if (!page || page.isClosed()) continue;
+      const state = await readTabState(page).catch(() => null);
+      if (!state) continue;
+      count('history-current');
+      found.push(...checkHistoryWhilePending({ id: `${profile.id}/${tab.id}`, slug: tab.slug, state }));
     }
     if (model.agent === 'running') for (const slug of model.config.pages) {
       const rows = await readAgentRows(world, slug).catch(error => { entry.notes = [...(entry.notes ?? []), `agent query ${slug}: ${error.message.slice(0, 200)}`]; return null; });
@@ -94,6 +107,8 @@ export async function runChaos({ world, config, planner, replay, injectFault, lo
   // Remember which browser notes the agent has applied (drives heal's tab reopening).
   function markApplied(slug) {
     for (const note of model.notes[slug]) if (note.operationId && tracker.has(slug, note.operationId)) note.applied = true;
+    // Notes are never deleted in chaos: once one is applied, the page holds a live record.
+    if (!runtime.heldSince.has(slug) && model.notes[slug].some(note => note.applied)) runtime.heldSince.set(slug, Date.now());
   }
 
   function authorship(slug, rows, expected) {
@@ -205,15 +220,21 @@ export async function runChaos({ world, config, planner, replay, injectFault, lo
     if (!converged.ok && Object.keys(last.notConnected ?? {}).length) {
       // Diagnosis, not a second chance: does a stuck tab recover when a person reloads it?
       // `recoversOnReload` separates "no automatic recovery" from "broken across reloads".
-      const afterReload = {};
+      const afterReload = {}, stuckTimeline = {};
       for (const { profile, tab } of liveTabs(model)) {
         const id = `${profile.id}/${tab.id}`, page = runtime.profiles.get(profile.id)?.tabs.get(tab.id);
         if (!last.notConnected[id] || !page || page.isClosed()) continue;
+        // The stuck tab's boot timeline (page + Worker) before the reload: which phase never finished.
+        stuckTimeline[id] = await page.evaluate(() => {
+          const perf = window.tendril?.perf?.();
+          if (!perf) return { perf: null, loaded: Boolean(window.tendril), url: location.href };
+          return { entries: perf.entries.slice(-60).map(e => ({ t: Math.round(e.t), name: e.name, ...(e.ms !== undefined ? { ms: Math.round(e.ms) } : {}), ...(e.detail?.error ? { error: e.detail.error } : {}) })) };
+        }).catch(error => ({ error: String(error?.message ?? error).slice(0, 200) }));
         await page.reload({ timeout: 60_000 }).catch(() => {});
         const recovered = await poll(() => readTabState(page), isLocallyReady, { timeoutMs: 60_000, intervalMs: 1_000 });
         afterReload[id] = recovered.ok ? 'recovered' : { peer: recovered.value?.peer ?? null, data: recovered.value?.data ?? null };
       }
-      found.push({ invariant: 'not-stuck-connecting', deadlineMs: deadline, tabs: clip(last.notConnected), recoversOnReload: clip(afterReload) });
+      found.push({ invariant: 'not-stuck-connecting', deadlineMs: deadline, tabs: clip(last.notConnected), recoversOnReload: clip(afterReload), stuckTimeline });
     }
     if (!converged.ok && Object.keys(last.staleUi ?? {}).length) found.push({ invariant: 'live-update', deadlineMs: deadline, tabs: clip(last.staleUi) });
     if (!converged.ok && !found.length) found.push({ invariant: 'converges', deadlineMs: deadline, observation: clip(last) });
@@ -295,6 +316,21 @@ export async function runChaos({ world, config, planner, replay, injectFault, lo
       }));
       const settled = await poll(observe, list => !compareSnapshots(list).outliers.length, { timeoutMs: 15_000, intervalMs: 500 });
       if (!settled.ok) found.push({ invariant: 'same-snapshot', slug, ...compareSnapshots(settled.value) });
+    }
+    // history-current, liveness half: the host is reachable and writes are quiet, so every
+    // admitted tab's first-sync history settles to `current`.
+    {
+      const tabs = liveTabs(model).filter(({ profile, tab }) => !(profile.revoked ?? []).includes(tab.slug));
+      const observe = async () => Promise.all(tabs.map(async ({ profile, tab }) => {
+        const page = runtime.profiles.get(profile.id)?.tabs.get(tab.id);
+        const state = page && !page.isClosed() ? await readTabState(page).catch(() => null) : null;
+        return { tab: `${profile.id}/${tab.id}`, history: state?.history ?? null, template: state?.emptyState !== null && state?.emptyState !== undefined };
+      }));
+      if (tabs.length) {
+        count('history-current');
+        const settled = await poll(observe, list => list.every(item => !item.template || item.history === 'current'), { timeoutMs: 30_000, intervalMs: 500 });
+        if (!settled.ok) found.push({ invariant: 'history-current', deadlineMs: 30_000, tabs: settled.value.filter(item => item.template && item.history !== 'current') });
+      }
     }
     // A removed device's still-open tab must not show what others saved after the removal.
     if (runtime.removals.length) {

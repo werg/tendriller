@@ -261,5 +261,7 @@ export function summarizeRequests(items) {
   const span = items.length > 1 ? items.at(-1).t - items[0].t : 0;
   return { total: items.length, spanMs: span, perMinute: span > 0 ? Math.round(items.length / (span / 60_000)) : null,
     injected: { failed, truncated }, workerErrors: errors,
-    top: Object.entries(routes).sort((a, b) => b[1].count - a[1].count).slice(0, 15).map(([route, value]) => ({ route, ...value })) };
+    top: Object.entries(routes).sort((a, b) => b[1].count - a[1].count).slice(0, 15).map(([route, value]) => ({ route, ...value })),
+    // Every injected fault (bounded), so a stuck tab can be traced to the request that failed.
+    faulted: items.filter(item => item.fault).slice(0, 300).map(item => ({ t: item.t, route: item.route, fault: item.fault, ...(item.peer ? { peer: item.peer } : {}) })) };
 }

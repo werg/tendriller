@@ -8,7 +8,7 @@ import { generateNoteText, expectedRetainedText, NOTE_MAX_LENGTH, TEXT_KINDS, to
 import { ACTIONS, applyEntry, chooseAction, eligibleActions, paramsStillValid, registryFor, PRESETS, undeliveredWithoutTab } from './actions.mjs';
 import { createModel, liveTabs, requiredNotes, parkedNotes, revokedTabs, pendingTabs } from './model.mjs';
 import { createPlanner, runIdForSeed } from './planner.mjs';
-import { checkViewSafety, checkRevocation, checkMembership, compareSnapshots, snapshotDigest, createAppliedTracker, missingFrom, classifyMessages, INVARIANTS, INJECTED_FAULTS } from './invariants.mjs';
+import { checkViewSafety, checkRevocation, checkMembership, compareSnapshots, snapshotDigest, createAppliedTracker, missingFrom, classifyMessages, INVARIANTS, INJECTED_FAULTS, checkFalseEmpty, checkHistoryWhilePending, HISTORY_BY_EMPTY_STATE } from './invariants.mjs';
 import { summarizeSamples, samplesAsScenarios } from './report.mjs';
 import { frontWorkerSource, summarizeRequests, NO_SHAPING } from '../../scripts/harness/front-worker.mjs';
 import { ddmin } from './shrink.mjs';
@@ -406,4 +406,19 @@ test('latency samples summarize and become bench-comparable scenarios; request s
     assert.equal(typeof module.default.fetch, 'function');
   }
   assert.deepEqual(Object.keys(NO_SHAPING).sort(), ['failRate', 'jitterMs', 'latencyMs', 'routes', 'seed', 'truncateRate']);
+});
+
+test('no-false-empty and history-current checks', () => {
+  const shown = { emptyShown: true, history: 'current' };
+  // The page held a note well before this tab navigated: showing "No notes yet" is a violation.
+  assert.equal(checkFalseEmpty({ id: 'b1/t1', slug: 'notes', state: shown, rows: [], heldSince: 1_000, loadedAt: 20_000 })[0].invariant, 'no-false-empty');
+  // Within the delivery margin, with rows, hidden, or before any note existed: no violation.
+  assert.deepEqual(checkFalseEmpty({ id: 'b1/t1', slug: 'notes', state: shown, rows: [], heldSince: 15_000, loadedAt: 20_000 }), []);
+  assert.deepEqual(checkFalseEmpty({ id: 'b1/t1', slug: 'notes', state: shown, rows: [{}], heldSince: 1_000, loadedAt: 20_000 }), []);
+  assert.deepEqual(checkFalseEmpty({ id: 'b1/t1', slug: 'notes', state: { emptyShown: false, history: 'catching-up' }, rows: [], heldSince: 1_000, loadedAt: 20_000 }), []);
+  assert.deepEqual(checkFalseEmpty({ id: 'b1/t1', slug: 'notes', state: shown, rows: [], heldSince: null, loadedAt: 20_000 }), []);
+  assert.equal(checkHistoryWhilePending({ id: 'b2/t1', slug: 'notes', state: { history: 'current' } })[0].invariant, 'history-current');
+  assert.deepEqual(checkHistoryWhilePending({ id: 'b2/t1', slug: 'notes', state: { history: 'awaiting-admission' } }), []);
+  assert.equal(HISTORY_BY_EMPTY_STATE.joining, 'awaiting-admission');
+  for (const name of ['no-false-empty', 'history-current']) assert.ok(INVARIANTS[name]);
 });
