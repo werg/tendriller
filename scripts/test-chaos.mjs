@@ -11,12 +11,12 @@ import { createPlanner, runIdForSeed } from '../test/chaos/planner.mjs';
 import { runChaos, INJECTED_FAULTS } from '../test/chaos/runner.mjs';
 import { buildReport, harnessIdentity, replayEntries } from '../test/chaos/report.mjs';
 import { ddmin } from '../test/chaos/shrink.mjs';
-import { applicableEntries } from '../test/chaos/actions.mjs';
+import { applicableEntries, PRESETS, registryFor } from '../test/chaos/actions.mjs';
 import { createModel } from '../test/chaos/model.mjs';
 import { installLocalDispatcher, makeWorkDirectory, openWorld, prepareGolden } from '../test/chaos/environment.mjs';
 import { readTabState } from '../test/chaos/driver.mjs';
 
-const root = resolve(import.meta.dirname, '..');
+const repository = resolve(import.meta.dirname, '..');
 const { values } = parseArgs({ options: {
   seed: { type: 'string' }, steps: { type: 'string' }, duration: { type: 'string' },
   browsers: { type: 'string', default: '3' }, pages: { type: 'string', default: '2' },
@@ -30,12 +30,16 @@ const { values } = parseArgs({ options: {
   fixture: { type: 'string' }, port: { type: 'string', default: '8791' }, keep: { type: 'boolean' },
   headed: { type: 'boolean' }, 'no-trace': { type: 'boolean' },
   'inject-fault': { type: 'string' }, help: { type: 'boolean' },
+  preset: { type: 'string', default: 'chaos' }, 'no-accounts': { type: 'boolean' }, 'no-shaping': { type: 'boolean' }, 'no-skew': { type: 'boolean' },
+  'artifact-root': { type: 'string' }, 'rate-limit': { type: 'string' },
 } });
 
 const USAGE = `Usage: npm run test:chaos -- [--profile events|sql] [--seed N] [--steps N | --duration 10m] [--browsers N] [--pages N]
   [--first-app-archive dist/tendriller-first-app-VERSION.tgz] [--report FILE] [--transport direct|relay]
   [--replay REPORT.json] [--shrink [--shrink-budget N] [--shrink-attempts N]] [--network] [--heal-every N] [--heal-deadline 120s]
   [--no-host-restart] [--keep-going] [--fixture DIR] [--port 8791] [--keep] [--headed] [--no-trace]
+  [--preset ${Object.keys(PRESETS).join('|')}] [--no-accounts] [--no-shaping] [--no-skew] [--rate-limit N]
+  [--artifact-root DIR]   (dist/ and package.json of a clean build, e.g. from npm run artifacts:snapshot)
   [--inject-fault ${Object.keys(INJECTED_FAULTS).join('|')}]   (test-only, demonstrates shrinking)`;
 if (values.help) { console.log(USAGE); process.exit(0); }
 
@@ -53,6 +57,9 @@ const positive = (name, text) => {
 if (!['direct', 'relay'].includes(values.transport)) throw Error('Choose --transport direct or relay.');
 if (!['events', 'sql'].includes(values.profile)) throw Error('Choose --profile events or sql.');
 if (values['inject-fault'] && !INJECTED_FAULTS[values['inject-fault']]) throw Error(`Unknown --inject-fault. ${USAGE}`);
+if (!PRESETS[values.preset]) throw Error(`Unknown --preset. ${USAGE}`);
+// Release artifacts (dist/, package.json) may come from a clean snapshot build of this working tree.
+const root = values['artifact-root'] ? resolve(values['artifact-root']) : repository;
 
 const replayed = values.replay ? JSON.parse(await readFile(resolve(values.replay), 'utf8')) : null;
 const profile = replayed?.config?.profile ?? values.profile;
@@ -67,9 +74,11 @@ const config = replayed ? { ...replayed.config, failFast: !values['keep-going'] 
   healEvery: positive('heal-every', values['heal-every']), healDeadlineMs: parseDuration(values['heal-deadline']),
   transport: values.transport, network: Boolean(values.network), hostRestart: !values['no-host-restart'],
   failFast: !values['keep-going'], injectFault: values['inject-fault'] ?? null,
+  preset: values.preset, accounts: !values['no-accounts'], shaping: !values['no-shaping'], skew: !values['no-skew'],
+  rateLimit: values['rate-limit'] ? positive('rate-limit', values['rate-limit']) : null,
 };
 if (replayed && values['inject-fault']) config.injectFault = values['inject-fault'];
-const reportPath = resolve(values.report ?? join(root, '.results/chaos', `chaos-${profile === 'sql' ? 'sql-' : ''}${seed}${replayed ? '-replay' : ''}.json`));
+const reportPath = resolve(values.report ?? join(repository, '.results/chaos', `chaos-${profile === 'sql' ? 'sql-' : ''}${seed}${replayed ? '-replay' : ''}.json`));
 const evidenceDirectory = reportPath.replace(/\.json$/, '');
 const port = positive('port', values.port);
 console.log(`chaos seed: ${seed} (profile: ${profile})${replayed ? ` (replaying ${replayed.actions.length} entries from ${values.replay})` : ''}`);
@@ -80,7 +89,9 @@ const limits = ['Synthetic local owner session on an isolated packed host; no OA
   profile === 'sql'
     ? 'SQLite-CAS + chronolog/sql inventory pages from the SQL first-app kit.'
     : 'Events-backed notes pages from the first-app kit; run --profile sql to exercise SQLite-CAS inventory.',
-  'Actions are sequential (one at a time); concurrency comes from the product (agent program, workers, timers), not overlapping harness actions.'];
+  'Actions are sequential except browser.burst (several tabs and the agent save at once); other concurrency comes from the product.',
+  'Traffic shaping happens at the host front Worker (HTTP latency, 503s, truncated bodies, WebSocket drops), not at the packet level; peer-to-peer RTC traffic is not shaped.',
+  'Clock skew applies to the agent program only (browser page workers keep the true clock).'];
 const dispatcher = installLocalDispatcher();
 let faults = null;
 if (config.network) {
@@ -105,19 +116,19 @@ if (existsSync(join(goldenDirectory, 'golden.json'))) {
 } else {
   golden = await prepareGolden({ root, firstAppArchive, directory: goldenDirectory, port, pages: config.pages, profile });
 }
-const harness = harnessIdentity(root);
+const harness = harnessIdentity(repository);
 
 /** One complete run from a fresh copy of the golden fixture. */
 async function runOnce({ label, replay, injectFault, saveEvidence }) {
   const started = Date.now();
   const world = await openWorld({ golden, goldenDirectory, directory: join(work, label), transport: config.transport,
-    trace: !values['no-trace'], headless: !values.headed });
+    trace: !values['no-trace'], headless: !values.headed, rateLimit: config.rateLimit ?? null });
   world.faults = faults;
   let outcome, browserVersion = null;
   const evidence = {};
   try {
     await world.startAgent();
-    const planner = replay ? undefined : createPlanner({ seed, runId: runIdForSeed(seed), healEvery: config.healEvery });
+    const planner = replay ? undefined : createPlanner({ seed, runId: runIdForSeed(seed), healEvery: config.healEvery, registry: registryFor(config.preset ?? 'chaos') });
     outcome = await runChaos({ world, config, planner, replay, injectFault });
     // Host relay counters since the last host (re)start: relay mode must show relay bytes.
     evidence.transport = await fetch(`${world.host.service}/__first_app_transport`, { cache: 'no-store' })
@@ -171,6 +182,9 @@ try {
   if (replayed) report.replayOf = { path: resolve(values.replay), seed: replayed.seed, status: replayed.status, actions: replayed.actions.length };
   await mkdir(dirname(reportPath), { recursive: true });
   await writeFile(reportPath, JSON.stringify(report, null, 2) + '\n');
+  for (const [name, item] of Object.entries(report.metrics)) console.log(`chaos metric ${name}: n=${item.count} p50=${item.p50}ms p95=${item.p95}ms max=${item.max}ms`);
+  for (const item of report.budgets) if (!item.withinBudget) console.log(`chaos budget exceeded (soft): ${item.metric} p95 ${item.p95}ms > ${item.p95Budget}ms`);
+  console.log(`chaos host: ${report.host.requests} requests, injected ${JSON.stringify(report.host.injected)}`);
   console.log(`chaos ${report.status}: ${report.summary.actions} entries, ${report.summary.violations} violations, ${report.summary.actionErrors} action errors; report ${reportPath}`);
 
   // Replaying a failed report whose failure is timing-dependent may pass once; shrink its recorded failure anyway.
@@ -199,7 +213,7 @@ try {
     }, { budget: positive('shrink-budget', values['shrink-budget']),
       // Entries a candidate cannot apply would be skipped anyway; equivalent candidates share a trial.
       normalize: subset => applicableEntries(subset, { pages: Object.keys(golden.pages), browsers: config.browsers,
-        network: config.network, hostRestart: config.hostRestart }, createModel),
+        network: config.network, hostRestart: config.hostRestart, accounts: config.accounts, shaping: config.shaping, skew: config.skew }, createModel),
       onTrial: ({ trial, size, failed }) => console.log(`chaos shrink trial ${trial}: ${size} entries -> ${failed ? 'reproduces' : 'passes'}`) });
     report.shrink = { signature, original: candidates.length, minimal: shrunk.minimal, trials: shrunk.trials, exhausted: shrunk.exhausted, history: shrunk.history };
     const minimalPath = reportPath.replace(/\.json$/, '-minimal.json');

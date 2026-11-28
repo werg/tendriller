@@ -9,6 +9,7 @@ export const INVARIANTS = Object.freeze({
   'known-authors': 'Every row is authored by the agent device or an enrolled browser device.',
   'author-matches-submitter': 'The agent query attributes each note to the device that submitted it.',
   'agent-restarts': 'The agent program restarts and reopens every page after any stop (SIGTERM or SIGKILL).',
+  'agent-stays-up': 'The agent program never exits unless the harness stops it (faults, restarts and peers coming and going included).',
   'page-isolation': 'A note submitted to one page never appears in another page.',
   'text-integrity': 'A note row carries exactly the text that was saved (unicode round trip).',
   'applied-never-disappears': 'An operation once seen in the agent query stays in later agent queries.',
@@ -19,7 +20,62 @@ export const INVARIANTS = Object.freeze({
   'persists-across-reload': 'At a heal phase every saved note is still shown after reloading each tab.',
   'live-update': 'At a heal phase every tab without a typed draft runs the latest confirmed UI publication.',
   'injected-fault': 'Test-only: a deliberately injected failure used to demonstrate shrinking.',
+  'revoked-writes-refused': 'A save by a removed device, made after its removal (beyond clock skew and a delivery margin), appears in no member view.',
+  'revoked-cannot-read': 'A removed device never shows notes other participants saved after its removal (beyond clock skew and a delivery margin).',
+  'stranger-never-admitted': 'A signed-in account nobody approved never becomes a member and never authors a row.',
+  'removed-stays-removed': 'A removed device does not reappear in the member list.',
+  'admission-completes': 'At a heal phase every approved guest device has been admitted.',
+  'invite-admits': 'A device presenting a valid on-log invite for its account is admitted by an online member without anyone approving it (checked without traffic shaping).',
+  'same-snapshot': 'At a heal phase every member tab of a page renders the same materialized snapshot digest.',
 });
+
+/** The 12-hex snapshot digest a tab renders (`local snapshot <digest>`), or null. */
+export const snapshotDigest = text => /local snapshot ([0-9a-f]{12})/.exec(text ?? '')?.[1] ?? null;
+
+/**
+ * Removal checks over one view. `notes` maps token -> model note ({ slug, profile, origin, status, at }),
+ * `removals` is [{ profile, slug, device, at, marginMs }]. `viewer` is the profile id of a
+ * revoked tab being checked, or null for member views (agent query and member tabs).
+ */
+export function checkRevocation(view, { notes, removals, viewer = null }) {
+  const out = [];
+  const removalOf = (profile, slug) => removals.find(item => item.profile === profile && item.slug === slug);
+  for (const row of view.rows) {
+    const note = notes.get(tokenOf(row.text ?? ''));
+    if (!note || note.slug !== view.slug) continue;
+    if (viewer === null) {
+      if (note.status !== 'revoked') continue;
+      const removal = removalOf(note.profile, view.slug);
+      if (removal && Number.isFinite(note.at) && note.at > removal.at + removal.marginMs)
+        out.push({ invariant: 'revoked-writes-refused', view: view.id, slug: view.slug, token: tokenOf(row.text), device: removal.device,
+          savedAfterRemovalMs: note.at - removal.at });
+    } else {
+      const removal = removalOf(viewer, view.slug);
+      if (!removal || note.profile === viewer || !Number.isFinite(note.at)) continue;
+      if (note.at > removal.at + removal.marginMs)
+        out.push({ invariant: 'revoked-cannot-read', view: view.id, slug: view.slug, token: tokenOf(row.text), device: removal.device,
+          savedAfterRemovalMs: note.at - removal.at, origin: note.origin });
+    }
+  }
+  return out;
+}
+
+/** Membership checks over one page's `page devices` state. */
+export function checkMembership(slug, state, { strangerDevices, removals }) {
+  const out = [];
+  const members = new Set((state?.members ?? []).map(item => item.publicKey));
+  for (const key of strangerDevices) if (members.has(key)) out.push({ invariant: 'stranger-never-admitted', slug, device: key });
+  for (const removal of removals) if (removal.slug === slug && members.has(removal.device)) out.push({ invariant: 'removed-stays-removed', slug, device: removal.device, removedAtStep: removal.step });
+  return out;
+}
+
+/** Tabs of one page whose rendered snapshot digest differs from the majority: { digests, outliers }. */
+export function compareSnapshots(observations) {
+  const counts = new Map();
+  for (const { digest } of observations) if (digest) counts.set(digest, (counts.get(digest) ?? 0) + 1);
+  const majority = [...counts].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
+  return { digests: Object.fromEntries(counts), majority, outliers: observations.filter(item => item.digest !== majority) };
+}
 
 const authorMatches = (author, known, prefixOnly) => prefixOnly
   ? [...known].some(device => device.startsWith(author))

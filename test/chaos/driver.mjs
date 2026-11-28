@@ -4,7 +4,7 @@
 // directly (for example a draft lost across reload).
 import { join } from 'node:path';
 import { expectedRetainedText } from './text.mjs';
-import { launchProfile, markUiVersion, uiMarker, OWNER_PROFILE } from './environment.mjs';
+import { ACCOUNTS, launchProfile, markUiVersion, uiMarker, OWNER_PROFILE } from './environment.mjs';
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 // Notes template (authored-time CRDT kit): #connection-status reports
@@ -31,8 +31,16 @@ export async function poll(read, done, { timeoutMs, intervalMs = 250 }) {
 
 /** Runtime handles beside the model: contexts, pages, device keys and collected messages. */
 export function createRuntime() {
-  return { profiles: new Map(), knownDevices: new Set(), deviceOf: new Map(), messages: [], recoveries: [], admissions: [], step: 0, traces: [] };
+  return { profiles: new Map(), knownDevices: new Set(), deviceOf: new Map(), messages: [], recoveries: [], admissions: [], step: 0, traces: [],
+    // Multi-account: device keys of waiting guests (`profile/slug` -> key), stranger keys,
+    // approvals still to complete, and removals ({ profile, slug, device, at, marginMs }).
+    pendingOf: new Map(), strangerDevices: new Set(), unapproved: new Map(), removals: [], entryUrl: new Map(),
+    // Per-action latency samples (ms) and periodic resource samples for the report's metrics.
+    samples: {}, resources: [] };
 }
+
+/** Record a latency sample under `name` (metrics, comparable with bench:compare). */
+export function sample(runtime, name, ms) { if (Number.isFinite(ms)) (runtime.samples[name] ??= []).push(Math.round(ms)); }
 
 const pageUrl = (world, slug) => world.golden.pages[slug].page_url;
 
@@ -103,7 +111,7 @@ async function admitFromOnlineMember(world, runtime, page, slug) {
 
 /** Navigate a page to a slug; a browser not yet admitted there is admitted automatically by an online member. */
 async function openSlug(world, runtime, page, profileId, slug, { enrollMs = 90_000, readyMs = 60_000 } = {}) {
-  await page.goto(pageUrl(world, slug), { timeout: 60_000 });
+  await page.goto(entryUrl(world, runtime, profileId, slug), { timeout: 60_000 });
   const known = runtime.deviceOf.has(`${profileId}/${slug}`);
   if (!known) {
     const key = await poll(() => page.locator('#public-key').inputValue({ timeout: 2_000 }), value => /^[a-f0-9]{64}$/.test(value ?? ''), { timeoutMs: 30_000 });
@@ -139,9 +147,126 @@ async function newTab(runtime, profileId, tabId) {
 }
 
 /** Open a new tab of an open profile on a page (used by heal to deliver parked work). */
+export { entryUrl };
 export async function openTabOn(world, runtime, profileId, tabId, slug) {
   const page = await newTab(runtime, profileId, tabId);
   return openSlug(world, runtime, page, profileId, slug);
+}
+
+/** Where a profile enters a page: its guest link for another account, else the owner's page link. */
+const entryUrl = (world, runtime, profileId, slug) => runtime.entryUrl.get(`${profileId}/${slug}`) ?? pageUrl(world, slug);
+
+/**
+ * Open a page on which this profile's device is not (or no longer) a member: record the
+ * device key it shows and do not wait for admission. Returns the key ('' if none).
+ */
+async function openPending(world, runtime, page, profileId, slug, url = entryUrl(world, runtime, profileId, slug)) {
+  await page.goto(url, { timeout: 60_000 });
+  const key = await poll(() => page.locator('#public-key').inputValue({ timeout: 2_000 }), value => /^[a-f0-9]{64}$/.test(value ?? ''), { timeoutMs: 30_000 });
+  if (!key.ok) return '';
+  const id = `${profileId}/${slug}`;
+  if (!runtime.pendingOf.get(id) && !runtime.deviceOf.get(id)) runtime.pendingOf.set(id, key.value);
+  return key.value;
+}
+
+/** A stranger opens a link: the host must refuse it before any application code runs. */
+async function openRefused(world, runtime, page, url) {
+  const response = await page.goto(url, { timeout: 60_000 }).catch(error => ({ status: () => null, error }));
+  await sleep(2_000);
+  const loaded = await page.evaluate(() => Boolean(window.tendril?.application)).catch(() => false);
+  const text = (await page.locator('body').innerText({ timeout: 5_000 }).catch(() => '')).replace(/\s+/g, ' ').slice(0, 200);
+  const key = await page.locator('#public-key').inputValue({ timeout: 1_000 }).catch(() => '');
+  if (/^[a-f0-9]{64}$/.test(key)) runtime.strangerDevices.add(key);
+  return { loaded, status: response?.status?.() ?? null, text };
+}
+
+/** Run `fn(page)` in the planned administrator tab, or (heal, or when it is gone) in the harness owner profile on that page. */
+async function withAdminTab(world, runtime, admin, slug, fn) {
+  const page = admin ? runtime.profiles.get(admin.profile)?.tabs.get(admin.tab) : null;
+  if (page && !page.isClosed()) return fn(page);
+  const owner = await launchProfile(world, OWNER_PROFILE, { trace: false });
+  try {
+    const member = owner.pages()[0] ?? await owner.newPage();
+    watchPage(runtime, member, `${OWNER_PROFILE}/${slug}`);
+    await member.goto(pageUrl(world, slug), { timeout: 60_000 });
+    await waitReady(member, 90_000);
+    return await fn(member);
+  } finally { await owner.close().catch(() => {}); }
+}
+
+/** Create an on-log email invite with the devices view's form; returns the invite link it shows. */
+async function createInvite(page, email) {
+  const form = page.locator('#devices .admission-invite');
+  await form.waitFor({ state: 'attached', timeout: 60_000 });
+  await form.locator('select').first().selectOption('email');
+  await form.locator('input[type="email"]').fill(email);
+  await form.locator('select[aria-label="Invite role"]').selectOption('writer');
+  await form.locator('button[type="submit"]').evaluate(button => button.click());
+  const field = page.locator('#devices input[aria-label="Invite link"]');
+  await field.waitFor({ state: 'attached', timeout: 60_000 });
+  return field.inputValue();
+}
+
+function admitted(runtime, profileId, slug, key, via, ms) {
+  const id = `${profileId}/${slug}`;
+  runtime.knownDevices.add(key);
+  runtime.deviceOf.set(id, key);
+  runtime.pendingOf.delete(id);
+  runtime.unapproved.delete(id);
+  sample(runtime, `admission.${via}ToReady`, ms);
+  runtime.admissions.push({ slug, recipient: key, via, step: runtime.step, ms });
+}
+
+/**
+ * An owner tab lets the waiting device in: its "Approve this device" button, or (`qr`) a new
+ * tab opening the waiting device's `#admit=<key>` code and confirming the check prompt. Then
+ * the guest's open tabs on that page must become able to author.
+ */
+async function approveGuest(world, runtime, params) {
+  const id = `${params.profile}/${params.slug}`, key = runtime.pendingOf.get(id) ?? runtime.deviceOf.get(id);
+  if (!key) return { approved: false, reason: 'device key unknown (the guest tab never showed it)' };
+  const started = Date.now();
+  await withAdminTab(world, runtime, params.admin, params.slug, async page => {
+    if (params.method === 'qr') {
+      const scanner = await page.context().newPage();
+      try {
+        scanner.on('dialog', dialog => void dialog.accept());
+        const link = new URL(pageUrl(world, params.slug)); link.hash = `admit=${key}`;
+        await scanner.goto(link.href, { timeout: 60_000 });
+        await poll(() => scanner.locator('#devices .admission-banner').textContent({ timeout: 2_000 }), text => /is in|already/i.test(text ?? '') || /did not arrive|not in yet|Could not/i.test(text ?? ''), { timeoutMs: 90_000 });
+      } finally { await scanner.close().catch(() => {}); }
+      return;
+    }
+    const approve = page.locator(`.admission-pending li[data-key="${key}"] button[data-action="approve"]`);
+    const member = page.locator(`.admission-members li[data-key="${key}"]`);
+    const shown = await poll(async () => (await approve.count()) > 0 || (await member.count()) > 0, Boolean, { timeoutMs: 60_000, intervalMs: 500 });
+    if (!shown.ok) throw Error('The waiting device never appeared in the owner tab\'s pending list');
+    if (await approve.count()) await approve.evaluate(button => button.click());
+    await member.waitFor({ state: 'attached', timeout: 60_000 });
+  });
+  const approvedMs = Date.now() - started;
+  sample(runtime, `admission.approve${params.method === 'qr' ? 'Qr' : ''}`, approvedMs);
+  const handle = runtime.profiles.get(params.profile);
+  const origin = new URL(pageUrl(world, params.slug)).origin;
+  let ready = null;
+  for (const page of handle?.tabs.values() ?? []) {
+    if (page.isClosed() || !page.url().startsWith(origin)) continue;
+    // An offline guest tab becomes ready later; heal's liveness check covers it.
+    ready = await waitReady(page, 90_000).then(() => true, () => false);
+    if (ready) break;
+  }
+  if (ready !== false) admitted(runtime, params.profile, params.slug, key, 'approve', Date.now() - started);
+  return { approved: ready !== false, method: params.method, ms: approvedMs, readyMs: ready ? Date.now() - started : null };
+}
+
+/** Complete approvals and invites that did not finish (heal, with the harness owner profile). Returns [{ id, ok, error? }]. */
+export async function completeApprovals(world, runtime) {
+  const out = [];
+  for (const [id, params] of [...runtime.unapproved]) {
+    const result = await approveGuest(world, runtime, { ...params, admin: null, method: 'button' }).catch(error => ({ approved: false, reason: error.message.slice(0, 300) }));
+    out.push({ id, ok: result.approved, ...(result.approved ? {} : { error: result.reason ?? 'the guest tab did not become ready' }) });
+  }
+  return out;
 }
 
 async function stopTrace(world, runtime, profileId, reason) {
@@ -162,66 +287,173 @@ export const EXECUTORS = {
 
   async 'browser.addNote'(world, runtime, params) {
     const page = tabPage(runtime, params.profile, params.tab);
-    if (isSqlWorld(world)) {
-      const addBtn = page.locator('#bin-form button[value="add"]');
-      const enabled = await poll(() => addBtn.isEnabled({ timeout: 2_000 }), value => value === true, { timeoutMs: 20_000 });
-      if (!enabled.ok) return { skipped: 'submit-disabled', submission: await page.locator('#submission-status').textContent().catch(() => null) };
-      const before = await page.locator('#op-id').inputValue();
-      const binId = params.token;
-      const units = String((params.n % 99) + 1);
-      await page.locator('#bin-id').fill(binId);
-      await page.locator('#bin-units').fill(units);
-      await addBtn.click();
-      const storedOperation = id => page.evaluate(async id => {
-        const operation = await window.tendril.application.backend.operations.get(id);
-        return operation ? (await operation.inspect()).stored === true : false;
-      }, id).catch(() => false);
-      const settled = await poll(async () => ({
-        id: await page.locator('#op-id').inputValue(),
-        status: await page.locator('#result').textContent(),
-      }), value => value.id && value.id !== before && /^[0-9a-f-]{36}$/.test(value.id) && (value.status ?? '').includes(value.id)
-        && (/Stored locally: (true|false)/.test(value.status ?? '') || /Inspect or retry/.test(value.status ?? '')), { timeoutMs: 30_000 });
-      const { id, status } = settled.value;
-      const operationId = id && id !== before ? id : null;
-      const shown = Boolean(operationId) && (status ?? '').includes('Stored locally: true');
-      const saved = shown || (Boolean(operationId) && await storedOperation(operationId));
-      return { operationId, saved, savedShown: shown, retained: binId, retainedLength: binId.length, typedLength: binId.length, status: status?.slice(0, 300), settled: settled.ok };
+    const startedAt = Date.now();
+    const result = await addNoteIn(world, page, params);
+    if (result.operationId) sample(runtime, result.saved ? 'save.stored' : 'save.uncertain', Date.now() - startedAt);
+    // A device whose enrollment the harness did not see complete (for example under faults) still signs its saves.
+    if (result.operationId && !runtime.deviceOf.has(`${params.profile}/${params.slug}`)) await recordDevice(runtime, page, params.profile, params.slug);
+    return { ...result, at: startedAt };
+  },
+
+  // Another person opens a page: a friend through an email-bound host guest link (then waits
+  // for approval) or through an on-log invite link alone; a stranger opens the owner's link or
+  // a guest link bound to the friend's email, and must be turned away.
+  async 'guest.join'(world, runtime, params, model) {
+    const id = `${params.profile}/${params.slug}`;
+    let url = pageUrl(world, params.slug), invite = null;
+    // An invited friend opens only the invite link (`<service>/invite/<page>/<invite>#invite=<secret>`):
+    // the host opens the page to that account when the invite is redeemed. Otherwise a friend
+    // needs an email-bound host guest link and then waits for approval.
+    if (params.via !== 'invite' && (params.account === 'friend' || params.target === 'friend-link')) {
+      const link = await world.tendril(['--page', params.slug, 'link', 'create', JSON.stringify({ role: 'guest', email: ACCOUNTS.friend.email, label: `chaos ${params.profile}` })]);
+      url = link.url;
     }
-    const enabled = await poll(() => page.locator('#submit').isEnabled({ timeout: 2_000 }), value => value === true, { timeoutMs: 20_000 });
+    if (params.via === 'invite') invite = await withAdminTab(world, runtime, params.admin, params.slug, page => createInvite(page, ACCOUNTS.friend.email));
+    else if (params.account === 'friend') runtime.entryUrl.set(id, url);
+    const context = await launchProfile(world, params.profile, { account: params.account });
+    runtime.profiles.set(params.profile, { context, tabs: new Map() });
+    const page = await newTab(runtime, params.profile, params.tab);
+    if (params.account === 'stranger') {
+      const refused = await openRefused(world, runtime, page, url);
+      return { target: params.target, ...refused, violations: refused.loaded ? [{ invariant: 'stranger-never-admitted', profile: params.profile, slug: params.slug, target: params.target, detail: 'The application loaded for an account nobody let in' }] : [] };
+    }
+    if (invite) runtime.unapproved.set(id, { profile: params.profile, slug: params.slug, admin: params.admin, method: 'invite' });
+    const key = await openPending(world, runtime, page, params.profile, params.slug, invite ?? url);
+    if (!invite) return { device: key, via: 'approve' };
+    // The invitee's device is admitted automatically by an online member once it presents the invite.
+    const started = Date.now();
+    const ready = await waitReady(page, 90_000).then(() => true, error => error.message.slice(0, 300));
+    if (ready === true) {
+      admitted(runtime, params.profile, params.slug, key, 'invite', Date.now() - started);
+      // Later visits (reopen, navigate) enter through the page link the invite opened.
+      const entered = new URL(page.url()); entered.hash = ''; runtime.entryUrl.set(id, entered.href);
+    }
+    // Under active traffic shaping a slow admission is expected; otherwise an invited device must get in on its own.
+    const violations = ready === true || model?.shaping ? [] : [{ invariant: 'invite-admits', profile: params.profile, slug: params.slug, device: key, detail: String(ready).slice(0, 400) }];
+    return { device: key, via: 'invite', ready, ms: Date.now() - started, violations };
+  },
+
+  async 'guest.approve'(world, runtime, params) {
+    runtime.unapproved.set(`${params.profile}/${params.slug}`, params);
+    return approveGuest(world, runtime, params);
+  },
+
+  async 'guest.remove'(world, runtime, params, model) {
+    const key = runtime.deviceOf.get(`${params.profile}/${params.slug}`);
+    if (!key) return { removed: false, reason: 'device key unknown' };
+    const started = Date.now();
+    runtime.unapproved.delete(`${params.profile}/${params.slug}`);
+    await withAdminTab(world, runtime, params.admin, params.slug, async page => {
+      const remove = page.locator(`.admission-members li[data-key="${key}"] button[data-action="remove"]`);
+      await remove.waitFor({ state: 'attached', timeout: 60_000 });
+      page.once('dialog', dialog => void dialog.accept());
+      await remove.evaluate(button => button.click());
+      // The member list drops the device once the removal is applied locally.
+      await page.locator(`.admission-members li[data-key="${key}"]`).waitFor({ state: 'detached', timeout: 60_000 });
+    });
+    // Operations of other devices count as "after the removal" only beyond the agent's
+    // clock skew plus a delivery margin (canonical order is by author timestamp).
+    runtime.removals.push({ profile: params.profile, slug: params.slug, device: key, at: Date.now(), marginMs: 10_000 + Math.abs(model?.agentSkewMs ?? 0), step: runtime.step });
+    sample(runtime, 'admission.remove', Date.now() - started);
+    return { removed: true, ms: Date.now() - started };
+  },
+
+  async 'revoked.write'(world, runtime, params) {
+    const page = tabPage(runtime, params.profile, params.tab);
+    return { ...await addNoteIn(world, page, params), at: Date.now() };
+  },
+
+  async 'browser.burst'(world, runtime, params, model) {
+    const started = Date.now();
+    const [items, native] = await Promise.all([
+      Promise.all(params.items.map(item => EXECUTORS['browser.addNote'](world, runtime, item).catch(error => ({ error: String(error.message).slice(0, 300) })))),
+      params.native ? EXECUTORS['agent.command'](world, runtime, params.native) : null,
+    ]);
+    sample(runtime, 'burst', Date.now() - started);
+    return { items: items.map(({ violations: _v, ...rest }) => rest), native, violations: items.flatMap(item => item.violations ?? []) };
+  },
+
+  async 'net.shape'(world, runtime, params) {
+    const { kind: _kind, ...config } = params;
+    const active = await world.control.shape(config);
+    return { active: { latencyMs: active.latencyMs, jitterMs: active.jitterMs, failRate: active.failRate, truncateRate: active.truncateRate, routes: active.routes } };
+  },
+  async 'net.clear'(world) { const active = await world.control.clear(); return { faults: active.faults }; },
+  async 'net.dropSockets'(world) { return world.control.dropSockets(); },
+
+  async 'agent.skew'(world, runtime, params) {
+    const started = Date.now();
+    world.agentSkewMs = params.skewMs;
+    const exit = await world.killAgent('SIGTERM');
+    try { await world.startAgent(); }
+    catch (error) { return { exit, ms: Date.now() - started, violations: [{ invariant: 'agent-restarts', skewMs: params.skewMs, error: error.message.slice(0, 2_000) }] }; }
+    return { exit, ms: Date.now() - started };
+  },
+};
+
+/** Type and save one note in a tab (the notes or SQL inventory template). */
+async function addNoteIn(world, page, params) {
+  if (isSqlWorld(world)) {
+    const addBtn = page.locator('#bin-form button[value="add"]');
+    const enabled = await poll(() => addBtn.isEnabled({ timeout: 2_000 }), value => value === true, { timeoutMs: params.waitMs ?? 20_000 });
     if (!enabled.ok) return { skipped: 'submit-disabled', submission: await page.locator('#submission-status').textContent().catch(() => null) };
-    const before = await page.locator('#operation-id').inputValue();
-    // The candidate editor keeps editing the same note id after a save; adding a
-    // note is "New note" then Save (as the kit's own qualification does).
-    await page.locator('#new').click();
-    await page.locator('#note').fill(params.text);
-    const typed = await page.locator('#note').inputValue();
-    const retained = expectedRetainedText(typed);
-    await page.locator('#submit').click();
-    // The page writes the new ID into #operation-id before dispatch; whether an
-    // operation was actually created is the local journal's answer.
+    const before = await page.locator('#op-id').inputValue();
+    const binId = params.token;
+    const units = String((params.n % 99) + 1);
+    await page.locator('#bin-id').fill(binId);
+    await page.locator('#bin-units').fill(units);
+    await addBtn.click();
     const storedOperation = id => page.evaluate(async id => {
       const operation = await window.tendril.application.backend.operations.get(id);
       return operation ? (await operation.inspect()).stored === true : false;
     }, id).catch(() => false);
-    if (retained === null) {
-      await sleep(2_000);
-      const after = await page.locator('#operation-id').inputValue();
-      const created = after !== before && Boolean(after) && await storedOperation(after);
-      return { refused: !created, typedLength: typed.length, operationId: null, status: (await page.locator('#operation-status').textContent().catch(() => null))?.slice(0, 300),
-        violations: created ? [{ invariant: 'text-integrity', detail: 'An over-length or empty note created an operation', operationId: after }] : [] };
-    }
-    const settled = await poll(async () => ({ id: await page.locator('#operation-id').inputValue(),
-      status: await page.locator('#operation-status').textContent(), submission: await page.locator('#submission-status').textContent() }),
-    // Only facts naming this attempt's operation ID count; a failed dispatch names it in its retry advice.
-    value => value.id && value.id !== before && /^[0-9a-f-]{36}$/.test(value.id) && (value.status ?? '').includes(value.id)
-      && (/Stored locally: (yes|no)/.test(value.status ?? '') || /Inspect or retry the retained operation/.test(value.status ?? '')), { timeoutMs: 30_000 });
+    const settled = await poll(async () => ({
+      id: await page.locator('#op-id').inputValue(),
+      status: await page.locator('#result').textContent(),
+    }), value => value.id && value.id !== before && /^[0-9a-f-]{36}$/.test(value.id) && (value.status ?? '').includes(value.id)
+      && (/Stored locally: (true|false)/.test(value.status ?? '') || /Inspect or retry/.test(value.status ?? '')), { timeoutMs: 30_000 });
     const { id, status } = settled.value;
     const operationId = id && id !== before ? id : null;
-    const shown = Boolean(operationId) && (status ?? '').startsWith(`Operation: ${operationId}\n`) && /\nStored locally: yes/.test(status ?? '');
+    const shown = Boolean(operationId) && (status ?? '').includes('Stored locally: true');
     const saved = shown || (Boolean(operationId) && await storedOperation(operationId));
-    return { operationId, saved, savedShown: shown, retained, retainedLength: retained.length, typedLength: typed.length, status: status?.slice(0, 300), settled: settled.ok };
-  },
+    return { operationId, saved, savedShown: shown, retained: binId, retainedLength: binId.length, typedLength: binId.length, status: status?.slice(0, 300), settled: settled.ok };
+  }
+  const enabled = await poll(() => page.locator('#submit').isEnabled({ timeout: 2_000 }), value => value === true, { timeoutMs: params.waitMs ?? 20_000 });
+  if (!enabled.ok) return { skipped: 'submit-disabled', submission: await page.locator('#submission-status').textContent().catch(() => null) };
+  const before = await page.locator('#operation-id').inputValue();
+  // The candidate editor keeps editing the same note id after a save; adding a
+  // note is "New note" then Save (as the kit's own qualification does).
+  await page.locator('#new').click();
+  await page.locator('#note').fill(params.text);
+  const typed = await page.locator('#note').inputValue();
+  const retained = expectedRetainedText(typed);
+  await page.locator('#submit').click();
+  // The page writes the new ID into #operation-id before dispatch; whether an
+  // operation was actually created is the local journal's answer.
+  const storedOperation = id => page.evaluate(async id => {
+    const operation = await window.tendril.application.backend.operations.get(id);
+    return operation ? (await operation.inspect()).stored === true : false;
+  }, id).catch(() => false);
+  if (retained === null) {
+    await sleep(2_000);
+    const after = await page.locator('#operation-id').inputValue();
+    const created = after !== before && Boolean(after) && await storedOperation(after);
+    return { refused: !created, typedLength: typed.length, operationId: null, status: (await page.locator('#operation-status').textContent().catch(() => null))?.slice(0, 300),
+      violations: created ? [{ invariant: 'text-integrity', detail: 'An over-length or empty note created an operation', operationId: after }] : [] };
+  }
+  const settled = await poll(async () => ({ id: await page.locator('#operation-id').inputValue(),
+    status: await page.locator('#operation-status').textContent(), submission: await page.locator('#submission-status').textContent() }),
+  // Only facts naming this attempt's operation ID count; a failed dispatch names it in its retry advice.
+  value => value.id && value.id !== before && /^[0-9a-f-]{36}$/.test(value.id) && (value.status ?? '').includes(value.id)
+    && (/Stored locally: (yes|no)/.test(value.status ?? '') || /Inspect or retry the retained operation/.test(value.status ?? '')), { timeoutMs: 30_000 });
+  const { id, status } = settled.value;
+  const operationId = id && id !== before ? id : null;
+  const shown = Boolean(operationId) && (status ?? '').startsWith(`Operation: ${operationId}\n`) && /\nStored locally: yes/.test(status ?? '');
+  const saved = shown || (Boolean(operationId) && await storedOperation(operationId));
+  return { operationId, saved, savedShown: shown, retained, retainedLength: retained.length, typedLength: typed.length, status: status?.slice(0, 300), settled: settled.ok };
+}
 
+Object.assign(EXECUTORS, {
   async 'browser.draftReload'(world, runtime, params) {
     const page = tabPage(runtime, params.profile, params.tab);
     const field = isSqlWorld(world) ? '#bin-id' : '#note';
@@ -283,13 +515,17 @@ export const EXECUTORS = {
   },
 
   async 'browser.reopenProfile'(world, runtime, params, model) {
-    const context = await launchProfile(world, params.profile);
-    runtime.profiles.set(params.profile, { context, tabs: new Map() });
     const profile = model.profiles.find(item => item.id === params.profile);
+    const context = await launchProfile(world, params.profile, { account: profile.account ?? 'owner' });
+    runtime.profiles.set(params.profile, { context, tabs: new Map() });
     const violations = [];
     for (const tab of profile.tabs) {
       const page = await newTab(runtime, params.profile, tab.id);
-      if (tab.slug) {
+      if (tab.slug && profile.account === 'stranger') {
+        const refused = await openRefused(world, runtime, page, pageUrl(world, tab.slug));
+        if (refused.loaded) violations.push({ invariant: 'stranger-never-admitted', profile: params.profile, slug: tab.slug, detail: 'The application loaded on reopen' });
+      } else if (tab.slug && !profile.enrolled.includes(tab.slug)) await openPending(world, runtime, page, params.profile, tab.slug);
+      else if (tab.slug) {
         const opened = await openSlug(world, runtime, page, params.profile, tab.slug);
         if (opened.violation) violations.push(opened.violation);
       }
@@ -304,20 +540,15 @@ export const EXECUTORS = {
   },
 
   async 'agent.command'(world, runtime, params) {
+    const at = Date.now();
     try {
-      if (isSqlWorld(world)) {
-        const reply = await world.tendril(['--page', params.slug, 'command', 'addBin', JSON.stringify({ id: params.token, units: (params.n % 99) + 1 }),
-          '--operation', params.operation, '--wait', 'materialized'], { timeoutMs: 60_000 });
-        return { outcome: reply.materialized?.outcome ?? null, stored: reply.stored ?? null, operationId: reply.operationId ?? null, proposalId: reply.proposalId ?? null, retained: params.token };
-      }
-      // Candidate notes domain: putNote with a fresh stable note id (the old addNote created a new note).
-      const reply = await world.tendril(['--page', params.slug, 'command', 'putNote', JSON.stringify({ noteId: params.operation, text: params.text }),
-        '--operation', params.operation, '--wait', 'materialized'], { timeoutMs: 60_000 });
-      return { outcome: reply.materialized?.outcome ?? null, stored: reply.stored ?? null, operationId: reply.operationId ?? null, proposalId: reply.proposalId ?? null };
-    } catch (error) { return { uncertain: true, error: String(error.stderr || error.message).slice(-800) }; }
+      const reply = await nativeCommand(world, params);
+      sample(runtime, 'native.command', Date.now() - at);
+      return { ...reply, at };
+    } catch (error) { return { uncertain: true, at, error: String(error.stderr || error.message).slice(-800) }; }
   },
-
   async 'agent.kill'(world) { return { exit: await world.killAgent('SIGKILL') }; },
+
   async 'agent.stop'(world) {
     const exit = await world.killAgent('SIGTERM');
     return { exit, cleanExit: exit?.code === 0 && exit?.signal === null };
@@ -337,7 +568,9 @@ export const EXECUTORS = {
     await markUiVersion(built, params.version);
     try {
       const reply = await world.tendril(['--page', params.slug, 'publish', built, '--operation', `chaos-${params.slug}-publication-${params.version}`], { timeoutMs: 120_000 });
-      return { published: Boolean(reply.publication?.id), id: reply.publication?.id ?? null, marker: uiMarker(params.version) };
+      // The reply names the publication operation (`opId`; older replies: receipt.publicationId, publication.id).
+      const id = reply.opId ?? reply.receipt?.publicationId ?? reply.publicationId ?? reply.publication?.publicationId ?? reply.publication?.id ?? null;
+      return { published: Boolean(id), id, marker: uiMarker(params.version), ...(id ? {} : { reply: JSON.stringify(reply).slice(0, 600) }) };
     } catch (error) { return { published: false, error: String(error.stderr || error.message).slice(-800) }; }
   },
 
@@ -359,7 +592,7 @@ export const EXECUTORS = {
   },
 
   async 'wait'(world, runtime, params) { await sleep(params.ms); return {}; },
-};
+});
 
 /**
  * Read the notes a tab shows: [{ text, operationId, author }]. The candidate list
@@ -460,4 +693,17 @@ export async function readAgentRows(world, slug) {
   }
   const reply = await world.tendril(['--page', slug, 'query', 'notes', 'null'], { timeoutMs: 30_000 });
   return reply.value.map(note => ({ text: note.text, author: note.author, operationId: note.operationId }));
+}
+
+/** One native application command through a separate attach CLI process. */
+async function nativeCommand(world, params) {
+  if (isSqlWorld(world)) {
+    const reply = await world.tendril(['--page', params.slug, 'command', 'addBin', JSON.stringify({ id: params.token, units: (params.n % 99) + 1 }),
+      '--operation', params.operation, '--wait', 'materialized'], { timeoutMs: 60_000 });
+    return { outcome: reply.materialized?.outcome ?? null, stored: reply.stored ?? null, operationId: reply.operationId ?? null, opId: reply.opId ?? null, retained: params.token };
+  }
+  // Candidate notes domain: putNote with a fresh stable note id (the old addNote created a new note).
+  const reply = await world.tendril(['--page', params.slug, 'command', 'putNote', JSON.stringify({ noteId: params.operation, text: params.text }),
+    '--operation', params.operation, '--wait', 'materialized'], { timeoutMs: 60_000 });
+  return { outcome: reply.materialized?.outcome ?? null, stored: reply.stored ?? null, operationId: reply.operationId ?? null, opId: reply.opId ?? null };
 }

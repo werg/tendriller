@@ -1,10 +1,11 @@
 // Executes a chaos plan (generated from a seed, or replayed from a log) against
 // an opened world, checking safety after every action and liveness at heals.
 import { ACTIONS, applyEntry, paramsStillValid } from './actions.mjs';
-import { createModel, liveTabs, requiredNotes, parkedNotes, allNotes } from './model.mjs';
-import { checkViewSafety, createAppliedTracker, missingFrom, classifyMessages, INJECTED_FAULTS } from './invariants.mjs';
+import { createModel, liveTabs, requiredNotes, parkedNotes, allNotes, revokedTabs } from './model.mjs';
+import { checkViewSafety, checkRevocation, checkMembership, compareSnapshots, snapshotDigest, createAppliedTracker, missingFrom, classifyMessages, INJECTED_FAULTS } from './invariants.mjs';
 export { INJECTED_FAULTS };
-import { EXECUTORS, isConnectedAndReady, createRuntime, watchPage, openTabOn, poll, readAgentRows, readTabRows, readTabState, readExcludedFacts, waitReady } from './driver.mjs';
+import { EXECUTORS, isConnectedAndReady, createRuntime, completeApprovals, entryUrl, watchPage, openTabOn, poll, readAgentRows, readTabRows, readTabState, readExcludedFacts, sample, waitReady } from './driver.mjs';
+import { summarizeRequests } from '../../scripts/harness/front-worker.mjs';
 import { uiMarker } from './environment.mjs';
 import { tokenOf } from './text.mjs';
 
@@ -20,7 +21,7 @@ const clip = (value, limit = 4_000) => { const text = JSON.stringify(value); ret
  */
 export async function runChaos({ world, config, planner, replay, injectFault, log = console.log }) {
   const model = createModel({ pages: Object.keys(world.golden.pages), browsers: config.browsers,
-    network: config.network, hostRestart: config.hostRestart });
+    network: config.network, hostRestart: config.hostRestart, accounts: Boolean(config.accounts), shaping: Boolean(config.shaping), skew: Boolean(config.skew) });
   const runtime = createRuntime();
   for (const page of Object.values(world.golden.pages)) {
     runtime.knownDevices.add(page.nativeDeviceId);
@@ -47,8 +48,12 @@ export async function runChaos({ world, config, planner, replay, injectFault, lo
     return map;
   };
 
+  const notesByToken = () => new Map(allNotes(model).map(note => [note.token, note]));
+  const revocation = (view, notes) => runtime.removals.length ? (count('revoked-writes-refused'), checkRevocation(view, { notes, removals: runtime.removals })) : [];
+
   async function sweep(entry) {
     const expected = expectedMap();
+    const notes = notesByToken();
     const context = { expected, knownDevices: runtime.knownDevices };
     const found = [];
     for (const { profile, tab } of liveTabs(model)) {
@@ -64,6 +69,7 @@ export async function runChaos({ world, config, planner, replay, injectFault, lo
         runtime.recoveries.push({ tab: key, slug: tab.slug, step: entry.index, text: recovery.slice(0, 400) });
       count('unique-operation-ids'); count('single-application-per-intent'); count('known-authors'); count('page-isolation'); count('text-integrity');
       found.push(...checkViewSafety({ kind: 'tab', id: `${profile.id}/${tab.id}`, slug: tab.slug, rows }, context));
+      found.push(...revocation({ id: `${profile.id}/${tab.id}`, slug: tab.slug, rows }, notes));
     }
     if (model.agent === 'running') for (const slug of model.config.pages) {
       const rows = await readAgentRows(world, slug).catch(error => { entry.notes = [...(entry.notes ?? []), `agent query ${slug}: ${error.message.slice(0, 200)}`]; return null; });
@@ -73,7 +79,10 @@ export async function runChaos({ world, config, planner, replay, injectFault, lo
       found.push(...tracker.observe(slug, rows, entry.index));
       markApplied(slug);
       found.push(...authorship(slug, rows, expected));
+      found.push(...revocation({ id: `agent/${slug}`, slug, rows }, notes));
     }
+    count('agent-stays-up');
+    for (const exit of world.unexpectedExits.splice(0)) found.push({ invariant: 'agent-stays-up', ...exit });
     const errors = runtime.messages.filter(message => message.type === 'pageerror' && !message.reported);
     for (const message of errors) message.reported = true;
     const classified = classifyMessages(errors, config.allowlist);
@@ -102,7 +111,10 @@ export async function runChaos({ world, config, planner, replay, injectFault, lo
     const result = { restored: [] };
     // Bring every actor back: faults off, agent running, profiles open and online.
     if (model.network && world.faults) { await EXECUTORS['net.restore'](world, runtime, {}, model); result.restored.push('network'); }
+    if (model.shaping) { await world.control.clear(); result.restored.push('shaping'); }
     if (model.agent === 'paused') { world.signalAgent('SIGCONT'); result.restored.push('agent-resumed'); }
+    // A crashed agent program (reported by the sweep) is started again like a stopped one.
+    if (model.agent === 'running' && world.agentAlive === false) model.agent = 'stopped';
     if (model.agent === 'stopped') {
       count('agent-restarts');
       const started = await EXECUTORS['agent.start'](world, runtime, {});
@@ -112,6 +124,13 @@ export async function runChaos({ world, config, planner, replay, injectFault, lo
     for (const profile of model.profiles) {
       if (!profile.open) { await EXECUTORS['browser.reopenProfile'](world, runtime, { profile: profile.id }, model); result.restored.push(`open:${profile.id}`); }
       else if (!profile.online) { await runtime.profiles.get(profile.id).context.setOffline(false); result.restored.push(`online:${profile.id}`); }
+    }
+    // Approvals that did not complete earlier (guest offline, faults) are completed now.
+    if (runtime.unapproved.size) {
+      result.approvals = await completeApprovals(world, runtime);
+      count('admission-completes');
+      const failed = result.approvals.filter(item => !item.ok);
+      if (failed.length) fail([{ invariant: 'admission-completes', approvals: failed }], entry);
     }
     // Older logs carry no reopen list: plan it now and record it, so replays are exact.
     if (!Array.isArray(entry.params.reopen)) entry.params = { ...entry.params, ...ACTIONS.heal.plan(model) };
@@ -130,7 +149,7 @@ export async function runChaos({ world, config, planner, replay, injectFault, lo
       const state = page && !page.isClosed() ? await readTabState(page).catch(() => null) : null;
       if (state?.data !== null && state?.data !== undefined && state.url.startsWith(new URL(world.golden.pages[tab.slug].page_url).origin)) continue;
       if (!page || page.isClosed()) { page = await handle.context.newPage(); watchPage(runtime, page, `${profile.id}/${tab.id}`); handle.tabs.set(tab.id, page); }
-      await page.goto(world.golden.pages[tab.slug].page_url, { timeout: 60_000 }).catch(() => {});
+      await page.goto(entryUrl(world, runtime, profile.id, tab.slug), { timeout: 60_000 }).catch(() => {});
       result.restored.push(`repaired:${profile.id}/${tab.id}`);
     }
     const t0 = Date.now(), deadline = config.healDeadlineMs;
@@ -142,8 +161,9 @@ export async function runChaos({ world, config, planner, replay, injectFault, lo
     const check = async () => {
       const state = { agentMissing: {}, tabMissing: {}, notConnected: {}, staleUi: {} };
       for (const slug of pages) {
-        const rows = await readAgentRows(world, slug).catch(error => ({ error: error.message }));
-        state.agentMissing[slug] = rows.error ? [`query failed: ${rows.error.slice(0, 200)}`] : missingFrom({ rows }, required[slug]);
+        // The attach CLI reports its failure as JSON on stderr; keep that, not the command line.
+        const rows = await readAgentRows(world, slug).catch(error => ({ error: String(error.stderr || error.message) }));
+        state.agentMissing[slug] = rows.error ? [`query failed: ${rows.error.slice(0, 600)}`] : missingFrom({ rows }, required[slug]);
       }
       for (const { profile, tab } of liveTabs(model)) {
         const page = runtime.profiles.get(profile.id)?.tabs.get(tab.id);
@@ -176,7 +196,19 @@ export async function runChaos({ world, config, planner, replay, injectFault, lo
     last ??= {};
     if (!converged.ok && (Object.values(last.agentMissing ?? {}).some(list => list.length) || Object.keys(last.tabMissing ?? {}).length)) found.push({ invariant: 'converges', deadlineMs: deadline,
       agentMissing: clip(last.agentMissing), tabMissing: clip(last.tabMissing), required: Object.fromEntries(pages.map(slug => [slug, required[slug].length])) });
-    if (!converged.ok && Object.keys(last.notConnected ?? {}).length) found.push({ invariant: 'not-stuck-connecting', deadlineMs: deadline, tabs: clip(last.notConnected) });
+    if (!converged.ok && Object.keys(last.notConnected ?? {}).length) {
+      // Diagnosis, not a second chance: does a stuck tab recover when a person reloads it?
+      // `recoversOnReload` separates "no automatic recovery" from "broken across reloads".
+      const afterReload = {};
+      for (const { profile, tab } of liveTabs(model)) {
+        const id = `${profile.id}/${tab.id}`, page = runtime.profiles.get(profile.id)?.tabs.get(tab.id);
+        if (!last.notConnected[id] || !page || page.isClosed()) continue;
+        await page.reload({ timeout: 60_000 }).catch(() => {});
+        const recovered = await poll(() => readTabState(page), isConnectedAndReady, { timeoutMs: 60_000, intervalMs: 1_000 });
+        afterReload[id] = recovered.ok ? 'recovered' : { peer: recovered.value?.peer ?? null, data: recovered.value?.data ?? null };
+      }
+      found.push({ invariant: 'not-stuck-connecting', deadlineMs: deadline, tabs: clip(last.notConnected), recoversOnReload: clip(afterReload) });
+    }
     if (!converged.ok && Object.keys(last.staleUi ?? {}).length) found.push({ invariant: 'live-update', deadlineMs: deadline, tabs: clip(last.staleUi) });
     if (!converged.ok && !found.length) found.push({ invariant: 'converges', deadlineMs: deadline, observation: clip(last) });
     fail(found, entry);
@@ -206,6 +238,7 @@ export async function runChaos({ world, config, planner, replay, injectFault, lo
         if (page && !page.isClosed()) await waitReady(page, 30_000).catch(() => {});
       }
     }
+    if (converged.ok) fail(await membershipAndViews(), entry);
     if (injectFault) {
       count('injected-fault');
       const hit = INJECTED_FAULTS[injectFault](entries);
@@ -214,10 +247,59 @@ export async function runChaos({ world, config, planner, replay, injectFault, lo
     const uncertain = allNotes(model).filter(note => note.status === 'uncertain');
     const timing = { step: entry.index, ok: converged.ok, ms: convergedAt, msAgent: agentAt, msTabs: tabsAt, msConnected: connectedAt, msUi: uiAt,
       msReloadPersist: persistedAt, required: Object.fromEntries(pages.map(slug => [slug, required[slug].length])),
-      uncertainNotes: uncertain.length, parkedNotes: parked, tabs: liveTabs(model).length };
+      uncertainNotes: uncertain.length, parkedNotes: parked, tabs: liveTabs(model).length,
+      requests: await requestSlice(), agentRssKiB: await world.agentRssKiB?.().catch(() => null) ?? null };
+    sample(runtime, 'heal.converge', convergedAt);
+    if (timing.agentRssKiB) runtime.resources.push({ step: entry.index, at: Date.now() - started, agentRssKiB: timing.agentRssKiB, tabs: timing.tabs, profiles: model.profiles.filter(item => item.open).length });
     convergence.push(timing);
     log(`chaos heal at #${entry.index}: ${converged.ok ? `converged in ${convergedAt}ms` : 'NOT converged'} agent=${agentAt}ms tabs=${tabsAt}ms connected=${connectedAt}ms ui=${uiAt}ms reload=${persistedAt}ms`);
     return { ...result, timing };
+  }
+
+  // Host requests since the previous heal (shared front Worker log).
+  let requestSeq = 0;
+  async function requestSlice() {
+    if (!world.control) return null;
+    const log = await world.control.log(requestSeq).catch(() => null);
+    if (!log) return null;
+    requestSeq = log.seq;
+    return summarizeRequests(log.items);
+  }
+
+  /** Heal-time checks that need a converged world: membership decisions, equal snapshots, removed devices' views. */
+  async function membershipAndViews() {
+    const found = [];
+    if (model.config.accounts) for (const slug of model.config.pages) {
+      const state = await world.tendril(['page', 'devices', slug], { timeoutMs: 30_000 }).catch(() => null);
+      if (!state) continue;
+      count('stranger-never-admitted'); count('removed-stays-removed');
+      found.push(...checkMembership(slug, state, { strangerDevices: runtime.strangerDevices, removals: runtime.removals }));
+    }
+    // Every member tab of a page renders one snapshot (allow a short settle for in-flight renders).
+    for (const slug of model.config.pages) {
+      const tabs = liveTabs(model).filter(({ tab }) => tab.slug === slug);
+      if (tabs.length < 2) continue;
+      count('same-snapshot');
+      const observe = async () => Promise.all(tabs.map(async ({ profile, tab }) => {
+        const page = runtime.profiles.get(profile.id)?.tabs.get(tab.id);
+        const state = page && !page.isClosed() ? await readTabState(page).catch(() => null) : null;
+        return { tab: `${profile.id}/${tab.id}`, digest: snapshotDigest(state?.data) };
+      }));
+      const settled = await poll(observe, list => !compareSnapshots(list).outliers.length, { timeoutMs: 15_000, intervalMs: 500 });
+      if (!settled.ok) found.push({ invariant: 'same-snapshot', slug, ...compareSnapshots(settled.value) });
+    }
+    // A removed device's still-open tab must not show what others saved after the removal.
+    if (runtime.removals.length) {
+      const notes = notesByToken();
+      for (const { profile, tab } of revokedTabs(model)) {
+        const page = runtime.profiles.get(profile.id)?.tabs.get(tab.id);
+        if (!page || page.isClosed()) continue;
+        const rows = await readTabRows(page).catch(() => []);
+        count('revoked-cannot-read');
+        found.push(...checkRevocation({ id: `${profile.id}/${tab.id}`, slug: tab.slug, rows }, { notes, removals: runtime.removals, viewer: profile.id }));
+      }
+    }
+    return found;
   }
 
   async function execute(entry) {
@@ -232,6 +314,7 @@ export async function runChaos({ world, config, planner, replay, injectFault, lo
         if (!ACTIONS[entry.name].pre(model) || !paramsStillValid(model, entry)) { entry.status = 'skipped'; return; }
         if (entry.name === 'browser.draftReload') count('draft-survives-reload');
         if (entry.name === 'agent.start') count('agent-restarts');
+        if (entry.name === 'guest.join' && entry.params.via === 'invite') count('invite-admits');
         const result = await EXECUTORS[entry.name](world, runtime, entry.params, model);
         const { violations: observed = [], ...rest } = result ?? {};
         entry.result = rest; entry.status = rest.skipped ? 'skipped-at-runtime' : 'ok';
@@ -247,6 +330,7 @@ export async function runChaos({ world, config, planner, replay, injectFault, lo
       await sweep(entry).catch(() => {});
     } finally {
       entry.durationMs = Date.now() - startedAt;
+      if (entry.status === 'ok') sample(runtime, `action.${entry.name}`, entry.durationMs);
       entries.push(entry);
     }
   }
@@ -280,6 +364,7 @@ export async function runChaos({ world, config, planner, replay, injectFault, lo
   }
   const messages = classifyMessages(runtime.messages, config.allowlist);
   return { entries, violations, convergence, snapshots, model, runtime, invariantChecks,
+    samples: runtime.samples, resources: runtime.resources, removals: runtime.removals,
     recoveries: runtime.recoveries, admissions: runtime.admissions,
     messages: { pageErrors: messages.failures, consoleErrors: messages.other.slice(0, 200), consoleErrorCount: messages.other.length,
       allowlisted: Object.entries(Object.groupBy(messages.allowlisted, item => item.rule)).map(([rule, items]) => ({ rule, count: items.length })) },

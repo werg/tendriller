@@ -1,0 +1,243 @@
+// Shared front Worker for the isolated packed host (bench, chaos and stress).
+// It wraps the first-app WebSocket forwarding Worker and:
+//  - records every request (route, status, time to headers, Server-Timing, injected fault);
+//  - shapes traffic on demand: latency plus jitter, failed requests (503), response bodies
+//    cut off mid-transfer, optionally only on routes that match a pattern;
+//  - tracks forwarded WebSockets so a harness can drop them all at once.
+// Faults draw from a seeded PRNG that is re-seeded on every configuration change. A run
+// is still timing-dependent (which request draws which number), so faults are
+// reproducible in kind and rate, not request by request.
+//
+// Control endpoints (front Worker only; never forwarded to the engine):
+//   GET  /__bench/requests?since=SEQ   request log after SEQ
+//   GET|POST /__bench/config           read or merge the shaping configuration
+//   POST /__bench/sockets/drop         close every tracked WebSocket (code 1012)
+//   GET  /__bench/sockets/closes?since=MS  recent closes of tracked WebSockets (side, code, reason, lifetime)
+import { createFirstAppWebsocketProxyWorker } from '../first-app-websocket-host.mjs';
+
+/** Shaping configuration with nothing injected. */
+export const NO_SHAPING = Object.freeze({ latencyMs: 0, jitterMs: 0, failRate: 0, truncateRate: 0, routes: null, seed: 1 });
+
+/** Route classes for `routes` (a regular expression source over the request path). */
+export const ROUTE_CLASSES = Object.freeze({
+  all: null,
+  sync: '/sync/(control|mailbox)$',
+  discovery: '/peers/discovery$',
+  enrollment: '/peers/enrollment$',
+  bootstrap: '/_tendril/application',
+  api: '/(_tendril|peers|api)/',
+});
+
+/**
+ * Front Worker source. `trackSockets` wraps every forwarded WebSocket (needed for
+ * `/__bench/sockets/drop`); without it only latency shaping wraps sockets.
+ */
+export function frontWorkerSource({ trackSockets = false } = {}) {
+  const inner = createFirstAppWebsocketProxyWorker();
+  if (!inner.includes('export default {')) throw Error('Unexpected first-app proxy shape');
+  return inner.replace('export default {', 'const innerWorker = {') + `
+const benchLog = []; let benchSeq = 0; const BENCH_MAX = 100000;
+const TRACK_SOCKETS = ${JSON.stringify(Boolean(trackSockets))};
+const benchConfig = ${JSON.stringify(NO_SHAPING)};
+const sockets = new Set();
+// Recent WebSocket closes (which side, code, reason, lifetime) for diagnosing reconnect churn.
+const socketCloses = []; const CLOSES_MAX = 2000;
+const faultCounts = { failed: 0, truncated: 0, delayed: 0, socketsDropped: 0 };
+let rngState = 1;
+function reseed(seed) { rngState = (Number(seed) >>> 0) || 1; }
+function random() {
+  // mulberry32
+  rngState = (rngState + 0x6D2B79F5) >>> 0;
+  let t = rngState;
+  t = Math.imul(t ^ (t >>> 15), t | 1);
+  t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+}
+let routePattern = null;
+function applyConfig(next) {
+  Object.assign(benchConfig, next);
+  reseed(benchConfig.seed);
+  routePattern = typeof benchConfig.routes === 'string' && benchConfig.routes ? new RegExp(benchConfig.routes) : null;
+}
+const sleep = ms => ms > 0 ? new Promise(resolve => setTimeout(resolve, ms)) : null;
+// Normalize identifiers so requests aggregate per endpoint.
+function benchRoute(url) {
+  const page = /^[a-z2-7]{8,}\\.pages\\.localhost$/.test(url.hostname);
+  const path = url.pathname
+    .replace(/\\/[a-f0-9]{64}(?=\\/|$)/g, '/:hash')
+    .replace(/\\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?=\\/|$)/g, '/:uuid')
+    .replace(/\\/[a-z2-7]{12,40}(?=\\/|$)/g, '/:id')
+    .replace(/\\/\\d+(?=\\/|$)/g, '/:n');
+  return (page ? 'page ' : 'service ') + path;
+}
+function delay() {
+  const base = benchConfig.latencyMs || 0, jitter = benchConfig.jitterMs || 0;
+  return Math.max(0, Math.round(base + (jitter ? (random() * 2 - 1) * jitter : 0)));
+}
+function forwardSocket(response, route) {
+  const opened = Date.now(); let recorded = false;
+  // One-way latency of half the shaped RTT on each message, order preserved per direction.
+  const upstream = response.webSocket;
+  const [client, server] = Object.values(new WebSocketPair());
+  upstream.binaryType = server.binaryType = 'arraybuffer';
+  const pair = { upstream, server };
+  sockets.add(pair);
+  const forget = () => sockets.delete(pair);
+  for (const [from, to] of [[upstream, server], [server, upstream]]) {
+    let last = 0;
+    from.addEventListener('message', event => {
+      const half = Math.round(delay() / 2);
+      // Never reorder: a message leaves no earlier than the previous one in this direction.
+      const at = Math.max(Date.now() + half, last); last = at;
+      const send = () => { try { to.send(event.data); } catch {} };
+      if (at <= Date.now()) send(); else setTimeout(send, at - Date.now());
+    });
+    from.addEventListener('close', event => {
+      forget();
+      if (!recorded) {
+        recorded = true;
+        if (socketCloses.length === CLOSES_MAX) socketCloses.shift();
+        socketCloses.push({ t: Date.now(), route, by: from === upstream ? 'host' : 'client', code: event.code, reason: String(event.reason ?? '').slice(0, 120), lifeMs: Date.now() - opened });
+      }
+      const wait = Math.max(0, last - Date.now());
+      setTimeout(() => {
+        try {
+          if (event.code === 1005) to.close(); else if (event.code === 1006) to.close(1011, 'closed abnormally');
+          else to.close(event.code, event.reason);
+        } catch {}
+      }, wait);
+    });
+    from.addEventListener('error', () => { forget(); try { to.close(1011, 'failed'); } catch {} });
+  }
+  upstream.accept({ allowHalfOpen: true }); server.accept({ allowHalfOpen: true });
+  return new Response(null, { status: 101, headers: response.headers, webSocket: client });
+}
+// A connection cut mid-body, as a real network does it: the declared length (or chunked
+// framing) is kept and the stream fails after part of the body, so the client sees a failed
+// transfer, never a silently shorter valid one.
+async function truncated(response) {
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  const cut = bytes.slice(0, Math.floor(bytes.byteLength * random()));
+  const headers = new Headers(response.headers); headers.delete('Content-Encoding');
+  const body = new ReadableStream({
+    start(controller) { if (cut.byteLength) controller.enqueue(cut); },
+    pull(controller) { controller.error(new Error('chaos: connection cut')); },
+  });
+  return new Response(body, { status: response.status, statusText: response.statusText, headers });
+}
+const json = value => Response.json(value, { headers: { 'Cache-Control': 'no-store' } });
+export default {
+  async fetch(request, env, ctx) {
+    const url = new URL(request.url);
+    if (url.pathname === '/__bench/requests') {
+      const since = Number(url.searchParams.get('since') ?? 0);
+      return json({ seq: benchSeq, dropped: Math.max(0, benchSeq - benchLog.length), faults: faultCounts, items: benchLog.filter(item => item.seq > since) });
+    }
+    if (url.pathname === '/__bench/config') {
+      if (request.method === 'POST') applyConfig(await request.json());
+      return json({ ...benchConfig, faults: faultCounts, sockets: sockets.size });
+    }
+    if (url.pathname === '/__bench/sockets/closes') {
+      const since = Number(url.searchParams.get('since') ?? 0);
+      return json({ closes: socketCloses.filter(item => item.t > since) });
+    }
+    if (url.pathname === '/__bench/sockets/drop' && request.method === 'POST') {
+      const count = sockets.size;
+      for (const { upstream, server } of [...sockets]) {
+        try { server.close(1012, 'chaos: socket dropped'); } catch {}
+        try { upstream.close(1012, 'chaos: socket dropped'); } catch {}
+      }
+      sockets.clear(); faultCounts.socketsDropped += count;
+      return json({ dropped: count });
+    }
+    const websocket = request.headers.get('Upgrade')?.toLowerCase() === 'websocket';
+    const item = { seq: ++benchSeq, t: Date.now(), method: request.method, route: benchRoute(url), ws: websocket };
+    // Action-multiplexed RPC routes (peers/enrollment, peers/discovery) aggregate per action.
+    if (request.method === 'POST' && (url.pathname.endsWith('/peers/enrollment') || url.pathname.endsWith('/peers/discovery')) && /json/.test(request.headers.get('Content-Type') ?? '')) {
+      try {
+        const text = await request.clone().text();
+        item.requestBytes = text.length;
+        const action = JSON.parse(text)?.action;
+        if (typeof action === 'string' && /^[a-z_-]{1,40}$/i.test(action)) item.route += ' ' + action;
+      } catch {}
+    }
+    if (benchLog.length === BENCH_MAX) benchLog.shift();
+    benchLog.push(item);
+    if (url.pathname.startsWith('/__first_app')) return innerWorker.fetch(request, env, ctx);
+    const shaped = !routePattern || routePattern.test(url.pathname);
+    if (shaped) {
+      const wait = websocket ? 0 : delay();
+      if (wait) { item.delayMs = wait; faultCounts.delayed++; await sleep(wait); }
+      if (!websocket && benchConfig.failRate > 0 && random() < benchConfig.failRate) {
+        item.fault = 'failed'; item.status = 503; faultCounts.failed++;
+        return new Response('chaos: injected failure', { status: 503, headers: { 'Retry-After': '1', 'Cache-Control': 'no-store' } });
+      }
+    }
+    const started = Date.now();
+    let response;
+    try { response = await innerWorker.fetch(request, env, ctx); }
+    catch (error) { item.error = String(error?.message ?? error).slice(0, 200); throw error; }
+    item.ms = Date.now() - started;
+    item.status = response.status;
+    const timing = response.headers.get('Server-Timing'); if (timing) item.serverTiming = timing.slice(0, 600);
+    const length = response.headers.get('Content-Length'); if (length) item.bytes = Number(length);
+    const cache = response.headers.get('Cache-Control'); if (cache) item.cacheControl = cache.slice(0, 80);
+    if (response.webSocket) return (TRACK_SOCKETS || (shaped && (benchConfig.latencyMs > 0 || benchConfig.jitterMs > 0))) ? forwardSocket(response, item.route) : response;
+    if (shaped && benchConfig.truncateRate > 0 && response.body && random() < benchConfig.truncateRate) {
+      item.fault = 'truncated'; faultCounts.truncated++;
+      return truncated(response);
+    }
+    return response;
+  },
+};
+`;
+}
+
+/** Client for the front Worker's control endpoints. */
+export function hostControl(service) {
+  const get = async path => {
+    const response = await fetch(service + path, { cache: 'no-store' });
+    if (!response.ok) throw Error(`front worker ${path}: ${response.status}`);
+    return response.json();
+  };
+  const post = async (path, body) => {
+    const response = await fetch(service + path, { method: 'POST', body: JSON.stringify(body ?? {}) });
+    if (!response.ok) throw Error(`front worker ${path}: ${response.status}`);
+    return response.json();
+  };
+  return {
+    async seq() { return (await get('/__bench/requests?since=1e15')).seq; },
+    async since(seq) { return (await get('/__bench/requests?since=' + seq)).items; },
+    async log(seq = 0) { return get('/__bench/requests?since=' + seq); },
+    async setLatency(latencyMs) { await post('/__bench/config', { latencyMs }); },
+    /** Merge a shaping configuration (see NO_SHAPING); returns the active one. */
+    shape(config) { return post('/__bench/config', config); },
+    clear() { return post('/__bench/config', NO_SHAPING); },
+    config() { return get('/__bench/config'); },
+    dropSockets() { return post('/__bench/sockets/drop'); },
+    async socketCloses(since = 0) { return (await get('/__bench/sockets/closes?since=' + since)).closes; },
+    async transport() {
+      const response = await fetch(service + '/__first_app_transport', { cache: 'no-store' });
+      if (!response.ok) return null;
+      const { requestActivity: _omit, ...counters } = await response.json();
+      return counters;
+    },
+  };
+}
+
+/** Request counts per route (and injected faults) in a slice of the request log. */
+export function summarizeRequests(items) {
+  const routes = {};
+  let failed = 0, truncated = 0, errors = 0;
+  for (const item of items) {
+    const route = routes[item.route] ??= { count: 0, status5xx: 0, faults: 0 };
+    route.count++;
+    if (item.status >= 500) route.status5xx++;
+    if (item.fault) { route.faults++; if (item.fault === 'failed') failed++; else if (item.fault === 'truncated') truncated++; }
+    if (item.error) errors++;
+  }
+  const span = items.length > 1 ? items.at(-1).t - items[0].t : 0;
+  return { total: items.length, spanMs: span, perMinute: span > 0 ? Math.round(items.length / (span / 60_000)) : null,
+    injected: { failed, truncated }, workerErrors: errors,
+    top: Object.entries(routes).sort((a, b) => b[1].count - a[1].count).slice(0, 15).map(([route, value]) => ({ route, ...value })) };
+}
