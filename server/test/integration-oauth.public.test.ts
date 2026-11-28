@@ -6,17 +6,20 @@ import { route } from '../src/router';
 import { CORE_RELEASE } from '../../contract/index.mjs';
 import { base64url, challengeFor, oauthConfig, signAccessToken } from '../src/accounts/oauth-support';
 import { sha256Hex } from '../src/ids';
+import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
+import sqliteCasWasm from '@chronolog/peer-session/sqlite-cas.wasm';
 import {
-  bytesToHex, createLogGenesis, createSigningIdentity, encodeLogGenesis,
-  exportSigningIdentity, genesisLogId,
+  bytesToHex, createApplicationSession, createLogGenesis, createSigningIdentity, encodeLogGenesis,
+  exportSigningIdentity, genesisLogId, openApplicationDevice,
 } from '@chronolog/peer-session';
+import { MemoryBytesStore } from '@chronolog/peer-session/kernel';
 import { authorityRecord } from '../../contract/authority.mjs';
 import { sealHostedKeys } from '../src/mcp-crypto';
 import { PUBLICATION_WATCH_PROTOCOL } from '../src/publication-watch';
 import { createPremiumGrant } from '../src/billing/premium-grants';
 import { currentUsagePeriod } from '../src/billing/plans';
 import { create, inDO, ownerHeaders } from './helpers';
-import { syncPullAll } from './sync-v3';
+import { syncPullAll, syncRequest } from './sync-v3';
 import { clearIsolateCaches } from '../src/isolate-cache';
 
 const ISSUER = 'https://tendriller.dev', RESOURCE = ISSUER + '/mcp';
@@ -112,17 +115,24 @@ async function mcpCall(settings: Env, token: string, name: string, args: Record<
   return { response, body, result: body?.result, value: body?.result?.structuredContent };
 }
 
+/**
+ * Seed a private page whose owner device created it, then admit the hosted MCP identity the
+ * way a real connect does: as an agent member whose wrap key is the OAuth grant's, so it reads
+ * through an ordinary `$keys` lockbox. The host never receives page keys.
+ */
 async function seedPageGenesisV2(
-  page: { id: string; application: { id: string } },
-  writers: readonly string[],
+  page: { id: string; page_url: string; application: { id: string } },
+  settings: Env,
+  hosted: { publicKey: string; wrapKey: string },
   imports: Record<string, string>,
   topics: Record<string, { module: string; initialState?: any }>,
 ) {
   const hostKey = JSON.parse(env.HOST_ATTESTATION_KEY!).publicKey as string;
+  const owner = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
   const created = await createLogGenesis({
     creator: {
-      publicKey: writers[0],
-      wrapKey: '11'.repeat(32),
+      publicKey: owner.identity.publicKey,
+      wrapKey: owner.wrapKey.publicKey,
       reader: true,
       writer: true,
       administrator: true,
@@ -133,12 +143,7 @@ async function seedPageGenesisV2(
     imports,
     topics,
   });
-  const genesis = structuredClone(created.genesis);
-  const perms = genesis.initialTopics.$admission as any;
-  for (const pk of writers.slice(1)) {
-    perms.members.push({ publicKey: pk, wrapKey: '22'.repeat(32), reader: true, writer: true, administrator: false, publisher: false });
-  }
-  const genesisBytes = encodeLogGenesis(genesis);
+  const genesisBytes = encodeLogGenesis(created.genesis);
   const logId = bytesToHex(genesisLogId(genesisBytes));
   await inDO(page.id, t => {
     t.db.set('application', { id: logId });
@@ -151,6 +156,25 @@ async function seedPageGenesisV2(
     }
   });
   page.application.id = logId;
+  const session = await createApplicationSession({
+    device: owner, genesis: genesisBytes, casNodes: created.casNodes,
+    epochKeys: new Map([[0, created.epoch0Key!]]), wasmModule: quickJsWasm, sqliteWasmModule: sqliteCasWasm,
+  });
+  try {
+    await (await session.admitMember({
+      publicKey: hosted.publicKey, wrapKey: hosted.wrapKey, subject: 'agent',
+      reader: true, writer: true, administrator: false, publisher: false,
+    })).materialized();
+    const facts = await session.exportFacts();
+    const pushed = await syncRequest((scope, body) => request(`${page.page_url}_tendril/sync/${scope}`, settings, {
+      method: 'POST', headers: { ...ownerHeaders(page.page_url), 'Content-Type': 'application/vnd.chronolog.sync-v3+cbor' }, body,
+    }), 'control', facts.publicOps);
+    expect(pushed.status).toBe(200);
+    expect(pushed.rejected).toEqual([]);
+  } finally {
+    await session.close();
+  }
+  // Returned only so tests can assert this key never reaches host storage.
   return { logId, genesisBytes, epoch0Key: created.epoch0Key! };
 }
 
@@ -517,7 +541,7 @@ it('meters hosted MCP calls in the execution month while preserving admission-ti
       grants: Array<{ id: string; wrap_public_key: string }>;
     };
     const hostedIdentity = await exportSigningIdentity(await createSigningIdentity());
-    const { epoch0Key } = await seedPageGenesisV2(f.page, [hostedIdentity.publicKey], {
+    await seedPageGenesisV2(f.page, f.settings, { publicKey: hostedIdentity.publicKey, wrapKey: grants.grants.find(g => g.id === issued.grantId)!.wrap_public_key }, {
       'app/metering': `export default {
         reduce(state) { return { ok: true, state }; },
         query(state) { return state; },
@@ -527,7 +551,6 @@ it('meters hosted MCP calls in the execution month while preserving admission-ti
     const wrapped = await sealHostedKeys(grants.grants.find(g => g.id === issued.grantId)!.wrap_public_key, {
       signingSeedHex: hostedIdentity.privateKey,
       signingPublicKey: hostedIdentity.publicKey,
-      epochKeys: { '0': bytesToHex(epoch0Key) },
     }, `${f.page.id}:${f.page.application.id}:${issued.grantId}`);
     const connected = await request(f.page.page_url + '_tendril/mcp/connect', f.settings, {
       method: 'POST', headers: { ...pageOwner, 'Content-Type': 'application/json' },
@@ -631,7 +654,8 @@ it('executes hosted MCP v2 ES Module reducer in QuickJS-WASM with OAuth-wrapped 
     `;
     const { epoch0Key } = await seedPageGenesisV2(
       f.page,
-      [hostedIdentity.publicKey],
+      f.settings,
+      { publicKey: hostedIdentity.publicKey, wrapKey: grantInfo.wrap_public_key },
       { 'app/notes': notesReducer, 'app/agent-msg': agentMsgReducer },
       {
         notes: { module: 'app/notes', initialState: { notes: [] } },
@@ -643,7 +667,6 @@ it('executes hosted MCP v2 ES Module reducer in QuickJS-WASM with OAuth-wrapped 
     const wrapped = await sealHostedKeys(grantInfo.wrap_public_key, {
       signingSeedHex: hostedIdentity.privateKey,
       signingPublicKey: hostedIdentity.publicKey,
-      epochKeys: { '0': bytesToHex(epoch0Key) },
     }, aad);
 
     const connectResp = await request(pageBase + '_tendril/mcp/connect', f.settings, {
@@ -865,9 +888,10 @@ it('executes hosted MCP chronolog:sqlite reducer with static sqlite-cas.wasm, se
         },
       };
     `;
-    const { epoch0Key } = await seedPageGenesisV2(
+    await seedPageGenesisV2(
       f.page,
-      [hostedIdentity.publicKey],
+      f.settings,
+      { publicKey: hostedIdentity.publicKey, wrapKey: grantInfo.wrap_public_key },
       { 'app/inventory': sqlReducer },
       { inventory: { module: 'app/inventory', initialState: { dbRoot: null } } },
     );
@@ -876,7 +900,6 @@ it('executes hosted MCP chronolog:sqlite reducer with static sqlite-cas.wasm, se
     const wrapped = await sealHostedKeys(grantInfo.wrap_public_key, {
       signingSeedHex: hostedIdentity.privateKey,
       signingPublicKey: hostedIdentity.publicKey,
-      epochKeys: { '0': bytesToHex(epoch0Key) },
     }, aad);
 
     const connectResp = await request(pageBase + '_tendril/mcp/connect', f.settings, {
@@ -1013,9 +1036,10 @@ it('hosted MCP exposes live chronolog/sql schema introspection in describe_appli
     const grantInfo = grantsBody.grants.find(g => g.id === issued.grantId)!;
 
     const hostedIdentity = await exportSigningIdentity(await createSigningIdentity());
-    const { epoch0Key } = await seedPageGenesisV2(
+    await seedPageGenesisV2(
       f.page,
-      [hostedIdentity.publicKey],
+      f.settings,
+      { publicKey: hostedIdentity.publicKey, wrapKey: grantInfo.wrap_public_key },
       {},
       { db: { module: 'chronolog/sql' } },
     );
@@ -1023,7 +1047,6 @@ it('hosted MCP exposes live chronolog/sql schema introspection in describe_appli
     const wrapped = await sealHostedKeys(grantInfo.wrap_public_key, {
       signingSeedHex: hostedIdentity.privateKey,
       signingPublicKey: hostedIdentity.publicKey,
-      epochKeys: { '0': bytesToHex(epoch0Key) },
     }, aad);
 
     const connectResp = await request(pageBase + '_tendril/mcp/connect', f.settings, {
