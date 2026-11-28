@@ -80,21 +80,37 @@ export function mountUtility(api: RuntimeApi): () => void {
   };
 
   // ── Floating Status Cards (Broadcast, Publication Update, Install Suggestion) ──
-  const updateCard = el("aside", undefined, "float-card"); updateCard.hidden = true;
-  updateCard.setAttribute("aria-label", "Publication update"); updateCard.setAttribute("role", "status"); updateCard.setAttribute("aria-live", "polite");
-  const updateCardDetail = el("p", api.publication?.pinned
-    ? "This address shows a fixed version. Open the latest version when you are ready."
-    : "Waiting to switch until your current work finishes.");
-  const openUpdate = btn("Update now", "btn primary full");
+  // Cards stack beside the dock inside the same fixed host, so they follow its corner and the
+  // app's --tendril-utility-inset-* clearances. Each one can be put away (button or Escape).
+  // Cards are not live regions themselves: one polite announcer reports a card appearing
+  // without moving focus, so re-rendering a card's content never repeats an announcement.
+  // A bare polite live region (no role): it is an announcer, not a status landmark of its own.
+  const announcer = el("div", "", "sr-only");
+  announcer.setAttribute("aria-live", "polite"); announcer.setAttribute("aria-atomic", "true");
+  const announce = (text: string) => {
+    announcer.textContent = "";
+    // A changed text node is what screen readers announce; clear, then set on the next task.
+    setTimeout(() => { if (!disposed) announcer.textContent = text; }, 50);
+  };
+  // Per-tab-session memory of what the person put away. Storage may be blocked: never rely on it.
+  const sessionKey = (name: string) => `tendril:${name}:` + (api.identity?.base ?? "");
+  const readSession = (key: string): string | null => { try { return sessionStorage.getItem(key); } catch { return null; } };
+  const writeSession = (key: string, value: string) => { try { sessionStorage.setItem(key, value); } catch { /* storage blocked */ } };
+
+  let updatePending = false;
+  const updateCard = el("aside", undefined, "float-card update-card"); updateCard.hidden = true;
+  updateCard.setAttribute("aria-label", "Publication update");
+  const updateCardDetail = el("p", "", "card-detail");
+  const openUpdate = btn("Update now", "btn primary sm");
   openUpdate.addEventListener("click", () => { api.publication?.update?.(); });
-  updateCard.append(
-    el("strong", "New version published"),
-    updateCardDetail,
-    openUpdate,
-  );
+  const updateLaterBtn = btn("Later", "btn sm");
+  updateLaterBtn.title = "Hide this notice. Page options still offers the update.";
+  const updateActions = el("div", undefined, "row card-actions");
+  updateActions.append(openUpdate, updateLaterBtn);
+  updateCard.append(el("strong", "New version published"), updateCardDetail, updateActions);
 
   const broadcastCard = el("aside", undefined, "float-card broadcast-card"); broadcastCard.hidden = true;
-  broadcastCard.setAttribute("aria-label", "System notice"); broadcastCard.setAttribute("role", "status"); broadcastCard.setAttribute("aria-live", "polite");
+  broadcastCard.setAttribute("aria-label", "System notice");
 
   const voiceErrorCard = el("aside", undefined, "float-card voice-error-card"); voiceErrorCard.hidden = true;
   voiceErrorCard.setAttribute("aria-label", "Voice error"); voiceErrorCard.setAttribute("role", "alert"); voiceErrorCard.setAttribute("aria-live", "assertive");
@@ -102,7 +118,7 @@ export function mountUtility(api: RuntimeApi): () => void {
   const voiceErrorMsg = el("p", "");
   const voiceErrorRetry = btn("Try again", "btn primary sm");
   const voiceErrorDismiss = btn("Dismiss", "btn sm");
-  const voiceErrorActions = el("div", undefined, "row");
+  const voiceErrorActions = el("div", undefined, "row card-actions");
   voiceErrorActions.append(voiceErrorRetry, voiceErrorDismiss);
   voiceErrorCard.append(voiceErrorTitle, voiceErrorMsg, voiceErrorActions);
 
@@ -111,15 +127,24 @@ export function mountUtility(api: RuntimeApi): () => void {
   signInCard.setAttribute("aria-label", "Sign in to sync"); signInCard.setAttribute("role", "status");
   const signInLink = el("a", "Sign in", "btn primary sm") as HTMLAnchorElement;
   signInLink.href = api.local?.signInUrl ?? api.identity?.base ?? "/";
+  const signInLater = btn("Later", "btn sm");
+  const signInActions = el("div", undefined, "row card-actions"); signInActions.append(signInLink, signInLater);
   signInCard.append(el("strong", "Sign in to sync"),
-    el("p", "Your sign-in expired. This page keeps working on this device and syncs your changes after you sign in."), signInLink);
-  const renderSignIn = () => { signInCard.hidden = api.local?.session !== "expired"; };
+    el("p", "Your sign-in expired. This page keeps working on this device and syncs your changes after you sign in."), signInActions);
+  // "Later" hides the notice until the session state changes again; it never signs anything in or out.
+  let signInPutAway = false;
+  const renderSignIn = () => {
+    const expired = api.local?.session === "expired";
+    if (!expired) signInPutAway = false;
+    signInCard.hidden = !expired || signInPutAway;
+  };
+  signInLater.addEventListener("click", () => { signInPutAway = true; renderSignIn(); });
 
   const storageCard = el("aside", undefined, "float-card"); storageCard.hidden = true;
   storageCard.setAttribute("aria-label", "Keep this page's data"); storageCard.setAttribute("role", "status");
   const storageKeep = btn("Keep data on this device", "btn primary sm");
   const storageLater = btn("Not now", "btn sm");
-  const storageActions = el("div", undefined, "row"); storageActions.append(storageKeep, storageLater);
+  const storageActions = el("div", undefined, "row card-actions"); storageActions.append(storageKeep, storageLater);
   storageCard.append(el("strong", "Keep this page's data on this device?"),
     el("p", "This device holds changes it could not send yet. Ask the browser not to clear them when space runs low."), storageActions);
   // The browser prompt follows this click (a user gesture).
@@ -131,7 +156,7 @@ export function mountUtility(api: RuntimeApi): () => void {
   suggestion.setAttribute("aria-label", "Home screen suggestion");
   const suggestAdd = btn("Show me how", "btn primary sm"); suggestAdd.style.flex = "1";
   const suggestDismiss = btn("Not now", "btn sm");
-  const suggestActions = el("div", undefined, "row"); suggestActions.append(suggestAdd, suggestDismiss);
+  const suggestActions = el("div", undefined, "row card-actions"); suggestActions.append(suggestAdd, suggestDismiss);
   suggestion.append(el("strong", "Keep this page one tap away"), el("p", "Add a shortcut to your Home Screen."), suggestActions);
 
   // ── Floating Dock (Always-reachable Stop + Talk Icon + Options Icon) ──
@@ -205,9 +230,13 @@ export function mountUtility(api: RuntimeApi): () => void {
 
   const popBody = el("div", undefined, "pop-body");
   const popUpdateBanner = el("div", undefined, "pop-banner"); popUpdateBanner.hidden = true;
-  const popUpdateLink = btn("Update", "btn primary sm");
+  const popUpdateLink = btn("Update now", "btn primary sm");
   popUpdateLink.addEventListener("click", () => { api.publication?.update?.(); });
-  popUpdateBanner.append(el("div", "New version available"), popUpdateLink);
+  // The collapsed update lives here, with the same detail (pause reason or pinned note) as the card.
+  const popUpdateCopy = el("div");
+  const popUpdateDetail = el("div", "", "muted");
+  popUpdateCopy.append(el("div", "New version available"), popUpdateDetail);
+  popUpdateBanner.append(popUpdateCopy, popUpdateLink);
   popBody.append(popUpdateBanner);
 
   const makeMenuItem = (icon: IconName, title: string, subtitle: string, onClick: () => void) => {
@@ -382,9 +411,12 @@ export function mountUtility(api: RuntimeApi): () => void {
       : "Install app, offline cache & alerts";
 
     const broadcasts = api.broadcasts?.active?.() ?? [];
-    const hasAlert = Boolean(api.publication?.updateAvailable || pendingCount > 0 || errCount > 0 || broadcasts.length > 0);
+    const hasAlert = Boolean(updatePending || pendingCount > 0 || errCount > 0 || broadcasts.length > 0);
     optionsDot.hidden = !hasAlert;
-    setData(optionsDot, "tone", errCount > 0 || broadcasts.some(b => b.severity === "critical" || b.severity === "urgent") ? "danger" : "busy");
+    setData(optionsDot, "tone", errCount > 0 || broadcasts.some(b => b.severity === "critical" || b.severity === "urgent") ? "danger"
+      : pendingCount > 0 || broadcasts.length > 0 ? "busy" : "update");
+    // The dot is visual; the accessible name says why it is there.
+    optionsBtn.setAttribute("aria-label", updatePending ? "Page options, new version available" : "Page options");
   };
 
   let lastVoiceRecording = false;
@@ -570,6 +602,50 @@ export function mountUtility(api: RuntimeApi): () => void {
   };
 
   // ── Floating Broadcast Card & Updates ─────────────────────────────────
+  // "Later" collapses the card for that pending version and phase for this tab session. The
+  // card returns for a different version, or when the phase changes (pinned ↔ deferred);
+  // reason changes and repeated notices for the same version do not bring it back. Automatic
+  // switching at a safe point is unaffected.
+  type UpdateNotice = { version: number; phase: "deferred" | "pinned" };
+  const updateLaterKey = sessionKey("update-later");
+  const parseNotice = (raw: string | null): UpdateNotice | null => {
+    try {
+      const value = raw ? JSON.parse(raw) as Partial<UpdateNotice> : null;
+      return value && typeof value.version === "number" && (value.phase === "deferred" || value.phase === "pinned")
+        ? { version: value.version, phase: value.phase } : null;
+    } catch { return null; }
+  };
+  let updateLater = parseNotice(readSession(updateLaterKey));
+  let updateNotice: UpdateNotice | null = null;
+  // A deferred update switches by itself at a safe point while the person is mid-work, so it
+  // starts collapsed: the Page options dot, its accessible name and one polite announcement,
+  // never a card over the page. Only a pinned update (the person must act) expands, with Later.
+  let announcedUpdate = "";
+  const renderUpdateCard = () => {
+    const putAway = !!updateNotice && !!updateLater
+      && updateLater.version === updateNotice.version && updateLater.phase === updateNotice.phase;
+    updateCard.hidden = !updateNotice || updateNotice.phase === "deferred" || putAway;
+    const key = updateNotice ? `${updateNotice.version}:${updateNotice.phase}` : "";
+    if (key && key !== announcedUpdate && !putAway) {
+      announce(updateNotice!.phase === "deferred"
+        ? "New version published. It opens when your current work finishes; Page options has Update now."
+        : `New version published. ${updateCardDetail.textContent}`);
+    }
+    announcedUpdate = key;
+    popUpdateBanner.hidden = !updatePending;
+    popUpdateDetail.textContent = updateNotice ? updateCardDetail.textContent ?? "" : "";
+    updateMenuMeta();
+  };
+  const putUpdateAway = () => {
+    if (!updateNotice) return;
+    const hadFocus = Boolean(root.activeElement && updateCard.contains?.(root.activeElement));
+    updateLater = { ...updateNotice };
+    writeSession(updateLaterKey, JSON.stringify(updateLater));
+    renderUpdateCard();
+    // Page options is where the update stays reachable.
+    if (hadFocus) optionsBtn.focus();
+  };
+  updateLaterBtn.addEventListener("click", putUpdateAway);
   const offUpdate = api.publication.onUpdate(({ version, kind, phase, reasons }) => {
     if (disposed) return;
     const pending = version !== null && kind !== "hot-swapped";
@@ -582,15 +658,25 @@ export function mountUtility(api: RuntimeApi): () => void {
           ? `Paused (${reasons[0]}). Switches automatically when clear, or update now.`
           : "This page switches as soon as your current work finishes, or update now.";
     }
-    updateCard.hidden = !showCard;
-    popUpdateBanner.hidden = !pending;
-    updateMenuMeta();
+    updatePending = pending;
+    updateNotice = showCard ? { version: version!, phase: resolvedPhase as UpdateNotice["phase"] } : null;
+    renderUpdateCard();
   });
 
   const renderBroadcastCard = () => {
     if (disposed) return;
-    const activeBroadcasts = api.broadcasts?.active?.() ?? [];
-    if (!activeBroadcasts.length) { broadcastCard.hidden = true; updateMenuMeta(); return; }
+    // Only urgent/critical notices take a card. Info/recommended ones start collapsed: the
+    // Page options dot plus one polite announcement, listed under Device & diagnostics.
+    // "Later" hides a card for this tab session only; "Dismiss" is the explicit, remembered
+    // acknowledgement (dismissible notices only). Hidden notices keep the Page options dot.
+    const all = api.broadcasts?.active?.() ?? [];
+    for (const quiet of all) {
+      if (quiet.severity === "urgent" || quiet.severity === "critical" || announcedBroadcasts.has(quiet.id)) continue;
+      announcedBroadcasts.add(quiet.id);
+      announce(`${quiet.title}. Page options, Device & diagnostics lists this notice.`);
+    }
+    const activeBroadcasts = all.filter(b => (b.severity === "urgent" || b.severity === "critical") && !hiddenBroadcasts.has(b.id));
+    if (!activeBroadcasts.length) { broadcastCard.hidden = true; shownBroadcast = null; updateMenuMeta(); return; }
     const rank = { critical: 4, urgent: 3, recommended: 2, info: 1 } as const;
     const sorted = [...activeBroadcasts].sort((a, b) => (rank[b.severity] - rank[a.severity]) || (b.seq - a.seq));
     const current = sorted[0]!;
@@ -607,7 +693,7 @@ export function mountUtility(api: RuntimeApi): () => void {
     } else if (current.action?.requires_tab_reload) {
       broadcastCard.append(el("p", "Close all tabs of this page and reopen it to apply the update."));
     }
-    const row = el("div", undefined, "row");
+    const row = el("div", undefined, "row card-actions");
     if (current.docs_url && /^https?:\/\//i.test(current.docs_url)) {
       const detailsLink = el("a", "Details", "btn primary sm");
       detailsLink.href = current.docs_url; detailsLink.target = "_blank"; detailsLink.rel = "noopener noreferrer";
@@ -618,10 +704,33 @@ export function mountUtility(api: RuntimeApi): () => void {
       dismissBtn.addEventListener("click", () => { api.broadcasts?.dismiss?.(current.id); });
       row.append(dismissBtn);
     }
-    if (row.firstChild) broadcastCard.append(row);
+    const laterBtn = btn("Later", "btn sm");
+    laterBtn.title = "Hide this notice for now. Device & diagnostics still lists it.";
+    laterBtn.addEventListener("click", hideBroadcast);
+    row.append(laterBtn);
+    broadcastCard.append(row);
+    const wasHidden = broadcastCard.hidden;
     broadcastCard.hidden = false;
+    if (wasHidden || shownBroadcast !== current.id) announce(`${current.title}. ${current.summary}`);
+    shownBroadcast = current.id;
     updateMenuMeta();
   };
+  const hiddenBroadcastsKey = sessionKey("broadcasts-later");
+  const hiddenBroadcasts = new Set<string>((() => {
+    try { const ids = JSON.parse(readSession(hiddenBroadcastsKey) ?? "[]"); return Array.isArray(ids) ? ids.filter(id => typeof id === "string") : []; }
+    catch { return []; }
+  })());
+  let shownBroadcast: string | null = null;
+  const announcedBroadcasts = new Set<string>();
+  function hideBroadcast() {
+    const id = shownBroadcast;
+    if (!id || broadcastCard.hidden) return;
+    const hadFocus = Boolean(root.activeElement && broadcastCard.contains?.(root.activeElement));
+    hiddenBroadcasts.add(id);
+    writeSession(hiddenBroadcastsKey, JSON.stringify([...hiddenBroadcasts].slice(-100)));
+    renderBroadcastCard();
+    if (hadFocus) optionsBtn.focus();
+  }
   const offBroadcasts = api.broadcasts?.onChange?.(renderBroadcastCard) ?? (() => {});
 
   suggestAdd.addEventListener("click", () => {
@@ -842,10 +951,32 @@ export function mountUtility(api: RuntimeApi): () => void {
     if (event.composedPath?.().includes(host)) return;
     closeMenu(false);
   };
+  // Escape puts away the card holding focus, or (from the dock, or when nothing on the page has
+  // focus) the card nearest the dock. Escape inside the page's own controls stays the page's.
+  const putAwayCard = (card: HTMLElement) => {
+    if (card === updateCard) putUpdateAway();
+    else if (card === broadcastCard) hideBroadcast();
+    else if (card === voiceErrorCard) { chatModal.dismissVoiceError(); voiceBtn.focus(); }
+    else if (card === suggestion) { rememberDismissal(); optionsBtn.focus(); }
+    else if (card === storageCard) api.local?.storage.dismissNotice();
+    else if (card === signInCard) { signInPutAway = true; renderSignIn(); optionsBtn.focus(); }
+  };
+  const floatingCards = () => [broadcastCard, signInCard, storageCard, updateCard, voiceErrorCard, suggestion];
   const keydown = (event: KeyboardEvent) => {
     if (event.key === "Escape") {
       if (activeModal !== null) { closeModal(true); event.preventDefault(); return; }
       if (!panel.hidden) { closeMenu(true); event.preventDefault(); return; }
+      if (!event.defaultPrevented) {
+        const visible = floatingCards().filter(card => !card.hidden);
+        const focused = root.activeElement;
+        const focusedCard = focused ? visible.find(card => card.contains?.(focused)) : undefined;
+        const pageIdle = !document.activeElement || document.activeElement === document.body;
+        const fromDock = Boolean(focused && nav.contains?.(focused));
+        // The card nearest the dock is last in a bottom corner and first in a top one.
+        const nearest = corner.startsWith("top") ? visible[0] : visible[visible.length - 1];
+        const target = focusedCard ?? (fromDock || pageIdle ? nearest : undefined);
+        if (target) { putAwayCard(target); event.preventDefault(); return; }
+      }
     }
     interact(event);
   };
@@ -860,7 +991,7 @@ export function mountUtility(api: RuntimeApi): () => void {
   window.addEventListener("pagehide", hide);
   window.addEventListener("pageshow", show);
 
-  root.append(style, themeStyle, broadcastCard, signInCard, storageCard, updateCard, voiceErrorCard, suggestion, panel, nav, modalBackdrop);
+  root.append(style, themeStyle, announcer, broadcastCard, signInCard, storageCard, updateCard, voiceErrorCard, suggestion, panel, nav, modalBackdrop);
 
   const attach = () => { const parent = document.body || document.documentElement; if (host.parentNode !== parent) parent.append(host); };
   const observer = new MutationObserver(attach);

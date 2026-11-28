@@ -180,6 +180,7 @@ export const UTILITY_CSS = `
   .dock-dot[data-tone=online]{background:var(--t-ok)}
   .dock-dot[data-tone=busy]{background:var(--t-warn)}
   .dock-dot[data-tone=danger]{background:var(--t-danger)}
+  .dock-dot[data-tone=update]{background:var(--t-accent)}
   .dock-badge{
     position:absolute;top:-2px;right:-2px;min-width:18px;height:18px;padding:0 5px;
     border-radius:999px;background:var(--t-danger-solid);color:#fff;border:2px solid var(--t-bg);
@@ -209,8 +210,8 @@ export const UTILITY_CSS = `
 
   /* ── Floating Cards (Broadcast, Update, Suggestion) ────────────── */
   .float-card{
-    flex-shrink:1;min-height:0;width:min(340px,calc(100vw - 24px));max-width:100%;
-    border:1px solid var(--t-border-strong);border-radius:16px;padding:14px 16px;
+    flex-shrink:1;min-height:0;width:min(320px,calc(100vw - 24px));max-width:100%;
+    border:1px solid var(--t-border-strong);border-radius:14px;padding:12px 14px;
     margin:0 0 10px auto;background:var(--t-bg);color:var(--t-ink);box-shadow:var(--t-shadow);
     overflow:auto;max-height:calc(var(--tendril-viewport-height,100dvh) - var(--tendril-utility-height,54px) - 14px - ${utilityTop} - ${utilityBottom});
   }
@@ -226,6 +227,25 @@ export const UTILITY_CSS = `
   .broadcast-card.warn{border-left-color:var(--t-warn)}
   .broadcast-card.danger{border-left-color:var(--t-danger)}
   .broadcast-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;flex-wrap:wrap}
+  .card-actions{gap:6px}
+  .sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0 0 0 0);clip-path:inset(50%);white-space:nowrap;border:0}
+  /* Phones: each card is a compact strip attached to the dock (title + actions, detail clamped)
+     instead of an overlay across the page. */
+  @media(max-width:639px){
+    .float-card{
+      width:auto;max-width:100%;padding:8px 8px 8px 12px;border-radius:12px;margin-bottom:6px;
+      display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;
+    }
+    :host([data-v=top]) .float-card{margin-top:6px}
+    .float-card strong{margin:0;font-size:13px;flex:1 1 auto;min-width:0}
+    .float-card p{flex:1 1 100%;order:3;margin:0;font-size:12px;
+      display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+    .float-card .card-actions{flex:none;margin-left:auto;order:2}
+    .float-card .broadcast-head{flex:1 1 100%;margin:0}
+    .float-card .btn.sm{min-height:32px;padding:4px 10px}
+    /* The update strip keeps its detail for screen readers only; Page options repeats it. */
+    .update-card .card-detail{position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+  }
 
   /* ── Compact Options Popover Menu ──────────────────────────────── */
   .popover{
@@ -261,6 +281,7 @@ export const UTILITY_CSS = `
     display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;
   }
   .pop-banner strong{font-size:12.5px;display:block}
+  .pop-banner .btn{flex:none;white-space:nowrap}
   .menu-item{
     width:100%;display:flex;align-items:center;gap:11px;
     padding:9px 10px;min-height:48px;border:0;border-radius:12px;

@@ -163,8 +163,40 @@ is remembered for this page on this device. Its collapsed **Page options**
 button has a 44 px minimum touch target inside a bar with 4 px padding and a
 1 px border (54 px high without wrapped sensor controls). The width depends on
 the font and active controls. Active/pending sensors can make the bar wider or
-wrap it onto more lines. Menus, installation suggestions and update notices
-temporarily expand above that persistent bar.
+wrap it onto more lines. Menus and the runtime's floating notices (the
+**New version published** card for a pinned update, urgent system notices, the installation
+suggestion, the sign-in and storage notices and voice errors) expand next to
+that persistent bar, above it in a bottom corner and below it in a top corner,
+so they move with the bar when the person drags it. They stay within the same
+`--tendril-utility-inset-*` clearances. On phone widths (below 640 px) each
+notice is a compact strip of title and actions beside the bar.
+
+Every floating notice can be put away with a visible button (**Later**,
+**Not now** or **Dismiss**) or with Escape while focus is in the notice, on the
+bar, or nowhere on the page. Putting a notice away never changes behaviour:
+
+- **Update notice.** A pending update always shows a dot on the Page options
+  button, the accessible name "Page options, new version available", and
+  **Update now** with the pause reason at the top of **Page options**.
+  - A `deferred` update (the person is mid-work; the page switches by itself
+    at a safe point) starts collapsed: no card covers the page, and a polite
+    announcement says a new version is waiting.
+  - A `pinned` update (a fixed-version address; only the person can act)
+    expands into the **New version published** card. Its **Later** collapses
+    it for that version for the rest of the tab session (remembered in
+    `sessionStorage`). The card returns only for a different version or a
+    change of phase, not for repeated notices or new hold reasons.
+
+  Automatic switching at a safe point is unchanged.
+- **System notices.** Only `urgent` and `critical` notices take a card.
+  `info` and `recommended` notices start collapsed into the Page options dot
+  and a polite announcement, and are listed under **Page options → Device &
+  diagnostics**. On a card, **Later** hides the notice for this tab session;
+  **Dismiss** remains the explicit, remembered acknowledgement for dismissible
+  notices.
+
+The notices announce themselves through a polite live region and never take
+focus. Putting one away from the keyboard moves focus to the bar.
 
 Apps can declare clearance for bottom tabs, floating actions or a side rail
 with CSS custom properties on `:root`. These work in the authored stylesheet
@@ -529,8 +561,10 @@ its injected `<base>`, which names the immutable publication graph. So:
     for edit-heavy pages. The page also waits while any editable field is focused or
     any inspectable form control differs from its initial HTML defaults (open shadow
     roots, same-origin iframes, selected files, checkbox/radio checkedness, selected
-    options, changed disabled or read-only controls included), and Page options shows
-    **New version published** with an **Open update** link to the page's own address.
+    options, changed disabled or read-only controls included). Meanwhile the
+    Page options button shows a dot and its menu offers **Update now** with the
+    pause reason, without a card over the page (see
+    [Page options placement](#page-options-placement)).
 
   Both policies also apply while hidden or resumed;
 - pinning is explicit: a document opened at its immutable

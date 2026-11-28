@@ -1288,3 +1288,159 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 375, height: 740 
     expect(await page.evaluate(() => (window as any).localCalls)).toEqual([['signOut', false], ['signOut', true]]);
   });
 }
+
+// Floating cards (update, broadcast) can be put away and follow the dock, so they never sit on
+// the page's own controls by default. A page "Save draft" control sits in the bottom-right
+// content area, exactly where a deferred update card would otherwise cover it.
+async function withUpdatesAndBroadcasts(page: Page) {
+  await page.evaluate(() => {
+    const w = window as any;
+    const save = document.createElement('button');
+    save.id = 'save'; save.textContent = 'Save draft';
+    save.style.cssText = 'position:fixed;right:20px;bottom:84px;min-height:44px;padding:0 16px';
+    save.addEventListener('click', () => { w.saves = (w.saves ?? 0) + 1; });
+    document.body.append(save);
+    w.updateCalls = 0;
+    w.api.publication = { pinned: false, updateAvailable: false,
+      onUpdate(fn: (update: unknown) => void) { w.emitUpdate = fn; return () => {}; },
+      update() { w.updateCalls++; } };
+    w.broadcasts = [];
+    w.dismissed = [];
+    w.api.broadcasts = { active: () => w.broadcasts, list: () => w.broadcasts, refresh: async () => {},
+      onChange(fn: () => void) { w.emitBroadcasts = fn; return () => {}; },
+      dismiss(id: string) { w.dismissed.push(id); w.broadcasts = w.broadcasts.filter((b: any) => b.id !== id); w.emitBroadcasts(); } };
+    w.disposeUtility(); w.mount();
+  });
+}
+const updateCard = (page: Page) => page.locator('tendril-utility').locator('[aria-label="Publication update"]');
+const optionsDot = (page: Page) => page.locator('tendril-utility').locator('nav.dock .dock-btn[aria-controls="page-options"] .dock-dot');
+const intersects = (a: { x: number; y: number; width: number; height: number }, b: typeof a) =>
+  a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
+async function dragDockTo(page: Page, x: number, y: number) {
+  const options = page.locator('tendril-utility').locator('.dock-btn[aria-controls="page-options"]');
+  const start = (await options.boundingBox())!;
+  await page.mouse.move(start.x + start.width / 2, start.y + start.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(x, y, { steps: 8 });
+  await page.mouse.up();
+}
+
+const announced = (page: Page) => page.locator('tendril-utility').locator('[aria-live="polite"][aria-atomic="true"]');
+
+for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 }]) {
+  test(`deferred updates start collapsed; pinned ones expand, collapse with Later and return for a newer version at ${viewport.width}px`, async ({ page }, testInfo) => {
+    await page.setViewportSize(viewport); await fixture(page); await withUpdatesAndBroadcasts(page);
+    const card = updateCard(page);
+    // Deferred: the person is mid-work and it switches by itself, so no card covers the page.
+    await page.evaluate(() => (window as any).emitUpdate({ version: 2, kind: 'reload', phase: 'deferred', reasons: ['Unsaved text draft'] }));
+    const options = page.getByRole('button', { name: 'Page options, new version available', exact: true });
+    await expect(options).toBeVisible();
+    await expect(optionsDot(page)).toBeVisible();
+    await expect(card).toBeHidden();
+    await expect(announced(page)).toContainText('New version published');
+    await page.screenshot({ path: testInfo.outputPath('update-collapsed.png') });
+    await options.click();
+    const menuUpdate = page.locator('#page-options').getByRole('button', { name: 'Update now', exact: true });
+    await expect(menuUpdate).toBeVisible();
+    await expect(page.locator('#page-options')).toContainText('Unsaved text draft');
+    await page.screenshot({ path: testInfo.outputPath('update-menu.png') });
+    await menuUpdate.click();
+    expect(await page.evaluate(() => (window as any).updateCalls)).toBe(1);
+    await page.keyboard.press('Escape');
+    await expect(page.locator('#page-options')).toBeHidden();
+
+    // Pinned: only the person can act, so the card expands (a phase change needs attention).
+    await page.evaluate(() => (window as any).emitUpdate({ version: 2, kind: 'reload', phase: 'pinned', reasons: [] }));
+    await expect(card).toBeVisible();
+    await expect(card).toContainText('New version published');
+    const box = (await card.boundingBox())!;
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(viewport.width);
+    // Compact: a phone strip stays short; a desktop card stays narrow.
+    if (viewport.width < 640) expect(box.height).toBeLessThanOrEqual(64);
+    else expect(box.width).toBeLessThanOrEqual(320);
+    await page.screenshot({ path: testInfo.outputPath('update-card.png') });
+
+    await card.getByRole('button', { name: 'Later', exact: true }).click();
+    await expect(card).toBeHidden();
+    await expect(optionsDot(page)).toBeVisible();
+    await expect(options).toBeFocused();
+    // Repeated ticks for the same version and phase do not bring it back.
+    await page.evaluate(() => (window as any).emitUpdate({ version: 2, kind: 'reload', phase: 'pinned', reasons: [] }));
+    await expect(card).toBeHidden();
+
+    // A newer version shows the card again; Escape from the card puts it away and keeps focus on the dock.
+    await page.evaluate(() => (window as any).emitUpdate({ version: 3, kind: 'reload', phase: 'pinned', reasons: [] }));
+    await expect(card).toBeVisible();
+    await card.getByRole('button', { name: 'Update now', exact: true }).focus();
+    await page.keyboard.press('Escape');
+    await expect(card).toBeHidden();
+    await expect(options).toBeFocused();
+
+    // The dismissal survives a remount in this tab session.
+    await page.evaluate(() => { const w = window as any; w.disposeUtility(); w.mount();
+      w.emitUpdate({ version: 3, kind: 'reload', phase: 'pinned', reasons: [] }); });
+    await expect(page.getByRole('button', { name: 'Page options, new version available', exact: true })).toBeVisible();
+    await expect(card).toBeHidden();
+    await page.evaluate(() => (window as any).emitUpdate({ version: 4, kind: 'reload', phase: 'pinned', reasons: [] }));
+    await expect(card).toBeVisible();
+    // Clearing the update clears the badge and the menu banner.
+    await page.evaluate(() => (window as any).emitUpdate({ version: null, phase: 'current' }));
+    await expect(card).toBeHidden();
+    await expect(page.getByRole('button', { name: 'Page options', exact: true })).toBeVisible();
+    await expect(optionsDot(page)).toBeHidden();
+  });
+
+  test(`update card follows the dragged dock and leaves the page's own controls free at ${viewport.width}px`, async ({ page }, testInfo) => {
+    await page.setViewportSize(viewport); await fixture(page); await withUpdatesAndBroadcasts(page);
+    await page.evaluate(() => (window as any).emitUpdate({ version: 2, kind: 'reload', phase: 'pinned', reasons: [] }));
+    const card = updateCard(page);
+    await expect(card).toBeVisible();
+    const before = (await card.boundingBox())!;
+    expect(before.x + before.width).toBeGreaterThan(viewport.width / 2);
+
+    await dragDockTo(page, 60, 80);
+    await expect.poll(async () => { const b = (await page.locator('tendril-utility').boundingBox())!; return b.x < 40 && b.y < 40; }).toBe(true);
+    const after = (await card.boundingBox())!;
+    expect(after.x).toBeLessThan(viewport.width / 2);
+    expect(after.y).toBeLessThan(viewport.height / 2);
+    // Cards sit next to the dock: below it in a top corner.
+    const dock = (await page.locator('tendril-utility').locator('nav.dock').boundingBox())!;
+    expect(after.y).toBeGreaterThanOrEqual(dock.y + dock.height);
+    expect(after.y - (dock.y + dock.height)).toBeLessThanOrEqual(12);
+    const save = (await page.locator('#save').boundingBox())!;
+    expect(intersects(after, save)).toBe(false);
+    expect(intersects(dock, save)).toBe(false);
+    await page.locator('#save').click();
+    expect(await page.evaluate(() => (window as any).saves)).toBe(1);
+    await page.screenshot({ path: testInfo.outputPath('update-card-top-left.png') });
+  });
+
+  test(`system notices: info/recommended collapse into the dot; urgent cards offer Later while Dismiss stays explicit at ${viewport.width}px`, async ({ page }, testInfo) => {
+    await page.setViewportSize(viewport); await fixture(page); await withUpdatesAndBroadcasts(page);
+    const notice = (id: string, seq: number, severity: string, dismissible: boolean) => ({ id, seq, kind: 'maintenance', severity,
+      title: `Notice ${id}`, summary: 'Scheduled maintenance tonight; pages keep working offline.', dismissible });
+    const card = page.locator('tendril-utility').locator('[aria-label="System notice"]');
+    await page.evaluate(n => { const w = window as any; w.broadcasts = [n]; w.emitBroadcasts(); }, notice('r', 1, 'recommended', true));
+    await expect(optionsDot(page)).toBeVisible();
+    await expect(card).toBeHidden();
+    await expect(announced(page)).toContainText('Notice r');
+
+    await page.evaluate(n => { const w = window as any; w.broadcasts.push(n); w.emitBroadcasts(); }, notice('a', 2, 'urgent', false));
+    await expect(card).toBeVisible();
+    await expect(card).toContainText('Notice a');
+    await expect(card.getByRole('button', { name: 'Dismiss', exact: true })).toHaveCount(0);
+    await page.screenshot({ path: testInfo.outputPath('broadcast-card.png') });
+    await card.getByRole('button', { name: 'Later', exact: true }).click();
+    await expect(card).toBeHidden();
+    expect(await page.evaluate(() => (window as any).dismissed)).toEqual([]);
+    await expect(optionsDot(page)).toBeVisible();
+
+    // A different urgent notice appears; Dismiss acknowledges it explicitly.
+    await page.evaluate(n => { const w = window as any; w.broadcasts.push(n); w.emitBroadcasts(); }, notice('b', 3, 'critical', true));
+    await expect(card).toContainText('Notice b');
+    await card.getByRole('button', { name: 'Dismiss', exact: true }).click();
+    expect(await page.evaluate(() => (window as any).dismissed)).toEqual(['b']);
+    await expect(card).toBeHidden();
+  });
+}

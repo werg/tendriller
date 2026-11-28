@@ -277,7 +277,8 @@ test('unpaired utility notices selection changes explicitly and clears stale not
  const notice=host.shadowRoot.children.find(e=>e.attributes.get('aria-label')==='Publication update');
  assert.equal(notice.hidden,true);assert.equal(env.api.application.available,false);
  env.sockets[0].receive(2);assert.equal(notice.hidden,false);
- const btn=notice.children.find(e=>e.tagName==='button');assert.equal(btn.textContent,'Update now');
+ const actions=notice.children.find(e=>e.className==='row card-actions');
+ assert.deepEqual(actions.children.map(e=>e.textContent),['Update now','Later']);
  assert.equal(env.context.location.href,'https://fixture.test/page/_publications/1/app.html');
  env.sockets[0].receive(1);assert.equal(notice.hidden,true);
  env.sockets[0].receive(3);assert.equal(notice.hidden,false);env.sockets[0].receive(0);assert.equal(notice.hidden,true);
