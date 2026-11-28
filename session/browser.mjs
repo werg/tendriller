@@ -115,10 +115,11 @@ async function openOwnerOnce(options) {
   });
   measure('owner:attach', readyAt);
   const { session } = attachment;
-  let detached = false, wiping;
-  const detach = async () => {
+  let detached = false, closing, wiping;
+  // Idempotent: a page's own teardown and the removal wipe may both detach.
+  const detach = () => {
     detached = true;
-    await attachment.close();
+    return closing ??= Promise.resolve().then(() => attachment.close());
   };
   // Detach this tab's owner first so its Worker releases the profile's databases. Sibling
   // tabs detach on their own runtime's forget; retry while one still holds a database.

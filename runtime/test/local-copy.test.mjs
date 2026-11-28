@@ -12,7 +12,7 @@ function element(tag) {
   return { tag, children: [], style: {}, textContent: '', append(...nodes) { this.children.push(...nodes); }, focus() {} };
 }
 
-function environment({ installed = false, persisted = false, online = true } = {}) {
+function environment({ installed = false, persisted = false, online = true, globals = {} } = {}) {
   const calls = { persist: 0, persisted: 0, fetches: [], swMessages: [], unregistered: 0 };
   const store = new Map([['tendril:utility-corner:https://page.example/s/key/', 'top-left'], ['unrelated', 'kept']]);
   const localStorage = {
@@ -33,7 +33,7 @@ function environment({ installed = false, persisted = false, online = true } = {
   const context = { window, navigator, localStorage, URL, MessageChannel, console, setTimeout, clearTimeout,
     location: new URL('https://page.example/s/key/notes.html#n=1'),
     document: { documentElement, createElement: element },
-    fetch: async (url, init) => { calls.fetches.push({ url: String(url), method: init?.method }); return new Response(null, { status: 200 }); } };
+    fetch: async (url, init) => { calls.fetches.push({ url: String(url), method: init?.method }); return new Response(null, { status: 200 }); }, ...globals };
   runInNewContext(compiled.outputFiles[0].text, context);
   const events = [];
   const bus = { on() { return () => {}; }, emit(type, payload) { events.push({ type, payload }); } };
@@ -112,6 +112,46 @@ test('sign out keeps the copy and shows "Sign in to sync"; the other choice also
   assert.deepEqual(plain(remove.calls.swMessages), [{ t: 'forget' }]);
   const [, body] = remove.documentElement.replaced;
   assert.equal(body.children[0].children[0].textContent, 'Signed out');
+});
+
+test('local data closes when the removal starts: listeners run before any wipe, every registered wipe still runs, and Web Storage and IndexedDB stop writing', async () => {
+  class Storage { constructor() { this.map = new Map(); } setItem(key, value) { this.map.set(key, String(value)); } getItem(key) { return this.map.get(key) ?? null; } removeItem(key) { this.map.delete(key); } }
+  class IDBFactory { open(name) { return { name }; } deleteDatabase(name) { return { name }; } }
+  const env = environment({ globals: { Storage, IDBFactory, DOMException } });
+  const api = env.controller.api, order = [];
+  const tab = new env.context.Storage(), idb = new env.context.IDBFactory();
+  assert.equal(api.closed, false);
+  // A page owner that detaches (unregistering its wipe) from its close listener is still wiped.
+  const unregister = api.registerWipe(async () => { order.push(['wipe', api.closed]); tab.setItem('late', 'x'); assert.deepEqual(idb.open('during'), { name: 'during' }); });
+  api.onClose(() => { order.push(['close', api.closed]); unregister(); });
+  tab.setItem('before', '1');
+  const forgotten = api.forget({ reason: 'removed' });
+  assert.equal(api.closed, true, 'closed synchronously, before any wipe or await');
+  await forgotten;
+  assert.deepEqual(order, [['close', true], ['wipe', true]]);
+  assert.equal(tab.getItem('before'), '1');
+  assert.equal(tab.getItem('late'), null, 'setItem is a no-op once closed');
+  tab.removeItem('before');
+  assert.equal(tab.getItem('before'), null, 'removal still works');
+  assert.throws(() => idb.open('chronolog-views:p'), error => error.name === 'InvalidStateError', 'no database is recreated after the wipes');
+  let late = 0;
+  api.onClose(() => { late++; });
+  assert.equal(late, 1, 'a listener added after the close runs at once');
+});
+
+test('"Sign out and remove" closes local data before the logout round trip', async () => {
+  const env = environment();
+  let closedAtFetch;
+  env.context.fetch = async () => { closedAtFetch = env.controller.api.closed; return new Response(null, { status: 200 }); };
+  const wiped = [];
+  const unregister = env.controller.api.registerWipe(async () => { wiped.push('owner'); });
+  env.controller.api.onClose(unregister);
+  await env.controller.api.signOut({ removeData: true });
+  assert.equal(closedAtFetch, true);
+  assert.deepEqual(wiped, ['owner'], 'a wipe unregistered by a close listener still runs');
+  const keep = environment();
+  await keep.controller.api.signOut();
+  assert.equal(keep.controller.api.closed, false, 'a plain sign-out keeps local data open');
 });
 
 test('persistence is never requested at boot; installing requests it without a prompt from the page', async () => {

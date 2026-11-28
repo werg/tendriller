@@ -1,5 +1,6 @@
 import { createObservationSource } from './browser.mjs';
 import { id, retentionInput, validRetentionInput } from './protocol.mjs';
+import { guardStorage } from '../helpers/page-storage.mjs';
 
 function loadPending(storage, key) {
   try {
@@ -12,10 +13,15 @@ function loadPending(storage, key) {
   return null;
 }
 
-/** Mount into an authored page after its authenticated session is connected. */
+/**
+ * Mount into an authored page after its authenticated session is connected. The pending
+ * observation and its draft are removed with this device's local data; once that starts
+ * (`tendril.local.closed`) the panel closes and stops writing.
+ */
 export function mountObservations({
-  container, session, runtime, nativeDeviceId, storage = globalThis.localStorage, ...options
+  container, session, runtime, nativeDeviceId, storage: given = globalThis.localStorage, local = globalThis.tendril?.local, ...options
 }) {
+  const storage = guardStorage(given, { runtime: { get local() { return local; } } });
   container.innerHTML = `<section aria-label="Reviewed live observation">
     <h2>Share an observation</h2>
     <p>Live samples are visible to authorized application readers. Nothing is retained until you review and save it.</p>
@@ -182,14 +188,19 @@ export function mountObservations({
     if (!closed) $('#observation-capability').textContent = 'Location inspection failed. Use the simulator.';
   });
 
-  return {
-    source,
-    async close() {
-      if (closed) return;
-      closed = true;
-      panelOwner.abort(); stopFacts(); stopChanges(); stopStatus();
-      for (const remove of bindings) remove();
-      await source.close();
-    },
+  const close = async () => {
+    if (closed) return;
+    closed = true;
+    offClose?.();
+    panelOwner.abort(); stopFacts(); stopChanges(); stopStatus();
+    for (const remove of bindings) remove();
+    await source.close();
   };
+  // The wipe stays registered after close: a removal closes the panel before the wipes run.
+  let offClose;
+  try {
+    local?.registerWipe?.(async () => { given.removeItem(key); given.removeItem(key + ':draft'); });
+    offClose = local?.onClose?.(() => { void close(); });
+  } catch { /* No page runtime. */ }
+  return { source, close };
 }

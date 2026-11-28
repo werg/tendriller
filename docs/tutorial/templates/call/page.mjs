@@ -41,8 +41,14 @@ async function connect() {
   }
 }
 
-window.addEventListener('pagehide', () => {
+let shutDown = false;
+function shutdown() {
+  if (shutDown) return;
+  shutDown = true;
   void callUi?.dispose();
   void attachment?.detach().catch(() => {});
-});
+}
+window.addEventListener('pagehide', shutdown);
+// A removal wipe (or "Sign out and remove") replaces this document: leave the call first.
+window.tendril?.local?.onClose?.(shutdown);
 void connect();

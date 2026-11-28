@@ -12,20 +12,20 @@ import { listUnresolvedConflicts, resolveConflictEntry } from '../../shared/help
 import { renderProposalCard } from '../../shared/ui/proposal-card.mjs';
 import { mountRecoveryPanel } from '../../shared/ui/recovery-panel.mjs';
 import { definition, deriveInventory } from './domain.mjs';
-import { liveViewKey, persistedSnapshot } from '../../shared/helpers/persisted-view.mjs';
+import { liveViewKey, liveViewStorage, persistedSnapshot } from '../../shared/helpers/persisted-view.mjs';
+import { openPageStorage } from '../../shared/helpers/page-storage.mjs';
 import { loadPublicConfiguration } from '../../shared/helpers/boot-fetch.mjs';
 const $ = id => document.querySelector(id);
 const diagnostics = mountDiagnosticsPanel($('main') ?? document.body, { appName: 'Shared inventory' });
 let telemetry, unregisterFlush;
 const configuration = await loadPublicConfiguration({ url: new URL('./configuration.json', import.meta.url) });
 const profileId = browserProfileId(configuration.applicationId);
-let storage, viewId;
-try { storage = localStorage; viewId = sessionStorage.getItem(`${profileId}:view`) || crypto.randomUUID(); sessionStorage.setItem(`${profileId}:view`, viewId); }
-catch { const map = new Map(); storage = { get length() { return map.size; }, key: i => [...map.keys()][i], getItem: key => map.get(key) ?? null, setItem: (key, value) => map.set(key, value), removeItem: key => map.delete(key) }; viewId = crypto.randomUUID(); }
+// Drafts and retained intents; every write is a no-op once a removal wipe starts.
+const { storage, viewId } = openPageStorage({ profileId });
 const local = createViewStore({ storage, applicationId: configuration.applicationId, profileId, viewId });
 const viewKey = liveViewKey('inventory');
 const read = (key, fallback) => { try { return local.readDraft(key) ?? fallback; } catch { return fallback; } };
-const save = (key, value) => { try { local.writeDraft(value, key); } catch { $('#result').textContent = 'Draft/reference storage failed. Copy unsent fields and the original operation ID before leaving this page.'; } };
+const save = (key, value) => { try { local.writeDraft(value, key); } catch { const result = $('#result'); if (result) result.textContent = 'Draft/reference storage failed. Copy unsent fields and the original operation ID before leaving this page.'; } };
 const draftIds = ['from', 'to', 'units', 'expected-source', 'expected-destination', 'bin-id', 'bin-units', 'bin-expected', 'bin-label', 'sql-grantee', 'author-time'];
 const draft = read('draft', {}); for (const id of draftIds) if ($('#' + id)) { $('#' + id).value = draft[id] ?? ''; $('#' + id).addEventListener('input', () => { draft[id] = $('#' + id).value; save('draft', draft); }); }
 const intents = read('intents', {}); $('#op-id').value = read('selected-operation', '');
@@ -133,7 +133,7 @@ function observeSelectedOperation() {
   return operationView;
 }
 async function inspect() { await observeSelectedOperation()?.refresh(); }
-const report = error => { $('#result').textContent = error.message ?? String(error); };
+const report = error => { const result = $('#result'); if (result) result.textContent = error.message ?? String(error); };
 async function command(name, input, intent = undefined) {
   const done = submission.begin(intent ? 'retry' : 'submit');
   try {
@@ -226,7 +226,7 @@ try {
   live = createLiveView(session, deriveInventory, {
     watchTopics: ['inventory'],
     persistKey: viewKey,
-    profileId,
+    storage: liveViewStorage(profileId),
     onError: viewError,
   });
   live.subscribe(render);
@@ -234,6 +234,10 @@ try {
   window.tendril.ready();
   if ($('#op-id').value) void inspect().catch(report);
 } catch (error) { $('#session-status').textContent = `Local opening failed: ${error.message}. Preserve this browser's private identity/store and reload after fixing its named prerequisite.`; }
-window.addEventListener('pagehide', event => { stopOperationObservation(); if (event.persisted) void attachment?.suspend().catch(report); else { telemetry?.close(); unregisterFlush?.(); live?.close(); stopAdmission?.(); devices?.close(); historyAdmission?.destroy(); void attachment?.detach().catch(() => {}); } });
+let shutDown = false;
+function shutdown() { if (shutDown) return; shutDown = true; stopOperationObservation(); telemetry?.close(); unregisterFlush?.(); live?.close(); stopAdmission?.(); devices?.close(); historyAdmission?.destroy(); void attachment?.detach().catch(() => {}); }
+window.addEventListener('pagehide', event => { stopOperationObservation(); if (event.persisted) void attachment?.suspend().catch(report); else shutdown(); });
+// A removal wipe (or "Sign out and remove") replaces this document: stop every view and listener first.
+window.tendril?.local?.onClose?.(shutdown);
 // Resume re-sends status and one change notice, so the live view re-derives by itself.
 window.addEventListener('pageshow', event => { if (event.persisted) void attachment?.resume().then(() => { observeSelectedOperation(); }).catch(report); });

@@ -7,7 +7,8 @@ import { openBrowserOwner } from '@tendriller/core/browser-owner';
 import { createLiveView, createViewStore, createApplicationBackend } from '@chronolog/peer-session/browser';
 import { browserProfileId } from '../../shared/helpers/browser-profile.mjs';
 import { createSubmissionState } from '../../shared/helpers/submission-state.mjs';
-import { liveViewKey, persistedSnapshot, zeroRecordState } from '../../shared/helpers/persisted-view.mjs';
+import { liveViewKey, liveViewStorage, persistedSnapshot, zeroRecordState } from '../../shared/helpers/persisted-view.mjs';
+import { openPageStorage } from '../../shared/helpers/page-storage.mjs';
 import { mountDevices } from '../../shared/helpers/devices-view.mjs';
 import { mountHistoryAdmission } from '../../shared/helpers/admission-view.mjs';
 import { deriveNotes } from './domain.mjs';
@@ -17,13 +18,13 @@ const diagnostics=mountDiagnosticsPanel($('main')??document.body,{appName:'Share
 let telemetry,unregisterFlush;
 // A 5xx, a dropped connection or a truncated body retries by itself with a notice; only a 404 is final.
 const configuration = await loadPublicConfiguration({ url: new URL('./configuration.json', import.meta.url) }), profileId = browserProfileId(configuration.applicationId);
-let storage, viewId, persistence = true;
-try { storage = localStorage; viewId = sessionStorage.getItem(`${profileId}:view`) || crypto.randomUUID(); sessionStorage.setItem(`${profileId}:view`, viewId); }
-catch { const map = new Map(); storage = { get length() { return map.size; }, key: i => [...map.keys()][i] ?? null, getItem: key => map.get(key) ?? null, setItem: (key, value) => map.set(key, value), removeItem: key => map.delete(key) }; viewId = crypto.randomUUID(); persistence = false; }
+// This page's drafts and retained intents; every write is a no-op once a removal wipe starts.
+const { storage, viewId, persistent } = openPageStorage({ profileId });
+let persistence = persistent;
 const local = createViewStore({ storage, applicationId: configuration.applicationId, profileId, viewId });
 const viewKey = liveViewKey('notes');
 const read = (key, fallback) => { try { return local.readDraft(key) ?? fallback; } catch { persistence = false; return fallback; } };
-const save = (key, value) => { try { local.writeDraft(value, key); } catch { persistence = false; $('#draft-help').textContent = 'This browser could not persist the draft. Keep this page open or copy unsent text before leaving.'; } };
+const save = (key, value) => { try { local.writeDraft(value, key); } catch { persistence = false; const help = $('#draft-help'); if (help) help.textContent = 'This browser could not persist the draft. Keep this page open or copy unsent text before leaving.'; } };
 let editor = read('editor', { id: crypto.randomUUID(), isNew: true }), drafts = read('drafts', {}), intents = read('intents', {});
 let attachment, session, live, devices, historyAdmission, stopAdmission, notes = [], stale = false, hasSnapshot = false, inspectToken = 0;
 // `session.status.extensions.history`: only `current` may show the empty state (awaiting-admission, catching-up, unknown say why the list is empty).
@@ -40,8 +41,9 @@ const submission = createSubmissionState(state => {
   $('#submission-status').textContent = state.message;
 });
 submission.update({ selected: $('#operation-id').value, pending: intents[$('#operation-id').value] ?? null });
-const report = error => { $('#operation-status').textContent = error.message ?? String(error); };
-function retainEditor() { drafts[editor.id] = $('#note').value; save('drafts', drafts); save('editor', editor); }
+const report = error => { const status = $('#operation-status'); if (status) status.textContent = error.message ?? String(error); };
+// Also runs on pagehide, which can follow the removal page replacing this document: no #note then.
+function retainEditor() { const note = $('#note'); if (!note) return; drafts[editor.id] = note.value; save('drafts', drafts); save('editor', editor); }
 $('#note').addEventListener('input', retainEditor);
 function renderDetail() {
   const id = selectedId(), note = notes.find(item => item.id === id);
@@ -178,7 +180,7 @@ async function connect() {
     devices = mountDevices({ root: $('#devices'), session, pageUrl: configuration.page_url, storage });
     historyAdmission = mountHistoryAdmission({ root: $('#history-admission'), session });
     // Every current snapshot is persisted for the next launch's first paint.
-    live = createLiveView(session, deriveNotes, { onError: viewError, persistKey: viewKey, profileId });
+    live = createLiveView(session, deriveNotes, { onError: viewError, persistKey: viewKey, storage: liveViewStorage(profileId) });
     live.subscribe(renderNotes);
     media=mountReviewedMedia({container:$('#media-panel'),session,runtime:window.tendril,inferenceParticipantKey:configuration.optionalAnalysisPeer,
       getContext:()=>live.snapshot?{revision:live.snapshot.revision,collection:'shared-notes'}:{viewCurrent:false},
@@ -193,7 +195,11 @@ async function connect() {
 $('#reconnect').addEventListener('click', () => { if (session) location.reload(); else void connect(); });
 // Stale-while-revalidate first paint: this device's last snapshot (IndexedDB), before the Worker opens.
 void persistedSnapshot(viewKey, profileId).then(saved => { if (saved && !live?.snapshot) renderNotes(saved); });
-window.addEventListener('pagehide', event => { stopOperationObservation(); retainEditor(); if (event.persisted) void attachment?.suspend().catch(report); else { telemetry?.close(); unregisterFlush?.(); media?.close(); window.appRequests?.close(); live?.close(); stopAdmission?.(); devices?.close(); historyAdmission?.destroy(); void attachment?.detach().catch(() => {}); } });
+let shutDown = false;
+function shutdown() { if (shutDown) return; shutDown = true; stopOperationObservation(); telemetry?.close(); unregisterFlush?.(); media?.close(); window.appRequests?.close(); live?.close(); stopAdmission?.(); devices?.close(); historyAdmission?.destroy(); void attachment?.detach().catch(() => {}); }
+window.addEventListener('pagehide', event => { stopOperationObservation(); retainEditor(); if (event.persisted) void attachment?.suspend().catch(report); else shutdown(); });
+// A removal wipe (or "Sign out and remove") replaces this document: stop every view and listener first.
+window.tendril?.local?.onClose?.(shutdown);
 // Resume re-sends status and one change notice, so the live view re-derives by itself.
 window.addEventListener('pageshow', event => { if (event.persisted) void attachment?.resume().then(() => { observeSelectedOperation(); }).catch(report); });
 void connect();

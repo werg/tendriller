@@ -118,21 +118,24 @@ export function mountDevTelemetry({
     restoreConsole = () => { console.error = original; };
   }
 
-  if (connected()) {
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    offErrors();
+    offParticipation();
+    restoreConsole?.();
+    offLocalClose?.();
+  };
+  // A device whose local data was removed reports nothing more.
+  let offLocalClose;
+  try { offLocalClose = runtime?.local?.onClose?.(close); } catch { /* No page runtime. */ }
+
+  if (!closed && connected()) {
     flushBuffered();
     sendSnapshot();
   }
 
-  return Object.freeze({
-    sendSnapshot,
-    close() {
-      if (closed) return;
-      closed = true;
-      offErrors();
-      offParticipation();
-      restoreConsole?.();
-    },
-  });
+  return Object.freeze({ sendSnapshot, close });
 }
 
 /**
