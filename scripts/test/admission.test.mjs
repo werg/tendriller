@@ -65,7 +65,7 @@ async function world({ owner } = {}) {
   const host = await createAdmissionHost({ ...(owner ? { owner } : {}) });
   const opened = [];
   // `pq`: pass the device's X-Wing key like the browser bootstrap does (PQ epoch lockboxes).
-  async function participant({ principal, subject = 'device', create = true, signer, store = new MemoryStore(), ownerGrant, pq = false, offline = null, wrapPeers = value => value, admissionOptions = {} } = {}) {
+  async function participant({ principal, subject = 'device', create = true, signer, store = new MemoryStore(), ownerGrant, pq = false, offline = null, wrapPeers = value => value, admissionOptions = {}, genesisOptions = {} } = {}) {
     const device = await openApplicationDevice({ store, create: true, ...(signer ? { managedSigner: signer } : {}) });
     const wrapKey = device.wrapKey;
     const base = host.client(principal);
@@ -83,6 +83,7 @@ async function world({ owner } = {}) {
       imports,
       topics,
       ...(ownerGrant ? { ownerGrant } : {}),
+      ...genesisOptions,
     });
     const session = await createApplicationSession({
       device,
@@ -882,5 +883,72 @@ test('hosted MCP: the assistant keeps reading after a rotation; disconnecting re
     const after = admin.session.currentEpoch();
     assert.ok(after > rotated, 'disconnecting rotates the page key');
     assert.equal(await opens(after), null, 'a disconnected assistant cannot open later keys');
+  } finally { await w.close(); }
+});
+
+test('snapshot trust: genesis option, admission state, and an administrator-only change', async () => {
+  const w = await world();
+  try {
+    const admin = await w.participant({ principal: owner, genesisOptions: { snapshotTrust: 'administrators' } });
+    assert.equal(admin.session.topic('$admission').snapshotTrust, 'administrators', 'genesis pins the mode in $admission');
+    assert.equal(admin.admission.state.snapshotTrust, 'administrators');
+    assert.deepEqual(await admin.admission.call('admission.snapshotTrust'), { snapshotTrust: 'administrators' }, 'no value prints the mode');
+    assert.deepEqual(await admin.admission.call('admission.snapshotTrust', 'none'), { snapshotTrust: 'none' });
+    assert.equal(admin.admission.state.snapshotTrust, 'none');
+    await assert.rejects(admin.admission.call('admission.snapshotTrust', 'everyone'), { code: 'SNAPSHOT_TRUST_INVALID' });
+    // A writer cannot change whose snapshots others trust.
+    const invite = await admin.admission.call('admission.invite', { binding: { kind: 'open' }, role: 'writer' });
+    const writer = await w.participant({ principal: { account: { accountId: 'acct_writer', email: null } } });
+    await writer.admission.call('admission.redeem', invite.fragment);
+    await until(() => writer.admission.state.phase === 'admitted', 'writer admitted');
+    await until(async () => { await writer.admission.refresh(); return writer.admission.state.snapshotTrust === 'none'; }, 'writer sees the mode');
+    await assert.rejects(writer.admission.call('admission.snapshotTrust', 'administrators'));
+    assert.equal(writer.admission.state.snapshotTrust, 'none');
+    await assert.rejects(createPageGenesisWith({ snapshotTrust: 'all' }), { code: 'SNAPSHOT_TRUST_INVALID' });
+  } finally { await w.close(); }
+});
+
+async function createPageGenesisWith(options) {
+  const { createPageGenesis } = await import('../../session/admission.mjs');
+  const { createWrapKeyPair } = await import('@chronolog/peer-session');
+  return createPageGenesis({ identity: await createSigningIdentity(), wrapKey: (await createWrapKeyPair()).publicKey, ...options });
+}
+
+test('snapshot trust is pinned for open and multisig authority modes too, and defaults to verify', async () => {
+  const open = await createPageGenesisWith({ authority: { mode: 'open' }, snapshotTrust: 'administrators' });
+  assert.equal(open.genesis.initialTopics.$admission.snapshotTrust, 'administrators');
+  assert.equal(open.genesis.initialTopics.$admission.openWrite, true, 'the authority state is kept');
+  const multisig = await createPageGenesisWith({ authority: { mode: 'multisig', threshold: 1 }, snapshotTrust: 'none' });
+  assert.equal(multisig.genesis.initialTopics.$admission.snapshotTrust, 'none');
+  const attested = await createPageGenesisWith({ hostKey: 'f'.repeat(64) });
+  assert.equal(attested.genesis.initialTopics.$admission.snapshotTrust, undefined, 'unset means the kernel default, verify');
+});
+
+test('a discarded snapshot surfaces one security notice naming the member that sealed it', async () => {
+  const w = await world();
+  try {
+    const admin = await w.participant({ principal: owner });
+    const invite = await admin.admission.call('admission.invite', { binding: { kind: 'open' }, role: 'writer' });
+    const writer = await w.participant({ principal: { account: { accountId: 'acct_writer', email: null } } });
+    await writer.admission.call('admission.redeem', invite.fragment);
+    await until(() => writer.admission.state.phase === 'admitted', 'writer admitted');
+    await until(async () => { await admin.admission.refresh(); return admin.admission.state.members.length === 2; }, 'admin sees the writer');
+    const sealer = writer.device.identity.publicKey;
+    // The session reports a bundle its background replay disproved (Chronolog's `snapshot_rejected`).
+    const rejection = { kind: 'snapshot_rejected', sealer, reason: 'replay_mismatch', trusted: false,
+      frontier: { opCount: 4, maxTimestampMs: '1', stateRoot: '9'.repeat(64), historyDigest: '8'.repeat(64) } };
+    const real = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(admin.session), 'status').get;
+    Object.defineProperty(admin.session, 'status', { configurable: true, get() { return Object.freeze({ ...real.call(this), snapshotRejections: [rejection] }); } });
+    admin.session.setConnectedPeers(1);
+    admin.session.setConnectedPeers(0);
+    const notices = admin.admission.state.notices.filter(n => n.kind === 'snapshot-rejected');
+    assert.equal(notices.length, 1, 'one notice per rejected bundle, however often the status repeats it');
+    assert.equal(notices[0].publicKey, sealer);
+    assert.equal(notices[0].label, admin.admission.state.members.find(m => m.publicKey === sealer).label);
+    assert.equal(notices[0].trusted, false);
+    assert.match(notices[0].id, /^snapshot-/u, 'a stable id, so a dismissed notice stays dismissed after reload');
+    delete admin.session.status;
+    // Nothing was trusted without replay here, so an audit has nothing to check.
+    assert.deepEqual(await admin.admission.call('admission.auditSnapshot'), { result: 'none', trusted: false });
   } finally { await w.close(); }
 });

@@ -37,7 +37,8 @@ async function bundles() {
           // Durable local store across reloads: operations and materialized events survive like the retained owner profile.
           const store = JSON.parse(localStorage.getItem('fixture-store') || '{"ops":[],"events":[],"version":0}');
           const persist = () => localStorage.setItem('fixture-store', JSON.stringify(store));
-          const status = { canAuthor: true, phase: 'ready', database: 'ready', connectedPeers: 0, pendingOperations: 0, materializationError: null };
+          const status = { canAuthor: true, phase: 'ready', database: 'ready', connectedPeers: 0, pendingOperations: 0, materializationError: null,
+            history: sessionStorage.getItem('fixture-history') || 'current' };
           const statusListeners = new Set(), changeListeners = new Set(), factListeners = new Set(), calls = [];
           const mode = { hold: false, failRead: false, loseReply: false, beforeSave: false, rejectOnRetry: false };
           let readGate, releaseRead; const gate = () => { readGate = new Promise(resolve => { releaseRead = resolve; }); }; gate();
@@ -117,6 +118,7 @@ async function bundles() {
           window.fixture = { calls, session: owner, store,
             canAuthor(value) { status.canAuthor = value; emitStatus(); }, phase(value) { status.phase = value; emitStatus(); }, database(value) { status.database = value; emitStatus(); },
             peers(count) { status.connectedPeers = count; emitStatus(); },
+            history(value) { status.history = value; emitStatus(); },
             holdRead(value) { mode.hold = value; if (value) gate(); else releaseRead(); }, failRead(value) { mode.failRead = value; changed(); },
             loseReply(value) { mode.loseReply = value; }, beforeSave(value) { mode.beforeSave = value; }, rejectOnRetry(value) { mode.rejectOnRetry = value; },
             fact(operationId, patch) { Object.assign(find(operationId), patch); store.version++; persist(); changed(); },
@@ -142,8 +144,8 @@ const browser = await chromium.launch({ headless: true, executablePath: process.
 test.after(async () => { await browser.close(); server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); });
 const url = `http://127.0.0.1:${server.address().port}/`;
 
-async function open(t, { failOpen = false } = {}) {
-  const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
+async function open(t, { failOpen = false, viewport = { width: 390, height: 844 }, history } = {}) {
+  const context = await browser.newContext({ viewport });
   t.after(() => context.close());
   const page = await context.newPage(), errors = [];
   page.setDefaultTimeout(8000);
@@ -157,6 +159,7 @@ async function open(t, { failOpen = false } = {}) {
   };
   await page.addInitScript({ content: built.transport + ';(' + runtimeFixture.toString() + ')();' });
   if (failOpen) await page.addInitScript(() => sessionStorage.setItem('fixture-fail-open', '1'));
+  if (history) await page.addInitScript(value => sessionStorage.setItem('fixture-history', value), history);
   await page.goto(url);
   return { page, errors, context };
 }
@@ -370,3 +373,32 @@ test('an unreachable local owner keeps the draft editable, explains itself and r
   assert.equal(await page.locator('#reconnect').isHidden(), true);
   assert.deepEqual(errors, []);
 });
+
+for (const [label, viewport] of [['phone', { width: 390, height: 844 }], ['desktop', { width: 1280, height: 800 }]]) {
+  test(`${label}: zero notes show the empty state only once history is current, and Save never waits for it`, { timeout: 30000 }, async t => {
+    const { page, errors } = await open(t, { viewport, history: 'awaiting-admission' });
+    await settled(page);
+    await page.waitForFunction(() => document.querySelector('#count').textContent.startsWith('0 notes'));
+    const empty = page.locator('#empty');
+    await page.waitForFunction(() => document.querySelector('#empty').dataset.state === 'joining');
+    assert.equal(await empty.isVisible(), true);
+    assert.equal(await empty.textContent(), 'Joining — waiting for approval');
+    await page.evaluate(() => fixture.history('catching-up'));
+    await page.waitForFunction(() => document.querySelector('#empty').dataset.state === 'syncing');
+    assert.equal(await empty.textContent(), 'Syncing existing records…');
+    assert.doesNotMatch(await page.locator('main').innerText(), /No notes yet/, 'no false empty state while catching up');
+    // Local authoring is never blocked by the catch-up state.
+    await page.waitForFunction(() => !document.querySelector('#submit').disabled);
+    await page.evaluate(() => fixture.history('unknown'));
+    await page.waitForFunction(() => document.querySelector('#empty').dataset.state === 'unknown');
+    await page.evaluate(() => fixture.history('current'));
+    await page.waitForFunction(() => document.querySelector('#empty').dataset.state === 'empty');
+    assert.match(await empty.textContent(), /No notes yet/);
+    // A note arriving hides the zero-record copy whatever the state.
+    await page.evaluate(() => { fixture.history('catching-up'); fixture.peerNote('first', 'Synced note'); });
+    await page.waitForFunction(() => document.querySelector('#count').textContent.startsWith('1 note'));
+    assert.equal(await empty.isHidden(), true);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+    assert.deepEqual(errors, []);
+  });
+}

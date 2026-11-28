@@ -7,7 +7,7 @@ import { createApplicationSession } from '@chronolog/peer-session';
 import { openBrowserDevice } from '@chronolog/peer-session/worker';
 import { serveBrowserOwner } from '@tendriller/core/worker-owner';
 import { participateApplication } from '@tendriller/core/participation';
-import { composeOwnerExtensions } from '@tendriller/core/admission';
+import { composeOwnerExtensions, trackHistory } from '@tendriller/core/admission';
 import { recoverPublicationAsset } from '@tendriller/core/publication-blobs';
 import { mark, span } from '@tendriller/core/timeline';
 import { browserProfileId } from './browser-profile.mjs';
@@ -60,7 +60,7 @@ export function servePageWorker({
         },
         async openSession({ signal: openSignal, openDirectConnection, initialNetworkActive = true }) {
           const device = await span('worker:device-open', () => openBrowserDevice({ name: profileId, create: true }));
-          let session, participation, admission;
+          let session, participation, admission, history;
           try {
             const [opened, wasmModule] = await Promise.all([
               span('worker:genesis', () => bootstrapBrowser({ configuration, device, imports, topics, signal: openSignal })),
@@ -104,6 +104,8 @@ export function servePageWorker({
               onNotification: notification => admission.notify(notification),
             });
             Object.defineProperty(session, 'participation', { value: participation });
+            // `status.history` for the tab: awaiting-admission, catching-up, current or unknown.
+            history = trackHistory(session, { admission, peers: opened.peers });
             const pubRecoveryExtension = Object.freeze({
               async call(name, args) {
                 if (name !== 'publication.recoverAsset') throw Object.assign(Error('EXTENSION_UNKNOWN'), { code: 'EXTENSION_UNKNOWN' });
@@ -132,11 +134,13 @@ export function servePageWorker({
             return {
               session,
               extensions: composeOwnerExtensions(...extList),
+              history,
               onWake() { void admission?.refresh(); },
               setNetworkActive(active) { participation?.setActive?.(active); },
-              async close() { admission.close(); await participation.close(); },
+              async close() { history.close(); admission.close(); await participation.close(); },
             };
           } catch (error) {
+            history?.close();
             admission?.close();
             if (session) await session.close(); else await device.close();
             throw error;

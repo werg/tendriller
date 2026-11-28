@@ -67,3 +67,14 @@ test('incompatible owner metadata preserves its exact code and directs a composi
     assert.match(finding.nextAction,/reopen the retained profile/);assert.match(finding.nextAction,/Do not reset or clear app data/);assert.doesNotMatch(JSON.stringify(finding),/token=private/);
   }
 });
+test('a rejected snapshot and an unknown catch-up state are reported with plain next actions',async()=>{
+  const rejection={kind:'snapshot_rejected',sealer:'c'.repeat(64),frontier:{opCount:3,maxTimestampMs:'1',stateRoot:'d'.repeat(64),historyDigest:'e'.repeat(64)},reason:'replay_mismatch',trusted:false};
+  const value=session({database:'ready',history:'unknown',snapshotRejections:[rejection]});value.diagnostics=async()=>[];
+  const report=await diagnoseApplicationSession(value);
+  assert.equal(report.status.history,'unknown');assert.equal(report.status.snapshotRejections,1);
+  const rejected=report.findings.find(item=>item.code==='SNAPSHOT_REJECTED');
+  assert.equal(rejected.severity,'warning');assert.match(rejected.nextAction,/discarded/);
+  assert.equal(report.findings.find(item=>item.code==='HISTORY_UNKNOWN').severity,'info');
+  assert.equal(report.assessment,'ready','a discarded snapshot is a notice, not a failure');
+  assert.doesNotMatch(JSON.stringify(report),new RegExp('d'.repeat(64)),'diagnostics carry the count, not the bundle frontier');
+});

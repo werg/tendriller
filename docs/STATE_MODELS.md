@@ -14,7 +14,8 @@ Every browser tab, Node 22.15+ agent, and opt-in Hosted MCP Worker (host-trusted
 | Double-entry accounting, expiring holds & offline agent spending quotas (Escrow CRDTs) | Built-in `chronolog/ledger` (`doubleEntryLedger`) + `shared/helpers/allowances.mjs` |
 | State machines, separation of duties, M-of-N approvals & AI Data PR queues | Built-in `chronolog/workflow` (`stateMachine`) + `shared/helpers/proposals.mjs` |
 | Content-addressed virtual filesystem with non-destructive conflict forks | Built-in `chronolog/fs` (`virtualFs`) backed by lazy `session.content` blobs |
-| Notes, messages, lightweight KV/document state, custom reducer logic | Declarative ES Module via `defineReducer` (`chronolog/reducer`) (`templates/notes/domain.mjs`) |
+| Collections that grow (notes, messages, items, rows) with custom reducer logic | ES Module reducer over `chronolog:sqlite` (`withDb` from `chronolog/sqlite-helpers`), topic state only `{ dbRoot }` (`templates/notes/domain.mjs`) |
+| Small, bounded settings or document state, custom reducer logic | Declarative ES Module via `defineReducer` (`chronolog/reducer`) |
 | Multiple independent SQL databases or zero-trust cross-page SQL `JOIN`s | Bind multiple topics to `{ module: 'chronolog/sql' }`; join across separately encrypted local pages with `queryFederatedSql` |
 | Custom governance, cross-topic invariants, or history admission | Configure `$admission` (`attestedAdmission`, `multisigAdmission`, `openAdmission`, or `createAdmission({ authorize, verify, admit })`) |
 | Irreversible rule locks or frozen/append-only JSON subtrees | Kernel-enforced `$seals` (`chronolog/seals` `monotonicSeals`, `session.seal()`) |
@@ -161,6 +162,35 @@ export default defineReducer({
 });
 `;
 ```
+
+The example copies the whole collection (`{ ...state.notes }`) on every op. That is fine for small, bounded state, not for a collection that grows; see the next section.
+
+### Growing collections belong in `chronolog:sqlite`
+
+A topic's state crosses the QuickJS VM boundary whole on every operation and is re-hashed per op. A JSON reducer that copies a collection therefore costs O(collection) per op, and so does replay on a new device: the old JSON notes template went from 33 ms to 74 ms per op between 100 and 1,000 notes. Keep a growing collection in a SQLite table instead. The topic state is then only `{ dbRoot }`, a hash of the 4 KiB Merkle-paged database, and each op touches only the pages it changes. The notes template does this and stays at about 35–40 ms per op:
+
+```js
+import { withDb } from 'chronolog/sqlite-helpers';
+
+export default {
+  reduce(state, tx, ctx) {
+    if (!ctx.can('writer')) return { ok: false, code: 'writer_required' };
+    const input = tx.payload;
+    const dbRoot = withDb(state?.dbRoot ?? null, db => {
+      if (!state?.dbRoot) db.exec('CREATE TABLE IF NOT EXISTS notes (id TEXT PRIMARY KEY, text TEXT NOT NULL, author TEXT NOT NULL, author_ts INTEGER NOT NULL)', [], { mode: 'admin' });
+      db.exec('INSERT OR REPLACE INTO notes VALUES (?, ?, ?, ?)', [input.noteId, input.text, tx.author, String(tx.authorTimestampMs)], { mode: 'admin' });
+      return db.commit();
+    });
+    return { ok: true, state: { dbRoot }, events: [{ topic: 'note.put', payload: input }] };
+  },
+  query(state) {
+    if (!state?.dbRoot) return [];
+    return withDb(state.dbRoot, db => db.query('SELECT id, text, author, author_ts FROM notes ORDER BY author_ts, id', []).rows);
+  },
+};
+```
+
+A page using it sets `executionProfile: 'chronolog-v2-sqlite'` in its setup and passes `sqliteWasmUrl` (from `@chronolog/peer-session/sqlite-cas.wasm`) to `servePageWorker`; see `templates/notes/`.
 
 Custom SQL reducers can also import `{ openDb } from 'chronolog:sqlite'` and `{ applyRls, groupBoxPolicy, sealRecipientsPolicy, getOwnedTables, recordTableOwners } from 'chronolog/rls'` directly (or use `defineSqlReducer` from `chronolog/sqlite-helpers`), and verify signatures inside reducers via `chronolog:crypto` (`crypto@2`: SHA-256, HMAC-SHA256, Ed25519, and P-256 `verifyP256(pub, msg, sig, 'der' | 'compact')` for WebAuthn). Pack reducers and npm dependencies deterministically into `chronolog-pkg/v1` packages with `@chronolog/pack` (`tendril reducers publish <spec> <file> --pack`).
 

@@ -45,6 +45,7 @@ Workspace (one agent credential and signing key for many pages):
                                         Prints the dedicated invite link (service /invite/<page>/<invite>#invite=…); an online member admits the invitee
   page revoke-invite <slug> <invite-id> Stop an invite (signed in page state; the host stops redemptions)
   page signals <slug> [writers|readers|open]  Who may publish presence/live signals (default writers); no value prints it
+  page snapshot-trust <slug> [verify|administrators|none]  Whose snapshots a new device adopts without replay (default verify); no value prints it
   page group <slug> [--add GROUP --role reader|writer|admin] [--remove RULE_ID]  Manage org/team admission rules
   status                                Workspace, agent, grants and the agent program
   agent run                             The only long-running program: hub, one session per page, attach socket
@@ -311,8 +312,8 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
       const page = await workspace.registerPage(slug, granted);
       return { slug, id: page.id, name: page.name, source: page.source };
     }
-    if (['devices', 'approve', 'remove-device', 'mode', 'owner-grant', 'agent-grant', 'invite', 'revoke-invite', 'group', 'signals'].includes(action)) return pageAdmission(workspace, action, slug, id, flags, signal);
-    throw invalid('Use page new|subdomain|grant|list|devices|approve|remove-device|mode|owner-grant|agent-grant|invite|revoke-invite|group|signals; see --help');
+    if (['devices', 'approve', 'remove-device', 'mode', 'owner-grant', 'agent-grant', 'invite', 'revoke-invite', 'group', 'signals', 'snapshot-trust'].includes(action)) return pageAdmission(workspace, action, slug, id, flags, signal);
+    throw invalid('Use page new|subdomain|grant|list|devices|approve|remove-device|mode|owner-grant|agent-grant|invite|revoke-invite|group|signals|snapshot-trust; see --help');
   }
   if (command === 'agent') {
     if (args[0] === 'profile') {
@@ -441,7 +442,7 @@ async function pageAdmission(workspace, action, slug, value, flags, signal) {
   };
   if (action === 'devices') {
     const state = await call('admission.state');
-    return { page: slug, phase: state.phase, mode: state.mode, ownerGrant: state.ownerGrant, agentGrant: state.agentGrant, signalPolicy: state.signalPolicy, administrator: state.administrator, members: state.members, pending: state.pending, invites: state.invites };
+    return { page: slug, phase: state.phase, mode: state.mode, ownerGrant: state.ownerGrant, agentGrant: state.agentGrant, signalPolicy: state.signalPolicy, snapshotTrust: state.snapshotTrust, administrator: state.administrator, members: state.members, pending: state.pending, invites: state.invites };
   }
   if (action === 'approve' || action === 'remove-device') {
     if (!KEY_RE.test(value ?? '')) throw invalid(`page ${action} requires the device's 64-hex public key (see page devices)`);
@@ -454,6 +455,10 @@ async function pageAdmission(workspace, action, slug, value, flags, signal) {
   if (action === 'signals') {
     if (value !== undefined && !['writers', 'readers', 'open'].includes(value)) throw invalid('page signals takes writers, readers or open');
     return { page: slug, ...await call('admission.signalPolicy', value ?? null) };
+  }
+  if (action === 'snapshot-trust') {
+    if (value !== undefined && !['verify', 'administrators', 'none'].includes(value)) throw invalid('page snapshot-trust takes verify, administrators or none');
+    return { page: slug, ...await call('admission.snapshotTrust', value ?? null) };
   }
   if (action === 'revoke-invite') { if (!/^[0-9a-f]{32}$/u.test(value ?? '')) throw invalid('page revoke-invite requires the invite id'); return call('admission.revokeInvite', value); }
   if (action === 'group') {

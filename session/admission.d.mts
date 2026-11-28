@@ -30,6 +30,19 @@ export interface SignalRule {
 export declare function signalRules(preset: SignalPolicyPreset): SignalRule[];
 /** The preset a `$admission.signals` rule list equals, or null for a custom or absent rule list. */
 export declare function signalPolicyPreset(signals: unknown): SignalPolicyPreset | null;
+/**
+ * `$admission.snapshotTrust`: whose snapshot bundles a new replica adopts without replaying the
+ * ops they cover. `verify` (default) adopts provisionally and verifies by background replay;
+ * `administrators` trusts a bundle an administrator sealed (fast cold start; trusts administrators
+ * not to forge state, including content attributed to others); `none` never adopts another
+ * device's bundle.
+ */
+export type SnapshotTrustMode = 'verify' | 'administrators' | 'none';
+export declare const SNAPSHOT_TRUST_MODES: readonly SnapshotTrustMode[];
+/** The mode a `$admission` state holds (`verify` when unset). */
+export declare function snapshotTrustOf(admission: unknown): SnapshotTrustMode;
+export { deriveHistory, HISTORY_STATES, roundConverged, trackHistory } from './history.mjs';
+export type { HistoryState, HistoryTracker } from './history.mjs';
 /** On-log email invite binding: `i1:` + HMAC-SHA256(invite secret, normalized email). */
 export declare function inviteEmailDigest(secret: Uint8Array, email: string): Promise<string>;
 
@@ -56,6 +69,8 @@ type PageGenesisOptions = Pick<CreateLogGenesisOptions,
   readonly authority?: PageAuthorityConfig;
   /** Who may publish presence/live signals (default `writers`); ignored for multisig and custom `$admission`. */
   readonly signalPolicy?: SignalPolicyPreset;
+  /** Whose snapshot bundles a new device adopts without replay (default `verify`). */
+  readonly snapshotTrust?: SnapshotTrustMode;
 };
 
 export declare function createPageGenesis(options: PageGenesisOptions & {
@@ -103,6 +118,12 @@ export interface AdmissionPending {
   readonly expiresAt: number;
   readonly reason: string | null;
 }
+/**
+ * A device-view notice. Kinds: `new-device`, `pending`, `rejected`, `removed`, `error`,
+ * `org-admitted`, `org-offboarded`, and `snapshot-rejected` (a snapshot bundle `publicKey`
+ * sealed did not match the page's history and was discarded; carries `label`, `trusted`,
+ * `frontier`).
+ */
 export interface AdmissionNotice {
   readonly id: string;
   readonly at: number;
@@ -135,6 +156,8 @@ export interface AdmissionState {
   readonly agentGrant: Required<OwnerGrant> & { readonly scopes?: readonly string[] };
   /** Managed signal preset on the log, or null when the page uses custom signal rules. */
   readonly signalPolicy: SignalPolicyPreset | null;
+  /** `$admission.snapshotTrust` on the log. */
+  readonly snapshotTrust: SnapshotTrustMode;
   readonly epoch: number;
   readonly administrator: boolean;
   readonly canAdmit: boolean;

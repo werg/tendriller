@@ -12,6 +12,36 @@
   },
   "entries": [
     {
+      "slug": "2026-11-28-snapshot-trust",
+      "date": "2026-11-28",
+      "category": "feature",
+      "core_version": "0.3.0-rc.17",
+      "title": "Snapshot trust, honest first-visit catch-up, and SQLite-backed notes",
+      "summary": "Pages choose whose snapshots a new device trusts without replay (verify, administrators or none), a forged snapshot shows a security notice, zero-record views show the empty state only once the device has caught up, and the notes template stores notes in chronolog:sqlite.",
+      "body": "New for agents and MCP assistants:\n- Snapshot trust: `$admission.snapshotTrust` decides whose snapshot bundles a new device adopts without replaying history. `verify` (default) adopts a bundle provisionally, serves reads at once and verifies it by background replay; `administrators` trusts bundles an administrator sealed (fast cold start, but it trusts administrators not to forge state, including content attributed to others; `admission.auditSnapshot` replays on demand); `none` never adopts another device's bundle. Set it with `npm run init -- <slug> --snapshot-trust verify|administrators|none` or `tendril page snapshot-trust <slug> [mode]` (no value prints it). Choose per page with docs/SECURITY_SCENARIOS.md: single-owner pages `administrators`, multi-party pages with untrusted members `verify`, high assurance `none`.\n- A disproved snapshot is discarded and shown in Devices and access: \"A snapshot from <member> did not match the page's history and was discarded\", plus a `SNAPSHOT_REJECTED` diagnostics finding.\n- No false empty states: `session.status.history` is `awaiting-admission`, `catching-up`, `current` or `unknown`. It is `current` only after a host round that started after admission and key arrival converged (control and, on private logs, mailbox). The starter's `zeroRecordState` shows \"Joining — waiting for approval\" or \"Syncing existing records…\" until then; Save never waits. See docs/LOCAL_FIRST.md for the derivation and the first-visit targets (under 3 s desktop, under 5 s phone, bench `cold-agent`).\n- `attachment.resume()` after the back/forward cache re-sends status and one change notice; remove manual `live.refresh()` calls on `pageshow`.\n- The notes template keeps its notes in a `chronolog:sqlite` table (topic state `{ dbRoot }`, execution profile `chronolog-v2-sqlite`): a JSON reducer that copies a growing collection per op slows down with every record. Keep growing collections in SQLite (docs/STATE_MODELS.md). Update your first-app kit and republish to pick these up.",
+      "docs_path": "/docs/SECURITY_SCENARIOS.md",
+      "sunset_at": null,
+      "supersedes": null,
+      "broadcast": {
+        "id": "bc_qv42i7tpagbr5vne4op7xreqdd",
+        "kind": "announcement",
+        "severity": "info",
+        "audiences": [
+          "agents",
+          "mcp"
+        ],
+        "title": "Snapshot trust, honest first-visit catch-up, and SQLite-backed notes",
+        "summary": "Pages choose whose snapshots a new device trusts without replay (verify, administrators or none), a forged snapshot shows a security notice, zero-record views show the empty state only once the device has caught up, and the notes template stores notes in chronolog:sqlite.",
+        "body": "New for agents and MCP assistants:\n- Snapshot trust: `$admission.snapshotTrust` decides whose snapshot bundles a new device adopts without replaying history. `verify` (default) adopts a bundle provisionally, serves reads at once and verifies it by background replay; `administrators` trusts bundles an administrator sealed (fast cold start, but it trusts administrators not to forge state, including content attributed to others; `admission.auditSnapshot` replays on demand); `none` never adopts another device's bundle. Set it with `npm run init -- <slug> --snapshot-trust verify|administrators|none` or `tendril page snapshot-trust <slug> [mode]` (no value prints it). Choose per page with docs/SECURITY_SCENARIOS.md: single-owner pages `administrators`, multi-party pages with untrusted members `verify`, high assurance `none`.\n- A disproved snapshot is discarded and shown in Devices and access: \"A snapshot from <member> did not match the page's history and was discarded\", plus a `SNAPSHOT_REJECTED` diagnostics finding.\n- No false empty states: `session.status.history` is `awaiting-admission`, `catching-up`, `current` or `unknown`. It is `current` only after a host round that started after admission and key arrival converged (control and, on private logs, mailbox). The starter's `zeroRecordState` shows \"Joining — waiting for approval\" or \"Syncing existing records…\" until then; Save never waits. See docs/LOCAL_FIRST.md for the derivation and the first-visit targets (under 3 s desktop, under 5 s phone, bench `cold-agent`).\n- `attachment.resume()` after the back/forward cache re-sends status and one change notice; remove manual `live.refresh()` calls on `pageshow`.\n- The notes template keeps its notes in a `chronolog:sqlite` table (topic state `{ dbRoot }`, execution profile `chronolog-v2-sqlite`): a JSON reducer that copies a growing collection per op slows down with every record. Keep growing collections in SQLite (docs/STATE_MODELS.md). Update your first-app kit and republish to pick these up.",
+        "docs_path": "/docs/SECURITY_SCENARIOS.md",
+        "action": null,
+        "match": null,
+        "dismissible": true,
+        "expires_at": 1798416000000,
+        "supersedes_id": null
+      }
+    },
+    {
       "slug": "2026-11-28-protocol-enforced-admission",
       "date": "2026-11-28",
       "category": "security",

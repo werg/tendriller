@@ -29,6 +29,7 @@ export interface BrowserOwnerAttachment {
   /** Ask the Worker to resync from the shared store and reconsider its peer connections. */
   wake(): void;
   suspend(): Promise<void>;
+  /** Resume after `suspend()`; the owner re-sends status and one change notice, so live views re-derive. */
   resume(): Promise<WorkerApplicationSession>;
   detach(): Promise<void>;
   /** Detach, then delete this browser profile's local keys, journal and persisted views on this device. */

@@ -22,55 +22,66 @@ const evidenceSource = {
 const noteId = { type: 'string', minLength: 1, maxLength: 128 };
 
 /**
- * Pure deterministic Chronolog ES Module reducer for shared notes.
- * Hash-pinned in `$reducers.imports['app/notes']` and executed inside QuickJS-NG
- * on every replica (browser, native agent, and opt-in hosted MCP).
+ * Pure deterministic Chronolog ES Module reducer for shared notes over `chronolog:sqlite`.
+ * Hash-pinned in `$reducers.imports['app/notes']` and executed inside QuickJS-NG on every
+ * replica (browser, native agent, and opt-in hosted MCP).
+ *
+ * Notes live in a SQLite table, not in a JSON object in topic state: the topic state is only
+ * `{ dbRoot }`, so each operation touches the pages it changes instead of copying, passing
+ * and re-hashing every note (a JSON collection costs O(notes) per op; see docs/STATE_MODELS.md).
  */
 export const NOTES_REDUCER_SOURCE = `
+import { withDb } from 'chronolog/sqlite-helpers';
+
+const SCHEMA = 'CREATE TABLE IF NOT EXISTS notes (' +
+  'id TEXT PRIMARY KEY NOT NULL, text TEXT NOT NULL, author TEXT NOT NULL, op_id TEXT NOT NULL, ' +
+  'operation_id TEXT NOT NULL, author_ts INTEGER NOT NULL, source_json TEXT, captured_revision TEXT)';
+const COLUMNS = 'id, text, author, op_id, operation_id, author_ts, source_json, captured_revision';
+
+function noteOf(row) {
+  const note = { id: String(row[0]), text: String(row[1]), author: String(row[2]), opId: String(row[3]), operationId: String(row[4]), authorTimestampMs: String(row[5]) };
+  if (row[6] !== null && row[6] !== undefined) { note.source = JSON.parse(String(row[6])); note.capturedRevision = String(row[7] ?? ''); }
+  return note;
+}
+
 export default {
   reduce(state, tx, ctx) {
     if (!ctx.can('writer')) return { ok: false, code: 'writer_required' };
-    const notes = state && typeof state === 'object' && state.notes ? { ...state.notes } : {};
+    const cur = state && typeof state === 'object' ? state : {};
     const input = tx.payload;
     if (!input || typeof input !== 'object') return { ok: false, code: 'invalid_input' };
+    if (typeof input.noteId !== 'string' || !input.noteId) return { ok: false, code: 'invalid_note' };
+    const write = statements => withDb(cur.dbRoot ?? null, db => {
+      if (!cur.dbRoot) db.exec(SCHEMA, [], { mode: 'admin' });
+      for (const [sql, params] of statements) db.exec(sql, params, { mode: 'admin' });
+      return db.commit();
+    });
     if (input.action === 'putNote' || input.action === 'addEvidence') {
-      if (typeof input.noteId !== 'string' || !input.noteId || typeof input.text !== 'string' || !input.text) {
-        return { ok: false, code: 'invalid_note' };
-      }
-      notes[input.noteId] = {
-        id: input.noteId,
-        text: input.text,
-        author: tx.author,
-        opId: tx.opId,
-        operationId: tx.operationId,
-        authorTimestampMs: String(tx.authorTimestampMs),
-        ...(input.source ? { source: input.source, capturedRevision: input.capturedRevision } : {}),
-      };
-      return { ok: true, state: { notes }, events: [{ topic: 'note.put', payload: input }] };
+      if (typeof input.text !== 'string' || !input.text) return { ok: false, code: 'invalid_note' };
+      const dbRoot = write([[
+        'INSERT OR REPLACE INTO notes (' + COLUMNS + ') VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+        [input.noteId, input.text, tx.author, tx.opId, tx.operationId, String(tx.authorTimestampMs),
+          input.source ? JSON.stringify(input.source) : null, input.source ? String(input.capturedRevision ?? '') : null],
+      ]]);
+      return { ok: true, state: { dbRoot }, events: [{ topic: 'note.put', payload: input }] };
     }
     if (input.action === 'deleteNote') {
-      if (typeof input.noteId !== 'string' || !input.noteId) return { ok: false, code: 'invalid_note' };
-      delete notes[input.noteId];
-      return { ok: true, state: { notes }, events: [{ topic: 'note.deleted', payload: { noteId: input.noteId } }] };
+      const dbRoot = write([['DELETE FROM notes WHERE id = ?', [input.noteId]]]);
+      return { ok: true, state: { dbRoot }, events: [{ topic: 'note.deleted', payload: { noteId: input.noteId } }] };
     }
     return { ok: false, code: 'unknown_action' };
   },
 
   query(state) {
-    const notes = state && state.notes ? Object.values(state.notes) : [];
-    notes.sort((a, b) => {
-      const ta = BigInt(a.authorTimestampMs ?? 0);
-      const tb = BigInt(b.authorTimestampMs ?? 0);
-      if (ta !== tb) return ta < tb ? -1 : 1;
-      return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
-    });
-    return notes;
+    const dbRoot = state && typeof state === 'object' ? state.dbRoot : null;
+    if (!dbRoot) return [];
+    return withDb(dbRoot, db => db.query('SELECT ' + COLUMNS + ' FROM notes ORDER BY author_ts, id', []).rows.map(noteOf));
   },
 
   describe() {
     return {
       id: 'shared-notes',
-      version: '4',
+      version: '5',
       commands: [
         { name: 'putNote', description: 'Create or edit a shared note', input: { type: 'object', properties: { noteId: { type: 'string', minLength: 1, maxLength: 128 }, text: { type: 'string', minLength: 1, maxLength: 2000 } }, required: ['noteId', 'text'], additionalProperties: false } },
         { name: 'deleteNote', description: 'Remove a shared note', input: { type: 'object', properties: { noteId: { type: 'string', minLength: 1, maxLength: 128 } }, required: ['noteId'], additionalProperties: false } },
@@ -84,7 +95,7 @@ export default {
 `.trimStart();
 
 export const imports = Object.freeze({ 'app/notes': NOTES_REDUCER_SOURCE });
-export const topics = Object.freeze({ notes: Object.freeze({ module: 'app/notes', initialState: { notes: {} } }) });
+export const topics = Object.freeze({ notes: Object.freeze({ module: 'app/notes' }) });
 
 export async function deriveNotes(view) {
   return view.query('notes', null);
@@ -92,7 +103,7 @@ export async function deriveNotes(view) {
 
 export const definition = defineApplication({
   id: 'shared-notes',
-  version: '4',
+  version: '5',
   commands: {
     putNote: defineCommand({
       description: 'Create or edit a shared note; the current author-time projection is revisable.',

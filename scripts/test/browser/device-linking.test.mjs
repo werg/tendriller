@@ -150,3 +150,30 @@ test('a page URL too long for a QR code falls back to a plain link instead of br
     assert.match(await page.locator('#devices h2').innerText(), /Devices and access/, 'the rest of the view still renders');
   } finally { await context.close(); }
 });
+
+for (const [label, viewport, mobile] of [['desktop', { width: 1280, height: 800 }, false], ['phone', { width: 390, height: 844 }, true]]) {
+  test(`${label}: a discarded snapshot is a plain security notice naming the member, and Dismiss keeps it dismissed`, async () => {
+    const sealer = 'e'.repeat(64);
+    const notice = { id: 'snapshot-eeeeeeeeeeeeeeee-9999999999999999', at: 1, kind: 'snapshot-rejected', publicKey: sealer, label: 'Sam’s phone', reason: 'replay_mismatch', trusted: false };
+    const { context, page } = await mount(browser, { phase: 'admitted', viewport, mobile });
+    try {
+      assert.equal(await page.locator('[data-kind="snapshot-rejected"]').count(), 0);
+      await page.evaluate(value => window.setAdmission({ notices: [value] }), notice);
+      const item = page.locator('[data-kind="snapshot-rejected"]');
+      await item.waitFor();
+      assert.equal((await item.innerText()).split('\n')[0].replace(/Dismiss$/u, '').trim(),
+        `A snapshot from Sam’s phone (${sealer.slice(0, 8)}…${sealer.slice(-4)}) did not match the page’s history and was discarded.`);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, 'the notice fits the width');
+      await item.getByRole('button', { name: 'Dismiss' }).focus();
+      await page.keyboard.press('Enter');
+      await page.waitForFunction(() => !document.querySelector('[data-kind="snapshot-rejected"]'));
+      // The same notice (stable id) arriving again stays dismissed.
+      await page.evaluate(value => window.setAdmission({ notices: [value] }), notice);
+      assert.equal(await page.locator('[data-kind="snapshot-rejected"]').count(), 0);
+      // An unknown sealer is still named by its key.
+      await page.evaluate(value => window.setAdmission({ notices: [{ ...value, id: 'snapshot-other', label: null }] }), notice);
+      await page.locator('[data-kind="snapshot-rejected"]').waitFor();
+      assert.match(await page.locator('[data-kind="snapshot-rejected"]').innerText(), /^A snapshot from a member \(eeeeeeee…eeee\) did not match/u);
+    } finally { await context.close(); }
+  });
+}

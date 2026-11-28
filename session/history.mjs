@@ -1,0 +1,135 @@
+/**
+ * Initial catch-up state of a page session (`status.history`, issue #165): whether this
+ * device holds the page's existing history yet, so a view with zero records can tell
+ * "nothing here" from "not here yet".
+ *
+ * - `awaiting-admission`: the admission controller is waiting for a member to admit this
+ *   device (or for an administrator in strict mode).
+ * - `catching-up`: admitted, but the page keys or a converged host round are still missing.
+ * - `current`: after admission and key arrival, a host round completed with the control
+ *   scope (and, on a private log, the mailbox scope) `converged: true`: at that round this
+ *   device held everything the host held. It never claims more than that.
+ * - `unknown`: the last host round failed and no peer is connected, so nothing can be said.
+ *
+ * Local authoring never waits for any of these.
+ */
+import { hostRoundsStarted, onHostRound, synchronizeHost } from './host-sync.mjs';
+
+export const HISTORY_STATES = Object.freeze(['awaiting-admission', 'catching-up', 'current', 'unknown']);
+
+const KEYS_READY = new Set(['public', 'ready']);
+
+/**
+ * Pure derivation. `verdict` is the result of the latest host round that started after
+ * admission and key arrival (`current`, `behind`, or null before one completed);
+ * `hostReachable` is the outcome of the latest host round of any kind (null before one).
+ */
+export function deriveHistory({ admissionPhase = null, keysReady = false, verdict = null, hostReachable = null, connectedPeers = 0 } = {}) {
+  if (admissionPhase === 'waiting-admission' || admissionPhase === 'waiting-approval') return 'awaiting-admission';
+  if (hostReachable === false && !(connectedPeers > 0)) return 'unknown';
+  if (admissionPhase === 'removed' || admissionPhase === 'closed') return 'unknown';
+  if (!keysReady || (admissionPhase !== null && admissionPhase !== 'admitted')) return 'catching-up';
+  return verdict === 'current' ? 'current' : 'catching-up';
+}
+
+/** Whether a completed host round proves this device held everything the host held. */
+export function roundConverged(round, { mailboxRequired }) {
+  if (!round?.ok || round.control?.converged !== true) return false;
+  if (!mailboxRequired) return true;
+  return round.mailboxHeld !== true && round.mailbox?.converged === true;
+}
+
+/**
+ * Track `history` for an owner-side session. `admission` is the admission controller (its
+ * `state.phase` and `subscribe`), `peers` the host peers client used to request one host round
+ * when the device becomes ready (and to retry, with backoff from 1 s to 30 s, until a round
+ * converges). Returns `{ value, subscribe(listener), close() }`.
+ */
+export function trackHistory(session, {
+  admission = null,
+  peers = null,
+  synchronize = peers ? () => synchronizeHost(session, peers) : null,
+  minRetryMs = 1_000,
+  maxRetryMs = 30_000,
+} = {}) {
+  const listeners = new Set();
+  let closed = false, readyAfter = null, verdict = null, hostReachable = null;
+  let kicking = false, retryTimer, retries = 0;
+  let value = compute();
+
+  function inputs() {
+    const status = session.status ?? {};
+    const admissionPhase = admission?.state?.phase ?? null;
+    const keysReady = KEYS_READY.has(status.keyState ?? 'ready');
+    return { admissionPhase, keysReady, connectedPeers: status.connectedPeers ?? 0 };
+  }
+  function mailboxRequired() {
+    try { return session.genesis?.privateLog === true && session.isReader?.(session.identity.publicKey) === true; } catch { return true; }
+  }
+  function compute() {
+    const current = inputs();
+    return deriveHistory({ ...current, verdict, hostReachable });
+  }
+  function emit() {
+    if (closed) return;
+    const next = compute();
+    if (next === value) return;
+    value = next;
+    for (const listener of [...listeners]) { try { listener(value); } catch {} }
+  }
+  function scheduleRetry() {
+    if (closed || retryTimer || !synchronize) return;
+    const delay = Math.min(maxRetryMs, minRetryMs * 2 ** Math.min(retries++, 8));
+    retryTimer = setTimeout(() => { retryTimer = undefined; kick(); }, delay);
+    retryTimer.unref?.();
+  }
+  function kick() {
+    if (closed || kicking || !synchronize || readyAfter === null || verdict === 'current') return;
+    kicking = true;
+    const before = hostRoundsStarted(session);
+    Promise.resolve().then(synchronize).catch(() => {
+      // A failure before any round started (no sync endpoint, link setup) is unreachability too.
+      if (hostRoundsStarted(session) === before) { hostReachable = false; emit(); scheduleRetry(); }
+    }).finally(() => { kicking = false; });
+  }
+  function observeReadiness() {
+    const { admissionPhase, keysReady } = inputs();
+    const ready = keysReady && (admissionPhase === null || admissionPhase === 'admitted');
+    if (ready && readyAfter === null) {
+      // Only rounds that start from here on can prove this device caught up.
+      readyAfter = hostRoundsStarted(session);
+      verdict = null; retries = 0;
+      kick();
+    } else if (!ready && readyAfter !== null) {
+      readyAfter = null; verdict = null;
+      clearTimeout(retryTimer); retryTimer = undefined;
+    }
+    emit();
+  }
+
+  const stopRounds = onHostRound(session, round => {
+    if (closed) return;
+    hostReachable = round.ok;
+    if (readyAfter !== null && round.seq > readyAfter && round.ok) {
+      verdict = roundConverged(round, { mailboxRequired: mailboxRequired() }) ? 'current' : 'behind';
+    }
+    if (verdict === 'current') { retries = 0; clearTimeout(retryTimer); retryTimer = undefined; }
+    else if (readyAfter !== null) scheduleRetry();
+    emit();
+  });
+  const stopStatus = session.onStatus?.(() => observeReadiness()) ?? (() => {});
+  const stopAdmission = admission?.subscribe?.(() => observeReadiness()) ?? (() => {});
+  observeReadiness();
+
+  return Object.freeze({
+    get value() { return value; },
+    subscribe(listener) { listeners.add(listener); return () => { listeners.delete(listener); }; },
+    close() {
+      if (closed) return;
+      closed = true;
+      clearTimeout(retryTimer);
+      stopRounds(); stopStatus(); stopAdmission();
+      listeners.clear();
+    },
+  });
+}

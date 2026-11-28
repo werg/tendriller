@@ -1,6 +1,7 @@
 // Devices and access: one reactive view over the owner's admission state. It renders
 // the newcomer's waiting state, every admitted device and agent from signed page
-// state with an Administrator badge, "New device signed in" notices, pending sign-ins
+// state with an Administrator badge, "New device signed in" and security notices (a member's
+// snapshot that did not match the page history), pending sign-ins
 // with Approve, Remove device, the strict-mode switch, the rights the owner's own
 // signed-in devices join with (administrator by default) and invites. All actions run in the owner (its signer and
 // keys); this page only calls them and re-renders the next coherent state.
@@ -103,11 +104,13 @@ export function mountDevices({ root, session, pageUrl = location.href, storage }
     banner.textContent = WAITING[value.phase] ?? ''; banner.hidden = !WAITING[value.phase];
     if (value.error && value.phase !== 'admitted') banner.textContent += ` (Last attempt: ${value.error}.)`;
     renderLink(value);
-    renderList(notices, value.notices.filter(item => !seen.has(item.id) && item.kind !== 'removed' || item.kind === 'removed' && item.self), item => item.id, item => element('li', {},
+    renderList(notices, value.notices.filter(item => !seen.has(item.id) && item.kind !== 'removed' || item.kind === 'removed' && item.self), item => item.id, item => element('li', { dataset: { kind: item.kind } },
       item.kind === 'new-device' ? `New ${item.subject === 'agent' ? 'agent' : 'device'} signed in: ${item.label ?? 'device'} (${short(item.publicKey)}).`
         : item.kind === 'pending' ? `${item.label ?? 'A device'} (${short(item.publicKey)}) is waiting: ${REASONS[item.reason] ?? item.reason}.`
           : item.kind === 'rejected' ? `Rejected sign-in from ${item.label ?? 'a device'}${item.publicKey ? ` (${short(item.publicKey)})` : ''}: ${REASONS[item.reason] ?? item.reason}.`
             : item.kind === 'error' ? `Admission sync error: ${item.error ?? 'unknown error'}.`
+              // Security notice: the session already discarded the bundle and re-derived from signed history.
+              : item.kind === 'snapshot-rejected' ? `A snapshot from ${item.label ?? 'a member'}${item.publicKey ? ` (${short(item.publicKey)})` : ''} did not match the page’s history and was discarded.`
               : 'This device was removed.',
       button('Dismiss', () => { seen.add(item.id); try { storage?.setItem('admission:seen', JSON.stringify([...seen].slice(-50))); } catch {} render(state); }, { dataset: { action: 'dismiss' } })));
     const admins = value.members.filter(member => member.administrator).length;

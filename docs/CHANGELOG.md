@@ -26,6 +26,23 @@ If you open an app workspace that has not been touched recently (or whose instal
 
 ## Entries
 
+<a id="2026-11-28-snapshot-trust"></a>
+
+### 2026-11-28 · [Feature] Snapshot trust, honest first-visit catch-up, and SQLite-backed notes
+
+Core `0.3.0-rc.17` · Slug `2026-11-28-snapshot-trust` · Agent broadcast `announcement/info`
+
+Pages choose whose snapshots a new device trusts without replay (verify, administrators or none), a forged snapshot shows a security notice, zero-record views show the empty state only once the device has caught up, and the notes template stores notes in chronolog:sqlite.
+
+New for agents and MCP assistants:
+- Snapshot trust: `$admission.snapshotTrust` decides whose snapshot bundles a new device adopts without replaying history. `verify` (default) adopts a bundle provisionally, serves reads at once and verifies it by background replay; `administrators` trusts bundles an administrator sealed (fast cold start, but it trusts administrators not to forge state, including content attributed to others; `admission.auditSnapshot` replays on demand); `none` never adopts another device's bundle. Set it with `npm run init -- <slug> --snapshot-trust verify|administrators|none` or `tendril page snapshot-trust <slug> [mode]` (no value prints it). Choose per page with docs/SECURITY_SCENARIOS.md: single-owner pages `administrators`, multi-party pages with untrusted members `verify`, high assurance `none`.
+- A disproved snapshot is discarded and shown in Devices and access: "A snapshot from <member> did not match the page's history and was discarded", plus a `SNAPSHOT_REJECTED` diagnostics finding.
+- No false empty states: `session.status.history` is `awaiting-admission`, `catching-up`, `current` or `unknown`. It is `current` only after a host round that started after admission and key arrival converged (control and, on private logs, mailbox). The starter's `zeroRecordState` shows "Joining — waiting for approval" or "Syncing existing records…" until then; Save never waits. See docs/LOCAL_FIRST.md for the derivation and the first-visit targets (under 3 s desktop, under 5 s phone, bench `cold-agent`).
+- `attachment.resume()` after the back/forward cache re-sends status and one change notice; remove manual `live.refresh()` calls on `pageshow`.
+- The notes template keeps its notes in a `chronolog:sqlite` table (topic state `{ dbRoot }`, execution profile `chronolog-v2-sqlite`): a JSON reducer that copies a growing collection per op slows down with every record. Keep growing collections in SQLite (docs/STATE_MODELS.md). Update your first-app kit and republish to pick these up.
+
+Reference: [/docs/SECURITY_SCENARIOS.md](https://tendriller.dev/docs/SECURITY_SCENARIOS.md)
+
 <a id="2026-11-28-protocol-enforced-admission"></a>
 
 ### 2026-11-28 · [Security] Protocol-enforced invite caps, agent grants and agent-only signals

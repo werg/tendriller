@@ -12,9 +12,9 @@ Ask (or infer from the request, then confirm) five things:
 2. **Who writes?** Same as readers, a smaller set, or strangers (guestbook)? Which writes need review?
 3. **What must be private to a subset?** Notes for one project, one child's photos, an admin-only topic. These become key groups.
 4. **What must become final?** Prices, ledger entries, published results, the reducer code itself. These get `$seals` and a history schedule.
-5. **What could an attacker or a removed member do?** Spam a public page, replay or backdate writes, keep reading after removal, lose every device, or impersonate the assistant.
+5. **What could an attacker or a removed member do?** Spam a public page, replay or backdate writes, keep reading after removal, lose every device, impersonate the assistant, or forge a snapshot of the page's state.
 
-Then pick the admission preset, key policy, groups, seals, history schedule, signal policy and recovery from the table, and report the choice.
+Then pick the admission preset, key policy, groups, seals, history schedule, signal policy, snapshot trust and recovery from the tables, and report the choice.
 
 ## Decision table
 
@@ -29,16 +29,33 @@ Then pick the admission preset, key policy, groups, seals, history schedule, sig
 
 Pick the narrowest row that fits and adjust. Signal policy controls only ephemeral presence and live frames; it never grants durable read or write.
 
+### Snapshot trust
+
+A new device can skip replaying the whole history by adopting a snapshot bundle another member sealed. `$admission.snapshotTrust` decides whose bundles it adopts without replay:
+
+| Page | Snapshot trust | What it means |
+| --- | --- | --- |
+| Personal or single-owner page (journal, one person's devices and agent) | `administrators` | Fast cold start. A bundle sealed by a member who was an administrator at its frontier is used as is, with no replay. |
+| Multi-party page with members you do not fully trust (team board, family list, invited people) | `verify` (default) | The bundle is adopted provisionally: reads are served at once and a background replay checks it. A bundle the replay disproves is discarded. |
+| High assurance (booking, payments, anything audited) | `none` | Another device's bundle is never adopted. The device replays history before it reads, so a first visit to a large page is slow. |
+
+The trade-off, in plain words: trusting administrators' snapshots means trusting them not to forge state, including content attributed to other people. An administrator's forged bundle is not checked unless someone audits it (`admission.auditSnapshot`). Choose `administrators` only when the administrators are the person and their own devices and agent.
+
+When a replay or an audit disproves a bundle, the session discards it, re-derives the state from signed operations and never adopts it again. Devices and access then shows a security notice: "A snapshot from <member> did not match the page's history and was discarded." Diagnostics report a `SNAPSHOT_REJECTED` finding. Ask who controls that member and consider removing it.
+
 ## Surfaces
 
 ### Setup (agent-created page)
 
 ```sh
 npm run init -- <slug> [--authority attested|multisig|open] [--owner-grant reader|writer|admin] \
-  [--admission-schedule JSON] [--seals JSON] [--signal-policy writers|readers|open]
+  [--admission-schedule JSON] [--seals JSON] [--signal-policy writers|readers|open] \
+  [--snapshot-trust verify|administrators|none]
 ```
 
-In code: `openPageGenesis({ authority, ownerGrant, admissionSchedule, seals, keysPolicy, signalPolicy, ... })` from `@tendriller/core/admission`.
+In code: `openPageGenesis({ authority, ownerGrant, admissionSchedule, seals, keysPolicy, signalPolicy, snapshotTrust, ... })` from `@tendriller/core/admission`.
+
+`tendril page snapshot-trust <slug> [verify|administrators|none]` changes snapshot trust later (an administrator action); with no value it prints the current mode. In the page owner, `admission.snapshotTrust` does the same and `admission.auditSnapshot` replays the history a bundle trusted without replay covers and compares (`confirmed`, `rejected`, `incomplete` or `none`).
 
 Key policy (`minSuite`, `paddingBucketBytes`, `hideEnvelopeAuthor`, `rotateOnRemove`, `distribution`) and initial key groups: configure via genesis options today (`keysPolicy` and `session.groups.create`); dedicated setup flag coming. Existing groups are managed with `tendril groups list|create|rotate|add-member|remove-member`.
 
@@ -87,11 +104,12 @@ Connecting an assistant admits it as a member sealed to its OAuth grant's key, s
 - **The host sees public control state.** Membership, policy and key-group structure are public on the log. Member emails are stored only as salted digests, never plaintext. Key groups use opaque ids, so labels and topic names do not leak.
 - **Invite links carry a secret in the URL fragment** (`#invite=...`), which browsers do not send to servers. Treat the link like a password: use `--email` binding, `--max`, and `--expires` for anything sensitive, and `revoke-invite` if it leaks.
 - **Signals are ephemeral** presence and live frames, authorized by the signal policy and not part of durable history.
+- **Snapshot trust decides who can shortcut history.** With `verify` (the default) a forged snapshot is caught by replay and discarded with a notice. With `administrators`, an administrator could forge state, including content that looks written by someone else, until an audit catches it. With `none`, nothing is trusted and first visits replay everything.
 - **Public pages are public.** With `--authority open` the log is unencrypted; mount `mountGovernanceBanner` so visitors understand that.
 
 ## Checklist before delivery
 
-1. Questions answered and the choice stated to the person, with the reason.
+1. Questions answered and the choice stated to the person, with the reason (including snapshot trust when it is not the default).
 2. Genesis options and CLI commands recorded in the page source (README or setup notes) so a later agent can reproduce them.
 3. Recovery configured when the page holds private data.
 4. Test the real flows in the browser: invite accept, device approve and remove, recovery request, and (if used) an assistant connect and disconnect.
