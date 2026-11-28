@@ -370,9 +370,12 @@ export async function openWorld({ golden, goldenDirectory, directory, transport 
       const match = /VmRSS:\s+(\d+)/.exec(status);
       return match ? Number(match[1]) : null;
     },
-    browser: undefined, profiles: new Map(),
+    browser: undefined, contexts: new Set(),
     async close() {
-      for (const profile of world.profiles.values()) await profile.context?.close().catch(() => {});
+      // Shutting the world down is never an agent crash, whatever exits first.
+      if (agent) agent.requestedExit = true;
+      // Every browser context this world launched (launchProfile registers them), not only tracked profiles.
+      for (const context of [...world.contexts]) await context.close().catch(() => {});
       if (agent) { agent.requestedExit = true; agent.child.kill('SIGCONT'); await agent.stop().catch(() => {}); }
       await host.dispose().catch(() => {});
       lifetime('host-stop');
@@ -393,7 +396,10 @@ export async function launchProfile(world, id, { trace = world.trace, account = 
   if (!signedIn) throw Error(`Unknown chaos account: ${account}`);
   const userDataDir = world.profileDirectory(id);
   await mkdir(userDataDir, { recursive: true });
-  const context = await chromium.launchPersistentContext(userDataDir, { ...world.browserOptions, viewport: { width: 390, height: 844 } });
+  // The harness owns signal handling (scripts/test-chaos.mjs closes agent, browsers and host together);
+  // Playwright's own handlers would close only the browser and exit, orphaning the agent program.
+  const context = await chromium.launchPersistentContext(userDataDir, { ...world.browserOptions, viewport: { width: 390, height: 844 },
+    handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false });
   await context.addInitScript(({ mode }) => {
     const Native = globalThis.RTCPeerConnection;
     window.__firstAppRtcPeers = [];
@@ -406,6 +412,7 @@ export async function launchProfile(world, id, { trace = world.trace, account = 
   }, { mode: world.transport });
   await context.addCookies([{ name: '__Host-tendriller', value: signedIn.token,
     domain: 'service.localhost', path: '/', secure: true, httpOnly: true, sameSite: 'Lax' }]);
+  if (world.contexts) { world.contexts.add(context); context.on('close', () => world.contexts.delete(context)); }
   if (trace) await context.tracing.start({ screenshots: true, snapshots: true, title: `chaos ${id}` }).catch(() => {});
   // A persistent context opens one blank page; reuse it as a spare.
   return context;

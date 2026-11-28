@@ -4,7 +4,7 @@ import { ACTIONS, applyEntry, paramsStillValid } from './actions.mjs';
 import { createModel, liveTabs, requiredNotes, parkedNotes, allNotes, revokedTabs } from './model.mjs';
 import { checkViewSafety, checkRevocation, checkMembership, compareSnapshots, snapshotDigest, createAppliedTracker, missingFrom, classifyMessages, INJECTED_FAULTS } from './invariants.mjs';
 export { INJECTED_FAULTS };
-import { EXECUTORS, isConnectedAndReady, createRuntime, completeApprovals, entryUrl, watchPage, openTabOn, poll, readAgentRows, readTabRows, readTabState, readExcludedFacts, sample, waitReady } from './driver.mjs';
+import { EXECUTORS, isConnectedAndReady, isLocallyReady, hasConnectedPeers, createRuntime, completeApprovals, entryUrl, watchPage, openTabOn, poll, readAgentRows, readTabRows, readTabState, readExcludedFacts, sample, waitReady } from './driver.mjs';
 import { summarizeRequests } from '../../scripts/harness/front-worker.mjs';
 import { uiMarker } from './environment.mjs';
 import { tokenOf } from './text.mjs';
@@ -165,6 +165,9 @@ export async function runChaos({ world, config, planner, replay, injectFault, lo
         const rows = await readAgentRows(world, slug).catch(error => ({ error: String(error.stderr || error.message) }));
         state.agentMissing[slug] = rows.error ? [`query failed: ${rows.error.slice(0, 600)}`] : missingFrom({ rows }, required[slug]);
       }
+      // One tab per profile leads the network (Web Locks), so connected peers are required per
+      // profile and page; every tab must still be locally ready with a current snapshot.
+      const peered = new Map();
       for (const { profile, tab } of liveTabs(model)) {
         const page = runtime.profiles.get(profile.id)?.tabs.get(tab.id);
         const id = `${profile.id}/${tab.id}`;
@@ -173,10 +176,13 @@ export async function runChaos({ world, config, planner, replay, injectFault, lo
         const missing = missingFrom({ rows }, required[tab.slug]);
         if (missing.length) state.tabMissing[id] = missing;
         const view = await readTabState(page).catch(error => ({ error: error.message }));
-        if (!isConnectedAndReady(view)) state.notConnected[id] = { peer: view.peer, data: view.data, viewError: view.viewError, error: view.error };
+        if (!isLocallyReady(view)) state.notConnected[id] = { peer: view.peer, data: view.data, viewError: view.viewError, error: view.error };
+        const group = `${profile.id}/${tab.slug}`, entry = peered.get(group) ?? { connected: false, tabs: [] };
+        entry.connected ||= hasConnectedPeers(view); entry.tabs.push({ id, peer: view.peer ?? null }); peered.set(group, entry);
         const want = uiMarker(model.confirmedPublication[tab.slug]);
         if (!view.error && !view.draft && !(view.html ?? []).includes(want)) state.staleUi[id] = { want, have: view.html };
       }
+      for (const [group, entry] of peered) if (!entry.connected) state.notConnected[`${group} (no tab with a connected peer)`] = { tabs: entry.tabs };
       const now = Date.now() - t0;
       if (agentAt === null && Object.values(state.agentMissing).every(list => !list.length)) agentAt = now;
       if (tabsAt === null && !Object.keys(state.tabMissing).length) tabsAt = now;
@@ -204,7 +210,7 @@ export async function runChaos({ world, config, planner, replay, injectFault, lo
         const id = `${profile.id}/${tab.id}`, page = runtime.profiles.get(profile.id)?.tabs.get(tab.id);
         if (!last.notConnected[id] || !page || page.isClosed()) continue;
         await page.reload({ timeout: 60_000 }).catch(() => {});
-        const recovered = await poll(() => readTabState(page), isConnectedAndReady, { timeoutMs: 60_000, intervalMs: 1_000 });
+        const recovered = await poll(() => readTabState(page), isLocallyReady, { timeoutMs: 60_000, intervalMs: 1_000 });
         afterReload[id] = recovered.ok ? 'recovered' : { peer: recovered.value?.peer ?? null, data: recovered.value?.data ?? null };
       }
       found.push({ invariant: 'not-stuck-connecting', deadlineMs: deadline, tabs: clip(last.notConnected), recoversOnReload: clip(afterReload) });
