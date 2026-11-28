@@ -35,7 +35,7 @@ async function retainUncertainIntent(page: Page, intent: Record<string, unknown>
 }
 async function proposalOf(page: Page) {
   const text = await page.locator('#result').innerText();
-  return /^Proposal ([a-f0-9]{64})$/m.exec(text)?.[1];
+  return /^Op ID ([a-f0-9]{64})$/m.exec(text)?.[1];
 }
 
 test('actual SQL inventory page: signed publication, browser-first initialization, automatic agent admission, replication and exact retained retry', async ({ page, context }, testInfo) => {

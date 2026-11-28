@@ -98,7 +98,7 @@ export async function runStagingSql({ consumer, handle, page, peers, privateInta
     const proposals = new Map<string, string>();
     const run = async (session: any, command: string, input: unknown, operationId: string) => {
       const outcome = await (await session.command(command, input, { operationId })).materialized({ signal: AbortSignal.timeout(12_000) });
-      proposals.set(operationId, outcome.proposalId);
+      proposals.set(operationId, outcome.opId);
       return outcome;
     };
     const outcomeOf = async (session: any, operationId: string) => {
@@ -171,7 +171,7 @@ export async function runStagingSql({ consumer, handle, page, peers, privateInta
     const everything = [[1, 'Retained task'], [3, 'Concurrent task'], [4, 'Local edit before loss']];
     for (const session of [a, b]) await expect.poll(async () => JSON.stringify((await session.query('tasks', null)).value)).toBe(JSON.stringify(everything));
     const after = (await a.operations.get('offline-tail')).inspect();
-    expect(after.proposalId, 'convergence never resubmits or retimestamps the original signed operation').toBe(original.proposalId);
+    expect(after.opId, 'convergence never resubmits or retimestamps the original signed operation').toBe(original.opId);
     expect(after.authorTimestampMs).toBe(original.authorTimestampMs);
     expect(after.materialized.outcome).toBe('accepted');
     await Promise.all(reconnected.map(link => link.close()));

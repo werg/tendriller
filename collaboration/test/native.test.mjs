@@ -107,12 +107,12 @@ test('two authenticated native clients share one signer, isolate identical local
   assert.equal(first.session.signal.aborted, false, 'canceling one stream never detaches the owner attachment');
   assert.equal((await second.session.query('notes', null)).value.length, 2);
   await first.detach();
-  assert.equal((await (await second.session.operations.get('same-local-id')).inspect()).opId, b.proposalId);
+  assert.equal((await (await second.session.operations.get('same-local-id')).inspect()).opId, b.opId);
   await second.detach(); await supervisor.close();
   supervisor = await createNativeSessionSupervisor({ directory: f.ownerDirectory, profileId: 'retained-main', openOwner: f.openOwner });
   const returning = await f.attach(firstKey); t.after(() => returning.detach());
   assert.equal(returning.session.identity.publicKey, f.deviceId);
-  assert.equal((await (await returning.session.operations.get('same-local-id')).inspect()).opId, a.proposalId);
+  assert.equal((await (await returning.session.operations.get('same-local-id')).inspect()).opId, a.opId);
   assert.equal((await returning.session.query('notes', null)).value.length, 2);
 });
 
@@ -144,12 +144,12 @@ test('native collaboration full references survive a lost response, reconnect an
   assert.deepEqual(store.readDraft(`submission:${before.operationId}`),uncertain.operationSubmission);
   const inspected=await client.inspectOperation(before);
   const full=operationReference(first.session,before.operationId,inspected);
-  assert.equal(full.proposalId,saved.opId);assert.equal(full.applicationId,first.session.applicationId);
+  assert.equal(full.opId,saved.opId);assert.equal(full.applicationId,first.session.applicationId);
   store.retainOperation(full,uncertain.operationSubmission);assert.equal(store.pending().length,1);
   assert.equal(inspected.author,f.deviceId);
   await assert.rejects(createCollaborationClient({session:other.session}).retry(full),{code:'OPERATION_BINDING_MISMATCH'});
   assert.equal(other.session.signal.aborted,false,'A denied operation does not disconnect the authenticated sibling');
-  await assert.rejects(other.session.operations.get(full.proposalId),{code:'OPERATION_BINDING_MISMATCH'});
+  await assert.rejects(other.session.operations.get(full.opId),{code:'OPERATION_BINDING_MISMATCH'});
   assert.equal((await other.session.query('requests',null)).value.length,1);
   const rotated=await supervisor.rotateBinding('reviewer');await assert.rejects(f.attach(token));
   const resumed=await f.attach(rotated.token);t.after(()=>resumed.detach());
@@ -237,7 +237,7 @@ process.stdout.write(JSON.stringify({deviceId:supervisor.profile.publicKey,owner
   assert.equal(supervisor.profile.publicKey, previous.deviceId); assert.notEqual(supervisor.ownerInstanceId, previous.ownerInstanceId);
   const returning = await f.attach(token); t.after(() => returning.detach());
   const original = await (await returning.session.operations.get('retained-across-crash')).inspect();
-  assert.equal(original.proposalId, accepted.proposalId);
+  assert.equal(original.opId, accepted.opId);
   await returning.session.operations.retry('retained-across-crash');
   assert.equal((await returning.session.query('notes', null)).value.length, 1);
 });
