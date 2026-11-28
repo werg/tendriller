@@ -79,14 +79,14 @@ test('worker load and boot timeout surface specific diagnostic error codes', () 
 });
 test('a connected device still catching up says it is syncing existing records; current hides the card again', async t => {
   let observe;
-  const session = { status: { canAuthor: true, keyState: 'ready', history: 'catching-up' }, onStatus(fn) { observe = fn; fn(this.status); return () => {}; } };
+  const session = { status: { canAuthor: true, keyState: 'ready', extensions: { history: 'catching-up' } }, onStatus(fn) { observe = fn; fn(this.status); return () => {}; } };
   const f = fixture(t, async () => ({ session }));
   await f.controller.start();
   assert.equal(f.controller.state.phase, 'connected', 'Save stays available while catching up');
   assert.equal(f.controller.state.syncing, true);
   assert.equal(f.controller.state.history, 'catching-up');
   assert.match(f.controller.state.title, /Syncing existing records/);
-  observe({ canAuthor: true, keyState: 'ready', history: 'current' });
+  observe({ canAuthor: true, keyState: 'ready', extensions: { history: 'current' } });
   assert.equal(f.controller.state.syncing, undefined);
   assert.equal(f.controller.state.history, 'current');
   assert.match(f.controller.state.title, /Local session ready/);

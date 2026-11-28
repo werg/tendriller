@@ -1,4 +1,4 @@
-// `status.history` (session/history.mjs): the initial catch-up state derived from the admission
+// `status.extensions.history` (session/history.mjs): the initial catch-up state derived from the admission
 // phase and host sync-v3 convergence, against a real Chronolog sync-v3 handler in memory.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -7,7 +7,7 @@ import { MemoryBytesStore } from '@chronolog/peer-session/kernel';
 import { createHttpSyncHandler } from '@chronolog/peer-session/mirror';
 import { deriveHistory, roundConverged, trackHistory } from '../../session/history.mjs';
 import { acquireHostSync, hostRoundsStarted, synchronizeHost } from '../../session/host-sync.mjs';
-import { ownerFacingSession } from '../../session/worker.mjs';
+import { publishHistory } from '../../session/worker.mjs';
 
 const REDUCER = `export default {
   reduce(state, tx) { return { ok: true, state: [...(Array.isArray(state) ? state : []), tx.payload], events: [] }; },
@@ -139,30 +139,17 @@ test('a private log is current only after a mailbox round that was not held for 
   } finally { history.close(); participation.release(); await session.close(); }
 });
 
-test('the owner-facing session carries status.history and re-notifies on resume', async () => {
+test('the owner publishes history as the history status extension', async () => {
   const { session, host } = await world();
   const history = trackHistory(session, { peers: host.peers, minRetryMs: 10, maxRetryMs: 20 });
-  const facing = ownerFacingSession(session, { history });
+  const stop = publishHistory(session, history);
   try {
-    const statuses = [], changes = [];
-    const stopStatus = facing.session.onStatus(status => statuses.push(status.history));
-    const stopChange = facing.session.onChange(change => changes.push(change));
-    await until(() => facing.session.status.history === 'current', 'history forwarded in status');
+    const statuses = [];
+    const stopStatus = session.onStatus(status => statuses.push(status.extensions?.history));
+    await until(() => session.status.extensions?.history === 'current', 'history in status.extensions');
     assert.ok(statuses.includes('current'), 'a history change is a status notice');
-    assert.equal(session.status.history, undefined, 'the controllers keep the session itself');
-    // Methods and getters still reach the session.
-    assert.equal(facing.session.applicationId, session.applicationId);
-    assert.equal(facing.session.revision().digest, session.revision().digest);
-    const extensions = facing.extensions({ async call(name) { if (name === 'inner') return 'ok'; throw Object.assign(Error('EXTENSION_UNKNOWN'), { code: 'EXTENSION_UNKNOWN' }); } });
-    assert.equal(await extensions.call('inner', []), 'ok');
-    const before = statuses.length;
-    assert.equal(await extensions.call('owner.resumed', []), null);
-    assert.equal(statuses.length, before + 1, 'resume re-sends the status');
-    assert.equal(changes.length, 1, 'resume emits one change, so live views re-derive');
-    assert.equal(changes[0].kind, 'materialized');
-    assert.equal(changes[0].revision.digest, session.revision().digest);
-    stopStatus(); stopChange();
-    facing.resumed();
-    assert.equal(changes.length, 1, 'unsubscribed listeners hear nothing');
-  } finally { facing.close(); history.close(); await session.close(); }
+    stopStatus();
+    stop();
+    assert.equal(session.status.extensions?.history, undefined, 'stopping removes the extension');
+  } finally { stop(); history.close(); await session.close(); }
 });

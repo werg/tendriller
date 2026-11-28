@@ -16,7 +16,7 @@ export interface BrowserOwnerConfiguration {
     setNetworkActive?: (active: boolean) => void;
     /** Runs after the Worker wakes (network change, tab resume), after a store resync started. */
     onWake?: () => void | Promise<void>;
-    /** `trackHistory(...)`: the tab sees `session.status.history` and a status notice when it changes. */
+    /** `trackHistory(...)`: published as the `history` status extension (`session.status.extensions.history` in the tab); a change is a status notice. */
     history?: HistoryTracker;
   }>;
   createIdentity?: (options: { signal: AbortSignal }) => Promise<string>;
@@ -38,13 +38,5 @@ export declare function serveBrowserOwner(options: (BrowserOwnerConfiguration | 
   close(): Promise<void>;
 };
 
-/**
- * The session as the owner serves it to the tab: `status.history` from `history`, and
- * `resumed()` (the `owner.resumed` extension) re-sends the status and one change notice.
- */
-export declare function ownerFacingSession(session: ApplicationSession, options?: { readonly history?: HistoryTracker }): {
-  readonly session: ApplicationSession;
-  resumed(): void;
-  extensions(inner?: ApplicationOwnerExtensions): ApplicationOwnerExtensions;
-  close(): void;
-};
+/** Publish `history` as the session's `history` status extension until the returned function runs (which removes it). */
+export declare function publishHistory(session: ApplicationSession, history?: HistoryTracker): () => void;

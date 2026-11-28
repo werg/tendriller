@@ -179,7 +179,7 @@ export async function checkInvite(
   const digest = bytesToHex(new Uint8Array(await crypto.subtle.digest('SHA-256', hexToBytes(input.secret))));
   if (digest !== invite.secretDigest) throw new HttpError(403, 'invite_secret_invalid', 'The invitation link is incomplete or altered.');
   if (invite.revoked) throw new HttpError(410, 'invite_revoked', 'An administrator revoked this invitation.');
-  if (invite.expiresAt <= t.now()) throw new HttpError(410, 'invite_expired', 'This invitation has expired.');
+  if (invite.expiresAtMs <= t.now()) throw new HttpError(410, 'invite_expired', 'This invitation has expired.');
   if (invite.binding.kind === 'email') {
     const bound = invite.binding.email;
     const digests = await Promise.all(emails.map(email => inviteEmailDigest(input.secret, email)));

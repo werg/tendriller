@@ -29,7 +29,7 @@ const actions = {
   PROVIDER_OFFLINE: 'Reconnect the explicitly selected provider; do not silently choose another signing identity.',
   DELIVERY_EXHAUSTED: 'Inspect the retained delivery receipt and approve any new delivery attempt explicitly.',
   EFFECT_OUTCOME_UNKNOWN: 'Reconcile the original provider idempotency key and receipt before any further dispatch.',
-  SNAPSHOT_REJECTED: 'A snapshot bundle another member sealed did not match the replay of the page history it claimed to cover; it was discarded and the state re-derived from signed operations. Ask who controls that member (status.snapshotRejections names the sealer) and consider removing it; with snapshotTrust administrators, run an audit (admission.auditSnapshot).',
+  SNAPSHOT_REJECTED: 'A snapshot bundle another member sealed did not match the replay of the page history it claimed to cover; it was discarded and the state re-derived from signed operations. Ask who controls that member (status.snapshotRejections names the sealer) and consider removing it; with snapshotTrust administrators, run an audit (session.auditSnapshot()).',
   HISTORY_UNKNOWN: 'Neither the host nor a peer is reachable, so this device cannot tell whether it holds the page history. Local saving continues; reconnect to catch up.',
   DIAGNOSTIC_UNAVAILABLE: 'Inspect the original error locally and reconnect the retained owner; no retry safety has been established.',
 };
@@ -45,7 +45,7 @@ const scopeKeys = ['applicationId','publicKey','ownerInstanceId','endpointId','e
 const text = value => typeof value === 'string' && value.length <= 256 && !/[\u0000-\u001f\u007f]/u.test(value) ? value : undefined;
 const pick = (value, keys) => Object.fromEntries(keys.flatMap(key => text(value?.[key]) === undefined ? [] : [[key,value[key]]]));
 const capabilitiesOf = value => Array.isArray(value) ? [...new Set(value.filter(item => typeof item === 'string' && /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/u.test(item)))].slice(0,32) : null;
-const stateOf = value => ({ ...pick(value,['phase','database','history']),
+const stateOf = value => ({ ...pick(value,['phase','database']), ...pick(value?.extensions,['history']),
   ...(Array.isArray(value?.snapshotRejections) && value.snapshotRejections.length ? {snapshotRejections:value.snapshotRejections.length} : {}), ...(typeof value?.canAuthor === 'boolean' ? {canAuthor:value.canAuthor} : {}),
   ...(Number.isSafeInteger(value?.connectedPeers) && value.connectedPeers >= 0 ? {connectedPeers:value.connectedPeers} : {}) });
 const endpointOf = value => value ? { ...pick(value,['ownerInstanceId','endpointId','endpointIncarnation','state','evidence','contextEvidence']),

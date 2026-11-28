@@ -131,8 +131,21 @@ export function startRuntime(cfg: TendrilConfig, options: RuntimeOptions = {}): 
   // for tests/isolation.
   if (options.watchPublication === true && cfg.publication && typeof navigator !== "undefined" && "serviceWorker" in navigator && !(window as any).__TENDRIL_NO_SW__) {
     const BOOT_GRACE_MS = 10_000;
-    let warmed = false;
-    const autoWarmSw = () => { if (!warmed) { warmed = true; void registerOffline().catch(() => {}); } };
+    // A failed registration (a 5xx or a dropped connection for sw.js) retries later in this
+    // session: 5 s doubling to 5 min, at most 8 times, and at once when the device comes online.
+    const SW_RETRY_MS = 5_000, SW_RETRY_MAX_MS = 300_000, SW_RETRIES = 8;
+    let warmed = false, swFailures = 0, swRetry: ReturnType<typeof setTimeout> | undefined;
+    const autoWarmSw = () => {
+      if (warmed) return;
+      warmed = true;
+      clearTimeout(swRetry);
+      void registerOffline().catch(() => {
+        warmed = false;
+        if (++swFailures > SW_RETRIES) return;
+        swRetry = setTimeout(whenIdle, Math.min(SW_RETRY_MAX_MS, SW_RETRY_MS * 2 ** (swFailures - 1)));
+        window.addEventListener("online", autoWarmSw, { once: true });
+      });
+    };
     const whenIdle = () => {
       if (typeof (window as any).requestIdleCallback === "function") (window as any).requestIdleCallback(autoWarmSw, { timeout: 3000 });
       else setTimeout(autoWarmSw, 500);

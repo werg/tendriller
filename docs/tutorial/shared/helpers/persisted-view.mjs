@@ -31,7 +31,7 @@ export async function persistedSnapshot(key, profileId) {
 
 /**
  * What a view with zero records shows, by the session's initial catch-up state
- * (`session.status.history`). Only `current` (this device held everything the host held at
+ * (`session.status.extensions.history`). Only `current` (this device held everything the host held at
  * its last converged round) may claim the page is empty; before that a zero-record view says
  * it is joining or syncing. Local authoring is never blocked by any of these.
  * Returns `{ kind: 'empty' | 'joining' | 'syncing' | 'unknown', text }`.

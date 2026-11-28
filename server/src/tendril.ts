@@ -1089,7 +1089,7 @@ export class Tendril extends DurableObject<Env> {
     let link = await this.inviteLink(linkKey);
     if (!this.db.one("SELECT 1 AS x FROM guest_accounts WHERE account_id = ? AND approved = 1", accountId)) await this.requireGuestRoom(accountId);
     if (!link) {
-      const created = await this.createLink("guest", `Invite ${inviteId.slice(0, 8)}`, Math.max(1, Math.ceil((invite.expiresAt - this.now()) / 1000)), false, () => {
+      const created = await this.createLink("guest", `Invite ${inviteId.slice(0, 8)}`, Math.max(1, Math.ceil((invite.expiresAtMs - this.now()) / 1000)), false, () => {
         if (this.db.get<string | null>(linkKey, null)) throw new HttpError(409, "invite_busy", "Retry the invitation.");
       });
       this.db.set(linkKey, created.id);

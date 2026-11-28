@@ -1,5 +1,5 @@
 /**
- * Initial catch-up state of a page session (`status.history`, issue #165): whether this
+ * Initial catch-up state of a page session (`status.extensions.history`, issue #165): whether this
  * device holds the page's existing history yet, so a view with zero records can tell
  * "nothing here" from "not here yet".
  *

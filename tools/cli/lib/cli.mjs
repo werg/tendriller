@@ -491,7 +491,7 @@ async function pageAdmission(workspace, action, slug, value, flags, signal) {
   // there, the host checks the signed invite, and the page opens with the fragment carried on.
   const page = await workspace.page(slug);
   const link = created.link ?? `${new URL(`/invite/${page.id}/${created.inviteId}`, workspace.config.service).href}#${created.fragment}`;
-  return { inviteId: created.inviteId, role: created.role, binding: created.binding, expiresAt: String(created.expiresAt), link,
+  return { inviteId: created.inviteId, role: created.role, binding: created.binding, expiresAtMs: String(created.expiresAtMs), link,
     note: 'The link fragment carries the invite secret; share it only with the invitee. Revoke with page revoke-invite.' };
 }
 

@@ -38,7 +38,7 @@ async function bundles() {
           const store = JSON.parse(localStorage.getItem('fixture-store') || '{"ops":[],"events":[],"version":0}');
           const persist = () => localStorage.setItem('fixture-store', JSON.stringify(store));
           const status = { canAuthor: true, phase: 'ready', database: 'ready', connectedPeers: 0, pendingOperations: 0, materializationError: null,
-            history: sessionStorage.getItem('fixture-history') || 'current' };
+            extensions: { history: sessionStorage.getItem('fixture-history') || 'current' } };
           const statusListeners = new Set(), changeListeners = new Set(), factListeners = new Set(), calls = [];
           const mode = { hold: false, failRead: false, loseReply: false, beforeSave: false, rejectOnRetry: false };
           let readGate, releaseRead; const gate = () => { readGate = new Promise(resolve => { releaseRead = resolve; }); }; gate();
@@ -118,7 +118,7 @@ async function bundles() {
           window.fixture = { calls, session: owner, store,
             canAuthor(value) { status.canAuthor = value; emitStatus(); }, phase(value) { status.phase = value; emitStatus(); }, database(value) { status.database = value; emitStatus(); },
             peers(count) { status.connectedPeers = count; emitStatus(); },
-            history(value) { status.history = value; emitStatus(); },
+            history(value) { status.extensions = { history: value }; emitStatus(); },
             holdRead(value) { mode.hold = value; if (value) gate(); else releaseRead(); }, failRead(value) { mode.failRead = value; changed(); },
             loseReply(value) { mode.loseReply = value; }, beforeSave(value) { mode.beforeSave = value; }, rejectOnRetry(value) { mode.rejectOnRetry = value; },
             fact(operationId, patch) { Object.assign(find(operationId), patch); store.version++; persist(); changed(); },

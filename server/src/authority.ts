@@ -14,7 +14,7 @@ import {
   type AdmissionCheckpointPayload, type AdmissionEvidence, type AdmissionInclusion, type Signed,
 } from '@chronolog/authority';
 import {
-  decodeLogGenesis, genesisLogId, readSnapshotBundleHeader, snapshotEvidence, type SnapshotBundleHeader,
+  decodeLogGenesis, genesisLogId, readSnapshotBundleHeader, snapshotEvidence, type ControlAdmissionSummary, type SnapshotBundleHeader,
 } from '@chronolog/peer-session/kernel';
 import {
   authorityRecord, authorityRecordBytes, type AuthorityRecord, type HostAppConfig, type HostApplication,
@@ -413,7 +413,8 @@ export async function syncControlState(
     checkpoints: decodedCheckpoints.map(d => ({ scopeId: d.scopeId, closedThroughMs: d.closedThroughMs, raw: d.raw, evidence: d.cp })),
   };
   // Rejected ops from outside the membership carry no history worth retaining.
-  const retain = (op: VerifiedControlOp, _outcome: unknown, judged: ControlState) => memberKey(current, op.author) || memberKey(judged, op.author);
+  const retain = (op: VerifiedControlOp, _outcome: unknown, judged: ControlAdmissionSummary) =>
+    memberKey(current, op.author) || memberKey({ ...current, control: { ...current.control, roster: judged } }, op.author);
   return withControlCandidate(t, genesisBytes, candidate, retain, async ({ state, acceptedOps, commit }) => {
 
     const newCps: typeof decodedCheckpoints = [];
@@ -460,7 +461,8 @@ export async function syncControlState(
       prunePendingAdmissions(t, state);
       reconcileHostEffects(t, state);
       notifyDiscoveryWatchers(t, 'c');
-      commit({ casStored: !refusedCas.some(r => r.reason === 'quota') });
+      // The replica holds every candidate node: drop those not stored, and the stale ones deleted.
+      commit({ droppedCas: [...refusedCas.map(r => r.hash), ...staleCas] });
     });
     return { state, addedOps: acceptedOps.length, addedCasNodes: acceptedNewCas.length, addedCheckpoints: newCps.length, refusedCas };
   });

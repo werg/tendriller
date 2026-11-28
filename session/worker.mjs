@@ -15,11 +15,9 @@ const NAMESPACE = 'tendriller';
  *   `participation.reconsiderConnections()`.
  * - the Worker's boot/admission timeline is posted to the tab in microtask batches
  *   (`{ type: 'timeline', entries }`).
- * - `openSession` may return `history` (a `trackHistory` tracker): the tab then sees
- *   `session.status.history` and a status notice whenever it changes.
- * - the `owner.resumed` extension (called by the tab's `attachment.resume()`) re-sends the
- *   status and one change notice, so live views and status listeners re-derive after a
- *   back/forward-cache suspension without a manual refresh.
+ * - `openSession` may return `history` (a `trackHistory` tracker): the owner publishes it as
+ *   the status extension `history` (`session.status.extensions.history` in the tab), so every
+ *   change is a status notice.
  */
 export function serveBrowserOwner(options) {
   const scope = options.scope ?? globalThis;
@@ -50,12 +48,10 @@ export function serveBrowserOwner(options) {
     async openSession(context) {
       const owned = await span('worker:open-session', () => config.openSession(context));
       if (!owned?.session) throw Error('OWNER_SESSION_REQUIRED');
-      const facing = ownerFacingSession(owned.session, { history: owned.history });
+      const stopHistory = publishHistory(owned.session, owned.history);
       return {
         ...owned,
-        session: facing.session,
-        extensions: facing.extensions(owned.extensions),
-        async close() { facing.close(); await owned.close?.(); },
+        async close() { stopHistory(); await owned.close?.(); },
         onWake() {
           mark('worker:wake');
           try { void Promise.resolve(owned.onWake?.()).catch(() => {}); } catch {}
@@ -90,59 +86,13 @@ export function serveBrowserOwner(options) {
 }
 
 /**
- * The session as the owner serves it to the tab: the real session, plus `status.history`
- * and a re-notify on `owner.resumed`. Only the tab attachment sees this view; the admission
- * and participation controllers keep the session itself.
+ * Publish a `trackHistory` tracker as the session's `history` status extension, kept current
+ * until the returned stop function runs (which removes it).
  */
-export function ownerFacingSession(session, { history } = {}) {
-  const statusListeners = new Set(), changeListeners = new Set(), bound = new Map();
-  const withHistory = status => history ? Object.freeze({ ...status, history: history.value }) : status;
-  const emitStatus = () => {
-    const value = withHistory(session.status);
-    for (const listener of [...statusListeners]) { try { listener(value); } catch {} }
-  };
-  const stopHistory = history?.subscribe?.(emitStatus) ?? (() => {});
-  const resumed = () => {
-    emitStatus();
-    // One change notice: views that missed notices while suspended read the current revision.
-    let revision;
-    try { revision = session.revision(); } catch { return; }
-    const change = Object.freeze({ kind: 'materialized', revision, revisedOpIds: [] });
-    for (const listener of [...changeListeners]) { try { listener(change); } catch {} }
-  };
-  const facade = new Proxy(session, {
-    get(target, key) {
-      if (key === 'status') return withHistory(target.status);
-      if (key === 'onStatus') return listener => {
-        statusListeners.add(listener);
-        const stop = target.onStatus(value => listener(withHistory(value)));
-        return () => { statusListeners.delete(listener); stop(); };
-      };
-      if (key === 'onChange') return listener => {
-        changeListeners.add(listener);
-        const stop = target.onChange(listener);
-        return () => { changeListeners.delete(listener); stop(); };
-      };
-      const value = Reflect.get(target, key, target);
-      if (typeof value !== 'function') return value;
-      let fn = bound.get(key);
-      if (!fn || fn.source !== value) { fn = Object.assign(value.bind(target), { source: value }); bound.set(key, fn); }
-      return fn;
-    },
-  });
-  return Object.freeze({
-    session: facade,
-    resumed,
-    extensions(inner) {
-      return Object.freeze({
-        async call(name, args, context) {
-          if (name === 'owner.resumed') { resumed(); return null; }
-          if (!inner) throw Object.assign(Error('EXTENSION_UNKNOWN'), { code: 'EXTENSION_UNKNOWN' });
-          return inner.call(name, args, context);
-        },
-        subscribe(listener) { return inner?.subscribe?.(listener) ?? (() => {}); },
-      });
-    },
-    close() { stopHistory(); statusListeners.clear(); changeListeners.clear(); },
-  });
+export function publishHistory(session, history) {
+  if (!history) return () => {};
+  const publish = value => { try { session.setStatusExtension('history', value); } catch {} };
+  publish(history.value);
+  const stop = history.subscribe?.(publish) ?? (() => {});
+  return () => { try { stop(); } catch {} publish(undefined); };
 }

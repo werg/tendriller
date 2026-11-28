@@ -24,8 +24,14 @@ await build({
   bundle: true, format: 'esm', platform: 'browser', target: 'es2022', outfile: join(out, 'passive.mjs'),
 });
 
+// Transient host faults: the next N requests for the owner Worker script answer 503.
+const workerFaults = { remaining: 0, requests: 0 };
 const server = createServer(async (req, res) => {
   const path = new URL(req.url, 'http://localhost').pathname;
+  if (path === '/worker.mjs') {
+    workerFaults.requests++;
+    if (workerFaults.remaining > 0) { workerFaults.remaining--; res.writeHead(503, { 'cache-control': 'no-store' }); res.end('unavailable'); return; }
+  }
   if (path === '/passive.html') {
     res.writeHead(200, { 'content-type': 'text/html' });
     res.end(`<!doctype html><title>Passive public import</title><script type="module">
@@ -104,6 +110,29 @@ try {
       assert.deepEqual(await page.evaluate(() => window.passiveReady), {});
       evidence.passivePublicImportLazy = true;
     } finally {
+      await context.close();
+    }
+  });
+
+  await stage('owner-worker-503-recovers-without-a-click', async () => {
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    try {
+      const at = `${base}/board.html?profile=worker-fault&view=fault`;
+      await page.goto(at + '&identity=create');
+      await page.evaluate(() => window.ready);
+      // A first open whose Worker script meets a 503: openBrowserOwner treats WORKER_LOAD_FAILED as
+      // transient, terminates that Worker and opens a new one on backoff.
+      workerFaults.remaining = 1;
+      const before = workerFaults.requests;
+      await page.goto(at);
+      const ready = await page.evaluate(() => window.ready);
+      assert.equal(ready.mode, 'dedicated');
+      assert.equal(workerFaults.remaining, 0);
+      assert.ok(workerFaults.requests - before >= 2, 'a second Worker loaded the script again');
+      evidence.ownerWorkerFaultRecovered = true;
+    } finally {
+      workerFaults.remaining = 0;
       await context.close();
     }
   });

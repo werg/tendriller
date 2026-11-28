@@ -11,7 +11,9 @@ A page opens from two things the device already holds:
 | Code: the signed, immutable release | Service worker cache | A saved, complete release opens at once, online or offline. The network response only refreshes the cache for the next launch (stale-while-revalidate). |
 | Data: Chronolog state | IndexedDB: device keys, the encrypted journal, and a materialized view snapshot | `createLiveView(session, derive, { persistKey, profileId })` stores each coherent snapshot in the profile's `chronolog-views:<profileId>` database. `shared/helpers/persisted-view.mjs` reads it at startup and paints it, marked stale, before the worker has opened. |
 
-The network never sits on the launch path. The only exceptions are the first visit, and an explicit forced refresh, which waits at most 3 s before falling back to the saved release. A device that already holds the page opens its session from the local copy without the host. An open that still fails for a transient reason (host unreachable, timeout, 429, 5xx) retries by itself with jittered backoff from 1 s doubling to 30 s, honouring Retry-After (`openBrowserOwner`'s `onRetry` reports each wait); permanent causes such as an expired sign-in or a missing page do not retry.
+The network never sits on the launch path. The only exceptions are the first visit, and an explicit forced refresh, which waits at most 3 s before falling back to the saved release. A device that already holds the page opens its session from the local copy without the host. An open that still fails for a transient reason (host unreachable, timeout, 429, 5xx) retries by itself with jittered backoff from 1 s doubling to 30 s, honouring Retry-After (`openBrowserOwner`'s `onRetry` reports each wait); permanent causes such as an expired sign-in or a missing page do not retry. A Worker script that fails to load (`WORKER_LOAD_FAILED`) or never reports ready (`BOOT_TIMEOUT`) is transient too: that Worker is terminated and a new one opens on the same backoff.
+
+A page module script that fails to load (a 5xx, a truncated response, a dropped connection) is retried by the runtime (`runtime/src/boot-retry.ts`), with the same backoff and an "Opening retries in N s…" notice. The first retries re-add the entry script under a fresh `?tendril-retry=N` query (the document's module map keeps a failed URL failed); after that the runtime reloads the document, once a probe shows it answers again. A failed service worker registration retries later in the session (5 s doubling to 5 min, and when the device comes online).
 
 ## First visit and catch-up
 
@@ -22,14 +24,14 @@ A first visit has no local copy. The device is admitted, receives the page keys,
 Instead of replaying every operation, a new device can adopt a snapshot bundle another member sealed (the host stores one). The page's `$admission.snapshotTrust` decides whose bundles it adopts without replay:
 
 - `verify` (default): adopt the bundle provisionally, serve reads at once, and verify it by a background replay. A disproved bundle is discarded, the state is re-derived from signed operations, and Devices and access shows "A snapshot from <member> did not match the page's history and was discarded."
-- `administrators`: use a bundle sealed by an administrator without replay. Fastest, but it trusts administrators not to forge state. `admission.auditSnapshot` replays it on demand.
+- `administrators`: use a bundle sealed by an administrator without replay. Fastest, but it trusts administrators not to forge state. `session.auditSnapshot()` replays it on demand, and `session.status.snapshotTrusted` is true while such a bundle is in use.
 - `none`: never adopt another device's bundle; replay before reads.
 
 Choose it per page with [security scenarios](SECURITY_SCENARIOS.md#snapshot-trust).
 
-### `session.status.history`
+### `session.status.extensions.history`
 
-The tab's `session.status.history` says whether this device holds the page's existing history yet, so a view with zero records can tell "nothing here" from "not here yet":
+The tab's `session.status.extensions.history` says whether this device holds the page's existing history yet, so a view with zero records can tell "nothing here" from "not here yet":
 
 | Value | When |
 | --- | --- |
@@ -40,7 +42,7 @@ The tab's `session.status.history` says whether this device holds the page's exi
 
 `current` means exactly this: at that round, this device held everything the host held. It never claims more. When the device becomes ready, its owner requests one host round, and retries with backoff from 1 s to 30 s until a round converges. A later round that does not converge returns it to `catching-up`.
 
-The owner Worker derives it (`trackHistory`, from the admission phase and the host sync-v3 rounds) and forwards it to the tab inside `session.status` (`ownerFacingSession` in `session/worker.mjs`); a change is an ordinary status notice.
+The owner Worker derives it (`trackHistory`, from the admission phase and the host sync-v3 rounds) and publishes it as the `history` status extension (`session.setStatusExtension('history', …)`, from `serveBrowserOwner` in `session/worker.mjs`); a change is an ordinary status notice.
 
 Starter helpers:
 
@@ -51,7 +53,7 @@ Local authoring is never blocked by any of these: Save works in every state.
 
 ### Back/forward cache
 
-`attachment.resume()` re-sends the owner's status and one change notice (`owner.resumed`), so live views and status listeners re-derive by themselves after the page returns from the back/forward cache. Pages need no manual `live.refresh()` on `pageshow`.
+`attachment.resume()` (Chronolog's `resumeAttachment()`) re-notifies status listeners and emits one `materialized` change, so live views and status listeners re-derive by themselves after the page returns from the back/forward cache. Pages need no manual `live.refresh()` on `pageshow`.
 
 ### First-visit performance targets
 

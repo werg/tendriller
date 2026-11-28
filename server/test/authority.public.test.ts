@@ -382,7 +382,7 @@ describe('public-control sync, invites, and late-revocation host reconciliation'
       if (binding.kind === 'email') binding = { kind: 'email', email: await inviteEmailDigest(secret, binding.email) };
       return {
         // As the session creates it: email/open invites admit one member, a public one up to `max`.
-        entry: { inviteId, role: 'writer', binding, expiresAt: Date.now() + 86_400_000, secretDigest, maxUses: binding.kind === 'public' ? binding.max : 1, ...extra },
+        entry: { inviteId, role: 'writer', binding, expiresAtMs: Date.now() + 86_400_000, secretDigest, maxUses: binding.kind === 'public' ? binding.max : 1, ...extra },
         redemption: { inviteId, secret },
       };
     };
@@ -392,7 +392,7 @@ describe('public-control sync, invites, and late-revocation host reconciliation'
     const boundInv = await makeInvite({ kind: 'email', email: `${invitee.account.toUpperCase()}@Example.test` });
     const pubInv = await makeInvite({ kind: 'public', max: 2 });
     const revokedInv = await makeInvite({ kind: 'open' });
-    const expiredInv = await makeInvite({ kind: 'open' }, { expiresAt: Date.now() - 1000 });
+    const expiredInv = await makeInvite({ kind: 'open' }, { expiresAtMs: Date.now() - 1000 });
     const meta = await body(await page.ownerApi('GET', 'application'));
     const invOp = await signControlOp(fixture.logIdBytes, root.identity, [
       ...[openInv, emailInv, boundInv, pubInv, revokedInv, expiredInv].map(inv => ({ topic: '$admission', input: { action: 'createInvite', invite: inv.entry } })),
@@ -433,7 +433,7 @@ describe('public-control sync, invites, and late-revocation host reconciliation'
     expect(meta.inviteBase).toMatch(new RegExp(`/invite/${pageId}/$`, 'u'));
     const invOp = await signControlOp(fixture.logIdBytes, root.identity, [{
       topic: '$admission',
-      input: { action: 'createInvite', invite: { inviteId, role: 'writer', binding: { kind: 'open' }, maxUses: 1, expiresAt: Date.now() + 86_400_000, secretDigest: await sha256Hex(hexToBytes(secret)) } },
+      input: { action: 'createInvite', invite: { inviteId, role: 'writer', binding: { kind: 'open' }, maxUses: 1, expiresAtMs: Date.now() + 86_400_000, secretDigest: await sha256Hex(hexToBytes(secret)) } },
     }]);
     await syncOps(page.ownerSync, [invOp]);
     const accounts = [crypto.randomUUID(), crypto.randomUUID()];

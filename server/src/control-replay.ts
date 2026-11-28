@@ -4,9 +4,11 @@
  * All replays of the stored public control inputs (`control-state.ts`) go
  * through this module:
  * - a kept `BlindHostControl` replica per page and isolate judges pushes: a push
- *   folds only the ops sorting after its earliest new op, and per-op outcomes
- *   decide what is kept (`withControlCandidate`). A cold isolate, or any change
- *   to the stored inputs this module did not commit, rebuilds it once from the
+ *   folds only the ops sorting after its earliest new op, per-op outcomes and
+ *   the judged roster decide what is kept, and one `summary()` of the result is
+ *   taken (`withControlCandidate`). CAS nodes the push refuses or deletes are
+ *   dropped from the replica (`dropCasNodes`). A cold isolate, or any change to
+ *   the stored inputs this module did not commit, rebuilds it once from the
  *   stored inputs;
  * - `replayBlindHostControl` / `replayStoredControl` are one-shot replays of
  *   explicit inputs (genesis initialization, notary frontiers, snapshot checks);
@@ -21,8 +23,8 @@
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import { bytesToHex, decodeRecord, hexToBytes, type AdmissionEvidence } from '@chronolog/authority';
 import {
-  decodeLogGenesis, genesisLogId, openBlindHostControl, replayBlindHostControl as chronologReplayBlindHostControl,
-  type BlindHostControl, type BlindHostControlResult, type KernelOperationInput, type KernelOperationOutcome,
+  decodeLogGenesis, genesisLogId, openBlindHostControl, replayBlindHostControl as chronologReplayBlindHostControl, setVmImageBudget,
+  type BlindHostControl, type BlindHostControlResult, type ControlAdmissionSummary, type KernelOperationInput, type KernelOperationOutcome,
 } from '@chronolog/peer-session/kernel';
 import {
   GENESIS_KEY, listCheckpointRows, listControlCasRows, listControlOpRows, readStoredGenesisBytes, storedKernelOp,
@@ -31,6 +33,16 @@ import {
 import { sha256Hex } from './ids';
 import runtimeRelease from './runtime-release.json';
 import type { Tendril } from './tendril';
+
+// No warm QuickJS memory images anywhere in this Workers host (the setting is per isolate and
+// also covers hosted MCP sandboxes). Images need a dedicated QuickJS instance
+// per call depth, and those instances' linear memory is a fixed cost whatever the budget: one
+// page's control replica measured 16 MiB external memory with images off and 51 MiB with them on
+// (20 pages: 40 vs 68 MiB; the retained images themselves stayed under 2 MiB). Images made a warm
+// control `summary()` ~2.5x faster (≈11 → 5 ms), which incremental pushes do not need, while an
+// isolate has 128 MB for every page's replica, hosted MCP sandboxes and SQLite-CAS. Browsers and
+// the Node agent keep Chronolog's default budget.
+setVmImageBudget(0);
 
 const CONTROL_CACHE_KEY = 'control_cache';
 /** Bump when the persisted encoding below changes. */
@@ -175,15 +187,17 @@ export interface JudgedControlCandidate {
   readonly outcomes: ReadonlyMap<string, KernelOperationOutcome>;
   /**
    * Adopt `state` as the current control state. Call inside the transaction
-   * that stores exactly those inputs. `casStored: false` reports that some
-   * candidate CAS node was not stored, so the replica is rebuilt next time.
+   * that stores exactly those inputs. `droppedCas` names the CAS nodes the
+   * replica holds that the transaction does not store: candidate nodes it
+   * refused and stored nodes it deleted.
    */
-  commit(options?: { readonly casStored?: boolean }): void;
+  commit(options?: { readonly droppedCas?: readonly string[] }): void;
 }
 
 /**
  * Judge candidate additions on the kept replica in one incremental pass.
- * `retain` sees each op the kernel rejected; ops it declines are retracted.
+ * `retain` sees each op the kernel rejected, with the judged roster (`roster()`,
+ * no full summary); ops it declines are retracted.
  * `work` stores what it accepts and calls `commit()` in that transaction. If it
  * throws or does not commit, the replica is restored to the stored inputs.
  * Candidate passes run one at a time per page.
@@ -192,7 +206,7 @@ export function withControlCandidate<T>(
   t: Tendril,
   genesisBytes: Uint8Array,
   candidate: ControlCandidate,
-  retain: (op: VerifiedControlOp, outcome: KernelOperationOutcome, judged: ControlState) => boolean,
+  retain: (op: VerifiedControlOp, outcome: KernelOperationOutcome, judged: ControlAdmissionSummary) => boolean,
   work: (judged: JudgedControlCandidate) => Promise<T> | T,
 ): Promise<T> {
   candidatesPending.set(t, (candidatesPending.get(t) ?? 0) + 1);
@@ -212,26 +226,22 @@ export function withControlCandidate<T>(
         const outcome = applied.outcomes.get(id) ?? replica.control.outcome(id);
         return outcome ? [[id, outcome] as const] : [];
       }));
-      let state = await replicaState(replica, genesisBytes);
-      const judged = state;
-      const acceptedOps = candidate.publicOps.filter(op => {
-        const outcome = outcomes.get(op.opId);
-        return outcome?.outcome !== 'rejected' || retain(op, outcome, judged);
-      });
-      if (acceptedOps.length !== candidate.publicOps.length) {
-        const kept = new Set(acceptedOps.map(op => op.opId));
-        await replica.control.retract(ids.filter(id => !kept.has(id)));
-        state = await replicaState(replica, genesisBytes);
-      }
+      const rejected = candidate.publicOps.filter(op => outcomes.get(op.opId)?.outcome === 'rejected');
+      const judged = rejected.length ? await replica.control.roster() : null;
+      const declined = new Set(rejected.filter(op => !retain(op, outcomes.get(op.opId)!, judged!)).map(op => op.opId));
+      const acceptedOps = candidate.publicOps.filter(op => !declined.has(op.opId));
+      if (declined.size) await replica.control.retract([...declined]);
+      const state = await replicaState(replica, genesisBytes);
       return await work({
         state, acceptedOps, outcomes,
-        commit({ casStored = true } = {}) {
+        commit({ droppedCas = [] } = {}) {
           t.afterCommit(() => {
             committed = true;
             replica.evidence = evidence;
-            if (!casStored) dropReplica(t);
-            else t.db.remember(REPLICA_TOKEN, replica.token = {}, CONTROL_STATE_DEPS);
+            t.db.remember(REPLICA_TOKEN, replica.token = {}, CONTROL_STATE_DEPS);
             adoptControlState(t, state);
+            // Folds queue behind the drop inside the replica, so the next pass sees the stored CAS.
+            if (droppedCas.length) void replica.control.dropCasNodes(droppedCas).catch(() => { if (replicas.get(t) === replica) dropReplica(t); });
           });
         },
       });
@@ -240,6 +250,9 @@ export function withControlCandidate<T>(
         try {
           if (evidence !== before) await replica.control.apply({ publicOps: [], evidence: before.map(item => item.evidence) });
           if (ids.length) await replica.control.retract(ids);
+          const stored = new Set(t.db.all<{ hash: string }>('SELECT hash FROM control_cas').map(row => row.hash));
+          const unstored = candidate.publicCas.map(node => node.hash).filter(hash => !stored.has(hash));
+          if (unstored.length) await replica.control.dropCasNodes(unstored);
         } catch {
           dropReplica(t);
         }
