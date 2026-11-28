@@ -56,6 +56,7 @@ export const TUTORIAL_FILES = Object.freeze([
   'shared/helpers/operation-view.mjs',
   'shared/helpers/page-data.mjs',
   'shared/helpers/page-worker.mjs',
+  'shared/helpers/boot-fetch.mjs',
   'shared/helpers/persisted-view.mjs',
   'shared/helpers/prepare-host.mjs',
   'shared/helpers/proposals.mjs',

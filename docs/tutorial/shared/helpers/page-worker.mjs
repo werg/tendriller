@@ -13,14 +13,19 @@ import { mark, span } from '@tendriller/core/timeline';
 import { browserProfileId } from './browser-profile.mjs';
 import { admitBrowserSession, bootstrapBrowser, finalizeFirstBrowserGenesis, pageApiBase } from './browser-bootstrap.mjs';
 import { hostedMcpExtensions } from './hosted-mcp.mjs';
+import { fetchBootJsonOnce, fetchBootResponse } from './boot-fetch.mjs';
 
 const compileWasm = async url => {
-  const response = await fetch(new URL(url, self.location.href));
-  if (!response.ok) throw Error(`Failed to load WASM (${response.status})`);
+  // A 5xx or a dropped connection is a transient owner failure: the tab opens a new Worker on backoff.
+  const response = await fetchBootResponse(new URL(url, self.location.href));
   if (typeof WebAssembly.compileStreaming === 'function') {
     try { return await WebAssembly.compileStreaming(response.clone()); } catch { /* Fallback if MIME isn't application/wasm */ }
   }
-  return WebAssembly.compile(await response.arrayBuffer());
+  try { return await WebAssembly.compile(await response.arrayBuffer()); }
+  catch (cause) {
+    // A truncated download does not compile; that is a transient host failure too.
+    throw Object.assign(Error(`WASM ${url} arrived incomplete`), { code: 'host_unavailable', transient: true, cause });
+  }
 };
 
 const quickJsWasmPromise = span('worker:quickjs-compile', () => compileWasm(quickJsWasmUrl));
@@ -47,9 +52,9 @@ export function servePageWorker({
     async load({ signal, configuration: inlineConfig }) {
       let configuration = inlineConfig;
       if (!configuration || typeof configuration !== 'object' || !configuration.applicationId) {
-        const response = await span('worker:configuration-fetch', () => fetch(new URL(configUrl, self.location.href), { signal }));
-        if (!response.ok) throw Error('Application configuration is unavailable');
-        configuration = await response.json();
+        // Transient failures (5xx, network, truncated JSON) reject with a `host_*` code, which
+        // `openBrowserOwner` retries with a new Worker; a 404 is final.
+        configuration = await span('worker:configuration-fetch', () => fetchBootJsonOnce(new URL(configUrl, self.location.href), { signal }));
       }
       const profileId = browserProfileId(configuration.applicationId);
       return {

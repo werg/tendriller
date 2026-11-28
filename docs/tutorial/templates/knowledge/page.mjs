@@ -8,11 +8,9 @@ import { deriveKnowledge } from './domain.mjs';
 import { liveViewKey, persistedSnapshot } from '../../shared/helpers/persisted-view.mjs';
 import { addPrivateGroupMember, createPrivateGroup, isSealedCell, listPrivateGroups, sealForGroup, sealedGroupOf, unsealRows } from '../../shared/helpers/private-rows.mjs';
 
+import { loadPublicConfiguration } from '../../shared/helpers/boot-fetch.mjs';
 const $ = sel => document.querySelector(sel);
-const configuration = await fetch(new URL('./configuration.json', import.meta.url)).then(r => {
-  if (!r.ok) throw Error('Configuration unavailable');
-  return r.json();
-});
+const configuration = await loadPublicConfiguration({ url: new URL('./configuration.json', import.meta.url) });
 const profileId = browserProfileId(configuration.applicationId);
 let storage, viewId;
 try {

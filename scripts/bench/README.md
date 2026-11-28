@@ -27,7 +27,7 @@ npm run bench:compare -- before.json after.json   # medians, change and Mann-Whi
 | `--root DIR` | measure another checkout's build (see "Stable baselines") |
 | `--port N` | loopback HTTPS port (default 8795) |
 | `--out FILE` | result path (default `test-results/bench/<timestamp>.json`) |
-| `--cpu-profile` | save `.cpuprofile` files (page and every Worker, from worker start) of the first `cold` and `fresh-large` run next to the result JSON and print their top self-time functions; profiling slows those runs |
+| `--cpu-profile` | save `.cpuprofile` files (page and every Worker, from worker start) of the first `cold` and `fresh-large` run and the last `cold-agent` run next to the result JSON and print their top self-time functions; profiling slows those runs |
 | `--headed`, `--keep` | show Chromium; keep the temporary world directory |
 
 Every load also records the document's source (`documentFromServiceWorker`), first contentful

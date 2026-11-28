@@ -61,7 +61,8 @@ export async function readHostResponse(response) {
     const message = `${value?.error?.message ?? 'Host request failed'} (${status})${retryAfterMs ? ` Retry after ${retryAfterMs / 1000} s.` : ''}`;
     throw Object.assign(Error(message), { status, code, ...(hostCode ? { hostCode } : {}), ...(retryAfterMs ? { retryAfterMs } : {}) });
   }
-  if (value === null && text) throw Object.assign(Error('The host answered with a non-JSON body'), { status: response.status, code: 'invalid_host_response' });
+  // A truncated or proxy-mangled body: transient, so opening retries on backoff.
+  if (value === null && text) throw Object.assign(Error('The host answered with an incomplete or non-JSON body'), { status: response.status, code: 'host_unavailable' });
   return value;
 }
 

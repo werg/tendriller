@@ -2,11 +2,10 @@ import { openBrowserOwner } from '@tendriller/core/browser-owner';
 import { createApplicationBackend } from '@chronolog/peer-session/browser';
 import { browserProfileId } from '../../shared/helpers/browser-profile.mjs';
 import { mountCallRoom } from '../../shared/ui/call-room.mjs';
+import { loadPublicConfiguration } from '../../shared/helpers/boot-fetch.mjs';
 
 const root = document.querySelector('#call-root') ?? document.body;
-const response = await fetch(new URL('./configuration.json', import.meta.url));
-if (!response.ok) throw Error('Public application configuration is unavailable');
-const configuration = await response.json();
+const configuration = await loadPublicConfiguration({ url: new URL('./configuration.json', import.meta.url) });
 const profileId = browserProfileId(configuration.applicationId);
 
 let attachment, callUi;

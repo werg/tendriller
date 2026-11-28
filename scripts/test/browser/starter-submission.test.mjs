@@ -144,10 +144,20 @@ const browser = await chromium.launch({ headless: true, executablePath: process.
 test.after(async () => { await browser.close(); server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); });
 const url = `http://127.0.0.1:${server.address().port}/`;
 
-async function open(t, { failOpen = false, viewport = { width: 390, height: 844 }, history } = {}) {
+async function open(t, { failOpen = false, viewport = { width: 390, height: 844 }, history, configurationFaults = [] } = {}) {
   const context = await browser.newContext({ viewport });
   t.after(() => context.close());
   const page = await context.newPage(), errors = [];
+  // Transient faults for the first configuration.json requests ('503' or 'truncated'), then the real file.
+  if (configurationFaults.length) {
+    const faults = [...configurationFaults];
+    await page.route('**/configuration.json', route => {
+      const fault = faults.shift();
+      if (fault === '503') return route.fulfill({ status: 503, body: 'unavailable' });
+      if (fault === 'truncated') return route.fulfill({ status: 200, contentType: 'application/json', body: '{"applicationId":"cc' });
+      return route.continue();
+    });
+  }
   page.setDefaultTimeout(8000);
   page.on('pageerror', error => errors.push(error.message));
   const runtimeFixture = () => {
@@ -166,6 +176,14 @@ async function open(t, { failOpen = false, viewport = { width: 390, height: 844 
 const settled = page => page.waitForFunction(() => window.fixture);
 const enabled = (page, id) => page.locator(id).isEnabled();
 const facts = page => page.locator('#operation-status').textContent();
+
+test('a configuration.json 503 and a truncated body retry by themselves with a notice, without a click', { timeout: 30000 }, async t => {
+  const { page, errors } = await open(t, { configurationFaults: ['503', 'truncated'] });
+  await page.getByRole('status').filter({ hasText: /Opening retries in \d+ s/ }).first().waitFor();
+  await settled(page);
+  await page.waitForFunction(() => !document.querySelector('tendril-boot-notice'));
+  assert.deepEqual(errors, []);
+});
 
 test('Save depends only on local signer/storage: it works offline with a held or failed read and no peers', { timeout: 30000 }, async t => {
   const { page, errors } = await open(t);
