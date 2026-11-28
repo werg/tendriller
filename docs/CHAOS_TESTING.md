@@ -164,6 +164,10 @@ and no packet fault is active. Within `--heal-deadline`:
   template writes to `#empty[data-state]`) is never `current` on a tab still awaiting
   admission (checked every step). At heal, with the host reachable and writes quiet, every
   admitted tab reaches `current` within 30 s.
+- `removal-wipes-device`: at heal, every open tab of a removed device on the page it was removed
+  from ends with no `chronolog*` IndexedDB database, no non-empty Cache Storage cache, no `chronolog:` or
+  `tendril:` localStorage key (the storage-notice flag excepted) and no Service Worker for that
+  page's origin, within 30 s.
 - `no-false-empty`: a tab never shows the empty state ("No notes yet") while its page held a
   live note applied by the agent at least 10 s before the tab's last navigation (checked every
   step; notes are never deleted in chaos, so one applied note means the page has a live record).

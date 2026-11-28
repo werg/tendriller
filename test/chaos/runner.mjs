@@ -2,9 +2,9 @@
 // an opened world, checking safety after every action and liveness at heals.
 import { ACTIONS, applyEntry, paramsStillValid } from './actions.mjs';
 import { createModel, liveTabs, requiredNotes, parkedNotes, allNotes, revokedTabs, pendingTabs } from './model.mjs';
-import { checkViewSafety, checkRevocation, checkMembership, compareSnapshots, snapshotDigest, createAppliedTracker, missingFrom, classifyMessages, INJECTED_FAULTS, checkFalseEmpty, checkHistoryWhilePending } from './invariants.mjs';
+import { checkViewSafety, checkRevocation, checkMembership, compareSnapshots, snapshotDigest, createAppliedTracker, missingFrom, classifyMessages, INJECTED_FAULTS, checkFalseEmpty, checkHistoryWhilePending, leftoverLocalData } from './invariants.mjs';
 export { INJECTED_FAULTS };
-import { EXECUTORS, isConnectedAndReady, isLocallyReady, hasConnectedPeers, createRuntime, completeApprovals, entryUrl, watchPage, openTabOn, poll, readAgentRows, readTabRows, readTabState, readExcludedFacts, sample, waitReady } from './driver.mjs';
+import { EXECUTORS, isConnectedAndReady, isLocallyReady, hasConnectedPeers, createRuntime, completeApprovals, entryUrl, watchPage, openTabOn, poll, readAgentRows, readTabRows, readTabState, readExcludedFacts, readLocalData, sample, waitReady } from './driver.mjs';
 import { summarizeRequests } from '../../scripts/harness/front-worker.mjs';
 import { uiMarker } from './environment.mjs';
 import { tokenOf } from './text.mjs';
@@ -331,6 +331,18 @@ export async function runChaos({ world, config, planner, replay, injectFault, lo
         const settled = await poll(observe, list => list.every(item => !item.template || item.history === 'current'), { timeoutMs: 30_000, intervalMs: 500 });
         if (!settled.ok) found.push({ invariant: 'history-current', deadlineMs: 30_000, tabs: settled.value.filter(item => item.template && item.history !== 'current') });
       }
+    }
+    // A removed device wipes that page's local data in every open tab (network is healthy at heal,
+    // so the removal has had every chance to be confirmed on the device).
+    for (const { profile, tab } of revokedTabs(model)) {
+      const page = runtime.profiles.get(profile.id)?.tabs.get(tab.id);
+      if (!page || page.isClosed()) continue;
+      count('removal-wipes-device');
+      const settled = await poll(async () => leftoverLocalData(await readLocalData(page)), left => left !== null && !Object.keys(left).length, { timeoutMs: 30_000, intervalMs: 1_000 });
+      const removal = runtime.removals.findLast(item => item.profile === profile.id && item.slug === tab.slug);
+      if (!settled.ok) found.push({ invariant: 'removal-wipes-device', tab: `${profile.id}/${tab.id}`, slug: tab.slug, sinceRemovalMs: removal ? Date.now() - removal.at : null, leftover: settled.value });
+      // Removal-to-wipe latency, once per removal (first heal that sees the device clean).
+      else if (removal && !removal.wipedAt) { removal.wipedAt = Date.now(); sample(runtime, 'removal.wipe', removal.wipedAt - removal.at); }
     }
     // A removed device's still-open tab must not show what others saved after the removal.
     if (runtime.removals.length) {

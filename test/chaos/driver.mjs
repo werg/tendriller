@@ -349,7 +349,15 @@ export const EXECUTORS = {
   },
 
   async 'guest.remove'(world, runtime, params, model) {
-    const key = runtime.deviceOf.get(`${params.profile}/${params.slug}`);
+    // An approval that did not finish is completed first (heal would complete it later, which
+    // would admit a device the model already counts as removed).
+    const unfinished = runtime.unapproved.get(`${params.profile}/${params.slug}`);
+    if (unfinished) {
+      const approved = await approveGuest(world, runtime, { ...unfinished, admin: null, method: 'button' })
+        .catch(error => ({ approved: false, reason: String(error?.message ?? error).slice(0, 300) }));
+      if (!approved.approved) throw Error(`The device to remove could not be admitted first: ${approved.reason ?? 'not ready'}`);
+    }
+    const key = runtime.deviceOf.get(`${params.profile}/${params.slug}`) ?? runtime.pendingOf.get(`${params.profile}/${params.slug}`);
     if (!key) return { removed: false, reason: 'device key unknown' };
     const started = Date.now();
     runtime.unapproved.delete(`${params.profile}/${params.slug}`);
@@ -719,4 +727,17 @@ async function nativeCommand(world, params) {
   const reply = await world.tendril(['--page', params.slug, 'command', 'putNote', JSON.stringify({ noteId: params.operation, text: params.text }),
     '--operation', params.operation, '--wait', 'materialized'], { timeoutMs: 60_000 });
   return { outcome: reply.materialized?.outcome ?? null, stored: reply.stored ?? null, operationId: reply.operationId ?? null, opId: reply.opId ?? null };
+}
+
+/** What this tab's origin still stores locally: IndexedDB names, Cache Storage keys, localStorage keys, Service Workers. */
+export async function readLocalData(page) {
+  return page.evaluate(async () => {
+    const databases = indexedDB.databases ? (await indexedDB.databases()).map(db => db.name) : [];
+    // Caches with at least one entry (an emptied cache name holds no data).
+    const cacheKeys = [];
+    if (typeof caches !== 'undefined') for (const name of await caches.keys()) if ((await (await caches.open(name)).keys()).length) cacheKeys.push(name);
+    const keys = []; try { for (let i = 0; i < localStorage.length; i++) keys.push(localStorage.key(i)); } catch {}
+    const workers = navigator.serviceWorker ? (await navigator.serviceWorker.getRegistrations()).length : 0;
+    return { databases, caches: cacheKeys, localStorage: keys, serviceWorkers: workers };
+  }).catch(error => ({ error: String(error?.message ?? error).slice(0, 200) }));
 }
