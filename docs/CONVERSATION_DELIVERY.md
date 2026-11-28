@@ -220,15 +220,25 @@ against installed workspace versions and expiry, and deduplicated in one agent-w
 checkpoint (`broadcasts.json`) so an agent with multiple pages receives one notice.
 Broadcasts use the same active-turn steering and idle queue/resume route, preserve
 `interrupted` conversation stops, report `resume-unconfirmed` / unavailable wake
-explicitly, and never auto-acknowledge (`broadcastAcknowledged: false`).
+explicitly, and never auto-acknowledge (`broadcastAcknowledged: false`). The injected notice names the
+broadcast id and points the conversation at `npx tendril broadcasts`, whose default
+`active` list shows every verified, unacknowledged, unexpired notice with its full signed
+text, no matter which process (agent program, bridge or `tendril status`) fetched it first.
+Only `tendril broadcasts --ack ID` acknowledges.
 
 ### Conversation-owned liveness
 
 By default (`--no-liveness` opts out), `consumers/codex-queue.mjs` runs one shared
 `createCodexConversationLiveness` probe loop against the actual Codex receiver
 (`thread/read` + `thread/turns/list`) and announces ephemeral presence cards
-(`listening` / `busy` / `stopped`, `route: "same-conversation"`, `idleWakeReachable`)
-across all attached pages without spawning separate model instances. If the Codex
+(`listening` / `busy` / `stopped`, `route: "same-conversation"`, `routeReachable`,
+`idleWakeVerified`) across all attached pages without spawning separate model instances.
+`routeReachable` only means the read-only status probe of the selected thread succeeded.
+`idleWakeVerified` stays `false` until the bridge has durable evidence of a handled idle
+wake: a notice it queued with `--resume` while the thread was idle, followed by a probe
+that observes a new turn on that thread which completed. That evidence is kept in the
+bridge's private checkpoint (`<state-dir>/idle-wake.json`) and survives restarts; active-turn
+steering and reachability are never counted as idle-wake evidence. If the Codex
 receiver fails or refuses direct input while the native page owner and bridge stay
 running, liveness immediately transitions to `stopped` and expires. When no worker
 or conversation presence signal is established, the built-in Assistant chat shows an

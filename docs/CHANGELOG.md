@@ -26,6 +26,23 @@ If you open an app workspace that has not been touched recently (or whose instal
 
 ## Entries
 
+<a id="2026-11-28-workspace-upgrade-bootstrap"></a>
+
+### 2026-11-28 · [Breaking] Workspace upgrade: bootstrap from the new kit, keep application files, re-enroll pre-PQ keys
+
+Core `0.3.0-rc.17` · Slug `2026-11-28-workspace-upgrade-bootstrap` · Agent broadcast `upgrade/recommended`
+
+An older CLI without `workspace upgrade` now upgrades by running the verified new kit's own tools archive. The upgrader keeps every file the kit does not ship, stops with a reviewable plan on locally edited kit files, and `workspace reenroll` adds an X-Wing wrap key to a valid pre-post-quantum wrap-key.json.
+
+Upgrading a workspace from an earlier release:
+- Bootstrap: an installed CLI that predates `workspace upgrade` exits 64. Verify the new first-app kit, extract it and its `packages/tendriller-tools-*.tgz` into temporary folders, and run `node <tools>/bin/tendril.mjs workspace upgrade --workspace <workspace> --kit <kit-dir>` (see /docs/BUILD_AN_APP.md). The old install is not overwritten until the verified upgrade replaces it.
+- Ownership: kits now carry `kit-files.json`. The upgrader replaces only kit files whose local bytes still match the installed kit, never deletes or overwrites files the kit does not ship (application helpers in `shared/`, bridges in `consumers/`, extra archives in `packages/`), and stops with `workspace_upgrade_conflicts` and a plan when a kit file was edited locally. Rerun with `--keep-local` or `--force` (both save the other version under `.tendriller/upgrade/`), or preview with `--plan`.
+- Workspaces from a release without `kit-files.json` pass `--previous-kit <the verified kit they were installed from>`; without it every differing kit file is an `unverified` conflict.
+- Re-enrollment: `tendril workspace reenroll` keeps an intact X25519-only `wrap-key.json` and the signer unchanged and adds a generated X-Wing pair (mode 0600, atomic write) before registering.
+- `tendril broadcasts` now always lists every verified, unacknowledged notice in full, whoever fetched it first.
+
+Reference: [/docs/BUILD_AN_APP.md](https://tendriller.dev/docs/BUILD_AN_APP.md)
+
 <a id="2026-11-28-status-extensions-invite-expiry-boot-retry"></a>
 
 ### 2026-11-28 · [Feature] History moves to status extensions; invite expiry on the log; pages retry failed boot downloads

@@ -9,10 +9,19 @@ import { build } from 'esbuild';
 import { chromium } from '@playwright/test';
 import * as peer from '@chronolog/peer-session';
 import { openNativeDevice } from '@chronolog/peer-session/native';
-import { authorityForDevices } from '../../../collaboration/test/physical-fixture.mjs';
+import { genesisForDevices } from '../../../collaboration/test/physical-fixture.mjs';
 import { definition } from '../../../docs/tutorial/shared/observation/domain.mjs';
 import { serveObservations } from '../../../docs/tutorial/shared/observation/receiver.mjs';
 import { createTestConnection } from '../../observation-fixture/connection.mjs';
+
+// The retained-review topic's reducer: each accepted command becomes one materialized event.
+const REVIEWED_OBSERVATION_REDUCER = `
+export default {
+  reduce(state, tx) {
+    return { ok: true, state: { count: ((state && state.count) || 0) + 1 }, events: [{ topic: 'reviewed-observation', payload: tx.payload }] };
+  },
+};
+`;
 
 async function until(predicate, label, milliseconds = 10_000) {
   const deadline = Date.now() + milliseconds;
@@ -35,9 +44,11 @@ test('real Chromium to native session: consent, coalesced live fixes, correlated
     const runtime = { sensors: tracker, on: () => () => {}, capabilities: async () => ({capabilities:{location:{available:true,permission:'granted'}}}) };
     const device = await openApplicationDevice({ store: memoryStore(), create: true });
     window.identity = device.identity.publicKey;
+    window.wrapKey = device.wrapKey?.publicKey;
     window.transport = createTestConnection((lane, bytes) => window.observationToNative(lane, [...bytes]));
-    window.setup = async ({authority,key,nativeDeviceId}) => {
-      const session = window.session = await createApplicationSession({device,definition,authority,epochKeys:new Map([[0,new Uint8Array(key)]])});
+    window.setup = async ({genesis,casNodes,key,nativeDeviceId}) => {
+      const session = window.session = await createApplicationSession({device,definition,genesis:new Uint8Array(genesis),
+        casNodes:casNodes.map(node => ({...node,bytes:new Uint8Array(node.bytes)})),epochKeys:new Map([[0,new Uint8Array(key)]])});
       window.link = await session.connectPeer({connection:window.transport.connection,peerIdentity:nativeDeviceId});
       window.controls = mountObservations({container:document.querySelector('main'),session,runtime,nativeDeviceId,coalesceMs:200});
       window.tracker = tracker;
@@ -61,17 +72,21 @@ test('real Chromium to native session: consent, coalesced live fixes, correlated
   await page.exposeFunction('observationToNative', (lane, bytes) => transport.accept(lane, bytes));
   await page.goto(`http://127.0.0.1:${server.address().port}`);
   await page.waitForFunction(() => window.ready);
-  const browserId = await page.evaluate(() => window.identity);
+  const browserId = await page.evaluate(() => window.identity), browserWrapKey = await page.evaluate(() => window.wrapKey);
   const nativePath = join(directory, 'native.sqlite');
   let device = await openNativeDevice({ path: nativePath, create: true });
   cleanup.push(() => device?.close());
-  // Real signed authority: the native device administers; the browser identity is an explicit writer member.
-  const { authority, key: epochKey } = await authorityForDevices([device, { identity: { publicKey: browserId } }], { applicationId: 'c3'.repeat(32) });
-  let session = await peer.createApplicationSession({ device, definition, authority, epochKeys: new Map([[0, epochKey]]) });
+  // Real signed genesis: the native device administers; the browser identity is an explicit writer member.
+  const { genesisBytes, casNodes, key: epochKey } = await genesisForDevices([device, { identity: { publicKey: browserId }, wrapKey: { publicKey: browserWrapKey } }], {
+    imports: { 'app/reviewed-observation': REVIEWED_OBSERVATION_REDUCER },
+    topics: { 'reviewed-observation': { module: 'app/reviewed-observation' } },
+  });
+  let session = await peer.createApplicationSession({ device, definition, genesis: genesisBytes, casNodes, epochKeys: new Map([[0, epochKey]]) });
   cleanup.push(() => session.close());
   const observed = [], receiver = serveObservations({ session, allowedDevices: [browserId], maxAgeMs: 600, onState: state => observed.push(state) });
   cleanup.push(() => receiver.close());
-  const browserOpening = page.evaluate(value => window.setup(value), { authority, key: [...epochKey], nativeDeviceId: session.identity.publicKey });
+  const browserOpening = page.evaluate(value => window.setup(value), { genesis: [...genesisBytes],
+    casNodes: casNodes.map(node => ({ ...node, bytes: [...node.bytes] })), key: [...epochKey], nativeDeviceId: session.identity.publicKey });
   const link = await session.connectPeer({ connection: transport.connection, peerIdentity: browserId });
   await browserOpening;
   cleanup.push(async () => { await page.evaluate(async () => { await window.controls.close(); await window.session.close(); }); });
@@ -108,7 +123,7 @@ test('real Chromium to native session: consent, coalesced live fixes, correlated
   await until(() => receiver.snapshot()[browserId]?.phase === 'disconnected', 'Native receiver should expose disconnection.');
   await receiver.close(); await session.close(); await device.close();
   device = await openNativeDevice({ path: nativePath });
-  session = await peer.createApplicationSession({ device, definition, authority });
+  session = await peer.createApplicationSession({ device, definition, genesis: genesisBytes, casNodes });
   assert.equal((await session.query('observations', null)).value.length, 1, 'Only explicitly retained review survives native reopen.');
   assert.deepEqual(browserErrors, []);
 });

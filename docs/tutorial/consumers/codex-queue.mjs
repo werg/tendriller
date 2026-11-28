@@ -223,6 +223,7 @@ async function readThreadObservation(rpc, selected) {
     kind: 'queue',
     resume: latest?.status !== 'interrupted',
     threadStatus: thread.status.type,
+    latestTurnId: latest?.id ?? null,
     latestTurnStatus: latest?.status ?? null,
   };
 }
@@ -231,7 +232,50 @@ async function readAdmissionRoute(rpc, selected) {
   const obs = await readThreadObservation(rpc, selected);
   return obs.kind === 'steer'
     ? { kind: 'steer', turnId: obs.turnId }
-    : { kind: 'queue', resume: obs.resume };
+    : { kind: 'queue', resume: obs.resume, priorTurnId: obs.latestTurnId };
+}
+
+const IDLE_WAKE_FORMAT = 'codex-idle-wake-v1';
+const validIdleWake = state => state && state.version === 1
+  && (state.pending === null || (ID.test(state.pending?.queuedSubmissionId ?? '')
+    && (state.pending.priorTurnId === null || ID.test(state.pending.priorTurnId ?? ''))
+    && Number.isSafeInteger(state.pending.queuedAtMs)))
+  && (state.verified === null || (ID.test(state.verified?.turnId ?? '') && ID.test(state.verified.queuedSubmissionId ?? '')
+    && Number.isSafeInteger(state.verified.verifiedAtMs)));
+
+/**
+ * Durable idle-wake evidence for one selected conversation, kept in the bridge's private
+ * checkpoint. A notice queued with --resume while the thread was idle is recorded with the
+ * turn that was latest at that moment; the wake is verified only once a later probe observes a
+ * NEW turn on that thread that completed. A reachable status probe or active-turn steering is
+ * never evidence of idle wake. Verification survives restarts of the bridge.
+ */
+export function idleWakeEvidence(checkpoint, { now = () => Date.now() } = {}) {
+  let state = checkpoint.read() ?? { version: 1, pending: null, verified: null };
+  if (!validIdleWake(state)) throw fail('CODEX_QUEUE_CHECKPOINT_INVALID', 'Preserve and inspect the existing idle-wake checkpoint; it cannot be reset automatically.');
+  let writes = Promise.resolve();
+  const save = () => (writes = writes.then(() => checkpoint.save(state)));
+  return Object.freeze({
+    verified: () => state.verified !== null,
+    snapshot: () => structuredClone(state),
+    /** The bridge queued a notice to the idle thread and asked Codex to resume it. */
+    async queued({ queuedSubmissionId, priorTurnId }) {
+      if (state.verified || !ID.test(queuedSubmissionId ?? '')) return;
+      state = { ...state, pending: { queuedSubmissionId, priorTurnId: priorTurnId ?? null, queuedAtMs: now() } };
+      await save();
+    },
+    /** A later read-only observation of the same thread; returns whether idle wake is verified. */
+    async observe(observation) {
+      const pending = state.pending;
+      if (!state.verified && pending && observation?.latestTurnId && observation.latestTurnId !== pending.priorTurnId
+        && observation.latestTurnStatus === 'completed') {
+        state = { version: 1, pending: null, verified: { turnId: observation.latestTurnId,
+          queuedSubmissionId: pending.queuedSubmissionId, verifiedAtMs: now() } };
+        await save();
+      }
+      return state.verified !== null;
+    },
+  });
 }
 
 // Release 0.172.0 maps ONLY these exact NotSubmitted races to these messages.
@@ -244,7 +288,7 @@ function rejectedBeforeAdmission(error, expectedTurnId) {
     && error.rpcMessage.endsWith('`') && ID.test(error.rpcMessage.slice(prefix.length, -1));
 }
 
-async function admitRequest(row, selected, rpc, save, signal) {
+async function admitRequest(row, selected, rpc, save, signal, idleWake = null) {
   let route = await readAdmissionRoute(rpc, selected);
   for (let attempt = 0; route.kind === 'steer'; attempt++) {
     if (attempt === 2) {
@@ -298,6 +342,7 @@ async function admitRequest(row, selected, rpc, save, signal) {
   row.queuedSubmissionId = accepted[1];
   row.status = /message was queued, but could not resume thread/u.test(result.stderr) ? 'resume-unconfirmed' : 'queued';
   await save();
+  if (row.status === 'queued' && route.resume) await idleWake?.queued({ queuedSubmissionId: row.queuedSubmissionId, priorTurnId: route.priorTurnId });
 }
 
 /**
@@ -305,7 +350,7 @@ async function admitRequest(row, selected, rpc, save, signal) {
  * worker receipt, answer, or proof of wake. Unknown enqueue outcomes stop here.
  */
 export async function consumeCodexRequests({ page, session, checkpoint, roster, signal, onState = () => {},
-  admissionGate = async operation => operation(), ...options }) {
+  admissionGate = async operation => operation(), idleWake = null, ...options }) {
   const selected = optionsFor(options);
   if (typeof roster !== 'function') throw fail('CODEX_QUEUE_OPTIONS_INVALID', 'Supply the page roster reader.');
   let state = readState(checkpoint), feed;
@@ -385,7 +430,7 @@ export async function consumeCodexRequests({ page, session, checkpoint, roster, 
         await admissionGate(async () => {
           lifetime.throwIfAborted();
           const rpc = await selected.connect({ ...selected, signal: lifetime });
-          try { await admitRequest(row, selected, rpc, save, lifetime); }
+          try { await admitRequest(row, selected, rpc, save, lifetime, idleWake); }
           finally { await rpc.close(); }
         });
         onState({ page: page.slug, state: row.status, source: row.source, requestKey: row.key,
@@ -431,7 +476,7 @@ function broadcastMessageFor(payload, selected) {
     `[${sev}] A verified Tendriller platform broadcast applies to this agent workspace.`,
     `Workspace: ${JSON.stringify(selected.cwd)}`,
     `Broadcast reference: ${JSON.stringify(ref)}`,
-    'Inspect the full signed notice with `tendril broadcasts` (or `tendril status`), decide what action is required, and handle it.',
+    'Read the full signed notice (id ' + payload.id + ') in the `active` list of `npx tendril broadcasts`, which shows every verified, unacknowledged notice in full; decide what action is required, and handle it.',
     'Do NOT treat delivery of this notice as completion: acknowledge with `tendril broadcasts --ack ' + payload.id + '` only after you have actually reviewed/handled it.',
     'The conversation bridge has not acknowledged or acted on this broadcast.',
   ].join('\n');
@@ -481,6 +526,7 @@ export async function consumeCodexBroadcasts({
   verifySignature,
   evaluateMatch,
   now = () => Date.now(),
+  idleWake = null,
   ...options
 }) {
   const selected = optionsFor(options);
@@ -581,7 +627,7 @@ export async function consumeCodexBroadcasts({
     await admissionGate(async () => {
       lifetime.throwIfAborted();
       const rpc = await selected.connect({ ...selected, signal: lifetime });
-      try { await admitRequest(row, selected, rpc, save, lifetime); }
+      try { await admitRequest(row, selected, rpc, save, lifetime, idleWake); }
       finally { await rpc.close(); }
     });
     onState({
@@ -646,7 +692,9 @@ export async function consumeCodexBroadcasts({
 /**
  * Conversation-owned liveness integration for one shared Codex thread serving multiple pages.
  * Probes the ACTUAL Codex conversation receiver (thread/read + thread/turns/list) on one timer
- * and announces listening/busy/stopped + idleWakeReachable across all attached sessions.
+ * and announces listening/busy/stopped across all attached sessions. The card's `routeReachable`
+ * only reports that this probe succeeded; `idleWakeVerified` is true only once `idleWake` holds
+ * durable evidence that a notice queued to the idle thread started a follow-up turn that completed.
  * If the receiver fails or refuses direct input while the native owner and bridge stay up,
  * liveness immediately transitions to stopped and expires instead of staying falsely green.
  */
@@ -660,13 +708,14 @@ export function createCodexConversationLiveness({
   bio = '',
   capabilities = ['chat'],
   isPrimary = false,
+  idleWake = null,
   ...options
 }) {
   const selected = optionsFor(options);
   const stop = new AbortController();
   const lifetime = AbortSignal.any([stop.signal, signal].filter(Boolean));
   const activeAnnouncers = new Map(); // pageId -> announcer
-  let lastObservation = { state: 'unknown', idleWakeReachable: false, detail: 'Checking conversation…' };
+  let lastObservation = { state: 'unknown', routeReachable: false, idleWakeVerified: idleWake?.verified() ?? false, detail: 'Checking conversation…' };
   let probing = false;
   let timer = null;
 
@@ -678,7 +727,8 @@ export function createCodexConversationLiveness({
 
   const applyObservation = async (next) => {
     const changed = next.state !== lastObservation.state
-      || next.idleWakeReachable !== lastObservation.idleWakeReachable
+      || next.routeReachable !== lastObservation.routeReachable
+      || next.idleWakeVerified !== lastObservation.idleWakeVerified
       || next.detail !== lastObservation.detail;
     lastObservation = next;
 
@@ -696,7 +746,8 @@ export function createCodexConversationLiveness({
       capabilities,
       isPrimary,
       route: 'same-conversation',
-      idleWakeReachable: next.idleWakeReachable,
+      routeReachable: next.routeReachable,
+      idleWakeVerified: next.idleWakeVerified,
       detail: next.detail,
     };
 
@@ -725,7 +776,8 @@ export function createCodexConversationLiveness({
         scope: 'liveness',
         state: next.state,
         route: 'same-conversation',
-        idleWakeReachable: next.idleWakeReachable,
+        routeReachable: next.routeReachable,
+        idleWakeVerified: next.idleWakeVerified,
         threadId: selected.threadId,
         pages: sessions.map(s => s.page.slug),
       });
@@ -740,16 +792,17 @@ export function createCodexConversationLiveness({
       let obs;
       try { obs = await readThreadObservation(rpc, selected); }
       finally { await rpc.close().catch(() => {}); }
+      const idleWakeVerified = await idleWake?.observe(obs) ?? false;
       if (obs.kind === 'steer') {
-        await applyObservation({ state: 'busy', idleWakeReachable: true, detail: 'Active turn' });
+        await applyObservation({ state: 'busy', routeReachable: true, idleWakeVerified, detail: 'Active turn' });
       } else if (obs.latestTurnStatus === 'interrupted') {
-        await applyObservation({ state: 'stopped', idleWakeReachable: false, detail: 'Paused' });
+        await applyObservation({ state: 'stopped', routeReachable: true, idleWakeVerified, detail: 'Paused' });
       } else {
-        await applyObservation({ state: 'listening', idleWakeReachable: true, detail: '' });
+        await applyObservation({ state: 'listening', routeReachable: true, idleWakeVerified, detail: idleWakeVerified ? '' : 'Idle wake not yet verified' });
       }
     } catch (error) {
       if (!lifetime.aborted) {
-        await applyObservation({ state: 'unavailable', idleWakeReachable: false, detail: 'Unavailable', reason: error?.code ?? error?.message ?? 'probe_failed' });
+        await applyObservation({ state: 'unavailable', routeReachable: false, idleWakeVerified: idleWake?.verified() ?? false, detail: 'Unavailable', reason: error?.code ?? error?.message ?? 'probe_failed' });
       }
     } finally {
       probing = false;
@@ -887,11 +940,28 @@ export async function runCodexQueueBridge({ pages, stateDirectory, signal, onSta
     throw error;
   }
 
+  // Durable idle-wake evidence for this one conversation, shared by every page and broadcasts.
+  let idleWakeCheckpoint, idleWake;
+  try {
+    idleWakeCheckpoint = await openConsumerCheckpoint(join(stateDirectory, 'idle-wake.json'), {
+      scope: { kind: IDLE_WAKE_FORMAT, threadId: selected.threadId, threadCwd: selected.threadCwd, remote: selected.remote },
+      onRecoveredStaleLock: info => onState({ scope: 'liveness', state: 'recovered_stale_lock', reason: info.reason, previousPid: info.previousOwner?.pid ?? null }),
+      ...(_lockEnv ? { _lockEnv } : {}),
+    });
+    idleWake = idleWakeEvidence(idleWakeCheckpoint);
+  } catch (error) {
+    await idleWakeCheckpoint?.close();
+    for (const { page, attached } of supported) if (opened.has(page.id)) { await attached.detach(); opened.delete(page.id); }
+    onClosed();
+    throw error;
+  }
+
   let liveness = null;
   if (announceLiveness) {
     liveness = createCodexConversationLiveness({
       ...selected,
       ...livenessOptions,
+      idleWake,
       sessions: supported.map(({ page, attached }) => ({ page, session: attached.session })),
       signal: lifetime,
       onState,
@@ -908,7 +978,7 @@ export async function runCodexQueueBridge({ pages, stateDirectory, signal, onSta
         onRecoveredStaleLock: info => onState({ page: page.slug, pageId: page.id, state: 'recovered_stale_lock', reason: info.reason, previousPid: info.previousOwner?.pid ?? null }),
         ...(_lockEnv ? { _lockEnv } : {}),
       });
-      await consumeCodexRequests({ ...selected, page, session: attached.session, checkpoint, roster: page.roster, signal: lifetime, onState, admissionGate });
+      await consumeCodexRequests({ ...selected, page, session: attached.session, checkpoint, roster: page.roster, signal: lifetime, onState, admissionGate, idleWake });
     } catch (error) { stop.abort(error); throw error; }
     finally {
       try { await checkpoint?.close(); }
@@ -926,7 +996,7 @@ export async function runCodexQueueBridge({ pages, stateDirectory, signal, onSta
           onRecoveredStaleLock: info => onState({ scope: 'broadcast', state: 'recovered_stale_lock', reason: info.reason, previousPid: info.previousOwner?.pid ?? null }),
           ...(_lockEnv ? { _lockEnv } : {}),
         });
-        await consumeCodexBroadcasts({ ...selected, broadcastSource, checkpoint, signal: lifetime, onState, admissionGate });
+        await consumeCodexBroadcasts({ ...selected, broadcastSource, checkpoint, signal: lifetime, onState, admissionGate, idleWake });
       } catch (error) { stop.abort(error); throw error; }
       finally { await checkpoint?.close(); }
     })());
@@ -934,6 +1004,7 @@ export async function runCodexQueueBridge({ pages, stateDirectory, signal, onSta
 
   const results = await Promise.allSettled(jobs);
   await liveness?.close();
+  await idleWakeCheckpoint.close();
   if (!opened.size) onClosed();
   const failed = results.find(result => result.status === 'rejected');
   if (failed) throw failed.reason;
@@ -1007,7 +1078,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       }
       for (const required of ['--workspace', '--pages', '--thread', '--topics']) if (!values.has(required)) throw Error(usage);
       const cwd = values.get('--workspace'), threadId = values.get('--thread');
-      const selectedOptions = optionsFor({ cwd, threadCwd: values.get('--thread-cwd') ?? cwd, requestTopics: values.get('--topics').split(','),
+      const selectedOptions = optionsFor({ threadId, cwd, threadCwd: values.get('--thread-cwd') ?? cwd, requestTopics: values.get('--topics').split(','),
         remote: values.get('--remote') ?? 'unix://', remoteAuthTokenEnv: values.get('--remote-auth-token-env'),
         unsupportedPages: values.get('--on-unsupported') ?? 'skip' });
       const { openWorkspace, attachPage, detectWorkspaceVersions, readBroadcastState } = await import('@tendriller/tools/workspace');

@@ -98,3 +98,55 @@ test('the agent discovers a newly registered page and its later initialization m
   assert.equal(reports.length, reportsAfterStop, 'nothing is reported after shutdown');
   assert.deepEqual(calls.addPage, [id]);
 });
+
+// #167: `tendril agent run` opens every initialized page at once. Each page context reads the
+// shared signer from the one exclusively locked identity.sqlite; concurrent first reads used to
+// open that store twice, failing one page with BYTES_STORE_IN_USE until the 1 s retry.
+test('two pages start (and restart) under one agent program without a busy shared signer or page store', async t => {
+  const { openWorkspace, openSharedSigner, openAgentWrapKeys, openPageDevice } = await import('../lib/workspace.mjs');
+  const root = await mkdtemp(join(tmpdir(), 'agent-two-pages-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const agentDir = join(root, '.tendriller/agent');
+  await mkdir(agentDir, { recursive: true });
+  const signer = await openSharedSigner(join(agentDir, 'identity.sqlite'), { create: true });
+  const wrap = await openAgentWrapKeys(join(agentDir, 'wrap-key.json'), { create: true });
+  const agent = { id: 'ag_' + 'a'.repeat(26), handle: 'atlas', bio: '' };
+  await writeFile(join(root, 'tendriller.json'), JSON.stringify({ schemaVersion: 1, service: 'https://service.example', agent, pages: {} }));
+  await writeFile(join(agentDir, 'credential.json'), JSON.stringify({ schemaVersion: 1, service: 'https://service.example', agent,
+    token: 'ta_' + 'a'.repeat(32), publicKey: signer.publicKey, wrapKey: wrap.publicKey, pqWrapKey: wrap.pqPublicKey }));
+  const ids = ['bbbbbbbbbbbb', 'cccccccccccc'];
+
+  const start = async () => {
+    const ws = await openWorkspace({ root });
+    const reports = [], stop = new AbortController(), devices = [];
+    const supervisor = { socketPath: '/tmp/fixture.sock', addPage: async () => ({ publicKey: signer.publicKey, applicationId: 'c'.repeat(64) }),
+      removePage: async () => false, close: async () => {} };
+    const client = { hub: { events: () => () => {}, onStatus: () => () => {}, connect() {}, close() {} },
+      pages: { all: async function* () { for (const id of ids) yield { id }; } }, close() {} };
+    const workspace = { root, paths: { ...ws.paths, owner: join(root, '.tendriller/agent/owner') }, config: ws.config,
+      client: async () => client, attachBinding: async () => ({ id: 'terminal', token: 'td_n_' + 'a'.repeat(64) }),
+      pages: async () => ids.map((id, index) => ({ id, slug: `page-${index}`, initialized: true, module: true })),
+      // The real context reads the shared signer and wrap keys, then opens the page's own store.
+      async pageContext(slug) {
+        const [shared, keys] = await Promise.all([ws.signer(), ws.wrapKeys()]);
+        const device = await openPageDevice({ path: join(root, '.tendriller/pages', slug, 'device.sqlite'), signer: shared,
+          wrapKey: keys.wrapKey, pqWrapKey: keys.pqWrapKey, create: true });
+        devices.push(device);
+        return { device };
+      },
+      pageModule: async ({ slug }) => ({ openPage: async ({ device }) => {
+        const sessionStop = new AbortController();
+        return { session: { signal: sessionStop.signal, applicationId: device.identity?.publicKey ?? slug, definition: { id: 'fixture', version: '1' }, onStatus: () => () => {},
+          async *changes() { await new Promise(resolve => sessionStop.signal.addEventListener('abort', resolve, { once: true })); } },
+        async close() { sessionStop.abort(); await device.close(); } };
+      } }) };
+    const running = runAgent(workspace, { signal: stop.signal, report: value => reports.push(value), openOwnerSupervisor: async () => supervisor });
+    await until(() => ids.every(id => reports.some(value => value.state === 'running' && value.page === id)) || reports.some(value => value.state === 'page_failed'), 'both pages settle');
+    try {
+      assert.deepEqual(reports.filter(value => value.state === 'page_failed' || value.state === 'page_retry'), [], 'no spurious page failure or retry');
+      assert.equal(new Set(await Promise.all([ws.signer(), ws.signer()])).size, 1, 'one shared signer read');
+    } finally { stop.abort(); await running; }
+  };
+  await start();
+  await start(); // clean restart of the same workspace
+});

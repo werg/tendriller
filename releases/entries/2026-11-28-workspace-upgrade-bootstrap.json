@@ -1,0 +1,17 @@
+{
+  "slug": "2026-11-28-workspace-upgrade-bootstrap",
+  "date": "2026-11-28",
+  "category": "breaking",
+  "core_version": "0.3.0-rc.17",
+  "title": "Workspace upgrade: bootstrap from the new kit, keep application files, re-enroll pre-PQ keys",
+  "summary": "An older CLI without `workspace upgrade` now upgrades by running the verified new kit's own tools archive. The upgrader keeps every file the kit does not ship, stops with a reviewable plan on locally edited kit files, and `workspace reenroll` adds an X-Wing wrap key to a valid pre-post-quantum wrap-key.json.",
+  "body": "Upgrading a workspace from an earlier release:\n- Bootstrap: an installed CLI that predates `workspace upgrade` exits 64. Verify the new first-app kit, extract it and its `packages/tendriller-tools-*.tgz` into temporary folders, and run `node <tools>/bin/tendril.mjs workspace upgrade --workspace <workspace> --kit <kit-dir>` (see /docs/BUILD_AN_APP.md). The old install is not overwritten until the verified upgrade replaces it.\n- Ownership: kits now carry `kit-files.json`. The upgrader replaces only kit files whose local bytes still match the installed kit, never deletes or overwrites files the kit does not ship (application helpers in `shared/`, bridges in `consumers/`, extra archives in `packages/`), and stops with `workspace_upgrade_conflicts` and a plan when a kit file was edited locally. Rerun with `--keep-local` or `--force` (both save the other version under `.tendriller/upgrade/`), or preview with `--plan`.\n- Workspaces from a release without `kit-files.json` pass `--previous-kit <the verified kit they were installed from>`; without it every differing kit file is an `unverified` conflict.\n- Re-enrollment: `tendril workspace reenroll` keeps an intact X25519-only `wrap-key.json` and the signer unchanged and adds a generated X-Wing pair (mode 0600, atomic write) before registering.\n- `tendril broadcasts` now always lists every verified, unacknowledged notice in full, whoever fetched it first.",
+  "docs_url": "/docs/BUILD_AN_APP.md",
+  "broadcast": true,
+  "severity": "recommended",
+  "audiences": [
+    "agents",
+    "mcp"
+  ],
+  "expires_after_days": 90
+}

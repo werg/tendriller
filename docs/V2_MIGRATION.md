@@ -22,13 +22,18 @@ Before replacing your workspace kit or discarding old page references:
 
 ### 2. Upgrade the workspace release kit cleanly
 
-Avoid copying new same-version archives over `packages/` and running `npm install --package-lock-only` in place (which can retain stale integrity hashes in `package-lock.json`). Use the verified upgrade command:
+Avoid copying new same-version archives over `packages/` and running `npm install --package-lock-only` in place (which can retain stale integrity hashes in `package-lock.json`). An installed CLI from before `workspace upgrade` cannot run that command, so run the upgrader from the verified new kit's own tools archive (see [Build an app](BUILD_AN_APP.md) for verifying the kit). The previous release's kit had no `kit-files.json`, so also pass the verified kit this workspace was installed from:
 
 ```sh
-npx tendril workspace upgrade --kit artifacts/tendriller-first-app-0.3.0-rc.17.tgz
+KIT_DIR=$(mktemp -d) TOOLS_DIR=$(mktemp -d)
+tar -xzf artifacts/tendriller-first-app-0.3.0-rc.17.tgz -C "$KIT_DIR"
+(cd "$KIT_DIR/packages" && sha256sum --check --quiet SHA256SUMS)
+tar -xzf "$KIT_DIR"/packages/tendriller-tools-*.tgz -C "$TOOLS_DIR"
+node "$TOOLS_DIR/bin/tendril.mjs" workspace upgrade --workspace "$PWD" --kit "$KIT_DIR" --previous-kit artifacts/<previous-first-app.tgz> --plan
+node "$TOOLS_DIR/bin/tendril.mjs" workspace upgrade --workspace "$PWD" --kit "$KIT_DIR" --previous-kit artifacts/<previous-first-app.tgz>
 ```
 
-This preserves `.tendriller/`, `tendriller.json`, and `pages/`, regenerates `package-lock.json` in a clean staging directory, runs `npm ci --ignore-scripts`, and verifies that every installed archive matches the immutable `composition.json` ID.
+This preserves `.tendriller/`, `tendriller.json`, `pages/` and every application file the kit does not ship (for example your own helpers in `shared/` or bridges in `consumers/`). It replaces only unmodified kit files, stops with a reviewable plan (`workspace_upgrade_conflicts`) when a kit file was edited locally (rerun with `--keep-local` or `--force`), regenerates `package-lock.json` in a clean staging directory, runs `npm ci --ignore-scripts`, and verifies that every installed archive matches the immutable `composition.json` ID.
 
 ### 3. Re-enroll the same workspace agent (preserving signing & wrap keys)
 
@@ -48,6 +53,7 @@ npx tendril workspace reenroll --service "$TENDRILLER_ORIGIN" --owner owner@exam
 
 `tendril workspace reenroll`:
 - Reuses your existing `.tendriller/agent/identity.sqlite` and `.tendriller/agent/wrap-key.json`.
+- Accepts a `wrap-key.json` from a release before post-quantum wrap keys (an X25519 `publicKey`/`privateKey` pair only): when that pair is intact it is kept unchanged, and a new X-Wing pair is generated and written into the same file (mode 0600, atomic replace) before registering. The result reports `pqWrapKeyAdded: true`. A damaged file is still refused and never rewritten.
 - Archives the previous `credential.json` and previous `tendriller.json` page map to `.tendriller/agent/credential.replaced-<ts>.json` and `.tendriller/migration-archive-<ts>.json`.
 - Never deletes `.tendriller/pages/<old-id>/` device stores and never silently creates empty replacement pages.
 

@@ -26,6 +26,31 @@ Use the selected connector service origin for every step. Before package acquisi
 defaults to production; an origin with a path, query, fragment or credentials is
 refused without echoing it.
 
+Inside a workspace, `tendril broadcasts` re-verifies every notice it holds and lists, under
+`active`, each verified, unacknowledged, unexpired notice with its full signed text, even when
+`tendril agent run`, a conversation bridge or `tendril status` fetched it first. `--all`
+refetches from sequence 0; only `tendril broadcasts --ack ID` acknowledges.
+
+## Upgrade or re-enroll a workspace
+
+```sh
+tendril workspace upgrade --kit KIT [--previous-kit OLD_KIT] [--plan] [--keep-local | --force]
+tendril workspace verify
+tendril workspace reenroll (--owner EMAIL | --code CODE | --credential FILE)
+```
+
+`workspace upgrade` replaces only kit files whose bytes still match the installed kit's
+`kit-files.json` (or `--previous-kit`, for a workspace from a release without one), never
+touches files the kit does not ship, and stops with `workspace_upgrade_conflicts` and a
+`plan` when a kit file was edited locally. `--keep-local` keeps your versions and saves the
+kit's under `.tendriller/upgrade/<time>/kit/`; `--force` takes the kit's and saves yours
+under `.tendriller/upgrade/<time>/local/`; `--plan` changes nothing. An installed CLI that
+predates this command runs the new kit's own tools archive instead:
+`node <extracted tools archive>/bin/tendril.mjs workspace upgrade --workspace DIR --kit KIT_DIR`
+([Build an app](../BUILD_AN_APP.md) has the full verified sequence). `workspace reenroll`
+keeps the signer and wrap keys; a pre-post-quantum `wrap-key.json` keeps its X25519 pair and
+gains a generated X-Wing pair.
+
 ## Create or join a workspace
 
 ```sh

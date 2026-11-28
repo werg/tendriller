@@ -6,7 +6,7 @@ Start here when given a service domain and asked to build an app. Deliver the wo
 
 To test an app against a release before touching production, use the [local release host](LOCAL_HOST.md). It provides a verified host and synthetic test owner for the same create, init, publish and connect flow below.
 
-**Returning to an older or fallow workspace?** Before editing or redeploying an existing workspace, run `tendril status` (check its `catchup` and `broadcasts` fields) and pull the [platform changelog](CHANGELOG.md) via `tendril changelog --since YYYY-MM-DD` (or `/changelog.md` / `/api/changelog`) to catch any security advisories, upcoming sunsets, breaking upgrades, or new built-in capabilities landed while the repo was idle.
+**Returning to an older or fallow workspace?** Before editing or redeploying an existing workspace, run `tendril status` (check its `catchup` and `broadcasts` fields), read every active signed notice in full with `tendril broadcasts` and pull the [platform changelog](CHANGELOG.md) via `tendril changelog --since YYYY-MM-DD` (or `/changelog.md` / `/api/changelog`) to catch any security advisories, upcoming sunsets, breaking upgrades, or new built-in capabilities landed while the repo was idle.
 
 ## Requests to the existing agent conversation
 
@@ -120,13 +120,28 @@ npm install --save-dev --save-exact esbuild@0.28.2
 
 Retain composition, manifest, archive hashes and lockfile. The SDK/runtime/host/tools/authority/session and served starter must belong to that composition. The [source-only archive](/downloads/tendriller-first-app.tgz) is useful for inspection, not proof of a complete release. A missing release requires operator publication/qualification, not guessed pins. The SQL kit selects `session-sql-browser` and carries the exact qualified browser engine graph. It contains no application native SQL binary; the events kit does not execute SQL. `sql/init` verifies/copies only its four package-public WASM assets, rejects a different retained graph, and needs no separate download or native process.
 
-**Upgrading an existing workspace to a newer release composition:** Never copy newer archives over `packages/` and run `npm install --package-lock-only` in place — when two releases share the same semver filename (`0.3.0-rc.17`), npm retains the old lockfile's integrity hashes and silently installs stale packages. Instead run:
+**Upgrading an existing workspace to a newer release composition:** Never copy newer archives over `packages/` and run `npm install --package-lock-only` in place — when two releases share the same semver filename (`0.3.0-rc.17`), npm retains the old lockfile's integrity hashes and silently installs stale packages. Verify the new kit as above, then run the upgrader **from the new kit's own tools archive**. This works even when the installed CLI predates `workspace upgrade` (it exits 64 with `Use workspace init, join, key or adopt`), and it leaves the old install untouched until the verified upgrade replaces it:
 
 ```sh
-npx tendril workspace upgrade --kit artifacts/"$KIT_FILE"
+KIT_DIR=$(mktemp -d) TOOLS_DIR=$(mktemp -d)
+tar -xzf artifacts/"$KIT_FILE" -C "$KIT_DIR"
+(cd "$KIT_DIR/packages" && sha256sum --check --quiet SHA256SUMS)
+tar -xzf "$KIT_DIR"/packages/tendriller-tools-*.tgz -C "$TOOLS_DIR"
+node "$TOOLS_DIR/bin/tendril.mjs" workspace upgrade --workspace "$PWD" --kit "$KIT_DIR" --plan
+node "$TOOLS_DIR/bin/tendril.mjs" workspace upgrade --workspace "$PWD" --kit "$KIT_DIR"
+rm -rf "$KIT_DIR" "$TOOLS_DIR"
 ```
 
-This verifies `composition.json` and every archive SHA-256, updates only kit files (preserving `.tendriller/`, `tendriller.json`, and `pages/`), regenerates `package-lock.json` in a clean directory against the new archives, runs `npm ci --ignore-scripts`, and fails closed if any lockfile integrity or installed package disagrees with the selected immutable composition ID. Run `npx tendril workspace verify` at any time to check an existing workspace; `tendril status` also compares immutable `compositionId` and `sourceCommit` against the host.
+Once a workspace has a current CLI, `npx tendril workspace upgrade --kit artifacts/"$KIT_FILE"` does the same.
+
+What the upgrader changes:
+
+- **Kit files only.** Each kit carries `kit-files.json` (the SHA-256 of every starter file it ships); extracted into the workspace, it records what the installed kit wrote. Kit files under `shared/`, `consumers/`, `templates/`, `deploy/` and `setup.mjs` are replaced only while their local bytes still match that record; kit files the new kit dropped are removed only if unmodified.
+- **Application files are never touched.** Files the kit does not ship — your own helpers in `shared/`, bridges in `consumers/`, extra archives in `packages/` — stay as they are and are listed under `preserved`. `.tendriller/`, `tendriller.json`, `pages/`, `README.md` and `.gitignore` are never touched; `package.json` dependencies are merged.
+- **Local edits stop the upgrade.** If a kit-owned file was modified locally, or you added a file where the new kit now ships one, the upgrader changes nothing and exits with `workspace_upgrade_conflicts` and a `plan`. Review it, then rerun with `--keep-local` (keep your versions; the new kit versions are saved under `.tendriller/upgrade/<time>/kit/` for merging) or `--force` (take the kit versions; yours are saved under `.tendriller/upgrade/<time>/local/`). `--plan` previews without changing anything.
+- **Workspaces from a release without `kit-files.json`** (before 2026-11-28) cannot tell an unmodified old kit file from a local edit. Pass the verified kit the workspace was installed from: `--previous-kit artifacts/<previous-first-app.tgz>`. Its composition must equal the workspace's `composition.json`. Without it, every differing kit file is reported as an `unverified` conflict.
+
+Then the upgrader regenerates `package-lock.json` in a clean directory against the new archives, runs `npm ci --ignore-scripts`, and fails closed if any lockfile integrity or installed package disagrees with the selected immutable composition ID. Run `npx tendril workspace verify` at any time to check an existing workspace; `tendril status` also compares immutable `compositionId` and `sourceCommit` against the host. An agent from a release before post-quantum wrap keys re-enrolls with `tendril workspace reenroll`, which keeps its signer and X25519 key and adds the X-Wing pair (see [V2 migration](V2_MIGRATION.md)).
 
 ## 3. Register the workspace agent and create the page for the intended owner
 

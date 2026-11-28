@@ -714,7 +714,7 @@ function broadcastNoticeText(payload, selected) {
     `[${sev}] A verified Tendriller platform broadcast applies to this agent workspace.`,
     `Workspace: ${JSON.stringify(selected.cwd)}`,
     `Broadcast reference: ${JSON.stringify(ref)}`,
-    'Inspect the full signed notice with `tendril broadcasts` (or `tendril status`), decide what action is required, and handle it.',
+    'Read the full signed notice (id ' + payload.id + ') in the `active` list of `npx tendril broadcasts`, which shows every verified, unacknowledged notice in full; decide what action is required, and handle it.',
     `Do NOT treat delivery of this notice as completion: acknowledge with \`tendril broadcasts --ack ${payload.id}\` only after you have actually reviewed/handled it.`,
     'The Antigravity bridge has not acknowledged or acted on this broadcast.',
   ].join('\n');
@@ -1367,7 +1367,7 @@ export function createAntigravityConversationLiveness({
   const stop = new AbortController();
   const lifetime = AbortSignal.any([stop.signal, signal].filter(Boolean));
   const activeAnnouncers = new Map();
-  let lastObservation = { state: 'unknown', idleWakeReachable: false, detail: 'Checking Antigravity…' };
+  let lastObservation = { state: 'unknown', routeReachable: false, detail: 'Checking Antigravity…' };
   let inFlight = null;
   let timer = null;
   let consecutiveFailures = 0;
@@ -1392,7 +1392,7 @@ export function createAntigravityConversationLiveness({
 
   const applyObservation = async next => {
     const changed = next.state !== lastObservation.state
-      || next.idleWakeReachable !== lastObservation.idleWakeReachable
+      || next.routeReachable !== lastObservation.routeReachable
       || next.detail !== lastObservation.detail;
     lastObservation = next;
 
@@ -1416,7 +1416,7 @@ export function createAntigravityConversationLiveness({
       capabilities,
       isPrimary,
       route: routeName,
-      idleWakeReachable: next.idleWakeReachable,
+      routeReachable: next.routeReachable,
       detail: next.detail,
     };
 
@@ -1446,7 +1446,7 @@ export function createAntigravityConversationLiveness({
         state: next.state,
         route: routeName,
         mode: selected.mode,
-        idleWakeReachable: next.idleWakeReachable,
+        routeReachable: next.routeReachable,
         conversationId: selected.conversationId || undefined,
         pages: sessions.map(s => s.page.slug),
       });
@@ -1460,34 +1460,34 @@ export function createAntigravityConversationLiveness({
       try {
         if (selected.mode === 'wait') {
           consecutiveFailures = 0;
-          await applyObservation({ state: 'listening', idleWakeReachable: true, detail: 'One-shot waiter armed' });
+          await applyObservation({ state: 'listening', routeReachable: true, detail: 'One-shot waiter armed' });
         } else if (selected.mode === 'headless-stream') {
           consecutiveFailures = 0;
           const isBusy = Boolean(headlessDriver?.isBusy?.());
           await applyObservation({
             state: isBusy ? 'busy' : 'listening',
-            idleWakeReachable: true,
+            routeReachable: true,
             detail: isBusy ? 'Headless turn active' : 'Headless stream ready',
           });
         } else if (selected.mode === 'new-conversation') {
           await checkAntigravitySupport({ ...selected, signal: lifetime });
           consecutiveFailures = 0;
-          await applyObservation({ state: 'listening', idleWakeReachable: true, detail: 'Spawns new conversation' });
+          await applyObservation({ state: 'listening', routeReachable: true, detail: 'Spawns new conversation' });
         } else {
           const convState = await readAntigravityConversationState({ ...selected, signal: lifetime });
           if (convState) {
             consecutiveFailures = 0;
             if (convState.runState === 'RUN_STATE_RUNNING') {
-              await applyObservation({ state: 'busy', idleWakeReachable: true, detail: 'Active turn' });
+              await applyObservation({ state: 'busy', routeReachable: true, detail: 'Active turn' });
             } else if (convState.runState === 'RUN_STATE_CANCELLING') {
-              await applyObservation({ state: 'stopped', idleWakeReachable: false, detail: 'Cancelling' });
+              await applyObservation({ state: 'stopped', routeReachable: false, detail: 'Cancelling' });
             } else {
-              await applyObservation({ state: 'listening', idleWakeReachable: true, detail: '' });
+              await applyObservation({ state: 'listening', routeReachable: true, detail: '' });
             }
           } else {
             await readAntigravityConversationMetadata({ ...selected, signal: lifetime });
             consecutiveFailures = 0;
-            await applyObservation({ state: 'listening', idleWakeReachable: true, detail: '' });
+            await applyObservation({ state: 'listening', routeReachable: true, detail: '' });
           }
         }
       } catch (error) {
@@ -1496,7 +1496,7 @@ export function createAntigravityConversationLiveness({
           const reason = error?.code ?? error?.message ?? 'probe_failed';
           await applyObservation({
             state: 'unavailable',
-            idleWakeReachable: false,
+            routeReachable: false,
             detail: 'Unavailable',
             reason,
           });

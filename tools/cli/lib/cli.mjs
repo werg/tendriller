@@ -29,7 +29,11 @@ Workspace (one agent credential and signing key for many pages):
   workspace key --service URL --handle HANDLE [--bio BIO]                          Print register_agent arguments (account-linked MCP)
   workspace adopt --service URL --credential FILE                                  Retain the saved register_agent result
   workspace verify                                                                 Verify packages/, package-lock.json integrity & node_modules match composition.json
-  workspace upgrade [--kit ARCHIVE_OR_DIR] [--check]                               Cleanly regenerate package-lock.json, run npm ci --ignore-scripts, and verify exact release archives
+  workspace upgrade [--kit ARCHIVE_OR_DIR] [--previous-kit ARCHIVE_OR_DIR] [--plan] [--keep-local | --force] [--check]
+                                        Replace unmodified kit files, keep application files, stop on locally modified
+                                        kit files with a plan; regenerate package-lock.json, npm ci --ignore-scripts, verify.
+                                        An older CLI without this command: run the new kit's own tools archive
+                                        (node <tools>/bin/tendril.mjs workspace upgrade --workspace DIR --kit KIT)
   workspace reenroll [--service URL] (--owner EMAIL | --code CODE | --credential FILE) [--handle H] [--bio B]  Re-enroll an existing workspace agent preserving signing/wrap keys and local data
   page new <slug> [--name TITLE] [--icon EMOJI|URL] [--theme-color COLOR] [--subdomain NAME]  Create a page (granted to this agent) and its pages/<slug>/ folder
   page subdomain <slug> <name|--clear> [--reassign] [--swap]  Set, rename, move/swap, or clear a page's named subdomain (paid plans)
@@ -119,7 +123,7 @@ const flagsByCommand = {
   guide: ['server'], probe: ['server', 'check-network', 'project'],
   handoff: ['project'], checkpoint: ['secret-env'],
   readiness: ['server'], service: ['server'], broadcasts: ['server', 'audience', 'all', 'ack'], changelog: ['server', 'since', 'since-core', 'category', 'limit'],
-  workspace: ['service', 'owner', 'handle', 'bio', 'code', 'kit', 'credential', 'check'], page: ['name', 'icon', 'theme-color', 'subdomain', 'clear', 'reassign', 'swap', 'writer', 'admin', 'email', 'open', 'public', 'max', 'expires', 'role', 'add', 'remove', 'label'], agent: ['handle', 'bio'], connection: ['server', 'tier', 'custody', 'scopes', 'actions', 'page', 'label'], 'mcp-stdio': [],
+  workspace: ['service', 'owner', 'handle', 'bio', 'code', 'kit', 'previous-kit', 'credential', 'check', 'plan', 'force', 'keep-local'], page: ['name', 'icon', 'theme-color', 'subdomain', 'clear', 'reassign', 'swap', 'writer', 'admin', 'email', 'open', 'public', 'max', 'expires', 'role', 'add', 'remove', 'label'], agent: ['handle', 'bio'], connection: ['server', 'tier', 'custody', 'scopes', 'actions', 'page', 'label'], 'mcp-stdio': [],
   info: ['show-url'], meta: [], release: [], link: [], notify: ['title', 'body', 'path', 'tag', 'badge'],
   activity: ['after'], remove: ['yes'],
 };
@@ -244,7 +248,8 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
     }
     if (args[0] === 'upgrade') {
       const targetRoot = workspaceDir ?? findWorkspace() ?? process.cwd();
-      return upgradeWorkspace(targetRoot, { kit: flags.kit, checkOnly: Boolean(flags.check) });
+      return upgradeWorkspace(targetRoot, { kit: flags.kit, previousKit: flags['previous-kit'], checkOnly: Boolean(flags.check),
+        planOnly: Boolean(flags.plan), force: Boolean(flags.force), keepLocal: Boolean(flags['keep-local']) });
     }
     if (args[0] === 'reenroll') {
       const targetRoot = workspaceDir ?? findWorkspace() ?? process.cwd();
@@ -626,6 +631,8 @@ export function runExecutable(argv = process.argv.slice(2), options = {}) {
       ...(Number.isInteger(error.status) ? { status: error.status } : {}), ...(error.operation ? { operation: error.operation } : {}),
       ...(error.publication ? { publication: error.publication } : {}),
       ...(error.checkpoint ? { checkpoint: error.checkpoint } : {}),
+      ...(error.plan ? { plan: error.plan } : {}),
+      ...(error.verification ? { verification: error.verification } : {}),
       ...(error.watch ? { watch: error.watch } : {}),
       ...(error.revision !== undefined ? { revision: error.revision } : {}),
       ...(error.cleanupError ? { cleanup: { code: error.cleanupError.code ?? 'cleanup_failed', message: error.cleanupError.message } } : {}) }));
