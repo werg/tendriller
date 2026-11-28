@@ -5,7 +5,7 @@ import { errorResponse, json } from "../http";
 import { sha256Hex } from "../ids";
 import { publicBase } from "../urls";
 import { routeTestAccess, testAccountEnabled } from './test-access';
-import { authFormAction, readSessionCookie, renderAuthControls, routeLocalAuth, sessionCookieHeader } from "./local-auth";
+import { authFormAction, lastProviderCookieHeader, readSessionCookie, renderAuthControls, routeLocalAuth, sessionCookieHeader } from "./local-auth";
 import { recordGoogleWorkspaceDomain, syncGitHubOrgGroups } from "../groups/org-groups";
 import { handleOutboundCallback } from "../oauth-outbound/routes";
 
@@ -216,6 +216,7 @@ export async function routeAuth(req: Request, env: Env, url: URL): Promise<Respo
       .bind(await sha256Hex(session), accountId, Date.now(), Date.now() + 30 * 86_400_000).run();
     mark("account");
     const response = redirect(account?.suspended_at ? "/dashboard" : safeReturn(pending.return_to), sessionCookieHeader(session, 2592000, env));
+    if (!pending.link_account) response.headers.append("Set-Cookie", lastProviderCookieHeader(provider, env));
     response.headers.set("Server-Timing", [...phases, `total;dur=${(performance.now() - started).toFixed(1)}`].join(", "));
     return response;
   }
@@ -228,7 +229,10 @@ export async function routeAuth(req: Request, env: Env, url: URL): Promise<Respo
     if (req.headers.get("Origin") !== new URL(publicBase(env)).origin) return errorResponse(403, "bad_origin", "Invalid logout origin");
     const raw = readSessionCookie(req, env);
     if (raw) await db.prepare("DELETE FROM sessions WHERE hash = ?").bind(await sha256Hex(raw)).run();
-    return redirect("/", sessionCookieHeader("", 0, env));
+    // Signing out also stops automatic sign-in with the remembered provider.
+    const out = redirect("/", sessionCookieHeader("", 0, env));
+    out.headers.append("Set-Cookie", lastProviderCookieHeader(null, env));
+    return out;
   }
   return errorResponse(404, "not_found", "Unknown auth route");
 }

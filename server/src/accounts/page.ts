@@ -6,7 +6,7 @@ import { PAGE_KEY_RE, sha256Hex, TENDRIL_ID_RE } from "../ids";
 import { pageOriginForHost, pageOriginForLabel } from "../urls";
 import { isAllowedPageHost } from "../hostnames";
 import { serviceSession } from "./auth";
-import { authFormAction, pageSessionCookieHeader, renderAuthControls } from "./local-auth";
+import { authFormAction, configuredAuthProviders, pageSessionCookieHeader, readLastProvider, renderAuthControls } from "./local-auth";
 import { renderShell, servicePage } from "./ui";
 import { copyAttrs, renderCopyText, SITE_COPY } from "../site-copy";
 
@@ -220,6 +220,14 @@ export async function routePageAuth(req: Request, env: Env, url: URL): Promise<R
   const returnTo = `/auth/page?tendril=${id}&key=${key}${customHost ? `&host=${encodeURIComponent(customHost)}` : ""}`;
   if (!session) {
     if (req.method !== "GET") return errorResponse(401, "unauthorized", "Sign in first");
+    // This browser signed in with a provider before: continue with it at once (it returns
+    // immediately for someone still signed in there). `?choose=1` keeps the full choice.
+    const last = readLastProvider(req, env);
+    if (last && configuredAuthProviders(env)[last] && url.searchParams.get("choose") !== "1") {
+      return new Response(null, { status: 302, headers: {
+        Location: `/auth/${last}?return_to=${encodeURIComponent(returnTo)}`, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer",
+      } });
+    }
     return html(
       renderPageAuthPromptBody({
         role: info.role,
