@@ -100,12 +100,6 @@ export interface HostedKeyMaterial {
   signingSeedHex: string;
   /** 32-byte raw Ed25519 public key (64-hex). */
   signingPublicKey: string;
-  /**
-   * Default-group epoch keys the hosted identity holds outright (epoch -> 32-byte hex), such as a
-   * genesis creator's epoch 0 key, which no lockbox carries. An identity admitted by a member reads
-   * through its `$keys` lockboxes instead.
-   */
-  epochKeys?: Record<string, string>;
 }
 
 /**
@@ -191,7 +185,7 @@ export async function unsealHostedKeys(
   const parsed = JSON.parse(decoder.decode(plaintext)) as HostedKeyMaterial;
   if (!parsed || typeof parsed.signingSeedHex !== 'string' || !/^[a-f0-9]{64}([a-f0-9]{32})?$/iu.test(parsed.signingSeedHex) ||
       typeof parsed.signingPublicKey !== 'string' || !/^[a-f0-9]{64}$/iu.test(parsed.signingPublicKey) ||
-      (parsed.epochKeys !== undefined && (!parsed.epochKeys || typeof parsed.epochKeys !== 'object'))) {
+      Object.keys(parsed).some(key => key !== 'signingSeedHex' && key !== 'signingPublicKey')) {
     throw new HttpError(400, 'invalid_wrapped_keys');
   }
   return parsed;

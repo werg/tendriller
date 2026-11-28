@@ -2,8 +2,8 @@
  * Opt-in hosted Chronolog v2 MCP participant inside the Tendril Durable Object.
  *
  * - Zero plaintext keys and zero plaintext application data at rest:
- *   * `mcp_connections.wrapped_keys` holds the X25519-sealed `{ signingSeedHex, signingPublicKey, epochKeys? }`
- *     (`epochKeys` only for keys the identity holds outright, such as a genesis creator's epoch 0).
+ *   * `mcp_connections.wrapped_keys` holds the X25519-sealed `{ signingSeedHex, signingPublicKey }`; never
+ *     page keys.
  *   * The hosted identity is an on-log member whose wrap key is the OAuth grant's X25519 key, so
  *     its epoch keys are ordinary `$keys` lockboxes: rotations keep it readable while connected,
  *     and disconnecting removes it from `$admission` (an administrator device signs that).
@@ -384,11 +384,6 @@ async function withHostedSession<T>(
     privateKey: normalizeEd25519Pkcs8Hex(material.signingSeedHex),
   });
   await requireHostedMember(t, row.public_key);
-  const heldKeys = new Map<number, Uint8Array>();
-  for (const [epochStr, keyHex] of Object.entries(material.epochKeys ?? {})) {
-    const epoch = Number(epochStr);
-    if (Number.isSafeInteger(epoch) && epoch >= 0 && /^[a-f0-9]{64}$/u.test(keyHex)) heldKeys.set(epoch, parseHex(keyHex));
-  }
 
   const publicCasMap = new Map<string, { hash: string; bytes: Uint8Array }>();
   for (const r of listControlCasRows(t)) publicCasMap.set(r.hash, { hash: r.hash, bytes: r.bytes });
@@ -433,7 +428,6 @@ async function withHostedSession<T>(
         genesisBytes,
         signer,
         wrapKey,
-        ...(heldKeys.size ? { epochKeys: heldKeys } : {}),
         publicOps,
         encryptedEnvelopes: envelopeRows.map(r => r.raw),
         publicCasNodes,
@@ -454,7 +448,6 @@ async function withHostedSession<T>(
     return value;
   } finally {
     wrapKey.privateKey.fill(0);
-    for (const key of heldKeys.values()) key.fill(0);
   }
 }
 
