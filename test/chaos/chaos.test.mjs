@@ -5,10 +5,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRng, parseSeed } from './prng.mjs';
 import { generateNoteText, expectedRetainedText, NOTE_MAX_LENGTH, TEXT_KINDS, tokenOf, noteToken, padTo } from './text.mjs';
-import { ACTIONS, applyEntry, chooseAction, eligibleActions, paramsStillValid } from './actions.mjs';
-import { createModel, liveTabs, requiredNotes, parkedNotes } from './model.mjs';
+import { ACTIONS, applyEntry, chooseAction, eligibleActions, paramsStillValid, registryFor, PRESETS, undeliveredWithoutTab } from './actions.mjs';
+import { createModel, liveTabs, requiredNotes, parkedNotes, revokedTabs, pendingTabs } from './model.mjs';
 import { createPlanner, runIdForSeed } from './planner.mjs';
-import { checkViewSafety, createAppliedTracker, missingFrom, classifyMessages, INVARIANTS, INJECTED_FAULTS } from './invariants.mjs';
+import { checkViewSafety, checkRevocation, checkMembership, compareSnapshots, snapshotDigest, createAppliedTracker, missingFrom, classifyMessages, INVARIANTS, INJECTED_FAULTS } from './invariants.mjs';
+import { summarizeSamples, samplesAsScenarios } from './report.mjs';
+import { frontWorkerSource, summarizeRequests, NO_SHAPING } from '../../scripts/harness/front-worker.mjs';
 import { ddmin } from './shrink.mjs';
 import { replayEntries, REPORT_FORMAT } from './report.mjs';
 
@@ -256,4 +258,152 @@ test('shrinking normalizes candidates to the entries that would apply', async ()
     { normalize: subset => applicableEntries(subset, { pages: ['notes'], browsers: 2 }, createModel) });
   assert.deepEqual(result.minimal.map(entry => entry.name), ['browser.enroll', 'browser.offline', 'browser.online']);
   assert.ok(trials < 10);
+});
+
+test('guests wait, are approved, are removed, and a removed tab stays open but out of every member flow', () => {
+  const model = createModel({ pages: ['notes', 'journal'], browsers: 4, accounts: true });
+  applyEntry(model, { name: 'browser.enroll', params: { profile: 'b0', tab: 't0', slug: 'notes' } });
+  assert.ok(eligibleActions(model).some(item => item.name === 'guest.join'));
+  assert.ok(applyEntry(model, { name: 'guest.join', params: { profile: 'b1', tab: 't1', slug: 'notes', account: 'friend', via: 'approve', admin: null } }));
+  assert.ok(applyEntry(model, { name: 'guest.join', params: { profile: 'b2', tab: 't2', slug: 'journal', account: 'stranger', target: 'owner-link' } }));
+  assert.ok(applyEntry(model, { name: 'guest.join', params: { profile: 'b3', tab: 't3', slug: 'notes', account: 'friend', via: 'invite', admin: { profile: 'b0', tab: 't0' } } }));
+  assert.deepEqual(model.profiles.at(-1).enrolled, ['notes'], 'an invited friend is a member as soon as it joins');
+  model.profiles.pop();
+  // An invite needs an administrator tab on that page (b0 shows notes, not journal).
+  assert.equal(paramsStillValid(model, { name: 'guest.join', params: { profile: 'b9', tab: 't9', slug: 'journal', account: 'friend', via: 'invite', admin: { profile: 'b0', tab: 't0' } } }), false);
+  const admin = { profile: 'b0', tab: 't0' };
+  // Waiting guests are no live tabs: no saves, reloads or navigation from them.
+  assert.deepEqual(liveTabs(model).map(({ profile }) => profile.id), ['b0']);
+  assert.equal(pendingTabs(model).length, 2);
+  assert.equal(paramsStillValid(model, { name: 'guest.approve', params: { profile: 'b2', slug: 'journal', admin } }), false, 'strangers are never approved');
+  assert.equal(paramsStillValid(model, { name: 'guest.approve', params: { profile: 'b1', slug: 'notes', admin: null } }), false, 'approval needs an administrator tab');
+  const approvals = eligibleActions(model).find(item => item.name === 'guest.approve');
+  assert.ok(approvals);
+  assert.ok(applyEntry(model, { name: 'guest.approve', params: { profile: 'b1', slug: 'notes', admin, method: 'qr' } }));
+  assert.deepEqual(liveTabs(model).map(({ profile }) => profile.id).sort(), ['b0', 'b1']);
+  // A friend navigates only between pages it is a member of.
+  const friend = model.profiles.find(item => item.id === 'b1');
+  assert.equal(ACTIONS['browser.navigate'].pre({ ...model, profiles: [friend] }), false, 'not enrolled on journal: only owner devices are admitted on the way');
+  friend.enrolled.push('journal');
+  assert.equal(ACTIONS['browser.navigate'].plan(createRng(1), { ...model, profiles: [friend] }).slug, 'journal');
+  friend.enrolled.pop();
+  applyEntry(model, { name: 'browser.addNote', params: { profile: 'b1', tab: 't1', slug: 'notes', n: 0, token: 'chaos-r-0', text: 'chaos-r-0 hi' } },
+    { operationId: 'op-friend', saved: true, retained: 'chaos-r-0 hi', at: 1 });
+  assert.ok(applyEntry(model, { name: 'guest.remove', params: { profile: 'b1', slug: 'notes', admin } }));
+  assert.equal(model.notes.notes[0].status, 'uncertain', 'an undelivered save may order either side of the removal');
+  assert.deepEqual(revokedTabs(model).map(({ tab }) => tab.id), ['t1']);
+  assert.deepEqual(liveTabs(model).map(({ profile }) => profile.id), ['b0']);
+  assert.ok(eligibleActions(model).some(item => item.name === 'revoked.write'));
+  applyEntry(model, { name: 'revoked.write', params: { profile: 'b1', tab: 't1', slug: 'notes', n: 1, token: 'chaos-r-1', text: 'chaos-r-1', waitMs: 5000 } },
+    { operationId: 'op-revoked', retained: 'chaos-r-1', at: 2 });
+  assert.equal(model.notes.notes.at(-1).status, 'revoked');
+  assert.equal(requiredNotes(model, 'notes').length, 0);
+  assert.deepEqual(undeliveredWithoutTab(model), [], 'heal never reopens a removed page for a removed device');
+  // Heal reopens everything but leaves membership decisions alone.
+  applyEntry(model, { name: 'browser.closeProfile', params: { profile: 'b1' } });
+  ACTIONS.heal.effect(model, { reopen: [] });
+  assert.deepEqual(revokedTabs(model).map(({ tab }) => tab.id), ['t1']);
+});
+
+test('bursts plan distinct tabs with consecutive notes, and shaping is cleared by heal and host restarts', () => {
+  const model = createModel({ pages: ['notes'], browsers: 3, shaping: true, skew: true });
+  for (const [profile, tab] of [['b0', 't0'], ['b1', 't1'], ['b2', 't2']]) applyEntry(model, { name: 'browser.enroll', params: { profile, tab, slug: 'notes' } });
+  const burst = ACTIONS['browser.burst'].plan(createRng(4), model, { runId: 'r' });
+  const tabs = burst.items.map(item => item.tab);
+  assert.equal(new Set(tabs).size, tabs.length);
+  assert.deepEqual(burst.items.map(item => item.n), burst.items.map((_, i) => i));
+  if (burst.native) assert.equal(burst.native.n, burst.items.length);
+  assert.ok(paramsStillValid(model, { name: 'browser.burst', params: burst }));
+  applyEntry(model, { name: 'browser.burst', params: burst }, { items: burst.items.map((item, i) => ({ operationId: `op${i}`, saved: true, retained: item.text, at: i })),
+    native: burst.native ? { outcome: 'accepted', operationId: 'native' } : null });
+  assert.equal(model.notes.notes.length, burst.items.length + (burst.native ? 1 : 0));
+  assert.equal(model.counters.note, burst.items.length + (burst.native ? 1 : 0));
+  const shape = ACTIONS['net.shape'].plan(createRng(9), model);
+  for (const key of ['latencyMs', 'jitterMs', 'failRate', 'truncateRate', 'routes', 'seed']) assert.ok(key in shape, key);
+  applyEntry(model, { name: 'net.shape', params: shape });
+  assert.equal(model.shaping, shape.kind);
+  assert.equal(eligibleActions(model).some(item => item.name === 'net.shape'), false, 'one shaping at a time');
+  applyEntry(model, { name: 'host.restart', params: {} });
+  assert.equal(model.shaping, null, 'a host restart restarts the front Worker unshaped');
+  applyEntry(model, { name: 'net.shape', params: shape });
+  ACTIONS.heal.effect(model, { reopen: [] });
+  assert.equal(model.shaping, null);
+  applyEntry(model, { name: 'agent.skew', params: { skewMs: -30_000 } });
+  assert.equal(model.agentSkewMs, -30_000);
+  // Without the feature flags none of these are drawn.
+  const plain = createModel({ pages: ['notes'], browsers: 3 });
+  applyEntry(plain, { name: 'browser.enroll', params: { profile: 'b0', tab: 't0', slug: 'notes' } });
+  for (const name of ['guest.join', 'net.shape', 'net.dropSockets', 'agent.skew']) assert.equal(eligibleActions(plain).some(item => item.name === name), false, name);
+});
+
+test('presets reweight planning only and reject unknown actions', () => {
+  const stress = registryFor('stress');
+  for (const name of ['agent.kill', 'agent.pause', 'host.restart', 'race.saveKill']) assert.equal(stress[name].weight, 0, name);
+  assert.equal(stress['browser.burst'].weight, PRESETS.stress['browser.burst']);
+  assert.equal(stress.heal.weight, 0);
+  assert.equal(registryFor('chaos')['agent.kill'].weight, ACTIONS['agent.kill'].weight);
+  assert.throws(() => registryFor('nope'));
+  // A preset-planned run is still deterministic per seed.
+  const plan = seed => {
+    const model = createModel({ pages: ['notes', 'journal'], browsers: 5, accounts: true, shaping: true, skew: true });
+    const planner = createPlanner({ seed, runId: runIdForSeed(seed), healEvery: 10, registry: registryFor('membership') });
+    const out = [];
+    while (planner.actions < 150) {
+      const entry = planner.next(model);
+      if (entry.name !== 'heal') assert.ok(paramsStillValid(model, entry), `${entry.name} planned with stale parameters`);
+      applyEntry(model, entry, undefined);
+      out.push(entry);
+    }
+    return out;
+  };
+  const a = plan(77);
+  assert.deepEqual(a, plan(77));
+  const kinds = new Set(a.map(entry => entry.name));
+  for (const name of ['guest.join', 'guest.approve']) assert.ok(kinds.has(name), name);
+});
+
+test('removal, membership and snapshot invariants', () => {
+  const removals = [{ profile: 'b1', slug: 'notes', device: 'f'.repeat(64), at: 1_000, marginMs: 10_000, step: 3 }];
+  const notes = new Map([
+    ['chaos-t-1', { slug: 'notes', profile: 'b1', origin: 'browser', status: 'revoked', at: 20_000 }],
+    ['chaos-t-2', { slug: 'notes', profile: 'b1', origin: 'browser', status: 'revoked', at: 5_000 }],
+    ['chaos-t-3', { slug: 'notes', profile: 'b0', origin: 'browser', status: 'saved', at: 30_000 }],
+    ['chaos-t-4', { slug: 'notes', profile: 'b0', origin: 'native', status: 'saved', at: 500 }],
+  ]);
+  const rows = ['chaos-t-1', 'chaos-t-2', 'chaos-t-3', 'chaos-t-4'].map(token => ({ text: `${token} text` }));
+  const member = checkRevocation({ id: 'agent/notes', slug: 'notes', rows }, { notes, removals });
+  assert.deepEqual(member.map(item => [item.invariant, item.token]), [['revoked-writes-refused', 'chaos-t-1']], 'within the margin a save may order before the removal');
+  const removed = checkRevocation({ id: 'b1/t1', slug: 'notes', rows }, { notes, removals, viewer: 'b1' });
+  assert.deepEqual(removed.map(item => [item.invariant, item.token]), [['revoked-cannot-read', 'chaos-t-3']]);
+  const stranger = 'a'.repeat(64);
+  assert.deepEqual(checkMembership('notes', { members: [{ publicKey: stranger }, { publicKey: 'f'.repeat(64) }] }, { strangerDevices: new Set([stranger]), removals })
+    .map(item => item.invariant), ['stranger-never-admitted', 'removed-stays-removed']);
+  assert.deepEqual(checkMembership('journal', { members: [{ publicKey: 'f'.repeat(64) }] }, { strangerDevices: new Set(), removals }), [], 'removal is per page');
+  assert.equal(snapshotDigest('3 notes · local snapshot 0123456789ab · revisable'), '0123456789ab');
+  assert.equal(snapshotDigest('— not current'), null);
+  const compared = compareSnapshots([{ tab: 'a', digest: 'x' }, { tab: 'b', digest: 'x' }, { tab: 'c', digest: 'y' }]);
+  assert.deepEqual(compared.outliers.map(item => item.tab), ['c']);
+  assert.equal(compareSnapshots([{ tab: 'a', digest: 'x' }, { tab: 'b', digest: 'x' }]).outliers.length, 0);
+  for (const name of ['revoked-writes-refused', 'revoked-cannot-read', 'stranger-never-admitted', 'removed-stays-removed', 'admission-completes', 'same-snapshot'])
+    assert.ok(INVARIANTS[name], name);
+});
+
+test('latency samples summarize and become bench-comparable scenarios; request slices summarize per route', async () => {
+  const summary = summarizeSamples({ 'save.stored': [5, 1, 3, 2, 4], empty: [] });
+  assert.deepEqual(summary, { 'save.stored': { count: 5, p50: 3, p95: 5, max: 5, mean: 3 } });
+  assert.deepEqual(samplesAsScenarios({ x: [1, 2] }), { 'chaos:x': { runs: [{ metrics: { ms: 1 } }, { metrics: { ms: 2 } }] } });
+  const requests = summarizeRequests([
+    { t: 0, route: 'page /sync/control', status: 200 }, { t: 30_000, route: 'page /sync/control', status: 503, fault: 'failed' },
+    { t: 60_000, route: 'page /peers/discovery', status: 200, fault: 'truncated' }]);
+  assert.equal(requests.total, 3); assert.equal(requests.perMinute, 3);
+  assert.deepEqual(requests.injected, { failed: 1, truncated: 1 });
+  assert.deepEqual(requests.top[0], { route: 'page /sync/control', count: 2, status5xx: 1, faults: 1 });
+  // The front Worker source is a loadable module for both socket modes, and starts unshaped.
+  for (const trackSockets of [false, true]) {
+    const source = frontWorkerSource({ trackSockets });
+    assert.match(source, new RegExp(`const TRACK_SOCKETS = ${trackSockets};`));
+    const module = await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'));
+    assert.equal(typeof module.default.fetch, 'function');
+  }
+  assert.deepEqual(Object.keys(NO_SHAPING).sort(), ['failRate', 'jitterMs', 'latencyMs', 'routes', 'seed', 'truncateRate']);
 });

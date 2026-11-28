@@ -4,14 +4,21 @@
 // a seed always yields the same action sequence; execution results only refine
 // expectations (for example whether a browser save produced an operation).
 
-export function createModel({ pages, browsers = 3, maxTabsPerProfile = 3, network = false, hostRestart = true } = {}) {
+export function createModel({ pages, browsers = 3, maxTabsPerProfile = 3, network = false, hostRestart = true,
+  accounts = false, shaping = false, skew = false } = {}) {
   if (!Array.isArray(pages) || !pages.length) throw Error('The chaos model needs at least one page slug');
   return {
-    config: { pages: [...pages], browsers, maxTabsPerProfile, network, hostRestart },
+    config: { pages: [...pages], browsers, maxTabsPerProfile, network, hostRestart, accounts, shaping, skew },
     agent: 'running', // running | paused | stopped
     host: 'running',
     network: null, // null | 'udp-blocked' | 'impaired'
-    profiles: [], // { id, open, online, enrolled: [slug], tabs: [{ id, slug, draft }] }
+    shaping: null, // null | the active front-Worker shaping kind (net.shape)
+    agentSkewMs: 0,
+    // { id, account, open, online, enrolled: [slug], pending: [slug], revoked: [slug], tabs: [{ id, slug, draft }] }
+    // `enrolled`: pages where this profile's device is a member; `pending`: signed in but
+    // waiting for approval; `revoked`: removed from the page (its tab may still be open).
+    profiles: [],
+    removals: [], // { profile, slug, step }
     counters: { profile: 0, tab: 0, note: 0 },
     published: Object.fromEntries(pages.map(slug => [slug, 1])), // planned version per page
     confirmedPublication: Object.fromEntries(pages.map(slug => [slug, 1])), // versions the publisher confirmed
@@ -24,6 +31,14 @@ export const cloneModel = model => structuredClone(model);
 
 export const profileById = (model, id) => model.profiles.find(profile => profile.id === id);
 export const openProfiles = model => model.profiles.filter(profile => profile.open);
+export const accountOf = profile => profile?.account ?? 'owner';
+export const isOwnerProfile = profile => accountOf(profile) === 'owner';
+/** Tabs of open profiles on pages the profile was removed from: [{ profile, tab }]. */
+export const revokedTabs = model => openProfiles(model).flatMap(profile => profile.tabs
+  .filter(tab => tab.slug && (profile.revoked ?? []).includes(tab.slug)).map(tab => ({ profile, tab })));
+/** Tabs of open profiles still waiting for approval on their page: [{ profile, tab }]. */
+export const pendingTabs = model => openProfiles(model).flatMap(profile => profile.tabs
+  .filter(tab => tab.slug && (profile.pending ?? []).includes(tab.slug)).map(tab => ({ profile, tab })));
 export const tabById = (model, profileId, tabId) => profileById(model, profileId)?.tabs.find(tab => tab.id === tabId);
 
 /** Tabs that show an application page of an open profile: [{ profile, tab }]. */

@@ -6,6 +6,26 @@ import { INVARIANTS } from './invariants.mjs';
 
 export const REPORT_FORMAT = 'tendriller-chaos-report-v1';
 
+/**
+ * Soft latency budgets (p95, ms) reported for every run. They never change the run's
+ * status: a chaos run's timings include injected faults and shared CPU. Stress runs
+ * compare them across commits with bench:compare instead.
+ */
+export const LATENCY_BUDGETS = Object.freeze({ 'save.stored': 3_000, 'native.command': 5_000, 'admission.approveToReady': 15_000, 'heal.converge': 30_000 });
+
+const quantile = (sorted, q) => sorted.length ? sorted[Math.min(sorted.length - 1, Math.max(0, Math.ceil(q * sorted.length) - 1))] : null;
+/** Summaries of latency samples: { name: { count, p50, p95, max, mean } }. */
+export function summarizeSamples(samples = {}) {
+  return Object.fromEntries(Object.entries(samples).filter(([, list]) => list.length).sort(([a], [b]) => a.localeCompare(b)).map(([name, list]) => {
+    const sorted = [...list].sort((a, b) => a - b);
+    return [name, { count: sorted.length, p50: quantile(sorted, 0.5), p95: quantile(sorted, 0.95), max: sorted.at(-1),
+      mean: Math.round(sorted.reduce((a, b) => a + b, 0) / sorted.length) }];
+  }));
+}
+/** Latency samples as bench-format scenarios (one run per observation), so `npm run bench:compare` compares chaos and stress reports. */
+export const samplesAsScenarios = (samples = {}) => Object.fromEntries(Object.entries(samples).map(([name, list]) =>
+  [`chaos:${name}`, { runs: list.map(ms => ({ metrics: { ms } })) }]));
+
 export function harnessIdentity(root) {
   const git = args => { try { return execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim(); } catch { return null; } };
   return { commit: git(['rev-parse', 'HEAD']), dirty: Boolean(git(['status', '--porcelain'])), node: process.version, platform: `${process.platform}-${process.arch}` };
@@ -23,6 +43,10 @@ export function buildReport({ seed, config, golden, harness, browserVersion, sta
     counts[entry.status === 'ok' ? 'ok' : entry.status === 'error' ? 'error' : 'skipped']++;
   }
   const timings = outcome.convergence.filter(item => item.ok).map(item => item.ms);
+  const metrics = summarizeSamples(outcome.samples);
+  const budgets = Object.entries(LATENCY_BUDGETS).filter(([name]) => metrics[name]).map(([name, p95Budget]) =>
+    ({ metric: name, p95Budget, p95: metrics[name].p95, withinBudget: metrics[name].p95 <= p95Budget }));
+  const requests = outcome.convergence.map(item => item.requests).filter(Boolean);
   return {
     format: REPORT_FORMAT,
     status: outcome.violations.length ? 'failed' : 'passed',
@@ -35,6 +59,14 @@ export function buildReport({ seed, config, golden, harness, browserVersion, sta
       pageErrors: outcome.messages.pageErrors.length, consoleErrors: outcome.messages.consoleErrorCount, notes: outcome.notes.length },
     invariants: results,
     violations: outcome.violations,
+    // Performance under chaos: latency summaries, soft budgets, host request volume and agent memory per heal.
+    metrics, budgets,
+    host: { requests: requests.reduce((total, item) => total + item.total, 0),
+      injected: requests.reduce((total, item) => ({ failed: total.failed + item.injected.failed, truncated: total.truncated + item.injected.truncated }), { failed: 0, truncated: 0 }),
+      perHeal: requests.map(({ total, perMinute, injected, top }) => ({ total, perMinute, injected, top: top.slice(0, 5) })) },
+    resources: outcome.resources ?? [],
+    removals: outcome.removals ?? [],
+    scenarios: samplesAsScenarios(outcome.samples),
     convergence: outcome.convergence,
     actionCounts,
     actions: outcome.entries,

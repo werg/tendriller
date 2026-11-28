@@ -19,6 +19,8 @@ import { FIRST_APP_PROFILES } from '../../scripts/release-composition.mjs';
 import { createLocalDispatcher, localCertificatePin, startPackedHost, writeLocalNetworkPreload, startAgentProgram,
   fixtureBrowserOptions, FIXTURE_OWNER, serviceOrigin } from '../../scripts/first-app-fixture.mjs';
 import { CONTRACT_VERSION } from '../../contract/index.mjs';
+import { frontWorkerSource, hostControl } from '../../scripts/harness/front-worker.mjs';
+import { benchConfigRoot } from '../../scripts/bench/host.mjs';
 
 const require = createRequire(import.meta.url);
 const execute = promisify(execFile);
@@ -27,6 +29,58 @@ const jsonFile = async path => JSON.parse(await readFile(path, 'utf8'));
 export const PAGE_SLUGS = Object.freeze(['notes', 'journal', 'diary', 'ledger']);
 export const SQL_PAGE_SLUGS = Object.freeze(['inventory', 'warehouse', 'depot', 'stock']);
 export const uiMarker = version => `chaos-ui-v${version}`;
+
+/**
+ * Synthetic accounts of a chaos world. `owner` is the fixture owner (every page's
+ * owner account: its devices are admitted automatically). `friend` is a second person
+ * the owner approves, and may later remove. `stranger` signs in but is never approved.
+ */
+export const ACCOUNTS = Object.freeze({
+  owner: Object.freeze({ id: FIXTURE_OWNER.account, email: FIXTURE_OWNER.email, token: FIXTURE_OWNER.token }),
+  friend: Object.freeze({ id: 'chaos-friend', email: 'friend@example.test', token: 'tendriller-local-chaos-friend-session' }),
+  stranger: Object.freeze({ id: 'chaos-stranger', email: 'stranger@example.test', token: 'tendriller-local-chaos-stranger-session' }),
+});
+
+/** Seed the non-owner accounts (idempotent; the owner is seeded by startPackedHost). */
+export async function seedAccounts(accounts, now = Date.now()) {
+  const statements = [];
+  for (const [name, account] of Object.entries(ACCOUNTS)) {
+    if (name === 'owner') continue;
+    statements.push(
+      accounts.prepare('INSERT OR IGNORE INTO accounts (id, created_at, email) VALUES (?, ?, ?)').bind(account.id, now, account.email),
+      accounts.prepare('INSERT OR IGNORE INTO identities (provider, subject, account_id, login, email, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+        .bind('github', `${account.id}-subject`, account.id, account.id, account.email, now),
+      accounts.prepare('INSERT OR IGNORE INTO identity_emails (provider, subject, email) VALUES (?, ?, ?)').bind('github', `${account.id}-subject`, account.email),
+      accounts.prepare('INSERT OR REPLACE INTO sessions (hash, account_id, created_at, expires_at) VALUES (?, ?, ?, ?)')
+        .bind(sha256(account.token), account.id, now, now + 7 * 86_400_000));
+  }
+  await accounts.batch(statements);
+}
+
+/**
+ * The agent program's preload: the fixture's local network preload, then an optional
+ * wall-clock skew (CHAOS_CLOCK_SKEW_MS) applied to Date, so its signed operations carry
+ * skewed author timestamps like a device with a wrong clock.
+ */
+async function writeAgentPreload(path, networkPreload) {
+  await writeFile(path, `import ${JSON.stringify(new URL('file://' + networkPreload).href)};
+const skew = Number(process.env.CHAOS_CLOCK_SKEW_MS ?? 0);
+if (Number.isFinite(skew) && skew !== 0) {
+  const RealDate = globalThis.Date;
+  const realNow = RealDate.now.bind(RealDate);
+  function SkewedDate(...args) {
+    if (!new.target) return new RealDate(realNow() + skew).toString();
+    return args.length ? new RealDate(...args) : new RealDate(realNow() + skew);
+  }
+  SkewedDate.prototype = RealDate.prototype;
+  SkewedDate.now = () => realNow() + skew;
+  SkewedDate.parse = RealDate.parse;
+  SkewedDate.UTC = RealDate.UTC;
+  globalThis.Date = SkewedDate;
+}
+`);
+  return path;
+}
 
 let dispatcherInstalled;
 export function installLocalDispatcher() {
@@ -238,7 +292,7 @@ export async function markUiVersion(built, version) {
  * Start a run world from a golden copy. Returns an object with the host, agent
  * program control, CLI helpers, browser-profile management and log files.
  */
-export async function openWorld({ golden, goldenDirectory, directory, transport = 'direct', trace = true, headless = true, log = console.log }) {
+export async function openWorld({ golden, goldenDirectory, directory, transport = 'direct', trace = true, headless = true, rateLimit = null, log = console.log }) {
   await rm(directory, { recursive: true, force: true });
   await cp(goldenDirectory, directory, { recursive: true, verbatimSymlinks: true });
   const app = join(directory, 'application');
@@ -246,14 +300,26 @@ export async function openWorld({ golden, goldenDirectory, directory, transport 
   const cli = join(app, 'node_modules/@tendriller/tools/bin/tendril.mjs');
   const logs = join(directory, 'logs'); await mkdir(logs, { recursive: true });
   const engine = join(directory, 'engine');
-  const host = await startPackedHost({ root: resolve(import.meta.dirname, '../..'), engine, directory, port: golden.port, seed: false });
+  const repository = resolve(import.meta.dirname, '../..');
+  // The shared front Worker (scripts/harness/front-worker.mjs) logs every request and
+  // shapes traffic on demand; `rateLimit` raises the host's rate limits (stress runs).
+  const host = await startPackedHost({ root: rateLimit ? await benchConfigRoot({ root: repository, directory, rateLimit }) : repository,
+    engine, directory, port: golden.port, seed: false, proxyScript: frontWorkerSource({ trackSockets: true }) });
+  await seedAccounts(host.accounts);
+  const agentPreload = await writeAgentPreload(join(directory, 'agent-preload.mjs'), preload);
   const lifetime = (event, detail = {}) => log(`chaos lifetime: ${new Date().toISOString()} ${event} ${JSON.stringify(detail)}`);
   lifetime('host-start', { port: golden.port });
   const events = [];
   let agent, agentGeneration = 0;
   const world = {
     golden, directory, app, preload, cli, host, events, logs,
+    control: hostControl(host.service),
+    /** Wall-clock skew of the agent program (applied on its next start). */
+    agentSkewMs: 0,
     get agent() { return agent; },
+    /** Whether the agent program process is alive (it may have crashed while the model says running). */
+    get agentAlive() { return Boolean(agent && agent.child.exitCode === null && agent.child.signalCode === null); },
+    unexpectedExits: [],
     /** Run the attach CLI; resolves parsed JSON or throws with stderr. */
     async tendril(args, { timeoutMs = 60_000 } = {}) {
       const result = await execute(process.execPath, ['--import', preload, cli, ...args],
@@ -264,12 +330,18 @@ export async function openWorld({ golden, goldenDirectory, directory, transport 
       if (agent && agent.child.exitCode === null && agent.child.signalCode === null) throw Error('Agent program already running');
       const generation = ++agentGeneration;
       const out = join(logs, `agent-${generation}.stdout.log`), err = join(logs, `agent-${generation}.stderr.log`);
-      agent = startAgentProgram({ cwd: app, preload, cli, events, maxEvents: 20_000, stderrLimit: 20_000,
+      agent = startAgentProgram({ cwd: app, preload: agentPreload, cli, events, maxEvents: 20_000, stderrLimit: 20_000,
+        env: { CHAOS_CLOCK_SKEW_MS: String(world.agentSkewMs) },
         onLine: line => { void appendFile(out, line + '\n').catch(() => {}); } });
       agent.generation = generation;
-      lifetime('agent-start', { generation, pid: agent.child.pid });
+      lifetime('agent-start', { generation, pid: agent.child.pid, skewMs: world.agentSkewMs });
       const pid = agent.child.pid;
-      agent.exited.then(([code, signal]) => lifetime('agent-exit', { generation, pid, code, signal }), () => {});
+      const program = agent;
+      agent.exited.then(([code, signal]) => {
+        lifetime('agent-exit', { generation, pid, code, signal, requested: Boolean(program.requestedExit) });
+        // An exit the harness did not ask for (a crash) is reported by the runner as `agent-stays-up`.
+        if (!program.requestedExit) world.unexpectedExits.push({ generation, pid, code, signal, at: new Date().toISOString(), stderr: program.stderr().slice(-3_000) });
+      }, () => {});
       agent.child.stderr.on('data', bytes => { void appendFile(err, bytes).catch(() => {}); });
       if (wait) {
         await agent.waitFor(value => value.hub === 'connected', 'a hub connection', 90_000);
@@ -281,6 +353,7 @@ export async function openWorld({ golden, goldenDirectory, directory, transport 
     async killAgent(signal = 'SIGKILL') {
       if (!agent) return null;
       const current = agent; agent = undefined;
+      current.requestedExit = true;
       if (current.child.exitCode !== null || current.child.signalCode !== null) return { code: current.child.exitCode, signal: current.child.signalCode };
       if (signal === 'SIGTERM') return current.stop();
       current.child.kill('SIGCONT'); current.child.kill(signal);
@@ -289,10 +362,18 @@ export async function openWorld({ golden, goldenDirectory, directory, transport 
     },
     signalAgent(signal) { if (!agent) throw Error('No agent program'); agent.child.kill(signal); },
     async restartHost() { lifetime('host-restart-begin'); await host.restart(); lifetime('host-restart-ready'); },
+    /** Resident memory (KiB) of the agent program, or null. */
+    async agentRssKiB() {
+      const pid = agent?.child.pid;
+      if (!pid) return null;
+      const status = await readFile(`/proc/${pid}/status`, 'utf8').catch(() => '');
+      const match = /VmRSS:\s+(\d+)/.exec(status);
+      return match ? Number(match[1]) : null;
+    },
     browser: undefined, profiles: new Map(),
     async close() {
       for (const profile of world.profiles.values()) await profile.context?.close().catch(() => {});
-      if (agent) { agent.child.kill('SIGCONT'); await agent.stop().catch(() => {}); }
+      if (agent) { agent.requestedExit = true; agent.child.kill('SIGCONT'); await agent.stop().catch(() => {}); }
       await host.dispose().catch(() => {});
       lifetime('host-stop');
     },
@@ -307,7 +388,9 @@ export async function openWorld({ golden, goldenDirectory, directory, transport 
 }
 
 /** Launch (or relaunch) a persistent Chromium profile with the fixture's trust, cookie and transport setup. */
-export async function launchProfile(world, id, { trace = world.trace } = {}) {
+export async function launchProfile(world, id, { trace = world.trace, account = 'owner' } = {}) {
+  const signedIn = ACCOUNTS[account];
+  if (!signedIn) throw Error(`Unknown chaos account: ${account}`);
   const userDataDir = world.profileDirectory(id);
   await mkdir(userDataDir, { recursive: true });
   const context = await chromium.launchPersistentContext(userDataDir, { ...world.browserOptions, viewport: { width: 390, height: 844 } });
@@ -321,7 +404,7 @@ export async function launchProfile(world, id, { trace = world.trace } = {}) {
       }
     };
   }, { mode: world.transport });
-  await context.addCookies([{ name: '__Host-tendriller', value: FIXTURE_OWNER.token,
+  await context.addCookies([{ name: '__Host-tendriller', value: signedIn.token,
     domain: 'service.localhost', path: '/', secure: true, httpOnly: true, sameSite: 'Lax' }]);
   if (trace) await context.tracing.start({ screenshots: true, snapshots: true, title: `chaos ${id}` }).catch(() => {});
   // A persistent context opens one blank page; reuse it as a spare.

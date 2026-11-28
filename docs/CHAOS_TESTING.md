@@ -8,6 +8,10 @@ pauses and restarts actors, takes them offline, reloads them and republishes. Sa
 invariants are checked after every action. Liveness is checked at periodic *heal*
 phases.
 
+The same runner also does **stress** testing (`npm run test:stress`): sustained concurrent
+load from many participants, with latency percentiles, host request volume and agent
+memory in the report. See [Stress and performance under chaos](#stress-and-performance-under-chaos).
+
 Chaos testing finds bugs. It does not qualify anything: a passing seed covers only
 that seed's sequence. Gates and their claims are listed in
 [browser and integration qualification](E2E_TESTING.md).
@@ -19,6 +23,15 @@ Build artifacts from a clean, committed checkout, as for `test:first-app`:
 ```sh
 npm ci && npm run build:artifacts && npm run release:artifacts && npm --prefix tools ci
 npm run test:chaos -- --seed 1234 --steps 80
+```
+
+Release composition refuses a dirty checkout. When the checkout has uncommitted work (for
+example several agents share it), build the artifacts from a clean snapshot of the working
+tree instead and point the harness at it. Nothing is committed in the checkout:
+
+```sh
+npm run artifacts:snapshot -- --out /tmp/tendriller-artifacts     # reused while the tree is unchanged
+npm run test:chaos -- --artifact-root /tmp/tendriller-artifacts --seed 1234
 ```
 
 The seed is always printed, both first and last. Without `--seed`, a random 32-bit seed is drawn.
@@ -36,6 +49,10 @@ The seed is always printed, both first and last. Without `--seed`, a random 32-b
 | `--replay REPORT.json` | Re-run exactly the action log of an earlier report |
 | `--shrink [--shrink-budget 40] [--shrink-attempts 1]` | After a failure, delta-debug the action log to a minimal sequence that still fails. For a timing-dependent failure, `--shrink-attempts N` counts a candidate as failing if any of N runs fails |
 | `--network` | Add packet-fault actions from the [Docker network lab](../test/e2e/network-qualification/faults.mjs). They are only available inside that lab's container; elsewhere the run prints that they are disabled and records the limit |
+| `--preset chaos\|membership\|network\|stress` | Action weights. `chaos` (default) is the registry as defined; `membership` favours people joining, being approved and removed; `network` favours traffic shaping, dropped sockets and clock skew; `stress` is sustained concurrent load without kills, pauses or restarts |
+| `--no-accounts`, `--no-shaping`, `--no-skew` | Leave out the other-account actions, the front-Worker traffic shaping actions, or agent clock skew (all on by default) |
+| `--rate-limit N` | Raise the host's rate limits to at least N (stress runs with many participants) |
+| `--artifact-root DIR` | Take `dist/` and `package.json` from a clean artifact build (`npm run artifacts:snapshot`) |
 | `--no-host-restart`, `--keep-going` | Leave out the host restart action. Keep going after the first violation (the default stops) |
 | `--fixture DIR`, `--keep`, `--port 8791` | Reuse a prepared setup directory, keep work directories, and choose the host port (8791 by default, so a concurrent `test:first-app` on 8790 is unaffected) |
 | `--headed`, `--no-trace` | Show the browsers, or skip Playwright tracing |
@@ -58,8 +75,26 @@ against a model of the world. Its random choices are recorded as explicit parame
 | Agent program | `agent.command` (native `addNote` through a separate attach CLI), `agent.kill` (SIGKILL), `agent.stop` (SIGTERM), `agent.start`, `agent.pause`/`agent.resume` (SIGSTOP/SIGCONT) |
 | Races | `race.saveKill`: Save in a browser, and 0–400 ms later SIGKILL the agent program while the apply is in flight |
 | Publication | `publish`: a new signed UI version, marked `<!-- chaos-ui-vN -->`, while tabs are open |
-| Host and network | `host.restart` (dispose and reopen Miniflare on the same storage); `net.fault`/`net.restore` (with `--network` in the lab only); `wait` |
+| People | `guest.join`: a new profile signed in as `friend@example.test` opens an email-bound host guest link (created by the agent program, which manages page links). It then waits for approval. Or, instead, it opens only the invite link that an owner tab's invite form creates (`<service>/invite/<page>/<invite>#invite=<secret>`): the host opens the page to that account and an online member admits the device automatically. Or a profile signed in as `stranger@example.test` opens the owner's link or the friend's guest link and must be turned away. `guest.approve`: an owner tab lets a waiting friend device in, with the "Approve this device" button or by opening the device's `#admit=<key>` code (the QR path) and confirming. `guest.remove`: an owner tab removes an approved friend device ("Remove device", rotating the page key); the friend's tab stays open. `revoked.write`: that removed tab tries to save |
+| Concurrency | `browser.burst`: 2–4 tabs, and half the time the agent program, save at the same moment |
+| Host and network | `host.restart` (dispose and reopen Miniflare on the same storage); `net.shape` (front-Worker shaping, one of `slow`: latency and jitter, `flaky`: a share of requests answered 503, optionally only sync or discovery routes, `truncating`: response bodies cut short, `hostile`: all of these); `net.clear`; `net.dropSockets` (close every forwarded WebSocket); `net.fault`/`net.restore` (packet faults, with `--network` in the lab only); `wait` |
+| Clocks | `agent.skew`: restart the agent program with its wall clock 2–90 s fast or slow (or back to true time). Its signed operations carry the skewed author timestamps |
 | `heal` | Every `--heal-every` actions and at the end. Restores every actor, reopens tabs for undelivered browser work, then checks liveness |
+
+Every world has three synthetic accounts: the fixture owner (the page owner; its devices are
+admitted automatically), a friend and a stranger. Membership decisions (invites, approvals,
+removals) come from an administrator device, as for a person: an online owner-account tab on that
+page, chosen when the action is planned. The agent program is a writer on these pages (the
+owner's browser created them), so it only creates host guest links. A waiting guest's tab is not a *live* tab:
+it takes no notes, reloads or navigation until it is approved. A friend navigates only between
+pages it was approved on. Heal completes approvals and invites that did not finish (for example because the
+guest was offline), using the harness owner profile, and never reopens a page for a device that was removed from it.
+
+Traffic shaping happens in the shared front Worker (`scripts/harness/front-worker.mjs`, also used
+by `npm run bench`). It shapes HTTP requests and WebSocket messages between browsers or the
+agent program and the host. It does not touch direct peer-to-peer RTC traffic; packet-level
+faults remain the Docker lab's job. Its random draws are seeded, but which request draws which
+number depends on timing, so shaping is reproducible in kind and rate, not request by request.
 
 Navigation-type actions (reload, new tab, navigate) only pick online profiles: page
 code is not saved for offline use by default, so an offline navigation is expected to
@@ -85,6 +120,13 @@ agent's `query notes` for every page:
   from deliberate offline or restart are counted under an allowlist
   (`DEFAULT_CONSOLE_ALLOWLIST` in `test/chaos/invariants.mjs`).
 - `draft-survives-reload`, `agent-restarts`: checked by the actions themselves.
+- `agent-stays-up`: the agent program never exits unless the harness stopped it. The
+  violation carries the end of its stderr; heal then starts it again.
+- `revoked-writes-refused`: a save made by a removed device after its removal appears in
+  no member view (agent query or member tab). Canonical order is by author timestamp, so
+  "after" means more than the agent's clock skew plus a 10 s delivery margin past the
+  removal. Saves of that device that were not yet seen applied when it was removed may be
+  ordered on either side, so they become *uncertain*: neither required nor forbidden.
 
 Liveness is checked at each heal: the agent is running, every profile is open and online,
 and no packet fault is active. Within `--heal-deadline`:
@@ -92,26 +134,65 @@ and no packet fault is active. Within `--heal-deadline`:
 - `converges`: every note the model recorded as saved is in the agent query and in every
   open tab of its page. A browser note counts as saved once `#operation-status` names the
   attempt's own operation ID and reports `Stored locally: yes` (durable local storage of
-  the signed proposal; no peer, agent or finalizer is required). Other text alone is not
+  the signed proposal; no peer, agent or history-admission signer is required). Other text alone is not
   trusted, and uncertain attempts are reported and not required. A browser delivers a
   page's saved operations only while that page is open in one of its tabs. So before checking, heal reopens a tab for every (profile,
   page) that holds a submitted browser operation not yet seen applied and has no tab
   there. The reopened tabs are recorded in the heal entry (`params.reopen`,
   `result.reopenedTabs`), and those operations are then required like any other.
   `convergence[].parkedNotes` lists any that still had no tab (normally empty).
-- `not-stuck-connecting`: every tab shows `Local signing and storage ready · N connected
+- `not-stuck-connecting` (the violation's `recoversOnReload` reloads each stuck tab once and
+  records whether it then recovers, telling "no automatic recovery" apart from "broken
+  across reloads"): every tab shows `Local signing and storage ready · N connected
   peers` with at least one peer, and a current `local snapshot … · revisable` with no view
   error.
 - `live-update`: every tab with no typed draft shows the latest confirmed publication.
 - `persists-across-reload`: after every tab reloads, all saved notes are still shown.
+- `invite-admits` (checked by `guest.join`): a friend device presenting a valid on-log email
+  invite is admitted by an online member without anyone approving it, within 90 s, unless
+  traffic shaping is active.
+- `admission-completes`: every approval has completed (heal retries unfinished ones first).
+- `same-snapshot`: every member tab of a page renders the same snapshot digest (after a
+  15 s settle).
+- `stranger-never-admitted`, `removed-stays-removed`: the host turns a stranger away before
+  any application code runs (checked when it opens a link), and the page's member list
+  (`page devices`) never contains a stranger's device or a removed device.
+- `revoked-cannot-read`: a removed device's still-open tab never shows a note someone else
+  saved after the removal (same margin as above).
 
 The convergence time is recorded for each heal (`convergence[]`, and
 `summary.convergeMs`).
+
+## Stress and performance under chaos
+
+Every run records latency samples: each successful action's duration (`action.<name>`), the
+time from Save to "Stored locally" (`save.stored`), native commands (`native.command`),
+approvals and approval-to-ready (`admission.approve`, `admission.approveToReady`), removals and
+heal convergence (`heal.converge`). Each heal also records the host requests since the
+previous heal (total, per minute, top routes, injected faults) and the agent program's resident
+memory. The report holds them as:
+
+- `metrics`: count, p50, p95, max and mean per sample name;
+- `budgets`: soft p95 budgets (`LATENCY_BUDGETS` in `test/chaos/report.mjs`). They are printed
+  when exceeded but never fail a run: chaos timings include injected faults and a shared CPU;
+- `host` and `resources`: request volume per heal and memory over time;
+- `scenarios`: the samples in the `npm run bench` result shape, one run per observation, so
+  `npm run bench:compare -- a.json b.json` compares two chaos or stress reports (Mann-Whitney U).
+  Pass comma-separated files on either side to pool several seeds.
+
+`npm run test:stress` runs the `stress` preset: up to 8 browser profiles across two pages
+(owner devices and approved friends), 10 minutes, raised rate limits, `--keep-going`. Its
+invariants are the same as chaos; its use is the latency, request and memory picture under
+sustained concurrent load, compared across commits. The bench (`npm run bench`) stays the
+place for comparable fault-free numbers on a quiet machine: shared setup, front Worker and
+comparison, separate run modes.
 
 ## Read a report
 
 The report (`format: tendriller-chaos-report-v1`) contains:
 
+- `metrics`, `budgets`, `host`, `resources`, `removals` and `scenarios`: see
+  [Stress and performance under chaos](#stress-and-performance-under-chaos).
 - `status`, `seed`, `config` and `versions`: harness commit and dirty flag, core source,
   Chronolog source, composition and browser.
 - `summary`, then `invariants` (checks and violations per invariant) and `violations`
@@ -139,18 +220,44 @@ invariant as the original. The minimal sequence is written as its own replayable
 
 ## Add an action or invariant
 
-1. In `test/chaos/actions.mjs`, add an entry with a `weight`, a pure `pre(model)`, a
+1. **Action** (`test/chaos/actions.mjs`, `ACTIONS`): a `weight`, a pure `pre(model)`, a
    `plan(rng, model, context)` that draws every random choice into parameters, and an
-   `effect(model, params, result)`. Effects that change the model's structure (which
-   actors are running, open, online, or where they are) must depend only on `params`.
-   That keeps a seed's sequence independent of timing. Results may only refine
-   expectations. If the parameters name profiles or tabs, extend `paramsStillValid`.
-2. In `test/chaos/driver.mjs`, add an executor under the same name. Return a
-   JSON-serializable result, plus `violations` for anything the action observes directly.
-3. For an invariant, add its name and description to `INVARIANTS` in
-   `test/chaos/invariants.mjs`. Make the check a pure function there, and call it from
-   the sweep or heal in `test/chaos/runner.mjs`.
-4. Extend `test/chaos/chaos.test.mjs`. `npm run test:ci` runs it as part of `npm run check`.
+   `effect(model, params, result)`. Effects that change the model's structure (which actors
+   are running, open, online, where they are, who is a member) must depend only on `params`,
+   so a seed's sequence does not depend on timing. Results may only refine expectations (for
+   example a note's status). Extend `paramsStillValid` for every parameter that names a
+   profile, tab or administrator tab, so replays and shrinking skip entries that no longer fit.
+   - A feature that changes the world for everyone (shaping, accounts, skew) gets a model
+     config flag (`createModel({ ... })`, set from `scripts/test-chaos.mjs`) checked in `pre`,
+     on by default with a `--no-…` switch.
+   - Membership and policy decisions come from an administrator device: plan an `admin`
+     `{ profile, tab }` from an online owner tab on that page (`adminTabs`/`pickAdmin`) and run
+     the decision in that tab's real UI through `withAdminTab` (driver), which falls back to the
+     harness owner profile in heal. Drive the UI the way a person would; use the CLI only where
+     the agent program legitimately acts (commands, publications, host links).
+   - Give the action a weight in each preset where it belongs (`PRESETS`): `membership`,
+     `network`, `stress`. A feature-specific preset is fine when the default weights would
+     rarely draw the action.
+2. **Executor** (`test/chaos/driver.mjs`, `EXECUTORS`, same name): perform it, return a
+   JSON-serializable result plus `violations` for anything the action observes directly.
+   Record latencies with `sample(runtime, 'area.metric', ms)`; they appear in `metrics`,
+   in `budgets` if listed in `LATENCY_BUDGETS`, and in bench-comparable `scenarios`.
+3. **Invariant** (`test/chaos/invariants.mjs`): add its name and one-sentence claim to
+   `INVARIANTS`, and write the check as a pure function over observations there. Call it from
+   the runner (`test/chaos/runner.mjs`): `sweep` (after every action; safety), or heal
+   (`membershipAndViews` for checks that need a converged world). Every evaluation calls
+   `count(name)`, so an invariant that was never exercised reports `not-checked`, not `passed`.
+   State a claim's tolerance explicitly (for example removal checks allow the agent's clock skew
+   plus a 10 s delivery margin) and mark ambiguous expectations `uncertain` rather than required.
+4. **Heal** restores every actor (faults off, agent running, profiles open and online), then
+   completes unfinished admissions, reopens tabs for undelivered work and checks liveness. A
+   feature that leaves state heal must undo (an active fault, a pending decision) clears or
+   completes it there, and its `effect` on `heal` (in `ACTIONS.heal.effect`) updates the model.
+   Heal never reverses a membership or policy decision.
+5. **Tests** (`test/chaos/chaos.test.mjs`, run by `npm run test:ci`): preconditions, effects,
+   `paramsStillValid`, the pure invariant function, and determinism of a preset-planned run.
+   Then run a real seed with the preset that favours the action, from a clean artifact build
+   (`npm run artifacts:snapshot`).
 
 ## Packet faults in the Docker lab
 
