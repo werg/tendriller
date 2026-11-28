@@ -19,8 +19,9 @@ npm run bench:compare -- before.json after.json   # medians, change and Mann-Whi
 |---|---|
 | `--runs N` | repetitions per load scenario (default 5) |
 | `--ops N` | operations per convergence scenario (default 10) |
-| `--scenarios LIST` | `cold,warm,converge,fresh-large,agent` (default all) |
+| `--scenarios LIST` | `cold,warm,converge,fresh-large,agent,cold-agent` (default all) |
 | `--items N` / `--small-items N` | existing notes on the large (200) / small (10) page |
+| `--shape email` | seed the small page like a mail dashboard: every other note a 5-16 KB body (use with `--small-items 80`) |
 | `--throttle` | 4x CPU slowdown (CDP, measured page) + 150 ms RTT injected at the host |
 | `--cpu N`, `--latency MS` | override either throttle component |
 | `--root DIR` | measure another checkout's build (see "Stable baselines") |
@@ -28,6 +29,10 @@ npm run bench:compare -- before.json after.json   # medians, change and Mann-Whi
 | `--out FILE` | result path (default `test-results/bench/<timestamp>.json`) |
 | `--cpu-profile` | save `.cpuprofile` files (page and every Worker, from worker start) of the first `cold` and `fresh-large` run next to the result JSON and print their top self-time functions; profiling slows those runs |
 | `--headed`, `--keep` | show Chromium; keep the temporary world directory |
+
+Every load also records the document's source (`documentFromServiceWorker`), first contentful
+paint, and the cost of a first `readView()` plus a full `readEvents` loop (`readViewMs`,
+`readEventsMs`), as an event-replaying derive would pay it.
 
 Results are written as JSON to `test-results/bench/` (gitignored) after every
 scenario, so a failing scenario is recorded (`scenarios.<name>.error`, `failures`)
@@ -57,6 +62,11 @@ not comparable with a quiet run.
      page. Includes host attestation and automatic admission by the online owner.
    - `warm`: one admitted profile reloads the small page N times (IndexedDB and
      HTTP cache populated).
+   - `cold-agent` (runs last): the agent program is started and admitted, then the owner
+     browser closes, so a new owner-account device must be admitted by the agent alone. Each
+     run records when the agent reported the device admitted (`agentReportsAdmitted`, from its
+     timestamped stdout), the browser's attestation request, the snapshot fetch status and the
+     agent's host requests in between (`agentActivity`).
    - `converge`: the owner tab authors a note through the real form; times until
      its own list shows it (`localMs`) and until the warm profile renders it
      (`remoteMs`). Both clocks are the same machine's `Date.now()`.

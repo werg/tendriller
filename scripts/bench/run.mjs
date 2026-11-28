@@ -321,7 +321,9 @@ try {
       });
       // What the agent did between the device's attestation and its admission: requests it
       // sent right after a notification, or on a timer.
-      load.agentActivity = load.hostItems.filter(item => /service \/api\/agent/.test(item.route)).map(item => ({ t: at(item.t), route: item.route.replace(/^service \/api\/agent\/pages\/:id\//, ''), ws: item.ws || undefined }));
+      load.agentActivity = load.hostItems.filter(item => /service \/api\/agent/.test(item.route)).map(item => ({ t: at(item.t), route: item.route.replace(/^service \/api\/agent\/pages\/:id\//, ''),
+        ws: item.ws || undefined, status: item.status, ...(item.target ? { target: item.target } : {}) }));
+      load.deviceKey = key.slice(0, 12);
       load.agentLines = agentLines.filter(line => line.at >= load.timeOrigin && line.at <= load.timeOrigin + (load.metrics.dataRendered ?? 120_000) + 1_000)
         .map(line => ({ t: at(line.at), ...line.value }));
       loads.push(load);
