@@ -342,7 +342,8 @@ export async function runChaos({ world, config, planner, replay, injectFault, lo
       const removal = runtime.removals.findLast(item => item.profile === profile.id && item.slug === tab.slug);
       if (!settled.ok) found.push({ invariant: 'removal-wipes-device', tab: `${profile.id}/${tab.id}`, slug: tab.slug, sinceRemovalMs: removal ? Date.now() - removal.at : null, leftover: settled.value });
       // Removal-to-wipe latency, once per removal (first heal that sees the device clean).
-      else if (removal && !removal.wipedAt) { removal.wipedAt = Date.now(); sample(runtime, 'removal.wipe', removal.wipedAt - removal.at); }
+      // Fallback when no tab was watched at removal time (heal resolution, an upper bound).
+      else if (removal && !removal.wipedAt && !removal.watch) { removal.wipedAt = Date.now(); sample(runtime, 'removal.wipeAtHeal', removal.wipedAt - removal.at); }
     }
     // A removed device's still-open tab must not show what others saved after the removal.
     if (runtime.removals.length) {
