@@ -45,8 +45,11 @@ export function servePageWorker({
 } = {}) {
   let sqliteWasmPromise = null;
   const sqliteWasmLoader = sqliteWasmUrl
-    ? () => (sqliteWasmPromise ??= compileWasm(sqliteWasmUrl))
+    ? () => (sqliteWasmPromise ??= span('worker:sqlite-compile', () => compileWasm(sqliteWasmUrl)))
     : undefined;
+  // A page that passes the SQLite module uses it while its session opens (reducers open their
+  // database during the first replay). Fetch and compile it alongside genesis instead of then.
+  sqliteWasmLoader?.().catch(() => { sqliteWasmPromise = null; });
 
   return serveBrowserOwner({
     async load({ signal, configuration: inlineConfig }) {
