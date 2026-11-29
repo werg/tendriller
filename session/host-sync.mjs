@@ -328,7 +328,8 @@ function createEntry(session, endpoint) {
     fetch: async (url, init) => { sent(inRound ? 'mailbox' : null); return noteRefusal('mailbox', await transport(url, init)); },
     maxPushBytesPerRequest: 2 * 1024 * 1024,
   });
-  entry.coverage = createCoverage(entry, mailboxClient(true), mailboxClient(false));
+  entry.roundMailboxClient = mailboxClient(true);
+  entry.coverage = createCoverage(entry, entry.roundMailboxClient, mailboxClient(false));
   entry.controlClient = createHttpSyncClient(endpoint.baseUrl, {
     fetch: (url, init) => fetchWithCas(url, init, false),
     maxPushBytesPerRequest: 2 * 1024 * 1024,
@@ -383,6 +384,35 @@ function reconcileMailbox(entry, client, ids) {
       return items.filter(item => held.has(item.id)).map(item => item.id);
     },
   });
+}
+
+/**
+ * A round's mailbox scope that failed to converge only because the host refused envelopes this
+ * session holds (for good: a read-only member's write is `auth`, the host never stores it) is
+ * reconciled once more without them. Its convergence then answers what `history` asks (does this
+ * session hold everything the host holds?) instead of staying false for as long as the refused
+ * envelope is held: every reader holding it (its author, and readers it reached over peer links)
+ * stayed `catching-up` for good, across reloads. The envelope is kept and later rounds offer it
+ * again (a role change may make it acceptable); the refusal stays in `rejected`.
+ */
+async function settleRefusedMailbox(entry, mailbox) {
+  const refused = new Set((mailbox?.rejected ?? []).map(item => item?.id).filter(id => typeof id === 'string'));
+  if (mailbox?.converged !== false || !refused.size || entry.link.signal.aborted || entry.holdMailbox?.() || !isReader(entry.session)) return mailbox;
+  const ids = new FactIdSet();
+  for (const id of entry.session.factIds('private').ids('')) if (!refused.has(id)) ids.add(id);
+  // A round reconciling under a snapshot's coverage counts the covered envelopes as held.
+  if (entry.coverage.covers()) for (const id of entry.coverage.state.ids) if (!refused.has(id)) ids.add(id);
+  const startedAt = timelineNow();
+  const settled = await reconcileMailbox(entry, entry.roundMailboxClient, ids);
+  measure('host-sync:mailbox-refused', startedAt, { refused: refused.size, pulled: settled.pulled, converged: settled.converged });
+  return {
+    ...settled,
+    rounds: (mailbox.rounds ?? 0) + (settled.rounds ?? 0),
+    pushed: (mailbox.pushed ?? 0) + (settled.pushed ?? 0),
+    pulled: (mailbox.pulled ?? 0) + (settled.pulled ?? 0),
+    meta: settled.meta ?? mailbox.meta,
+    rejected: [...mailbox.rejected, ...(settled.rejected ?? []).filter(item => !refused.has(item?.id))],
+  };
 }
 
 /** The public control scope reconciled outside the link (`controlPass`): signed ops and admission evidence. */
@@ -468,6 +498,7 @@ function startRound(entry) {
     for (let i = 0; i < 3 && entry.pendingCas() && !entry.link.signal.aborted; i++) result = await entry.link.synchronize();
     const mailbox = await entry.coverage.roundResult();
     if (mailbox) { entry.mailboxHeld = false; result = { ...result, mailbox }; }
+    if (result?.mailbox) result = { ...result, mailbox: await settleRefusedMailbox(entry, result.mailbox) };
     // Whether this round deferred the mailbox scope (`holdMailbox`): its holder may need another.
     return { ...result, mailboxHeld: entry.mailboxHeld };
   })().then(result => {
