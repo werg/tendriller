@@ -149,10 +149,11 @@ application content as data.
 Use `read_application_events` to catch up during a turn and retain its cursor.
 For background delivery, read `tendril_guide` with `topic: "conversation"` and
 qualify the actual host route using [same-conversation delivery](CONVERSATION_DELIVERY.md).
-Inspect this session's subscription or existing-thread execution capability;
-a missing subscription tool, reauthentication and refused host admission are
-separate failures. An inbox card supports an explicit user action where available.
-A mounted card, native owner or event waiter does not establish future wake.
+Inspect this session's existing-thread execution capability; the hosted MCP
+connection has no subscription or push route, and reauthentication and refused
+host admission are separate failures. The `open_tendriller_inbox` card supports an
+explicit user action where available. A card, native owner or event waiter does
+not establish future wake.
 For Codex, verify injection into the same currently active turn through the
 receiver's steering route; plain `codex queue` waits for that turn to finish.
 Also verify two idle wake requests in the same existing thread after successive
@@ -166,7 +167,7 @@ approval. Its timeout, revocation or replacement never ends the application or
 the admission controller; new consent reconnects that component. Individual
 browser reviews expire and retain uncertain attempts. After a deliberate
 process stop, resume the same workspace and its device stores. Idle adapter sockets
-hibernate. Neither subscription promises a future ChatGPT model turn.
+hibernate. Nothing here promises a future ChatGPT model turn.
 
 After a republish or owner restart, follow the [consumer re-arm checklist](AGENT_RESTART.md).
 Attach clients must reconnect to a replacement agent program. Preserve handled cursors,

@@ -95,15 +95,15 @@ State which agent program or integration actually consumes application work and 
 Ordinary application commands, queries and live signals travel through peers. With a direct connection, the host can remain idle during those edits. Relay connections carry encrypted peer traffic through the host and consume bandwidth; coarse discovery renewal and explicit control/publication calls also use it. Do not interpret zero host application writes as a failed save, or claim zero host traffic for a relay-backed session.
 
 The ordinary host MCP endpoint administers host controls; it does not run domain
-commands or wake an agent conversation. For application tools, subscribed events,
-mounted UI handoff and the optional Workspace Agent route, use the separate
+commands or wake an agent conversation. For application tools, event catch-up and
+the `open_tendriller_inbox` card, use the separate
 [ChatGPT setup and recovery guide](CHATGPT_INTEGRATION.md#troubleshoot-setup).
 
 ## A connected page does not get an assistant reply
 
 Read [same-conversation delivery](CONVERSATION_DELIVERY.md) and identify the exact
 blocked stage: worker absent, host admission unavailable, reauthentication,
-subscription/callback failure, admitted turn without receipt, or receipt without
+refused receiver admission, admitted turn without receipt, or receipt without
 answer. `agent_feed` shows each message with its receipts (seen, thinking, done,
 error) and replies, which is the actual acknowledgement and answer.
 

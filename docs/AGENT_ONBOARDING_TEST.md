@@ -800,7 +800,7 @@ request being injected into that same turn before completion. A notice left
 in the queue until the turn ends fails this active-delivery check. Then verify
 a first request after turn completion and a second request from another page
 after the answering turn ends, with the durable receipt/answer on each original
-request. A tool-level MCP run, installed receiver or accepted steer/queue/webhook
+request. A tool-level MCP run, installed receiver or accepted steer/queue
 does not prove model execution or request handling.
 
 Stop only the request worker while the native owner remains connected. Its

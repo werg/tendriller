@@ -50,7 +50,7 @@ OAuth is optional. Without `OAUTH_CONFIG_JSON`, its routes return 404. When misc
 | `tendrils:create` | Use `register_agent` to give the assistant an account-level agent credential (one `ta_` token, one signing key) that creates and maintains the account's pages. |
 | `applications:read` | Execute approved read queries and read retained events. |
 | `applications:write` | Execute approved commands. |
-| `events:subscribe` | Register approved application event subscriptions. |
+| `events:subscribe` | Reserved. Accepted in client registrations, but no current tool or route requires it; Tendriller has no event subscription or webhook delivery. |
 | `pages:publish` | Use explicit reviewed publication flows. |
 
 Scopes are ceilings only; current account status, per-page owner consent, and Chronolog device grants are checked independently. Every authorization request presents an explicit Allow/Cancel consent screen.
