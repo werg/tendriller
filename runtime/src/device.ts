@@ -31,9 +31,14 @@ const LOCAL_CHANNEL = "tendril-local";
  * removal page's "Open this page again") clears it.
  */
 export const REMOVED_MARKER = "tendril:local-removed";
-/** The closing tab waits this long after its close broadcast (and after each sibling's ack) before deleting anything. */
-export const CLOSE_ACK_MS = 250;
-const CLOSE_ACK_MAX_MS = 1_000;
+/**
+ * The closing tab deletes nothing until every live sibling it knows of has acknowledged the
+ * close and no channel message has arrived for this long (a sibling that announced itself
+ * just before the close, or an ack from a tab this one had not heard of yet).
+ */
+export const CLOSE_QUIET_MS = 50;
+/** A known sibling that never acknowledges (frozen, or gone without saying so) holds deletion at most this long. */
+export const CLOSE_ACK_MAX_MS = 1_000;
 const SWEEP_TIMEOUT_MS = 3_000;
 type ForgetReason = "removed" | "signed-out";
 const forgetReason = (value: unknown): ForgetReason | null => value === "removed" || value === "signed-out" ? value : null;
@@ -249,11 +254,17 @@ export function createDevice(cfg: TendrilConfig, { bus, installation }: { bus: B
   };
 
   // Sibling tabs of this page (any base) hold the same profile open. The channel is per origin.
+  // Each open tab announces itself (`hello`) at boot, when it becomes visible or resumes, and
+  // answers another tab's `hello` (`here`); it says `bye` when it is hidden in the back/forward
+  // cache, frozen or unloaded. A tab that is not live writes nothing, and it honours the removal
+  // marker when it comes back, so the closer waits only for the live siblings it knows of.
   const tabId = Math.random().toString(36).slice(2) + Date.now().toString(36);
   let siblings: BroadcastChannel | undefined;
   try { siblings = new BroadcastChannel(LOCAL_CHANNEL); } catch { /* Single tab only. */ }
   const post = (message: Record<string, unknown>) => { try { siblings?.postMessage(message); } catch { /* Channel closed. */ } };
-  let lastAck = 0;
+  const liveSiblings = new Set<string>(), ackedClose = new Set<string>();
+  let lastHeard = 0;
+  const announce = () => { if (!closed) post({ t: "hello", from: tabId }); };
 
   // From the first moment of a removal wipe, nothing in this document may write local data
   // again: `closed` turns true and close listeners run synchronously (starter helpers turn
@@ -277,14 +288,20 @@ export function createDevice(cfg: TendrilConfig, { bus, installation }: { bus: B
     holdPageCode(reason);
   };
 
-  // Siblings ack the close; nothing is deleted until CLOSE_ACK_MS after the close and after
-  // the latest ack (at most CLOSE_ACK_MAX_MS), so every tab has stopped writing first.
+  // Siblings ack the close. Nothing is deleted until every known live sibling acked and the
+  // channel stayed quiet for CLOSE_QUIET_MS (at most CLOSE_ACK_MAX_MS after the close), so every
+  // live tab has stopped writing first. A tab alone deletes CLOSE_QUIET_MS after its close.
   const ackWindow = async () => {
     if (!siblings) return;
     const started = Date.now();
-    lastAck = started;
-    while (Date.now() - lastAck < CLOSE_ACK_MS && Date.now() - started < CLOSE_ACK_MAX_MS) {
-      await new Promise(resolve => setTimeout(resolve, Math.max(10, CLOSE_ACK_MS - (Date.now() - lastAck))));
+    lastHeard = started;
+    for (;;) {
+      const now = Date.now();
+      if (now - started >= CLOSE_ACK_MAX_MS) return;
+      const waiting = [...liveSiblings].some(id => !ackedClose.has(id));
+      const quietFor = now - lastHeard;
+      if (!waiting && quietFor >= CLOSE_QUIET_MS) return;
+      await new Promise(resolve => setTimeout(resolve, waiting ? 10 : Math.max(5, CLOSE_QUIET_MS - quietFor)));
     }
   };
 
@@ -306,19 +323,32 @@ export function createDevice(cfg: TendrilConfig, { bus, installation }: { bus: B
   // person chose "Sign out and remove"). Close at once, ack, then wipe and show the removal page.
   if (siblings) siblings.onmessage = event => {
     const data = event.data as { t?: unknown; reason?: unknown; from?: unknown; to?: unknown } | null;
-    if (data?.t === "closed") { if (data.to === tabId) lastAck = Date.now(); return; }
+    const from = typeof data?.from === "string" ? data.from : null;
+    if (!from || from === tabId) return;
+    lastHeard = Date.now();
+    if (data?.t === "hello") { liveSiblings.add(from); if (!closed) post({ t: "here", from: tabId, to: from }); return; }
+    if (data?.t === "here") { if (data.to === tabId) liveSiblings.add(from); return; }
+    if (data?.t === "bye") { liveSiblings.delete(from); return; }
+    if (data?.t === "closed") { if (data.to === tabId) { liveSiblings.add(from); ackedClose.add(from); } return; }
     const reason = forgetReason(data?.reason);
     if (data?.t !== "close" || !reason) return;
     void forget({ reason });
-    post({ t: "closed", from: tabId, to: data.from });
+    post({ t: "closed", from: tabId, to: from });
   };
   // A tab that missed the channel message (or was in the back/forward cache) sees the marker.
   const honourMarker = () => { const reason = readRemovedMarker(); if (reason && !closed) void forget({ reason }); };
+  const leave = () => { if (!closed) post({ t: "bye", from: tabId }); };
   if (typeof window !== "undefined") {
     window.addEventListener?.("storage", event => { if ((event as StorageEvent).key === REMOVED_MARKER && (event as StorageEvent).newValue !== null) honourMarker(); });
-    window.addEventListener?.("pageshow", event => { if ((event as PageTransitionEvent).persisted) honourMarker(); });
+    window.addEventListener?.("pageshow", event => { if ((event as PageTransitionEvent).persisted) { honourMarker(); announce(); } });
+    window.addEventListener?.("pagehide", leave);
   }
-  if (typeof document !== "undefined") document.addEventListener?.("visibilitychange", () => { if (document.visibilityState === "visible") honourMarker(); });
+  if (typeof document !== "undefined") {
+    document.addEventListener?.("visibilitychange", () => { if (document.visibilityState === "visible") { honourMarker(); announce(); } });
+    // Page Lifecycle: a frozen tab runs no code (so it writes nothing) and checks the marker when it resumes.
+    document.addEventListener?.("freeze", leave);
+    document.addEventListener?.("resume", () => { honourMarker(); announce(); });
+  }
 
   const api: RuntimeLocalCopy = Object.freeze({
     get session() { return session; },
@@ -390,6 +420,7 @@ export function createDevice(cfg: TendrilConfig, { bus, installation }: { bus: B
   // removal page and creates nothing (no Worker, database or key) until a sign-in navigation.
   // The page's own code never runs in it (holdPageCode).
   honourMarker();
+  announce();
 
   let attached = false;
   return {

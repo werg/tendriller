@@ -243,7 +243,7 @@ function origin() {
     env.controller.api.registerWipe(async () => { log.push([label, 'wipe']); indexedDB.deleteDatabase('chronolog-device:p'); indexedDB.deleteDatabase('chronolog-views:p'); });
     return Object.assign(env, { localStorage, indexedDB });
   }
-  return { store, databases, log, tab, channels };
+  return { store, databases, log, tab, channels, windows };
 }
 const heading = env => env.documentElement.replaced?.[1]?.children[0]?.children[0]?.textContent ?? null;
 const until = async (predicate, label) => { for (let i = 0; i < 400 && !predicate(); i++) await new Promise(resolve => setTimeout(resolve, 5)); assert.ok(predicate(), label); };
@@ -270,6 +270,66 @@ test('a sibling tab entered through another base closes on the confirming tab\'s
   // The runtime keys of both bases are gone; only the removal marker remains.
   assert.deepEqual([...page.store.keys()], [confirming.context.Local.REMOVED_MARKER]);
   assert.equal(JSON.parse(page.store.get(confirming.context.Local.REMOVED_MARKER)).reason, 'removed');
+});
+
+/** Milliseconds from this tab's close to its own first registered wipe (its first delete). */
+function closeToWipe(env) {
+  const times = {};
+  env.controller.api.onClose(() => { times.closed ??= performance.now(); });
+  env.controller.api.registerWipe(async () => { times.wiped ??= performance.now(); });
+  return () => times.wiped - times.closed;
+}
+
+test('a tab alone deletes within about 100 ms of its close: no live sibling to wait for', async () => {
+  const page = origin();
+  const only = page.tab('a'), elapsed = closeToWipe(only), source = owner();
+  only.controller.attach(source);
+  source.push('admission', { phase: 'removed', selfRemoved: true });
+  await until(() => heading(only), 'wiped');
+  assert.ok(elapsed() < 100, `deleted ${elapsed()} ms after the close`);
+  assert.ok(elapsed() >= only.context.Local.CLOSE_QUIET_MS - 5, 'the quiet window still catches a message already in flight');
+  assert.deepEqual([...page.databases], []);
+});
+
+test('with a live sibling, the closing tab waits for its acknowledgement before deleting anything', async () => {
+  const page = origin();
+  const confirming = page.tab('a'), sibling = page.tab('b'), elapsed = closeToWipe(confirming);
+  await new Promise(resolve => setTimeout(resolve, 20)); // Both tabs have announced themselves.
+  // The sibling is slow to acknowledge (a busy main thread).
+  const channel = [...page.channels][1], send = channel.postMessage.bind(channel);
+  let ackedAt;
+  channel.postMessage = data => data.t === 'closed' ? setTimeout(() => { ackedAt = performance.now(); send(data); }, 300) : send(data);
+  const source = owner();
+  confirming.controller.attach(source);
+  source.push('admission', { phase: 'removed', selfRemoved: true });
+  await until(() => heading(confirming) && heading(sibling), 'both tabs wiped');
+  assert.ok(elapsed() >= 300, `the closer waited for the ack: deleted ${elapsed()} ms after the close`);
+  assert.ok(elapsed() < confirming.context.Local.CLOSE_ACK_MAX_MS, 'and deleted once it arrived, before the cap');
+  assert.ok(ackedAt !== undefined);
+  assert.deepEqual([...page.databases], []);
+});
+
+test('a sibling that left (back/forward cache, frozen, closed) is not waited for; it honours the marker when it returns', async () => {
+  const page = origin();
+  const confirming = page.tab('a'), sibling = page.tab('b'), elapsed = closeToWipe(confirming);
+  await new Promise(resolve => setTimeout(resolve, 20));
+  // The sibling enters the back/forward cache: it says goodbye and receives nothing while hidden.
+  sibling.window.dispatchEvent(Object.assign(new Event('pagehide'), { persisted: true }));
+  await new Promise(resolve => setTimeout(resolve, 10));
+  const hidden = [...page.channels][1], receive = hidden.onmessage;
+  const hiddenWindow = [...page.windows].find(entry => entry.label === 'b');
+  hidden.onmessage = null;
+  page.windows.delete(hiddenWindow);
+  const source = owner();
+  confirming.controller.attach(source);
+  source.push('admission', { phase: 'removed', selfRemoved: true });
+  await until(() => heading(confirming), 'wiped');
+  assert.ok(elapsed() < 100, `deleted ${elapsed()} ms after the close`);
+  assert.equal(sibling.controller.api.closed, false, 'a cached page runs nothing while hidden');
+  hidden.onmessage = receive;
+  page.windows.add(hiddenWindow);
+  sibling.window.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: true }));
+  await until(() => sibling.controller.api.closed && heading(sibling), 'the returning sibling closed on the marker');
 });
 
 test('a sibling that missed the channel message closes on the removal marker\'s storage event', async () => {
