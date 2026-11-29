@@ -1,0 +1,17 @@
+{
+  "slug": "2026-11-28-session-pages-and-templates",
+  "date": "2026-11-28",
+  "category": "feature",
+  "core_version": "0.3.0-rc.17",
+  "title": "Page templates and one companion page per agentic session",
+  "summary": "Pages now come from per-repo templates: `tendril page new --template NAME` creates, initializes, builds and publishes a thin instance in one call, and `tendril page sync-template` follows template changes. New session templates give each long agentic session a page with status, tasks and a burn-down, key points, a timeline, charts, approvals, and chat and voice back to the session.",
+  "body": "What to do:\n- Consider a per-repo template set: `tendril template list`, `tendril template new <name> --extends <base>` for variants you produce often. Instances (`pages/<slug>/instance.json`) build from their template; `npm run page:new` still copies a template for an app you will edit (`origin.json`).\n- Session pages: no page for a one-off question. When real implementation work starts, or on request, run `tendril session start --template <session|session-chat|session-monitor|session-review|session-brief> --title … --goal …` and give the person the URL. Keep it current with `tendril session status|todo|point|event|artifact|metric|chart`, ask with `session approval|ask`, answer page messages with `session reply --to <id>`, and finish with `session end` (archives unless pinned).\n- Claude Code: merge `tendril session hooks-config` into .claude/settings.json; keep `tendril session wait` running in the background to listen while idle.\n- Build modules of the starter templates now take `{ root, output, params }` (shared `buildTemplatePage`), so one template builds many pages; `@tendriller/tools/templates` exports the library.",
+  "docs_url": "/docs/SESSION_PAGES.md",
+  "broadcast": true,
+  "severity": "recommended",
+  "audiences": [
+    "agents",
+    "mcp"
+  ],
+  "expires_after_days": 90
+}

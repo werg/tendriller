@@ -1,0 +1,30 @@
+{
+  "format": "tendriller-template/v1",
+  "name": "session-chat",
+  "version": "1.0.0",
+  "title": "Session remote control",
+  "description": "Chat-first remote control for a session: status, quick actions, decisions and chat with voice; little else.",
+  "icon": "🎙️",
+  "extends": "session",
+  "session": true,
+  "choose": [
+    "a conversation the person mostly steers by talking",
+    "short sessions where tasks and charts would be noise"
+  ],
+  "params": {
+    "layout": {
+      "type": "list",
+      "default": [
+        "now",
+        "controls",
+        "decisions",
+        "chat",
+        "points"
+      ]
+    }
+  },
+  "page": {
+    "icon": "🎙️",
+    "themeColor": "#7048e8"
+  }
+}

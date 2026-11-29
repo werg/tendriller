@@ -4,6 +4,8 @@ Start here when given a service domain and asked to build an app. Deliver the wo
 
 **Several pages, one agent.** The kit is a workspace: one agent credential and one signing key serve every page you create, and a single page is a workspace with one page. A `404` `not_found` (`No such granted page`) from `/api/agent/pages/<id>/...` means the agent holds no grant for that page or the page is gone; restoring a credential cannot recreate it. Confirm the service origin and ask the owner to grant the page, or create a new page. Do not treat an uncertain request or ordinary access failure as a confirmed deletion.
 
+**Many pages from templates, and one page per agent session.** Pages you produce repeatedly come from `templates/<name>/` in the workspace: `tendril page new [slug] --template NAME --param key=value` creates, initializes, builds and publishes a thin instance in one call (a few seconds), and `tendril page sync-template` updates every instance when the template changes. For long agentic work (Claude Code, Codex, …), start a companion page when implementation begins (`tendril session start`), never for a one-off question. See [Session pages and templates](SESSION_PAGES.md).
+
 To test an app against a release before touching production, use the [local release host](LOCAL_HOST.md). It provides a verified host and synthetic test owner for the same create, init, publish and connect flow below.
 
 **Returning to an older or fallow workspace?** Before editing or redeploying an existing workspace, run `tendril status` (check its `catchup` and `broadcasts` fields), read every active signed notice in full with `tendril broadcasts` and pull the [platform changelog](CHANGELOG.md) via `tendril changelog --since YYYY-MM-DD` (or `/changelog.md` / `/api/changelog`) to catch any security advisories, upcoming sunsets, breaking upgrades, or new built-in capabilities landed while the repo was idle.
@@ -21,6 +23,12 @@ a running turn is injected into that active turn, then test idle wake and a
 second request after the answering turn ends. Plain `codex queue` waits for
 the current turn to finish; the receiver needs the verified steering route
 for active delivery. A running page owner or printed event establishes neither.
+
+For a Claude Code session, use the hooks from `tendril session hooks-config`
+and the background `tendril session wait` route in
+[Session pages](SESSION_PAGES.md#claude-code); it was rehearsed against a real
+headless Claude Code session (a message before the turn and one during a
+running tool were both delivered and answered).
 
 ## The route and its checkpoints
 

@@ -1,0 +1,25 @@
+{
+  "format": "tendriller-template/v1",
+  "name": "notes",
+  "version": "1.0.0",
+  "title": "Shared notes",
+  "description": "Local-first shared notes with photo evidence and dictation: a custom chronolog:sqlite ES Module reducer.",
+  "icon": "📝",
+  "choose": [
+    "a shared list of notes or observations",
+    "a small custom reducer to adapt"
+  ],
+  "params": {
+    "title": {
+      "type": "string",
+      "maxLength": 200,
+      "default": "Shared notes",
+      "description": "Page name shown in the browser and the dashboard"
+    }
+  },
+  "page": {
+    "name": "{{title}}",
+    "icon": "📝",
+    "themeColor": "#17634b"
+  }
+}

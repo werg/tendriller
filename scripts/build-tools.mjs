@@ -64,6 +64,7 @@ await bundle('tools/preview/lib/preview.mjs', 'lib/preview.mjs');
 await bundle('tools/cli/lib/pack.mjs', 'lib/pack.mjs');
 await bundle('tools/cli/lib/session.mjs', 'lib/session.mjs');
 await bundle('tools/cli/lib/workspace.mjs', 'lib/workspace.mjs');
+await bundle('tools/cli/lib/templates.mjs', 'lib/templates.mjs');
 const entries = { tendril: 'cli/bin/tendril.mjs', 'tendril-preview': 'preview/bin/tendril-preview.mjs' };
 for (const [name, source] of Object.entries(entries)) await bundle('tools/' + source, 'bin/' + name + '.mjs', [previewLibrary]);
 writeFileSync(join(out, 'README.md'), readFileSync(join(root, 'tools/README.md'), 'utf8').replaceAll('../docs/tools/', 'docs/'));
@@ -77,7 +78,7 @@ const dirty = execFileSync('git', ['status', '--porcelain', '--untracked-files=n
 writeJson(join(out, 'package.json'), { name: '@tendriller/tools', version: pkg.version, type: 'module',
   description: 'Application session, signed publication and browser preview tools for Tendriller', engines: pkg.engines,
   bin: Object.fromEntries(Object.keys(entries).map(name => [name, `bin/${name}.mjs`])),
-  exports: { './preview': './lib/preview.mjs', './session': './lib/session.mjs', './pack': './lib/pack.mjs', './workspace': './lib/workspace.mjs' },
+  exports: { './preview': './lib/preview.mjs', './session': './lib/session.mjs', './pack': './lib/pack.mjs', './workspace': './lib/workspace.mjs', './templates': './lib/templates.mjs' },
   peerDependencies: { '@chronolog/peer-session': '*', '@tendriller/core': pkg.version },
   peerDependenciesMeta: { '@chronolog/peer-session': { optional: true }, '@tendriller/core': { optional: true } },
   tendriller: { contract: runtimeManifest.contract, runtime: runtimeManifest.id, sourceCommit },

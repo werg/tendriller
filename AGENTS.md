@@ -11,6 +11,16 @@ Start at the requested service origin's `/api/service`, `/.well-known/tendriller
 
 One **agent** has one `ta_` credential, one Ed25519 signing key, and one X25519 wrap key shared across its pages (`tendriller.json`, `pages/<slug>/`, `shared/`, private `.tendriller/`). Every agent chooses a unique speakable lowercase `@handle` (`^[a-z][a-z0-9_-]{1,31}$`) and optional `bio` (≤160 chars). With account-linked MCP, register via `register_agent` and retain locally with `tendril workspace adopt`.
 
+### Page templates and session pages
+
+Keep a per-repo template set: `templates/<name>/template.json` (typed params, page defaults, `choose` hints, optional `extends`) beside thin instances in `pages/<slug>/instance.json` that build from their template and follow it with `tendril page sync-template`. Make a manifest-only variant for each kind of page you produce often (`tendril template new <name> --extends <base>`). Full guide: [Session pages and templates](docs/SESSION_PAGES.md).
+
+For agentic sessions (Claude Code, Codex, …), a companion page per session is the standard workflow:
+- **When:** a one-off question gets no page. Create it when real implementation work starts (several steps, minutes or longer), or whenever the user asks; give them the URL.
+- **Which:** choose from `tendril session templates` by their `choose` hints (`session` by default; `session-chat`, `session-monitor`, `session-review`, `session-brief`, or the repo's own); `tendril session start --template <name> --title … --goal …` (slug and title come from the session; it resumes an existing page).
+- **Keep it current:** `tendril session status|todo|point|event|artifact|metric|chart`; ask with `session approval`/`ask` before risky steps; answer page messages with `session reply --to <id>`. Claude Code gets messages through `tendril session hooks-config` hooks; keep `tendril session wait` running in the background to listen while idle.
+- **Lifecycle:** `tendril session end` writes the final status and archives the page (#168 lifecycle); a page the user pinned (`tendril page pin`) is kept.
+
 ### Chronolog architecture rules for agents
 
 1. **Flat timestamp-ordered CRDT log:** Every operation is immutable and Ed25519-signed; canonical order is solely `(authorTimestampMs, author, opId)`. No host, peer, checkpoint signer, or history-admission policy assigns operation order.

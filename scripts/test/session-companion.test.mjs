@@ -1,0 +1,125 @@
+// The session companion domain (docs/tutorial/shared/helpers/session-companion.mjs) on a real
+// Chronolog session: the pinned chronolog:sqlite reducer, the agent-side API, burn-down,
+// bounds, decisions that agents may not make, and the page-message inbox.
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import * as p from '@chronolog/peer-session';
+import { openNativeDevice } from '@chronolog/peer-session/native';
+import { agentRequestCommands, agentRequestQueries } from '../../docs/tutorial/shared/helpers/agent-requests.mjs';
+import { burndown, createCompanion, pendingMessages, sessionCommands, sessionImports, sessionQueries, sessionTopics } from '../../docs/tutorial/shared/helpers/session-companion.mjs';
+
+const definition = p.defineApplication({ id: 'session-companion-test', version: '1',
+  commands: { ...sessionCommands, ...agentRequestCommands }, queries: { ...sessionQueries, ...agentRequestQueries } });
+
+async function fixture(t, { agentMember = false } = {}) {
+  const directory = await mkdtemp(join(tmpdir(), 'session-companion-'));
+  const device = await openNativeDevice({ path: join(directory, 'device.sqlite'), create: true });
+  let session;
+  t.after(async () => { try { if (session) await session.close(); else await device.close(); } finally { await rm(directory, { recursive: true, force: true }); } });
+  const creator = { publicKey: device.identity.publicKey, wrapKey: device.wrapKey?.publicKey, reader: true, writer: true, administrator: true, publisher: true, ...(agentMember ? { subject: 'agent' } : {}) };
+  const created = await p.createLogGenesis({ creator, members: [], privateLog: true, imports: sessionImports, topics: sessionTopics });
+  session = await p.createApplicationSession({ device, definition, genesis: created.genesisBytes, casNodes: created.casNodes, epochKeys: new Map([[0, created.epoch0Key]]) });
+  const settle = async operation => (await operation.materialized({ signal: AbortSignal.timeout(10_000) }));
+  return { session, settle };
+}
+
+test('the agent-side API renders status, todos, burn-down, points, timeline, charts and artifacts from one snapshot', { timeout: 60_000 }, async t => {
+  const { session, settle } = await fixture(t);
+  const c = createCompanion(session, { flushMs: 0 });
+  await settle(await c.session({ title: 'Fix login', goal: 'Users can sign in again', host: 'claude-code' }));
+  await settle(await c.status('Reading the auth code', { phase: 'working', progress: 0.2 }));
+  await settle(await c.todos.set([{ id: 'a', title: 'Reproduce', estimate: 1 }, { id: 'b', title: 'Fix', estimate: 3 }, 'Ship']));
+  await settle(await c.todos.done('a'));
+  await settle(await c.todos.start('b'));
+  await settle(await c.notes.keyPoint('Session cookie is dropped on redirect', { kind: 'finding' }));
+  await settle(await c.log.event('Reproduced the failure', { kind: 'milestone' }));
+  await c.metrics.push('cpu', 42, { at: 1000, unit: '%' });
+  await c.metrics.push('cpu', 55, { at: 2000 });
+  await settle(await c.chart.series('tests', 'passed', [[1, 10], [2, 14]], { title: 'Tests', kind: 'bar' }));
+  await settle(await c.artifact('PR #12', { url: 'https://example.test/pr/12', kind: 'pr' }));
+  const view = await c.view();
+  assert.equal(view.session.title, 'Fix login');
+  assert.equal(view.status.text, 'Reading the auth code');
+  assert.equal(view.status.progress, 0.2);
+  assert.deepEqual(view.todos.map(todo => [todo.id, todo.state]), [['a', 'done'], ['b', 'active'], ['t3', 'pending']]);
+  assert.deepEqual(view.progress, { done: 1, total: 3, points: 1, totalPoints: 5 });
+  assert.equal(view.burndown.at(-1).remaining, 4);
+  assert.equal(view.points[0].kind, 'finding');
+  assert.equal(view.events[0].text, 'Reproduced the failure');
+  const cpu = view.charts.find(chart => chart.id === 'machine.cpu');
+  assert.deepEqual(cpu.series.cpu, [[1000, 42], [2000, 55]]);
+  assert.equal(cpu.unit, '%');
+  assert.equal(view.charts.find(chart => chart.id === 'tests').kind, 'bar');
+  assert.equal(view.artifacts[0].kind, 'pr');
+
+  // A full list that no longer names a task takes it out of the plan; the burn-down keeps the change.
+  await settle(await c.todos.set([{ id: 'a', title: 'Reproduce' }, { id: 'b', title: 'Fix', estimate: 3 }]));
+  const next = await c.view();
+  assert.deepEqual(next.todos.map(todo => todo.id), ['a', 'b']);
+  assert.equal(next.burndown.at(-1).remaining, 3);
+  assert.equal(next.burndown.at(-1).scope, 4);
+});
+
+test('the reducer rejects invalid input and unsafe links, and keeps bounded collections', { timeout: 60_000 }, async t => {
+  const { session, settle } = await fixture(t);
+  const bad = await settle(await session.submit({ operationId: 'bad-url', updates: [{ topic: 'session', input: { action: 'addArtifact', id: 'x', title: 'X', url: 'javascript:alert(1)' } }] }));
+  assert.equal(bad.outcome, 'rejected');
+  assert.equal(bad.rejectionCode, 'invalid_url');
+  const unknown = await settle(await session.submit({ operationId: 'unknown', updates: [{ topic: 'session', input: { action: 'dropTables' } }] }));
+  assert.equal(unknown.rejectionCode, 'unknown_action');
+  const phase = await settle(await session.submit({ operationId: 'phase', updates: [{ topic: 'session', input: { action: 'setStatus', text: 'x', phase: 'sleeping' } }] }));
+  assert.equal(phase.rejectionCode, 'invalid_phase');
+});
+
+test('people decide requests in one operation that also reaches the agent inbox; an agent cannot decide', { timeout: 60_000 }, async t => {
+  const person = await fixture(t);
+  const c = createCompanion(person.session, { flushMs: 0 });
+  const { id } = await c.approval('Run the database migration?', { detail: 'Adds one column' });
+  const decided = await person.settle(await person.session.command('decide', { id, decision: 'approve', note: 'go ahead', title: 'Run the database migration?' }, { operationId: 'decide-1' }));
+  assert.equal(decided.outcome, 'accepted');
+  const view = await c.view();
+  assert.equal(view.decisions[0].decision, 'approve');
+  const second = await person.settle(await person.session.command('decide', { id, decision: 'deny' }, { operationId: 'decide-2' }));
+  assert.equal(second.rejectionCode, 'already_decided');
+  const feed = (await person.session.query('agentFeed', null)).value;
+  // The deciding device is not the agent here, so the inbox is computed for another signer.
+  const inbox = pendingMessages(feed, { selfPublicKey: 'f'.repeat(64) });
+  assert.equal(inbox.length, 1);
+  assert.equal(inbox[0].kind, 'decision');
+  assert.deepEqual(inbox[0].decision, { id, decision: 'approve' });
+  assert.match(inbox[0].text, /^Approved “Run the database migration\?” — go ahead$/);
+
+  const agent = await fixture(t, { agentMember: true });
+  const ac = createCompanion(agent.session, { flushMs: 0 });
+  const asked = await ac.approval('Delete the cache?');
+  const refused = await agent.settle(await agent.session.command('decide', { id: asked.id, decision: 'approve' }, { operationId: 'self-approve' }));
+  assert.equal(refused.rejectionCode, 'agent_cannot_decide');
+});
+
+test('quick actions are chat messages with structured data; a reply clears them from the inbox', { timeout: 60_000 }, async t => {
+  const { session, settle } = await fixture(t);
+  await settle(await session.command('sessionControl', { action: 'pause' }, { operationId: 'pause-1' }));
+  await settle(await session.command('agentMessage', { channel: 'chat', to: [], text: 'Use port 8080' }, { operationId: 'chat-1' }));
+  const other = 'e'.repeat(64);
+  const feed = (await session.query('agentFeed', null)).value;
+  let inbox = pendingMessages(feed, { selfPublicKey: other });
+  assert.deepEqual(inbox.map(item => [item.kind, item.action ?? null]), [['control', 'pause'], ['chat', null]]);
+  // The device's own messages are not its inbox.
+  assert.deepEqual(pendingMessages(feed, { selfPublicKey: session.identity.publicKey }), []);
+  // A reply from the agent (simulated by marking with `inReplyTo` from the "agent" key) answers it.
+  const answered = { ...feed, messages: [...feed.messages, { author: other, operationId: 'r1', to: [], text: 'Paused', inReplyTo: { author: inbox[0].author, operationId: inbox[0].operationId } }] };
+  inbox = pendingMessages(answered, { selfPublicKey: other });
+  assert.deepEqual(inbox.map(item => item.text), ['Use port 8080']);
+});
+
+test('burn-down follows created, done and removed tasks', () => {
+  const points = burndown([
+    { createdAt: 10, doneAt: 30, removedAt: null, estimate: 2 },
+    { createdAt: 10, doneAt: null, removedAt: 40, estimate: 1 },
+    { createdAt: 20, doneAt: null, removedAt: null, estimate: 1 },
+  ]);
+  assert.deepEqual(points, [{ at: 10, remaining: 3, scope: 3 }, { at: 20, remaining: 4, scope: 4 }, { at: 30, remaining: 2, scope: 4 }, { at: 40, remaining: 1, scope: 3 }]);
+});

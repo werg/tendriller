@@ -8,8 +8,9 @@ One maintenance agent, one account credential, one shared signer and shared X255
 tendriller.json                 service + agent identity + pages/<slug> registrations
 setup.mjs                      workspace page lifecycle
 shared/                        maintained browser/native composition and helpers
-templates/notes|inventory|knowledge|call/ page source templates
-pages/<slug>/                  one page source → dist/ authored graph
+templates/<name>/              template.json + page source (notes, inventory, knowledge, call, session)
+templates/session-*/           manifest-only session variants (chat, monitor, review, brief)
+pages/<slug>/                  instance.json (thin template instance) or copied page source → dist/
 .tendriller/agent/             private shared signer, wrap keys, account credential and attach state
 .tendriller/pages/<page-id>/    private page record, signed publication/genesis intents, page data store and initialized.json
 ```
@@ -36,6 +37,10 @@ The owner signs in on the published page. The browser (`shared/helpers/browser-b
 Inventory uses the same lifecycle with `--template inventory` and showcases `chronolog:sqlite` (stock SQLite + FTS5 + `sqlite-vec` over 4 KiB Merkle-paged CAS) alongside Postgres-style write RLS (`chronolog/rls`) and dynamic user-owned tables (`CREATE TABLE` / `ALTER TABLE` / `DROP TABLE` as ordinary signed transactions!). Knowledge (`--template knowledge`) adds local-first encrypted AI memory with combined FTS5 BM25 + `sqlite-vec` k-NN + RRF hybrid search and write RLS (`shared/helpers/hybrid-memory.mjs`). Owners can also remix existing pages or import a portable `PageBlueprint` directly from `/dashboard`.
 
 Call rooms use `--template call` and include URL-addressable, hot-swappable facets (`facets.json`, `facets/stage.mjs`, `facets/notes.mjs`). Editing only `facets/*.mjs` or `facets.json` and running `npm run deploy -- <slug>` updates the live stage inside its Shadow DOM without reloading the call or dropping WebRTC media, and `?view=<id>` links open specific views over the same Chronolog data.
+
+## Templates and session pages
+
+`npm run page:new` copies a template into `pages/<slug>/` for an app you will edit. For pages you produce repeatedly, `npx tendril page new [slug] --template NAME --param key=value` makes a thin instance and creates, initializes, builds and publishes it in one call; `npx tendril page sync-template` follows template changes. For agentic sessions, `npx tendril session start --title "…"` creates the session's companion page (status, tasks, burn-down, key points, timeline, charts, machine metrics, decisions, chat and voice); see `/docs/SESSION_PAGES.md`.
 
 ## Genesis choices
 

@@ -1,27 +1,32 @@
 // One workspace lifecycle, no per-page CLI/signing process. The account agent
 // and explicit page grants are managed by the public workspace tools.
-import {cp,readdir} from 'node:fs/promises';
-import {join} from 'node:path';
+//
+// `npm run page:new` makes a source page: the template's files are copied into pages/<slug>/
+// for an app you will edit (origin.json records the template, version and params). For
+// volume production (one page per agent session, many pages from one template) use
+// `tendril page new [slug] --template NAME`: a thin instance (pages/<slug>/instance.json)
+// that builds from templates/NAME and follows it with `tendril page sync-template`.
 import {pathToFileURL} from 'node:url';
+import {join} from 'node:path';
 import {parseArgs} from 'node:util';
 import {describeReadiness,requireCreationReady} from '@tendriller/core';
+import {buildWorkspacePage,copyTemplateToPage,listTemplates,loadTemplate,pageSource,publishWorkspacePage} from '@tendriller/tools/templates';
 import {requireEmptyPageFolder,requireSlug,workspace,workspaceRoot} from './shared/local.mjs';
-export const TEMPLATES=Object.freeze(['notes','inventory','knowledge','call']);
-const templateRoot=new URL('./templates/',import.meta.url);
-const pageModule=(slug,name)=>import(pathToFileURL(join(workspaceRoot,'pages',slug,name)).href);
-const DEFAULT_NAMES=Object.freeze({notes:'Shared notes',inventory:'Shared inventory',knowledge:'Knowledge & AI memory',call:'Live call & notes'});
+const sourceModule=async(slug,name)=>import(pathToFileURL(join((await pageSource(workspaceRoot,slug)).directory,name)).href);
 export async function createPage(slug,{template='notes',name,icon,'theme-color':themeColor}={}) {
- requireSlug(slug);if(!TEMPLATES.includes(template))throw Error(`Choose --template ${TEMPLATES.join(', ')}`);
+ requireSlug(slug);
+ const names=(await listTemplates(workspaceRoot)).map(item=>item.name);
+ if(!names.includes(template))throw Error(`Choose --template ${names.join(', ')}`);
  const selected=await workspace();
  if(selected.config.pages?.[slug]){const page=await selected.page(slug);return{slug,id:page.id,page_url:page.page_url,resumed:true,next:`npm run init -- ${slug}`};}
  await requireEmptyPageFolder(slug);const origin=selected.config.service;
  requireCreationReady(await describeReadiness(origin),{service:origin});
- const source=new URL(template+'/',templateRoot);
- await requireEmptyPageFolder(slug);
- const cleanIcon=typeof icon==='string'&&icon.trim()?icon.trim():undefined;
- const cleanTheme=typeof themeColor==='string'&&themeColor.trim()?themeColor.trim():undefined;
- const page=await selected.createPage(slug,{name:name??DEFAULT_NAMES[template]??'Shared page',...(cleanIcon?{icon:cleanIcon}:{}),...(cleanTheme?{theme_color:cleanTheme}:{})}),target=join(workspaceRoot,'pages',slug);
- for(const entry of await readdir(source))await cp(new URL(entry,source),join(target,entry),{recursive:true,errorOnExist:true,force:false});
+ const manifest=(await loadTemplate(workspaceRoot,template)).manifest;
+ const cleanIcon=typeof icon==='string'&&icon.trim()?icon.trim():manifest.page.icon;
+ const cleanTheme=typeof themeColor==='string'&&themeColor.trim()?themeColor.trim():manifest.page.themeColor;
+ const title=name??manifest.params.title?.default??manifest.title;
+ const page=await selected.createPage(slug,{name:title,...(cleanIcon?{icon:cleanIcon}:{}),...(cleanTheme?{theme_color:cleanTheme}:{})});
+ await copyTemplateToPage(workspaceRoot,slug,template,{params:manifest.params.title?{title}:{}});
  return{
    slug,id:page.id,page_url:page.page_url,template,
    ...(cleanIcon?{icon:cleanIcon}:{}),
@@ -85,17 +90,17 @@ export async function run(action,args) {
  const{values,positionals}=parseArgs({args,allowPositionals:true,strict:true,options:{template:{type:'string'},name:{type:'string'},icon:{type:'string'},'theme-color':{type:'string'},events:{type:'boolean'},'admission-schedule':{type:'string'},seals:{type:'string'},'signal-policy':{type:'string'},'snapshot-trust':{type:'string'},'browser-first':{type:'boolean'},'owner-grant':{type:'string'},authority:{type:'string'},'open-read':{type:'string'},'open-write':{type:'string'},signers:{type:'string'},threshold:{type:'string'}}});
  const[slug]=positionals;if(action==='new')return createPage(slug,values);
  const selected=await workspace(),context=await selected.pageContext(requireSlug(slug));
- if(action==='demo'){await pageModule(slug,'demo.mjs');return;}
+ if(action==='demo'){await sourceModule(slug,'demo.mjs');return;}
  if(action==='init'){
   const authority=parseAuthorityOption(values);
   const genesis=parseGenesisOptions(values);
-  const result=await(await pageModule(slug,'setup.mjs')).initializePage(context,{...genesis,browserFirst:values['browser-first']===true,...(values['owner-grant']===undefined?{}:{ownerGrant:values['owner-grant']}),...(authority===undefined?{}:{authority})});
+  const result=await(await sourceModule(slug,'setup.mjs')).initializePage(context,{...genesis,browserFirst:values['browser-first']===true,...(values['owner-grant']===undefined?{}:{ownerGrant:values['owner-grant']}),...(authority===undefined?{}:{authority})});
   return{...result,next:result.creator==='agent'?`npm run deploy -- ${slug}, then give the owner the page URL. Keep npm run agent running so this agent admits the owner's browsers; it already holds this page's keys and can import data now.`:`npm run deploy -- ${slug}, then give the owner the page URL. Their first browser creates the page data; npm run agent is admitted from its signed grant once a holder is online.`};
  }
  if(action==='build'||action==='deploy'){
-  const{build}=await import('esbuild');const output=await(await pageModule(slug,'build.mjs')).buildPage(context,{bundle:build});
-  if(action==='build')return{built:output,next:`npm run deploy -- ${slug}`};
-  return(await pageModule(slug,'publish.mjs')).publishPage(context,{root:pathToFileURL(output.endsWith('/')?output:output+'/')});
+  const{built,source}=await buildWorkspacePage(selected,slug,{context});
+  if(action==='build')return{built,next:`npm run deploy -- ${slug}`};
+  return publishWorkspacePage(selected,slug,{context,source});
  }
  throw Error('Use new, init, build, deploy or demo with a page slug');
 }

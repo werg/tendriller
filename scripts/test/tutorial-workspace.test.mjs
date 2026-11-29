@@ -241,7 +241,10 @@ test('page:new requires an empty page folder and open readiness, then copies its
   await writeFile(join(directory, '.tendriller/agent/credential.json'), JSON.stringify({ ...credential, service: fresh.origin }), { mode: 0o600 });
   const page = JSON.parse((await npm(['page:new', '--', 'notes', '--name', 'Shared notes'])).stdout);
   assert.equal(page.id, PAGE); assert.equal(page.template, 'notes'); assert.match(page.next, /npm run init -- notes/);
-  assert.deepEqual((await readdir(join(directory, 'pages/notes'))).sort(), (await readdir(join(directory, 'templates/notes'))).sort());
+  // The source is copied without the manifest; origin.json records the template and its params.
+  assert.deepEqual((await readdir(join(directory, 'pages/notes'))).sort(), [...(await readdir(join(directory, 'templates/notes'))).filter(name => name !== 'template.json'), 'origin.json'].sort());
+  const origin = JSON.parse(await readFile(join(directory, 'pages/notes/origin.json'), 'utf8'));
+  assert.equal(origin.template, 'notes'); assert.equal(origin.params.title, 'Shared notes');
   assert.deepEqual(JSON.parse(await readFile(join(directory, 'tendriller.json'), 'utf8')).pages, { notes: { id: PAGE } });
   const resumed = JSON.parse((await npm(['page:new', '--', 'notes'])).stdout);
   assert.equal(resumed.resumed, true);

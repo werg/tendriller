@@ -1,0 +1,67 @@
+{
+  "format": "tendriller-template/v1",
+  "name": "session",
+  "version": "1.0.0",
+  "title": "Session companion",
+  "description": "A page for one agentic session: what is happening now, key points, tasks with a burn-down, a timeline, charts, machine metrics, artifacts, approvals, and chat and voice that reach the running session.",
+  "icon": "🛰️",
+  "session": true,
+  "choose": [
+    "implementation work that will take more than a few minutes",
+    "the person wants to follow or steer the session from another device",
+    "default when no more specific session template fits"
+  ],
+  "params": {
+    "title": {
+      "type": "string",
+      "maxLength": 200,
+      "description": "Page name; defaults to the repository name and date"
+    },
+    "goal": {
+      "type": "string",
+      "maxLength": 500,
+      "default": "",
+      "description": "One sentence on what the session should achieve"
+    },
+    "layout": {
+      "type": "list",
+      "enum": [
+        "now",
+        "controls",
+        "decisions",
+        "todos",
+        "burndown",
+        "points",
+        "timeline",
+        "metrics",
+        "charts",
+        "artifacts",
+        "chat"
+      ],
+      "default": [
+        "now",
+        "controls",
+        "decisions",
+        "todos",
+        "burndown",
+        "points",
+        "timeline",
+        "metrics",
+        "charts",
+        "artifacts",
+        "chat"
+      ],
+      "description": "Components in display order"
+    },
+    "chat": {
+      "type": "boolean",
+      "default": true,
+      "description": "Show chat and voice"
+    }
+  },
+  "page": {
+    "name": "{{title}}",
+    "icon": "🛰️",
+    "themeColor": "#3d5afe"
+  }
+}

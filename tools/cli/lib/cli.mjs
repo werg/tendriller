@@ -10,6 +10,9 @@ import { exportSourceHandoff } from './handoff.mjs';
 import { exportWorkspaceCheckpoint, restoreWorkspaceCheckpoint } from './checkpoint.mjs';
 import { acknowledgeWorkspaceBroadcast, adoptWorkspace, describeWorkspace, findWorkspace, initWorkspace, joinWorkspace, openWorkspace, reenrollWorkspace, syncWorkspaceBroadcasts, updateWorkspaceProfile, upgradeWorkspace, verifyWorkspaceComposition, workspaceKey } from './workspace.mjs';
 import { attachPage, runAgent } from './agent.mjs';
+import { changePageLifecycle, listPages } from './page-lifecycle.mjs';
+import { sessionCommand } from './companion.mjs';
+import { createPageFromTemplate, describeTemplate, ejectInstance, listTemplates, rawParams, scaffoldTemplate, syncTemplateInstances, buildWorkspacePage, publishWorkspacePage } from './templates.mjs';
 import { connectProvider, listConnections, listProviders, pullAgentConnections, revokeConnection } from './connections.mjs';
 
 export const usage = `Usage: tendril <command> [options]
@@ -36,9 +39,25 @@ Workspace (one agent credential and signing key for many pages):
                                         (node <tools>/bin/tendril.mjs workspace upgrade --workspace DIR --kit KIT)
   workspace reenroll [--service URL] (--owner EMAIL | --code CODE | --credential FILE) [--handle H] [--bio B]  Re-enroll an existing workspace agent preserving signing/wrap keys and local data
   page new <slug> [--name TITLE] [--icon EMOJI|URL] [--theme-color COLOR] [--subdomain NAME]  Create a page (granted to this agent) and its pages/<slug>/ folder
+  page new [<slug>] --template NAME [--param KEY=VALUE]... [--params JSON] [--agent-session ID] [--no-publish]
+       [--authority …|--admission-schedule …|--seals …|--signal-policy …|--snapshot-trust …|--owner-grant …]
+                                        Create, initialize, build and publish a page from templates/NAME in one call;
+                                        pages/<slug>/instance.json records the template, version and params.
+                                        --agent-session ID names the page after that agent session (slug and title)
+  page sync-template [<slug>] [--template NAME] [--force] [--dry-run]  Rebuild and republish instances whose
+                                        template changed, upgrading changed $reducers through tendril agent run
+  page build|publish <slug>             Build pages/<slug>/dist/ (instance or source page); publish builds and signs it
+  page eject <slug>                     Copy an instance's template source into pages/<slug>/ so it can diverge
+  template list | show <name>           Templates in templates/ (with when to choose each) and their instances
+  template new <name> (--extends BASE | --from BASE) [--title T] [--description D]  Scaffold a variant or a copy
   page subdomain <slug> <name|--clear> [--reassign] [--swap]  Set, rename, move/swap, or clear a page's named subdomain (paid plans)
   page grant <slug> <page-id>           Register a page the owner granted to this agent
   page list                             Granted and registered pages
+  page archive|restore|pin|unpin <slug> Archive frees an active slot (host and devices keep data); restore makes it
+                                        active again and, if the host copy was deleted, the running agent program
+                                        re-seeds it from this workspace; pinned pages are never archived automatically
+  pages [--archived] [--search TEXT] [--state all|active|archived|host_data_deleted|pinned] [--sort last_active|created|size] [--limit N] [--cursor C]
+                                        Every account page this agent can see, with active-page and storage usage
   page devices <slug>                   Admitted devices/agents, pending sign-ins, invites and admission mode
   page approve <slug> <public-key> [--writer] [--admin]   Admit a pending device (strict mode, guests)
   page remove-device <slug> <public-key>  Remove a device or agent and rotate the page key
@@ -51,7 +70,16 @@ Workspace (one agent credential and signing key for many pages):
   page signals <slug> [writers|readers|open]  Who may publish presence/live signals (default writers); no value prints it
   page snapshot-trust <slug> [verify|administrators|none]  Whose snapshots a new device adopts without replay (default verify); no value prints it
   page group <slug> [--add GROUP --role reader|writer|admin] [--remove RULE_ID]  Manage org/team admission rules
-  status                                Workspace, agent, grants and the agent program
+  status                                Workspace, agent, grants, active pages/limit, storage and the agent program
+  session start [--template session] [--title T] [--goal G] [--param K=V]  Companion page for this agent session
+                                        (CLAUDE_CODE_SESSION_ID, TENDRIL_SESSION or --agent-session ID); resumes if it exists
+  session status TEXT [--phase working|waiting|blocked|paused|done] [--detail D] [--progress 0..1]
+  session todo add TITLE [--estimate N] | start|done|block|skip|remove ID | set JSON | list
+  session point TEXT [--kind decision|finding|risk|question|note] | event TEXT [--kind milestone|test|commit|warning|error] [--url U]
+  session metric NAME VALUE [--unit U] [--group machine] | chart CHART SERIES '[[x,y],…]' [--title T] [--kind line|area|bar]
+  session artifact TITLE [--url U] [--kind pr|commit|file|doc|preview] | ask QUESTION [--options a,b] | approval TITLE
+  session inbox | reply [--to ID] TEXT | say TEXT | wait [--timeout S] | show | end [--keep] [--summary S] | list | templates
+  session hooks-config [--eager] | hook session-start|prompt|post-tool|stop|session-end   Claude Code integration
   agent run                             The only long-running program: hub, one session per page, attach socket
   agent profile [--handle H] [--bio B]  Update this agent's @handle or short bio
   connection providers [--server URL]   List built-in and custom outbound OAuth 2.1 providers
@@ -123,7 +151,9 @@ const flagsByCommand = {
   guide: ['server'], probe: ['server', 'check-network', 'project'],
   handoff: ['project'], checkpoint: ['secret-env'],
   readiness: ['server'], service: ['server'], broadcasts: ['server', 'audience', 'all', 'ack'], changelog: ['server', 'since', 'since-core', 'category', 'limit'],
-  workspace: ['service', 'owner', 'handle', 'bio', 'code', 'kit', 'previous-kit', 'credential', 'check', 'plan', 'force', 'keep-local'], page: ['name', 'icon', 'theme-color', 'subdomain', 'clear', 'reassign', 'swap', 'writer', 'admin', 'email', 'open', 'public', 'max', 'expires', 'role', 'add', 'remove', 'label'], agent: ['handle', 'bio'], connection: ['server', 'tier', 'custody', 'scopes', 'actions', 'page', 'label'], 'mcp-stdio': [],
+  workspace: ['service', 'owner', 'handle', 'bio', 'code', 'kit', 'previous-kit', 'credential', 'check', 'plan', 'force', 'keep-local'], page: ['template', 'param', 'params', 'agent-session', 'no-publish', 'force', 'dry-run', 'authority', 'open-read', 'open-write', 'signers', 'threshold', 'admission-schedule', 'seals', 'signal-policy', 'snapshot-trust', 'owner-grant', 'browser-first', 'name', 'icon', 'theme-color', 'subdomain', 'clear', 'reassign', 'swap', 'writer', 'admin', 'email', 'open', 'public', 'max', 'expires', 'role', 'add', 'remove', 'label'], agent: ['handle', 'bio'], connection: ['server', 'tier', 'custody', 'scopes', 'actions', 'page', 'label'], 'mcp-stdio': [], pages: ['archived', 'search', 'state', 'sort', 'limit', 'cursor'],
+  template: ['from', 'extends', 'title', 'description'],
+  session: ['page', 'agent-session', 'template', 'title', 'goal', 'param', 'params', 'host', 'status', 'phase', 'detail', 'progress', 'kind', 'id', 'url', 'note', 'unit', 'group', 'estimate', 'options', 'to', 'timeout', 'keep', 'summary', 'eager', 'cli', 'every'],
   info: ['show-url'], meta: [], release: [], link: [], notify: ['title', 'body', 'path', 'tag', 'badge'],
   activity: ['after'], remove: ['yes'],
 };
@@ -133,7 +163,7 @@ const arity = { self: [0, 0], endpoints: [0, 0], doctor: [0, 0], describe: [0, 0
   blueprint: [1, 2], content: [2, 3], definition: [0, 0], publication: [0, 0], 'publication-history': [0, 0],
   'publication-operation': [1, 1], 'publication-recover': [1, 2], 'publication-rollback': [1, 1],
   publish: [1, 1], guide: [0, 0], probe: [0, 0], handoff: [2, 2], checkpoint: [2, 2],
-  readiness: [0, 0], service: [0, 0], broadcasts: [0, 0], changelog: [0, 0], workspace: [1, 1], page: [1, 3], agent: [1, 1], connection: [1, 2], 'mcp-stdio': [0, 0],
+  readiness: [0, 0], service: [0, 0], broadcasts: [0, 0], changelog: [0, 0], workspace: [1, 1], page: [1, 3], pages: [0, 0], template: [1, 2], session: [1, 64], agent: [1, 1], connection: [1, 2], 'mcp-stdio': [0, 0],
   info: [0, 0], meta: [1, 1], release: [0, 0], link: [1, 2], notify: [0, 0], activity: [0, 0], remove: [0, 0] };
 const workspaceFree = new Set(['guide', 'probe', 'handoff', 'readiness', 'service', 'broadcasts', 'changelog', 'registry']);
 const invalid = message => Object.assign(Error(message), { exit: 64 });
@@ -270,9 +300,24 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
   }
   const workspace = await openWorkspace({ root: workspaceDir ?? findWorkspace() });
   if (command === 'status') return describeWorkspace(workspace, { signal });
+  if (command === 'pages') return listPages(workspace, flags, { signal });
+  if (command === 'template') {
+    const [action, name] = args;
+    if (action === 'list' && args.length === 1) return { templates: await listTemplates(workspace.root) };
+    if (action === 'show' && name) return describeTemplate(workspace.root, name);
+    if (action === 'new' && name) return scaffoldTemplate(workspace.root, name, { from: flags.from, extendsName: flags.extends, title: flags.title, description: flags.description });
+    throw invalid('Use template list | show <name> | new <name> (--extends BASE | --from BASE)');
+  }
+  if (command === 'session') return sessionCommand(workspace, args, flags, { signal });
   if (command === 'page') {
     const [action, slug, id] = args;
     if (action === 'list' && args.length === 1) return describeWorkspace(workspace, { signal });
+    if (action === 'new' && flags.template !== undefined) return pageFromTemplate(workspace, slug, flags, signal);
+    if (action === 'sync-template' && args.length <= 2) return syncTemplateInstances(workspace, { slug, template: flags.template, force: Boolean(flags.force), dryRun: Boolean(flags['dry-run']),
+      attach: (ref, options) => attachPage(workspace, ref, options), signal });
+    if (action === 'build' && args.length === 2) { const { built } = await buildWorkspacePage(workspace, slug, { signal }); return { slug, built, next: `tendril page publish ${slug}` }; }
+    if (action === 'publish' && args.length === 2) { const built = await buildWorkspacePage(workspace, slug, { signal }); return { slug, ...await publishWorkspacePage(workspace, slug, { context: built.context, source: built.source, signal }) }; }
+    if (action === 'eject' && args.length === 2) return ejectInstance(workspace.root, slug);
     if (action === 'new' && args.length === 2) {
       const icon = typeof flags.icon === 'string' && flags.icon.trim() ? flags.icon.trim() : undefined;
       const theme_color = typeof flags['theme-color'] === 'string' && flags['theme-color'].trim() ? flags['theme-color'].trim() : undefined;
@@ -318,7 +363,8 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
       return { slug, id: page.id, name: page.name, source: page.source };
     }
     if (['devices', 'approve', 'remove-device', 'mode', 'owner-grant', 'agent-grant', 'invite', 'revoke-invite', 'group', 'signals', 'snapshot-trust'].includes(action)) return pageAdmission(workspace, action, slug, id, flags, signal);
-    throw invalid('Use page new|subdomain|grant|list|devices|approve|remove-device|mode|owner-grant|agent-grant|invite|revoke-invite|group|signals|snapshot-trust; see --help');
+    if (['archive', 'restore', 'pin', 'unpin'].includes(action) && args.length === 2) return changePageLifecycle(workspace, action, slug, { signal });
+    throw invalid('Use page new|subdomain|grant|list|archive|restore|pin|unpin|devices|approve|remove-device|mode|owner-grant|agent-grant|invite|revoke-invite|group|signals|snapshot-trust; see --help');
   }
   if (command === 'agent') {
     if (args[0] === 'profile') {
@@ -363,6 +409,8 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
     };
     const pages = {
       self: () => workspace.config.agent,
+      search: (filters = {}, requestSignal) => listPages(workspace, filters, { signal: requestSignal ?? signal }),
+      lifecycle: (action, ref, requestSignal) => changePageLifecycle(workspace, action, ref, { signal: requestSignal ?? signal }),
       broadcasts: async ({ acknowledgeId, signal: requestSignal } = {}) => {
         if (acknowledgeId) return acknowledgeWorkspaceBroadcast(workspace, acknowledgeId);
         return syncWorkspaceBroadcasts(workspace, { signal: requestSignal ?? signal });
@@ -435,6 +483,32 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
   if (action === 'remove' && args.length === 2) { await host.request(`/links/${checkedName(input)}`, { method: 'DELETE', ...options }); return { removed: input }; }
   if (action === 'rotate' && args.length === 2) return host.request(`/links/${checkedName(input)}/rotate`, { method: 'POST', body: {}, ...options });
   throw invalid('Unknown link action; see --help');
+}
+
+/** Genesis options for `page new --template`, named like `npm run init`'s. */
+function genesisFlags(flags) {
+  const json = name => { try { return JSON.parse(flags[name]); } catch { throw invalid(`--${name} takes JSON`); } };
+  const out = {};
+  if (flags.authority === 'open') out.authority = { mode: 'open', openRead: flags['open-read'] !== 'false', openWrite: flags['open-write'] !== 'false' };
+  else if (flags.authority === 'multisig') out.authority = { mode: 'multisig', signers: String(flags.signers ?? '').split(',').filter(Boolean), ...(flags.threshold ? { threshold: Number(flags.threshold) } : {}) };
+  else if (flags.authority !== undefined && flags.authority !== 'attested') throw invalid('Choose --authority attested, multisig or open');
+  if (flags['admission-schedule'] !== undefined) { const value = json('admission-schedule'); out.admissionSchedule = Array.isArray(value) ? value : [{ effectiveAfterMs: 0, policy: value }]; }
+  if (flags.seals !== undefined) out.seals = json('seals');
+  if (flags['signal-policy'] !== undefined) out.signalPolicy = flags['signal-policy'];
+  if (flags['snapshot-trust'] !== undefined) out.snapshotTrust = flags['snapshot-trust'];
+  if (flags['owner-grant'] !== undefined) out.ownerGrant = flags['owner-grant'];
+  if (flags['browser-first']) out.browserFirst = true;
+  return out;
+}
+
+async function pageFromTemplate(workspace, slug, flags, signal) {
+  const { sessionIdFrom, detectHost } = await import('./companion.mjs');
+  const sessionId = flags['agent-session'] !== undefined ? sessionIdFrom(flags) : null;
+  return createPageFromTemplate(workspace, { template: flags.template, slug, params: rawParams(flags), signal,
+    ...(sessionId ? { session: { id: sessionId, host: detectHost(), cwd: process.cwd() } } : {}),
+    ...(flags.name ? { name: flags.name } : {}), ...(flags.icon ? { icon: flags.icon } : {}), ...(flags['theme-color'] ? { themeColor: flags['theme-color'] } : {}),
+    ...(flags.subdomain ? { subdomain: String(flags.subdomain).trim().toLowerCase() } : {}),
+    genesis: genesisFlags(flags), publish: !flags['no-publish'] });
 }
 
 const KEY_RE = /^[0-9a-f]{64}$/u;
@@ -530,7 +604,8 @@ export async function main(argv, { attach } = {}) {
   if (watchOptions?.topics !== undefined && (!Array.isArray(watchOptions.topics) || watchOptions.topics.length > 128 ||
       watchOptions.topics.some(topic => typeof topic !== 'string' || topic.length > 128))) throw invalid('Use --topics with an array of at most 128 bounded topic names');
   if (watchOptions?.limit !== undefined && (watchOptions.limit < 1 || watchOptions.limit > 1024)) throw invalid('--limit must be between 1 and 1024');
-  const unbounded = ['watch', 'logs', 'mcp-stdio', 'agent'].includes(cmd);
+  // `session wait` bounds itself with --timeout (default 1800 s).
+  const unbounded = ['watch', 'logs', 'mcp-stdio', 'agent'].includes(cmd) || cmd === 'session' && args[0] === 'wait';
   const seconds = intFlag(flags.timeout, 'timeout', unbounded ? 0 : 30);
   if (seconds < 0 || seconds > 3600) throw invalid('--timeout must be between 0 and 3600 seconds');
   const workspaceDir = flags.workspace ?? (process.env.TENDRIL_WORKSPACE || undefined);

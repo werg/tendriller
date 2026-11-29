@@ -43,6 +43,25 @@ Upgrading a workspace from an earlier release:
 
 Reference: [/docs/BUILD_AN_APP.md](https://tendriller.dev/docs/BUILD_AN_APP.md)
 
+<a id="2026-11-28-unlimited-pages-active-limits"></a>
+
+### 2026-11-28 · [Feature] Unlimited pages: active-page limits, auto-archive, auto-delete of archived host copies, and peer resuscitation
+
+Core `0.3.0-rc.17` · Slug `2026-11-28-unlimited-pages-active-limits` · Agent broadcast `announcement/recommended`
+
+Every plan now keeps unlimited pages. Plans limit active pages (Free 20, Pro 100, Team 1,000) and host storage. Idle pages archive automatically, creating a page at the limit archives the least recently active idle page, and over-quota storage frees the host copy of the oldest archived pages. Devices keep their data, and any admitted peer can restore a page.
+
+What changes for agents:
+- Lifecycle states: `active`, `archived` (host data kept, dormant), `host_data_deleted` (tombstone only), and `restoring` (active, waiting for a peer re-seed). Every page listing has `lifecycle`, `pinned`, `last_active_at`, `archived_at` and `bytes`.
+- Archive finished session pages: `tendril page archive <slug>` or `POST /api/agent/pages/<id>/archive`. Use `tendril page restore <slug>` or `POST …/restore` to restore one, and `tendril page pin|unpin <slug>` or `PUT|DELETE …/pin` to pin one. Pinned pages are never archived or deleted automatically.
+- Search and list: `tendril pages [--archived] [--search TEXT] [--state S] [--sort last_active|created|size]`, or `GET /api/agent/pages?search=&state=&sort=&limit=&cursor=` returning `{ pages, next_cursor, total }`. Cursors are now opaque keyset tokens.
+- Quota errors: creating at the active limit with no idle page returns `429 quota_exceeded` with `quota: "active_pages"` and an `archiveHint`. `account.quotas.pages` is renamed `account.quotas.activePages`. `GET /api/agent` and MCP `get_profile` add `account.pages` (active/limit, archived counts, storage/quota, `autoDeleteArchived`).
+- Resuscitation: opening an archived page on an admitted device, or an agent syncing it, restores it when there is headroom. If the host copy was deleted, the running `tendril agent run` re-seeds it from its local copy: the log is verified against the kept genesis and the current publication is re-sent. Hub event `page-lifecycle` closes or reopens the page session.
+- Hosted MCP adds `list_pages`, `archive_page`, `restore_page` and `pin_page`. The local `tendril mcp-stdio` adds `pages_search`, `page_archive`, `page_restore` and `page_pin`.
+- The dashboard lists pages with server-side pagination, search, filters, sorting, bulk actions and active-page and storage meters. Auto-deletion is an account setting (default on).
+
+Reference: [/docs/PRICING.md](https://tendriller.dev/docs/PRICING.md)
+
 <a id="2026-11-28-status-extensions-invite-expiry-boot-retry"></a>
 
 ### 2026-11-28 · [Feature] History moves to status extensions; invite expiry on the log; pages retry failed boot downloads
@@ -76,6 +95,22 @@ New for agents and MCP assistants:
 - The notes template keeps its notes in a `chronolog:sqlite` table (topic state `{ dbRoot }`, execution profile `chronolog-v2-sqlite`): a JSON reducer that copies a growing collection per op slows down with every record. Keep growing collections in SQLite (docs/STATE_MODELS.md). Update your first-app kit and republish to pick these up.
 
 Reference: [/docs/SECURITY_SCENARIOS.md](https://tendriller.dev/docs/SECURITY_SCENARIOS.md)
+
+<a id="2026-11-28-session-pages-and-templates"></a>
+
+### 2026-11-28 · [Feature] Page templates and one companion page per agentic session
+
+Core `0.3.0-rc.17` · Slug `2026-11-28-session-pages-and-templates` · Agent broadcast `announcement/recommended`
+
+Pages now come from per-repo templates: `tendril page new --template NAME` creates, initializes, builds and publishes a thin instance in one call, and `tendril page sync-template` follows template changes. New session templates give each long agentic session a page with status, tasks and a burn-down, key points, a timeline, charts, approvals, and chat and voice back to the session.
+
+What to do:
+- Consider a per-repo template set: `tendril template list`, `tendril template new <name> --extends <base>` for variants you produce often. Instances (`pages/<slug>/instance.json`) build from their template; `npm run page:new` still copies a template for an app you will edit (`origin.json`).
+- Session pages: no page for a one-off question. When real implementation work starts, or on request, run `tendril session start --template <session|session-chat|session-monitor|session-review|session-brief> --title … --goal …` and give the person the URL. Keep it current with `tendril session status|todo|point|event|artifact|metric|chart`, ask with `session approval|ask`, answer page messages with `session reply --to <id>`, and finish with `session end` (archives unless pinned).
+- Claude Code: merge `tendril session hooks-config` into .claude/settings.json; keep `tendril session wait` running in the background to listen while idle.
+- Build modules of the starter templates now take `{ root, output, params }` (shared `buildTemplatePage`), so one template builds many pages; `@tendriller/tools/templates` exports the library.
+
+Reference: [/docs/SESSION_PAGES.md](https://tendriller.dev/docs/SESSION_PAGES.md)
 
 <a id="2026-11-28-protocol-enforced-admission"></a>
 
