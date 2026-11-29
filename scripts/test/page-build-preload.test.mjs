@@ -48,6 +48,15 @@ test('index.html preloads configuration.json, page.mjs and its first-level impor
     assert.equal(boot.worker, 'worker.mjs');
     assert.equal(boot.wasm.length, 1);
     assert.match(boot.wasm[0], /^assets\/engine-.+\.wasm$/);
+    // The Worker's first module wave, preloaded by the host so it downloads beside the document's:
+    // worker.mjs first, then its static chunk (helper.mjs, shared with the lazy chunk), never its lazy code.
+    assert.equal(boot.workerModules[0], 'worker.mjs');
+    assert.equal(boot.workerModules.length, 2, `worker.mjs and its static chunk: ${boot.workerModules.join(', ')}`);
+    assert.match(boot.workerModules[1], /^chunks\/.+\.mjs$/);
+    assert.match(await readFile(join(out, boot.workerModules[1]), 'utf8'), /=>/);
+    const lazy = /import\(\s*["']\.\/([^"']+)["']\s*\)/.exec(await readFile(join(out, 'worker.mjs'), 'utf8'))?.[1];
+    assert.ok(lazy, 'worker.mjs keeps its lazy import');
+    assert.ok(!boot.workerModules.includes(lazy), `the lazy chunk ${lazy} is not preloaded`);
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 

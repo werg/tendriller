@@ -1,0 +1,85 @@
+{
+  "format": "tendriller-perf-budgets/v1",
+  "newCounterAllowance": 200,
+  "scenarios": {
+    "cold": {
+      "times": {
+        "tendrilReady": 6063,
+        "dataRendered": 7597
+      },
+      "counters": {
+        "cbor.decode": 140,
+        "cbor.encode": 1604,
+        "ed25519.verify": 80,
+        "ed25519.verify.platform": 80,
+        "kernel.materialize": 68,
+        "kernel.publicEvaluation.shared": 65,
+        "reducer.unmetered.1be0af9a:attestedAdmission.calls": 92,
+        "reducer.unmetered.7de654bc:signedReleases.calls": 53,
+        "session.open.cold": 53,
+        "session.rematerialize": 56,
+        "sha256Sync": 1460,
+        "vm.admit": 56,
+        "vm.authorize": 65,
+        "vm.native.call": 134,
+        "vm.query": 56,
+        "vm.reduce": 77,
+        "vm.verify": 53,
+        "ed25519.memo": 62,
+        "reducer.unmetered.3b920363:keyGroups.calls": 62
+      }
+    },
+    "warm": {
+      "times": {
+        "tendrilReady": 4307,
+        "dataRendered": 644
+      },
+      "counters": {
+        "cbor.decode": 173,
+        "cbor.encode": 2390,
+        "ed25519.verify": 68,
+        "ed25519.verify.js": 68,
+        "kernel.materialize": 59,
+        "reducer.unmetered.1be0af9a:attestedAdmission.calls": 98,
+        "reducer.unmetered.3b920363:keyGroups.calls": 68,
+        "reducer.unmetered.7de654bc:signedReleases.calls": 53,
+        "session.open.warm": 53,
+        "session.rematerialize": 53,
+        "sha256Sync": 2297,
+        "vm.admit": 53,
+        "vm.authorize": 74,
+        "vm.native.call": 158,
+        "vm.query": 53,
+        "vm.reduce": 95,
+        "vm.verify": 53
+      }
+    },
+    "fresh-large": {
+      "times": {
+        "tendrilReady": 5409,
+        "dataRendered": 6991
+      },
+      "counters": {
+        "cbor.decode": 146,
+        "cbor.encode": 1616,
+        "ed25519.verify": 83,
+        "ed25519.verify.platform": 83,
+        "kernel.materialize": 68,
+        "kernel.publicEvaluation.shared": 65,
+        "reducer.unmetered.1be0af9a:attestedAdmission.calls": 92,
+        "reducer.unmetered.7de654bc:signedReleases.calls": 53,
+        "session.open.cold": 53,
+        "session.rematerialize": 56,
+        "sha256Sync": 1478,
+        "vm.admit": 56,
+        "vm.authorize": 65,
+        "vm.native.call": 134,
+        "vm.query": 56,
+        "vm.reduce": 77,
+        "vm.verify": 53,
+        "ed25519.memo": 62,
+        "reducer.unmetered.3b920363:keyGroups.calls": 62
+      }
+    }
+  }
+}
