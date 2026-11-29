@@ -47,7 +47,7 @@ test('watch uses the agent hub or the page proxy cookie path; construction of th
   } finally {globalThis.WebSocket = original;}
 });
 
-test('only the first server ready frame establishes readiness; healthy idle has no traffic or timers', async t => {
+test('only server ready establishes readiness; idle liveness uses edge ping/pong without notifications', async t => {
   t.mock.timers.enable({apis:['setTimeout']});
   const f = fixture(), reader = f.watch.notifications[Symbol.asyncIterator](); let ready = false;
   f.watch.ready.then(()=>{ready=true;});
@@ -56,9 +56,39 @@ test('only the first server ready frame establishes readiness; healthy idle has 
   assert.deepEqual(await reader.next(),{value:{type:'ready'},done:false}); await f.watch.ready;
   for(let i=0;i<100;i++) f.sockets[0].receive({type:'changed'});
   assert.deepEqual(await reader.next(),{value:{type:'changed'},done:false});
-  const pending = reader.next(); t.mock.timers.tick(172800000); await flush();
-  assert.equal(f.sockets.length,1); assert.deepEqual(f.sockets[0].sent,[]); assert.equal(f.sockets[0].closes.length,0);
+  let delivered = false;
+  const pending = reader.next().then(value=>{delivered=true;return value;});
+  t.mock.timers.tick(24_999); await flush();
+  assert.deepEqual(f.sockets[0].sent,[]);
+  t.mock.timers.tick(1); await flush();
+  assert.deepEqual(f.sockets[0].sent,['{"t":"ping"}']);
+  f.sockets[0].receive({t:'pong'}); await flush();
+  assert.equal(delivered,false,'a liveness reply cannot trigger a history read');
+  t.mock.timers.tick(25_000); await flush();
+  assert.deepEqual(f.sockets[0].sent,['{"t":"ping"}','{"t":"ping"}']);
+  f.sockets[0].receive({t:'pong'}); await flush();
+  assert.equal(f.sockets.length,1); assert.equal(f.sockets[0].closes.length,0);
   f.watch.close(); assert.deepEqual(await pending,{value:undefined,done:true}); await f.watch.closed;
+  t.mock.timers.tick(172800000); await flush();
+  assert.equal(f.sockets.length,1); assert.equal(f.sockets[0].sent.length,2,'closing clears liveness timers');
+});
+
+test('a missing edge pong reconnects and waits for the next server readiness frame', async t => {
+  t.mock.timers.enable({apis:['setTimeout']});
+  const f = fixture({retryMs:10,maxRetryMs:10}), reader = f.watch.notifications[Symbol.asyncIterator]();
+  f.sockets[0].receive({type:'ready'}); await reader.next();
+  t.mock.timers.tick(25_000); await flush();
+  assert.deepEqual(f.sockets[0].sent,['{"t":"ping"}']);
+  t.mock.timers.tick(4_999); assert.equal(f.sockets[0].closes.length,0);
+  t.mock.timers.tick(1); assert.equal(f.sockets[0].closes.length,1);
+  t.mock.timers.tick(10); assert.equal(f.sockets.length,2);
+  let delivered = false;
+  const next = reader.next().then(value=>{delivered=true;return value;});
+  f.sockets[1].receive({t:'pong'}); await flush();
+  assert.equal(delivered,false,'pong does not establish readiness');
+  f.sockets[1].receive({type:'ready'});
+  assert.deepEqual(await next,{value:{type:'ready'},done:false});
+  f.watch.close();
 });
 
 test('reconnect emits ready once on its new connection and ignores stale changes and socket callbacks', async t => {
