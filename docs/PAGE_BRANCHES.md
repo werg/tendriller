@@ -49,11 +49,7 @@ retry. The panel restores its pending public request after a source-page reload.
 If the target device's private storage was removed before completion, start a
 new explicit fork; the old recipient-encrypted package cannot be reassigned.
 
-The browser allocation endpoint requires the source page's signed-in owner and
-a same-origin request. A guest can read any data their device is authorized to
-read, but this owner allocation route does not grant them a new owner's page.
-Custom applications may provide their own authenticated allocation flow using
-the public composition APIs below.
+The browser allocation endpoint allows the source page's signed-in owner on private pages, and **any signed-in visitor** on a public `open_readers` page (allocating the fork under the visitor's own account, optionally with `ephemeral: true` for a real 24h tryout fork promotable in place via `POST _tendril/page/keep`). Unsigned-in visitors can also enter through `GET /fork?from=<pageId>&ephemeral=1` (1-hop sign-in return). Every new Tendril carries its own self-hosted `source` topic (`chronolog/source`), copied automatically on fork so the destination's agent can check out (`git clone tendril://...`) with `upstream` pointed at the parent; see [Self-hosted source & Git DX](SELF_HOSTED_SOURCE.md).
 
 ## Fork from an agent workspace
 

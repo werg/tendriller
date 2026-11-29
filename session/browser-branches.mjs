@@ -92,17 +92,22 @@ export function browserBranchExtensions({ session, opened }) {
         typeof request.name !== 'string' || request.name.length > 100 || !Array.isArray(request.accounts) || request.accounts.some(account => typeof account !== 'string')) throw failure('PAGE_FORK_HANDOFF_INVALID');
     const exact = { requestId: request.requestId, applicationId: request.applicationId, publicKey: request.publicKey,
       wrapKey: request.wrapKey, pqWrapKey: request.pqWrapKey ?? null, hostKey: request.hostKey,
-      accounts: request.accounts, mode: request.mode, name: request.name };
+      accounts: request.accounts, mode: request.mode, name: request.name,
+      ...(request.starterMode ? { starterMode: request.starterMode } : {}),
+      ...(request.ephemeral ? { ephemeral: true } : {}) };
     exact.keepParentWriters = request.keepParentWriters === true;
     const key = sentKey(request.requestId), stored = await session.device.store.get(key);
     let record = stored ? decodeRecord(stored) : null;
     if (record && !same(record.request, exact)) throw failure('PAGE_FORK_INTENT_MISMATCH', 'This fork request already names another target device or policy. Reopen the original target page and retry.');
     if (!record) {
       const host = await opened.peers.application();
-      if (host.hostAttestationKey !== request.hostKey || !same([...(host.admissionAccounts ?? [])].sort(), [...request.accounts].sort())) throw failure('PAGE_FORK_HOST_MISMATCH');
+      const crossAccountPublicAllowed = session.genesis?.privateLog === false;
+      if (host.hostAttestationKey !== request.hostKey || (!crossAccountPublicAllowed && !same([...(host.admissionAccounts ?? [])].sort(), [...request.accounts].sort()))) throw failure('PAGE_FORK_HOST_MISMATCH');
+      const cleanTopics = request.starterMode === 'clean' ? ['source'] : undefined;
       const prepared = await createPageFork(session, { creatorPublicKey: request.publicKey,
         wrapKey: request.wrapKey, ...(request.pqWrapKey ? { pqWrapKey: request.pqWrapKey } : {}),
         hostKey: request.hostKey, accounts: request.accounts, mode: request.mode, label: request.name, keepParentWriters: exact.keepParentWriters,
+        ...(cleanTopics ? { topics: cleanTopics } : {}),
         ...(host.paranoidRequired ? { paranoid: true } : {}) });
       record = { request: exact, bytes: encodePageFork(prepared) };
       await session.device.store.put(key, encodeRecord(record), { durability: 'strict' });

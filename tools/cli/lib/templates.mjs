@@ -19,8 +19,10 @@ import { pathToFileURL } from 'node:url';
 
 export const TEMPLATE_FILE = 'template.json';
 export const INSTANCE_FILE = 'instance.json';
+export const PAGE_MANIFEST_FILE = 'tendril.json';
 export const TEMPLATE_FORMAT = 'tendriller-template/v1';
 export const INSTANCE_FORMAT = 'tendriller-page-instance/v1';
+export const PAGE_MANIFEST_FORMAT = 'tendriller-page/v1';
 const NAME = /^[a-z][a-z0-9-]{0,47}$/u;
 const VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/u;
 const PARAM = /^[a-z][A-Za-z0-9_]{0,47}$/u;
@@ -235,25 +237,39 @@ export async function findSessionInstance(root, sessionId) {
   return (await listInstances(root)).find(instance => instance.session?.id === sessionId) ?? null;
 }
 
+export const readPageManifest = (root, slug) => readJson(join(root, 'pages', slug, PAGE_MANIFEST_FILE), true);
+
 /**
  * Where a page's Node modules (agent.mjs, setup.mjs, build.mjs, publish.mjs) and source live:
- * its template's code folder for an instance, otherwise pages/<slug>/ itself.
+ * its template's code folder for an instance, otherwise pages/<slug>/ itself (supporting
+ * declarative `tendril.json` pages with zero build/publish/agent shim files).
  */
 export async function pageSource(root, slug) {
   const instance = await readInstance(root, slug);
   if (instance?.format === INSTANCE_FORMAT) {
     const template = await loadTemplate(root, instance.template);
-    return { kind: 'instance', directory: template.codeDirectory, output: join(root, 'pages', slug, 'dist'), instance, template };
+    return { kind: 'instance', directory: template.codeDirectory, output: join(root, 'pages', slug, 'dist'), instance, template, manifest: null };
   }
+  const directory = join(root, 'pages', slug);
+  const manifest = await readJson(join(directory, PAGE_MANIFEST_FILE), true);
   // A copied (or ejected) source page keeps building with the params it was created with.
-  const origin = await readJson(join(root, 'pages', slug, 'origin.json'), true);
-  return { kind: 'source', directory: join(root, 'pages', slug), output: join(root, 'pages', slug, 'dist'), instance: null, template: null,
-    ...(origin?.format === INSTANCE_FORMAT ? { params: origin.params ?? {}, origin: { name: origin.template, version: origin.templateVersion } } : {}) };
+  const origin = await readJson(join(directory, 'origin.json'), true);
+  return {
+    kind: manifest?.format === PAGE_MANIFEST_FORMAT ? 'declarative' : 'source',
+    directory,
+    output: join(directory, 'dist'),
+    instance: null,
+    template: null,
+    manifest: manifest?.format === PAGE_MANIFEST_FORMAT ? manifest : null,
+    ...(origin?.format === INSTANCE_FORMAT ? { params: origin.params ?? {}, origin: { name: origin.template, version: origin.templateVersion } } : {}),
+  };
 }
 
-/** True when pages/<slug>/ can run in `tendril agent run` (source or instance). */
+/** True when pages/<slug>/ can run in `tendril agent run` (source, declarative tendril.json, or instance). */
 export function hasPageModule(root, slug) {
-  return existsSync(join(root, 'pages', slug, 'agent.mjs')) || existsSync(instancePath(root, slug));
+  return existsSync(join(root, 'pages', slug, 'agent.mjs'))
+    || existsSync(join(root, 'pages', slug, PAGE_MANIFEST_FILE))
+    || existsSync(instancePath(root, slug));
 }
 
 async function importEsbuild(root) {
@@ -264,16 +280,41 @@ async function importEsbuild(root) {
   return import(pathToFileURL(path).href);
 }
 
-/** Build one page (instance or source page) into pages/<slug>/dist/ and return that folder. */
+async function importSharedKitModule(root, subpath) {
+  const local = join(root, 'shared', subpath);
+  if (existsSync(local)) return import(pathToFileURL(local).href);
+  const require = createRequire(join(root, 'package.json'));
+  const resolved = require.resolve(`@tendriller/kit/${subpath.replace(/\.mjs$/u, '')}`);
+  return import(pathToFileURL(resolved).href);
+}
+
+/** Build one page (instance, declarative tendril.json, or legacy source page) into pages/<slug>/dist/. */
 export async function buildWorkspacePage(workspace, slug, { context, signal } = {}) {
   const source = await pageSource(workspace.root, slug);
   const page = context ?? await workspace.pageContext(slug, { signal });
   const { build } = await importEsbuild(workspace.root);
-  const module = await import(pathToFileURL(join(source.directory, 'build.mjs')).href);
   const options = { bundle: build, root: pathToFileURL(source.directory + '/'), output: pathToFileURL(source.output + '/') };
   if (source.instance) Object.assign(options, { params: source.instance.params ?? {}, template: { name: source.template.name, version: source.template.version, digest: source.template.digest } });
   else if (source.params) Object.assign(options, { params: source.params, template: source.origin });
-  const built = await module.buildPage(page, options);
+  const buildScript = join(source.directory, 'build.mjs');
+  let built;
+  if (existsSync(buildScript)) {
+    const module = await import(pathToFileURL(buildScript).href);
+    built = await module.buildPage(page, options);
+  } else if (source.manifest) {
+    const { buildTemplatePage } = await importSharedKitModule(workspace.root, 'page-build.mjs');
+    built = await buildTemplatePage(page, {
+      ...options,
+      nodePaths: [join(workspace.root, 'node_modules')],
+      label: source.manifest.title ?? source.manifest.name ?? slug,
+      configuration: {
+        ...(source.manifest.starter ? { starter: source.manifest.starter } : {}),
+        ...(source.manifest.upstreamUrl ? { upstreamUrl: source.manifest.upstreamUrl } : {}),
+      },
+    });
+  } else {
+    throw failure('page_build_missing', `pages/${slug} needs either tendril.json or build.mjs.`);
+  }
   return { built: String(built), source, context: page };
 }
 
@@ -281,8 +322,13 @@ export async function buildWorkspacePage(workspace, slug, { context, signal } = 
 export async function publishWorkspacePage(workspace, slug, { context, source, signal } = {}) {
   const resolved = source ?? await pageSource(workspace.root, slug);
   const page = context ?? await workspace.pageContext(slug, { signal });
-  const module = await import(pathToFileURL(join(resolved.directory, 'publish.mjs')).href);
-  return module.publishPage(page, { root: pathToFileURL(resolved.output + '/') });
+  const publishScript = join(resolved.directory, 'publish.mjs');
+  if (existsSync(publishScript)) {
+    const module = await import(pathToFileURL(publishScript).href);
+    return module.publishPage(page, { root: pathToFileURL(resolved.output + '/') });
+  }
+  const { publishPage } = await importSharedKitModule(workspace.root, 'publish.mjs');
+  return publishPage(page, { root: pathToFileURL(resolved.output + '/') });
 }
 
 const timed = async (timings, label, run) => {

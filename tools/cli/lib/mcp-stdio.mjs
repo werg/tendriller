@@ -130,6 +130,41 @@ const TOOL_SPECS = [
     },
   },
   {
+    name: 'source_tree',
+    description: 'List files, sizes, modes, and current commit/published provenance in this page’s self-hosted `source` topic (works without local git).',
+    inputSchema: { type: 'object', properties: { ref: { type: 'string', minLength: 1 } }, additionalProperties: false },
+  },
+  {
+    name: 'source_read',
+    description: 'Read a UTF-8 file from this page’s self-hosted `source` topic at `ref` (default HEAD).',
+    inputSchema: { type: 'object', properties: { path: { type: 'string', minLength: 1 }, ref: { type: 'string', minLength: 1 } }, required: ['path'], additionalProperties: false },
+  },
+  {
+    name: 'source_log',
+    description: 'Inspect the Git-compatible commit log and published-build drift status of this page’s self-hosted `source` topic.',
+    inputSchema: { type: 'object', properties: { ref: { type: 'string', minLength: 1 }, limit: { type: 'integer', minimum: 1, maximum: 64 } }, additionalProperties: false },
+  },
+  {
+    name: 'source_diff',
+    description: 'List added, modified, and deleted files between `base` (default published commit) and `head` (default HEAD) in this page’s `source` topic.',
+    inputSchema: { type: 'object', properties: { base: { type: 'string', minLength: 1 }, head: { type: 'string', minLength: 1 } }, additionalProperties: false },
+  },
+  {
+    name: 'source_commit',
+    description: 'Commit file edits/additions/deletions (`null` deletes) directly into this page’s `source` topic with bit-identical Git SHA-1 fidelity (no local git required).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        patch: { type: 'object' },
+        message: { type: 'string', minLength: 1, maxLength: 4096 },
+        ref: { type: 'string', minLength: 1 },
+        operationId: { type: 'string', minLength: 1, maxLength: 512 },
+      },
+      required: ['patch', 'message'],
+      additionalProperties: false,
+    },
+  },
+  {
     name: 'signal_send',
     description: 'Send a bounded live JSON signal (e.g. dashboard feed update, presence, typing, or observation request) without writing to the durable journal.',
     inputSchema: {
@@ -438,6 +473,37 @@ export async function handleStdioMcpMessage(pages, message, { signal } = {}) {
       }
       if (name === 'state_query') {
         return toolOk(await session.query(args.query, args.input ?? null));
+      }
+      if (name === 'source_tree' || name === 'source_read' || name === 'source_log' || name === 'source_diff' || name === 'source_commit') {
+        const src = await import('@tendriller/core/source');
+        if (name === 'source_tree') {
+          const listed = src.listSourceFiles(session, args.ref);
+          const state = src.readSourceState(session);
+          return toolOk(listed ? { ...listed, published: state?.published ?? null } : { initialized: Boolean(state), commitSha: null, files: [] });
+        }
+        if (name === 'source_read') {
+          const state = src.readSourceState(session);
+          const commit = src.resolveSourceCommit(state, args.ref);
+          if (!commit) return toolErr('source_not_initialized', 'No source commit found.');
+          const bytes = await src.readSourceFileBytes(session, commit, args.path, { state });
+          if (!bytes) return toolErr('source_file_not_found', `File ${args.path} not found.`);
+          return toolOk({ path: args.path, commitSha: commit.gitSha, bytes: bytes.byteLength, content: new TextDecoder().decode(bytes) });
+        }
+        if (name === 'source_log') {
+          const log = (await session.query('source', { kind: 'log', ...(args.ref ? { ref: args.ref } : {}), limit: args.limit ?? 20 }))?.value ?? null;
+          const pub = (await session.query('source', { kind: 'published' }))?.value ?? null;
+          return toolOk({ ...(log ?? {}), ...(pub ?? {}) });
+        }
+        if (name === 'source_diff') {
+          return toolOk((await session.query('source', { kind: 'diff', ...(args.base ? { base: args.base } : {}), ...(args.head ? { head: args.head } : {}) }))?.value ?? null);
+        }
+        const committed = await src.commitSourceFiles(session, {
+          patch: args.patch,
+          message: args.message,
+          ...(args.ref ? { ref: args.ref } : {}),
+          ...(args.operationId ? { operationId: args.operationId } : {}),
+        });
+        return toolOk({ commitSha: committed.commit.gitSha, treeSha: committed.commit.treeSha, treeRef: committed.commit.treeRef, receipt: committed.receipt });
       }
       if (name === 'signal_send') {
         await session.signals.send(args.topic, args.payload, args.ttlMs === undefined ? {} : { ttlMs: args.ttlMs });
