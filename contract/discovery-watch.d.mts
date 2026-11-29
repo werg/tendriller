@@ -6,7 +6,18 @@ export declare class PeerDiscoveryWatchError extends Error {
   constructor(code: string, message: string);
 }
 /** `rev` is the host revision vector `<nonce>.<control>.<admissions>.<directory>.<mailbox>`. */
-export type PeerDiscoveryNotification = Readonly<{ type: 'ready' | 'changed'; rev?: string }>;
+export type PeerDiscoveryNotification = Readonly<{ type: 'ready' | 'changed'; rev?: string }> | PeerAdmittedNotification;
+/**
+ * Pushed to a waiting device by the control commit that admitted it: the vector plus that
+ * commit's public control ops and the public CAS nodes they name (hex). Public facts the device
+ * could read through control sync; its session verifies and replays them.
+ */
+export type PeerAdmittedNotification = Readonly<{
+  type: 'admitted';
+  rev: string;
+  publicOps: readonly string[];
+  casNodes: readonly Readonly<{ hash: string; bytes: string }>[];
+}>;
 export type HostRevisionScope = 'control' | 'admissions' | 'directory' | 'mailbox';
 export declare const HOST_REVISION_SCOPES: readonly HostRevisionScope[];
 export interface HostRevisionTracker {
@@ -35,7 +46,7 @@ export interface PeerDiscoveryWatcher {
   close(): void;
 }
 export declare const PEER_DISCOVERY_PROTOCOL: 'tendriller.discovery.v1';
-export declare const PEER_DISCOVERY_WATCH_LIMITS: Readonly<{ messageBytes: number; openTimeoutMs: number; retryMs: number; maxRetryMs: number }>;
+export declare const PEER_DISCOVERY_WATCH_LIMITS: Readonly<{ messageBytes: number; admittedBytes: number; openTimeoutMs: number; retryMs: number; maxRetryMs: number }>;
 export declare function validatePeerDiscoveryNotification(value: unknown): PeerDiscoveryNotification;
 export declare function validatePeerDiscoveryWatchOptions(options?: PeerDiscoveryWatchOptions): { timeoutMs: number; retryMs: number; maxRetryMs: number };
 export declare function createPeerDiscoveryWatcher(openSocket: () => PeerSocket, options?: PeerDiscoveryWatchOptions): PeerDiscoveryWatcher;

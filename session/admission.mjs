@@ -11,7 +11,7 @@ import {
 } from '@chronolog/peer-session';
 import { authorityRecord, authorityRecordBytes } from '../contract/authority.mjs';
 import { createHostRevisionTracker } from '../contract/discovery-watch.mjs';
-import { mark, markOnce, span } from './timeline.mjs';
+import { mark, markOnce, measure, now as timelineNow, span } from './timeline.mjs';
 import { synchronizeHost, syncRevisions } from './host-sync.mjs';
 export { deriveHistory, HISTORY_STATES, roundConverged, trackHistory } from './history.mjs';
 
@@ -307,6 +307,8 @@ export async function openPageGenesis({
       publicOps: cached.publicOps ?? [],
       checkpoints: cached.checkpoints ?? [],
       ...(cached.controlRevision ? { controlRevision: cached.controlRevision } : {}),
+      // A store that never held history (the session decides) starts from this bundle.
+      ...(cached.controlSnapshot instanceof Uint8Array ? { controlSnapshot: cached.controlSnapshot } : {}),
       epoch0Key: cached.epoch0Key,
       created: false,
       fromCache: true,
@@ -330,6 +332,7 @@ export async function openPageGenesis({
       publicOps: record.publicOps ?? [],
       checkpoints: record.checkpoints ?? [],
       ...(record.controlRevision ? { controlRevision: record.controlRevision } : {}),
+      ...(record.controlSnapshot instanceof Uint8Array ? { controlSnapshot: record.controlSnapshot } : {}),
       ...(record.epoch0Key instanceof Uint8Array ? { epoch0Key: record.epoch0Key } : {}),
     };
     const encoded = encodeRecord(clean);
@@ -348,9 +351,13 @@ export async function openPageGenesis({
     const publicOps = (synced.publicOps ?? []).map(r => authorityRecordBytes(r, 256 * 1024));
     const checkpoints = (synced.checkpoints ?? []).map(r => decodeRecord(authorityRecordBytes(r, 256 * 1024)));
     const controlRevision = typeof synced.revision === 'string' ? synced.revision : undefined;
+    // A member-sealed control bundle (untrusted host data; the session judges it under
+    // `snapshotTrust`): a store that never held history folds only the ops newer than it.
+    const controlSnapshot = synced.snapshot?.bundle ? authorityRecordBytes(synced.snapshot.bundle, 8 * 1024 * 1024) : undefined;
     const opened = {
       logId, genesis, genesisBytes, casNodes, publicOps, checkpoints,
       ...(controlRevision ? { controlRevision } : {}),
+      ...(controlSnapshot ? { controlSnapshot, controlSnapshotOps: Number(synced.snapshot.opCount) || 0 } : {}),
       epoch0Key: retained?.logId === logId ? retained.epoch0Key : undefined,
       created: false,
     };
@@ -430,6 +437,42 @@ export async function openPageGenesis({
   };
 }
 
+/** Whether this device store never opened the page `applicationId` (no initialized genesis cached). */
+export async function isFirstVisit({ store, applicationId }) {
+  const cached = await store?.get(GENESIS(applicationId));
+  return !(cached && decodeRecord(cached)?.initialized === true);
+}
+
+/** A fresh, single-use enrollment proof: this device's keys, signed by its own identity. */
+const enrollmentProof = ({ pageId, identity, wrapKey, pqWrapKey, now = () => Date.now() }) => signRecord(ENROLLMENT_REQUEST_DOMAIN, {
+  applicationId: pageId,
+  publicKey: identity.publicKey,
+  wrapKey,
+  ...(pqWrapKey ? { pqWrapKey } : {}),
+  issuedAt: now(),
+  nonce: randomHex(16),
+}, identity);
+
+/**
+ * Enroll a never-opened browser device at the very start of its first boot, in parallel with
+ * the Worker start, the genesis bootstrap and the control-log merge. The proof needs only the
+ * device's identity and wrap keys and the page id from its configuration (`applicationId`, the
+ * host's selection id), not control state. Resolves to the host's answer (`{ attestation }`), or
+ * null when this device already opened the page (its genesis is cached: a warm visit, whose
+ * admission controller decides whether to attest) or the request failed. Pass the promise to
+ * `createAdmission({ enrollment })`, which verifies the attestation once genesis pins the host
+ * key and otherwise enrolls as usual. Never rejects.
+ */
+export async function enrollEarly({ store, identity, wrapKey, pqWrapKey, peers, applicationId, now } = {}) {
+  try {
+    if (!await isFirstVisit({ store, applicationId })) return null;
+    mark('admission:enroll-early');
+    const proof = await enrollmentProof({ pageId: applicationId, identity, wrapKey, pqWrapKey, now });
+    const result = await span('admission:enroll-early:request', () => peers.enroll(record(proof)));
+    return result?.attestation ? { attestation: result.attestation } : null;
+  } catch { return null; }
+}
+
 /** Route owner extension calls by name across several extensions. */
 export function composeOwnerExtensions(...extensions) {
   return Object.freeze({
@@ -475,6 +518,8 @@ export function createAdmission(session, {
   memberIntervalMs = 0, waitingIntervalMs = 3_000, pushedWaitingIntervalMs = 15_000,
   nudgeIntervalMs = pushedWaitingIntervalMs, maxNudgeIntervalMs = 120_000, onEvent = () => {}, onEpochRotated = null,
   initialControlRevision = null,
+  // `enrollEarly(...)`'s promise: the attestation this device requested at boot, used by its first pass.
+  enrollment = null,
   // Once the verified log shows this device removed, the confirming control syncs run this
   // soon (not at the next scheduled poll), doubling to `maxRemovalConfirmDelayMs` while the
   // host fails, and never sooner than a host Retry-After.
@@ -747,28 +792,37 @@ export function createAdmission(session, {
     // An invite presented while this request is in flight supersedes its result: the
     // attestation must carry the invite, or no member can admit this device by it.
     const presented = invite;
+    // The attestation enrolled at boot (`enrollEarly`) serves the first pass when it verifies and no
+    // invite has been presented since; otherwise this pass enrolls as usual.
+    const early = enrollment;
+    enrollment = null;
+    const earlyResult = early && !presented ? await early : null;
+    if (earlyResult) {
+      const value = await verifiedAttestation(earlyResult).catch(() => null);
+      if (value && invite === presented) { mark('admission:enroll-early:used'); return adopt(value, presented); }
+    }
     let result;
     if (subject === 'agent') {
       result = await peers.enrollAgent();
     } else {
       const inviteArg = presented ? { inviteId: presented.inviteId, secret: presented.secret } : undefined;
-      const directProof = await signRecord(ENROLLMENT_REQUEST_DOMAIN, {
-        applicationId,
-        publicKey: identity.publicKey,
-        wrapKey: wrapKey.publicKey,
-        ...(pqWrapKey ? { pqWrapKey } : {}),
-        issuedAt: now(),
-        nonce: randomHex(16),
-      }, identity);
+      const directProof = await enrollmentProof({ pageId: session.applicationId ?? applicationId, identity, wrapKey: wrapKey.publicKey, pqWrapKey, now });
       result = await peers.enroll(record(directProof), inviteArg);
     }
+    const next = await verifiedAttestation(result);
+    if (invite !== presented) return attestOnce();
+    adopt(next, presented);
+  }
+  async function verifiedAttestation(result) {
     const next = decode(result.attestation);
     const hostKey = roster().admission?.hostKey;
     if (!hostKey || next?.payload?.publicKey !== identity.publicKey ||
         !await verifyHostAttestationV2(next, hostKey, { logId: applicationId, atMs: now() })) {
       throw failure('ATTESTATION_SIGNATURE_INVALID');
     }
-    if (invite !== presented) return attestOnce();
+    return next;
+  }
+  function adopt(next, presented) {
     attestation = next;
     if (typeof attestation?.payload?.accountId === 'string') {
       admittedMeta.set(identity.publicKey, {
@@ -1108,8 +1162,41 @@ export function createAdmission(session, {
     pushed = true;
     // The discovery socket (re)connected: pushes may have been missed while it was down.
     if (notification?.type === 'ready') { void refresh(); return; }
+    if (notification?.type === 'admitted') { void applyAdmittedPush(notification); return; }
     deferredNotification = notification;
     evaluateNotification();
+  }
+
+  // The host pushed the control commit that admitted this device (`admitted`): merge its public
+  // ops (with this device's sealed lockboxes) at once instead of a control round trip after the
+  // invalidation. When they make this device a member, control counts as read at the pushed
+  // revision; the next host round (the mailbox one) reconciles control as well, so a fact the
+  // push did not carry still arrives. Otherwise the vector is judged as an ordinary `changed`.
+  let pushQueue = Promise.resolve();
+  function applyAdmittedPush(notification) {
+    pushQueue = pushQueue.then(async () => {
+      if (closed) return;
+      const startedAt = timelineNow();
+      try {
+        await session.mergeFacts({
+          publicOps: notification.publicOps.map(op => hexToBytes(op)),
+          casNodes: notification.casNodes.map(node => ({ hash: node.hash, bytes: hexToBytes(node.bytes), partition: 'public' })),
+          encryptedEnvelopes: [], retentions: [], evidence: [],
+        });
+      } catch { /* The control round the invalidation asks for covers it. */ }
+      const member = session.isMember(identity.publicKey);
+      measure('admission:pushed-merge', startedAt, { ops: notification.publicOps.length, member });
+      if (member) {
+        const [nonce, control] = notification.rev.split('.');
+        revisions.observe('control', `${nonce}.${control}`);
+      }
+      observeMembership();
+      emit();
+      if (closed) return;
+      deferredNotification = notification;
+      evaluateNotification();
+    });
+    return pushQueue;
   }
 
   // An attested agent is admitted with exactly the on-log `agentGrant`, which the kernel checks

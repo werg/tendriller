@@ -17,7 +17,14 @@ A page module script that fails to load (a 5xx, a truncated response, a dropped 
 
 ## First visit and catch-up
 
-A first visit has no local copy. The device is admitted, receives the page keys, and then fetches the existing history.
+A first visit has no local copy. The device is admitted, receives the page keys, and then fetches the existing history. Nothing in that path waits for the session to be ready:
+
+1. At boot, beside the genesis bootstrap, the device enrolls (its keys and a fresh single-use proof, for the host's attestation) and starts downloading the sealed snapshot. A device that already holds the page's genesis does neither.
+2. While it waits, the device holds the snapshot and, for a device of the page owner's account, the mailbox envelopes the snapshot does not cover, all still ciphertext.
+3. When a member admits it, the host pushes the admitting control op (with the device's sealed lockbox) over the device's open discovery socket, so no control round trip follows.
+4. With the key, the device adopts the snapshot, merges the prefetched envelopes and renders. The next host round confirms it holds everything.
+
+See [session bootstrap](SESSION_BOOTSTRAP.md#first-visit-enroll-at-boot-admission-pushed) for the wire details.
 
 ### Cold start from a snapshot
 

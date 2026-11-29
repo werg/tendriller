@@ -134,12 +134,36 @@ Use `@tendriller/core/authority` (`createAuthorityClient`) for transport and `@c
 
 | `action` | Caller | Input | Result |
 | --- | --- | --- | --- |
-| `enroll` | Signed-in browser account | `proof` (signed `EnrollmentRequest {applicationId,publicKey,wrapKey,pqWrapKey?,issuedAt,nonce}` in **1 RTT**; the only proof form, each `nonce` single use), optional `invite:{inviteId,secret}` | Metadata plus `attestation`. Works before the page has genesis |
+| `enroll` | Signed-in browser account | `proof` (signed `EnrollmentRequest {applicationId,publicKey,wrapKey,pqWrapKey?,issuedAt,nonce}` in **1 RTT**, where `applicationId` is the page's selection id from its configuration, never the log id; the only proof form, each `nonce` single use), optional `invite:{inviteId,secret}` | Metadata plus `attestation`. Works before the page has genesis |
 | `enroll-agent` | Agent with a page grant | none | Metadata plus an agent `attestation` (also issued automatically when the grant is created) |
 | `initialize` | Agent whose registered key is the genesis root, or the owner's browser account | `{genesis, casNodes?, publicOps?}` | Stores the genesis once (`application_initialized` 409 otherwise; an identical retry returns metadata) |
 | `admissions` | Any page principal | none | `{pending: record[]}` (pending `signHostAttestationV2` records not yet in `$admission.members`) |
 | `join_request` / `join_requests` | Signed-in browser / page principal | Signed `request` / none | Submit or list pending join requests |
 | `notary` | Admitted reader | Optional `extraInclusions` | Request a host-signed checkpoint under the configured history policy |
+
+### First visit: enroll at boot, admission pushed
+
+A never-opened device does not wait for its session to enroll. `bootstrapBrowser` starts
+`enrollEarly(...)` (from `@tendriller/core/admission`) beside the genesis bootstrap, in parallel
+with the Worker start and the control-log merge: the proof needs only the device's identity and
+wrap keys and the page's selection id. `isFirstVisit` decides: a device that already holds the
+page's genesis (a warm visit) sends no enrollment and no snapshot fetch, and its admission
+controller attests only if it is still no member. The fresh proof is single use as always. Pass
+the promise to `createAdmission({ enrollment })` (`admitBrowserSession` does): the first pass
+verifies the attestation once genesis pins the host key, and enrolls again only if it does not
+verify or an invite was presented meanwhile. An admission signed before the session opened is
+read by the control sync that follows the discovery socket's `ready`.
+
+When a member's control push makes a waiting device a reader, the host sends that commit's
+public control ops (and the public CAS nodes they name) to the device's open discovery socket as
+`{type:'admitted',rev,publicOps,casNodes}` instead of the bare `changed` invalidation. Only a
+browser socket whose `peerId` is the attested key, held by the socket's own account, receives
+it; every other watcher gets `changed`. These are public control facts the device could read
+through control sync, with its sealed lockboxes inside the admitting op, so the blind host's
+partition is unchanged. `admission.notify` merges them through the session, which verifies
+them as any facts; when they make the device a member, control counts as read at the pushed
+revision and the next round fetches the mailbox at once. Frames other than `admitted` stay
+within 128 bytes; an `admitted` frame is at most 256 KiB, and a larger commit is not pushed.
 
 After bootstrap there is one fact path to the host: Chronolog HTTP sync-v3.
 The admission and participation controllers share one `connectHttpSync` link
@@ -181,7 +205,7 @@ Merge public operations, CAS nodes and admission evidence through `session.merge
 
 A fresh device can start from an encrypted materialized snapshot instead of replaying the whole log. Chronolog adopts a snapshot only when it is `local` or bound to verified admission evidence; membership signatures alone never establish trust. Any other snapshot is provisional first paint (`session.snapshotProvisional`), confirmed or discarded by replay (`settleProvisionalSnapshot()`, `rejectedSnapshots`). Snapshots are not exported while non-default key groups exist.
 
-The Tendriller host reads each upload's sealed v4 bundle header with `readSnapshotBundleHeader` (no key: the sealer's signature, coverage digests and partition roots). The sealer must be an admitted writer, private bundles must be at the log's current epoch, and the op count comes from the header (`ops.count`). A device waiting for its key prefetches the snapshot during admission and holds back the mailbox download until the snapshot is adopted. Storing a snapshot deletes mailbox envelopes only when its embedded admission evidence verifies and attests exactly the bundle's frontier (`snapshotEvidence`), the sealer is a writing member, and each envelope is in the header's covered envelope set for a covered op; without verified evidence (the default `open` schedule) the mailbox is kept.
+The Tendriller host reads each upload's sealed v4 bundle header with `readSnapshotBundleHeader` (no key: the sealer's signature, coverage digests and partition roots). The sealer must be an admitted writer, private bundles must be at the log's current epoch, and the op count comes from the header (`ops.count`). A device waiting for its key prefetches the snapshot during admission (a first visit starts the fetch at boot, beside the genesis bootstrap: `bootstrapBrowser` returns it as `snapshotPrefetch` for `participateApplication`) and holds back the mailbox download until the snapshot is adopted. While it waits, it also prefetches the mailbox envelopes the snapshot does not cover (`prefetchMailbox`, reconciled from the bundle header's covered ids) into a buffer of ciphertext, and merges them right after adopting the snapshot, so first data needs no mailbox round after admission. The host serves the mailbox to readers and to the page owner's account, so this works for an attested device of the owner's account; an invited device is refused (403) until it is a reader and fetches the envelopes with its first round. The prefetch loosens no authorization. Storing a snapshot deletes mailbox envelopes only when its embedded admission evidence verifies and attests exactly the bundle's frontier (`snapshotEvidence`), the sealer is a writing member, and each envelope is in the header's covered envelope set for a covered op; without verified evidence (the default `open` schedule) the mailbox is kept.
 
 ## Own shutdown and uncertain operations
 

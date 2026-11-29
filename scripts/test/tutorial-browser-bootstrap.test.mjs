@@ -178,12 +178,14 @@ test('a second browser of the owner pins the page, waits, and is admitted by the
         const opened = await bootstrapBrowser({ configuration, device, signal: new AbortController().signal });
         const session = await peer.createApplicationSession({
           device,
+          // As the page Worker does: the session's application id is the page's selection id.
+          applicationId: configuration.applicationId,
           definition,
           genesis: opened.genesisBytes,
           casNodes: opened.casNodes,
           ...(opened.epoch0Key ? { epochKeys: new Map([[0, opened.epoch0Key]]) } : {}),
         });
-        sessions.push({ label, session, admission: admitBrowserSession(session, { peers: opened.peers, wrapKey: opened.wrapKey, store: device.store }) });
+        sessions.push({ label, session, admission: admitBrowserSession(session, { peers: opened.peers, wrapKey: opened.wrapKey, store: device.store, enrollment: opened.enrollment }) });
       });
     }
     const [first, second] = sessions;
@@ -212,16 +214,39 @@ test('cold bootstrap gets its control evidence in one request and retains it bef
     const created = await withBrowser(fetcher, () => bootstrapBrowser({ configuration, device: first, signal }));
     const evidence = { kind: 'fixture-evidence', payload: { logId: created.logId }, data: null };
     host.state.checkpoints.set('fixture', peer.encodeRecord(evidence));
-    let requests = 0;
-    const opened = await withBrowser((url, init) => {
-      requests++;
-      assert.equal(new URL(url).searchParams.get('bootstrap'), '1');
+    // Besides the one genesis + control request, a never-opened device sends its early enrollment
+    // (and a snapshot fetch) while the bootstrap runs: before the session can exist.
+    const requests = [];
+    let returned = false;
+    const opened = await withBrowser(async (url, init) => {
+      const target = new URL(url);
+      const body = init?.body === undefined ? undefined : JSON.parse(init.body);
+      const signer = body?.proof ? peer.decodeRecord(peer.hexToBytes(body.proof.record)).payload.publicKey : null;
+      requests.push({ path: target.pathname.replace(/^.*\/_tendril\//u, ''), bootstrap: target.searchParams.get('bootstrap') === '1', action: body?.action ?? null, signer, beforeReturn: !returned });
+      // A network round trip: the bootstrap reply is not instantaneous.
+      if (target.searchParams.get('bootstrap') === '1') await new Promise(resolve => setTimeout(resolve, 100));
       return fetcher(url, init);
-    }, () => bootstrapBrowser({ configuration, device: second, signal }));
-    assert.equal(requests, 1);
+    }, async () => {
+      const value = await bootstrapBrowser({ configuration, device: second, signal });
+      returned = true;
+      return { ...value, earlyEnrollment: await value.enrollment, earlySnapshot: await value.snapshotPrefetch };
+    });
+    assert.equal(requests.filter(request => request.bootstrap).length, 1);
+    const enrolls = requests.filter(request => request.action === 'enroll' && request.signer === second.identity.publicKey);
+    assert.equal(enrolls.length, 1);
+    assert.equal(enrolls[0].beforeReturn, true, 'the enrollment is sent while the genesis bootstrap runs, not after it');
+    assert.ok(requests.some(request => request.path === 'peers/snapshot' && request.beforeReturn), 'the snapshot fetch starts at boot too');
+    assert.ok(opened.earlyEnrollment?.attestation, 'the early enrollment returned a host attestation');
     assert.deepEqual(opened.checkpoints, [evidence]);
-    const cached = await withBrowser(() => { throw Error('Offline bootstrap requested the host'); }, () =>
-      bootstrapBrowser({ configuration, device: second, signal }));
+    // The warm (cached) open sends nothing: no bootstrap, no enrollment, no snapshot fetch.
+    let warmRequests = 0;
+    const cached = await withBrowser(() => { warmRequests++; throw Error('Offline bootstrap requested the host'); }, async () => {
+      const value = await bootstrapBrowser({ configuration, device: second, signal });
+      assert.equal(await value.enrollment, null);
+      assert.equal(await value.snapshotPrefetch, null);
+      return value;
+    });
+    assert.equal(warmRequests, 0);
     assert.equal(cached.controlRevision, opened.controlRevision);
     assert.deepEqual(cached.checkpoints, opened.checkpoints);
   } finally {

@@ -63,3 +63,14 @@ export declare function hostRequestsSent(session: ApplicationSession): number;
 export declare function lastHostRound(session: ApplicationSession): HostRound | null;
 /** Observe completed and failed host rounds. */
 export declare function onHostRound(session: ApplicationSession, listener: (round: HostRound) => void): () => void;
+/** Mailbox envelopes fetched (still ciphertext) while waiting for admission; merged after the snapshot is adopted. */
+export interface PrefetchedMailbox {
+  readonly envelopes: number;
+  merge(session: ApplicationSession): Promise<void>;
+}
+/**
+ * Reconcile the mailbox as if holding `covered` (a prefetched snapshot's envelope ids) and buffer
+ * what the host sends instead of merging it. The host serves it to readers and the owner account
+ * only; anyone else's request is refused.
+ */
+export declare function prefetchMailbox(peers: Pick<PeersClient, 'syncEndpoint'>, options?: { readonly covered?: readonly string[]; readonly signal?: AbortSignal }): Promise<PrefetchedMailbox | null>;

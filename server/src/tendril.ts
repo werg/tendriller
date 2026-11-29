@@ -2,7 +2,7 @@ import { isDiscoverySocket, closeDiscoverySocket, openDiscoveryHubStream, closeD
 import { isSetupWatch, notifySetupChanged, openSetupHubStream } from './setup-watch';
 import { applicationPrepared, withAuthorityMutation } from './authority';
 import { accountEmails, attestGrantedAgent, checkInvite, issueAgentAttestation, ownerAdmissionEmail, recordInviteRedemption } from './admissions';
-import { readControlState } from './control-replay';
+import { readControlState, takeReplicaBuilds } from './control-replay';
 import { isPublicationWatch, notifyPublicationWatchers } from "./publication-watch";
 import { lifetimeChangePending, recoverLifetimeChange } from './lifetime';
 import { isPeerSocket, handlePeerMessage, closePeer, nextPeerDeadline, expirePeers, openRendezvousHubStream, handlePeerHubData, closePeerHubStream, type PeerState } from './peers';
@@ -58,6 +58,10 @@ export interface Link {
   created_by_agent?: number;
 }
 
+/** When this isolate loaded the Worker module (first page object constructed here is the isolate's cold start). */
+const isolateLoadedAt = Date.now();
+let isolatePages = 0;
+
 export class Tendril extends DurableObject<Env> {
   declare public env: Env;
   declare public ctx: DurableObjectState<{}>;
@@ -70,8 +74,11 @@ export class Tendril extends DurableObject<Env> {
   private ownerClaimTail: Promise<void> = Promise.resolve();
   /** Test hook: milliseconds added to the clock. */
   skew = 0;
+  /** Cold-start facts reported once, on this object's first request (`Server-Timing` + one log line). */
+  private coldStart: { readonly constructedAt: number; readonly constructMs: number; readonly isolateMs: number; readonly freshIsolate: boolean } | null;
 
   constructor(ctx: DurableObjectState, env: Env) {
+    const constructedAt = Date.now();
     super(ctx, env);
     this.db = new Db(ctx.storage, key => {
       if (key !== 'current') return;
@@ -82,6 +89,8 @@ export class Tendril extends DurableObject<Env> {
     this.transactions = new Transactions(ctx.storage, () => this.db.clearCache(), work => ctx.waitUntil(work));
     this.alarms = new DeadlineAlarm(ctx.storage);
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('{"t":"ping"}', '{"t":"pong"}'));
+    const freshIsolate = isolatePages++ === 0;
+    this.coldStart = { constructedAt, constructMs: Date.now() - constructedAt, isolateMs: constructedAt - isolateLoadedAt, freshIsolate };
   }
 
   now(): number {
@@ -143,8 +152,29 @@ export class Tendril extends DurableObject<Env> {
   async fetch(req: Request): Promise<Response> {
     const timing = requestTiming(req);
     const started = Date.now();
+    const cold = this.coldStart;
+    this.coldStart = null;
+    if (cold) {
+      // Object construction (storage init) and the wait from construction to this first request.
+      timing.add("do-construct", cold.constructMs, cold.freshIsolate ? "fresh isolate" : "warm isolate");
+      timing.add("do-first-request", started - cold.constructedAt);
+    }
     const res = await this.handle(req);
-    timing.add("object", Date.now() - started);
+    const total = Date.now() - started;
+    const builds = takeReplicaBuilds(this);
+    for (const build of builds) {
+      timing.add("control-replica-load", build.loadMs);
+      timing.add("control-replica-open", build.openMs, "QuickJS kernel instantiate");
+      timing.add("control-replica-fold", build.foldMs, `${build.ops} ops`);
+    }
+    timing.add("object", total);
+    if (cold) {
+      console.info(JSON.stringify({
+        event: "page_cold_start", freshIsolate: cold.freshIsolate, isolateAgeMs: cold.isolateMs, constructMs: cold.constructMs,
+        firstRequestMs: started - cold.constructedAt, handleMs: total, status: res.status,
+        replicaBuilds: builds.map(({ ops, loadMs, openMs, foldMs }) => ({ ops, loadMs, openMs, foldMs })),
+      }));
+    }
     return withServerTiming(res, timing);
   }
 

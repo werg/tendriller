@@ -1,7 +1,7 @@
 import { createPeerIntroductions } from '../contract/introductions.mjs';
 import { openWebSocketConnection } from '@chronolog/peer-session/websocket';
 import { readSnapshotBundleHeader } from '@chronolog/peer-session/kernel';
-import { acquireHostSync, hostPendingDelivery, onHostPendingDelivery, syncRevisions } from './host-sync.mjs';
+import { acquireHostSync, hostPendingDelivery, onHostPendingDelivery, prefetchMailbox, syncRevisions } from './host-sync.mjs';
 import { PEER_TRANSPORT_POLICY } from '../contract/transport-policy.mjs';
 import { createHostRevisionTracker } from '../contract/discovery-watch.mjs';
 import { markOnce, measure, now as timelineNow, span } from './timeline.mjs';
@@ -30,6 +30,12 @@ export function participateApplication(session, {
   active: initialActive = true,
   onTransport,
   onNotification,
+  // Control ops the host's control bundle covers, from this boot's bootstrap (0: it had none);
+  // undefined when unknown (a warm boot): then what this device holds at its first host sync.
+  controlSnapshotOps,
+  // The snapshot fetch a cold boot started beside its genesis bootstrap (`peers.fetchSnapshot()`),
+  // used instead of fetching it again once this controller runs.
+  snapshotPrefetch: bootSnapshot = null,
 } = {}) {
   if (!Number.isSafeInteger(upgradeCooldownMs) || upgradeCooldownMs < 0 || upgradeCooldownMs > 600_000) throw TypeError('upgradeCooldownMs must be a bounded integer');
   if (!Number.isSafeInteger(passiveDialDelayMs) || passiveDialDelayMs < 0 || passiveDialDelayMs > 30_000) throw TypeError('passiveDialDelayMs must be a bounded integer');
@@ -241,8 +247,11 @@ export function participateApplication(session, {
   // mailbox scope waits until the snapshot is adopted or declined (`holdMailbox`): otherwise
   // stored envelopes arrive first and the session no longer wants a snapshot bootstrap. An
   // adopted snapshot's covered envelopes are then fetched after the ones it does not cover
-  // (`coverMailbox`), so first data costs only the history newer than the snapshot.
-  let snapshotPrefetch = null, snapshotWaiting = false, hydrating = null, hydrateAgain = false;
+  // (`coverMailbox`), so first data costs only the history newer than the snapshot. While the key
+  // is missing, the envelopes newer than the snapshot are prefetched too (`prefetchMailbox`, still
+  // ciphertext) and merged right after the snapshot is adopted, so first data waits for no round.
+  let snapshotPrefetch = bootSnapshot ? span('participation:snapshot-boot-fetch', () => Promise.resolve(bootSnapshot)).catch(() => null) : null;
+  let mailboxPrefetch = null, snapshotWaiting = false, hydrating = null, hydrateAgain = false;
   const holdMailbox = () => !snapshotChecked || snapshotWaiting;
   function settleSnapshot(count) {
     const held = holdMailbox();
@@ -275,14 +284,21 @@ export function participateApplication(session, {
         const epoch = typeof session.currentEpoch === 'function' ? session.currentEpoch() : -1;
         const keyMissing = isPrivate && epoch >= 0 && typeof session.hasEpochKey === 'function' && !session.hasEpochKey(epoch);
         if (!fetched?.bytes?.byteLength) released = settleSnapshot();
-        else if (keyMissing) snapshotWaiting = true; // Adopted once the epoch key arrives (onChange).
-        else {
+        else if (keyMissing) {
+          snapshotWaiting = true; // Adopted once the epoch key arrives (onChange).
+          if (isPrivate) mailboxPrefetch ??= readSnapshotBundleHeader(fetched.bytes, session.logId).catch(() => null)
+            .then(header => prefetchMailbox(peers, { covered: header?.envelopes?.ids ?? [], signal })).catch(() => null);
+        } else {
           // The hold lasts until the coverage is known, so no mailbox request asks for covered history.
           const adopted = await span('participation:snapshot-import', () => session.importMaterializedSnapshot(fetched.bytes).catch(() => false), { bytes: fetched.bytes.byteLength });
           if (adopted && isPrivate) {
             const header = await readSnapshotBundleHeader(fetched.bytes, session.logId).catch(() => null);
             if (header?.envelopes?.ids?.length) hostSync?.coverMailbox(header.envelopes.ids);
           }
+          // The envelopes prefetched while waiting: what the snapshot does not cover.
+          const buffered = await mailboxPrefetch;
+          mailboxPrefetch = null;
+          await buffered?.merge(session).catch(() => {});
           released = settleSnapshot();
         }
       }
@@ -310,6 +326,31 @@ export function participateApplication(session, {
         if (res?.stored || res?.reason === 'stale') lastSnapshotOpCount = opCount;
       } catch {}
     })().finally(() => { snapshotUploading = false; });
+  }
+
+  // Control bundle (`session.exportControlSnapshot`, no replay: the control kernel holds it) that
+  // never-opened devices adopt from the bootstrap. Offered after a host sync only once this device
+  // holds CONTROL_SNAPSHOT_STEP more control ops than the host's bundle is known to cover, so a
+  // boot, a reload or an idle page never uploads; any answer (stored, stale, coverage) or failure
+  // moves the mark, so there is no retry loop. The host bounds the rate the same way.
+  const CONTROL_SNAPSHOT_STEP = 16, CONTROL_SNAPSHOT_MAX_BYTES = 8 * 1024 * 1024;
+  let controlSnapshotMark = Number.isSafeInteger(controlSnapshotOps) && controlSnapshotOps >= 0 ? controlSnapshotOps : null;
+  let controlUploading = false;
+  function maybeUploadControlSnapshot() {
+    if (controlUploading || signal.aborted || !networkActive || session.genesis?.privateLog === false) return;
+    if (typeof peers.uploadControlSnapshot !== 'function' || typeof session.exportControlSnapshot !== 'function' || typeof session.factIds !== 'function') return;
+    const held = session.factIds('public').size;
+    if (controlSnapshotMark === null) { controlSnapshotMark = held; return; }
+    if (held - controlSnapshotMark < CONTROL_SNAPSHOT_STEP) return;
+    if (!session.isReader(session.identity.publicKey) || session.status?.controlSnapshot === 'provisional') return;
+    controlUploading = true;
+    void (async () => {
+      try {
+        const bundle = await session.exportControlSnapshot({ includeReachableCas: false, minOps: CONTROL_SNAPSHOT_STEP });
+        if (!bundle || bundle.byteLength > CONTROL_SNAPSHOT_MAX_BYTES) return;
+        await span('participation:control-snapshot-upload', () => peers.uploadControlSnapshot(bundle, { signal }).catch(() => null), { bytes: bundle.byteLength });
+      } catch {} finally { controlSnapshotMark = held; }
+    })().finally(() => { controlUploading = false; });
   }
 
   let gcInFlight = null, lastGcAt = 0, opsSinceGc = 0;
@@ -385,6 +426,7 @@ export function participateApplication(session, {
                 await maybeHydrateFromSnapshot();
                 await synchronizeHost();
                 maybeUploadSnapshot();
+                maybeUploadControlSnapshot();
               }
             })(),
             want.has('directory') ? readDirectory(runSignal) : undefined,
