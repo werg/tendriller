@@ -229,9 +229,10 @@ are checked by `checkCallViews` in `test/chaos/invariants.mjs`. `features` mixes
 invitees (`viewer.join` creates a "Can read" invite in an owner tab; `viewer.write` tries Save, and
 when the page refuses, submits through the page's application backend like a modified client;
 `viewer-never-writes`, `viewer-reads`) with a lighter call workload and the usual faults.
-`media.invite`, `media.remove` and `media.revokedJoin` exist but no preset weights them: the call
-template has no admission UI and its agent is a writer, so nothing can invite or remove a device
-on the call page.
+`media.invite`, `media.remove` and `media.revokedJoin` exist but no preset weights them: they act
+through the CLI, and the agent program is only a writer on the page. In the page itself, an
+administrator tab invites, approves and removes devices in the call page's *Devices and access*
+panel (the shared devices view).
 
 ## Read a report
 

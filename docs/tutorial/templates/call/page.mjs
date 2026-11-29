@@ -2,6 +2,9 @@ import { openBrowserOwner } from '@tendriller/core/browser-owner';
 import { createApplicationBackend } from '@chronolog/peer-session/browser';
 import { browserProfileId } from '../../shared/helpers/browser-profile.mjs';
 import { mountCallRoom } from '../../shared/ui/call-room.mjs';
+import { createNegotiationWatchdog } from '../../shared/media/negotiation.mjs';
+import { mountDevices } from '../../shared/helpers/devices-view.mjs';
+import { openPageStorage } from '../../shared/helpers/page-storage.mjs';
 import { loadPublicConfiguration } from '../../shared/helpers/boot-fetch.mjs';
 import { untilLocalOpen } from '../../shared/helpers/page-element.mjs';
 
@@ -10,8 +13,11 @@ const configuration = await loadPublicConfiguration({ url: new URL('./configurat
 // Removed from this device while the configuration loaded: start nothing more.
 await untilLocalOpen();
 const profileId = browserProfileId(configuration.applicationId);
+const { storage } = openPageStorage({ profileId });
+// Recovers a renegotiation offer the other side never answered (no media on a connected link).
+const negotiation = createNegotiationWatchdog();
 
-let attachment, callUi;
+let attachment, callUi, devices;
 
 async function connect() {
   try {
@@ -20,11 +26,15 @@ async function connect() {
       profileId,
       applicationId: configuration.applicationId,
       configuration,
+      createPeerConnection: negotiation.createPeerConnection,
     });
     const session = attachment.session;
     window.tendril.application.install(createApplicationBackend(session));
     window.tendril.signals.install(session.signals);
     window.tendril.transport.install(session);
+    // Who may join the call is the page's admission: invite, approve and remove devices here.
+    const devicesRoot = document.querySelector('#devices');
+    if (devicesRoot) devices = mountDevices({ root: devicesRoot, session, pageUrl: configuration.page_url, storage, configuration });
 
     callUi = await mountCallRoom({
       runtime: window.tendril,
@@ -48,6 +58,8 @@ let shutDown = false;
 function shutdown() {
   if (shutDown) return;
   shutDown = true;
+  devices?.close();
+  negotiation.close();
   void callUi?.dispose();
   void attachment?.detach().catch(() => {});
 }
