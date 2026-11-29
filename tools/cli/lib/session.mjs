@@ -837,6 +837,9 @@ export async function watchSignals(owned, emit, { signal, topics = ['dev/telemet
 
 // Subscribe before observing initial local state, so a quiet retained owner is
 // immediately useful and an invalidation during the first capture is not lost.
+const sameReadableRevision = (a, b) => a.digest === b.digest && a.eventsFrom === b.eventsFrom &&
+  a.basis?.state === b.basis?.state && a.basis?.control === b.basis?.control;
+
 async function* initialAndChanges(session, signal) {
   const stop = new AbortController(), lifetime = AbortSignal.any([stop.signal, signal, session.signal].filter(Boolean));
   const changes = session.changes({ signal: lifetime })[Symbol.asyncIterator]();
@@ -873,11 +876,13 @@ export async function watchSession(owned, emit, { signal, events = false, cursor
     for await (const change of initialAndChanges(session, signal)) {
       signal?.throwIfAborted();
       if (!events) { await emitDelivered(change); continue; }
-      if (lastRevision && change.revision?.digest === lastRevision.digest) continue;
+      // A readable revision is (digest, eventsFrom, basis): a settled snapshot keeps the digest but can
+      // fill in the covered ops' events (eventsFrom drops) or move what reads rest on (basis).
+      if (lastRevision && change.revision && sameReadableRevision(change.revision, lastRevision)) continue;
       const view = await session.readView();
       let viewFailure, viewFailed = false;
       try {
-        if (lastRevision && lastRevision.digest !== view.revision.digest) await emitDelivered({ kind: 'reset', reason: 'materialization-revised', revision: view.revision, events: [], cursor: null, hasMore: true });
+        if (lastRevision && (lastRevision.digest !== view.revision.digest || lastRevision.eventsFrom !== view.revision.eventsFrom)) await emitDelivered({ kind: 'reset', reason: 'materialization-revised', revision: view.revision, events: [], cursor: null, hasMore: true });
         for (;;) {
           signal?.throwIfAborted();
           const batch = await view.readEvents({ ...(lastCursor === null ? {} : { cursor: lastCursor }),
