@@ -16,11 +16,12 @@ import { setGlobalDispatcher } from 'undici';
 import { chromium } from '@playwright/test';
 import { verifyFirstAppComposition } from '../../scripts/first-app-composition.mjs';
 import { FIRST_APP_PROFILES } from '../../scripts/release-composition.mjs';
-import { createLocalDispatcher, localCertificatePin, startPackedHost, writeLocalNetworkPreload, startAgentProgram,
+import { createLocalDispatcher, startPackedHost, writeLocalNetworkPreload, startAgentProgram,
   fixtureBrowserOptions, FIXTURE_OWNER, serviceOrigin } from '../../scripts/first-app-fixture.mjs';
 import { CONTRACT_VERSION } from '../../contract/index.mjs';
 import { frontWorkerSource, hostControl } from '../../scripts/harness/front-worker.mjs';
 import { benchConfigRoot } from '../../scripts/bench/host.mjs';
+import { startH2Front } from '../../scripts/harness/h2-front.mjs';
 
 const require = createRequire(import.meta.url);
 const execute = promisify(execFile);
@@ -28,6 +29,11 @@ const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 const jsonFile = async path => JSON.parse(await readFile(path, 'utf8'));
 export const PAGE_SLUGS = Object.freeze(['notes', 'journal', 'diary', 'ledger']);
 export const SQL_PAGE_SLUGS = Object.freeze(['inventory', 'warehouse', 'depot', 'stock']);
+/** Media pages a fixture prepared with `media: true` adds beside the notes pages (the kit's `call` template). */
+export const MEDIA_PAGE_SLUGS = Object.freeze(['call']);
+/** Chromium flags for media runs: fake camera/microphone/screen without permission prompts. */
+export const MEDIA_BROWSER_ARGS = Object.freeze(['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream',
+  '--auto-select-desktop-capture-source=Entire screen', '--autoplay-policy=no-user-gesture-required']);
 export const uiMarker = version => `chaos-ui-v${version}`;
 
 /**
@@ -112,7 +118,7 @@ async function run(command, args, options = {}) {
 // program is then started while those tabs stay online, the owner browser admits
 // the agent from its signed host grant and wraps the page keys to it (no copied
 // artifacts), every page is verified open and authoring, then it is stopped cleanly.
-export async function prepareGolden({ root, firstAppArchive, directory, port, pages: pageCount = 2, profile = 'events', log = console.log }) {
+export async function prepareGolden({ root, firstAppArchive, directory, port, pages: pageCount = 2, profile = 'events', media: withMedia = false, log = console.log }) {
   const profileSpec = FIRST_APP_PROFILES[profile];
   if (!profileSpec) throw Error(`Unsupported chaos profile: ${profile}`);
   const isSql = profile === 'sql';
@@ -156,7 +162,7 @@ export async function prepareGolden({ root, firstAppArchive, directory, port, pa
   await run('tar', ['-xzf', archives.engine, '-C', engine]);
   log('chaos setup: start isolated packed host');
   const host = await startPackedHost({ root, engine, directory, kit, port });
-  let agent, owner;
+  let agent, owner, setupFront;
   try {
     const SERVICE = host.service;
     const readiness = await (await fetch(SERVICE + '/api/readiness')).json();
@@ -214,10 +220,36 @@ export async function prepareGolden({ root, firstAppArchive, directory, port, pa
       pages[slug] = { slug, id: created.id, page_url: created.page_url, nativeDeviceId: prepared.publisherKey,
         built: join('pages', slug, 'dist') };
     }
+    // Media pages (call template): not notes pages, so the notes invariants never look at them.
+    const media = {};
+    if (withMedia) for (const slug of MEDIA_PAGE_SLUGS) {
+      log(`chaos setup: create, prepare and publish media page ${slug} v1 (call)`);
+      const created = await setup(['new', slug, '--template', 'call', '--name', `Chaos ${slug}`]);
+      await setup(['init', slug, '--browser-first']);
+      const prepared = await jsonFile(join(app, '.tendriller/pages', created.id, 'prepared.json'));
+      await markUiVersion(join(app, 'pages', slug), 1);
+      const published = await setup(['deploy', slug]);
+      assert.match(published.publicationId ?? '', /^[a-f0-9]{64}$/, 'Publication must return a receipt.');
+      media[slug] = { slug, id: created.id, page_url: created.page_url, nativeDeviceId: prepared.publisherKey, built: join('pages', slug, 'dist'), template: 'call' };
+    }
+    // Known product bug (reported by the media harness): followCall treats session.onPeerLink's
+    // unsubscribe function as a promise (`.then is not a function`), so the call page's agent never
+    // starts, and the failed open leaks its device store (every retry: BYTES_STORE_IN_USE). Only
+    // this fixture's copy of the kit file is patched, so the call page can be exercised at all.
+    const workarounds = [];
+    if (withMedia) {
+      const file = join(app, 'shared/media/call-agent.mjs');
+      const source = await readFile(file, 'utf8');
+      const patched = source.replace('void session.onPeerLink(', 'void Promise.resolve(session.onPeerLink(').replace(/\}\)\.then\(off => \{ offPeerLinks = off;/, '})).then(off => { offPeerLinks = off;');
+      if (patched !== source) { await writeFile(file, patched); workarounds.push('call-agent onPeerLink promise (fixture copy of shared/media/call-agent.mjs patched)'); }
+    }
 
     log('chaos setup: owner browser initializes each page, then admits the agent from its signed grant');
-    const certificatePin = await localCertificatePin(port);
-    const setupWorld = { browserOptions: { ...fixtureBrowserOptions({ certificatePin, port }), headless: true }, transport: 'direct', trace: false,
+    // Browsers reach the host over HTTP/2, as they reach Cloudflare (scripts/harness/h2-front.mjs).
+    setupFront = await startH2Front({ upstreamPort: port });
+    const setupOptions = fixtureBrowserOptions({ certificatePin: setupFront.certificatePin, port, frontPort: setupFront.port });
+    if (withMedia) setupOptions.args = [...setupOptions.args, ...MEDIA_BROWSER_ARGS];
+    const setupWorld = { browserOptions: { ...setupOptions, headless: true }, transport: 'direct', trace: false,
       profileDirectory: id => join(directory, 'profiles', id) };
     owner = await launchProfile(setupWorld, OWNER_PROFILE);
     const tabs = [];
@@ -240,9 +272,27 @@ export async function prepareGolden({ root, firstAppArchive, directory, port, pa
       } catch (error) { log(`chaos setup: owner tab diagnostics ${page.slug}: url=${tab.url()} hasRuntime=${await tab.evaluate(() => Boolean(window.tendril)).catch(e => e.message)} hasConfig=${await tab.evaluate(() => Boolean(window.__TENDRIL__)).catch(e => e.message)}\n${messages.join('\n')}`); throw error; }
     }
 
+    for (const page of Object.values(media)) {
+      const tab = await owner.newPage(); tabs.push(tab);
+      await tab.goto(page.page_url, { timeout: 60_000 });
+      // The call room renders its lobby once the local session is open (the browser-first owner created the page data).
+      await waitFor(() => tab.getByRole('button', { name: 'Join call' }).isVisible(), Boolean, 90_000, `owner browser call lobby on ${page.slug}`);
+      page.ownerDeviceId = await waitFor(() => tab.evaluate(() => window.tendril?.application?.backend?.identity?.publicKey ?? null),
+        value => /^[a-f0-9]{64}$/.test(value ?? ''), 30_000, `owner device key on ${page.slug}`);
+    }
+
     const events = [];
     agent = startAgentProgram({ cwd: app, preload, cli, events });
     await agent.waitFor(value => value.hub === 'connected', 'a hub connection');
+    for (const page of Object.values(media)) {
+      await agent.waitFor(value => value.page === page.id && value.canAuthor === true, `media page ${page.slug} agent admitted`, 90_000).catch(async error => {
+        log(`chaos setup: media page ${page.slug} agent events: ${JSON.stringify(events.filter(item => item.page === page.id).slice(-8)).slice(0, 3_000)}`);
+        for (const tab of tabs) log(`chaos setup: owner tab ${tab.url()}: ${(await tab.evaluate(() => document.body.innerText.slice(0, 400)).catch(e => e.message)).replace(/\s+/g, ' ')}`);
+        throw error;
+      });
+      const self = await tendril(['--page', page.slug, 'self']);
+      assert.equal(self.identity?.publicKey, page.nativeDeviceId, 'The agent page owner must use the shared workspace signer.');
+    }
     for (const slug of Object.keys(pages)) {
       // The online owner tab verifies the host attestation for the granted agent, signs its admission and wraps the keys.
       await agent.waitFor(value => value.page === pages[slug].id && value.canAuthor === true, `page ${slug} agent admitted`, 90_000);
@@ -263,6 +313,7 @@ export async function prepareGolden({ root, firstAppArchive, directory, port, pa
     const stopped = await agent.stop(); agent = undefined;
     assert.deepEqual(stopped, { code: 0, signal: null }, 'Setup agent program must exit cleanly.');
     const golden = { format: 'tendriller-chaos-golden-v2', port, service: SERVICE, version, agentId: workspaceFile.agent.id, pages,
+      ...(withMedia ? { media, workarounds } : {}),
       ownerProfile: OWNER_PROFILE, profile,
       core: { source: proof.source, dirty: proof.dirty, version },
       chronolog: { source: sessionProof.source, dirty: sessionProof.dirty, authority: authorityProof.source },
@@ -272,6 +323,7 @@ export async function prepareGolden({ root, firstAppArchive, directory, port, pa
   } finally {
     if (owner) await owner.close().catch(() => {});
     if (agent) await agent.stop().catch(() => {});
+    await setupFront?.close().catch(() => {});
     await host.dispose().catch(() => {});
   }
 }
@@ -354,7 +406,7 @@ export async function openWorld({ golden, goldenDirectory, directory, transport 
       agent.child.stderr.on('data', bytes => { void appendFile(err, bytes).catch(() => {}); });
       if (wait) {
         await agent.waitFor(value => value.hub === 'connected', 'a hub connection', 90_000);
-        for (const page of Object.values(golden.pages))
+        for (const page of [...Object.values(golden.pages), ...Object.values(golden.media ?? {})])
           await agent.waitFor(value => value.page === page.id && value.state === 'running', `page ${page.slug} running`, 90_000);
       }
       return agent;
@@ -396,11 +448,15 @@ export async function openWorld({ golden, goldenDirectory, directory, transport 
       for (const context of [...world.contexts]) await context.close().catch(() => {});
       if (agent) { agent.requestedExit = true; agent.child.kill('SIGCONT'); await agent.stop().catch(() => {}); }
       await host.dispose().catch(() => {});
+      await front.close().catch(() => {});
       lifetime('host-stop');
     },
   };
-  const certificatePin = await localCertificatePin(golden.port);
-  world.browserOptions = { ...fixtureBrowserOptions({ certificatePin, port: golden.port }), headless };
+  const front = await startH2Front({ upstreamPort: golden.port });
+  world.front = front;
+  world.browserOptions = { ...fixtureBrowserOptions({ certificatePin: front.certificatePin, port: golden.port, frontPort: front.port }), headless };
+  // Media runs launch every profile with fake camera, microphone and screen capture.
+  if (golden.media) world.browserOptions.args = [...world.browserOptions.args, ...MEDIA_BROWSER_ARGS];
   world.transport = transport;
   world.trace = trace;
   world.profileDirectory = id => join(directory, 'profiles', id);

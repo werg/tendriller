@@ -2,7 +2,7 @@
 // `plan(rng, model, context)` draws every random choice into explicit parameters
 // (so the log replays exactly), and `effect(model, params, result)` updates the
 // model. Executors with real side effects live in driver.mjs under the same names.
-import { allocate, bump, isOwnerProfile, liveTabs, openProfiles, profileById, revokedTabs, tabById } from './model.mjs';
+import { allocate, bump, callTabs, isOwnerProfile, liveTabs, openProfiles, profileById, revokedTabs, tabById } from './model.mjs';
 import { generateNoteText, noteToken } from './text.mjs';
 
 // Loading a document needs the network (page code is not saved for offline use by
@@ -37,7 +37,7 @@ const SHAPES = {
   hostile: rng => ({ latencyMs: rng.int(200, 900), jitterMs: rng.int(100, 500), failRate: 0.2, truncateRate: 0.05, routes: null }),
 };
 
-export const ACTIONS = Object.freeze({
+export const ACTIONS = ({
   'browser.enroll': {
     weight: 1.5,
     description: 'Open a brand-new browser profile and let the running agent program enroll it on a page.',
@@ -61,8 +61,10 @@ export const ACTIONS = Object.freeze({
     effect(model, params, result) {
       model.counters.note = Math.max(model.counters.note, params.n + 1);
       const tab = tabById(model, params.profile, params.tab);
+      // A read-only member's attempt (features preset only) must never be accepted: status 'viewer'.
+      const viewer = profileById(model, params.profile)?.role === 'reader';
       if (result?.operationId) model.notes[params.slug].push({ token: params.token, text: result.retained, origin: 'browser',
-        profile: params.profile, step: model.step, operationId: result.operationId, status: result.saved ? 'saved' : 'uncertain', at: result.at ?? null });
+        profile: params.profile, step: model.step, operationId: result.operationId, status: viewer ? 'viewer' : result.saved ? 'saved' : 'uncertain', at: result.at ?? null });
       if (tab) tab.draft = result?.saved ? '' : null;
     },
   },
@@ -159,7 +161,13 @@ export const ACTIONS = Object.freeze({
     description: 'Close a whole browser profile (its persistent storage is kept).',
     pre: model => openProfiles(model).length > 1,
     plan: (rng, model) => ({ profile: rng.pick(openProfiles(model)).id }),
-    effect(model, params) { const profile = profileById(model, params.profile); if (profile) profile.open = false; },
+    effect(model, params) {
+      const profile = profileById(model, params.profile);
+      if (!profile) return;
+      profile.open = false;
+      // Closing the browser closes its call tab too (media actions only; absent otherwise).
+      if (profile.call) leaveCall(model, profile, 'profile-closed', { close: true });
+    },
   },
   'browser.reopenProfile': {
     weight: 2,
@@ -425,6 +433,142 @@ export const ACTIONS = Object.freeze({
   },
 });
 
+// ---- Media (call page) actions. Weight 0 here: they only enter runs through presets that weight them,
+// so existing presets draw exactly what they drew before. ----
+const hasMedia = model => (model.config.media ?? []).length > 0;
+/** The participant stops being in the call; `close` also forgets its call tab. */
+function leaveCall(model, profile, how, { close = false } = {}) {
+  if (profile.call?.joined) model.departures?.push({ profile: profile.id, slug: profile.call.slug, step: model.step, how });
+  if (close) profile.call = null;
+  else if (profile.call) Object.assign(profile.call, { joined: false, camera: false, mic: false, screen: false });
+}
+const callable = (model, profile) => !profile.callRevoked && (profile.callMember || (isOwnerProfile(profile) && agentRunning(model)));
+const openWithoutCall = model => openProfiles(model).filter(profile => profile.online && !profile.call && callable(model, profile));
+const callTabsWhere = (model, test) => callTabs(model).filter(({ profile, call }) => !profile.callRevoked && test(profile, call));
+const pickCall = (rng, model, test) => { const { profile, call } = rng.pick(callTabsWhere(model, test)); return { profile: profile.id, tab: call.tab, slug: call.slug }; };
+const RTC_MODES = ['direct', 'direct', 'direct', 'direct', 'blocked'];
+const removableFriends = model => model.profiles.filter(profile => profile.account === 'friend' && profile.callMember && !profile.callRevoked);
+export const MEDIA_ACTIONS = Object.freeze({
+  'media.open': {
+    weight: 0,
+    description: 'Open the call page in a new tab of an online profile (lobby); one in five tabs cannot create RTCPeerConnections (strict NAT stand-in: relay only).',
+    pre: model => hasMedia(model) && model.host === 'running' && openWithoutCall(model).length > 0,
+    plan: (rng, model) => ({ profile: rng.pick(openWithoutCall(model)).id, tab: allocate(model, 'tab', 't'), slug: rng.pick(model.config.media), rtc: rng.pick(RTC_MODES) }),
+    effect(model, params) {
+      bump(model, 'tab', params.tab);
+      const profile = profileById(model, params.profile);
+      if (!profile) return;
+      profile.call = { tab: params.tab, slug: params.slug, joined: false, camera: false, mic: false, screen: false, rtc: params.rtc };
+      profile.callMember = true;
+    },
+  },
+  'media.join': {
+    weight: 0,
+    description: 'Type the participant name and click "Join call" (fake camera and microphone).',
+    pre: model => callTabsWhere(model, (profile, call) => profile.online && !call.joined).length > 0,
+    plan: (rng, model) => pickCall(rng, model, (profile, call) => profile.online && !call.joined),
+    effect(model, params) { const call = profileById(model, params.profile)?.call; if (call) Object.assign(call, { joined: true, camera: true, mic: true, screen: false }); },
+  },
+  'media.leave': {
+    weight: 0,
+    description: 'Click "Leave call".',
+    pre: model => callTabsWhere(model, (profile, call) => call.joined).length > 0,
+    plan: (rng, model) => pickCall(rng, model, (profile, call) => call.joined),
+    effect(model, params) { const profile = profileById(model, params.profile); if (profile?.call) leaveCall(model, profile, 'leave'); },
+  },
+  'media.camera': {
+    weight: 0,
+    description: 'Toggle the camera of a joined participant ("Turn off camera" / "Turn on camera").',
+    pre: model => callTabsWhere(model, (profile, call) => call.joined).length > 0,
+    plan: (rng, model) => pickCall(rng, model, (profile, call) => call.joined),
+    effect(model, params) { const call = profileById(model, params.profile)?.call; if (call?.joined) call.camera = !call.camera; },
+  },
+  'media.mic': {
+    weight: 0,
+    description: 'Toggle the microphone of a joined participant ("Mute mic" / "Unmute mic").',
+    pre: model => callTabsWhere(model, (profile, call) => call.joined).length > 0,
+    plan: (rng, model) => pickCall(rng, model, (profile, call) => call.joined),
+    effect(model, params) { const call = profileById(model, params.profile)?.call; if (call?.joined) call.mic = !call.mic; },
+  },
+  'media.screen': {
+    weight: 0,
+    description: 'Start or stop screen sharing (headless fake capture).',
+    pre: model => callTabsWhere(model, (profile, call) => call.joined).length > 0,
+    plan: (rng, model) => pickCall(rng, model, (profile, call) => call.joined),
+    effect(model, params, result) { const call = profileById(model, params.profile)?.call; if (call?.joined && result?.screen !== undefined) call.screen = result.screen; },
+  },
+  'media.reload': {
+    weight: 0,
+    description: 'Reload the call tab (the participant drops out and is back in the lobby).',
+    pre: model => callTabsWhere(model, profile => profile.online).length > 0,
+    plan: (rng, model) => pickCall(rng, model, profile => profile.online),
+    effect(model, params) { const profile = profileById(model, params.profile); if (profile?.call) leaveCall(model, profile, 'reload'); },
+  },
+  'media.close': {
+    weight: 0,
+    description: 'Close the call tab without leaving first.',
+    pre: model => callTabs(model).length > 0,
+    plan: (rng, model) => { const { profile, call } = rng.pick(callTabs(model)); return { profile: profile.id, tab: call.tab, slug: call.slug }; },
+    effect(model, params) { const profile = profileById(model, params.profile); if (profile?.call) leaveCall(model, profile, 'close', { close: true }); },
+  },
+  'media.invite': {
+    weight: 0,
+    description: 'A friend opens the call page through an on-log writer invite (admitted by an online member) in a new browser.',
+    pre: model => hasMedia(model) && model.config.accounts && agentRunning(model) && model.host === 'running' && model.profiles.length < model.config.browsers,
+    plan: (rng, model) => ({ profile: allocate(model, 'profile', 'b'), tab: allocate(model, 'tab', 't'), slug: rng.pick(model.config.media), rtc: rng.pick(RTC_MODES) }),
+    effect(model, params, result) {
+      bump(model, 'profile', params.profile); bump(model, 'tab', params.tab);
+      model.profiles.push({ id: params.profile, account: 'friend', open: true, online: true, enrolled: [], pending: [], revoked: [], tabs: [],
+        call: { tab: params.tab, slug: params.slug, joined: false, camera: false, mic: false, screen: false, rtc: params.rtc },
+        // Admission is the invite's job; a failed one is reported by the executor.
+        callMember: result?.admitted === true });
+    },
+  },
+  'media.remove': {
+    weight: 0,
+    description: 'The owner removes a friend\'s device from the call page (`page remove-device`, rotating the key); its tab stays open.',
+    pre: model => hasMedia(model) && agentRunning(model) && removableFriends(model).length > 0,
+    plan: (rng, model) => { const profile = rng.pick(removableFriends(model)); return { profile: profile.id, slug: profile.call?.slug ?? model.config.media[0] }; },
+    effect(model, params) {
+      const profile = profileById(model, params.profile);
+      if (!profile) return;
+      if (profile.call) leaveCall(model, profile, 'removed');
+      profile.callRevoked = true;
+    },
+  },
+  'viewer.join': {
+    weight: 0,
+    description: 'A friend opens a notes page through an on-log invite with the "Can read" role (admitted by an online member); later saves from that device must never be accepted.',
+    pre: model => model.config.accounts && agentRunning(model) && model.host === 'running' && model.profiles.length < model.config.browsers,
+    plan: (rng, model) => ({ profile: allocate(model, 'profile', 'b'), tab: allocate(model, 'tab', 't'), slug: rng.pick(model.config.pages) }),
+    effect(model, params) {
+      bump(model, 'profile', params.profile); bump(model, 'tab', params.tab);
+      model.profiles.push({ id: params.profile, account: 'friend', role: 'reader', open: true, online: true, enrolled: [params.slug], pending: [], revoked: [],
+        tabs: [{ id: params.tab, slug: params.slug, draft: '' }] });
+    },
+  },
+  'viewer.write': {
+    weight: 0,
+    description: 'A read-only member tries to save a note (typing and clicking Save if the page offers it); nobody may accept it.',
+    pre: model => liveTabs(model).some(({ profile }) => profile.role === 'reader'),
+    plan(rng, model, context) {
+      const { profile, tab } = rng.pick(liveTabs(model).filter(({ profile }) => profile.role === 'reader'));
+      return { ...noteItem(rng, model, context, { profile: profile.id, tab: tab.id, slug: tab.slug }, 0, ['plain', 'unicode']), waitMs: 5_000 };
+    },
+    effect(model, params, result) { ACTIONS['browser.addNote'].effect(model, params, result); },
+  },
+  'media.revokedJoin': {
+    weight: 0,
+    description: 'A removed friend reopens the call page and tries to join; nobody may see or hear it, and it must receive nobody.',
+    pre: model => callTabs(model).some(({ profile }) => profile.callRevoked && profile.online),
+    plan: (rng, model) => { const { profile, call } = rng.pick(callTabs(model).filter(({ profile }) => profile.callRevoked && profile.online)); return { profile: profile.id, tab: call.tab, slug: call.slug }; },
+    effect() {},
+  },
+});
+
+// Registered after every existing action (order of zero-weight entries never changes a draw).
+Object.freeze(Object.assign(ACTIONS, MEDIA_ACTIONS));
+
 export const actionNames = () => Object.keys(ACTIONS);
 
 /**
@@ -445,6 +589,23 @@ export const PRESETS = Object.freeze({
     'browser.offline': 0.5, 'browser.online': 2, 'browser.closeTab': 0.3, 'browser.closeProfile': 0, 'browser.reopenProfile': 2,
     'race.saveKill': 0, 'agent.kill': 0, 'agent.stop': 0, 'agent.pause': 0, 'agent.skew': 0, 'host.restart': 0,
     'publish': 0.3, 'net.shape': 0.5, 'net.clear': 1, 'net.dropSockets': 0.3, 'wait': 0.5 }),
+  // A call page beside the notes pages: participants join and leave, toggle camera, mic and screen,
+  // reload and close the call; under dropped sockets, offline
+  // spells, traffic shaping, agent kills and host restarts. Needs a fixture with a media page.
+  // media.invite / media.remove / media.revokedJoin stay at 0: the call template has no admission UI and
+  // the agent is only a writer there, so neither can invite or remove a device on the call page.
+  media: Object.freeze({ 'browser.enroll': 5, 'media.open': 8, 'media.join': 12, 'media.leave': 1.5, 'media.camera': 3, 'media.mic': 3, 'media.screen': 1.5,
+    'media.reload': 1, 'media.close': 0.5,
+    'browser.addNote': 3, 'agent.command': 1, 'browser.burst': 0.5, 'browser.draftReload': 0.5, 'browser.secondTab': 0.5, 'browser.navigate': 0.5,
+    'guest.join': 0.3, 'guest.approve': 1, 'guest.remove': 0.2, 'revoked.write': 0.5, 'publish': 0.3,
+    'browser.offline': 2, 'browser.online': 3, 'browser.closeProfile': 0.4, 'net.dropSockets': 2.5, 'net.shape': 1, 'net.clear': 1.5,
+    'agent.kill': 0.8, 'agent.stop': 0.3, 'agent.pause': 0.3, 'race.saveKill': 0.3, 'host.restart': 0.5, 'agent.skew': 0.2 }),
+  // Niche features mixed with the usual faults: read-only invitees trying to write, a lighter call
+  // workload, and ordinary membership churn. Needs a fixture with a media page.
+  features: Object.freeze({ 'viewer.join': 2.5, 'viewer.write': 4, 'guest.join': 1, 'guest.approve': 2.5, 'guest.remove': 1, 'revoked.write': 1.5,
+    'media.open': 2, 'media.join': 3, 'media.leave': 1, 'media.camera': 1.5, 'media.mic': 1.5, 'media.screen': 0.5, 'media.reload': 0.7,
+    'media.close': 0.5,
+    'browser.offline': 2, 'browser.online': 3, 'net.dropSockets': 2, 'net.shape': 1, 'agent.kill': 0.7, 'host.restart': 0.4 }),
 });
 
 /** The registry with a preset's weights (for planning only: preconditions and effects are unchanged). */
@@ -538,5 +699,26 @@ export function paramsStillValid(model, { name, params }) {
   if (name === 'browser.closeProfile') return Boolean(profileById(model, params.profile)?.open);
   if (name === 'browser.reopenProfile') return Boolean(profileById(model, params.profile) && !profileById(model, params.profile).open);
   if (name === 'publish') return params.version > model.published[params.slug];
+  if (name === 'media.open') { const profile = profileById(model, params.profile); return Boolean(profile?.open && profile.online && !profile.call && !profile.callRevoked); }
+  if (name === 'media.invite' || name === 'viewer.join') return !profileById(model, params.profile);
+  if (name === 'viewer.write') {
+    const profile = profileById(model, params.profile), tab = tabById(model, params.profile, params.tab);
+    return Boolean(profile?.open && profile.role === 'reader' && tab?.slug === params.slug && profile.enrolled.includes(params.slug));
+  }
+  if (name === 'media.remove') { const profile = profileById(model, params.profile); return Boolean(profile?.account === 'friend' && profile.callMember && !profile.callRevoked); }
+  if (name.startsWith('media.')) {
+    const profile = profileById(model, params.profile);
+    if (!profile?.open || profile.call?.tab !== params.tab) return false;
+    if (name === 'media.revokedJoin') return Boolean(profile.callRevoked && profile.online);
+    if (name === 'media.close') return true;
+    if (profile.callRevoked) return false;
+    if (name === 'media.join') return profile.online && !profile.call.joined;
+    if (['media.leave', 'media.camera', 'media.mic', 'media.screen'].includes(name)) return profile.call.joined;
+    if (name === 'media.reload') return profile.online;
+    return true;
+  }
   return true;
 }
+
+/** Presets that need the fixture's media page (call template) and fake media devices. */
+export const MEDIA_PRESETS = Object.freeze(['media', 'features']);

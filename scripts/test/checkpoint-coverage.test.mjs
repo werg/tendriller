@@ -1,0 +1,61 @@
+// The checkpoint writer's after-the-fact check: an export is uploaded only when its header covers
+// exactly the folded (held) envelope ids. Real Chronolog sessions and bundles.
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { createApplicationSession, createLogGenesis, defineApplication, defineCommand, openApplicationDevice } from '@chronolog/peer-session';
+import { MemoryBytesStore } from '@chronolog/peer-session/kernel';
+import { createCheckpointWriter } from '../../session/checkpoint-writer.mjs';
+
+const NOTES = `export default {
+  reduce(state, tx) { return { ok: true, state: [...(Array.isArray(state) ? state : []), tx.payload], events: [] }; },
+  query(state) { return Array.isArray(state) ? state : []; },
+};`;
+const definition = defineApplication({ id: 'checkpoint-coverage', version: '1', commands: {
+  add: defineCommand({ description: 'Add a note', input: { type: 'string' }, prepare: text => [{ topic: 'notes', input: text }] }),
+}, queries: {} });
+
+async function writerFor(t, exportBundle) {
+  const device = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
+  const genesis = await createLogGenesis({
+    creator: { publicKey: device.identity.publicKey, wrapKey: device.wrapKey.publicKey, reader: true, writer: true, administrator: true, publisher: true },
+    privateLog: true, imports: { 'app/notes': NOTES }, topics: { notes: { module: 'app/notes' } },
+  });
+  const session = await createApplicationSession({ device, genesis: genesis.genesisBytes, casNodes: genesis.casNodes, definition, epochKeys: new Map([[0, genesis.epoch0Key]]) });
+  t.after(() => session.close());
+  for (let i = 0; i < 20; i++) await (await session.command('add', `note ${i}`)).materialized();
+  const own = session.exportMaterializedSnapshot.bind(session);
+  session.exportMaterializedSnapshot = () => exportBundle(own);
+  const uploads = [], events = [];
+  let now = 0;
+  const timers = [];
+  const writer = createCheckpointWriter({
+    session,
+    kind: 'agent', random: () => 0, counters: () => ({}), now: () => now,
+    setTimer: (fn, ms) => { timers.push({ at: now + ms, fn }); return timers.length; }, clearTimer: () => {},
+    upload: async bytes => { uploads.push(bytes.byteLength); return { stored: true, opCount: 20 }; },
+    onEvent: event => events.push(event.type === 'skipped' ? `skipped:${event.reason}` : event.type),
+  });
+  const writeOnce = async () => {
+    writer.observe({ snapshotOps: -1 });
+    await writer.evaluate();
+    for (const timer of timers.splice(0)) { now = Math.max(now, timer.at); timer.fn(); }
+    await new Promise(resolve => setTimeout(resolve, 50));
+  };
+  return { session, own, uploads, events, writeOnce };
+}
+
+test('an export that covers exactly the held envelopes is uploaded', async t => {
+  const { uploads, events, writeOnce } = await writerFor(t, own => own());
+  await writeOnce();
+  assert.equal(uploads.length, 1, events.join());
+});
+
+test('an export whose coverage differs from the held envelopes (an older bundle) is not uploaded', async t => {
+  let stale = null;
+  const world = await writerFor(t, async own => stale ?? own());
+  stale = await world.own();
+  await (await world.session.command('add', 'newer than the bundle')).materialized();
+  await world.writeOnce();
+  assert.deepEqual(world.uploads, []);
+  assert.ok(world.events.includes('skipped:coverage'), world.events.join());
+});

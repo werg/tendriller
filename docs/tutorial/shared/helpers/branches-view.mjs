@@ -191,7 +191,12 @@ export function mountPageBranches({ root, session, configuration, onFork, openSo
       await outcome(await session.enableBranches({ operationId: actionId() })); await refresh();
     }))));
   }
-  const stop = session.onStatus?.(() => { if (!busy) void refresh().catch(() => {}); }) ?? (() => {});
-  void refresh().catch(error => { if (!closed) status.textContent = error.message; });
-  return { refresh, get state() { return known; }, close() { closed = true; stop(); root.replaceChildren(); } };
+  const details = root.closest?.('details') ?? null;
+  const visible = () => !details || details.open;
+  const triggerRefresh = () => { if (!busy && !closed && visible()) void refresh().catch(error => { if (!closed) status.textContent = error.message; }); };
+  const stop = session.onStatus?.(() => { if (!busy && visible()) void refresh().catch(() => {}); }) ?? (() => {});
+  const onToggle = () => { if (details?.open) triggerRefresh(); };
+  details?.addEventListener('toggle', onToggle);
+  if (visible()) triggerRefresh();
+  return { refresh, get state() { return known; }, close() { closed = true; stop(); details?.removeEventListener('toggle', onToggle); root.replaceChildren(); } };
 }

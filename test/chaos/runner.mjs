@@ -7,6 +7,9 @@ export { INJECTED_FAULTS };
 import { EXECUTORS, isConnectedAndReady, isLocallyReady, hasConnectedPeers, createRuntime, completeApprovals, entryUrl, watchPage, openTabOn, poll, readAgentRows, readTabRows, readTabState, readExcludedFacts, readLocalData, sample, waitReady } from './driver.mjs';
 import { summarizeRequests } from '../../scripts/harness/front-worker.mjs';
 import { uiMarker } from './environment.mjs';
+import { callPage, readCallView, MEDIA_EXECUTORS } from './media.mjs';
+import { callTabs, joinedParticipants, participantName, profileById } from './model.mjs';
+import { checkCallViews, checkViewerWrites } from './invariants.mjs';
 import { tokenOf } from './text.mjs';
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -21,8 +24,15 @@ const clip = (value, limit = 4_000) => { const text = JSON.stringify(value); ret
  */
 export async function runChaos({ world, config, planner, replay, injectFault, log = console.log }) {
   const model = createModel({ pages: Object.keys(world.golden.pages), browsers: config.browsers,
-    network: config.network, hostRestart: config.hostRestart, accounts: Boolean(config.accounts), shaping: Boolean(config.shaping), skew: Boolean(config.skew) });
+    network: config.network, hostRestart: config.hostRestart, accounts: Boolean(config.accounts), shaping: Boolean(config.shaping), skew: Boolean(config.skew),
+    media: Object.keys(world.golden.media ?? {}) });
   const runtime = createRuntime();
+  // Media (call page) runtime state: device keys and entry links per profile/slug, removals, departures.
+  Object.assign(runtime, { callDevices: new Map(), callEntry: new Map(), callRemovals: [], departures: [], viewers: new Set() });
+  for (const page of Object.values(world.golden.media ?? {})) {
+    runtime.knownDevices.add(page.nativeDeviceId);
+    if (page.ownerDeviceId) runtime.knownDevices.add(page.ownerDeviceId);
+  }
   for (const page of Object.values(world.golden.pages)) {
     runtime.knownDevices.add(page.nativeDeviceId);
     if (page.ownerDeviceId) runtime.knownDevices.add(page.ownerDeviceId);
@@ -49,7 +59,8 @@ export async function runChaos({ world, config, planner, replay, injectFault, lo
   };
 
   const notesByToken = () => new Map(allNotes(model).map(note => [note.token, note]));
-  const revocation = (view, notes) => runtime.removals.length ? (count('revoked-writes-refused'), checkRevocation(view, { notes, removals: runtime.removals })) : [];
+  const revocation = (view, notes) => [...(runtime.removals.length ? (count('revoked-writes-refused'), checkRevocation(view, { notes, removals: runtime.removals })) : []),
+    ...(model.profiles.some(profile => profile.role === 'reader') ? (count('viewer-never-writes'), checkViewerWrites(view, notes)) : [])];
 
   async function sweep(entry) {
     const expected = expectedMap();
@@ -266,6 +277,7 @@ export async function runChaos({ world, config, planner, replay, injectFault, lo
       }
     }
     if (converged.ok) fail(await membershipAndViews(), entry);
+    if (model.config.media?.length && model.profiles.some(profile => profile.callMember)) result.media = await mediaHeal(entry);
     if (injectFault) {
       count('injected-fault');
       const hit = INJECTED_FAULTS[injectFault](entries);
@@ -273,7 +285,7 @@ export async function runChaos({ world, config, planner, replay, injectFault, lo
     }
     const uncertain = allNotes(model).filter(note => note.status === 'uncertain');
     const timing = { step: entry.index, ok: converged.ok, ms: convergedAt, msAgent: agentAt, msTabs: tabsAt, msConnected: connectedAt, msUi: uiAt,
-      msReloadPersist: persistedAt, required: Object.fromEntries(pages.map(slug => [slug, required[slug].length])),
+      msReloadPersist: persistedAt, ...(result.media ? { media: result.media } : {}), required: Object.fromEntries(pages.map(slug => [slug, required[slug].length])),
       uncertainNotes: uncertain.length, parkedNotes: parked, tabs: liveTabs(model).length,
       requests: await requestSlice(), agentRssKiB: await world.agentRssKiB?.().catch(() => null) ?? null, agentMemory: await world.agentMemory?.().catch(() => null) ?? null };
     sample(runtime, 'heal.converge', convergedAt);
@@ -283,6 +295,86 @@ export async function runChaos({ world, config, planner, replay, injectFault, lo
     convergence.push(timing);
     log(`chaos heal at #${entry.index}: ${converged.ok ? `converged in ${convergedAt}ms` : 'NOT converged'} agent=${agentAt}ms tabs=${tabsAt}ms connected=${connectedAt}ms ui=${uiAt}ms reload=${persistedAt}ms`);
     return { ...result, timing };
+  }
+
+  /**
+   * Media liveness at heal: every call tab of an open profile is observed until the model's
+   * expectations hold together (checkCallViews) or the heal deadline passes. Then explicit-leave
+   * latency, removed devices' membership, and a resync of any participant that fell out of the call.
+   */
+  async function mediaHeal(entry) {
+    const t0 = Date.now(), found = [];
+    // A call tab the model expects but the world lost (an executor failed midway) is reopened and rejoined.
+    for (const { profile, call } of callTabs(model)) {
+      if (callPage(runtime, profile.id) || profile.callRevoked) continue;
+      await MEDIA_EXECUTORS['media.open'](world, runtime, { profile: profile.id, tab: call.tab, slug: call.slug, rtc: call.rtc }).catch(() => {});
+      if (call.joined) await MEDIA_EXECUTORS['media.join'](world, runtime, { profile: profile.id, slug: call.slug }).catch(() => {});
+    }
+    const expected = {};
+    for (const { profile, call } of callTabs(model)) {
+      const joined = joinedParticipants(model, call.slug);
+      const everyone = model.profiles.filter(item => item.callMember || item.callRevoked);
+      expected[profile.id] = { name: participantName(profile.id), joined: call.joined, revoked: Boolean(profile.callRevoked), rtc: call.rtc,
+        others: joined.filter(item => item.id !== profile.id).map(item => ({ name: participantName(item.id), rtc: item.call.rtc, camera: item.call.camera, mic: item.call.mic, screen: item.call.screen })),
+        gone: everyone.filter(item => item.id !== profile.id && !joined.includes(item)).map(item => participantName(item.id)),
+        removedNames: everyone.filter(item => item.callRevoked).map(item => participantName(item.id)) };
+    }
+    count('participants-visible'); count('media-flows'); count('call-stays-joined');
+    if (Object.values(expected).some(item => item.revoked)) count('removed-cannot-join');
+    let last = [], views = {};
+    const observe = async () => {
+      views = Object.fromEntries(await Promise.all(Object.keys(expected).map(async id => {
+        const page = callPage(runtime, id);
+        return [id, page ? await readCallView(page).catch(error => ({ error: String(error?.message ?? error).slice(0, 300) })) : { error: 'call tab closed' }];
+      })));
+      return (last = checkCallViews(expected, views));
+    };
+    const settled = await poll(observe, list => !list.length, { timeoutMs: config.healDeadlineMs, intervalMs: 500 });
+    const ms = settled.ok ? Date.now() - t0 : null;
+    for (const name of new Set(last.map(item => item.invariant))) count(name);
+    if (!settled.ok) found.push(...last.map(item => ({ ...item, deadlineMs: config.healDeadlineMs,
+      view: clip(Object.fromEntries(Object.entries(views[item.observer] ?? {}).filter(([key]) => key !== 'tiles')), 1_200),
+      tiles: clip((views[item.observer]?.tiles ?? []).map(({ label, frames, framesRendered, decodedDelta, audioPacketsDelta, audioEnergyDelta, liveVideo, width, luminance }) =>
+        ({ label, frames, framesRendered, decodedDelta, audioPacketsDelta, audioEnergyDelta, liveVideo, width, luminance })), 1_500) })));
+    // Counted checks: which per-pair facts the last round evaluated (converged or not).
+    for (const id of Object.keys(expected)) {
+      for (const other of expected[id].others) {
+        count('mute-state-shown');
+        if (expected[id].rtc === 'direct' && other.rtc === 'direct') { count('camera-state-shown'); count('screen-share-delivered'); if (!other.mic) count('muted-is-silent'); }
+        else count('relay-honest');
+      }
+      if (expected[id].gone.length) count('left-disappears');
+    }
+    // An explicit Leave must clear the participant's tile from every grid within 15 s.
+    for (const departure of runtime.departures) {
+      if (departure.reported) continue;
+      if (departure.watch) await Promise.race([departure.watch, sleep(5_000)]);
+      if (departure.how !== 'leave' || !departure.observers.length || departure.superseded) { departure.reported = true; continue; }
+      count('left-disappears');
+      const lingered = departure.goneAt ? departure.goneAt - departure.at : null;
+      if (departure.timedOut || (lingered !== null && lingered > 15_000)) found.push({ invariant: 'left-disappears', profile: departure.profile, how: departure.how,
+        lingeredMs: lingered, timedOut: Boolean(departure.timedOut), observers: departure.observers, leftAtStep: departure.step });
+      if (departure.goneAt || departure.timedOut) departure.reported = true;
+    }
+    for (const slug of model.config.media) {
+      const removals = runtime.callRemovals.filter(item => item.slug === slug);
+      if (!removals.length) continue;
+      const state = await world.tendril(['page', 'devices', slug], { timeoutMs: 30_000 }).catch(() => null);
+      if (!state) continue;
+      count('removed-cannot-join');
+      found.push(...checkMembership(slug, state, { strangerDevices: new Set(), removals }).map(item => ({ ...item, invariant: 'removed-cannot-join' })));
+    }
+    // Resync: a participant the model counts as joined but whose tab fell out of the call joins again (already reported).
+    for (const [id, want] of Object.entries(expected)) {
+      if (!want.joined || views[id]?.joined) continue;
+      const call = profileById(model, id)?.call;
+      if (!callPage(runtime, id) && call) await MEDIA_EXECUTORS['media.open'](world, runtime, { profile: id, tab: call.tab, slug: call.slug, rtc: call.rtc }).catch(() => {});
+      await MEDIA_EXECUTORS['media.join'](world, runtime, { profile: id, slug: call?.slug }).catch(() => {});
+    }
+    sample(runtime, 'heal.media', ms);
+    fail(found, entry);
+    log(`chaos media heal at #${entry.index}: ${settled.ok ? `converged in ${ms}ms` : 'NOT converged'} (${Object.keys(expected).length} call tabs, ${Object.values(expected).filter(item => item.joined).length} joined)`);
+    return { ok: settled.ok, ms, tabs: Object.keys(expected).length, joined: Object.values(expected).filter(item => item.joined).length };
   }
 
   // Host requests since the previous heal (shared front Worker log).

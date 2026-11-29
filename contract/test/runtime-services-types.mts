@@ -8,12 +8,6 @@ void runtime.application.ready(); void runtime.signals.ready();
 runtime.connected;
 // @ts-expect-error There is no hosted outbox.
 runtime.pendingWork();
-// Participant maintenance is a bounded local read of the explicitly installed owner.
-void runtime.transport.pendingWork().then(work => {
-  const pending: boolean = work.network;
-  const scheduled: boolean = work.checkpoint.scheduled;
-  void pending; void scheduled;
-});
 // @ts-expect-error The page host does not execute application state.
 runtime.state;
 // @ts-expect-error There is no profile discriminator.

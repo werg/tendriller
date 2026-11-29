@@ -273,7 +273,7 @@
             "Unlimited pages · **20** active · **1 GB** storage · **5** agents",
             "**Unlimited** direct peer-to-peer sync & offline work",
             "**2 GB/mo** firewall-friendly calls + **5 hrs/mo** cloud relay",
-            "Hosted MCP: **1** page · **250** calls/mo"
+            "Hosted MCP: **3** pages · **2,500** calls/mo"
           ]
         },
         {
@@ -287,7 +287,7 @@
           "points": [
             "Unlimited pages · **100** active · **20 GB** storage · **25** agents",
             "**100 GB/mo** group video calls (up to 12 people, 720p)",
-            "**15,000** hosted MCP calls/mo across **25** pages",
+            "**50,000** hosted MCP calls/mo across **25** pages",
             "**Cloud-connected accounts** & optional pay-as-you-go"
           ]
         },
@@ -303,7 +303,7 @@
             "Unlimited pages · **1,000** active · **100 GB** storage · **100** agents",
             "**500 GB/mo** group video calls (up to 50 people, 1080p + screen)",
             "**Team sign-in:** GitHub Org & Google Workspace groups + auto-offboarding",
-            "**100k** hosted MCP calls/mo · custom page domains"
+            "**250k** hosted MCP calls/mo · custom page domains"
           ]
         },
         {
@@ -536,7 +536,7 @@
           "Unlimited pages (**20** active) & **1 GB** file storage",
           "**5** agents & up to **10** guests per page",
           "**Unlimited** direct peer-to-peer sync & **2 GB/mo** call relay trial",
-          "Hosted MCP on **1** page (**250** calls/mo)",
+          "Hosted MCP on **3** pages (**2,500** calls/mo)",
           "Full offline mode & zero vendor lock-in"
         ]
       },
@@ -553,7 +553,7 @@
           "**100** pages, **25** named subdomains & **20 GB** file storage",
           "**25** agents & up to **50** guests per page",
           "**100 GB/mo** group video calls (up to 12 people, 720p) & priority relay",
-          "Hosted MCP on **25** pages (**15,000** calls/mo)",
+          "Hosted MCP on **25** pages (**50,000** calls/mo)",
           "**Cloud-connected personal accounts** & optional pay-as-you-go"
         ]
       },
@@ -569,7 +569,7 @@
           "**1,000** pages, **100** named subdomains & **100 GB** file storage",
           "**100** agents & up to **250** guests per page",
           "**500 GB/mo** group video calls (up to 50 people, 1080p + screen share)",
-          "Hosted MCP on **100** pages (**100,000** calls/mo)",
+          "Hosted MCP on **100** pages (**250,000** calls/mo)",
           "**Team sign-in** (GitHub Org & Google Workspace) & custom page domains"
         ]
       }
@@ -720,7 +720,7 @@
     },
     "upgrade": {
       "freeTitle": "Want more tendrils?",
-      "freeCopy": "Upgrade to Pro for 100 active pages, 20 GB storage, group video calls, and 15,000 hosted MCP calls/mo.",
+      "freeCopy": "Upgrade to Pro for 100 active pages, 20 GB storage, group video calls, and 50,000 hosted MCP calls/mo.",
       "freeCta": "Upgrade to Pro — $12/mo",
       "proTitle": "Need room for a bigger team?",
       "proCopy": "Upgrade to Team for 1,000 active pages, 100 GB storage, team sign-in, and custom page domains.",
@@ -782,9 +782,9 @@
       "title": "Upgrade or switch plan",
       "lead": "Checkout, invoices, and global tax handling are powered by Polar.sh (Merchant of Record).",
       "proTitle": "Pro — $12/mo or $100/yr",
-      "proSummary": "100 pages · 20 GB storage · 100 GB group video · 15k hosted MCP calls/mo · cloud-connected personal OAuth.",
+      "proSummary": "100 pages · 20 GB storage · 100 GB group video · 50k hosted MCP calls/mo · cloud-connected personal OAuth.",
       "teamTitle": "Team — $39/mo or $320/yr",
-      "teamSummary": "1,000 pages · 100 GB storage · 500 GB group video · 100k hosted MCP calls/mo · Team OAuth tie-ins · custom domains.",
+      "teamSummary": "1,000 pages · 100 GB storage · 500 GB group video · 250k hosted MCP calls/mo · Team OAuth tie-ins · custom domains.",
       "checkoutDisabled": "Hosted checkout is not yet enabled on this deployment. You can review planned tiers or self-host on your own Cloudflare account with unlimited quotas."
     }
   },

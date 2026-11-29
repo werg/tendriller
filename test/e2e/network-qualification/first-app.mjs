@@ -4,7 +4,7 @@ import { performance } from 'node:perf_hooks';
 import { createFaults } from './faults.mjs';
 import { createBrowserNetworkControls } from './browser-controls.mjs';
 import { runNetworkScenario } from './scenarios.mjs';
-import { activityTimeline, counterDelta, assertDirectWork, waitForHostQuiet, assertNoPendingNetworkWork, requestsInSegment } from './evidence.mjs';
+import { activityTimeline, counterDelta, assertDirectWork, waitForHostQuiet, requestsInSegment } from './evidence.mjs';
 import { progressWriter } from './idle-progress.mjs';
 import { waitForDirectEvidence } from './wait-direct.mjs';
 
@@ -252,19 +252,9 @@ export async function qualifyFirstAppNetwork({ page, context, peer, expect, tran
       // prerequisites. Peer routes and finality are reported separately, never required here.
       setupReadiness = await peer.request('setup-ready', {}, 60_000);
       assert.equal(setupReadiness.after.ready, true);
-      // A scheduled checkpoint belongs to the preceding activity even while its randomized
-      // backoff has not sent HTTP yet. These are local reads, never a sync or liveness probe.
-      // Keep the same bounded settle and strict idle window, retaining all tail work as evidence.
-      settleQuiet = await waitForHostQuiet({ counters: transportCounters, signal, pendingWork: async () => {
-        const [browser, native] = await Promise.all([
-          page.evaluate(() => window.tendril.transport.pendingWork()),
-          peer.request('pending-work'),
-        ]);
-        return { browser, native };
-      } });
-      // A request scheduled beyond both settle and idle is still unfinished activity.
-      // Ordinary persistent-poller failures keep their existing closed-window evidence.
-      assertNoPendingNetworkWork(settleQuiet);
+      // Converged includes tail work after the last sync (e.g. a snapshot upload a few hundred ms
+      // later). Wait for the host to go quiet; the requests waited out are kept as evidence.
+      settleQuiet = await waitForHostQuiet({ counters: transportCounters, signal });
     },
     // Name what a closed segment counted, from the final snapshot's activity ring (no extra read).
     async requestsBetween(before, after, { startedAt } = {}) {

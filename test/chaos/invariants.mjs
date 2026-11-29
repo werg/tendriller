@@ -30,7 +30,71 @@ export const INVARIANTS = Object.freeze({
   'admission-completes': 'At a heal phase every approved guest device has been admitted.',
   'invite-admits': 'A device presenting a valid on-log invite for its account is admitted by an online member without anyone approving it (checked without traffic shaping).',
   'same-snapshot': 'At a heal phase every member tab of a page renders the same materialized snapshot digest.',
+  // Media (call page; media and features presets).
+  'call-join': 'An admitted participant who clicks "Join call" is in the call within 30 s.',
+  'call-stays-joined': 'At a heal phase a participant who joined and did not leave, reload, close or get removed is still in the call (faults recovered).',
+  'participants-visible': 'At a heal phase every joined participant shows exactly one tile for every other joined participant (and none for itself besides "You").',
+  'media-flows': 'At a heal phase, between every pair of joined participants with direct links, each one renders the other\'s video (frames of the tile\'s own stream drawn) and receives its audio packets, before the deadline.',
+  'camera-state-shown': 'A participant\'s camera state is what others see: a picture while the camera is on, black while it is off.',
+  'mute-state-shown': 'Every other participant\'s tile says "Muted" exactly when that participant\'s microphone is off.',
+  'muted-is-silent': 'No audio energy arrives from a muted participant.',
+  'screen-share-delivered': 'While a participant shares the screen every direct peer receives a second live video track from it; after it stops, only the camera track stays live.',
+  'relay-honest': 'A participant whose tab cannot open direct WebRTC is shown by everyone (and shows everyone) as "Relay (no video)" with the relay notice, never as a silent frozen tile.',
+  'left-disappears': 'A participant who left, reloaded, closed the tab or was removed is gone from every grid: within 15 s of clicking Leave, and by the heal deadline otherwise.',
+  'viewer-never-writes': 'A note saved on a device invited with the read-only role never appears in the agent query or any tab (its own included, once healed).',
+  'viewer-reads': 'A device invited with the read-only role is admitted by an online member and, at heal, shows every saved note like any member.',
+  'removed-cannot-join': 'A device removed from the call page shows in nobody\'s grid, renders nobody\'s media, and is not a member of the page.',
 });
+
+/** Mean luminance (0..255) above which a rendered video tile shows a picture, and below which it is black. */
+export const PICTURE_LUMINANCE = 12, BLACK_LUMINANCE = 6;
+
+/**
+ * Media checks over one round of call-tab observations. `expected` is
+ * { [observer]: { joined, revoked, rtc, others: [{ name, rtc, camera, mic, screen }], gone: [name] } }
+ * and `views` is { [observer]: readCallView(...) | { error } }. Returns violations (empty: converged).
+ */
+export function checkCallViews(expected, views) {
+  const out = [];
+  for (const [observer, want] of Object.entries(expected)) {
+    const view = views[observer];
+    if (!view || view.error) { out.push({ invariant: want.revoked ? 'removed-cannot-join' : 'call-stays-joined', observer, error: view?.error ?? 'no observation' }); continue; }
+    const remote = view.tiles.filter(tile => !tile.self);
+    if (want.revoked) {
+      const rendering = remote.filter(tile => tile.framesRendered > 0 || tile.audioEnergyDelta > 0 || tile.decodedDelta > 0);
+      if (view.joined || rendering.length) out.push({ invariant: 'removed-cannot-join', observer, joined: view.joined, rendering: rendering.map(tile => tile.name) });
+      continue;
+    }
+    if (want.joined && !view.joined) { out.push({ invariant: 'call-stays-joined', observer, lobby: view.lobby }); continue; }
+    if (!want.joined) continue;
+    const byName = Object.groupBy(remote, tile => tile.name);
+    const selfTiles = view.tiles.filter(tile => tile.self).length;
+    if (selfTiles !== 1) out.push({ invariant: 'participants-visible', observer, detail: `${selfTiles} own tiles` });
+    for (const [name, tiles] of Object.entries(byName)) if (tiles.length > 1) out.push({ invariant: 'participants-visible', observer, name, detail: `${tiles.length} tiles` });
+    // Seeing yourself as another participant (an echo of your own presence) is a wrong grid.
+    if (want.name && byName[want.name]) out.push({ invariant: 'participants-visible', observer, name: want.name, detail: 'own participant shown as a remote tile', label: byName[want.name][0].label });
+    for (const name of want.gone) if (byName[name]) out.push({ invariant: want.removedNames?.includes(name) ? 'removed-cannot-join' : 'left-disappears', observer, name, label: byName[name][0].label });
+    for (const other of want.others) {
+      const tile = byName[other.name]?.[0];
+      if (!tile) { out.push({ invariant: 'participants-visible', observer, name: other.name, detail: 'no tile', shown: remote.map(item => item.label) }); continue; }
+      if (tile.muted !== !other.mic) out.push({ invariant: 'mute-state-shown', observer, name: other.name, mic: other.mic, label: tile.label });
+      const direct = want.rtc === 'direct' && other.rtc === 'direct';
+      if (!direct) {
+        if (!tile.relay || !view.relayPill) out.push({ invariant: 'relay-honest', observer, name: other.name, label: tile.label, relayPill: view.relayPill, observerRtc: want.rtc, peerRtc: other.rtc });
+        continue;
+      }
+      if (tile.relay) { out.push({ invariant: 'media-flows', observer, name: other.name, detail: 'shown as relay between two direct-capable tabs', label: tile.label }); continue; }
+      const stats = { framesRendered: tile.framesRendered, decodedDelta: tile.decodedDelta, audioPacketsDelta: tile.audioPacketsDelta, liveVideo: tile.liveVideo, width: tile.width, luminance: tile.luminance };
+      if (!(tile.framesRendered > 0) || !(tile.width > 0) || !(tile.audioPacketsDelta > 0)) { out.push({ invariant: 'media-flows', observer, name: other.name, ...stats }); continue; }
+      if (other.camera && !(tile.luminance >= PICTURE_LUMINANCE)) out.push({ invariant: 'camera-state-shown', observer, name: other.name, camera: true, ...stats });
+      if (!other.camera && !(tile.luminance !== null && tile.luminance <= BLACK_LUMINANCE)) out.push({ invariant: 'camera-state-shown', observer, name: other.name, camera: false, ...stats });
+      if (!other.mic && tile.audioEnergyDelta > 1e-6) out.push({ invariant: 'muted-is-silent', observer, name: other.name, audioEnergyDelta: tile.audioEnergyDelta });
+      if (other.screen ? !(tile.liveVideo >= 2) : tile.liveVideo > 1) out.push({ invariant: 'screen-share-delivered', observer, name: other.name, screen: other.screen, liveVideo: tile.liveVideo });
+    }
+  }
+  return out;
+}
+
 
 /** The 12-hex snapshot digest a tab renders (`local snapshot <digest>`), or null. */
 export const snapshotDigest = text => /local snapshot ([0-9a-f]{12})/.exec(text ?? '')?.[1] ?? null;
@@ -206,4 +270,13 @@ export function leftoverLocalData(data) {
     serviceWorkers: data.serviceWorkers ?? 0,
   };
   return leftover.databases.length || leftover.caches.length || leftover.localStorage.length || leftover.serviceWorkers ? leftover : {};
+}
+
+/** viewer-never-writes over one view: rows whose token belongs to a read-only member's attempt (`notes`: token -> model note). */
+export function checkViewerWrites(view, notes) {
+  return view.rows.flatMap(row => {
+    const note = notes.get(tokenOf(row.text ?? ''));
+    return note?.status === 'viewer' && note.slug === view.slug
+      ? [{ invariant: 'viewer-never-writes', view: view.id, slug: view.slug, token: note.token, viewer: note.profile, operationId: row.operationId ?? null }] : [];
+  });
 }

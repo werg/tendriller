@@ -255,7 +255,7 @@ describe("Complimentary premium access", () => {
     expect(canConsumeMcpCall(ent)).toEqual({ allowed: true, isOverage: false });
     await reconcileBillingAndUsage(customEnv);
     expect(calls).toHaveLength(0);
-    await recordAccountUsage(env, id, { mcpCalls: 17_000, mediaBytes: 101 * GB });
+    await recordAccountUsage(env, id, { mcpCalls: 52_000, mediaBytes: 101 * GB });
     await reconcileBillingAndUsage(customEnv);
     const events = calls.flatMap(call => call.events).filter(event => event.external_customer_id === id);
     expect(events).toHaveLength(2);

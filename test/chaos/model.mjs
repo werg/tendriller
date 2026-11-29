@@ -5,10 +5,11 @@
 // expectations (for example whether a browser save produced an operation).
 
 export function createModel({ pages, browsers = 3, maxTabsPerProfile = 3, network = false, hostRestart = true,
-  accounts = false, shaping = false, skew = false } = {}) {
+  accounts = false, shaping = false, skew = false, media = [] } = {}) {
   if (!Array.isArray(pages) || !pages.length) throw Error('The chaos model needs at least one page slug');
   return {
-    config: { pages: [...pages], browsers, maxTabsPerProfile, network, hostRestart, accounts, shaping, skew },
+    // `media`: slugs of the fixture's call pages (not notes pages; only media actions use them).
+    config: { pages: [...pages], browsers, maxTabsPerProfile, network, hostRestart, accounts, shaping, skew, media: [...media] },
     agent: 'running', // running | paused | stopped
     host: 'running',
     network: null, // null | 'udp-blocked' | 'impaired'
@@ -19,6 +20,11 @@ export function createModel({ pages, browsers = 3, maxTabsPerProfile = 3, networ
     // waiting for approval; `revoked`: removed from the page (its tab may still be open).
     profiles: [],
     removals: [], // { profile, slug, step }
+    // Call participation (media actions). A profile's `call` is its one call tab:
+    // { tab, slug, joined, camera, mic, screen, rtc: 'direct' | 'blocked' } or null; `callMember`
+    // means its device was admitted on the call page, `callRevoked` that it was removed there.
+    // `departures`: participants that stopped being in the call ({ profile, slug, step, how }).
+    departures: [],
     counters: { profile: 0, tab: 0, note: 0 },
     published: Object.fromEntries(pages.map(slug => [slug, 1])), // planned version per page
     confirmedPublication: Object.fromEntries(pages.map(slug => [slug, 1])), // versions the publisher confirmed
@@ -69,3 +75,11 @@ export const parkedNotes = (model, slug, applied = () => false) => model.notes[s
   && note.origin === 'browser' && !applied(note) && !hasLiveTab(model, note.profile, slug));
 export const hasLiveTab = (model, profileId, slug) => liveTabs(model).some(({ profile, tab }) => profile.id === profileId && tab.slug === slug);
 export const allNotes = model => Object.entries(model.notes).flatMap(([slug, notes]) => notes.map(note => ({ ...note, slug })));
+
+/** Profiles whose call tab is open (profile open): [{ profile, call }]. */
+export const callTabs = model => openProfiles(model).filter(profile => profile.call).map(profile => ({ profile, call: profile.call }));
+/** Joined participants of a call page that were not removed from it. */
+export const joinedParticipants = (model, slug) => callTabs(model)
+  .filter(({ profile, call }) => call.slug === slug && call.joined && !profile.callRevoked).map(({ profile }) => profile);
+/** Display name a chaos participant joins with (tile labels identify participants by it). */
+export const participantName = profileId => `chaos-${profileId}`;

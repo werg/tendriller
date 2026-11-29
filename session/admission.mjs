@@ -13,6 +13,8 @@ import { authorityRecord, authorityRecordBytes } from '../contract/authority.mjs
 import { createHostRevisionTracker } from '../contract/discovery-watch.mjs';
 import { mark, markOnce, measure, now as timelineNow, span } from './timeline.mjs';
 import { synchronizeHost, syncRevisions } from './host-sync.mjs';
+import { readinessOf, reads } from './readiness.mjs';
+import { awaitingFallbackDelay, schedulerOf } from './sync-scheduler.mjs';
 import { deriveKeyringKeys, isKeyringMember, keyringMemberRecord, keyringScope, keyringScopeOf, signKeyringAdmission } from './keyring.mjs';
 export { deriveHistory, HISTORY_STATES, roundConverged, trackHistory } from './history.mjs';
 export {
@@ -569,34 +571,41 @@ function attestedAccountAuthorized(admission, payload) {
  */
 export function createAdmission(session, {
   peers, wrapKey = session.device?.wrapKey, pqWrapKey = session.device?.pqWrapKey?.publicKey, store, subject = 'device', now = () => Date.now(),
-  // `waitingIntervalMs` is the poll while no host push has been observed; once the
-  // discovery watch delivers notifications (`notify`), a waiting device only polls
-  // every `pushedWaitingIntervalMs` as a fallback for a silently dead socket.
-  // Members never poll: an idle page makes no host requests. They re-read on host pushes and
-  // whenever the discovery socket (re)connects. A push a member silently missed is covered by
-  // the waiting device (which is not idle): it re-presents its attestation at `nudgeIntervalMs`
-  // (doubling to `maxNudgeIntervalMs`), which bumps the host's admissions revision and pushes
-  // members again.
-  memberIntervalMs = 0, waitingIntervalMs = 3_000, pushedWaitingIntervalMs = 15_000,
-  nudgeIntervalMs = pushedWaitingIntervalMs, maxNudgeIntervalMs = 120_000, onEvent = () => {}, onEpochRotated = null,
+  // When this controller contacts the host is the session's sync scheduler's (`sync-scheduler.mjs`):
+  // it owns the `control` and `admissions` scopes. A waiting device's rounds are the scheduler's
+  // bounded `awaiting` fallback (1 s doubling to 5 s for two minutes, then once a minute;
+  // `awaitingFallbackDelay`), shared with participation's. `waitingIntervalMs` (and, once a host
+  // push was observed, `pushedWaitingIntervalMs`) replace that schedule by a fixed one (tests;
+  // 0: none). Members never poll: an idle page makes no host requests (`memberIntervalMs` > 0 is
+  // a test-only member fallback). They re-read on host pushes and whenever the discovery socket
+  // (re)connects. A push a member silently missed is covered by the waiting device (which is not
+  // idle): it re-presents its attestation at `nudgeIntervalMs` (doubling to
+  // `maxNudgeIntervalMs`), which bumps the host's admissions revision and pushes members again.
+  memberIntervalMs = 0, waitingIntervalMs, pushedWaitingIntervalMs,
+  nudgeIntervalMs = 15_000, maxNudgeIntervalMs = 120_000, onEvent = () => {}, onEpochRotated = null,
   initialControlRevision = null,
   // `enrollEarly(...)`'s promise: the attestation this device requested at boot, used by its first pass.
   enrollment = null,
   // Once the verified log shows this device removed, the confirming control syncs run this
   // soon (not at the next scheduled poll), doubling to `maxRemovalConfirmDelayMs` while the
-  // host fails, and never sooner than a host Retry-After.
+  // host fails, and never sooner than a host Retry-After (a scheduler `control` mark at that time).
   removalConfirmDelayMs = 250, maxRemovalConfirmDelayMs = 4_000,
-  // Delay of the background admission-metadata index after a member's host sync.
+  // Delay of the background admission-metadata index after a member's host sync (a scheduler task).
   indexDelayMs = 1_000,
 } = {}) {
   const identity = session.device.identity;
   const applicationId = session.logId ?? session.applicationId;
+  // Access and settledness of this device, from Chronolog's status and revision only.
+  const readiness = readinessOf(session);
   const listeners = new Set();
   const lifetime = new AbortController();
-  let attestation = null, invite = null, inviteLoaded = false, timer, timerDueAt = Infinity, running, closed = false;
+  const scheduler = schedulerOf(session);
+  let attestation = null, invite = null, inviteLoaded = false, ticking = false, closed = false;
   // The host's Retry-After on the last failed pass (ms), and the next removal-confirmation delay.
-  let retryAfterMs = 0, removalConfirmDelay = removalConfirmDelayMs;
-  let pendingScopes = new Set(), pushed = false, deferredNotification, adminReadCapable = false;
+  // The last failed pass's error (its `retryAfterMs` backs the scheduler off) and the pending
+  // removal confirmation's due time.
+  let retryAfterMs = 0, removalConfirmDelay = removalConfirmDelayMs, lastFailure = null, confirmDueAt = Infinity;
+  let pushed = false, deferredNotification, adminReadCapable = false;
   const revisions = createHostRevisionTracker();
   // One roster snapshot per materialized revision: every read inside a pass shares it,
   // and the next revision (including this controller's own writes) re-evaluates it.
@@ -699,7 +708,7 @@ export function createAdmission(session, {
     const isPrivate = session.genesis.privateLog !== false;
     const openRead = Boolean(perms.openReaders);
     const openWrite = Boolean(perms.openWriters);
-    const canRead = me !== null ? me.reader === true : session.isReader(identity.publicKey);
+    const canRead = me !== null ? me.reader === true : reads(readiness.value.access);
     const canWrite = me !== null ? (me.writer === true || me.administrator === true) : session.isWriter(identity.publicKey);
     const isAdmin = me !== null ? me.administrator === true : session.isAdministrator(identity.publicKey);
     const hasKey = !isPrivate || epoch < 0 || session.hasEpochKey(epoch);
@@ -816,11 +825,14 @@ export function createAdmission(session, {
     if (saved) invite = decodeRecord(saved);
   }
 
-  // Public control facts move only over the session's shared sync-v3 link (`host-sync.mjs`).
-  const syncWithHost = () => span('admission:control-sync', syncWithHostOnce);
-  async function syncWithHostOnce() {
+  // Public control facts move only over the session's shared sync-v3 link (`host-sync.mjs`). A
+  // round's first control sync is shared with every owner of the round (`ctx.once`); a critical
+  // sync never waits for a running round's mailbox (a control pass instead).
+  const syncWithHost = ctx => span('admission:control-sync', () => syncWithHostOnce(ctx));
+  async function syncWithHostOnce(ctx) {
+    const request = () => synchronizeHost(session, peers, { critical: true });
     let result;
-    try { result = await span('admission:control-sync:request', () => synchronizeHost(session, peers)); }
+    try { result = await span('admission:control-sync:request', () => ctx ? ctx.once('host-round', request) : request()); }
     catch (error) {
       // The host refused this principal's mailbox as a non-reader while the verified log shows
       // this device removed: the host agrees, so the removal is confirmed without further syncs.
@@ -838,13 +850,15 @@ export function createAdmission(session, {
 
   // The index runs `indexDelayMs` after a sync, not at once: right after admission it would
   // compete with the first mailbox round on the Worker thread and delay first data. Syncs
-  // meanwhile share the one pending timer (so frequent syncs cannot postpone it forever), and
-  // the next sync after it fired arms it again. `adminDuties()` awaits `indexMeta()` itself.
-  let indexTimer;
+  // meanwhile share the one pending task (so frequent syncs cannot postpone it forever), and
+  // the next sync after it ran arms it again. `adminDuties()` awaits `indexMeta()` itself.
+  let indexTask = null;
   function scheduleIndexMeta() {
-    if (closed || indexTimer !== undefined) return;
-    indexTimer = setTimeout(() => { indexTimer = undefined; void indexMeta().catch(() => {}); }, indexDelayMs);
-    indexTimer.unref?.();
+    if (closed || indexTask) return;
+    indexTask = scheduler.dirty('admissions', { at: Date.now() + indexDelayMs, reason: 'index', task: () => {
+      indexTask = null;
+      return indexMeta().catch(() => {});
+    } });
   }
 
   /** Index admission metadata from the session's public control facts once they changed (one pass at a time). */
@@ -1130,7 +1144,7 @@ export function createAdmission(session, {
     if (current.has(identity.publicKey)) wasMember = true;
   }
 
-  async function tick(scopes) {
+  async function tick(scopes, ctx) {
     try {
       const hasHostAdmission = Boolean(roster().admission?.hostKey);
       // A device that is not (and never was) a member proves its key to the host in
@@ -1145,7 +1159,7 @@ export function createAdmission(session, {
         (scopes.has('admissions') || !adminReadCapable) &&
         (session.isAdministrator(identity.publicKey) || session.isReader(identity.publicKey)) ? readPending() : null;
       const [synced, attested] = await Promise.allSettled([
-        scopes.has('control') ? syncWithHost() : undefined,
+        scopes.has('control') ? syncWithHost(ctx) : undefined,
         attesting ?? undefined,
       ]);
       if (synced.status === 'rejected') throw synced.reason;
@@ -1174,8 +1188,10 @@ export function createAdmission(session, {
       lastError = null;
       lastReportedError = null;
       retryAfterMs = 0;
+      lastFailure = null;
     } catch (error) {
       if (!lifetime.signal.aborted) {
+        lastFailure = error;
         lastError = codeOf(error);
         retryAfterMs = Number.isFinite(error?.retryAfterMs) ? Math.min(300_000, Math.max(0, error.retryAfterMs)) : 0;
         if (lastError !== lastReportedError) {
@@ -1190,60 +1206,67 @@ export function createAdmission(session, {
     emit();
   }
 
-  function schedule(ms, scopes = ALL_SCOPES) {
-    clearTimeout(timer);
-    timerDueAt = Infinity;
-    if (closed || !ms || ms <= 0) return;
-    timerDueAt = Date.now() + ms;
-    timer = setTimeout(() => { timerDueAt = Infinity; void refresh(scopes); }, ms);
-    timer.unref?.();
-  }
-
   // The verified log shows this device removed, but fewer than REMOVAL_CONFIRMATIONS completed
   // host syncs have agreed yet. The confirming control rounds run at once, not at the next poll.
   const confirmingRemoval = () => !closed && state.phase === 'removed' && removedOnLog() && removalSyncs < REMOVAL_CONFIRMATIONS;
+  function confirmAt(delay) {
+    const at = Date.now() + delay;
+    if (confirmDueAt <= at) return;
+    confirmDueAt = at;
+    scheduler.dirty('control', { at, reason: 'removal-confirmation' });
+  }
   /** Schedule the next confirming control round after a pass; failures back off (Retry-After first). */
   function scheduleRemovalConfirmation() {
     const delay = lastError ? Math.max(removalConfirmDelay, retryAfterMs) : removalConfirmDelayMs;
     removalConfirmDelay = lastError ? Math.min(maxRemovalConfirmDelayMs, removalConfirmDelay * 2) : removalConfirmDelayMs;
-    schedule(delay, ['control']);
+    confirmAt(delay);
   }
-  /** Peer facts just showed the removal: confirm soon unless a pass or an earlier timer covers it. */
+  /** Peer facts just showed the removal: confirm soon unless a pass or an earlier mark covers it. */
   function confirmRemovalSoon() {
-    if (running || !confirmingRemoval() || timerDueAt <= Date.now() + removalConfirmDelayMs) return;
-    schedule(removalConfirmDelayMs, ['control']);
+    if (ticking || !confirmingRemoval()) return;
+    confirmAt(removalConfirmDelayMs);
   }
 
   const ALL_SCOPES = Object.freeze(['control', 'admissions']);
-  /** Re-read the given host scopes (default both). Calls during a pass coalesce into one more pass. */
+  // Bounded fallbacks (the scheduler's): a waiting device's rounds, shared with participation's
+  // (`awaiting`), and the test-only member poll.
+  const waitingPhase = () => !closed && state.phase !== 'admitted' && state.phase !== 'removed' && state.phase !== 'closed';
+  const waitingDelay = waitingIntervalMs === undefined ? awaitingFallbackDelay
+    : () => pushed && pushedWaitingIntervalMs !== undefined ? pushedWaitingIntervalMs : waitingIntervalMs;
+  const waitingFallback = waitingIntervalMs === 0 ? null
+    : scheduler.fallback('awaiting', { scopes: ALL_SCOPES, delay: waitingDelay, active: waitingPhase });
+  const memberFallback = memberIntervalMs > 0
+    ? scheduler.fallback('member-poll', { scopes: ALL_SCOPES, delay: () => memberIntervalMs, active: () => !closed && state.phase === 'admitted' }) : null;
+  function settleFallbacks() {
+    if (waitingFallback) { if (waitingPhase() && !confirmingRemoval()) waitingFallback.arm(); else waitingFallback.disarm(); }
+    if (memberFallback) { if (!closed && state.phase === 'admitted') memberFallback.arm(); else memberFallback.disarm(); }
+  }
+
+  // The scheduler runs this controller's scopes; a failed pass backs them off (its own
+  // Retry-After first), except a removal confirmation, which keeps its own schedule.
+  const stopOwning = scheduler.own(ALL_SCOPES, async (scopes, reasons, ctx) => {
+    if (closed) return;
+    mark('admission:refresh', { scopes: [...scopes].join(',') });
+    ticking = true;
+    confirmDueAt = Infinity;
+    try { await tick(scopes, ctx); } finally { ticking = false; }
+    if (confirmingRemoval()) scheduleRemovalConfirmation();
+    else removalConfirmDelay = removalConfirmDelayMs;
+    settleFallbacks();
+    evaluateNotification();
+    if (lastFailure && !confirmingRemoval() && !closed) throw lastFailure;
+  });
+  /** Re-read the given host scopes (default both): one scheduler round; resolves with the state after it. */
   function refresh(scopes = ALL_SCOPES) {
     if (closed) return Promise.resolve(state);
-    mark('admission:refresh', { scopes: [...scopes].join(','), coalesced: Boolean(running) });
-    for (const scope of scopes) pendingScopes.add(scope);
-    if (running) return running;
-    running = (async () => {
-      while (pendingScopes.size && !closed) {
-        const want = pendingScopes;
-        pendingScopes = new Set();
-        await tick(want);
-      }
-      if (confirmingRemoval()) scheduleRemovalConfirmation();
-      else {
-        removalConfirmDelay = removalConfirmDelayMs;
-        const waiting = state.phase !== 'admitted';
-        schedule(lastError ? Math.max(Math.min(30_000, waitingIntervalMs * 4), retryAfterMs)
-          : waiting ? (pushed ? pushedWaitingIntervalMs : waitingIntervalMs) : memberIntervalMs);
-      }
-      return state;
-    })().finally(() => { running = undefined; evaluateNotification(); });
-    return running;
+    return Promise.all([...scopes].map(scope => scheduler.dirty(scope, { reason: 'refresh', urgency: 'urgent' }).done)).then(() => state);
   }
 
   // A host discovery notification costs requests only for the scopes it changed
   // since this controller last read them. One arriving during a pass (the first
   // ready while the boot pass is in flight) is judged after that pass.
   function evaluateNotification() {
-    if (running || closed || !deferredNotification) return;
+    if (ticking || closed || !deferredNotification) return;
     const notification = deferredNotification;
     deferredNotification = undefined;
     const stale = revisions.stale(notification, ALL_SCOPES);
@@ -1284,6 +1307,7 @@ export function createAdmission(session, {
       }
       observeMembership();
       emit();
+      settleFallbacks();
       if (closed) return;
       deferredNotification = notification;
       evaluateNotification();
@@ -1377,7 +1401,7 @@ export function createAdmission(session, {
         await session.mergeFacts({ publicOps: [built.opBytes], casNodes: [], encryptedEnvelopes: [], retentions: [], evidence: [] });
         if (!session.isMember(identity.publicKey)) {
           const opId = bytesToHex(operationIdDigest(decodeSignedOperation(built.opBytes).coreBytes));
-          const code = session.inspectOperation?.(opId)?.materialized?.rejectionCode ?? 'rejected';
+          const code = (await session.inspectOperation?.(opId))?.materialized?.rejectionCode ?? 'rejected';
           throw failure('KEYRING_ADMISSION_REJECTED', `The page refused the passkey admission (${code}).`);
         }
         for (const item of built.keys) if (!session.hasEpochKey(item.epoch, item.group)) await session.installEpochKey(item.epoch, item.key, item.group);
@@ -1790,21 +1814,14 @@ export function createAdmission(session, {
     },
   };
 
-  const stopChanges = session.onChange(() => { observeMembership(); emit(); confirmRemovalSoon(); });
-  // A provisional control bundle (`status.controlSnapshot`, adopted at boot) answers reads only:
+  const stopChanges = session.onChange(() => { observeMembership(); emit(); confirmRemovalSoon(); settleFallbacks(); });
+  // A provisional control bundle (`readiness.control`, adopted at boot) answers reads only:
   // membership and keys come from this replica's own control replay, and its completion is a
   // status notice, not a change. Re-judge membership then, or an admission that arrived (pushed
   // or synced) while the replay ran would wait for the next poll.
-  let controlSnapshotSeen = session.status?.controlSnapshot ?? null;
-  function observeControlSettled(status) {
-    const next = status?.controlSnapshot ?? null;
-    if (next === controlSnapshotSeen) return false;
-    controlSnapshotSeen = next;
-    rosterMemo = null;
-    observeMembership();
-    return true;
-  }
-  const stopStatus = session.onStatus?.(status => { if (observeSnapshotRejections(status) | observeStuck(status) | observeControlSettled(status)) emit(); }) ?? (() => {});
+  const stopControl = readiness.subscribe(() => { rosterMemo = null; observeMembership(); emit(); }, { fields: ['control'] });
+  const stopStatusNotices = session.onStatus?.(status => { if (observeSnapshotRejections(status) | observeStuck(status)) emit(); }) ?? (() => {});
+  const stopStatus = () => { stopControl(); stopStatusNotices(); };
   // If openPageGenesis already fetched fresh control state in its bootstrap RTT, record its
   // revision so the initial admission pass avoids a redundant second control synchronization.
   if (typeof initialControlRevision === 'string' && initialControlRevision.length > 0) {
@@ -1824,7 +1841,12 @@ export function createAdmission(session, {
     }),
     call: (name, ...args) => actions[name] ? actions[name](...args) : Promise.reject(failure('EXTENSION_UNKNOWN')),
     /** True while a background admission-metadata index is scheduled (diagnostics and tests). */
-    get indexPending() { return indexTimer !== undefined; },
-    close() { if (closed) return; closed = true; clearTimeout(timer); clearTimeout(indexTimer); indexTimer = undefined; timerDueAt = Infinity; stopChanges(); stopStatus(); stopFactsWatch(); lifetime.abort(failure('ADMISSION_CLOSED')); listeners.clear(); },
+    get indexPending() { return indexTask !== null; },
+    close() {
+      if (closed) return; closed = true;
+      indexTask?.cancel(); indexTask = null;
+      stopOwning(); waitingFallback?.release(); memberFallback?.release();
+      stopChanges(); stopStatus(); stopFactsWatch(); lifetime.abort(failure('ADMISSION_CLOSED')); listeners.clear();
+    },
   });
 }
