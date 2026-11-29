@@ -40,7 +40,7 @@ function configured(overrides: Partial<Env> = {}): Env {
           id: 'chatgpt',
           name: 'ChatGPT',
           redirectUris: [REDIRECT],
-          scopes: ['tendrils:create', 'tendrils:list', 'applications:read', 'applications:write', 'events:subscribe'],
+          scopes: ['tendrils:create', 'tendrils:list', 'applications:read', 'applications:write'],
           allowRefresh: true,
         },
       ],
@@ -82,7 +82,7 @@ async function authorization(f: Awaited<ReturnType<typeof hostFixture>>, overrid
   const verifier = 'verifier-' + 'v'.repeat(43), state = 'state-' + crypto.randomUUID();
   const params = new URLSearchParams({
     response_type: 'code', client_id: 'chatgpt', redirect_uri: REDIRECT, resource: RESOURCE,
-    scope: 'tendrils:create tendrils:list applications:read applications:write events:subscribe',
+    scope: 'tendrils:create tendrils:list applications:read applications:write',
     code_challenge_method: 'S256', code_challenge: await challengeFor(verifier), state, ...overrides,
   });
   const response = await request('/oauth/authorize?' + params, f.settings, { headers: { Cookie: f.cookie } });
@@ -1133,7 +1133,7 @@ it('supports Google Antigravity CIMD OAuth and exposes the Tendriller Inbox MCP 
           name: 'Google Antigravity',
           metadataDocument: true,
           redirectUris: [agyRedirect],
-          scopes: ['tendrils:list', 'tendrils:create', 'applications:read', 'applications:write', 'events:subscribe'],
+          scopes: ['tendrils:list', 'tendrils:create', 'applications:read', 'applications:write'],
           tokenEndpointAuthMethod: 'none',
           allowRefresh: true,
         },

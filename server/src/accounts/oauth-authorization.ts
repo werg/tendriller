@@ -11,7 +11,6 @@ const descriptions: Record<string, string> = {
   'tendrils:create': 'Create a page for your verified account email',
   'applications:read': 'Read separately connected application data',
   'applications:write': 'Run separately permitted application commands',
-  'events:subscribe': 'Subscribe to separately permitted application events',
   'pages:publish': 'Prepare and publish an explicitly reviewed, signed page release',
 };
 export function requestedScopes(raw: string | null, permitted: string[]): string[] {

@@ -3,7 +3,7 @@ import { HttpError, json, readBody } from '../http';
 import { safeEqual, sha256Hex } from '../ids';
 import { publicBase } from '../urls';
 
-export const OAUTH_SCOPES = ['tendrils:list', 'tendrils:create', 'applications:read', 'applications:write', 'events:subscribe', 'pages:publish'] as const;
+export const OAUTH_SCOPES = ['tendrils:list', 'tendrils:create', 'applications:read', 'applications:write', 'pages:publish'] as const;
 export class OAuthFailure extends Error {
   constructor(public code: string, message: string, public status = 400) { super(message); }
 }
