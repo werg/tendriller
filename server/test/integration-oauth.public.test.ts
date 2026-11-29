@@ -999,6 +999,8 @@ it('executes hosted MCP chronolog:sqlite reducer with static sqlite-cas.wasm, se
     expect(desc.result.isError).not.toBe(true);
     expect(desc.value.topics).toHaveProperty('inventory');
     expect(desc.value.admissionSummary).toMatchObject({ openReaders: false, openWriters: false });
+    // The keyed `$admission.members` map is read through the roster list, never counted as 0.
+    expect(desc.value.admissionSummary.memberCount).toBeGreaterThan(0);
     expect(desc.value.builtinTools).toContain('query_sql');
     expect(desc.value.builtinTools).toContain('query_multiple_applications');
 
