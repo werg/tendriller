@@ -212,10 +212,28 @@ test('agent run serves an initialized page through one attach socket; CLI comman
   assert.equal(applied.finalized, false); assert.deepEqual(applied.retained, []);
   const notes = JSON.parse((await tendril(directory, ['--page', 'notes', 'query', 'notes', 'null'])).stdout);
   assert.deepEqual(notes.value, [{ text: 'from the terminal' }]);
+  // Fork/export through the real authenticated native endpoint, and keep branch
+  // operation retries in the same binding namespace as ordinary commands.
+  const [{ openWorkspace }, { attachPage }] = await Promise.all([import('../lib/workspace.mjs'), import('../lib/agent.mjs')]);
+  const workspace = await openWorkspace({ root: directory });
+  const attached = await attachPage(workspace, 'notes');
+  try {
+    const enabled = await attached.session.enableBranches({ operationId: 'native-enable-branches' });
+    assert.equal((await enabled.materialized()).outcome, 'accepted');
+    const child = await attached.session.fork({ label: 'Native fork' });
+    assert.equal(child.parentLogId, branches.logId);
+    const notice = await attached.session.registerBranch({ genesisBytes: child.genesisBytes }, { operationId: 'native-fork-notice' });
+    const outcome = await notice.materialized();
+    assert.equal(outcome.outcome, 'accepted', JSON.stringify(outcome));
+    assert.equal(notice.operationId, attached.session.scopeOperationId('native-fork-notice'));
+    assert.equal((await attached.session.operations.get('native-fork-notice')).id, notice.id);
+    const history = await attached.session.exportBranchHistory();
+    assert.equal(history.opIds.length, 1, 'export includes the authored application change, not the branch notice');
+  } finally { await attached.detach(); }
   const watched = await tendril(directory, ['watch', '--events', '--timeout', '2']).catch(error => error);
   const batch = JSON.parse(watched.stdout.trim().split('\n')[0]);
   assert.equal(batch.page, PAGE);
-  assert.deepEqual(batch.events.map(event => event.payload), [{ text: 'from the terminal' }]);
+  assert.deepEqual(batch.events.filter(event => event.topic === 'note').map(event => event.payload), [{ text: 'from the terminal' }]);
   assert.equal(JSON.parse(watched.stderr).watch.cursors[PAGE], batch.cursor);
   await assert.rejects(tendril(directory, ['--page', 'other', 'self']), error => JSON.parse(error.stderr).error.code === 'page_unknown');
   agent.kill('SIGTERM');

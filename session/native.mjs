@@ -99,6 +99,10 @@ function scopedOperationId(applicationId, bindingId, value, publication = false)
   if (value.startsWith('native_') || value.startsWith('nativepub_')) throw failure('OPERATION_BINDING_MISMATCH');
   return prefix + digest(value);
 }
+const branchOperationOptions = new Map([
+  ['enableBranches', 0], ['setLogTargets', 1], ['registerBranch', 1], ['setBranchStatus', 1],
+  ['initializeBranchKeys', 1], ['cherryPick', 1], ['mergeBranch', 1], ['includeHistory', 1],
+]);
 async function scopedOperations(frame, applicationId, bindingId, ownerSession, policy) {
   if (!frame || frame.protocol !== OWNER_PROTOCOL || !Number.isSafeInteger(frame.id) || frame.id < 1) throw failure('SUPERVISOR_PROTOCOL_INVALID');
   if (frame.kind === 'cancel') return frame;
@@ -108,6 +112,10 @@ async function scopedOperations(frame, applicationId, bindingId, ownerSession, p
   const args = [...frame.args];
   if (frame.method === 'command') args[2] = { ...args[2], operationId: operation(args[2]?.operationId) };
   else if (frame.method === 'submit') args[0] = { ...args[0], operationId: operation(args[0]?.operationId) };
+  else if (branchOperationOptions.has(frame.method)) {
+    const index = branchOperationOptions.get(frame.method);
+    args[index] = { ...args[index], operationId: operation(args[index]?.operationId) };
+  }
   else if (frame.method.startsWith('operation.')) {
     if (typeof args[0] !== 'string') throw failure('OPERATION_ID_INVALID');
     if (/^[a-f0-9]{64}$/u.test(args[0])) {
