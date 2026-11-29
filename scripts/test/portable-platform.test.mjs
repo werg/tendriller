@@ -1,4 +1,5 @@
-// Builtins-only portability checks: these do not qualify SQL, WebRTC, or deployment.
+// Portable IPC uses Chronolog's real node:sqlite ownership fence; these checks do
+// not qualify the reducer SQL engine, WebRTC, or deployment.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtemp,rm,stat,realpath} from 'node:fs/promises';
