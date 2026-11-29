@@ -1,5 +1,12 @@
 # Self-admission of an owner's own devices (design)
 
+> **Decisions (product owner, 2026-11-29):**
+> - Browsers without WebAuthn PRF fall back to today's agent-admitted flow.
+> - Default: ONE account-wide passkey, brokered on the service origin. The broker derives a separate key per page, so a page only ever receives its own key. Per-page passkeys are an optional setting for users who don't want to trust the host-served broker.
+> - The passkey is an optional speed-up, never a requirement: owner-device admission keeps working without it (`ownerAdmitters` stays opt-in).
+> - The UI must say plainly that setting up a passkey makes the page load fast on new devices.
+
+
 Status: proposal (2026-11-29). Not implemented. It supersedes the key handling in [Passkey unlock](../PASSKEY_UNLOCK.md), which stays as background.
 
 ## Executive summary
