@@ -11,7 +11,7 @@ describe('Dashboard page creation UI', () => {
       planId: 'free',
       unlimitedHost: false,
       inGracePeriod: false,
-      limits: { pages: 20, residents: 5, agents: 5 },
+      limits: { activePages: 20, residents: 5, agents: 5 },
       mcpUsage: null,
       tendrils: [{ id: 'aaaaaaaaaaaa', lifetime: 'ad_hoc', state: 'active', created_at: Date.now() }],
       summaries: [{

@@ -15,6 +15,7 @@ import { assertValid } from '@tendriller/core/contract';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createWorkspacePage } from './page-creation.mjs';
+import { hasPageModule, pageSource } from './templates.mjs';
 import { agentCredential, createAgentClient, describeReadiness, describeService, evaluateBroadcastMatch, fetchBroadcastKeys, fetchBroadcasts, fetchChangelog, joinAgent, registerAgent, requireCreationReady, requireService, requireServiceOrigin, validateClientVersions, verifyBroadcastSignature } from '@tendriller/core';
 import { compareSemver } from '@tendriller/core/broadcasts';
 
@@ -470,7 +471,7 @@ export async function openWorkspace({ root = findWorkspace(), fetch: fetcher, We
         const saved = await record(id);
         return { slug, id, ...(saved ? { name: saved.name, application: saved.application } : { missing: true }),
           initialized: existsSync(join(pageDirectory(id), 'initialized.json')),
-          module: existsSync(join(paths.sources, slug, 'agent.mjs')) };
+          module: hasPageModule(root, slug) };
       }));
     },
     /** Retain exact creation intent before dispatch; uncertainty never creates a replacement page. */
@@ -592,7 +593,8 @@ export async function openWorkspace({ root = findWorkspace(), fetch: fetcher, We
         privatePath,
       });
     },
-    pageModule: async page => import(pathToFileURL(join(paths.sources, page.slug, 'agent.mjs')).href),
+    // A template instance runs its template's agent.mjs; a source page its own.
+    pageModule: async page => import(pathToFileURL(join((await pageSource(root, page.slug)).directory, 'agent.mjs')).href),
   };
   return workspace;
 }
@@ -1304,11 +1306,22 @@ export async function describeWorkspace(workspace, { signal, remote = true } = {
     ...(broadcasts ? { broadcasts } : {}),
     ...(catchup ? { catchup } : {}),
     ...(health ? { health } : {}),
+    ...(agent?.account?.pages ? { limits: pageLimitSummary(agent.account.pages) } : {}),
     pages: pages.map(page => ({ ...page, granted: granted ? granted.some(item => item.id === page.id) : null })),
     unregistered: granted ? granted.filter(item => !pages.some(page => page.id === item.id)) : null,
     agentProgram: { endpointRecorded: running }, ...(error ? { error } : {}) };
 }
 
+
+/** Active pages against the plan limit and host storage against the quota (issue #168). */
+function pageLimitSummary(usage) {
+  const fmt = (used, limit) => `${used} / ${limit === null ? 'unlimited' : limit}`;
+  return {
+    activePages: usage.activePages, storageBytes: usage.storage, archivedPages: usage.archivedPages,
+    hostDataDeletedPages: usage.hostDataDeletedPages, totalPages: usage.totalPages, autoDeleteArchived: usage.autoDeleteArchived,
+    summary: `${fmt(usage.activePages.used, usage.activePages.limit)} active pages · ${usage.totalPages} total (unlimited) · storage ${fmt(usage.storage.used, usage.storage.limit)} bytes`,
+  };
+}
 
 /** Attach to one page of the running `tendril agent run`; detaching never stops it. */
 export { attachPage } from './agent.mjs';

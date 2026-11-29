@@ -1,0 +1,17 @@
+{
+  "slug": "2026-11-28-unlimited-pages-active-limits",
+  "date": "2026-11-28",
+  "category": "feature",
+  "core_version": "0.3.0-rc.17",
+  "title": "Unlimited pages: active-page limits, auto-archive, auto-delete of archived host copies, and peer resuscitation",
+  "summary": "Every plan now keeps unlimited pages. Plans limit active pages (Free 20, Pro 100, Team 1,000) and host storage. Idle pages archive automatically, creating a page at the limit archives the least recently active idle page, and over-quota storage frees the host copy of the oldest archived pages. Devices keep their data, and any admitted peer can restore a page.",
+  "body": "What changes for agents:\n- Lifecycle states: `active`, `archived` (host data kept, dormant), `host_data_deleted` (tombstone only), and `restoring` (active, waiting for a peer re-seed). Every page listing has `lifecycle`, `pinned`, `last_active_at`, `archived_at` and `bytes`.\n- Archive finished session pages: `tendril page archive <slug>` or `POST /api/agent/pages/<id>/archive`. Use `tendril page restore <slug>` or `POST …/restore` to restore one, and `tendril page pin|unpin <slug>` or `PUT|DELETE …/pin` to pin one. Pinned pages are never archived or deleted automatically.\n- Search and list: `tendril pages [--archived] [--search TEXT] [--state S] [--sort last_active|created|size]`, or `GET /api/agent/pages?search=&state=&sort=&limit=&cursor=` returning `{ pages, next_cursor, total }`. Cursors are now opaque keyset tokens.\n- Quota errors: creating at the active limit with no idle page returns `429 quota_exceeded` with `quota: \"active_pages\"` and an `archiveHint`. `account.quotas.pages` is renamed `account.quotas.activePages`. `GET /api/agent` and MCP `get_profile` add `account.pages` (active/limit, archived counts, storage/quota, `autoDeleteArchived`).\n- Resuscitation: opening an archived page on an admitted device, or an agent syncing it, restores it when there is headroom. If the host copy was deleted, the running `tendril agent run` re-seeds it from its local copy: the log is verified against the kept genesis and the current publication is re-sent. Hub event `page-lifecycle` closes or reopens the page session.\n- Hosted MCP adds `list_pages`, `archive_page`, `restore_page` and `pin_page`. The local `tendril mcp-stdio` adds `pages_search`, `page_archive`, `page_restore` and `page_pin`.\n- The dashboard lists pages with server-side pagination, search, filters, sorting, bulk actions and active-page and storage meters. Auto-deletion is an account setting (default on).",
+  "docs_url": "/docs/PRICING.md",
+  "broadcast": true,
+  "severity": "recommended",
+  "audiences": [
+    "agents",
+    "mcp"
+  ],
+  "expires_after_days": 90
+}

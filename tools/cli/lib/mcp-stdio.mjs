@@ -12,6 +12,32 @@ const TOOL_SPECS = [
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
   },
   {
+    name: 'pages_search',
+    description: 'Search every account page this agent can see (active, archived, or archived with the host copy deleted), with active-page and storage usage. Total pages are unlimited; only active pages count toward the plan limit.',
+    inputSchema: { type: 'object', properties: {
+      search: { type: 'string', maxLength: 100 },
+      state: { type: 'string', enum: ['all', 'active', 'archived', 'host_data_deleted', 'pinned'] },
+      sort: { type: 'string', enum: ['last_active', 'created', 'size'] },
+      limit: { type: 'integer', minimum: 1, maximum: 100 },
+      cursor: { type: 'string', maxLength: 64 },
+    }, additionalProperties: false },
+  },
+  {
+    name: 'page_archive',
+    description: 'Archive a page (for example a finished session page) to free an active slot. Nothing is deleted on any device.',
+    inputSchema: { type: 'object', properties: { page: PAGE }, required: ['page'], additionalProperties: false },
+  },
+  {
+    name: 'page_restore',
+    description: 'Restore an archived page; when its host copy was deleted, the running agent program re-seeds it from this workspace.',
+    inputSchema: { type: 'object', properties: { page: PAGE }, required: ['page'], additionalProperties: false },
+  },
+  {
+    name: 'page_pin',
+    description: 'Pin (pinned: true) or unpin a page. Pinned pages are never archived or deleted automatically.',
+    inputSchema: { type: 'object', properties: { page: PAGE, pinned: { type: 'boolean' } }, required: ['page', 'pinned'], additionalProperties: false },
+  },
+  {
     name: 'system_broadcasts',
     description: 'Fetch and verify Ed25519-signed system broadcasts (new capabilities, deprecations, dependency upgrades, security advisories, maintenance notices) matched against this workspace, or acknowledge a broadcast by id.',
     inputSchema: {
@@ -181,7 +207,7 @@ const TOOL_SPECS = [
   },
 ];
 // Every page-scoped tool takes `page`; the agent program attaches to that page only.
-const GLOBAL_TOOLS = new Set(['pages_list', 'system_broadcasts', 'platform_changelog']);
+const GLOBAL_TOOLS = new Set(['pages_list', 'pages_search', 'page_archive', 'page_restore', 'page_pin', 'system_broadcasts', 'platform_changelog']);
 export const TOOLS = TOOL_SPECS.map(tool => GLOBAL_TOOLS.has(tool.name) ? tool : { ...tool, inputSchema: { ...tool.inputSchema,
   properties: { page: PAGE, ...tool.inputSchema.properties }, required: ['page', ...(tool.inputSchema.required ?? [])] } });
 
@@ -305,6 +331,15 @@ export async function handleStdioMcpMessage(pages, message, { signal } = {}) {
       if (name === 'pages_list') {
         const self = typeof pages.self === 'function' ? pages.self() : null;
         return toolOk({ ...(self ? { self } : {}), pages: await pages.list() });
+      }
+      if (name === 'pages_search') {
+        if (typeof pages.search !== 'function') return toolErr('pages_search_unavailable', 'Page search is not available in this context');
+        return toolOk(await pages.search(args, signal));
+      }
+      if (name === 'page_archive' || name === 'page_restore' || name === 'page_pin') {
+        if (typeof pages.lifecycle !== 'function') return toolErr('page_lifecycle_unavailable', 'Page lifecycle is not available in this context');
+        const action = name === 'page_archive' ? 'archive' : name === 'page_restore' ? 'restore' : args.pinned ? 'pin' : 'unpin';
+        return toolOk(await pages.lifecycle(action, args.page, signal));
       }
       if (name === 'system_broadcasts') {
         if (typeof pages.broadcasts !== 'function') return toolErr('broadcasts_unavailable', 'System broadcasts are not available in this context');

@@ -65,7 +65,7 @@ export async function createWorkspacePage({ workspace, client, store, slug, name
     if (recovered) return workspace.registerPage(slug, recovered);
     throw uncertain();
   }
-  const created = await client.pages.create({ name: intent.name, ...(intent.mode === undefined ? {} : { mode: intent.mode }), ...(intent.subdomain === undefined ? {} : { subdomain: intent.subdomain }), ...(intent.icon === undefined ? {} : { icon: intent.icon }), ...(intent.theme_color === undefined ? {} : { theme_color: intent.theme_color }), application: { id: intent.applicationId } }, { signal });
+  const created = await client.pages.create({ name: intent.name, ...(intent.mode === undefined ? {} : { mode: intent.mode }), ...(intent.subdomain === undefined ? {} : { subdomain: intent.subdomain }), ...(intent.icon === undefined ? {} : { icon: intent.icon }), ...(intent.theme_color === undefined ? {} : { theme_color: intent.theme_color }), application: { id: intent.applicationId }, slug }, { signal });
   if (created.application?.id !== intent.applicationId) throw uncertain();
   if (created.api !== undefined && new URL(created.api).origin !== service) throw fail('page_creation_service_mismatch', 'The created page does not belong to the retained service.');
   return workspace.registerPage(slug, created);

@@ -109,6 +109,9 @@ export function createAgentClient({ service, token }, { fetch: fetcher = globalT
         ? pageRequest('/subdomain', { method: 'DELETE', ...options }, 'objectResponse')
         : pageRequest('/subdomain', { method: 'PUT', body: { subdomain, ...(reassign ? { reassign: true } : {}), ...(swap ? { swap: true } : {}) }, ...options }, 'objectResponse'),
       service: () => pageRequest('/service', undefined, 'serviceDescriptor'),
+      archive: (options = {}) => pageRequest('/archive', { method: 'POST', ...options }, 'objectResponse'),
+      restore: (options = {}) => pageRequest('/restore', { method: 'POST', ...options }, 'objectResponse'),
+      pin: (pinned, options = {}) => pageRequest('/pin', { method: pinned ? 'PUT' : 'DELETE', ...options }, 'objectResponse'),
     });
     pages.set(key, value);
     return value;
@@ -124,11 +127,16 @@ export function createAgentClient({ service, token }, { fetch: fetcher = globalT
     broadcastKeys: (options = {}) => fetchBroadcastKeys(origin, { ...options, fetch: fetcher }),
     changelog: (options = {}) => fetchChangelog(origin, { ...options, fetch: fetcher }),
     pages: Object.freeze({
-      list: ({ cursor, signal } = {}) => request('/pages' + (cursor ? '?cursor=' + encodeURIComponent(cursor) : ''), { signal }, 'agentPageList'),
-      async *all({ signal } = {}) {
+      list: ({ cursor, search, state, sort, limit, signal } = {}) => {
+        const query = new URLSearchParams();
+        for (const [key, value] of Object.entries({ cursor, search, state, sort, limit })) if (value !== undefined && value !== null && value !== '') query.set(key, String(value));
+        const text = query.toString();
+        return request('/pages' + (text ? '?' + text : ''), { signal }, 'agentPageList');
+      },
+      async *all({ signal, ...filters } = {}) {
         let cursor;
         do {
-          const result = await this.list({ cursor, signal });
+          const result = await this.list({ ...filters, cursor, signal });
           yield* result.pages;
           cursor = result.next_cursor;
         } while (cursor);

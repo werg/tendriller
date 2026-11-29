@@ -57,7 +57,7 @@ it('creates an unclaimed agent, lists only its granted pages and claims it and a
   expect(agent.agent.id).toMatch(/^ag_[a-z2-7]{26}$/);
   expect(await (await agentReq(agent.token, 'GET', '/api/agent')).json()).toMatchObject({
     agent: { id: agent.agent.id, claimed: false }, account: { claimed: false, owner_email: email }, grants: 0 });
-  expect(await (await agentReq(agent.token, 'GET', '/api/agent/pages')).json()).toEqual({ pages: [], next_cursor: null });
+  expect(await (await agentReq(agent.token, 'GET', '/api/agent/pages')).json()).toEqual({ pages: [], next_cursor: null, total: 0 });
   expect((await agentReq(agent.token, 'POST', '/api/agent/pages', { name: 'x', owner: 'other@example.com' })).status).toBe(400);
   const first = await createPage(agent, { name: 'First' }), second = await createPage(agent, { name: 'Second' });
   expect(first).toMatchObject({ name: 'First', claimed: false, api: `https://tendriller.dev/api/agent/pages/${first.id}` });

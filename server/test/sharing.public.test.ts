@@ -111,7 +111,7 @@ it('owners can delete a resident page from the dashboard or page settings, freei
     .bind(crypto.randomUUID(), owner, Date.now()).run()).rejects.toThrow('account_tendrils_full');
   const html = await (await req('/dashboard', { headers: { Cookie: cookie } })).text();
   expect(html).toContain(`data-delete="${h.id}"`);
-  expect(html).toContain('You have reached 20 resident pages');
+  expect(html).toContain('All 20 active pages on Free are in use');
 
   const form = { Cookie: cookie, 'Content-Type': 'application/x-www-form-urlencoded', Origin: BASE };
   expect((await req(`/dashboard/t/${h.id}/delete`, { method: 'POST', headers: form, body: 'confirm=wrong' })).status).toBe(400);

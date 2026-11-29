@@ -4,8 +4,9 @@ import { AGENT_HEADER, AGENT_SCOPES, AGENT_SCOPES_HEADER, agentScopes, type Agen
 import { AGENT_HANDLE_RE, AGENT_PQ_WRAP_KEY_RE, AGENT_PUBLIC_KEY_RE, AGENT_WRAP_KEY_RE, validAgentBio, validAgentHandle } from './agent-grants';
 import { HttpError, isPlainObject, json, readJson } from './http';
 import { AGENT_ID_RE, AGENT_TOKEN_RE, newAgentId, newAgentToken, newTendrilId, randomB32, sha256Hex, TENDRIL_ID_RE } from './ids';
-import { AGENT_JOIN_CODE_TTL, AGENT_PAGE_LIST_LIMIT, DAY, PAGE_LIMIT, RESIDENT_LIMIT } from './limits';
-import { accountLimits, checkCreationIp, requireCreationOpen, reserveCreationIp } from './service-state';
+import { AGENT_JOIN_CODE_TTL, AGENT_PAGE_LIST_LIMIT, DAY } from './limits';
+import { checkCreationIp, requireCreationOpen, reserveCreationIp } from './service-state';
+import { archivePage, lifecycleUsage, listAccountPages, listedPage, parseListQuery, quotaCheckOnCreate, reserveActiveSlot, restorePage, setPinned, type PageIndexRow, type PageListQuery } from './page-lifecycle';
 import { getAccountEntitlements, quotaError } from './billing/entitlements';
 import { broadcastSummary, getAgentVersions, recordAgentVersions } from './broadcasts';
 import { publicBase } from './urls';
@@ -172,7 +173,7 @@ export async function routeAgentApi(req: Request, env: Env, url: URL): Promise<R
   }
   if (path === '/api/agent/pages') {
     const agent = await authenticateAgentRequest(env, req);
-    if (req.method === 'GET' || req.method === 'HEAD') return json(await listAgentPages(env, agent, url.searchParams.get('cursor')));
+    if (req.method === 'GET' || req.method === 'HEAD') return json(await listAgentPages(env, agent, url));
     if (req.method === 'POST') return createAgentPage(req, env, agent);
     throw new HttpError(405, 'method_not_allowed');
   }
@@ -183,9 +184,27 @@ export async function routeAgentApi(req: Request, env: Env, url: URL): Promise<R
     if (!TENDRIL_ID_RE.test(page[1])) throw new HttpError(404, 'not_found', 'No such granted page');
     const agent = await authenticateAgentRequest(env, req, page[1]);
     if (!agent.scopes) throw new HttpError(404, 'not_found', 'No such granted page');
+    const lifecycle = await agentPageLifecycle(env, req, page[1], page[2] ?? '', agent);
+    if (lifecycle) return lifecycle;
     return forwardToPage(env, req, url, page[1], safeDecode(page[2] ?? ''), agent);
   }
   return null;
+}
+
+/**
+ * `POST /api/agent/pages/<id>/archive`, `POST …/restore`, `PUT|DELETE …/pin` (scope host:manage).
+ * Restoring reports `reseed: 'required'` when the host copy was deleted; the agent program
+ * then re-seeds it from its local copy (tendril page restore does both).
+ */
+async function agentPageLifecycle(env: Env, req: Request, id: string, rest: string, agent: GrantedAgent): Promise<Response | null> {
+  if (rest !== 'archive' && rest !== 'restore' && rest !== 'pin') return null;
+  if (!agent.scopes?.includes('host:manage')) throw new HttpError(403, 'scope_required', 'This grant needs host:manage to change the page lifecycle');
+  if (!agent.account_id) throw new HttpError(409, 'claim_required', 'The owner must claim this agent before its pages can be archived');
+  const by = `agent:${agent.id}`;
+  if (rest === 'archive' && req.method === 'POST') return json(await archivePage(env, agent.account_id, id, { reason: 'agent', by }));
+  if (rest === 'restore' && req.method === 'POST') return json(await restorePage(env, agent.account_id, id, by));
+  if (rest === 'pin' && (req.method === 'PUT' || req.method === 'DELETE')) return json(await setPinned(env, agent.account_id, id, req.method === 'PUT'));
+  throw new HttpError(405, 'method_not_allowed');
 }
 
 async function pruneUnclaimed(env: Env): Promise<void> {
@@ -305,12 +324,13 @@ async function updateAgentProfile(req: Request, env: Env, agent: GrantedAgent) {
 
 async function agentSelf(env: Env, agent: GrantedAgent) {
   const origin = publicBase(env);
-  const [row, versions, broadcasts, ent] = await Promise.all([
+  const [row, versions, broadcasts, ent, pageUsage] = await Promise.all([
     env.ACCOUNTS.prepare(`SELECT (SELECT COUNT(*) FROM agent_grants WHERE agent_id=?) AS grants,
       (SELECT email FROM accounts WHERE id=?) AS email`).bind(agent.id, agent.account_id).first<{ grants: number; email: string | null }>(),
     getAgentVersions(env, agent.id),
     broadcastSummary(env),
     agent.account_id ? getAccountEntitlements(env, agent.account_id).catch(() => null) : Promise.resolve(null),
+    agent.account_id ? lifecycleUsage(env, agent.account_id).catch(() => null) : Promise.resolve(null),
   ]);
   return {
     agent: agentView(agent),
@@ -324,7 +344,7 @@ async function agentSelf(env: Env, agent: GrantedAgent) {
             unlimitedHost: ent.unlimitedHost,
             paygEnabled: ent.paygEnabled,
             quotas: {
-              pages: ent.quotas.pages,
+              activePages: ent.quotas.activePages,
               residents: ent.quotas.residents,
               storageBytes: ent.quotas.storageBytes,
               pageStorageBytes: ent.quotas.pageStorageBytes,
@@ -345,7 +365,10 @@ async function agentSelf(env: Env, agent: GrantedAgent) {
               mcpCalls: ent.usage.mcpCalls,
               mediaBytes: ent.usage.mediaBytes,
               relayMs: ent.usage.relayMs,
+              ...(pageUsage ? { activePages: pageUsage.activePages.used, totalPages: pageUsage.totalPages, archivedPages: pageUsage.archivedPages,
+                hostDataDeletedPages: pageUsage.hostDataDeletedPages, storageBytes: pageUsage.storage.used } : {}),
             },
+            ...(pageUsage ? { pages: pageUsage } : {}),
             billingUrl: `${origin}/dashboard/billing`,
             pricingUrl: `${origin}/pricing`,
             selfHostUrl: `${origin}/self-host`,
@@ -358,31 +381,55 @@ async function agentSelf(env: Env, agent: GrantedAgent) {
   };
 }
 
-async function listAgentPages(env: Env, agent: GrantedAgent, cursor: string | null) {
-  if (cursor !== null && !TENDRIL_ID_RE.test(cursor)) throw new HttpError(400, 'invalid_cursor');
-  const rows = await env.ACCOUNTS.prepare(`SELECT g.page_id,g.scopes,g.granted_by,g.granted_at,t.lifetime,t.state FROM agent_grants g
-    JOIN tendrils t ON t.id=g.page_id WHERE g.agent_id=? AND g.page_id>? ORDER BY g.page_id LIMIT ?`)
-    .bind(agent.id, cursor ?? '', AGENT_PAGE_LIST_LIMIT + 1)
-    .all<{ page_id: string; scopes: string; granted_by: string; granted_at: number; lifetime: string; state: string }>();
-  const visible = rows.results.slice(0, AGENT_PAGE_LIST_LIMIT);
-  const pages = await Promise.all(visible.map(async row => {
+/**
+ * Granted pages, with the owner list's lifecycle contract: `?cursor=&search=&state=&sort=&limit=`
+ * (default limit 100 for agents). Archived tombstones need no page-object round trip.
+ */
+async function listAgentPages(env: Env, agent: GrantedAgent, url: URL) {
+  const query = parseListQuery(url);
+  if (!url.searchParams.has('limit')) query.limit = AGENT_PAGE_LIST_LIMIT;
+  const rows = agent.account_id
+    ? await listAccountPages(env, agent.account_id, { ...query, agentId: agent.id })
+    : await listUnclaimedAgentPages(env, agent, query);
+  const grants = new Map((await env.ACCOUNTS.prepare('SELECT page_id,scopes,granted_by,granted_at FROM agent_grants WHERE agent_id=?')
+    .bind(agent.id).all<{ page_id: string; scopes: string; granted_by: string; granted_at: number }>()).results.map(row => [row.page_id, row]));
+  const pages = await Promise.all(rows.pages.map(async row => {
     let detail: { name?: string; subdomain?: string | null; page_url?: string; bare_url?: string; fallback_page_url?: string; application?: { id: string }; expires_at?: number | null; claimed?: boolean; primary_agent_id?: string | null; is_primary?: boolean; agents?: unknown[] } = {};
     try {
-      const response = await pageStub(env, row.page_id).fetch(new Request('https://tendril.internal/agent-summary', { headers: { [AGENT_HEADER]: agent.id } }));
+      const response = await pageStub(env, row.id).fetch(new Request('https://tendril.internal/agent-summary', { headers: { [AGENT_HEADER]: agent.id } }));
       if (response.ok) detail = await response.json(); else await response.body?.cancel();
     } catch { /* One unavailable page must not hide the rest. */ }
+    const grant = grants.get(row.id);
     return {
-      id: row.page_id, name: detail.name ?? null, subdomain: detail.subdomain ?? null,
+      ...row,
+      name: detail.name ?? row.name, subdomain: detail.subdomain ?? row.subdomain,
       page_url: detail.page_url ?? null, bare_url: detail.bare_url ?? null, fallback_page_url: detail.fallback_page_url ?? null,
-      api: `${publicBase(env)}/api/agent/pages/${row.page_id}`,
-      scopes: JSON.parse(row.scopes) as AgentScope[], granted_by: row.granted_by, granted_at: row.granted_at,
-      application: detail.application ?? null, lifetime: row.lifetime, state: row.state,
+      api: `${publicBase(env)}/api/agent/pages/${row.id}`,
+      scopes: grant ? JSON.parse(grant.scopes) as AgentScope[] : [], granted_by: grant?.granted_by ?? null, granted_at: grant?.granted_at ?? null,
+      application: detail.application ?? (row.application_id ? { id: row.application_id } : null), state: row.lifecycle === 'held' ? 'held' : row.lifecycle === 'archived' || row.lifecycle === 'host_data_deleted' ? 'archived' : 'active',
       claimed: detail.claimed ?? null, expires_at: detail.expires_at ?? null,
       primary_agent_id: detail.primary_agent_id ?? null, is_primary: detail.is_primary ?? false,
       agents: detail.agents ?? [],
     };
   }));
-  return { pages, next_cursor: rows.results.length > AGENT_PAGE_LIST_LIMIT ? visible[visible.length - 1].page_id : null };
+  return { pages, next_cursor: rows.next_cursor, total: rows.total };
+}
+
+/** An unclaimed agent's pages have no owner account yet; they are always active. */
+async function listUnclaimedAgentPages(env: Env, agent: GrantedAgent, query: PageListQuery) {
+  if (query.cursor && !TENDRIL_ID_RE.test(query.cursor)) throw new HttpError(400, 'invalid_cursor');
+  const limit = query.limit ?? AGENT_PAGE_LIST_LIMIT;
+  const rows = await env.ACCOUNTS.prepare(`SELECT t.id FROM agent_grants g JOIN tendrils t ON t.id=g.page_id
+    WHERE g.agent_id=? AND g.page_id>? ORDER BY g.page_id LIMIT ?`).bind(agent.id, query.cursor ?? '', limit + 1).all<{ id: string }>();
+  const visible = rows.results.slice(0, limit);
+  const indexed = await Promise.all(visible.map(row => env.ACCOUNTS.prepare(`SELECT t.id, t.owner_account, t.name, t.slug, t.application_id, t.state, t.lifetime, t.created_at,
+    t.last_active_at, t.archived_at, t.archive_reason, t.host_data_deleted_at, t.restored_at, t.pinned, t.reserved, t.host_bytes, NULL AS subdomain
+    FROM tendrils t WHERE t.id = ?`).bind(row.id).first<PageIndexRow>()));
+  return {
+    pages: indexed.filter((row): row is PageIndexRow => row !== null).map(listedPage),
+    next_cursor: rows.results.length > limit ? visible[visible.length - 1].id : null,
+    total: visible.length,
+  };
 }
 
 const errorCode = async (response: Response) => {
@@ -394,7 +441,7 @@ async function createAgentPage(req: Request, env: Env, agent: GrantedAgent): Pro
   if (env.CREATE_RATE && !(await env.CREATE_RATE.limit({ key: 'agent:' + agent.id })).success)
     throw new HttpError(429, 'rate_limited', 'Creation rate limit reached');
   const input = await body(req, 64 * 1024);
-  for (const key of Object.keys(input)) if (!['name', 'mode', 'application', 'subdomain', 'icon', 'theme_color'].includes(key))
+  for (const key of Object.keys(input)) if (!['name', 'mode', 'application', 'subdomain', 'icon', 'theme_color', 'slug'].includes(key))
     throw new HttpError(400, 'bad_request', `Unknown page field ${key}`);
   if (input.name !== undefined && (typeof input.name !== 'string' || input.name.length > 200)) throw new HttpError(400, 'bad_request', 'name must be a string');
   if (input.subdomain !== undefined && typeof input.subdomain !== 'string') throw new HttpError(400, 'invalid_subdomain', 'subdomain must be a string');
@@ -405,7 +452,10 @@ async function createAgentPage(req: Request, env: Env, agent: GrantedAgent): Pro
   if (input.application !== undefined && (!isPlainObject(input.application) || Object.keys(input.application).length !== 1 ||
       typeof input.application.id !== 'string' || !/^[0-9a-f]{64}$/.test(input.application.id)))
     throw new HttpError(400, 'bad_request', 'application must be { id: <64 lowercase hex> }');
+  if (input.slug !== undefined && (typeof input.slug !== 'string' || !/^[a-z0-9][a-z0-9._-]{0,63}$/.test(input.slug)))
+    throw new HttpError(400, 'bad_request', 'slug must be the workspace page slug (lowercase letters, digits, . _ -)');
   const claimed = agent.account_id;
+  if (claimed) await quotaCheckOnCreate(env, claimed);
   let requestedSubdomain: string | null = null;
   if (input.subdomain !== undefined) {
     if (!claimed) {
@@ -413,7 +463,9 @@ async function createAgentPage(req: Request, env: Env, agent: GrantedAgent): Pro
     }
     requestedSubdomain = await validateSubdomainForNewPage(env, claimed, input.subdomain);
   }
-  const { subdomain: _ignoredSubdomain, ...createPayload } = input;
+  const { subdomain: _ignoredSubdomain, slug: pageSlug, ...createPayload } = input;
+  const pageName = typeof input.name === 'string' && input.name.trim() ? input.name.trim().slice(0, 100) : null;
+  const applicationId = isPlainObject(input.application) && typeof input.application.id === 'string' ? input.application.id : null;
   const doBody = JSON.stringify({ ...createPayload, ...(claimed ? {} : { owner: agent.owner_email }) });
   const releaseIp = claimed ? async () => {} : await reserveCreationIp(env, req);
   let created = false;
@@ -436,18 +488,11 @@ async function createAgentPage(req: Request, env: Env, agent: GrantedAgent): Pro
       };
       let res: Response;
       try {
-        try {
-          await env.ACCOUNTS.prepare('INSERT INTO tendrils (id, owner_account, intended_owner, creator_ip, created_at, claimed_at, lifetime) VALUES (?, ?, ?, ?, ?, ?, ?)')
-            .bind(id, claimed, claimed ? null : agent.owner_email, req.headers.get('CF-Connecting-IP'), now, claimed ? now : null, 'ad_hoc').run();
-        } catch (err) {
-          const message = String(err);
-          if (message.includes('account_tendrils_full') || message.includes('account_residents_full')) {
-            const limits = await accountLimits(env);
-            if (message.includes('account_tendrils_full')) throw new HttpError(429, 'quota', 'Account tendril limit reached', { limit: limits.pages ?? PAGE_LIMIT });
-            throw new HttpError(429, 'quota', 'Account resident tendril limit reached', { limit: limits.residents ?? RESIDENT_LIMIT });
-          }
-          throw err;
-        }
+        // At the active-page limit the least recently active idle page is archived first.
+        await reserveActiveSlot(env, claimed, () => env.ACCOUNTS.prepare(`INSERT INTO tendrils (id, owner_account, intended_owner, creator_ip,
+            created_at, claimed_at, lifetime, name, slug, application_id, last_active_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+          .bind(id, claimed, claimed ? null : agent.owner_email, req.headers.get('CF-Connecting-IP'), now, claimed ? now : null, 'ad_hoc',
+            pageName, typeof pageSlug === 'string' ? pageSlug : null, applicationId, now).run());
         indexed = true;
         res = await pageStub(env, id).fetch(new Request('https://tendril.internal/create', {
           method: 'POST',

@@ -1,6 +1,6 @@
 import type { Env } from "./env";
 import { HttpError } from "./http";
-import { ACCOUNT_STORAGE_LIMIT, PAGE_LIMIT, RESIDENT_LIMIT } from "./limits";
+import { ACCOUNT_STORAGE_LIMIT, ACTIVE_PAGE_LIMIT, RESIDENT_LIMIT } from "./limits";
 import { serviceIdentity } from './service-identity';
 import { hostAttestationKey, loadHostAttestationIdentity } from './host-attestation';
 import { broadcastSummary } from './broadcasts';
@@ -9,36 +9,36 @@ import ipaddr from "ipaddr.js";
 export type ServiceMode = "open" | "creation_paused" | "read_only";
 
 export interface AccountLimits {
-  pages: number | null;
+  activePages: number | null;
   residents: number | null;
   storage: number | null;
 }
 
 /** Active per-account limits from accounts + service_state (NULL means unlimited; defaults preserve production caps). */
 export async function accountLimits(env: Env, accountId?: string | null): Promise<AccountLimits> {
-  if (!env.ACCOUNTS) return { pages: PAGE_LIMIT, residents: RESIDENT_LIMIT, storage: ACCOUNT_STORAGE_LIMIT };
+  if (!env.ACCOUNTS) return { activePages: ACTIVE_PAGE_LIMIT, residents: RESIDENT_LIMIT, storage: ACCOUNT_STORAGE_LIMIT };
   try {
     const row = await env.ACCOUNTS.prepare("SELECT account_page_cap, account_resident_cap, account_storage_cap FROM service_state WHERE id = 1")
       .first<{ account_page_cap: number | null; account_resident_cap: number | null; account_storage_cap: number | null }>();
-    if (!row) return { pages: PAGE_LIMIT, residents: RESIDENT_LIMIT, storage: ACCOUNT_STORAGE_LIMIT };
+    if (!row) return { activePages: ACTIVE_PAGE_LIMIT, residents: RESIDENT_LIMIT, storage: ACCOUNT_STORAGE_LIMIT };
     if (accountId && (row.account_page_cap !== null || row.account_resident_cap !== null || row.account_storage_cap !== null)) {
       const acc = await env.ACCOUNTS.prepare("SELECT page_cap, resident_cap, storage_cap FROM effective_account_limits WHERE account_id = ?")
         .bind(accountId).first<{ page_cap: number | null; resident_cap: number | null; storage_cap: number | null }>().catch(() => null);
       if (acc) {
         return {
-          pages: acc.page_cap,
+          activePages: acc.page_cap,
           residents: acc.resident_cap,
           storage: acc.storage_cap,
         };
       }
     }
     return {
-      pages: row.account_page_cap,
+      activePages: row.account_page_cap,
       residents: row.account_resident_cap,
       storage: row.account_storage_cap,
     };
   } catch {
-    return { pages: PAGE_LIMIT, residents: RESIDENT_LIMIT, storage: ACCOUNT_STORAGE_LIMIT };
+    return { activePages: ACTIVE_PAGE_LIMIT, residents: RESIDENT_LIMIT, storage: ACCOUNT_STORAGE_LIMIT };
   }
 }
 

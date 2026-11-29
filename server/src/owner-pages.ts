@@ -9,8 +9,7 @@
 import type { Env } from './env';
 import { HttpError } from './http';
 import { newTendrilId, sha256Hex } from './ids';
-import { PAGE_LIMIT, RESIDENT_LIMIT } from './limits';
-import { accountLimits } from './service-state';
+import { quotaCheckOnCreate, reserveActiveSlot } from './page-lifecycle';
 
 export interface SeedFile {
   path: string;
@@ -93,21 +92,11 @@ export async function createOwnerPage(
     };
 
     try {
-      try {
-        await env.ACCOUNTS.prepare(
-          'INSERT INTO tendrils (id, owner_account, intended_owner, creator_ip, created_at, claimed_at, lifetime) VALUES (?, ?, NULL, NULL, ?, ?, ?)',
-        ).bind(id, accountId, now, now, 'ad_hoc').run();
-      } catch (err) {
-        const message = String(err);
-        if (message.includes('account_tendrils_full') || message.includes('account_residents_full')) {
-          const limits = await accountLimits(env, accountId);
-          if (message.includes('account_tendrils_full')) {
-            throw new HttpError(429, 'quota', 'Account tendril limit reached', { limit: limits.pages ?? PAGE_LIMIT });
-          }
-          throw new HttpError(429, 'quota', 'Account resident tendril limit reached', { limit: limits.residents ?? RESIDENT_LIMIT });
-        }
-        throw err;
-      }
+      if (attempt === 0) await quotaCheckOnCreate(env, accountId);
+      // At the active-page limit the least recently active idle page is archived first.
+      await reserveActiveSlot(env, accountId, () => env.ACCOUNTS.prepare(
+        'INSERT INTO tendrils (id, owner_account, intended_owner, creator_ip, created_at, claimed_at, lifetime, name, last_active_at) VALUES (?, ?, NULL, NULL, ?, ?, ?, ?, ?)',
+      ).bind(id, accountId, now, now, 'ad_hoc', (options.name ?? 'New Page').slice(0, 100), now).run());
       indexed = true;
 
       const res = await pageStub(env, id).fetch(new Request('https://tendril.internal/create-owned', {

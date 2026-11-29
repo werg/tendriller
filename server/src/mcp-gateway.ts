@@ -5,6 +5,7 @@
  * to execute directly inside each page's hosted Chronolog MCP participant with zero local daemon
  * or WebSocket adapter proxy.
  */
+import { archivePage, lifecycleUsage, listAccountPages, parseListQuery, restorePage, setPinned } from './page-lifecycle';
 import { registerAccountAgent } from './agents';
 import { getAccountEntitlements } from './billing/entitlements';
 import { listActiveBroadcasts } from './broadcasts';
@@ -84,6 +85,20 @@ const tools = [
     ['handle', 'publicKey', 'wrapKey'], false),
   tool('list_tendrils', 'List applications opted into hosted MCP for this OAuth grant, 100 per call.',
     'tendrils:list', { cursor: { type: 'string', pattern: '^[a-z2-7]{12}$' } }, []),
+  tool('list_pages', 'List and search every page of the linked account (active, archived, or archived with the host copy deleted), with active-page and storage usage. Total pages are unlimited; only active pages count toward the plan limit.',
+    'tendrils:list', {
+      search: { type: 'string', maxLength: 100, description: 'Match title, workspace slug, page id or subdomain.' },
+      state: { type: 'string', enum: ['all', 'active', 'archived', 'host_data_deleted', 'pinned'] },
+      sort: { type: 'string', enum: ['last_active', 'created', 'size'] },
+      limit: { type: 'integer', minimum: 1, maximum: 100 },
+      cursor: { type: 'string', maxLength: 64 },
+    }, []),
+  tool('archive_page', 'Archive a page to free an active-page slot. Nothing is deleted on any device; the page stays listed and can be restored.',
+    'tendrils:create', { page: { type: 'string', pattern: '^[a-z2-7]{12}$' } }, ['page'], false),
+  tool('restore_page', 'Restore an archived page to active (archiving the least recently used idle page first if the account is at its active limit). When the host copy was deleted, the result says reseed: "required": a device or the agent that has the page re-seeds it (tendril page restore <slug>).',
+    'tendrils:create', { page: { type: 'string', pattern: '^[a-z2-7]{12}$' } }, ['page'], false),
+  tool('pin_page', 'Pin or unpin a page. Pinned pages are never archived or deleted automatically.',
+    'tendrils:create', { page: { type: 'string', pattern: '^[a-z2-7]{12}$' }, pinned: { type: 'boolean' } }, ['page', 'pinned'], false),
   {
     ...tool(
       'open_tendriller_inbox',
@@ -616,6 +631,7 @@ export async function routeMcp(req: Request, env: Env, url: URL): Promise<Respon
           listActiveBroadcasts(env, { audiences: ['mcp', 'agents'] }),
           getAccountEntitlements(env, principal.account).catch(() => null),
         ]);
+        const pageUsage = await lifecycleUsage(env, principal.account).catch(() => null);
         return complete(toolResult({
           id: 'profile_' + await sha256Hex(JSON.stringify([config.issuer, principal.account])),
           ...discovery,
@@ -625,7 +641,7 @@ export async function routeMcp(req: Request, env: Env, url: URL): Promise<Respon
               unlimitedHost: ent.unlimitedHost,
               paygEnabled: ent.paygEnabled,
               quotas: {
-                pages: ent.quotas.pages,
+                activePages: ent.quotas.activePages,
                 residents: ent.quotas.residents,
                 agents: ent.quotas.agents,
                 guestsPerPage: ent.quotas.guestsPerPage,
@@ -645,6 +661,7 @@ export async function routeMcp(req: Request, env: Env, url: URL): Promise<Respon
                 mediaBytes: ent.usage.mediaBytes,
                 relayMs: ent.usage.relayMs,
               },
+              ...(pageUsage ? { pages: pageUsage } : {}),
               billingUrl: `${config.issuer}/dashboard/billing`,
               pricingUrl: `${config.issuer}/pricing`,
               selfHostUrl: `${config.issuer}/self-host`,
@@ -661,6 +678,21 @@ export async function routeMcp(req: Request, env: Env, url: URL): Promise<Respon
       if (selected.name === 'list_tendrils') {
         const { applications, nextCursor } = await listConnected(env, principal.account, principal.grant, args.cursor === undefined ? null : string(args.cursor, 12));
         return complete(toolResult({ applications, nextCursor, ...await assistantDiscovery(env, config.issuer, applications.length === 0 && args.cursor === undefined) }));
+      }
+      if (selected.name === 'list_pages') {
+        const query = new URL('https://mcp.internal/');
+        for (const key of ['search', 'state', 'sort', 'cursor']) if (typeof args[key] === 'string') query.searchParams.set(key, args[key] as string);
+        if (typeof args.limit === 'number') query.searchParams.set('limit', String(args.limit));
+        const [listing, usage] = await Promise.all([listAccountPages(env, principal.account, parseListQuery(query)), lifecycleUsage(env, principal.account)]);
+        return complete(toolResult({ ...listing, usage }));
+      }
+      if (selected.name === 'archive_page' || selected.name === 'restore_page' || selected.name === 'pin_page') {
+        const page = string(args.page, 12);
+        const by = `mcp:${principal.grant}`;
+        const result = selected.name === 'archive_page' ? await archivePage(env, principal.account, page, { reason: 'agent', by })
+          : selected.name === 'restore_page' ? await restorePage(env, principal.account, page, by)
+            : await setPinned(env, principal.account, page, args.pinned === true);
+        return complete(toolResult(result));
       }
       if (selected.name === 'open_tendriller_inbox') {
         const { applications } = await listConnected(env, principal.account, principal.grant, null);

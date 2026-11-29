@@ -73,10 +73,25 @@ test('every page tool requires a page and global tools need none', async () => {
     if (tool.name === 'pages_list') assert.deepEqual(tool.inputSchema.properties, {});
     else if (tool.name === 'system_broadcasts') assert.deepEqual(Object.keys(tool.inputSchema.properties), ['acknowledgeId']);
     else if (tool.name === 'platform_changelog') assert.deepEqual(Object.keys(tool.inputSchema.properties), ['since', 'sinceCore', 'category', 'limit']);
+    else if (tool.name === 'pages_search') assert.deepEqual(Object.keys(tool.inputSchema.properties), ['search', 'state', 'sort', 'limit', 'cursor']);
     else assert(tool.inputSchema.required.includes('page'), tool.name);
   }
   const listed = await handleStdioMcpMessage(pagesOf({}), { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'pages_list', arguments: {} } });
   assert.deepEqual(listed.result.structuredContent.pages, [{ slug: 'notes', id: 'aaaaaaaaaaaa' }]);
   const missing = await handleStdioMcpMessage(pagesOf({}), { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'state_query', arguments: { query: 'notes' } } });
   assert.equal(missing.result.isError, true);
+});
+
+test('page lifecycle tools search, archive, restore and pin without attaching a session', async () => {
+  const calls = [];
+  const pages = { ...pagesOf({}), open: async () => { throw Error('lifecycle tools must not attach'); },
+    search: async filters => { calls.push(['search', filters]); return { pages: [{ id: 'aaaaaaaaaaaa', lifecycle: 'archived' }], total: 1, next_cursor: null }; },
+    lifecycle: async (action, page) => { calls.push([action, page]); return { id: 'aaaaaaaaaaaa', lifecycle: action === 'archive' ? 'archived' : 'active' }; } };
+  const run = (name, args, id) => handleStdioMcpMessage(pages, { jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: args } });
+  assert.equal((await run('pages_search', { state: 'archived', search: 'session' }, 1)).result.structuredContent.total, 1);
+  assert.equal((await run('page_archive', { page: 'notes' }, 2)).result.structuredContent.lifecycle, 'archived');
+  assert.equal((await run('page_restore', { page: 'notes' }, 3)).result.structuredContent.lifecycle, 'active');
+  await run('page_pin', { page: 'notes', pinned: false }, 4);
+  assert.deepEqual(calls, [['search', { state: 'archived', search: 'session' }], ['archive', 'notes'], ['restore', 'notes'], ['unpin', 'notes']]);
+  assert.equal((await run('page_pin', { page: 'notes' }, 5)).result.isError, true);
 });

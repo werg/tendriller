@@ -206,6 +206,35 @@ as described below. Grants do not reset the monthly usage period. During a grant
 total usage is compared with the granted allowance; after it ends, exempt MCP/media
 units are excluded from the underlying plan's usage allowance and charge calculation.
 
+## Page lifecycle and quotas
+
+Accounts have unlimited pages. The enforced per-account limits are the
+active-page cap (`effective_account_limits.page_cap`, from `accounts.page_cap`,
+`service_state.account_page_cap` and premium grants; the D1 triggers count
+`tendrils.state = 'active'` only) and the storage cap (`storage_cap`, compared
+with `accounts.reserved`). Archived pages (`state = 'archived'`) count toward
+storage only; a page with `host_data_deleted_at` set has `reserved = 0` and keeps
+a tombstone (D1 row plus page-object meta keys). See
+[Pricing](PRICING.md#unlimited-pages-active-page-limits-and-the-storage-quota)
+for the states and rules.
+
+- The scheduled handler runs `runScheduledQuotaChecks`: 25 accounts whose
+  `accounts.lifecycle_checked_at` is older than a day, per 15-minute tick. Each
+  check archives pages idle for 30 days (never pinned ones) and, when
+  `accounts.auto_delete_archived = 1` and storage is over quota, deletes the host
+  copy of archived pages oldest-archived first.
+- Owners see an account notice (`pages_archived`, `page_archived`,
+  `host_data_deleted`) for automatic actions; each page's activity log records
+  archive, restore, host-copy deletion and re-seed.
+- Raising an account's active cap: set `accounts.page_cap` / `resident_cap`
+  (or grant premium access). Setting `service_state.account_page_cap = NULL`
+  makes active pages unlimited for the deployment (self-hosted mode).
+- Operators never need to delete pages to recover capacity: archive or let
+  auto-delete free host storage. Device copies are never touched by the host.
+- `D1 migration 0011_page_lifecycle.sql` is additive; existing pages stay
+  `active` with `last_active_at` backfilled from their claim or creation time,
+  and each page object reports its real activity on its next authenticated use.
+
 ## Service analytics
 
 The collector uses existing backend metering and the scheduled handler. It
@@ -219,7 +248,7 @@ logs, query application tables, or contact page Durable Objects to take snapshot
 | `relayBytes` | Bytes recorded by the existing relay meter |
 | `mediaBytes` | Client-reported SFU receive bytes; excludes TURN usage and provider-measured egress |
 | Account counts | Total and accounts not suspended/deleting; not daily active users |
-| Page counts | Total, active service records, and active resident pages; no page IDs |
+| Page counts | Total, active service records (archived pages excluded), and active resident pages; no page IDs |
 | Agent counts | Registered and unrevoked agents; not proof that a process is online |
 | Storage reservation/capacity | Global reserved capacity and configured service cap; not measured disk bytes |
 
