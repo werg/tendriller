@@ -2,6 +2,7 @@ import { PEER_RELAY_LIMITS as LIMITS, PEER_RELAY_PROTOCOL } from '../../contract
 import { accountActive, pageAccessAllowed, participantIdentity, freshPrincipal, type Principal } from './access';
 import { acquireRelayLease, getAccountEntitlements, quotaError, recordAccountUsage, releaseRelayLease } from './billing/entitlements';
 import { HttpError } from './http';
+import { budgetAllows, pageAllowance, participantRetryHeaders } from './participant-budget';
 import type { Tendril } from './tendril';
 
 type Lane = 'reliable' | 'live';
@@ -245,8 +246,9 @@ export async function handleRelay(t: Tendril, req: Request, url: URL, principal:
   const budget = participantIdentity(t, principal).budget;
   const ownedSessions = new Set(sockets.filter(ws => participantIdentity(t, attachment(ws)!.principal).budget === budget).map(ws => attachment(ws)!.session));
   const first = existing.length ? attachment(existing[0])! : null;
-  if (!first && sessionIds.size >= LIMITS.sessions || (!first || !ownedSessions.has(first.session)) && ownedSessions.size >= LIMITS.sessionsPerPrincipal)
-    throw new HttpError(429, 'peer_quota', 'The bounded relay directory is full');
+  if (!first && sessionIds.size >= pageAllowance(t, LIMITS.sessions, LIMITS.sessionsPerParticipant, LIMITS.maxSessions) ||
+      (!first || !ownedSessions.has(first.session)) && !await budgetAllows(t, budget, ownedSessions.size, LIMITS.sessionsPerPrincipal, LIMITS.sessionsPerDevice))
+    throw new HttpError(429, 'peer_quota', 'The bounded relay directory is full', undefined, participantRetryHeaders());
   const now = t.now();
   const sessionId = first?.session ?? crypto.randomUUID();
   let sessionLifetimeMs = LIMITS.lifetimeMs;

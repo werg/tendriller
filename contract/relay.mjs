@@ -2,7 +2,11 @@
 export const PEER_RELAY_PROTOCOL = 'tendriller.relay.v1';
 export const PEER_RELAY_LIMITS = Object.freeze({ packetBytes: 64 * 1024, pendingPackets: 32,
   pendingBytes: 512 * 1024, liveBufferedBytes: 64 * 1024, livePendingPackets: 8, liveQueueBytes: 1024 * 1024, liveQueuePackets: 64,
-  sessions: 16, sessionsPerPrincipal: 8,
+  // Page sessions: `sessions`, plus `sessionsPerParticipant` per participant online (discovery
+  // presence), at most `maxSessions`: a peer links at most 8 neighbours (session/overlay.mjs), so
+  // N online need about 4N sessions, not N². An account holds `sessionsPerPrincipal` plus
+  // `sessionsPerDevice` per device admitted as a reader.
+  sessions: 16, sessionsPerParticipant: 4, maxSessions: 512, sessionsPerPrincipal: 8, sessionsPerDevice: 8,
   pairingMs: 30_000, progressMs: 30_000, authorizationMs: 30_000, lifetimeMs: 3_600_000,
   reliablePacketsPerSecond: 2048, livePacketsPerSecond: 128 });
 const identity = value => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);
@@ -50,9 +54,13 @@ export function createPeerRelay(sockets, { peerId, remotePeerId, signal, timeout
         if (ended) return;
         try { this.#message(event.data); } catch (error) { close(error); }
       };
-      const disconnected = () => close(failure('relay_closed', 'A relay lane disconnected'));
-      const errored = () => close(failure('relay_failed', 'A relay lane failed'));
-      this.#listeners = [['message', message], ['close', disconnected], ['error', errored]];
+      // A lane that never opened was refused at the upgrade (a busy page's 429, whose status
+      // browsers hide): `relay_refused` tells the caller to back off rather than redial.
+      let opened = socket.readyState === 1;
+      const refused = () => !opened && !this.#ready;
+      const disconnected = () => close(refused() ? failure('relay_refused', 'The host refused a relay lane before it opened') : failure('relay_closed', 'A relay lane disconnected'));
+      const errored = () => close(refused() ? failure('relay_refused', 'The host refused a relay lane before it opened') : failure('relay_failed', 'A relay lane failed'));
+      this.#listeners = [['open', () => { opened = true; }], ['message', message], ['close', disconnected], ['error', errored]];
       for (const [type, listener] of this.#listeners) socket.addEventListener(type, listener);
     }
     get readyState() { return ended ? 3 : this.#ready ? 1 : 0; }

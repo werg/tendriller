@@ -23,6 +23,12 @@ export interface ApplicationParticipation {
    * While the controller runs, the owned session's own `diagnostics()` returns the same rows. */
   diagnostics(): Promise<readonly ApplicationLinkDiagnostics[]>;
   reconsiderConnections(): Promise<void>;
+  /**
+   * With many participants online each device links only its overlay neighbours (at most 8;
+   * Chronolog forwards facts across them). Also link these online readers, e.g. a call's members
+   * for full-mesh media; at most 12 links in all.
+   */
+  preferPeers(ids: Iterable<string>): void;
   /** Owner extension: `delivery.pending` and `{ topic: 'delivery', state: { pending } }` pushes (facts the host has not received yet). */
   readonly extensions: { call(name: string, args?: unknown[]): Promise<unknown>; subscribe(listener: (message: unknown) => void): () => void };
   resume(): Promise<void>;

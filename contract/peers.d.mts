@@ -68,7 +68,7 @@ export interface PeersClient extends AuthorityClient {
   relay(channel: string, peerId: string, options: PeerRelayOptions): PeerRelay;
 }
 export declare const PEER_RENDEZVOUS_PROTOCOL: 'tendriller.rendezvous.v2';
-export declare const PEER_RENDEZVOUS_LIMITS: Readonly<{ descriptionBytes: number; candidateBytes: number; maxCandidates: number; messageBytes: number; sessions: number; lifetimeMs: number }>;
+export declare const PEER_RENDEZVOUS_LIMITS: Readonly<{ descriptionBytes: number; candidateBytes: number; maxCandidates: number; messageBytes: number; sessions: number; sessionsPerDevice: number; pageSessions: number; pageSessionsPerParticipant: number; maxPageSessions: number; lifetimeMs: number }>;
 export declare function validatePeerDescription(value: unknown): PeerDescription;
 export declare function validatePeerIceCandidate(value: unknown): PeerIceCandidate | null;
 export declare function createPeerRendezvous(socket: PeerSocket, options?: PeerRendezvousOptions): PeerRendezvous;

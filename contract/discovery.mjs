@@ -1,5 +1,10 @@
-/** Bounded routing hints. Nothing in this directory grants application authority. */
-export const PEER_DIRECTORY_LIMITS = Object.freeze({ peers: 64, peersPerPrincipal: 8, routes: 4,
+/**
+ * Bounded routing hints. Nothing in this directory grants application authority.
+ * `peers` bounds one page's directory. An account (or the page's anonymous visitors) holds
+ * `peersPerPrincipal` presences plus `peersPerDevice` for each of its devices admitted as a reader,
+ * so a page's capacity follows who takes part in it while unadmitted principals stay at the base.
+ */
+export const PEER_DIRECTORY_LIMITS = Object.freeze({ peers: 256, peersPerPrincipal: 8, peersPerDevice: 1, routes: 4,
   advertisementBytes: 16_384 });
 export class PeerDiscoveryError extends Error {
   constructor(code, message) { super(message); this.name = 'PeerDiscoveryError'; this.code = code; this.retryable = false; }
