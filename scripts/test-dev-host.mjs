@@ -90,15 +90,19 @@ async function service(page) {
 }
 
 async function claimAndCheck(page, handle, accountId) {
-  const response = await page.goto(handle.page_url);
-  assert(response?.ok()); assert.equal(page.url(), handle.page_url);
+  // People get open_url (the service's page sign-in step); the browser must end on page_url.
+  assert.equal(typeof handle.open_url, 'string', 'Created pages report an open_url.');
+  const response = await page.goto(handle.open_url);
+  assert(response?.ok(), 'The first-open link loads the page.');
+  assert.equal(page.url(), handle.page_url, 'The first-open link ends on the page URL.');
   const { self, info, hubConnected } = await sdk(handle);
   assert.equal(hubConnected, true, 'Agent hub Durable Object must accept local agent connections.');
   assert.equal(self.account.claimed, true, 'Owner sign-in to a created page claims its agent.');
   assert.equal(info.application.id, handle.application.id);
   assert.equal(info.id, handle.id); assert.equal(info.owner_account_id, accountId);
   await page.goto(running.serviceOrigin + '/dashboard');
-  assert.equal(await page.locator(`a[href="${handle.page_url}"]`).count() > 0, true);
+  assert.equal(await page.locator(`a[href="${handle.open_url}"]`).count() > 0, true,
+    'The dashboard lists the page with its first-open link.');
 }
 
 try {
@@ -129,7 +133,10 @@ try {
   console.log('Pairing and signed publication are qualified separately by the exact first-app kit tests.');
 } catch (error) {
   // Browser errors and child diagnostics may contain private page or login URLs.
-  console.error(`Local release host smoke failed at ${stage} (${error?.name ?? 'Error'}).`);
+  // Print the message with URLs and credentials redacted so CI shows which check failed.
+  const message = String(error?.message ?? error).replace(/https?:\/\/\S+/g, '<url>')
+    .replace(/\b(t[a-z]|tok|key|token)[_=][A-Za-z0-9_-]+/gi, '<secret>').slice(0, 600);
+  console.error(`Local release host smoke failed at ${stage} (${error?.name ?? 'Error'}): ${message}`);
   process.exitCode = 1;
 } finally {
   try { await running?.close(); }
