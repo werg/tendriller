@@ -238,20 +238,26 @@ test('a reload during the first visit, before the snapshot was verified, re-adop
   await first.close();
 
   host.state.delayMs = 0;
+  // Deterministic: the covered history the verifying replay needs stays on the host until the
+  // provisional state was asserted, however fast the runner is.
+  let releaseHost;
+  const gate = new Promise(resolve => { releaseHost = resolve; });
+  const heldHost = { ...host, syncEndpoint: { baseUrl: host.syncEndpoint.baseUrl, fetch: async (url, init) => { await gate; return host.syncEndpoint.fetch(url, init); } } };
   const device = await openApplicationDevice({ store, create: false });
   const session = await createApplicationSession({ device, genesis: genesis.genesisBytes, casNodes: genesis.casNodes, definition });
   // The host serves no bundle now: the re-adoption comes from this device's own store.
-  const participation = participateApplication(session, { peers: peersFor(host, async () => null), passiveDialDelayMs: 0, async openDirectConnection() { throw new Error('unused'); } });
+  const participation = participateApplication(session, { peers: peersFor(heldHost, async () => null), passiveDialDelayMs: 0, async openDirectConnection() { throw new Error('unused'); } });
   const painted = [];
   const reloaded = createLiveView(acrossPort(session), derive, { persistKey: 'tendril-live:notes:reload', storage });
   reloaded.subscribe(snap => painted.push({ count: snap.value.length, stale: snap.stale === true }));
-  t.after(async () => { reloaded.close(); await participation.close(); await session.close(); });
+  t.after(async () => { releaseHost(); reloaded.close(); await participation.close(); await session.close(); });
 
   await until(() => painted.some(p => !p.stale), 'a live read after the reload');
   assert.deepEqual(painted[0], { count: 18, stale: true }, 'the saved first-visit copy paints first');
   assert.equal(painted.find(p => !p.stale).count, 18, 'the first live read is the re-adopted snapshot plus its suffix, never the suffix alone');
   assert.ok(painted.every(p => p.count === 18), `no partial view: ${JSON.stringify(painted)}`);
   assert.equal(session.status.snapshot ?? (session.snapshotProvisional ? 'provisional' : undefined), 'provisional', 're-adopted provisionally, not replayed');
+  releaseHost();
   // Verified in the background once the covered history arrives; Chronolog's stored bundle goes with it.
   await until(() => session.snapshotProvisional === false && session.status.snapshot === undefined, 'verified');
   assert.deepEqual(reloaded.snapshot.value, ALL_NOTES);
