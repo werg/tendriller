@@ -11,7 +11,7 @@ export const PAST_DUE_GRACE_MS = 7 * 24 * 60 * 60 * 1000;
 export const DEFAULT_PAYG_SPEND_CAP_CENTS = 2500;
 
 export type QuotaKind =
-  | "pages"
+  | "active_pages"
   | "residents"
   | "storage"
   | "page_storage"
@@ -213,7 +213,7 @@ export async function getAccountEntitlements(env: Env, accountId: string, now = 
 
   const quotas: PlanQuotas = {
     ...base,
-    pages: pick(account?.page_cap, serviceCaps ? serviceCaps.account_page_cap : base.pages),
+    activePages: pick(account?.page_cap, serviceCaps ? serviceCaps.account_page_cap : base.activePages),
     residents: pick(account?.resident_cap, serviceCaps ? serviceCaps.account_resident_cap : base.residents),
     storageBytes: pick(account?.storage_cap, serviceCaps ? serviceCaps.account_storage_cap : base.storageBytes),
     agents: pick(account?.agent_cap, base.agents),
@@ -230,13 +230,13 @@ export async function getAccountEntitlements(env: Env, accountId: string, now = 
 
   // If the account's plan has explicit non-free caps (e.g., pro/team), honor them even when service_state has Free defaults.
   if (!unlimitedHost && effectivePlan !== "free") {
-    quotas.pages = account?.page_cap ?? base.pages;
+    quotas.activePages = account?.page_cap ?? base.activePages;
     quotas.residents = account?.resident_cap ?? base.residents;
     quotas.storageBytes = account?.storage_cap ?? base.storageBytes;
   }
   // NULL service caps are authoritative per dimension, including a partially
   // unlimited host, matching the effective_account_limits SQL view.
-  if (serviceCaps?.account_page_cap === null) quotas.pages = null;
+  if (serviceCaps?.account_page_cap === null) quotas.activePages = null;
   if (serviceCaps?.account_resident_cap === null) quotas.residents = null;
   if (serviceCaps?.account_storage_cap === null) quotas.storageBytes = null;
 
@@ -246,7 +246,7 @@ export async function getAccountEntitlements(env: Env, accountId: string, now = 
     const granted = planSpec(premium.plan).quotas;
     const rank: Record<PlanId, number> = { free: 0, pro: 1, team: 2, unlimited: 3 };
     if (rank[premium.plan] > rank[effectivePlan]) effectivePlan = premium.plan;
-    const nullable = ["pages", "residents", "storageBytes", "agents", "guestsPerPage", "versionRetention",
+    const nullable = ["activePages", "residents", "storageBytes", "agents", "guestsPerPage", "versionRetention",
       "mcpPages", "mcpCallsPerMonth", "mcpStoreBytes", "mediaBytesPerMonth", "relayMsPerMonth", "relayConcurrentSessions", "customSubdomains"] as const;
     for (const key of nullable) quotas[key] = quotas[key] === null || granted[key] === null ? null : Math.max(quotas[key], granted[key]);
     for (const key of ["pageStorageBytes", "mcpSandboxTimeoutMs", "sfuMaxPeers", "sfuMaxHeight", "relayLifetimeMs"] as const)
@@ -342,7 +342,7 @@ export async function applyPlanToAccount(env: Env, accountId: string, plan: Plan
     WHERE id = ?`)
     .bind(
       plan,
-      q.pages,
+      q.activePages,
       q.residents,
       q.storageBytes,
       q.agents,

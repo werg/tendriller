@@ -270,7 +270,7 @@
           "cta": "Get started free",
           "href": "/auth",
           "points": [
-            "**20** pages · **1 GB** storage · **5** agents",
+            "Unlimited pages · **20** active · **1 GB** storage · **5** agents",
             "**Unlimited** direct peer-to-peer sync & offline work",
             "**2 GB/mo** firewall-friendly calls + **5 hrs/mo** cloud relay",
             "Hosted MCP: **1** page · **250** calls/mo"
@@ -285,7 +285,7 @@
           "cta": "See Pro details",
           "href": "/pricing",
           "points": [
-            "**100** pages · **20 GB** storage · **25** agents",
+            "Unlimited pages · **100** active · **20 GB** storage · **25** agents",
             "**100 GB/mo** group video calls (up to 12 people, 720p)",
             "**15,000** hosted MCP calls/mo across **25** pages",
             "**Cloud-connected accounts** & optional pay-as-you-go"
@@ -300,7 +300,7 @@
           "cta": "See Team details",
           "href": "/pricing",
           "points": [
-            "**1,000** pages · **100 GB** storage · **100** agents",
+            "Unlimited pages · **1,000** active · **100 GB** storage · **100** agents",
             "**500 GB/mo** group video calls (up to 50 people, 1080p + screen)",
             "**Team sign-in:** GitHub Org & Google Workspace groups + auto-offboarding",
             "**100k** hosted MCP calls/mo · custom page domains"
@@ -533,7 +533,7 @@
         "cta": "Get started free",
         "ctaSignedIn": "Open dashboard",
         "features": [
-          "**20** pages & **1 GB** file storage",
+          "Unlimited pages (**20** active) & **1 GB** file storage",
           "**5** agents & up to **10** guests per page",
           "**Unlimited** direct peer-to-peer sync & **2 GB/mo** call relay trial",
           "Hosted MCP on **1** page (**250** calls/mo)",
@@ -608,7 +608,7 @@
           "icon": "shield",
           "tone": "",
           "title": "Limits never lock or delete data",
-          "body": "Hit a limit or downgrade from Pro to Free — your existing pages stay accessible and editable offline. You only pause creating new pages above the cap."
+          "body": "Hit a limit or downgrade from Pro to Free — your existing pages stay accessible and editable offline. Idle pages are archived automatically to make room, and archived pages stay listed and can be restored from any device that has them."
         },
         {
           "icon": "sliders",
@@ -720,10 +720,10 @@
     },
     "upgrade": {
       "freeTitle": "Want more tendrils?",
-      "freeCopy": "Upgrade to Pro for 100 pages, 20 GB storage, group video calls, and 15,000 hosted MCP calls/mo.",
+      "freeCopy": "Upgrade to Pro for 100 active pages, 20 GB storage, group video calls, and 15,000 hosted MCP calls/mo.",
       "freeCta": "Upgrade to Pro — $12/mo",
       "proTitle": "Need room for a bigger team?",
-      "proCopy": "Upgrade to Team for 1,000 pages, 100 GB storage, team sign-in, and custom page domains.",
+      "proCopy": "Upgrade to Team for 1,000 active pages, 100 GB storage, team sign-in, and custom page domains.",
       "proCta": "Upgrade to Team — $39/mo",
       "compareCta": "Compare plans"
     },

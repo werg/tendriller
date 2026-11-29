@@ -9,8 +9,8 @@ export type PlanId = "free" | "pro" | "team" | "unlimited";
 export type BillingInterval = "month" | "year";
 
 export interface PlanQuotas {
-  /** Active pages per account (null = unlimited). */
-  pages: number | null;
+  /** Active pages per account (null = unlimited). Total pages are unlimited; archived pages do not count. */
+  activePages: number | null;
   /** Permanent resident pages per account (null = unlimited). */
   residents: number | null;
   /** Account-wide R2 published asset bytes (null = unlimited). */
@@ -78,7 +78,7 @@ export const PLANS: Readonly<Record<PlanId, PlanSpec>> = Object.freeze({
     monthlyPriceCents: 0,
     yearlyPriceCents: 0,
     quotas: {
-      pages: 20,
+      activePages: 20,
       residents: 20,
       storageBytes: 1 * GB,
       pageStorageBytes: 100 * MB,
@@ -112,7 +112,7 @@ export const PLANS: Readonly<Record<PlanId, PlanSpec>> = Object.freeze({
     monthlyPriceCents: 1200,
     yearlyPriceCents: 10000,
     quotas: {
-      pages: 100,
+      activePages: 100,
       residents: 100,
       storageBytes: 20 * GB,
       pageStorageBytes: 250 * MB,
@@ -146,7 +146,7 @@ export const PLANS: Readonly<Record<PlanId, PlanSpec>> = Object.freeze({
     monthlyPriceCents: 3900,
     yearlyPriceCents: 32000,
     quotas: {
-      pages: 1000,
+      activePages: 1000,
       residents: 1000,
       storageBytes: 100 * GB,
       pageStorageBytes: 500 * MB,
@@ -180,7 +180,7 @@ export const PLANS: Readonly<Record<PlanId, PlanSpec>> = Object.freeze({
     monthlyPriceCents: 0,
     yearlyPriceCents: 0,
     quotas: {
-      pages: null,
+      activePages: null,
       residents: null,
       storageBytes: null,
       pageStorageBytes: 500 * MB,

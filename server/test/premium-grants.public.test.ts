@@ -48,7 +48,7 @@ describe("Complimentary premium access", () => {
       expect(ent.premiumGrant).toEqual({ id: input.id, plan, expiresAt: input.expiresAt });
       expect(ent.subscription).toBeNull();
       expect(await env.ACCOUNTS.prepare("SELECT plan, payg_enabled FROM accounts WHERE id = ?").bind(id).first()).toEqual({ plan: "free", payg_enabled: 0 });
-      expect(await accountLimits(env, id)).toEqual({ pages: planSpec(plan).quotas.pages,
+      expect(await accountLimits(env, id)).toEqual({ activePages: planSpec(plan).quotas.activePages,
         residents: planSpec(plan).quotas.residents, storage: planSpec(plan).quotas.storageBytes });
       const statements = Array.from({ length: 21 }, () => env.ACCOUNTS.prepare("INSERT INTO tendrils(id, owner_account, created_at, lifetime) VALUES (?, ?, ?, 'resident')")
         .bind(crypto.randomUUID(), id, Date.now()));
@@ -120,7 +120,7 @@ describe("Complimentary premium access", () => {
     expect((await getAccountEntitlements(env, id, now)).premiumGrant).toEqual({ id: foreverId, plan: "pro", expiresAt: null });
     const farFuture = now + 10 * 365 * DAY;
     expect((await getAccountEntitlements(env, id, farFuture)).plan).toBe("pro");
-    expect(await accountLimits(env, id)).toEqual({ pages: 100, residents: 100, storage: 20 * GB });
+    expect(await accountLimits(env, id)).toEqual({ activePages: 100, residents: 100, storage: 20 * GB });
     await recordAccountUsage(env, id, { mcpCalls: 5, mediaBytes: 4096 }, farFuture);
     expect((await getAccountEntitlements(env, id, farFuture)).usage).toMatchObject({
       mcpCalls: 5, complimentaryMcpCalls: 5, mediaBytes: 4096, complimentaryMediaBytes: 4096,
@@ -141,7 +141,7 @@ describe("Complimentary premium access", () => {
     await createPremiumGrant(env, ACTOR, input, now - 2 * DAY);
     expect((await getAccountEntitlements(env, id, input.expiresAt - 1)).plan).toBe("pro");
     expect((await getAccountEntitlements(env, id, input.expiresAt)).plan).toBe("free");
-    expect(await accountLimits(env, id)).toEqual({ pages: 20, residents: 20, storage: GB });
+    expect(await accountLimits(env, id)).toEqual({ activePages: 20, residents: 20, storage: GB });
     for (let i = 0; i < 20; i++) await page(id);
     await expect(page(id)).rejects.toThrow("account_tendrils_full");
     const retry = await createPremiumGrant(env, ACTOR, input);
@@ -157,7 +157,7 @@ describe("Complimentary premium access", () => {
     expect((await getAccountEntitlements(env, id, now)).plan).toBe("team");
     expect((await getAccountEntitlements(env, id, team.expiresAt)).plan).toBe("pro");
     await revokePremiumGrant(env, ACTOR, team.id, "Team testing complete", now);
-    expect((await accountLimits(env, id)).pages).toBe(100);
+    expect((await accountLimits(env, id)).activePages).toBe(100);
     const unavailable = { ...env, ACCOUNTS: new Proxy(env.ACCOUNTS, { get(target, key) {
       if (key === "prepare") return (sql: string) => {
         if (sql.includes("premium_grants")) throw new Error("Synthetic grant database failure");
@@ -195,7 +195,7 @@ describe("Complimentary premium access", () => {
     const ent = await getAccountEntitlements(env, id);
     expect(ent.plan).toBe("team");
     expect(ent.billingPlan).toBe("team");
-    expect(ent.quotas.pages).toBe(1000);
+    expect(ent.quotas.activePages).toBe(1000);
     expect(ent.quotas.agents).toBe(123);
     expect(ent.paygEnabled).toBe(false);
     await revokePremiumGrant(env, ACTOR, input.id, "Done");
@@ -204,7 +204,7 @@ describe("Complimentary premium access", () => {
     try {
       await createPremiumGrant(env, ACTOR, grantInput(id));
       expect((await getAccountEntitlements(env, id)).plan).toBe("unlimited");
-      expect(await accountLimits(env, id)).toEqual({ pages: null, residents: null, storage: null });
+      expect(await accountLimits(env, id)).toEqual({ activePages: null, residents: null, storage: null });
     } finally {
       await env.ACCOUNTS.prepare("UPDATE service_state SET account_page_cap = 20, account_resident_cap = 20, account_storage_cap = ? WHERE id = 1").bind(GB).run();
     }

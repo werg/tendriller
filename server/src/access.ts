@@ -83,7 +83,8 @@ export async function pagePolicy(t: Tendril, visitor: string | null = null): Pro
     ) END AS visitor_active
     FROM tendrils t LEFT JOIN accounts a ON a.id=t.owner_account WHERE t.id=?2`).bind(visitor, t.tid)
     .first<{ state: string; owner_account: string | null; owner_id: string | null; suspended_at: number | null; deleting_at: number | null; visitor_active: number }>();
-  const pageActive = !t.db.get("disabled", false) && !!status && status.state === "active"
+  // An archived page is dormant, not held: its lifecycle gate (page-archive.ts) decides access.
+  const pageActive = !t.db.get("disabled", false) && !!status && (status.state === "active" || status.state === "archived")
     && status.owner_account === t.db.get<string | null>("owner_account", null)
     && (!status.owner_account || !!status.owner_id)
     && status.suspended_at === null && status.deleting_at === null;

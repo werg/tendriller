@@ -7,7 +7,7 @@ import type { Tendril } from "./tendril";
 import { validOptionalEmail } from "./tendril";
 import { tendrilMeta } from "./agent";
 import { servePageFile, servedVersion, versionFiles, publicationManifest } from "./files";
-import { HttpError, json, readBody, readJson } from "./http";
+import { errorResponse, HttpError, json, readBody, readJson } from "./http";
 import { emojiIconSvg, iconSvg, maskableEmojiIconSvg, maskableIconSvg } from "./inject";
 import { serviceDescriptor } from "./descriptor";
 import { AGENT_SCOPES, accountActive, allows, authenticateLocalPage, currentPrincipal, type Principal } from "./access";
@@ -34,6 +34,7 @@ import { listActiveBroadcasts } from "./broadcasts";
 import { etagMatches } from "./immutable-cache";
 import { requestTiming } from "./server-timing";
 import { clearPageSessionCookieHeader } from "./accounts/local-auth";
+import { archivedError, autoRestore, hostDataDeleted, isArchived, noteActivity } from "./page-archive";
 
 /**
  * Page management (links, guests, agent grants, primary agent) is open to the owner account
@@ -48,6 +49,28 @@ async function canManagePage(t: Tendril, principal: Principal): Promise<boolean>
 
 /** Internal admission result; the Worker consumes it before returning a page response. */
 export const PAGE_ACCESS_HEADER = "x-tendril-page-access";
+function restoresArchivedPage(rest: string, req: Request): boolean {
+  if (rest.startsWith("_tendril/sync/")) return req.method === "POST";
+  return req.method === "GET" && !rest.startsWith("_tendril/") && req.headers.get("Sec-Fetch-Dest") !== "empty"
+    && (req.headers.get("Sec-Fetch-Mode") ?? "navigate") === "navigate";
+}
+
+/** What an authenticated participant sees on an archived page the account cannot restore yet. */
+function archivedPageResponse(t: Tendril, rest: string, req: Request): Response {
+  const error = archivedError(t);
+  if (rest.startsWith("_tendril/") || req.method !== "GET" || !(req.headers.get("Accept") ?? "text/html").includes("text/html"))
+    return errorResponse(409, error.code, error.message, { ...error.extra, archived: true }, { "Cache-Control": "no-store" });
+  const deleted = hostDataDeleted(t);
+  const name = t.db.get<string>("name", "This page").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
+  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>${name} is archived</title>
+<style>:root{color-scheme:light dark;--bg:#f6f7f4;--ink:#18211b;--muted:#5b665e;--card:#fff;--line:#dfe4dc;--accent:#1f7a4d}@media (prefers-color-scheme:dark){:root{--bg:#121714;--ink:#e8efe9;--muted:#a3b0a7;--card:#1a211d;--line:#2c362f;--accent:#5fd49a}}
+body{margin:0;min-height:100vh;display:grid;place-items:center;background:var(--bg);color:var(--ink);font:16px/1.55 system-ui,sans-serif;padding:16px;box-sizing:border-box}
+main{max-width:34rem;background:var(--card);border:1px solid var(--line);border-radius:16px;padding:1.5rem}h1{font-size:1.35rem;margin:0 0 .5rem}p{color:var(--muted);margin:.5rem 0}a{color:var(--accent)}</style></head>
+<body><main><h1>${name} is archived</h1><p>The account is at its active-page limit, so this page could not be restored automatically.${deleted ? " Its host copy was deleted to save storage; your devices keep their data." : " Nothing was deleted."}</p>
+<p>Archive another page or restore this one from the <a href="${publicBase(t.env)}/dashboard?state=archived">dashboard</a>.${deleted ? " Restoring needs a peer: open this page on a device that has it, or run your agent (<code>tendril page restore</code>)." : ""}</p></main></body></html>`;
+  return new Response(html, { status: 409, headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "X-Robots-Tag": "noindex" } });
+}
+
 export function pageAccessDenied(status: 401 | 403): Response {
   return new Response(null, { status, headers: { [PAGE_ACCESS_HEADER]: status === 403 ? "unavailable" : "signin", "Cache-Control": "no-store" } });
 }
@@ -101,7 +124,14 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
   // Guest suspension does not necessarily invalidate this object's SQL.
   const active = principal.role !== "guest" || !principal.accountId || await accountActive(t, principal.accountId);
   if (!active || !currentPrincipal(t, principal, effectiveKey)) return pageAccessDenied(t.db.get("disabled", false) ? 403 : 401);
+  // An admitted participant opening an archived page restores it when the account has
+  // active headroom; otherwise the page explains how to restore it.
+  // Only a navigation or real participation (sync) restores it, never a passive reconnect.
+  if (isArchived(t) && !signOut && !(restoresArchivedPage(rest, req)
+    && await autoRestore(t, principal.accountId ? `account:${principal.accountId}` : `link:${principal.linkId}`)))
+    return archivedPageResponse(t, rest, req);
   t.recordAccess();
+  noteActivity(t);
 
   if (!rest.startsWith("_tendril/")) {
     if (req.method !== "GET" && req.method !== "HEAD") throw new HttpError(405, "method_not_allowed");

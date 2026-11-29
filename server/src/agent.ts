@@ -1,4 +1,5 @@
 /** Explicit page-host lifecycle and the filtered Chronolog participant transport. */
+import { lifecycleSummary } from './page-archive';
 import { upgradeSetupWatch } from './setup-watch';
 import { changeLifetime } from './lifetime';
 import { PEER_ROUTE, handlePeers } from './peers';
@@ -87,7 +88,7 @@ async function tendrilInfo(t: Tendril, agentId?: string) {
     page_url: t.mainPageUrl(), bare_url: t.barePageUrl(), fallback_page_url: t.mainPageUrl({ fallback: true }),
     lifetime: t.db.get('lifetime', 'ad_hoc'),
     application: selectedApplication(t), configured: applicationPrepared(t),
-    expires_at: t.expiresAt(), owner, owner_account_id: ownerId, version: pointers(t), meta: tendrilMeta(t),
+    expires_at: t.expiresAt(), owner, owner_account_id: ownerId, version: pointers(t), meta: tendrilMeta(t), lifecycle: lifecycleSummary(t),
     primary_agent_id: roster.primary_agent_id,
     ...(agentId ? { is_primary: roster.primary_agent_id === agentId } : {}),
     agents: roster.agents,
@@ -124,7 +125,12 @@ async function requireAgentManageOnPage(t: Tendril, agentId: string, targetPageI
 
 route("PATCH", /^$/, async (t, req, _url, by, _params, principal) => {
   const b = await readJson(req, 64 * 1024);
-  if (b.name !== undefined) t.db.set("name", validName(b.name));
+  if (b.name !== undefined) {
+    const name = validName(b.name);
+    t.db.set("name", name);
+    // The account index mirrors the title for dashboard and agent search.
+    await t.env.ACCOUNTS?.prepare("UPDATE tendrils SET name = ? WHERE id = ? AND name IS NOT ?").bind(name, t.tid, name).run();
+  }
   if (b.lifetime !== undefined) {
     if (b.lifetime !== "ad_hoc" && b.lifetime !== "resident") throw new HttpError(400, "bad_request", "lifetime must be ad_hoc or resident");
     await changeLifetime(t, b.lifetime);

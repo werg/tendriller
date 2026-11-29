@@ -37,7 +37,7 @@ export const schemas = Object.freeze({
   agentProfileUpdate: object({ handle: agentHandle, bio: agentBio }, []),
   agentCredential: object({ id: agentId, handle: agentHandle, bio: agentBio, token: { type: 'string', pattern: '^ta_[a-z2-7]{32}$' },
     account_state: { enum: ['unclaimed', 'claimed'] } }, ['id', 'handle', 'token'], true),
-  agentPageCreate: object({ name: { type: 'string', minLength: 1, maxLength: 200 }, mode: { enum: ['interactive', 'dashboard'] }, application, subdomain: pageSubdomain, icon: pageIcon, theme_color: pageThemeColor }),
+  agentPageCreate: object({ name: { type: 'string', minLength: 1, maxLength: 200 }, slug: { type: 'string', minLength: 1, maxLength: 64, pattern: '^[a-z0-9][a-z0-9._-]{0,63}$' }, mode: { enum: ['interactive', 'dashboard'] }, application, subdomain: pageSubdomain, icon: pageIcon, theme_color: pageThemeColor }),
   pageAgent,
   pageAgentRoster: object({
     primary_agent_id: nullable(string),
@@ -49,7 +49,7 @@ export const schemas = Object.freeze({
     primary_agent_id: nullable(string), is_primary: { type: 'boolean' },
     agents: { type: 'array', maxItems: 64, items: { $ref: '#/$defs/pageAgent' } } }, ['id', 'page_url', 'application'], true),
   agentPageList: object({ pages: { type: 'array', maxItems: 100, items: { $ref: '#/$defs/agentPage' } },
-    next_cursor: { anyOf: [string, { type: 'null' }] } }, ['pages'], true),
+    next_cursor: { anyOf: [string, { type: 'null' }] }, total: { type: 'integer', minimum: 0 } }, ['pages'], true),
   serviceDescriptor: object({ contract: { const: 3 }, core_release: string, limits: { type: 'object' }, attestationKey: { anyOf: [hexKey, { type: 'null' }] } }, ['contract', 'core_release', 'limits', 'attestationKey']),
   objectResponse: { type: 'object' }, error, errorResponse: object({ error }, ['error']),
 });

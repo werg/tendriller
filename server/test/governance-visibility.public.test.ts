@@ -54,7 +54,7 @@ describe('Zero-OAuth public visibility and security UX', () => {
       planId: 'free',
       unlimitedHost: false,
       inGracePeriod: false,
-      limits: { pages: 10, residents: 3, agents: 3 },
+      limits: { activePages: 10, residents: 3, agents: 3 },
       tendrils: [
         { id: 'aaaaaaaaaaaa', lifetime: 'ad_hoc', state: 'active', created_at: Date.now() },
         { id: 'bbbbbbbbbbbb', lifetime: 'ad_hoc', state: 'active', created_at: Date.now() },

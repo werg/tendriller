@@ -10,6 +10,7 @@ import { routeIntegrationOAuth } from "./accounts/integration-oauth";
 import { handleOutboundCallback, routeOutboundOAuthApi } from "./oauth-outbound/routes";
 import { routeGroupsApi } from "./groups/org-groups";
 import { dashboard } from "./accounts/keys";
+import { routeAccountPagesApi } from "./accounts/pages-api";
 import { accountData } from "./accounts/data";
 import { reportPage } from "./abuse/report";
 import { adminAccount, adminPage, appealPage } from "./abuse/admin";
@@ -33,6 +34,7 @@ import { capabilityCatalog } from "./capability-catalog";
 import { isBranchPreview, parseBarePagePath, parseKeyedPagePath, parsePageHostLabel, publicBase, type PageRoute } from "./urls";
 import { serviceReadiness } from "./service-state";
 import { PAGE_ACCESS_HEADER } from "./page";
+import { pinnedAssetResponse } from "./files";
 import { verifyIconToken } from "./page-icon";
 import type { CacheContext } from "./immutable-cache";
 import { ServerTiming, withServerTiming } from "./server-timing";
@@ -256,6 +258,26 @@ async function routeInner(
       if (resource) return immutableAsset(env, req, resource[1], resource[2], context);
       return asset(env, url, "/_tendril/sw.js", { "Service-Worker-Allowed": page.base, "Cache-Control": "private, max-age=300" }, req);
     }
+    // Pinned publication files are immutable: one authorization check (which also resolves the
+    // file from a retained, non-withdrawn version), then bytes from the immutable byte cache.
+    // They charge no page or owner budget, so a cold first visit cannot starve admission.
+    const pinned = /^_publications\/([1-9][0-9]{0,14})\/(.*)$/.exec(rest);
+    if (pinned && (req.method === "GET" || req.method === "HEAD") && req.headers.get("Upgrade")?.toLowerCase() !== "websocket"
+      && pinned[2] !== "" && !pinned[2].endsWith("/") && !/\.html?$/i.test(pinned[2])) {
+      const version = Number(pinned[1]);
+      const query = new URLSearchParams({ version: String(version), path: pinned[2] });
+      const check = await timing.time("do", () => stub(env, page.id).fetch(new Request(`https://tendril.internal/claim/publication-file?${query}`, {
+        headers: { "x-tendril-key": page.key, ...(page.bare ? { "x-tendril-bare": "1" } : {}), Cookie: req.headers.get("Cookie") ?? "",
+          "x-visitor-ip": req.headers.get("CF-Connecting-IP") ?? "" },
+      })));
+      if (!check.ok && ![401, 403, 404].includes(check.status)) return check;
+      if (!check.ok) { await check.body?.cancel(); return pageAdmissionFailure(req, env, page, check.status === 403, customHost); }
+      const resolved = await check.json<{ file?: { path: string; hash: string; type: string; size: number }; missing?: true; restricted?: true }>();
+      if (resolved.file) return pinnedAssetResponse(env, req, page.id, version, resolved.file, context);
+      if (resolved.missing) return errorResponse(404, "publication_not_found", "The publication is no longer retained", undefined, { "Cache-Control": "no-store" });
+      if (resolved.restricted) return errorResponse(403, "publication_restricted", "This publication requires owner review", undefined, { "Cache-Control": "no-store" });
+      // Otherwise (owner review, archived page) the full page path answers.
+    }
     const response = await timing.time("do", () => forward(env, page.id, "page", req, url, {
       "x-tendril-key": page.key,
       ...(page.bare ? { "x-tendril-bare": "1" } : {}),
@@ -274,6 +296,10 @@ async function routeInner(
 
   if (path === "/api/webhooks/polar") return polarWebhookRoute(req, env);
   if (path === "/api/invites/redeem" || path.startsWith("/invite/")) return routeInvite(req, env, url);
+  if (path.startsWith("/api/account/")) {
+    const accountPages = await routeAccountPagesApi(req, env, url);
+    if (accountPages) return accountPages;
+  }
   if (path.startsWith("/api/")) {
     if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS_HEADERS });
     return withCors(await api(req, env, url));

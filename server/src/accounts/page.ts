@@ -1,4 +1,4 @@
-import { PAGE_LIMIT, RESIDENT_LIMIT } from "../limits";
+import { ACTIVE_PAGE_LIMIT, RESIDENT_LIMIT } from "../limits";
 import { accountLimits } from "../service-state";
 import type { Env } from "../env";
 import { errorResponse } from "../http";
@@ -104,7 +104,7 @@ async function claimFailure(req: Request, env: Env, response: Response, accountI
   const limit = body.error.limit;
   const limits = await accountLimits(env, accountId);
   const residentCap = limits.residents ?? RESIDENT_LIMIT;
-  const pageCap = limits.pages ?? PAGE_LIMIT;
+  const pageCap = limits.activePages ?? ACTIVE_PAGE_LIMIT;
   const isResident = body.error.quota === 'residents' || (response.status === 429 && (body.error.message?.toLowerCase().includes('resident') || limit === residentCap));
   const explanation = isResident
     ? `Your account can keep up to ${limit ?? residentCap} resident pages on its current plan.`

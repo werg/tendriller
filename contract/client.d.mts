@@ -23,7 +23,14 @@ export interface SubdomainCheckResult {
   reason?: 'invalid' | 'in_use';
   preview_url?: string;
 }
-export interface AgentPageList { pages: AgentPage[]; next_cursor?: string | null }
+/** Page lifecycle: archived pages free an active slot; host_data_deleted keeps only a tombstone. */
+export type PageLifecycle = 'active' | 'restoring' | 'archived' | 'host_data_deleted' | 'held';
+export interface PageListOptions {
+  cursor?: string; search?: string; state?: 'all' | 'active' | 'archived' | 'host_data_deleted' | 'pinned';
+  sort?: 'last_active' | 'created' | 'size'; limit?: number; signal?: AbortSignal;
+}
+export interface AgentPageList { pages: AgentPage[]; next_cursor?: string | null; total?: number }
+export interface PageLifecycleResult { id: string; lifecycle: PageLifecycle; pinned: boolean; reseed?: 'none' | 'required'; [key: string]: unknown }
 export interface AgentCredential { id: string; handle: string; bio?: string; token: string; account_state?: 'unclaimed' | 'claimed'; [key: string]: unknown }
 export interface ClientOptions { fetch?: typeof globalThis.fetch; WebSocket?: typeof globalThis.WebSocket; hub?: Partial<AgentHubOptions> }
 export interface RequestOptions { method?: string; body?: unknown; signal?: AbortSignal; headers?: Record<string, string> }
@@ -40,6 +47,12 @@ export interface PageClient {
   fetch(url: URL | RequestInfo, init?: RequestInit): Promise<Response>;
   info(): Promise<Record<string, unknown>>;
   setSubdomain(subdomain: string | null, options?: { reassign?: boolean; swap?: boolean; signal?: AbortSignal }): Promise<SubdomainResult>;
+  /** Free this page's active slot; host data and every device copy are kept. */
+  archive(options?: { signal?: AbortSignal }): Promise<PageLifecycleResult>;
+  /** Make the page active again; `reseed: 'required'` means a peer must re-seed the deleted host copy. */
+  restore(options?: { signal?: AbortSignal }): Promise<PageLifecycleResult>;
+  /** Pinned pages are never archived or deleted automatically. */
+  pin(pinned: boolean, options?: { signal?: AbortSignal }): Promise<PageLifecycleResult>;
   service(): Promise<ServiceDescriptor>;
 }
 export interface AgentClient {
@@ -53,9 +66,9 @@ export interface AgentClient {
   broadcastKeys(options?: { signal?: AbortSignal }): Promise<{ issuer: string; keys: import('./broadcasts.mjs').BroadcastPublicJwk[] }>;
   changelog(options?: { since?: string; sinceCore?: string; category?: 'feature' | 'deprecation' | 'breaking' | 'security'; limit?: number; signal?: AbortSignal }): Promise<import('./broadcasts.mjs').ChangelogResponse>;
   readonly pages: {
-    list(options?: { cursor?: string; signal?: AbortSignal }): Promise<AgentPageList>;
-    all(options?: { signal?: AbortSignal }): AsyncIterable<AgentPage>;
-    create(body?: { name?: string; mode?: 'interactive' | 'dashboard'; application?: { id: string }; subdomain?: string }, options?: { signal?: AbortSignal }): Promise<AgentPage>;
+    list(options?: PageListOptions): Promise<AgentPageList>;
+    all(options?: Omit<PageListOptions, 'cursor'>): AsyncIterable<AgentPage>;
+    create(body?: { name?: string; slug?: string; mode?: 'interactive' | 'dashboard'; application?: { id: string }; subdomain?: string }, options?: { signal?: AbortSignal }): Promise<AgentPage>;
   };
   page(id: string, options?: { applicationId?: string }): PageClient;
   readonly hub: AgentHub;
@@ -69,7 +82,7 @@ export interface HubSocket extends EventTarget {
   send(data: string | ArrayBuffer | ArrayBufferView): void;
   close(code?: number, reason?: string): void;
 }
-export interface HubEvent { readonly page: string; readonly kind: 'grant' | 'revoked' | 'page-deleted' | 'publication' | 'agents-changed' | string; readonly data: unknown }
+export interface HubEvent { readonly page: string; readonly kind: 'grant' | 'revoked' | 'page-deleted' | 'page-lifecycle' | 'publication' | 'agents-changed' | string; readonly data: unknown }
 export interface HubBroadcastBatch {
   readonly issuer: string;
   readonly keys: readonly import('./broadcasts.mjs').BroadcastPublicJwk[];

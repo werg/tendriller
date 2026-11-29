@@ -159,7 +159,7 @@ test('building a starter excludes nested private state, provider secrets, genera
       assert.equal(digest(execFileSync('tar', ['-xOf', archive, file])), digest(readFileSync(tutorialSource(root, file))), `Stale mapped deployment file: ${file}`);
     for (const entry of entries.trim().split('\n'))
       assert(!/(?:^|\/)(?:\.tendriller|node_modules|pages|dist)(?:\/|$)|(?:^|\/)\.env|tendriller\.json|provider-local|provider-secrets|local-build|local-run/.test(entry), `Private archive path: ${entry}`);
-    const content = execFileSync('tar', ['-xOf', archive], { encoding: 'utf8' });
+    const content = execFileSync('tar', ['-xOf', archive], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
     assert(!content.includes(secret), 'Source packaging must never substitute provider credentials or include private files.');
     const provider = execFileSync('tar', ['-xOf', archive, 'shared/media/provider-openai.mjs'], { encoding: 'utf8' });
     assert(provider.includes('process.env.OPENAI_API_KEY'), 'The native provider reads its credential at execution time.');

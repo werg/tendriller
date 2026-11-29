@@ -52,7 +52,7 @@ describe("Pricing, self-host, and Polar.sh MoR billing", () => {
     expect(pricingHtml).toContain("Team");
     expect(pricingHtml).toContain("Self-Hosted");
     expect(pricingHtml).toContain("$12 / mo");
-    expect(pricingHtml).toContain("20</strong> pages");
+    expect(pricingHtml).toContain("<strong>20</strong> active");
     expect(pricingHtml).toContain("1,000</strong> pages");
     expect(pricingHtml).toContain("Compare all plans");
     expect(pricingHtml).toContain("Team OAuth tie-ins");
@@ -101,7 +101,7 @@ describe("Pricing, self-host, and Polar.sh MoR billing", () => {
       billingUrl: `${BASE}/dashboard/billing`,
       pricingUrl: `${BASE}/pricing`,
       selfHostUrl: `${BASE}/self-host`,
-      quotas: expect.objectContaining({ pages: 20, residents: 20, agents: 5, sfuEnabled: false }),
+      quotas: expect.objectContaining({ activePages: 20, residents: 20, agents: 5, sfuEnabled: false }),
       usage: expect.objectContaining({ mcpCalls: 0, mediaBytes: 0, relayMs: 0 }),
     });
   });
@@ -146,7 +146,7 @@ describe("Pricing, self-host, and Polar.sh MoR billing", () => {
 
     const ent = await getAccountEntitlements(billingEnv, h.account!);
     expect(ent.plan).toBe("pro");
-    expect(ent.quotas.pages).toBe(100);
+    expect(ent.quotas.activePages).toBe(100);
     expect(ent.quotas.residents).toBe(100);
     expect(ent.quotas.mcpCallsPerMonth).toBe(15_000);
     expect(ent.quotas.sfuEnabled).toBe(true);

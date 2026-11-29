@@ -426,8 +426,9 @@ export function renderPricingPage(options: {
         </thead>
         <tbody>
           <tr class="cat-row"><th colspan="4">Workspace &amp; storage</th></tr>
-          ${compareRow("Pages", [cell("20"), cell("100"), cell("1,000")])}
-          ${compareRow("App & file storage", [cell("1 GB", "100 MB / page"), cell("20 GB", "250 MB / page"), cell("100 GB", "500 MB / page")])}
+          ${compareRow("Pages", [cell("Unlimited", "Archived pages are kept and searchable"), cell("Unlimited", "Archived pages are kept and searchable"), cell("Unlimited", "Archived pages are kept and searchable")])}
+          ${compareRow("Active pages", [cell("20"), cell("100"), cell("1,000")], "Idle pages archive automatically; restore any time")}
+          ${compareRow("App & file storage", [cell("1 GB", "100 MB / page"), cell("20 GB", "250 MB / page"), cell("100 GB", "500 MB / page")], "Over quota, the oldest archived host copies are freed; devices keep their data")}
           ${compareRow("Agents", [cell("5"), cell("25"), cell("100")])}
           ${compareRow("Guests per page", [cell("10"), cell("50"), cell("250")])}
 
@@ -628,8 +629,8 @@ export function renderBillingDashboardContent(view: BillingDashboardView): { bod
   if (ent.inGracePeriod && sub?.graceUntil) {
     alerts.push(`<p class="notice warn">${icon("shield")}<span>Your last renewal payment failed. Your ${escape(spec.name)} features stay active through <strong>${escape(new Date(sub.graceUntil).toISOString().slice(0, 10))}</strong> so nothing interrupts your work. Update your payment method in the billing portal.</span></p>`);
   }
-  if (!ent.unlimitedHost && ((ent.quotas.pages !== null && pagesUsed > ent.quotas.pages) || (ent.quotas.residents !== null && residentsUsed > ent.quotas.residents))) {
-    alerts.push(`<p class="notice warn">${icon("layers")}<span>You currently have more existing pages than the ${escape(spec.name)} allowance. <strong>None of your pages or data have been deleted</strong> — existing pages keep working, and you can delete unused pages or resubscribe before creating new ones.</span></p>`);
+  if (!ent.unlimitedHost && ((ent.quotas.activePages !== null && pagesUsed > ent.quotas.activePages) || (ent.quotas.residents !== null && residentsUsed > ent.quotas.residents))) {
+    alerts.push(`<p class="notice warn">${icon("layers")}<span>You currently have more active pages than the ${escape(spec.name)} allowance. <strong>None of your pages or data have been deleted</strong> — existing pages keep working; idle pages are archived automatically and you can <a href="/dashboard?state=active#pages">archive pages</a> yourself. Total pages stay unlimited.</span></p>`);
   }
 
   const resetDate = ent.usage.resetsAt.slice(0, 10);
@@ -643,7 +644,7 @@ export function renderBillingDashboardContent(view: BillingDashboardView): { bod
     ? ` · ${fmtBytes(ent.usage.complimentaryMediaBytes)} complimentary excluded`
     : "";
   const metersHtml = [
-    meterRow("Pages", String(pagesUsed), ent.quotas.pages === null ? "Unlimited" : String(ent.quotas.pages), ratio(pagesUsed, ent.quotas.pages)),
+    meterRow("Active pages", String(pagesUsed), ent.quotas.activePages === null ? "Unlimited" : String(ent.quotas.activePages), ratio(pagesUsed, ent.quotas.activePages)),
     meterRow("App & file storage", fmtBytes(storageUsed), ent.quotas.storageBytes === null ? "Unlimited" : fmtBytes(ent.quotas.storageBytes), ratio(storageUsed, ent.quotas.storageBytes)),
     meterRow("Agents", String(agentsUsed), ent.quotas.agents === null ? "Unlimited" : String(ent.quotas.agents), ratio(agentsUsed, ent.quotas.agents)),
     meterRow("Named page subdomains", String(subdomainsUsed), ent.quotas.customSubdomains === null ? "Unlimited" : ent.quotas.customSubdomains === 0 ? "Pro & Team" : String(ent.quotas.customSubdomains), ent.quotas.customSubdomains === 0 ? null : ratio(subdomainsUsed, ent.quotas.customSubdomains), `Replace generated page subdomains with memorable names in <a href="/dashboard/domains#subdomains">Domains</a>.`),

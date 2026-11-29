@@ -22,16 +22,16 @@ import { addActivity, pruneActivity } from './activity';
 import { handleAgent } from './agent';
 import { Db } from './db';
 import { DeadlineAlarm } from './alarm';
-import { admitPageTraffic } from './traffic-budget';
+import { admitPageTraffic, assetLaneOf, controlLaneOf } from './traffic-budget';
 import { requestTiming, withServerTiming } from './server-timing';
 import { Transactions, type CommitEffect } from './transactions';
-import { createVersion, deleteUnreferencedContent, servedVersion, storeContent, versionFiles, type VersionFile } from './files';
+import { createVersion, deleteUnreferencedContent, pinnedPublicationFile, servedVersion, storeContent, versionFiles, type VersionFile } from './files';
 import { HttpError, json, readJson, toErrorResponse } from './http';
 import { parseShareExpiry } from './sharing';
 import { AGENT_PQ_WRAP_KEY_RE, AGENT_PUBLIC_KEY_RE, AGENT_WRAP_KEY_RE, handleAgentGrants, mirroredAgents, notifyAgentHub, notifyGrantedAgents, validAgentBio, validAgentHandle, writeLocalGrant } from './agent-grants';
 import { AGENT_ID_RE, newLinkId, newPageKey, sha256Hex, safeEqual } from './ids';
 import type { Features } from './inject';
-import { ACCESS_WRITE_INTERVAL, ACCOUNT_STORAGE_LIMIT, AD_HOC_IDLE, DAY, HOUR, PAGE_LIMIT, RESIDENT_LIMIT } from './limits';
+import { ACCESS_WRITE_INTERVAL, ACCOUNT_STORAGE_LIMIT, AD_HOC_IDLE, DAY, HOUR, ACTIVE_PAGE_LIMIT, RESIDENT_LIMIT } from './limits';
 import { accountLimits } from './service-state';
 import { getAccountEntitlements, quotaError } from './billing/entitlements';
 import { handlePage, pageAccessDenied } from './page';
@@ -42,6 +42,8 @@ import { agentPageApi, barePageUrl, pageUrl, publicBase } from './urls';
 import { AGENT_HEADER, AGENT_SCOPES, authenticateAgent, authenticateLocalPage, currentPrincipal, pagePolicy, readPageSession, requireAgentScope } from './access';
 import { agentPageSummary } from './agent';
 import { claimCreatorAgents } from './agents';
+import { reserveActiveSlot, runQuotaCheck } from './page-lifecycle';
+import { archivedError, autoRestore, completeReseedIfReady, handleLifecycle, hostDataDeleted, isArchived, lifecycleSummary, noteActivity } from './page-archive';
 import type { Role } from '../../contract/index.mjs';
 export type { Role } from '../../contract/index.mjs';
 
@@ -121,9 +123,15 @@ export class Tendril extends DurableObject<Env> {
   // ---------------------------------------------------------------- dispatch
 
   /** Agent/control admission precedes handling; page admission charges after authentication. */
-  private async admitTraffic(kind: string): Promise<void> {
+  private async admitTraffic(kind: string, req?: Request): Promise<void> {
     if (kind !== "agent" && kind !== "mcp") return;
-    await admitPageTraffic(this.env, this.tid, this.db.get<string | null>("owner_account", null));
+    // The agent's control sync carries its admissions and removals: like a browser's, it may
+    // pass on the control lane when the generic budget refuses. Its grant is checked first (a
+    // local read), so only a granted agent can claim the lane, under its own principal.
+    const controlSync = kind === "agent" && req?.method === "POST" && decodeURIComponent(req.headers.get("x-tendril-rest") ?? "") === "sync/control";
+    await admitPageTraffic(this.env, this.tid, this.db.get<string | null>("owner_account", null), controlSync
+      ? { lane: controlLaneOf(this), principal: `agent:${authenticateAgent(this, req!).agentId}` }
+      : undefined);
   }
 
   serializeMcp<T>(work: () => Promise<T>): Promise<T> {
@@ -150,6 +158,7 @@ export class Tendril extends DurableObject<Env> {
         if (kind === "page") return pageAccessDenied(401);
         throw new HttpError(404, "not_found", "No such tendril");
       }
+      if (kind === "lifecycle") return await handleLifecycle(this, req, url);
       if (kind === "remix-source" && req.method === "GET") return this.remixSource(req);
       if (kind === "icon-blob" && (req.method === "GET" || req.method === "HEAD")) {
         if (this.db.get<boolean>("disabled", false)) return new Response("Not found", { status: 404, headers: { "Cache-Control": "no-store" } });
@@ -158,7 +167,7 @@ export class Tendril extends DurableObject<Env> {
         const file = decodeURIComponent(parts[3] ?? "");
         return await serveIconBlob(this, tag, file, req.method === "HEAD");
       }
-      await this.admitTraffic(kind);
+      await this.admitTraffic(kind, req);
       if (kind === "agent" || kind === "page" || kind === "claim") {
         await recoverLifetimeChange(this);
         const owner = this.db.get<string | null>("owner_account", null);
@@ -201,8 +210,10 @@ export class Tendril extends DurableObject<Env> {
           files: this.db.all("SELECT version, path, type, size FROM version_files ORDER BY version DESC, path LIMIT 200"),
           activity: this.db.all("SELECT ts, kind, summary FROM activity ORDER BY seq DESC LIMIT 30") });
       }
+      // An archived page serves no passive streams or hosted MCP calls until restored.
+      if (isArchived(this) && (kind === 'mcp' || (kind === 'hub' && url.pathname === '/hub/stream/open'))) throw archivedError(this);
       if (kind === 'hub' && req.method === 'POST') return await this.handleHubStream(req, url);
-      if (kind === 'mcp' && req.method === 'POST') return await mcpRequest(this, req);
+      if (kind === 'mcp' && req.method === 'POST') { const response = await mcpRequest(this, req); noteActivity(this); return response; }
       if (kind === 'agent-grant') return await handleAgentGrants(this, req, url);
       if (kind === 'org-departure' && req.method === 'POST') {
         const b = await readJson(req, 8192);
@@ -243,6 +254,7 @@ export class Tendril extends DurableObject<Env> {
             open_readers: this.db.get<boolean>("open_readers", false),
             open_writers: this.db.get<boolean>("open_writers", false),
             last_activity: this.db.one<{ ts: number; summary: string }>("SELECT ts, summary FROM activity ORDER BY seq DESC LIMIT 1"),
+            ...lifecycleSummary(this),
           });
         }
         if (url.pathname === "/account/subdomain" && req.method === "POST") {
@@ -306,15 +318,38 @@ export class Tendril extends DurableObject<Env> {
       }
       if (kind === "agent") {
         if (req.method !== "GET" && req.method !== "HEAD") await requireWritesOpen(this.env);
-        return await handleAgent(this, req, url);
+        await this.agentLifecycle(req, url);
+        const response = await handleAgent(this, req, url);
+        if (hostDataDeleted(this)) completeReseedIfReady(this);
+        return response;
       }
       if (kind === "page") {
-        return await handlePage(this, req, url);
+        const response = await handlePage(this, req, url);
+        if (hostDataDeleted(this)) completeReseedIfReady(this);
+        return response;
       }
       throw new HttpError(404, "not_found");
     } catch (err) {
       return toErrorResponse(err);
     }
+  }
+
+  /**
+   * Agent requests on an archived page: reads report the lifecycle; participation
+   * (sync, peers, application, publication) by a granted agent restores the page when
+   * the account has active headroom. Everything else waits for an explicit restore.
+   */
+  private async agentLifecycle(req: Request, url: URL): Promise<void> {
+    const rest = url.pathname.split("/").slice(2).join("/");
+    if (!isArchived(this)) {
+      if (rest !== "" || req.method !== "GET") noteActivity(this);
+      return;
+    }
+    if (rest === "" && (req.method === "GET" || req.method === "HEAD")) return;
+    if (/^(sync|peers|application|publication)(\/|$)/.test(rest)) {
+      if (await autoRestore(this, `agent:${req.headers.get(AGENT_HEADER) ?? ''}`)) return;
+    }
+    throw archivedError(this);
   }
 
   /** Stateless DO-to-DO virtual stream endpoints called by AgentHub. */
@@ -807,7 +842,8 @@ export class Tendril extends DurableObject<Env> {
       const row = this.db.one<{ approved: number }>("SELECT approved FROM guest_accounts WHERE account_id = ? AND link_id = ?", account, link.id);
       return json({ status: row?.approved === 1 ? "approved" : row?.approved === -1 ? "declined" : row ? "pending" : "none" });
     }
-    if (url.pathname === "/claim/check" && req.method === "GET") {
+    const pinnedAsset = url.pathname === "/claim/publication-file" && req.method === "GET";
+    if ((url.pathname === "/claim/check" || pinnedAsset) && req.method === "GET") {
       const { principal } = await authenticateLocalPage(this, req, link, { bare });
       if (principal.role === "display") {
         await this.recordVisitorSignal("display", req.headers.get("x-visitor-ip") ?? "");
@@ -816,7 +852,15 @@ export class Tendril extends DurableObject<Env> {
       const status = await this.checkPagePolicy(principal.role === "display" ? null : principal.accountId);
       if (status === "page") throw new HttpError(403, "disabled");
       if (status === "visitor" || !currentPrincipal(this, principal, bare ? undefined : key)) throw new HttpError(401, "unauthorized");
-      return json({ role: principal.role });
+      if (!pinnedAsset) return json({ role: principal.role });
+      // A pinned publication file: resolved here, served by the Worker from the immutable byte
+      // cache. It charges no page or owner budget, only this principal's asset allowance.
+      const wait = assetLaneOf(this).take(principal.accountId ? `account:${principal.accountId}` : `link:${principal.linkId}`);
+      if (wait > 0) throw new HttpError(429, "asset_rate_limited", "Too many page asset requests. Try again shortly.", undefined,
+        { "Retry-After": String(Math.max(1, Math.ceil(wait / 1000))) });
+      if (isArchived(this)) return json({ document: true });
+      const version = Number(url.searchParams.get("version"));
+      return json(pinnedPublicationFile(this, version, url.searchParams.get("path") ?? "", principal.role));
     }
     if (url.pathname === "/claim/session" && req.method === "POST") {
       const b = await readJson(req, 4096);
@@ -893,10 +937,13 @@ export class Tendril extends DurableObject<Env> {
       let row: unknown;
       try {
         const lifetime = applicationPrepared(this) ? 'resident' : this.db.get('lifetime', 'ad_hoc');
-        row = await this.env.ACCOUNTS.prepare(`UPDATE tendrils SET owner_account = ?, claimed_at = COALESCE(claimed_at, ?), lifetime = ?
+        // At the active-page limit the owner's least recently active idle page is archived first.
+        row = await reserveActiveSlot(this.env, accountId, () => this.env.ACCOUNTS.prepare(`UPDATE tendrils SET owner_account = ?,
+            claimed_at = COALESCE(claimed_at, ?), lifetime = ?, name = COALESCE(name, ?), last_active_at = ?
           WHERE id = ? AND (owner_account IS NULL OR owner_account = ?) RETURNING id`)
-          .bind(accountId, this.now(), lifetime, this.tid, accountId).first();
+          .bind(accountId, this.now(), lifetime, this.db.get<string>('name', 'Tendril'), this.now(), this.tid, accountId).first());
       } catch (err) {
+        if (err instanceof HttpError) throw err;
         const msg = String(err);
         if (msg.includes("account_residents_full") || msg.includes("account_tendrils_full") || msg.includes("account_full")) {
           const [limits, ent] = await Promise.all([
@@ -909,8 +956,8 @@ export class Tendril extends DurableObject<Env> {
             throw quotaError({ env: this.env, status: 429, quota: "residents", plan, used: limit, limit, resetsAt: null, message: "Account resident tendril limit reached" });
           }
           if (msg.includes("account_tendrils_full")) {
-            const limit = limits.pages ?? PAGE_LIMIT;
-            throw quotaError({ env: this.env, status: 429, quota: "pages", plan, used: limit, limit, resetsAt: null, message: "Account tendril limit reached" });
+            const limit = limits.activePages ?? ACTIVE_PAGE_LIMIT;
+            throw quotaError({ env: this.env, status: 429, quota: "active_pages", plan, used: limit, limit, resetsAt: null, message: "Account tendril limit reached" });
           }
           const limit = limits.storage ?? ACCOUNT_STORAGE_LIMIT;
           throw quotaError({ env: this.env, status: 413, quota: "storage", plan, used: limit, limit, resetsAt: null, message: "Account storage limit reached" });
@@ -921,6 +968,8 @@ export class Tendril extends DurableObject<Env> {
       this.transaction(() => {
         this.db.set("owner_account", accountId);
         this.db.set("claimed_at", this.now());
+        // The claim wrote last_active_at; the next activity report is due in an hour.
+        this.db.set("active_reported_at", this.now());
         if (applicationPrepared(this)) this.db.set('lifetime', 'resident');
       });
       // Granted agents' evidence now names the owner account instead of the intended address.
@@ -965,6 +1014,8 @@ export class Tendril extends DurableObject<Env> {
     if (this.db.get<boolean>("disabled", false)) {
       return (this.db.get<number | null>("disabled_at", null) ?? this.db.get<number>("created_at", this.now())) + 90 * DAY;
     }
+    // Archived pages keep their tombstone until the owner deletes them.
+    if (isArchived(this)) return null;
     if (!this.db.get<string | null>("owner_account", null)) {
       return this.db.get<number>("unclaimed_since", this.db.get<number>("created_at", 0)) + DAY;
     }
@@ -1003,7 +1054,7 @@ export class Tendril extends DurableObject<Env> {
     return true;
   }
 
-  async reserveGlobalBytes(bytes: number): Promise<void> {
+  async reserveGlobalBytes(bytes: number, retried = false): Promise<void> {
     if (!this.env.ACCOUNTS) throw new HttpError(503, "unavailable", "Accounts database is not configured");
     try {
       const row = await this.env.ACCOUNTS.prepare("UPDATE tendrils SET reserved = reserved + ? WHERE id = ? RETURNING reserved")
@@ -1012,6 +1063,12 @@ export class Tendril extends DurableObject<Env> {
     } catch (err) {
       if (err instanceof HttpError) throw err;
       const message = err instanceof Error ? err.message : String(err);
+      // Over the storage quota: the quota check frees archived host copies (oldest first,
+      // when the account allows auto-deletion), then the reservation is tried once more.
+      const owner = this.db.get<string | null>("owner_account", null);
+      if (message.includes("account_full") && owner && !retried
+        && (await runQuotaCheck(this.env, owner, { needBytes: bytes }).catch(() => ({ deleted: [] }))).deleted.length > 0)
+        return this.reserveGlobalBytes(bytes, true);
       if (message.includes("service_full")) throw new HttpError(507, "service_full", "Service storage is full");
       if (message.includes("account_full")) {
         const owner = this.db.get<string | null>("owner_account", null);

@@ -16,6 +16,8 @@ import { checkSubdomainAvailability, setPageSubdomain, subdomainPlanAllowed } fr
 import { createPageFromBlueprint, remixExistingPage } from "../owner-pages";
 import { accountGrants, createJoinCode, listAccountAgents, revokeAgent, setAgentGrant, setPagePrimaryAgent } from "../agents";
 import { listActiveBroadcasts } from "../broadcasts";
+import { dashboardPagesForm } from "./pages-api";
+import { lifecycleUsage, listAccountPages, PAGE_LIST_DEFAULT, parseListQuery, type LifecycleUsage, type ListedPage, type PageListQuery } from "../page-lifecycle";
 
 export interface DashboardPageSummary {
   name: string;
@@ -50,9 +52,18 @@ export interface DashboardViewData {
   subdomainAllowed?: boolean;
   subdomainUsed?: number;
   subdomainLimit?: number | null;
-  limits: { pages: number | null; residents: number | null; agents?: number | null };
+  limits: { activePages: number | null; residents: number | null; agents?: number | null };
   mcpUsage?: { calls: number; cap: number | null } | null;
-  tendrils: Array<{ id: string; lifetime: string; state: string; created_at: number }>;
+  /** The pages of the current list view (one keyset page of the account's index). */
+  tendrils: Array<{ id: string; lifetime: string; created_at: number; state?: string } & Partial<ListedPage>>;
+  usage?: LifecycleUsage;
+  list?: { query: PageListQuery; total: number; nextCursor: string | null } | null;
+  /** The list view's search, filter and sort (also when only archived pages are shown). */
+  pageQuery?: PageListQuery;
+  /** Archived and host-copy-deleted pages: a dense, separately searched and paged row list. */
+  archived?: { pages: ListedPage[]; total: number; nextCursor: string | null; search: string | null; cursor: string | null; size: number;
+    mode: "section" | "only"; open: boolean } | null;
+  flash?: { bulk: string | null; ok: number; failed: number; why: string | null; settingsSaved: boolean };
   summaries: Array<DashboardPageSummary | null>;
   agents: Array<{ id: string; handle: string; bio: string | null; grants: number; created_at: number }>;
   grants: Map<string, Set<string>>;
@@ -95,6 +106,63 @@ const DASHBOARD_CSS = `
 }
 .upgrade-card.inline-strip .upgrade-card-head{flex:1 1 20rem;align-items:center}
 .upgrade-card.inline-strip .actions{margin-top:0}
+.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
+.lifecycle-panel{display:grid;gap:1rem}
+.lifecycle-meters{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,15rem),1fr));gap:.85rem 1.5rem;align-items:end}
+.lifecycle-meter.full .upgrade-bar>span{background:var(--orange)}
+.lifecycle-fine{grid-column:1/-1;margin:0}
+.lifecycle-search{display:grid;grid-template-columns:minmax(0,2fr) repeat(2,minmax(0,1fr)) auto;gap:.6rem .75rem;align-items:end}
+.lifecycle-search .field,.lifecycle-bulk .field{margin:0}
+.lifecycle-search input,.lifecycle-search select,.lifecycle-bulk select{width:100%;max-width:none}
+.lifecycle-bulk,.lifecycle-setting{display:flex;flex-wrap:wrap;align-items:center;gap:.6rem .9rem;padding-top:.85rem;border-top:1px solid var(--line)}
+.lifecycle-bulk .field{flex:1 1 13rem}
+.lifecycle-bulk p{margin:0;flex-basis:100%}
+.check-inline{display:inline-flex;align-items:center;gap:.45rem;font-size:.88rem;margin:0;min-height:2.75rem}
+.check-inline input,.page-select input{width:1.15rem;height:1.15rem;accent-color:var(--green)}
+.lifecycle-setting .check-inline{flex:1 1 18rem}
+.page-select{display:grid;place-items:center;min-width:2.75rem;min-height:2.75rem;margin:0 -.35rem 0 -.6rem;cursor:pointer}
+.page-card .page-meta span{white-space:nowrap}
+.archived-panel>summary{list-style:none;cursor:pointer;display:flex;flex-wrap:wrap;align-items:center;gap:.35rem .75rem;min-height:2.75rem}
+.archived-panel>summary::-webkit-details-marker{display:none}
+.archived-panel>summary h2,.archived-panel>h2{margin:0;font-size:1.12rem}
+.arch-caret{display:inline-block;transition:transform .15s;color:var(--muted)}
+.archived-panel[open] .arch-caret{transform:rotate(90deg)}
+.archived-tools{display:grid;grid-template-columns:minmax(0,1fr) 7rem auto;gap:.6rem .75rem;align-items:end;margin:.9rem 0 .5rem}
+.archived-tools .field{margin:0}.archived-tools input,.archived-tools select{width:100%;max-width:none}
+.tomb-note{display:flex;gap:.45rem;align-items:flex-start;margin:.5rem 0}
+.tomb-table{width:100%;border-collapse:collapse;font-size:.88rem;margin-top:.35rem}
+.tomb-table th,.tomb-table td{padding:.2rem .45rem;border-bottom:1px solid var(--line);text-align:left;vertical-align:middle}
+.tomb-table thead th{font-size:.74rem;color:var(--muted);font-weight:650;text-transform:uppercase;letter-spacing:.03em}
+.tomb-table tbody tr:hover{background:var(--surface-2)}
+.tomb-name>div{display:flex;align-items:center;gap:.55rem;min-width:0}
+.tomb-title{display:flex;flex-direction:column;min-width:0;overflow-wrap:anywhere;font-weight:600}
+.tomb-title small{font-weight:400;color:var(--muted);font-size:.74rem}
+.tomb-initial{display:grid;place-items:center;flex:none;width:1.75rem;height:1.75rem;border-radius:8px;background:var(--surface-3);color:var(--muted);font-weight:700;font-size:.82rem}
+.tomb-time,.tomb-size{color:var(--muted);white-space:nowrap;font-variant-numeric:tabular-nums}
+.tomb-actions{white-space:nowrap;text-align:right}
+.tomb-actions .inline-form,.tomb-pin{display:inline-block}
+.tomb-label{display:none}
+.row-more{display:inline-block;position:relative;vertical-align:middle}
+.row-more>summary{list-style:none;cursor:pointer}.row-more>summary::-webkit-details-marker{display:none}
+.row-menu{position:absolute;right:0;top:calc(100% + .25rem);z-index:5;display:grid;gap:.15rem;min-width:11rem;padding:.35rem;background:var(--surface);border:1px solid var(--line);border-radius:10px;box-shadow:var(--shadow)}
+.row-menu .inline-form,.row-menu .button,.row-menu button{display:block;width:100%;text-align:left;justify-content:flex-start}
+.row-menu .menu-pin{display:none}
+@media (max-width:40rem){
+.archived-tools{grid-template-columns:minmax(0,1fr) 5.5rem}.archived-tools .actions{grid-column:1/-1}
+.tomb-table thead{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0)}
+.tomb-table,.tomb-table tbody{display:block}
+.tomb-table tr{display:grid;grid-template-columns:2.4rem auto auto minmax(0,1fr) auto;column-gap:.35rem;grid-template-areas:"sel name name name act" "sel state time size size";align-items:center;padding:.3rem 0;border-bottom:1px solid var(--line)}
+.tomb-table td,.tomb-table th{border:0;padding:0}
+.tomb-actions{align-self:start}.tomb-actions .button,.tomb-actions button{min-height:2.2rem;padding:.2rem .6rem}
+.tomb-select{grid-area:sel}.tomb-name{grid-area:name}.tomb-state{grid-area:state}.tomb-time{grid-area:time;font-size:.78rem}.tomb-size{grid-area:size;font-size:.78rem;min-width:0;overflow:hidden;text-overflow:ellipsis}.tomb-actions{grid-area:act}
+.tomb-state .badge{font-size:.68rem;padding:.05rem .4rem}
+.tomb-initial{display:none}
+.tomb-title small{display:none}
+.tomb-pin{display:none}.row-menu .menu-pin{display:block}
+.page-select{min-width:2.4rem;margin:0}
+}
+.pager{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:.6rem;margin:.25rem 0 0}
+@media (max-width:40rem){.lifecycle-search{grid-template-columns:1fr 1fr}.lifecycle-search .field:first-child,.lifecycle-search .actions{grid-column:1/-1}.lifecycle-search .actions .button,.lifecycle-search .actions button{width:100%}}
 `;
 
 export function renderPageActivityBody(options: {
@@ -147,10 +215,27 @@ export function renderDashboardContent(view: DashboardViewData): { body: string;
   const subLimit = view.subdomainLimit ?? null;
   const subUsed = view.subdomainUsed ?? 0;
   const subQuotaLabel = subLimit === null ? "Unlimited" : `${subUsed} / ${subLimit}`;
+  const lifecycleOf = (t: DashboardViewData["tendrils"][number]) => t.lifecycle ?? (t.state === "held" ? "held" : t.state === "archived" ? "archived" : "active");
+  const listQuery = view.pageQuery ?? view.list?.query ?? { state: "all", sort: "last_active" };
+  const keepQuery = `${listQuery.search ? `<input type="hidden" name="q" value="${escape(listQuery.search)}">` : ""}${listQuery.state && listQuery.state !== "all" ? `<input type="hidden" name="state" value="${escape(listQuery.state)}">` : ""}${listQuery.sort && listQuery.sort !== "last_active" ? `<input type="hidden" name="sort" value="${escape(listQuery.sort)}">` : ""}`;
+  const lifecycleForm = (id: string, action: string, label: string, cls = "ghost sm", title = "") =>
+    `<form class="inline-form" method="post" action="/dashboard/pages/bulk"><input type="hidden" name="action" value="${action}"><input type="hidden" name="ids" value="${escape(id)}">${keepQuery}<button class="${cls}" type="submit"${title ? ` title="${escape(title)}"` : ""}>${label}</button></form>`;
+  const bytesLabel = (n: number) => n >= 1073741824 ? `${(n / 1073741824).toFixed(1)} GB` : `${(n / 1048576).toFixed(1)} MB`;
+  const selectBox = (t: { id: string }, name: string) => `<label class="page-select"><input type="checkbox" name="ids" value="${escape(t.id)}" form="bulk-form" data-select><span class="sr-only">Select ${escape(name)}</span></label>`;
+  const tombRow = (t: ListedPage) => {
+    const life = t.lifecycle;
+    const name = t.name ?? t.id;
+    const deleted = life === "host_data_deleted";
+    const last = t.last_active_at ?? t.created_at;
+    const chip = deleted ? '<span class="badge warn" title="The host freed this page’s storage; restoring needs a device or agent that has it">Host copy deleted</span>' : '<span class="badge">Archived</span>';
+    const pin = (cls: string) => lifecycleForm(t.id, t.pinned ? "unpin" : "pin", t.pinned ? "Unpin" : "Pin", cls, "Pinned pages are never archived or deleted automatically");
+    return `<tr data-lifecycle="${life}"><td class="tomb-select">${selectBox(t, name)}</td><th scope="row" class="tomb-name"><div><span class="tomb-initial" aria-hidden="true">${escape((name.trim()[0] ?? "?").toUpperCase())}</span><span class="tomb-title">${escape(name)}${t.slug ? `<small>${escape(t.slug)}</small>` : ""}</span></div></th><td class="tomb-state">${chip}${t.pinned ? ' <span class="badge">Pinned</span>' : ""}</td><td class="tomb-time"><span class="tomb-label">Active </span><time datetime="${escape(new Date(last).toISOString())}" title="Last active ${escape(new Date(last).toISOString().slice(0, 16).replace("T", " "))} UTC${t.archived_at ? ` · archived ${escape(new Date(t.archived_at).toISOString().slice(0, 10))}` : ""}">${relative(last)}</time></td><td class="tomb-size">${deleted ? `<span title="Was ${bytesLabel(t.archived_bytes ?? 0)} before the host copy was deleted">0 MB</span>` : bytesLabel(t.bytes ?? 0)}</td><td class="tomb-actions">${lifecycleForm(t.id, "restore", "Restore", "secondary sm", deleted ? "Marks the page active again; a device or your agent then re-seeds it" : "Make this page active again").replace('type="submit"', `type="submit" aria-label="Restore ${escape(name)}"`)}<span class="tomb-pin">${pin("ghost sm").replace('type="submit"', `type="submit" aria-label="${t.pinned ? "Unpin" : "Pin"} ${escape(name)}"`)}</span><details class="row-more"><summary class="button ghost sm icon-button" aria-label="More actions for ${escape(name)}">⋯</summary><div class="row-menu">${pin("ghost sm menu-pin")}${deleted ? "" : lifecycleForm(t.id, "delete_host_data", "Free host copy", "ghost sm", "Delete the host copy now; devices keep their data")}<a class="button ghost sm" href="/dashboard/t/${escape(t.id)}">Activity</a><button class="ghost sm" type="button" data-delete="${escape(t.id)}" data-name="${escape(name)}" data-resident="">Delete…</button></div></details></td></tr>`;
+  };
   const cards = view.tendrils.map((t, index) => {
+    const life = lifecycleOf(t);
     const info = view.summaries[index];
-    const name = info?.name ?? t.id;
-    const stateBadge = info?.held || t.state === "held" ? '<span class="badge danger">Held</span>' : t.state === 'active' ? '<span class="badge ok">Active</span>' : `<span class="badge">${escape(t.state)}</span>`;
+    const name = info?.name ?? t.name ?? t.id;
+    const stateBadge = info?.held || life === "held" ? '<span class="badge danger">Held</span>' : life === "restoring" ? '<span class="badge warn" title="Waiting for a device or the agent to re-seed the host copy">Restoring</span>' : '<span class="badge ok">Active</span>';
     const visibilityBadge = info?.open_readers
       ? (info.open_writers
         ? '<span class="badge warn" title="Unencrypted public log: anyone with the link can read and submit signed entries without signing in">Public · Open write</span> '
@@ -165,11 +250,14 @@ export function renderDashboardContent(view: DashboardViewData): { body: string;
           ? `<code>${escape(info!.subdomain!)}.${escape(pageDomain)}</code> <span class="badge warn">Paused</span>`
           : `<a href="${escape(activeBareUrl)}"><code>${escape(info!.subdomain!)}.${escape(pageDomain)}</code></a>`}</p>`
       : "";
-    const meta = info ? `<span>${icon("layers")} ${info.version ? `v${info.version}` : "Not published"}</span><span>${icon("bot")} ${info.agents} ${info.agents === 1 ? "agent" : "agents"}</span><span>${icon("database")} ${(info.bytes / 1048576).toFixed(1)} MB</span><span>${icon("clock")} ${t.lifetime === "resident" ? "Resident" : "Temporary"}</span>` : `<span>Details unavailable right now</span>`;
+    const meta = info ? `<span>${icon("layers")} ${info.version ? `v${info.version}` : "Not published"}</span><span>${icon("bot")} ${info.agents} ${info.agents === 1 ? "agent" : "agents"}</span><span>${icon("database")} ${(info.bytes / 1048576).toFixed(1)} MB</span><span>${icon("clock")} ${t.lifetime === "resident" ? "Resident" : "Temporary"}</span>${t.pinned ? `<span>${icon("check")} Pinned</span>` : ""}` : `<span>Details unavailable right now</span>`;
     const openable = Boolean(activeUrl) && !info?.held;
-    return `<article class="card interactive page-card"><div class="page-card-top">${favicon(info, name, t.id)}<div><h3>${escape(name)}</h3>${subLine}<div class="page-meta">${meta}</div></div><div class="cluster">${visibilityBadge}${stateBadge}</div></div>${info?.last_activity ? `<p class="activity">${escape(info.last_activity.summary)} · <span title="${escape(new Date(info.last_activity.ts).toISOString())}">${relative(info.last_activity.ts)}</span></p>` : ""}${info?.guests_waiting ? `<p class="notice warn" style="margin:0">${icon("users")}<span>${info.guests_waiting} guest ${info.guests_waiting === 1 ? "request" : "requests"} waiting · <a href="${escape(activeUrl)}_tendril/manage">Review</a></span></p>` : ""}<div class="actions">${openable ? `<a class="button sm" href="${escape(activeUrl)}">${icon("external")} Open</a><button class="secondary sm" type="button" data-add="${escape(t.id)}" data-name="${escape(name)}" data-url="${escape(activeUrl)}" data-agents="${escape([...view.grants.get(t.id) ?? []].sort().join(" "))}">${icon("user-plus")} Add people &amp; devices</button><button class="ghost sm icon-button" data-subdomain="${escape(t.id)}" data-name="${escape(name)}" data-current-sub="${escape(info?.subdomain ?? "")}" type="button" title="${hasSub ? "Edit named subdomain" : "Set named subdomain"}" aria-label="Named subdomain for ${escape(name)}">${icon("link")}</button><button class="ghost sm icon-button" data-copy="${escape(activeBareUrl)}" type="button" title="Copy page link" aria-label="Copy link to ${escape(name)}">${icon("copy")}</button>${info?.version ? `<form class="inline-form" method="post" action="/dashboard/t/${escape(t.id)}/remix"><button class="ghost sm" type="submit" title="Fork app code into a fresh encrypted page (no private data copied)">Remix</button></form>` : ""}<a class="button ghost sm icon-button" href="${escape(activeUrl)}_tendril/manage" title="Page settings" aria-label="Settings for ${escape(name)}">${icon("settings")}</a>` : ""}<a class="button ghost sm icon-button" href="/dashboard/t/${escape(t.id)}" title="Activity" aria-label="Activity for ${escape(name)}">${icon("activity")}</a>${t.state === "held" ? `<a class="button sm danger" href="/appeal?tendril=${escape(t.id)}">Appeal hold</a>` : ""}<button class="ghost sm icon-button" type="button" data-delete="${escape(t.id)}" data-name="${escape(name)}" data-resident="${t.lifetime === "resident" ? "1" : ""}" title="Delete page" aria-label="Delete ${escape(name)}">${icon("trash")}</button></div></article>`;
+    const lifecycleActions = life === "held" ? "" : `${lifecycleForm(t.id, "archive", "Archive", "ghost sm", "Frees an active slot; nothing is deleted and devices keep their data")}${lifecycleForm(t.id, t.pinned ? "unpin" : "pin", t.pinned ? "Unpin" : "Pin", "ghost sm", "Pinned pages are never archived or deleted automatically")}`;
+    return `<article class="card interactive page-card" data-lifecycle="${life}"><div class="page-card-top">${favicon(info, name, t.id)}<div><h3>${escape(name)}</h3>${subLine}<div class="page-meta">${meta}</div></div><div class="cluster">${visibilityBadge}${stateBadge}</div></div>${info?.last_activity ? `<p class="activity">${escape(info.last_activity.summary)} · <span title="${escape(new Date(info.last_activity.ts).toISOString())}">${relative(info.last_activity.ts)}</span></p>` : ""}${info?.guests_waiting ? `<p class="notice warn" style="margin:0">${icon("users")}<span>${info.guests_waiting} guest ${info.guests_waiting === 1 ? "request" : "requests"} waiting · <a href="${escape(activeUrl)}_tendril/manage">Review</a></span></p>` : ""}<div class="actions">${selectBox(t, name)}${openable ? `<a class="button sm" href="${escape(activeUrl)}">${icon("external")} Open</a><button class="secondary sm" type="button" data-add="${escape(t.id)}" data-name="${escape(name)}" data-url="${escape(activeUrl)}" data-agents="${escape([...view.grants.get(t.id) ?? []].sort().join(" "))}">${icon("user-plus")} Add people &amp; devices</button><button class="ghost sm icon-button" data-subdomain="${escape(t.id)}" data-name="${escape(name)}" data-current-sub="${escape(info?.subdomain ?? "")}" type="button" title="${hasSub ? "Edit named subdomain" : "Set named subdomain"}" aria-label="Named subdomain for ${escape(name)}">${icon("link")}</button><button class="ghost sm icon-button" data-copy="${escape(activeBareUrl)}" type="button" title="Copy page link" aria-label="Copy link to ${escape(name)}">${icon("copy")}</button>${info?.version ? `<form class="inline-form" method="post" action="/dashboard/t/${escape(t.id)}/remix"><button class="ghost sm" type="submit" title="Fork app code into a fresh encrypted page (no private data copied)">Remix</button></form>` : ""}<a class="button ghost sm icon-button" href="${escape(activeUrl)}_tendril/manage" title="Page settings" aria-label="Settings for ${escape(name)}">${icon("settings")}</a>` : ""}<a class="button ghost sm icon-button" href="/dashboard/t/${escape(t.id)}" title="Activity" aria-label="Activity for ${escape(name)}">${icon("activity")}</a>${life === "held" ? `<a class="button sm danger" href="/appeal?tendril=${escape(t.id)}">Appeal hold</a>` : ""}${lifecycleActions}<button class="ghost sm icon-button" type="button" data-delete="${escape(t.id)}" data-name="${escape(name)}" data-resident="${t.lifetime === "resident" ? "1" : ""}" title="Delete page" aria-label="Delete ${escape(name)}">${icon("trash")}</button></div></article>`;
   });
-  const residents = view.tendrils.filter(t => t.lifetime === "resident" && t.state === "active").length;
+  const residents = view.tendrils.filter(t => t.lifetime === "resident" && lifecycleOf(t) === "active").length;
+  const activeUsed = view.usage?.activePages.used ?? view.tendrils.filter(t => lifecycleOf(t) === "active" || lifecycleOf(t) === "restoring").length;
+  const totalPages = view.usage?.totalPages ?? view.tendrils.length;
   const totals = view.summaries.reduce((acc, info) => ({ guests: acc.guests + (info?.guests_waiting ?? 0), published: acc.published + (info?.version ? 1 : 0) }), { guests: 0, published: 0 });
   const buildPrompt = `Build me an app with Tendriller at ${view.origin}. Start by reading ${view.origin}/agent.md and follow it end to end. I will sign in as ${view.email ?? "my GitHub or Google account"}.\n\nWhat I want: `;
   const agentChecks = view.agents.map(agent => `<label class="check-item"><input type="checkbox" name="agent" value="${escape(agent.id)}" data-grant><span class="check-copy"><span class="check-title">${icon("bot")} @${escape(agent.handle)}</span><span class="check-desc">${agent.bio ? `${escape(agent.bio)} · ` : ""}Full host access to this page</span></span></label>`).join("");
@@ -196,43 +284,98 @@ export function renderDashboardContent(view: DashboardViewData): { body: string;
   const empty = `<article class="card" style="grid-column:1/-1;text-align:center;padding:2.5rem 1.5rem"><div class="way-icon" style="display:inline-grid;place-items:center;width:3.2rem;height:3.2rem;border-radius:14px;background:var(--accent-soft);color:var(--accent-text);font-size:1.5rem;margin-bottom:.8rem">${icon("sparkles")}</div><h2${c("dashboard.pages.emptyTitle", d.pages.emptyTitle)}>${txt(d.pages.emptyTitle)}</h2><p class="muted" style="margin:0 auto 1rem"${c("dashboard.pages.emptyLead", d.pages.emptyLead)}>${txt(d.pages.emptyLead)}</p><div class="actions" style="justify-content:center"><button type="button" data-copy-from="build-prompt">${icon("copy")} Copy a starter prompt</button><a class="button secondary" href="https://cookbooks.tendriller.dev/">Explore cookbooks</a><a class="button ghost" href="/agent.md">Agent guide</a></div></article>`;
   const nearResident = view.limits.residents !== null && residents >= Math.ceil(view.limits.residents * 0.8) && residents < view.limits.residents;
   const atResident = view.limits.residents !== null && residents >= view.limits.residents;
-  const atPages = view.limits.pages !== null && view.tendrils.length >= view.limits.pages;
-  const nearPages = view.limits.pages !== null && view.tendrils.length >= Math.ceil(view.limits.pages * 0.8) && !atPages;
+  const atPages = view.limits.activePages !== null && activeUsed >= view.limits.activePages;
+  const nearPages = view.limits.activePages !== null && activeUsed >= Math.ceil(view.limits.activePages * 0.8) && !atPages;
   const nearMcp = Boolean(view.mcpUsage && view.mcpUsage.cap !== null && view.mcpUsage.calls >= Math.ceil(view.mcpUsage.cap * 0.8));
   const canUpgrade = !view.unlimitedHost && (view.planId === "free" || view.planId === "pro");
   const isPro = view.planId === "pro";
-  const upgradeWarn = atResident || atPages || nearResident || nearPages;
-  const pagePct = view.limits.pages ? Math.min(100, Math.round((view.tendrils.length / view.limits.pages) * 100)) : 0;
+  const upgradeWarn = atPages || nearPages;
+  const pagePct = view.limits.activePages ? Math.min(100, Math.round((activeUsed / view.limits.activePages) * 100)) : 0;
   const upgradeTitleKey = isPro ? "dashboard.upgrade.proTitle" : "dashboard.upgrade.freeTitle";
   const upgradeCopyKey = isPro ? "dashboard.upgrade.proCopy" : "dashboard.upgrade.freeCopy";
   const upgradeCtaKey = isPro ? "dashboard.upgrade.proCta" : "dashboard.upgrade.freeCta";
   const upgradeTitle = isPro ? d.upgrade.proTitle : d.upgrade.freeTitle;
   const upgradeCopy = isPro ? d.upgrade.proCopy : d.upgrade.freeCopy;
   const upgradeCta = isPro ? d.upgrade.proCta : d.upgrade.freeCta;
-  const upgradeMeter = view.limits.pages !== null
-    ? `<div class="upgrade-meter"><div class="upgrade-meter-row"><span><strong>${view.tendrils.length}</strong> / ${view.limits.pages} pages</span><span>${escape(view.planName)} plan</span></div><div class="upgrade-bar" aria-hidden="true"><span style="width:${pagePct}%"></span></div></div>`
+  const upgradeMeter = view.limits.activePages !== null
+    ? `<div class="upgrade-meter"><div class="upgrade-meter-row"><span><strong>${activeUsed}</strong> / ${view.limits.activePages} active pages</span><span>${escape(view.planName)} plan</span></div><div class="upgrade-bar" aria-hidden="true"><span style="width:${pagePct}%"></span></div></div>`
     : "";
   const upgradeCard = canUpgrade
     ? (cards.length > 0
         ? `<article class="card upgrade-card${upgradeWarn ? " warn" : ""}"><div class="stack-sm"><div class="upgrade-card-head"><span class="upgrade-card-ico">${icon("sparkles")}</span><div><h3${c(upgradeTitleKey, upgradeTitle)}>${txt(upgradeTitle)}</h3><p${c(upgradeCopyKey, upgradeCopy)}>${txt(upgradeCopy)}</p></div></div>${upgradeMeter}</div><div class="actions tight"><a class="button sm" href="/dashboard/billing">${icon("sparkles")} <span${c(upgradeCtaKey, upgradeCta)}>${txt(upgradeCta)}</span></a><a class="button ghost sm" href="/pricing"><span${c("dashboard.upgrade.compareCta", d.upgrade.compareCta)}>${txt(d.upgrade.compareCta)}</span></a></div></article>`
         : `<article class="card upgrade-card inline-strip${upgradeWarn ? " warn" : ""}"><div class="upgrade-card-head"><span class="upgrade-card-ico">${icon("sparkles")}</span><div><h3${c(upgradeTitleKey, upgradeTitle)}>${txt(upgradeTitle)}</h3><p${c(upgradeCopyKey, upgradeCopy)}>${txt(upgradeCopy)}</p></div></div><div class="actions tight"><a class="button sm" href="/dashboard/billing">${icon("sparkles")} <span${c(upgradeCtaKey, upgradeCta)}>${txt(upgradeCta)}</span></a><a class="button ghost sm" href="/pricing"><span${c("dashboard.upgrade.compareCta", d.upgrade.compareCta)}>${txt(d.upgrade.compareCta)}</span></a></div></article>`)
     : "";
+  const usage = view.usage;
+  const filtered = Boolean(listQuery.search || (listQuery.state && listQuery.state !== "all"));
+  const noMatches = `<article class="card" style="grid-column:1/-1;text-align:center;padding:2rem 1.25rem"><h2>No matching pages</h2><p class="muted">Try another search or filter. Archived pages are included under “All”.</p><div class="actions" style="justify-content:center"><a class="button secondary sm" href="/dashboard#pages">Clear search</a></div></article>`;
+  const meter = (label: string, used: number, limit: number | null, format: (n: number) => string, id: string) => {
+    const pct = limit ? Math.min(100, Math.round((used / limit) * 100)) : 0;
+    return `<div class="upgrade-meter lifecycle-meter${limit !== null && used >= limit ? " full" : ""}"><div class="upgrade-meter-row"><span id="${id}-label">${label}</span><span><strong>${format(used)}</strong> / ${limit === null ? "Unlimited" : format(limit)}</span></div>${limit !== null ? `<div class="upgrade-bar" role="meter" aria-labelledby="${id}-label" aria-valuemin="0" aria-valuemax="${limit}" aria-valuenow="${Math.min(used, limit)}"><span style="width:${pct}%"></span></div>` : ""}</div>`;
+  };
+  const option = (value: string, label: string, current: string | undefined) => `<option value="${value}"${current === value ? " selected" : ""}>${label}</option>`;
+  const flash = view.flash;
+  const flashLabel: Record<string, string> = { archive: "archived", restore: "restored", delete: "deleted", delete_host_data: "freed from the host", pin: "pinned", unpin: "unpinned" };
+  const flashHtml = flash?.bulk && flashLabel[flash.bulk]
+    ? `<p class="notice${flash.failed ? " warn" : ""}" role="status">${icon(flash.failed ? "shield" : "check")}<span>${flash.ok} ${flash.ok === 1 ? "page" : "pages"} ${flashLabel[flash.bulk]}.${flash.failed ? ` ${flash.failed} could not be changed: ${escape(flash.why ?? "")}` : ""}${flash.bulk === "restore" && !flash.failed ? " A page whose host copy was deleted comes back when a device that has it opens it, or when your agent runs <code>tendril page restore</code>." : ""}</span></p>`
+    : flash?.settingsSaved ? `<p class="notice" role="status">${icon("check")}<span>Storage setting saved.</span></p>` : "";
+  const pagesToolbar = `${flashHtml}<section class="card lifecycle-panel" aria-label="Page limits and search">
+      <div class="lifecycle-meters">${meter("Active pages", activeUsed, view.limits.activePages, n => String(n), "meter-active")}${usage ? meter("Host storage", usage.storage.used, usage.storage.limit, bytesLabel, "meter-storage") : ""}<p class="fine lifecycle-fine">${usage ? `${usage.archivedPages} archived${usage.hostDataDeletedPages ? ` (${usage.hostDataDeletedPages} with the host copy deleted)` : ""} · ` : ""}Total pages are unlimited. Pages with nobody connected for ${usage?.archiveIdleDays ?? 30} days are archived automatically; pinned pages never are.</p></div>
+      <form class="lifecycle-search" method="get" action="/dashboard#pages" role="search"><div class="field"><label class="field-label" for="pages-q">Search</label><input id="pages-q" name="q" type="text" inputmode="search" enterkeyhint="search" maxlength="100" value="${escape(listQuery.search ?? "")}" placeholder="Title, slug or subdomain" autocomplete="off"></div><div class="field"><label class="field-label" for="pages-state">Show</label><select id="pages-state" name="state">${option("all", "All pages", listQuery.state)}${option("active", "Active", listQuery.state)}${option("archived", "Archived", listQuery.state)}${option("host_data_deleted", "Host copy deleted", listQuery.state)}${option("pinned", "Pinned", listQuery.state)}</select></div><div class="field"><label class="field-label" for="pages-sort">Sort by</label><select id="pages-sort" name="sort">${option("last_active", "Last active", listQuery.sort)}${option("created", "Created", listQuery.sort)}${option("size", "Size", listQuery.sort)}</select></div><div class="actions tight"><button class="secondary sm" type="submit">${icon("search")} Apply</button></div></form>
+      <form class="lifecycle-bulk" id="bulk-form" method="post" action="/dashboard/pages/bulk">${keepQuery}<label class="check-inline"><input type="checkbox" id="select-all"> <span>Select all shown</span></label><div class="field"><label class="field-label sr-only" for="bulk-action">Action for selected pages</label><select id="bulk-action" name="action"><option value="archive">Archive selected</option><option value="restore">Restore selected</option><option value="pin">Pin selected</option><option value="unpin">Unpin selected</option><option value="delete_host_data">Free host copy of selected</option><option value="delete">Delete selected permanently</option></select></div><input type="hidden" name="confirm" id="bulk-confirm" value=""><button class="secondary sm" type="submit" id="bulk-submit">Apply to <span id="bulk-count">0</span> selected</button><p class="fine" role="status" id="bulk-status"></p></form>
+      ${usage ? `<form class="lifecycle-setting" method="post" action="/dashboard/settings">${keepQuery}<label class="check-inline"><input type="checkbox" name="auto_delete_archived" value="1"${usage.autoDeleteArchived ? " checked" : ""}> <span>When storage is over quota, delete the host copy of the oldest archived pages (devices keep their data)</span></label><button class="ghost sm" type="submit">Save</button></form>` : ""}
+    </section>`;
+  const params = (cursor: string | null) => {
+    const q = new URLSearchParams();
+    if (listQuery.search) q.set("q", listQuery.search);
+    if (listQuery.state && listQuery.state !== "all") q.set("state", listQuery.state);
+    if (listQuery.sort && listQuery.sort !== "last_active") q.set("sort", listQuery.sort);
+    if (cursor) q.set("cursor", cursor);
+    const text = q.toString();
+    return `/dashboard${text ? `?${escape(text)}` : ""}#pages`;
+  };
+  const arch = view.archived;
+  const shown = view.tendrils.length;
+  const pager = view.list && ((filtered && !arch) || view.list.nextCursor || listQuery.cursor || view.list.total > shown)
+    ? `<nav class="pager" aria-label="Page list pages"><span class="fine">Showing ${shown} of ${view.list.total}${filtered ? " matching" : ""}</span><span class="cluster">${listQuery.cursor ? `<a class="button ghost sm" href="${params(null)}">First</a>` : ""}${view.list.nextCursor ? `<a class="button secondary sm" href="${params(view.list.nextCursor)}" rel="next">Next ${icon("arrow")}</a>` : ""}</span></nav>`
+    : "";
+  const archParams = (over: Record<string, string | null>) => {
+    const q = new URLSearchParams();
+    if (listQuery.search) q.set("q", listQuery.search);
+    if (listQuery.state && listQuery.state !== "all") q.set("state", listQuery.state);
+    if (listQuery.sort && listQuery.sort !== "last_active") q.set("sort", listQuery.sort);
+    if (listQuery.cursor) q.set("cursor", listQuery.cursor);
+    if (arch?.mode === "section" && arch.search) q.set("aq", arch.search);
+    if (arch && arch.size !== 50) q.set(arch.mode === "only" ? "limit" : "asize", String(arch.size));
+    for (const [k, v] of Object.entries(over)) { if (v === null) q.delete(k); else q.set(k, v); }
+    return `/dashboard?${escape(q.toString())}#archived`;
+  };
+  const cursorKey = arch?.mode === "only" ? "cursor" : "acursor";
+  const archivedBody = arch ? `${arch.mode === "section" ? `<form class="archived-tools" method="get" action="/dashboard#archived" role="search">${listQuery.search ? `<input type="hidden" name="q" value="${escape(listQuery.search)}">` : ""}${listQuery.sort && listQuery.sort !== "last_active" ? `<input type="hidden" name="sort" value="${escape(listQuery.sort)}">` : ""}<div class="field"><label class="field-label" for="archived-q">Search archived</label><input id="archived-q" name="aq" type="text" inputmode="search" enterkeyhint="search" maxlength="100" value="${escape(arch.search ?? "")}" placeholder="Title, slug or subdomain" autocomplete="off"></div><div class="field"><label class="field-label" for="archived-size">Per page</label><select id="archived-size" name="asize">${[25, 50, 100].map(n => `<option value="${n}"${arch.size === n ? " selected" : ""}>${n}</option>`).join("")}</select></div><div class="actions tight"><button class="secondary sm" type="submit">${icon("search")} Search</button></div></form>` : ""}
+      ${arch.pages.some(p => p.lifecycle === "host_data_deleted") ? `<p class="fine tomb-note">${icon("shield")}<span>Pages marked <strong>Host copy deleted</strong> need a peer to restore: open the page on a device that has it, or run your agent (<code>tendril page restore &lt;slug&gt;</code>). Devices always keep their data.</span></p>` : ""}
+      ${arch.pages.length ? `<table class="tomb-table"><caption class="sr-only">Archived pages</caption><thead><tr><th scope="col"><span class="sr-only">Select</span></th><th scope="col">Page</th><th scope="col">State</th><th scope="col">Last active</th><th scope="col">Host size</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead><tbody>${arch.pages.map(tombRow).join("")}</tbody></table>` : `<p class="empty">${arch.search ? "No archived pages match." : "No archived pages."}</p>`}
+      ${arch.total > arch.pages.length || arch.cursor ? `<nav class="pager" aria-label="Archived pages"><span class="fine">Showing ${arch.pages.length} of ${arch.total}${arch.search ? " matching" : ""}</span><span class="cluster">${arch.cursor ? `<a class="button ghost sm" href="${archParams({ [cursorKey]: null })}">First</a>` : ""}${arch.nextCursor ? `<a class="button secondary sm" href="${archParams({ [cursorKey]: arch.nextCursor })}" rel="next">Next ${icon("arrow")}</a>` : ""}</span></nav>` : arch.search ? `<p class="fine">Showing ${arch.pages.length} of ${arch.total} matching</p>` : ""}` : "";
+  const archivedSection = !arch ? "" : arch.mode === "section"
+    ? `<details class="card archived-panel" id="archived"${arch.open ? " open" : ""}><summary><span class="arch-caret" aria-hidden="true">▸</span><h2>Archived (${arch.total})</h2><span class="fine">Dormant pages; nothing is deleted on devices</span></summary>${archivedBody}</details>`
+    : `<section class="card archived-panel" id="archived" aria-labelledby="archived-title"><h2 id="archived-title">${listQuery.state === "host_data_deleted" ? "Host copy deleted" : "Archived"} (${arch.total})</h2>${archivedBody}</section>`;
   const greetingKey = firstName ? "dashboard.hero.greetingNamed" : "dashboard.hero.greetingDefault";
   const greetingTemplate = firstName ? d.hero.greetingNamed : d.hero.greetingDefault;
   const body = `<section class="hero dark"><div class="page-head-row"><div><span class="eyebrow">${icon("sparkles")} <span${c("dashboard.hero.eyebrow", d.hero.eyebrow)}>${txt(d.hero.eyebrow)}</span></span><h1${c(greetingKey, greetingTemplate)}>${txt(greetingTemplate)}</h1><p class="lead"${c("dashboard.hero.lead", d.hero.lead)}>${txt(d.hero.lead)}</p></div><div class="actions tight"><a class="button secondary sm" href="/dashboard/billing">${icon("sliders")} Plan &amp; usage</a><a class="button secondary sm" href="/dashboard/domains">${icon("link")} Domains</a><a class="button secondary sm" href="/connections">${icon("key")} Assistants</a><a class="button secondary sm" href="#agents">${icon("bot")} Agents</a><form class="inline-form" method="post" action="/auth/logout"><button class="secondary sm" type="submit">${icon("logout")} Sign out</button></form></div></div>
-      <div class="stats"><div class="stat"><strong>${view.tendrils.length}${view.limits.pages !== null ? `<small style="font-size:.9rem;color:var(--hero-muted)"> / ${view.limits.pages}</small>` : ""}</strong><span>${view.tendrils.length === 1 ? "page" : "pages"}</span></div><div class="stat"><strong>${view.agents.length}${view.limits.agents !== null && view.limits.agents !== undefined ? `<small style="font-size:.9rem;color:var(--hero-muted)"> / ${view.limits.agents}</small>` : ""}</strong><span>${view.agents.length === 1 ? "agent" : "agents"}</span></div><div class="stat"><strong>${totals.published}</strong><span>published</span></div><div class="stat"><strong>${totals.guests}</strong><span>guest requests</span></div></div></section>
+      <div class="stats"><div class="stat"><strong>${activeUsed}${view.limits.activePages !== null ? `<small style="font-size:.9rem;color:var(--hero-muted)"> / ${view.limits.activePages}</small>` : ""}</strong><span>active ${activeUsed === 1 ? "page" : "pages"}</span></div><div class="stat"><strong>${totalPages}</strong><span>${totalPages === 1 ? "page" : "pages"} in total</span></div><div class="stat"><strong>${view.agents.length}${view.limits.agents !== null && view.limits.agents !== undefined ? `<small style="font-size:.9rem;color:var(--hero-muted)"> / ${view.limits.agents}</small>` : ""}</strong><span>${view.agents.length === 1 ? "agent" : "agents"}</span></div><div class="stat"><strong>${totals.published}</strong><span>published</span></div><div class="stat"><strong>${totals.guests}</strong><span>guest requests</span></div></div></section>
       ${view.agentRevoked ? `<p class="notice" role="status">${icon("check")}<span>Agent revoked. Its credential stopped working and its page connections were closed.</span></p>` : ""}
       ${view.deleted ? `<p class="notice" role="status">${icon("check")}<span>Page deleted. Its files, links and agent access were removed.</span></p>` : ""}
       ${view.subdomainSaved ? `<p class="notice" role="status">${icon("check")}<span>Named subdomain updated. Your original generated address keeps working as a fallback.</span></p>` : ""}
       ${view.inGracePeriod ? `<p class="notice warn">${icon("shield")}<span>Your subscription renewal failed; your ${escape(view.planName)} plan remains active during your 7-day grace period. <a href="/dashboard/billing">Update payment method</a>.</span></p>` : ""}
-      ${atResident ? `<p class="notice warn">${icon("layers")}<span>You have reached ${view.limits.residents} resident pages on ${escape(view.planName)}. Your existing pages keep working; delete one you no longer need, <a href="/dashboard/billing">upgrade your plan</a>, or <a href="/self-host">self-host on Cloudflare</a> for unlimited slots.</span></p>` : nearResident ? `<p class="notice">${icon("layers")}<span>You are using ${residents} of ${view.limits.residents} resident pages on ${escape(view.planName)}. <a href="/dashboard/billing">View usage &amp; plans</a> or <a href="/self-host">self-host</a> anytime.</span></p>` : ""}
+      ${atPages ? `<p class="notice warn">${icon("layers")}<span>All ${view.limits.activePages} active pages on ${escape(view.planName)} are in use. Total pages are unlimited: creating another page archives your least recently used idle page, or <a href="/dashboard?state=active&amp;sort=last_active#pages">archive one yourself</a>. <a href="/dashboard/billing">Upgrade</a> or <a href="/self-host">self-host</a> for more active pages.</span></p>` : nearPages ? `<p class="notice">${icon("layers")}<span>You are using ${activeUsed} of ${view.limits.activePages} active pages on ${escape(view.planName)}. Idle pages are archived automatically; archived pages stay listed and can be restored.</span></p>` : ""}
       ${nearMcp ? `<p class="notice warn">${icon("cpu")}<span>Hosted MCP usage: ${view.mcpUsage!.calls.toLocaleString("en-US")} / ${view.mcpUsage!.cap!.toLocaleString("en-US")} calls this month. <a href="/dashboard/billing">Manage plan or pay-as-you-go</a>, or run <code>npm run agent</code> locally for unlimited access.</span></p>` : ""}
       ${view.systemBroadcastsHtml ?? ""}
       ${view.noticeListHtml ?? ""}
       <section class="card" aria-labelledby="new-title"><div class="card-head"><div><span class="eyebrow">${icon("bot")} <span${c("dashboard.newPage.eyebrow", d.newPage.eyebrow)}>${txt(d.newPage.eyebrow)}</span></span><h2 id="new-title"${c("dashboard.newPage.title", d.newPage.title)}>${txt(d.newPage.title)}</h2><p${c("dashboard.newPage.lead", d.newPage.lead)}>${txt(d.newPage.lead)}</p></div><a class="button secondary sm" href="/agents">Platform guides</a></div><div class="copy-box"><textarea id="build-prompt" readonly rows="4" style="min-height:6.5rem">${escape(buildPrompt)}</textarea><div class="cluster"><button class="sm" type="button" data-copy-from="build-prompt">${icon("copy")} Copy prompt</button><a class="button ghost sm" href="/docs/BUILD_AN_APP.md">${icon("terminal")} Agent instructions</a></div></div><p class="fine" style="margin-top:.75rem"${c("dashboard.newPage.existingHint", d.newPage.existingHint)}>${txt(d.newPage.existingHint)}</p><details class="disclosure" style="margin-top:.85rem"><summary>Import a portable PageBlueprint (.json)</summary><div class="disclosure-body"><p class="fine">Paste a secret-free <code>tendriller-page-blueprint/v1</code> JSON snapshot (exported via <code>tendril blueprint export</code>). It copies only hash-pinned reducers and SQL schema DDL — never private data or keys.</p><form method="post" action="/dashboard/pages/from-blueprint" class="stack-sm"><div class="field-row"><div class="field"><label class="field-label" for="bp-name">Page name (optional)</label><input id="bp-name" name="name" maxlength="80" placeholder="Defaults to blueprint title"></div><div class="field"><label class="field-label" for="bp-visibility">Access &amp; privacy</label><select id="bp-visibility" name="visibility"><option value="private">Private · E2EE (Recommended)</option><option value="public-read">Public · Read-only</option><option value="public-write">Public · Open write</option></select></div></div><div class="field"><label class="field-label" for="bp-json">PageBlueprint JSON</label><textarea id="bp-json" name="blueprint" rows="4" required placeholder='{"format":"tendriller-page-blueprint/v1",...}'></textarea></div><div class="actions"><button class="secondary sm" type="submit">${icon("sparkles")} Create from blueprint</button></div></form></div></details></section>
       ${agentsSection}
-      <div class="section-title"><h2${c("dashboard.pages.title", d.pages.title)}>${txt(d.pages.title)}</h2><span class="badge">${view.tendrils.length}${view.limits.pages !== null ? ` / ${view.limits.pages}` : ""}</span><span class="rule"></span>${canUpgrade ? `<a class="button ghost sm" href="/dashboard/billing">${icon("sparkles")} Upgrade plan</a>` : ""}</div>
-      <div class="grid">${cards.join("") || empty}${upgradeCard}</div>
+      <div class="section-title" id="pages"><h2${c("dashboard.pages.title", d.pages.title)}>${txt(d.pages.title)}</h2><span class="badge">${totalPages}</span><span class="rule"></span>${canUpgrade ? `<a class="button ghost sm" href="/dashboard/billing">${icon("sparkles")} Upgrade plan</a>` : ""}</div>
+      ${pagesToolbar}
+      ${view.list === null ? "" : `<div class="grid">${cards.join("") || (filtered ? noMatches : arch?.total ? `<p class="empty" style="grid-column:1/-1">No active pages. Restore an archived page below, or create a new one.</p>` : empty)}${listQuery.cursor ? "" : upgradeCard}</div>
+      ${pager}`}
+      ${archivedSection}
       <details class="disclosure"><summary><span${c("dashboard.account.summary", d.account.summary)}>${txt(d.account.summary)}</span></summary><div class="disclosure-body stack"><div class="actions tight"><a class="button secondary sm" href="/dashboard/export">Download account data</a><a class="button secondary sm" href="/auth/link/github">Link GitHub</a><a class="button secondary sm" href="/auth/link/google">Link Google</a><a class="button secondary sm" href="/oauth/connections">OAuth clients</a></div><div class="card danger"><h3${c("dashboard.account.deleteTitle", d.account.deleteTitle)}>${txt(d.account.deleteTitle)}</h3><p class="muted" style="font-size:.88rem"${c("dashboard.account.deleteLead", d.account.deleteLead)}>${txt(d.account.deleteLead)}</p><form method="post" action="/dashboard/delete"><div class="field"><label class="field-label" for="delete-confirm"${c("dashboard.account.deleteConfirmLabel", d.account.deleteConfirmLabel)}>${txt(d.account.deleteConfirmLabel)}</label><input id="delete-confirm" name="confirm" required></div><div class="actions"><button class="danger sm">Delete account</button></div></form></div></div></details>
       ${dialog}
       <dialog class="sheet" id="subdomain-dialog" aria-labelledby="sub-dialog-title" style="width:min(32rem,calc(100vw - 1.5rem))">
@@ -299,6 +442,9 @@ async function join(btn){const status=$('join-status');btn.disabled=true;status.
  try{const r=await fetch('/dashboard/agents/join',{method:'POST',credentials:'same-origin'});const data=await r.json().catch(()=>({}));if(!r.ok)throw Error(data.error?.message||'Could not create a join code. Try again.');
   status.textContent='';$('join-blurb').value=data.blurb;$('join-result').hidden=false;$('join-blurb').focus();$('join-blurb').select()}
  catch(err){status.textContent=err.message}finally{btn.disabled=false}}
+const bulk=$('bulk-form');if(bulk){const boxes=()=>[...document.querySelectorAll('[data-select]')],count=()=>{const n=boxes().filter(b=>b.checked).length;$('bulk-count').textContent=n;$('bulk-submit').disabled=!n;const all=$('select-all');all.checked=n>0&&n===boxes().length;all.indeterminate=n>0&&n<boxes().length};
+ document.addEventListener('change',e=>{if(e.target.id==='select-all'){for(const b of boxes())b.checked=e.target.checked}if(e.target.id==='select-all'||e.target.matches('[data-select]'))count()});count();
+ bulk.addEventListener('submit',e=>{const n=boxes().filter(b=>b.checked).length,action=$('bulk-action').value;if(action==='delete'){if(!confirm('Delete '+n+' selected page'+(n===1?'':'s')+' from the host permanently? Devices keep their own data.')){e.preventDefault();return}$('bulk-confirm').value='delete'}})}
 dialog.addEventListener('change',async e=>{const box=e.target.closest('[data-grant]');if(!box||!current)return;const status=$('grant-status'),want=box.checked;box.disabled=true;status.textContent='Saving…';
  try{const r=await fetch('/dashboard/t/'+current+'/agents',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({agent:box.value,granted:want}),credentials:'same-origin'});
   const data=await r.json().catch(()=>({}));if(!r.ok)throw Error(data.error?.message||'Could not change access. Try again.');status.textContent=want?'Access granted.':'Access removed.';
@@ -365,6 +511,8 @@ export async function dashboard(req: Request, env: Env, url: URL): Promise<Respo
     catch { return errorResponse(422, "too_long", "This page link is too long for a QR code"); }
     return new Response(svg.replace("<svg ", '<svg xmlns="http://www.w3.org/2000/svg" '), { headers: { "Content-Type": "image/svg+xml", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'" } });
   }
+  const pagesForm = await dashboardPagesForm(req, env, url, session.accountId);
+  if (pagesForm) return pagesForm;
   const deleteMatch = /^\/dashboard\/t\/([a-z2-7]{12})\/delete$/.exec(url.pathname);
   if (deleteMatch && req.method === "POST") {
     if (req.headers.get("Origin") !== new URL(publicBase(env)).origin) return errorResponse(403, "bad_origin", "Invalid dashboard origin");
@@ -546,8 +694,29 @@ export async function dashboard(req: Request, env: Env, url: URL): Promise<Respo
     return servicePage("Page activity", renderPageActivityBody({ id, events: data.events }));
   }
   if (req.method === "GET") {
-    const tendrils = await db.prepare("SELECT id, lifetime, state, created_at FROM tendrils WHERE owner_account = ? ORDER BY created_at DESC")
-      .bind(session.accountId).all<{ id: string; lifetime: string; state: string; created_at: number }>();
+    let query: PageListQuery;
+    try { query = parseListQuery(url); } catch { query = { state: "all", sort: "last_active", limit: PAGE_LIST_DEFAULT }; }
+    // Default view: active pages as cards, then a collapsible "Archived (N)" row list with its
+    // own search (aq), size (asize) and cursor (acursor). A lifecycle filter shows one of them.
+    const mode = query.state ?? "all";
+    const sizeParam = Number(url.searchParams.get(mode === "archived" || mode === "host_data_deleted" ? "limit" : "asize"));
+    const archivedSize = [25, 50, 100].includes(sizeParam) ? sizeParam : 50;
+    const safeList = (q: PageListQuery) => listAccountPages(env, session.accountId, q).catch(() => listAccountPages(env, session.accountId, { ...q, cursor: null }));
+    const archivedQuery: PageListQuery | null = mode === "all"
+      ? { search: url.searchParams.get("aq") ?? query.search ?? null, state: "archived", sort: query.sort, cursor: url.searchParams.get("acursor"), limit: archivedSize }
+      : mode === "archived" || mode === "host_data_deleted" ? { ...query, limit: archivedSize } : null;
+    const [listing, archivedListing, usage] = await Promise.all([
+      archivedQuery && mode !== "all" ? Promise.resolve(null) : safeList(mode === "all" ? { ...query, state: "active" } : query),
+      archivedQuery ? safeList(archivedQuery) : Promise.resolve(null),
+      lifecycleUsage(env, session.accountId),
+    ]);
+    const pinnedArchived = mode === "pinned" ? (listing?.pages ?? []).filter(p => p.lifecycle === "archived" || p.lifecycle === "host_data_deleted") : [];
+    const archived = archivedListing && archivedQuery ? {
+      pages: archivedListing.pages, total: archivedListing.total, nextCursor: archivedListing.next_cursor, search: archivedQuery.search ?? null,
+      cursor: archivedQuery.cursor ?? null, size: archivedSize, mode: mode === "all" ? "section" as const : "only" as const,
+      open: mode !== "all" || url.searchParams.has("aq") || url.searchParams.has("acursor") || url.searchParams.has("asize") || (listing?.total ?? 0) === 0,
+    } : pinnedArchived.length ? { pages: pinnedArchived, total: pinnedArchived.length, nextCursor: null, search: null, cursor: null, size: archivedSize, mode: "only" as const, open: true } : null;
+    const tendrils = { results: (listing?.pages ?? []).filter(p => p.lifecycle !== "archived" && p.lifecycle !== "host_data_deleted") };
     const [agents, grants, limits, ent, subCount] = await Promise.all([
       listAccountAgents(env, session.accountId),
       accountGrants(env, session.accountId),
@@ -556,7 +725,9 @@ export async function dashboard(req: Request, env: Env, url: URL): Promise<Respo
       db.prepare("SELECT COUNT(*) AS n FROM page_subdomains WHERE account_id = ?").bind(session.accountId).first<{ n: number }>().catch(() => null),
     ]);
     const dbMs = performance.now() - started - sessionMs;
+    // Only this view's pages are asked for details; archived tombstones need none.
     const summaries = await Promise.all(tendrils.results.map(async t => {
+      if (t.lifecycle === "archived" || t.lifecycle === "host_data_deleted") return null;
       try {
         const response = await pageFetch(t.id, "summary", { signal: AbortSignal.timeout(3000) });
         if (response.ok) return await response.json() as DashboardPageSummary;
@@ -577,9 +748,17 @@ export async function dashboard(req: Request, env: Env, url: URL): Promise<Respo
       subdomainUsed: subCount?.n ?? 0,
       subdomainLimit: ent ? (ent.unlimitedHost ? null : ent.quotas.customSubdomains) : 0,
       limits: {
-        pages: limits.pages,
+        activePages: limits.activePages,
         residents: limits.residents,
         agents: ent?.quotas.agents ?? null,
+      },
+      usage,
+      pageQuery: query,
+      list: listing ? { query, total: listing.total, nextCursor: listing.next_cursor } : null,
+      archived,
+      flash: {
+        bulk: url.searchParams.get("bulk"), ok: Number(url.searchParams.get("ok") ?? 0), failed: Number(url.searchParams.get("failed") ?? 0),
+        why: url.searchParams.get("why"), settingsSaved: url.searchParams.get("settings_saved") === "1",
       },
       mcpUsage: ent ? { calls: ent.usage.mcpCalls, cap: ent.quotas.mcpCallsPerMonth } : null,
       tendrils: tendrils.results,
