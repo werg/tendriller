@@ -8,6 +8,7 @@ import {
   defineQuery,
   encryptedEnvelopeDigest,
   hexToBytes,
+  keyedMapGet,
   openApplicationDevice,
 } from '@chronolog/peer-session';
 import { createApplicationOwner } from '@chronolog/peer-session/worker';
@@ -171,11 +172,11 @@ test('connectHostedMcpGrant adds a revocable identity through the owner, sealed 
   assert.match(material.signingSeedHex, /^[a-f0-9]{96}$/u);
   // Epoch keys travel only as `$keys` lockboxes addressed to the grant's wrap key, never in the sealed material.
   assert.equal(material.epochKeys, undefined);
-  assert.ok(f.session.topic('$keys').groups.default.epochs['0'].boxes[postedConnect.publicKey], 'the epoch 0 lockbox is sealed to the hosted identity');
+  assert.ok(keyedMapGet(f.session.topic('$keys').groups.default.epochs['0'].boxes, postedConnect.publicKey), 'the epoch 0 lockbox is sealed to the hosted identity');
   // The hosted identity is an ordinary administrator-signed member, visible on both session and blind host.
   const added = f.session.member(postedConnect.publicKey);
   assert.deepEqual([added.reader, added.writer, added.administrator], [true, true, false]);
-  assert.ok(Object.hasOwn(f.host.state.control.permissions.members, postedConnect.publicKey));
+  assert.ok(keyedMapGet(f.host.state.control.permissions.members, postedConnect.publicKey));
 });
 
 test('syncHostedMcpEnvelopes and enableHostedMcp exchange blind encrypted envelopes across sessions without plaintext', async t => {

@@ -4,7 +4,7 @@
 // and never holds data keys or signs membership.
 import {
   bytesToHex, createSigningIdentity, decodeLogGenesis, decodeRecord, decodeSignedOperation,
-  encodeRecord, genesisLogId, hexToBytes, httpSyncFactId, isControlTopic, signHostAttestationV2,
+  encodeRecord, genesisLogId, hexToBytes, httpSyncFactId, isControlTopic, keyedMapGet, signHostAttestationV2,
   verifyRecord, verifySignedOperation,
 } from '@chronolog/peer-session';
 import { createHttpSyncHandler } from '@chronolog/peer-session/mirror';
@@ -80,7 +80,7 @@ export async function createAdmissionHost({
   }
 
   const perms = () => state.control?.permissions ?? { members: {}, admission: null };
-  const isMember = publicKey => Object.hasOwn(perms().members ?? {}, publicKey);
+  const isMember = publicKey => keyedMapGet(perms().members, publicKey) !== undefined;
   const controlFacts = (knownOps = new Set(), knownCas = new Set()) => ({
     publicOps: [...state.publicOps.entries()].filter(([id]) => !knownOps.has(id)).map(([, v]) => authorityRecord(v.raw)),
     casNodes: [...state.publicCas.entries()].filter(([h]) => !knownCas.has(h)).map(([hash, bytes]) => ({ hash, bytes: bytesToHex(bytes) })),

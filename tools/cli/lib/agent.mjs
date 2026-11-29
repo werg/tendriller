@@ -425,7 +425,8 @@ async function diagnoseUnseal(session) {
     const group = session.keysState?.().groups?.default;
     const epoch = group?.currentEpoch;
     const entry = group?.epochs?.[String(epoch)];
-    const box = entry?.boxes?.[session.identity.publicKey];
+    const { keyedMapGet, keyedMapKeys, hpkeOpenEpochKey, epochKeyCommitmentV2 } = await import('@chronolog/peer-session');
+    const box = keyedMapGet(entry?.boxes, session.identity.publicKey);
     return {
       epoch,
       rosterWrapKeyMatches: self?.wrapKey ? self.wrapKey === deviceWrap : null,
@@ -434,9 +435,8 @@ async function diagnoseUnseal(session) {
       boxSuite: box?.suite ?? 'x25519', epochSuite: entry?.suite ?? 'x25519',
       encapsulatedKeyBytes: typeof box?.encapsulatedKey === 'string' ? box.encapsulatedKey.length / 2 : null,
       ciphertextBytes: typeof box?.ciphertext === 'string' ? box.ciphertext.length / 2 : null,
-      boxedMembers: Object.keys(entry?.boxes ?? {}).length,
+      boxedMembers: keyedMapKeys(entry?.boxes).length,
       open: await (async () => {
-        const { hpkeOpenEpochKey, epochKeyCommitmentV2 } = await import('@chronolog/peer-session');
         const key = await hpkeOpenEpochKey(device.wrapKey.privateKey, deviceWrap, box, session.logId, epoch, device.pqWrapKey?.secretKey);
         const commitment = entry.keyCommitment;
         return epochKeyCommitmentV2(key) === commitment ? 'opens' : 'opens-but-commitment-mismatch';

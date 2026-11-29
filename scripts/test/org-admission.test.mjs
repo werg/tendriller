@@ -67,7 +67,7 @@ function createInMemoryHost({ hostIdentity, ownerAccount }) {
     }
   }
 
-  const isMember = pk => Object.hasOwn(controlPerms.members ?? {}, pk);
+  const isMember = pk => p.keyedMapGet(controlPerms.members, pk) !== undefined;
 
   const metadata = () => ({
     selection: { id: logId },
