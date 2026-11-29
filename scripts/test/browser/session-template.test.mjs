@@ -175,7 +175,13 @@ test('on a phone the runtime dock has its own slot at the tab bar’s right end 
   for (const view of ['now', 'tasks', 'activity', 'chat']) {
     await page.locator(`.tabs a[data-view=${view}]`).click();
     await page.waitForFunction(v => document.body.dataset.view === v, view);
-    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    // A tab's charts re-render at their real width (ResizeObserver) in the frame after it first becomes
+    // visible, which grows the page; scroll to the end only once the height has held for a few frames.
+    await page.evaluate(async () => {
+      const frame = () => new Promise(resolve => requestAnimationFrame(() => resolve()));
+      for (let stable = 0, height = -1; stable < 3;) { await frame(); const next = document.documentElement.scrollHeight; stable = next === height ? stable + 1 : 0; height = next; }
+      window.scrollTo(0, document.documentElement.scrollHeight);
+    });
     assert.deepEqual(await covered(), [], view);
   }
   await page.locator('.tabs a[data-view=tasks]').click();
