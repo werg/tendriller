@@ -83,7 +83,8 @@ export function createCheckpointWriter({
   const d = defaults;
   let hostOps = null, hostEpoch = -1, coldBucket = 0, mark = 0, lastAttemptAt = -Infinity, hostSince = -Infinity;
   let lastBundleBytes = null, lastExportMs = 0, msPerOp = d.msPerOp, envelopeBytes = d.envelopeBytes, sampled = false;
-  let perfMark = null, pending = null, writing = false, budget = { day: -1, bytes: 0 }, auditing = false, auditTimer = null;
+  let perfMark = null, pending = null, evaluating = false, writing = false, closed = false;
+  let budget = { day: -1, bytes: 0 }, auditing = false, auditTimer = null;
   const stats = { fired: 0, suppressed: 0, uploads: 0, accepted: 0, rejected: 0, skipped: 0 };
   const emit = (type, detail = {}) => { try { onEvent?.({ type, ...detail }); } catch {} };
   const self = () => session.identity.publicKey;
@@ -165,59 +166,66 @@ export function createCheckpointWriter({
   const needsAudit = () => session.status?.snapshot === 'trusted' || session.status?.controlSnapshot === 'trusted';
 
   function maybeAudit() {
-    if (auditing || auditTimer || kind === 'phone' || !needsAudit() || typeof session.auditSnapshot !== 'function') return;
+    if (closed || signal?.aborted || auditing || auditTimer || kind === 'phone' || !needsAudit() || typeof session.auditSnapshot !== 'function') return;
     if (!session.isAdministrator?.(self())) return;
     auditTimer = setTimer(() => {
       auditTimer = null;
-      if (signal?.aborted || !needsAudit()) return;
-      const run = () => {
-        auditing = true;
-        void Promise.resolve().then(() => session.auditSnapshot())
-          .then(result => emit('audit', { result }), () => {})
-          .finally(() => { auditing = false; });
-      };
-      if (kind === 'agent' || typeof globalThis.navigator?.getBattery !== 'function') return run();
-      globalThis.navigator.getBattery().then(battery => { if (battery.charging) run(); }, () => {});
+      if (closed || signal?.aborted || !needsAudit()) return;
+      auditing = true;
+      void Promise.resolve().then(async () => {
+        if (kind !== 'agent' && typeof globalThis.navigator?.getBattery === 'function' && !(await globalThis.navigator.getBattery()).charging) return;
+        if (closed || signal?.aborted || !needsAudit()) return;
+        emit('audit', { result: await session.auditSnapshot() });
+      }).catch(() => {}).finally(() => { auditing = false; });
     }, 60_000);
     auditTimer?.unref?.();
   }
 
   /** Evaluate the rule (after a completed host sync). */
   async function evaluate() {
-    if (signal?.aborted || writing || pending || hostOps === null) return;
-    maybeAudit();
-    if (!eligible()) return;
-    const count = held();
-    measureReplay(count);
-    let input = inputs(count);
-    if (input.uOps < d.minOps || input.sinceLastMs < d.minIntervalMs || (input.hostOps >= 0 && input.hostAgeMs < d.minIntervalMs && input.uOps < d.backstopOps)) return;
-    await sampleEnvelopeBytes();
-    input = inputs(count);
-    const decision = checkpointDecision(input, d);
-    if (!decision.write) {
-      if (decision.reason === 'too_large') { stats.skipped++; lastAttemptAt = now(); mark = count; emit('skipped', { reason: 'too_large' }); }
-      return;
-    }
-    stats.fired++;
-    const delay = backoffDelay({ kind, admins: 1 + onlineAdmins(), windowMs: windowMs(), random });
-    emit('fired', { reason: decision.reason, delay });
-    const entry = { hostOps: hostOps ?? -1, timer: null };
-    entry.timer = setTimer(() => { if (pending === entry) { pending = null; void write(entry); } }, delay);
-    entry.timer?.unref?.();
-    pending = entry;
+    if (closed || signal?.aborted || evaluating || writing || pending || hostOps === null) return;
+    evaluating = true;
+    try {
+      maybeAudit();
+      if (!eligible()) return;
+      const count = held();
+      measureReplay(count);
+      let input = inputs(count);
+      if (input.uOps < d.minOps || input.sinceLastMs < d.minIntervalMs || (input.hostOps >= 0 && input.hostAgeMs < d.minIntervalMs && input.uOps < d.backstopOps)) return;
+      await sampleEnvelopeBytes();
+      // Sampling yields. A second sync, a newer host frontier, revocation or close may
+      // have happened meanwhile; do not create an untracked second backoff timer.
+      if (closed || signal?.aborted || writing || pending || hostOps === null || !eligible()) return;
+      const currentCount = held();
+      input = inputs(currentCount);
+      const decision = checkpointDecision(input, d);
+      if (!decision.write) {
+        if (decision.reason === 'too_large') { stats.skipped++; lastAttemptAt = now(); mark = currentCount; emit('skipped', { reason: 'too_large' }); }
+        return;
+      }
+      stats.fired++;
+      const delay = backoffDelay({ kind, admins: 1 + onlineAdmins(), windowMs: windowMs(), random });
+      emit('fired', { reason: decision.reason, delay });
+      const entry = { hostOps: hostOps ?? -1, timer: null };
+      entry.timer = setTimer(() => { if (pending === entry) { pending = null; void write(entry); } }, delay);
+      entry.timer?.unref?.();
+      pending = entry;
+    } finally { evaluating = false; }
   }
 
   async function write(entry) {
-    if (signal?.aborted || writing) return;
+    if (closed || signal?.aborted || writing) return;
     writing = true;
     try {
       // One more round: a rival's checkpoint stored meanwhile shows up here.
       await sync?.().catch(() => {});
+      if (closed || signal?.aborted) return;
       if ((hostOps ?? -1) > entry.hostOps) { stats.suppressed++; emit('suppressed', { reason: 'newer_checkpoint' }); return; }
       if (!eligible()) return;
       const count = held();
       const started = now();
       const bundle = await session.exportMaterializedSnapshot();
+      if (closed || signal?.aborted || !eligible()) return;
       lastExportMs = Math.max(0, now() - started);
       // Conditional trust or a concurrent materialization can make export unavailable. No
       // upload was attempted, so a later audit must be able to publish these same held facts.
@@ -250,6 +258,7 @@ export function createCheckpointWriter({
   }
 
   function close() {
+    closed = true;
     if (pending) { clearTimer(pending.timer); pending = null; }
     if (auditTimer) { clearTimer(auditTimer); auditTimer = null; }
   }
@@ -257,7 +266,10 @@ export function createCheckpointWriter({
   return Object.freeze({
     observe, evaluate, close,
     get stats() { return { ...stats }; },
-    get pending() { return pending !== null; },
+    // Read-only diagnostics: a quiet HTTP interval can still have a scheduled write.
+    // Audits replay held local facts and do not start a sync or another write.
+    get pendingWork() { return { evaluating, scheduled: pending !== null, writing, auditScheduled: auditTimer !== null, auditing }; },
+    get pending() { return evaluating || pending !== null || writing || auditTimer !== null || auditing; },
     get hostOps() { return hostOps; },
   });
 }

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createFaults } from './faults.mjs';
-import { activityTimeline, assertDirectWork, assertIdle, counterDelta, waitForHostQuiet, requestsInSegment } from './evidence.mjs';
+import { activityTimeline, assertDirectWork, assertIdle, counterDelta, waitForHostQuiet, assertNoPendingNetworkWork, requestsInSegment } from './evidence.mjs';
 import { runNetworkScenario } from './scenarios.mjs';
 import { observeIdleDuration, progressWriter } from './idle-progress.mjs';
 import { releaseAnchor, selectedProductVersion, sha256 } from './anchor.mjs';
@@ -231,6 +231,50 @@ test('settle waits out tail requests until the host is quiet, and reports them',
   const busy = await waitForHostQuiet({ counters: async () => ({ instance: 'i', httpRequests: ++requests }), quietMs: 2000,
     timeoutMs: 5000, now: () => clock, wait: async ms => { clock += ms; } });
   assert.equal(busy.quiet, false, 'a persistent poller is bounded and left for the idle assertion');
+});
+
+test('settle observes a scheduled checkpoint before measuring the same quiet interval', async () => {
+  let clock = 0, requests = 5;
+  const tail = [];
+  const checkpoint = () => ({ network: clock < 6750, checkpoint: {
+    evaluating: false, scheduled: clock < 5500, writing: clock >= 5500 && clock < 6750,
+    auditScheduled: true, auditing: false,
+  }, controlSnapshot: false });
+  const value = await waitForHostQuiet({
+    counters: async () => ({ instance: 'i', httpRequests: requests, requestActivity: { items: tail.slice() } }),
+    pendingWork: async () => ({ browser: checkpoint(), native: { network: false } }),
+    now: () => clock, wait: async ms => {
+      clock += ms;
+      if ([5500, 6500, 6750].includes(clock)) tail.push({ sequence: ++requests, category: clock === 6500 ? 'snapshot' : 'host-sync' });
+    },
+  });
+  assert.equal(value.quiet, true);
+  assert.equal(value.waitedMs, 8750, 'the original 2s quiet interval starts after observed completion, not a fixed extra sleep');
+  assert.equal(value.tailRequests, 3);
+  assert.equal(value.workTransitions[0].participants.browser.checkpoint.scheduled, true);
+  assert.equal(value.workTransitions.at(-1).participants.browser.network, false);
+  assert.equal(value.workTransitions.at(-1).participants.browser.checkpoint.auditScheduled, true, 'local audit timers are reported without delaying network idle');
+  assert.doesNotThrow(() => assertNoPendingNetworkWork(value));
+});
+
+test('a checkpoint scheduled beyond settle plus idle fails at the existing settlement timeout', async () => {
+  let clock = 0;
+  const value = await waitForHostQuiet({
+    counters: async () => ({ instance: 'i', httpRequests: 0 }),
+    pendingWork: async () => ({ browser: { network: clock < 60_000, checkpoint: { scheduled: true } } }),
+    now: () => clock, wait: async ms => { clock += ms; },
+  });
+  assert.equal(value.quiet, false);
+  assert.equal(value.waitedMs, 30_000);
+  assert.equal(value.tailRequests, 0);
+  assert.throws(() => assertNoPendingNetworkWork(value), /Network work did not settle:.*scheduled/);
+});
+
+test('missing network-work diagnostics cannot manufacture an idle participant', async () => {
+  await assert.rejects(waitForHostQuiet({
+    counters: async () => ({ instance: 'i', httpRequests: 0 }),
+    pendingWork: async () => ({ browser: {} }),
+  }), /Pending network work must be explicitly reported/);
 });
 
 test('release anchor rejects changed bytes and traversal without launching the application', async t => {

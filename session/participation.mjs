@@ -358,6 +358,16 @@ export function participateApplication(session, {
   const CONTROL_SNAPSHOT_STEP = 16, CONTROL_SNAPSHOT_MAX_BYTES = 8 * 1024 * 1024;
   let controlSnapshotMark = Number.isSafeInteger(controlSnapshotOps) && controlSnapshotOps >= 0 ? controlSnapshotOps : null;
   let controlUploading = false;
+  function pendingWork() {
+    const checkpoint = checkpoints?.pendingWork ?? { evaluating: false, scheduled: false, writing: false, auditScheduled: false, auditing: false };
+    return Object.freeze({
+      // A checkpoint backoff still belongs to preceding activity, even before its next
+      // HTTP request. Audits replay held facts locally and do not start another write.
+      network: checkpoint.evaluating || checkpoint.scheduled || checkpoint.writing || controlUploading,
+      checkpoint: Object.freeze(checkpoint),
+      controlSnapshot: controlUploading,
+    });
+  }
   function maybeUploadControlSnapshot() {
     if (controlUploading || signal.aborted || !networkActive || session.genesis?.privateLog === false) return;
     // Paranoid mode or snapshot trust none: no device adopts another's bundle, so none is offered.
@@ -676,10 +686,11 @@ export function participateApplication(session, {
     if (signal.aborted) shutdown();
   });
 
-  // Owner extension forwarding host delivery to the tab: `delivery.pending` and
-  // `{ topic: 'delivery', state: { pending } }` (the page runtime's durable-storage signal).
+  // Owner extensions expose local delivery and pending-work diagnostics. Reading them
+  // never starts synchronization, exports a snapshot or changes a writer's schedule.
   const deliveryExtension = Object.freeze({
     async call(name) {
+      if (name === 'participation.pendingWork') return pendingWork();
       if (name !== 'delivery.pending') throw Object.assign(Error('EXTENSION_UNKNOWN'), { code: 'EXTENSION_UNKNOWN' });
       return { pending: hostPendingDelivery(session) };
     },
@@ -691,6 +702,7 @@ export function participateApplication(session, {
   return Object.freeze({
     get status() { return status(); },
     get active() { return networkActive; },
+    get pendingWork() { return pendingWork(); },
     extensions: deliveryExtension,
     signal,
     closed,

@@ -72,28 +72,51 @@ export function assertDirectWork(before, after) {
 
 /**
  * Converged includes a device's own tail work after its last sync (a snapshot upload, say).
- * Wait until the host has received no request for `quietMs`, reading only the uncounted
- * measurement endpoint, and return the requests waited out so they stay visible in evidence.
+ * Wait until explicit pending network work has finished and the host has received no request
+ * for `quietMs`. Read only local owner diagnostics and the uncounted measurement endpoint;
+ * return the work transitions and requests waited out so they stay visible in evidence.
  * Bounded: after `timeoutMs` the caller measures anyway and a persistent poller fails idle.
  */
-export async function waitForHostQuiet({ counters, quietMs = 2000, pollMs = 250, timeoutMs = 30_000, signal,
+export async function waitForHostQuiet({ counters, pendingWork, quietMs = 2000, pollMs = 250, timeoutMs = 30_000, signal,
   now = () => performance.now(), wait = ms => sleep(ms, undefined, { signal }) }) {
   const started = now();
   const first = await counters();
+  const workTransitions = [];
+  let workKey, networkPending = false;
+  const readWork = async () => {
+    if (!pendingWork) return;
+    const value = await pendingWork();
+    assert.ok(value && typeof value === 'object' && Object.keys(value).length > 0, 'Pending-work diagnostics are required');
+    const work = Object.values(value);
+    assert.ok(work.every(item => item && typeof item.network === 'boolean'), 'Pending network work must be explicitly reported');
+    networkPending = work.some(item => item.network);
+    const key = JSON.stringify(value);
+    if (key !== workKey && workTransitions.length < 64) workTransitions.push({ elapsedMs: Math.round(now() - started), participants: value });
+    workKey = key;
+  };
+  await readWork();
   let last = first, quietSince = now();
-  while (now() - quietSince < quietMs) {
+  while (networkPending || now() - quietSince < quietMs) {
     if (now() - started >= timeoutMs) break;
     await wait(pollMs);
     signal?.throwIfAborted();
     const next = await counters();
+    const wasPending = networkPending;
+    await readWork();
     assert.equal(next.instance, first.instance, 'Counter restart invalidates the settle');
-    if (next.httpRequests !== last.httpRequests) quietSince = now();
+    if (wasPending || networkPending || next.httpRequests !== last.httpRequests) quietSince = now();
     last = next;
   }
   const requests = (last.requestActivity?.items ?? []).filter(item =>
     item.sequence > first.httpRequests && item.sequence <= last.httpRequests);
-  return { quiet: now() - quietSince >= quietMs, waitedMs: Math.round(now() - started), quietMs,
-    tailRequests: last.httpRequests - first.httpRequests, requests };
+  return { quiet: !networkPending && now() - quietSince >= quietMs, waitedMs: Math.round(now() - started), quietMs,
+    tailRequests: last.httpRequests - first.httpRequests, requests, ...(pendingWork ? { pendingNetworkWork: networkPending, workTransitions } : {}) };
+}
+
+/** A long backoff cannot qualify as settled merely because its request falls after idle. */
+export function assertNoPendingNetworkWork(settle) {
+  assert.equal(settle.pendingNetworkWork, false,
+    `Network work did not settle: ${JSON.stringify(settle.workTransitions.at(-1)?.participants)}`);
 }
 
 /** The receipts a closed segment counted, from the activity ring of its final counter read. */
