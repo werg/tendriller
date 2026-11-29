@@ -336,13 +336,14 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
         ...(theme_color ? { theme_color } : {}),
         ...(page.subdomain ? { subdomain: page.subdomain } : {}),
         page_url: page.page_url,
+        ...(page.open_url ? { open_url: page.open_url } : {}),
         ...(page.bare_url ? { bare_url: page.bare_url } : {}),
         application: page.application,
         source: page.source,
         ...(!icon ? {
           warning: `No favicon set — without one, browsers and the dashboard fall back to a plain green initial letter. Choose a recognizable icon for this app before delivering: pass --icon <emoji|https-url> on page new, run 'tendril --page ${slug} meta \'{"icon":"✨"}\'', or ship a custom <link rel="icon"> in index.html.`,
         } : {}),
-        next: `Write the page source in pages/${slug}/ (agent.mjs exports openPage), initialize it, publish, then give the owner page_url.${!icon ? ` Don't forget to set a recognizable favicon with tendril --page ${slug} meta '{"icon":"..."}'.` : ''}`,
+        next: `Write the page source in pages/${slug}/ (agent.mjs exports openPage), initialize it, publish, then give the owner open_url (it lands on page_url; fall back to page_url if absent).${!icon ? ` Don't forget to set a recognizable favicon with tendril --page ${slug} meta '{"icon":"..."}'.` : ''}`,
       };
     }
     if (action === 'subdomain' && (args.length === 2 || args.length === 3)) {

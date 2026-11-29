@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { create, req, type Handle } from './helpers';
+import { BASE, create, req, type Handle } from './helpers';
 
 const NAVIGATE = { 'Sec-Fetch-Mode': 'navigate', 'Sec-Fetch-Dest': 'document' };
 
@@ -12,6 +12,22 @@ async function exchangeUrl(h: Handle): Promise<string> {
   expect(location).toContain('_tendril/auth/session?code=');
   return location;
 }
+
+describe('first-open links', () => {
+  it('open_url is where the page base sends a browser without a page session, and leads to the page document', async () => {
+    const h = await create();
+    const info = await (await req(`/api/agent/pages/${h.id}`, { headers: { Authorization: `Bearer ${h.token}` } })).json() as { page_url: string; open_url: string };
+    expect(info.page_url).toBe(h.page_url);
+    const base = await req(h.page_url, { anonymous: true, redirect: 'manual' });
+    expect(base.status).toBe(302);
+    expect(info.open_url).toBe(base.headers.get('Location'));
+    expect(info.open_url.startsWith(`${BASE}/auth/page?`)).toBe(true);
+    // Signed in to the service, the link goes straight to the page's sign-in exchange.
+    const step = await req(info.open_url.slice(BASE.length), { headers: { Cookie: h.session! }, redirect: 'manual' });
+    expect(step.status).toBe(303);
+    expect(step.headers.get('Location')).toMatch(new RegExp(`^${h.page_url.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')}_tendril/auth/session\\?code=`));
+  });
+});
 
 describe('page sign-in exchange', () => {
   it('answers a navigation with the page document itself, never stored, its address replaced with the clean base', async () => {

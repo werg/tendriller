@@ -399,7 +399,7 @@ async function listAgentPages(env: Env, agent: GrantedAgent, url: URL) {
   const grants = new Map((await env.ACCOUNTS.prepare('SELECT page_id,scopes,granted_by,granted_at FROM agent_grants WHERE agent_id=?')
     .bind(agent.id).all<{ page_id: string; scopes: string; granted_by: string; granted_at: number }>()).results.map(row => [row.page_id, row]));
   const pages = await Promise.all(rows.pages.map(async row => {
-    let detail: { name?: string; subdomain?: string | null; page_url?: string; bare_url?: string; fallback_page_url?: string; application?: { id: string }; expires_at?: number | null; claimed?: boolean; primary_agent_id?: string | null; is_primary?: boolean; agents?: unknown[] } = {};
+    let detail: { name?: string; subdomain?: string | null; page_url?: string; open_url?: string; bare_url?: string; fallback_page_url?: string; application?: { id: string }; expires_at?: number | null; claimed?: boolean; primary_agent_id?: string | null; is_primary?: boolean; agents?: unknown[] } = {};
     try {
       const response = await pageStub(env, row.id).fetch(new Request('https://tendril.internal/agent-summary', { headers: { [AGENT_HEADER]: agent.id } }));
       if (response.ok) detail = await response.json(); else await response.body?.cancel();
@@ -408,7 +408,7 @@ async function listAgentPages(env: Env, agent: GrantedAgent, url: URL) {
     return {
       ...row,
       name: detail.name ?? row.name, subdomain: detail.subdomain ?? row.subdomain,
-      page_url: detail.page_url ?? null, bare_url: detail.bare_url ?? null, fallback_page_url: detail.fallback_page_url ?? null,
+      page_url: detail.page_url ?? null, open_url: detail.open_url ?? null, bare_url: detail.bare_url ?? null, fallback_page_url: detail.fallback_page_url ?? null,
       api: `${publicBase(env)}/api/agent/pages/${row.id}`,
       scopes: grant ? JSON.parse(grant.scopes) as AgentScope[] : [], granted_by: grant?.granted_by ?? null, granted_at: grant?.granted_at ?? null,
       application: detail.application ?? (row.application_id ? { id: row.application_id } : null), state: row.lifecycle === 'held' ? 'held' : row.lifecycle === 'archived' || row.lifecycle === 'host_data_deleted' ? 'archived' : 'active',

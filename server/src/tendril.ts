@@ -39,7 +39,7 @@ import { handlePage, pageAccessDenied } from './page';
 import { dashboardIconUrl, serveIconBlob } from './page-icon';
 import { isEmojiIcon } from './pwa';
 import { enforceOrgDepartureOnPage, matchingPageGroupRule } from './groups/org-groups';
-import { agentPageApi, barePageUrl, pageUrl, publicBase } from './urls';
+import { agentPageApi, barePageUrl, openPageUrl, pageUrl, publicBase } from './urls';
 import { AGENT_HEADER, AGENT_SCOPES, authenticateAgent, authenticateLocalPage, currentPrincipal, pagePolicy, readPageSession, requireAgentScope } from './access';
 import { agentPageSummary } from './agent';
 import { claimCreatorAgents } from './agents';
@@ -274,6 +274,7 @@ export class Tendril extends DurableObject<Env> {
           return json({
             name: this.db.get("name", "Tendril"),
             page_url: this.mainPageUrl(),
+            open_url: this.mainOpenUrl(),
             bare_url: this.barePageUrl(),
             fallback_page_url: this.mainPageUrl({ fallback: true }),
             fallback_bare_url: this.barePageUrl({ fallback: true }),
@@ -316,6 +317,7 @@ export class Tendril extends DurableObject<Env> {
             id: this.tid,
             subdomain: this.activeSubdomain(),
             page_url: this.mainPageUrl(),
+            open_url: this.mainOpenUrl(),
             bare_url: this.barePageUrl(),
             fallback_page_url: this.mainPageUrl({ fallback: true }),
             fallback_bare_url: this.barePageUrl({ fallback: true }),
@@ -681,7 +683,7 @@ export class Tendril extends DurableObject<Env> {
     }
     this.recordAccess();
     this.scheduleAlarm();
-    return json({ id, name, page_url: pageUrlValue, version, application: { id: appId } }, 201);
+    return json({ id, name, page_url: pageUrlValue, open_url: this.mainOpenUrl(), version, application: { id: appId } }, 201);
   }
 
   /** Return ONLY public publication metadata for Remix (never private ops, keys, or envelopes). */
@@ -717,6 +719,7 @@ export class Tendril extends DurableObject<Env> {
       name: this.db.get("name", "Tendril"),
       subdomain,
       page_url: this.mainPageUrl(),
+            open_url: this.mainOpenUrl(),
       bare_url: this.barePageUrl(),
       fallback_page_url: this.mainPageUrl({ fallback: true }),
       api: agentPageApi(this.env, this.tid),
@@ -747,6 +750,13 @@ export class Tendril extends DurableObject<Env> {
     const key = this.db.cached('links:main-key', () =>
       this.db.one<{ key: string }>("SELECT key FROM links WHERE id = 'l_main'")!.key, ['links']);
     return pageUrl(this.env, this.tid, key, options?.fallback ? null : this.activeSubdomain());
+  }
+
+  /** The first-open link for the main page link (`openPageUrl`): the sign-in step, then `mainPageUrl`. */
+  mainOpenUrl(): string {
+    const key = this.db.cached('links:main-key', () =>
+      this.db.one<{ key: string }>("SELECT key FROM links WHERE id = 'l_main'")!.key, ['links']);
+    return openPageUrl(this.env, this.tid, key, this.activeSubdomain());
   }
 
   barePageUrl(options?: { fallback?: boolean }): string {

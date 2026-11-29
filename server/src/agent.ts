@@ -71,7 +71,7 @@ export function agentPageSummary(t: Tendril, agentId: string) {
   const roster = pageAgents(t);
   return {
     id: t.tid, name: t.db.get('name', 'Tendril'), subdomain: t.activeSubdomain(),
-    page_url: t.mainPageUrl(), bare_url: t.barePageUrl(), fallback_page_url: t.mainPageUrl({ fallback: true }),
+    page_url: t.mainPageUrl(), open_url: t.mainOpenUrl(), bare_url: t.barePageUrl(), fallback_page_url: t.mainPageUrl({ fallback: true }),
     lifetime: t.db.get('lifetime', 'ad_hoc'),
     application: { id: selectedApplication(t).id }, claimed: t.db.get<string | null>('owner_account', null) !== null,
     expires_at: t.expiresAt(), scopes: grant?.scopes ?? [], granted_by: grant?.granted_by ?? null,
@@ -85,7 +85,7 @@ async function tendrilInfo(t: Tendril, agentId?: string) {
   const roster = pageAgents(t);
   return {
     id: t.tid, name: t.db.get('name', 'Tendril'), subdomain: t.activeSubdomain(),
-    page_url: t.mainPageUrl(), bare_url: t.barePageUrl(), fallback_page_url: t.mainPageUrl({ fallback: true }),
+    page_url: t.mainPageUrl(), open_url: t.mainOpenUrl(), bare_url: t.barePageUrl(), fallback_page_url: t.mainPageUrl({ fallback: true }),
     lifetime: t.db.get('lifetime', 'ad_hoc'),
     application: selectedApplication(t), configured: applicationPrepared(t),
     expires_at: t.expiresAt(), owner, owner_account_id: ownerId, version: pointers(t), meta: tendrilMeta(t), lifecycle: lifecycleSummary(t),

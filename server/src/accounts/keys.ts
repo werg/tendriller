@@ -22,6 +22,8 @@ import { lifecycleUsage, listAccountPages, PAGE_LIST_DEFAULT, parseListQuery, ty
 export interface DashboardPageSummary {
   name: string;
   page_url: string;
+  /** First-open link (`openPageUrl`): the service's sign-in step, then `page_url`. */
+  open_url?: string | null;
   bare_url?: string | null;
   fallback_page_url?: string | null;
   fallback_bare_url?: string | null;
@@ -245,6 +247,8 @@ export function renderDashboardContent(view: DashboardViewData): { body: string;
     const subPaused = hasSub && !subAllowed;
     const activeUrl = subPaused ? (info?.fallback_page_url ?? info?.page_url ?? "") : (info?.page_url ?? "");
     const activeBareUrl = subPaused ? (info?.fallback_bare_url ?? activeUrl) : (info?.bare_url ?? activeUrl);
+    // "Open" starts at the sign-in step (one round trip less for a browser without a page session).
+    const openUrl = !subPaused && info?.open_url ? info.open_url : activeUrl;
     const subLine = hasSub
       ? `<p class="fine" style="margin:.2rem 0 0">${icon("link")} ${subPaused
           ? `<code>${escape(info!.subdomain!)}.${escape(pageDomain)}</code> <span class="badge warn">Paused</span>`
@@ -253,7 +257,7 @@ export function renderDashboardContent(view: DashboardViewData): { body: string;
     const meta = info ? `<span>${icon("layers")} ${info.version ? `v${info.version}` : "Not published"}</span><span>${icon("bot")} ${info.agents} ${info.agents === 1 ? "agent" : "agents"}</span><span>${icon("database")} ${(info.bytes / 1048576).toFixed(1)} MB</span><span>${icon("clock")} ${t.lifetime === "resident" ? "Resident" : "Temporary"}</span>${t.pinned ? `<span>${icon("check")} Pinned</span>` : ""}` : `<span>Details unavailable right now</span>`;
     const openable = Boolean(activeUrl) && !info?.held;
     const lifecycleActions = life === "held" ? "" : `${lifecycleForm(t.id, "archive", "Archive", "ghost sm", "Frees an active slot; nothing is deleted and devices keep their data")}${lifecycleForm(t.id, t.pinned ? "unpin" : "pin", t.pinned ? "Unpin" : "Pin", "ghost sm", "Pinned pages are never archived or deleted automatically")}`;
-    return `<article class="card interactive page-card" data-lifecycle="${life}"><div class="page-card-top">${favicon(info, name, t.id)}<div><h3>${escape(name)}</h3>${subLine}<div class="page-meta">${meta}</div></div><div class="cluster">${visibilityBadge}${stateBadge}</div></div>${info?.last_activity ? `<p class="activity">${escape(info.last_activity.summary)} · <span title="${escape(new Date(info.last_activity.ts).toISOString())}">${relative(info.last_activity.ts)}</span></p>` : ""}${info?.guests_waiting ? `<p class="notice warn" style="margin:0">${icon("users")}<span>${info.guests_waiting} guest ${info.guests_waiting === 1 ? "request" : "requests"} waiting · <a href="${escape(activeUrl)}_tendril/manage">Review</a></span></p>` : ""}<div class="actions">${selectBox(t, name)}${openable ? `<a class="button sm" href="${escape(activeUrl)}">${icon("external")} Open</a><button class="secondary sm" type="button" data-add="${escape(t.id)}" data-name="${escape(name)}" data-url="${escape(activeUrl)}" data-agents="${escape([...view.grants.get(t.id) ?? []].sort().join(" "))}">${icon("user-plus")} Add people &amp; devices</button><button class="ghost sm icon-button" data-subdomain="${escape(t.id)}" data-name="${escape(name)}" data-current-sub="${escape(info?.subdomain ?? "")}" type="button" title="${hasSub ? "Edit named subdomain" : "Set named subdomain"}" aria-label="Named subdomain for ${escape(name)}">${icon("link")}</button><button class="ghost sm icon-button" data-copy="${escape(activeBareUrl)}" type="button" title="Copy page link" aria-label="Copy link to ${escape(name)}">${icon("copy")}</button>${info?.version ? `<form class="inline-form" method="post" action="/dashboard/t/${escape(t.id)}/remix"><button class="ghost sm" type="submit" title="Fork app code into a fresh encrypted page (no private data copied)">Remix</button></form>` : ""}<a class="button ghost sm icon-button" href="${escape(activeUrl)}_tendril/manage" title="Page settings" aria-label="Settings for ${escape(name)}">${icon("settings")}</a>` : ""}<a class="button ghost sm icon-button" href="/dashboard/t/${escape(t.id)}" title="Activity" aria-label="Activity for ${escape(name)}">${icon("activity")}</a>${life === "held" ? `<a class="button sm danger" href="/appeal?tendril=${escape(t.id)}">Appeal hold</a>` : ""}${lifecycleActions}<button class="ghost sm icon-button" type="button" data-delete="${escape(t.id)}" data-name="${escape(name)}" data-resident="${t.lifetime === "resident" ? "1" : ""}" title="Delete page" aria-label="Delete ${escape(name)}">${icon("trash")}</button></div></article>`;
+    return `<article class="card interactive page-card" data-lifecycle="${life}"><div class="page-card-top">${favicon(info, name, t.id)}<div><h3>${escape(name)}</h3>${subLine}<div class="page-meta">${meta}</div></div><div class="cluster">${visibilityBadge}${stateBadge}</div></div>${info?.last_activity ? `<p class="activity">${escape(info.last_activity.summary)} · <span title="${escape(new Date(info.last_activity.ts).toISOString())}">${relative(info.last_activity.ts)}</span></p>` : ""}${info?.guests_waiting ? `<p class="notice warn" style="margin:0">${icon("users")}<span>${info.guests_waiting} guest ${info.guests_waiting === 1 ? "request" : "requests"} waiting · <a href="${escape(activeUrl)}_tendril/manage">Review</a></span></p>` : ""}<div class="actions">${selectBox(t, name)}${openable ? `<a class="button sm" href="${escape(openUrl)}">${icon("external")} Open</a><button class="secondary sm" type="button" data-add="${escape(t.id)}" data-name="${escape(name)}" data-url="${escape(activeUrl)}" data-agents="${escape([...view.grants.get(t.id) ?? []].sort().join(" "))}">${icon("user-plus")} Add people &amp; devices</button><button class="ghost sm icon-button" data-subdomain="${escape(t.id)}" data-name="${escape(name)}" data-current-sub="${escape(info?.subdomain ?? "")}" type="button" title="${hasSub ? "Edit named subdomain" : "Set named subdomain"}" aria-label="Named subdomain for ${escape(name)}">${icon("link")}</button><button class="ghost sm icon-button" data-copy="${escape(activeBareUrl)}" type="button" title="Copy page link" aria-label="Copy link to ${escape(name)}">${icon("copy")}</button>${info?.version ? `<form class="inline-form" method="post" action="/dashboard/t/${escape(t.id)}/remix"><button class="ghost sm" type="submit" title="Fork app code into a fresh encrypted page (no private data copied)">Remix</button></form>` : ""}<a class="button ghost sm icon-button" href="${escape(activeUrl)}_tendril/manage" title="Page settings" aria-label="Settings for ${escape(name)}">${icon("settings")}</a>` : ""}<a class="button ghost sm icon-button" href="/dashboard/t/${escape(t.id)}" title="Activity" aria-label="Activity for ${escape(name)}">${icon("activity")}</a>${life === "held" ? `<a class="button sm danger" href="/appeal?tendril=${escape(t.id)}">Appeal hold</a>` : ""}${lifecycleActions}<button class="ghost sm icon-button" type="button" data-delete="${escape(t.id)}" data-name="${escape(name)}" data-resident="${t.lifetime === "resident" ? "1" : ""}" title="Delete page" aria-label="Delete ${escape(name)}">${icon("trash")}</button></div></article>`;
   });
   const residents = view.tendrils.filter(t => t.lifetime === "resident" && lifecycleOf(t) === "active").length;
   const activeUsed = view.usage?.activePages.used ?? view.tendrils.filter(t => lifecycleOf(t) === "active" || lifecycleOf(t) === "restoring").length;
@@ -505,9 +509,10 @@ export async function dashboard(req: Request, env: Env, url: URL): Promise<Respo
     if (!await owned(qrMatch[1])) return errorResponse(404, "not_found");
     const response = await pageFetch(qrMatch[1], "summary");
     if (!response.ok) return errorResponse(502, "unavailable", "Could not load the page link");
-    const { page_url } = await response.json() as { page_url: string };
+    // Another device has no page session yet: the first-open link skips that round trip.
+    const summary = await response.json() as { page_url: string; open_url?: string | null };
     let svg: string;
-    try { svg = renderQrSvg(page_url, { sizePx: 176, label: "Scan to open your page on another device" }); }
+    try { svg = renderQrSvg(summary.open_url ?? summary.page_url, { sizePx: 176, label: "Scan to open your page on another device" }); }
     catch { return errorResponse(422, "too_long", "This page link is too long for a QR code"); }
     return new Response(svg.replace("<svg ", '<svg xmlns="http://www.w3.org/2000/svg" '), { headers: { "Content-Type": "image/svg+xml", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'" } });
   }
@@ -575,7 +580,7 @@ export async function dashboard(req: Request, env: Env, url: URL): Promise<Respo
       if (isJson || req.headers.get("Accept")?.includes("application/json")) {
         return json(created, 201, { "Cache-Control": "no-store" });
       }
-      return new Response(null, { status: 303, headers: { Location: created.page_url, "Cache-Control": "no-store" } });
+      return new Response(null, { status: 303, headers: { Location: created.open_url ?? created.page_url, "Cache-Control": "no-store" } });
     } catch (error) { return toErrorResponse(error); }
   }
   const sameOrigin = () => { if (req.headers.get("Origin") !== new URL(publicBase(env)).origin) throw new HttpError(403, "bad_origin", "Invalid dashboard origin"); };

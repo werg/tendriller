@@ -6,7 +6,7 @@ A request to build an app includes setup, signed publication, real device-owned 
 
 Read the exact service's `/api/service`, discovery and `/api/readiness` before package acquisition. Continue only with open creation readiness; stop on a pause or unavailable readiness and keep the same origin. Register the workspace agent once (`tendril workspace init` with the owner's verified email, `workspace join` with a dashboard code, or MCP `register_agent` plus `workspace adopt`; see [Build an app](BUILD_AN_APP.md)). The workspace holds one agent credential, one signing key and one wrap key for every page. Create each page with `npm run page:new` (the creating agent is granted it automatically); an existing page needs the owner's explicit per-agent grant (dashboard checkbox or the page's **Add people & devices → An agent**). Retain the private workspace (`.tendriller/`) across lost replies. The host derives the verified owner.
 
-Choose history-admission and availability semantics explicitly (the `open` schedule by default), prepare the publisher policy (signed by the workspace's one shared signer, an independent right from data access) create the page keys as the agent (`npm run init`), and publish the complete signed UI before owner sign-in. Start `npm run agent`, then give the human the ready page URL without asking for a claimed reply. They perform their own sign-in; the host attests the browser's keys for their account and the agent admits it and wraps its keys. Additional devices, strict-mode approval and invites use the same admission; see [membership](MEMBERSHIP.md#admission).
+Choose history-admission and availability semantics explicitly (the `open` schedule by default), prepare the publisher policy (signed by the workspace's one shared signer, an independent right from data access) create the page keys as the agent (`npm run init`), and publish the complete signed UI before owner sign-in. Start `npm run agent`, then give the human the ready page link without asking for a claimed reply: `open_url` (the first-open link, which starts at the service's sign-in step and saves a round trip on their first visit), or `page_url` when the CLI or API returned no `open_url`. Either way the browser ends on `page_url`, the address they bookmark or install. They perform their own sign-in; the host attests the browser's keys for their account and the agent admits it and wraps its keys. Additional devices, strict-mode approval and invites use the same admission; see [membership](MEMBERSHIP.md#admission).
 
 ## Browser and optional process lifetime
 
@@ -51,7 +51,7 @@ Page residency, a durable operation set, an optional MCP gateway, hibernating so
 
 ## Evidence in the final handoff
 
-Provide the ready page URL and concise evidence:
+Provide the ready page link (`open_url`, else `page_url`) and concise evidence:
 
 - Actual page URL, application identity, owner claim status, a domain-fitting favicon (never the default plain green initial letter), and the workspace agent (one credential, one signing key, one wrap key) that maintains it.
 - Verified signed publication ID/receipt and exact package/source composition tested.

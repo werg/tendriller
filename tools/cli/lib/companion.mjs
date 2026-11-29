@@ -112,8 +112,8 @@ async function startSession(workspace, flags, signal) {
   }
   return { ...created, session: id, initial,
     next: initial === 'agent_program_not_running'
-      ? 'Start tendril agent run (it admits the person\'s browser and accepts these updates), then give the person page_url.'
-      : 'Give the person page_url. Keep it current: tendril session status "…", tendril session todo add "…", tendril session event "…".' };
+      ? `Start tendril agent run (it admits the person's browser and accepts these updates), then give the person ${created.open_url ? 'open_url' : 'page_url'}.`
+      : `Give the person ${created.open_url ? 'open_url' : 'page_url'}. Keep it current: tendril session status "…", tendril session todo add "…", tendril session event "…".` };
 }
 
 /** Everything `tendril session <action>` does. */
@@ -320,7 +320,7 @@ export async function claudeHook(workspace, event, flags, { signal, input: given
         if (pending.length) await markDelivered(workspace, sessionId, pending.map(keyOf));
       } else if (flags.eager) {
         const started = await startSession(workspace, { ...flags, 'agent-session': sessionId, host: 'claude-code' }, signal);
-        context = `This session's companion page is ${started.page_url}. Give the person this URL. Keep it current with tendril session status/todo/event/point.`;
+        context = `This session's companion page is ${started.open_url ?? started.page_url}. Give the person this URL. Keep it current with tendril session status/todo/event/point.`;
       } else {
         process.env.TENDRIL_WORKSPACE ??= workspace.root;
         context = startGuidance((await listTemplates(workspace.root)).filter(item => item.session));
