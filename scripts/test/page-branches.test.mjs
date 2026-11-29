@@ -1,0 +1,165 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createApplicationSession, decodeRecord, decodeSignedOperation, inspectBranch, openApplicationDevice, verifySignedOperation } from '@chronolog/peer-session';
+import { MemoryBytesStore, computeCasHash, replayBlindHostControl } from '@chronolog/peer-session/kernel';
+import { createPageGenesis, openPageGenesis } from '../../session/admission.mjs';
+import { createPageFork, initializePageFork, validatePageFork, previewPageMerge } from '../../session/branches.mjs';
+import { authorityRecord, authorityRecordBytes } from '../../contract/authority.mjs';
+
+const app = 'ab'.repeat(32), hostKey = 'cd'.repeat(32);
+const code = `export default { reduce(state, tx) { return { ok: true, state: { value: tx.payload.value } }; }, query(state) { return state; } };`;
+
+async function fixture({ privateLog = true, keysPolicy } = {}) {
+  const device = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
+  const parent = await createPageGenesis({ identity: device.identity, wrapKey: device.wrapKey.publicKey,
+    hostKey: '11'.repeat(32), accounts: ['parent-owner'], privateLog, keysPolicy,
+    imports: { '@app/value': code }, topics: { value: { module: '@app/value' } } });
+  const source = await createApplicationSession({ device, genesis: parent.genesisBytes, casNodes: parent.casNodes,
+    ...(parent.epoch0Key ? { epochKeys: new Map([[0, parent.epoch0Key]]) } : {}) });
+  await source.submit({ operationId: 'source-value', updates: [{ topic: 'value', input: { value: 'PRIVATE_FORK_VALUE_98234' } }], awaitMaterialized: true });
+  const create = options => createPageFork(source, { wrapKey: device.wrapKey.publicKey, pqWrapKey: device.pqWrapKey.publicKey,
+    hostKey, accounts: ['child-owner'], ...options });
+  return { device, parent, source, create };
+}
+
+test('page fork preserves state and Merkle ancestry while resetting target controls and keeping private state encrypted', async () => {
+  const f = await fixture();
+  let child;
+  try {
+    const fork = await f.create({ label: 'Experiment' });
+    const info = inspectBranch(fork.genesisBytes);
+    assert.equal(info.parentLogId, f.parent.logId);
+    assert.equal(info.rootLogId, f.parent.logId);
+    assert.equal(info.depth, 1);
+    assert.equal(info.mode, 'closed');
+    assert.equal(info.sourceCheckpoint.derivation.runtime, 'chronolog/replay/v1');
+    assert.notEqual(fork.logId, f.parent.logId);
+    assert.notDeepEqual(fork.epoch0Key, f.parent.epoch0Key);
+    assert.deepEqual(Object.keys(fork.genesis.initialTopics.$admission.members), [f.device.identity.publicKey]);
+    assert.equal(fork.genesis.initialTopics.$admission.admission.hostKey, hostKey);
+    assert.deepEqual(fork.genesis.initialTopics.$admission.admission.accounts, ['child-owner']);
+    assert.equal(fork.genesis.initialTopics.$publications.current, null);
+    assert(!Object.hasOwn(fork.genesis.initialTopics, 'value'));
+    assert(!Buffer.from(fork.genesisBytes).includes(Buffer.from('PRIVATE_FORK_VALUE_98234')));
+    assert(fork.casNodes.filter(node => node.partition === 'public').every(node => !Buffer.from(node.bytes).includes(Buffer.from('PRIVATE_FORK_VALUE_98234'))));
+    const target = await openApplicationDevice({ store: new MemoryBytesStore(), create: true,
+      managedSigner: f.device.identity, managedWrapKey: f.device.wrapKey, managedPqWrapKey: f.device.pqWrapKey });
+    child = await createApplicationSession({ device: target, genesis: fork.genesisBytes, casNodes: fork.casNodes,
+      epochKeys: new Map([[0, fork.epoch0Key]]) });
+    await child.initializeBranchKeys(fork.groupEpochKeys, { operationId: 'initialize-fork' });
+    assert.deepEqual(child.topic('value'), { value: 'PRIVATE_FORK_VALUE_98234' });
+    assert.deepEqual(f.source.topic('value'), { value: 'PRIVATE_FORK_VALUE_98234' });
+    assert.throws(() => validatePageFork({ ...fork, parentLogId: 'ee'.repeat(32) }), { code: 'PAGE_FORK_IDENTITY_MISMATCH' });
+    assert.throws(() => validatePageFork({ ...fork, rootLogId: 'ee'.repeat(32) }), { code: 'PAGE_FORK_IDENTITY_MISMATCH' });
+  } finally { await child?.close(); await f.source.close(); }
+});
+
+test('open page branches grant only parent application topics and preview retains original signed identity', async () => {
+  const f = await fixture({ privateLog: false });
+  try {
+    const fork = await f.create({ mode: 'open' });
+    assert.equal(inspectBranch(fork.genesisBytes).sourceCheckpoint.derivation.runtime, 'chronolog/replay/v1');
+    const rule = fork.genesis.initialTopics.$admission.logTargets.sources[0];
+    assert.equal(rule.logId, f.parent.logId);
+    assert(rule.topics.includes('value'));
+    assert(rule.topics.every(topic => !topic.startsWith('$')));
+    const preview = await previewPageMerge(f.source);
+    assert.equal(preview.rows.length, 1);
+    assert.equal(preview.rows[0].logId, f.parent.logId);
+    assert.equal(preview.rows[0].operationId, 'source-value');
+    assert.equal(preview.rows[0].author, f.device.identity.publicKey);
+    assert.deepEqual(preview.rows[0].topics, ['value']);
+  } finally { await f.source.close(); }
+});
+
+test('fork initialization retains exact private intent before a lost reply and recovers the same target', async () => {
+  const f = await fixture();
+  try {
+    const prepared = await f.create();
+    const store = new MemoryBytesStore();
+    let hosted = null, requests = 0, upload;
+    const peers = {
+      async application() { return { selection: { id: app }, genesis: hosted, hostAttestationKey: hostKey, admissionAccounts: ['child-owner'] }; },
+      async initialize(input) {
+        requests++; upload = input;
+        const cached = decodeRecord(await store.get(`tendriller/admission/genesis/${app}`));
+        assert.equal(cached.initialized, false);
+        assert.deepEqual(cached.genesisBytes, prepared.genesisBytes);
+        hosted = input.genesis;
+        throw Object.assign(Error('lost reply'), { code: 'NETWORK' });
+      },
+    };
+    await assert.rejects(initializePageFork({ store, peers, applicationId: app, prepared }), { code: 'NETWORK' });
+    const recovered = await initializePageFork({ store, peers, applicationId: app, prepared });
+    assert.equal(requests, 1);
+    assert.equal(recovered.logId, prepared.logId);
+    const publicHashes = new Set(prepared.casNodes.filter(node => node.partition === 'public').map(node => node.hash));
+    assert(upload.casNodes.every(node => publicHashes.has(node.hash)));
+    const cached = decodeRecord(await store.get(`tendriller/admission/genesis/${app}`));
+    assert.equal(cached.initialized, true);
+    assert.deepEqual(cached.epoch0Key, prepared.epoch0Key);
+    assert.deepEqual(cached.groupEpochKeys, prepared.groupEpochKeys);
+    const reopened = await openPageGenesis({ store, applicationId: app, identity: f.device.identity, wrapKey: f.device.wrapKey,
+      peers: { async application() { throw Error('offline'); } }, create: false });
+    assert.equal(reopened.logId, prepared.logId);
+    assert.deepEqual(reopened.genesisBytes, prepared.genesisBytes);
+  } finally { await f.source.close(); }
+});
+
+test('fork bootstrap carries freshly created TreeKEM nodes and bounds unrelated source CAS', async () => {
+  const f = await fixture({ keysPolicy: { distribution: 'tree' } });
+  let child;
+  try {
+    const prepared = await f.create();
+    const device = await openApplicationDevice({ store: new MemoryBytesStore(), create: true,
+      managedSigner: f.device.identity, managedWrapKey: f.device.wrapKey, managedPqWrapKey: f.device.pqWrapKey });
+    child = await createApplicationSession({ device, genesis: prepared.genesisBytes, casNodes: prepared.casNodes,
+      epochKeys: new Map([[0, prepared.epoch0Key]]) });
+    await child.initializeBranchKeys(prepared.groupEpochKeys);
+    await child.rotateEpoch();
+    const facts = await child.exportFacts();
+    const before = new Set(prepared.casNodes.map(node => node.hash));
+    const fresh = facts.casNodes.filter(node => node.partition === 'public' && !before.has(node.hash));
+    assert(fresh.length > 0, 'tree group initialization writes fresh public CAS');
+    const unrelated = Array.from({ length: 160 }, (_, i) => {
+      const bytes = new TextEncoder().encode(`unrelated historical CAS ${i}`);
+      return { hash: computeCasHash(bytes), bytes, partition: 'public' };
+    });
+    let uploaded;
+    const peers = {
+      async application() { return { selection: { id: app }, genesis: null }; },
+      async initialize(input) { uploaded = input; return { selection: { id: app }, genesis: input.genesis }; },
+    };
+    await initializePageFork({ store: device.store, peers, applicationId: app, prepared,
+      publicOps: facts.publicOps, casNodes: [...facts.casNodes, ...unrelated] });
+    assert(uploaded.casNodes.length <= 128);
+    assert(uploaded.publicOps.length > 0 && uploaded.publicOps.length <= 32);
+    const hashes = new Set(uploaded.casNodes.map(node => node.hash));
+    const group = child.keysState().groups.default;
+    const treeRef = group.epochs[String(group.currentEpoch)].treeRef;
+    assert.equal(typeof treeRef, 'string');
+    assert(hashes.has(treeRef.slice('cas:sha256-'.length)), 'fresh key-tree root is in the first host replay');
+    assert(fresh.some(node => hashes.has(node.hash)));
+    assert(unrelated.every(node => !hashes.has(node.hash)), 'unreachable history never displaces bootstrap nodes');
+    const verified = await Promise.all(uploaded.publicOps.map(async record => verifySignedOperation(decodeSignedOperation(authorityRecordBytes(record)))));
+    const state = await replayBlindHostControl({ genesis: prepared.genesis,
+      publicOps: verified.map(({ core, opId }) => ({ core, opId, verified: true })),
+      publicCasNodes: uploaded.casNodes.map(node => ({ hash: node.hash, bytes: Uint8Array.from(Buffer.from(node.bytes, 'hex')) })) });
+    assert.equal(state.pendingDependencies.length, 0);
+    const cached = decodeRecord(await device.store.get(`tendriller/admission/genesis/${app}`));
+    assert(unrelated.every(node => cached.casNodes.some(saved => saved.hash === node.hash)), 'all supplied facts remain durable locally');
+  } finally { await child?.close(); await f.source.close(); }
+});
+
+test('fork initialization refuses a different host genesis and never overwrites a cached target', async () => {
+  const f = await fixture();
+  try {
+    const prepared = await f.create(), other = await f.create();
+    const store = new MemoryBytesStore();
+    const peers = { async application() { return { selection: { id: app }, genesis: authorityRecord(other.genesisBytes) }; },
+      async initialize() { throw Error('must not initialize an occupied host'); } };
+    await assert.rejects(initializePageFork({ store, peers, applicationId: app, prepared }), { code: 'PAGE_FORK_TARGET_OCCUPIED' });
+    assert.equal(decodeRecord(await store.get(`tendriller/admission/genesis/${app}`)).initialized, false);
+    await assert.rejects(initializePageFork({ store, peers, applicationId: app, prepared: other }), { code: 'PAGE_FORK_TARGET_OCCUPIED' });
+  } finally { await f.source.close(); }
+});

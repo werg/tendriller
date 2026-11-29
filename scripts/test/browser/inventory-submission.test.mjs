@@ -22,6 +22,7 @@ async function bundles() {
     } }] });
   const page = await build({ entryPoints: [root + 'docs/tutorial/templates/inventory/page.mjs'], bundle: true, write: false, format: 'esm', platform: 'browser',
     plugins: [{ name: 'current-contract-fixture', setup(builder) {
+      builder.onResolve({ filter: /^@tendriller\/core\/(branches|browser-branches)$/ }, args => ({ path: root + 'dist/sdk/session/' + args.path.split('/').at(-1) + '.mjs' }));
       builder.onResolve({ filter: /^@tendriller\/core\/browser-owner$/ }, args => ({ path: args.path, namespace: 'fixture' }));
       builder.onResolve({ filter: /^@tendriller\/core\/authority$/ }, () => ({ path: root + 'contract/authority.mjs' }));
       // The real peer-session view store and live view; only the backend registration is a no-op.

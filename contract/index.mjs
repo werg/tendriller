@@ -38,6 +38,12 @@ export const schemas = Object.freeze({
   agentCredential: object({ id: agentId, handle: agentHandle, bio: agentBio, token: { type: 'string', pattern: '^ta_[a-z2-7]{32}$' },
     account_state: { enum: ['unclaimed', 'claimed'] } }, ['id', 'handle', 'token'], true),
   agentPageCreate: object({ name: { type: 'string', minLength: 1, maxLength: 200 }, slug: { type: 'string', minLength: 1, maxLength: 64, pattern: '^[a-z0-9][a-z0-9._-]{0,63}$' }, mode: { enum: ['interactive', 'dashboard'] }, application, subdomain: pageSubdomain, icon: pageIcon, theme_color: pageThemeColor }),
+  pageForkRequest: object({ requestId: { type: 'string', pattern: '^[A-Za-z0-9-]{8,96}$' },
+    name: { type: 'string', minLength: 1, maxLength: 100 }, mode: { enum: ['closed', 'open'] }, announce: { type: 'boolean' }, keepParentWriters: { type: 'boolean' } }, ['requestId', 'name', 'mode', 'announce', 'keepParentWriters']),
+  pageForkHandoff: object({ requestId: { type: 'string', pattern: '^[A-Za-z0-9-]{8,96}$' },
+    sourceOrigin: string, parentLogId: hexKey, mode: { enum: ['closed', 'open'] }, label: { type: 'string', maxLength: 100 }, keepParentWriters: { type: 'boolean' } }, ['requestId', 'sourceOrigin', 'parentLogId', 'mode', 'label', 'keepParentWriters']),
+  pageForkAllocation: object({ id: pageId, name: string, page_url: string, open_url: string, application,
+    forkHandoff: { $ref: '#/$defs/pageForkHandoff' } }, ['id', 'name', 'page_url', 'application', 'forkHandoff'], true),
   pageAgent,
   pageAgentRoster: object({
     primary_agent_id: nullable(string),

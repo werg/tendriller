@@ -29,9 +29,10 @@ its bytes. Control sync also carries the public CAS nodes its records name.
 Epoch keys and private-group contents stay with the readers of the relevant
 encrypted partition.
 
-Snapshots: bundle v4 is CBOR `[4, logId, sealing 0|1, epoch|null, sealer,
+Snapshots: bundle v5 is CBOR `[5, logId, sealing 0|1, epoch|null, sealer,
 signature, header, body]`. The host verifies the sealed header with
-`readSnapshotBundleHeader` and takes the op count from it. The sealer must be an
+`readSnapshotBundleHeader` and takes the op count from it. A checkpoint-backed
+header names the exact replay derivation and its state output. The sealer must be an
 admitted writer and private bundles must be at the current epoch. Storing a
 snapshot compacts the mailbox only for envelopes the header covers, when the
 sealer is a writing member and the embedded admission evidence verifies for
@@ -55,12 +56,15 @@ Host account access and Chronolog membership grants are independent:
 - Any online key-holding member verifies attestations (`verifyHostAttestationV2`, rejecting a wrong log, an expired attestation or a mismatched wrap key) or on-log org-group rules in `$admission.admission.groupPolicy.rules` (Team plan), and atomically updates `$admission` and `$keys` via `session.admitMember(...)`.
 - Ordinary work requires no host request. Peers order operations solely by `(signed authorTimestampMs, author public key, stable opId)`. Direct WebRTC connections bypass the host. The relay carries encrypted peer frames. Host sync supports delivery to peers that were offline when the operations were signed.
 
-The optional host notary checks each inclusion, requires readers, and signs over the eligible inclusion set and a replay of
-the included public control operations. For envelopes with an explicit author,
-a reader may supply an inclusion reference to bytes the mailbox actually holds.
-The host’s checkpoint commits to the public control projection. Peers holding
-the keys can materialize the included encrypted history. A later host checkpoint
-preserves the existing closed prefix.
+An admitted reader can request the optional host notary when the active history
+policy names its signing key. On a public page, the host derives the full state
+from the exact signed control and application operations it holds. On a private
+page, it derives only public control history; opaque mailbox envelopes never
+provide evidence of private state or private finality. The checkpoint commits to
+the canonical history, the CAS replay derivation, and its state output through the
+same computation attestation format used by builds. The host retains the required
+public CAS graph and reuses the previous checkpoint's signed history, so mailbox
+eviction cannot silently remove a finalized operation from the next frontier.
 
 ## Opaque peer relay
 

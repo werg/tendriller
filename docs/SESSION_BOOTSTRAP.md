@@ -139,7 +139,7 @@ Use `@tendriller/core/authority` (`createAuthorityClient`) for transport and `@c
 | `initialize` | Agent whose registered key is the genesis root, or the owner's browser account | `{genesis, casNodes?, publicOps?}` | Stores the genesis once (`application_initialized` 409 otherwise; an identical retry returns metadata) |
 | `admissions` | Any page principal | none | `{pending: record[]}` (pending `signHostAttestationV2` records not yet in `$admission.members`) |
 | `join_request` / `join_requests` | Signed-in browser / page principal | Signed `request` / none | Submit or list pending join requests |
-| `notary` | Admitted reader | Optional `extraInclusions` | Request a host-signed checkpoint under the configured history policy |
+| `notary` | Admitted reader | None | Request a host-signed replay derivation checkpoint over exact public history; on private pages it covers only control history and does not finalize private payloads |
 
 ### First visit: enroll at boot, admission pushed
 

@@ -6,7 +6,7 @@ export const BOOLEAN = new Set([
   "pretty", "help", "yes", "headed", "headless", "desktop", "show-url", "events",
   "check-network", "all", "check", "clear", "reassign", "swap", "writer", "admin",
   "open", "public", "latest", "pack", "skip-dry-run", "wasi", "no-schema", "no-dedup",
-  "plan", "force", "keep-local", "no-publish", "keep", "dry-run", "eager",
+  "plan", "force", "keep-local", "no-publish", "keep", "dry-run", "eager", "follow-parent", "keep-parent-writers", "announce",
 ]);
 /** Flags that may repeat; their values collect into an array (`--param a=1 --param b=2`). */
 export const REPEATABLE = new Set(["param"]);

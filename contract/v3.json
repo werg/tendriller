@@ -187,6 +187,120 @@
       "required": [],
       "additionalProperties": false
     },
+    "pageForkRequest": {
+      "type": "object",
+      "properties": {
+        "requestId": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9-]{8,96}$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "mode": {
+          "enum": [
+            "closed",
+            "open"
+          ]
+        },
+        "announce": {
+          "type": "boolean"
+        },
+        "keepParentWriters": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "requestId",
+        "name",
+        "mode",
+        "announce",
+        "keepParentWriters"
+      ],
+      "additionalProperties": false
+    },
+    "pageForkHandoff": {
+      "type": "object",
+      "properties": {
+        "requestId": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9-]{8,96}$"
+        },
+        "sourceOrigin": {
+          "type": "string"
+        },
+        "parentLogId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "mode": {
+          "enum": [
+            "closed",
+            "open"
+          ]
+        },
+        "label": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "keepParentWriters": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "requestId",
+        "sourceOrigin",
+        "parentLogId",
+        "mode",
+        "label",
+        "keepParentWriters"
+      ],
+      "additionalProperties": false
+    },
+    "pageForkAllocation": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z2-7]{12}$"
+        },
+        "name": {
+          "type": "string"
+        },
+        "page_url": {
+          "type": "string"
+        },
+        "open_url": {
+          "type": "string"
+        },
+        "application": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            }
+          },
+          "required": [
+            "id"
+          ],
+          "additionalProperties": false
+        },
+        "forkHandoff": {
+          "$ref": "#/$defs/pageForkHandoff"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "page_url",
+        "application",
+        "forkHandoff"
+      ],
+      "additionalProperties": true
+    },
     "pageAgent": {
       "type": "object",
       "properties": {

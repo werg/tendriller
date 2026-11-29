@@ -183,10 +183,8 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
       if (typeof owned.notarizeFrontier !== 'function') {
         throw Error('Blind host notarization requires a workspace host connection (run via tendril CLI).');
       }
-      const extraInclusions = typeof options.include === 'string' && options.include.trim()
-        ? jsonInput(options.include, 'extraInclusions JSON array ([{ opId, authorTimestampMs, author }])')
-        : undefined;
-      const notarized = await owned.notarizeFrontier(extraInclusions ? { extraInclusions } : {}, { signal });
+      if (options.include !== undefined) throw Error('The host checkpoints exact public history (control history on private pages). Private operation inclusions require an authorized participant replay.');
+      const notarized = await owned.notarizeFrontier({ signal });
       const [{ decodeRecord }, { authorityRecordBytes }] = await Promise.all([import('@chronolog/peer-session'), import('@tendriller/core/authority')]);
       const checkpoint = decodeRecord(authorityRecordBytes(notarized.checkpoint));
       const submitted = await session.admission.submitEvidence([checkpoint]);
@@ -258,6 +256,25 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
       return session.simulate({ updates: jsonInput(target, 'updates JSON array') });
     }
     return session.simulate({ updates: [{ topic: target, input: jsonInput(args[1] ?? '{}') }] });
+  }
+  if (command === 'branches') {
+    const action = args[0] ?? 'status';
+    if (action === 'status') {
+      const { describePageBranches } = await import('@tendriller/core/branches');
+      return describePageBranches(session);
+    }
+    if (action === 'enable') {
+      const result = await session.enableBranches(identity(options));
+      const operation = result?.operation ?? result;
+      return typeof operation?.inspect === 'function' ? observe(operation, options, signal) : result;
+    }
+    if (!['include', 'close', 'select'].includes(action)) throw Error('Use branches status|enable|include|close|select');
+    const logId = required(args[1], 'the registered branch log hash');
+    if (!/^[0-9a-f]{64}$/u.test(logId)) throw Error('Supply a 64-hex branch log hash.');
+    const opIds = action === 'select' ? String(required(options.operations, '--operations with comma-separated original operation hashes')).split(',').map(id => id.trim()).filter(Boolean) : undefined;
+    if (opIds && (!opIds.length || opIds.length > 1024 || opIds.some(id => !/^[0-9a-f]{64}$/u.test(id)))) throw Error('Select 1–1024 original 64-hex operation hashes.');
+    const operation = await session.setBranchStatus({ action, logId, ...(opIds ? { opIds: [...new Set(opIds)].sort() } : {}) }, identity(options));
+    return observe(operation, options, signal);
   }
   if (command === 'blueprint') {
     const sub = required(args[0], 'blueprint subcommand: export');

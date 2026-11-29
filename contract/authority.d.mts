@@ -67,12 +67,6 @@ export interface HostJoinRequestEntry {
   readonly request: AuthorityRecord;
 }
 
-export interface HostNotaryInclusionInput {
-  readonly opId: string;
-  readonly authorTimestampMs: number | string;
-  readonly author: string;
-}
-
 export interface HostNotaryCheckpointResponse {
   readonly checkpoint: AuthorityRecord;
   readonly closedThroughMs: string;
@@ -93,7 +87,7 @@ export interface AuthorityClient {
   /** On-log `$admission` group rules as the host mirrors them, plus companion attestations and pending departures. */
   groups?(options?: AuthorityRequestOptions): Promise<{ readonly rules: readonly unknown[]; readonly group_attestations: readonly unknown[]; readonly departures: readonly unknown[] }>;
   ackDeparture?(publicKey: string, options?: AuthorityRequestOptions): Promise<{ readonly cleared: boolean }>;
-  notarizeFrontier?(input?: { readonly extraInclusions?: readonly HostNotaryInclusionInput[] }, options?: AuthorityRequestOptions): Promise<HostNotaryCheckpointResponse>;
+  notarizeFrontier?(options?: AuthorityRequestOptions): Promise<HostNotaryCheckpointResponse>;
 }
 
 export declare function authorityRecord(bytes: Uint8Array): AuthorityRecord;

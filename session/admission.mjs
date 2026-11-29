@@ -248,7 +248,7 @@ function buildAuthorityTopic(authority, identity, wrapKey, pqWrapKey) {
 export async function createPageGenesis({
   identity, wrapKey, pqWrapKey, hostKey, accounts = [], paranoid = false, ownerGrant = DEFAULT_OWNER_GRANT,
   subject = 'device', authority = undefined, admission = undefined, privateLog = undefined, signalPolicy = 'writers', snapshotTrust = undefined,
-  fuel = undefined, imports, privateImports, packages, bundle, enableMounts, builders, topics, admissionSchedule, seals, keysPolicy, frozenReducers, salt,
+  fuel = undefined, imports, privateImports, packages, bundle, enableMounts, enableBranches = true, builders, topics, admissionSchedule, seals, keysPolicy, frozenReducers, salt,
 }) {
   if (!HEX.test(identity?.publicKey ?? '') || !HEX.test(wrapKey ?? '')) {
     throw failure('GENESIS_INPUT_INVALID');
@@ -293,6 +293,7 @@ export async function createPageGenesis({
       publisher: true,
     },
     privateLog: resolvedPrivateLog,
+    enableBranches,
     fuel: fuelTier,
     ...(hostAttested
       ? { admission: { hostKey, mode, accounts: [...accounts], grant, agentGrant: { ...DEFAULT_AGENT_GRANT }, invites: [] } }
@@ -359,6 +360,7 @@ export async function openPageGenesis({
       // A store that never held history (the session decides) starts from this bundle.
       ...(cached.controlSnapshot instanceof Uint8Array ? { controlSnapshot: cached.controlSnapshot } : {}),
       epoch0Key: cached.epoch0Key,
+      ...(cached.groupEpochKeys ? { groupEpochKeys: cached.groupEpochKeys } : {}),
       created: false,
       fromCache: true,
     };
@@ -383,6 +385,7 @@ export async function openPageGenesis({
       ...(record.controlRevision ? { controlRevision: record.controlRevision } : {}),
       ...(record.controlSnapshot instanceof Uint8Array ? { controlSnapshot: record.controlSnapshot } : {}),
       ...(record.epoch0Key instanceof Uint8Array ? { epoch0Key: record.epoch0Key } : {}),
+      ...(record.groupEpochKeys ? { groupEpochKeys: record.groupEpochKeys } : {}),
     };
     const encoded = encodeRecord(clean);
     await store?.put(GENESIS(applicationId), encoded);
@@ -408,6 +411,7 @@ export async function openPageGenesis({
       ...(controlRevision ? { controlRevision } : {}),
       ...(controlSnapshot ? { controlSnapshot, controlSnapshotOps: Number(synced.snapshot.opCount) || 0 } : {}),
       epoch0Key: retained?.logId === logId ? retained.epoch0Key : undefined,
+      ...(retained?.logId === logId && retained.groupEpochKeys ? { groupEpochKeys: retained.groupEpochKeys } : {}),
       created: false,
     };
     await persistCached({ ...opened, initialized: true });
@@ -458,7 +462,9 @@ export async function openPageGenesis({
   try {
     metadata = await peers.initialize({
       genesis: authorityRecord(intent.genesisBytes),
-      casNodes: intent.casNodes.map(n => ({ hash: n.hash, bytes: bytesToHex(n.bytes) })),
+      // Genesis is public, but its accompanying CAS may contain private reducer
+      // sources or forked application data. Those travel only over encrypted sync.
+      casNodes: intent.casNodes.filter(n => n.partition !== 'private').map(n => ({ hash: n.hash, bytes: bytesToHex(n.bytes) })),
     });
   } catch (error) {
     if (!conflict(error)) throw error;

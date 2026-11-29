@@ -1,3 +1,4 @@
+import { mountPageBranches } from '../../shared/helpers/branches-view.mjs';
 import {mountReviewedMedia} from '../../shared/media/panel.mjs';
 import {createSignalRequests} from '../../shared/helpers/signal-request.mjs';
 import {mountDiagnosticsPanel,registerLifecycleFlush} from '../../shared/helpers/diagnostics-panel.mjs';
@@ -29,7 +30,7 @@ const viewKey = liveViewKey('notes');
 const read = (key, fallback) => { try { return local.readDraft(key) ?? fallback; } catch { persistence = false; return fallback; } };
 const save = (key, value) => { try { local.writeDraft(value, key); } catch { persistence = false; const help = $('#draft-help'); if (help) help.textContent = 'This browser could not persist the draft. Keep this page open or copy unsent text before leaving.'; } };
 let editor = read('editor', { id: crypto.randomUUID(), isNew: true }), drafts = read('drafts', {}), intents = read('intents', {});
-let attachment, session, live, devices, historyAdmission, stopAdmission, notes = [], stale = false, hasSnapshot = false, inspectToken = 0;
+let attachment, session, live, devices, pageBranches, historyAdmission, stopAdmission, notes = [], stale = false, hasSnapshot = false, inspectToken = 0;
 // `session.status.extensions.history`: only `current` may show the empty state (awaiting-admission, catching-up, unknown say why the list is empty).
 let history = null;
 // The latest session status: `syncState(status)` marks a first-visit snapshot "Syncing…" until the device is current.
@@ -191,6 +192,7 @@ async function connect() {
   telemetry=mountDevTelemetry({session,runtime:window.tendril});
   unregisterFlush=registerLifecycleFlush(()=>telemetry.sendSnapshot());
     devices = mountDevices({ root: $('#devices'), session, pageUrl: configuration.page_url, storage, configuration });
+    pageBranches = mountPageBranches({ root: $('#branches'), session, configuration });
     historyAdmission = mountHistoryAdmission({ root: $('#history-admission'), session });
     // Every current snapshot is persisted for the next launch's first paint.
     live = createLiveView(adoptedSnapshotReads(session), deriveNotes, { onError: viewError, persistKey: viewKey, storage: liveViewStorage(profileId) });
@@ -209,7 +211,7 @@ $('#reconnect').addEventListener('click', () => { if (session) location.reload()
 // Stale-while-revalidate first paint: this device's last snapshot (IndexedDB), before the Worker opens.
 void persistedSnapshot(viewKey, profileId).then(saved => { if (saved && !live?.snapshot) renderNotes(saved); });
 let shutDown = false;
-function shutdown() { if (shutDown) return; shutDown = true; stopOperationObservation(); telemetry?.close(); unregisterFlush?.(); media?.close(); window.appRequests?.close(); live?.close(); stopAdmission?.(); devices?.close(); historyAdmission?.destroy(); void attachment?.detach().catch(() => {}); }
+function shutdown() { if (shutDown) return; shutDown = true; stopOperationObservation(); telemetry?.close(); unregisterFlush?.(); media?.close(); window.appRequests?.close(); live?.close(); stopAdmission?.(); devices?.close(); pageBranches?.close(); historyAdmission?.destroy(); void attachment?.detach().catch(() => {}); }
 window.addEventListener('pagehide', event => { stopOperationObservation(); retainEditor(); if (event.persisted) void attachment?.suspend().catch(report); else shutdown(); });
 // A removal wipe (or "Sign out and remove") replaces this document: stop every view and listener first.
 window.tendril?.local?.onClose?.(shutdown);

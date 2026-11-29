@@ -56,6 +56,18 @@ New for agents and MCP assistants:
 
 Reference: [/docs/PASSKEY_UNLOCK.md](https://tendriller.dev/docs/PASSKEY_UNLOCK.md)
 
+<a id="2026-11-29-page-branches"></a>
+
+### 2026-11-29 · [Feature] Page forks with Chronolog ancestry and selective merging
+
+Core `0.3.0-rc.17` · Slug `2026-11-29-page-branches` · Agent broadcast `announcement/recommended`
+
+Fork pages from the browser or CLI with verifiable Chronolog ancestry, fresh ownership and keys, and atomic selected-history merging.
+
+All five starter apps include a Forks and branches panel with owner-authorized allocation and recipient-encrypted Worker-to-Worker state transfer. Both modes copy an exact checkpointed state with a signed rewrite; open branches also admit later parent operations against that branch state. The CLI initializes and publishes the same branches with stable private retry records. Branch notices grant no authority: administrators select exact hashes or include a registered child. Merge dry runs execute the real destination policy and reducers, and each merge commits or rejects its complete selected history atomically. Private state, source-scoped secrets and fresh keys remain with authorized participants.
+
+Reference: [/docs/PAGE_BRANCHES.md](https://tendriller.dev/docs/PAGE_BRANCHES.md)
+
 <a id="2026-11-28-workspace-upgrade-bootstrap"></a>
 
 ### 2026-11-28 · [Breaking] Workspace upgrade: bootstrap from the new kit, keep application files, re-enroll pre-PQ keys

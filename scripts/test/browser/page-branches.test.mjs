@@ -1,0 +1,218 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { mkdir, readFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { fileURLToPath } from 'node:url';
+import { build } from 'esbuild';
+import { chromium } from '@playwright/test';
+import { createApplicationSession, openApplicationDevice } from '@chronolog/peer-session';
+import { MemoryBytesStore } from '@chronolog/peer-session/kernel';
+import { createPageGenesis } from '../../../session/admission.mjs';
+import { browserBranchExtensions } from '../../../session/browser-branches.mjs';
+
+// Real Chromium popup/window/channel/Worker/IndexedDB and the shipped branch UI,
+// with actual Chronolog signatures, encryption and state in both participants.
+// The source owner RPC and owner HTTP allocation/initialization are fixtures;
+// their real host authorization is covered in page-branches.public.test.ts.
+const root = fileURLToPath(new URL('../../../', import.meta.url));
+const hostKey = 'b1'.repeat(32), targetId = 'c1'.repeat(32), sourceId = 'd1'.repeat(32), accounts = ['fixture-owner'];
+const secret = 'Private state copied into my own branch';
+const html = await readFile(root + 'docs/tutorial/templates/notes/index.html', 'utf8');
+const css = html.match(/<style>([\s\S]*?)<\/style>/u)[1];
+const wasm = await readFile(fileURLToPath(import.meta.resolve('@jitl/quickjs-ng-wasmfile-release-sync/wasm')));
+const plugin = { name: 'public-branch-sdk', setup(builder) {
+  builder.onResolve({ filter: /^@tendriller\/core\/(branches|browser-branches)$/ }, args => ({ path: root + 'session/' + args.path.split('/').at(-1) + '.mjs' }));
+} };
+const bundle = async (contents, sourcefile) => (await build({ stdin: { contents, sourcefile, resolveDir: root },
+  bundle: true, format: 'esm', platform: 'browser', target: 'es2022', write: false, plugins: [plugin] })).outputFiles[0].text;
+const sourceCode = await bundle(`
+  import { mountPageBranches } from './docs/tutorial/shared/helpers/branches-view.mjs';
+  const configuration = await (await fetch('/configuration.json')).json();
+  const session = {
+    branchInfo: () => window.sourceCall('branchInfo', []),
+    topic: topic => window.sourceCall('topic', [topic]),
+    can: permission => window.sourceCall('can', [permission]),
+    onStatus: () => () => {},
+    extensions: { call: (name, args) => window.sourceCall(name, args) },
+  };
+  window.panel = mountPageBranches({ root: document.querySelector('#branches'), session, configuration });
+`, 'page-fork-source.mjs');
+const targetCode = await bundle(`
+  import { openForkHandoffReceiver } from './session/browser-branches.mjs';
+  const configuration = await (await fetch('/configuration.json')).json();
+  const receiver = openForkHandoffReceiver(configuration);
+  configuration.forkReceiverPresent = Boolean(receiver);
+  const worker = new Worker('/worker.mjs', { type: 'module' });
+  window.worker = worker;
+  worker.onmessage = ({ data }) => {
+    if (data.type === 'ready') {
+      window.result = data;
+      document.querySelector('#value').textContent = data.value.private;
+      document.querySelector('#status').textContent = 'Fork ready';
+      receiver?.complete(data.info);
+    } else if (data.type === 'updated') {
+      document.querySelector('#value').textContent = data.value.private;
+    } else if (data.type === 'error') {
+      window.workerError = data.message;
+      document.querySelector('#status').textContent = data.message;
+    }
+  };
+  document.querySelector('#edit').onclick = () => worker.postMessage({ type: 'edit' });
+  worker.postMessage({ type: 'start', configuration });
+`, 'page-fork-target.mjs');
+const workerCode = await bundle(`
+  import { createApplicationSession } from '@chronolog/peer-session';
+  import { openBrowserDevice } from '@chronolog/peer-session/worker';
+  import { receiveBrowserPageFork } from './session/browser-branches.mjs';
+  import { initializePageFork } from './session/branches.mjs';
+  let session;
+  const request = async (method, path, input) => {
+    const response = await fetch(path, { method, ...(input ? { headers: { 'content-type': 'application/json' }, body: JSON.stringify(input) } : {}) });
+    if (!response.ok) throw Error('Fixture host request failed: ' + response.status);
+    return response.json();
+  };
+  self.onmessage = async ({ data }) => {
+    try {
+      if (data.type === 'edit') {
+        await (await session.command('notes:set', { key: 'private', value: 'Changed only in the fork' }, { operationId: 'child-edit' })).materialized();
+        self.postMessage({ type: 'updated', value: (await session.query('notes')).value });
+        return;
+      }
+      if (data.type !== 'start') return;
+      const configuration = data.configuration;
+      const device = await openBrowserDevice({ name: 'fork-browser-test-' + configuration.applicationId, create: true });
+      const metadata = await request('GET', '/_tendril/application');
+      const prepared = await receiveBrowserPageFork({ configuration, device, metadata });
+      const wasmModule = await WebAssembly.compile(await (await fetch('/quickjs.wasm')).arrayBuffer());
+      session = await createApplicationSession({ device, applicationId: configuration.applicationId,
+        genesis: prepared.genesisBytes, casNodes: prepared.casNodes, epochKeys: new Map([[0, prepared.epoch0Key]]), wasmModule });
+      await session.initializeBranchKeys(prepared.groupEpochKeys, { operationId: 'fork-key-' + prepared.originHash });
+      const facts = await session.exportFacts();
+      const peers = { application: () => request('GET', '/_tendril/application'),
+        initialize: input => request('POST', '/_tendril/initialize', input) };
+      await initializePageFork({ store: device.store, peers, applicationId: configuration.applicationId, prepared,
+        publicOps: facts.publicOps, casNodes: facts.casNodes, wasmModule });
+      self.postMessage({ type: 'ready', info: await session.branchInfo(), value: (await session.query('notes')).value,
+        creator: device.identity.publicKey, administrator: session.isAdministrator(device.identity.publicKey),
+        sourceReader: session.isReader(configuration.sourceAuthor), sourceWriter: session.isWriter(configuration.sourceAuthor),
+        sourceAdministrator: session.isAdministrator(configuration.sourceAuthor) });
+    } catch (error) { self.postMessage({ type: 'error', message: error.code ?? error.message }); }
+  };
+`, 'page-fork-worker.mjs');
+
+const browser = await chromium.launch({ headless: true, executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined });
+test.after(() => browser.close());
+
+async function body(request) {
+  const chunks = [];
+  for await (const chunk of request) chunks.push(chunk);
+  return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+}
+const sendJson = (response, value) => { response.setHeader('content-type', 'application/json'); response.end(JSON.stringify(value)); };
+const shell = (content, script) => `<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><style>${css}</style><main>${content}</main><script type="module" src="${script}"></script>`;
+async function listen(handler) {
+  const server = createServer((request, response) => void handler(request, response).catch(error => {
+    response.statusCode = 500; sendJson(response, { error: error.message });
+  }));
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  return { origin: `http://127.0.0.1:${server.address().port}`, close: async () => {
+    server.closeAllConnections(); await new Promise(resolve => server.close(resolve));
+  } };
+}
+
+for (const viewport of [{ width: 1100, height: 900 }, { width: 320, height: 760 }]) {
+  test(`fork panel transfers private state to a target-owned Worker, announces after initialization and reloads at ${viewport.width}px`, async t => {
+    const device = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
+    const genesis = await createPageGenesis({ identity: device.identity, wrapKey: device.wrapKey.publicKey, pqWrapKey: device.pqWrapKey.publicKey,
+      hostKey, accounts, topics: { notes: { module: 'chronolog/crdt', export: 'lwwMap' } } });
+    const source = await createApplicationSession({ device, genesis: genesis.genesisBytes, casNodes: genesis.casNodes,
+      epochKeys: new Map([[0, genesis.epoch0Key]]) });
+    t.after(() => source.close());
+    await source.rotateEpoch({ newEpochKey: genesis.epoch0Key });
+    await (await source.command('notes:set', { key: 'private', value: secret })).materialized();
+    const metadata = { hostAttestationKey: hostKey, admissionAccounts: accounts, selection: { id: targetId }, genesis: null };
+    const initializations = [], allocations = [], results = [];
+    const extensions = browserBranchExtensions({ session: source, opened: { peers: {
+      application: async () => ({ hostAttestationKey: hostKey, admissionAccounts: accounts }),
+    } } });
+    let targetConfiguration, sourceHost;
+    const targetHost = await listen(async (request, response) => {
+      if (request.url === '/configuration.json') return sendJson(response, targetConfiguration);
+      if (request.url === '/_tendril/application') return sendJson(response, metadata);
+      if (request.url === '/_tendril/initialize') {
+        const input = await body(request); initializations.push(input); metadata.genesis = input.genesis;
+        return sendJson(response, metadata);
+      }
+      if (request.url === '/quickjs.wasm') { response.setHeader('content-type', 'application/wasm'); return response.end(wasm); }
+      if (request.url === '/worker.mjs' || request.url === '/page.mjs') {
+        response.setHeader('content-type', 'text/javascript'); return response.end(request.url === '/worker.mjs' ? workerCode : targetCode);
+      }
+      response.setHeader('content-type', 'text/html');
+      response.end(shell('<section><h1>Copied page</h1><p id="status" role="status">Receiving your fork…</p><p id="value"></p><button id="edit">Edit this fork</button></section>', '/page.mjs'));
+    });
+    t.after(() => targetHost.close());
+    sourceHost = await listen(async (request, response) => {
+      if (request.url === '/configuration.json') return sendJson(response, { applicationId: sourceId, page_url: sourceHost.origin + '/' });
+      if (request.url === '/_tendril/branches') {
+        const input = await body(request); allocations.push(input);
+        targetConfiguration = { applicationId: targetId, page_url: targetHost.origin + '/', sourceAuthor: source.identity.publicKey,
+          forkHandoff: { requestId: input.requestId, sourceOrigin: sourceHost.origin, parentLogId: source.logId,
+            mode: input.mode, label: input.name, keepParentWriters: input.keepParentWriters } };
+        return sendJson(response, { id: 'abcdefghijkl', name: input.name, page_url: targetConfiguration.page_url,
+          application: { id: targetId }, forkHandoff: targetConfiguration.forkHandoff });
+      }
+      if (request.url === '/page.mjs') { response.setHeader('content-type', 'text/javascript'); return response.end(sourceCode); }
+      response.setHeader('content-type', 'text/html'); response.end(shell('<section id="branches"></section>', '/page.mjs'));
+    });
+    t.after(() => sourceHost.close());
+    const context = await browser.newContext({ viewport });
+    t.after(() => context.close());
+    const errors = [];
+    context.on('page', page => page.on('pageerror', error => errors.push(error.message)));
+    await context.exposeFunction('sourceCall', async (name, args) => {
+      if (name === 'branchInfo') return source.branchInfo();
+      if (name === 'topic') return source.topic(args[0]);
+      if (name === 'can') return source.can(args[0]);
+      if (name === 'page.branch.announce') assert.equal(initializations.length, 1, 'notice follows initialized child');
+      const result = await extensions.call(name, args); results.push(result); return result;
+    });
+    const page = await context.newPage(); page.setDefaultTimeout(30_000);
+    await page.goto(sourceHost.origin);
+    await page.getByText(/Original page ·/u).waitFor();
+    await page.getByLabel('New page name').fill('My independent copy');
+    await page.getByLabel('Notify this page’s community').check();
+    assert.equal(await page.getByLabel(/Allow current parent contributors/u).isDisabled(), true);
+    const following = viewport.width === 320;
+    if (following) {
+      await page.getByLabel('Parent changes').selectOption('open');
+      await page.getByLabel(/Allow current parent contributors/u).check();
+    }
+    const opened = page.waitForEvent('popup');
+    await page.getByRole('button', { name: 'Fork this page' }).click();
+    const target = await opened; target.setDefaultTimeout(30_000);
+    await target.getByText('Fork ready', { exact: true }).waitFor();
+    await page.getByRole('link', { name: 'Open your fork' }).waitFor();
+    assert.equal(await target.locator('#value').textContent(), secret);
+    const ready = await target.evaluate(() => window.result);
+    assert.equal(ready.administrator, true); assert.equal(ready.sourceReader, false); assert.equal(ready.sourceAdministrator, false);
+    assert.equal(ready.sourceWriter, following); assert.equal(ready.info.mode, following ? 'open' : 'closed');
+    assert.notEqual(ready.creator, source.identity.publicKey); assert.equal(ready.info.parentLogId, source.logId);
+    assert.equal(allocations.length, 1); assert.equal(initializations.length, 1);
+    assert(!JSON.stringify(initializations).includes(secret), 'host receives encrypted bootstrap, not private state');
+    assert(!JSON.stringify(results).includes(secret), 'source document sees only public identifiers and recipient ciphertext');
+    assert.equal(Object.values(source.topic('$branches').branches)[0].logId, ready.info.logId);
+    await target.getByRole('button', { name: 'Edit this fork' }).click();
+    await target.getByText('Changed only in the fork', { exact: true }).waitFor();
+    assert.equal((await source.query('notes')).value.private, secret);
+    await target.reload();
+    await target.getByText('Fork ready', { exact: true }).waitFor();
+    assert.equal(await target.locator('#value').textContent(), 'Changed only in the fork');
+    assert.equal((await target.evaluate(() => window.result)).info.logId, ready.info.logId);
+    assert.equal(initializations.length, 1, 'reload adopts the exact initialized child');
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth), false);
+    assert.deepEqual(errors, []);
+    const output = root + '.results/browser-page-forks'; await mkdir(output, { recursive: true });
+    await page.screenshot({ path: `${output}/source-${viewport.width}.png`, fullPage: true });
+    await target.screenshot({ path: `${output}/child-${viewport.width}.png`, fullPage: true });
+  });
+}

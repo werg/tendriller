@@ -14,6 +14,7 @@ import { AGENT_SCOPES, accountActive, allows, authenticateLocalPage, currentPrin
 import { isAdministrator, principalKeys } from "./control-state";
 import { readControlState } from "./control-replay";
 import { handleManagement } from "./management";
+import { handlePageBranches } from './page-branches';
 import { currentIconRaster, iconRasterResponse, iconRasterTag, remoteIconSize, storeIconRaster } from "./icon-raster";
 import { buildManifestIcons, resolvedSvgResponse } from "./page-icon";
 import { addActivity } from "./activity";
@@ -150,6 +151,7 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
   if (PEER_ROUTE.test(sub)) return handlePeers(t, req, url, sub, principal);
   if (CAS_MIRROR_ROUTE.test(sub)) return handleCasMirror(t, req, sub, principal);
   if (sub === "application") return handleApplication(t, req, principal);
+  if (sub === 'branches') return handlePageBranches(t, req, principal);
   if (sub === 'manage') {
     if (principal.openPublic) throw new HttpError(403, 'forbidden');
     return handleManagement(t, req, base, principal);

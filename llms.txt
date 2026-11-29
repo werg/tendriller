@@ -15,6 +15,7 @@
 - [Restart consumers](https://tendriller.dev/docs/AGENT_RESTART.md): what survives a republish, and what to re-arm after an agent program restart.
 - [Reviewed media and inference](https://tendriller.dev/docs/AI_INPUT.md): camera/file or voice capture, credential-owning native inference, editable review, and explicit command commit.
 - [State models: JSON reducers & SQLite-CAS + RLS](https://tendriller.dev/docs/STATE_MODELS.md): writing QuickJS-NG ES Module reducers, built-in `chronolog:sqlite`, Postgres-style `chronolog/rls`, and user-owned dynamic tables (zero native builds).
+- [Page forks and selective merges](https://tendriller.dev/docs/PAGE_BRANCHES.md): stateful Chronolog branches, lineage, destination admission, exact retry and browser branch panels.
 - [Preview early](https://tendriller.dev/docs/tools/PREVIEW.md): static authored-file preview vs. explicitly composed real-session preview.
 - [Session bootstrap](https://tendriller.dev/docs/SESSION_BOOTSTRAP.md): persistent device identity, browser-first root initialization, recipient-bound key provisioning for additional devices, and safe resume.
 - [Multi-participant composition](https://tendriller.dev/docs/MULTIPARTICIPANT.md): shared profile owners, addressed work, exclusive claims, independent drafts, and recovery.

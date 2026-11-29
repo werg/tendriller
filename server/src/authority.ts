@@ -8,12 +8,14 @@
  * `$keys`, `$seals` and `$publications` bit-for-bit like every replica, without
  * ever seeing encrypted application data or epoch keys.
  */
+import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import {
   bytesToHex, computeAdmissionScopeId, computeIncludedSetDigest, decodeRecord, encodeRecord, evidenceDigest,
   recordDigest, signAdmissionCheckpoint, validateApplicationDescription, applicationDescriptionDigest, verifyRecord,
-  type AdmissionCheckpointPayload, type AdmissionEvidence, type AdmissionInclusion, type Signed,
+  type AdmissionCheckpointPayload, type AdmissionEvidence, type Signed,
 } from '@chronolog/authority';
 import {
+  ContentAddressedStore, MemoryBytesStore, createReplayCheckpoint, decodeSignedOperation, parseCasRef,
   decodeLogGenesis, genesisLogId, readSnapshotBundleHeader, snapshotEvidence, type ControlAdmissionSummary, type SnapshotBundleHeader,
 } from '@chronolog/peer-session/kernel';
 import {
@@ -25,11 +27,11 @@ import {
   prunePendingAdmissions, type InviteRedemption,
 } from './admissions';
 import { selectedApplication } from './application';
-import { blob, isHex32, parseCasNodesInput, verifyCasNodes, type CasNodeInput } from './bytes';
+import { asBytes, blob, isHex32, parseCasNodesInput, verifyCasNodes, type CasNodeInput } from './bytes';
 import {
   GENESIS_KEY, admissionPolicy, admissionSchedule, canWrite, closedThroughMs, currentEpoch, isAdministrator,
   isBlocked, isReader, listCheckpointRows, listControlCasRows, listControlOpRows, principalHasRole, principalKeys, reachedEpoch, readStoredGenesisBytes, recordMemberAccount,
-  publications, requirePrincipalRole, rosterKeys, servedRelease, verifyPublicControlOp,
+  publications, requirePrincipalRole, rosterKeys, servedRelease, storedKernelOp, verifyPublicControlOp,
   type ControlState, type VerifiedControlOp,
 } from './control-state';
 import { commitControlState, readControlState, replayBlindHostControl, replayStoredControl, withControlCandidate } from './control-replay';
@@ -42,7 +44,7 @@ import { isAllowedPageHost } from './hostnames';
 import { HttpError, json, readBody, readJson } from './http';
 import { sha256Hex } from './ids';
 import { etagMatches, immutableObject } from './immutable-cache';
-import { MailboxInputError } from './mailbox';
+import { listMailboxCasRows, listMailboxOpRows, MailboxInputError } from './mailbox';
 import { forbiddenDowngrades } from './paranoid';
 import { pageUrl, publicBase } from './urls';
 import type { Tendril } from './tendril';
@@ -193,7 +195,13 @@ export function reconcileHostEffects(t: Tendril, state: ControlState): void {
   const mergedKnown = [...new Set([...previousReaders, ...named])].sort();
   if (mergedKnown.length !== previousReaders.size || mergedKnown.some(k => !previousReaders.has(k))) t.db.set('known_readers', mergedKnown);
 
-  for (const pk of roster.blockedAuthors) t.db.run('DELETE FROM mailbox_ops WHERE author = ?', pk);
+  // A source operation's author role is judged in canonical replay, including
+  // the parent's pre-origin history. A child block must not erase that history.
+  for (const pk of roster.blockedAuthors) {
+    for (const row of t.db.all<{ op_id: string; raw: ArrayBuffer | Uint8Array }>('SELECT op_id, raw FROM mailbox_ops WHERE author = ?', pk)) {
+      if (bytesToHex(storedKernelOp({ op_id: row.op_id, raw: asBytes(row.raw) }).core.logId) === state.logId) t.db.run('DELETE FROM mailbox_ops WHERE op_id = ?', row.op_id);
+    }
+  }
   if (revokedKeys.size > 0) {
     for (const ws of t.ctx.getWebSockets()) {
       const att = ws.deserializeAttachment() as { peerId?: string; remotePeerId?: string } | null;
@@ -380,7 +388,7 @@ export async function syncControlState(
 
   const oversize: CasRefusal[] = (input.casNodes ?? []).filter(node => node.bytes.byteLength > CONTROL_CAS_LIMITS.nodeBytes)
     .map(node => ({ hash: node.hash, reason: 'size' as const }));
-  const incomingCas = verifyCasNodes((input.casNodes ?? []).filter(node => node.bytes.byteLength <= CONTROL_CAS_LIMITS.nodeBytes), CONTROL_CAS_LIMITS.nodeBytes);
+  const incomingCas = verifyCasNodes((input.casNodes ?? []).filter(node => node.bytes.byteLength <= CONTROL_CAS_LIMITS.nodeBytes), CONTROL_CAS_LIMITS.nodeBytes, CONTROL_CAS_LIMITS.nodes);
   const incomingOpsRaw = input.publicOps ?? [];
   if (incomingOpsRaw.length > 256) throw new HttpError(400, 'too_many_operations');
   const incomingCheckpointsRaw = input.checkpoints ?? [];
@@ -397,7 +405,7 @@ export async function syncControlState(
   const newOps: VerifiedControlOp[] = [];
   for (const raw of incomingOpsRaw) {
     if (raw.byteLength > 256 * 1024) throw new HttpError(413, 'operation_too_large');
-    const verified = await verifyPublicControlOp(raw, logId);
+    const verified = await verifyPublicControlOp(raw, undefined, true);
     if (!storedOpIds.has(verified.opId) && !newOps.some(n => n.opId === verified.opId)) newOps.push(verified);
   }
   const storedClosed = new Map(listCheckpointRows(t).map(row => [row.scope_id, row.closed_through]));
@@ -507,7 +515,7 @@ export async function syncControlState(
   });
 }
 
-const ENROLLMENT_FIELDS = ['action', 'proof', 'invite', 'genesis', 'casNodes', 'publicOps', 'request', 'extraInclusions'];
+const ENROLLMENT_FIELDS = ['action', 'proof', 'invite', 'genesis', 'casNodes', 'publicOps', 'request'];
 const JOIN_REQUEST_DOMAIN = 'tendriller-join-request-v1';
 const JOIN_REQUESTS_KEY = 'join_requests';
 const JOIN_REQUEST_TTL_MS = 24 * 60 * 60 * 1000;
@@ -623,11 +631,11 @@ export async function handleEnrollment(t: Tendril, req: Request, principal: Prin
       }
 
       if (input.action === 'notary') {
-        fields('extraInclusions');
+        fields();
         const state = await readControlState(t);
         if (!state) throw new HttpError(409, 'application_uninitialized');
         requirePrincipalRole(t, state, principal, 'read');
-        return json(await notarizeBlindFrontier(t, principal, { extraInclusions: input.extraInclusions }));
+        return json(await notarizeBlindFrontier(t, principal));
       }
 
       if (input.action === 'join_request') {
@@ -764,26 +772,20 @@ async function initializeGenesis(
   return applicationMetadata(t);
 }
 
-export interface NotaryInclusionInput { readonly opId: string; readonly authorTimestampMs: number | string; readonly author: string }
-
 /**
- * Opt-in blind host notary: when the `$admission` schedule names this host's
- * attestation key as a `signed-frontier` signer, sign a strictly monotonic
- * closed-time frontier over opaque (opId, authorTimestampMs, author) metadata.
- * Member-declared `extraInclusions` must name an encrypted envelope the host
- * stores, with its stored author. Callers must hold `withAuthorityMutation`
- * and have checked reader membership.
+ * Checkpoint exact readable history: control facts for a private page, all signed
+ * public facts for a public page. Opaque mailbox receipts never claim private
+ * replay or private finality. Prior checkpoint inputs survive mailbox eviction.
+ * Callers hold withAuthorityMutation and have checked current reader access.
  */
 export async function notarizeBlindFrontier(
   t: Tendril,
   principal: Principal,
-  options: { readonly extraInclusions?: unknown } = {},
 ): Promise<{ readonly checkpoint: AuthorityRecord; readonly closedThroughMs: string; readonly includedCount: number }> {
   const state = await readControlState(t);
   if (!state) throw new HttpError(409, 'application_uninitialized');
   const hostIdentity = await loadHostAttestationIdentity(t.env);
   if (!hostIdentity) throw new HttpError(503, 'notary_unconfigured');
-
   const now = t.now();
   const activeEntry = admissionSchedule(state).filter(entry => entry.effectiveAfterMs <= now).at(-1);
   const policy = activeEntry?.policy as Record<string, unknown> | null | undefined;
@@ -792,73 +794,68 @@ export async function notarizeBlindFrontier(
   }
   const scopeId = computeAdmissionScopeId(state.logId, activeEntry.effectiveAfterMs, activeEntry.policy);
   const decision = state.control.admission;
-  const priorClosed = decision.closedThroughMs ?? -1n;
-  const closedThrough = BigInt(now);
+  const priorClosed = decision.closedThroughMs ?? -1n, closedThrough = BigInt(now);
   if (closedThrough <= priorClosed) throw new HttpError(409, 'notary_frontier_not_advanced');
-  const canInclude = (opId: string, ts: bigint) => ts <= closedThrough && (ts > priorClosed || decision.includedOpIds.has(opId));
-
-  const inclusionsByOpId = new Map<string, AdmissionInclusion>();
-  // Keep every previously included op so checkpoints stay cumulative and non-equivocating.
-  for (const cp of decision.verifiedEvidence) {
-    const p = cp.payload as Partial<AdmissionCheckpointPayload> | null;
-    if (!p || !Array.isArray(p.inclusions)) continue;
-    for (const inc of p.inclusions) {
-      const ts = typeof inc.authorTimestampMs === 'bigint' ? inc.authorTimestampMs : BigInt(inc.authorTimestampMs);
-      if (canInclude(inc.opId, ts)) inclusionsByOpId.set(inc.opId, { opId: inc.opId, authorTimestampMs: ts, author: inc.author });
-    }
+  const publicPage = !state.genesis.privateLog;
+  const rows = [...listControlOpRows(t), ...(publicPage ? listMailboxOpRows(t) : [])]
+    .filter(row => {
+      const timestamp = storedKernelOp(row).core.authorTimestampMs;
+      return timestamp <= closedThrough && (timestamp > priorClosed || decision.includedOpIds.has(row.op_id));
+    });
+  const signed = new Map(rows.map(row => [row.op_id, decodeSignedOperation(row.raw)]));
+  const cas = new ContentAddressedStore({ store: new MemoryBytesStore() });
+  const existingCas = listControlCasRows(t);
+  const readableCas = [...existingCas, ...(publicPage ? listMailboxCasRows(t) : [])];
+  await cas.putManyVerified(readableCas.map(node => ({ ...node, partition: 'public' as const })));
+  const previous = decision.latestCheckpoint?.payload as AdmissionCheckpointPayload | undefined;
+  const derived = await createReplayCheckpoint({ genesis: state.genesisBytes, cas,
+    inputs: rows.map(storedKernelOp), signedOperation: async opId => signed.get(opId) ?? null,
+    ...(previous?.derivation === undefined ? {} : { base: previous.derivation }),
+    evidence: decision.verifiedEvidence, scope: publicPage ? 'state' : 'control', throughMs: closedThrough,
+    sandboxOptions: { wasmModule: quickJsWasm } });
+  const covered = new Set(derived.inclusions.map(entry => entry.opId));
+  if ([...decision.includedOpIds].some(opId => !covered.has(opId))) {
+    throw new HttpError(409, 'notary_history_incomplete', 'Previously finalized signed history must remain available before the frontier advances');
   }
-  for (const row of listControlOpRows(t)) {
-    const ts = BigInt(row.author_ts);
-    if (canInclude(row.op_id, ts)) inclusionsByOpId.set(row.op_id, { opId: row.op_id, authorTimestampMs: ts, author: row.author });
-  }
-  for (const row of t.db.all<{ op_id: string; author: string; author_ts: number }>('SELECT op_id, author, author_ts FROM mailbox_ops WHERE author_ts <= ?', Number(closedThrough))) {
-    const ts = BigInt(row.author_ts);
-    if (canInclude(row.op_id, ts)) inclusionsByOpId.set(row.op_id, { opId: row.op_id, authorTimestampMs: ts, author: row.author });
-  }
-  // Encrypted envelopes carry no plaintext timestamp; members declare it, and the
-  // host only accepts tuples naming an envelope it stores with that author.
-  if (options.extraInclusions !== undefined) {
-    if (!Array.isArray(options.extraInclusions) || options.extraInclusions.length > 256) throw new HttpError(400, 'notary_inclusions_invalid');
-    for (const item of options.extraInclusions as NotaryInclusionInput[]) {
-      if (!item || typeof item !== 'object' || !isHex32(item.opId) || !isHex32(item.author)) throw new HttpError(400, 'notary_inclusions_invalid');
-      let ts: bigint;
-      try { ts = BigInt(item.authorTimestampMs); } catch { throw new HttpError(400, 'notary_inclusions_invalid'); }
-      if (ts < 0n || !canInclude(item.opId, ts) || inclusionsByOpId.has(item.opId)) continue;
-      const stored = t.db.one<{ author: string }>('SELECT author FROM mailbox_envelopes WHERE op_id = ? AND author = ?', item.opId, item.author);
-      if (!stored) throw new HttpError(409, 'notary_inclusion_unknown', 'An inclusion does not name a stored envelope');
-      inclusionsByOpId.set(item.opId, { opId: item.opId, authorTimestampMs: ts, author: item.author });
-    }
-  }
-
-  const inclusions = [...inclusionsByOpId.values()].sort((a, b) =>
-    a.authorTimestampMs !== b.authorTimestampMs ? (a.authorTimestampMs < b.authorTimestampMs ? -1 : 1) : (a.opId < b.opId ? -1 : 1));
-  const frontier = await replayStoredControl(t, state.genesisBytes, { includedOpIds: new Set(inclusionsByOpId.keys()) });
   const payload: AdmissionCheckpointPayload = {
-    logId: state.logId,
-    scopeId,
-    closedThroughMs: closedThrough,
-    includedSetDigest: computeIncludedSetDigest(inclusions.map(i => i.opId)),
-    historyDigest: frontier.control.historyDigest,
-    stateRoot: frontier.control.stateRoot,
-    seenOpsRoot: frontier.control.seenOpsRoot,
-    inclusions,
+    logId: state.logId, scopeId, closedThroughMs: closedThrough,
+    includedSetDigest: computeIncludedSetDigest(derived.inclusions.map(entry => entry.opId)),
+    historyDigest: derived.snapshot.historyDigest, stateRoot: derived.snapshot.stateRoot,
+    seenOpsRoot: derived.snapshot.seenOpsRoot, derivation: derived.derivation,
+    inclusions: derived.inclusions,
   };
   const checkpoint: AdmissionEvidence = { kind: 'checkpoint', payload, data: { signatures: [await signAdmissionCheckpoint(payload, hostIdentity)] } };
-  const rawCp = encodeRecord(checkpoint);
-  const candidate = { publicOps: [], publicCas: [], checkpoints: [{ scopeId, closedThroughMs: Number(closedThrough), raw: rawCp, evidence: checkpoint }] };
+  const rawCp = encodeRecord(checkpoint), publicCas: CasNodeInput[] = [];
+  if (rawCp.byteLength > 256 * 1024) throw new HttpError(413, 'notary_checkpoint_too_large');
+  for (const hash of await cas.reachable([parseCasRef(derived.derivation.drvRef), parseCasRef(derived.derivation.outputRef)])) {
+    const bytes = await cas.getRaw(hash, 'public');
+    if (!bytes) throw new HttpError(409, 'notary_dependency_missing');
+    if (bytes.byteLength > CONTROL_CAS_LIMITS.nodeBytes) throw new HttpError(413, 'notary_checkpoint_too_large');
+    publicCas.push({ hash, bytes });
+  }
+  const candidate = { publicOps: [], publicCas, checkpoints: [{ scopeId, closedThroughMs: Number(closedThrough), raw: rawCp, evidence: checkpoint }] };
   await withControlCandidate(t, state.genesisBytes, candidate, () => false, async ({ state: verified, commit }) => {
     if (verified.control.admission.equivocations.length > 0) throw new HttpError(500, 'notary_equivocation_guard');
     if (verified.control.admission.closedThroughMs !== closedThrough) throw new HttpError(409, 'notary_checkpoint_unverified');
+    const referenced = verified.control.referencedCasHashes;
+    if (publicCas.some(node => !referenced.has(node.hash))) throw new HttpError(409, 'notary_dependency_unreferenced');
+    const retained = new Map([...existingCas, ...publicCas].filter(node => referenced.has(node.hash)).map(node => [node.hash, node.bytes]));
+    if (retained.size > CONTROL_CAS_LIMITS.nodes || [...retained.values()].reduce((total, bytes) => total + bytes.byteLength, 0) > CONTROL_CAS_LIMITS.totalBytes) {
+      throw new HttpError(413, 'notary_checkpoint_too_large');
+    }
+    const stale = existingCas.filter(node => !referenced.has(node.hash)).map(node => node.hash);
     await freshAuthorityAccess(t, principal);
     t.transaction(() => {
       authorityAccount(t, principal);
+      for (const hash of stale) t.db.run('DELETE FROM control_cas WHERE hash = ?', hash);
+      for (const node of publicCas) t.db.run('INSERT OR IGNORE INTO control_cas(hash, bytes) VALUES(?, ?)', node.hash, blob(node.bytes));
       t.db.run('INSERT OR REPLACE INTO checkpoints(scope_id, closed_through, raw) VALUES(?, ?, ?)', scopeId, Number(closedThrough), blob(rawCp));
       reconcileHostEffects(t, verified);
       notifyDiscoveryWatchers(t, 'c');
-      commit();
+      commit({ droppedCas: stale });
     });
   });
-  return { checkpoint: authorityRecord(rawCp), closedThroughMs: closedThrough.toString(), includedCount: inclusions.length };
+  return { checkpoint: authorityRecord(rawCp), closedThroughMs: closedThrough.toString(), includedCount: derived.inclusions.length };
 }
 
 interface StoredSnapshotMeta {
@@ -898,8 +895,8 @@ async function compactableEnvelopes(t: Tendril, state: ControlState, header: Sna
 }
 
 /**
- * Blind R2-cached snapshot bundle (`GET` / `POST _tendril/peers/snapshot`), Chronolog bundle v4:
- * CBOR `[4, logId, sealing, epoch|null, sealer, signature, header, body]`. The host reads only the
+ * Blind R2-cached snapshot bundle (`GET` / `POST _tendril/peers/snapshot`), Chronolog bundle v5:
+ * CBOR `[5, logId, sealing, epoch|null, sealer, signature, header, body]`. The host reads only the
  * sealed header (`readSnapshotBundleHeader`), never the body. Readers may fetch it; only a writer
  * may replace it, the sealer must be an admitted writer, and a private bundle must be sealed under
  * the log's current epoch. Op counts come from the header (`ops.count`); a bundle never replaces one

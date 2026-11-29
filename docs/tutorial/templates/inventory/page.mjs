@@ -1,3 +1,4 @@
+import { mountPageBranches } from '../../shared/helpers/branches-view.mjs';
 import {mountDiagnosticsPanel,registerLifecycleFlush} from '../../shared/helpers/diagnostics-panel.mjs';
 import {mountDevTelemetry} from '../../shared/helpers/dev-telemetry.mjs';
 import { createOperationView } from '../../shared/helpers/operation-view.mjs';
@@ -32,7 +33,7 @@ const save = (key, value) => { try { local.writeDraft(value, key); } catch { con
 const draftIds = ['from', 'to', 'units', 'expected-source', 'expected-destination', 'bin-id', 'bin-units', 'bin-expected', 'bin-label', 'sql-grantee', 'author-time'];
 const draft = read('draft', {}); for (const id of draftIds) if ($('#' + id)) { $('#' + id).value = draft[id] ?? ''; $('#' + id).addEventListener('input', () => { draft[id] = $('#' + id).value; save('draft', draft); }); }
 const intents = read('intents', {}); $('#op-id').value = read('selected-operation', '');
-let session, attachment, live, devices, historyAdmission, stopAdmission, snapshot, stale = false, inspectionToken = 0;
+let session, attachment, live, devices, pageBranches, historyAdmission, stopAdmission, snapshot, stale = false, inspectionToken = 0;
 let operationView, observedOperationId;
 // The latest session status: a first-visit snapshot renders at once, marked "Syncing…" until the device is current.
 let syncStatus = null;
@@ -236,6 +237,7 @@ try {
   telemetry=mountDevTelemetry({session,runtime:window.tendril});
   unregisterFlush=registerLifecycleFlush(()=>telemetry.sendSnapshot());
   devices = mountDevices({ root: $('#devices'), session, pageUrl: configuration.page_url, storage, configuration });
+  pageBranches = mountPageBranches({ root: $('#branches'), session, configuration });
   historyAdmission = mountHistoryAdmission({ root: $('#history-admission'), session });
   const viewError = error => { stale = true; $('#view-error').hidden = false; $('#view-error').textContent = `View not current: ${error.message}. The last snapshot and your local drafts are retained. On a fresh app, create the initial tables with the ordinary transaction button; storing that intent does not wait for this read.`; $('#summary').textContent = snapshot ? `${snapshot.value.stock.length} bins in last snapshot — not current` : 'No current domain snapshot; schema may not exist yet.'; renderDetail(); };
   live = createLiveView(adoptedSnapshotReads(session), deriveInventory, {
@@ -250,7 +252,7 @@ try {
   if ($('#op-id').value) void inspect().catch(report);
 } catch (error) { $('#session-status').textContent = `Local opening failed: ${error.message}. Preserve this browser's private identity/store and reload after fixing its named prerequisite.`; }
 let shutDown = false;
-function shutdown() { if (shutDown) return; shutDown = true; stopOperationObservation(); telemetry?.close(); unregisterFlush?.(); live?.close(); stopAdmission?.(); devices?.close(); historyAdmission?.destroy(); void attachment?.detach().catch(() => {}); }
+function shutdown() { if (shutDown) return; shutDown = true; stopOperationObservation(); telemetry?.close(); unregisterFlush?.(); live?.close(); stopAdmission?.(); devices?.close(); pageBranches?.close(); historyAdmission?.destroy(); void attachment?.detach().catch(() => {}); }
 window.addEventListener('pagehide', event => { stopOperationObservation(); if (event.persisted) void attachment?.suspend().catch(report); else shutdown(); });
 // A removal wipe (or "Sign out and remove") replaces this document: stop every view and listener first.
 window.tendril?.local?.onClose?.(shutdown);

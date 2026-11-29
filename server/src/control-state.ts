@@ -149,14 +149,20 @@ export interface VerifiedControlOp {
   readonly kernelInput: KernelOperationInput;
 }
 
-/** Verify and parse one public-control SignedOperation for `expectedLogId`. */
-export async function verifyPublicControlOp(raw: Uint8Array, expectedLogId: string): Promise<VerifiedControlOp> {
+/**
+ * Verify one public-control SignedOperation. Initialization and publication may
+ * require an exact destination; replication leaves target admission to replay.
+ */
+export async function verifyPublicControlOp(raw: Uint8Array, expectedLogId?: string, allowHistoryInclusion = false): Promise<VerifiedControlOp> {
   let signed: SignedOperation;
   try { signed = decodeSignedOperation(raw); } catch { throw new HttpError(400, 'operation_invalid'); }
   const { core, opId } = await verifySignedOperation(signed);
-  if (bytesToHex(core.logId) !== expectedLogId) throw new HttpError(400, 'operation_log_mismatch', 'Operation logId does not match this page');
+  if (expectedLogId !== undefined && bytesToHex(core.logId) !== expectedLogId) throw new HttpError(400, 'operation_log_mismatch', 'Operation logId does not match this page');
   if (core.visibility !== 'public') throw new HttpError(400, 'public_control_required', 'Blind host only accepts public control operations');
-  if (!core.updates.length || core.updates.some(u => !isControlTopic(u.topic))) {
+  // History inclusions have no direct updates. The sync boundary classifies
+  // their verified selected leaves before they enter control replay; the
+  // kernel then checks the complete atomic inclusion under destination policy.
+  if ((!core.updates.length && (!allowHistoryInclusion || core.historyInclusion === undefined)) || core.updates.some(u => !isControlTopic(u.topic))) {
     throw new HttpError(400, 'control_topic_required', 'Blind host only accepts operations targeting $* control topics');
   }
   return { opId: bytesToHex(opId), author: bytesToHex(core.author), authorTimestampMs: core.authorTimestampMs, raw, signed, kernelInput: { opId, core } };

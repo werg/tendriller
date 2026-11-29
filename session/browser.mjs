@@ -8,6 +8,7 @@ import {
 } from '@chronolog/peer-session/browser';
 import { startTabRtcHost } from './browser-rtc.mjs';
 import { mark, measure, now, replayTimeline, timeline } from './timeline.mjs';
+import { openForkHandoffReceiver } from './browser-branches.mjs';
 
 export const TAB_OWNER_PROTOCOL = 'tendriller/tab-owner';
 export { persistentStorageState, requestPersistentStorage, wipeBrowserProfile };
@@ -39,15 +40,24 @@ const NAMESPACE = 'tendriller';
  * Permanent causes (sign-in, removal, missing page, local storage) reject at once.
  */
 export async function openBrowserOwner(options) {
-  for (let attempt = 1; ; attempt++) {
-    try { return await openOwnerOnce(options); }
-    catch (error) {
-      if (options.retry === false || options.signal?.aborted || !transientOpenError(error)) throw error;
-      const delayMs = openRetryDelay(attempt, error);
-      try { options.onRetry?.({ attempt, delayMs, error }); } catch {}
-      await waitForRetry(delayMs, options.signal);
+  const handoff = openForkHandoffReceiver(options.configuration);
+  const configured = options.configuration?.forkHandoff ? { ...options,
+    configuration: { ...options.configuration, forkReceiverPresent: Boolean(handoff) },
+    ...(handoff ? { timeoutMs: 120_000 } : {}) } : options;
+  try {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        const opened = await openOwnerOnce(configured);
+        if (handoff) handoff.complete(await opened.session.branchInfo());
+        return opened;
+      } catch (error) {
+        if (options.retry === false || options.signal?.aborted || !transientOpenError(error)) throw error;
+        const delayMs = openRetryDelay(attempt, error);
+        try { options.onRetry?.({ attempt, delayMs, error }); } catch {}
+        await waitForRetry(delayMs, options.signal);
+      }
     }
-  }
+  } finally { handoff?.close(); }
 }
 
 const TRANSIENT_CODES = new Set(['host_unreachable', 'host_timeout', 'host_unavailable', 'rate_limited',
