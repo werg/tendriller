@@ -90,11 +90,23 @@ export function serveBrowserOwner(options) {
 /**
  * Publish a `trackHistory` tracker as the session's `history` status extension, kept current
  * until the returned stop function runs (which removes it).
+ *
+ * A change is published in a microtask, never from inside the tracker's notice: the tracker
+ * reacts to status notices (`connectedPeers`, keys), and Chronolog hands each notice to its
+ * listeners in turn, so a status set synchronously from one listener emitted a nested notice that
+ * later listeners (the owner's relay to the tab) received before the outer, older one. Their last
+ * word was then the old history with the new peer count ("Offline · showing what this device
+ * holds" beside "1 connected peers") until some unrelated status change, or a reload.
  */
 export function publishHistory(session, history) {
   if (!history) return () => {};
+  let stopped = false, queued = false;
   const publish = value => { try { session.setStatusExtension('history', value); } catch {} };
   publish(history.value);
-  const stop = history.subscribe?.(publish) ?? (() => {});
-  return () => { try { stop(); } catch {} publish(undefined); };
+  const stop = history.subscribe?.(() => {
+    if (queued) return;
+    queued = true;
+    queueMicrotask(() => { queued = false; if (!stopped) publish(history.value); });
+  }) ?? (() => {});
+  return () => { stopped = true; try { stop(); } catch {} publish(undefined); };
 }
