@@ -210,6 +210,7 @@ export async function openPage(context) {
           return operation.materialized({ signal: AbortSignal.timeout(30000) });
         }
         case 'transport-snapshot': return snapshot();
+        case 'pending-work': return owner.participation.pendingWork;
         case 'transport-wait': {
           assert.ok(['direct', 'relay', 'unknown'].includes(request.kind));
           assert.ok(request.afterRevision === undefined || Number.isSafeInteger(request.afterRevision) && request.afterRevision >= 0);

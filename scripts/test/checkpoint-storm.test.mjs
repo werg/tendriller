@@ -220,8 +220,11 @@ for (const field of ['snapshot', 'controlSnapshot']) test(`a trusted ${field} au
     writer.observe({ snapshotOps: -1 });
     await writer.evaluate();
     assert.equal(writer.stats.fired,0);
+    assert.equal(writer.pendingWork.auditScheduled, true);
+    assert.equal(writer.pendingWork.scheduled, false);
     await sim.runUntil(60_000);
     assert.equal(audits,1); assert.equal(exports,0);
+    assert.equal(writer.pending, false, 'an incomplete local audit leaves no hidden pending timer');
     // Later sync has the needed facts. An incomplete audit must not suppress the next audit.
     await writer.evaluate();
     await sim.runUntil(120_000);
@@ -252,4 +255,92 @@ test('an unavailable export does not mark unuploaded facts as attempted', async 
     await writer.evaluate(); await sim.runUntil(20_000);
     assert.equal(exports,2); assert.equal(uploads,1);
   } finally { writer.close(); }
+});
+
+test('pending-work diagnostics span sampling, backoff and an unavailable export without starting work', async () => {
+  const sim = simulation();
+  let releaseSample, releaseExport, syncs = 0, exports = 0, uploads = 0;
+  const sampled = new Promise(resolve => { releaseSample = resolve; });
+  const exported = new Promise(resolve => { releaseExport = resolve; });
+  const session = {
+    identity: { publicKey: 'e'.repeat(64) }, genesis: { privateLog: true }, status: {},
+    isAdministrator: () => true, topic: () => ({ snapshotTrust: 'administrators' }),
+    factIds: () => ({ size: 40 }), exportFacts: () => sampled,
+    exportMaterializedSnapshot: () => { exports++; return exported; },
+  };
+  const writer = createCheckpointWriter({ session, kind: 'agent', now: sim.now, setTimer: sim.setTimer, clearTimer: sim.clearTimer,
+    random: () => 0.5, counters: () => ({}), sync: async () => { syncs++; }, upload: async () => { uploads++; return { stored: true }; } });
+  try {
+    writer.observe({ snapshotOps: -1 });
+    const first = writer.evaluate();
+    assert.equal(writer.pendingWork.evaluating, true);
+    await writer.evaluate();
+    assert.equal(writer.stats.fired, 0, 'a concurrent sync joins the existing evaluation');
+    releaseSample({ encryptedEnvelopes: [new Uint8Array(100)] });
+    await first;
+    assert.equal(writer.pendingWork.evaluating, false);
+    assert.equal(writer.pendingWork.scheduled, true);
+    assert.equal(writer.stats.fired, 1, 'sampling creates only one tracked backoff timer');
+    for (let i = 0; i < 20; i++) assert.equal(writer.pending, true);
+    assert.equal(syncs, 0, 'diagnostic reads do not initiate sync');
+    await sim.runUntil(10_000);
+    assert.equal(writer.pendingWork.scheduled, false);
+    assert.equal(writer.pendingWork.writing, true);
+    assert.equal(writer.pending, true, 'timer completion does not conceal an in-flight export');
+    assert.equal(syncs, 1); assert.equal(exports, 1); assert.equal(uploads, 0);
+    releaseExport(null);
+    await sim.flush();
+    assert.equal(writer.pending, false, 'a null export clears pending work without a terminal upload event');
+    assert.equal(writer.pendingWork.writing, false);
+  } finally { releaseSample?.({ encryptedEnvelopes: [] }); releaseExport?.(null); writer.close(); }
+});
+
+for (const change of ['close', 'revoke', 'frontier']) test(`sampling rechecks ${change} before scheduling a checkpoint`, async () => {
+  const sim = simulation();
+  let releaseSample, administrator = true, syncs = 0;
+  const sampled = new Promise(resolve => { releaseSample = resolve; });
+  const session = {
+    identity: { publicKey: 'f'.repeat(64) }, genesis: { privateLog: true }, status: {},
+    isAdministrator: () => administrator, topic: () => ({ snapshotTrust: 'administrators' }),
+    factIds: () => ({ size: 40 }), exportFacts: () => sampled,
+    exportMaterializedSnapshot: async () => new Uint8Array(100),
+  };
+  const writer = createCheckpointWriter({ session, kind: 'agent', now: sim.now, setTimer: sim.setTimer, clearTimer: sim.clearTimer,
+    random: () => 0.5, counters: () => ({}), sync: async () => { syncs++; }, upload: async () => ({ stored: true }) });
+  try {
+    writer.observe({ snapshotOps: -1 });
+    const pass = writer.evaluate();
+    if (change === 'close') writer.close();
+    if (change === 'revoke') administrator = false;
+    if (change === 'frontier') writer.observe({ snapshotOps: 40 });
+    releaseSample({ encryptedEnvelopes: [] });
+    await pass; await sim.runUntil(60_000);
+    assert.equal(writer.stats.fired, 0);
+    assert.equal(writer.pending, false);
+    assert.equal(syncs, 0);
+  } finally { releaseSample?.({ encryptedEnvelopes: [] }); writer.close(); }
+});
+
+test('close cancels scheduled work and prevents an in-flight export from uploading later', async () => {
+  const sim = simulation();
+  let releaseExport, syncs = 0, uploads = 0;
+  const exported = new Promise(resolve => { releaseExport = resolve; });
+  const session = {
+    identity: { publicKey: '9'.repeat(64) }, genesis: { privateLog: true }, status: {},
+    isAdministrator: () => true, topic: () => ({ snapshotTrust: 'administrators' }),
+    factIds: () => ({ size: 40 }), exportMaterializedSnapshot: () => exported,
+  };
+  const create = () => createCheckpointWriter({ session, kind: 'agent', now: sim.now, setTimer: sim.setTimer, clearTimer: sim.clearTimer,
+    random: () => 0.5, counters: () => ({}), sync: async () => { syncs++; }, upload: async () => { uploads++; return { stored: true }; } });
+  const scheduled = create();
+  scheduled.observe({ snapshotOps: -1 }); await scheduled.evaluate();
+  scheduled.close(); await sim.runUntil(10_000);
+  assert.equal(scheduled.pending, false); assert.equal(syncs, 0);
+  const running = create();
+  try {
+    running.observe({ snapshotOps: -1 }); await running.evaluate(); await sim.runUntil(20_000);
+    assert.equal(running.pendingWork.writing, true);
+    running.close(); releaseExport(new Uint8Array(100)); await sim.flush();
+    assert.equal(running.pending, false); assert.equal(syncs, 1); assert.equal(uploads, 0);
+  } finally { releaseExport?.(null); running.close(); }
 });

@@ -15,6 +15,10 @@ Status: implemented. Snapshot bundles use Chronolog v6 and commit topic state to
 | Host store/serve | `server/src/app-snapshot.ts` `handleSnapshot` (`GET`/`POST _tendril/peers/snapshot`) | Reads only the sealed header. Trust mode controls sealer eligibility; exact host-held coverage, the current private epoch, minimum progress and rate limits govern replacement. One R2 object `t/<tid>/snapshots/<hash>`, meta `latest_snapshot`. Compaction requires exact verified state evidence; public/control-only evidence cannot compact private envelopes. Cap 16 MB. |
 | Cold boot | `participation.mjs` `hydrateFromSnapshot`, `snapshotPrefetch` | A device that `wantsSnapshotBootstrap()` fetches the bundle beside the genesis bootstrap and adopts it. |
 | Control snapshots | `server/src/control-snapshot.ts` | Precedent: reader-sealed control bundle, ≥ 16 ops and ≥ 16 more than the stored one, exact coverage, roots equal the host's blind replay, served inside `?bootstrap=1`, not served once the sealer stops being a reader. |
+| Adoption trust | Chronolog `peer-session/src/snapshot.ts` `adopt` | Own or evidence-verified bundle: verified. `administrators` and a sealer authorized at the frontier and still an administrator in the replica's own current control state: trusted, subject to revalidation and optional audit. Otherwise provisional with background replay. `none`: never adopted. |
+| Change push | `server/src/discovery.ts` `notifyDiscoveryWatchers(t, scope)` | Bumps the scope counter and sends `{type:'changed', rev}`; clients re-sync the stale scopes. |
+| Sync reply meta | `server/src/sync-store.ts` `scopeMeta` | Flat CBOR fields on every `sync/control` and `sync/mailbox` reply (`stateRoot`, `controlRevision`, `mailboxRevision`, …). |
+| Timing | Chronolog `perfCounters()` | Process-wide `kernel.materialize` / `kernel.materialize.ms` (per pass, not per op). |
 
 Control bootstrap carries reducer and data dependencies plus the public execution
 descriptor for the served snapshot. The host retains that snapshot's execution
@@ -23,10 +27,6 @@ node in each bootstrap response. Ordinary bounded sync rounds request only the
 missing paths needed for the next transition. This delivery rule does not change
 the snapshot's trust policy or turn an unaudited administrator seal into local
 verification.
-| Adoption trust | Chronolog `peer-session/src/snapshot.ts` `adopt` | Own or evidence-verified bundle: verified. `administrators` and a sealer authorized at the frontier and still an administrator in the replica's own current control state: trusted, subject to revalidation and optional audit. Otherwise provisional with background replay. `none`: never adopted. |
-| Change push | `server/src/discovery.ts` `notifyDiscoveryWatchers(t, scope)` | Bumps the scope counter and sends `{type:'changed', rev}`; clients re-sync the stale scopes. |
-| Sync reply meta | `server/src/sync-store.ts` `scopeMeta` | Flat CBOR fields on every `sync/control` and `sync/mailbox` reply (`stateRoot`, `controlRevision`, `mailboxRevision`, …). |
-| Timing | Chronolog `perfCounters()` | Process-wide `kernel.materialize` / `kernel.materialize.ms` (per pass, not per op). |
 
 ## 2. Trust default
 
@@ -78,7 +78,9 @@ Replaces `maybeUploadSnapshot`. It runs only where participation runs: the nativ
 
 **Eligibility.** `trust === 'administrators'`: this device is an administrator. `verify`: it can author (today's rule). `none`/paranoid: never. Never while either `status.snapshot` or `status.controlSnapshot` is `provisional` or `trusted`, while `status.stuck` or a materialization is unsettled, before `status.extensions.history === 'current'`, or while a cold snapshot check is pending (`!snapshotChecked`).
 
-**When it evaluates.** After each completed host sync (writes, pushes and reconnects cause those) — the only hook today. An idle page runs no sync and therefore no evaluation, so it stays zero-request. The backoff timer (below) is the only timer, and it exists only while a write is pending.
+**When it evaluates.** After each completed host sync (writes, pushes and reconnects cause those) — the only hook today. A scheduled checkpoint belongs to that preceding activity until its backoff and upload finish. Once that work settles, an idle page runs no sync and therefore no new evaluation. Concurrent evaluations share the current envelope sample; they recheck closure, eligibility and the host frontier before scheduling one tracked backoff timer.
+
+**Pending work.** `participation.pendingWork` and the local owner extension `session.extensions.call('participation.pendingWork', [])` expose checkpoint evaluation, scheduled backoff, in-flight writing and control-snapshot upload. Their `network` flag means this earlier work can still send host requests. Scheduled/running audits are reported separately: they replay held local facts and do not initiate synchronization or another checkpoint. Reading these diagnostics has no network or scheduling effect. Qualification waits for pending network work and the existing two-second quiet interval within its unchanged 30-second settlement bound, then measures the same strict 15-second idle window. It retains work transitions and all settled requests as evidence; it does not add a fixed sleep or excuse requests inside the measured window. Pending network work at that bound fails qualification, including a long backoff whose request would fall after the idle window. Closing a writer cancels its timers and prevents a still-running sample or export from starting a later upload.
 
 **Signals.**
 
