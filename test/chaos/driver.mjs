@@ -748,37 +748,50 @@ export async function readLocalData(page) {
   }).catch(error => ({ error: String(error?.message ?? error).slice(0, 200) }));
 }
 
+// One DevTools session per tab, kept while the tab lives: service-worker registrations arrive as
+// events once the domain is enabled, so a read needs no settle wait and can be polled every 50 ms.
+const storageProbes = new WeakMap();
+function storageProbe(page) {
+  let probe = storageProbes.get(page);
+  if (!probe) {
+    probe = (async () => {
+      const cdp = await page.context().newCDPSession(page);
+      const registrations = new Map();
+      cdp.on('ServiceWorker.workerRegistrationUpdated', ({ registrations: list }) => {
+        for (const item of list) registrations.set(item.registrationId, { origin: new URL(item.scopeURL).origin, live: !item.isDeleted });
+      });
+      await cdp.send('ServiceWorker.enable');
+      await cdp.send('DOMStorage.enable');
+      page.once('close', () => { storageProbes.delete(page); cdp.detach().catch(() => {}); });
+      return { cdp, registrations };
+    })();
+    probe.catch(() => storageProbes.delete(page));
+    storageProbes.set(page, probe);
+  }
+  return probe;
+}
+
 async function readLocalDataByProtocol(page) {
   const origin = new URL(page.url()).origin;
   if (!/^https?:/.test(origin)) return null;
-  const cdp = await page.context().newCDPSession(page);
-  try {
-    const storageKey = (await cdp.send('Storage.getStorageKeyForFrame', { frameId: (await cdp.send('Page.getFrameTree')).frameTree.frame.id }).catch(() => null))?.storageKey;
-    const target = storageKey ? { storageKey } : { securityOrigin: origin };
-    const { databaseNames } = await cdp.send('IndexedDB.requestDatabaseNames', target);
-    const { caches: cacheList } = await cdp.send('CacheStorage.requestCacheNames', target);
-    const cacheKeys = [];
-    for (const cache of cacheList) {
-      const { cacheDataEntries } = await cdp.send('CacheStorage.requestEntries', { cacheId: cache.cacheId, skipCount: 0, pageSize: 1 });
-      if (cacheDataEntries.length) cacheKeys.push(cache.cacheName);
-    }
-    await cdp.send('DOMStorage.enable');
-    const { entries } = await cdp.send('DOMStorage.getDOMStorageItems', { storageId: { ...(storageKey ? { storageKey } : { securityOrigin: origin }), isLocalStorage: true } });
-    // Registrations (running or not) arrive as events once the domain is enabled.
-    const registrations = new Map();
-    cdp.on('ServiceWorker.workerRegistrationUpdated', ({ registrations: list }) => {
-      for (const item of list) if (new URL(item.scopeURL).origin === origin) registrations.set(item.registrationId, !item.isDeleted);
-    });
-    await cdp.send('ServiceWorker.enable');
-    await new Promise(resolve => setTimeout(resolve, 250));
-    const workers = [...registrations.values()].filter(Boolean).length;
-    return { databases: databaseNames, caches: cacheKeys, localStorage: entries.map(([key]) => key), serviceWorkers: workers, via: 'protocol' };
-  } finally { await cdp.detach().catch(() => {}); }
+  const { cdp, registrations } = await storageProbe(page);
+  const storageKey = (await cdp.send('Storage.getStorageKeyForFrame', { frameId: (await cdp.send('Page.getFrameTree')).frameTree.frame.id }).catch(() => null))?.storageKey;
+  const target = storageKey ? { storageKey } : { securityOrigin: origin };
+  const { databaseNames } = await cdp.send('IndexedDB.requestDatabaseNames', target);
+  const { caches: cacheList } = await cdp.send('CacheStorage.requestCacheNames', target);
+  const cacheKeys = [];
+  for (const cache of cacheList) {
+    const { cacheDataEntries } = await cdp.send('CacheStorage.requestEntries', { cacheId: cache.cacheId, skipCount: 0, pageSize: 1 });
+    if (cacheDataEntries.length) cacheKeys.push(cache.cacheName);
+  }
+  const { entries } = await cdp.send('DOMStorage.getDOMStorageItems', { storageId: { ...target, isLocalStorage: true } });
+  const workers = [...registrations.values()].filter(item => item.live && item.origin === origin).length;
+  return { databases: databaseNames, caches: cacheKeys, localStorage: entries.map(([key]) => key), serviceWorkers: workers, via: 'protocol' };
 }
 
 /**
  * Time how fast a removed device learns of its removal and wipes, in the background (the chaos
- * run continues): every 250 ms for up to 120 s, each open tab of the removed profile on that page
+ * run continues): every 50 ms for up to 120 s, each open tab of the removed profile on that page
  * is read for `tendril.local.closed` / the removal page (`removal.closed`) and for an empty origin
  * (`removal.wipe`). The first tab's admission timeline over that window is kept for diagnosis.
  */
@@ -808,7 +821,7 @@ function watchRemovalWipe(runtime, removal, model) {
           return;
         }
       }
-      await new Promise(resolve => setTimeout(resolve, 250));
+      await new Promise(resolve => setTimeout(resolve, 50));
     }
     removal.watchTimedOut = true;
     removal.timeline = await removedTimeline(page, removal.at).catch(() => null);
