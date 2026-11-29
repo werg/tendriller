@@ -336,6 +336,32 @@ tendril --page notes logs [--latest]
 
 Output is NDJSON with backpressure. An unexpected end, owner loss or read failure exits nonzero with a `watch` object on stderr (`mode`, `cursor` or `cursors`, `revision`); independent read/output/cleanup failure remains nonzero even if cancellation occurs later. A requested `--timeout` or SIGINT/SIGTERM stops normally and exits 0 with that summary: the in-flight event read is cancelled cooperatively, its captured view is released, and only then does the CLI detach from the owner (the owner and its stored work are never stopped). A release or output failure during that cleanup remains a nonzero failure. `logs`/`signal` consume disposable authorized live channels, not durable data order. Optional agents/media providers may be offline while ordinary browser data edits remain available.
 
+## Page forks and selective merges
+
+`tendril page fork SOURCE NEW-SLUG [--follow-parent] [--announce]` creates a Merkle
+descendant, initializes fresh destination access and keys, copies its source/template,
+builds and publishes. The default closed fork pins an exact state replay derivation;
+`--follow-parent` copies the same checkpointed state and admits later parent
+operations against the branch’s own rules. The exact
+private fork intent survives a lost reply. `--no-publish` leaves publication for
+`tendril page publish NEW-SLUG`.
+
+Use `tendril --page PAGE branches status` for lineage and notices;
+`branches enable --operation ID` enables the standard destination registry.
+Administrators use `branches select LOG_HASH --operations HASH,HASH --operation ID`
+for exact imports, `branches include LOG_HASH --operation ID` for persistent
+inclusion, and `branches close LOG_HASH --operation ID` to stop further imports.
+
+`tendril page merge SOURCE TARGET --dry-run` lists original signed app operations
+and simulates one atomic history inclusion with the destination’s actual rules.
+It transfers only the selected history’s reachable CAS closure and authors no operation.
+After the target permits the desired hashes, use
+`tendril page merge SOURCE TARGET --operations HASH,HASH --operation STABLE-ID`.
+Omit `--operations` to import the source's current exported application operations.
+The entire selection applies or rejects together; a stable merge identity retains
+exact signed bytes and dependencies for retry.
+See [Page branches](../PAGE_BRANCHES.md) for privacy, retry and browser UI details.
+
 ## Unified `$admission`, `$seals`, `simulate`, live SQL evolution, reducers & portable blueprints
 
 Chronolog session commands let you manage unified `$admission` (membership, history admission schedules, moderation, multisig, social recovery), irreversibly lock rules with `$seals`, dry-run edits with `simulate`, evolve live SQL/reducers, move lazy P2P blobs, and export secret-free blueprints directly through the running agent owner:

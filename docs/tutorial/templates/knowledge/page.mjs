@@ -1,3 +1,4 @@
+import { mountPageBranches } from '../../shared/helpers/branches-view.mjs';
 import { openBrowserOwner } from '@tendriller/core/browser-owner';
 import { createLiveView, createViewStore } from '@chronolog/peer-session/browser';
 import { browserProfileId } from '../../shared/helpers/browser-profile.mjs';
@@ -23,7 +24,7 @@ const viewKey = liveViewKey('knowledge');
 const readDraft = (k, fb) => { try { return local.readDraft(k) ?? fb; } catch { return fb; } };
 const writeDraft = (k, v) => { try { local.writeDraft(v, k); } catch {} };
 
-let session, attachment, live, devices, govBanner, hostedMcp, offChange;
+let session, attachment, live, devices, pageBranches, govBanner, hostedMcp, offChange;
 let activeTag = '';
 let canWrite = false;
 // Plaintext of sealed bodies this device opened (null: not a member of that private group).
@@ -245,6 +246,7 @@ try {
   govBanner = mountGovernanceBanner({ root: $('#governance-slot'), session });
   hostedMcp = enableHostedMcp({ session, label: 'Knowledge & AI Memory' });
   devices = mountDevices({ root: $('#devices'), session, configuration });
+  pageBranches = mountPageBranches({ root: $('#branches'), session, configuration });
   // Re-render when the catch-up state changes (Syncing…, then the page's own empty state).
   session.onStatus?.(status => {
     const changed = syncState(status).kind !== syncState(syncStatus).kind || (status.extensions?.history ?? null) !== (syncStatus?.extensions?.history ?? null);
@@ -272,7 +274,7 @@ try {
   $('#session-status').textContent = `Could not open local session: ${err.message ?? String(err)}`;
 }
 let shutDown = false;
-function shutdown() { if (shutDown) return; shutDown = true; offChange?.(); live?.close(); devices?.close(); govBanner?.destroy(); hostedMcp?.close(); void attachment?.detach().catch(() => {}); }
+function shutdown() { if (shutDown) return; shutDown = true; offChange?.(); live?.close(); devices?.close(); pageBranches?.close(); govBanner?.destroy(); hostedMcp?.close(); void attachment?.detach().catch(() => {}); }
 window.addEventListener('pagehide', event => { if (!event.persisted) shutdown(); });
 // A removal wipe (or "Sign out and remove") replaces this document: stop every view and listener first.
 window.tendril?.local?.onClose?.(shutdown);

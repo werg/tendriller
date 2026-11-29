@@ -316,3 +316,26 @@ test('multisig genesis records the creator X-Wing key and openPageGenesis passes
   const two = await open(new Uint8Array(16).fill(2));
   assert.notEqual(one.logId, two.logId, 'a different salt yields a different log');
 });
+
+test('genesis initialization keeps private CAS on the device and uploads only public nodes', async () => {
+  const device = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
+  let uploaded;
+  const applicationId = 'dd'.repeat(32);
+  try {
+    const created = await openPageGenesis({
+      store: device.store, identity: device.identity, wrapKey: device.wrapKey, applicationId,
+      privateImports: { '@app/private': 'export default { reduce(state) { return state; } };' },
+      peers: {
+        async application() { return { selection: { id: applicationId }, genesis: null, hostAttestationKey: '11'.repeat(32), admissionAccounts: ['acct_1'] }; },
+        async initialize(input) { uploaded = input; return { selection: { id: applicationId }, genesis: input.genesis }; },
+      },
+    });
+    const privateNodes = created.casNodes.filter(node => node.partition === 'private');
+    assert(privateNodes.length > 0, 'the creator retained its private module');
+    for (const node of privateNodes) assert(!uploaded.casNodes.some(publicNode => publicNode.hash === node.hash));
+    assert.equal(uploaded.casNodes.length, created.casNodes.filter(node => node.partition !== 'private').length);
+    const reopened = await openPageGenesis({ store: device.store, identity: device.identity, wrapKey: device.wrapKey, applicationId,
+      peers: { async application() { throw Error('offline'); } }, create: false });
+    assert(reopened.casNodes.some(node => node.hash === privateNodes[0].hash && node.partition === 'private'));
+  } finally { await device.close(); }
+});

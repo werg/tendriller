@@ -1,4 +1,5 @@
 import { defineApplication, defineCommand, defineQuery } from '@chronolog/peer-session/browser';
+import { contentResourceRoots, forkResourcesInput } from '../../shared/helpers/retained-feed.mjs';
 
 const reference = {
   type: 'object',
@@ -127,6 +128,11 @@ export const definition = defineApplication({
     }),
   },
   queries: {
+    forkResources: defineQuery({
+      description: 'References of photos retained by the selected current notes.',
+      input: forkResourcesInput,
+      read: async (view, input) => input.topics.includes('notes') ? contentResourceRoots((await deriveNotes(view)).map(note => note.source?.reference)) : [],
+    }),
     notes: defineQuery({
       description: 'Derive the complete notes domain from one coherent materialized snapshot.',
       input: { type: 'null' },

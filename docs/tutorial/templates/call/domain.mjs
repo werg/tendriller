@@ -1,26 +1,9 @@
-import { defineApplication } from '@chronolog/peer-session/browser';
+import { defineApplication, defineQuery } from '@chronolog/peer-session/browser';
 import { agentRequestCommands, agentRequestQueries, agentRequestTopics } from '../../shared/helpers/agent-requests.mjs';
 import { callCommands, callQueries, callTopics } from '../../shared/helpers/call-domain.mjs';
+import { RETAINED_FEED_REDUCER_SOURCE, retainedFeedQuery, feedResourceRoots, forkResourcesInput } from '../../shared/helpers/retained-feed.mjs';
 
-export const reducerSource = `
-export default {
-  reduce(state, tx, ctx) {
-    if (!ctx.can('writer')) {
-      return { ok: false, code: 'writer_required' };
-    }
-    const eventTopic = ctx.config && typeof ctx.config.eventTopic === 'string' ? ctx.config.eventTopic : 'call/event';
-    const count = (state && typeof state.count === 'number' ? state.count : 0) + 1;
-    return {
-      ok: true,
-      state: { count, lastAuthor: tx.author },
-      events: [{ topic: eventTopic, payload: tx.payload }],
-    };
-  },
-  query(state) {
-    return state || { count: 0 };
-  },
-};
-`;
+export const reducerSource = RETAINED_FEED_REDUCER_SOURCE;
 
 export const imports = Object.freeze({ 'app/call': reducerSource });
 export const topics = Object.freeze(
@@ -40,7 +23,9 @@ export const definition = defineApplication({
     ...agentRequestCommands,
   },
   queries: {
-    ...callQueries,
-    ...agentRequestQueries,
+    ...Object.fromEntries(Object.entries(callQueries).map(([name, query]) => [name, retainedFeedQuery(query, callTopics)])),
+    ...Object.fromEntries(Object.entries(agentRequestQueries).map(([name, query]) => [name, retainedFeedQuery(query, agentRequestTopics)])),
+    forkResources: defineQuery({ description: 'Resources referenced by retained messages in the selected topics.', input: forkResourcesInput,
+      read: (view, input) => feedResourceRoots(view, input.topics) }),
   },
 });

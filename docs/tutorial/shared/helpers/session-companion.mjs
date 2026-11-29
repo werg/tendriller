@@ -14,6 +14,7 @@
 //   await c.notes.keyPoint('Chose SQLite');     await c.log.event('Build passed', { kind: 'milestone' });
 import { defineCommand, defineQuery } from '@chronolog/peer-session/browser';
 import { agentRequestTopics, readAgentFeed } from './agent-requests.mjs';
+import { RETAINED_FEED_REDUCER_SOURCE } from './retained-feed.mjs';
 
 export const SESSION_TOPIC = 'session';
 export const PHASES = Object.freeze(['starting', 'working', 'waiting', 'blocked', 'paused', 'done', 'ended']);
@@ -279,17 +280,7 @@ export default {
 `.trimStart();
 
 /** `$reducers` imports and topic bindings: the session topic plus the agent request pipe. */
-export const SESSION_EVENT_REDUCER_SOURCE = String.raw`
-export default {
-  reduce(state, tx, ctx) {
-    if (!ctx.can('writer')) return { ok: false, code: 'writer_required' };
-    const eventTopic = ctx.config && typeof ctx.config.eventTopic === 'string' ? ctx.config.eventTopic : 'agent/message';
-    const count = (state && typeof state.count === 'number' ? state.count : 0) + 1;
-    return { ok: true, state: { count }, events: [{ topic: eventTopic, payload: tx.payload }] };
-  },
-  query(state) { return state || { count: 0 }; },
-};
-`.trimStart();
+export const SESSION_EVENT_REDUCER_SOURCE = RETAINED_FEED_REDUCER_SOURCE;
 
 export const sessionImports = Object.freeze({ 'app/session': SESSION_REDUCER_SOURCE, 'app/session-events': SESSION_EVENT_REDUCER_SOURCE });
 export const sessionTopics = Object.freeze({

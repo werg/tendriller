@@ -119,14 +119,17 @@ function changed(t: Tendril, envelopes: boolean): void {
 }
 
 export class MailboxInputError extends Error {
-  constructor(readonly code: 'mailbox_envelope_invalid' | 'mailbox_log_mismatch') { super(code); }
+  constructor(readonly code: 'mailbox_envelope_invalid') { super(code); }
 }
 
 /**
  * Validate and store encrypted envelopes for a private log. Each envelope must
- * name this log and an epoch its key group has reached (`reachedEpoch`). A `mailboxTag` is verified
- * against that epoch's mailbox key (required for anonymous authors); otherwise
- * the claimed author must hold write capability. Synchronous: run it inside the
+ * name an epoch this destination's key group has reached (`reachedEpoch`). A
+ * `mailboxTag` is verified against that epoch's mailbox key (required for anonymous
+ * authors and original operations following from another log). The latter prove
+ * destination key possession; their original target and author are judged by the
+ * replica's ordered admission, while local authors must hold write capability.
+ * Synchronous: run it inside the
  * caller's transaction.
  */
 export function storeMailboxEnvelopes(t: Tendril, state: ControlState, raws: readonly Uint8Array[], writer: MailboxWriter): MailboxStoreResult {
@@ -138,7 +141,7 @@ export function storeMailboxEnvelopes(t: Tendril, state: ControlState, raws: rea
   for (const raw of raws) {
     let env;
     try { env = decodeEncryptedEnvelope(raw); } catch { throw new MailboxInputError('mailbox_envelope_invalid'); }
-    if (bytesToHex(env.logId) !== state.logId) throw new MailboxInputError('mailbox_log_mismatch');
+    const foreignTarget = bytesToHex(env.logId) !== state.logId;
     const digest = bytesToHex(encryptedEnvelopeDigest(raw));
     if (t.db.one('SELECT 1 AS x FROM mailbox_envelopes WHERE digest = ?', digest)) { known.push(digest); continue; }
     const author = bytesToHex(env.author);
@@ -147,11 +150,11 @@ export function storeMailboxEnvelopes(t: Tendril, state: ControlState, raws: rea
     const group = env.group ?? 'default';
     if (!Number.isSafeInteger(env.epoch) || env.epoch < 0 || env.epoch > reachedEpoch(state, group)) { refuse('epoch'); continue; }
     const verifyKey = state.control.mailboxVerifyKeys?.[group]?.[String(env.epoch)];
-    if (env.mailboxTag !== undefined || author === ANONYMOUS_HEX) {
+    if (foreignTarget || env.mailboxTag !== undefined || author === ANONYMOUS_HEX) {
       if (!verifyKey || !(env.mailboxTag instanceof Uint8Array) || env.mailboxTag.length !== 64 ||
         !verifyEd25519Sync(hexToBytes(verifyKey), envelopeMailboxSigningBytes(env), env.mailboxTag)) { refuse('signature'); continue; }
     }
-    if (author !== ANONYMOUS_HEX && !canWrite(state, author)) { refuse('auth'); continue; }
+    if (!foreignTarget && author !== ANONYMOUS_HEX && !canWrite(state, author)) { refuse('auth'); continue; }
     if (!makeRoom(t, 'mailbox_envelopes', writer, raw.byteLength, MAILBOX_LIMITS.items, MAILBOX_LIMITS.totalBytes, defaultGroupOnly)) { refuse('quota'); continue; }
     t.db.run('INSERT INTO mailbox_envelopes(seq, digest, op_id, epoch, author, uploader, raw, stored_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?)',
       nextSeq(t), digest, bytesToHex(env.opId), env.epoch, author, writer.uploader, blob(raw), now);
@@ -161,7 +164,7 @@ export function storeMailboxEnvelopes(t: Tendril, state: ControlState, raws: rea
   return { added, known, rejected: refused.length, refused };
 }
 
-export interface VerifiedMailboxOp { readonly opId: string; readonly author: string; readonly authorTs: number; readonly raw: Uint8Array }
+export interface VerifiedMailboxOp { readonly opId: string; readonly author: string; readonly authorTs: number; readonly raw: Uint8Array; readonly foreignTarget: boolean }
 
 /** Store signature-verified public application ops for a public log. Synchronous. */
 export function storeMailboxOps(t: Tendril, state: ControlState, ops: readonly VerifiedMailboxOp[], writer: MailboxWriter): MailboxStoreResult {
@@ -170,7 +173,7 @@ export function storeMailboxOps(t: Tendril, state: ControlState, ops: readonly V
   const now = t.now();
   for (const op of ops) {
     if (t.db.one('SELECT 1 AS x FROM mailbox_ops WHERE op_id = ?', op.opId)) { known.push(op.opId); continue; }
-    if (!canWrite(state, op.author)) { refused.push({ id: op.opId, reason: 'auth' }); continue; }
+    if (!op.foreignTarget && !canWrite(state, op.author)) { refused.push({ id: op.opId, reason: 'auth' }); continue; }
     if (op.raw.byteLength > MAILBOX_LIMITS.itemBytes) { refused.push({ id: op.opId, reason: 'size' }); continue; }
     if (!makeRoom(t, 'mailbox_ops', writer, op.raw.byteLength, MAILBOX_LIMITS.items, MAILBOX_LIMITS.totalBytes)) { refused.push({ id: op.opId, reason: 'quota' }); continue; }
     t.db.run('INSERT INTO mailbox_ops(seq, op_id, author, author_ts, uploader, raw, stored_at) VALUES(?, ?, ?, ?, ?, ?, ?)',

@@ -273,7 +273,7 @@ test('extended sql, finality, and permissions CLI subcommands delegate to Chrono
       calls.push(['notarizeFrontier', input]);
       return { checkpoint: authorityRecord(encodeRecord({ kind: 'cp', n: 1 })), closedThroughMs: '900', includedCount: 1 };
     },
-  }, 'admission', ['notarize'], { include: JSON.stringify([{ opId: '11'.repeat(32), authorTimestampMs: 100, author: '22'.repeat(32) }]) });
+  }, 'admission', ['notarize']);
   assert.deepEqual(notarizeRes.submitted, { added: 1 });
 
   await runSessionCommand({ session }, 'admission', ['recovery-status']);
@@ -297,7 +297,7 @@ test('extended sql, finality, and permissions CLI subcommands delegate to Chrono
   await runSessionCommand({ session }, 'admission', ['vouch-author', 'ab'.repeat(32)], { operation: 'va-1' });
 
   assert.ok(calls.some(c => c[0] === 'queryAsOf' && c[3].opId === 'op-123'));
-  assert.ok(calls.some(c => c[0] === 'notarizeFrontier' && c[1].extraInclusions.length === 1));
+  assert.ok(calls.some(c => c[0] === 'notarizeFrontier' && !Object.hasOwn(c[1], 'extraInclusions')));
   assert.ok(calls.some(c => c[0] === 'groups.create' && c[1].operationId === 'g-1' && c[1].topics.hr.module === 'app/hr'));
   assert.ok(calls.some(c => c[0] === 'groups.addMember' && c[3].admin === true && c[3].registry === 'teams'));
   assert.ok(calls.some(c => c[0] === 'groups.removeMember' && c[1] === group && c[2] === member));

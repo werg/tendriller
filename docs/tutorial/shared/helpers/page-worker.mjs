@@ -9,6 +9,8 @@ import { openBrowserDevice } from '@chronolog/peer-session/worker';
 import { serveBrowserOwner } from '@tendriller/core/worker-owner';
 import { participateApplication } from '@tendriller/core/participation';
 import { composeOwnerExtensions, trackHistory } from '@tendriller/core/admission';
+import { initializePageFork } from '@tendriller/core/branches';
+import { browserBranchExtensions } from '@tendriller/core/browser-branches';
 import { recoverPublicationAsset } from '@tendriller/core/publication-blobs';
 import { mark, span } from '@tendriller/core/timeline';
 import { browserProfileId } from './browser-profile.mjs';
@@ -136,6 +138,20 @@ export function servePageWorker({
               ...(definition ? { definition } : {}),
             }));
             mark('worker:materialized-cache', { hits: session.materializedCacheHits ?? null });
+            if (opened.forkPending) {
+              await session.initializeBranchKeys(opened.groupEpochKeys, { operationId: `fork-key-${opened.originHash}` });
+              // Both the exact origin and private data are durable locally
+              // before the target host receives only public bootstrap records.
+              if (opened.seededVersion?.files?.length && !session.topic('$publications')?.current) {
+                const publication = await session.publishRelease({ entry: opened.seededVersion.entry || 'index.html',
+                  files: opened.seededVersion.files, operationId: `fork-publication-${opened.originHash}` });
+                const outcome = await publication.materialized();
+                if (outcome.outcome !== 'accepted') throw Object.assign(Error('The fork’s copied page publication was rejected.'), { code: outcome.rejectionCode ?? 'PAGE_FORK_PUBLICATION_REJECTED' });
+              }
+              const facts = await session.exportFacts();
+              await initializePageFork({ store: device.store, peers: opened.peers, applicationId: configuration.applicationId,
+                prepared: opened, publicOps: facts.publicOps, casNodes: facts.casNodes, wasmModule, signal: openSignal });
+            }
             // A never-opened device starts from the host's member-sealed control bundle instead of
             // replaying the control log; the merge below then folds only the ops newer than it.
             if (opened.controlSnapshot && session.wantsControlSnapshot?.()) {
@@ -195,6 +211,7 @@ export function servePageWorker({
               participation.extensions,
               hostedMcpExtensions({ session, admission, base: baseHref }),
               pubRecoveryExtension,
+              browserBranchExtensions({ session, opened }),
               ...(Array.isArray(custom) ? custom : custom ? [custom] : []),
             ];
             return {

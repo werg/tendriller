@@ -48,6 +48,9 @@ export async function createOwnerPage(
   env: Env,
   accountId: string,
   options: {
+    /** Retained by the allocating client/flow before dispatch, for exact retry recovery. */
+    applicationId?: string;
+    forkHandoff?: Record<string, unknown>;
     name?: string;
     icon?: string | null;
     theme_color?: string | null;
@@ -60,6 +63,7 @@ export async function createOwnerPage(
   } = {},
 ): Promise<AllocatedOwnerPage> {
   if (!env.ACCOUNTS) throw new HttpError(503, 'unavailable', 'Accounts database is not configured');
+  if (options.applicationId !== undefined && !/^[0-9a-f]{64}$/.test(options.applicationId)) throw new HttpError(400, 'application_id_invalid');
 
   for (let attempt = 0; attempt < 3; attempt++) {
     const id = newTendrilId();
@@ -110,6 +114,8 @@ export async function createOwnerPage(
         },
         body: JSON.stringify({
           name: options.name ?? 'New Page',
+          ...(options.applicationId ? { applicationId: options.applicationId } : {}),
+          ...(options.forkHandoff ? { forkHandoff: options.forkHandoff } : {}),
           ...(options.icon ? { icon: options.icon } : {}),
           ...(options.theme_color ? { theme_color: options.theme_color } : {}),
           entry: options.entry ?? 'index.html',
@@ -157,7 +163,7 @@ export async function remixExistingPage(
   env: Env,
   accountId: string,
   sourceId: string,
-  options: { name?: string } = {},
+  options: { name?: string; applicationId?: string; forkHandoff?: Record<string, unknown> } = {},
 ): Promise<AllocatedOwnerPage> {
   const srcRes = await pageStub(env, sourceId).fetch(new Request('https://tendril.internal/remix-source', {
     method: 'GET',
@@ -196,12 +202,14 @@ export async function remixExistingPage(
   const nextName = (options.name?.trim() || `${source.name} (Remix)`).slice(0, 80);
   return createOwnerPage(env, accountId, {
     name: nextName,
+    ...(options.applicationId ? { applicationId: options.applicationId } : {}),
+    ...(options.forkHandoff ? { forkHandoff: options.forkHandoff } : {}),
     icon: source.icon ?? null,
     theme_color: source.theme_color ?? null,
     entry: source.entry,
     files: seedFiles,
     rewriteConfigJson: true,
-    activitySummary: `Remixed from page ${source.id} (fresh isolated Chronolog log)`,
+    activitySummary: options.forkHandoff ? `Prepared a page fork from ${source.id}` : `Remixed from page ${source.id} (fresh isolated Chronolog log)`,
   });
 }
 

@@ -1,0 +1,34 @@
+import type { ApplicationDevice, ApplicationOwnerExtensions, ApplicationSession, BranchInfo, CreatedLogBranch } from '@chronolog/peer-session';
+import type { WorkerApplicationSession } from '@chronolog/peer-session/browser';
+import type { AuthorityClient, HostApplication } from '../contract/authority.mjs';
+
+export interface BrowserForkRequest {
+  readonly requestId: string;
+  readonly name: string;
+  readonly mode: 'closed' | 'open';
+  readonly announce: boolean;
+  readonly keepParentWriters: boolean;
+}
+export interface BrowserForkConfiguration {
+  readonly applicationId: string;
+  readonly page_url: string;
+  readonly forkHandoff?: { readonly requestId: string; readonly sourceOrigin: string; readonly parentLogId: string; readonly mode: 'closed' | 'open'; readonly label: string; readonly keepParentWriters: boolean };
+  readonly forkReceiverPresent?: boolean;
+}
+export declare function createBrowserPageForkProvider(options: {
+  readonly session: WorkerApplicationSession;
+  readonly configuration: BrowserForkConfiguration;
+  readonly fetch?: typeof fetch;
+  readonly openWindow?: typeof window.open;
+}): (request: BrowserForkRequest) => Promise<{
+  readonly page_url: string; readonly logId: string;
+  readonly notice: { readonly status: 'not-requested' | 'announced' | 'rejected' | 'failed'; readonly code?: string };
+}>;
+export declare function openForkHandoffReceiver(configuration?: BrowserForkConfiguration): null | { complete(info: BranchInfo): void; close(): void };
+export declare function receiveBrowserPageFork(options: {
+  readonly configuration: BrowserForkConfiguration; readonly device: ApplicationDevice;
+  readonly metadata: HostApplication; readonly signal?: AbortSignal;
+}): Promise<CreatedLogBranch>;
+export declare function browserBranchExtensions(options: {
+  readonly session: ApplicationSession; readonly opened: { readonly peers: AuthorityClient };
+}): ApplicationOwnerExtensions;

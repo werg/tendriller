@@ -4,6 +4,9 @@ import { build } from 'esbuild';
 import { fileURLToPath } from 'node:url';
 import * as peer from '@chronolog/peer-session';
 import { createAdmissionHost } from './helpers/admission-host.mjs';
+import { createPageGenesis } from '../../session/admission.mjs';
+import { createPageFork, encodePageFork, initializePageFork } from '../../session/branches.mjs';
+import { authorityRecord } from '../../contract/authority.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const built = await build({
@@ -20,6 +23,8 @@ const built = await build({
       builder.onResolve({ filter: /^@tendriller\/core\/peers$/ }, () => ({ path: root + 'contract/peers.mjs' }));
       builder.onResolve({ filter: /^@tendriller\/core\/admission$/ }, () => ({ path: root + 'session/admission.mjs' }));
       builder.onResolve({ filter: /^@tendriller\/core\/authority$/ }, () => ({ path: root + 'contract/authority.mjs' }));
+      builder.onResolve({ filter: /^@tendriller\/core\/branches$/ }, () => ({ path: root + 'session/branches.mjs' }));
+      builder.onResolve({ filter: /^@tendriller\/core\/browser-branches$/ }, () => ({ path: root + 'session/browser-branches.mjs' }));
     },
   }],
 });
@@ -145,6 +150,92 @@ async function setup() {
   };
 }
 const owner = { account: { accountId: 'acct_owner', email: 'owner@example.test' } };
+
+async function prepareBrowserFork(device, metadata) {
+  const sourceDevice = await peer.openApplicationDevice({ store: memoryStore(), create: true });
+  const genesis = await createPageGenesis({ identity: sourceDevice.identity, wrapKey: sourceDevice.wrapKey.publicKey,
+    hostKey: metadata.hostAttestationKey, accounts: metadata.admissionAccounts,
+    topics: { notes: { module: 'chronolog/crdt', export: 'lwwMap' } } });
+  const source = await peer.createApplicationSession({ device: sourceDevice, genesis: genesis.genesisBytes,
+    casNodes: genesis.casNodes, epochKeys: new Map([[0, genesis.epoch0Key]]) });
+  try {
+    const resource = await source.cas.put(new TextEncoder().encode('retained private branch resource'), [], 'private');
+    await (await source.command('notes:set', { key: 'resource', value: `cas:sha256-${resource}` })).materialized();
+    return await createPageFork(source, { creatorPublicKey: device.identity.publicKey, wrapKey: device.wrapKey.publicKey,
+      pqWrapKey: device.pqWrapKey.publicKey, hostKey: metadata.hostAttestationKey, accounts: metadata.admissionAccounts });
+  } finally { await source.close(); }
+}
+
+function forkConfiguration(configuration, prepared) {
+  return { ...configuration, forkHandoff: {
+    requestId: 'retained-browser-fork', sourceOrigin: 'https://source.pages.example',
+    parentLogId: prepared.parentLogId, mode: prepared.mode, label: 'Retained fork', keepParentWriters: false,
+  } };
+}
+
+test('a browser fork resumes its exact private package after the host committed but its initialization reply was lost', async () => {
+  const { host, configuration } = await setup();
+  const store = memoryStore(), device = await peer.openApplicationDevice({ store, create: true });
+  const client = host.client(owner);
+  try {
+    const prepared = await prepareBrowserFork(device, await client.application());
+    const configured = forkConfiguration(configuration, prepared);
+    const receivedKey = `tendriller/forks/received/${configuration.applicationId}/${configured.forkHandoff.requestId}`;
+    const genesisKey = `tendriller/admission/genesis/${configuration.applicationId}`;
+    await store.put(receivedKey, encodePageFork(prepared));
+    let initializations = 0;
+    await assert.rejects(initializePageFork({ store, applicationId: configuration.applicationId, prepared,
+      peers: { application: options => client.application(options), async initialize(input) {
+        initializations++;
+        await client.initialize(input);
+        throw new TypeError('fork initialization reply lost');
+      } },
+    }), /reply lost/);
+    assert.equal(peer.decodeRecord(await store.get(genesisKey)).initialized, false);
+    const signer = device.identity.publicKey;
+    const opened = await withBrowser(fetchFor(client), () => bootstrapBrowser({ configuration: configured, device, signal: new AbortController().signal }));
+    assert.equal(opened.forkPending, true);
+    assert.equal(opened.logId, prepared.logId);
+    assert.deepEqual(opened.genesisBytes, prepared.genesisBytes);
+    assert.deepEqual(opened.groupEpochKeys, prepared.groupEpochKeys);
+    assert.deepEqual(opened.casNodes, prepared.casNodes);
+    assert(opened.casNodes.some(node => node.partition === 'private'));
+    assert.equal(device.identity.publicKey, signer);
+    assert.equal(opened.genesis.initialTopics.$admission.members[signer].administrator, true);
+    await initializePageFork({ store, peers: client, applicationId: configuration.applicationId, prepared: opened });
+    assert.equal(initializations, 1);
+    assert.equal(peer.decodeRecord(await store.get(genesisKey)).initialized, true);
+  } finally { await device.close(); }
+});
+
+test('a resumed browser fork rejects a different hosted genesis before adopting it or overwriting retained intent', async () => {
+  const { host, configuration } = await setup();
+  const store = memoryStore(), device = await peer.openApplicationDevice({ store, create: true });
+  const client = host.client(owner);
+  try {
+    const metadata = await client.application();
+    const prepared = await prepareBrowserFork(device, metadata);
+    const configured = forkConfiguration(configuration, prepared);
+    const receivedKey = `tendriller/forks/received/${configuration.applicationId}/${configured.forkHandoff.requestId}`;
+    const genesisKey = `tendriller/admission/genesis/${configuration.applicationId}`;
+    const retained = encodePageFork(prepared);
+    await store.put(receivedKey, retained);
+    const other = await createPageGenesis({ identity: device.identity, wrapKey: device.wrapKey.publicKey,
+      hostKey: metadata.hostAttestationKey, accounts: metadata.admissionAccounts });
+    await client.initialize({ genesis: authorityRecord(other.genesisBytes),
+      casNodes: other.casNodes.filter(node => node.partition === 'public').map(node => ({ hash: node.hash, bytes: peer.bytesToHex(node.bytes) })) });
+    // Cover both a transfer received before initialization started and the
+    // exact durable initialized:false intent written before an uncertain reply.
+    for (const before of [null, peer.encodeRecord({ initialized: false, logId: prepared.logId, genesisBytes: prepared.genesisBytes,
+      casNodes: prepared.casNodes, epoch0Key: prepared.epoch0Key, groupEpochKeys: prepared.groupEpochKeys })]) {
+      if (before) await store.put(genesisKey, before); else await store.delete(genesisKey);
+      await assert.rejects(withBrowser(fetchFor(client), () => bootstrapBrowser({ configuration: configured, device, signal: new AbortController().signal })),
+        { code: 'PAGE_FORK_TARGET_OCCUPIED' });
+      assert.deepEqual(await store.get(genesisKey), before);
+      assert.deepEqual(await store.get(receivedKey), retained);
+    }
+  } finally { await device.close(); }
+});
 
 test('a browser on an uninitialized page creates v2 genesis: durable before sending, and a lost reply recovers that exact genesis', async () => {
   const { host, configuration } = await setup();

@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { env } from 'cloudflare:workers';
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import {
-  bytesToHex, computeAdmissionScopeId, createLogGenesis, createSigningIdentity, decodeRecord, encodeLogGenesis, encodeRecord,
+  bytesToHex, computeAdmissionScopeId, createApplicationSession, createLogGenesis, createSigningIdentity, decodeRecord, encodeLogGenesis, encodeRecord, openApplicationDevice,
   encodeSignedOperation, genesisLogId, hexToBytes, signAdmissionCheckpoint, signOperationCore, signRecord,
   verifyHostAttestationV2, computeIncludedSetDigest,
   type AdmissionCheckpointPayload, type AdmissionEvidence, type AdmissionScheduleEntry, type JsonValue, type SigningIdentity,
@@ -54,6 +54,9 @@ async function buildGenesis(
     publisher?: boolean;
     extraMembers?: Array<Record<string, unknown>>;
     salt?: Uint8Array;
+    privateLog?: boolean;
+    imports?: Parameters<typeof createLogGenesis>[0]['imports'];
+    topics?: Parameters<typeof createLogGenesis>[0]['topics'];
   },
 ): Promise<ChainFixture> {
   const created = await createLogGenesis({
@@ -65,8 +68,10 @@ async function buildGenesis(
       administrator: true,
       publisher: options.publisher ?? true,
     },
-    privateLog: true,
+    privateLog: options.privateLog ?? true,
     hostPublicKey: options.hostKey ?? hostKey,
+    ...(options.imports ? { imports: options.imports } : {}),
+    ...(options.topics ? { topics: options.topics } : {}),
     ...(options.admissionSchedule ? { admissionSchedule: options.admissionSchedule } : {}),
     ...(options.salt ? { salt: options.salt } : {}),
   });
@@ -153,8 +158,8 @@ async function ownerRooted(page: Page, options: Partial<Parameters<typeof buildG
 }
 
 /** Push signed control ops and evidence over sync-v3; resolves to the reply metadata plus `accepted`. */
-async function syncOps(send: SyncSend, ops: Array<{ raw: Uint8Array }>, checkpoints: Array<{ record: string }> = []): Promise<Record<string, any> & { accepted: number }> {
-  const exchange = await syncRequest(send, 'control', [...ops.map(op => op.raw), ...checkpoints.map(item => authorityRecordBytes(item))]);
+async function syncOps(send: SyncSend, ops: Array<{ raw: Uint8Array }>, checkpoints: Array<{ record: string }> = [], casNodes: Array<{ hash: string; bytes: Uint8Array }> = []): Promise<Record<string, any> & { accepted: number }> {
+  const exchange = await syncRequest(send, 'control', [...ops.map(op => op.raw), ...checkpoints.map(item => authorityRecordBytes(item))], { casPush: casNodes });
   if (exchange.status !== 200) throw new Error(`sync failed ${exchange.status} ${exchange.error?.code}`);
   return { ...exchange.meta, accepted: exchange.reply!.accepted ?? 0, rejected: exchange.rejected, casRejected: exchange.casRejected };
 }
@@ -639,37 +644,30 @@ describe('public-control sync, invites, and late-revocation host reconciliation'
     // Served release is not yet active before checkpoint!
     expect(await body(await page.ownerApi('POST', 'peers/publication', { action: 'read' }))).toBeNull();
 
-    // Compute exact deterministic snapshot using TopicKernel and sign a valid AdmissionEvidence checkpoint!
-    const cas = new ContentAddressedStore({ store: new MemoryBytesStore() });
-    await seedStandardModules(cas);
-    for (const n of fixture.casNodes) await cas.put(n.bytes, [], 'public');
-    const kernel = new TopicKernel({ genesis: fixture.genesisBytes, cas, blindHostMode: true, wasmModule: quickJsWasm });
-    await kernel.materialize([{ opId: operationIdDigest(pubOp.signed.coreBytes), core: (await import('@chronolog/peer-session/kernel')).decodeOperationCore(pubOp.signed.coreBytes) }]);
-    const snap = kernel.snapshot();
-    const scopeId = computeAdmissionScopeId(fixture.logId, -1, policy);
-    const checkpointPayload: AdmissionCheckpointPayload = {
-      logId: fixture.logId,
-      scopeId,
-      closedThroughMs: pubTs + 10n,
-      includedSetDigest: computeIncludedSetDigest([pubOp.opId]),
-      historyDigest: snap.historyDigest,
-      seenOpsRoot: kernel.seenOpsRoot,
-      stateRoot: snap.stateRoot,
-      inclusions: [{ opId: pubOp.opId, authorTimestampMs: pubTs, author: root.identity.publicKey }],
-    };
-    const sig = await signAdmissionCheckpoint(checkpointPayload, root.identity);
-    const checkpoint: AdmissionEvidence = { kind: 'checkpoint', payload: checkpointPayload, data: { signatures: [sig] } };
+    // The checkpoint is an actual replay computation over exact signed history,
+    // using the same derivation/attestation format as builds.
+    const checkpointDevice = await openApplicationDevice({ store: new MemoryBytesStore(), create: true, managedSigner: root.identity });
+    const replica = await createApplicationSession({ device: checkpointDevice, genesis: fixture.genesisBytes,
+      casNodes: fixture.casNodes.map(node => ({ ...node, partition: 'public' as const })), wasmModule: quickJsWasm });
+    let checkpoint: AdmissionEvidence, checkpointCas: Array<{ hash: string; bytes: Uint8Array }>;
+    try {
+      await replica.mergeFacts({ publicOps: [pubOp.raw], encryptedEnvelopes: [], casNodes: [], retentions: [], evidence: [] });
+      checkpoint = (await replica.admission.createCheckpoint({ throughMs: pubTs + 10n })).evidence;
+      const facts = await replica.exportFacts();
+      checkpointCas = facts.casNodes.filter(node => node.partition === 'public').map(({ hash, bytes }) => ({ hash, bytes }));
+    } finally { await replica.close(); }
+    const checkpointPayload = checkpoint.payload as AdmissionCheckpointPayload;
 
     // A checkpoint signed by an unauthorized key is rejected.
     const rogue = await createSigningIdentity();
     const rogueSig = await signAdmissionCheckpoint(checkpointPayload, rogue);
-    const rogueSync = await syncOps(page.ownerSync, [], [rec({ kind: 'checkpoint', payload: checkpointPayload, data: { signatures: [rogueSig] } })]);
+    const rogueSync = await syncOps(page.ownerSync, [], [rec({ kind: 'checkpoint', payload: checkpointPayload, data: { signatures: [rogueSig] } })], checkpointCas);
     expect(rogueSync.accepted).toBe(0);
     expect(rogueSync.refused).toBe('checkpoint_unverified');
     expect(rogueSync.rejected).toEqual([expect.objectContaining({ code: 'auth' })]);
 
     // Valid checkpoint promotes the finalized release!
-    const synced = await syncOps(page.ownerSync, [], [rec(checkpoint)]);
+    const synced = await syncOps(page.ownerSync, [], [rec(checkpoint)], checkpointCas);
     expect(synced.accepted).toBe(1);
     const head = await body(await page.ownerApi('POST', 'peers/publication', { action: 'read' }));
     expect(head.opId).toBe(pubOp.opId);
@@ -800,49 +798,99 @@ describe('public-control sync, invites, and late-revocation host reconciliation'
     expect(anonManageRes.status).toBe(403);
   });
 
-  it('signs blind-host finality checkpoints via peers/enrollment action=notary without ever decrypting private payloads', async () => {
+  it('checkpoints exact public control history and never claims opaque private mailbox coverage', async () => {
     const page = await createTestPage();
     const { root, fixture } = await ownerRooted(page, {
       admissionSchedule: [{ effectiveAfterMs: 0, policy: { kind: 'signed-frontier', signer: hostKey } }],
     });
     const opId = '11'.repeat(32);
-    // A member may only declare inclusions for envelopes the host actually stores.
-    expect(await failure(await page.ownerApi('POST', 'peers/enrollment', {
-      action: 'notary',
-      extraInclusions: [{ opId, authorTimestampMs: 100, author: root.identity.publicKey }],
-    }))).toEqual({ status: 409, code: 'notary_inclusion_unknown' });
-    const { encodeEncryptedEnvelope } = await import('@chronolog/peer-session/kernel');
+    expect((await page.ownerApi('POST', 'peers/enrollment', {
+      action: 'notary', extraInclusions: [{ opId, authorTimestampMs: 100, author: root.identity.publicKey }],
+    })).status).toBe(400);
+    const { encodeEncryptedEnvelope, decodeDerivationNode, parseCasRef } = await import('@chronolog/peer-session/kernel');
     const stored = await syncRequest(page.ownerSync, 'mailbox', [encodeEncryptedEnvelope({
       version: 1, logId: fixture.logIdBytes, opId: hexToBytes(opId), author: hexToBytes(root.identity.publicKey),
       epoch: 0, nonce: new Uint8Array(24), ciphertext: new Uint8Array(32).fill(1),
     })]);
     expect(stored.reply!.accepted).toBe(1);
-    const notarized = await body(await page.ownerApi('POST', 'peers/enrollment', {
-      action: 'notary',
-      extraInclusions: [{ opId, authorTimestampMs: 100, author: root.identity.publicKey }],
-    }));
-    expect(notarized.includedCount).toBeGreaterThanOrEqual(1);
+    const notarized = await body(await page.ownerApi('POST', 'peers/enrollment', { action: 'notary' }));
     const cp = dec<AdmissionEvidence>(notarized.checkpoint);
     expect(cp.kind).toBe('checkpoint');
-    const data = cp.data as { signatures?: Array<{ signer: string; signature: string }> };
-    expect(data.signatures?.[0]?.signer).toBe(hostKey);
+    expect((cp.data as { signatures: Array<{ signer: string }> }).signatures[0].signer).toBe(hostKey);
     const payload = cp.payload as AdmissionCheckpointPayload;
-    expect(payload.inclusions.some(inc => inc.opId === opId)).toBe(true);
-    expect(payload.seenOpsRoot).toMatch(/^[0-9a-f]{64}$/u);
-
-    const lateId = '22'.repeat(32);
-    const late = await syncRequest(page.ownerSync, 'mailbox', [encodeEncryptedEnvelope({
-      version: 1, logId: fixture.logIdBytes, opId: hexToBytes(lateId), author: hexToBytes(root.identity.publicKey),
-      epoch: 0, nonce: new Uint8Array(24), ciphertext: new Uint8Array(32).fill(2),
-    })]);
-    expect(late.reply!.accepted).toBe(1);
+    expect(payload.inclusions.some(inc => inc.opId === opId)).toBe(false);
+    expect(payload.derivation.runtime).toBe('chronolog/replay/v1');
     const { id } = await body(await page.api('GET', ''));
+    const retained = await inDO(id, t => t.db.all<{ hash: string; bytes: ArrayBuffer }>('SELECT hash, bytes FROM control_cas'));
+    const cas = new ContentAddressedStore({ store: new MemoryBytesStore() });
+    await cas.putManyVerified(retained.map(node => ({ hash: node.hash, bytes: new Uint8Array(node.bytes), partition: 'public' as const })));
+    const drv = decodeDerivationNode((await cas.get(parseCasRef(payload.derivation.drvRef), 'public'))!.bytes);
+    expect(drv.profile).toBe('chronolog-replay-v1');
+    expect(decodeRecord((await cas.get(parseCasRef(drv.inputs.context!), 'public'))!.bytes)).toMatchObject({ scope: 'control' });
     await advance(id, 1_000);
-    const next = await body(await page.ownerApi('POST', 'peers/enrollment', {
-      action: 'notary',
-      extraInclusions: [{ opId: lateId, authorTimestampMs: 101, author: root.identity.publicKey }],
-    }));
-    expect(dec<AdmissionEvidence>(next.checkpoint).payload).toMatchObject({ inclusions: payload.inclusions });
+    const next = await body(await page.ownerApi('POST', 'peers/enrollment', { action: 'notary' }));
+    expect((dec<AdmissionEvidence>(next.checkpoint).payload as AdmissionCheckpointPayload).inclusions).toEqual(payload.inclusions);
+  });
+
+  it('notarizes full public application state and retains finalized inputs across mailbox eviction', async () => {
+    const page = await createTestPage();
+    const { root, fixture } = await ownerRooted(page, {
+      privateLog: false,
+      admissionSchedule: [{ effectiveAfterMs: 0, policy: { kind: 'signed-frontier', signer: hostKey } }],
+      imports: { counter: `export default { reduce(state, tx) { return {ok:true,state:{
+        value:state.value+tx.payload.amount, attachment:tx.payload.attachment ?? state.attachment
+      }}; } };` },
+      topics: { counter: { module: 'counter', initialState: { value: 0, attachment: null } } },
+    });
+    const attachmentCas = new ContentAddressedStore({ store: new MemoryBytesStore() });
+    const attachment = await attachmentCas.put(new TextEncoder().encode('public checkpoint attachment'), [], 'public');
+    const first = await signControlOp(fixture.logIdBytes, root.identity, [{
+      topic: 'counter', input: { amount: 7, attachment: `cas:sha256-${attachment}` },
+    }], { authorTimestampMs: 1000n });
+    const pushed = await syncOps(page.ownerSync, [first], [], [{ hash: attachment, bytes: (await attachmentCas.getRaw(attachment, 'public'))! }]);
+    expect(pushed.accepted).toBe(1);
+    expect(pushed.rejected).toEqual([]);
+    const firstEvidence = dec<AdmissionEvidence>((await body(await page.ownerApi('POST', 'peers/enrollment', { action: 'notary' }))).checkpoint);
+    const firstPayload = firstEvidence.payload as AdmissionCheckpointPayload;
+    expect(firstPayload.inclusions.map(entry => entry.opId)).toContain(first.opId);
+    const { id } = await body(await page.api('GET', ''));
+    const { decodeDerivationNode, parseCasRef, readReplayCheckpoint, evaluateDerivation, QuickJsSandbox } = await import('@chronolog/peer-session/kernel');
+    const retainedCas = async () => {
+      const nodes = await inDO(id, t => t.db.all<{ hash: string; bytes: ArrayBuffer }>('SELECT hash, bytes FROM control_cas'));
+      const cas = new ContentAddressedStore({ store: new MemoryBytesStore() });
+      await cas.putManyVerified(nodes.map(node => ({ hash: node.hash, bytes: new Uint8Array(node.bytes), partition: 'public' as const })));
+      return cas;
+    };
+    const firstCas = await retainedCas();
+    const derivation = decodeDerivationNode((await firstCas.get(parseCasRef(firstPayload.derivation.drvRef), 'public'))!.bytes);
+    expect(decodeRecord((await firstCas.get(parseCasRef(derivation.inputs.context!), 'public'))!.bytes)).toMatchObject({ scope: 'state' });
+    expect((await readReplayCheckpoint(firstCas, firstPayload.derivation.outputRef, 'public')).topics.counter)
+      .toEqual({ value: 7, attachment: `cas:sha256-${attachment}` });
+    expect(await firstCas.get(attachment, 'public')).not.toBeNull();
+    const sandbox = new QuickJsSandbox({ wasmModule: quickJsWasm });
+    try {
+      const replayed = await evaluateDerivation({ drvRefOrHash: firstPayload.derivation.drvRef, cas: firstCas, sandbox,
+        replayOptions: { wasmModule: quickJsWasm }, skipMemo: true });
+      expect(replayed.outputRef).toBe(firstPayload.derivation.outputRef);
+    } finally { sandbox.dispose(); }
+
+    // The bounded mailbox can evict finalized facts. Their exact signed history
+    // and attachment graph now belong to the retained checkpoint computation.
+    await inDO(id, t => {
+      t.db.run('DELETE FROM mailbox_ops');
+      t.db.run('DELETE FROM mailbox_cas');
+    });
+    await advance(id, 1_000);
+    const second = await signControlOp(fixture.logIdBytes, root.identity, [{ topic: 'counter', input: { amount: 2 } }], {
+      authorTimestampMs: BigInt(firstPayload.closedThroughMs) + 1n,
+    });
+    expect((await syncOps(page.ownerSync, [second])).accepted).toBe(1);
+    const secondPayload = dec<AdmissionEvidence>((await body(await page.ownerApi('POST', 'peers/enrollment', { action: 'notary' }))).checkpoint).payload as AdmissionCheckpointPayload;
+    expect(new Set(secondPayload.inclusions.map(entry => entry.opId))).toEqual(new Set([first.opId, second.opId]));
+    const secondCas = await retainedCas();
+    expect((await readReplayCheckpoint(secondCas, secondPayload.derivation.outputRef, 'public')).topics.counter)
+      .toEqual({ value: 9, attachment: `cas:sha256-${attachment}` });
+    expect(await secondCas.get(attachment, 'public')).not.toBeNull();
   });
 });
 

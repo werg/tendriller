@@ -18,6 +18,7 @@ const session = root + 'node_modules/@chronolog/peer-session/index.mjs';
 async function bundles() {
   const page = await build({ entryPoints: [root + 'docs/tutorial/templates/session/page.mjs'], bundle: true, write: false, format: 'esm', platform: 'browser',
     plugins: [{ name: 'session-fixture', setup(builder) {
+      builder.onResolve({ filter: /^@tendriller\/core\/(branches|browser-branches)$/ }, args => ({ path: root + 'dist/sdk/session/' + args.path.split('/').at(-1) + '.mjs' }));
       builder.onResolve({ filter: /^@tendriller\/core\/browser-owner$/ }, args => ({ path: args.path, namespace: 'fixture' }));
       builder.onResolve({ filter: /^@chronolog\/peer-session(\/browser)?$/ }, args => ({ path: args.path, namespace: 'fixture-session' }));
       builder.onLoad({ filter: /.*/, namespace: 'fixture-session' }, () => ({ resolveDir: root, contents:

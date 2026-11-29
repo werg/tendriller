@@ -1,5 +1,11 @@
 import { createPeersClient } from '@tendriller/core/peers';
 import { createAdmission, enrollEarly, isFirstVisit, openPageGenesis } from '@tendriller/core/admission';
+import { receiveBrowserPageFork } from '@tendriller/core/browser-branches';
+import { decodePageFork } from '@tendriller/core/branches';
+import { authorityRecordBytes } from '@tendriller/core/authority';
+import { decodeRecord } from '@chronolog/peer-session';
+
+const sameBytes = (a, b) => a instanceof Uint8Array && b instanceof Uint8Array && a.length === b.length && a.every((value, index) => value === b[index]);
 
 function decodeBlueprintImports(blueprint) {
   const casList = blueprint?.reducers?.casModules;
@@ -99,6 +105,29 @@ export async function bootstrapBrowser({ configuration, device, imports, topics,
     },
   });
   const wrapKey = device.wrapKey;
+  if (configuration.forkHandoff && await isFirstVisit({ store: device.store, applicationId: configuration.applicationId })) {
+    const metadata = await peers.application({ bootstrap: true, signal });
+    // A lost initialization reply must not turn this retained handoff into a
+    // generic first-contact adoption. Check before any cache can be overwritten.
+    const retained = await device.store.get(`tendriller/forks/received/${configuration.applicationId}/${configuration.forkHandoff.requestId}`);
+    const prepared = retained ? decodePageFork(retained)
+      : metadata.genesis === null ? await receiveBrowserPageFork({ configuration, device, metadata, signal }) : null;
+    const pending = await device.store.get(`tendriller/admission/genesis/${configuration.applicationId}`);
+    const expected = pending ? decodeRecord(pending).genesisBytes : prepared?.genesisBytes;
+    if ((prepared && expected && !sameBytes(prepared.genesisBytes, expected)) ||
+        (metadata.genesis !== null && expected && !sameBytes(authorityRecordBytes(metadata.genesis), expected))) {
+      throw Object.assign(Error('The host target was initialized with different bytes; the retained fork was not replaced.'), { code: 'PAGE_FORK_TARGET_OCCUPIED' });
+    }
+    if (prepared) {
+      if (prepared.parentLogId !== configuration.forkHandoff.parentLogId || prepared.mode !== configuration.forkHandoff.mode) {
+        throw Object.assign(Error('The retained fork does not match this handoff.'), { code: 'PAGE_FORK_IDENTITY_MISMATCH' });
+      }
+      // Resume the same participant initialization path, including private CAS
+      // and all group keys, even when the host already committed this genesis.
+      return { ...prepared, peers, wrapKey, publicOps: [], checkpoints: [], created: true, forkPending: true,
+        ...(metadata.seededVersion ? { seededVersion: metadata.seededVersion } : {}) };
+    }
+  }
   const bp = configuration.blueprint ?? null;
   let effectiveImports = imports ?? configuration.imports;
   let effectiveTopics = topics ?? configuration.topics;

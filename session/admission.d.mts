@@ -60,9 +60,9 @@ export type PageAuthorityConfig =
   | { readonly mode: 'open'; readonly openRead?: boolean; readonly openWrite?: boolean };
 
 type PageGenesisOptions = Pick<CreateLogGenesisOptions,
-  'imports' | 'privateImports' | 'packages' | 'bundle' | 'enableMounts' | 'builders' | 'topics' |
+  'imports' | 'privateImports' | 'packages' | 'bundle' | 'enableMounts' | 'enableBranches' | 'builders' | 'topics' |
   'privateLog' | 'admissionSchedule' | 'seals' | 'keysPolicy' | 'frozenReducers' | 'salt'> & {
-  readonly identity: SigningIdentity;
+  readonly identity: Pick<SigningIdentity, 'publicKey'>;
   readonly pqWrapKey?: string;
   readonly subject?: 'device' | 'agent';
   readonly ownerGrant?: OwnerGrant | 'reader' | 'writer' | 'admin';
@@ -89,6 +89,9 @@ export declare function openPageGenesis(options: PageGenesisOptions & {
   readonly create?: boolean;
   readonly signal?: AbortSignal;
 }): Promise<CreatedPageGenesis & {
+  /** Fresh private branch keys retained by the creating device; never host metadata. */
+  readonly groupEpochKeys?: Readonly<Record<string, Uint8Array>>;
+  /** Original signed open-branch history retained only in this device's private cache. */
   readonly publicOps: readonly Uint8Array[];
   readonly checkpoints?: readonly AdmissionEvidence[];
   readonly controlRevision?: string;

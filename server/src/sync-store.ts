@@ -17,12 +17,13 @@
  * synchronization. Callers hold `withAuthorityMutation`.
  */
 import { bytesToHex, decodeRecord, evidenceDigest, type AdmissionEvidence } from '@chronolog/authority';
-import { decodeSignedOperation, encryptedEnvelopeDigest, isControlTopic, operationIdDigest, verifySignedOperation } from '@chronolog/peer-session/kernel';
+import { ContentAddressedStore, MemoryBytesStore, MissingDependencyError, decodeSignedOperation, encryptedEnvelopeDigest, isControlTopic,
+  operationIdDigest, resolveHistoryInclusion, verifySignedOperation, type CasNode, type CasPartition } from '@chronolog/peer-session/kernel';
 import type { BlindSyncStore, HttpSyncFactItem, HttpSyncScope, MirrorCasNode } from '@chronolog/peer-session/mirror';
 import type { Principal } from './access';
-import { isAnonymousPrincipal, syncControlState, type CasRefusal } from './authority';
-import { asBytes, type CasNodeInput } from './bytes';
-import { principalHasRole, type ControlState } from './control-state';
+import { CONTROL_CAS_LIMITS, isAnonymousPrincipal, syncControlState, type CasRefusal } from './authority';
+import { asBytes, verifyCasNodes, type CasNodeInput } from './bytes';
+import { principalHasRole, storedKernelOp, type ControlState } from './control-state';
 import { readControlState } from './control-replay';
 import { hostRevision } from './discovery';
 import { HttpError } from './http';
@@ -52,7 +53,7 @@ export interface SyncWriter {
 /** Why the host did not store one pushed fact. */
 export interface FactRefusal {
   readonly id: string;
-  readonly reason: MailboxRefusalReason | 'kernel';
+  readonly reason: MailboxRefusalReason | 'kernel' | 'dependency';
 }
 
 /**
@@ -76,6 +77,60 @@ export interface SyncPutResult {
  * were judged against, so a replica re-offering them costs no further replay.
  */
 const refusedControl = new WeakMap<Tendril, Map<string, string>>();
+
+/**
+ * A manifest may arrive before the next paged CAS batch. Until its signed
+ * leaves are known, it has no materialized effect and is not acknowledged as
+ * stored. This small assembly buffer is disposable: a restart asks the sender
+ * for the exact same fact again. It never becomes admission or checkpoint data.
+ */
+interface HistoryAssembly {
+  readonly facts: Map<string, Uint8Array>;
+  readonly nodes: Map<string, CasNodeInput>;
+  readonly wanted: Set<string>;
+  touched: number;
+}
+const historyAssemblies = new WeakMap<Tendril, HistoryAssembly>();
+function historyAssembly(t: Tendril): HistoryAssembly {
+  const now = t.now();
+  let assembly = historyAssemblies.get(t);
+  if (!assembly || now - assembly.touched > 120_000) {
+    assembly = { facts: new Map(), nodes: new Map(), wanted: new Set(), touched: now };
+    historyAssemblies.set(t, assembly);
+  }
+  assembly.touched = now;
+  return assembly;
+}
+
+/** Resolve only requested manifest nodes, without loading the application's whole CAS. */
+class HistoryCas extends ContentAddressedStore {
+  readonly requestedHashes = new Set<string>();
+  readonly #resolutionHashes = new Set<string>();
+  #resolutionBytes = 0;
+  constructor(readonly host: Tendril, readonly publicLog: boolean) { super({ store: new MemoryBytesStore() }); }
+  beginResolution(): void { this.#resolutionHashes.clear(); this.#resolutionBytes = 0; }
+  override async get(hash: string, partition: CasPartition | 'any' = 'any', options: { readonly cache?: boolean } = {}): Promise<CasNode | null> {
+    this.requestedHashes.add(hash);
+    const firstRead = !this.#resolutionHashes.has(hash);
+    this.#resolutionHashes.add(hash);
+    if (!this.publicLog && this.#resolutionHashes.size > CONTROL_CAS_LIMITS.nodes) throw new HttpError(413, 'history_dependency_limit');
+    const cached = await super.get(hash, partition, options);
+    if (cached) {
+      if (firstRead) this.#resolutionBytes += cached.bytes.length;
+      if (!this.publicLog && this.#resolutionBytes > CONTROL_CAS_LIMITS.totalBytes) throw new HttpError(413, 'history_dependency_limit');
+      return cached;
+    }
+    if (partition === 'private') return null;
+    const row = this.host.db.one<{ bytes: ArrayBuffer | Uint8Array }>('SELECT bytes FROM control_cas WHERE hash = ?', hash)
+      ?? (this.publicLog ? this.host.db.one<{ bytes: ArrayBuffer | Uint8Array }>('SELECT bytes FROM mailbox_cas WHERE hash = ?', hash) : null);
+    if (!row) return null;
+    await this.putManyVerified([{ hash, bytes: asBytes(row.bytes), partition: 'public' }]);
+    const loaded = await super.get(hash, partition, options);
+    if (firstRead) this.#resolutionBytes += loaded?.bytes.length ?? 0;
+    if (!this.publicLog && this.#resolutionBytes > CONTROL_CAS_LIMITS.totalBytes) throw new HttpError(413, 'history_dependency_limit');
+    return loaded;
+  }
+}
 
 /** Admission evidence held by the host, by evidence digest. */
 function storedEvidence(t: Tendril): Promise<Map<string, Uint8Array>> {
@@ -104,7 +159,9 @@ async function listScopeIds(t: Tendril, state: ControlState, principal: Principa
   ids.push(...(await storedEvidence(t)).keys());
   if (publicAppOps(t, state, principal)) {
     const blocked = new Set(state.control.roster.blockedAuthors);
-    for (const r of t.db.all<{ op_id: string; author: string }>('SELECT op_id, author FROM mailbox_ops')) if (!blocked.has(r.author)) ids.push(r.op_id);
+    for (const r of t.db.all<{ op_id: string; author: string; raw: ArrayBuffer | Uint8Array }>('SELECT op_id, author, raw FROM mailbox_ops')) {
+      if (!blocked.has(r.author) || bytesToHex(storedKernelOp({ op_id: r.op_id, raw: asBytes(r.raw) }).core.logId) !== state.logId) ids.push(r.op_id);
+    }
   }
   return ids;
 }
@@ -129,7 +186,7 @@ async function readScopeFacts(t: Tendril, state: ControlState, principal: Princi
     if (cp) { out.push({ id, bytes: cp }); continue; }
     if (!appOps) continue;
     const app = t.db.one<{ raw: ArrayBuffer | Uint8Array; author: string }>('SELECT raw, author FROM mailbox_ops WHERE op_id = ?', id);
-    if (app && !blocked.has(app.author)) out.push({ id, bytes: asBytes(app.raw) });
+    if (app && (!blocked.has(app.author) || bytesToHex(storedKernelOp({ op_id: id, raw: asBytes(app.raw) }).core.logId) !== state.logId)) out.push({ id, bytes: asBytes(app.raw) });
   }
   return out;
 }
@@ -164,7 +221,7 @@ function missingControlCas(t: Tendril, state: ControlState): string[] {
  * control CAS the host still lacks, which a replica pushes on its next request.
  */
 function scopeMeta(t: Tendril, state: ControlState, scope: HttpSyncScope, extra: Record<string, unknown> = {}): Record<string, unknown> {
-  const casWant = scope === 'control' ? missingControlCas(t, state) : [];
+  const casWant = scope === 'control' ? [...new Set([...missingControlCas(t, state), ...(historyAssemblies.get(t)?.wanted ?? [])])].slice(0, MAX_CAS_WANT) : [];
   return {
     logId: state.logId,
     privateLog: state.genesis.privateLog,
@@ -210,7 +267,16 @@ export async function storeSyncFacts(t: Tendril, scope: HttpSyncScope, items: re
   const controlOps: Array<{ raw: Uint8Array; opId: string }> = [], evidence: Uint8Array[] = [], appOps: VerifiedMailboxOp[] = [];
   const refusedOps = refusedControl.get(t) ?? new Map<string, string>();
   refusedControl.set(t, refusedOps);
-  for (const raw of items) {
+  const assembly = historyAssembly(t);
+  assembly.wanted.clear();
+  const offered = new Set(items.map(raw => bytesToHex(operationIdDigest(raw))));
+  const candidates = [...items, ...[...assembly.facts.values()].filter(raw => !offered.has(bytesToHex(operationIdDigest(raw))))];
+  const incomingHashes = new Set(casNodes.map(node => node.hash));
+  const combinedCas = new Map([...assembly.nodes, ...casNodes.map(node => [node.hash, node] as const)]);
+  const availableCas = new Map(verifyCasNodes([...combinedCas.values()], CONTROL_CAS_LIMITS.nodeBytes, CONTROL_CAS_LIMITS.nodes + 256)
+    .map(node => [node.hash, node] as const));
+  let resolver: HistoryCas | undefined;
+  for (const raw of candidates) {
     let signed;
     try { signed = decodeSignedOperation(raw); } catch { signed = null; }
     if (!signed) {
@@ -221,15 +287,68 @@ export async function storeSyncFacts(t: Tendril, scope: HttpSyncScope, items: re
     const verified = await verifySignedOperation(signed).catch(() => null);
     if (!verified) { refusedFacts.push({ id: bytesToHex(operationIdDigest(signed.coreBytes)), reason: 'signature' }); continue; }
     const opId = bytesToHex(verified.opId);
-    if (bytesToHex(verified.core.logId) !== state.logId || verified.core.visibility !== 'public') { refusedFacts.push({ id: opId, reason: 'policy' }); continue; }
-    const control = verified.core.updates.map(u => isControlTopic(u.topic));
+    if (verified.core.visibility !== 'public') { refusedFacts.push({ id: opId, reason: 'policy' }); continue; }
+    const foreignTarget = bytesToHex(verified.core.logId) !== state.logId;
+    let control = verified.core.updates.map(u => isControlTopic(u.topic));
+    if (verified.core.historyInclusion !== undefined) {
+      try {
+        if (!resolver) {
+          resolver = new HistoryCas(t, !state.genesis.privateLog);
+          await resolver.putManyVerified([...availableCas.values()].map(node => ({ ...node, partition: 'public' as const })));
+        }
+        resolver.beginResolution();
+        const resolved = await resolveHistoryInclusion(resolver, verified.core.historyInclusion, 'public');
+        if (!resolved.leaves.length || resolved.leaves.some(leaf => leaf.core.visibility !== 'public')) throw new HttpError(400, 'history_partition_invalid');
+        control = resolved.leaves.flatMap(leaf => leaf.core.updates.map(update => isControlTopic(update.topic)));
+        assembly.facts.delete(opId);
+      } catch (error) {
+        if (error instanceof MissingDependencyError) {
+          const bytes = [...assembly.facts.values()].reduce((sum, value) => sum + value.length, 0);
+          if (raw.length <= 256 * 1024 && (assembly.facts.has(opId) || (assembly.facts.size < 64 && bytes + raw.length <= 2 * 1024 * 1024))) {
+            assembly.facts.set(opId, raw);
+            assembly.wanted.add(error.hash);
+            refusedFacts.push({ id: opId, reason: 'dependency' });
+          } else refusedFacts.push({ id: opId, reason: 'quota' });
+        } else {
+          assembly.facts.delete(opId);
+          refusedFacts.push({ id: opId, reason: error instanceof HttpError && error.status === 413 ? 'size' : 'policy' });
+        }
+        continue;
+      }
+    }
     if (control.length && control.every(Boolean)) {
       if (refusedOps.get(opId) === state.control.stateRoot) refusedFacts.push({ id: opId, reason: 'kernel' });
       else controlOps.push({ raw, opId });
     } else if (!control.some(Boolean) && publicAppOps(t, state, principal)) {
-      appOps.push({ opId, author: bytesToHex(verified.core.author), authorTs: Number(verified.core.authorTimestampMs), raw });
+      // Following another source is an explicit destination write capability.
+      // The host can verify signatures but cannot duplicate custom app policy.
+      if (foreignTarget && principal !== null && !principalHasRole(t, state, principal, 'write')) {
+        refusedFacts.push({ id: opId, reason: 'auth' }); continue;
+      }
+      appOps.push({ opId, author: bytesToHex(verified.core.author), authorTs: Number(verified.core.authorTimestampMs), raw, foreignTarget });
     } else {
-      refusedFacts.push({ id: opId, reason: state.genesis.privateLog ? 'policy' : 'auth' });
+      // An atomic operation cannot be projected partly onto control state.
+      // This is the same boundary as an ordinary mixed control/app operation.
+      refusedFacts.push({ id: opId, reason: control.some(Boolean) || state.genesis.privateLog ? 'policy' : 'auth' });
+    }
+  }
+
+  // Carry complete verified graphs into their classified persistent store.
+  // Keep only a bounded, temporary partial graph while an inclusion is waiting.
+  // Requested manifest nodes take priority over unrelated resource batches.
+  // Otherwise an early full batch could repeatedly evict the very dependency
+  // the next reply asks for, preventing a valid paged graph from completing.
+  const orderedCas = [...availableCas.values()].sort((a, b) =>
+    Number(resolver?.requestedHashes.has(b.hash) ?? false) - Number(resolver?.requestedHashes.has(a.hash) ?? false)
+    || Number(incomingHashes.has(b.hash)) - Number(incomingHashes.has(a.hash)));
+  const overflowCas = orderedCas.slice(CONTROL_CAS_LIMITS.nodes);
+  casNodes = orderedCas.slice(0, CONTROL_CAS_LIMITS.nodes);
+  assembly.nodes.clear();
+  if (assembly.facts.size > 0) {
+    let bytes = 0;
+    for (const node of casNodes) {
+      if (bytes + node.bytes.length > CONTROL_CAS_LIMITS.totalBytes) continue;
+      assembly.nodes.set(node.hash, node); bytes += node.bytes.length;
     }
   }
 
@@ -265,12 +384,13 @@ export async function storeSyncFacts(t: Tendril, scope: HttpSyncScope, items: re
       const ops = storeMailboxOps(t, current, appOps, writer);
       accepted += ops.added.length;
       refusedFacts.push(...ops.refused);
-      const cas = storeMailboxCas(t, current, leftoverCas.filter(node => !t.db.one('SELECT 1 AS x FROM control_cas WHERE hash = ?', node.hash)), writer);
+      const cas = storeMailboxCas(t, current, [...leftoverCas, ...overflowCas].filter(node => !t.db.one('SELECT 1 AS x FROM control_cas WHERE hash = ?', node.hash)), writer);
       for (const r of cas.refused) refusedCas.push({ hash: r.id, reason: r.reason === 'policy' ? 'unreferenced' : 'size' });
     });
   } else {
     for (const op of appOps) refusedFacts.push({ id: op.opId, reason: 'auth' });
     for (const node of leftoverCas) refusedCas.push({ hash: node.hash, reason: 'unreferenced' });
+    for (const node of overflowCas) refusedCas.push({ hash: node.hash, reason: 'quota' });
   }
   return result(accepted, refused ? { refused } : {});
 }
@@ -285,7 +405,7 @@ export function createTendrilBlindSyncStore(t: Tendril, state: ControlState, pri
       const result = await storeSyncFacts(t, scope, items.map(item => item.bytes), casPush, { principal, writer: mailboxWriter(t, principal) });
       current = result.state;
       // Every refusal is reported by id/hash with its reason code; a full quota may clear later.
-      const retryable = (code: string) => (code === 'quota' ? { retryable: true } : {});
+      const retryable = (code: string) => (code === 'quota' || code === 'dependency' ? { retryable: true } : {});
       return {
         accepted: result.accepted,
         ...(result.refusedFacts.length ? { rejected: result.refusedFacts.map(r => ({ id: r.id, code: r.reason, ...retryable(r.reason) })) } : {}),

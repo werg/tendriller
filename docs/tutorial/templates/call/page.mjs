@@ -1,3 +1,4 @@
+import { mountPageBranches } from '../../shared/helpers/branches-view.mjs';
 import { openBrowserOwner } from '@tendriller/core/browser-owner';
 import { createApplicationBackend } from '@chronolog/peer-session/browser';
 import { browserProfileId } from '../../shared/helpers/browser-profile.mjs';
@@ -11,7 +12,7 @@ const configuration = await loadPublicConfiguration({ url: new URL('./configurat
 await untilLocalOpen();
 const profileId = browserProfileId(configuration.applicationId);
 
-let attachment, callUi;
+let attachment, callUi, pageBranches;
 
 async function connect() {
   try {
@@ -22,6 +23,7 @@ async function connect() {
       configuration,
     });
     const session = attachment.session;
+    pageBranches = mountPageBranches({ root: document.querySelector('#branches'), session, configuration });
     window.tendril.application.install(createApplicationBackend(session));
     window.tendril.signals.install(session.signals);
     window.tendril.transport.install(session);
@@ -48,6 +50,7 @@ let shutDown = false;
 function shutdown() {
   if (shutDown) return;
   shutDown = true;
+  pageBranches?.close();
   void callUi?.dispose();
   void attachment?.detach().catch(() => {});
 }

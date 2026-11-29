@@ -275,3 +275,11 @@ reach of every control and chart readout, chat and a decision while offline (the
 device and sync later), reload persistence (the last snapshot paints first), and convergence
 both ways: the agent sees the page's chat in `tendril session inbox` and the page shows the
 agent's status, tasks and charts.
+
+## Fork an existing page
+
+Use `tendril page fork SOURCE NEW-SLUG` when an experiment should begin from an
+existing page’s current data. A fork keeps Chronolog ancestry and receives its own
+page policy and key. Template instances retain their template and parameters but
+never reuse the source’s agent-session identity. See [Page branches](PAGE_BRANCHES.md)
+for optional parent notices, following parent changes and selective merges.

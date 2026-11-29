@@ -1,0 +1,158 @@
+import { expect, it } from 'vitest';
+import { env } from 'cloudflare:workers';
+import { create, inDO, ownerHeaders, req } from './helpers';
+import { createVersion, storeContent } from '../src/files';
+import { sha256Hex } from '../src/ids';
+import { createPageGenesis } from '../../session/admission.mjs';
+import { authorityRecord } from '../../contract/authority.mjs';
+import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
+import {
+  bytesToHex, createApplicationSession, createLogGenesis, openApplicationDevice,
+  type ApplicationSession,
+} from '@chronolog/peer-session';
+import { decodeEncryptedEnvelope, encodeEncryptedEnvelope, encryptedEnvelopeDigest, MemoryBytesStore } from '@chronolog/peer-session/kernel';
+import { createPageFork, initializePageFork } from '../../session/branches.mjs';
+import type { AuthorityClient, HostApplication } from '../../contract/authority.mjs';
+import { createTestPage } from './public-fixture';
+import { syncPullAll, syncRequest } from './sync-v3';
+
+async function json<T>(response: Response): Promise<T> {
+  const body = await response.json() as T & { error?: { code?: string; message?: string } };
+  if (!response.ok) throw Object.assign(Error(body.error?.message ?? 'host request failed'), { status: response.status, code: body.error?.code });
+  return body;
+}
+
+it('initializes an open page fork from its signed origin and relays original parent envelopes only with child-key proof', async () => {
+  const page = await createTestPage();
+  const metadata = await json<HostApplication>(await page.ownerApi('GET', 'application'));
+  const owner = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
+  const parentWriter = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
+  const parent = await createLogGenesis({ privateLog: true,
+    creator: { publicKey: owner.identity.publicKey, wrapKey: owner.wrapKey.publicKey, pqWrapKey: owner.pqWrapKey!.publicKey,
+      reader: true, writer: true, administrator: true, publisher: true },
+    topics: { notes: { module: 'chronolog/crdt', export: 'lwwMap' } },
+  });
+  const source = await createApplicationSession({ device: owner, genesis: parent.genesisBytes, casNodes: parent.casNodes,
+    epochKeys: new Map([[0, parent.epoch0Key!]]), wasmModule: quickJsWasm });
+  const peer = await createApplicationSession({ device: parentWriter, genesis: parent.genesisBytes, casNodes: parent.casNodes,
+    wasmModule: quickJsWasm });
+  let child: ApplicationSession | undefined;
+  try {
+    await source.rotateEpoch({ newEpochKey: parent.epoch0Key!, authorTimestampMs: 50n });
+    await source.admitMember({ publicKey: parentWriter.identity.publicKey, wrapKey: parentWriter.wrapKey.publicKey,
+      pqWrapKey: parentWriter.pqWrapKey!.publicKey, reader: true, writer: true, authorTimestampMs: 100n });
+    await peer.mergeFacts(await source.exportFacts());
+    await (await peer.command('notes:set', { key: 'example', value: 'PRIVATE_PARENT_BRANCH_VALUE' },
+      { operationId: 'parent-change', authorTimestampMs: 200n })).materialized();
+    await source.mergeFacts(await peer.exportFacts());
+    const prepared = await createPageFork(source, { mode: 'open', keepParentWriters: true, label: 'Host branch test',
+      hostKey: metadata.hostAttestationKey!, accounts: metadata.admissionAccounts,
+      wrapKey: owner.wrapKey.publicKey, pqWrapKey: owner.pqWrapKey!.publicKey });
+    const device = await openApplicationDevice({ store: new MemoryBytesStore(), create: true,
+      managedSigner: owner.identity, managedWrapKey: owner.wrapKey, managedPqWrapKey: owner.pqWrapKey! });
+    child = await createApplicationSession({ device, genesis: prepared.genesisBytes, casNodes: prepared.casNodes,
+      epochKeys: new Map([[0, prepared.epoch0Key!]]), wasmModule: quickJsWasm });
+    await child.initializeBranchKeys(prepared.groupEpochKeys, { operationId: 'child-key' });
+    expect((await child.query('notes')).value).toEqual({ example: 'PRIVATE_PARENT_BRANCH_VALUE' });
+    await (await peer.command('notes:set', { key: 'later', value: 'PRIVATE_LATER_PARENT_VALUE' }, { operationId: 'later-parent-change' })).materialized();
+    await child.followOperations(await peer.exportBranchOperations());
+    expect((await child.query('notes')).value).toEqual({ example: 'PRIVATE_PARENT_BRANCH_VALUE', later: 'PRIVATE_LATER_PARENT_VALUE' });
+    expect(child.isWriter(parentWriter.identity.publicKey)).toBe(true);
+    expect(child.isReader(parentWriter.identity.publicKey)).toBe(false);
+    expect(child.isAdministrator(parentWriter.identity.publicKey)).toBe(false);
+    const facts = await child.exportFacts();
+    const peers = {
+      application: () => page.ownerApi('GET', 'application?bootstrap=1').then(json<HostApplication>),
+      initialize: (input: object) => page.ownerApi('POST', 'peers/enrollment', { action: 'initialize', ...input }).then(json<HostApplication>),
+    } as unknown as AuthorityClient;
+    await initializePageFork({ store: device.store, peers, applicationId: metadata.selection.id, prepared,
+      publicOps: facts.publicOps, casNodes: facts.casNodes, wasmModule: quickJsWasm });
+    const initial = await peers.application();
+    expect(initial.control!.publicOps.length).toBeLessThanOrEqual(32);
+
+    const controls = await syncRequest(page.ownerSync, 'control', facts.publicOps);
+    expect(controls.status).toBe(200);
+    expect(controls.rejected).toEqual([]);
+    const inherited = facts.encryptedEnvelopes.filter(bytes => bytesToHex(decodeEncryptedEnvelope(bytes).logId) === parent.logId);
+    expect(inherited.length).toBeGreaterThan(0);
+    const writerEnvelope = inherited.find(bytes => bytesToHex(decodeEncryptedEnvelope(bytes).author) === parentWriter.identity.publicKey)!;
+    expect(writerEnvelope).toBeDefined();
+    const parsed = decodeEncryptedEnvelope(writerEnvelope);
+    expect(parsed.mailboxTag).toHaveLength(64);
+    const { mailboxTag: _tag, ...withoutProof } = parsed;
+    const unsigned = encodeEncryptedEnvelope(withoutProof);
+    const forgedTag = encodeEncryptedEnvelope({ ...parsed, mailboxTag: new Uint8Array(64) });
+    const rejected = await syncRequest(page.ownerSync, 'mailbox', [unsigned, forgedTag]);
+    expect(rejected.status).toBe(200);
+    expect(rejected.rejected.map(item => item.code)).toEqual(['signature', 'signature']);
+    const delivered = await syncRequest(page.ownerSync, 'mailbox', inherited);
+    expect(delivered.status).toBe(200);
+    expect(delivered.rejected).toEqual([]);
+    expect((await syncPullAll(page.ownerSync, 'mailbox')).map(item => item.id)).toContain(bytesToHex(encryptedEnvelopeDigest(writerEnvelope)));
+    expect(new TextDecoder().decode(writerEnvelope)).not.toContain('PRIVATE_PARENT_BRANCH_VALUE');
+  } finally { await child?.close(); await peer.close(); await source.close(); }
+});
+
+
+it('retains one owner allocation across retries, copies public UI only and refuses changed or cross-origin requests', async () => {
+  const handle = await create();
+  const endpoint = `${handle.page_url}_tendril/branches`;
+  const headers = { ...ownerHeaders(handle.page_url), 'Content-Type': 'application/json' };
+  const send = (body: object, extra: Record<string, string> = {}) => req(endpoint, { method: 'POST', headers: { ...headers, ...extra }, body: JSON.stringify(body) });
+  const metadata = await json<HostApplication>(await req(`${handle.page_url}_tendril/application`));
+  const device = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
+  try {
+    const genesis = await createPageGenesis({ identity: device.identity, wrapKey: device.wrapKey.publicKey,
+      hostKey: metadata.hostAttestationKey!, accounts: metadata.admissionAccounts });
+    await json(await req(`${handle.page_url}_tendril/peers/enrollment`, { method: 'POST', headers, body: JSON.stringify({
+      action: 'initialize', genesis: authorityRecord(genesis.genesisBytes),
+      casNodes: genesis.casNodes.filter(node => node.partition === 'public').map(node => ({ hash: node.hash, bytes: bytesToHex(node.bytes) })),
+    }) }));
+    const files = [['index.html', '<!doctype html><h1>Branch test</h1>', 'text/html'],
+      ['configuration.json', JSON.stringify({ applicationId: handle.application.id, page_url: handle.page_url, optionalFeature: 'kept', blueprint: { removed: true }, authority: { removed: true } }), 'application/json']];
+    await inDO(handle.id, async t => {
+      const rows = new Map();
+      for (const [path, value, type] of files) {
+        const bytes = new TextEncoder().encode(value), hash = await sha256Hex(bytes);
+        await storeContent(t, bytes.slice().buffer, type);
+        rows.set(path, { path, hash, type, size: bytes.length });
+      }
+      await createVersion(t, rows, null, 'test', { entry: 'index.html', beforeCommit: async () => {}, commit() {} });
+      t.db.run('INSERT OR REPLACE INTO mcp_store(k, v) VALUES (?, ?)', 'private-device-state', new Uint8Array([7, 8, 9]).buffer);
+    });
+    const request = { requestId: 'browser-fork-stable-request', name: 'Owned fork', mode: 'closed', announce: false, keepParentWriters: false };
+    const createdResponse = await send(request);
+    expect(createdResponse.status).toBe(201);
+    const allocated = await json<any>(createdResponse);
+    expect(allocated.application.id).not.toBe(handle.application.id);
+    expect(allocated.forkHandoff).toMatchObject({ requestId: request.requestId, sourceOrigin: new URL(handle.page_url).origin, parentLogId: genesis.logId });
+    const replayed = await json<any>(await send(request));
+    expect(replayed).toEqual(allocated);
+    expect((await send({ ...request, mode: 'open' })).status).toBe(409);
+    expect((await send({ ...request, requestId: 'another-request' }, { Origin: 'https://attacker.example' })).status).toBe(403);
+    expect((await send({ ...request, privateState: 'must-never-upload' })).status).toBe(400);
+    const snapshot = await inDO(allocated.id, t => ({
+      application: t.db.get('application', null), mcp: t.db.all('SELECT k FROM mcp_store'), ops: t.db.all('SELECT op_id FROM control_ops'),
+      config: t.db.one<{ hash: string }>('SELECT hash FROM version_files WHERE version = 1 AND path = ?', 'configuration.json'),
+    }));
+    expect(snapshot.mcp).toEqual([]);
+    expect(snapshot.ops).toEqual([]);
+    const config = JSON.parse(await (await env.FILES.get(`t/${allocated.id}/files/${snapshot.config!.hash}`))!.text());
+    expect(config.applicationId).toBe(allocated.application.id);
+    expect(config.optionalFeature).toBe('kept');
+    expect(config.blueprint).toBeUndefined();
+    expect(config.authority).toBeUndefined();
+    expect(config.forkHandoff).toEqual(allocated.forkHandoff);
+    // Simulate losing the allocation response and the response marker after the
+    // target already committed. Recovery selects the exact retained app id.
+    await inDO(handle.id, t => {
+      const key = `fork:${request.requestId}`, retained = t.db.get<Record<string, unknown>>(key, {});
+      delete retained.result; t.db.set(key, retained);
+    });
+    const recovered = await json<any>(await send(request));
+    expect(recovered.id).toBe(allocated.id);
+    expect(recovered.application.id).toBe(allocated.application.id);
+    const rows = await env.ACCOUNTS.prepare('SELECT id FROM tendrils WHERE owner_account = ?').bind(handle.account).all();
+    expect(rows.results).toHaveLength(2);
+  } finally { await device.close(); }
+});

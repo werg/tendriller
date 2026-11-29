@@ -273,6 +273,7 @@ export class Tendril extends DurableObject<Env> {
           const iconUrl = await dashboardIconUrl(this);
           return json({
             name: this.db.get("name", "Tendril"),
+            application: selectedApplication(this),
             page_url: this.mainPageUrl(),
             open_url: this.mainOpenUrl(),
             bare_url: this.barePageUrl(),
@@ -615,7 +616,8 @@ export class Tendril extends DurableObject<Env> {
       .bind(account).first<{ login: string }>();
     const now = this.now();
     const key = newPageKey(), keyHash = await sha256Hex(key);
-    const appId = Array.from(crypto.getRandomValues(new Uint8Array(32)), byte => byte.toString(16).padStart(2, "0")).join("");
+    if (body.applicationId !== undefined && (typeof body.applicationId !== 'string' || !/^[0-9a-f]{64}$/.test(body.applicationId))) throw new HttpError(400, 'application_id_invalid');
+    const appId = typeof body.applicationId === 'string' ? body.applicationId : Array.from(crypto.getRandomValues(new Uint8Array(32)), byte => byte.toString(16).padStart(2, "0")).join("");
 
     const iconVal = typeof body.icon === "string" && body.icon.length <= 512 && (/^https:\/\/\S+$/.test(body.icon) || isEmojiIcon(body.icon))
       ? body.icon : null;
@@ -653,11 +655,22 @@ export class Tendril extends DurableObject<Env> {
         }
         let bytes: Uint8Array;
         if (rewriteConfigJson && item.path === "configuration.json") {
+          let appConfig: Record<string, unknown> = {};
+          if (body.forkHandoff) {
+            try {
+              const decoded = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(item.bytesBase64), c => c.charCodeAt(0)))) as Record<string, unknown>;
+              if (!decoded || typeof decoded !== 'object' || Array.isArray(decoded)) throw Error();
+              const { applicationId: _applicationId, page_url: _pageUrl, authority: _authority, blueprint: _blueprint, forkHandoff: _previousHandoff, ...rest } = decoded;
+              appConfig = rest;
+            } catch { throw new HttpError(400, 'fork_configuration_invalid', 'The published configuration cannot be used for a page fork.'); }
+          }
           const nextConfig: Record<string, unknown> = {
+            ...appConfig,
             applicationId: appId,
             page_url: pageUrlValue,
             ...(authorityHint ? { authority: authorityHint } : {}),
             ...(body.blueprint && typeof body.blueprint === "object" ? { blueprint: body.blueprint } : {}),
+            ...(body.forkHandoff ? { forkHandoff: body.forkHandoff } : {}),
           };
           bytes = new TextEncoder().encode(JSON.stringify(nextConfig, null, 2) + "\n");
         } else {

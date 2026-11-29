@@ -47,11 +47,10 @@ export function createAuthorityClient(dispatch, { applicationId } = {}) {
         ...(publicOps === undefined ? {} : { publicOps }),
       },
     })),
-    notarizeFrontier: ({ extraInclusions } = {}, options) => request('peers/enrollment', {
+    notarizeFrontier: (options) => request('peers/enrollment', {
       method: 'POST',
       body: {
         action: 'notary',
-        ...(extraInclusions === undefined ? {} : { extraInclusions }),
       },
       ...options,
     }),
