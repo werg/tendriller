@@ -1,5 +1,6 @@
 import type { InstallationStatus, RuntimeLocalCopy, RuntimeInstallation } from "../../contract/index.mjs";
 import type { Bus, TendrilConfig } from "./types";
+import { runtimeMark } from "./perf";
 
 /** Query parameter of a navigation that must reach the host (the service worker never answers it from a saved copy). */
 export const SIGN_IN_PARAM = "_tendril_signin";
@@ -297,10 +298,12 @@ export function createDevice(cfg: TendrilConfig, { bus, installation }: { bus: B
     lastHeard = started;
     for (;;) {
       const now = Date.now();
-      if (now - started >= CLOSE_ACK_MAX_MS) return;
       const waiting = [...liveSiblings].some(id => !ackedClose.has(id));
+      const done = (capped: boolean) => runtimeMark("local:ack-window", { ms: now - started, capped, live: liveSiblings.size, acked: ackedClose.size,
+        unacked: [...liveSiblings].filter(id => !ackedClose.has(id)).length });
+      if (now - started >= CLOSE_ACK_MAX_MS) return done(true);
       const quietFor = now - lastHeard;
-      if (!waiting && quietFor >= CLOSE_QUIET_MS) return;
+      if (!waiting && quietFor >= CLOSE_QUIET_MS) return done(false);
       await new Promise(resolve => setTimeout(resolve, waiting ? 10 : Math.max(5, CLOSE_QUIET_MS - quietFor)));
     }
   };
@@ -308,13 +311,21 @@ export function createDevice(cfg: TendrilConfig, { bus, installation }: { bus: B
   const forget: RuntimeLocalCopy["forget"] = ({ reason }) => forgetting ??= (async () => {
     close(reason);
     await ackWindow();
+    // Diagnostics: how long each wipe stage took (`local:wiped`), to attribute a slow removal.
+    let stageAt = Date.now();
+    const stages: Record<string, number> = {};
+    const stage = (name: string) => { const at = Date.now(); stages[name] = at - stageAt; stageAt = at; };
     const wipes = new Set([...wipesAtClose, ...localData]);
     for (const wipe of wipes) { try { await wipe(); } catch (error) { console.warn("[tendril] local data wipe failed:", error); } }
+    stage("wipes");
     // Whatever a wipe did not cover (a profile no tab of this document opened, a database a
     // sibling recreated before its close) goes too.
     await sweepDatabases().catch(() => {});
+    stage("sweep");
     await forgetServiceWorker().catch(() => {});
+    stage("serviceWorker");
     forgetRuntimeKeys();
+    runtimeMark("local:wiped", { ...stages, count: wipes.size });
     setNotice(false);
     renderRemovalPage(reason);
   })();
