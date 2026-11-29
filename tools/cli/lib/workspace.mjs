@@ -503,6 +503,7 @@ export async function openWorkspace({ root = findWorkspace(), fetch: fetcher, We
           ...saved,
           subdomain: updated.subdomain ?? null,
           page_url: updated.page_url ?? saved.page_url,
+          ...(updated.open_url ? { open_url: updated.open_url } : {}),
           bare_url: updated.bare_url ?? null,
         });
       }
@@ -514,6 +515,7 @@ export async function openWorkspace({ root = findWorkspace(), fetch: fetcher, We
             ...prevSaved,
             subdomain: updated.swapped_subdomain ?? null,
             page_url: typeof prevInfo?.page_url === 'string' ? prevInfo.page_url : prevSaved.page_url,
+            ...(typeof prevInfo?.open_url === 'string' ? { open_url: prevInfo.open_url } : {}),
             bare_url: typeof prevInfo?.bare_url === 'string' ? prevInfo.bare_url : null,
           });
         }
@@ -533,7 +535,7 @@ export async function openWorkspace({ root = findWorkspace(), fetch: fetcher, We
       const previous = await record(page.id);
       if (!previous) await savePrivateJson(join(pageDirectory(page.id), 'page.json'), { schemaVersion: 1, id: page.id, name: page.name ?? slug,
         ...(page.subdomain ? { subdomain: page.subdomain } : {}),
-        page_url: page.page_url, ...(page.bare_url ? { bare_url: page.bare_url } : {}), application: page.application, scopes: page.scopes ?? [], registered_at: new Date().toISOString() });
+        page_url: page.page_url, ...(page.open_url ? { open_url: page.open_url } : {}), ...(page.bare_url ? { bare_url: page.bare_url } : {}), application: page.application, scopes: page.scopes ?? [], registered_at: new Date().toISOString() });
       config.pages = { ...config.pages, [slug]: { id: page.id } };
       await replaceJson(paths.config, config);
       await mkdir(join(paths.sources, slug), { recursive: true });

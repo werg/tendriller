@@ -54,6 +54,18 @@ export function pageUrl(env: Env, id: string, key: string, subdomain?: string | 
   return `${pageOriginForLabel(env, subdomain || id)}/s/${key}/`;
 }
 
+/**
+ * The link to give a person opening a page for the first time: the service's page sign-in step,
+ * exactly where the page base sends a browser without a page session (the router's
+ * `pageAdmissionFailure`). It skips that first round trip to the page host; the browser still
+ * ends on `pageUrl` (the address bookmarks and installed apps keep). A named subdomain's host is
+ * passed as `host`, which `/auth/page` verifies before redirecting there.
+ */
+export function openPageUrl(env: Env, id: string, key: string, subdomain?: string | null): string {
+  const host = subdomain ? `&host=${encodeURIComponent(new URL(pageOriginForLabel(env, subdomain)).host)}` : "";
+  return `${publicBase(env)}/auth/page?tendril=${id}&key=${key}${host}`;
+}
+
 /** Bare root URL (`https://<subdomain-or-id>.<PAGE_BASE_DOMAIN>/`) for public pages and signed-in owners. */
 export function barePageUrl(env: Env, id: string, subdomain?: string | null): string {
   return `${pageOriginForLabel(env, subdomain || id)}/`;

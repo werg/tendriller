@@ -46,7 +46,7 @@ variants for the kinds of work you do often (below).
 ```sh
 # When implementation starts (the session id comes from CLAUDE_CODE_SESSION_ID, TENDRIL_SESSION or --agent-session):
 tendril session start --template session --title "Fix the login redirect" --goal "Users can sign in again"
-# -> { page_url, slug, timings: { create, init, build, publish, total } }; give the person page_url.
+# -> { page_url, open_url, slug, timings: { create, init, build, publish, total } }; give the person open_url (it lands on page_url).
 
 tendril session status "Running the auth tests" --phase working --progress 0.4
 tendril session todo set '["Reproduce", "Fix the redirect", "Add a regression test"]'

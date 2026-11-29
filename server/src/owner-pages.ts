@@ -21,6 +21,8 @@ export interface AllocatedOwnerPage {
   id: string;
   name: string;
   page_url: string;
+  /** First-open link (`openPageUrl`). */
+  open_url?: string;
   version: number;
   application: { id: string };
 }

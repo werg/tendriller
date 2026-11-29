@@ -23,6 +23,8 @@ export interface SubdomainUpdateResult {
   id: string;
   subdomain: string | null;
   page_url: string;
+  /** First-open link for the new address (`openPageUrl`). */
+  open_url?: string;
   bare_url: string;
   fallback_page_url: string;
   fallback_bare_url: string;

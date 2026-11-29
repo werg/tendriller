@@ -304,7 +304,7 @@ export async function createPageFromTemplate(workspace, { template: name, slug, 
     const existing = await findSessionInstance(workspace.root, session.id);
     if (existing) {
       const page = await workspace.page(existing.slug).catch(() => null);
-      if (page && (!slug || slug === existing.slug)) return { slug: existing.slug, id: page.id, page_url: page.page_url, template: existing.template, session: existing.session, resumed: true };
+      if (page && (!slug || slug === existing.slug)) return { slug: existing.slug, id: page.id, page_url: page.page_url, ...(page.open_url ? { open_url: page.open_url } : {}), template: existing.template, session: existing.session, resumed: true };
     }
   }
   let params = resolveParams(template, raw);
@@ -337,7 +337,7 @@ export async function createPageFromTemplate(workspace, { template: name, slug, 
   };
   await mkdir(folder, { recursive: true });
   if (!prior) await writeJson(instancePath(workspace.root, slug), instance);
-  const result = { slug, id: page.id, page_url: page.page_url, template: template.name, templateVersion: instance.templateVersion, params: instance.params, ...(instance.session ? { session: instance.session } : {}) };
+  const result = { slug, id: page.id, page_url: page.page_url, ...(page.open_url ? { open_url: page.open_url } : {}), template: template.name, templateVersion: instance.templateVersion, params: instance.params, ...(instance.session ? { session: instance.session } : {}) };
   const context = await workspace.pageContext(slug, { signal });
   const setup = await import(pathToFileURL(join(template.codeDirectory, 'setup.mjs')).href);
   const initialized = await timed(timings, 'init', () => setup.initializePage(context, genesis));
@@ -347,7 +347,7 @@ export async function createPageFromTemplate(workspace, { template: name, slug, 
   const published = await timed(timings, 'publish', () => publishWorkspacePage(workspace, slug, { context, source: built.source, signal }));
   timings.total = Math.round(performance.now() - started);
   return { ...result, creator: initialized.creator, publicationId: published.publicationId, version: published.version, timings,
-    next: 'Give the person page_url now. Keep tendril agent run running: it admits their browser and serves this page; it picks up the new page by itself.' };
+    next: `Give the person ${page.open_url ? 'open_url (the first-open link; it lands on page_url, the address to bookmark)' : 'page_url'} now. Keep tendril agent run running: it admits their browser and serves this page; it picks up the new page by itself.` };
 }
 
 /**

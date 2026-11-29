@@ -138,6 +138,9 @@ describe("Named page subdomains & bare-domain routing", () => {
     const unauthNamed = await route(new Request(`https://kitchen-notes.${baseDomain}/s/${pageKey}/`), env);
     expect(unauthNamed.status).toBe(302);
     expect(unauthNamed.headers.get("Location")).toBe(`${BASE}/auth/page?tendril=${h.id}&key=${pageKey}&host=kitchen-notes.${baseDomain}`);
+    // The first-open link is exactly that sign-in step (it skips the round trip to the page host).
+    const namedInfo = await (await route(new Request(`${BASE}/api/agent/pages/${h.id}`, { headers: { Authorization: `Bearer ${h.token}` } }), env)).json() as { open_url: string };
+    expect(namedInfo.open_url).toBe(unauthNamed.headers.get("Location"));
 
     const authStep = await route(new Request(`${BASE}/auth/page?tendril=${h.id}&key=${pageKey}&host=kitchen-notes.${baseDomain}`, {
       headers: { Cookie: h.session! },

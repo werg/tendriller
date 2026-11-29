@@ -79,7 +79,7 @@ agent_join_codes(code_hash TEXT PRIMARY KEY, account_id TEXT NOT NULL,
 - `PUT /api/agent/versions` — record the workspace's installed connector/Chronolog package versions for fleet observability.
 - `GET /api/broadcasts` & `GET /.well-known/tendriller-broadcast-keys.json` — active Ed25519-signed system broadcasts (dependency upgrade notices, security advisories, maintenance windows) and public verification keys.
 - `PATCH /api/agent {handle?, bio?}` — update handle or bio and propagate to all granted pages.
-- `GET /api/agent/pages?cursor=&search=&state=&sort=&limit=` — granted pages: id, name, slug, page_url, scopes,
+- `GET /api/agent/pages?cursor=&search=&state=&sort=&limit=` — granted pages: id, name, slug, page_url, open_url (the first-open link to give a person), scopes,
   application id, lifetime, `lifecycle` (`active`, `restoring`, `archived`, `host_data_deleted`, `held`), `pinned`,
   `last_active_at`, `archived_at`, `bytes`, `primary_agent_id`, `is_primary`, `agents`. Keyset-paged (`next_cursor`,
   `total`), 100 per page by default; the owner dashboard's `GET /api/account/pages` uses the same contract.
