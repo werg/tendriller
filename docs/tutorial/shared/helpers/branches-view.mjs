@@ -42,7 +42,10 @@ export function mountPageBranches({ root, session, configuration, onFork, openSo
   const name = element('input', { id: `${prefix}-name`, required: true, maxLength: 100, placeholder: 'Name your fork' });
   const mode = element('select', { id: `${prefix}-mode` },
     element('option', { value: 'closed', textContent: 'Copy state' }),
-    element('option', { value: 'open', textContent: 'Copy state and follow parent' }));
+    element('option', { value: 'open', textContent: 'Copy state and allow parent updates' }));
+  const parentHelp = element('p', { id: `${prefix}-parent-help`, className: 'muted',
+    textContent: 'Parent changes can be delivered later by an authorized participant. This choice does not start automatic synchronization.' });
+  mode.setAttribute('aria-describedby', parentHelp.id);
   const announce = element('input', { id: `${prefix}-announce`, type: 'checkbox' });
   const writers = element('input', { id: `${prefix}-writers`, type: 'checkbox', disabled: true });
   writers.dataset.fixed = 'true';
@@ -53,7 +56,7 @@ export function mountPageBranches({ root, session, configuration, onFork, openSo
   const create = element('button', { type: 'submit', textContent: 'Fork this page' });
   const created = element('p', { role: 'status' });
   forkForm.append(element('label', { htmlFor: name.id, textContent: 'New page name' }), name,
-    element('label', { htmlFor: mode.id, textContent: 'Parent changes' }), mode,
+    element('label', { htmlFor: mode.id, textContent: 'Parent changes' }), mode, parentHelp,
     element('label', { htmlFor: writers.id }, writers, ' Allow current parent contributors to write to the fork (no reading or administration)'),
     element('label', { htmlFor: announce.id }, announce, ' Notify this page’s community'), create, created);
   if (!onFork) {
@@ -172,7 +175,7 @@ export function mountPageBranches({ root, session, configuration, onFork, openSo
     if (closed) return;
     known = current;
     lineage.textContent = current.parentLogId
-      ? `Fork of ${short(current.parentLogId)} · ${current.mode === 'open' ? 'Open to parent operations' : 'Independent'} · ${current.depth} branch level${current.depth === 1 ? '' : 's'}`
+      ? `Fork of ${short(current.parentLogId)} · ${current.mode === 'open' ? 'Allows parent updates' : 'Independent'} · ${current.depth} branch level${current.depth === 1 ? '' : 's'}`
       : `Original page · ${short(current.logId)}`;
     const rows = current.branches.map(row => {
       const item = element('li', {}, element('strong', { textContent: row.label || short(row.logId) }),

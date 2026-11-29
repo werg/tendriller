@@ -124,7 +124,7 @@ No app or control bundle is written (writer ineligible; control uploads skip), s
 - **Removed admin:** host stops serving its bundle (§3); replicas also reject trust when their own current control state removes the sealer (C1).
 - **Malicious host:** can withhold or serve stale bundles (availability only; the device verifies the seal and decides trust from its own control replay); can lie about `snapshotOps` / `coldVisits` to make writers over- or under-write (bounded by the per-writer floor and budget).
 - **Non-admin writer on an `administrators` page:** refused by the host; a peer-pushed bundle from it is provisional in Chronolog anyway.
-- **Audits:** admin devices and the agent run `session.auditSnapshot()` at low priority when idle (agent: after 60 s without writes; browser: only when not on battery or charging, via `navigator.getBattery()` when present). A disproved bundle becomes a `SnapshotRejection` (`SNAPSHOT_REJECTED` diagnostic) and is never adopted again.
+- **Audits:** a writer whose application or control snapshot is still conditionally trusted waits for its own replay audit before exporting another snapshot. An incomplete audit remains eligible for a later attempt after synchronization; a null export does not advance the writer’s uploaded frontier. Admin devices and the agent run `session.auditSnapshot()` at low priority when idle (agent: after 60 s without writes; browser: only when not on battery or charging, via `navigator.getBattery()` when present). A disproved bundle becomes a `SnapshotRejection` (`SNAPSHOT_REJECTED` diagnostic) and is never adopted again.
 
 ## 9. Tests and measurement
 
