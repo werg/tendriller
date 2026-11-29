@@ -15,13 +15,15 @@
  * - it covers at least `CONTROL_SNAPSHOT_MIN_OPS` ops and `CONTROL_SNAPSHOT_STEP` more than the
  *   stored one (bounds the upload rate to one per STEP control ops), within `MAX_BYTES`.
  * A page that never received one (old pages) bootstraps with every control op, as before.
+ * Bootstrap includes the public execution descriptor, not its retained trie descendants;
+ * normal sync-v3 casWant requests retrieve the paths a suffix or audit actually reads.
  */
 import { collectControlReferencedCasHashes, decodeCasNode, parseCasRef, readSnapshotBundleHeader } from '@chronolog/peer-session/kernel';
 import { authorityRecord } from '../../contract/authority.mjs';
 import type { Principal } from './access';
 import { CONTROL_CAS_LIMITS, freshAuthorityAccess, withAuthorityMutation } from './authority';
 import { readComputedControlCas, readControlState, withControlCandidate } from './control-replay';
-import { isBlocked, isReader, listControlCasRows, listControlOpRows, requirePrincipalRole, snapshotTrust, type ControlState } from './control-state';
+import { isBlocked, isReader, listControlCasRows, listControlOpRows, requirePrincipalRole, snapshotTrust, storedKernelOp, type ControlState } from './control-state';
 import { blob } from './bytes';
 import { HttpError, json, readBody } from './http';
 import { sha256Hex } from './ids';
@@ -145,7 +147,11 @@ function rootsMatch(state: ControlState, header: { readonly stateRoot: string; r
  * The stored control bundle for the bootstrap, or null: none stored, its sealer is no longer a
  * reader, or its object is gone (the metadata is then dropped).
  */
-export async function bootstrapControlSnapshot(t: Tendril, state: ControlState): Promise<{ readonly record: { readonly record: string }; readonly opCount: number } | null> {
+export async function bootstrapControlSnapshot(t: Tendril, state: ControlState): Promise<{
+  readonly record: { readonly record: string };
+  readonly opCount: number;
+  readonly executionState: Readonly<Record<string, string>>;
+} | null> {
   const meta = t.db.get<StoredControlSnapshotMeta | null>(META_KEY, null);
   if (!meta || !t.env.FILES || snapshotTrust(state) === 'none') return null;
   // A sealer removed since is no longer served (devices would judge its bundle on its own anyway).
@@ -156,5 +162,30 @@ export async function bootstrapControlSnapshot(t: Tendril, state: ControlState):
     return null;
   }
   const bytes = new Uint8Array(await cached.arrayBuffer());
-  return { record: authorityRecord(bytes), opCount: meta.opCount };
+  return { record: authorityRecord(bytes), opCount: meta.opCount, executionState: meta.executionState };
+}
+
+/**
+ * A cold device needs reducer/data dependencies and the execution descriptors,
+ * not every retained execution trie. Descendants stay pinned in control_cas and
+ * are served by ordinary casWant requests as replay or a suffix reads each path.
+ */
+export async function bootstrapControlCas(
+  t: Tendril, state: ControlState,
+  ops: readonly { readonly op_id: string; readonly raw: Uint8Array }[],
+  snapshotExecutionState: Readonly<Record<string, string>> = {},
+): Promise<Array<{ hash: string; bytes: Uint8Array }>> {
+  const rows = listControlCasRows(t);
+  const { executionState: genesisExecutionState, ...dataGenesis } = state.genesis;
+  const required = await collectControlReferencedCasHashes({
+    genesis: dataGenesis,
+    topics: state.control.topics,
+    executionState: {},
+    publicOps: ops.map(row => storedKernelOp(row).core),
+    casNodes: new Map(rows.map(node => [node.hash, node.bytes])),
+  });
+  for (const root of [genesisExecutionState?.public, snapshotExecutionState.public]) {
+    if (root !== undefined) required.add(parseCasRef(root));
+  }
+  return rows.filter(node => required.has(node.hash));
 }
