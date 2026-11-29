@@ -5,7 +5,7 @@
 import { join } from 'node:path';
 import { expectedRetainedText } from './text.mjs';
 import { ACCOUNTS, launchProfile, markUiVersion, uiMarker, OWNER_PROFILE } from './environment.mjs';
-import { HISTORY_BY_EMPTY_STATE } from './invariants.mjs';
+import { HISTORY_BY_EMPTY_STATE, leftoverLocalData } from './invariants.mjs';
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 // Notes template (authored-time CRDT kit): #connection-status reports
@@ -801,9 +801,9 @@ function watchRemovalWipe(runtime, removal, model) {
       }
       if (closed) {
         const data = await readLocalData(page);
-        const left = data && !data.error && !(data.databases ?? []).some(name => /^chronolog/i.test(name)) && !(data.caches ?? []).length
-          && !(data.localStorage ?? []).some(key => /^(chronolog:|tendril:)/.test(key) && !key.startsWith('tendril:storage-notice:')) && !data.serviceWorkers;
-        if (left) {
+        // The same rule as the removal-wipes-device invariant (the removal marker may stay).
+        const wiped = data && !data.error && Object.keys(leftoverLocalData(data) ?? { unknown: true }).length === 0;
+        if (wiped) {
           removal.wipedAt = Date.now(); sample(runtime, 'removal.wipe', removal.wipedAt - removal.at);
           return;
         }
