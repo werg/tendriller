@@ -53,6 +53,27 @@ function reportRound(session, round) {
 }
 
 /** Host rounds started for `session` so far (round `seq` values are 1-based and increasing). */
+/**
+ * The host's mailbox storage as the last mailbox reply described it, published as the session's
+ * `hostStorage` status extension: `{ state: 'trimmed', trimmed, bytes, maxBytes, items, maxItems }`
+ * once the host evicted envelopes for space (it keeps only recent history; older history comes
+ * from a checkpoint or peers), absent otherwise. Set only when the trimmed count changes, so an
+ * idle page publishes nothing.
+ */
+const hostStorageSeen = new WeakMap();
+function observeHostStorage(session, meta) {
+  if (!meta || typeof meta !== 'object' || typeof session.setStatusExtension !== 'function') return;
+  const field = key => Number((meta instanceof Map ? meta.get(key) : meta[key]) ?? NaN);
+  const trimmed = field('mailboxTrimmed');
+  if (!Number.isFinite(trimmed) || hostStorageSeen.get(session) === trimmed) return;
+  hostStorageSeen.set(session, trimmed);
+  const value = trimmed > 0
+    ? { state: 'trimmed', trimmed, bytes: field('mailboxBytes') || 0, maxBytes: field('mailboxMaxBytes') || 0,
+      items: field('mailboxItems') || 0, maxItems: field('mailboxMaxItems') || 0 }
+    : undefined;
+  try { session.setStatusExtension('hostStorage', value); } catch {}
+}
+
 export function hostRoundsStarted(session) { return roundsOf(session).started; }
 /**
  * Sync requests sent to the host for `session` so far. A round's `requests` name the index of
@@ -362,6 +383,7 @@ export function acquireHostSync(session, peers, { holdMailbox } = {}) {
       if (holdMailbox && current.holdMailbox === holdMailbox) current.holdMailbox = null;
       if (--current.refs > 0) return;
       current.link.close();
+    observeHostStorage(entry.session, result?.mailbox?.meta);
       if (links.get(session) === current) links.delete(session);
     },
   });

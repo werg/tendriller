@@ -122,7 +122,7 @@ async function compactableEnvelopes(t: Tendril, state: ControlState, header: Sna
   if (!attesting) return [];
   const coveredOps = new Set(header.ops.ids), coveredEnvelopes = new Set(header.envelopes.ids);
   const out: string[] = [];
-  for (const row of t.db.all<{ digest: string; op_id: string }>('SELECT digest, op_id FROM mailbox_envelopes')) {
+  for (const row of t.db.all<{ digest: string; op_id: string }>('SELECT digest, op_id FROM mailbox_envelopes WHERE LENGTH(raw) > 0')) {
     if (coveredEnvelopes.has(row.digest) && coveredOps.has(row.op_id)) out.push(row.digest);
   }
   return out;
@@ -228,7 +228,9 @@ export async function handleSnapshot(t: Tendril, req: Request, principal: Princi
     };
     t.transaction(() => {
       t.db.set(META_KEY, nextMeta);
-      for (const digest of compact) t.db.run('DELETE FROM mailbox_envelopes WHERE digest = ?', digest);
+      // Tombstones, not deletes: the row (digest, op, author) stays and is listed as held, so full
+      // replicas never offer the envelope again (sync-store.ts listScopeIds). Only the bytes go.
+      for (const digest of compact) t.db.run("UPDATE mailbox_envelopes SET raw = X'' WHERE digest = ?", digest);
       if (compact.length) t.db.set(COMPACTED_KEY, true);
       // Every watcher syncs the mailbox scope and reads the new frontier (`snapshotOps`): writers
       // waiting in their backoff stand down on it.
