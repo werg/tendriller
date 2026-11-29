@@ -7,11 +7,12 @@
 // - fetches each WASM file, consuming the document's `Link: rel=preload; as=fetch; crossorigin`
 //   for it, compiles it (`WebAssembly.compileStreaming`) and posts the compiled module to the
 //   Worker, which uses it instead of downloading and compiling its own copy.
-// The page adopts the Worker with an ordinary `new Worker(sameUrl, { type: "module" })` (as
-// Chronolog's `connectTabWorkerOwner` does inside `openBrowserOwner`): the first such
-// construction returns the started Worker, with any message it posted meanwhile replayed.
-// Every other construction, and any construction after the Worker failed or after the adoption
-// window, creates a new Worker as usual.
+// The page takes the Worker explicitly with `tendril.takeWorker(url)` and hands it to Chronolog's
+// `connectTabWorkerOwner({ worker })` (`openBrowserOwner` does). The first take for the Worker's
+// URL returns it, once, with every message it posted meanwhile replayed right after the caller's
+// synchronous listeners are attached. Any other take, a take after the Worker failed to load, or
+// one after the adoption window returns undefined, and the page constructs its own Worker.
+// Nothing else is interposed: `window.Worker` stays the browser's own.
 //
 // Worker side (docs/tutorial/shared/helpers/page-worker.mjs): a Worker named PRESTART_NAME first
 // receives `{ protocol: PRESTART_PROTOCOL, type: "wasm-plan", urls }`, then one
@@ -37,26 +38,34 @@ async function compileFromDocument(url: string): Promise<WebAssembly.Module> {
   return WebAssembly.compile(await response.arrayBuffer());
 }
 
-/** Start the page Worker named by `cfg.boot` and compile its WASM; returns whether it started. */
-export function prestartPageWorker(cfg: TendrilConfig, scope: typeof globalThis = globalThis): boolean {
+/** The document's prestarted page Worker, until the page takes it or it is discarded. */
+export interface PrestartedWorker {
+  /** The Worker, once, for its own module URL (with its buffered messages replayed), else undefined. */
+  take(url: string | URL): Worker | undefined;
+  /** Terminate it if nobody took it (local data closed, for example). */
+  discard(): void;
+}
+
+/** Start the page Worker named by `cfg.boot` and compile its WASM; null when it did not start. */
+export function prestartPageWorker(cfg: TendrilConfig, scope: typeof globalThis = globalThis): PrestartedWorker | null {
   const boot = cfg.boot, publication = cfg.publication;
   const NativeWorker = scope.Worker;
-  if (!boot?.worker || !publication || typeof NativeWorker !== "function") return false;
+  if (!boot?.worker || !publication || typeof NativeWorker !== "function") return null;
   // A device whose page data was removed runs none of the page (removal-gate.ts), unless this is
   // the sign-in navigation that opens it again.
   try {
-    if (localDataRemoved() && !new URL(location.href).searchParams.has(SIGN_IN_PARAM)) return false;
+    if (localDataRemoved() && !new URL(location.href).searchParams.has(SIGN_IN_PARAM)) return null;
   } catch { /* Storage unavailable: the page decides. */ }
   let base: URL, workerHref: string, wasm: string[];
   try {
     base = new URL(publication.base, location.href);
     workerHref = new URL(encodePublicationPath(boot.worker), base).href;
     wasm = (boot.wasm ?? []).map(path => new URL(encodePublicationPath(path), base).href);
-  } catch { return false; }
+  } catch { return null; }
 
   let worker: Worker;
   try { worker = new NativeWorker(workerHref, { type: "module", name: PRESTART_NAME }); }
-  catch { return false; }
+  catch { return null; }
   runtimeMark("runtime:worker-prestart");
   let pending: Worker | null = worker, failed = false;
   const buffered: unknown[] = [];
@@ -77,28 +86,22 @@ export function prestartPageWorker(cfg: TendrilConfig, scope: typeof globalThis 
     clearTimeout(timer);
     worker.removeEventListener("message", onMessage);
     worker.removeEventListener("error", onError);
-    if (scope.Worker === adopting) scope.Worker = NativeWorker;
     pending = null;
   };
-  const timer = setTimeout(() => { worker.terminate(); release(); }, ADOPTION_WINDOW_MS);
+  const discard = () => { if (pending) { worker.terminate(); release(); } };
+  const timer = setTimeout(discard, ADOPTION_WINDOW_MS);
   const hrefOf = (url: unknown) => { try { return new URL(String(url), document.baseURI).href; } catch { return null; } };
-  const adopting = new Proxy(NativeWorker, {
-    construct(target, args, newTarget) {
-      const [url, options] = args as [unknown, WorkerOptions | undefined];
-      if (pending && options?.type === "module" && hrefOf(url) === workerHref) {
-        const adopted = pending, replay = buffered.splice(0);
-        release();
-        if (!failed) {
-          runtimeMark("runtime:worker-adopted");
-          // After the caller attached its listeners (synchronously, right after construction).
-          queueMicrotask(() => { for (const data of replay) adopted.dispatchEvent(new MessageEvent("message", { data })); });
-          return adopted;
-        }
-        adopted.terminate();
-      }
-      return Reflect.construct(target, args, newTarget);
+  return Object.freeze({
+    take(url: string | URL) {
+      if (!pending || hrefOf(url) !== workerHref) return undefined;
+      const adopted = pending, replay = buffered.splice(0);
+      release();
+      if (failed) { adopted.terminate(); return undefined; }
+      runtimeMark("runtime:worker-adopted");
+      // After the caller attached its listeners (synchronously, right after the take).
+      if (replay.length) queueMicrotask(() => { for (const data of replay) adopted.dispatchEvent(new MessageEvent("message", { data })); });
+      return adopted;
     },
+    discard,
   });
-  scope.Worker = adopting;
-  return true;
 }

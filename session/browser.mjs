@@ -23,6 +23,10 @@ const NAMESPACE = 'tendriller';
  * (`tendriller` namespace), and `pagehide: 'retire'`. Tendriller adds the in-tab WebRTC
  * host the Worker relays to (`attachment.rtc`) and replays the Worker's timeline.
  *
+ * The first open uses the Worker the page runtime prestarted during boot, handed over
+ * explicitly with `runtime.takeWorker(workerUrl)` and passed as `worker` to
+ * `connectTabWorkerOwner`; otherwise (and on every retry) it constructs its own.
+ *
  * Opening never asks for persistent storage: the page runtime asks when the app is installed
  * or when this device first holds writes it could not deliver. The attachment registers
  * `wipe()` with the page runtime (`runtime.local.registerWipe`, default `globalThis.tendril`),
@@ -82,6 +86,11 @@ async function openOwnerOnce(options) {
   const openedAt = now();
   let readyAt = openedAt;
   mark('owner:open');
+  const runtime = options.runtime === undefined ? globalThis.tendril : options.runtime;
+  // The page runtime's prestarted Worker for this URL, taken right before the synchronous part
+  // of connectTabWorkerOwner attaches its listeners (the take replays buffered messages after).
+  let worker;
+  try { worker = runtime?.takeWorker?.(options.workerUrl); } catch {}
   const attachment = await connectTabWorkerOwner({
     profileId: options.profileId,
     workerUrl: options.workerUrl,
@@ -91,6 +100,7 @@ async function openOwnerOnce(options) {
     protocol: TAB_OWNER_PROTOCOL,
     namespace: NAMESPACE,
     workerName: `tendriller-tab-${tabId}`,
+    ...(worker ? { worker } : {}),
     tabId,
     ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
     ...(options.signal ? { signal: options.signal } : {}),
@@ -135,7 +145,6 @@ async function openOwnerOnce(options) {
       }
     }
   })();
-  const runtime = options.runtime === undefined ? globalThis.tendril : options.runtime;
   const unregister = typeof runtime?.local?.registerWipe === 'function' ? runtime.local.registerWipe(wipe) : () => {};
   return Object.freeze({
     session,

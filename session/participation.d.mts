@@ -44,9 +44,5 @@ export interface ApplicationTransportOptions {
   readonly onTransport?: (event: Readonly<{ peerId: string; kind: 'direct' | 'relay'; reason?: 'direct_failed' | 'direct_timeout' }>) => void;
   /** A snapshot fetch (`peers.fetchSnapshot()`) a cold boot started beside its genesis bootstrap; used instead of fetching again. */
   readonly snapshotPrefetch?: Promise<{ readonly bytes: Uint8Array } | null> | null;
-  /** How long an adopted snapshot waits for its first read (0 to 5000 ms) before the prefetched mailbox suffix folds. Defaults to 250 ms. */
-  readonly firstReadWaitMs?: number;
 }
-/** Resolves (true) once `session.readView()` captured a view, or (false) after `timeoutMs` or an abort. */
-export declare function adoptedStateRead(session: Pick<ApplicationSession, 'readView'>, options?: { readonly timeoutMs?: number; readonly signal?: AbortSignal }): Promise<boolean>;
 export declare function participateApplication(session: ApplicationSession, options: ApplicationTransportOptions): ApplicationParticipation;

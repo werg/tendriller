@@ -40,6 +40,3 @@ export declare function serveBrowserOwner(options: (BrowserOwnerConfiguration | 
 
 /** Publish `history` as the session's `history` status extension until the returned function runs (which removes it). */
 export declare function publishHistory(session: ApplicationSession, history?: HistoryTracker): () => void;
-
-/** Publish `session.snapshotProvisional` as the `snapshot` status extension (`'provisional'` or absent) until the returned function runs (which removes it). */
-export declare function publishSnapshotState(session: ApplicationSession): () => void;

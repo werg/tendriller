@@ -12,7 +12,7 @@ import { listUnresolvedConflicts, resolveConflictEntry } from '../../shared/help
 import { renderProposalCard } from '../../shared/ui/proposal-card.mjs';
 import { mountRecoveryPanel } from '../../shared/ui/recovery-panel.mjs';
 import { definition, deriveInventory } from './domain.mjs';
-import { liveViewKey, liveViewStorage, persistedSnapshot, syncState, zeroRecordState } from '../../shared/helpers/persisted-view.mjs';
+import { adoptedSnapshotReads, liveViewKey, liveViewStorage, persistedSnapshot, syncState, zeroRecordState } from '../../shared/helpers/persisted-view.mjs';
 import { openPageStorage } from '../../shared/helpers/page-storage.mjs';
 import { loadPublicConfiguration } from '../../shared/helpers/boot-fetch.mjs';
 import { pageElement, untilLocalOpen } from '../../shared/helpers/page-element.mjs';
@@ -238,7 +238,7 @@ try {
   devices = mountDevices({ root: $('#devices'), session, pageUrl: configuration.page_url, storage, configuration });
   historyAdmission = mountHistoryAdmission({ root: $('#history-admission'), session });
   const viewError = error => { stale = true; $('#view-error').hidden = false; $('#view-error').textContent = `View not current: ${error.message}. The last snapshot and your local drafts are retained. On a fresh app, create the initial tables with the ordinary transaction button; storing that intent does not wait for this read.`; $('#summary').textContent = snapshot ? `${snapshot.value.stock.length} bins in last snapshot — not current` : 'No current domain snapshot; schema may not exist yet.'; renderDetail(); };
-  live = createLiveView(session, deriveInventory, {
+  live = createLiveView(adoptedSnapshotReads(session), deriveInventory, {
     watchTopics: ['inventory'],
     persistKey: viewKey,
     storage: liveViewStorage(profileId),

@@ -16,59 +16,6 @@ const pause = (ms, signal) => new Promise(resolve => {
   if (signal.aborted) done();
 });
 
-/**
- * Resolve once `session.readView()` has captured a view (the first read after a snapshot was
- * adopted), or after `timeoutMs`, or at once when the session's `readView` cannot be observed.
- * Chronolog's `readView` waits for a running materialization; a page's first live-view read
- * arrives over the tab's port a few milliseconds after the adoption's change notice, so a suffix
- * merged before it would make first data wait for the whole suffix fold. The observation is a
- * temporary own `readView` that calls the original and is removed when this resolves.
- */
-export function adoptedStateRead(session, { timeoutMs = 250, signal } = {}) {
-  const original = session?.readView;
-  if (typeof original !== 'function' || timeoutMs <= 0 || signal?.aborted) return Promise.resolve(false);
-  const hadOwn = Object.hasOwn(session, 'readView');
-  return new Promise(resolve => {
-    let done = false, timer;
-    const finish = read => {
-      if (done) return; done = true;
-      clearTimeout(timer); signal?.removeEventListener('abort', aborted);
-      try { if (session.readView === observed) { if (hadOwn) session.readView = original; else delete session.readView; } } catch {}
-      resolve(read);
-    };
-    const aborted = () => finish(false);
-    function observed(...args) {
-      const read = original.apply(this ?? session, args);
-      Promise.resolve(read).then(() => finish(true), () => finish(false));
-      return read;
-    }
-    try { Object.defineProperty(session, 'readView', { value: observed, configurable: true, writable: true }); }
-    catch { resolve(false); return; }
-    timer = setTimeout(() => finish(false), timeoutMs);
-    signal?.addEventListener('abort', aborted, { once: true });
-  });
-}
-
-/**
- * Hold `session.readView()` calls until the returned `release()` runs (which also restores the
- * session's own method), so a read waits for state that is about to arrive instead of rendering
- * what it replaces. Without an observable `readView`, `release` does nothing.
- */
-function holdReadView(session) {
-  const original = session?.readView;
-  if (typeof original !== 'function') return () => {};
-  const hadOwn = Object.hasOwn(session, 'readView');
-  let open;
-  const until = new Promise(resolve => { open = resolve; });
-  async function held(...args) { await until; return original.apply(this ?? session, args); }
-  try { Object.defineProperty(session, 'readView', { value: held, configurable: true, writable: true }); }
-  catch { return () => {}; }
-  return () => {
-    try { if (session.readView === held) { if (hadOwn) session.readView = original; else delete session.readView; } } catch {}
-    open();
-  };
-}
-
 /** Optional background introductions. Local authoring and opening never wait for this controller. */
 export function participateApplication(session, {
   peers, openDirectConnection,
@@ -89,11 +36,7 @@ export function participateApplication(session, {
   // The snapshot fetch a cold boot started beside its genesis bootstrap (`peers.fetchSnapshot()`),
   // used instead of fetching it again once this controller runs.
   snapshotPrefetch: bootSnapshot = null,
-  // How long an adopted snapshot waits for the first read of it (a live view's `readView`, over
-  // the tab's port) before the prefetched suffix folds; see `adoptedStateRead`.
-  firstReadWaitMs = 250,
 } = {}) {
-  if (!Number.isSafeInteger(firstReadWaitMs) || firstReadWaitMs < 0 || firstReadWaitMs > 5_000) throw TypeError('firstReadWaitMs must be a bounded integer');
   if (!Number.isSafeInteger(upgradeCooldownMs) || upgradeCooldownMs < 0 || upgradeCooldownMs > 600_000) throw TypeError('upgradeCooldownMs must be a bounded integer');
   if (!Number.isSafeInteger(passiveDialDelayMs) || passiveDialDelayMs < 0 || passiveDialDelayMs > 30_000) throw TypeError('passiveDialDelayMs must be a bounded integer');
   if (!Number.isSafeInteger(stableLinkMs) || stableLinkMs < 0 || stableLinkMs > 600_000) throw TypeError('stableLinkMs must be a bounded integer');
@@ -319,34 +262,6 @@ export function participateApplication(session, {
     if (count !== undefined) lastSnapshotOpCount = count;
     return held;
   }
-  // A device-store marker that this replica rests on a provisional snapshot it adopted: set at
-  // adoption, cleared once a session that adopted it sees it verified or discarded (or a
-  // re-adoption is refused). Read only at the first hydration of a session.
-  const PROVISIONAL_KEY = `tendriller/participation/provisional-snapshot/${session.logId}`;
-  const store = session.device?.store;
-  let provisionalHeld = false;
-  async function provisionalMarked() {
-    try { return typeof store?.get === 'function' && (await store.get(PROVISIONAL_KEY))?.byteLength > 0; } catch { return false; }
-  }
-  let markWrites = Promise.resolve();
-  function markProvisional(on) {
-    provisionalHeld = on;
-    if (typeof store?.put !== 'function') return;
-    // Chained, so a clear never lands before the set it follows.
-    markWrites = markWrites.then(() => on ? store.put(PROVISIONAL_KEY, Uint8Array.of(1)) : store.delete?.(PROVISIONAL_KEY)).catch(() => {});
-  }
-  // On a warm boot, reads wait (at most READOPT_HOLD_MS) until it is known whether this replica
-  // re-adopts a provisional snapshot: otherwise the first read renders only the suffix it kept.
-  // A page paints its saved live-view copy meanwhile. Released at once when there is no marker.
-  const READOPT_HOLD_MS = 3_000;
-  let releaseReads = () => {};
-  if (networkActive && typeof session.wantsSnapshotBootstrap === 'function' && !session.wantsSnapshotBootstrap() &&
-    session.snapshotProvisional !== true && typeof store?.get === 'function') {
-    const release = holdReadView(session);
-    const timer = setTimeout(() => releaseReads(), READOPT_HOLD_MS);
-    releaseReads = () => { clearTimeout(timer); releaseReads = () => {}; release(); };
-    void provisionalMarked().then(marked => { if (!marked || !networkActive) releaseReads(); });
-  }
   /** Coalesced: the onChange and refresh paths share one check and import; a call meanwhile checks again after it. */
   function maybeHydrateFromSnapshot() {
     if (hydrating) { hydrateAgain = true; return hydrating; }
@@ -363,14 +278,11 @@ export function participateApplication(session, {
       return;
     }
     const isPrivate = session.genesis?.privateLog !== false;
-    let released = false, readopt = false;
+    let released = false;
     try {
-      // A reload during the first visit, before the adopted snapshot was verified: the replica
-      // kept only the envelopes newer than it (unverified state is never persisted), so it
-      // re-adopts the host's snapshot instead of showing only that suffix until a full replay.
-      readopt = !session.wantsSnapshotBootstrap() && !session.snapshotProvisional && await provisionalMarked();
-      if (readopt) markOnce('participation:snapshot-readopt');
-      if (!readopt && !session.wantsSnapshotBootstrap()) { released = settleSnapshot(); }
+      // A reload during the first visit, before the adopted snapshot was verified, needs nothing
+      // here: Chronolog stores a provisionally adopted bundle and re-adopts it when it opens.
+      if (!session.wantsSnapshotBootstrap()) { released = settleSnapshot(); }
       else {
         snapshotPrefetch ??= span('participation:snapshot-fetch', () => peers.fetchSnapshot({ signal }).catch(() => null));
         const fetched = await snapshotPrefetch;
@@ -391,22 +303,16 @@ export function participateApplication(session, {
             if (header?.envelopes?.ids?.length) hostSync?.coverMailbox(header.envelopes.ids);
           }
           if (adopted) markOnce('participation:snapshot-adopted', { provisional: session.snapshotProvisional === true });
-          if (adopted && session.snapshotProvisional === true) { markProvisional(true); readopt = false; }
-          releaseReads();
-          // The envelopes prefetched while waiting: what the snapshot does not cover. A read
-          // waits for a running materialization, so the views read the adopted state first
-          // (`adoptedStateRead`); folding the suffix first would hold first data behind it.
+          // The envelopes prefetched while waiting: what the snapshot does not cover. A view that
+          // must not wait for their fold reads the adopted state unsettled
+          // (`readView({ settled: false })`, the starter's `adoptedStateReads`).
           const buffered = await mailboxPrefetch;
           mailboxPrefetch = null;
-          if (adopted && buffered?.envelopes > 0) await adoptedStateRead(session, { timeoutMs: firstReadWaitMs, signal });
           await buffered?.merge(session).catch(() => {});
           released = settleSnapshot();
         }
       }
     } catch { released = settleSnapshot(); }
-    // A re-adoption that did not happen (no bundle, refused, already verified) is not retried.
-    if (readopt && snapshotChecked) markProvisional(false);
-    if (snapshotChecked) releaseReads();
     // The mailbox scope was held: fetch what is newer than the snapshot (joins a running sync).
     if (released) void synchronizeHost();
   }
@@ -608,8 +514,6 @@ export function participateApplication(session, {
   }
 
   function stopNetworkLoops() {
-    // Without the network there is no re-adoption to wait for.
-    releaseReads();
     clearTimeout(retry); retry = undefined;
     hostSync?.release(); hostSync = null;
     // The paused run's requests unwind on its aborted signal; the next run starts its own.
@@ -663,8 +567,6 @@ export function participateApplication(session, {
   try { Object.defineProperty(session, 'diagnostics', { value: diagnostics, configurable: true, writable: true }); annotated = true; } catch {}
 
   const stopAuthority = session.onChange(() => {
-    // The adopted snapshot was verified (or discarded and re-derived): a reload needs no re-adoption.
-    if (provisionalHeld && session.snapshotProvisional !== true) markProvisional(false);
     opsSinceGc += 1;
     if (opsSinceGc >= 200) void maybeCollectGarbage();
     if (!networkActive) return;

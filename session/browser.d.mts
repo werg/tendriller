@@ -15,8 +15,15 @@ export interface BrowserOwnerOptions {
   retry?: boolean;
   /** Called before each automatic retry wait. */
   onRetry?: (retry: { readonly attempt: number; readonly delayMs: number; readonly error: unknown }) => void;
-  /** Page runtime that receives `wipe()` through `local.registerWipe` (default `globalThis.tendril`; null to skip). */
-  runtime?: { readonly local?: { registerWipe(wipe: () => Promise<unknown>): () => void } } | null;
+  /**
+   * Page runtime (default `globalThis.tendril`; null to skip): it receives `wipe()` through
+   * `local.registerWipe`, and its `takeWorker(workerUrl)` hands over the Worker the document
+   * prestarted, which the first open uses instead of constructing one.
+   */
+  runtime?: {
+    readonly local?: { registerWipe(wipe: () => Promise<unknown>): () => void };
+    takeWorker?(url: string | URL): Worker | undefined;
+  } | null;
 }
 
 export interface BrowserOwnerAttachment {

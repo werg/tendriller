@@ -5,7 +5,7 @@ import { mountDevices } from '../../shared/helpers/devices-view.mjs';
 import { mountGovernanceBanner } from '../../shared/helpers/governance.mjs';
 import { enableHostedMcp } from '../../shared/helpers/hosted-mcp.mjs';
 import { deriveKnowledge } from './domain.mjs';
-import { liveViewKey, liveViewStorage, persistedSnapshot, syncState, zeroRecordState } from '../../shared/helpers/persisted-view.mjs';
+import { adoptedSnapshotReads, liveViewKey, liveViewStorage, persistedSnapshot, syncState, zeroRecordState } from '../../shared/helpers/persisted-view.mjs';
 import { openPageStorage } from '../../shared/helpers/page-storage.mjs';
 import { addPrivateGroupMember, createPrivateGroup, isSealedCell, listPrivateGroups, sealForGroup, sealedGroupOf, unsealRows } from '../../shared/helpers/private-rows.mjs';
 
@@ -253,7 +253,7 @@ try {
   });
   // The first result renders as soon as the session can read it; nothing here waits for admission.
   live = createLiveView(
-    session,
+    adoptedSnapshotReads(session),
     view => deriveKnowledge(view, { query: $('#search-q').value, mode: $('#search-mode').value, tag: activeTag }),
     {
       persistKey: viewKey,
