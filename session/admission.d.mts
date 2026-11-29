@@ -67,6 +67,8 @@ type PageGenesisOptions = Pick<CreateLogGenesisOptions,
   readonly subject?: 'device' | 'agent';
   readonly ownerGrant?: OwnerGrant | 'reader' | 'writer' | 'admin';
   readonly authority?: PageAuthorityConfig;
+  /** Bind the built-in `source` (`chronolog/source`) self-hosted repository topic (default true). */
+  readonly includeSource?: boolean;
   /** Who may publish presence/live signals (default `writers`); ignored for multisig and custom `$admission`. */
   readonly signalPolicy?: SignalPolicyPreset;
   /** Whose snapshot bundles a new device adopts without replay (default `administrators`). */

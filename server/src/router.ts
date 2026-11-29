@@ -11,6 +11,8 @@ import { handleOutboundCallback, routeOutboundOAuthApi } from "./oauth-outbound/
 import { routeGroupsApi } from "./groups/org-groups";
 import { dashboard } from "./accounts/keys";
 import { routeAccountPagesApi } from "./accounts/pages-api";
+import { remixExistingPage } from "./owner-pages";
+import { requireWritesOpen } from "./service-state";
 import { accountData } from "./accounts/data";
 import { reportPage } from "./abuse/report";
 import { adminAccount, adminPage, appealPage } from "./abuse/admin";
@@ -388,6 +390,25 @@ async function routeInner(
 
   if (path === "/api/webhooks/polar") return polarWebhookRoute(req, env);
   if (path === "/api/invites/redeem" || path.startsWith("/invite/")) return routeInvite(req, env, url);
+  if (path === "/fork" && req.method === "GET") {
+    const fromId = url.searchParams.get("from") ?? "";
+    if (!TENDRIL_ID_RE.test(fromId)) return errorResponse(400, "invalid_fork_source", "Expected ?from=<12-char page id>.");
+    const session = env.ACCOUNTS ? await serviceSession(req, env).catch(() => null) : null;
+    if (!session) {
+      const next = `${url.pathname}${url.search}`;
+      return new Response(null, { status: 302, headers: { Location: `/auth?next=${encodeURIComponent(next)}`, "Cache-Control": "no-store" } });
+    }
+    if (session.suspendedAt) return errorResponse(403, "suspended", "Account access is limited to notices and appeals");
+    try {
+      await requireWritesOpen(env);
+      const name = url.searchParams.get("name")?.trim() || undefined;
+      const ephemeral = url.searchParams.get("ephemeral") === "1" || url.searchParams.get("ephemeral") === "true";
+      const created = await remixExistingPage(env, session.accountId, fromId, { name, ...(ephemeral ? { ephemeral: true } : {}) });
+      return new Response(null, { status: 303, headers: { Location: created.open_url ?? created.page_url, "Cache-Control": "no-store" } });
+    } catch (error) {
+      return toErrorResponse(error);
+    }
+  }
   if (path === "/passkey/broker") return passkeyBroker(req, env);
   if (path.startsWith("/api/account/")) {
     const accountPages = await routeAccountPagesApi(req, env, url);

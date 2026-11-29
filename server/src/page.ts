@@ -152,6 +152,10 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
   if (CAS_MIRROR_ROUTE.test(sub)) return handleCasMirror(t, req, sub, principal);
   if (sub === "application") return handleApplication(t, req, principal);
   if (sub === 'branches') return handlePageBranches(t, req, principal);
+  if (sub === 'page/keep' && m === 'POST') {
+    if (!allows(principal, 'page.owner')) throw new HttpError(403, 'owner_required', 'Only the page owner can keep a temporary fork.');
+    return json(await t.keepEphemeralPage(`owner:${principal.accountId}`), 200, { 'Cache-Control': 'no-store' });
+  }
   if (sub === 'manage') {
     if (principal.openPublic) throw new HttpError(403, 'forbidden');
     return handleManagement(t, req, base, principal);

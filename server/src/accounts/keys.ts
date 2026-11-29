@@ -571,26 +571,43 @@ export async function dashboard(req: Request, env: Env, url: URL): Promise<Respo
       return new Response(null, { status: 303, headers: { Location: `/dashboard/t/${created.id}`, "Cache-Control": "no-store" } });
     } catch (error) { return toErrorResponse(error); }
   }
-  const remixMatch = /^\/dashboard\/t\/([a-z2-7]{12})\/remix$/.exec(url.pathname);
+  const remixMatch = /^\/dashboard\/t\/([a-z2-7]{12})\/(remix|fork)$/.exec(url.pathname);
   if (remixMatch && req.method === "POST") {
     try {
       if (req.headers.get("Origin") !== new URL(publicBase(env)).origin) throw new HttpError(403, "bad_origin", "Invalid dashboard origin");
       await requireWritesOpen(env);
       const isJson = (req.headers.get("Content-Type") ?? "").startsWith("application/json");
       let name: string | undefined;
+      let ephemeral = false;
       if (isJson) {
-        const body = JSON.parse(new TextDecoder().decode(await readBody(req, 4096)) || "{}") as { name?: unknown };
+        const body = JSON.parse(new TextDecoder().decode(await readBody(req, 4096)) || "{}") as { name?: unknown; ephemeral?: unknown };
         if (typeof body?.name === "string" && body.name.trim()) name = body.name.trim();
+        ephemeral = body?.ephemeral === true;
       } else {
         const form = new URLSearchParams(new TextDecoder().decode(await readBody(req, 4096)));
         const raw = form.get("name")?.trim();
         if (raw) name = raw;
+        ephemeral = form.get("ephemeral") === "1" || form.get("ephemeral") === "true";
       }
-      const created = await remixExistingPage(env, session.accountId, remixMatch[1], { name });
+      const created = await remixExistingPage(env, session.accountId, remixMatch[1], { name, ...(ephemeral ? { ephemeral: true } : {}) });
       if (isJson || req.headers.get("Accept")?.includes("application/json")) {
         return json(created, 201, { "Cache-Control": "no-store" });
       }
       return new Response(null, { status: 303, headers: { Location: created.open_url ?? created.page_url, "Cache-Control": "no-store" } });
+    } catch (error) { return toErrorResponse(error); }
+  }
+  const keepMatch = /^\/dashboard\/t\/([a-z2-7]{12})\/keep$/.exec(url.pathname);
+  if (keepMatch && req.method === "POST") {
+    try {
+      if (req.headers.get("Origin") !== new URL(publicBase(env)).origin) throw new HttpError(403, "bad_origin", "Invalid dashboard origin");
+      await requireWritesOpen(env);
+      const res = await env.TENDRIL.get(env.TENDRIL.idFromName(keepMatch[1])).fetch(new Request("https://tendril.internal/account/keep", {
+        method: "POST", headers: { "x-account-id": session.accountId },
+      }));
+      if (!res.ok) throw new HttpError(res.status, "keep_failed", "Could not keep page");
+      const data = await res.json();
+      if ((req.headers.get("Accept") ?? "").includes("application/json")) return json(data, 200, { "Cache-Control": "no-store" });
+      return new Response(null, { status: 303, headers: { Location: `/dashboard/t/${keepMatch[1]}`, "Cache-Control": "no-store" } });
     } catch (error) { return toErrorResponse(error); }
   }
   const sameOrigin = () => { if (req.headers.get("Origin") !== new URL(publicBase(env)).origin) throw new HttpError(403, "bad_origin", "Invalid dashboard origin"); };

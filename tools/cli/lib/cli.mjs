@@ -52,6 +52,12 @@ Workspace (one agent credential and signing key for many pages):
                                         template changed, upgrading changed $reducers through tendril agent run
   page build|publish <slug>             Build pages/<slug>/dist/ (instance or source page); publish builds and signs it
   page eject <slug>                     Copy an instance's template source into pages/<slug>/ so it can diverge
+  source status|log|diff <slug> [--ref REF] [--limit N]  Inspect the self-hosted Git-compatible source topic
+  source checkout <slug> [dir]          Checkout self-hosted source into a Git repo with origin=tendril://... and upstream/fork remotes
+  source push <slug> [dir] [--message MSG] [--ref REF] [--allow-unignored]  Commit a folder into the Tendril's source topic
+  source publish <slug> [dir] [--message MSG]  Push source, build, publish $publications, and stamp source provenance
+  source mirror <slug> --github URL [--direction push|pull|both] [--branch B]  Lossless two-way GitHub mirror (bit-identical SHAs)
+  source remotes <slug> [dir]           Configure origin, upstream (parent fork), and $branches fork remotes on a checkout
   template list | show <name>           Templates in templates/ (with when to choose each) and their instances
   template new <name> (--extends BASE | --from BASE) [--title T] [--description D]  Scaffold a variant or a copy
   page subdomain <slug> <name|--clear> [--reassign] [--swap]  Set, rename, move/swap, or clear a page's named subdomain (paid plans)
@@ -384,6 +390,76 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
     if (action === 'passkey') return pagePasskey(workspace, slug, id, flags, signal);
     if (['archive', 'restore', 'pin', 'unpin'].includes(action) && args.length === 2) return changePageLifecycle(workspace, action, slug, { signal });
     throw invalid('Use page new|fork|merge|subdomain|grant|list|archive|restore|pin|unpin|devices|approve|remove-device|paranoid|owner-grant|agent-grant|invite|revoke-invite|group|signals|snapshot-trust|passkey; see --help');
+  }
+  if (command === 'source') {
+    const [action, slug, maybeDir] = args;
+    if (!slug) throw invalid('Use source status|log|diff|checkout|push|publish|mirror|remotes <slug> [dir]');
+    const sourceGit = await import('./source-git.mjs');
+    const sourceCore = await import('@tendriller/core/source');
+    const { join } = await import('node:path');
+    const { readFile } = await import('node:fs/promises');
+    const pageDir = maybeDir || join(workspace.root, 'pages', slug);
+    const readForkParentUrl = async () => {
+      try {
+        const forkMeta = JSON.parse(await readFile(join(workspace.root, 'pages', slug, 'fork.json'), 'utf8'));
+        return forkMeta?.sourcePageUrl ?? forkMeta?.parentUrl ?? null;
+      } catch { return null; }
+    };
+    return withSession(options => attachPage(workspace, slug, options), async ({ session }) => {
+      if (action === 'status') {
+        const summary = (await session.query('source', { kind: 'summary' }))?.value ?? null;
+        return { slug, ...(summary ?? { initialized: false }) };
+      }
+      if (action === 'log') {
+        const limit = flags.limit !== undefined ? intFlag(flags.limit, '--limit', 1, 256) : 20;
+        return (await session.query('source', { kind: 'log', ...(flags.ref ? { ref: flags.ref } : {}), limit }))?.value ?? null;
+      }
+      if (action === 'diff') {
+        return (await session.query('source', { kind: 'diff', ...(flags.base ? { base: flags.base } : {}), ...(flags.head ? { head: flags.head } : {}) }))?.value ?? null;
+      }
+      if (action === 'checkout' || action === 'remotes') {
+        const upstreamUrl = await readForkParentUrl();
+        const originUrl = sourceGit.formatTendrilRemoteUrl(slug);
+        return sourceGit.checkoutSourceToDirectory(session, pageDir, { originUrl, upstreamUrl });
+      }
+      if (action === 'push') {
+        const message = typeof flags.message === 'string' && flags.message.trim() ? flags.message : 'Update Tendril source\n';
+        const res = await sourceGit.commitDirectoryToSource(session, pageDir, {
+          message,
+          ...(flags.ref ? { ref: flags.ref } : {}),
+          allowUnignored: Boolean(flags['allow-unignored']),
+        });
+        return { slug, commitSha: res.commit.gitSha, treeRef: res.commit.treeRef, outcome: res.receipt?.outcome, rejectionCode: res.receipt?.rejectionCode };
+      }
+      if (action === 'publish') {
+        const message = typeof flags.message === 'string' && flags.message.trim() ? flags.message : 'Publish Tendril\n';
+        const pushed = await sourceGit.commitDirectoryToSource(session, pageDir, {
+          message,
+          ...(flags.ref ? { ref: flags.ref } : {}),
+          allowUnignored: Boolean(flags['allow-unignored']),
+        });
+        if (pushed.receipt?.outcome !== 'accepted') {
+          throw Object.assign(Error(`Source push rejected: ${pushed.receipt?.rejectionCode ?? 'rejected'}`), { code: pushed.receipt?.rejectionCode ?? 'source_push_rejected' });
+        }
+        const built = await buildWorkspacePage(workspace, slug, { signal });
+        const published = await publishWorkspacePage(workspace, slug, { context: built.context, source: built.source, signal });
+        await sourceCore.stampSourcePublished(session, {
+          commitSha: pushed.commit.gitSha,
+          ...(Number.isSafeInteger(published?.revision) ? { publicationRevision: published.revision } : {}),
+        });
+        return { slug, commitSha: pushed.commit.gitSha, ...published };
+      }
+      if (action === 'mirror') {
+        const github = flags.github;
+        if (typeof github !== 'string' || !github.trim()) throw invalid('source mirror requires --github <owner/repo or git URL>');
+        const gitUrl = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/u.test(github.trim()) ? `https://github.com/${github.trim()}.git` : github.trim();
+        return sourceGit.mirrorSourceWithGitRemote(session, gitUrl, {
+          direction: typeof flags.direction === 'string' ? flags.direction : 'both',
+          ...(typeof flags.branch === 'string' ? { branch: flags.branch } : {}),
+        });
+      }
+      throw invalid('Use source status|log|diff|checkout|push|publish|mirror|remotes <slug> [dir]');
+    }, { signal });
   }
   if (command === 'agent') {
     if (args[0] === 'profile') {
