@@ -340,7 +340,16 @@ export async function runChaos({ world, config, planner, replay, injectFault, lo
       count('removal-wipes-device');
       const settled = await poll(async () => leftoverLocalData(await readLocalData(page)), left => left !== null && !Object.keys(left).length, { timeoutMs: 30_000, intervalMs: 1_000 });
       const removal = runtime.removals.findLast(item => item.profile === profile.id && item.slug === tab.slug);
-      if (!settled.ok) found.push({ invariant: 'removal-wipes-device', tab: `${profile.id}/${tab.id}`, slug: tab.slug, sinceRemovalMs: removal ? Date.now() - removal.at : null, leftover: settled.value });
+      if (!settled.ok) {
+        // Where the tab is and what it shows: a sibling on another link base, or a page still running.
+        const where = await page.evaluate(() => ({ url: location.href.replace(/\/s\/[^/]+\//, '/s/<link>/'), title: document.title,
+          closed: Boolean(window.tendril?.local?.closed), body: document.body?.innerText?.slice(0, 160) ?? null })).catch(error => ({ error: String(error?.message ?? error).slice(0, 120) }));
+        const siblings = await Promise.all((profile.tabs ?? []).filter(other => other.slug === tab.slug && other.id !== tab.id).map(async other => {
+          const sibling = runtime.profiles.get(profile.id)?.tabs.get(other.id);
+          return { tab: other.id, open: Boolean(sibling && !sibling.isClosed()), url: sibling && !sibling.isClosed() ? sibling.url().replace(/\/s\/[^/]+\//, '/s/<link>/') : null };
+        }));
+        found.push({ invariant: 'removal-wipes-device', tab: `${profile.id}/${tab.id}`, slug: tab.slug, sinceRemovalMs: removal ? Date.now() - removal.at : null, leftover: settled.value, where, siblings });
+      }
       // Removal-to-wipe latency, once per removal (first heal that sees the device clean).
       // Fallback when no tab was watched at removal time (heal resolution, an upper bound).
       else if (removal && !removal.wipedAt && !removal.watch) { removal.wipedAt = Date.now(); sample(runtime, 'removal.wipeAtHeal', removal.wipedAt - removal.at); }
