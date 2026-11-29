@@ -178,6 +178,18 @@ async function seedPageGenesisV2(
   return { logId, genesisBytes, epoch0Key: created.epoch0Key! };
 }
 
+it('an operator configuration that still lists a retired scope keeps OAuth working without that scope', async () => {
+  const settings = configured({
+    OAUTH_CONFIG_JSON: JSON.stringify({
+      resource: RESOURCE,
+      clients: [{ id: 'chatgpt', name: 'ChatGPT', redirectUris: [REDIRECT], scopes: ['tendrils:list', 'events:subscribe'], allowRefresh: true }],
+    }),
+  });
+  const response = await request('/.well-known/oauth-protected-resource/mcp', settings);
+  expect(response.status).toBe(200);
+  expect((await response.json() as { scopes_supported: string[] }).scopes_supported).toEqual(['tendrils:list']);
+});
+
 it('first-party OAuth stays disabled until explicitly configured and remains on the service origin', async () => {
   expect((await request('/.well-known/oauth-authorization-server', { ...env, OAUTH_CONFIG_JSON: undefined })).status).toBe(404);
   expect((await route(new Request('https://other.example/.well-known/oauth-authorization-server'), configured())).status).toBe(404);

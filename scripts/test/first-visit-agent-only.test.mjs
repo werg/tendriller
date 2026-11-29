@@ -169,7 +169,7 @@ test('a device awaiting admission probes its discovery socket on its own rounds'
 
 // A device left waiting (for a human's approval, or in a forgotten tab) stays near-zero idle cost.
 test('the awaiting-admission round schedule is fast for two minutes, then once a minute', async () => {
-  const { admissionPollDelay } = await import('../../session/participation.mjs');
+  const { awaitingFallbackDelay: admissionPollDelay } = await import('../../session/sync-scheduler.mjs');
   const rounds = untilMs => { let t = 0, n = 0; while (true) { t += admissionPollDelay(n, t); if (t > untilMs) return n; n++; } };
   assert.equal(admissionPollDelay(0, 0), 1000, 'the first own round follows within a second');
   assert.ok(rounds(10_000) >= 3, 'several rounds in the first ten seconds');

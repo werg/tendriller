@@ -4,6 +4,8 @@ import { safeEqual, sha256Hex } from '../ids';
 import { publicBase } from '../urls';
 
 export const OAUTH_SCOPES = ['tendrils:list', 'tendrils:create', 'applications:read', 'applications:write', 'pages:publish'] as const;
+/** Scopes removed from the service that an operator's OAUTH_CONFIG_JSON may still list; ignored when parsing it. */
+export const RETIRED_OAUTH_SCOPES = ['events:subscribe'] as const;
 export class OAuthFailure extends Error {
   constructor(public code: string, message: string, public status = 400) { super(message); }
 }
@@ -110,7 +112,11 @@ export async function oauthConfig(env: Env): Promise<OAuthConfig | null> {
         if (!name.length || name.length > 160 || /[\u0000-\u001f\u007f]/u.test(name)) throw Error('Invalid client name');
         const redirectUris = unique(list(client.redirectUris, 8).map(exactHttps));
         if (!redirectUris.length) throw Error('A registered redirect is required');
-        const scopes = unique(list(client.scopes, 6).map(value => text(value, 'scope', 64)));
+        // A scope the service no longer offers (e.g. the removed `events:subscribe`) is dropped from
+        // the operator's configuration rather than failing every OAuth route: the secret lives outside
+        // the repo and may lag a release. Unknown scopes are still an error.
+        const scopes = unique(list(client.scopes, 7).map(value => text(value, 'scope', 64)))
+          .filter(scope => !(RETIRED_OAUTH_SCOPES as readonly string[]).includes(scope));
         if (scopes.some(scope => !(OAUTH_SCOPES as readonly string[]).includes(scope))) throw Error('Unsupported scope');
         const tokenEndpointAuthMethod = client.tokenEndpointAuthMethod ?? 'none';
         if (!['none', 'client_secret_basic'].includes(tokenEndpointAuthMethod as string)) throw Error('Unsupported client authentication');

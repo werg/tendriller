@@ -6,7 +6,7 @@ import { participateApplication } from '../../session/participation.mjs';
 const NONCE = 'a1b2c3d4e5f6';
 const tick = () => new Promise(resolve => setTimeout(resolve, 20));
 
-function harness() {
+function harness({ admitted = false } = {}) {
   const selfKey = '11'.repeat(32), sessionAbort = new AbortController();
   const host = { c: 3, a: 0, d: 5, m: 0 };
   const calls = { sync: 0, discover: 0, advertise: 0 };
@@ -42,7 +42,7 @@ function harness() {
   };
   const session = {
     identity: { publicKey: selfKey }, device: { storageId: 'self', identity: { publicKey: selfKey } }, signal: sessionAbort.signal,
-    genesis: { privateLog: true }, isReader: () => false,
+    genesis: { privateLog: true }, isReader: () => admitted,
     onChange(listener) { changes.add(listener); return () => changes.delete(listener); }, onFacts: () => () => {},
     factIds: () => new FactIdSet(), exportFactsById: () => ({ publicOps: [], encryptedEnvelopes: [], evidence: [] }),
     missingCasDependencies: () => [], diagnostics: () => [],
@@ -95,7 +95,7 @@ test('a pushed change re-reads only its scope; an unchanged vector costs nothing
 });
 
 test('pending-work reads stay inside the local owner and initiate no host traffic', async () => {
-  const h = harness();
+  const h = harness({ admitted: true });
   try {
     await new Promise(resolve => setTimeout(resolve, 300));
     const before = { ...h.calls };
@@ -106,6 +106,21 @@ test('pending-work reads stay inside the local owner and initiate no host traffi
       assert.deepEqual(work.checkpoint, { evaluating: false, scheduled: false, deferred: false, writing: false, auditScheduled: false, auditing: false });
     }
     assert.deepEqual(h.calls, before);
+  } finally { await h.close(); }
+});
+
+test('pending-work reads report an awaiting device\'s scheduled fallback without starting it', async () => {
+  const h = harness();
+  try {
+    await new Promise(resolve => setTimeout(resolve, 300));
+    const before = { ...h.calls };
+    for (let i = 0; i < 20; i++) {
+      const work = await h.controller.extensions.call('participation.pendingWork');
+      assert.deepEqual(work, h.controller.pendingWork);
+      assert.equal(work.network, true, 'the already scheduled admission fallback is network work');
+      assert.deepEqual(work.checkpoint, { evaluating: false, scheduled: false, deferred: false, writing: false, auditScheduled: false, auditing: false });
+    }
+    assert.deepEqual(h.calls, before, 'reading diagnostics does not run the fallback');
   } finally { await h.close(); }
 });
 

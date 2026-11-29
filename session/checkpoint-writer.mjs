@@ -19,7 +19,9 @@
 // its next active round). The host does not push when it
 // stores one either, so an idle page stays at zero requests.
 import { perfCounters } from '@chronolog/peer-session';
+import { readSnapshotBundleHeader } from '@chronolog/peer-session/kernel';
 import { snapshotTrustOf } from './admission.mjs';
+import { readinessOf } from './readiness.mjs';
 
 export const CHECKPOINT_DEFAULTS = Object.freeze({
   minOps: 16,
@@ -110,21 +112,21 @@ export function createCheckpointWriter({
   const held = () => session.factIds?.(isPrivate() ? 'private' : 'public')?.size ?? 0;
   const trust = () => snapshotTrustOf(session.topic?.('$admission'));
 
+  // The session's readiness (`readiness.mjs`): access and settledness from Chronolog's status.
   function eligible() {
     const mode = trust();
     if (mode === 'none') return false;
-    if (mode === 'administrators' ? !session.isAdministrator?.(self()) : session.status?.canAuthor === false) return false;
-    const status = session.status ?? {};
-    if (status.snapshot === 'provisional' || status.snapshot === 'trusted' ||
-        status.controlSnapshot === 'provisional' || status.controlSnapshot === 'trusted' || status.stuck) return false;
-    // Only a settled revision: no held envelope still undecryptable, no op waiting on a
-    // dependency, no materialization pending (`pendingOperations` counts all three) or failed.
-    // The bundle's coverage is its folded set, so a checkpoint taken earlier would only cover less
-    // and be superseded at once.
-    if ((status.pendingOperations ?? 0) > 0 || status.pendingDependencies?.length > 0 || status.materializationError) return false;
-    if ((status.phase ?? 'ready') !== 'ready' || (status.database ?? 'ready') !== 'ready') return false;
-    const history = status.extensions?.history;
-    return history === undefined || history === 'current';
+    const ready = readinessOf(session).value;
+    // Verify mode: any device that can author (`status.canAuthor`); administrators mode: administrators only.
+    if (mode === 'administrators' ? ready.access !== 'administrator' : !ready.canAuthor) return false;
+    // A trusted base is readable but still depends on its original administrator's authority.
+    // Only an audit can authorize a fresh seal; readiness.settled alone is not that proof.
+    if (ready.state !== 'own' || ready.control !== 'own') return false;
+    // Only a settled revision (no provisional snapshot or control bundle, history current) whose
+    // fold is idle: no held envelope still undecryptable, no op waiting on a dependency, no
+    // materialization pending, failed or stuck. The bundle's coverage is its folded set, so a
+    // checkpoint taken earlier would only cover less and be superseded at once.
+    return ready.settled && ready.fold === 'idle';
   }
 
   /** Rolling ms per folded op from Chronolog's process-wide materialize timer. */
@@ -264,9 +266,14 @@ export function createCheckpointWriter({
       // Conditional trust or a concurrent materialization can make export unavailable. No
       // upload was attempted, so a later audit must be able to publish these same held facts.
       if (!bundle?.byteLength) return;
+      lastBundleBytes = bundle.byteLength;
+      // The export's coverage is exactly the folded envelopes: every held one, nothing else (no
+      // held-but-unfolded or undecryptable id). Otherwise it is not uploaded.
+      if (!await coversHeld(bundle)) { stats.skipped++; emit('skipped', { reason: 'coverage' }); return; }
+      // Coverage inspection yields too; closure or changed authority cannot start a late upload.
+      if (closed || signal?.aborted || !eligible()) return;
       lastAttemptAt = now();
       mark = Math.max(mark, count);
-      lastBundleBytes = bundle.byteLength;
       const day = Math.floor(now() / 86_400_000);
       if (budget.day !== day) budget = { day, bytes: 0 };
       if (bundle.byteLength > d.maxUploadBytes || budget.bytes + bundle.byteLength > d.dailyBudgetBytes) {
@@ -289,6 +296,18 @@ export function createCheckpointWriter({
         emit('rejected', { reason: res?.reason ?? 'failed' });
       }
     } catch {} finally { writing = false; }
+  }
+
+  /** The bundle header's envelope ids equal the held private ids (count, then membership). */
+  async function coversHeld(bundle) {
+    if (!isPrivate()) return true;
+    const header = await readSnapshotBundleHeader(bundle, session.logId).catch(() => null);
+    const ids = header?.envelopes?.ids;
+    // A bundle whose header names no envelope ids (another format) is not judged here.
+    if (!Array.isArray(ids)) return true;
+    const heldIds = session.factIds?.('private');
+    if (!heldIds || ids.length !== heldIds.size) return false;
+    return ids.every(id => heldIds.has(id));
   }
 
   function close() {
