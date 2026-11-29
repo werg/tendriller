@@ -101,12 +101,17 @@ test('lazy-media putMedia/getMediaBytes transfers encrypted private and public b
       operationId: 'pub-v1',
       updates: [{ topic: '$publications', input: { action: 'publish', entry: 'index.html', files: [{ path: 'index.html', hash: hash1, size: file1Bytes.byteLength, type: 'text/html' }] } }],
     });
+    // Canonical order is (authorTimestampMs, author, opId): ops authored in the same millisecond
+    // order by op id (a hash), so space them apart to make "latest" the one authored last.
+    const nextMs = () => new Promise(resolve => setTimeout(resolve, 3));
+    await nextMs();
     await peerA.submit({
       visibility: 'public',
       operationId: 'pub-v2',
       updates: [{ topic: '$publications', input: { action: 'publish', entry: 'index.html', files: [{ path: 'index.html', hash: hash2, size: file2Bytes.byteLength, type: 'text/html' }] } }],
     });
 
+    await nextMs();
     const rbOp = await rollbackPublication(peerA, 1, { operationId: 'pub-rb-1' });
     assert.equal((await rbOp.materialized()).outcome, 'accepted');
 
