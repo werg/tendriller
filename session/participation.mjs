@@ -180,16 +180,19 @@ export function participateApplication(session, {
     retry.unref?.();
   }
 
+  // `advertising` and `refreshing` belong to one network run: a pause drops them
+  // (`stopNetworkLoops`), so a run that resumes while a paused run's request is still unwinding
+  // starts its own instead of joining one whose signal is already aborted.
   function advertise() {
     if (signal.aborted || !networkActive || advertising) return advertising;
     const runSignal = activeRun?.signal ?? signal;
-    advertising = adapter.discovery.advertise({ identity: session.identity.publicKey, storageId: session.device.storageId }, { signal: runSignal }).then(() => {
+    const pass = advertising = adapter.discovery.advertise({ identity: session.identity.publicKey, storageId: session.device.storageId }, { signal: runSignal }).then(() => {
       globalRetryCount = 0;
       if (error?.startsWith('advertise:')) { error = null; changed(); }
     }, cause => {
       if (!runSignal.aborted) { error = `advertise:${failureCode(cause, 'advertisement_unavailable')}`; changed(); scheduleRetry(); }
-    }).finally(() => { advertising = undefined; });
-    return advertising;
+    }).finally(() => { if (advertising === pass) advertising = undefined; });
+    return pass;
   }
 
   function retire(peerId) {
@@ -473,11 +476,28 @@ export function participateApplication(session, {
   const revisions = createHostRevisionTracker();
   let pendingScopes = new Set();
 
-  /** Reconcile with the host over sync-v3; failures retry with the discovery backoff. */
+  /**
+   * This run's host link. A link that closed while the network is still owned (nothing but a
+   * pause or the session's close should close it) is replaced, so a round never keeps failing
+   * on a closed link.
+   */
+  function liveHostSync() {
+    if (hostSync?.signal.aborted && activeRun && !activeRun.signal.aborted && !signal.aborted) {
+      hostSync.release();
+      hostSync = acquireHostSync(session, peers, { holdMailbox });
+    }
+    return hostSync;
+  }
+
+  /**
+   * Reconcile with the host over sync-v3; every failure while this controller owns the network
+   * (including a link that closed) retries with the discovery backoff.
+   */
   async function synchronizeHost() {
-    if (!hostSync || signal.aborted || !networkActive) return;
+    const link = networkActive && !signal.aborted ? liveHostSync() : null;
+    if (!link) return;
     try {
-      const result = await span('participation:host-sync', () => hostSync.synchronize());
+      const result = await span('participation:host-sync', () => link.synchronize());
       const seen = syncRevisions(result);
       if (typeof seen.control === 'string') revisions.observe('control', seen.control);
       if (typeof seen.mailbox === 'string') revisions.observe('mailbox', seen.mailbox);
@@ -513,7 +533,7 @@ export function participateApplication(session, {
     dirty = true;
     if (refreshing) return refreshing;
     const runSignal = activeRun?.signal ?? signal;
-    refreshing = (async () => {
+    const pass = refreshing = (async () => {
       while (dirty && !runSignal.aborted && networkActive) {
         dirty = false;
         const want = pendingScopes;
@@ -535,8 +555,12 @@ export function participateApplication(session, {
         } catch (cause) { if (!runSignal.aborted) { error = `discovery:${failureCode(cause, 'discovery_unavailable')}`; scheduleRetry(cause); } }
         changed();
       }
-    })().finally(() => { refreshing = undefined; evaluateNotification(); });
-    return refreshing;
+    })().finally(() => {
+      if (refreshing !== pass) return;
+      refreshing = undefined;
+      evaluateNotification();
+    });
+    return pass;
   }
 
   async function observe(kind, runSignal, consume) {
@@ -588,6 +612,8 @@ export function participateApplication(session, {
     releaseReads();
     clearTimeout(retry); retry = undefined;
     hostSync?.release(); hostSync = null;
+    // The paused run's requests unwind on its aborted signal; the next run starts its own.
+    advertising = undefined; refreshing = undefined; dirty = false; pendingScopes = new Set();
     for (const timer of passiveFallbacks.values()) clearTimeout(timer);
     passiveFallbacks.clear();
     for (const timer of peerRetryTimers.values()) clearTimeout(timer);

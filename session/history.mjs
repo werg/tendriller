@@ -16,6 +16,7 @@
  * Local authoring never waits for any of these.
  */
 import { hostRequestsSent, hostRoundsStarted, onHostRound, synchronizeHost } from './host-sync.mjs';
+import { span } from './timeline.mjs';
 
 export const HISTORY_STATES = Object.freeze(['awaiting-admission', 'catching-up', 'current', 'unknown']);
 
@@ -60,7 +61,7 @@ export function trackHistory(session, {
 } = {}) {
   const listeners = new Set();
   let closed = false, readyAfter = null, verdict = null, hostReachable = null;
-  let kicking = false, retryTimer, retries = 0;
+  let kicking = false, retryTimer, retries = 0, latestSeq = 0;
   let value = compute();
 
   function inputs() {
@@ -90,10 +91,11 @@ export function trackHistory(session, {
     retryTimer.unref?.();
   }
   function kick() {
-    if (closed || kicking || !synchronize || readyAfter === null || verdict === 'current') return;
+    if (closed || kicking || !synchronize || readyAfter === null || (verdict === 'current' && hostReachable !== false)) return;
     kicking = true;
     const before = hostRoundsStarted(session);
-    Promise.resolve().then(synchronize).catch(() => {
+    // `history:host-sync` on the timeline: the tracker's own rounds (a follower tab runs only these).
+    Promise.resolve().then(() => span('history:host-sync', synchronize)).catch(() => {
       // A failure before any round started (no sync endpoint, link setup) is unreachability too.
       if (hostRoundsStarted(session) === before) { hostReachable = false; emit(); scheduleRetry(); }
     }).finally(() => { kicking = false; });
@@ -115,12 +117,23 @@ export function trackHistory(session, {
 
   const stopRounds = onHostRound(session, round => {
     if (closed) return;
+    const stale = round.seq < latestSeq;
+    latestSeq = Math.max(latestSeq, round.seq ?? 0);
+    // A round ended by closing its link (another tab took the network role, or participation
+    // paused) says nothing about the host, and a failure that ends after a later round started
+    // is not the latest word on reachability. Neither may leave the device "unknown" without a
+    // round of its own: retry until one converges.
+    if (!round.ok && (round.closed === true || stale)) {
+      if (readyAfter !== null && verdict !== 'current') scheduleRetry();
+      return;
+    }
     hostReachable = round.ok;
     // A round whose requests all predate readiness says nothing about the admitted view.
     if (readyAfter !== null && round.ok && round.requests?.control > readyAfter) {
       verdict = roundConverged(round, { mailboxRequired: mailboxRequired(), after: readyAfter }) ? 'current' : 'behind';
     }
-    if (verdict === 'current') { retries = 0; clearTimeout(retryTimer); retryTimer = undefined; }
+    if (verdict === 'current' && round.ok) { retries = 0; clearTimeout(retryTimer); retryTimer = undefined; }
+    // Also after `current`: an unreachable host ("unknown") is probed again until it answers.
     else if (readyAfter !== null) scheduleRetry();
     emit();
   });

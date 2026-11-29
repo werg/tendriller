@@ -25,9 +25,18 @@ function memoryHost() {
     async putFacts(scope, items) { for (const item of items) facts[scope].set(item.id, item); return { accepted: items.length }; },
   };
   const handler = createHttpSyncHandler({ store, basePath: '/_tendril' });
-  const state = { offline: false };
+  const state = { offline: false, hang: null, held: 0 };
   const fetch = async (url, init) => {
     if (state.offline) throw Object.assign(new TypeError('Failed to fetch'), { code: 'host_unreachable' });
+    // A request held until `state.hang` resolves (then refused as a dropped connection), or its signal aborts.
+    if (state.hang) {
+      const held = state.hang;
+      state.held++;
+      await new Promise((resolve, reject) => {
+        void held.then(() => reject(Object.assign(new TypeError('Failed to fetch'), { code: 'host_unreachable' })));
+        if (init?.signal?.aborted) reject(init.signal.reason); else init?.signal?.addEventListener('abort', () => reject(init.signal.reason), { once: true });
+      });
+    }
     return handler(new Request(url, init));
   };
   return { state, peers: { syncEndpoint: { baseUrl: 'https://host.test/_tendril', fetch } } };
@@ -131,6 +140,45 @@ test('an unreachable host with no peers is unknown; a peer makes it catching-up;
     await until(() => history.value === 'unknown', 'unknown again');
     host.state.offline = false;
     await until(() => history.value === 'current', 'the retry converges once the host is back');
+  } finally { history.close(); await session.close(); }
+});
+
+test('a round ended by closing its link (another tab took the network role) never leaves the device unknown', async () => {
+  const { session, host } = await world();
+  // Participation's run: its round is in flight when the tab turns out to be a follower and
+  // releases the link (HTTP_SYNC_CLOSED). The round's failure lands after the tracker's own round.
+  let unhang; host.state.hang = new Promise(resolve => { unhang = resolve; });
+  const participation = acquireHostSync(session, host.peers);
+  const paused = participation.synchronize().then(() => null, error => error);
+  await until(() => host.state.held > 0, 'the participation round is waiting for the host');
+  const history = trackHistory(session, { peers: host.peers, minRetryMs: 10, maxRetryMs: 20 });
+  const seen = [];
+  history.subscribe(value => seen.push(value));
+  try {
+    participation.release();
+    host.state.hang = null;
+    await until(() => history.value === 'current', 'the tracker\'s own round converges');
+    unhang();
+    const closed = await paused;
+    assert.ok(closed, 'the released round failed');
+    await new Promise(resolve => setTimeout(resolve, 100));
+    assert.equal(history.value, 'current', 'the closed round\'s late failure is not unreachability');
+    assert.ok(!seen.includes('unknown'), `never unknown: ${seen.join(', ')}`);
+  } finally { unhang(); history.close(); await session.close(); }
+});
+
+test('after current, a failed round is unknown and the tracker probes the host again until it answers', async () => {
+  const { session, host } = await world();
+  const history = trackHistory(session, { peers: host.peers, minRetryMs: 10, maxRetryMs: 20 });
+  try {
+    await until(() => history.value === 'current', 'current');
+    host.state.offline = true;
+    await synchronizeHost(session, host.peers).catch(() => {});
+    assert.equal(history.value, 'unknown');
+    const before = hostRoundsStarted(session);
+    host.state.offline = false;
+    await until(() => history.value === 'current', 'current again without any other caller');
+    assert.ok(hostRoundsStarted(session) > before, 'the tracker ran the round');
   } finally { history.close(); await session.close(); }
 });
 
