@@ -12,7 +12,7 @@ import { listUnresolvedConflicts, resolveConflictEntry } from '../../shared/help
 import { renderProposalCard } from '../../shared/ui/proposal-card.mjs';
 import { mountRecoveryPanel } from '../../shared/ui/recovery-panel.mjs';
 import { definition, deriveInventory } from './domain.mjs';
-import { liveViewKey, liveViewStorage, persistedSnapshot } from '../../shared/helpers/persisted-view.mjs';
+import { liveViewKey, liveViewStorage, persistedSnapshot, syncState, zeroRecordState } from '../../shared/helpers/persisted-view.mjs';
 import { openPageStorage } from '../../shared/helpers/page-storage.mjs';
 import { loadPublicConfiguration } from '../../shared/helpers/boot-fetch.mjs';
 import { pageElement, untilLocalOpen } from '../../shared/helpers/page-element.mjs';
@@ -34,6 +34,8 @@ const draft = read('draft', {}); for (const id of draftIds) if ($('#' + id)) { $
 const intents = read('intents', {}); $('#op-id').value = read('selected-operation', '');
 let session, attachment, live, devices, historyAdmission, stopAdmission, snapshot, stale = false, inspectionToken = 0;
 let operationView, observedOperationId;
+// The latest session status: a first-visit snapshot renders at once, marked "Syncing…" until the device is current.
+let syncStatus = null;
 const nodes = new Map();
 const selected = () => new URLSearchParams(location.hash.slice(1)).get('bin');
 const submission = createSubmissionState(state => { for (const button of document.querySelectorAll('[data-write]')) button.disabled = !state.canSubmit; $('#inspect').disabled = !state.canInspect; $('#retry').disabled = !state.canRetry; $('#submission-status').textContent = state.message; });
@@ -41,6 +43,15 @@ submission.update({ selected: $('#op-id').value, pending: intents[$('#op-id').va
 function renderDetail() {
   const id = selected(), bin = snapshot?.value.stock.find(row => row.id === id);
   $('#bin-detail').textContent = bin ? `${bin.id}: ${bin.units} units${bin.label !== undefined ? ` · label ${bin.label || '(empty)'}` : ''}. ${stale ? 'Last snapshot, not current.' : 'Current local projection, revisable.'}` : id ? 'The selected stable bin ID is absent from this projection.' : 'Select a bin to inspect its current balance.';
+}
+function renderSummary() {
+  // After a view error (`stale` without a stale snapshot) the summary keeps its error text.
+  if (!snapshot || (stale && !snapshot.stale)) return;
+  const stock = snapshot.value.stock, sync = syncState(syncStatus, { stale }), zero = zeroRecordState(syncStatus?.extensions?.history ?? null);
+  // Zero bins claim an empty inventory only once this device is current.
+  const counts = stock.length === 0 && zero.kind !== 'empty' ? zero.text : `${stock.length} bins · ${stock.reduce((sum, row) => sum + row.units, 0)} total units`;
+  $('#summary').textContent = `${counts} · local snapshot ${snapshot.revision.digest.slice(0, 12)} (${stale ? 'saved on this device, refreshing' : 'revisable'})${!stale && sync.text ? ` · ${sync.text}` : ''}`;
+  $('#summary').dataset.sync = sync.kind;
 }
 function render(value) {
   snapshot = value; stale = value.stale === true; if (!stale) $('#view-error').hidden = true;
@@ -52,7 +63,7 @@ function render(value) {
     node.link.textContent = bin.id; const detailUrl = new URL(location.href); detailUrl.hash = 'bin=' + encodeURIComponent(bin.id); node.link.href = detailUrl.href; node.units.textContent = String(bin.units); node.label.textContent = bin.label ?? ''; node.label.hidden = !value.value.hasLabel; $('#stock').append(node.row);
   }
   $('#label-heading').hidden = !value.value.hasLabel; $('#label-editor').hidden = !value.value.hasLabel;
-  $('#summary').textContent = `${value.value.stock.length} bins · ${value.value.stock.reduce((sum, row) => sum + row.units, 0)} total units · local snapshot ${value.revision.digest.slice(0, 12)} (${stale ? 'saved on this device, refreshing' : 'revisable'})`;
+  renderSummary();
   $('#schema').textContent = `Current columns: ${value.value.columns.join(', ')}. Catalog: ${value.value.catalog.map(item => `${item.name} (${item.type})`).join(', ')}`;
   $('#receipts').replaceChildren(...value.value.transfers.map(receipt => { const item = document.createElement('li'); item.textContent = `${receipt.units} units: ${receipt.from} → ${receipt.to}. Stable receipt ${receipt.id}.`; return item; }));
   renderDetail(); if (active?.isConnected && active !== document.activeElement) active.focus({ preventScroll: true }); scrollTo(x, y);
@@ -202,6 +213,7 @@ try {
     onRetry: ({ delayMs }) => { $('#session-status').textContent = `The host could not be reached. Opening retries in ${Math.ceil(delayMs / 1000)} s; local drafts stay on this device.`; },
   });
   session = attachment.session;
+  syncStatus = session.status ?? null;
   submission.update({ attached: true });
   let lastStatus = session.status, admissionState = null;
   const renderSessionStatus = () => {
@@ -214,7 +226,7 @@ try {
       : 'Not admitted yet (see Devices and access)';
     $('#session-status').textContent = `${accessLabel} · ${lastStatus.connectedPeers} peers · SQL ${lastStatus.database}. Stored submission does not wait for peers or a read.`;
   };
-  session.onStatus(status => { lastStatus = status; submission.application(status); diagnostics.update({localOwnerStatus:'open',sessionStatus:{phase:status.phase,canAuthor:status.canAuthor,connectedPeers:status.connectedPeers}}); renderSessionStatus(); });
+  session.onStatus(status => { const syncChanged = syncState(status).kind !== syncState(syncStatus).kind; syncStatus = status; if (syncChanged) renderSummary(); lastStatus = status; submission.application(status); diagnostics.update({localOwnerStatus:'open',sessionStatus:{phase:status.phase,canAuthor:status.canAuthor,connectedPeers:status.connectedPeers}}); renderSessionStatus(); });
   stopAdmission = session.extensions?.subscribe?.(message => { if (message?.topic === 'admission' && message.state) { admissionState = message.state; submission.admission(admissionState); renderSessionStatus(); } });
   void session.extensions?.call?.('admission.state', []).then(next => { if (next) { admissionState = next; submission.admission(admissionState); renderSessionStatus(); } }).catch(() => {});
 
@@ -223,7 +235,7 @@ try {
   window.tendril.transport.install(session);
   telemetry=mountDevTelemetry({session,runtime:window.tendril});
   unregisterFlush=registerLifecycleFlush(()=>telemetry.sendSnapshot());
-  devices = mountDevices({ root: $('#devices'), session, pageUrl: configuration.page_url, storage });
+  devices = mountDevices({ root: $('#devices'), session, pageUrl: configuration.page_url, storage, configuration });
   historyAdmission = mountHistoryAdmission({ root: $('#history-admission'), session });
   const viewError = error => { stale = true; $('#view-error').hidden = false; $('#view-error').textContent = `View not current: ${error.message}. The last snapshot and your local drafts are retained. On a fresh app, create the initial tables with the ordinary transaction button; storing that intent does not wait for this read.`; $('#summary').textContent = snapshot ? `${snapshot.value.stock.length} bins in last snapshot — not current` : 'No current domain snapshot; schema may not exist yet.'; renderDetail(); };
   live = createLiveView(session, deriveInventory, {

@@ -7,7 +7,7 @@ import { openBrowserOwner } from '@tendriller/core/browser-owner';
 import { createLiveView, createViewStore, createApplicationBackend } from '@chronolog/peer-session/browser';
 import { browserProfileId } from '../../shared/helpers/browser-profile.mjs';
 import { createSubmissionState } from '../../shared/helpers/submission-state.mjs';
-import { liveViewKey, liveViewStorage, persistedSnapshot, zeroRecordState } from '../../shared/helpers/persisted-view.mjs';
+import { liveViewKey, liveViewStorage, persistedSnapshot, syncState, zeroRecordState } from '../../shared/helpers/persisted-view.mjs';
 import { openPageStorage } from '../../shared/helpers/page-storage.mjs';
 import { mountDevices } from '../../shared/helpers/devices-view.mjs';
 import { mountHistoryAdmission } from '../../shared/helpers/admission-view.mjs';
@@ -32,6 +32,8 @@ let editor = read('editor', { id: crypto.randomUUID(), isNew: true }), drafts = 
 let attachment, session, live, devices, historyAdmission, stopAdmission, notes = [], stale = false, hasSnapshot = false, inspectToken = 0;
 // `session.status.extensions.history`: only `current` may show the empty state (awaiting-admission, catching-up, unknown say why the list is empty).
 let history = null;
+// The latest session status: `syncState(status)` marks a first-visit snapshot "Syncing…" until the device is current.
+let syncStatus = null, lastSnapshot = null;
 let operationView, observedOperationId, media;
 const nodes = new Map(), selectedId = () => { try { return new URLSearchParams(location.hash.slice(1)).get('note'); } catch { return null; } };
 $('#note').value = drafts[editor.id] ?? ''; $('#editor-heading').textContent = editor.isNew ? 'New note' : 'Edit note';
@@ -58,7 +60,7 @@ function renderDetail() {
 }
 function renderNotes(snapshot) {
   const focus = document.activeElement, x = scrollX, y = scrollY;
-  notes = snapshot.value; hasSnapshot = true; stale = snapshot.stale === true; if (!stale) $('#view-error').hidden = true;
+  notes = snapshot.value; hasSnapshot = true; stale = snapshot.stale === true; lastSnapshot = snapshot; if (!stale) $('#view-error').hidden = true;
   const wanted = new Set(notes.map(note => note.id));
   for (const [id, node] of nodes) if (!wanted.has(id)) { node.item.remove(); nodes.delete(id); }
   for (const note of notes) {
@@ -69,10 +71,15 @@ function renderNotes(snapshot) {
     const detailUrl = new URL(location.href); detailUrl.hash = 'note=' + encodeURIComponent(note.id); node.link.href = detailUrl.href;
     $('#notes').append(node.item);
   }
-  $('#count').textContent = `${notes.length} ${notes.length === 1 ? 'note' : 'notes'} · local snapshot ${snapshot.revision.digest.slice(0, 12)} · ${stale ? 'saved on this device, refreshing' : 'revisable'}`;
-  renderEmpty(); renderDetail();
+  renderCount(); renderEmpty(); renderDetail();
   if (focus?.isConnected && document.activeElement !== focus) focus.focus({ preventScroll: true });
   scrollTo(x, y);
+}
+function renderCount() {
+  if (!lastSnapshot) return;
+  const sync = syncState(syncStatus, { stale });
+  $('#count').textContent = `${notes.length} ${notes.length === 1 ? 'note' : 'notes'} · local snapshot ${lastSnapshot.revision.digest.slice(0, 12)} · ${sync.text || 'revisable'}`;
+  $('#count').dataset.sync = sync.kind;
 }
 function renderEmpty() {
   const zero = zeroRecordState(history, { empty: 'No notes yet. Create the first note on this device.' });
@@ -153,6 +160,7 @@ async function connect() {
       onRetry: ({ delayMs }) => { $('#connection-status').textContent = `The host could not be reached. Opening retries in ${Math.ceil(delayMs / 1000)} s; your draft stays on this device.`; },
     });
     session = attachment.session;
+    syncStatus = session.status ?? null;
     submission.update({ attached: true });
     let lastStatus = session.status, admissionState = null;
     const renderConnectionStatus = () => {
@@ -167,7 +175,9 @@ async function connect() {
     };
     session.onStatus(status => {
       lastStatus = status; submission.application(status);
+      const syncChanged = syncState(status).kind !== syncState(syncStatus).kind; syncStatus = status;
       if ((status.extensions?.history ?? null) !== history) { history = status.extensions?.history ?? null; renderEmpty(); }
+      if (syncChanged && !stale) renderCount();
       diagnostics.update({localOwnerStatus:'open',sessionStatus:{phase:status.phase,canAuthor:status.canAuthor,connectedPeers:status.connectedPeers,history:status.extensions?.history??null,snapshotRejections:status.snapshotRejections?.length??0}});
       renderConnectionStatus();
     });
@@ -180,7 +190,7 @@ async function connect() {
   window.tendril.transport.install(session);
   telemetry=mountDevTelemetry({session,runtime:window.tendril});
   unregisterFlush=registerLifecycleFlush(()=>telemetry.sendSnapshot());
-    devices = mountDevices({ root: $('#devices'), session, pageUrl: configuration.page_url, storage });
+    devices = mountDevices({ root: $('#devices'), session, pageUrl: configuration.page_url, storage, configuration });
     historyAdmission = mountHistoryAdmission({ root: $('#history-admission'), session });
     // Every current snapshot is persisted for the next launch's first paint.
     live = createLiveView(session, deriveNotes, { onError: viewError, persistKey: viewKey, storage: liveViewStorage(profileId) });

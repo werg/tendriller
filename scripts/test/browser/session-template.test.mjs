@@ -43,7 +43,8 @@ async function bundles() {
           const messages = [];
           const calls = [], changeListeners = new Set(), statusListeners = new Set();
           let version = 0;
-          const status = { canAuthor: true, phase: 'ready', database: 'ready', connectedPeers: 1, extensions: { history: 'current' } };
+          // \`window.fixtureStatus\` replaces the status (a first visit still catching up); \`fixture.setStatus\` changes it.
+          let status = window.fixtureStatus ?? { canAuthor: true, phase: 'ready', database: 'ready', connectedPeers: 1, extensions: { history: 'current' } };
           const revision = () => ({ digest: 'revision-' + version, view: 'local', executionManifestDigest: 'e'.repeat(64), policyDigest: 'f'.repeat(64) });
           const changed = () => { version++; for (const fn of [...changeListeners]) fn({ kind: 'materialized', revision: revision(), revisedOpIds: [] }); };
           const feed = () => ({ messages: messages.map(m => ({ ...m })), activity: [], receipts: {} });
@@ -57,7 +58,8 @@ async function bundles() {
             onChange(fn) { changeListeners.add(fn); return () => changeListeners.delete(fn); },
             async *changes({ signal } = {}) { while (!signal?.aborted) { await new Promise(resolve => { const off = owner.onChange(() => { off(); resolve(); }); signal?.addEventListener('abort', resolve); }); if (!signal?.aborted) yield { revision: revision() }; } },
             async diagnostics() { return []; },
-            async readView() { return { applicationId, revision: revision(), release() {}, query(topic) { if (topic !== 'session') throw Error('unknown topic ' + topic); return structuredClone(raw); },
+            // \`window.fixtureHang\`: the Worker never answers a read (a reload whose session is still opening).
+            async readView() { if (window.fixtureHang) await new Promise(() => {}); return { applicationId, revision: revision(), release() {}, query(topic) { if (topic !== 'session') throw Error('unknown topic ' + topic); return structuredClone(raw); },
               readEvents() { return { revision: revision(), events: [], cursor: '', hasMore: false }; } }; },
             async query(name) { if (name === 'agentFeed') return { value: feed() }; throw Error('unknown query ' + name); },
             async command(name, input, options) {
@@ -69,7 +71,7 @@ async function bundles() {
               return { id: 'op', operationId: options.operationId, stored: true, inspect: () => ({ stored: true }), materialized: async () => ({ outcome: 'accepted' }) };
             },
           };
-          window.fixture = { calls, raw, changed, agentSays(text) { messages.push({ author: agent, operationId: 'agent-' + messages.length, atMs: Date.now(), channel: 'chat', to: [], text, inReplyTo: { author: me, operationId: messages.at(-1).operationId } }); changed(); } };
+          window.fixture = { calls, raw, changed, setStatus(next) { status = next; for (const fn of [...statusListeners]) fn({ ...status }); }, agentSays(text) { messages.push({ author: agent, operationId: 'agent-' + messages.length, atMs: Date.now(), channel: 'chat', to: [], text, inReplyTo: { author: me, operationId: messages.at(-1).operationId } }); changed(); } };
           return { session: owner, detach: async () => {}, suspend: async () => {}, resume: async () => {} };
         }
       ` }));
@@ -90,12 +92,13 @@ const browser = await chromium.launch({ headless: true, executablePath: process.
 test.after(async () => { await browser.close(); server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); });
 const url = `http://127.0.0.1:${server.address().port}/`;
 
-async function open(t, { viewport = { width: 390, height: 844 }, colorScheme = 'light', hash = '' } = {}) {
+async function open(t, { viewport = { width: 390, height: 844 }, colorScheme = 'light', hash = '', init = null, initArg } = {}) {
   const context = await browser.newContext({ viewport, colorScheme });
   t.after(() => context.close());
   const page = await context.newPage(), errors = [];
   page.setDefaultTimeout(8000);
   page.on('pageerror', error => errors.push(error.message));
+  if (init) await page.addInitScript(init, initArg);
   await page.addInitScript(() => {
     window.tendril = { application: { install() {} }, signals: { install() {} }, transport: { install() {} }, on: () => () => {}, ready() { window.tendrilReady = true; },
       // No voice module here: the page falls back to its text chat over the same request pipe.
@@ -223,5 +226,50 @@ test('dark mode and keyboard: every control is reachable and charts expose a rea
   const reached = new Set();
   for (let i = 0; i < 40; i++) { await page.keyboard.press('Tab'); reached.add(await page.evaluate(() => document.activeElement?.textContent?.trim() || document.activeElement?.id)); }
   for (const name of ['What are you doing?', 'Pause', 'Stop', 'Approve', 'Deny']) assert.ok(reached.has(name), `${name} is reachable by keyboard`);
+  assert.deepEqual(errors, []);
+});
+
+const CATCHING_UP = { canAuthor: true, phase: 'ready', database: 'ready', connectedPeers: 0, extensions: { history: 'catching-up', snapshot: 'provisional' } };
+
+test('first visit: the first result renders while the device still catches up, marked Syncing…, with no empty claims', { timeout: 30000 }, async t => {
+  const { page, errors } = await open(t, { init: status => {
+    window.fixtureStatus = status;
+    const now = Date.now();
+    // The adopted snapshot so far: the session's status, no tasks or points yet.
+    window.fixtureRaw = { meta: [['status', JSON.stringify({ text: 'Running the auth tests', phase: 'working' }), 'a'.repeat(64), now]],
+      todos: [], points: [], events: [], charts: [], series: [], artifacts: [], decisions: [] };
+  }, initArg: CATCHING_UP });
+  assert.equal(await page.locator('#open-status').textContent(), 'Syncing…');
+  assert.equal(await page.locator('#open-status').isVisible(), true);
+  await page.getByRole('link', { name: 'Tasks' }).click();
+  assert.equal(await page.locator('#todos .sc-empty').textContent(), 'Syncing existing records…');
+  assert.doesNotMatch(await page.locator('main').innerText(), /No tasks yet|No key points yet|No activity yet/, 'nothing claims the session is empty while it syncs');
+  // A converged host round: the page's own empty states, and the syncing line goes away.
+  await page.evaluate(() => fixture.setStatus({ canAuthor: true, phase: 'ready', database: 'ready', connectedPeers: 1, extensions: { history: 'current' } }));
+  await page.waitForFunction(() => document.querySelector('#todos .sc-empty')?.textContent === 'No tasks yet.');
+  assert.equal(await page.locator('#open-status').isVisible(), false);
+  assert.deepEqual(errors, []);
+});
+
+test('a reload during the first visit paints the saved first snapshot before the session can read', { timeout: 30000 }, async t => {
+  const { page, errors } = await open(t, { init: status => {
+    window.fixtureStatus = status;
+    if (sessionStorage.getItem('fixture-hang')) window.fixtureHang = true;
+  }, initArg: CATCHING_UP });
+  // The live view saves each snapshot to the profile's IndexedDB store; wait until it is there.
+  await page.waitForFunction(async () => {
+    const names = (await indexedDB.databases()).map(db => db.name);
+    return names.some(name => name?.startsWith('chronolog-views:'));
+  });
+  await page.waitForTimeout(300);
+  await page.evaluate(() => sessionStorage.setItem('fixture-hang', '1'));
+  const started = Date.now();
+  await page.reload();
+  await page.waitForFunction(() => document.querySelector('.sc-now-text')?.textContent === 'Running the auth tests');
+  const paintMs = Date.now() - started;
+  assert.equal(await page.evaluate(() => window.fixtureHang), true, 'the session never answered a read on this load');
+  assert.equal(await page.locator('#open-status').textContent(), 'Showing the copy saved on this device; refreshing…');
+  assert.equal(await page.locator('#needs-count').textContent(), '2', 'the saved decisions render too');
+  assert.ok(paintMs < 5000, `painted from the saved copy in ${paintMs} ms`);
   assert.deepEqual(errors, []);
 });

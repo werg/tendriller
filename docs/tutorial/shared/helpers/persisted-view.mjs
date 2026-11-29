@@ -5,7 +5,10 @@
 // database `chronolog-views:<profileId>`. A page reads that copy at startup and paints it,
 // marked stale, before its Worker, WASM and local database are open; the live view then
 // replaces it with a current snapshot. Staleness window: from page start until the first
-// current read (normally well under a second on a warm device). The copy is device-local
+// current read (normally well under a second on a warm device). On a first visit the first
+// snapshot worth saving is the one adopted from the host's snapshot bundle as soon as the page
+// keys arrive; it is saved like any other, so a reload during the first visit paints at once.
+// It may still be provisional or catching up: `syncState(status)` says so. The copy is device-local
 // derived data, keyed by publication (a new release never renders an older release's value
 // shape). `wipeBrowserProfile` deletes it with the rest of the profile when this device is
 // removed or signs out and removes its data; from then on (`tendril.local.closed`)
@@ -53,6 +56,25 @@ export async function persistedSnapshot(key, profileId) {
     if (!parsed || typeof parsed !== 'object' || typeof parsed.revision?.digest !== 'string') return null;
     return { revision: parsed.revision, value: parsed.value, stale: true };
   } catch { return null; }
+}
+
+/**
+ * The subtle freshness line for a view that is showing records, from the session status
+ * (`status.extensions.history`, and `status.extensions.snapshot`, which is `'provisional'` while
+ * the state rests on another member's snapshot a background replay is still verifying) and the
+ * live-view snapshot's `stale` flag (the copy saved on this device, painted before the session
+ * opened). A first visit renders the adopted snapshot at once; this line says it is still
+ * syncing until a host round proved the device current and the snapshot was verified.
+ * Returns `{ kind: 'saved' | 'joining' | 'syncing' | 'offline' | 'current', syncing, text }`
+ * (`text` is empty when current). Pair it with `zeroRecordState` for a view with zero records.
+ */
+export function syncState(status, { stale = false } = {}) {
+  const history = typeof status?.extensions?.history === 'string' ? status.extensions.history : null;
+  if (stale) return { kind: 'saved', syncing: true, text: 'Saved on this device · refreshing…' };
+  if (history === 'awaiting-admission') return { kind: 'joining', syncing: true, text: 'Joining — waiting for approval' };
+  if (history === 'unknown') return { kind: 'offline', syncing: false, text: 'Offline · showing what this device holds' };
+  if (history !== 'current' || status?.extensions?.snapshot === 'provisional') return { kind: 'syncing', syncing: true, text: 'Syncing…' };
+  return { kind: 'current', syncing: false, text: '' };
 }
 
 /**
