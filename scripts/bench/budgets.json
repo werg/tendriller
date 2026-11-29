@@ -88,7 +88,7 @@
       },
       "counters": {
         "cbor.decode": 128,
-        "cbor.encode": 1523,
+        "cbor.encode": 1900,
         "ed25519.memo": 59,
         "ed25519.verify": 74,
         "ed25519.verify.platform": 74,
