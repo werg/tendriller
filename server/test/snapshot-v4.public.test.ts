@@ -30,7 +30,8 @@ async function upload(h: Handle, bytes: Uint8Array) {
   return { status: response.status, body, code: body?.error?.code as string | undefined };
 }
 
-const mailboxCount = (h: Handle) => inDO(h.id, t => t.db.one<{ n: number }>('SELECT COUNT(*) AS n FROM mailbox_envelopes')?.n ?? 0);
+/** Live envelopes (a compacted one stays as a zero-byte tombstone). */
+const mailboxCount = (h: Handle) => inDO(h.id, t => t.db.one<{ n: number }>('SELECT COUNT(*) AS n FROM mailbox_envelopes WHERE LENGTH(raw) > 0')?.n ?? 0);
 
 /** A private multisig page with one admitted author (alice) holding epoch 0, plus a key holder that is no member (bob). */
 async function privatePage({ admissionSchedule }: { admissionSchedule?: (signer: string) => readonly { effectiveAfterMs: number; policy: unknown }[] } = {}) {
@@ -140,9 +141,12 @@ describe('Chronolog v4 snapshot bundles on the blind host', () => {
       const stored = await upload(h, bundle);
       expect(stored, JSON.stringify(stored.body)).toMatchObject({ status: 201, body: { stored: true } });
       expect(stored.body.compacted).toBe(header.envelopes.count);
-      const left = await inDO(h.id, t => t.db.all<{ digest: string }>('SELECT digest FROM mailbox_envelopes').map(row => row.digest));
+      const left = await inDO(h.id, t => t.db.all<{ digest: string }>('SELECT digest FROM mailbox_envelopes WHERE LENGTH(raw) > 0').map(row => row.digest));
       expect(left.length).toBe(before + 1 - header.envelopes.count);
       expect(left.some(digest => header.envelopes.ids.includes(digest))).toBe(false);
+      // The covered envelopes stay as tombstones: no bytes, still known, so no replica re-offers them.
+      const tombstones = await inDO(h.id, t => t.db.all<{ digest: string }>("SELECT digest FROM mailbox_envelopes WHERE LENGTH(raw) = 0").map(row => row.digest));
+      expect(tombstones.sort()).toEqual([...header.envelopes.ids].sort());
     } finally { await alice.close(); await bob.close(); }
   });
 });

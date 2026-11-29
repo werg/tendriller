@@ -295,7 +295,9 @@ export async function runAgent(workspace, { signal, report: rawReport = () => {}
       // commands fail with EPOCH_KEY_MISSING) before their page keys arrived.
       entry.stopStatus = owner.session.onStatus(status => report({ page: id, slug: entry.slug,
         canAuthor: status.canAuthorData ?? status.canAuthor, ...(status.canAuthorControl !== undefined ? { canAuthorControl: status.canAuthorControl } : {}),
-        ...(status.keyState ? { keyState: status.keyState } : {}), database: status.database }));
+        ...(status.keyState ? { keyState: status.keyState } : {}), database: status.database,
+        // The host trimmed old envelopes for space (tendril status shows it; older history comes from checkpoints or peers).
+        ...(status.extensions?.hostStorage ? { hostStorage: status.extensions.hostStorage } : {}) }));
       // Once per page: a lockbox that exists but does not open is reported with the cause.
       entry.stopUnsealDiagnosis = owner.session.onStatus(status => {
         if (status.keyState !== 'pending-unseal' || entry.unsealDiagnosed) return;
