@@ -71,13 +71,14 @@ type PageGenesisOptions = Pick<CreateLogGenesisOptions,
   readonly signalPolicy?: SignalPolicyPreset;
   /** Whose snapshot bundles a new device adopts without replay (default `verify`). */
   readonly snapshotTrust?: SnapshotTrustMode;
+  /** Paranoid mode from genesis: std policy mode `paranoid`, snapshot trust `none`, metered fuel. */
+  readonly paranoid?: boolean;
 };
 
 export declare function createPageGenesis(options: PageGenesisOptions & {
   readonly wrapKey: string;
   readonly hostKey?: string;
   readonly accounts?: readonly string[];
-  readonly mode?: 'attested' | 'strict';
   readonly admission?: null;
 }): Promise<CreatedPageGenesis>;
 
@@ -163,7 +164,8 @@ export interface AdmissionState {
    */
   readonly selfRemoved: boolean;
   readonly subject: 'device' | 'agent';
-  readonly mode: 'attested' | 'strict';
+  /** Paranoid mode (std policy mode `paranoid`); only an owner device turns it off. */
+  readonly paranoid: boolean;
   readonly accounts: readonly string[];
   readonly ownerGrant: OwnerGrant;
   /** The grant attested agents receive (`admission.agentGrant`), as the kernel applies it. */

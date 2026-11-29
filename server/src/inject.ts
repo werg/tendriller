@@ -41,6 +41,8 @@ export type InjectConfig = {
   branding?: PageBranding;
   /** The entry document's page Worker and the WASM it compiles at start (boot-hints.ts). */
   boot?: import("../../contract/index.mjs").RuntimeBootHints;
+  /** The signed-in viewer's own paranoid notice (paranoid.ts `viewerParanoiaNotice`); never cached. */
+  paranoia?: import("../../contract/index.mjs").ParanoiaNotice;
 } & ({ publication: PublicationManifest; documentPath: string } | { publication?: null; documentPath: null });
 
 /** Escapes a JSON string for safe inclusion inside a <script> element. */
@@ -69,6 +71,7 @@ export function runtimeTags(cfg: InjectConfig, installTags = `<link rel="manifes
     ...(cfg.viewerRole ? { viewerRole: cfg.viewerRole } : {}),
     ...(cfg.defaultView ? { defaultView: cfg.defaultView } : {}),
     ...(cfg.boot ? { boot: cfg.boot } : {}),
+    ...(cfg.paranoia ? { paranoia: cfg.paranoia } : {}),
     features: { ...cfg.features, ...publication?.runtime.features }, ...(publication ? { publication } : {}) };
   return (
     `<base href="${attr(documentBase)}">` +

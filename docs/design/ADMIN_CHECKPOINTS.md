@@ -33,7 +33,7 @@ Chronolog semantics (unchanged, confirmed in `snapshot.ts`):
 
 ## 3. Host acceptance (`POST peers/snapshot`)
 
-The host reads the page's mode from its blind replica: `trust = $admission.snapshotTrust` (`state.control.topics.$admission`), `paranoid = admissionPolicy(state).mode === 'strict'` (see Paranoid mode for the name).
+The host reads the page's mode from its blind replica: `trust = $admission.snapshotTrust` (`state.control.topics.$admission`), `paranoid = admissionPolicy(state).mode === 'paranoid'`.
 
 1. `paranoid` or `trust === 'none'`: `403 snapshots_disabled`. GET answers 204. Control snapshots likewise (§7).
 2. `trust === 'administrators'`: the sealer must be `isAdministrator(state, sealer)` and not blocked (`403 forbidden`, "Snapshot sealer is not an administrator"). `trust === 'verify'`: today's writer rule.

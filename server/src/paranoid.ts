@@ -3,21 +3,25 @@
  * `$admission` state the blind host replays (`isParanoid`); this module holds the host-side
  * rules that read it.
  *
- * Downgrade rule: an op that ends paranoid mode (`setMode` away from it, or `setSnapshotTrust`
- * to anything but `none` while it is on) is stored and relayed only when its author is one of the
- * page owner's own devices: a member whose host-attested account (`member_accounts`) is the owner
- * account, that is not an agent (roster `subject`, a local agent grant or a hosted MCP key) and
- * not a passkey keyring. The std `$admission` reducer cannot express this yet (it keeps no
- * attested account on members); until it does, the host refuses the op and never relays it.
+ * Downgrade rule: every replica's std `$admission` reducer accepts an op that ends paranoid mode
+ * (`setMode` away from it, `setSnapshotTrust` to anything but `none`, and `pinHostKey`/
+ * `addAccount`/`removeAccount` while it is on) only from an administrator whose recorded host
+ * attestation re-verifies with subject `device` and an account in `accounts`; anyone else gets
+ * `paranoid_downgrade_forbidden`. The host keeps its own, narrower check as defence in depth, so
+ * such an op is never even stored or relayed: the author must be an administrator whose
+ * host-attested account (`member_accounts`) is the owner account itself, and neither an agent
+ * (roster `subject`, a local agent grant or a hosted MCP key) nor a passkey keyring. It no longer
+ * has to stop gossip: a replica that receives the op from a peer rejects it too.
  */
 import { agentKeyHex } from './admissions';
-import { HttpError, json } from './http';
+import { HttpError } from './http';
 import { admissionPolicy, isParanoid, snapshotTrust, type ControlState, type VerifiedControlOp } from './control-state';
 import { readControlState } from './control-replay';
 import type { Tendril } from './tendril';
+import { TtlCache } from './isolate-cache';
 
-/** The std policy value that means paranoid on the log. */
-export const PARANOID_ON_LOG = 'strict';
+/** The std policy mode value for paranoid mode. */
+export const PARANOID_ON_LOG = 'paranoid';
 
 const object = (value: unknown): Record<string, unknown> | null =>
   value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
@@ -95,18 +99,23 @@ export function paranoidTrades(t: Tendril, state: ControlState): string[] {
 }
 
 /**
- * `GET _tendril/viewer`: for the signed-in viewer only, whether their account prefers paranoid
- * pages and what this page trades. Read from the viewer's own page session; never logged or
- * stored, and never shown to the page owner or other members.
+ * Per-isolate copy of each account's preference for the document path (60 s window; the
+ * dashboard setter forgets its account at once in its own isolate). Creation and claim checks
+ * read D1 directly (`accountRequiresParanoid`).
  */
-export async function viewerParanoia(t: Tendril, accountId: string | null): Promise<Response> {
+export const viewerPreferences = new TtlCache<boolean>(60_000, 60_000, 4096);
+
+/**
+ * The paranoid notice injected into the signed-in viewer's own page document
+ * (`__TENDRIL__.paranoia`): `{ notice: trades }` when the viewer's account prefers paranoid pages
+ * and this page is not paranoid, otherwise null. The preference lives only in D1 and this isolate's
+ * memory; it never goes on any log and is never shown to the page owner or other members. The
+ * caller serves a document carrying it with `no-store` (files.ts).
+ */
+export async function viewerParanoiaNotice(t: Tendril, accountId: string | null): Promise<{ notice: string[] } | null> {
+  if (!accountId || !t.env.ACCOUNTS) return null;
+  if (!await viewerPreferences.get(accountId, () => accountRequiresParanoid(t, accountId), t.env.ACCOUNTS)) return null;
   const state = await readControlState(t);
-  const owner = t.db.get<string | null>('owner_account', null);
-  const paranoid = state ? isParanoid(state) : false;
-  return json({
-    paranoidPreference: await accountRequiresParanoid(t, accountId),
-    owner: accountId !== null && accountId === owner,
-    paranoid,
-    trades: state ? paranoidTrades(t, state) : [],
-  }, 200, { 'Cache-Control': 'private, no-store' });
+  if (!state || isParanoid(state)) return null;
+  return { notice: paranoidTrades(t, state) };
 }

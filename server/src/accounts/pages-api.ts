@@ -8,6 +8,7 @@ import { HttpError, isPlainObject, json, readBody, toErrorResponse } from "../ht
 import { publicBase } from "../urls";
 import { serviceSession } from "./auth";
 import { requireWritesOpen } from "../service-state";
+import { viewerPreferences } from "../paranoid";
 import { cleanupPageCustomDomain } from "../custom-domains";
 import { bulkLifecycle, lifecycleUsage, listAccountPages, listSharedPages, parseListQuery, runQuotaCheck } from "../page-lifecycle";
 
@@ -30,6 +31,7 @@ export async function setAutoDeleteArchived(env: Env, accountId: string, enabled
 /** The account default for new pages: paranoid mode (owner-only; docs/design/PARANOID_MODE.md). */
 export async function setDefaultParanoid(env: Env, accountId: string, enabled: boolean): Promise<void> {
   await env.ACCOUNTS.prepare("UPDATE accounts SET default_paranoid = ? WHERE id = ?").bind(enabled ? 1 : 0, accountId).run();
+  viewerPreferences.delete(accountId);
 }
 
 function sameOrigin(req: Request, env: Env): void {

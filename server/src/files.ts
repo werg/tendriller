@@ -12,6 +12,7 @@ import { allPageBases, extractAuthoredBranding } from "./page-icon";
 import { MAX_FILES_PER_VERSION } from "./limits";
 import { isHtmlType, servedFileType } from "./mime";
 import { BOOT_HINTS_PATH, bootLinks, parseBootHints, runtimeBoot, type BootHints } from "./boot-hints";
+import { viewerParanoiaNotice } from "./paranoid";
 import { assetResponse, etagMatches, immutableObject, type CacheContext } from "./immutable-cache";
 import type { Env } from "./env";
 import { brandMark } from "./brand";
@@ -520,10 +521,14 @@ export async function servePageFile(t: Tendril, req: Request, base: string, rest
   // byte read, and an unchanged document is rendered once per live object.
   headers.set("Cache-Control", "private, no-cache");
   const metaStart = Date.now();
-  const [broadcastKeys, bcSummary, appleIcon] = await Promise.all([
+  // Only a navigation of the signed-in viewer's own document carries their paranoid notice; the
+  // offline copy the service worker saves (a non-navigation fetch) never does.
+  const navigation = req.headers.get("Sec-Fetch-Mode") === "navigate" && role !== "display";
+  const [broadcastKeys, bcSummary, appleIcon, paranoia] = await Promise.all([
     publicBroadcastKeys(t.env).then(r => r.keys).catch(() => []),
     broadcastSummary(t.env).catch(() => ({ latestSeq: 0, activeCount: 0, criticalCount: 0 })),
     appleTouchIcon(t, base, new URL(base, req.url).href, { background: true }).catch(() => null),
+    navigation ? viewerParanoiaNotice(t, accountId).catch(() => null) : null,
   ]);
   timing?.add("meta", Date.now() - metaStart);
   const pubManifest = publicationManifest(t, version, base);
@@ -544,10 +549,16 @@ export async function servePageFile(t: Tendril, req: Request, base: string, rest
     branding: { ...brand, appleIcon, rasterIcon },
     iconRaster: rasterReq,
     ...(runtimeBootHints ? { boot: runtimeBootHints } : {}),
+    ...(paranoia ? { paranoia } : {}),
   };
+  if (paranoia) {
+    // One viewer's own document: never stored by any cache, never memoized, never revalidated.
+    headers.set("Cache-Control", "private, no-store");
+    headers.append("Vary", "Cookie");
+  }
   // The tag covers the authored bytes (by hash) and every injected value.
   const htmlTag = `W/"${(await sha256Hex(`${file.hash}|${JSON.stringify(config)}`)).slice(0, 24)}"`;
-  headers.set("ETag", htmlTag);
+  if (!paranoia) headers.set("ETag", htmlTag);
   // Only what the document itself certainly fetches first: the runtime, the first stylesheets
   // and the build's boot hints (configuration, the entry module graph, and the WASM the runtime
   // compiles for the page Worker it starts). The Worker's own modules get none: a document
@@ -563,8 +574,8 @@ export async function servePageFile(t: Tendril, req: Request, base: string, rest
   }
   if (boot) preloadLinks.push(...bootLinks(boot, pubManifest.base));
   headers.set("Link", preloadLinks.join(", "));
-  if (etagMatches(req.headers.get("If-None-Match"), htmlTag)) return new Response(null, { status: 304, headers });
-  const remembered = injectedHtml.get(t)?.get(htmlTag);
+  if (!paranoia && etagMatches(req.headers.get("If-None-Match"), htmlTag)) return new Response(null, { status: 304, headers });
+  const remembered = paranoia ? undefined : injectedHtml.get(t)?.get(htmlTag);
   if (remembered !== undefined) {
     timing?.add("html", 0, "memo");
     return new Response(req.method === "HEAD" ? null : remembered, { headers });
@@ -574,7 +585,7 @@ export async function servePageFile(t: Tendril, req: Request, base: string, rest
   if (req.method === 'HEAD') return new Response(null, { headers });
   const rawHtml = await obj.text();
   const html = injectRuntime(rawHtml, config);
-  rememberInjected(t, htmlTag, html);
+  if (!paranoia) rememberInjected(t, htmlTag, html);
   return new Response(html, { headers });
 }
 
