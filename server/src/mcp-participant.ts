@@ -639,7 +639,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
       const operationId = string(params.operationId, 512);
       return withHostedSession(t, conn, principal.wrapPublicKey, principal.wrapPrivateKey!, async ({ session }) => {
         const op = await session.operations.get(operationId);
-        return json({ value: { operationId, operation: op ? op.inspect() : null } });
+        return json({ value: { operationId, operation: op ? await op.inspect() : null } });
       }, { needsEventHistory: true });
     }
 
@@ -894,9 +894,9 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
           if (existingReq.fingerprint !== fingerprint) {
             throw new HttpError(409, 'operation_id_conflict', 'operationId was already used for a different request.');
           }
-          const prior = session.operations.get(existingReq.opId);
+          const prior = await session.operations.get(existingReq.opId);
           if (prior) {
-            const inspected = prior.inspect();
+            const inspected = await prior.inspect();
             const materialized = inspected.materialized ?? existingReq.materialized ?? await prior.materialized({ timeoutMs: 5_000 }).catch(() => ({ outcome: 'accepted', events: [] }));
             return json({
               value: {
@@ -1003,7 +1003,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
         }
         requests[operationId] = { fingerprint, opId: op.id, materialized };
         markRequestsDirty();
-        const inspected = op.inspect();
+        const inspected = await op.inspect();
         return json({
           value: {
             operationId,

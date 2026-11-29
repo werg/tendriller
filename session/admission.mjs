@@ -1296,8 +1296,8 @@ export function createAdmission(session, {
   /** Sign one item-level `$admission` policy action (last writer wins per field in canonical order). */
   async function setPolicy(input) {
     const op = await session.submit({ visibility: 'public', awaitMaterialized: true, updates: [{ topic: '$admission', input }] });
-    const outcome = op.inspect?.().materialized;
-    if (outcome && outcome.outcome !== 'accepted') {
+    const outcome = await op.materialized();
+    if (outcome.outcome !== 'accepted') {
       throw failure('ADMISSION_POLICY_REJECTED', `The page refused this access change (${outcome.rejectionCode ?? 'rejected'}).`, { rejectionCode: outcome.rejectionCode });
     }
     return op;
@@ -1491,8 +1491,8 @@ export function createAdmission(session, {
         const unmetered = on ? [...(session.topic?.('$reducers')?.unmetered ?? [])].filter(ref => typeof ref === 'string') : [];
         const submit = async list => {
           const op = await session.submit({ visibility: 'public', awaitMaterialized: true, updates: list });
-          const outcome = op.inspect?.().materialized;
-          return !outcome || outcome.outcome === 'accepted' ? null : outcome.rejectionCode ?? 'rejected';
+          const outcome = await op.materialized();
+          return outcome.outcome === 'accepted' ? null : outcome.rejectionCode ?? 'rejected';
         };
         let fuel = unmetered.length ? 'metered' : undefined;
         let refused = await submit(unmetered.length ? [...updates, { topic: '$reducers', input: { unmetered: { remove: unmetered } } }] : updates);
