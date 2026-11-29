@@ -27,6 +27,8 @@ const op = (opId: string, author: string, updates: { topic: string; input: unkno
 describe('paranoid mode on the host', () => {
   it('reads the mode and effective snapshot trust from the replica', () => {
     expect(isParanoid(state('paranoid'))).toBe(true);
+    // Like the std reducer, a stored 'strict' (setMode no longer accepts it) reads as paranoid.
+    expect(isParanoid(state('strict' as 'paranoid'))).toBe(true);
     expect(snapshotTrust(state('paranoid', 'administrators'))).toBe('none');
     expect(snapshotTrust(state('attested', 'administrators'))).toBe('administrators');
     expect(snapshotTrust(state('attested'))).toBe('verify');

@@ -4,6 +4,7 @@ import { applicationPrepared, withAuthorityMutation } from './authority';
 import { accountEmails, attestGrantedAgent, checkInvite, issueAgentAttestation, ownerAdmissionEmail, recordInviteRedemption } from './admissions';
 import { persistControlReplica, readControlState, takeReplicaBuilds } from './control-replay';
 import { isParanoid } from './control-state';
+import { requireParanoidFor } from './paranoid';
 import { isPublicationWatch, notifyPublicationWatchers } from "./publication-watch";
 import { lifetimeChangePending, recoverLifetimeChange } from './lifetime';
 import { isPeerSocket, handlePeerMessage, closePeer, nextPeerDeadline, expirePeers, openRendezvousHubStream, handlePeerHubData, closePeerHubStream, type PeerState } from './peers';
@@ -1002,6 +1003,9 @@ export class Tendril extends DurableObject<Env> {
     const expected = this.db.get<string | null>("intended_owner", null);
     if (!current && expected && !ownerMatches(expected, identities)) throw new HttpError(403, "wrong_owner", "This tendril was made for another account");
     if (!current) {
+      // An agent's unclaimed page joins an account that requires paranoid mode only if it is paranoid.
+      const control = await readControlState(this);
+      if (control) await requireParanoidFor(this, accountId, control);
       let row: unknown;
       try {
         const lifetime = applicationPrepared(this) ? 'resident' : this.db.get('lifetime', 'ad_hoc');

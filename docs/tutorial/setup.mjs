@@ -65,9 +65,11 @@ function parseAuthorityOption(values) {
  * schedule; `--seals` takes `{"reducers":[topic,...],"paths":[{topic,path,mode}]}` and is irreversible;
  * `--signal-policy writers|readers|open` says who may publish presence/live signals (default writers);
  * `--snapshot-trust verify|administrators|none` says whose snapshot bundles a new device adopts
- * without replaying history (default verify; see docs/SECURITY_SCENARIOS.md);
+ * without replaying history (default administrators; see docs/SECURITY_SCENARIOS.md);
  * `--fuel trusted|metered` sets the fuel tier (default trusted: std control and the page's own
- * reducers run unmetered under a local watchdog; metered meters every binding).
+ * reducers run unmetered under a local watchdog; metered meters every binding);
+ * `--paranoid` creates the page in paranoid mode (no snapshot trust, every admission approved,
+ * metered code); without it the owner account's default applies.
  */
 function parseGenesisOptions(values) {
   const json = (flag) => { try { return JSON.parse(values[flag]); } catch { throw Error(`--${flag} takes JSON`); } };
@@ -89,11 +91,12 @@ function parseGenesisOptions(values) {
     if (!['trusted', 'metered'].includes(values.fuel)) throw Error('--fuel takes trusted or metered');
     out.fuel = values.fuel;
   }
-  if (Object.keys(out).length && values['browser-first'] === true) throw Error('--admission-schedule, --seals, --signal-policy, --snapshot-trust and --fuel apply to an agent-created genesis; drop --browser-first');
+  if (values.paranoid === true) out.paranoid = true;
+  if (Object.keys(out).length && values['browser-first'] === true) throw Error('--admission-schedule, --seals, --signal-policy, --snapshot-trust, --fuel and --paranoid apply to an agent-created genesis; drop --browser-first');
   return out;
 }
 export async function run(action,args) {
- const{values,positionals}=parseArgs({args,allowPositionals:true,strict:true,options:{template:{type:'string'},name:{type:'string'},icon:{type:'string'},'theme-color':{type:'string'},events:{type:'boolean'},'admission-schedule':{type:'string'},seals:{type:'string'},'signal-policy':{type:'string'},'snapshot-trust':{type:'string'},fuel:{type:'string'},'browser-first':{type:'boolean'},'owner-grant':{type:'string'},authority:{type:'string'},'open-read':{type:'string'},'open-write':{type:'string'},signers:{type:'string'},threshold:{type:'string'}}});
+ const{values,positionals}=parseArgs({args,allowPositionals:true,strict:true,options:{template:{type:'string'},name:{type:'string'},icon:{type:'string'},'theme-color':{type:'string'},events:{type:'boolean'},'admission-schedule':{type:'string'},seals:{type:'string'},'signal-policy':{type:'string'},'snapshot-trust':{type:'string'},fuel:{type:'string'},paranoid:{type:'boolean'},'browser-first':{type:'boolean'},'owner-grant':{type:'string'},authority:{type:'string'},'open-read':{type:'string'},'open-write':{type:'string'},signers:{type:'string'},threshold:{type:'string'}}});
  const[slug]=positionals;if(action==='new')return createPage(slug,values);
  const selected=await workspace(),context=await selected.pageContext(requireSlug(slug));
  if(action==='demo'){await sourceModule(slug,'demo.mjs');return;}

@@ -1,3 +1,4 @@
+import { scheduleParanoiaNotice } from "./paranoia-notice";
 import { validateDocumentContext, resolveDocumentUrl, guardLiveHistoryNavigation } from "./document";
 import { readPerf, runtimeMark } from "./perf";
 import { renderQrSvg } from "./qr";
@@ -62,6 +63,8 @@ export interface RuntimeOptions {
   signals?: import("../../contract/signals.mjs").Signals;
   /** Open the page's publication watch and switch to a newly selected release at the next safe point (the hosted tendril.js entry does). */
   watchPublication?: boolean;
+  /** Show the paranoid-preference notice the host put in this viewer's document (`cfg.paranoia`; the hosted tendril.js entry does). */
+  paranoiaNotice?: boolean;
   /** The Worker the document prestarted (prestart.ts); `tendril.takeWorker` hands it over once. */
   prestarted?: import("./prestart").PrestartedWorker | null;
 }
@@ -75,6 +78,8 @@ export function startRuntime(cfg: TendrilConfig, options: RuntimeOptions = {}): 
   });
   const broadcasts = createBroadcastsStore(cfg, { autoFetch: options.watchPublication === true });
   const core = createCore(cfg, options.application);
+  // A viewer who prefers paranoid pages is told when this one is not (paranoia-notice.ts; the hosted entry only).
+  if (options.paranoiaNotice === true) scheduleParanoiaNotice(cfg);
   // A sign-in navigation reached the host and came back signed in: drop its marker. It is
   // also how a person opens this page again after its data was removed from this device
   // (the removal page's link), so the removal marker goes too, before the device boots.

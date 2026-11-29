@@ -110,10 +110,10 @@ tendril pages --archived --search notes          # every account page this agent
 tendril page archive <slug>                      # free an active slot; host and devices keep the data
 tendril page restore <slug>                      # active again; a deleted host copy is re-seeded by tendril agent run
 tendril page pin <slug> | unpin <slug>           # pinned pages are never archived or deleted automatically
-tendril page devices notes                       # members, pending sign-ins, invites, mode
+tendril page devices notes                       # members, pending sign-ins, invites, paranoid
 tendril page approve notes PUBLIC_KEY [--writer] [--admin]
 tendril page remove-device notes PUBLIC_KEY      # revoke and rotate the page key
-tendril page mode notes attested|strict
+tendril page paranoid notes [on|off]             # off only from one of your own signed-in devices
 tendril page owner-grant notes admin|writer|reader   # rights your own signed-in devices get
 tendril page agent-grant notes admin|writer|reader   # rights your attested agents get (default writer)
 tendril page invite notes --email friend@example.com | --open | --public [--max N] [--expires DAYS] [--role reader|writer|admin]
@@ -187,28 +187,31 @@ The session comes from `--page`, `--agent-session ID`, `CLAUDE_CODE_SESSION_ID` 
 
 The admission commands attach to the page owner inside the running agent program
 and call its admission actions with the agent's own signer; the host never signs
-membership. `page devices` returns `{phase, mode, ownerGrant, agentGrant, signalPolicy, snapshotTrust, administrator, members,
+membership. `page devices` returns `{phase, paranoid, ownerGrant, agentGrant, signalPolicy, snapshotTrust, administrator, members,
 pending, invites}`. Only a page administrator can approve, remove, invite or change
-the mode; the error names this device's role. The page creator is an administrator
+paranoid mode; the error names this device's role. The page creator is an administrator
 (the agent that ran `init`). Any other agent granted to the page is admitted by any
 online member with exactly the page's agent grant: a publishing writer by default,
-an administrator after `agent-grant admin`. `approve` admits a pending device (strict mode, another
+an administrator after `agent-grant admin`. `approve` admits a pending device (paranoid mode, another
 account, a previously removed key): an owner-account device gets the policy
 grant (administrator by default), another account's device can read and
 write; `--admin` grants administration. `owner-grant` signs
 the rights the owner account's devices receive on admission (default `admin`;
 in attested mode a compromised host or login could therefore admit an
 administrator device, visible and revocable by the other administrators). `remove-device` signs the member's revocation together with a new epoch of every key group
-whose latest epoch it held, sealed only to the remaining members; it does not sign out the account. `mode
-strict` holds every new device for an administrator's approval; `mode attested`
-lets any online member admit the owner account's devices automatically. `invite`
+whose latest epoch it held, sealed only to the remaining members; it does not sign out the account. `paranoid
+on` holds every new device for an administrator's approval; `paranoid off` lets
+any online member admit the owner account's devices automatically again. Every
+replica accepts `off` only from an owner device (an administrator whose recorded
+host attestation names an admitted account, subject `device`): an agent gets
+`paranoid_downgrade_forbidden`. `invite`
 signs an invite into membership (`--email` binds one verified address, `--open`
 one member, `--public` up to `--max` members, counted and capped on the log; default 7 days, role `writer`, or
 `reader` for public links) and prints the link:
 `https://<service>/invite/<page-id>/<invite-id>#invite=<id>.<secret>`, never the
 owner page URL. The invitee signs in there; the host checks the binding and expiry
 (and refuses a used-up invite early), opens the page for that account, and an online member (any reader)
-admits the device; in strict mode it waits for an administrator. The fragment is
+admits the device; in paranoid mode it waits for an administrator. The fragment is
 the only copy of the secret; share it only with the invitee. On the log an email
 binding is only an HMAC under that secret. `revoke-invite` signs it revoked.
 Each of `mode`, `owner-grant`, `agent-grant`, `invite` and `revoke-invite` signs one

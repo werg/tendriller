@@ -64,7 +64,7 @@ export interface ControlGroupRule {
 /** Host-attested admission policy carried in the `$admission` roster summary. */
 export interface ControlAdmissionPolicy {
   readonly hostKey?: string;
-  /** The signed std policy mode (docs/design/PARANOID_MODE.md). */
+  /** The std policy mode; `'paranoid'` is paranoid mode (docs/design/PARANOID_MODE.md). */
   readonly mode?: 'attested' | 'paranoid';
   readonly accounts?: readonly string[];
   readonly grant?: { readonly reader: boolean; readonly writer: boolean; readonly administrator: boolean };
@@ -209,13 +209,26 @@ export function admissionPolicy(state: ControlState): ControlAdmissionPolicy | n
   return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as unknown as ControlAdmissionPolicy : null;
 }
 
-/** Paranoid mode (docs/design/PARANOID_MODE.md): the signed std policy value. */
-export const isParanoid = (state: ControlState): boolean => admissionPolicy(state)?.mode === 'paranoid';
+const pinnedSnapshotTrust = (state: ControlState): unknown =>
+  (state.control.topics.$admission as { snapshotTrust?: unknown } | null | undefined)?.snapshotTrust;
+
+/**
+ * Paranoid mode (docs/design/PARANOID_MODE.md): on a host-attested page the std `$admission`
+ * policy mode `'paranoid'`; on a multisig page (which admits nobody automatically) snapshot trust
+ * `none`. An open page is never paranoid. Like the std reducer, a stored `'strict'` (which
+ * `setMode` no longer accepts) reads as paranoid: fail safe.
+ */
+export function isParanoid(state: ControlState): boolean {
+  const policy = admissionPolicy(state);
+  if (policy) return policy.mode === 'paranoid' || (policy.mode as string | undefined) === 'strict';
+  const roster = state.control.roster;
+  return !roster.openRead && !roster.openWrite && pinnedSnapshotTrust(state) === 'none';
+}
 
 /** The page's effective `$admission.snapshotTrust` (`'verify'` when unset, `'none'` while paranoid). */
 export function snapshotTrust(state: ControlState): 'verify' | 'administrators' | 'none' {
   if (isParanoid(state)) return 'none';
-  const value = (state.control.topics.$admission as { snapshotTrust?: unknown } | null | undefined)?.snapshotTrust;
+  const value = pinnedSnapshotTrust(state);
   return value === 'administrators' || value === 'none' ? value : 'verify';
 }
 
@@ -282,6 +295,11 @@ export function recordMemberAccount(t: Tendril, publicKey: string, accountId: st
   if (existing && existing.account_id !== accountId) return;
   t.db.run(`INSERT INTO member_accounts(public_key, account_id, recorded_at) VALUES(?, ?, ?)
     ON CONFLICT(public_key) DO UPDATE SET recorded_at = excluded.recorded_at`, publicKey, accountId, t.now());
+  // Another account taking part in this page: listed under "Shared with you" (page_participants).
+  if (!existing && accountId !== t.db.get<string | null>('owner_account', null) && t.env.ACCOUNTS) {
+    t.ctx.waitUntil(t.env.ACCOUNTS.prepare('INSERT OR IGNORE INTO page_participants(account_id, page_id, recorded_at) SELECT ?, ?, ? WHERE EXISTS(SELECT 1 FROM accounts WHERE id = ?)')
+      .bind(accountId, t.tid, t.now(), accountId).run().then(() => undefined, () => undefined));
+  }
 }
 
 /** Device keys this authenticated principal is known to hold. */

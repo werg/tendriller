@@ -1226,7 +1226,11 @@ export async function describeWorkspace(workspace, { signal, remote = true } = {
       ]);
       agent = selfRes;
       granted = [];
-      for await (const page of client.pages.all({ signal })) granted.push({ id: page.id, name: page.name, scopes: page.scopes ?? [] });
+      // With the owner's paranoid default on, pages that are not paranoid are flagged.
+      const wantParanoid = selfRes?.account?.account_defaults?.paranoid === true;
+      for await (const page of client.pages.all({ signal })) {
+        granted.push({ id: page.id, name: page.name, scopes: page.scopes ?? [], ...(wantParanoid && page.paranoid === false ? { flag: 'not paranoid' } : {}) });
+      }
       broadcasts = await syncWorkspaceBroadcasts(workspace, { signal }).then(res => ({
         latestSeq: res.latest_seq,
         activeCount: res.active.length,

@@ -5,6 +5,8 @@ import { acquireHostSync, hostPendingDelivery, onHostPendingDelivery, prefetchMa
 import { PEER_TRANSPORT_POLICY } from '../contract/transport-policy.mjs';
 import { createHostRevisionTracker } from '../contract/discovery-watch.mjs';
 import { markOnce, measure, now as timelineNow, span } from './timeline.mjs';
+import { createCheckpointWriter, detectWriterKind } from './checkpoint-writer.mjs';
+import { snapshotTrustOf } from './admission.mjs';
 export { PEER_TRANSPORT_POLICY };
 const failureCode = (cause, fallback) => { const code = cause?.code ?? cause?.message; return typeof code === 'string' && /^[A-Za-z][A-Za-z0-9_]{0,95}$/.test(code) ? code : fallback; };
 // `peers/invite` answers 404 `peer_unavailable` when the peer has no live invitation
@@ -15,6 +17,18 @@ const pause = (ms, signal) => new Promise(resolve => {
   const timer = setTimeout(done, ms); timer.unref?.(); signal.addEventListener('abort', done, { once: true });
   if (signal.aborted) done();
 });
+
+// --- Admission wake schedule ---
+/**
+ * Delay before the next own control round of a device awaiting admission: 1 s doubling to 5 s
+ * during the first two minutes of waiting (an agent or online member admits within seconds),
+ * then 60 s (a device waiting for a human's approval; the discovery push and the admission
+ * controller's poll still carry the slow path). `count` rounds were scheduled before.
+ */
+export function admissionPollDelay(count, waitedMs) {
+  return waitedMs >= 120_000 ? 60_000 : Math.min(5000, 1000 * 2 ** Math.min(count, 3));
+}
+// --- end admission wake schedule ---
 
 /** Optional background introductions. Local authoring and opening never wait for this controller. */
 export function participateApplication(session, {
@@ -36,6 +50,12 @@ export function participateApplication(session, {
   // The snapshot fetch a cold boot started beside its genesis bootstrap (`peers.fetchSnapshot()`),
   // used instead of fetching it again once this controller runs.
   snapshotPrefetch: bootSnapshot = null,
+  // Who writes admin checkpoints from here: `agent` (native), `desktop` or `phone`; detected by default.
+  writerKind = detectWriterKind(),
+  // Checkpoint writer events (`fired`, `suppressed`, `stored`, `rejected`, `skipped`, `audit`).
+  onCheckpoint,
+  // Overrides for the writer (`random`, `defaults`, clocks); tests only.
+  checkpointOptions = {},
 } = {}) {
   if (!Number.isSafeInteger(upgradeCooldownMs) || upgradeCooldownMs < 0 || upgradeCooldownMs > 600_000) throw TypeError('upgradeCooldownMs must be a bounded integer');
   if (!Number.isSafeInteger(passiveDialDelayMs) || passiveDialDelayMs < 0 || passiveDialDelayMs > 30_000) throw TypeError('passiveDialDelayMs must be a bounded integer');
@@ -236,11 +256,7 @@ export function participateApplication(session, {
     return Promise.allSettled(work.map(peerId => connect({ identity: peerId, route: null }, undefined, true))).then(() => undefined);
   }
 
-  // `lastSnapshotOpCount` is the history the host's snapshot is known to cover. It starts unknown;
-  // the first completed host sync sets it to what this device then holds (that history is the
-  // host's already), so a boot or reload never re-uploads it. Only 25 operations this session
-  // authored or received since then make an upload worthwhile.
-  let snapshotChecked = false, lastSnapshotOpCount = null, snapshotUploading = false;
+  let snapshotChecked = false;
   let lastDirectory = [];
   // The host sync-v3 link (`host-sync.mjs`), held while this controller owns the network.
   let hostSync = null;
@@ -256,10 +272,9 @@ export function participateApplication(session, {
   let snapshotPrefetch = bootSnapshot ? span('participation:snapshot-boot-fetch', () => Promise.resolve(bootSnapshot)).catch(() => null) : null;
   let mailboxPrefetch = null, snapshotWaiting = false, hydrating = null, hydrateAgain = false;
   const holdMailbox = () => !snapshotChecked || snapshotWaiting;
-  function settleSnapshot(count) {
+  function settleSnapshot() {
     const held = holdMailbox();
     snapshotChecked = true; snapshotWaiting = false; snapshotPrefetch = null;
-    if (count !== undefined) lastSnapshotOpCount = count;
     return held;
   }
   /** Coalesced: the onChange and refresh paths share one check and import; a call meanwhile checks again after it. */
@@ -317,25 +332,22 @@ export function participateApplication(session, {
     if (released) void synchronizeHost();
   }
 
-  function maybeUploadSnapshot() {
-    if (snapshotUploading || signal.aborted || !networkActive) return;
-    if (typeof peers.uploadSnapshot !== 'function' || typeof session.exportMaterializedSnapshot !== 'function') return;
-    if (session.status?.canAuthor === false) return;
-    snapshotUploading = true;
-    void (async () => {
-      try {
-        const facts = await session.exportFacts();
-        const isPrivate = session.genesis?.privateLog !== false;
-        const opCount = isPrivate ? (facts.encryptedEnvelopes?.length ?? 0) : (facts.publicOps?.length ?? 0);
-        if (lastSnapshotOpCount === null) { lastSnapshotOpCount = opCount; return; }
-        if (opCount < 10 || opCount - lastSnapshotOpCount < 25) return;
-        const bundle = await session.exportMaterializedSnapshot();
-        if (!bundle || bundle.byteLength === 0 || bundle.byteLength > 15 * 1024 * 1024) return;
-        const res = await peers.uploadSnapshot(bundle, { signal }).catch(() => null);
-        // A host already holding a snapshot with more operations covers this one too.
-        if (res?.stored || res?.reason === 'stale') lastSnapshotOpCount = opCount;
-      } catch {}
-    })().finally(() => { snapshotUploading = false; });
+  // Admin checkpoints (checkpoint-writer.mjs): after each completed host sync the writer weighs
+  // a cold device's replay against this device's export and upload, waits a random delay scaled
+  // by the online administrators, and stands down when a sync shows a newer host checkpoint.
+  const checkpoints = typeof peers.uploadSnapshot === 'function' && typeof session.exportMaterializedSnapshot === 'function'
+    ? createCheckpointWriter({
+      ...checkpointOptions, session, signal, kind: writerKind, onEvent: onCheckpoint,
+      upload: bytes => span('participation:checkpoint-upload', () => peers.uploadSnapshot(bytes, { signal }), { bytes: bytes.byteLength }),
+      sync: () => synchronizeHost(),
+      onlineAdmins: () => new Set(lastDirectory.map(peer => peer.identity)
+        .filter(id => id !== session.identity.publicKey && session.isAdministrator?.(id))).size,
+    })
+    : null;
+  signal.addEventListener('abort', () => checkpoints?.close(), { once: true });
+  function maybeWriteCheckpoint() {
+    if (!checkpoints || signal.aborted || !networkActive || !snapshotChecked) return;
+    void checkpoints.evaluate().catch(() => {});
   }
 
   // Control bundle (`session.exportControlSnapshot`, no replay: the control kernel holds it) that
@@ -348,6 +360,8 @@ export function participateApplication(session, {
   let controlUploading = false;
   function maybeUploadControlSnapshot() {
     if (controlUploading || signal.aborted || !networkActive || session.genesis?.privateLog === false) return;
+    // Paranoid mode or snapshot trust none: no device adopts another's bundle, so none is offered.
+    if (snapshotTrustOf(session.topic?.('$admission')) === 'none') return;
     if (typeof peers.uploadControlSnapshot !== 'function' || typeof session.exportControlSnapshot !== 'function' || typeof session.factIds !== 'function') return;
     const held = session.factIds('public').size;
     if (controlSnapshotMark === null) { controlSnapshotMark = held; return; }
@@ -404,6 +418,7 @@ export function participateApplication(session, {
     if (!link) return;
     try {
       const result = await span('participation:host-sync', () => link.synchronize());
+      checkpoints?.observe(result?.mailbox?.meta ?? result?.control?.meta);
       const seen = syncRevisions(result);
       if (typeof seen.control === 'string') revisions.observe('control', seen.control);
       if (typeof seen.mailbox === 'string') revisions.observe('mailbox', seen.mailbox);
@@ -452,7 +467,7 @@ export function participateApplication(session, {
               if (want.has('control') || want.has('mailbox')) {
                 await maybeHydrateFromSnapshot();
                 await synchronizeHost();
-                maybeUploadSnapshot();
+                maybeWriteCheckpoint();
                 maybeUploadControlSnapshot();
               }
             })(),
@@ -511,10 +526,12 @@ export function participateApplication(session, {
     });
     observersDone = Promise.allSettled([notifications, invitations]).then(() => undefined);
     void refresh();
+    admissionPollCount = 0; admissionPollSince = Date.now(); scheduleAdmissionPoll(); // admission wake
   }
 
   function stopNetworkLoops() {
     clearTimeout(retry); retry = undefined;
+    stopAdmissionPoll(); // admission wake
     hostSync?.release(); hostSync = null;
     // The paused run's requests unwind on its aborted signal; the next run starts its own.
     advertising = undefined; refreshing = undefined; dirty = false; pendingScopes = new Set();
@@ -566,9 +583,60 @@ export function participateApplication(session, {
   let annotated = false;
   try { Object.defineProperty(session, 'diagnostics', { value: diagnostics, configurable: true, writable: true }); annotated = true; } catch {}
 
+  // --- Admission wake (first visit while awaiting admission) ---
+  // A device awaiting admission on a private log must not depend on one push or on the
+  // admission controller's slow poll: while it is not a reader it reconciles control on its own
+  // backoff (`admissionPollDelay`: 1 s doubling to 5 s for two minutes, then once a minute, so a
+  // device left waiting for a human's approval stays cheap), and the moment it becomes one it runs a control and mailbox
+  // round (which first adopts the waiting snapshot and merges the prefetched envelopes).
+  // Becoming a reader is not always a change notice: with a provisional control bundle adopted
+  // at boot (`status.controlSnapshot`), access decisions wait for this replica's own control
+  // replay, whose completion is only a status notice. So the reader check runs on both.
+  const awaitingAdmission = () => session.genesis?.privateLog !== false && !session.isReader(session.identity.publicKey);
+  let wasReader = !awaitingAdmission(), admissionPoll, admissionPollCount = 0, admissionPollSince = Date.now();
+  function scheduleAdmissionPoll() {
+    if (admissionPoll !== undefined || signal.aborted || !networkActive || !awaitingAdmission()) return;
+    const delay = admissionPollDelay(admissionPollCount++, Date.now() - admissionPollSince);
+    admissionPoll = setTimeout(() => {
+      admissionPoll = undefined;
+      if (signal.aborted || !networkActive || !awaitingAdmission()) return;
+      // A provisional control bundle still replaying decides nothing yet; its settling (a
+      // status notice) re-checks and resumes the rounds. One control round, no snapshot work.
+      if (controlReplaying()) return;
+      void synchronizeHost().finally(scheduleAdmissionPoll);
+    }, delay);
+    admissionPoll.unref?.();
+  }
+  function stopAdmissionPoll() { clearTimeout(admissionPoll); admissionPoll = undefined; }
+  /** True when this device just became a reader (and its first reader round was started). */
+  function observeReader() {
+    const reader = !awaitingAdmission();
+    if (reader === wasReader) return false;
+    wasReader = reader;
+    if (!reader) return false;
+    stopAdmissionPoll();
+    markOnce('participation:reader');
+    // The admission controller's pass already read control: adopt the waiting snapshot (which
+    // releases the held mailbox with one round), or, without one, join the link's round.
+    if (networkActive && !signal.aborted) void (snapshotChecked ? synchronizeHost() : maybeHydrateFromSnapshot());
+    return true;
+  }
+  const controlReplaying = () => session.status?.controlSnapshot === 'provisional';
+  let replayingSeen = controlReplaying();
+  const stopReaderStatus = session.onStatus?.(() => {
+    const replaying = controlReplaying();
+    if (replayingSeen && !replaying && awaitingAdmission()) scheduleAdmissionPoll();
+    replayingSeen = replaying;
+    if (!observeReader() || !networkActive) return;
+    void advertise();
+    for (const peer of lastDirectory) if (session.isReader(peer.identity)) void connect(peer);
+  }) ?? (() => {});
+  // --- end admission wake ---
+
   const stopAuthority = session.onChange(() => {
     opsSinceGc += 1;
     if (opsSinceGc >= 200) void maybeCollectGarbage();
+    observeReader();
     if (!networkActive) return;
     // A newly admitted device receives its epoch key through a control change, not
     // a host scope this controller re-reads; adopt the waiting snapshot then.
@@ -582,7 +650,7 @@ export function participateApplication(session, {
   const closed = new Promise(resolve => {
     let stopping = false;
     const shutdown = () => {
-      if (stopping) return; stopping = true; stopAuthority();
+      if (stopping) return; stopping = true; stopAuthority(); stopReaderStatus();
       if (annotated && session.diagnostics === diagnostics) { try { delete session.diagnostics; } catch {} }
       const closingLinks = [...links.values()];
       stopNetworkLoops();

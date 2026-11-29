@@ -16,6 +16,7 @@
  * facts are simply not stored, so one unwritable fact never wedges a replica's
  * synchronization. Callers hold `withAuthorityMutation`.
  */
+import { snapshotSyncMeta } from './app-snapshot';
 import { bytesToHex, decodeRecord, evidenceDigest, type AdmissionEvidence } from '@chronolog/authority';
 import { ContentAddressedStore, MemoryBytesStore, MissingDependencyError, decodeSignedOperation, encryptedEnvelopeDigest, isControlTopic,
   operationIdDigest, resolveHistoryInclusion, verifySignedOperation, type CasNode, type CasPartition } from '@chronolog/peer-session/kernel';
@@ -230,6 +231,8 @@ function scopeMeta(t: Tendril, state: ControlState, scope: HttpSyncScope, extra:
     // Flat strings: sync-v3 meta is CBOR, and nested maps decode as `Map`s.
     controlRevision: hostRevision(t, 'c'),
     mailboxRevision: hostRevision(t, 'm'),
+    // The admin checkpoint frontier and cold-visit bucket the checkpoint writer reads.
+    ...snapshotSyncMeta(t, state),
     ...(casWant.length ? { casWant } : {}),
     ...extra,
   };

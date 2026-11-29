@@ -32,7 +32,7 @@ import {
   type BlindHostControl, type BlindHostControlResult, type ControlAdmissionSummary, type KernelOperationInput, type KernelOperationOutcome,
 } from '@chronolog/peer-session/kernel';
 import {
-  GENESIS_KEY, listCheckpointRows, listControlCasRows, listControlOpRows, readStoredGenesisBytes, storedKernelOp,
+  GENESIS_KEY, isParanoid, listCheckpointRows, listControlCasRows, listControlOpRows, readStoredGenesisBytes, storedKernelOp,
   type ControlState, type VerifiedControlOp,
 } from './control-state';
 import { sha256Hex } from './ids';
@@ -518,7 +518,19 @@ export function commitControlState(t: Tendril, state: ControlState): void {
   t.afterCommit(() => adoptControlState(t, state));
 }
 
+const PARANOID_MIRROR_KEY = 'paranoid_mirrored';
+
 function adoptControlState(t: Tendril, state: ControlState): void {
   t.db.remember(MEMO, Promise.resolve(state), CONTROL_STATE_DEPS);
   persistLater(t, state);
+  mirrorParanoid(t, state);
+}
+
+/** Mirror the page's paranoid mode into D1 `tendrils.paranoid` (the dashboard reads it) when it changes. */
+function mirrorParanoid(t: Tendril, state: ControlState): void {
+  const value = isParanoid(state) ? 1 : 0;
+  if (t.db.get<number | null>(PARANOID_MIRROR_KEY, null) === value || !t.env.ACCOUNTS) return;
+  t.db.set(PARANOID_MIRROR_KEY, value);
+  t.ctx.waitUntil(t.env.ACCOUNTS.prepare('UPDATE tendrils SET paranoid = ? WHERE id = ?').bind(value, t.tid).run()
+    .then(() => undefined, () => { t.db.del(PARANOID_MIRROR_KEY); }));
 }

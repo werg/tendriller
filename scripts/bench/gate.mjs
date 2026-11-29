@@ -11,25 +11,48 @@
 // - Times: medians of the user-facing metrics (tendrilReady, dataRendered). They depend on the
 //   machine, so they are reported, and fail the gate only with --enforce-times (once the budgets
 //   were written on the runner that enforces them).
+// The large-page scenarios (large, large-warm, large-phone, large-phone-warm; `--scenarios large`)
+// are opt-in and heavy, so their budgets are `optional` (a result without them skips them) and
+// pinned to the fixture they were measured on (`fixture`: result.options.large; another fixture
+// fails, its counters are not comparable). Their time budgets are tighter: the baseline median
+// +20%, but at least the median + 1,000 ms (a floor, so short metrics such as a warm reopen do not
+// fail on scheduling noise). Add or refresh only them, keeping every other budget:
+//   node scripts/bench/gate.mjs --result <large-baseline.json> --write-budgets --scenarios large,large-warm,large-phone,large-phone-warm
 // Exit 1 when an enforced budget is exceeded or a scenario is missing; the report goes to stdout.
-import { readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 
-export const SCENARIOS = ['cold', 'warm', 'fresh-large'];
+// cold-agent: a fresh device whose only online member is the agent program (no owner browser as a
+// peer). A staging regression once left such devices waiting ~16 s for admission and without data
+// while every scenario with a browser peer online stayed fast.
+export const SCENARIOS = ['cold', 'warm', 'fresh-large', 'cold-agent'];
+export const LARGE_SCENARIOS = ['large', 'large-warm', 'large-phone', 'large-phone-warm'];
 export const TIME_METRICS = ['tendrilReady', 'dataRendered'];
+/** Time metrics of a scenario: a large page's cold visit also budgets history and its background replay. */
+export const timeMetricsOf = name => ['large', 'large-phone'].includes(name) ? [...TIME_METRICS, 'historyCurrent', 'backgroundReplayMs'] : TIME_METRICS;
 const TIME_FACTOR = 2.5, COUNTER_FACTOR = 3, COUNTER_SLACK = 50, NEW_COUNTER_ALLOWANCE = 200;
+export const LARGE_TIME = Object.freeze({ factor: 1.2, floorMs: 1000 });
+const largeTimeBudget = median => Math.round(Math.max(median * LARGE_TIME.factor, median + LARGE_TIME.floorMs));
 // Totals and byte counts are timings or sizes, not call counts.
 const isCount = name => !name.endsWith('.ms') && !name.endsWith('.bytes');
 
-/** Budgets from a baseline result: counters at 3x the worst run (+ slack), times at 2.5x p90. */
-export function budgetsFrom(result) {
+/**
+ * Budgets from a baseline result: counters at 3x the worst run (+ slack), times at 2.5x p90
+ * (large-page scenarios: max(median x 1.2, median + 1,000 ms)). `scenarios` limits which are
+ * written (default: the three standard ones, plus every large-page one the baseline has).
+ */
+export function budgetsFrom(result, { scenarios: names } = {}) {
   const scenarios = {};
-  for (const name of SCENARIOS) {
+  for (const name of names ?? [...SCENARIOS, ...LARGE_SCENARIOS.filter(name => result.scenarios?.[name]?.summary)]) {
     const scenario = result.scenarios?.[name];
     if (!scenario?.summary) throw Error(`baseline has no ${name} scenario`);
+    const large = LARGE_SCENARIOS.includes(name);
+    if (large && !result.options?.large) throw Error(`baseline ${name} has no options.large fixture`);
     scenarios[name] = {
-      times: Object.fromEntries(TIME_METRICS.filter(key => scenario.summary[key]).map(key => [key, Math.round(scenario.summary[key].p90 * TIME_FACTOR)])),
+      ...(large ? { optional: true, fixture: result.options.large, timeRule: { ...LARGE_TIME } } : {}),
+      times: Object.fromEntries(timeMetricsOf(name).filter(key => Number.isFinite(scenario.summary[key]?.median))
+        .map(key => [key, large ? largeTimeBudget(scenario.summary[key].median) : Math.round(scenario.summary[key].p90 * TIME_FACTOR)])),
       counters: Object.fromEntries(Object.entries(scenario.counters ?? {}).filter(([key]) => isCount(key))
         .map(([key, value]) => [key, Math.ceil(value.max * COUNTER_FACTOR + COUNTER_SLACK)])),
     };
@@ -42,7 +65,14 @@ export function check(result, budgets, { enforceTimes = false } = {}) {
   const rows = [];
   for (const [name, budget] of Object.entries(budgets.scenarios)) {
     const scenario = result.scenarios?.[name];
+    if (!scenario?.summary && budget.optional) { rows.push({ scenario: name, kind: 'scenario', metric: 'skipped', value: null, budget: null, ok: true, enforced: false }); continue; }
     if (!scenario?.summary) { rows.push({ scenario: name, kind: 'scenario', metric: 'present', value: null, budget: null, ok: false, enforced: true }); continue; }
+    if (budget.fixture) {
+      // Counters of another page shape are not comparable.
+      const same = sameFixture(budget.fixture, result.options?.large);
+      rows.push({ scenario: name, kind: 'fixture', metric: 'options.large', value: same ? 'same' : 'different', budget: 'same', ok: same, enforced: true });
+      if (!same) continue;
+    }
     for (const [metric, limit] of Object.entries(budget.times)) {
       const value = scenario.summary[metric]?.median ?? null;
       rows.push({ scenario: name, kind: 'time', metric, value, budget: limit, ok: value !== null && value <= limit, enforced: enforceTimes });
@@ -58,17 +88,34 @@ export function check(result, budgets, { enforceTimes = false } = {}) {
   return rows;
 }
 
+/** Whether two large-page fixtures seed the same page (the number of measured runs may differ). */
+export function sameFixture(a, b) {
+  if (!a || !b) return false;
+  const shape = ({ runs: _runs, ...rest }) => JSON.stringify(Object.keys(rest).sort().map(key => [key, rest[key]]));
+  return shape(a) === shape(b);
+}
+
+/** `budgets` with the scenarios of `fresh` added or replaced; every other budget is kept. */
+export function mergeBudgets(budgets, fresh) {
+  return { ...fresh, ...budgets, scenarios: { ...budgets?.scenarios, ...fresh.scenarios } };
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const { values } = parseArgs({ options: {
     result: { type: 'string' },
     budgets: { type: 'string', default: new URL('./budgets.json', import.meta.url).pathname },
     'write-budgets': { type: 'boolean', default: false },
     'enforce-times': { type: 'boolean', default: false },
+    scenarios: { type: 'string' },
   } });
   if (!values.result) throw Error('--result <bench.json> is required');
   const result = JSON.parse(readFileSync(values.result, 'utf8'));
   if (values['write-budgets']) {
-    writeFileSync(values.budgets, JSON.stringify(budgetsFrom(result), null, 2) + '\n');
+    // --scenarios: add or refresh only these, keeping the file's other budgets.
+    const only = values.scenarios?.split(',').map(name => name.trim()).filter(Boolean);
+    const fresh = budgetsFrom(result, only ? { scenarios: only } : {});
+    const written = only && existsSync(values.budgets) ? mergeBudgets(JSON.parse(readFileSync(values.budgets, 'utf8')), fresh) : fresh;
+    writeFileSync(values.budgets, JSON.stringify(written, null, 2) + '\n');
     console.log(`perf gate: wrote budgets to ${values.budgets}`);
   } else {
     const rows = check(result, JSON.parse(readFileSync(values.budgets, 'utf8')), { enforceTimes: values['enforce-times'] });

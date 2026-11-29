@@ -144,6 +144,10 @@ export interface PublicationManifest {
   runtime: { version: string; id?: string; base: string; assets?: PublicationAsset[]; features?: RuntimeArtifactFeatures };
   assets: PublicationAsset[];
 }
+/** What a page that is not paranoid trades, for a viewer who prefers paranoid pages. */
+export interface ParanoiaNotice {
+  readonly notice: readonly string[];
+}
 /** Paths relative to the publication base (`publication.base`). */
 export interface RuntimeBootHints {
   readonly worker: string;
@@ -171,6 +175,11 @@ export type RuntimeConfiguration = {
    * `new Worker(<same URL>, { type: "module" })`.
    */
   boot?: RuntimeBootHints;
+  /**
+   * Only in the signed-in viewer's own navigated document, when their account prefers paranoid
+   * pages and this page is not paranoid: what the page trades (the runtime shows a notice).
+   */
+  paranoia?: ParanoiaNotice;
 } & (
   /** Decoded logical path of this document, independently of the publication's root entry. */
   { publication: PublicationManifest; documentPath: string }
