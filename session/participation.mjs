@@ -424,6 +424,8 @@ export function participateApplication(session, {
       if (typeof seen.mailbox === 'string') revisions.observe('mailbox', seen.mailbox);
     } catch (cause) {
       if (!signal.aborted && networkActive) scheduleRetry(cause);
+    } finally {
+      lastHostRoundAt = Date.now(); // admission wake
     }
   }
 
@@ -593,18 +595,29 @@ export function participateApplication(session, {
   // at boot (`status.controlSnapshot`), access decisions wait for this replica's own control
   // replay, whose completion is only a status notice. So the reader check runs on both.
   const awaitingAdmission = () => session.genesis?.privateLog !== false && !session.isReader(session.identity.publicKey);
-  let wasReader = !awaitingAdmission(), admissionPoll, admissionPollCount = 0, admissionPollSince = Date.now();
+  let wasReader = !awaitingAdmission(), admissionPoll, admissionPollCount = 0, admissionPollSince = Date.now(), lastHostRoundAt = 0;
   function scheduleAdmissionPoll() {
     if (admissionPoll !== undefined || signal.aborted || !networkActive || !awaitingAdmission()) return;
     const delay = admissionPollDelay(admissionPollCount++, Date.now() - admissionPollSince);
-    admissionPoll = setTimeout(() => {
+    const due = Date.now() + delay;
+    const fire = () => {
       admissionPoll = undefined;
       if (signal.aborted || !networkActive || !awaitingAdmission()) return;
+      // A host round finished meanwhile (boot, a notification): wait the full delay after it.
+      // The shared retry is pending (a failed round, the host's Retry-After): it runs the next
+      // round, so this one waits behind it.
+      const next = retry !== undefined ? Date.now() + delay : Math.max(due, lastHostRoundAt + delay);
+      if (next > Date.now()) { admissionPoll = setTimeout(fire, next - Date.now()); admissionPoll.unref?.(); return; }
       // A provisional control bundle still replaying decides nothing yet; its settling (a
       // status notice) re-checks and resumes the rounds. One control round, no snapshot work.
       if (controlReplaying()) return;
+      // While it waits on a push, the device also checks that its discovery socket still answers
+      // (a ping; a missing pong reopens it, and `ready` re-reads every scope). Only here: an
+      // idle admitted page keeps zero traffic and timers.
+      adapter.discovery.probe?.();
       void synchronizeHost().finally(scheduleAdmissionPoll);
-    }, delay);
+    };
+    admissionPoll = setTimeout(fire, delay);
     admissionPoll.unref?.();
   }
   function stopAdmissionPoll() { clearTimeout(admissionPoll); admissionPoll = undefined; }

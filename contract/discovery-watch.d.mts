@@ -46,7 +46,7 @@ export interface PeerDiscoveryWatcher {
   close(): void;
 }
 export declare const PEER_DISCOVERY_PROTOCOL: 'tendriller.discovery.v1';
-export declare const PEER_DISCOVERY_WATCH_LIMITS: Readonly<{ messageBytes: number; admittedBytes: number; openTimeoutMs: number; retryMs: number; maxRetryMs: number; pingIntervalMs: number }>;
+export declare const PEER_DISCOVERY_WATCH_LIMITS: Readonly<{ messageBytes: number; admittedBytes: number; openTimeoutMs: number; retryMs: number; maxRetryMs: number }>;
 export declare function validatePeerDiscoveryNotification(value: unknown): PeerDiscoveryNotification;
 export declare function validatePeerDiscoveryWatchOptions(options?: PeerDiscoveryWatchOptions): { timeoutMs: number; retryMs: number; maxRetryMs: number };
 export declare function createPeerDiscoveryWatcher(openSocket: () => PeerSocket, options?: PeerDiscoveryWatchOptions): PeerDiscoveryWatcher;
