@@ -53,7 +53,35 @@ export interface PeersClient extends AuthorityClient {
   bootstrap(): Promise<PeerBootstrap>;
   setBootstrap(hints: PeerBootstrap): Promise<PeerBootstrap>;
   /** Explicit lookup on join/reconnect. No background polling is installed. */
-  discover(options?: { readonly signal?: AbortSignal }): Promise<PeerDirectory>;
+  discover(options?: { readonly signal?: AbortSignal; readonly sample?: number }): Promise<PeerDirectory>;
+  /** Fetch a content-addressed public snapshot by its SHA-256 hash. */
+  fetchSnapshotByHash?(hash: string, options?: { readonly signal?: AbortSignal }): Promise<{ readonly bytes: Uint8Array; readonly etag: string | null; readonly historyDigest: string | null } | null>;
+  /** Fetch the edge-cacheable public feed manifest (snapshot, immutable fact packs, and live tail). */
+  fetchPublicFeed?(options?: { readonly signal?: AbortSignal; readonly sinceSeq?: number; readonly sinceControl?: string; readonly ifNoneMatch?: string }): Promise<
+    | { readonly notModified: true; readonly etag: string | null }
+    | {
+        readonly logId: string;
+        readonly stateRoot: string;
+        readonly historyDigest: string;
+        readonly controlRevision: string;
+        readonly mailboxRevision: string;
+        readonly snapshot: { readonly hash: string; readonly opCount: number; readonly stateRoot: string; readonly historyDigest: string; readonly size: number } | null;
+        readonly packs: readonly { readonly hash: string; readonly firstSeq: number; readonly lastSeq: number; readonly count: number; readonly bytes: number; readonly createdAt: number }[];
+        readonly tailSeq: number;
+        readonly tailOps: readonly string[];
+        readonly controlOps?: readonly string[];
+        readonly etag: string | null;
+      }
+    | null
+  >;
+  /** Fetch an immutable CBOR-encoded public fact pack by its SHA-256 hash. */
+  fetchPublicPack?(hash: string, options?: { readonly signal?: AbortSignal }): Promise<Uint8Array | null>;
+  /** Request a stateless host-signed capability attestation for authenticated public writes. */
+  requestCapabilityAttestation?(publicKey: string, options?: { readonly capabilities?: readonly string[]; readonly signal?: AbortSignal }): Promise<{
+    readonly attestation: { readonly payload: Record<string, unknown>; readonly signature: string };
+    readonly capabilities: readonly string[];
+    readonly expiresAtMs: number;
+  }>;
   /** Socket-bound availability hints. Peer authentication and authority are verified independently. */
   advertise(advertisement: PeerAdvertisement, options?: { readonly signal?: AbortSignal }): Promise<PeerAdvertisementPresence>;
   withdraw(peerId: string, options?: { readonly signal?: AbortSignal }): Promise<void>;

@@ -81,9 +81,9 @@ export function createPeerIntroductions({ peers, identity, openDirectConnection,
         } catch (error) { relay.close(); throw error; }
   }
   /** The routable peer hints plus the host directory revision they were read at. */
-  async function readDirectory({ signal }) {
+  async function readDirectory({ signal, sample }) {
     signal.throwIfAborted();
-    const directory = await peers.discover({ signal });
+    const directory = await peers.discover({ signal, ...(sample !== undefined ? { sample } : {}) });
     signal.throwIfAborted();
     return Object.freeze({ revision: directory.revision ?? null, peers: Object.freeze(directory.peers.flatMap(({ advertisement }) => {
       const remote = advertisement.peerId;

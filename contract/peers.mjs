@@ -227,6 +227,54 @@ export function createPeersClient({ base, request: dispatch, fetch: syncFetch, a
         historyDigest: res.headers.get('X-Tendril-Snapshot-Digest'),
       };
     },
+    async fetchSnapshotByHash(hash, options = {}) {
+      if (typeof transport !== 'function' || !/^https?:\/\//i.test(prefix) || !/^[0-9a-f]{64}$/.test(String(hash))) return null;
+      const res = await transport(`${prefix}/peers/snapshot/${hash}`, {
+        method: 'GET',
+        credentials: 'same-origin',
+        cache: 'force-cache',
+        ...(options.signal ? { signal: options.signal } : {}),
+      });
+      if (!res.ok) return null;
+      return {
+        bytes: new Uint8Array(await res.arrayBuffer()),
+        etag: res.headers.get('ETag'),
+        historyDigest: res.headers.get('X-Tendril-Snapshot-Digest'),
+      };
+    },
+    async fetchPublicFeed(options = {}) {
+      if (typeof transport !== 'function' || !/^https?:\/\//i.test(prefix)) return null;
+      const params = new URLSearchParams();
+      if (Number.isSafeInteger(options.sinceSeq) && options.sinceSeq > 0) params.set('sinceSeq', String(options.sinceSeq));
+      if (typeof options.sinceControl === 'string' && options.sinceControl) params.set('sinceControl', options.sinceControl);
+      const qs = params.toString();
+      const headers = options.ifNoneMatch ? { 'If-None-Match': options.ifNoneMatch } : {};
+      const res = await transport(`${prefix}/public/feed${qs ? `?${qs}` : ''}`, {
+        method: 'GET',
+        credentials: 'same-origin',
+        headers,
+        ...(options.signal ? { signal: options.signal } : {}),
+      });
+      if (res.status === 304) return { notModified: true, etag: res.headers.get('ETag') };
+      if (!res.ok) return null;
+      const body = await res.json().catch(() => null);
+      return body ? { ...body, etag: res.headers.get('ETag') } : null;
+    },
+    async fetchPublicPack(hash, options = {}) {
+      if (typeof transport !== 'function' || !/^https?:\/\//i.test(prefix) || !/^[0-9a-f]{64}$/.test(String(hash))) return null;
+      const res = await transport(`${prefix}/public/pack/${hash}`, {
+        method: 'GET',
+        credentials: 'same-origin',
+        cache: 'force-cache',
+        ...(options.signal ? { signal: options.signal } : {}),
+      });
+      if (!res.ok) return null;
+      return new Uint8Array(await res.arrayBuffer());
+    },
+    async requestCapabilityAttestation(publicKey, options = {}) {
+      const body = { publicKey, ...(Array.isArray(options.capabilities) ? { capabilities: options.capabilities } : {}) };
+      return request('peers/capability', { method: 'POST', body, signal: options.signal });
+    },
     async uploadSnapshot(bytes, options = {}) {
       if (typeof transport !== 'function' || !/^https?:\/\//i.test(prefix)) return null;
       const res = await transport(`${prefix}/peers/snapshot`, {
@@ -256,7 +304,10 @@ export function createPeersClient({ base, request: dispatch, fetch: syncFetch, a
       if (!res.ok) return null;
       return res.json().catch(() => null);
     },
-    async discover(options = {}) { return validatePeerDirectory(await discovery('read', {}, options)); },
+    async discover(options = {}) {
+      const payload = Number.isSafeInteger(options.sample) && options.sample >= 1 ? { sample: options.sample } : {};
+      return validatePeerDirectory(await discovery('read', payload, options));
+    },
     async advertise(value, options = {}) {
       return validatePeerAdvertisementPresence(await discovery('advertise', { advertisement: validatePeerAdvertisement(value) }, options));
     },

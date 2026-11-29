@@ -17,7 +17,7 @@
  * synchronization. Callers hold `withAuthorityMutation`.
  */
 import { snapshotSyncMeta } from './app-snapshot';
-import { bytesToHex, decodeRecord, evidenceDigest, type AdmissionEvidence } from '@chronolog/authority';
+import { bytesToHex, decodeRecord, evidenceDigest, verifyCapabilityAttestation, type AdmissionEvidence, type CapabilityAttestationPayload } from '@chronolog/authority';
 import { ContentAddressedStore, MemoryBytesStore, MissingDependencyError, decodeSignedOperation, encryptedEnvelopeDigest, isControlTopic,
   operationIdDigest, resolveHistoryInclusion, verifySignedOperation, type CasNode, type CasPartition } from '@chronolog/peer-session/kernel';
 import type { BlindSyncStore, HttpSyncFactItem, HttpSyncScope, MirrorCasNode } from '@chronolog/peer-session/mirror';
@@ -31,6 +31,7 @@ import { HttpError } from './http';
 import {
   mailboxUsage, mailboxWriter, storeMailboxCas, storeMailboxEnvelopes, storeMailboxOps, type MailboxRefusalReason, type MailboxWriter, type VerifiedMailboxOp,
 } from './mailbox';
+import { schedulePublicPackRollup } from './public-packs';
 import type { Tendril } from './tendril';
 
 /** A fact's id exactly as Chronolog's `httpSyncFactId` computes it (op id, evidence digest or envelope digest). */
@@ -347,7 +348,29 @@ export async function storeSyncFacts(t: Tendril, scope: HttpSyncScope, items: re
       if (foreignTarget && principal !== null && !principalHasRole(t, state, principal, 'write')) {
         refusedFacts.push({ id: opId, reason: 'auth' }); continue;
       }
-      appOps.push({ opId, author: bytesToHex(verified.core.author), authorTs: Number(verified.core.authorTimestampMs), raw, logId: bytesToHex(verified.core.logId) });
+      const authorHex = bytesToHex(verified.core.author);
+      const authorTs = Number(verified.core.authorTimestampMs);
+      let attestedWrite = false;
+      if (!foreignTarget && verified.core.attestation !== undefined) {
+        const adm = state.control.topics.$admission as { readonly capabilityPolicy?: { readonly issuerKey?: string; readonly maxAgeMs?: number; readonly minIssuedAtMs?: number; readonly allowedCapabilities?: readonly string[] } } | null;
+        const pol = adm && typeof adm === 'object' ? adm.capabilityPolicy : undefined;
+        const blocked = state.control.roster.blockedAuthors.includes(authorHex);
+        if (!blocked && pol && typeof pol.issuerKey === 'string' && (!Array.isArray(pol.allowedCapabilities) || pol.allowedCapabilities.includes('writer'))) {
+          attestedWrite = await verifyCapabilityAttestation(
+            verified.core.attestation as { readonly payload: CapabilityAttestationPayload; readonly signature: string },
+            pol.issuerKey,
+            {
+              logId: state.logId,
+              actor: authorHex,
+              atMs: authorTs,
+              capability: 'writer',
+              ...(typeof pol.maxAgeMs === 'number' ? { maxAgeMs: pol.maxAgeMs } : {}),
+              ...(typeof pol.minIssuedAtMs === 'number' ? { minIssuedAtMs: pol.minIssuedAtMs } : {}),
+            },
+          ).catch(() => false);
+        }
+      }
+      appOps.push({ opId, author: authorHex, authorTs, raw, logId: bytesToHex(verified.core.logId), ...(attestedWrite ? { attestedWrite } : {}) });
     } else {
       // An atomic operation cannot be projected partly onto control state.
       // This is the same boundary as an ordinary mixed control/app operation.
@@ -402,13 +425,16 @@ export async function storeSyncFacts(t: Tendril, scope: HttpSyncScope, items: re
   }
   if (!state.genesis.privateLog && publicAppOps(t, state, principal)) {
     const current = state;
+    let addedPublicOps = 0;
     t.transaction(() => {
       const ops = storeMailboxOps(t, current, appOps, writer);
+      addedPublicOps = ops.added.length;
       accepted += ops.added.length;
       refusedFacts.push(...ops.refused);
       const cas = storeMailboxCas(t, current, [...leftoverCas, ...overflowCas].filter(node => !t.db.one('SELECT 1 AS x FROM control_cas WHERE hash = ?', node.hash)), writer);
       for (const r of cas.refused) refusedCas.push({ hash: r.id, reason: r.reason === 'policy' ? 'unreferenced' : r.reason === 'quota' ? 'quota' : 'size' });
     });
+    if (addedPublicOps > 0) schedulePublicPackRollup(t, current);
   } else {
     for (const op of appOps) refusedFacts.push({ id: op.opId, reason: 'auth' });
     for (const node of leftoverCas) refusedCas.push({ hash: node.hash, reason: 'unreferenced' });

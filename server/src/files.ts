@@ -596,9 +596,12 @@ export async function servePageFile(t: Tendril, req: Request, base: string, rest
  * file from a retained, non-withdrawn version) can name it.
  */
 export async function pinnedAssetResponse(env: Env, req: Request, pageId: string, version: number, file: VersionFile,
-  context?: CacheContext): Promise<Response> {
-  const headers = new Headers({ "Cache-Control": "private, max-age=31536000, immutable", "X-Tendril-Version": String(version),
-    "X-Tendril-Publication": String(version), "X-Content-Type-Options": "nosniff", "Content-Type": file.type, ETag: `"${file.hash}"` });
+  context?: CacheContext, options?: { readonly isPublic?: boolean }): Promise<Response> {
+  const headers = new Headers({
+    "Cache-Control": options?.isPublic ? "public, max-age=31536000, immutable" : "private, max-age=31536000, immutable",
+    "X-Tendril-Version": String(version),
+    "X-Tendril-Publication": String(version), "X-Content-Type-Options": "nosniff", "Content-Type": file.type, ETag: `"${file.hash}"`,
+  });
   if (etagMatches(req.headers.get("If-None-Match"), headers.get("ETag")!)) return new Response(null, { status: 304, headers });
   const obj = await immutableObject(env, `t/${pageId}/files/${file.hash}`, {
     head: req.method === "HEAD", sha256: file.hash, expectedBytes: file.size, context });

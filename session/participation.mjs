@@ -1,4 +1,5 @@
 import { createPeerIntroductions } from '../contract/introductions.mjs';
+import { decodeRecord, HTTP_SYNC_SOURCE } from '@chronolog/peer-session';
 import { openWebSocketConnection } from '@chronolog/peer-session/websocket';
 import { readSnapshotBundleHeader } from '@chronolog/peer-session/kernel';
 import { acquireHostSync, hostPendingDelivery, onHostPendingDelivery, prefetchMailbox, syncRevisions } from './host-sync.mjs';
@@ -10,6 +11,71 @@ import { snapshotTrustOf } from './admission.mjs';
 import { readinessOf, reads } from './readiness.mjs';
 import { backoffDelay, schedulerOf } from './sync-scheduler.mjs';
 export { PEER_TRANSPORT_POLICY };
+
+/** HyParView-lite mesh limits: keep full mesh <= 12 peers; above that pick random-k + anchors and reserve inbound slots. */
+export const MESH_LIMITS = Object.freeze({
+  fullMeshThreshold: 12,
+  maxOutbound: 8,
+  maxTotal: 16,
+  anchorCount: 2,
+  directorySample: 24,
+});
+
+function fisherYates(items, random = Math.random) {
+  const out = items.slice();
+  for (let i = out.length - 1; i > 0; i--) {
+    const j = Math.floor(random() * (i + 1));
+    [out[i], out[j]] = [out[j], out[i]];
+  }
+  return out;
+}
+
+/**
+ * Select which directory peers to dial:
+ * - Small groups (<= `fullMeshThreshold` peers): returns all eligible peers (full mesh).
+ * - Larger groups: picks up to `anchorCount` random anchor peers (e.g. administrators) plus
+ *   a Fisher-Yates random sample of remaining peers to fill `maxOutbound` slots, preventing
+ *   every device from piling onto the oldest 16 entries in list order.
+ */
+export function selectMeshPeers(peers, {
+  selfId = '',
+  connected = new Set(),
+  isAnchor = () => false,
+  fullMeshThreshold = MESH_LIMITS.fullMeshThreshold,
+  maxOutbound = MESH_LIMITS.maxOutbound,
+  anchorCount = MESH_LIMITS.anchorCount,
+  random = Math.random,
+} = {}) {
+  const eligible = peers.filter(peer => peer && peer.identity !== selfId && !connected.has(peer.identity));
+  if (peers.length <= fullMeshThreshold) return eligible;
+  const slots = Math.max(0, maxOutbound - connected.size);
+  if (slots === 0 || eligible.length <= slots) return eligible.slice(0, slots);
+  const anchors = fisherYates(eligible.filter(peer => isAnchor(peer.identity)), random);
+  const others = fisherYates(eligible.filter(peer => !isAnchor(peer.identity)), random);
+  const picked = [];
+  for (const peer of anchors) {
+    if (picked.length >= Math.min(anchorCount, slots)) break;
+    picked.push(peer);
+  }
+  for (const peer of others) {
+    if (picked.length >= slots) break;
+    picked.push(peer);
+  }
+  if (picked.length < slots) {
+    for (const peer of anchors.slice(picked.length)) {
+      if (picked.length >= slots) break;
+      if (!picked.includes(peer)) picked.push(peer);
+    }
+  }
+  return picked;
+}
+
+function base64ToBytes(text) {
+  const binary = atob(text);
+  const out = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i);
+  return out;
+}
 const failureCode = (cause, fallback) => { const code = cause?.code ?? cause?.message; return typeof code === 'string' && /^[A-Za-z][A-Za-z0-9_]{0,95}$/.test(code) ? code : fallback; };
 // `peers/invite` answers 404 `peer_unavailable` when the peer has no live invitation
 // listener (it left): the directory hint is stale, not the route temporarily down.
@@ -47,6 +113,8 @@ export function participateApplication(session, {
   onCheckpoint,
   // Overrides for the writer (`random`, `defaults`, clocks); tests only.
   checkpointOptions = {},
+  // Read-only visitors on unencrypted public logs skip discovery/WebRTC mesh and pull public feeds/packs.
+  passiveViewer = true,
 } = {}) {
   if (!Number.isSafeInteger(upgradeCooldownMs) || upgradeCooldownMs < 0 || upgradeCooldownMs > 600_000) throw TypeError('upgradeCooldownMs must be a bounded integer');
   if (!Number.isSafeInteger(passiveDialDelayMs) || passiveDialDelayMs < 0 || passiveDialDelayMs > 30_000) throw TypeError('passiveDialDelayMs must be a bounded integer');
@@ -124,12 +192,18 @@ export function participateApplication(session, {
   });
   const changed = () => { for (const listener of listeners) { try { listener(status()); } catch {} } };
 
+  const isPassivePublicViewer = () => passiveViewer !== false &&
+    session.genesis?.privateLog === false &&
+    typeof session.isWriter === 'function' &&
+    !session.isWriter(session.identity.publicKey) &&
+    !session.isAdministrator?.(session.identity.publicKey);
+
   // `advertising` belongs to one network run: a pause drops it (`stopNetworkLoops`), so a run
   // that resumes while a paused run's request is still unwinding starts its own instead of
   // joining one whose signal is already aborted. A failed advertisement is retried by a
   // scheduler task after the one backoff policy (1 s doubling to 60 s, Retry-After first).
   function advertise() {
-    if (signal.aborted || !networkActive || advertising) return advertising;
+    if (signal.aborted || !networkActive || advertising || isPassivePublicViewer()) return advertising;
     const runSignal = activeRun?.signal ?? signal;
     const pass = advertising = adapter.discovery.advertise({ identity: session.identity.publicKey, storageId: session.device.storageId }, { signal: runSignal }).then(() => {
       advertiseFailures = 0; advertiseRetry?.cancel(); advertiseRetry = null;
@@ -162,7 +236,9 @@ export function participateApplication(session, {
       opening.get(peer.identity)?.abort(new Error('PEER_CONNECTION_SUPERSEDED'));
       if (!upgrade) retire(peer.identity);
     }
-    if (opening.has(peer.identity) && invitation === undefined || links.size + opening.size >= 16) return;
+    // Reserve inbound slots (12..16) so saturated peers do not drop incoming invitations.
+    const linkCap = invitation === undefined && !promote ? Math.min(12, MESH_LIMITS.maxTotal) : MESH_LIMITS.maxTotal;
+    if (opening.has(peer.identity) && invitation === undefined || links.size + opening.size >= linkCap) return;
     if (upgrade ? !links.has(peer.identity) || promote && descriptions.get(peer.identity)?.kind !== 'relay' : links.has(peer.identity)) return;
     if (invitation === undefined && !promote && !fallbackDial && session.identity.publicKey > peer.identity) {
       schedulePassiveFallback(peer);
@@ -299,11 +375,12 @@ export function participateApplication(session, {
         } else {
           // The hold lasts until the coverage is known, so no mailbox request asks for covered history.
           const adopted = await span('participation:snapshot-import', () => session.importMaterializedSnapshot(fetched.bytes).catch(() => false), { bytes: fetched.bytes.byteLength });
-          if (adopted && isPrivate) {
+          if (adopted) {
             const header = await readSnapshotBundleHeader(fetched.bytes, session.logId).catch(() => null);
-            if (header?.envelopes?.ids?.length) hostSync?.coverMailbox(header.envelopes.ids);
+            if (isPrivate && header?.envelopes?.ids?.length) hostSync?.coverMailbox(header.envelopes.ids);
+            else if (!isPrivate && header?.ops?.ids?.length) hostSync?.coverControl(header.ops.ids);
+            markOnce('participation:snapshot-adopted', { provisional: session.snapshotProvisional === true });
           }
-          if (adopted) markOnce('participation:snapshot-adopted', { provisional: session.snapshotProvisional === true });
           // The envelopes prefetched while waiting: what the snapshot does not cover. A view that
           // must not wait for their fold reads the adopted state unsettled
           // (`readView({ settled: false })`, the starter's `adoptedStateReads`).
@@ -425,7 +502,79 @@ export function participateApplication(session, {
     if (!ctxRuns.has(ctx)) ctxRuns.set(ctx, activeRun);
     return ctxRuns.get(ctx) === activeRun ? ctx : null;
   };
+  // Edge-cached public feed state for passive viewers (`!privateLog && !canWrite`).
+  let lastPublicSeq = 0, lastPublicControlRev = '', lastPublicEtag = null;
+  const seenPublicPacks = new Set();
+  async function pullPublicFeed(runSignal) {
+    if (typeof peers.fetchPublicFeed !== 'function') return null;
+    const feed = await peers.fetchPublicFeed({
+      sinceSeq: lastPublicSeq,
+      sinceControl: lastPublicControlRev,
+      ...(lastPublicEtag ? { ifNoneMatch: lastPublicEtag } : {}),
+      signal: runSignal,
+    }).catch(() => null);
+    if (!feed) return null;
+    if (feed.notModified) {
+      if (feed.etag) lastPublicEtag = feed.etag;
+      return { control: { converged: true, pulled: 0 }, mailbox: null };
+    }
+    let pulled = 0;
+    if (feed.snapshot?.hash && typeof session.wantsSnapshotBootstrap === 'function' && session.wantsSnapshotBootstrap() &&
+      typeof session.importMaterializedSnapshot === 'function' && typeof peers.fetchSnapshotByHash === 'function') {
+      const snap = await peers.fetchSnapshotByHash(feed.snapshot.hash, { signal: runSignal }).catch(() => null);
+      if (snap?.bytes?.byteLength) {
+        const adopted = await session.importMaterializedSnapshot(snap.bytes).catch(() => false);
+        if (adopted) {
+          const header = await readSnapshotBundleHeader(snap.bytes, session.logId).catch(() => null);
+          if (header?.ops?.ids?.length) hostSync?.coverControl(header.ops.ids);
+          markOnce('participation:snapshot-adopted', { provisional: session.snapshotProvisional === true });
+        }
+      }
+    }
+    const publicOps = [];
+    if (Array.isArray(feed.controlOps)) {
+      for (const b64 of feed.controlOps) {
+        if (typeof b64 === 'string') publicOps.push(base64ToBytes(b64));
+      }
+    }
+    if (Array.isArray(feed.packs) && typeof peers.fetchPublicPack === 'function') {
+      for (const pack of feed.packs) {
+        if (!pack?.hash || seenPublicPacks.has(pack.hash)) continue;
+        const rawPack = await peers.fetchPublicPack(pack.hash, { signal: runSignal }).catch(() => null);
+        if (!rawPack) continue;
+        try {
+          const decoded = decodeRecord(rawPack);
+          if (Array.isArray(decoded?.ops)) {
+            for (const op of decoded.ops) if (op instanceof Uint8Array) publicOps.push(op);
+          }
+          seenPublicPacks.add(pack.hash);
+        } catch {}
+      }
+    }
+    if (Array.isArray(feed.tailOps)) {
+      for (const b64 of feed.tailOps) {
+        if (typeof b64 === 'string') publicOps.push(base64ToBytes(b64));
+      }
+    }
+    if (publicOps.length > 0) {
+      await session.mergeFacts({ publicOps, encryptedEnvelopes: [], casNodes: [], retentions: [], evidence: [] }, { source: HTTP_SYNC_SOURCE });
+      pulled = publicOps.length;
+    }
+    if (typeof feed.tailSeq === 'number' && feed.tailSeq > lastPublicSeq) lastPublicSeq = feed.tailSeq;
+    if (typeof feed.controlRevision === 'string') {
+      lastPublicControlRev = feed.controlRevision;
+      revisions.observe('control', feed.controlRevision);
+    }
+    if (typeof feed.mailboxRevision === 'string') revisions.observe('mailbox', feed.mailboxRevision);
+    if (feed.etag) lastPublicEtag = feed.etag;
+    return { control: { converged: true, pulled, meta: { controlRevision: feed.controlRevision, mailboxRevision: feed.mailboxRevision } }, mailbox: null };
+  }
+
   async function synchronizeHost(ctx, { critical = false } = {}) {
+    if (isPassivePublicViewer() && typeof peers.fetchPublicFeed === 'function') {
+      const feedRes = await pullPublicFeed(activeRun?.signal ?? signal);
+      if (feedRes) return feedRes;
+    }
     const shared = sharedWith(ctx);
     const result = await (shared ? shared.once('host-round', () => hostRound({ critical })) : hostRound({ critical }));
     if (!result) return null;
@@ -436,11 +585,24 @@ export function participateApplication(session, {
     return result;
   }
 
+  function dialFromDirectory(peersList) {
+    if (isPassivePublicViewer()) return;
+    const readable = peersList.filter(peer => session.isReader(peer.identity));
+    const connected = new Set([...links.keys(), ...opening.keys()]);
+    const targets = selectMeshPeers(readable, {
+      selfId: session.identity.publicKey,
+      connected,
+      isAnchor: id => session.isAdministrator?.(id) === true,
+    });
+    for (const peer of targets) void connect(peer);
+  }
+
   async function readDirectory(runSignal) {
-    const directory = await span('participation:directory', () => adapter.discovery.readDirectory({ signal: runSignal }));
+    if (isPassivePublicViewer()) return;
+    const directory = await span('participation:directory', () => adapter.discovery.readDirectory({ signal: runSignal, sample: MESH_LIMITS.directorySample }));
     revisions.observe('directory', directory.revision);
     lastDirectory = directory.peers;
-    for (const peer of directory.peers) if (session.isReader(peer.identity)) void connect(peer);
+    dialFromDirectory(directory.peers);
     if (error?.startsWith('discovery:')) error = null;
   }
 
@@ -531,11 +693,22 @@ export function participateApplication(session, {
   }
 
   let observersDone = Promise.resolve();
+  let invitationsStarted = false;
+  function ensureInvitationsLoop(runSignal) {
+    if (invitationsStarted || isPassivePublicViewer() || runSignal.aborted) return;
+    invitationsStarted = true;
+    const invitations = observe('invitations', runSignal, async invitation => {
+      if (session.isReader(invitation.peer.identity)) void connect(invitation.peer, invitation.token);
+      else void refresh().then(() => { if (session.isReader(invitation.peer.identity)) return connect(invitation.peer, invitation.token); });
+    });
+    observersDone = Promise.allSettled([observersDone, invitations]).then(() => undefined);
+  }
   function startNetworkLoops() {
     if (signal.aborted || activeRun) return;
     const ctrl = new AbortController();
     const runSignal = AbortSignal.any([signal, ctrl.signal]);
     activeRun = { ctrl, signal: runSignal };
+    invitationsStarted = false;
     hostSync = acquireHostSync(session, peers, { holdMailbox });
     const notifications = observe('notifications', runSignal, async notification => {
       if (notification.type === 'ready') {
@@ -547,11 +720,8 @@ export function participateApplication(session, {
       deferredNotification = notification;
       evaluateNotification();
     });
-    const invitations = observe('invitations', runSignal, async invitation => {
-      if (session.isReader(invitation.peer.identity)) void connect(invitation.peer, invitation.token);
-      else void refresh().then(() => { if (session.isReader(invitation.peer.identity)) return connect(invitation.peer, invitation.token); });
-    });
-    observersDone = Promise.allSettled([notifications, invitations]).then(() => undefined);
+    observersDone = Promise.allSettled([notifications]).then(() => undefined);
+    ensureInvitationsLoop(runSignal);
     void refresh();
     armAwaiting(); // admission wake
   }
@@ -657,8 +827,9 @@ export function participateApplication(session, {
     // A newly admitted device receives its epoch key through a control change, not
     // a host scope this controller re-reads; adopt the waiting snapshot then.
     if (!snapshotChecked) hydrateOutsideRound('snapshot-released');
+    if (activeRun && !invitationsStarted && !isPassivePublicViewer()) ensureInvitationsLoop(activeRun.signal);
     void advertise();
-    for (const peer of lastDirectory) if (session.isReader(peer.identity)) void connect(peer);
+    dialFromDirectory(lastDirectory);
   });
 
   if (networkActive) startNetworkLoops();
@@ -697,6 +868,7 @@ export function participateApplication(session, {
     closed,
     onStatus(listener) { listeners.add(listener); try { listener(status()); } catch {} return () => listeners.delete(listener); },
     diagnostics,
+    onlinePeers: () => lastDirectory.map(peer => peer.identity),
     setActive,
     reconsiderConnections() {
       resetAllRetryBackoffs();

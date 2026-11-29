@@ -162,11 +162,15 @@ export async function handleCasMirror(t: Tendril, req: Request, sub: string, pri
     if (principal.kind === 'page' && req.headers.has('Origin') && !await isPageOrigin(t, req.headers.get('Origin'))) {
       throw new HttpError(403, 'sync_origin_forbidden');
     }
-    // Bounded waiting: one principal (account, agent or link) holds at most `perPrincipal` of the `pending` slots.
-    const budget = participantIdentity(t, principal).budget;
+    // Bounded waiting: one principal (account, agent or link) holds at most `perPrincipal` of the
+    // `pending` slots; anonymous open-public visitors share an isolated public pool up to `pending`
+    // so concurrent public viewers neither collide at 8 slots nor starve the owner's account slots.
+    const pid = participantIdentity(t, principal);
+    const budget = pid.budget;
+    const principalCap = pid.openPublic ? SYNC_LIMITS.pending : SYNC_LIMITS.perPrincipal;
     const active = syncSlots.get(t) ?? new Map<string, number>();
     syncSlots.set(t, active);
-    if ([...active.values()].reduce((sum, n) => sum + n, 0) >= SYNC_LIMITS.pending || (active.get(budget) ?? 0) >= SYNC_LIMITS.perPrincipal) {
+    if ([...active.values()].reduce((sum, n) => sum + n, 0) >= SYNC_LIMITS.pending || (active.get(budget) ?? 0) >= principalCap) {
       const busy = errorResponse(429, 'sync_busy', 'This page is busy syncing; retry shortly.');
       busy.headers.set('Retry-After', String(SYNC_BUSY_RETRY_AFTER_SECONDS));
       return hardened(busy, 'private, no-store');
@@ -199,6 +203,7 @@ export async function handleCasMirror(t: Tendril, req: Request, sub: string, pri
       : allows(principal, 'page.write') && !isAnonymousPrincipal(t, principal),
   });
   const response = await handler(forwarded);
-  if (sub.startsWith('trees/')) return hardened(response, response.headers.get('Cache-Control') === 'no-store' ? 'no-store' : 'private, no-cache');
-  return hardened(response, req.method !== 'GET' && req.method !== 'HEAD' ? 'private, no-cache' : 'private, max-age=31536000, immutable');
+  const isPublicRead = Boolean(state && !state.genesis.privateLog && state.control.roster.openRead);
+  if (sub.startsWith('trees/')) return hardened(response, response.headers.get('Cache-Control') === 'no-store' ? 'no-store' : (isPublicRead ? 'public, max-age=5, stale-while-revalidate=30' : 'private, no-cache'));
+  return hardened(response, req.method !== 'GET' && req.method !== 'HEAD' ? 'private, no-cache' : (isPublicRead ? 'public, max-age=31536000, immutable' : 'private, max-age=31536000, immutable'));
 }

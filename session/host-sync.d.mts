@@ -14,6 +14,12 @@ export interface HostSyncHandle {
    * reconcile then fetches the covered ones (for the snapshot's verifying replay).
    */
   coverMailbox(ids: Iterable<string>): void;
+  /**
+   * Public operation IDs an adopted public snapshot covers (its header's `ops.ids`). Until the
+   * session holds them, control sync rounds skip re-downloading covered ops; provisional snapshots
+   * backfill them in the background.
+   */
+  coverControl(ids: Iterable<string>): void;
   /** Close the shared link when the last holder releases it. */
   release(): void;
 }

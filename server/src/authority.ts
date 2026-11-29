@@ -11,7 +11,7 @@
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import {
   bytesToHex, computeAdmissionScopeId, computeIncludedSetDigest, decodeRecord, encodeRecord, evidenceDigest,
-  recordDigest, signAdmissionCheckpoint, validateApplicationDescription, applicationDescriptionDigest, verifyRecord,
+  recordDigest, signAdmissionCheckpoint, signCapabilityAttestation, validateApplicationDescription, applicationDescriptionDigest, verifyRecord,
   type AdmissionCheckpointPayload, type AdmissionEvidence, type Signed,
 } from '@chronolog/authority';
 import {
@@ -21,7 +21,7 @@ import {
 import {
   authorityRecord, authorityRecordBytes, type AuthorityRecord, type HostAppConfig, type HostApplication,
 } from '../../contract/authority.mjs';
-import { currentPrincipal, freshPrincipal, pageAccessAllowed, localAgentGrant, requireAgentScope, type Principal } from './access';
+import { currentPrincipal, freshPrincipal, pageAccessAllowed, accountActive, localAgentGrant, requireAgentScope, type Principal } from './access';
 import {
   admissionAccounts, agentKeyHex, attestDevice, issueAgentAttestation, pendingAdmissions,
   prunePendingAdmissions, type InviteRedemption,
@@ -34,7 +34,7 @@ import {
   publications, requirePrincipalRole, rosterKeys, servedRelease, storedKernelOp, verifyPublicControlOp,
   type ControlState, type VerifiedControlOp,
 } from './control-state';
-import { commitControlState, readControlState, replayBlindHostControl, withControlCandidate } from './control-replay';
+import { commitControlState, compactStoredControlOps, readControlState, replayBlindHostControl, withControlCandidate } from './control-replay';
 import { bootstrapControlCas, bootstrapControlSnapshot, controlSnapshotReferencedCas } from './control-snapshot';
 import { closeDiscoveryHubStream, hostRevision, notifyDiscoveryWatchers, queueAdmissionPush, type DiscoveryState } from './discovery';
 import { closeHubSubscriber, listHubSubscribers, type HubSubscriber } from './hub-streams';
@@ -450,7 +450,21 @@ export async function syncControlState(
     if (stored + count > MAX_CONTROL_OPS_PER_AUTHOR) throw new HttpError(413, 'control_author_quota');
   }
   const limit = nonAdministrator ? MAX_PUBLIC_OPS - ADMINISTRATOR_RESERVE : MAX_PUBLIC_OPS;
-  if (storedOpIds.size + newOps.length > limit) throw new HttpError(413, 'public_ops_limit');
+  if (storedOpIds.size + newOps.length > limit) {
+    // Compact folded control ops behind a verified frontier checkpoint or control snapshot
+    // before failing with `public_ops_limit`, so long-lived pages scale past 2,048 lifetime ops.
+    if (current.control.admission.closedThroughMs !== null || t.db.get('latest_control_snapshot', null) !== null) {
+      const compacted = await compactStoredControlOps(t);
+      if (compacted > 0) {
+        const remaining = t.db.one<{ n: number }>('SELECT COUNT(*) AS n FROM control_ops')?.n ?? 0;
+        if (remaining + newOps.length > limit) throw new HttpError(413, 'public_ops_limit');
+      } else {
+        throw new HttpError(413, 'public_ops_limit');
+      }
+    } else {
+      throw new HttpError(413, 'public_ops_limit');
+    }
+  }
 
   const candidate = {
     publicOps: newOps, publicCas: newCas,
@@ -472,8 +486,9 @@ export async function syncControlState(
         newCps.push(item);
       }
     }
-    const existingCheckpoints = t.db.one<{ n: number }>('SELECT COUNT(*) AS n FROM checkpoints')?.n ?? 0;
-    if (existingCheckpoints + newCps.length > MAX_CHECKPOINTS) throw new HttpError(413, 'checkpoints_limit');
+    const existingScopes = new Set(t.db.all<{ scope_id: string }>('SELECT DISTINCT scope_id FROM checkpoints').map(r => r.scope_id));
+    for (const item of newCps) existingScopes.add(item.scopeId);
+    if (existingScopes.size > MAX_CHECKPOINTS) throw new HttpError(413, 'checkpoints_limit');
 
     const snapshotCas = await controlSnapshotReferencedCas(t, state,
       new Map([...listControlCasRows(t), ...newCas].map(node => [node.hash, node.bytes])));
@@ -502,6 +517,8 @@ export async function syncControlState(
         t.db.run('INSERT OR IGNORE INTO control_ops(op_id, author, author_ts, raw) VALUES(?, ?, ?, ?)', op.opId, op.author, Number(op.authorTimestampMs), blob(op.raw));
       }
       for (const item of newCps) {
+        // Prune superseded checkpoints for the same scope so repeated checkpoints never hit `checkpoints_limit`.
+        t.db.run('DELETE FROM checkpoints WHERE scope_id = ? AND closed_through < ?', item.scopeId, item.closedThroughMs);
         t.db.run('INSERT OR REPLACE INTO checkpoints(scope_id, closed_through, raw) VALUES(?, ?, ?)', item.scopeId, item.closedThroughMs, blob(item.raw));
       }
       // Devices waiting with an attestation that this commit made readers receive its control
@@ -859,6 +876,7 @@ export async function notarizeBlindFrontier(
       authorityAccount(t, principal);
       for (const hash of stale) t.db.run('DELETE FROM control_cas WHERE hash = ?', hash);
       for (const node of publicCas) t.db.run('INSERT OR IGNORE INTO control_cas(hash, bytes) VALUES(?, ?)', node.hash, blob(node.bytes));
+      t.db.run('DELETE FROM checkpoints WHERE scope_id = ? AND closed_through < ?', scopeId, Number(closedThrough));
       t.db.run('INSERT OR REPLACE INTO checkpoints(scope_id, closed_through, raw) VALUES(?, ?, ?)', scopeId, Number(closedThrough), blob(rawCp));
       reconcileHostEffects(t, verified);
       notifyDiscoveryWatchers(t, 'c');
@@ -866,4 +884,78 @@ export async function notarizeBlindFrontier(
     });
   });
   return { checkpoint: authorityRecord(rawCp), closedThroughMs: closedThrough.toString(), includedCount: derived.inclusions.length };
+}
+
+const CAPABILITY_PASS_TTL_MS = 60 * 60 * 1000;
+
+/**
+ * Mint a stateless `chronolog/capability-attestation/v1` pass for an authenticated Tendriller
+ * user on a page whose `$admission.capabilityPolicy.issuerKey` pins this host's attestation key.
+ * Lets signed-in users write on authenticated-public pages without growing `$admission.members`.
+ */
+export async function handleCapabilityAttestation(t: Tendril, req: Request, principal: Principal): Promise<Response> {
+  if (req.method !== 'POST') throw new HttpError(405, 'method_not_allowed');
+  if (principal.kind !== 'page' || !principal.accountId || principal.openPublic === true) {
+    throw new HttpError(403, 'account_sign_in_required', 'A signed-in account is required to request a capability pass');
+  }
+  if (!await pageAccessAllowed(t) || !await accountActive(t, principal.accountId)) {
+    throw new HttpError(403, 'forbidden', 'Account or page access is unavailable');
+  }
+  const state = await readControlState(t);
+  if (!state) throw new HttpError(409, 'application_uninitialized');
+  const admissionTopic = state.control.topics.$admission as { readonly capabilityPolicy?: unknown } | null;
+  const policy = admissionTopic && typeof admissionTopic === 'object' && !Array.isArray(admissionTopic)
+    ? admissionTopic.capabilityPolicy as {
+        readonly issuerKey?: unknown;
+        readonly allowedCapabilities?: readonly string[];
+        readonly maxAgeMs?: number;
+        readonly allowAdministrator?: boolean;
+      } | null | undefined
+    : null;
+  const hostIdentity = await loadHostAttestationIdentity(t.env);
+  if (!hostIdentity || !policy || typeof policy !== 'object' || policy.issuerKey !== hostIdentity.publicKey) {
+    throw new HttpError(403, 'capability_policy_disabled', 'This page does not authorize host-issued capability passes');
+  }
+  const input = await readJson(req, 8 * 1024) as { publicKey?: unknown; capabilities?: unknown };
+  if (!input || typeof input !== 'object' || !isHex32(input.publicKey)) {
+    throw new HttpError(400, 'invalid_public_key', 'A 64-hex Ed25519 publicKey is required');
+  }
+  if (isBlocked(state, input.publicKey)) {
+    throw new HttpError(403, 'author_blocked', 'This author is blocked on this page');
+  }
+  const allowed = Array.isArray(policy.allowedCapabilities) && policy.allowedCapabilities.length > 0
+    ? policy.allowedCapabilities.filter(c => typeof c === 'string' && (c !== 'administrator' || policy.allowAdministrator === true))
+    : ['writer'];
+  let capabilities: string[];
+  if (input.capabilities === undefined) {
+    capabilities = allowed;
+  } else {
+    if (!Array.isArray(input.capabilities) || input.capabilities.length === 0 || input.capabilities.length > 32) {
+      throw new HttpError(400, 'invalid_capabilities');
+    }
+    capabilities = [];
+    for (const c of input.capabilities) {
+      if (typeof c !== 'string' || !allowed.includes(c)) {
+        throw new HttpError(403, 'capability_not_allowed', `Capability "${String(c)}" is not allowed by this page's policy`);
+      }
+      if (!capabilities.includes(c)) capabilities.push(c);
+    }
+  }
+  const now = t.now();
+  const maxAge = typeof policy.maxAgeMs === 'number' && Number.isSafeInteger(policy.maxAgeMs) && policy.maxAgeMs > 0
+    ? Math.min(policy.maxAgeMs, CAPABILITY_PASS_TTL_MS)
+    : CAPABILITY_PASS_TTL_MS;
+  const attestation = await signCapabilityAttestation({
+    logId: state.logId,
+    publicKey: input.publicKey,
+    capabilities,
+    issuedAt: now,
+    expiresAtMs: now + maxAge,
+    accountId: principal.accountId,
+  }, hostIdentity);
+  return json({
+    attestation,
+    capabilities,
+    expiresAtMs: now + maxAge,
+  }, 200, { 'Cache-Control': 'private, no-store' });
 }

@@ -106,13 +106,18 @@ class QuotaLedger {
   private readonly total: { n: number; bytes: number };
   private readonly own: { n: number; bytes: number } | null;
   private trimmed = 0;
+  private readonly shareItems: number;
+  private readonly shareBytes: number;
   constructor(private readonly t: Tendril, private readonly table: Table, private readonly writer: MailboxWriter,
-    private readonly maxItems: number, private readonly maxBytes: number, private readonly order = 'seq ASC') {
+    private readonly maxItems: number, private readonly maxBytes: number, private readonly order = 'seq ASC',
+    share?: { readonly maxItems: number; readonly maxBytes: number }) {
     this.total = usage(t, table);
     this.own = writer.owner ? null : usage(t, table, writer.uploader);
+    this.shareItems = share?.maxItems ?? Math.floor(maxItems / 2);
+    this.shareBytes = share?.maxBytes ?? Math.floor(maxBytes / 2);
   }
   private overShare(size: number): boolean {
-    return this.own !== null && (this.own.n + 1 > Math.floor(this.maxItems / 2) || this.own.bytes + size > Math.floor(this.maxBytes / 2));
+    return this.own !== null && (this.own.n + 1 > this.shareItems || this.own.bytes + size > this.shareBytes);
   }
   private overTotal(size: number): boolean { return this.total.n + 1 > this.maxItems || this.total.bytes + size > this.maxBytes; }
   /** Evict the oldest live row (of this uploader when `own`) as a tombstone, or delete it (CAS). False when none is left. */
@@ -131,7 +136,7 @@ class QuotaLedger {
   }
   /** Make room for one `size`-byte row (first within the uploader's share, then the total). False only when it cannot fit at all. */
   makeRoom(size: number): boolean {
-    if (size > this.maxBytes || (this.own && size > Math.floor(this.maxBytes / 2))) return false;
+    if (size > this.maxBytes || (this.own && size > this.shareBytes)) return false;
     while (this.overShare(size)) if (!this.evict(true)) return false;
     while (this.overTotal(size)) if (!this.evict(false)) return false;
     return true;
@@ -214,25 +219,59 @@ export function storeMailboxEnvelopes(t: Tendril, state: ControlState, raws: rea
   return { added, known, rejected: refused.length, refused };
 }
 
-export interface VerifiedMailboxOp { readonly opId: string; readonly author: string; readonly authorTs: number; readonly raw: Uint8Array; readonly logId: string }
+export interface VerifiedMailboxOp {
+  readonly opId: string;
+  readonly author: string;
+  readonly authorTs: number;
+  readonly raw: Uint8Array;
+  readonly logId: string;
+  /** Verified against `$admission.capabilityPolicy` (`chronolog/capability-attestation/v1`) without requiring `$admission.members`. */
+  readonly attestedWrite?: boolean;
+}
+
+/** Per-author mailbox share for anonymous `openWrite` contributors (prevents one anonymous writer from evicting everyone else). */
+const ANONYMOUS_AUTHOR_SHARE = Object.freeze({
+  maxItems: Math.max(64, Math.floor(MAILBOX_LIMITS.items / 16)),
+  maxBytes: Math.max(256 * 1024, Math.floor(MAILBOX_LIMITS.totalBytes / 16)),
+});
 
 /** Store signature-verified public application ops for a public log. Synchronous. */
 export function storeMailboxOps(t: Tendril, state: ControlState, ops: readonly VerifiedMailboxOp[], writer: MailboxWriter): MailboxStoreResult {
   const added: string[] = [], known: string[] = [], refused: MailboxRefusal[] = [];
   if (state.genesis.privateLog) return { added, known, rejected: ops.length, refused: ops.map(op => ({ id: op.opId, reason: 'policy' as const })) };
   const now = t.now();
-  const quota = new QuotaLedger(t, 'mailbox_ops', writer, MAILBOX_LIMITS.items, MAILBOX_LIMITS.totalBytes);
+  const perAuthorPublic = !writer.owner && writer.uploader.startsWith('public:');
+  const ledgers = new Map<string, QuotaLedger>();
+  const ledgerFor = (uploader: string): QuotaLedger => {
+    let ledger = ledgers.get(uploader);
+    if (!ledger) {
+      const effectiveWriter = perAuthorPublic ? { uploader, owner: false } : writer;
+      ledger = new QuotaLedger(
+        t,
+        'mailbox_ops',
+        effectiveWriter,
+        MAILBOX_LIMITS.items,
+        MAILBOX_LIMITS.totalBytes,
+        'seq ASC',
+        perAuthorPublic ? ANONYMOUS_AUTHOR_SHARE : undefined,
+      );
+      ledgers.set(uploader, ledger);
+    }
+    return ledger;
+  };
   for (const op of ops) {
     if (t.db.one('SELECT 1 AS x FROM mailbox_ops WHERE op_id = ?', op.opId)) { known.push(op.opId); continue; }
-    if (op.logId === state.logId && !canWrite(state, op.author)) { refused.push({ id: op.opId, reason: 'auth' }); continue; }
+    if (op.logId === state.logId && !op.attestedWrite && !canWrite(state, op.author)) { refused.push({ id: op.opId, reason: 'auth' }); continue; }
     if (op.raw.byteLength > MAILBOX_LIMITS.itemBytes) { refused.push({ id: op.opId, reason: 'size' }); continue; }
+    const effectiveUploader = perAuthorPublic ? `public-author:${op.author}` : writer.uploader;
+    const quota = ledgerFor(effectiveUploader);
     if (!quota.makeRoom(op.raw.byteLength)) { refused.push({ id: op.opId, reason: 'quota' }); continue; }
     quota.add(op.raw.byteLength);
     t.db.run('INSERT INTO mailbox_ops(seq, op_id, log_id, author, author_ts, uploader, raw, stored_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?)',
-      nextSeq(t), op.opId, op.logId, op.author, op.authorTs, writer.uploader, blob(op.raw), now);
+      nextSeq(t), op.opId, op.logId, op.author, op.authorTs, effectiveUploader, blob(op.raw), now);
     added.push(op.opId);
   }
-  quota.finish();
+  for (const quota of ledgers.values()) quota.finish();
   if (added.length) changed(t, false);
   return { added, known, rejected: refused.length, refused };
 }

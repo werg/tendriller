@@ -88,7 +88,13 @@ const limited = (code: string, message: string, retryAfterSeconds = TRAFFIC_RETR
  * Approximate regional request budgets; no Durable Object storage reads or writes. A control
  * sync (`control`) the page or owner budget refuses may still pass on the control lane.
  */
-export async function admitPageTraffic(env: Pick<Env, 'PAGE_RATE' | 'ACCOUNT_RATE'>, pageId: string, ownerAccount: string | null, control?: ControlClaim): Promise<void> {
+export async function admitPageTraffic(
+  env: Pick<Env, 'PAGE_RATE' | 'ACCOUNT_RATE'>,
+  pageId: string,
+  ownerAccount: string | null,
+  control?: ControlClaim,
+  options?: { readonly chargeAccount?: boolean },
+): Promise<void> {
   const refused = (code: string, message: string) => {
     if (!control) throw limited(code, message);
     const wait = control.lane.take(control.principal, control.now);
@@ -96,6 +102,6 @@ export async function admitPageTraffic(env: Pick<Env, 'PAGE_RATE' | 'ACCOUNT_RAT
   };
   if (!(await env.PAGE_RATE.limit({ key: pageId })).success)
     return refused('page_rate_limited', 'This page is receiving too many requests. Try again shortly.');
-  if (ownerAccount && !(await env.ACCOUNT_RATE.limit({ key: ownerAccount })).success)
+  if (ownerAccount && options?.chargeAccount !== false && !(await env.ACCOUNT_RATE.limit({ key: ownerAccount })).success)
     return refused('account_rate_limited', 'This account is receiving too many page requests. Try again shortly.');
 }
