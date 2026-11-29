@@ -2,7 +2,7 @@ import { isDiscoverySocket, closeDiscoverySocket, openDiscoveryHubStream, closeD
 import { isSetupWatch, notifySetupChanged, openSetupHubStream } from './setup-watch';
 import { applicationPrepared, withAuthorityMutation } from './authority';
 import { accountEmails, attestGrantedAgent, checkInvite, issueAgentAttestation, ownerAdmissionEmail, recordInviteRedemption } from './admissions';
-import { readControlState, takeReplicaBuilds } from './control-replay';
+import { persistControlReplica, readControlState, takeReplicaBuilds } from './control-replay';
 import { isPublicationWatch, notifyPublicationWatchers } from "./publication-watch";
 import { lifetimeChangePending, recoverLifetimeChange } from './lifetime';
 import { isPeerSocket, handlePeerMessage, closePeer, nextPeerDeadline, expirePeers, openRendezvousHubStream, handlePeerHubData, closePeerHubStream, type PeerState } from './peers';
@@ -164,6 +164,11 @@ export class Tendril extends DurableObject<Env> {
     const builds = takeReplicaBuilds(this);
     for (const build of builds) {
       timing.add("control-replica-load", build.loadMs);
+      if (build.restore) {
+        // Opened from the persisted replica state; the open includes folding the ops it did not cover.
+        timing.add("control-replica-restore", build.openMs, `${build.restore.resumed ? "resumed" : "rebuilt"} ${build.restore.replayed}/${build.ops} ops`);
+        continue;
+      }
       timing.add("control-replica-open", build.openMs, "QuickJS kernel instantiate");
       timing.add("control-replica-fold", build.foldMs, `${build.ops} ops`);
     }
@@ -172,7 +177,7 @@ export class Tendril extends DurableObject<Env> {
       console.info(JSON.stringify({
         event: "page_cold_start", freshIsolate: cold.freshIsolate, isolateAgeMs: cold.isolateMs, constructMs: cold.constructMs,
         firstRequestMs: started - cold.constructedAt, handleMs: total, status: res.status,
-        replicaBuilds: builds.map(({ ops, loadMs, openMs, foldMs }) => ({ ops, loadMs, openMs, foldMs })),
+        replicaBuilds: builds.map(({ ops, loadMs, openMs, foldMs, restore }) => ({ ops, loadMs, openMs, foldMs, ...(restore ? { restore } : {}) })),
       }));
     }
     return withServerTiming(res, timing);
@@ -1295,6 +1300,8 @@ export class Tendril extends DurableObject<Env> {
       if (due !== null && due <= this.now() && !lifetimeChangePending(this)) { await this.destroy(); return; }
       expirePeers(this);
       await expireRelays(this);
+      try { await persistControlReplica(this); }
+      catch (error) { console.error('Control replica persistence failed', error); }
       if (this.db.get<number>('next_cleanup', 0) <= this.now()) await this.cleanup();
       const expires = this.expiresAt();
       if (expires !== null && expires <= this.now() && !lifetimeChangePending(this)) await this.destroy();

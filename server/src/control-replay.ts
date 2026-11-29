@@ -10,6 +10,11 @@
  *   dropped from the replica (`dropCasNodes`). A cold isolate, or any change to
  *   the stored inputs this module did not commit, rebuilds it once from the
  *   stored inputs;
+ * - the replica's own state (`BlindHostControl.exportState()`) is persisted
+ *   (`control_replica`) after a rebuild, after every few committed folds and
+ *   after a short idle (or on the page alarm), so a cold isolate restores it and
+ *   folds only the stored ops it does not cover; Chronolog rebuilds from genesis
+ *   when the saved state does not match the stored inputs;
  * - `replayBlindHostControl` / `replayStoredControl` are one-shot replays of
  *   explicit inputs (genesis initialization, notary frontiers, snapshot checks);
  * - `readControlState` / the candidate's `commit()` serve and adopt the current state.
@@ -143,12 +148,18 @@ function mergeEvidence(stored: readonly ScopedEvidence[], added: readonly Scoped
   return [...byScope.values()].sort((a, b) => a.closedThroughMs - b.closedThroughMs || (a.scopeId < b.scopeId ? -1 : a.scopeId > b.scopeId ? 1 : 0));
 }
 
-/** One kept-replica rebuild: stored inputs read, kernel opened (QuickJS instantiated), every op folded. */
+/**
+ * One kept-replica build: stored inputs read, kernel opened (QuickJS instantiated), ops folded.
+ * With `restore`, the replica was opened from the persisted state: `openMs` covers loading it and
+ * folding the `replayed` ops it did not cover (`resumed: false`: it did not match and Chronolog
+ * rebuilt from genesis), and `foldMs` is 0.
+ */
 export interface ReplicaBuild {
   readonly ops: number;
   readonly loadMs: number;
   readonly openMs: number;
   readonly foldMs: number;
+  readonly restore?: { readonly resumed: boolean; readonly replayed: number };
 }
 const replicaBuilds = new WeakMap<Tendril, ReplicaBuild[]>();
 function noteReplicaBuild(t: Tendril, build: ReplicaBuild): void {
@@ -178,24 +189,127 @@ async function currentReplica(t: Tendril, genesisBytes: Uint8Array): Promise<Rep
     const token = {};
     t.db.remember(REPLICA_TOKEN, token, CONTROL_STATE_DEPS);
     const started = Date.now();
+    const genesis = decodeLogGenesis(genesisBytes);
     const cas = listControlCasRows(t), ops = listControlOpRows(t).map(storedKernelOp), evidence = storedEvidence(t);
+    const saved = readReplicaState(t, bytesToHex(genesisLogId(genesisBytes)));
     const loaded = Date.now();
-    const control = await openBlindHostControl({ genesis: decodeLogGenesis(genesisBytes), publicCasNodes: cas, wasmModule: quickJsWasm });
-    const opened = Date.now();
-    try {
-      await withRebuildVmImages(() => control.apply({ publicOps: ops, evidence: evidence.map(item => item.evidence) }));
-    } catch (error) {
-      control.dispose();
-      throw error;
+    let control: BlindHostControl, build: ReplicaBuild;
+    if (saved) {
+      control = await withRebuildVmImages(() => openBlindHostControl({
+        genesis, publicCasNodes: cas, wasmModule: quickJsWasm,
+        restore: { state: saved, publicOps: ops, evidence: evidence.map(item => item.evidence) },
+      }));
+      const restore = control.restored ?? { resumed: false, replayed: ops.length };
+      build = { ops: ops.length, loadMs: loaded - started, openMs: Date.now() - loaded, foldMs: 0, restore };
+    } else {
+      control = await openBlindHostControl({ genesis, publicCasNodes: cas, wasmModule: quickJsWasm });
+      const opened = Date.now();
+      try {
+        await withRebuildVmImages(() => control.apply({ publicOps: ops, evidence: evidence.map(item => item.evidence) }));
+      } catch (error) {
+        control.dispose();
+        throw error;
+      }
+      build = { ops: ops.length, loadMs: loaded - started, openMs: opened - loaded, foldMs: Date.now() - opened };
     }
-    noteReplicaBuild(t, { ops: ops.length, loadMs: loaded - started, openMs: opened - loaded, foldMs: Date.now() - opened });
+    noteReplicaBuild(t, build);
     if (t.db.peek(REPLICA_TOKEN) === token) {
       const replica: Replica = { control, evidence, token };
       replicas.set(t, replica);
+      noteReplicaFolds(t, build.restore ? build.restore.replayed : ops.length);
       return replica;
     }
     control.dispose();
   }
+}
+
+// ---------------------------------------------------------------------------
+// Persisted replica state
+
+/** Metadata key of the persisted replica state (`BlindHostControl.exportState()`). */
+export const REPLICA_STATE_KEY = 'control_replica';
+/** Bump when the persisted envelope below changes. */
+const REPLICA_STATE_FORMAT = 'control-replica/1';
+/** Persist once this many ops were folded since the last save... */
+const PERSIST_AFTER_FOLDS = 32;
+/** ...or once the replica has been idle this long. */
+const PERSIST_IDLE_MS = 2_000;
+
+interface PersistedReplicaState {
+  readonly format: typeof REPLICA_STATE_FORMAT;
+  /** Vendored Chronolog session identity: a kernel upgrade rebuilds rather than trust an older kernel's cache. */
+  readonly kernel: string;
+  readonly logId: string;
+  /** Base64 `exportState()` bytes. */
+  readonly state: string;
+}
+
+/** Ops folded into the kept replica since its state was last persisted, and the pending idle save. */
+const unsavedFolds = new WeakMap<Tendril, { folds: number; lastFoldAt: number; idle: boolean }>();
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(binary);
+}
+function base64ToBytes(text: string): Uint8Array {
+  const binary = atob(text), out = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i);
+  return out;
+}
+
+/** The persisted state bytes for this log and kernel, or null (a stale or unreadable envelope is ignored). */
+function readReplicaState(t: Tendril, logId: string): Uint8Array | null {
+  const saved = t.db.get<PersistedReplicaState | null>(REPLICA_STATE_KEY, null);
+  if (!saved || saved.format !== REPLICA_STATE_FORMAT || saved.kernel !== runtimeRelease.chronologSession || saved.logId !== logId
+    || typeof saved.state !== 'string') return null;
+  try { return base64ToBytes(saved.state); } catch { return null; }
+}
+
+/** `folds` ops were folded into the kept replica: persist its state soon (debounced, after the response). */
+function noteReplicaFolds(t: Tendril, folds: number): void {
+  if (folds <= 0) return;
+  const pending = unsavedFolds.get(t) ?? { folds: 0, lastFoldAt: 0, idle: false };
+  pending.folds += folds;
+  pending.lastFoldAt = Date.now();
+  unsavedFolds.set(t, pending);
+  if (pending.folds >= PERSIST_AFTER_FOLDS) {
+    t.ctx.waitUntil(persistControlReplica(t).catch(error => console.error('Control replica persistence failed', error)));
+    return;
+  }
+  if (pending.idle) return;
+  pending.idle = true;
+  t.ctx.waitUntil((async () => {
+    // One timer per page: a fold while it waits pushes the save back instead of arming another.
+    for (let wait = PERSIST_IDLE_MS; wait > 0; wait = pending.lastFoldAt + PERSIST_IDLE_MS - Date.now()) {
+      await new Promise(resolve => setTimeout(resolve, wait));
+    }
+    pending.idle = false;
+    await persistControlReplica(t);
+  })().catch(error => console.error('Control replica persistence failed', error)));
+}
+
+/**
+ * Persist the kept replica's state if ops were folded since the last save. Only a replica that
+ * holds exactly the stored inputs is saved (never one mid-candidate). The page alarm also calls
+ * this. A state larger than one metadata row is simply not persisted.
+ */
+export function persistControlReplica(t: Tendril): Promise<void> {
+  if (!unsavedFolds.get(t)?.folds) return Promise.resolve();
+  return withReplicaLock(t, async () => {
+    const replica = replicas.get(t), pending = unsavedFolds.get(t);
+    if (!replica || !pending?.folds || t.db.peek(REPLICA_TOKEN) !== replica.token) return;
+    const folds = pending.folds, token = replica.token;
+    const state = await replica.control.exportState();
+    if (replicas.get(t) !== replica || t.db.peek(REPLICA_TOKEN) !== token) return;
+    const saved: PersistedReplicaState = {
+      format: REPLICA_STATE_FORMAT, kernel: runtimeRelease.chronologSession,
+      logId: bytesToHex(genesisLogId(readStoredGenesisBytes(t)!)), state: bytesToBase64(state),
+    };
+    // Too large for one row: skipped, and retried only after further folds rather than on every commit.
+    try { t.db.set(REPLICA_STATE_KEY, saved); } catch {}
+    pending.folds = Math.max(0, pending.folds - folds);
+  });
 }
 
 async function replicaState(replica: Replica, genesisBytes: Uint8Array): Promise<ControlState> {
@@ -273,6 +387,7 @@ export function withControlCandidate<T>(
             replica.evidence = evidence;
             t.db.remember(REPLICA_TOKEN, replica.token = {}, CONTROL_STATE_DEPS);
             adoptControlState(t, state);
+            noteReplicaFolds(t, acceptedOps.length || (evidence !== before ? 1 : 0));
             // Folds queue behind the drop inside the replica, so the next pass sees the stored CAS.
             if (droppedCas.length) void replica.control.dropCasNodes(droppedCas).catch(() => { if (replicas.get(t) === replica) dropReplica(t); });
           });
