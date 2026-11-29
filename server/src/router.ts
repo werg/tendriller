@@ -24,7 +24,7 @@ import { redeemPageCode, redeemPageSession, routeInvite, routePageAuth } from ".
 import { passkeyBroker } from "./passkey-broker";
 import { CORS_HEADERS, errorResponse, json, readJson, toErrorResponse, withCors } from "./http";
 import { escapeHtml, landingPage } from "./inject";
-import { etagMatches } from "./immutable-cache";
+import { etagMatches, immutableObject } from "./immutable-cache";
 import { BROADCAST_ID_RE, TENDRIL_ID_RE } from "./ids";
 import { agentPlatformHtml, agentPlatformIndexHtml, agentPlatformIndexMd, agentPlatformMd } from "./agent-platforms";
 import { internalHeaders, routeAgentApi } from "./agents";
@@ -119,11 +119,48 @@ async function sessionDocument(env: Env, req: Request, page: PageRoute, redeemed
  * IDs are random, so no isolate can have cached their absence before creation.
  */
 const pageIds = new TtlCache<true | null>(60_000, 10_000, 4096);
+/** Short-TTL (5s) cache of unencrypted public-read eligibility so immutable public reads bypass the DO. */
+const publicReadPages = new TtlCache<boolean>(5_000, 5_000, 4096);
 
 async function pageIdExists(env: Env, id: string): Promise<boolean> {
   if (!env.ACCOUNTS) return false;
   return Boolean(await pageIds.get(id, async () =>
     await env.ACCOUNTS.prepare("SELECT 1 FROM tendrils WHERE id = ?").bind(id).first() ? true : null, env.ACCOUNTS).catch(() => null));
+}
+
+async function isPublicReadablePage(env: Env, id: string): Promise<boolean> {
+  if (!env.ACCOUNTS) return false;
+  return Boolean(await publicReadPages.get(id, async () => {
+    const row = await env.ACCOUNTS.prepare(
+      `SELECT 1 AS ok FROM tendrils t LEFT JOIN accounts a ON a.id = t.owner_account
+       WHERE t.id = ? AND t.state = 'active' AND t.open_readers = 1 AND t.private_log = 0
+         AND (t.owner_account IS NULL OR (a.id IS NOT NULL AND a.suspended_at IS NULL AND a.deleting_at IS NULL))`,
+    ).bind(id).first<{ ok: number }>();
+    return Boolean(row?.ok);
+  }, env.ACCOUNTS).catch(() => false));
+}
+
+async function edgeImmutablePublicObject(
+  env: Env,
+  req: Request,
+  r2Key: string,
+  hash: string,
+  context: CacheContext | undefined,
+): Promise<Response | null> {
+  if (!env.FILES) return null;
+  const etag = `"${hash}"`;
+  const headers = new Headers({
+    "Content-Type": "application/octet-stream",
+    "Cache-Control": "public, max-age=31536000, immutable",
+    "ETag": etag,
+    "X-Content-Type-Options": "nosniff",
+  });
+  if (etagMatches(req.headers.get("If-None-Match"), etag)) return new Response(null, { status: 304, headers });
+  const obj = await immutableObject(env, r2Key, { head: req.method === "HEAD", sha256: hash, context });
+  if (!obj) return null;
+  const len = obj.headers.get("Content-Length");
+  if (len) headers.set("Content-Length", len);
+  return new Response(req.method === "HEAD" ? null : obj.body, { status: 200, headers });
 }
 
 /**
@@ -313,6 +350,43 @@ async function routeInner(
     if ((req.method === "GET" || req.method === "HEAD") && req.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
       if (runtime && !runtime[2].split("/").includes("..")) return runtimeAsset(env, req, runtime[1], runtime[2], context);
       if (brand) return asset(env, url, `/${rest}`, undefined, req);
+      // Edge-served immutable public artifacts (zero Durable Object hops for public-read pages).
+      const pubSnap = /^_tendril\/peers\/snapshot\/([0-9a-f]{64})$/.exec(rest);
+      const pubPack = /^_tendril\/public\/pack\/([0-9a-f]{64})$/.exec(rest);
+      if ((pubSnap || pubPack) && await isPublicReadablePage(env, page.id)) {
+        const hash = (pubSnap ?? pubPack)![1]!;
+        const r2Key = pubSnap ? `t/${page.id}/snapshots/${hash}` : `t/${page.id}/public-packs/${hash}`;
+        const hit = await edgeImmutablePublicObject(env, req, r2Key, hash, context);
+        if (hit) return hit;
+      }
+      // Short-TTL edge-cached public feed: coalesces thousands of passive viewers onto 1 DO read / 2s.
+      if (rest === "_tendril/public/feed" && req.method === "GET" && await isPublicReadablePage(env, page.id)) {
+        const defaultCache = (globalThis as { caches?: { default?: Cache } }).caches?.default;
+        if (defaultCache) {
+          const cacheKey = new Request(url.toString(), { method: "GET" });
+          const cached = await defaultCache.match(cacheKey).catch(() => undefined);
+          if (cached) {
+            const cachedEtag = cached.headers.get("ETag");
+            if (cachedEtag && etagMatches(req.headers.get("If-None-Match"), cachedEtag)) {
+              return new Response(null, { status: 304, headers: cached.headers });
+            }
+            return cached;
+          }
+          const fresh = await timing.time("do", () => forward(env, page.id, "page", req, url, {
+            "x-tendril-key": page.key,
+            ...(page.bare ? { "x-tendril-bare": "1" } : {}),
+            "x-tendril-origin": url.origin,
+            "x-tendril-base": page.base,
+            "x-tendril-rest": encodeURIComponent(rest),
+            "x-visitor-ip": req.headers.get("CF-Connecting-IP") ?? "",
+          }));
+          if (fresh.status === 200 && (fresh.headers.get("Cache-Control") ?? "").includes("public")) {
+            const put = defaultCache.put(cacheKey, fresh.clone()).catch(() => undefined);
+            if (context?.waitUntil) context.waitUntil(put); else await put;
+          }
+          return fresh;
+        }
+      }
     }
     const resource = /^_tendril\/assets\/([a-f0-9]{64})\/([A-Za-z0-9_-][A-Za-z0-9_.-]{0,199})$/.exec(rest);
     // Optional resources and the scoped service worker keep their existing
@@ -352,7 +426,7 @@ async function routeInner(
       }
       if (granted?.grant) {
         const resolved = resolvePinnedFile(granted.grant, pinned[2]);
-        if ("file" in resolved) return pinnedAssetResponse(env, req, page.id, version, resolved.file, context);
+        if ("file" in resolved) return pinnedAssetResponse(env, req, page.id, version, resolved.file, context, { isPublic: await isPublicReadablePage(env, page.id) });
         if ("missing" in resolved) return errorResponse(404, "publication_not_found", "The publication is no longer retained", undefined, { "Cache-Control": "no-store" });
         if ("restricted" in resolved) return errorResponse(403, "publication_restricted", "This publication requires owner review", undefined, { "Cache-Control": "no-store" });
       }
@@ -363,7 +437,7 @@ async function routeInner(
         if (!check.ok && ![401, 403, 404].includes(check.status)) return check;
         if (!check.ok) { await check.body?.cancel(); return pageAdmissionFailure(req, env, page, check.status === 403, customHost); }
         const resolved = await check.json<{ file?: { path: string; hash: string; type: string; size: number }; missing?: true; restricted?: true }>();
-        if (resolved.file) return pinnedAssetResponse(env, req, page.id, version, resolved.file, context);
+        if (resolved.file) return pinnedAssetResponse(env, req, page.id, version, resolved.file, context, { isPublic: await isPublicReadablePage(env, page.id) });
         if (resolved.missing) return errorResponse(404, "publication_not_found", "The publication is no longer retained", undefined, { "Cache-Control": "no-store" });
         if (resolved.restricted) return errorResponse(403, "publication_restricted", "This publication requires owner review", undefined, { "Cache-Control": "no-store" });
       }

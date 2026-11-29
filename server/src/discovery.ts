@@ -152,14 +152,38 @@ function notify(t: Tendril, scope: HostScope, except?: string) {
     const repeated = state.lastSent === sentKey;
     state.lastSent = sentKey;
     const frame = JSON.stringify({ type: 'changed', rev });
-    for (const listener of listeners(t)) {
+    const currentListeners = listeners(t);
+    if (!currentListeners.length) return;
+    // Check page-level access ONCE per broadcast instead of once per listener (prevents O(N) D1 read storms).
+    let pageOk = true;
+    try { pageOk = await pageAccessAllowed(t); } catch { return; }
+    if (!pageOk) {
+      for (const listener of currentListeners) {
+        retireListener(t, listener, 4003, 'Peer discovery access unavailable');
+        if (listener.kind === 'hub') removeDiscoveryConnection(t, listener.value.connection);
+      }
+      return;
+    }
+    const ownerAccount = t.db.get<string | null>('owner_account', null);
+    const accountChecks = new Map<string, Promise<boolean>>();
+    const checkListenerFresh = async (principal: Principal): Promise<void> => {
+      identity(t, principal);
+      if (principal.kind === 'page' && principal.accountId && principal.accountId !== ownerAccount) {
+        let check = accountChecks.get(principal.accountId);
+        if (!check) { check = accountActive(t, principal.accountId); accountChecks.set(principal.accountId, check); }
+        if (!await check) throw new HttpError(403, 'forbidden', 'Peer discovery access is no longer active');
+      }
+      if (!await freshPrincipal(t, principal)) throw new HttpError(403, 'forbidden', 'Peer discovery access is no longer active');
+      identity(t, principal);
+    };
+    for (const listener of currentListeners) {
       if (listener.value.connection === except) continue;
       if (listener.kind === 'ws') {
         // A device this commit admitted gets the commit's control facts with the vector.
         const push = pushes?.get(listener.value.peerId);
         const pushed = push && principalKeys(t, listener.value.principal).includes(listener.value.peerId) ? admittedFrame(rev, push) : null;
         if (repeated && !pushed) continue;
-        try { await fresh(t, listener.value.principal); if (listener.ws.readyState === WebSocket.READY_STATE_OPEN) listener.ws.send(pushed ?? frame); }
+        try { await checkListenerFresh(listener.value.principal); if (listener.ws.readyState === WebSocket.READY_STATE_OPEN) listener.ws.send(pushed ?? frame); }
         catch (err) {
           const revoked = err instanceof HttpError && err.status === 403;
           try { listener.ws.close(revoked ? 4003 : 1013, revoked ? 'Peer discovery access unavailable' : 'Transient discovery error; reconnect'); } catch {}
@@ -167,7 +191,7 @@ function notify(t: Tendril, scope: HostScope, except?: string) {
       } else {
         if (repeated) continue;
         try {
-          await fresh(t, listener.value.principal);
+          await checkListenerFresh(listener.value.principal);
           const delivery = await deliverHubData(t, listener.sub, frame);
           if (delivery === 'gone') {
             closeHubSubscriber(t, listener.sub, 1001, 'Hub stream unavailable', { notify: false });
@@ -282,7 +306,23 @@ export async function exchangeDiscovery(t: Tendril, principal: Principal, action
       } catch { return [owner, false] as const; }
     })));
     identity(t, principal);
-    return { applicationId: selectedApplication(t).id, peers: active(t).filter(row => permitted.get(row.owner)).map(presence), revision };
+    const allPeers = active(t).filter(row => permitted.get(row.owner)).map(presence);
+    const rawSample = input && typeof input === 'object' ? (input as { sample?: unknown }).sample : undefined;
+    const sampleSize = typeof rawSample === 'number' && Number.isSafeInteger(rawSample) && rawSample >= 1
+      ? Math.min(rawSample, LIMITS.peers)
+      : null;
+    let selected = allPeers;
+    if (sampleSize !== null && allPeers.length > sampleSize) {
+      // Bounded Fisher-Yates sample so large groups spread connections across the directory
+      // rather than piling onto the oldest 16 entries.
+      const copy = allPeers.slice();
+      for (let i = copy.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [copy[i], copy[j]] = [copy[j]!, copy[i]!];
+      }
+      selected = copy.slice(0, sampleSize);
+    }
+    return { applicationId: selectedApplication(t).id, peers: selected, revision };
   }
   let advertisement: PeerAdvertisement | undefined, peerId: string;
   try {

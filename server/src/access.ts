@@ -152,12 +152,13 @@ export async function freshPrincipal(t: Tendril, principal: Principal, pageKey?:
 /** Route ownership retains the agent identity for narrow revocation. Capacity
  * belongs to the human account (or, before claim, the creating agent), so adding
  * agents never multiplies an account's budget. */
-export function participantIdentity(t: Tendril, principal: Principal): { route: string; budget: string } {
+export function participantIdentity(t: Tendril, principal: Principal): { route: string; budget: string; openPublic?: boolean } {
   const current = currentPrincipal(t, principal);
   if (!current) throw new HttpError(403, 'forbidden', 'Peer participation requires an authenticated participant');
   if (current.kind === 'page' && current.openPublic === true && t.db.get<boolean>('open_readers', false)) {
-    const owner = t.db.get<string | null>('owner_account', null);
-    return { route: `public:${current.linkId}`, budget: owner ? `account:${owner}` : `public:${t.tid}` };
+    // Isolate anonymous open-public traffic from the page owner's account budget so a busy
+    // public page can never starve the owner's connections or private pages.
+    return { route: `public:${current.linkId}`, budget: `public:${current.linkId}`, openPublic: true };
   }
   if (current.kind === 'page' && (current.role === 'display' || !current.accountId))
     throw new HttpError(403, 'forbidden', 'Peer participation requires an authenticated participant');

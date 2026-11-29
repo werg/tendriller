@@ -41,6 +41,10 @@ export const APP_SNAPSHOT_MIN_INTERVAL_MS = 300_000;
 export const APP_SNAPSHOT_BACKSTOP_OPS = 2000;
 const MAX_SNAPSHOT_BYTES = 16 * 1024 * 1024;
 const META_KEY = 'latest_snapshot';
+const COV_OPS_PREFIX = 'latest_snapshot_ops:';
+const COV_ENVS_PREFIX = 'latest_snapshot_envs:';
+/** Entries per chunked coverage meta row (~150 KiB each, well below DO SQLite's 2 MiB row limit). */
+const COV_CHUNK_SIZE = 2048;
 const COLD_KEY = 'cold_visits';
 const HOUR_MS = 3_600_000;
 /** An hour's count stops being written above this (the top bucket is already reached). */
@@ -57,13 +61,47 @@ interface StoredSnapshotMeta {
   uploadedAt: number;
   /** The sealer was an administrator when the host stored it. */
   admin: boolean;
-  /** Exact facts this host checked before storing the bundle, including envelope associations. */
-  coverage: SnapshotFactCoverage;
+  /** Chunk counts for `latest_snapshot_ops:*` / `latest_snapshot_envs:*` (replaces inline `coverage` for large pages). */
+  opChunks?: number;
+  envChunks?: number;
+  /** Legacy inline coverage (read if present on older snapshots; new snapshots write chunked rows). */
+  coverage?: SnapshotFactCoverage;
 }
 
 interface SnapshotFactCoverage {
   readonly ops: readonly string[];
   readonly envelopes: Readonly<Record<string, string>>;
+}
+
+function readStoredCoverage(t: Tendril, meta: StoredSnapshotMeta | null): SnapshotFactCoverage {
+  if (!meta) return { ops: [], envelopes: {} };
+  if (meta.coverage && meta.opChunks === undefined && meta.envChunks === undefined) return meta.coverage;
+  const ops: string[] = [];
+  for (let i = 0; i < (meta.opChunks ?? 0); i++) {
+    const chunk = t.db.get<string[] | null>(`${COV_OPS_PREFIX}${i}`, null);
+    if (Array.isArray(chunk)) ops.push(...chunk);
+  }
+  const envelopes: Record<string, string> = {};
+  for (let i = 0; i < (meta.envChunks ?? 0); i++) {
+    const chunk = t.db.get<[string, string][] | null>(`${COV_ENVS_PREFIX}${i}`, null);
+    if (Array.isArray(chunk)) for (const [digest, opId] of chunk) envelopes[digest] = opId;
+  }
+  return { ops, envelopes };
+}
+
+function writeStoredCoverage(t: Tendril, prev: StoredSnapshotMeta | null, coverage: SnapshotFactCoverage): { opChunks: number; envChunks: number } {
+  const opChunks = Math.ceil(coverage.ops.length / COV_CHUNK_SIZE);
+  for (let i = 0; i < opChunks; i++) {
+    t.db.set(`${COV_OPS_PREFIX}${i}`, coverage.ops.slice(i * COV_CHUNK_SIZE, (i + 1) * COV_CHUNK_SIZE));
+  }
+  for (let i = opChunks; i < (prev?.opChunks ?? 0); i++) t.db.del(`${COV_OPS_PREFIX}${i}`);
+  const envEntries = Object.entries(coverage.envelopes);
+  const envChunks = Math.ceil(envEntries.length / COV_CHUNK_SIZE);
+  for (let i = 0; i < envChunks; i++) {
+    t.db.set(`${COV_ENVS_PREFIX}${i}`, envEntries.slice(i * COV_CHUNK_SIZE, (i + 1) * COV_CHUNK_SIZE));
+  }
+  for (let i = envChunks; i < (prev?.envChunks ?? 0); i++) t.db.del(`${COV_ENVS_PREFIX}${i}`);
+  return { opChunks, envChunks };
 }
 
 /** The stored bundle the host serves now, or null (none, trust `none`, or its sealer lost the right). */
@@ -102,9 +140,15 @@ export function coldVisitBucket(t: Tendril): 0 | 1 | 2 | 3 {
 }
 
 /** The checkpoint frontier and cold-visit bucket every sync-v3 reply carries (flat CBOR fields). */
-export function snapshotSyncMeta(t: Tendril, state: ControlState): Record<string, number> {
+export function snapshotSyncMeta(t: Tendril, state: ControlState): Record<string, number | string> {
   const meta = servedSnapshotMeta(t, state);
-  return { snapshotOps: meta?.opCount ?? -1, snapshotEpoch: meta?.epoch ?? -1, snapshotAt: meta?.uploadedAt ?? 0, coldVisits: coldVisitBucket(t) };
+  return {
+    snapshotOps: meta?.opCount ?? -1,
+    snapshotEpoch: meta?.epoch ?? -1,
+    snapshotAt: meta?.uploadedAt ?? 0,
+    ...(meta?.hash ? { snapshotHash: meta.hash } : {}),
+    coldVisits: coldVisitBucket(t),
+  };
 }
 
 /**
@@ -139,8 +183,8 @@ async function compactableEnvelopes(t: Tendril, state: ControlState, header: Sna
  * are replaced with this bundle's checked coverage, so their size is bounded by the bundle.
  */
 function checkedCoverage(t: Tendril, state: ControlState, header: SnapshotBundleHeader): SnapshotFactCoverage | null {
-  const previous = t.db.get<StoredSnapshotMeta | null>(META_KEY, null)?.coverage;
-  const envelopes = new Map<string, string>(Object.entries(previous?.envelopes ?? {}));
+  const previous = readStoredCoverage(t, t.db.get<StoredSnapshotMeta | null>(META_KEY, null));
+  const envelopes = new Map<string, string>(Object.entries(previous.envelopes));
   if (state.genesis.privateLog) {
     for (const row of t.db.all<{ digest: string; op_id: string }>('SELECT digest, op_id FROM mailbox_envelopes')) {
       envelopes.set(row.digest, row.op_id);
@@ -164,9 +208,10 @@ function checkedCoverage(t: Tendril, state: ControlState, header: SnapshotBundle
 
 const NO_SNAPSHOT = () => new Response(null, { status: 204, headers: { 'Cache-Control': 'private, no-cache' } });
 
-export async function handleSnapshot(t: Tendril, req: Request, principal: Principal): Promise<Response> {
+export async function handleSnapshot(t: Tendril, req: Request, principal: Principal, requestedHash?: string): Promise<Response> {
   if (!t.env.FILES) throw new HttpError(503, 'storage_unavailable', 'Snapshot storage is unavailable');
   if (req.method === 'POST') {
+    if (requestedHash !== undefined) throw new HttpError(405, 'method_not_allowed');
     const rawBuf = await readBody(req, MAX_SNAPSHOT_BYTES);
     return withAuthorityMutation(t, () => storeSnapshot(t, rawBuf, principal));
   }
@@ -177,11 +222,19 @@ export async function handleSnapshot(t: Tendril, req: Request, principal: Princi
   if (req.method === 'GET' || req.method === 'HEAD') {
     const meta = servedSnapshotMeta(t, state);
     if (!meta) return NO_SNAPSHOT();
+    if (requestedHash !== undefined && meta.hash !== requestedHash) {
+      return new Response(null, { status: 404, headers: { 'Cache-Control': 'no-store' } });
+    }
+    const isPublicRead = !state.genesis.privateLog && state.control.roster.openRead;
+    const cacheControl = requestedHash !== undefined
+      ? (isPublicRead ? 'public, max-age=31536000, immutable' : 'private, max-age=31536000, immutable')
+      : (isPublicRead ? 'public, max-age=5, stale-while-revalidate=30' : 'private, no-cache');
     const etag = `"${meta.hash}"`;
     const headers = new Headers({
       'Content-Type': 'application/octet-stream',
-      'Cache-Control': 'private, no-cache',
+      'Cache-Control': cacheControl,
       'ETag': etag,
+      'X-Tendril-Snapshot-Hash': meta.hash,
       'X-Tendril-Snapshot-Epoch': String(meta.epoch),
       'X-Tendril-Snapshot-Root': meta.stateRoot,
       'X-Tendril-Snapshot-Digest': meta.historyDigest,
@@ -255,11 +308,13 @@ async function storeSnapshot(t: Tendril, rawBuf: ArrayBuffer, principal: Princip
   await t.env.FILES.put(`t/${t.tid}/snapshots/${hash}`, rawBuf, { httpMetadata: { contentType: 'application/octet-stream' } });
   await freshAuthorityAccess(t, principal);
   const stored = t.db.get<StoredSnapshotMeta | null>(META_KEY, null);
-  const nextMeta: StoredSnapshotMeta = {
-    hash, sealer: header.sealer, epoch, stateRoot: header.stateRoot, historyDigest: header.historyDigest,
-    opCount, size: raw.byteLength, uploadedAt: t.now(), admin: isAdministrator(state, header.sealer), coverage,
-  };
   t.transaction(() => {
+    const { opChunks, envChunks } = writeStoredCoverage(t, stored, coverage);
+    const nextMeta: StoredSnapshotMeta = {
+      hash, sealer: header.sealer, epoch, stateRoot: header.stateRoot, historyDigest: header.historyDigest,
+      opCount, size: raw.byteLength, uploadedAt: t.now(), admin: isAdministrator(state, header.sealer),
+      opChunks, envChunks,
+    };
     t.db.set(META_KEY, nextMeta);
     // Keep verified identities as tombstones so a full replica never reoffers discarded bytes.
     for (const digest of compact) t.db.run("UPDATE mailbox_envelopes SET raw = X'' WHERE digest = ?", digest);
@@ -267,5 +322,5 @@ async function storeSnapshot(t: Tendril, rawBuf: ArrayBuffer, principal: Princip
     // Writers observe this frontier in their next ordinary round; storing a bundle starts none.
   });
   if (stored && stored.hash !== hash) t.ctx.waitUntil(t.env.FILES.delete(`t/${t.tid}/snapshots/${stored.hash}`).catch(() => {}));
-  return json({ stored: true, hash, opCount: nextMeta.opCount, size: nextMeta.size, compacted: compact.length }, 201);
+  return json({ stored: true, hash, opCount, size: raw.byteLength, compacted: compact.length }, 201);
 }

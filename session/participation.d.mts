@@ -14,6 +14,26 @@ export interface ApplicationLinkDiagnostics {
   readonly receivedLiveBytes?: number;
   readonly signalRejections?: Readonly<Record<'total' | 'clockSkew' | 'expired' | 'unauthorized' | 'duplicate' | 'capacity', number>>;
 }
+export declare const MESH_LIMITS: Readonly<{
+  fullMeshThreshold: number;
+  maxOutbound: number;
+  maxTotal: number;
+  anchorCount: number;
+  directorySample: number;
+}>;
+/** Select a bounded HyParView-lite peer subset when active peer count exceeds `fullMeshThreshold`. */
+export declare function selectMeshPeers<T extends { readonly identity: string }>(
+  peers: readonly T[],
+  options?: {
+    readonly selfId?: string;
+    readonly connected?: ReadonlySet<string>;
+    readonly isAnchor?: (identity: string) => boolean;
+    readonly fullMeshThreshold?: number;
+    readonly maxOutbound?: number;
+    readonly anchorCount?: number;
+    readonly random?: () => number;
+  },
+): T[];
 export interface ApplicationParticipation {
   readonly status: ApplicationParticipationStatus;
   readonly signal: AbortSignal;
@@ -22,6 +42,8 @@ export interface ApplicationParticipation {
   /** The session's per-link diagnostics, annotated with the route this controller selected.
    * While the controller runs, the owned session's own `diagnostics()` returns the same rows. */
   diagnostics(): Promise<readonly ApplicationLinkDiagnostics[]>;
+  /** Peer identities currently observed in the discovery directory or connected over P2P. */
+  onlinePeers(): readonly string[];
   reconsiderConnections(): Promise<void>;
   /** Owner extensions: `delivery.pending` and `{ topic: 'delivery', state: { pending } }` pushes. */
   readonly extensions: { call(name: string, args?: unknown[]): Promise<unknown>; subscribe(listener: (message: unknown) => void): () => void };
@@ -44,5 +66,7 @@ export interface ApplicationTransportOptions {
   readonly onTransport?: (event: Readonly<{ peerId: string; kind: 'direct' | 'relay'; reason?: 'direct_failed' | 'direct_timeout' }>) => void;
   /** A snapshot fetch (`peers.fetchSnapshot()`) a cold boot started beside its genesis bootstrap; used instead of fetching again. */
   readonly snapshotPrefetch?: Promise<{ readonly bytes: Uint8Array } | null> | null;
+  /** When true (default), read-only visitors on unencrypted public logs skip discovery/WebRTC mesh and pull public feeds/packs. */
+  readonly passiveViewer?: boolean;
 }
 export declare function participateApplication(session: ApplicationSession, options: ApplicationTransportOptions): ApplicationParticipation;

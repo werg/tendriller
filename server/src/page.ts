@@ -15,6 +15,7 @@ import { isAdministrator, principalKeys } from "./control-state";
 import { readControlState } from "./control-replay";
 import { handleManagement } from "./management";
 import { handlePageBranches } from './page-branches';
+import { handlePublicFeed, handlePublicPack } from './public-packs';
 import { currentIconRaster, iconRasterResponse, iconRasterTag, remoteIconSize, storeIconRaster } from "./icon-raster";
 import { buildManifestIcons, resolvedSvgResponse } from "./page-icon";
 import { addActivity } from "./activity";
@@ -117,9 +118,15 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
   // generic budget refuses may still pass on the page's control lane (strict per principal),
   // so admission and removal are never starved by other traffic on a busy page.
   const controlSync = rest === "_tendril/sync/control" && req.method === "POST";
-  await admitPageTraffic(t.env, t.tid, t.db.get<string | null>("owner_account", null), controlSync
-    ? { lane: controlLaneOf(t), principal: principal.accountId ? `account:${principal.accountId}` : `link:${principal.linkId}` }
-    : undefined);
+  await admitPageTraffic(
+    t.env,
+    t.tid,
+    t.db.get<string | null>("owner_account", null),
+    controlSync
+      ? { lane: controlLaneOf(t), principal: principal.accountId ? `account:${principal.accountId}` : `link:${principal.linkId}` }
+      : undefined,
+    { chargeAccount: !principal.openPublic },
+  );
   const signOut = rest === "_tendril/auth/logout" && req.method === "POST";
   if (writes && !signOut && !(upgrade && rest === "_tendril/publication-ready")) await requireWritesOpen(t.env);
   // Guest suspension does not necessarily invalidate this object's SQL.
@@ -150,6 +157,8 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
   }
   if (PEER_ROUTE.test(sub)) return handlePeers(t, req, url, sub, principal);
   if (CAS_MIRROR_ROUTE.test(sub)) return handleCasMirror(t, req, sub, principal);
+  if (sub === 'public/feed') return handlePublicFeed(t, req, url, principal);
+  if (/^public\/pack\/[0-9a-f]{64}$/.test(sub)) return handlePublicPack(t, req, principal, sub.slice('public/pack/'.length));
   if (sub === "application") return handleApplication(t, req, principal);
   if (sub === 'branches') return handlePageBranches(t, req, principal);
   if (sub === 'manage') {

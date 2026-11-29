@@ -10,13 +10,13 @@ import type { Tendril } from './tendril';
 import { handleDiscoveryWatch, exchangeDiscovery } from './discovery';
 import { handleInvitations, sendPeerInvitation } from './peer-invitations';
 import { handleRelay } from './peer-relay';
-import { handleEnrollment } from './authority';
+import { handleCapabilityAttestation, handleEnrollment } from './authority';
 import { handleSnapshot } from './app-snapshot';
 import { handleControlSnapshot } from './control-snapshot';
 import { exchangePeerPublication } from './peer-publications';
 import { handleRealtimeIce, handleRealtimeSfu } from './realtime';
 
-export const PEER_ROUTE = /^peers\/(?:bootstrap|rendezvous|invitations|relay|enrollment|publication|snapshot|control-snapshot|invite|discovery|discovery\/watch|ice|sfu\/(?:sessions|tracks|renegotiate|close|usage|room))$/;
+export const PEER_ROUTE = /^peers\/(?:bootstrap|rendezvous|invitations|relay|enrollment|capability|publication|snapshot(?:\/[0-9a-f]{64})?|control-snapshot|invite|discovery|discovery\/watch|ice|sfu\/(?:sessions|tracks|renegotiate|close|usage|room))$/;
 /** Public connection configuration is read while serving the page, without a second discovery request. */
 export function peerBootstrap(t: Tendril) {
   return validatePeerBootstrap(t.db.get('peer_bootstrap', { version: 2, endpoints: [] }));
@@ -114,7 +114,9 @@ export async function handlePeers(t: Tendril, req: Request, url: URL, path: stri
   if (!authorized(t, principal) || !await freshPrincipal(t, principal)) throw new HttpError(403, 'forbidden', 'Rendezvous requires an authorized page or agent identity');
   if (path === 'peers/discovery/watch') return handleDiscoveryWatch(t, req, url, principal);
   if (path === 'peers/enrollment') return handleEnrollment(t, req, principal);
+  if (path === 'peers/capability') return handleCapabilityAttestation(t, req, principal);
   if (path === 'peers/snapshot') return handleSnapshot(t, req, principal);
+  if (path.startsWith('peers/snapshot/')) return handleSnapshot(t, req, principal, path.slice('peers/snapshot/'.length));
   if (path === 'peers/control-snapshot') return handleControlSnapshot(t, req, principal);
   if (path === 'peers/publication') {
     if (req.method !== 'POST') throw new HttpError(405, 'method_not_allowed');

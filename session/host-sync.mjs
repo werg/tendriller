@@ -246,8 +246,8 @@ function createEntry(session, endpoint) {
     refs: 0, holdMailbox: null, link: null, running: null, next: null, refusedCas: new Map(), session, mailboxHeld: false, refusal: null,
     // Per round: the request index of each scope's last request (`hostRequestsSent`).
     requests: { control: null, mailbox: null },
-    // Snapshot coverage (`coverMailbox`, `createCoverage`).
-    coverage: null, stopStatus: null,
+    // Snapshot coverage (`coverMailbox`, `coverControl`, `createCoverage`).
+    coverage: null, controlCovered: null, stopStatus: null,
   };
   const counter = roundsOf(session);
   const sent = scope => { counter.requests++; if (scope) entry.requests[scope] = counter.requests; };
@@ -285,9 +285,10 @@ function createEntry(session, endpoint) {
   async function fetchWithCas(url, init = {}, inRound = true) {
     const scope = /\/sync\/(control|mailbox)$/u.exec(String(url))?.[1];
     if (scope === 'mailbox' && entry.holdMailbox?.()) { entry.mailboxHeld = true; return emptyReply(); }
-    // A snapshot covers envelopes this session does not hold yet: the round reconciles the
-    // mailbox with that coverage instead (`createCoverage`).
+    // A snapshot covers envelopes (private) or public ops (public) this session does not hold yet:
+    // the round reconciles that scope with coverage instead of re-downloading covered history.
     if (scope === 'mailbox' && entry.coverage.covers()) return emptyReply();
+    if (scope === 'control' && inRound && entry.controlCovered?.size) return emptyReply();
     sent(inRound ? scope : null);
     const refusal = response => inRound ? noteRefusal(scope, response) : response;
     if (scope !== 'control' || !(init.body instanceof Uint8Array)) return refusal(await transport(url, init));
@@ -344,7 +345,13 @@ function createEntry(session, endpoint) {
       if (item?.scope === 'control' || rejected.has(key)) continue;
       rejected.add(key); fresh = true;
     }
-    if (fresh) entry.coverage.rejected();
+    if (fresh) {
+      entry.coverage.rejected();
+      if (entry.controlCovered?.size) {
+        entry.controlCovered = null;
+        void synchronize(entry, { critical: true }).catch(() => {});
+      }
+    }
   }) ?? null;
   // Local facts authored so far (a control pass started since the last one is joined).
   entry.localFacts = 0;
@@ -415,17 +422,19 @@ async function settleRefusedMailbox(entry, mailbox) {
   };
 }
 
-/** The public control scope reconciled outside the link (`controlPass`): signed ops and admission evidence. */
-async function reconcileControl(entry, casWant) {
+/** The public control scope reconciled outside the link (`controlPass` or covered public snapshot round). */
+async function reconcileControl(entry, casWant, coveredIds = null) {
   const { session } = entry;
   const ids = new FactIdSet();
   for (const id of session.factIds('public').ids('')) ids.add(id);
+  if (coveredIds) for (const id of coveredIds) ids.add(id);
   return entry.controlClient.reconcile('control', {
     ids,
     signal: entry.link.signal,
     getFacts: async wanted => {
-      const out = [];
+      const held = session.factIds('public'), out = [];
       for (const id of wanted) {
+        if (!held.has(id)) continue;
         const facts = await session.exportFactsById('public', [id]);
         if (facts.publicOps[0] !== undefined) out.push({ id, bytes: facts.publicOps[0] });
         else if (facts.evidence?.[0] !== undefined) out.push({ id, bytes: encodeRecord(facts.evidence[0]) });
@@ -495,6 +504,19 @@ function startRound(entry) {
   entry.coverage.startRound();
   const round = (async () => {
     let result = await entry.link.synchronize();
+    if (entry.controlCovered?.size) {
+      const control = await reconcileControl(entry, undefined, entry.controlCovered);
+      result = { ...result, control };
+      // If the snapshot is provisional (verify mode), backfill covered public ops in the background
+      // after serving the delta so background settlement can verify them; trusted snapshots stay covered.
+      if (entry.session.snapshotProvisional === true && !entry.controlBackfilling) {
+        entry.controlBackfilling = true;
+        const covered = entry.controlCovered;
+        void reconcileControl(entry, undefined, null).then(() => {
+          if (entry.controlCovered === covered) entry.controlCovered = null;
+        }, () => {}).finally(() => { entry.controlBackfilling = false; });
+      }
+    }
     for (let i = 0; i < 3 && entry.pendingCas() && !entry.link.signal.aborted; i++) result = await entry.link.synchronize();
     const mailbox = await entry.coverage.roundResult();
     if (mailbox) { entry.mailboxHeld = false; result = { ...result, mailbox }; }
@@ -570,6 +592,16 @@ export function acquireHostSync(session, peers, { holdMailbox } = {}) {
       const cover = new Set();
       for (const id of ids) if (typeof id === 'string' && !held.has(id)) cover.add(id);
       current.coverage.cover(cover);
+    },
+    /**
+     * Public op IDs an adopted public-log snapshot covers (its header's `ops.ids`). Rounds fetch
+     * only public ops newer than the snapshot instead of re-downloading covered history.
+     */
+    coverControl(ids) {
+      const held = current.session.factIds('public');
+      const cover = new Set();
+      for (const id of ids) if (typeof id === 'string' && !held.has(id)) cover.add(id);
+      current.controlCovered = cover.size ? cover : null;
     },
     /** The coverage state (`none`, `covered`, `backfilling`, `held`); diagnostics and tests. */
     get coverage() { return current.coverage.state.phase; },

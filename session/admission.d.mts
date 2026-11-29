@@ -232,7 +232,18 @@ export declare function createAdmission(session: ApplicationSession, options: {
   readonly initialControlRevision?: string | null;
   /** `enrollEarly(...)`'s promise: the first pass uses its attestation when it verifies against genesis. */
   readonly enrollment?: Promise<EarlyEnrollment | null> | null;
+  /** Optional callback returning online peer public keys for deterministic admission leader jitter. */
+  readonly onlinePeers?: (() => readonly string[]) | null;
+  readonly leaderStepMs?: number;
+  readonly leaderMaxDelayMs?: number;
 }): PageAdmission;
+/** Deterministic leader delay (ms) to prevent concurrent online admins from duplicating admission ops. */
+export declare function admissionLeaderDelayMs(
+  targetPublicKey: string,
+  selfPublicKey: string,
+  onlineCandidates?: readonly string[],
+  options?: { readonly stepMs?: number; readonly maxDelayMs?: number },
+): number;
 export interface EarlyEnrollment { readonly attestation: AuthorityRecord }
 /** Whether this device store never opened the page (no initialized genesis cached for `applicationId`). */
 export declare function isFirstVisit(options: { readonly store?: BytesStore; readonly applicationId: string }): Promise<boolean>;
