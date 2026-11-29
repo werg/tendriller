@@ -9,33 +9,20 @@ import { measure } from './cloudflare.mjs';
 import { startBrowser } from './browser.mjs';
 import { nativeReady, quietBoundary } from './warmup.mjs';
 
-export const NATIVE_BOOTSTRAP_SCOPES = Object.freeze(['native-only-without-mcp-adapter', 'native-with-mcp-adapter']);
+export const NATIVE_BOOTSTRAP_SCOPES = Object.freeze(['native-only']);
 export function nativeCoverage(state, message) {
   if (message?.idleSoakCoverage !== 1 || !NATIVE_BOOTSTRAP_SCOPES.includes(message.bootstrapScope)) return false;
   state.coverage.bootstrapScope = message.bootstrapScope;
-  state.coverage.eventsForwarding = message.bootstrapScope === 'native-with-mcp-adapter' && message.eventsForwarding === true;
   state.coverage.wakeups ||= message.wakeups === true;
   state.coverage.modelTurns ||= message.modelTurns === true;
   return true;
 }
 
-/** Status is observation, never a reason to terminate the independently owned app. */
-export function nativeAssistantStatus(state, message, now = Date.now()) {
-  if (message?.idleSoakAssistantStatus !== 1 || typeof message.online !== 'boolean' || typeof message.eventsForwarding !== 'boolean' || typeof message.eventsForwardingBlocked !== 'boolean') return false;
-  if (state.coverage.mcpOnline === message.online && state.coverage.eventsForwarding === message.eventsForwarding && state.coverage.eventsForwardingBlocked === message.eventsForwardingBlocked) return false;
-  state.coverage.mcpOnline = message.online;
-  state.coverage.eventsForwardingBlocked = message.eventsForwardingBlocked;
-  state.coverage.mcpStatusAt = now;
-  state.coverage.eventsForwarding = message.eventsForwarding;
-  record(state, { source: 'native', kind: 'assistant-status', online: message.online, eventsForwarding: message.eventsForwarding, eventsForwardingBlocked: message.eventsForwardingBlocked }, now);
-  return true;
-}
 export function nativeStopped(state, message, now = Date.now()) {
-  if (message?.idleSoakStopped !== 1 || ['ownerClosed', 'observersSettled', 'assistantSettled', 'processDisposal'].some(key => message[key] !== true)) return false;
-  state.events.push({ kind: 'native-owned-shutdown', at: now, ownerClosed: true, observersSettled: true, assistantSettled: true, processDisposal: true });
+  if (message?.idleSoakStopped !== 1 || ['ownerClosed', 'observersSettled', 'processDisposal'].some(key => message[key] !== true)) return false;
+  state.events.push({ kind: 'native-owned-shutdown', at: now, ownerClosed: true, observersSettled: true, processDisposal: true });
   return true;
 }
-export const nativeAssistantBusy = state => state?.coverage.bootstrapScope === 'native-with-mcp-adapter' && (state.coverage.mcpOnline !== true || state.coverage.eventsForwarding && state.coverage.eventsForwardingBlocked !== false);
 
 export const waitUntil = (deadline, signal) => new Promise((resolve, reject) => {
   const done = () => { clearTimeout(timer); signal?.removeEventListener('abort', abort); resolve(); };
@@ -71,7 +58,7 @@ export async function run(configPath, directory) {
   const stop = () => requestStop(s, abort, persist); process.once('SIGTERM', stop); process.once('SIGINT', stop);
   const persist = () => { save(checkpoint, s); save(resolve(directory, 'report.json'), report(s)); };
   const pending = { browser: 0, native: 0 };
-  const boundary = quietBoundary({ signal: abort.signal, busy: () => pending.browser + pending.native > 0 || nativeAssistantBusy(s) });
+  const boundary = quietBoundary({ signal: abort.signal, busy: () => pending.browser + pending.native > 0 });
   const emit = event => {
     if (event?.kind === 'activity' && ['browser', 'native'].includes(event.source) && Number.isSafeInteger(event.pending) && event.pending >= 0) {
       pending[event.source] = event.pending; boundary.activity(); return;
@@ -104,7 +91,6 @@ export async function run(configPath, directory) {
     native.on('message', message => {
       if (message?.idleSoak === 1) emit(message);
       if (message?.idleSoakActivity === 1) emit({ ...message, kind: 'activity' });
-      if (nativeAssistantStatus(s, message)) { boundary.activity(); persist(); }
       if (nativeCoverage(s, message)) { boundary.activity(); persist(); }
       if (nativeStopped(s, message)) persist();
     });
