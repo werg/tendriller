@@ -8,9 +8,16 @@
 //
 // Storms are avoided without any coordination message: a writer whose rule fires waits a random
 // delay that scales with the number of online administrators (the agent waits least, a phone
-// most), and any sync reply meanwhile showing a newer host checkpoint (`snapshotOps`, pushed to
-// every watcher when the host stores one) cancels the write. The host arbitrates the rest
-// (strictly newer, at most one per 5 min); a refusal moves this writer's mark and is never retried.
+// most), and any sync reply meanwhile showing a newer host checkpoint (`snapshotOps` in the
+// reply meta of every round) cancels the write. The host arbitrates the rest (strictly newer, at
+// most one per 5 min); a refusal moves this writer's mark and is never retried.
+//
+// A checkpoint belongs to the activity that caused it: a write that becomes due within the
+// post-activity tail (`tailMs` after the last completed host sync) runs at once; one due later
+// runs right after the next completed sync (`evaluate()`). A page that went quiet before the delay
+// ran out makes no request: the write waits for its next activity (the agent usually writes it at
+// its next active round). The host does not push when it
+// stores one either, so an idle page stays at zero requests.
 import { perfCounters } from '@chronolog/peer-session';
 import { snapshotTrustOf } from './admission.mjs';
 
@@ -29,6 +36,13 @@ export const CHECKPOINT_DEFAULTS = Object.freeze({
   maxUploadBytes: 15 * 1024 * 1024,
   dailyBudgetBytes: 64 * 1024 * 1024,
   windowMs: 10_000,
+  // Write once the host mailbox holds this share of its cap in envelopes no checkpoint covers:
+  // past the cap it evicts, and only covered envelopes can go without loss.
+  mailboxFill: 0.5,
+  // The post-activity tail: a write that becomes due within this long after the last completed
+  // sync still belongs to that activity and runs at once (the network qualification waits 2 s of
+  // host quiet before an idle segment); later it waits for the next sync.
+  tailMs: 1000,
 });
 /** Expected cold visits per 24 h for the host's bucket (0, 1–3, 4–20, > 20). */
 const VISITS = [0, 2, 10, 30];
@@ -37,12 +51,15 @@ const VISITS = [0, 2, 10, 30];
  * The write rule: `{ write, reason }`. Inputs are this device's local measurements (bytes, ms);
  * `hostOps` is -1 while the host serves no checkpoint.
  */
-export function checkpointDecision({ uOps, uBytes, uMs, hostOps, coldBucket = 0, exportMs = 0, uploadBytes, sinceLastMs = Infinity, hostAgeMs = Infinity }, d = CHECKPOINT_DEFAULTS) {
+export function checkpointDecision({ uOps, uBytes, uMs, hostOps, coldBucket = 0, exportMs = 0, uploadBytes, sinceLastMs = Infinity, hostAgeMs = Infinity, mailboxBytes = 0, mailboxCap = 0 }, d = CHECKPOINT_DEFAULTS) {
   if (uOps < d.minOps) return { write: false, reason: 'floor' };
   if (sinceLastMs < d.minIntervalMs) return { write: false, reason: 'interval' };
+  if (uploadBytes > d.maxUploadBytes) return { write: false, reason: 'too_large' };
+  // The host mailbox nears its cap with uncovered envelopes (`mailboxBytes` / `mailboxMaxBytes` in
+  // the sync meta): a checkpoint makes them evictable. Overrides the host's recent-checkpoint wait.
+  if (mailboxCap > 0 && mailboxBytes >= d.mailboxFill * mailboxCap) return { write: true, reason: 'mailbox' };
   // The host accepts one checkpoint per page per interval, unless it is `backstopOps` ahead.
   if (hostOps >= 0 && hostAgeMs < d.minIntervalMs && uOps < d.backstopOps) return { write: false, reason: 'host_recent' };
-  if (uploadBytes > d.maxUploadBytes) return { write: false, reason: 'too_large' };
   if (hostOps < 0 || uOps >= d.backstopOps || uBytes >= d.backstopBytes || uMs >= d.backstopReplayMs) return { write: true, reason: 'backstop' };
   const visits = Math.max(1, VISITS[coldBucket] ?? 0);
   const benefit = (uMs + 1000 * uBytes / d.bwDown) * visits;
@@ -71,19 +88,20 @@ const finite = (value, fallback) => {
 
 /**
  * One writer per participation controller (one per device: the agent, or a browser's network
- * owner). `upload(bytes)` posts the bundle (`peers.uploadSnapshot`); `sync()` runs one host round
- * (its reply reaches `observe`); `onlineAdmins()` counts the administrators online besides this
- * device (from the discovery directory).
+ * owner). `upload(bytes)` posts the bundle (`peers.uploadSnapshot`); `onlineAdmins()` counts the
+ * administrators online besides this device (from the discovery directory). The writer runs no
+ * host round of its own: every reply the caller's rounds receive reaches `observe`.
  */
 export function createCheckpointWriter({
-  session, upload, sync, onlineAdmins = () => 0, kind = detectWriterKind(), signal,
+  session, upload, onlineAdmins = () => 0, kind = detectWriterKind(), signal,
   now = () => Date.now(), random = Math.random, setTimer = setTimeout, clearTimer = clearTimeout,
   counters = perfCounters, defaults = CHECKPOINT_DEFAULTS, onEvent,
 } = {}) {
   const d = defaults;
   let hostOps = null, hostEpoch = -1, coldBucket = 0, mark = 0, lastAttemptAt = -Infinity, hostSince = -Infinity;
   let lastBundleBytes = null, lastExportMs = 0, msPerOp = d.msPerOp, envelopeBytes = d.envelopeBytes, sampled = false;
-  let perfMark = null, pending = null, writing = false, budget = { day: -1, bytes: 0 }, audited = false, auditTimer = null;
+  let mailboxBytes = 0, mailboxCap = 0, lastSyncAt = -Infinity;
+  let perfMark = null, pending = null, deferred = false, writing = false, budget = { day: -1, bytes: 0 }, audited = false, auditTimer = null;
   const stats = { fired: 0, suppressed: 0, uploads: 0, accepted: 0, rejected: 0, skipped: 0 };
   const emit = (type, detail = {}) => { try { onEvent?.({ type, ...detail }); } catch {} };
   const self = () => session.identity.publicKey;
@@ -97,6 +115,12 @@ export function createCheckpointWriter({
     if (mode === 'administrators' ? !session.isAdministrator?.(self()) : session.status?.canAuthor === false) return false;
     const status = session.status ?? {};
     if (status.snapshot === 'provisional' || status.stuck) return false;
+    // Only a settled revision: no held envelope still undecryptable, no op waiting on a
+    // dependency, no materialization pending (`pendingOperations` counts all three) or failed.
+    // The bundle's coverage is its folded set, so a checkpoint taken earlier would only cover less
+    // and be superseded at once.
+    if ((status.pendingOperations ?? 0) > 0 || status.pendingDependencies?.length > 0 || status.materializationError) return false;
+    if ((status.phase ?? 'ready') !== 'ready' || (status.database ?? 'ready') !== 'ready') return false;
     const history = status.extensions?.history;
     return history === undefined || history === 'current';
   }
@@ -114,6 +138,7 @@ export function createCheckpointWriter({
 
   function cancelPending(reason) {
     if (!pending) return;
+    deferred = false;
     clearTimer(pending.timer);
     pending = null;
     stats.suppressed++;
@@ -132,6 +157,8 @@ export function createCheckpointWriter({
     if (ops >= 0 && at > 0) hostSince = Math.max(hostSince, Math.min(now(), at));
     hostOps = ops;
     hostEpoch = finite(meta.snapshotEpoch, hostEpoch);
+    mailboxBytes = Math.max(0, finite(meta.mailboxBytes, 0));
+    mailboxCap = Math.max(0, finite(meta.mailboxMaxBytes, 0));
     const bucket = finite(meta.coldVisits, coldBucket);
     coldBucket = bucket >= 0 && bucket <= 3 ? bucket : 0;
   }
@@ -153,7 +180,7 @@ export function createCheckpointWriter({
     const uBytes = uOps * envelopeBytes;
     const uploadBytes = lastBundleBytes ?? (uBytes + count * envelopeBytes / 4);
     const exportMs = lastBundleBytes ? lastExportMs * uploadBytes / Math.max(1, lastBundleBytes) : lastExportMs;
-    return { uOps, uBytes, uMs: uOps * msPerOp * d.deviceFactor, hostOps: hostOps ?? -1, coldBucket, exportMs, uploadBytes, sinceLastMs: now() - lastAttemptAt, hostAgeMs: now() - hostSince };
+    return { uOps, uBytes, uMs: uOps * msPerOp * d.deviceFactor, hostOps: hostOps ?? -1, coldBucket, exportMs, uploadBytes, sinceLastMs: now() - lastAttemptAt, hostAgeMs: now() - hostSince, mailboxBytes, mailboxCap };
   }
 
   function windowMs() {
@@ -176,13 +203,18 @@ export function createCheckpointWriter({
 
   /** Evaluate the rule (after a completed host sync). */
   async function evaluate() {
-    if (signal?.aborted || writing || pending || hostOps === null) return;
+    if (signal?.aborted || writing || hostOps === null) return;
+    lastSyncAt = now();
+    // A due write runs here, right after the sync that just completed, inside its activity.
+    if (pending?.due) { const entry = pending; pending = null; void write(entry); return; }
+    if (pending) return;
     maybeAudit();
     if (!eligible()) return;
     const count = held();
     measureReplay(count);
     let input = inputs(count);
-    if (input.uOps < d.minOps || input.sinceLastMs < d.minIntervalMs || (input.hostOps >= 0 && input.hostAgeMs < d.minIntervalMs && input.uOps < d.backstopOps)) return;
+    const mailboxFull = input.mailboxCap > 0 && input.mailboxBytes >= d.mailboxFill * input.mailboxCap;
+    if (input.uOps < d.minOps || input.sinceLastMs < d.minIntervalMs || (!mailboxFull && input.hostOps >= 0 && input.hostAgeMs < d.minIntervalMs && input.uOps < d.backstopOps)) return;
     await sampleEnvelopeBytes();
     input = inputs(count);
     const decision = checkpointDecision(input, d);
@@ -193,8 +225,13 @@ export function createCheckpointWriter({
     stats.fired++;
     const delay = backoffDelay({ kind, admins: 1 + onlineAdmins(), windowMs: windowMs(), random });
     emit('fired', { reason: decision.reason, delay });
-    const entry = { hostOps: hostOps ?? -1, timer: null };
-    entry.timer = setTimer(() => { if (pending === entry) { pending = null; void write(entry); } }, delay);
+    const entry = { hostOps: hostOps ?? -1, timer: null, due: false };
+    // Due inside the activity's tail: write now. Later: only due, for the next completed sync.
+    entry.timer = setTimer(() => {
+      if (pending !== entry) return;
+      if (now() - lastSyncAt <= d.tailMs) { pending = null; void write(entry); return; }
+      entry.due = true; deferred = true; emit('due');
+    }, delay);
     entry.timer?.unref?.();
     pending = entry;
   }
@@ -203,8 +240,8 @@ export function createCheckpointWriter({
     if (signal?.aborted || writing) return;
     writing = true;
     try {
-      // One more round: a rival's checkpoint stored meanwhile shows up here.
-      await sync?.().catch(() => {});
+      deferred = false;
+      // The sync that just completed (its meta reached `observe`) shows a rival's newer checkpoint.
       if ((hostOps ?? -1) > entry.hostOps) { stats.suppressed++; emit('suppressed', { reason: 'newer_checkpoint' }); return; }
       if (!eligible()) return;
       const count = held();
@@ -248,6 +285,8 @@ export function createCheckpointWriter({
     observe, evaluate, close,
     get stats() { return { ...stats }; },
     get pending() { return pending !== null; },
+    /** A write is due and waits for the next completed sync (the page went quiet first). */
+    get deferred() { return deferred; },
     get hostOps() { return hostOps; },
   });
 }

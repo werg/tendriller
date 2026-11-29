@@ -28,7 +28,6 @@ import {
   canWrite, isAdministrator, isBlocked, principalHasRole, reachedEpoch, requirePrincipalRole, snapshotTrust,
   type ControlState,
 } from './control-state';
-import { notifyDiscoveryWatchers } from './discovery';
 import { HttpError, json, readBody } from './http';
 import { sha256Hex } from './ids';
 import { etagMatches, immutableObject } from './immutable-cache';
@@ -232,9 +231,10 @@ export async function handleSnapshot(t: Tendril, req: Request, principal: Princi
       // replicas never offer the envelope again (sync-store.ts listScopeIds). Only the bytes go.
       for (const digest of compact) t.db.run("UPDATE mailbox_envelopes SET raw = X'' WHERE digest = ?", digest);
       if (compact.length) t.db.set(COMPACTED_KEY, true);
-      // Every watcher syncs the mailbox scope and reads the new frontier (`snapshotOps`): writers
-      // waiting in their backoff stand down on it.
-      notifyDiscoveryWatchers(t, 'm');
+      // No push: peers already hold the covered ops, and a push would make every watcher run a
+      // round (an idle page must stay at zero requests). Cold devices fetch the bundle at boot;
+      // writers waiting in their backoff read the new frontier (`snapshotOps`) in their next
+      // round's meta. Compaction only removes envelopes such peers hold, so no revision moves.
     });
     if (stored && stored.hash !== hash) t.ctx.waitUntil(t.env.FILES.delete(`t/${t.tid}/snapshots/${stored.hash}`).catch(() => {}));
     return json({ stored: true, hash, opCount: nextMeta.opCount, size: nextMeta.size, compacted: compact.length }, 201);
