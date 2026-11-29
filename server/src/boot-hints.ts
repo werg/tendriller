@@ -34,9 +34,11 @@ export interface BootHints {
   /** WASM the Worker compiles at start; the runtime compiles these from the document. */
   wasm: string[];
   /**
-   * The Worker's first module wave (worker.mjs and its static imports). Their preloads fill the
-   * HTTP cache that the Worker's own module fetches then hit (these files are immutable), so the
-   * wave downloads beside the document's instead of after worker.mjs.
+   * The Worker's first module wave (worker.mjs and its static imports), sent as `rel=prefetch`:
+   * the fetch fills the HTTP cache that the Worker's own module fetches then hit (these files are
+   * immutable), so the wave downloads beside the document's instead of after worker.mjs. Not
+   * `preload`: the document never consumes it, so Chrome warns "preloaded but not used"; not
+   * `modulepreload`: the document would parse code only the Worker runs.
    */
   workerModules: string[];
 }
@@ -91,7 +93,7 @@ export function bootLinks(hints: BootHints, publicationBase: string): string[] {
     ...hints.modules.map(path => `${url(path)}; rel=preload; as=script; crossorigin`),
     ...hints.wasm.map(path => `${url(path)}; rel=preload; as=fetch; crossorigin`),
     // Hints stored before `workerModules` existed have none.
-    ...(hints.workerModules ?? []).filter(path => !hints.modules.includes(path)).map(path => `${url(path)}; rel=preload; as=script; crossorigin`),
+    ...(hints.workerModules ?? []).filter(path => !hints.modules.includes(path)).map(path => `${url(path)}; rel=prefetch`),
   ];
 }
 

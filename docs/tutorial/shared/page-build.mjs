@@ -18,9 +18,10 @@
 //   with the session chunks). The host sends it as `Link` headers on the document response (so
 //   the fetches start before the HTML is parsed, or with 103 Early Hints), and the page runtime
 //   starts worker.mjs as soon as it runs and compiles that WASM from the document, handing both
-//   to the page's `openBrowserOwner`. A document preload is never consumed by the Worker's own
-//   module fetch, but these files are immutable (max-age one year), so the preload fills the
-//   HTTP cache the Worker's fetches then hit: its whole first wave downloads beside page.mjs
+//   to the page's `openBrowserOwner`. The host sends the Worker's module wave as `rel=prefetch`
+//   (a document `preload` is never consumed by a Worker's own module fetch, so Chrome would warn
+//   it unused); these files are immutable (max-age one year), so the prefetch fills the HTTP
+//   cache the Worker's fetches then hit: its whole first wave downloads beside page.mjs
 //   instead of after worker.mjs (measured: Worker ready 1.42 -> 0.75 s at 300 ms per request).
 //   index.html carries no Worker hints: only the host's `Link` headers do.
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
