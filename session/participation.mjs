@@ -18,6 +18,18 @@ const pause = (ms, signal) => new Promise(resolve => {
   if (signal.aborted) done();
 });
 
+// --- Admission wake schedule ---
+/**
+ * Delay before the next own control round of a device awaiting admission: 1 s doubling to 5 s
+ * during the first two minutes of waiting (an agent or online member admits within seconds),
+ * then 60 s (a device waiting for a human's approval; the discovery push and the admission
+ * controller's poll still carry the slow path). `count` rounds were scheduled before.
+ */
+export function admissionPollDelay(count, waitedMs) {
+  return waitedMs >= 120_000 ? 60_000 : Math.min(5000, 1000 * 2 ** Math.min(count, 3));
+}
+// --- end admission wake schedule ---
+
 /** Optional background introductions. Local authoring and opening never wait for this controller. */
 export function participateApplication(session, {
   peers, openDirectConnection,
@@ -514,10 +526,12 @@ export function participateApplication(session, {
     });
     observersDone = Promise.allSettled([notifications, invitations]).then(() => undefined);
     void refresh();
+    admissionPollCount = 0; admissionPollSince = Date.now(); scheduleAdmissionPoll(); // admission wake
   }
 
   function stopNetworkLoops() {
     clearTimeout(retry); retry = undefined;
+    stopAdmissionPoll(); // admission wake
     hostSync?.release(); hostSync = null;
     // The paused run's requests unwind on its aborted signal; the next run starts its own.
     advertising = undefined; refreshing = undefined; dirty = false; pendingScopes = new Set();
@@ -569,9 +583,60 @@ export function participateApplication(session, {
   let annotated = false;
   try { Object.defineProperty(session, 'diagnostics', { value: diagnostics, configurable: true, writable: true }); annotated = true; } catch {}
 
+  // --- Admission wake (first visit while awaiting admission) ---
+  // A device awaiting admission on a private log must not depend on one push or on the
+  // admission controller's slow poll: while it is not a reader it reconciles control on its own
+  // backoff (`admissionPollDelay`: 1 s doubling to 5 s for two minutes, then once a minute, so a
+  // device left waiting for a human's approval stays cheap), and the moment it becomes one it runs a control and mailbox
+  // round (which first adopts the waiting snapshot and merges the prefetched envelopes).
+  // Becoming a reader is not always a change notice: with a provisional control bundle adopted
+  // at boot (`status.controlSnapshot`), access decisions wait for this replica's own control
+  // replay, whose completion is only a status notice. So the reader check runs on both.
+  const awaitingAdmission = () => session.genesis?.privateLog !== false && !session.isReader(session.identity.publicKey);
+  let wasReader = !awaitingAdmission(), admissionPoll, admissionPollCount = 0, admissionPollSince = Date.now();
+  function scheduleAdmissionPoll() {
+    if (admissionPoll !== undefined || signal.aborted || !networkActive || !awaitingAdmission()) return;
+    const delay = admissionPollDelay(admissionPollCount++, Date.now() - admissionPollSince);
+    admissionPoll = setTimeout(() => {
+      admissionPoll = undefined;
+      if (signal.aborted || !networkActive || !awaitingAdmission()) return;
+      // A provisional control bundle still replaying decides nothing yet; its settling (a
+      // status notice) re-checks and resumes the rounds. One control round, no snapshot work.
+      if (controlReplaying()) return;
+      void synchronizeHost().finally(scheduleAdmissionPoll);
+    }, delay);
+    admissionPoll.unref?.();
+  }
+  function stopAdmissionPoll() { clearTimeout(admissionPoll); admissionPoll = undefined; }
+  /** True when this device just became a reader (and its first reader round was started). */
+  function observeReader() {
+    const reader = !awaitingAdmission();
+    if (reader === wasReader) return false;
+    wasReader = reader;
+    if (!reader) return false;
+    stopAdmissionPoll();
+    markOnce('participation:reader');
+    // The admission controller's pass already read control: adopt the waiting snapshot (which
+    // releases the held mailbox with one round), or, without one, join the link's round.
+    if (networkActive && !signal.aborted) void (snapshotChecked ? synchronizeHost() : maybeHydrateFromSnapshot());
+    return true;
+  }
+  const controlReplaying = () => session.status?.controlSnapshot === 'provisional';
+  let replayingSeen = controlReplaying();
+  const stopReaderStatus = session.onStatus?.(() => {
+    const replaying = controlReplaying();
+    if (replayingSeen && !replaying && awaitingAdmission()) scheduleAdmissionPoll();
+    replayingSeen = replaying;
+    if (!observeReader() || !networkActive) return;
+    void advertise();
+    for (const peer of lastDirectory) if (session.isReader(peer.identity)) void connect(peer);
+  }) ?? (() => {});
+  // --- end admission wake ---
+
   const stopAuthority = session.onChange(() => {
     opsSinceGc += 1;
     if (opsSinceGc >= 200) void maybeCollectGarbage();
+    observeReader();
     if (!networkActive) return;
     // A newly admitted device receives its epoch key through a control change, not
     // a host scope this controller re-reads; adopt the waiting snapshot then.
@@ -585,7 +650,7 @@ export function participateApplication(session, {
   const closed = new Promise(resolve => {
     let stopping = false;
     const shutdown = () => {
-      if (stopping) return; stopping = true; stopAuthority();
+      if (stopping) return; stopping = true; stopAuthority(); stopReaderStatus();
       if (annotated && session.diagnostics === diagnostics) { try { delete session.diagnostics; } catch {} }
       const closingLinks = [...links.values()];
       stopNetworkLoops();
