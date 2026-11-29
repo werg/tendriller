@@ -34,15 +34,24 @@ import { sha256Hex } from './ids';
 import runtimeRelease from './runtime-release.json';
 import type { Tendril } from './tendril';
 
-// No warm QuickJS memory images anywhere in this Workers host (the setting is per isolate and
-// also covers hosted MCP sandboxes). Images need a dedicated QuickJS instance
-// per call depth, and those instances' linear memory is a fixed cost whatever the budget: one
-// page's control replica measured 16 MiB external memory with images off and 51 MiB with them on
-// (20 pages: 40 vs 68 MiB; the retained images themselves stayed under 2 MiB). Images made a warm
-// control `summary()` ~2.5x faster (≈11 → 5 ms), which incremental pushes do not need, while an
-// isolate has 128 MB for every page's replica, hosted MCP sandboxes and SQLite-CAS. Browsers and
-// the Node agent keep Chronolog's default budget.
+// Warm QuickJS memory images only while a kept replica is rebuilt (the setting is per isolate and
+// also covers hosted MCP sandboxes). Images need a dedicated QuickJS instance per call depth, and
+// those instances' linear memory is a fixed cost whatever the budget: one page's control replica
+// measured 16 MiB external memory with images off and 51 MiB with them on (20 pages: 40 vs 68 MiB;
+// the retained images themselves stayed under 2 MiB). An incremental push folds a few ops and does
+// not need them; a cold rebuild folds the whole control log, one fresh reducer runtime per op
+// without images (80 ops: 1.4 s → 0.32 s with them, 300 ops: 5.9 → 1.8 s, locally). So images are
+// on only during rebuilds: the dedicated instances then serve control reducers alone (their memory
+// stays at a control reducer's peak rather than a hosted MCP sandbox's), and the images are evicted
+// when the last rebuild ends. Browsers and the Node agent keep Chronolog's default budget.
 setVmImageBudget(0);
+const REBUILD_VM_IMAGE_BUDGET = 4 * 1024 * 1024;
+let rebuildsRunning = 0;
+async function withRebuildVmImages<T>(work: () => Promise<T>): Promise<T> {
+  if (rebuildsRunning++ === 0) setVmImageBudget(REBUILD_VM_IMAGE_BUDGET);
+  try { return await work(); }
+  finally { if (--rebuildsRunning === 0) setVmImageBudget(0); }
+}
 
 const CONTROL_CACHE_KEY = 'control_cache';
 /** Bump when the persisted encoding below changes. */
@@ -134,6 +143,26 @@ function mergeEvidence(stored: readonly ScopedEvidence[], added: readonly Scoped
   return [...byScope.values()].sort((a, b) => a.closedThroughMs - b.closedThroughMs || (a.scopeId < b.scopeId ? -1 : a.scopeId > b.scopeId ? 1 : 0));
 }
 
+/** One kept-replica rebuild: stored inputs read, kernel opened (QuickJS instantiated), every op folded. */
+export interface ReplicaBuild {
+  readonly ops: number;
+  readonly loadMs: number;
+  readonly openMs: number;
+  readonly foldMs: number;
+}
+const replicaBuilds = new WeakMap<Tendril, ReplicaBuild[]>();
+function noteReplicaBuild(t: Tendril, build: ReplicaBuild): void {
+  const builds = replicaBuilds.get(t) ?? [];
+  if (builds.length < 4) builds.push(build);
+  replicaBuilds.set(t, builds);
+}
+/** Replica rebuilds since the last call (the request that awaited them reports them). */
+export function takeReplicaBuilds(t: Tendril): readonly ReplicaBuild[] {
+  const builds = replicaBuilds.get(t) ?? [];
+  replicaBuilds.delete(t);
+  return builds;
+}
+
 function dropReplica(t: Tendril): void {
   replicas.get(t)?.control.dispose();
   replicas.delete(t);
@@ -148,14 +177,18 @@ async function currentReplica(t: Tendril, genesisBytes: Uint8Array): Promise<Rep
     // Claim the token before reading the inputs: any write while the replica builds discards it.
     const token = {};
     t.db.remember(REPLICA_TOKEN, token, CONTROL_STATE_DEPS);
+    const started = Date.now();
     const cas = listControlCasRows(t), ops = listControlOpRows(t).map(storedKernelOp), evidence = storedEvidence(t);
+    const loaded = Date.now();
     const control = await openBlindHostControl({ genesis: decodeLogGenesis(genesisBytes), publicCasNodes: cas, wasmModule: quickJsWasm });
+    const opened = Date.now();
     try {
-      await control.apply({ publicOps: ops, evidence: evidence.map(item => item.evidence) });
+      await withRebuildVmImages(() => control.apply({ publicOps: ops, evidence: evidence.map(item => item.evidence) }));
     } catch (error) {
       control.dispose();
       throw error;
     }
+    noteReplicaBuild(t, { ops: ops.length, loadMs: loaded - started, openMs: opened - loaded, foldMs: Date.now() - opened });
     if (t.db.peek(REPLICA_TOKEN) === token) {
       const replica: Replica = { control, evidence, token };
       replicas.set(t, replica);
