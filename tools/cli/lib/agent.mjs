@@ -1,6 +1,7 @@
 // The only long-running local program: one hub connection, one Chronolog session per
 // granted and initialized page (own device store, shared signer and wrap key), one attach socket.
 // A page whose data a browser created opens too: it waits there until a member admits this agent.
+import { reseedPublication } from './page-lifecycle.mjs';
 import { existsSync, watch as watchFiles } from 'node:fs';
 import { join } from 'node:path';
 import { evaluateBroadcastMatch, verifyBroadcastSignature } from '@tendriller/core';
@@ -43,6 +44,8 @@ export async function runAgent(workspace, { signal, report: rawReport = () => {}
     } catch { /* each session's signal reports its own cause */ }
   })();
   let granted = null, stopping = false, rescanTimer;
+  /** Pages the host archived (closed here, kept locally) and pages waiting for this agent to re-seed them. */
+  const archived = new Set(), reseeding = new Set();
   const rosters = new Map(); // pageId -> { primary_agent_id, is_primary, agents, listeners: Set }
   const ensureRosterEntry = pageId => {
     let r = rosters.get(pageId);
@@ -222,6 +225,9 @@ export async function runAgent(workspace, { signal, report: rawReport = () => {}
     for await (const page of client.pages.all({ signal })) {
       next.add(page.id);
       updatePageRoster(page.id, page);
+      // Archived pages stay granted but dormant until restored; the local copy is kept.
+      if (page.lifecycle === 'archived' || page.lifecycle === 'host_data_deleted') archived.add(page.id); else archived.delete(page.id);
+      if (page.lifecycle === 'restoring') reseeding.add(page.id);
     }
     granted = next;
     return next;
@@ -242,6 +248,10 @@ export async function runAgent(workspace, { signal, report: rawReport = () => {}
     }
     for (const page of listed) {
       if (granted && !granted.has(page.id)) { await closePage(page.id, 'grant_missing'); continue; }
+      if (archived.has(page.id)) {
+        if (pages.has(page.id)) await closePage(page.id, 'archived');
+        continue;
+      }
       if (page.initialized && page.module && !pages.has(page.id)) openPage(page);
       else if (!pages.has(page.id) && !page.initialized) report({ page: page.id, slug: page.slug, state: 'awaiting_initialization' });
     }
@@ -270,6 +280,13 @@ export async function runAgent(workspace, { signal, report: rawReport = () => {}
       entry.owner = owner;
       const profile = await supervisor.addPage(id, owner);
       entry.state = 'running'; entry.failures = 0;
+      // The host copy was deleted and the page restored: the session's sync pushes the log;
+      // re-send the current publication from this workspace's build output or retained blobs.
+      if (reseeding.has(id)) {
+        void reseedPublication(owner, { output: join(workspace.root, 'pages', entry.slug, 'dist'), signal: pageSignal, report: value => report({ page: id, slug: entry.slug, ...value }) })
+          .then(result => { reseeding.delete(id); report({ page: id, slug: entry.slug, state: 'reseeded', republished: result.republished }); },
+            error => report({ page: id, slug: entry.slug, state: 'reseed_failed', code: safeCode(error), message: String(error?.message ?? error).slice(0, 300) }));
+      }
       report({ page: id, slug: entry.slug, state: 'running', publicKey: profile.publicKey, applicationId: profile.applicationId,
         definition: { id: owner.session.definition.id, version: owner.session.definition.version } });
       entry.stopParticipation = owner.participation?.onStatus?.(status => report({ page: id, slug: entry.slug, connection: status.phase, ...(status.error ? { error: status.error } : {}) }));
@@ -331,6 +348,16 @@ export async function runAgent(workspace, { signal, report: rawReport = () => {}
         updatePageRoster(event.page, event.data);
       } else {
         scheduleRescan(true);
+      }
+    } else if (event.kind === 'page-lifecycle') {
+      const lifecycle = event.data?.lifecycle;
+      if (lifecycle === 'archived' || lifecycle === 'host_data_deleted') {
+        archived.add(event.page);
+        await closePage(event.page, lifecycle);
+      } else {
+        archived.delete(event.page);
+        if (event.data?.reseed === 'required') reseeding.add(event.page);
+        scheduleRescan();
       }
     } else if (event.kind === 'revoked' || event.kind === 'page-deleted') {
       granted?.delete(event.page);

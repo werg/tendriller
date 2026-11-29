@@ -1,0 +1,180 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { cp, mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { fileURLToPath } from 'node:url';
+import { copyTemplateToPage, createPageFromTemplate, describeTemplate, ejectInstance, findSessionInstance, hasPageModule, listTemplates, loadTemplate, pageSource, rawParams, resolveParams, scaffoldTemplate, sessionIdentity, syncTemplateInstances } from '../lib/templates.mjs';
+import { parseArgs } from '../lib/args.mjs';
+
+const starter = fileURLToPath(new URL('../../../docs/tutorial/', import.meta.url));
+
+/** A workspace folder with the starter's real templates/ and a scripted page module set for `tiny`. */
+async function workspaceFolder() {
+  const root = await mkdtemp(join(tmpdir(), 'templates-'));
+  await cp(join(starter, 'templates'), join(root, 'templates'), { recursive: true });
+  const tiny = join(root, 'templates', 'tiny');
+  await mkdir(tiny);
+  await writeFile(join(tiny, 'template.json'), JSON.stringify({ format: 'tendriller-template/v1', name: 'tiny', version: '1.0.0', title: 'Tiny', description: 'A test template.',
+    params: { title: { type: 'string', default: 'Tiny page' }, size: { type: 'number', default: 2 } }, page: { name: '{{title}} ({{size}})', icon: '🧪' } }));
+  // Scripted page modules record what the pipeline passes them.
+  await writeFile(join(tiny, 'agent.mjs'), 'export const openPage = () => ({});\n');
+  await writeFile(join(tiny, 'setup.mjs'), 'export async function initializePage(context, options) { globalThis.calls.push(["init", context.page.slug, options]); return { creator: "agent" }; }\n');
+  await writeFile(join(tiny, 'build.mjs'), 'export async function buildPage(context, options) { globalThis.calls.push(["build", context.page.slug, options.params, options.template?.name, String(options.output), String(options.root)]); return "built"; }\n');
+  await writeFile(join(tiny, 'publish.mjs'), 'export async function publishPage(context, options) { globalThis.calls.push(["publish", context.page.slug, String(options.root)]); return { publicationId: "p".repeat(64), version: 1 }; }\n');
+  await writeFile(join(tiny, 'domain.mjs'), 'export const imports = {}; export const topics = {};\n');
+  await mkdir(join(root, 'node_modules', 'esbuild'), { recursive: true });
+  await writeFile(join(root, 'node_modules', 'esbuild', 'package.json'), JSON.stringify({ name: 'esbuild', main: 'index.js' }));
+  await writeFile(join(root, 'node_modules', 'esbuild', 'index.js'), 'exports.build = () => {};\n');
+  await writeFile(join(root, 'package.json'), '{"name":"ws","type":"module"}');
+  return root;
+}
+function stubWorkspace(root) {
+  const pages = {}, created = [];
+  const workspace = {
+    root, config: { pages }, paths: { pages: join(root, '.tendriller', 'pages') },
+    async createPage(slug, body) { created.push({ slug, ...body }); pages[slug] = { id: `id${Object.keys(pages).length}`.padEnd(12, 'a') }; return { id: pages[slug].id, page_url: `https://${slug}.pages.example/` }; },
+    async page(slug) { if (!pages[slug]) throw Object.assign(Error('unknown'), { code: 'page_unknown' }); return { slug, id: pages[slug].id, page_url: `https://${slug}.pages.example/` }; },
+    async pageContext(slug) { return { page: { slug, id: pages[slug].id } }; },
+  };
+  return { workspace, created };
+}
+
+test('the starter ships manifests for every template; variants resolve through extends to the session source', async () => {
+  const root = await workspaceFolder();
+  const names = (await listTemplates(root)).map(item => item.name);
+  for (const name of ['call', 'inventory', 'knowledge', 'notes', 'session', 'session-brief', 'session-chat', 'session-monitor', 'session-review', 'tiny']) assert.ok(names.includes(name), name);
+  const monitor = await loadTemplate(root, 'session-monitor');
+  assert.deepEqual(monitor.chain, ['session-monitor', 'session']);
+  assert.equal(monitor.codeName, 'session');
+  assert.equal(monitor.manifest.params.layout.default[2], 'metrics');
+  assert.ok(monitor.manifest.params.goal, 'base params are inherited');
+  assert.equal(monitor.manifest.page.icon, '📈');
+  assert.equal(monitor.manifest.page.name, '{{title}}', 'base page defaults are inherited');
+  const sessions = (await listTemplates(root)).filter(item => item.session).map(item => item.name);
+  assert.deepEqual(sessions, ['session', 'session-brief', 'session-chat', 'session-monitor', 'session-review']);
+  // A variant's layout default is validated against the base's enum when resolved.
+  assert.throws(() => resolveParams(monitor, { layout: 'now,teleport' }), { code: 'template_param_invalid' });
+  assert.deepEqual(resolveParams(monitor, { layout: 'now,chat' }).layout, ['now', 'chat']);
+});
+
+test('params: defaults, coercion, unknown names and repeatable --param flags', async () => {
+  const root = await workspaceFolder();
+  const tiny = await loadTemplate(root, 'tiny');
+  assert.deepEqual(resolveParams(tiny, {}), { title: 'Tiny page', size: 2 });
+  assert.deepEqual(resolveParams(tiny, { size: '5' }), { title: 'Tiny page', size: 5 });
+  assert.throws(() => resolveParams(tiny, { colour: 'red' }), { code: 'template_param_unknown' });
+  assert.throws(() => resolveParams(tiny, { size: 'many' }), { code: 'template_param_invalid' });
+  const { flags } = parseArgs(['page', 'new', '--param', 'title=Hello=World', '--param', 'size=3', '--params', '{"size":4}']);
+  assert.deepEqual(rawParams(flags), { size: '3', title: 'Hello=World' });
+});
+
+test('a session names its page: stable slug from the session id, title from the repository and day', () => {
+  const a = sessionIdentity({ id: 'abc-123', repo: '/work/shop-api', startedAt: new Date('2026-11-28T10:00:00Z') });
+  assert.equal(a.title, 'shop-api · 2026-11-28');
+  assert.match(a.slug, /^shop-api-[a-f0-9]{6}$/);
+  assert.equal(sessionIdentity({ id: 'abc-123', repo: '/elsewhere/shop-api' }).slug, a.slug);
+  assert.notEqual(sessionIdentity({ id: 'abc-124', repo: '/work/shop-api' }).slug, a.slug);
+  const titled = sessionIdentity({ id: 'abc-123', title: 'Fix the flaky login test, again!' });
+  assert.match(titled.slug, /^fix-the-flaky-login-test-again-[a-f0-9]{6}$/);
+  assert.ok(titled.slug.length <= 48);
+  assert.throws(() => sessionIdentity({ id: 'bad id with spaces' }), { code: 'session_id_invalid' });
+});
+
+test('page new --template creates, initializes, builds and publishes a thin instance; the same session resumes it', async () => {
+  const root = await workspaceFolder();
+  const { workspace, created } = stubWorkspace(root);
+  globalThis.calls = [];
+  const first = await createPageFromTemplate(workspace, { template: 'tiny', params: { size: '7' }, session: { id: 'sess-1', host: 'claude-code', cwd: '/work/app', repo: '/work/app' }, genesis: { ownerGrant: 'writer' } });
+  assert.match(first.slug, /^app-[a-f0-9]{6}$/);
+  assert.match(created[0].name, /^app · \d{4}-\d{2}-\d{2} \(7\)$/);
+  assert.equal(created[0].icon, '🧪');
+  assert.deepEqual(globalThis.calls.map(call => call[0]), ['init', 'build', 'publish']);
+  assert.deepEqual(globalThis.calls[0][2], { ownerGrant: 'writer' });
+  assert.equal(globalThis.calls[1][2].size, 7);
+  assert.match(globalThis.calls[1][2].title, /^app · /);
+  assert.ok(globalThis.calls[1][4].endsWith(`/pages/${first.slug}/dist/`), 'builds into the page folder');
+  assert.ok(globalThis.calls[1][5].endsWith('/templates/tiny/'), 'from the template source');
+  assert.equal(first.publicationId, 'p'.repeat(64));
+  for (const step of ['create', 'init', 'build', 'publish', 'total']) assert.equal(typeof first.timings[step], 'number');
+  const instance = JSON.parse(await readFile(join(root, 'pages', first.slug, 'instance.json'), 'utf8'));
+  assert.equal(instance.template, 'tiny'); assert.equal(instance.templateVersion, '1.0.0');
+  assert.equal(instance.session.id, 'sess-1'); assert.equal(instance.session.host, 'claude-code');
+  assert.deepEqual(await readFile(join(root, 'pages', first.slug, 'instance.json'), 'utf8').then(text => Object.keys(JSON.parse(text)).sort()), ['createdAt', 'format', 'params', 'session', 'template', 'templateDigest', 'templateVersion']);
+  assert.equal(hasPageModule(root, first.slug), true);
+  assert.equal((await pageSource(root, first.slug)).directory, join(root, 'templates', 'tiny'));
+  assert.equal((await findSessionInstance(root, 'sess-1')).slug, first.slug);
+  globalThis.calls = [];
+  const again = await createPageFromTemplate(workspace, { template: 'tiny', session: { id: 'sess-1' } });
+  assert.equal(again.resumed, true); assert.equal(again.slug, first.slug);
+  assert.deepEqual(globalThis.calls, [], 'a resumed session page is not created or published again');
+  await assert.rejects(createPageFromTemplate(workspace, { template: 'notes', slug: first.slug }), { code: 'page_instance_mismatch' });
+});
+
+test('page new --no-publish initializes the page, so the suggested tendril page publish can build and sign it', async () => {
+  const root = await workspaceFolder();
+  const { workspace } = stubWorkspace(root);
+  globalThis.calls = [];
+  const page = await createPageFromTemplate(workspace, { template: 'tiny', slug: 'later', publish: false });
+  assert.deepEqual(globalThis.calls.map(call => call[0]), ['init'], 'initialized; neither built nor published');
+  assert.equal(page.creator, 'agent');
+  assert.equal(page.publicationId, undefined);
+  assert.equal(page.next, 'tendril page publish later');
+});
+
+test('sync-template republishes only instances whose template changed; eject copies the source and keeps params', async () => {
+  const root = await workspaceFolder();
+  const { workspace } = stubWorkspace(root);
+  globalThis.calls = [];
+  const page = await createPageFromTemplate(workspace, { template: 'tiny', slug: 'one' });
+  await mkdir(join(root, '.tendriller', 'pages', workspace.config.pages.one.id), { recursive: true });
+  await writeFile(join(root, '.tendriller', 'pages', workspace.config.pages.one.id, 'initialized.json'), '{}');
+  assert.deepEqual((await syncTemplateInstances(workspace, {})).instances.map(item => item.action), ['current']);
+  await writeFile(join(root, 'templates', 'tiny', 'index.html'), '<title>{{title}} v2</title>');
+  assert.deepEqual((await syncTemplateInstances(workspace, { dryRun: true })).instances.map(item => item.action), ['would-sync']);
+  globalThis.calls = [];
+  const synced = (await syncTemplateInstances(workspace, {})).instances[0];
+  assert.equal(synced.action, 'synced');
+  assert.equal(synced.reducers.reason, 'agent_program_required');
+  assert.deepEqual(globalThis.calls.map(call => call[0]), ['build', 'publish']);
+  assert.equal((await syncTemplateInstances(workspace, {})).instances[0].action, 'current');
+  const described = await describeTemplate(root, 'tiny');
+  assert.deepEqual(described.instances.map(item => [item.slug, item.current]), [[page.slug, true]]);
+
+  const ejected = await ejectInstance(root, 'one');
+  assert.equal(ejected.ejected, true);
+  assert.equal(existsSync(join(root, 'pages', 'one', 'instance.json')), false);
+  assert.equal(existsSync(join(root, 'pages', 'one', 'build.mjs')), true);
+  const source = await pageSource(root, 'one');
+  assert.equal(source.kind, 'source'); assert.deepEqual(source.params, { title: 'Tiny page', size: 2 });
+});
+
+test('template new scaffolds a manifest-only variant or a source copy', async () => {
+  const root = await workspaceFolder();
+  const variant = await scaffoldTemplate(root, 'triage', { extendsName: 'session-review', title: 'Incident triage' });
+  assert.equal(variant.extends, 'session-review');
+  assert.equal(existsSync(join(root, 'templates', 'triage', 'page.mjs')), false);
+  assert.deepEqual((await loadTemplate(root, 'triage')).chain, ['triage', 'session-review', 'session']);
+  const copy = await scaffoldTemplate(root, 'mynotes', { from: 'notes' });
+  assert.equal(copy.name, 'mynotes');
+  assert.equal(existsSync(join(root, 'templates', 'mynotes', 'page.mjs')), true);
+  await assert.rejects(scaffoldTemplate(root, 'mynotes', { from: 'notes' }), { code: 'template_exists' });
+  await assert.rejects(scaffoldTemplate(root, 'x1', {}), { code: 'template_base_required' });
+  // A source page copied from a template (npm run page:new) records its origin.
+  await copyTemplateToPage(root, 'diary', 'notes', { params: { title: 'Diary' } });
+  assert.equal(JSON.parse(await readFile(join(root, 'pages', 'diary', 'origin.json'), 'utf8')).params.title, 'Diary');
+  assert.equal((await pageSource(root, 'diary')).kind, 'source');
+});
+
+test('manifests are validated', async () => {
+  const root = await workspaceFolder();
+  await mkdir(join(root, 'templates', 'broken'));
+  await writeFile(join(root, 'templates', 'broken', 'template.json'), JSON.stringify({ format: 'tendriller-template/v1', name: 'other', version: '1', title: 'x', description: 'y' }));
+  await assert.rejects(loadTemplate(root, 'broken'), { code: 'template_invalid' });
+  await assert.rejects(loadTemplate(root, 'nope'), { code: 'template_unknown' });
+  await writeFile(join(root, 'templates', 'broken', 'template.json'), JSON.stringify({ format: 'tendriller-template/v1', name: 'broken', version: '1.0.0', title: 'x', description: 'y', extends: 'broken2' }));
+  await mkdir(join(root, 'templates', 'broken2'));
+  await writeFile(join(root, 'templates', 'broken2', 'template.json'), JSON.stringify({ format: 'tendriller-template/v1', name: 'broken2', version: '1.0.0', title: 'x', description: 'y', extends: 'broken' }));
+  await assert.rejects(loadTemplate(root, 'broken'), /extends itself/);
+});
