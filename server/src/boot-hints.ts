@@ -1,0 +1,88 @@
+// A publication's first-visit boot hints: what its entry document certainly fetches first.
+//
+// The starter build (docs/tutorial/shared/page-build.mjs) writes them to BOOT_HINTS_PATH from the
+// module graphs it already computed, so the host never parses modules. The host reads the file
+// once when the version is created, keeps only paths of the version's own files with fitting
+// types, and then:
+// - announces them on the entry document's response as `Link` headers (`rel=preload` /
+//   `rel=modulepreload`, which Cloudflare can also send as 103 Early Hints), and
+// - passes `worker` and `wasm` to the page runtime (`__TENDRIL__.boot`), which starts the page
+//   Worker as soon as it runs and compiles the WASM from the preloaded responses
+//   (runtime/src/prestart.ts).
+// Only resources the document itself consumes are preloaded. The Worker graph is not: a document
+// preload never satisfies a Worker's own module fetch, so it would be "preloaded but not used".
+
+/** Published path of the build's boot hints (`tendriller-boot/v1`). */
+export const BOOT_HINTS_PATH = "tendriller-boot.json";
+export const BOOT_HINTS_FORMAT = "tendriller-boot/v1";
+const MAX_BOOT_HINTS_BYTES = 16 * 1024;
+const MAX_MODULES = 16;
+const MAX_WASM = 4;
+
+/** Validated boot hints of one version; every path names a file of that version. */
+export interface BootHints {
+  /** The entry document the hints are for. */
+  document: string;
+  /** Public configuration the document fetches (`as=fetch`, `crossorigin`). */
+  configuration?: string;
+  /** The document's entry module and its first-level static imports. */
+  modules: string[];
+  /** The page Worker's module script. */
+  worker?: string;
+  /** WASM the Worker compiles at start; the runtime compiles these from the document. */
+  wasm: string[];
+}
+
+type FileInfo = { path: string; type: string; size: number };
+
+const javascript = (type: string) => /^(?:text|application)\/javascript\b/i.test(type);
+const isJson = (type: string) => /^application\/(?:[\w.+-]+\+)?json\b/i.test(type);
+
+/** Parse and validate the build's boot hints against the version's files; anything unusable is dropped. */
+export function parseBootHints(text: string, files: ReadonlyMap<string, FileInfo>, entry: string): BootHints | null {
+  if (text.length > MAX_BOOT_HINTS_BYTES) return null;
+  let raw: unknown;
+  try { raw = JSON.parse(text); } catch { return null; }
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const value = raw as Record<string, unknown>;
+  if (value.format !== BOOT_HINTS_FORMAT) return null;
+  const document = typeof value.document === "string" ? value.document : entry;
+  if (document !== entry || !files.has(document)) return null;
+  const file = (path: unknown, accept: (info: FileInfo) => boolean) =>
+    typeof path === "string" && files.has(path) && accept(files.get(path)!) ? path : undefined;
+  const list = (paths: unknown, accept: (info: FileInfo) => boolean, max: number) =>
+    Array.isArray(paths) ? [...new Set(paths.map(path => file(path, accept)).filter((path): path is string => !!path))].slice(0, max) : [];
+  const configuration = file(value.configuration, info => isJson(info.type));
+  const worker = file(value.worker, info => javascript(info.type));
+  const hints: BootHints = {
+    document,
+    ...(configuration ? { configuration } : {}),
+    modules: list(value.modules, info => javascript(info.type), MAX_MODULES),
+    ...(worker ? { worker } : {}),
+    // WASM is compiled from the document only for a page that has a Worker to hand it to.
+    wasm: worker ? list(value.wasm, info => /\.wasm$/i.test(info.path), MAX_WASM) : [],
+  };
+  return hints.configuration || hints.modules.length || hints.worker ? hints : null;
+}
+
+const encodePath = (path: string) => path.split("/").map(encodeURIComponent).join("/");
+
+/**
+ * `Link` header values announcing what the hinted document fetches first, as absolute paths under
+ * the pinned publication base. Request modes match the document's own fetches, so each preload is
+ * consumed: `fetch()` and `<link rel=preload as=fetch crossorigin>` (same-origin credentials) for
+ * configuration and WASM, module scripts for `modulepreload`.
+ */
+export function bootLinks(hints: BootHints, publicationBase: string): string[] {
+  const url = (path: string) => `<${publicationBase}${encodePath(path)}>`;
+  return [
+    ...(hints.configuration ? [`${url(hints.configuration)}; rel=preload; as=fetch; crossorigin`] : []),
+    ...hints.modules.map(path => `${url(path)}; rel=modulepreload`),
+    ...hints.wasm.map(path => `${url(path)}; rel=preload; as=fetch; crossorigin`),
+  ];
+}
+
+/** What the page runtime needs to start the Worker early (`__TENDRIL__.boot`). */
+export function runtimeBoot(hints: BootHints): { worker: string; wasm: string[] } | undefined {
+  return hints.worker ? { worker: hints.worker, wasm: hints.wasm } : undefined;
+}

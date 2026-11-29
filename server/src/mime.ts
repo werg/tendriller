@@ -68,3 +68,12 @@ export function resolveType(path: string, given: string | null | undefined): str
 export function isHtmlType(type: string): boolean {
   return /^text\/html\b/i.test(type);
 }
+
+/**
+ * The type a published file is stored and served with: its signed type, except that a `.wasm`
+ * file is always `application/wasm`. `WebAssembly.compileStreaming` requires that exact type,
+ * and the type is inert (a browser never runs it as a script or a document).
+ */
+export function servedFileType(path: string, type: string): string {
+  return /\.wasm$/i.test(path) ? "application/wasm" : type;
+}

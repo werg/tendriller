@@ -8,7 +8,7 @@ import { pathToFileURL } from 'node:url';
 import { build } from 'esbuild';
 import { bundlePage } from '../../docs/tutorial/shared/page-build.mjs';
 
-test('index.html preloads configuration.json, page.mjs and its first-level imports, never the Worker graph or WASM', async () => {
+test('index.html preloads configuration.json, page.mjs and its first-level imports, never the Worker graph or WASM; the boot hints add worker.mjs and its WASM', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'page-build-'));
   try {
     const src = join(dir, 'src'), out = join(dir, 'dist');
@@ -39,6 +39,15 @@ test('index.html preloads configuration.json, page.mjs and its first-level impor
     assert.match(await readFile(join(out, modules[1]), 'utf8'), /shared/);
     assert.equal(hints.length, 3, `no other hints: ${JSON.stringify(hints)}`);
     assert.ok(!hints.some(hint => /worker|\.wasm$/.test(hint.href)), 'no Worker module or WASM preload');
+    // The boot hints the host sends as Link headers and the runtime starts the Worker from.
+    const boot = JSON.parse(await readFile(join(out, 'tendriller-boot.json'), 'utf8'));
+    assert.equal(boot.format, 'tendriller-boot/v1');
+    assert.equal(boot.document, 'index.html');
+    assert.equal(boot.configuration, 'configuration.json');
+    assert.deepEqual(boot.modules, modules);
+    assert.equal(boot.worker, 'worker.mjs');
+    assert.equal(boot.wasm.length, 1);
+    assert.match(boot.wasm[0], /^assets\/engine-.+\.wasm$/);
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 
