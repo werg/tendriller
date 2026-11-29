@@ -36,7 +36,7 @@ The change takes effect from the op onward. Earlier admissions, keyrings already
 | 7 | Agent auto-admission with `agentGrant` | same | refused (same reducer rule) |
 | 8 | Invite redemption without approval | same | held for approval (today's strict rule) |
 | 9 | Org-group automation (host-attested group → admin device admits) | `admission.mjs` `adminDuties` | **skipped while paranoid**. Strict mode does not cover it today; this closes the gap |
-| 10 | Passkey keyrings, account-wide broker | `session/keyring.mjs`, `server/src/passkey-broker.ts` | all keyrings removed and setup refused, **page scope included**: a keyring self-admits, so it is auto-admission (see Q1) |
+| 10 | Passkey keyrings, account-wide broker | `session/keyring.mjs`, `server/src/passkey-broker.ts` | all keyrings removed and setup refused, **page scope included**: a keyring self-admits, so it is auto-admission (Q1, decided) |
 | 11 | Hosted MCP (host-trusted) | `server/src/mcp-participant.ts` `mcp/connect`, `mcpRequest` | `connect` refused (`paranoid_hosted_mcp`). Existing connections stop serving; disconnect stays allowed |
 | 12 | Pinned-file grant cache (revocation lag ≤ 5 s) | `server/src/pinned-grants.ts`, DO `claim/publication-files` | DO answers `{ grant: null }`, so the router authorizes every file |
 | 13 | Unmetered page reducers (`fuel: 'trusted'`, `$reducers.unmetered`) | `admission.mjs` genesis; Chronolog `fuel-policy.ts` | list cleared (op update 3). Std bindings stay unmetered: they are fixed, differential-tested jets with identical outcomes, and metering them would only turn a hypothetical std hang into a deterministic rejection (a liveness change, not an integrity one). Not recommended |
@@ -106,5 +106,5 @@ Std reducer refusal under paranoid (attested, agent, invite). The paranoid-on op
 
 ## Open questions
 
-- **Q1:** The spec allows a "per-page passkey". A keyring self-admits without approval, so this design turns keyrings off entirely under paranoid. Keep a page-scope keyring as an exception?
+- **Q1 (decided):** No. A keyring self-admits without approval, so paranoid mode allows no passkey keyrings, page scope included.
 - **Q2:** Should paranoid also require `minSuite: 'xwing'` for new epochs? It is a confidentiality floor, not a speed trade, so it is left out.
