@@ -102,6 +102,9 @@ export async function openNativePage(context, { definition, imports, topics, ass
       ...(epochKeys ? { epochKeys } : {}),
       definition,
     });
+    // A never-opened agent store starts from the host's member-sealed control bundle (judged under
+    // the page's snapshotTrust); the merge below then folds only the control ops newer than it.
+    if (opened.controlSnapshot && session.wantsControlSnapshot?.()) await session.importControlSnapshot(opened.controlSnapshot).catch(() => false);
     if (opened.publicOps.length > 0 || (opened.checkpoints?.length ?? 0) > 0) {
       await session.mergeFacts({
         publicOps: opened.publicOps,
@@ -123,7 +126,11 @@ export async function openNativePage(context, { definition, imports, topics, ass
     });
     let phase;
     admission.subscribe(state => { if (state.phase !== phase) { phase = state.phase; context.report({ admission: 'phase', phase }); } });
-    participation = participateNativeApplication(session, { peers: context.host.peers, onNotification: notification => admission.notify(notification) });
+    participation = participateNativeApplication(session, {
+      peers: context.host.peers,
+      onNotification: notification => admission.notify(notification),
+      ...(opened.fromCache ? {} : { controlSnapshotOps: opened.controlSnapshotOps ?? 0 }),
+    });
     let optional = {};
     try { if (assistant) optional = await assistant({ context, session }); }
     catch (error) { context.report({ state: 'optional_assistant_unavailable', code: /^[A-Za-z0-9_]{1,96}$/.test(error?.code ?? '') ? error.code : 'assistant_configuration_unavailable', participantRunning: true }); }

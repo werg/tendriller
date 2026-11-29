@@ -30,9 +30,17 @@ export interface HostApplication {
     readonly entry: string;
     readonly files: readonly { readonly path: string; readonly hash: string; readonly size: number; readonly type: string }[];
   } | null;
-  /** With `application({ bootstrap: true })` after genesis: every stored control record, for a one-request start. */
+  /**
+   * With `application({ bootstrap: true })` after genesis: every stored control record, for a
+   * one-request start, and the latest member-sealed control `snapshot` when there is one.
+   */
   readonly control?: {
     readonly publicOps: readonly AuthorityRecord[];
+    /**
+     * A member-sealed Chronolog control bundle (`session.importControlSnapshot`) covering
+     * `opCount` control ops. Untrusted host data: the device decides trust under `snapshotTrust`.
+     */
+    readonly snapshot?: { readonly bundle: AuthorityRecord; readonly opCount: number };
     readonly casNodes: readonly PublicCasNodePayload[];
     readonly checkpoints: readonly AuthorityRecord[];
     /** Host control revision these records were read at. */
