@@ -290,6 +290,16 @@ export async function routePageAuth(req: Request, env: Env, url: URL): Promise<R
 }
 
 export async function redeemPageCode(env: Env, id: string, key: string, code: string, customHost?: string | null, bare = false): Promise<Response> {
+  const redeemed = await redeemPageSession(env, id, key, code, customHost, bare);
+  return redeemed instanceof Response ? redeemed : redirect(redeemed.target, redeemed.cookie);
+}
+
+/**
+ * Redeem a single-use page sign-in code: the page session is created and its cookie returned
+ * with the page base to show, or an error response. The router either redirects there
+ * (`redeemPageCode`) or, for a top-level navigation, answers with the page document itself.
+ */
+export async function redeemPageSession(env: Env, id: string, key: string, code: string, customHost?: string | null, bare = false): Promise<Response | { target: string; cookie: string }> {
   if (!env.ACCOUNTS) return errorResponse(503, "unavailable", "Accounts database is not configured");
   const keyHash = bare ? "bare" : await sha256Hex(key);
   const row = await env.ACCOUNTS.prepare(`DELETE FROM page_codes WHERE hash = ? AND tendril_id = ? AND key_hash = ? AND expires_at > ?
@@ -302,8 +312,7 @@ export async function redeemPageCode(env: Env, id: string, key: string, code: st
     body: JSON.stringify({ account_id: row.account_id, role: row.role, hash: await sha256Hex(token) }),
   }, bare));
   if (!res.ok) return res;
-  const target = resolvedPageBase(env, id, key, customHost, bare);
-  return redirect(target, pageSessionCookieHeader(token, env));
+  return { target: resolvedPageBase(env, id, key, customHost, bare), cookie: pageSessionCookieHeader(token, env) };
 }
 
 const INVITE_PATH_RE = /^\/invite\/([a-z2-7]{12})\/([0-9a-f]{32})$/;

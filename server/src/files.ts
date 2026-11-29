@@ -379,6 +379,36 @@ export function pinnedPublicationFile(t: Tendril, version: number, path: string,
   return { file };
 }
 
+/**
+ * A version's pinned files for one authorized principal, resolved in bulk: the Worker keeps it
+ * briefly and answers each file request of a visit with `resolvePinnedFile` (the same rules as
+ * `pinnedPublicationFile`) instead of one page-object check per file. `null` when the version
+ * has too many files for one grant (each file is then checked on its own).
+ */
+export type PinnedGrant = { missing: true } | { restricted: true } | { document: true } | { files: Record<string, VersionFile> };
+export const MAX_PINNED_GRANT_FILES = 4_000;
+
+export function pinnedPublicationGrant(t: Tendril, version: number, role: string): PinnedGrant | null {
+  const index = Number.isSafeInteger(version) && !withdrawnVersions(t).includes(version) ? publicationIndex(t, version) : null;
+  if (!index) return { missing: true };
+  if (index.riskScore >= 5) return role === "owner" ? { document: true } : { restricted: true };
+  if (index.files.size > MAX_PINNED_GRANT_FILES) return null;
+  const files: Record<string, VersionFile> = {};
+  for (const [path, file] of index.files) files[path] = file;
+  return { files };
+}
+
+/** One path under a `PinnedGrant`: `pinnedPublicationFile`'s answer for it. */
+export function resolvePinnedFile(grant: PinnedGrant, path: string):
+  { file: VersionFile } | { document: true } | { missing: true } | { restricted: true } {
+  if (!("files" in grant)) return grant;
+  if (path === "" || path.endsWith("/")) return { document: true };
+  const file = Object.hasOwn(grant.files, path) ? grant.files[path]! : null;
+  if (!file) return { missing: true };
+  // An HTML file, like a directory, is answered by the full page path.
+  return isHtmlType(file.type) ? { document: true } : { file };
+}
+
 export function listVersions(t: Tendril) {
   const rows = t.db.all(
     "SELECT v.version, v.created_at, v.message, v.by, (SELECT COUNT(*) FROM version_files f WHERE f.version = v.version) AS files FROM versions v ORDER BY v.version DESC",

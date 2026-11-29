@@ -20,7 +20,7 @@ import { budgetWebhook } from "./budget";
 import { polarWebhookRoute, pricingPage, routeBillingDashboard, selfHostPage } from "./billing/routes";
 import { resolveCustomDomainRequest, routeCustomDomains } from "./custom-domains";
 import { resolveSubdomainRequest } from "./subdomains";
-import { redeemPageCode, routeInvite, routePageAuth } from "./accounts/page";
+import { redeemPageCode, redeemPageSession, routeInvite, routePageAuth } from "./accounts/page";
 import { passkeyBroker } from "./passkey-broker";
 import { CORS_HEADERS, errorResponse, json, readJson, toErrorResponse, withCors } from "./http";
 import { escapeHtml, landingPage } from "./inject";
@@ -35,7 +35,8 @@ import { capabilityCatalog } from "./capability-catalog";
 import { isBranchPreview, parseBarePagePath, parseKeyedPagePath, parsePageHostLabel, publicBase, type PageRoute } from "./urls";
 import { serviceReadiness } from "./service-state";
 import { PAGE_ACCESS_HEADER } from "./page";
-import { pinnedAssetResponse, warmAcceptedPublication } from "./files";
+import { pinnedAssetResponse, resolvePinnedFile, warmAcceptedPublication, type PinnedGrant } from "./files";
+import { pinnedGrant, pinnedGrantKey } from "./pinned-grants";
 import { verifyIconToken } from "./page-icon";
 import type { CacheContext } from "./immutable-cache";
 import { ServerTiming, withServerTiming } from "./server-timing";
@@ -53,6 +54,62 @@ function forward(env: Env, id: string, kind: string, req: Request, url: URL, hea
   const init: RequestInit = { method: req.method, headers: h, signal: req.signal, ...(kind === "mcp" || kind === "page" ? { redirect: "manual" } : {}) };
   if (req.method !== "GET" && req.method !== "HEAD") init.body = req.body;
   return stub(env, id).fetch(new Request(`https://tendril.internal/${kind}${url.search}`, init));
+}
+
+/** A top-level document navigation (Fetch Metadata); anything else keeps the plain redirect. */
+function isDocumentNavigation(req: Request): boolean {
+  return req.headers.get("Sec-Fetch-Mode") === "navigate" && req.headers.get("Sec-Fetch-Dest") === "document";
+}
+
+function sessionRedirect(location: string, cookie?: string): Response {
+  const headers = new Headers({ Location: location, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" });
+  if (cookie) headers.set("Set-Cookie", cookie);
+  return new Response(null, { status: 303, headers });
+}
+
+/**
+ * The page sign-in exchange answers a navigation with the page document itself instead of a
+ * 303 to it: one round trip less on every first visit, and the document's preloads start a
+ * hop earlier. The code was already redeemed (single use) before this runs. The document is
+ * fetched exactly as the page base would be, with the new session cookie; its address is
+ * replaced with the clean base before any other script runs, so a reload, a bookmark or the
+ * history entry never holds the spent code. The response is never stored (no-store,
+ * `Vary: Cookie`) and sends no referrer. Anything but an HTML document falls back to the redirect.
+ */
+async function sessionDocument(env: Env, req: Request, page: PageRoute, redeemed: { target: string; cookie: string }, timing: ServerTiming,
+  context: CacheContext | undefined): Promise<Response | null> {
+  const target = new URL(redeemed.target);
+  const pair = redeemed.cookie.split(";")[0]!, name = pair.slice(0, pair.indexOf("="));
+  const cookies = (req.headers.get("Cookie") ?? "").split(";").map(item => item.trim()).filter(item => item && !item.startsWith(`${name}=`));
+  const headers = internalHeaders(req);
+  headers.set("Cookie", [...cookies, pair].join("; "));
+  const docReq = new Request(target.toString(), { method: "GET", headers, signal: req.signal });
+  const response = await timing.time("do", () => forward(env, page.id, "page", docReq, target, {
+    "x-tendril-key": page.key,
+    ...(page.bare ? { "x-tendril-bare": "1" } : {}),
+    "x-tendril-origin": target.origin,
+    "x-tendril-base": page.base,
+    "x-tendril-rest": encodeURIComponent(""),
+    "x-visitor-ip": req.headers.get("CF-Connecting-IP") ?? "",
+  }));
+  if (response.status !== 200 || response.headers.get(PAGE_ACCESS_HEADER) || !/^text\/html\b/i.test(response.headers.get("Content-Type") ?? "")) {
+    await response.body?.cancel();
+    return null;
+  }
+  warmAcceptedPublication(env, page.id, response, context);
+  const html = await response.text();
+  const head = /<head\b[^>]*>/i.exec(html);
+  if (!head) return null;
+  const clean = JSON.stringify(target.pathname + target.search).replace(/</g, "\\u003c");
+  const replace = `<script>history.replaceState(history.state,"",${clean}+location.hash)</script>`;
+  const at = head.index + head[0].length;
+  const out = new Headers(response.headers);
+  for (const header of ["Content-Length", "ETag", "Last-Modified"]) out.delete(header);
+  out.set("Cache-Control", "no-store");
+  out.append("Vary", "Cookie");
+  out.set("Referrer-Policy", "no-referrer");
+  out.append("Set-Cookie", redeemed.cookie);
+  return new Response(html.slice(0, at) + replace + html.slice(at), { status: 200, headers: out });
 }
 
 /**
@@ -234,7 +291,19 @@ async function routeInner(
       return Response.redirect(to.toString(), 308);
     }
     if (page.rest === "_tendril/auth/session" && req.method === "GET") {
-      return redeemPageCode(env, page.id, page.key, url.searchParams.get("code") ?? "", customHost, Boolean(page.bare));
+      if (!isDocumentNavigation(req)) return redeemPageCode(env, page.id, page.key, url.searchParams.get("code") ?? "", customHost, Boolean(page.bare));
+      const redeemed = await timing.time("redeem", () => redeemPageSession(env, page.id, page.key, url.searchParams.get("code") ?? "", customHost, Boolean(page.bare)));
+      if (redeemed instanceof Response) {
+        // A spent or expired code on a navigation (e.g. a reload before the address was
+        // replaced): the page base runs its own sign-in check, so send the browser there.
+        if (redeemed.status !== 403) return redeemed;
+        await redeemed.body?.cancel();
+        return sessionRedirect(new URL(page.base, url).toString());
+      }
+      const inline = new URL(redeemed.target).origin === url.origin
+        ? await sessionDocument(env, req, page, redeemed, timing, context).catch(() => null)
+        : null;
+      return inline ?? sessionRedirect(redeemed.target, redeemed.cookie);
     }
     const rest = page.rest;
     // These platform bytes are already public on the service origin. Fetching
@@ -266,18 +335,39 @@ async function routeInner(
     if (pinned && (req.method === "GET" || req.method === "HEAD") && req.headers.get("Upgrade")?.toLowerCase() !== "websocket"
       && pinned[2] !== "" && !pinned[2].endsWith("/") && !/\.html?$/i.test(pinned[2])) {
       const version = Number(pinned[1]);
-      const query = new URLSearchParams({ version: String(version), path: pinned[2] });
-      const check = await timing.time("do", () => stub(env, page.id).fetch(new Request(`https://tendril.internal/claim/publication-file?${query}`, {
-        headers: { "x-tendril-key": page.key, ...(page.bare ? { "x-tendril-bare": "1" } : {}), Cookie: req.headers.get("Cookie") ?? "",
-          "x-visitor-ip": req.headers.get("CF-Connecting-IP") ?? "" },
-      })));
-      if (!check.ok && ![401, 403, 404].includes(check.status)) return check;
-      if (!check.ok) { await check.body?.cancel(); return pageAdmissionFailure(req, env, page, check.status === 403, customHost); }
-      const resolved = await check.json<{ file?: { path: string; hash: string; type: string; size: number }; missing?: true; restricted?: true }>();
-      if (resolved.file) return pinnedAssetResponse(env, req, page.id, version, resolved.file, context);
-      if (resolved.missing) return errorResponse(404, "publication_not_found", "The publication is no longer retained", undefined, { "Cache-Control": "no-store" });
-      if (resolved.restricted) return errorResponse(403, "publication_restricted", "This publication requires owner review", undefined, { "Cache-Control": "no-store" });
-      // Otherwise (owner review, archived page) the full page path answers.
+      const claimHeaders = { "x-tendril-key": page.key, ...(page.bare ? { "x-tendril-bare": "1" } : {}), Cookie: req.headers.get("Cookie") ?? "",
+        "x-visitor-ip": req.headers.get("CF-Connecting-IP") ?? "" };
+      // One authorization for the visit's files of this version (pinned-grants.ts).
+      const grantKey = await pinnedGrantKey({ id: page.id, key: page.key, bare: page.bare, cookie: claimHeaders.Cookie, version });
+      const granted = await pinnedGrant(grantKey, () => timing.time("grant", async () => {
+        const check = await stub(env, page.id).fetch(new Request(`https://tendril.internal/claim/publication-files?version=${version}`, { headers: claimHeaders }));
+        if (!check.ok) return { response: check };
+        return { grant: (await check.json<{ grant: PinnedGrant | null }>()).grant };
+      }));
+      if (granted && "response" in granted) {
+        const check = granted.response;
+        if (![401, 403, 404].includes(check.status)) return check;
+        await check.body?.cancel();
+        return pageAdmissionFailure(req, env, page, check.status === 403, customHost);
+      }
+      if (granted?.grant) {
+        const resolved = resolvePinnedFile(granted.grant, pinned[2]);
+        if ("file" in resolved) return pinnedAssetResponse(env, req, page.id, version, resolved.file, context);
+        if ("missing" in resolved) return errorResponse(404, "publication_not_found", "The publication is no longer retained", undefined, { "Cache-Control": "no-store" });
+        if ("restricted" in resolved) return errorResponse(403, "publication_restricted", "This publication requires owner review", undefined, { "Cache-Control": "no-store" });
+      }
+      // No grant (too many files, or a shared check was refused): this file is checked on its own.
+      if (!granted?.grant) {
+        const query = new URLSearchParams({ version: String(version), path: pinned[2] });
+        const check = await timing.time("do", () => stub(env, page.id).fetch(new Request(`https://tendril.internal/claim/publication-file?${query}`, { headers: claimHeaders })));
+        if (!check.ok && ![401, 403, 404].includes(check.status)) return check;
+        if (!check.ok) { await check.body?.cancel(); return pageAdmissionFailure(req, env, page, check.status === 403, customHost); }
+        const resolved = await check.json<{ file?: { path: string; hash: string; type: string; size: number }; missing?: true; restricted?: true }>();
+        if (resolved.file) return pinnedAssetResponse(env, req, page.id, version, resolved.file, context);
+        if (resolved.missing) return errorResponse(404, "publication_not_found", "The publication is no longer retained", undefined, { "Cache-Control": "no-store" });
+        if (resolved.restricted) return errorResponse(403, "publication_restricted", "This publication requires owner review", undefined, { "Cache-Control": "no-store" });
+      }
+      // Otherwise (owner review, archived page, an HTML file) the full page path answers.
     }
     const response = await timing.time("do", () => forward(env, page.id, "page", req, url, {
       "x-tendril-key": page.key,

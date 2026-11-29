@@ -98,8 +98,8 @@ describe('page request cost and admission', () => {
       const response = await router.fetch(h.page_url + '_publications/1/private.mjs', { headers: ownerHeaders(h.page_url) });
       expect(response.status).toBe(302);
       expect(response.headers.has(PAGE_ACCESS_HEADER)).toBe(false);
-      // A pinned file takes the one authorization check that precedes the immutable byte cache.
-      expect(router.calls).toEqual(['/claim/publication-file']);
+      // A pinned file takes the one authorization check (the visit's grant) that precedes the immutable byte cache.
+      expect(router.calls).toEqual(['/claim/publication-files']);
     },
   );
 

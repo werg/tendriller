@@ -51,8 +51,8 @@ describe('boot hints', () => {
     expect(links.slice(1)).toEqual([
       `<${pinned}assets/style.css>; rel=preload; as=style`,
       `<${pinned}configuration.json>; rel=preload; as=fetch; crossorigin`,
-      `<${pinned}page.mjs>; rel=modulepreload`,
-      `<${pinned}chunks/a%20b.mjs>; rel=modulepreload`,
+      `<${pinned}page.mjs>; rel=preload; as=script; crossorigin`,
+      `<${pinned}chunks/a%20b.mjs>; rel=preload; as=script; crossorigin`,
       `<${pinned}assets/engine.wasm>; rel=preload; as=fetch; crossorigin`,
     ]);
     // The runtime starts this Worker and compiles this WASM from the document.
@@ -109,7 +109,7 @@ describe('boot hint parsing and WASM type (unit)', () => {
     const hints = parseBootHints(JSON.stringify({ format: 'tendriller-boot/v1', configuration: 'configuration.json', modules: ['page.mjs'], worker: 'page.mjs', wasm: ['x.wasm'] }), files, 'index.html')!;
     expect(bootLinks(hints, '/_publications/2/')).toEqual([
       '</_publications/2/configuration.json>; rel=preload; as=fetch; crossorigin',
-      '</_publications/2/page.mjs>; rel=modulepreload',
+      '</_publications/2/page.mjs>; rel=preload; as=script; crossorigin',
       '</_publications/2/x.wasm>; rel=preload; as=fetch; crossorigin',
     ]);
   });
