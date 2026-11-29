@@ -31,6 +31,19 @@ const compileWasm = async url => {
 const quickJsWasmPromise = span('worker:quickjs-compile', () => compileWasm(quickJsWasmUrl));
 
 /**
+ * Chronolog's boot work so far (`perfCounters()`: QuickJS calls, SQLite, CBOR, hashing, with
+ * `.ms` totals) as one `worker:perf-counters` mark, recorded once the session is ready for the
+ * tab. The counters come from the vendored `@chronolog/peer-session` when it exports them
+ * (f10fab1 does not yet); without the export there is no mark.
+ */
+async function markPerfCounters() {
+  try {
+    const { perfCounters } = await import('@chronolog/peer-session');
+    if (typeof perfCounters === 'function') mark('worker:perf-counters', perfCounters());
+  } catch { /* Diagnostics only. */ }
+}
+
+/**
  * Start the page's dedicated Chronolog browser owner Worker.
  * Pass `sqliteWasmUrl` (imported from `@chronolog/peer-session/sqlite-cas.wasm`) when the
  * page uses `chronolog/sql` or `chronolog:sqlite`.
@@ -114,6 +127,7 @@ export function servePageWorker({
             Object.defineProperty(session, 'participation', { value: participation });
             // `status.extensions.history` for the tab (published by serveBrowserOwner): awaiting-admission, catching-up, current or unknown.
             history = trackHistory(session, { admission, peers: opened.peers });
+            void markPerfCounters();
             const pubRecoveryExtension = Object.freeze({
               async call(name, args) {
                 if (name !== 'publication.recoverAsset') throw Object.assign(Error('EXTENSION_UNKNOWN'), { code: 'EXTENSION_UNKNOWN' });

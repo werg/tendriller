@@ -832,13 +832,23 @@ export function createAdmission(session, {
     return { attestation: value, payload, via, reason, invite: matchedInvite };
   }
 
-  async function adminDuties() {
-    // Invite redemptions come from the indexed admission metadata.
-    await indexMeta().catch(() => {});
-    const administrator = session.isAdministrator(identity.publicKey) && typeof peers.groups === 'function';
-    // The org-group read does not depend on pending admissions; fetch both at once.
-    const groupsRead = administrator ? peers.groups({ signal: lifetime.signal }).catch(() => null) : null;
-    const result = await peers.admissions({ signal: lifetime.signal });
+  /**
+   * Start the host reads an administrative pass acts on: pending admissions and, for an
+   * administrator, org groups (independent, so both at once). A pass that also synchronizes
+   * control starts them before that sync, so the newcomer waits for the slower of the two
+   * instead of their sum (`tick`); what they return is classified against the synced roster.
+   */
+  function readPending() {
+    const groups = session.isAdministrator(identity.publicKey) && typeof peers.groups === 'function'
+      ? peers.groups({ signal: lifetime.signal }).catch(() => null) : null;
+    const admissions = span('admission:pending-read', () => peers.admissions({ signal: lifetime.signal }));
+    admissions.catch(() => {});
+    return { groups, admissions };
+  }
+
+  async function adminDuties(reads = readPending()) {
+    // Invite redemptions come from the indexed admission metadata, indexed while the host reads.
+    const [, result] = await Promise.all([indexMeta().catch(() => {}), reads.admissions]);
     revisions.observe('admissions', result.revision);
     const classified = [];
     for (const item of result.pending ?? []) {
@@ -880,6 +890,7 @@ export function createAdmission(session, {
       const roleGrant = entry.invite
         ? inviteGrant(entry.invite)
         : entry.payload.subject === 'agent' ? agentGrant(policy) : grantDefault;
+      // `requestedMs`: since the host attested the request (host clock), for attributing a slow admission.
       await span('admission:admit-member', () => session.admitMember({
         publicKey: entry.payload.publicKey,
         wrapKey: entry.payload.wrapKey,
@@ -888,7 +899,8 @@ export function createAdmission(session, {
         subject: entry.payload.subject,
         ...roleGrant,
         attestation: entry.attestation,
-      }), { subject: entry.payload.subject });
+      }), { subject: entry.payload.subject,
+        ...(Number.isFinite(entry.payload.issuedAt) ? { requestedMs: Math.round(now() - entry.payload.issuedAt) } : {}) });
       admittedMeta.set(entry.payload.publicKey, {
         ...(typeof entry.payload.accountId === 'string' ? { accountId: entry.payload.accountId } : {}),
         ...(typeof entry.payload.inviteId === 'string' ? { inviteId: entry.payload.inviteId } : {}),
@@ -898,12 +910,16 @@ export function createAdmission(session, {
       notice({ kind: 'new-device', publicKey: entry.payload.publicKey, label: entry.payload.label, subject: entry.payload.subject, via: entry.via });
       changed = true;
     }
+    // Deliver these admissions now: the waiting devices need only this upload, not the org-group read below.
+    const delivering = changed ? span('admission:deliver', syncWithHost) : null;
+    delivering?.catch(() => {});
+    changed = false;
 
     // Org-group admission and departure automation (administrators only).
     // Rules live on-log in `$admission.admission.groupPolicy.rules`; the host supplies its
     // signed group attestations and departures.
     if (session.isAdministrator(identity.publicKey) && typeof peers.groups === 'function') {
-      const groupsData = await (groupsRead ?? peers.groups({ signal: lifetime.signal }).catch(() => null));
+      const groupsData = await (reads.groups ?? peers.groups({ signal: lifetime.signal }).catch(() => null));
       const permsNow = roster();
       const hostKey = permsNow.admission?.hostKey;
       const onLogRules = permsNow.admission?.groupPolicy?.rules;
@@ -957,7 +973,7 @@ export function createAdmission(session, {
         }
       }
     }
-    if (changed) await syncWithHost();
+    await Promise.all([delivering, changed ? syncWithHost() : undefined]);
   }
 
   function observeMembership() {
@@ -975,6 +991,13 @@ export function createAdmission(session, {
       // parallel with the control sync instead of after it. A sync showing it was
       // admitted meanwhile only makes that attestation redundant.
       const attesting = !session.isMember(identity.publicKey) && !wasMember && hasHostAdmission ? attest() : null;
+      // A member that will act on pending requests reads them while it synchronizes control,
+      // not after: when a notification finds both scopes stale (a control change it has not
+      // pulled yet, or a restarted host object's new revision nonce), the newcomer would
+      // otherwise wait for a whole sync round first. A pass that turns out unable to act drops them.
+      const pendingReads = scopes.has('control') && hasHostAdmission && session.isMember(identity.publicKey) &&
+        (scopes.has('admissions') || !adminReadCapable) &&
+        (session.isAdministrator(identity.publicKey) || session.isReader(identity.publicKey)) ? readPending() : null;
       const [synced, attested] = await Promise.allSettled([
         scopes.has('control') ? syncWithHost() : undefined,
         attesting ?? undefined,
@@ -997,7 +1020,7 @@ export function createAdmission(session, {
         // Pending requests are re-read when the host says they changed, or when this
         // device has just become able to act on them.
         if (capable && (scopes.has('admissions') || !adminReadCapable)) {
-          await adminDuties();
+          await adminDuties(pendingReads ?? undefined);
           adminReadCapable = true;
         }
         if (!capable) adminReadCapable = false;

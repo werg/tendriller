@@ -494,6 +494,74 @@ test('an admitted, idle member makes no periodic host requests', async () => {
   } finally { await w.close(); }
 });
 
+// A host peers client whose control sync and org-group read answer `delayMs` late while
+// `probe.slow` is set, recording when each control sync, pending-admissions read and group read
+// starts and ends (ms since `probe.t0`).
+const probed = (probe, delayMs) => peers => {
+  const at = () => Date.now() - probe.t0;
+  const pause = () => probe.slow ? new Promise(resolve => setTimeout(resolve, delayMs)) : undefined;
+  return Object.freeze({
+    ...peers,
+    syncEndpoint: Object.freeze({ ...peers.syncEndpoint, async fetch(url, init) {
+      if (!probe.slow || !/\/sync\/control$/u.test(String(url))) return peers.syncEndpoint.fetch(url, init);
+      const entry = { start: at() };
+      probe.syncs.push(entry);
+      await pause();
+      try { return await peers.syncEndpoint.fetch(url, init); } finally { entry.end = at(); }
+    } }),
+    async admissions(options) {
+      const entry = { start: at() };
+      if (probe.slow) probe.reads.push(entry);
+      try { return await peers.admissions(options); } finally { entry.end = at(); }
+    },
+    async groups() {
+      const entry = { start: at() };
+      if (probe.slow) probe.groups.push(entry);
+      await new Promise(resolve => setTimeout(resolve, probe.slow ? probe.groupsDelayMs ?? 0 : 0));
+      entry.end = at();
+      return { rules: [], group_attestations: [], departures: [] };
+    },
+  });
+};
+
+test('a pass with stale control and admissions reads pending requests while it synchronizes, not after', async () => {
+  const w = await world();
+  try {
+    const probe = { t0: Date.now(), slow: false, syncs: [], reads: [], groups: [] };
+    const admin = await w.participant({ principal: owner, wrapPeers: probed(probe, 400), admissionOptions: { memberIntervalMs: 0 } });
+    await until(() => admin.admission.state.phase === 'admitted', 'creator admitted');
+    await admin.admission.refresh();
+    const newcomer = await w.participant({ principal: owner });
+    await until(() => w.host.state.pending.size === 1, 'newcomer attested');
+    // A notification that finds both scopes stale (for example a restarted host object's new nonce).
+    Object.assign(probe, { t0: Date.now(), slow: true });
+    await admin.admission.refresh(['control', 'admissions']);
+    probe.slow = false;
+    assert.ok(probe.syncs.length >= 1 && probe.reads.length >= 1, JSON.stringify(probe));
+    assert.ok(probe.reads[0].start < probe.syncs[0].end,
+      `the pending read starts before the control sync answers (${JSON.stringify({ syncs: probe.syncs, reads: probe.reads })})`);
+    await until(() => newcomer.admission.state.phase === 'admitted', 'newcomer admitted');
+  } finally { await w.close(); }
+});
+
+test('an administrator uploads the admissions it signed before the org-group read answers', async () => {
+  const w = await world();
+  try {
+    const probe = { t0: Date.now(), slow: false, syncs: [], reads: [], groups: [], groupsDelayMs: 1_500 };
+    const admin = await w.participant({ principal: owner, wrapPeers: probed(probe, 0), admissionOptions: { memberIntervalMs: 0 } });
+    await until(() => admin.admission.state.phase === 'admitted' && admin.admission.state.administrator === true, 'creator admitted as administrator');
+    await admin.admission.refresh();
+    const newcomer = await w.participant({ principal: owner });
+    await until(() => w.host.state.pending.size === 1, 'newcomer attested');
+    Object.assign(probe, { t0: Date.now(), slow: true });
+    const pass = admin.admission.refresh(['admissions']);
+    await until(() => newcomer.admission.state.phase === 'admitted', 'newcomer admitted while the group read is still pending', 1_200);
+    assert.ok(probe.groups.length === 1 && probe.groups[0].end === undefined, `group read still pending (${JSON.stringify(probe.groups)})`);
+    await pass;
+    probe.slow = false;
+  } finally { await w.close(); }
+});
+
 test('strict mode keeps an attested device pending until an administrator approves it', async () => {
   const w = await world();
   try {
