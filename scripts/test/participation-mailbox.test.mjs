@@ -158,3 +158,45 @@ test('a reloaded device never re-uploads the snapshot of history it booted with'
   assert.deepEqual(uploads, [65], 'twenty-five operations this session added earn one upload');
   device.close(); await controller.close();
 });
+
+test('the mailbox stays held until the snapshot import finishes, so no request asks for covered history', async () => {
+  const host = syncHost([envelope(1), envelope(2)]);
+  const device = mockSession([], { wantsSnapshot: true });
+  let importing = false, finish;
+  const mailboxDuringImport = [];
+  device.session.importMaterializedSnapshot = async () => {
+    importing = true;
+    await new Promise(resolve => { finish = resolve; });
+    importing = false;
+    return true;
+  };
+  const peers = peersFor({ ...host, endpoint: { ...host.endpoint, fetch: (url, init) => {
+    if (importing && String(url).endsWith('/sync/mailbox')) mailboxDuringImport.push(url);
+    return host.endpoint.fetch(url, init);
+  } } }, { async fetchSnapshot() { return { bytes: new Uint8Array([1, 2, 3]), opCount: 2 }; } });
+  const controller = participate(device.session, peers);
+  await tick(300);
+  assert.equal(importing, true, 'the import is running');
+  assert.deepEqual(mailboxDuringImport, [], 'no mailbox request while the snapshot is being adopted');
+  finish();
+  await tick(300);
+  assert.equal(device.envelopes.size, 2, 'the mailbox follows the import');
+  device.close(); await controller.close();
+});
+
+test('a key that arrives while the snapshot downloads adopts it as soon as the download lands', async () => {
+  const host = syncHost([envelope(1)]);
+  const device = mockSession([], { wantsSnapshot: true, keyMissing: true });
+  let land;
+  const download = new Promise(resolve => { land = resolve; });
+  const peers = peersFor(host, { fetchSnapshot: () => download });
+  const controller = participate(device.session, peers);
+  await tick(100);
+  device.deliverKey();
+  await tick(50);
+  land({ bytes: new Uint8Array([1, 2, 3]), opCount: 1 });
+  await tick(300);
+  assert.equal(device.session.imported.length, 1, 'adopted without waiting for another change');
+  assert.equal(device.session.imported[0].envelopesHeld, 0);
+  device.close(); await controller.close();
+});

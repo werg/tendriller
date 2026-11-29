@@ -14,6 +14,14 @@ const definition = defineApplication({ id: 'host-sync-test', version: '1', comma
   say: defineCommand({ description: 'Say', input: { type: 'string' }, prepare: text => [{ topic: 'notes', input: text }] }),
 }, queries: {} });
 
+const until = async (predicate, label, timeoutMs = 10_000) => {
+  const deadline = Date.now() + timeoutMs;
+  while (!predicate()) {
+    if (Date.now() > deadline) throw Error(`Timed out: ${label}`);
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+};
+
 /** A blind sync-v3 host: stores fact bytes per scope by id, no verification. */
 function memoryHost() {
   const facts = { control: new Map(), mailbox: new Map() };
@@ -60,5 +68,69 @@ test('a synchronize() called mid-round includes facts authored just before the c
   } finally {
     handle.release();
     await session.close();
+  }
+});
+
+test('after a snapshot import a round fetches only envelopes it does not cover; the covered ones follow in the background', async () => {
+  const { readSnapshotBundleHeader } = await import('@chronolog/peer-session/kernel');
+  const { onHostRound } = await import('../../session/host-sync.mjs');
+  const writerDevice = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
+  const freshDevice = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
+  const seed = device => ({ publicKey: device.identity.publicKey, wrapKey: device.wrapKey.publicKey, reader: true, writer: true });
+  const created = await createLogGenesis({
+    creator: { ...seed(writerDevice), administrator: true, publisher: true }, members: [seed(freshDevice)],
+    privateLog: true, imports: { 'app/notes': REDUCER }, topics: { notes: { module: 'app/notes' } },
+  });
+  const open = device => createApplicationSession({
+    device, genesis: created.genesisBytes, casNodes: created.casNodes, definition, epochKeys: new Map([[0, created.epoch0Key]]),
+  });
+  const writer = await open(writerDevice);
+  const fresh = await open(freshDevice);
+  const host = memoryHost();
+  // Every mailbox reply, in order: how many envelopes the host sent.
+  const replies = [];
+  const fetch = async (url, init) => {
+    const response = await host.handler(new Request(url, init));
+    if (!String(url).endsWith('/sync/mailbox')) return response;
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    replies.push(decodeHttpSyncPayload(bytes).push.length);
+    return new Response(bytes, { status: response.status, headers: response.headers });
+  };
+  const peers = { syncEndpoint: { baseUrl: 'https://host.test/_tendril', fetch } };
+  const writerSync = acquireHostSync(writer, peers);
+  let handle;
+  try {
+    for (let n = 0; n < 6; n++) await (await writer.command('say', `covered ${n}`)).materialized();
+    const bundle = await writer.exportMaterializedSnapshot();
+    for (let n = 0; n < 2; n++) await (await writer.command('say', `newer ${n}`)).materialized();
+    await writerSync.synchronize();
+    const hosted = host.facts.mailbox.size;
+    const header = await readSnapshotBundleHeader(bundle, writer.logId);
+    assert.ok(header.envelopes.count >= 6 && hosted - header.envelopes.count === 2, 'the host holds the covered history and two newer envelopes');
+
+    assert.equal(await fresh.importMaterializedSnapshot(bundle), true, 'adopted provisionally');
+    const rounds = [];
+    onHostRound(fresh, round => rounds.push(round));
+    handle = acquireHostSync(fresh, peers);
+    handle.coverMailbox(header.envelopes.ids);
+    replies.length = 0;
+    await handle.synchronize();
+    assert.equal(replies.reduce((sum, n) => sum + n, 0), 2, 'the round downloads only the two envelopes the snapshot does not cover');
+    assert.equal(rounds.at(-1).mailbox.converged, true, 'and proves the mailbox converged');
+    assert.equal(rounds.at(-1).mailbox.pulled, 2);
+    assert.ok(Number.isSafeInteger(rounds.at(-1).requests.mailbox), 'the round names its last mailbox request');
+    assert.deepEqual((await fresh.query('notes')).value.length, 8, 'the snapshot plus the newer envelopes: everything reads at once');
+
+    // The covered envelopes follow, so the provisional snapshot can be verified by replay.
+    await until(() => fresh.factIds('private').size === hosted, 'covered envelopes fetched in the background');
+    await fresh.settleProvisionalSnapshot().catch(() => {});
+    assert.equal(fresh.snapshotProvisional, false, 'the replay settled the snapshot');
+    assert.deepEqual(fresh.status.snapshotRejections ?? [], []);
+    replies.length = 0;
+    await handle.synchronize();
+    assert.deepEqual(replies, [0], 'afterwards a round is the ordinary reconcile, with nothing to fetch');
+  } finally {
+    handle?.release(); writerSync.release();
+    await fresh.close(); await writer.close();
   }
 });
