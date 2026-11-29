@@ -212,7 +212,7 @@ function reconcileMailbox(entry, client, ids) {
       const held = session.factIds('private'), out = [];
       for (const id of wanted) {
         if (!held.has(id)) continue;
-        const bytes = session.exportFactsById('private', [id]).encryptedEnvelopes[0];
+        const bytes = (await session.exportFactsById('private', [id])).encryptedEnvelopes[0];
         if (bytes !== undefined) out.push({ id, bytes });
       }
       return out;
