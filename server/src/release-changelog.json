@@ -12,6 +12,36 @@
   },
   "entries": [
     {
+      "slug": "2026-11-29-trusted-fuel",
+      "date": "2026-11-29",
+      "category": "feature",
+      "core_version": "0.3.0-rc.17",
+      "title": "New pages default to trusted fuel: control and the page's own reducers run unmetered",
+      "summary": "New page genesis uses Chronolog's `fuel: 'trusted'`: standard control bindings run unmetered as native jets and the page's own pinned reducers go on `$reducers.unmetered`. Code added later stays metered. A hung unmetered call shows as `status.stuck`, and an administrator skips it with `session.quarantine(opId)`.",
+      "body": "New for agents and MCP assistants:\n- `createPageGenesis` / `openPageGenesis` take `fuel: 'trusted' | 'metered'` (default `trusted`). Opt out with `npm run init -- <slug> --fuel metered` or `tendril page new --template NAME --fuel metered` when the page runs reducer code you do not fully trust.\n- Unmetered code keeps its memory and stack limits. A local 30 s watchdog stops a hang: the op gets no outcome and later ops wait. Devices and access then shows \"A data update is stuck; an administrator can skip it\" with a **Skip this update** button for administrators (`admission.quarantine`).\n- Existing pages keep their genesis; only new pages change. See docs/SECURITY_SCENARIOS.md (\"Fuel tier\").",
+      "docs_path": "/docs/SECURITY_SCENARIOS.md",
+      "sunset_at": null,
+      "supersedes": null,
+      "broadcast": {
+        "id": "bc_y34n3x5pamjtb6nwo3yw25icww",
+        "kind": "announcement",
+        "severity": "info",
+        "audiences": [
+          "agents",
+          "mcp"
+        ],
+        "title": "New pages default to trusted fuel: control and the page's own reducers run unmetered",
+        "summary": "New page genesis uses Chronolog's `fuel: 'trusted'`: standard control bindings run unmetered as native jets and the page's own pinned reducers go on `$reducers.unmetered`. Code added later stays metered. A hung unmetered call shows as `status.stuck`, and an administrator skips it with `session.quarantine(opId)`.",
+        "body": "New for agents and MCP assistants:\n- `createPageGenesis` / `openPageGenesis` take `fuel: 'trusted' | 'metered'` (default `trusted`). Opt out with `npm run init -- <slug> --fuel metered` or `tendril page new --template NAME --fuel metered` when the page runs reducer code you do not fully trust.\n- Unmetered code keeps its memory and stack limits. A local 30 s watchdog stops a hang: the op gets no outcome and later ops wait. Devices and access then shows \"A data update is stuck; an administrator can skip it\" with a **Skip this update** button for administrators (`admission.quarantine`).\n- Existing pages keep their genesis; only new pages change. See docs/SECURITY_SCENARIOS.md (\"Fuel tier\").",
+        "docs_path": "/docs/SECURITY_SCENARIOS.md",
+        "action": null,
+        "match": null,
+        "dismissible": true,
+        "expires_at": 1798502400000,
+        "supersedes_id": null
+      }
+    },
+    {
       "slug": "2026-11-29-passkey-unlock",
       "date": "2026-11-29",
       "category": "feature",

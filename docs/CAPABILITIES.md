@@ -2,7 +2,7 @@
 
 Use the selected service's `/.well-known/tendriller-capabilities.json` and [Build an app](BUILD_AN_APP.md). Discovery is not permission, working hardware, process availability or verified transport. Do not add a separately hosted backend unless the application has a concrete requirement beyond the device-owned session.
 
-Deciding who can read, write, recover and finalize? Work out the app's security scenario first with [Security scenarios](SECURITY_SCENARIOS.md) (decision table plus the exact `init` and `tendril` surfaces, including snapshot trust: `--snapshot-trust verify|administrators|none` and `tendril page snapshot-trust`).
+Deciding who can read, write, recover and finalize? Work out the app's security scenario first with [Security scenarios](SECURITY_SCENARIOS.md) (decision table plus the exact `init` and `tendril` surfaces, including snapshot trust: `--snapshot-trust verify|administrators|none` and `tendril page snapshot-trust`). New pages default to `trusted` fuel: standard control and the page's own reducers run unmetered under a local watchdog, and a hung update shows as `session.status.stuck` until an administrator skips it (`session.quarantine(opId)`); opt out with `--fuel metered` or `createPageGenesis({ fuel: 'metered' })` ([Fuel tier](SECURITY_SCENARIOS.md#fuel-tier)).
 
 ## Starter archetypes (pick one first)
 

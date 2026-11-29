@@ -26,6 +26,21 @@ If you open an app workspace that has not been touched recently (or whose instal
 
 ## Entries
 
+<a id="2026-11-29-trusted-fuel"></a>
+
+### 2026-11-29 · [Feature] New pages default to trusted fuel: control and the page's own reducers run unmetered
+
+Core `0.3.0-rc.17` · Slug `2026-11-29-trusted-fuel` · Agent broadcast `announcement/info`
+
+New page genesis uses Chronolog's `fuel: 'trusted'`: standard control bindings run unmetered as native jets and the page's own pinned reducers go on `$reducers.unmetered`. Code added later stays metered. A hung unmetered call shows as `status.stuck`, and an administrator skips it with `session.quarantine(opId)`.
+
+New for agents and MCP assistants:
+- `createPageGenesis` / `openPageGenesis` take `fuel: 'trusted' | 'metered'` (default `trusted`). Opt out with `npm run init -- <slug> --fuel metered` or `tendril page new --template NAME --fuel metered` when the page runs reducer code you do not fully trust.
+- Unmetered code keeps its memory and stack limits. A local 30 s watchdog stops a hang: the op gets no outcome and later ops wait. Devices and access then shows "A data update is stuck; an administrator can skip it" with a **Skip this update** button for administrators (`admission.quarantine`).
+- Existing pages keep their genesis; only new pages change. See docs/SECURITY_SCENARIOS.md ("Fuel tier").
+
+Reference: [/docs/SECURITY_SCENARIOS.md](https://tendriller.dev/docs/SECURITY_SCENARIOS.md)
+
 <a id="2026-11-29-passkey-unlock"></a>
 
 ### 2026-11-29 · [Feature] Passkey unlock: the owner's new devices open private pages instantly
