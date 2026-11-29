@@ -27,7 +27,7 @@ function fixture(t) {
   return { wire, requests, open };
 }
 
-test('native discovery shares real hub ping/pong without page data, HTTP probes or readiness invalidations', async t => {
+test('native discovery stays idle and shares explicit hub probes without page data, HTTP or readiness invalidations', async t => {
   const f = fixture(t), watches = [f.open(), f.open('bbbbbbbbbbbb')];
   const readers = watches.map(watch => watch.notifications[Symbol.asyncIterator]());
   for (const reader of readers) assert.deepEqual(await reader.next(), { value: { type: 'ready' }, done: false });
@@ -36,11 +36,16 @@ test('native discovery shares real hub ping/pong without page data, HTTP probes 
   const connection = f.wire.last;
 
   t.mock.timers.tick(25_000); await flush();
+  assert.deepEqual(connection.frames('ping'), [], 'discovery adds no periodic heartbeat to the shared hub');
+  for (const watch of watches) watch.probe();
+  await flush();
   assert.deepEqual(connection.frames('data'), [], 'a discovery ping must not enter the receive-only page stream');
   assert.deepEqual(connection.frames('ping'), [{ t: 'ping' }], 'simultaneous page probes share one transport ping');
   connection.push({ t: 'pong' }); await flush();
   for (let i = 0; i < 3; i++) {
-    t.mock.timers.tick(25_000); await flush();
+    t.mock.timers.tick(1_000); await flush();
+    assert.equal(connection.frames('ping').length, i + 1, 'a pong does not start periodic probes');
+    for (const watch of watches) watch.probe();
     connection.push({ t: 'pong' }); await flush();
   }
   assert.equal(f.wire.connections.length, 1);
@@ -57,7 +62,7 @@ test('a native probe needs a genuine connection pong and retains the existing mi
   const f = fixture(t), watch = f.open(), reader = watch.notifications[Symbol.asyncIterator]();
   await reader.next();
   const connection = f.wire.last;
-  t.mock.timers.tick(25_000); await flush();
+  watch.probe(); await flush();
   connection.push({ t: 'pong', s: 1 });
   connection.push({ t: 'pong', extra: true });
   t.mock.timers.tick(4_999); await flush();
