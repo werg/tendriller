@@ -253,9 +253,59 @@ jobs:
     needs: [check]
     uses: ./.github/workflows/speech-model.yml
 
+  # Performance and regression gate: Chronolog boot-work counter budgets (enforced), user-facing
+  # times (reported until calibrated on this runner) and one membership chaos seed.
+  performance:
+    name: Performance and regression gate
+    needs: [artifacts]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    container: mcr.microsoft.com/playwright:v1.65.0-noble@sha256:f6fe3cf9a493670b9a20f33597a807262abb25c40c31839ba4ac1dbc51fe7366
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - name: Install native build tools
+        run: |
+          apt-get update
+          apt-get install --yes --no-install-recommends build-essential python3
+      - run: npm ci
+      - uses: actions/download-artifact@v4
+        with:
+          name: public-packages
+          path: dist
+      - run: node scripts/deployment-bundle.mjs
+        env:
+          TENDRILLER_EXPECTED_MANIFEST_SHA256: ${{ needs.artifacts.outputs.manifest_sha256 }}
+      - run: npm --prefix tools ci
+      # The bench measures the built dist/ + server/public (scripts/bench/README.md).
+      - run: npm run build
+      - name: Bench cold, warm and fresh-device loads
+        run: npm run bench -- --runs 5 --scenarios cold,warm,fresh-large --out .results/performance/bench.json
+      - name: Gate on the committed budgets
+        run: node scripts/bench/gate.mjs --result .results/performance/bench.json
+      - name: Membership chaos (seed 31)
+        run: |
+          npm run test:chaos -- --preset membership --seed 31 --steps 80 \
+            --first-app-archive "dist/tendriller-first-app-$(node -p "require('./package.json').version").tgz" \
+            --report .results/performance/chaos-membership-31.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: performance-report
+          path: .results/performance/
+          include-hidden-files: true
+          if-no-files-found: ignore
+
   publish:
     if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/master'
-    needs: [check, browser, feedback-qualification, native-owner, sql-starter, network-qualification, speech-qualification, artifacts]
+    needs: [check, browser, performance, feedback-qualification, native-owner, sql-starter, network-qualification, speech-qualification, artifacts]
     permissions:
       contents: write
     uses: ./.github/workflows/release.yml
@@ -264,7 +314,7 @@ jobs:
 
   staging:
     if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/master' && vars.STAGING_READY == 'true' && needs.check.outputs.storage_schema != '' && vars.STAGING_STORAGE_SCHEMA == needs.check.outputs.storage_schema
-    needs: [check, browser, native-owner, artifacts, publish]
+    needs: [check, browser, performance, native-owner, artifacts, publish]
     runs-on: ubuntu-latest
     environment: staging
     outputs:
