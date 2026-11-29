@@ -339,7 +339,6 @@ export function participateApplication(session, {
     ? createCheckpointWriter({
       ...checkpointOptions, session, signal, kind: writerKind, onEvent: onCheckpoint,
       upload: bytes => span('participation:checkpoint-upload', () => peers.uploadSnapshot(bytes, { signal }), { bytes: bytes.byteLength }),
-      sync: () => synchronizeHost(),
       onlineAdmins: () => new Set(lastDirectory.map(peer => peer.identity)
         .filter(id => id !== session.identity.publicKey && session.isAdministrator?.(id))).size,
     })
@@ -359,10 +358,10 @@ export function participateApplication(session, {
   let controlSnapshotMark = Number.isSafeInteger(controlSnapshotOps) && controlSnapshotOps >= 0 ? controlSnapshotOps : null;
   let controlUploading = false;
   function pendingWork() {
-    const checkpoint = checkpoints?.pendingWork ?? { evaluating: false, scheduled: false, writing: false, auditScheduled: false, auditing: false };
+    const checkpoint = checkpoints?.pendingWork ?? { evaluating: false, scheduled: false, deferred: false, writing: false, auditScheduled: false, auditing: false };
     return Object.freeze({
       // A checkpoint backoff still belongs to preceding activity, even before its next
-      // HTTP request. Audits replay held facts locally and do not start another write.
+      // HTTP request. Deferred work waits for new activity; audits replay held facts locally.
       network: checkpoint.evaluating || checkpoint.scheduled || checkpoint.writing || controlUploading,
       checkpoint: Object.freeze(checkpoint),
       controlSnapshot: controlUploading,
@@ -425,15 +424,17 @@ export function participateApplication(session, {
    */
   async function synchronizeHost() {
     const link = networkActive && !signal.aborted ? liveHostSync() : null;
-    if (!link) return;
+    if (!link) return false;
     try {
       const result = await span('participation:host-sync', () => link.synchronize());
       checkpoints?.observe(result?.mailbox?.meta ?? result?.control?.meta);
       const seen = syncRevisions(result);
       if (typeof seen.control === 'string') revisions.observe('control', seen.control);
       if (typeof seen.mailbox === 'string') revisions.observe('mailbox', seen.mailbox);
+      return true;
     } catch (cause) {
       if (!signal.aborted && networkActive) scheduleRetry(cause);
+      return false;
     } finally {
       lastHostRoundAt = Date.now(); // admission wake
     }
@@ -478,9 +479,10 @@ export function participateApplication(session, {
             (async () => {
               if (want.has('control') || want.has('mailbox')) {
                 await maybeHydrateFromSnapshot();
-                await synchronizeHost();
-                maybeWriteCheckpoint();
-                maybeUploadControlSnapshot();
+                if (await synchronizeHost()) {
+                  maybeWriteCheckpoint();
+                  maybeUploadControlSnapshot();
+                }
               }
             })(),
             want.has('directory') ? readDirectory(runSignal) : undefined,

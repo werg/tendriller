@@ -28,6 +28,11 @@ export function classifyAgentReport(obj) {
     ? obj.slug
     : (typeof obj.page === 'string' ? obj.page : null);
 
+  if (obj.hostStorage && typeof obj.hostStorage === 'object' && obj.hostStorage.state === 'trimmed') {
+    const mb = n => Math.round((Number(n) || 0) / 1048576 * 10) / 10;
+    return { kind: 'fault', severity: 'critical', code: 'host_history_trimmed', page,
+      message: `The host's encrypted mailbox for this page reached its limit (${mb(obj.hostStorage.maxBytes)} MiB) and dropped its ${Number(obj.hostStorage.trimmed) || 0} oldest updates: new devices get older history from an administrator's checkpoint or from a peer that holds it. New updates still reach the host.` };
+  }
   if (obj.state === 'agent_revoked') {
     return { kind: 'fault', severity: 'critical', code: 'agent_revoked', page, message: obj.next || 'Agent token revoked or host namespace cut over' };
   }

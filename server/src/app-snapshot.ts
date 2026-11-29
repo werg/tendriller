@@ -13,8 +13,8 @@
  * A replacement covers only facts the host holds, is strictly newer (a later epoch, or at least
  * `APP_SNAPSHOT_STEP` more ops) and arrives at most once per `APP_SNAPSHOT_MIN_INTERVAL_MS`
  * unless it covers `APP_SNAPSHOT_BACKSTOP_OPS` more ops or a later epoch. Every refusal is a cheap
- * `{ stored: false, reason }` the writer never retries. Storing pushes the mailbox revision, so
- * every watcher's next sync carries the new checkpoint frontier (`snapshotSyncMeta`).
+ * `{ stored: false, reason }` the writer never retries. Storing sends no notification or mailbox
+ * revision: each device's next ordinary sync carries the new frontier (`snapshotSyncMeta`).
  *
  * Cold visits: each `?bootstrap=1` read (only never-opened devices make it) counts in a rolling
  * per-hour counter without identifiers; `coldVisits` reports it as a bucket.
@@ -28,7 +28,6 @@ import {
   canWrite, isAdministrator, isBlocked, principalHasRole, reachedEpoch, requirePrincipalRole, snapshotTrust,
   type ControlState,
 } from './control-state';
-import { notifyDiscoveryWatchers } from './discovery';
 import { HttpError, json, readBody } from './http';
 import { sha256Hex } from './ids';
 import { etagMatches, immutableObject } from './immutable-cache';
@@ -127,7 +126,7 @@ async function compactableEnvelopes(t: Tendril, state: ControlState, header: Sna
   if (!attesting) return [];
   const coveredOps = new Set(header.ops.ids), coveredEnvelopes = new Set(header.envelopes.ids);
   const out: string[] = [];
-  for (const row of t.db.all<{ digest: string; op_id: string }>('SELECT digest, op_id FROM mailbox_envelopes')) {
+  for (const row of t.db.all<{ digest: string; op_id: string }>('SELECT digest, op_id FROM mailbox_envelopes WHERE LENGTH(raw) > 0')) {
     if (coveredEnvelopes.has(row.digest) && coveredOps.has(row.op_id)) out.push(row.digest);
   }
   return out;
@@ -262,10 +261,10 @@ async function storeSnapshot(t: Tendril, rawBuf: ArrayBuffer, principal: Princip
   };
   t.transaction(() => {
     t.db.set(META_KEY, nextMeta);
-    for (const digest of compact) t.db.run('DELETE FROM mailbox_envelopes WHERE digest = ?', digest);
-    // Every watcher syncs the mailbox scope and reads the new frontier (`snapshotOps`): writers
-    // waiting in their backoff stand down on it.
-    notifyDiscoveryWatchers(t, 'm');
+    // Keep verified identities as tombstones so a full replica never reoffers discarded bytes.
+    for (const digest of compact) t.db.run("UPDATE mailbox_envelopes SET raw = X'' WHERE digest = ?", digest);
+    // No push: existing peers already hold covered facts, and cold devices fetch the bundle.
+    // Writers observe this frontier in their next ordinary round; storing a bundle starts none.
   });
   if (stored && stored.hash !== hash) t.ctx.waitUntil(t.env.FILES.delete(`t/${t.tid}/snapshots/${stored.hash}`).catch(() => {}));
   return json({ stored: true, hash, opCount: nextMeta.opCount, size: nextMeta.size, compacted: compact.length }, 201);

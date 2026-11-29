@@ -7,13 +7,22 @@
  * hosted MCP shares) stores through the synchronous functions here, so
  * validation, quota and insert happen without an intervening await.
  *
- * Every stored row gets a monotonically increasing `seq` from one counter,
- * which orders eviction. Readers reconcile by fact id (sync-v3).
+ * Every stored row gets a monotonically increasing `seq` from one counter.
+ * Readers reconcile by fact id (sync-v3).
  *
  * Quotas: each uploader (authenticated route: account, agent or public link)
  * may hold at most half of the mailbox; the page owner is limited only by the
- * total. A full mailbox evicts oldest rows first (envelopes from epochs before
- * the latest stored snapshot go first), so it never wedges.
+ * total. A full mailbox evicts its oldest rows (envelopes from epochs before the
+ * latest stored snapshot first), so new updates always reach the host. An
+ * evicted envelope or public op is not deleted but emptied (`raw` = zero bytes, a
+ * tombstone) and stays listed as held by sync (`sync-store.ts listScopeIds`):
+ * deleting it made every full replica, which still holds it, offer it again in
+ * the next reconcile, which evicted another, a livelock that starved control
+ * sync (and admission) on every large page. A stored checkpoint tombstones the
+ * envelopes it covers the same way (`app-snapshot.ts`). The host then holds only
+ * recent history; devices get older history from a checkpoint or from peers,
+ * and the page reports the trim (`mailboxUsage().trimmed`, `hostStorage`).
+ * Public CAS nodes are not reconciled by id list and are deleted when evicted.
  */
 import { bytesToHex, hexToBytes } from '@chronolog/authority';
 import {
@@ -74,43 +83,77 @@ function nextSeq(t: Tendril): number {
 type Table = 'mailbox_envelopes' | 'mailbox_ops' | 'mailbox_cas';
 const BYTES_COLUMN: Record<Table, string> = { mailbox_envelopes: 'raw', mailbox_ops: 'raw', mailbox_cas: 'bytes' };
 
+/** Live (non-tombstone) rows of `table`: an evicted or checkpoint-covered row keeps its id with zero bytes. */
+const LIVE: Record<Table, string> = { mailbox_envelopes: 'LENGTH(raw) > 0', mailbox_ops: 'LENGTH(raw) > 0', mailbox_cas: '1' };
+/** Rows reconciled by id list are tombstoned when evicted; CAS (fetched by hash on demand) is deleted. */
+const TOMBSTONED: Record<Table, boolean> = { mailbox_envelopes: true, mailbox_ops: true, mailbox_cas: false };
+const TRIMMED_KEY = 'mailbox_trimmed';
+
 function usage(t: Tendril, table: Table, uploader?: string): { n: number; bytes: number } {
   const column = BYTES_COLUMN[table];
   const row = uploader === undefined
-    ? t.db.one<{ n: number; bytes: number }>(`SELECT COUNT(*) AS n, COALESCE(SUM(LENGTH(${column})), 0) AS bytes FROM ${table}`)
-    : t.db.one<{ n: number; bytes: number }>(`SELECT COUNT(*) AS n, COALESCE(SUM(LENGTH(${column})), 0) AS bytes FROM ${table} WHERE uploader = ?`, uploader);
+    ? t.db.one<{ n: number; bytes: number }>(`SELECT COUNT(*) AS n, COALESCE(SUM(LENGTH(${column})), 0) AS bytes FROM ${table} WHERE ${LIVE[table]}`)
+    : t.db.one<{ n: number; bytes: number }>(`SELECT COUNT(*) AS n, COALESCE(SUM(LENGTH(${column})), 0) AS bytes FROM ${table} WHERE ${LIVE[table]} AND uploader = ?`, uploader);
   return { n: row?.n ?? 0, bytes: row?.bytes ?? 0 };
 }
 
 /**
- * Make room for one `size`-byte row: first within the uploader's share, then
- * within the total. Returns false only when a single row cannot fit at all.
+ * One store call's quota ledger: live usage read once (inside the caller's synchronous
+ * transaction, so no other write interleaves), then advanced for every row stored or evicted. Exact,
+ * and O(1) per item plus one indexed lookup per eviction, instead of a table scan per item.
  */
-function makeRoom(t: Tendril, table: Table, writer: MailboxWriter, size: number, maxItems: number, maxBytes: number, defaultGroupOnly = true): boolean {
-  if (size > maxBytes) return false;
-  const evict = (where: string, args: unknown[], fits: () => boolean, order = 'seq ASC') => {
-    while (!fits()) {
-      const victim = t.db.one<{ seq: number }>(`SELECT seq FROM ${table} ${where} ORDER BY ${order} LIMIT 1`, ...args);
-      if (!victim) return;
-      t.db.run(`DELETE FROM ${table} WHERE seq = ?`, victim.seq);
-    }
-  };
-  if (!writer.owner) {
-    const share = { items: Math.floor(maxItems / 2), bytes: Math.floor(maxBytes / 2) };
-    evict('WHERE uploader = ?', [writer.uploader], () => {
-      const own = usage(t, table, writer.uploader);
-      return own.n + 1 <= share.items && own.bytes + size <= share.bytes;
-    });
+class QuotaLedger {
+  private readonly total: { n: number; bytes: number };
+  private readonly own: { n: number; bytes: number } | null;
+  private trimmed = 0;
+  constructor(private readonly t: Tendril, private readonly table: Table, private readonly writer: MailboxWriter,
+    private readonly maxItems: number, private readonly maxBytes: number, private readonly order = 'seq ASC') {
+    this.total = usage(t, table);
+    this.own = writer.owner ? null : usage(t, table, writer.uploader);
   }
-  // The materialized snapshot covers the default key group only, and every key group counts
-  // its epochs independently. Envelopes older than the snapshot epoch are evicted first only
-  // while the log has no other key group, whose epoch numbers would be meaningless here.
-  const snapshotEpoch = table === 'mailbox_envelopes' && defaultGroupOnly ? t.db.get<{ epoch: number } | null>('latest_snapshot', null)?.epoch ?? -1 : -1;
-  evict('', [], () => {
-    const all = usage(t, table);
-    return all.n + 1 <= maxItems && all.bytes + size <= maxBytes;
-  }, snapshotEpoch >= 0 ? `(epoch < ${Math.trunc(snapshotEpoch)}) DESC, seq ASC` : 'seq ASC');
-  return true;
+  private overShare(size: number): boolean {
+    return this.own !== null && (this.own.n + 1 > Math.floor(this.maxItems / 2) || this.own.bytes + size > Math.floor(this.maxBytes / 2));
+  }
+  private overTotal(size: number): boolean { return this.total.n + 1 > this.maxItems || this.total.bytes + size > this.maxBytes; }
+  /** Evict the oldest live row (of this uploader when `own`) as a tombstone, or delete it (CAS). False when none is left. */
+  private evict(own: boolean): boolean {
+    const { t, table } = this, column = BYTES_COLUMN[table];
+    const victim = own
+      ? t.db.one<{ seq: number; size: number; uploader: string }>(`SELECT seq, LENGTH(${column}) AS size, uploader FROM ${table} WHERE ${LIVE[table]} AND uploader = ? ORDER BY seq ASC LIMIT 1`, this.writer.uploader)
+      : t.db.one<{ seq: number; size: number; uploader: string }>(`SELECT seq, LENGTH(${column}) AS size, uploader FROM ${table} WHERE ${LIVE[table]} ORDER BY ${this.order} LIMIT 1`);
+    if (!victim) return false;
+    if (TOMBSTONED[table]) t.db.run(`UPDATE ${table} SET ${column} = X'' WHERE seq = ?`, victim.seq);
+    else t.db.run(`DELETE FROM ${table} WHERE seq = ?`, victim.seq);
+    this.total.n--; this.total.bytes -= victim.size;
+    if (this.own && victim.uploader === this.writer.uploader) { this.own.n--; this.own.bytes -= victim.size; }
+    this.trimmed++;
+    return true;
+  }
+  /** Make room for one `size`-byte row (first within the uploader's share, then the total). False only when it cannot fit at all. */
+  makeRoom(size: number): boolean {
+    if (size > this.maxBytes || (this.own && size > Math.floor(this.maxBytes / 2))) return false;
+    while (this.overShare(size)) if (!this.evict(true)) return false;
+    while (this.overTotal(size)) if (!this.evict(false)) return false;
+    return true;
+  }
+  add(size: number): void {
+    this.total.n++; this.total.bytes += size;
+    if (this.own) { this.own.n++; this.own.bytes += size; }
+  }
+  /** Record this call's evictions (same transaction). */
+  finish(): void {
+    if (!this.trimmed || !TOMBSTONED[this.table]) return;
+    const value = this.t.db.get<Record<string, number>>(TRIMMED_KEY, {});
+    this.t.db.set(TRIMMED_KEY, { ...value, [this.table]: (value[this.table] ?? 0) + this.trimmed });
+  }
+}
+
+/** The private mailbox's live usage against its limits, and how many envelopes eviction trimmed (sync meta, page status). */
+export function mailboxUsage(t: Tendril): { items: number; bytes: number; maxItems: number; maxBytes: number; full: boolean; trimmed: number } {
+  const live = usage(t, 'mailbox_envelopes');
+  return { items: live.n, bytes: live.bytes, maxItems: MAILBOX_LIMITS.items, maxBytes: MAILBOX_LIMITS.totalBytes,
+    full: live.n >= MAILBOX_LIMITS.items || live.bytes >= MAILBOX_LIMITS.totalBytes * 0.98,
+    trimmed: t.db.get<Record<string, number>>(TRIMMED_KEY, {}).mailbox_envelopes ?? 0 };
 }
 
 function changed(t: Tendril, envelopes: boolean): void {
@@ -136,13 +179,18 @@ export function storeMailboxEnvelopes(t: Tendril, state: ControlState, raws: rea
   const added: string[] = [], known: string[] = [], refused: MailboxRefusal[] = [];
   if (!state.genesis.privateLog) return { added, known, rejected: raws.length, refused: raws.map(raw => ({ id: bytesToHex(encryptedEnvelopeDigest(raw)), reason: 'policy' as const })) };
   const now = t.now();
+  // Envelopes older than the snapshot epoch are evicted first only while the log has no other key
+  // group (every key group counts its epochs independently; the snapshot covers the default one).
   const groups = (state.control.topics.$keys as { groups?: Record<string, unknown> } | null)?.groups ?? {};
-  const defaultGroupOnly = Object.keys(groups).every(name => name === 'default');
+  const snapshotEpoch = Object.keys(groups).every(name => name === 'default') ? t.db.get<{ epoch: number } | null>('latest_snapshot', null)?.epoch ?? -1 : -1;
+  const quota = new QuotaLedger(t, 'mailbox_envelopes', writer, MAILBOX_LIMITS.items, MAILBOX_LIMITS.totalBytes,
+    snapshotEpoch >= 0 ? `(epoch < ${Math.trunc(snapshotEpoch)}) DESC, seq ASC` : 'seq ASC');
   for (const raw of raws) {
     let env;
     try { env = decodeEncryptedEnvelope(raw); } catch { throw new MailboxInputError('mailbox_envelope_invalid'); }
     const foreignTarget = bytesToHex(env.logId) !== state.logId;
     const digest = bytesToHex(encryptedEnvelopeDigest(raw));
+    // A tombstone (evicted, or covered by a checkpoint) is known too: replicas never re-offer it.
     if (t.db.one('SELECT 1 AS x FROM mailbox_envelopes WHERE digest = ?', digest)) { known.push(digest); continue; }
     const author = bytesToHex(env.author);
     const refuse = (reason: MailboxRefusalReason) => { refused.push({ id: digest, reason }); };
@@ -155,31 +203,36 @@ export function storeMailboxEnvelopes(t: Tendril, state: ControlState, raws: rea
         !verifyEd25519Sync(hexToBytes(verifyKey), envelopeMailboxSigningBytes(env), env.mailboxTag)) { refuse('signature'); continue; }
     }
     if (!foreignTarget && author !== ANONYMOUS_HEX && !canWrite(state, author)) { refuse('auth'); continue; }
-    if (!makeRoom(t, 'mailbox_envelopes', writer, raw.byteLength, MAILBOX_LIMITS.items, MAILBOX_LIMITS.totalBytes, defaultGroupOnly)) { refuse('quota'); continue; }
+    if (!quota.makeRoom(raw.byteLength)) { refuse('quota'); continue; }
+    quota.add(raw.byteLength);
     t.db.run('INSERT INTO mailbox_envelopes(seq, digest, op_id, epoch, author, uploader, raw, stored_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?)',
       nextSeq(t), digest, bytesToHex(env.opId), env.epoch, author, writer.uploader, blob(raw), now);
     added.push(digest);
   }
+  quota.finish();
   if (added.length) changed(t, true);
   return { added, known, rejected: refused.length, refused };
 }
 
-export interface VerifiedMailboxOp { readonly opId: string; readonly author: string; readonly authorTs: number; readonly raw: Uint8Array; readonly foreignTarget: boolean }
+export interface VerifiedMailboxOp { readonly opId: string; readonly author: string; readonly authorTs: number; readonly raw: Uint8Array; readonly logId: string }
 
 /** Store signature-verified public application ops for a public log. Synchronous. */
 export function storeMailboxOps(t: Tendril, state: ControlState, ops: readonly VerifiedMailboxOp[], writer: MailboxWriter): MailboxStoreResult {
   const added: string[] = [], known: string[] = [], refused: MailboxRefusal[] = [];
   if (state.genesis.privateLog) return { added, known, rejected: ops.length, refused: ops.map(op => ({ id: op.opId, reason: 'policy' as const })) };
   const now = t.now();
+  const quota = new QuotaLedger(t, 'mailbox_ops', writer, MAILBOX_LIMITS.items, MAILBOX_LIMITS.totalBytes);
   for (const op of ops) {
     if (t.db.one('SELECT 1 AS x FROM mailbox_ops WHERE op_id = ?', op.opId)) { known.push(op.opId); continue; }
-    if (!op.foreignTarget && !canWrite(state, op.author)) { refused.push({ id: op.opId, reason: 'auth' }); continue; }
+    if (op.logId === state.logId && !canWrite(state, op.author)) { refused.push({ id: op.opId, reason: 'auth' }); continue; }
     if (op.raw.byteLength > MAILBOX_LIMITS.itemBytes) { refused.push({ id: op.opId, reason: 'size' }); continue; }
-    if (!makeRoom(t, 'mailbox_ops', writer, op.raw.byteLength, MAILBOX_LIMITS.items, MAILBOX_LIMITS.totalBytes)) { refused.push({ id: op.opId, reason: 'quota' }); continue; }
-    t.db.run('INSERT INTO mailbox_ops(seq, op_id, author, author_ts, uploader, raw, stored_at) VALUES(?, ?, ?, ?, ?, ?, ?)',
-      nextSeq(t), op.opId, op.author, op.authorTs, writer.uploader, blob(op.raw), now);
+    if (!quota.makeRoom(op.raw.byteLength)) { refused.push({ id: op.opId, reason: 'quota' }); continue; }
+    quota.add(op.raw.byteLength);
+    t.db.run('INSERT INTO mailbox_ops(seq, op_id, log_id, author, author_ts, uploader, raw, stored_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?)',
+      nextSeq(t), op.opId, op.logId, op.author, op.authorTs, writer.uploader, blob(op.raw), now);
     added.push(op.opId);
   }
+  quota.finish();
   if (added.length) changed(t, false);
   return { added, known, rejected: refused.length, refused };
 }
@@ -189,27 +242,30 @@ export function storeMailboxCas(t: Tendril, state: ControlState, nodes: readonly
   const added: string[] = [], known: string[] = [], refused: MailboxRefusal[] = [];
   if (state.genesis.privateLog) return { added, known, rejected: nodes.length, refused: nodes.map(node => ({ id: node.hash, reason: 'policy' as const })) };
   const now = t.now();
+  const quota = new QuotaLedger(t, 'mailbox_cas', writer, MAILBOX_LIMITS.casItems, MAILBOX_LIMITS.casBytes);
   for (const node of nodes) {
     if (t.db.one('SELECT 1 AS x FROM mailbox_cas WHERE hash = ?', node.hash) || t.db.one('SELECT 1 AS x FROM control_cas WHERE hash = ?', node.hash)) {
       known.push(node.hash); continue;
     }
-    if (!makeRoom(t, 'mailbox_cas', writer, node.bytes.byteLength, MAILBOX_LIMITS.casItems, MAILBOX_LIMITS.casBytes)) { refused.push({ id: node.hash, reason: 'size' }); continue; }
+    if (!quota.makeRoom(node.bytes.byteLength)) { refused.push({ id: node.hash, reason: 'quota' }); continue; }
+    quota.add(node.bytes.byteLength);
     t.db.run('INSERT INTO mailbox_cas(seq, hash, uploader, bytes, stored_at) VALUES(?, ?, ?, ?, ?)',
       nextSeq(t), node.hash, writer.uploader, blob(node.bytes), now);
     added.push(node.hash);
   }
+  quota.finish();
   if (added.length) changed(t, false);
   return { added, known, rejected: refused.length, refused };
 }
 
 /** All stored mailbox rows for one replica-side consumer (hosted MCP), in storage order. */
 export function listMailboxEnvelopeRows(t: Tendril): Array<{ digest: string; epoch: number; author: string; raw: Uint8Array }> {
-  return t.db.all<{ digest: string; epoch: number; author: string; raw: ArrayBuffer }>('SELECT digest, epoch, author, raw FROM mailbox_envelopes ORDER BY seq')
+  return t.db.all<{ digest: string; epoch: number; author: string; raw: ArrayBuffer }>('SELECT digest, epoch, author, raw FROM mailbox_envelopes WHERE LENGTH(raw) > 0 ORDER BY seq')
     .map(r => ({ digest: r.digest, epoch: r.epoch, author: r.author, raw: asBytes(r.raw) }));
 }
 
 export function listMailboxOpRows(t: Tendril): Array<{ op_id: string; author: string; raw: Uint8Array }> {
-  return t.db.all<{ op_id: string; author: string; raw: ArrayBuffer }>('SELECT op_id, author, raw FROM mailbox_ops ORDER BY author_ts, op_id')
+  return t.db.all<{ op_id: string; author: string; raw: ArrayBuffer }>('SELECT op_id, author, raw FROM mailbox_ops WHERE LENGTH(raw) > 0 ORDER BY author_ts, op_id')
     .map(r => ({ op_id: r.op_id, author: r.author, raw: asBytes(r.raw) }));
 }
 

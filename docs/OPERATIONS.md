@@ -11,7 +11,7 @@ snapshots and 90-day analytics retention.
 
 ## Fresh storage baseline
 
-Check the current Durable Object schema revision with `node scripts/storage-schema.mjs`: **revision 16** (consolidated page metadata; Chronolog public control ops `control_ops`/`control_cas`; `checkpoints`; the sync-v3 encrypted mailbox `mailbox_ops`/`mailbox_envelopes`/`mailbox_cas`; host admission attestations, invite redemptions, device pairings, publication versions, agent grants and hosted MCP participant tables). Table names and `meta` keys carry no version prefix. A mismatched existing schema is rejected before mutation, so provision a fresh Durable Object namespace.
+Check the current Durable Object schema revision with `node scripts/storage-schema.mjs`: **revision 17** (consolidated page metadata; Chronolog public control ops `control_ops`/`control_cas`; `checkpoints`; the sync-v3 encrypted mailbox `mailbox_ops`/`mailbox_envelopes`/`mailbox_cas`; host admission attestations, invite redemptions, device pairings, publication versions, agent grants and hosted MCP participant tables). Table names and `meta` keys carry no version prefix. A mismatched existing schema is rejected before mutation, so provision a fresh Durable Object namespace.
 
 This pre-release target uses fresh matching storage only — there are no legacy migration paths or compatibility readers:
 1. Initialize fresh D1 `ACCOUNTS` using Wrangler `d1 migrations apply ACCOUNTS --remote --config <selected-config>` and all ordered migrations in `server/migrations/`: `0001_accounts.sql` through `0008_custom_subdomains.sql` establish accounts, agents, broadcasts, limits, billing, OAuth/groups, and domain routing; `0009_premium_grants.sql` adds complimentary grants, mandatory audit triggers, billing exemptions and effective quota guards; `0010_operational_analytics.sql` adds aggregate usage and inventory. The engine exports `@tendriller/engine/{accounts,agents,broadcasts,limits,billing,oauth-groups,custom-domains,custom-subdomains,premium-grants,analytics}-schema`. Verify `d1_migrations` records all ten; applying raw SQL alone leaves the journal empty and makes the next CI apply attempt duplicate table creation. This baseline does not convert legacy storage. An existing current-baseline D1 with migrations 0001–0008 can apply 0009–0010 normally; no reset or new Durable Object namespace is needed for these two additions.
@@ -19,12 +19,37 @@ This pre-release target uses fresh matching storage only — there are no legacy
    - Optional managed billing secrets (Polar.sh MoR): `POLAR_ACCESS_TOKEN`, `POLAR_WEBHOOK_SECRET`, `POLAR_SERVER` (`production` or `sandbox`), `POLAR_PRODUCTS_JSON`, `POLAR_METERS_JSON`.
    - Optional Cloudflare Realtime SFU & TURN secrets: `CF_REALTIME_APP_ID`, `CF_REALTIME_API_TOKEN`, `CF_TURN_KEY_ID`, `CF_TURN_API_TOKEN`. Leave both unset on private/self-hosted hosts if unused; see [Self-hosting](SELF_HOSTING.md).
    - Optional Worker secrets for outbound OAuth & instant org offboarding: `OUTBOUND_OAUTH_CLIENTS_JSON` (JSON map of provider client credentials), `OAUTH_CONFIG_KEY` (envelope-encrypts BYO client secrets and HMAC webhook secrets at rest in D1; falls back to `HOST_ATTESTATION_KEY`), and `GITHUB_ORG_WEBHOOK_SECRET` (HMAC-SHA256 secret for `/api/webhooks/github-org`). Use `node scripts/setup-oauth.mjs` to validate and upload these secrets cleanly. See [outbound OAuth & org tie-ins](OAUTH_CONNECTIONS.md).
-2. Provision fresh `Tendril`, `Admission` and `AgentHub` Durable Object namespaces (`Tendril` and `Admission` matching revision 16; `AgentHub` is one object per agent, holding its single control-traffic connection).
+2. Provision fresh `Tendril`, `Admission` and `AgentHub` Durable Object namespaces (`Tendril` and `Admission` matching revision 17; `AgentHub` is one object per agent, holding its single control-traffic connection).
 3. Missing or mismatched storage fails closed without mutating existing records.
 
 `scripts/provision.mjs` plans and provisions fresh named Worker, D1, R2, and domain resources and writes a complete Wrangler config. Review resource names and page-domain isolation before deploying.
 
-## Storage revision 16 in the existing s11 Workers
+## Required revision 17 cutover
+
+The current source requires **revision 17**. Public mailbox rows retain the exact
+signed `log_id` alongside the operation identity even after quota eviction removes
+the payload. This keeps source-following and destination revocation correct for
+tombstones. The schema-content guard rejects an older namespace before mutation;
+there is no conversion or fallback reader.
+
+The checked-in staging/production configs still describe the actually provisioned
+revision-16 resources below. They are deployment records, not ready revision-17
+bindings. A future cutover requires fresh D1 and Durable Object resources:
+
+1. Provision fresh `tendriller-<env>-s17-accounts` and record its real returned
+   database name and ID in the chosen environment config.
+2. Apply the ordered D1 migrations. Add a new `storage-17` migration for
+   `TendrilS17`, `AdmissionS17` and `AgentHubS17`, then bind those fresh classes.
+   Keep earlier migration records and exported class names required by Cloudflare.
+3. Set `<ENV>_STORAGE_SCHEMA` to `17` only after those resources are ready and
+   review the resulting config. The normal workflow compares that value with
+   `node scripts/storage-schema.mjs` and refuses a mismatch.
+4. Follow the normal deployment/readiness checks before enabling new page
+   creation. Old pages and agent registrations do not transfer to these resources.
+
+No new resource IDs or readiness variables are supplied by this source change.
+
+## Recorded revision 16 deployment in the existing s11 Workers
 
 Revision 16 keeps the `tendriller-{staging,production}-s11` Worker scripts, their
 secrets, public routes and `FILES` buckets (content-addressed runtime files). It
@@ -36,13 +61,13 @@ exports the same implementations under every earlier class name; those namespace
 bound, so their data is never read, converted or deleted. There is no in-place upgrade:
 pages and agents registered under an earlier revision do not open, and owners create them again.
 
-For each environment:
+The recorded revision-16 provisioning procedure was:
 
 1. `npx wrangler d1 create tendriller-<env>-s16-accounts`, then put the returned
    `database_name`/`database_id` in the `ACCOUNTS` binding of
    `server/wrangler.<env>.jsonc`.
 2. Apply the D1 migrations to the fresh database and set the repository variable
-   `<ENV>_STORAGE_SCHEMA` to `16` (the output of `node scripts/storage-schema.mjs`).
+   `<ENV>_STORAGE_SCHEMA` to `16` (the schema script's output at that revision).
 3. Verify the host attestation key is configured (see the `HOST_ATTESTATION_KEY` section below).
 4. Deploy through the normal workflow, verify readiness (including
    `attestation.available`) and the deployment checks, and only then reopen creation
@@ -245,6 +270,7 @@ All three must show the same 64-hex public key the generator printed. Page appli
 - **Rate limits:** authenticated page HTTP/API requests and host control WebSocket frames charge `PAGE_RATE` (3,000/min per page, namespace 107); claimed pages also charge `ACCOUNT_RATE` (6,000/min per owner, namespace 108); agent tokens are bounded at 300/min. Exceeding limits returns HTTP 429 (`page_rate_limited` / `account_rate_limited`) or WebSocket close 1013. Control syncs (a browser's `POST _tendril/sync/control` and the agent's `POST /api/agent/pages/:id/sync/control`) that these budgets refuse can still pass on the page's control lane (`CONTROL_LANE`).
 - **Page sign-in exchange:** the service's `/auth/page` sends the browser to the page origin's `_tendril/auth/session?code=…` with a 2-minute single-use code. The code is redeemed (deleted) first. A top-level navigation (`Sec-Fetch-Mode: navigate`, `Sec-Fetch-Dest: document`) is then answered with the page document itself, built as the page base would be, plus the session cookie, instead of a 303 to the base: one round trip less on every first visit. Its first `<head>` script replaces the address with the clean base, and it is sent with `Cache-Control: no-store`, `Vary: Cookie` and `Referrer-Policy: no-referrer`. A spent code on a navigation (a reload before the address was replaced) gets a 303 to the base without a cookie, which signs in normally. Other requests keep the 303 with the cookie.
 - **Pinned publication assets:** `GET _publications/<n>/<path>` (non-HTML files) is answered by the Worker after one page authorization per visit: the page object's `/claim/publication-files` check (the same sign-in, policy and asset-lane rules as `_tendril/assets`, charged once) returns the version's file map, which each Worker isolate keeps for 5 s per page, link key, Cookie header and version (at most 512 grants per isolate; concurrent requests share one check; refusals are not kept; `server/src/pinned-grants.ts`). A revoked session may read already-granted immutable files of the same version for up to 5 s. Versions with more than 4,000 files, or a request whose shared check was refused, fall back to the per-file check (`/claim/publication-file`). Bytes come from the immutable byte cache keyed by page and content hash (`Cache-Control: private, max-age=31536000, immutable`, `ETag` = the file's SHA-256). It charges neither `PAGE_RATE` nor `ACCOUNT_RATE`; each principal has its own asset allowance instead (`ASSET_LANE`: burst 600, 20/s; 6,000 page-wide), refused with 429 `asset_rate_limited`. Versions whose signed release a late revocation rolled back are withdrawn from their pinned URLs (404; within 5 s for a visit already granted). Pinned HTML still takes the full page path.
+- **Encrypted mailbox quota:** each private page's host mailbox holds at most 16 MiB / 4,096 envelopes (an uploader other than the owner at most half). When full it evicts its oldest envelopes as zero-byte tombstones (id kept, bytes gone) that sync lists as held, so full replicas never re-upload them; checkpoint compaction uses the same tombstones only when verified evidence attests the exact private state and coverage. Public-control evidence never compacts private application envelopes. New updates always reach the host; older history comes from checkpoints or peers ([trade-offs per snapshot trust](LOCAL_FIRST.md#what-the-host-keeps-once-its-mailbox-is-full)). Mailbox replies carry `mailboxTrimmed`; the page's agent shows `host_history_trimmed` in `tendril status`. Quota checks read the live usage once per store call, inside its transaction.
 - **Relay & hibernation:** relay data packets use explicit credit/byte bounds rather than HTTP request limits; idle relays do not renew authorization until traffic resumes (30s revalidation bound). Inbound page sockets use Durable Object hibernation with no idle keepalives or polling.
 - **Free-tier sharing:** Cloudflare rate limits are approximate per-location counters, while daily Durable Object SQL row allowances are shared across namespaces in one account. See [Free-tier guide](FREE_TIER.md).
 - **Timing headers:** OAuth callbacks and dashboard routes emit `Server-Timing` for state, provider, D1, and page-summary phases (page summaries have a 3s deadline).

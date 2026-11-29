@@ -24,7 +24,7 @@ test('browser pending work reaches the installed owner without exposing extensio
  await page.evaluate(()=>{
   const w=window as any;
   w.pendingReads=[];
-  w.work={network:true,checkpoint:{evaluating:false,scheduled:true,writing:false,auditScheduled:true,auditing:false},controlSnapshot:false};
+  w.work={network:true,checkpoint:{evaluating:false,scheduled:true,deferred:false,writing:false,auditScheduled:true,auditing:false},controlSnapshot:false};
   const unused=()=>{throw Error('MUST_NOT_READ_APPLICATION');};
   const session={...w.source,applicationId:'c'.repeat(64),identity:{publicKey:'a'.repeat(64)},signal:new AbortController().signal,
    submit:unused,command:unused,query:unused,topic:unused,describe:unused,changes:unused,readView:unused,readEvents:unused,operations:{},
@@ -36,9 +36,10 @@ test('browser pending work reaches the installed owner without exposing extensio
  });
  expect(await page.evaluate(()=>'extensions' in(window as any).tendril.application.backend)).toBe(false);
  expect(await page.evaluate(()=>({reads:(window as any).pendingReads,hostReads:(window as any).hostReads}))).toEqual({reads:[],hostReads:0});
- expect(await page.evaluate(()=>(window as any).tendril.transport.pendingWork())).toEqual({network:true,checkpoint:{evaluating:false,scheduled:true,writing:false,auditScheduled:true,auditing:false},controlSnapshot:false});
- await page.evaluate(()=>{const w=window as any;w.work={...w.work,network:false,checkpoint:{...w.work.checkpoint,scheduled:false}};});
- expect((await page.evaluate(()=>(window as any).tendril.transport.pendingWork())).network).toBe(false);
+ expect(await page.evaluate(()=>(window as any).tendril.transport.pendingWork())).toEqual({network:true,checkpoint:{evaluating:false,scheduled:true,deferred:false,writing:false,auditScheduled:true,auditing:false},controlSnapshot:false});
+ await page.evaluate(()=>{const w=window as any;w.work={...w.work,network:false,checkpoint:{...w.work.checkpoint,scheduled:false,deferred:true}};});
+ const deferred=await page.evaluate(()=>(window as any).tendril.transport.pendingWork());
+ expect(deferred.network).toBe(false);expect(deferred.checkpoint.deferred).toBe(true);
  expect(await page.evaluate(()=>({calls:(window as any).pendingReads,samples:(window as any).reads,hostReads:(window as any).hostReads}))).toEqual({
   calls:[{name:'participation.pendingWork',args:[]},{name:'participation.pendingWork',args:[]}],samples:0,hostReads:0});
 });

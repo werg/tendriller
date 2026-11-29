@@ -74,11 +74,15 @@ describe('admin checkpoints on the blind host', () => {
       await author(alice, 3);
       let synced = await syncWithHost(h, alice) as any;
       expect(synced.mailbox?.meta?.snapshotOps ?? synced.control?.meta?.snapshotOps).toBe(-1);
+      const revisionBefore = (synced.mailbox?.meta ?? synced.control?.meta)?.mailboxRevision;
       const first = await upload(h, (await alice.exportMaterializedSnapshot())!);
       expect(first, JSON.stringify(first.body)).toMatchObject({ status: 201, body: { stored: true } });
       synced = await syncWithHost(h, alice) as any;
       const meta = synced.mailbox?.meta ?? synced.control?.meta;
       expect(meta.snapshotOps).toBe(first.body.opCount);
+      // Storing a checkpoint pushes nothing: no revision moves, so no watcher runs a round for it.
+      expect(typeof revisionBefore).toBe('string');
+      expect(meta.mailboxRevision).toBe(revisionBefore);
       expect(meta.coldVisits).toBe(0);
 
       // Fewer than 16 more ops: stale.

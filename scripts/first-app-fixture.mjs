@@ -99,10 +99,13 @@ export async function localCertificatePin(port = DEFAULT_FIXTURE_PORT) {
 }
 
 /** Chromium options that trust only this loopback fixture certificate and
- * route every *.localhost page origin to the fixture port. */
-export function fixtureBrowserOptions({ certificatePin, port = DEFAULT_FIXTURE_PORT }) {
+ * route every *.localhost page origin to the fixture port. With `frontPort` (an HTTP/2 front,
+ * scripts/harness/h2-front.mjs), the browser reaches the host through that front instead; the
+ * origins (and their ports) stay the host's. */
+export function fixtureBrowserOptions({ certificatePin, port = DEFAULT_FIXTURE_PORT, frontPort }) {
+  const target = frontPort ?? port;
   return { executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined,
-    args: [`--host-resolver-rules=MAP *.localhost:443 127.0.0.1:${port}, MAP *.localhost 127.0.0.1`,
+    args: [`--host-resolver-rules=MAP *.localhost:443 127.0.0.1:${target}, MAP *.localhost:${port} 127.0.0.1:${target}, MAP *.localhost 127.0.0.1`,
       `--ignore-certificate-errors-spki-list=${certificatePin}`] };
 }
 

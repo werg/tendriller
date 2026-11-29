@@ -29,7 +29,7 @@ import { readControlState } from './control-replay';
 import { hostRevision } from './discovery';
 import { HttpError } from './http';
 import {
-  mailboxWriter, storeMailboxCas, storeMailboxEnvelopes, storeMailboxOps, type MailboxRefusalReason, type MailboxWriter, type VerifiedMailboxOp,
+  mailboxUsage, mailboxWriter, storeMailboxCas, storeMailboxEnvelopes, storeMailboxOps, type MailboxRefusalReason, type MailboxWriter, type VerifiedMailboxOp,
 } from './mailbox';
 import type { Tendril } from './tendril';
 
@@ -154,14 +154,18 @@ const canStore = (t: Tendril, state: ControlState, principal: Principal | null):
 
 async function listScopeIds(t: Tendril, state: ControlState, principal: Principal | null, scope: HttpSyncScope): Promise<string[]> {
   if (scope === 'mailbox') {
-    return state.genesis.privateLog ? t.db.all<{ digest: string }>('SELECT digest FROM mailbox_envelopes').map(r => r.digest) : [];
+    if (!state.genesis.privateLog) return [];
+    // Tombstones (envelopes evicted for space or covered by a stored checkpoint: id kept, bytes
+    // gone) count as held, so full replicas never offer them again. Dropping them from the list
+    // once fed an evict-and-reoffer livelock that starved control sync on large pages.
+    return t.db.all<{ digest: string }>('SELECT digest FROM mailbox_envelopes').map(r => r.digest);
   }
   const ids = t.db.all<{ op_id: string }>('SELECT op_id FROM control_ops').map(r => r.op_id);
   ids.push(...(await storedEvidence(t)).keys());
   if (publicAppOps(t, state, principal)) {
     const blocked = new Set(state.control.roster.blockedAuthors);
-    for (const r of t.db.all<{ op_id: string; author: string; raw: ArrayBuffer | Uint8Array }>('SELECT op_id, author, raw FROM mailbox_ops')) {
-      if (!blocked.has(r.author) || bytesToHex(storedKernelOp({ op_id: r.op_id, raw: asBytes(r.raw) }).core.logId) !== state.logId) ids.push(r.op_id);
+    for (const r of t.db.all<{ op_id: string; author: string; log_id: string }>('SELECT op_id, author, log_id FROM mailbox_ops')) {
+      if (!blocked.has(r.author) || r.log_id !== state.logId) ids.push(r.op_id);
     }
   }
   return ids;
@@ -172,7 +176,9 @@ async function readScopeFacts(t: Tendril, state: ControlState, principal: Princi
   if (scope === 'mailbox') {
     if (!state.genesis.privateLog) return out;
     for (const id of ids) {
-      const row = t.db.one<{ raw: ArrayBuffer | Uint8Array }>('SELECT raw FROM mailbox_envelopes WHERE digest = ?', id);
+      // A tombstone has no bytes to send: a device that needs covered history uses the checkpoint,
+      // or gets it from a peer (under `verify` its snapshot stays provisional until then).
+      const row = t.db.one<{ raw: ArrayBuffer | Uint8Array }>('SELECT raw FROM mailbox_envelopes WHERE digest = ? AND LENGTH(raw) > 0', id);
       if (row) out.push({ id, bytes: asBytes(row.raw) });
     }
     return out;
@@ -186,8 +192,8 @@ async function readScopeFacts(t: Tendril, state: ControlState, principal: Princi
     const cp = evidence.get(id);
     if (cp) { out.push({ id, bytes: cp }); continue; }
     if (!appOps) continue;
-    const app = t.db.one<{ raw: ArrayBuffer | Uint8Array; author: string }>('SELECT raw, author FROM mailbox_ops WHERE op_id = ?', id);
-    if (app && (!blocked.has(app.author) || bytesToHex(storedKernelOp({ op_id: id, raw: asBytes(app.raw) }).core.logId) !== state.logId)) out.push({ id, bytes: asBytes(app.raw) });
+    const app = t.db.one<{ raw: ArrayBuffer | Uint8Array; author: string; log_id: string }>('SELECT raw, author, log_id FROM mailbox_ops WHERE op_id = ? AND LENGTH(raw) > 0', id);
+    if (app && (!blocked.has(app.author) || app.log_id !== state.logId)) out.push({ id, bytes: asBytes(app.raw) });
   }
   return out;
 }
@@ -221,6 +227,13 @@ function missingControlCas(t: Tendril, state: ControlState): string[] {
  * one synchronization satisfies change notifications for either scope) and the
  * control CAS the host still lacks, which a replica pushes on its next request.
  */
+/** Flat mailbox usage fields of a mailbox reply's meta (sync-v3 meta is flat CBOR). */
+function mailboxMeta(t: Tendril): Record<string, number> {
+  const usage = mailboxUsage(t);
+  return { mailboxBytes: usage.bytes, mailboxMaxBytes: usage.maxBytes, mailboxItems: usage.items, mailboxMaxItems: usage.maxItems,
+    mailboxFull: usage.full ? 1 : 0, mailboxTrimmed: usage.trimmed };
+}
+
 function scopeMeta(t: Tendril, state: ControlState, scope: HttpSyncScope, extra: Record<string, unknown> = {}): Record<string, unknown> {
   const casWant = scope === 'control' ? [...new Set([...missingControlCas(t, state), ...(historyAssemblies.get(t)?.wanted ?? [])])].slice(0, MAX_CAS_WANT) : [];
   return {
@@ -233,6 +246,8 @@ function scopeMeta(t: Tendril, state: ControlState, scope: HttpSyncScope, extra:
     mailboxRevision: hostRevision(t, 'm'),
     // The admin checkpoint frontier and cold-visit bucket the checkpoint writer reads.
     ...snapshotSyncMeta(t, state),
+    // Usage and the count of envelopes eviction trimmed: devices report trimmed host history.
+    ...(scope === 'mailbox' && state.genesis.privateLog ? mailboxMeta(t) : {}),
     ...(casWant.length ? { casWant } : {}),
     ...extra,
   };
@@ -332,7 +347,7 @@ export async function storeSyncFacts(t: Tendril, scope: HttpSyncScope, items: re
       if (foreignTarget && principal !== null && !principalHasRole(t, state, principal, 'write')) {
         refusedFacts.push({ id: opId, reason: 'auth' }); continue;
       }
-      appOps.push({ opId, author: bytesToHex(verified.core.author), authorTs: Number(verified.core.authorTimestampMs), raw, foreignTarget });
+      appOps.push({ opId, author: bytesToHex(verified.core.author), authorTs: Number(verified.core.authorTimestampMs), raw, logId: bytesToHex(verified.core.logId) });
     } else {
       // An atomic operation cannot be projected partly onto control state.
       // This is the same boundary as an ordinary mixed control/app operation.
@@ -392,7 +407,7 @@ export async function storeSyncFacts(t: Tendril, scope: HttpSyncScope, items: re
       accepted += ops.added.length;
       refusedFacts.push(...ops.refused);
       const cas = storeMailboxCas(t, current, [...leftoverCas, ...overflowCas].filter(node => !t.db.one('SELECT 1 AS x FROM control_cas WHERE hash = ?', node.hash)), writer);
-      for (const r of cas.refused) refusedCas.push({ hash: r.id, reason: r.reason === 'policy' ? 'unreferenced' : 'size' });
+      for (const r of cas.refused) refusedCas.push({ hash: r.id, reason: r.reason === 'policy' ? 'unreferenced' : r.reason === 'quota' ? 'quota' : 'size' });
     });
   } else {
     for (const op of appOps) refusedFacts.push({ id: op.opId, reason: 'auth' });
@@ -412,7 +427,9 @@ export function createTendrilBlindSyncStore(t: Tendril, state: ControlState, pri
       const result = await storeSyncFacts(t, scope, items.map(item => item.bytes), casPush, { principal, writer: mailboxWriter(t, principal) });
       current = result.state;
       // Every refusal is reported by id/hash with its reason code; a full quota may clear later.
-      const retryable = (code: string) => (code === 'quota' || code === 'dependency' ? { retryable: true } : {});
+      // Quota refusals are stable during a reconcile. A dependency refusal can resolve in
+      // this same round after its selected history/CAS arrives, so it remains retryable.
+      const retryable = (code: string) => (code === 'dependency' ? { retryable: true } : {});
       return {
         accepted: result.accepted,
         ...(result.refusedFacts.length ? { rejected: result.refusedFacts.map(r => ({ id: r.id, code: r.reason, ...retryable(r.reason) })) } : {}),

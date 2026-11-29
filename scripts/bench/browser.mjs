@@ -55,8 +55,9 @@ function instrument({ expected }) {
   bench.waitForText = text => new Promise(resolve => { bench.waiters.push({ text, resolve }); check(); });
 }
 
-export async function launchBrowser({ certificatePin, port, headless = true }) {
-  return chromium.launch({ ...fixtureBrowserOptions({ certificatePin, port }), headless });
+/** `frontPort`: reach the host through its HTTP/2 front (scripts/harness/h2-front.mjs), as browsers reach Cloudflare. */
+export async function launchBrowser({ certificatePin, port, frontPort, headless = true }) {
+  return chromium.launch({ ...fixtureBrowserOptions({ certificatePin, port, frontPort }), headless });
 }
 
 /** A fresh browser profile (new device) signed in as the synthetic owner account. */

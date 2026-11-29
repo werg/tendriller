@@ -18,6 +18,13 @@ test('the rule: floor, interval, backstops, benefit against cost, and the upload
   assert.deepEqual(checkpointDecision({ ...base, uBytes: 8 * 1024 * 1024 }), { write: true, reason: 'backstop' });
   assert.deepEqual(checkpointDecision({ ...base, uMs: 2000 }), { write: true, reason: 'backstop' });
   assert.deepEqual(checkpointDecision({ ...base, hostOps: -1, uploadBytes: 16 * 1024 * 1024 }), { write: false, reason: 'too_large' });
+  // Host mailbox fill (sync meta `mailboxBytes` / `mailboxMaxBytes`): past half the cap in uncovered
+  // envelopes a checkpoint is written even while the host's last one is recent.
+  const cap = 16 * 1024 * 1024;
+  assert.deepEqual(checkpointDecision({ ...base, hostAgeMs: 60_000, mailboxBytes: cap / 2, mailboxCap: cap }), { write: true, reason: 'mailbox' });
+  assert.deepEqual(checkpointDecision({ ...base, hostAgeMs: 60_000, mailboxBytes: cap / 2 - 1, mailboxCap: cap }), { write: false, reason: 'host_recent' });
+  assert.deepEqual(checkpointDecision({ ...base, mailboxBytes: cap, mailboxCap: 0 }), { write: false, reason: 'cost' }, 'no cap reported, no mailbox rule');
+  assert.deepEqual(checkpointDecision({ ...base, uOps: 15, mailboxBytes: cap, mailboxCap: cap }), { write: false, reason: 'floor' });
 });
 
 test('backoff: agent [0, W), desktop [0, W·n), phone W + [0, W·n)', () => {
@@ -57,7 +64,7 @@ function seeded(seed) {
 
 test('storm: three admin browsers and the agent under bursts write about one checkpoint per trigger, mostly the agent', async () => {
   const sim = simulation();
-  const HOST_LATENCY = 1000, PUSH = 300, SYNC = 200;
+  const HOST_LATENCY = 1000;
   let ops = 0;
   const host = { stored: null, accepted: [], rejected: [] };
   const meta = () => ({ snapshotOps: host.stored?.opCount ?? -1, snapshotEpoch: 0, snapshotAt: host.stored?.at ?? 0, coldVisits: 2 });
@@ -67,8 +74,7 @@ test('storm: three admin browsers and the agent under bursts write about one che
     if (prev && at - prev.at < 300_000 && opCount - prev.opCount < 2000) { host.rejected.push({ name, at, reason: 'rate' }); return { stored: false, reason: 'rate', currentOps: prev.opCount }; }
     host.stored = { opCount, at, name };
     host.accepted.push({ name, at, opCount });
-    // The `changed` push makes every other watcher sync and read the new frontier.
-    for (const w of writers) if (w.name !== name) sim.setTimer(() => w.writer.observe(meta()), PUSH);
+    // No push: the others read the new frontier in their next round's meta.
     return { stored: true, opCount };
   };
   const uploadsBy = new Map();
@@ -95,7 +101,6 @@ test('storm: three admin browsers and the agent under bursts write about one che
       session, kind, now: sim.now, setTimer: sim.setTimer, clearTimer: sim.clearTimer, random: seeded(7 + i * 101),
       counters: () => ({ 'kernel.materialize.ms': ops * 2 }),
       onlineAdmins: () => 3,
-      sync: async () => { await sim.sleep(SYNC); entry.writer.observe(meta()); },
       upload: async bytes => {
         const list = uploadsBy.get(name) ?? [];
         list.push(sim.now()); uploadsBy.set(name, list);
@@ -145,11 +150,14 @@ test('a refusal moves the mark and is never retried; trust none and non-administ
   };
   const writer = createCheckpointWriter({
     session, kind: 'agent', now: sim.now, setTimer: sim.setTimer, clearTimer: sim.clearTimer, random: () => 0.5, counters: () => ({}),
-    sync: async () => {}, upload: async () => { uploads++; return { stored: false, reason: 'rate', currentOps: 10 }; },
+    upload: async () => { uploads++; return { stored: false, reason: 'rate', currentOps: 10 }; },
   });
   writer.observe({ snapshotOps: -1 });
   await writer.evaluate();
   await sim.runUntil(60_000);
+  assert.equal(uploads, 0, 'the delay only makes the write due');
+  await writer.evaluate(); // the next completed sync
+  await sim.flush();
   assert.equal(uploads, 1);
   assert.equal(writer.stats.rejected, 1);
   ops += 100;
@@ -159,7 +167,7 @@ test('a refusal moves the mark and is never retried; trust none and non-administ
 
   for (const [t, a] of [['none', true], ['administrators', false]]) {
     trust = t; admin = a;
-    const other = createCheckpointWriter({ session, kind: 'agent', now: sim.now, setTimer: sim.setTimer, clearTimer: sim.clearTimer, counters: () => ({}), sync: async () => {}, upload: async () => { uploads++; return { stored: true }; } });
+    const other = createCheckpointWriter({ session, kind: 'agent', now: sim.now, setTimer: sim.setTimer, clearTimer: sim.clearTimer, counters: () => ({}), upload: async () => { uploads++; return { stored: true }; } });
     other.observe({ snapshotOps: -1 });
     await other.evaluate();
     await sim.runUntil(sim.now() + 60_000);
@@ -169,7 +177,7 @@ test('a refusal moves the mark and is never retried; trust none and non-administ
   // Paranoid mode reads as trust none even if the field says otherwise.
   trust = 'administrators'; admin = true;
   session.topic = () => ({ snapshotTrust: 'administrators', admission: { mode: 'paranoid' } });
-  const paranoid = createCheckpointWriter({ session, kind: 'agent', now: sim.now, setTimer: sim.setTimer, clearTimer: sim.clearTimer, counters: () => ({}), sync: async () => {}, upload: async () => ({ stored: true }) });
+  const paranoid = createCheckpointWriter({ session, kind: 'agent', now: sim.now, setTimer: sim.setTimer, clearTimer: sim.clearTimer, counters: () => ({}), upload: async () => ({ stored: true }) });
   paranoid.observe({ snapshotOps: -1 });
   await paranoid.evaluate();
   assert.equal(paranoid.stats.fired, 0);
@@ -185,7 +193,7 @@ test('a newer host checkpoint during the wait cancels the write', async () => {
   };
   const writer = createCheckpointWriter({
     session, kind: 'desktop', onlineAdmins: () => 2, now: sim.now, setTimer: sim.setTimer, clearTimer: sim.clearTimer, random: () => 0.9,
-    counters: () => ({}), sync: async () => {}, upload: async () => { uploads++; return { stored: true }; },
+    counters: () => ({}), upload: async () => { uploads++; return { stored: true }; },
   });
   writer.observe({ snapshotOps: -1 });
   await writer.evaluate();
@@ -214,7 +222,7 @@ for (const field of ['snapshot', 'controlSnapshot']) test(`a trusted ${field} au
   };
   const writer = createCheckpointWriter({
     session, kind: 'agent', now: sim.now, setTimer: sim.setTimer, clearTimer: sim.clearTimer, random: () => 0.5,
-    counters: () => ({}), sync: async () => {}, upload: async () => { uploads++; return { stored: true, opCount: 40 }; },
+    counters: () => ({}), upload: async () => { uploads++; return { stored: true, opCount: 40 }; },
   });
   try {
     writer.observe({ snapshotOps: -1 });
@@ -231,6 +239,7 @@ for (const field of ['snapshot', 'controlSnapshot']) test(`a trusted ${field} au
     assert.equal(audits,2); assert.equal(exports,0);
     await writer.evaluate();
     await sim.runUntil(130_000);
+    await writer.evaluate(); await sim.flush();
     assert.equal(exports,1); assert.equal(uploads,1,'no new operations are needed after the audit');
   } finally { writer.close(); }
 });
@@ -246,13 +255,15 @@ test('an unavailable export does not mark unuploaded facts as attempted', async 
   };
   const writer = createCheckpointWriter({
     session, kind: 'agent', now: sim.now, setTimer: sim.setTimer, clearTimer: sim.clearTimer, random: () => 0.5,
-    counters: () => ({}), sync: async () => {}, upload: async () => { uploads++; return { stored: true, opCount: 40 }; },
+    counters: () => ({}), upload: async () => { uploads++; return { stored: true, opCount: 40 }; },
   });
   try {
     writer.observe({ snapshotOps: -1 });
     await writer.evaluate(); await sim.runUntil(10_000);
+    await writer.evaluate(); await sim.flush();
     assert.equal(exports,1); assert.equal(uploads,0);
     await writer.evaluate(); await sim.runUntil(20_000);
+    await writer.evaluate(); await sim.flush();
     assert.equal(exports,2); assert.equal(uploads,1);
   } finally { writer.close(); }
 });
@@ -285,9 +296,13 @@ test('pending-work diagnostics span sampling, backoff and an unavailable export 
     assert.equal(syncs, 0, 'diagnostic reads do not initiate sync');
     await sim.runUntil(10_000);
     assert.equal(writer.pendingWork.scheduled, false);
+    assert.equal(writer.pendingWork.deferred, true, 'expired backoff is explicit queued work, awaiting new activity');
+    assert.equal(writer.pendingWork.writing, false);
+    await writer.evaluate(); await sim.flush();
+    assert.equal(writer.pendingWork.deferred, false);
     assert.equal(writer.pendingWork.writing, true);
     assert.equal(writer.pending, true, 'timer completion does not conceal an in-flight export');
-    assert.equal(syncs, 1); assert.equal(exports, 1); assert.equal(uploads, 0);
+    assert.equal(syncs, 0); assert.equal(exports, 1); assert.equal(uploads, 0);
     releaseExport(null);
     await sim.flush();
     assert.equal(writer.pending, false, 'a null export clears pending work without a terminal upload event');
@@ -339,8 +354,134 @@ test('close cancels scheduled work and prevents an in-flight export from uploadi
   const running = create();
   try {
     running.observe({ snapshotOps: -1 }); await running.evaluate(); await sim.runUntil(20_000);
+    await running.evaluate(); await sim.flush();
     assert.equal(running.pendingWork.writing, true);
     running.close(); releaseExport(new Uint8Array(100)); await sim.flush();
-    assert.equal(running.pending, false); assert.equal(syncs, 1); assert.equal(uploads, 0);
+    assert.equal(running.pending, false); assert.equal(syncs, 0); assert.equal(uploads, 0);
   } finally { releaseExport?.(null); running.close(); }
+});
+
+test('only a settled revision is exported: no undecryptable or dependency-blocked op, no pending or failed materialization', async () => {
+  const unsettled = [
+    { pendingOperations: 3 },
+    { pendingDependencies: ['c'.repeat(64)] },
+    { materializationError: 'KERNEL_FRONTIER_REWIND' },
+    { database: 'failed' },
+    { phase: 'awaiting-keys' },
+    { snapshot: 'provisional' },
+    { extensions: { history: 'syncing' } },
+  ];
+  for (const extra of unsettled) {
+    const sim = simulation();
+    let uploads = 0, exports = 0;
+    const session = {
+      identity: { publicKey: 'd'.repeat(64) }, genesis: { privateLog: true },
+      status: { canAuthor: true, phase: 'ready', database: 'ready', pendingOperations: 0, materializationError: null, extensions: { history: 'current' }, ...extra },
+      isAdministrator: () => true, topic: () => ({ snapshotTrust: 'administrators', admission: {} }),
+      factIds: () => ({ size: 100 }), exportMaterializedSnapshot: async () => { exports++; return new Uint8Array(10); },
+    };
+    const writer = createCheckpointWriter({
+      session, kind: 'agent', now: sim.now, setTimer: sim.setTimer, clearTimer: sim.clearTimer, random: () => 0.5,
+      counters: () => ({}), upload: async () => { uploads++; return { stored: true }; },
+    });
+    writer.observe({ snapshotOps: -1 });
+    await writer.evaluate();
+    await sim.runUntil(60_000);
+    assert.deepEqual([writer.stats.fired, exports, uploads], [0, 0, 0], `never fires with ${JSON.stringify(extra)}`);
+
+    // It fires once settled, and a revision that became unsettled while it waited is not exported.
+    session.status = { ...session.status, ...Object.fromEntries(Object.keys(extra).map(key => [key, { pendingOperations: 0, pendingDependencies: [], materializationError: null, database: 'ready', phase: 'ready', snapshot: undefined, extensions: { history: 'current' } }[key]])) };
+    await writer.evaluate();
+    assert.equal(writer.pending, true, `fires once settled (${JSON.stringify(extra)})`);
+    session.status = { ...session.status, ...extra };
+    await sim.runUntil(120_000);
+    await writer.evaluate();
+    await sim.flush();
+    assert.equal(exports, 0, `not exported after ${JSON.stringify(extra)} during the wait`);
+  }
+});
+
+test('a checkpoint belongs to its activity: a page that went quiet makes no request until its next sync', async () => {
+  const sim = simulation();
+  const requests = [];
+  let ops = 0;
+  const session = {
+    identity: { publicKey: 'e'.repeat(64) }, genesis: { privateLog: true },
+    status: { canAuthor: true, phase: 'ready', database: 'ready', pendingOperations: 0, extensions: { history: 'current' } },
+    isAdministrator: () => true, topic: () => ({ snapshotTrust: 'administrators', admission: {} }),
+    factIds: () => ({ size: ops }), exportMaterializedSnapshot: async () => new Uint8Array(100),
+  };
+  let stored = -1;
+  const writer = createCheckpointWriter({
+    session, kind: 'desktop', onlineAdmins: () => 2, now: sim.now, setTimer: sim.setTimer, clearTimer: sim.clearTimer, random: () => 0.9,
+    counters: () => ({}), upload: async () => { requests.push({ kind: 'snapshot', at: sim.now() }); stored = ops; return { stored: true, opCount: ops }; },
+  });
+  // The participation controller's round: one host request, then observe + evaluate.
+  const round = async () => { requests.push({ kind: 'sync', at: sim.now() }); writer.observe({ snapshotOps: stored }); await writer.evaluate(); };
+  // A burst of 60 ops over 3 s, one round per op batch, then the page goes quiet.
+  for (let i = 1; i <= 6; i++) { ops += 10; await sim.runUntil(i * 500); await round(); }
+  const quietAt = sim.now(), TAIL = 2000;
+  assert.equal(writer.pending, true, 'the burst made a checkpoint due later');
+  await sim.runUntil(quietAt + 10 * 60_000);
+  assert.deepEqual(requests.filter(r => r.at > quietAt + CHECKPOINT_DEFAULTS.tailMs), [], 'no request after quiet + tail');
+  assert.ok(CHECKPOINT_DEFAULTS.tailMs < TAIL, 'the tail stays inside the 2 s host quiet the network qualification waits for');
+  assert.equal(writer.deferred, true, 'the write waits for the next activity');
+  assert.deepEqual(writer.pendingWork, { evaluating: false, scheduled: false, deferred: true, writing: false, auditScheduled: false, auditing: false });
+  // The next activity writes it, inside that activity.
+  ops += 1;
+  await round();
+  await sim.flush();
+  const last = requests.at(-1);
+  assert.equal(last.kind, 'snapshot');
+  assert.equal(last.at, quietAt + 10 * 60_000, 'uploaded right after the round that completed');
+  assert.equal(writer.stats.uploads, 1);
+  assert.equal(writer.deferred, false);
+  await sim.runUntil(sim.now() + 10 * 60_000);
+  assert.equal(requests.at(-1), last, 'and nothing after it');
+});
+
+test('mailbox fill: a writer whose host checkpoint is recent still writes once uncovered envelopes pass half the cap', async () => {
+  const sim = simulation();
+  let uploads = 0;
+  const session = {
+    identity: { publicKey: 'f'.repeat(64) }, genesis: { privateLog: true }, status: {},
+    isAdministrator: () => true, topic: () => ({ snapshotTrust: 'administrators', admission: {} }),
+    factIds: () => ({ size: 400 }), exportMaterializedSnapshot: async () => new Uint8Array(10),
+  };
+  const writer = createCheckpointWriter({
+    session, kind: 'agent', now: sim.now, setTimer: sim.setTimer, clearTimer: sim.clearTimer, random: () => 0.5,
+    counters: () => ({}), upload: async () => { uploads++; return { stored: true, opCount: 400 }; },
+  });
+  const cap = 16 * 1024 * 1024;
+  await sim.runUntil(1000);
+  const meta = mailboxBytes => ({ snapshotOps: 100, snapshotAt: sim.now(), mailboxBytes, mailboxMaxBytes: cap });
+  writer.observe(meta(cap / 4));
+  await writer.evaluate();
+  assert.equal(writer.stats.fired, 0, 'host checkpoint too recent');
+  writer.observe(meta(cap * 0.6));
+  await writer.evaluate();
+  assert.equal(writer.stats.fired, 1);
+  await sim.runUntil(60_000);
+  writer.observe(meta(cap * 0.6));
+  await writer.evaluate();
+  await sim.flush();
+  assert.equal(uploads, 1, 'uploaded right after the next round');
+});
+
+test('a write that falls due inside the activity tail runs at once', async () => {
+  const sim = simulation();
+  const requests = [];
+  const session = {
+    identity: { publicKey: '1'.repeat(64) }, genesis: { privateLog: true }, status: {},
+    isAdministrator: () => true, topic: () => ({ snapshotTrust: 'administrators', admission: {} }),
+    factIds: () => ({ size: 100 }), exportMaterializedSnapshot: async () => new Uint8Array(10),
+  };
+  const writer = createCheckpointWriter({
+    session, kind: 'agent', now: sim.now, setTimer: sim.setTimer, clearTimer: sim.clearTimer, random: () => 0.05,
+    counters: () => ({}), upload: async () => { requests.push(sim.now()); return { stored: true, opCount: 100 }; },
+  });
+  writer.observe({ snapshotOps: -1 });
+  await writer.evaluate();
+  await sim.runUntil(10_000);
+  assert.deepEqual(requests, [500], 'agent delay 0.05 × 10 s = 500 ms, inside the tail');
 });

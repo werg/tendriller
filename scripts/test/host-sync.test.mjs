@@ -23,15 +23,43 @@ const until = async (predicate, label, timeoutMs = 10_000) => {
 };
 
 /** A blind sync-v3 host: stores fact bytes per scope by id, no verification. */
-function memoryHost() {
+function memoryHost({ getMeta } = {}) {
   const facts = { control: new Map(), mailbox: new Map() };
   const store = {
+    ...(getMeta ? { getMeta } : {}),
     async listIds(scope) { return [...facts[scope].keys()]; },
     async getFacts(scope, ids) { return ids.filter(id => facts[scope].has(id)).map(id => facts[scope].get(id)); },
     async putFacts(scope, items) { for (const item of items) facts[scope].set(item.id, item); return { accepted: items.length }; },
   };
   return { facts, handler: createHttpSyncHandler({ store, basePath: '/_tendril' }) };
 }
+
+test('successful mailbox rounds publish changed trim evidence locally, and releasing the link is idempotent', async () => {
+  const device = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
+  const created = await createLogGenesis({ privateLog: true,
+    creator: { publicKey: device.identity.publicKey, wrapKey: device.wrapKey.publicKey, reader: true, writer: true, administrator: true },
+  });
+  const session = await createApplicationSession({ device, genesis: created.genesisBytes, casNodes: created.casNodes,
+    epochKeys: new Map([[0, created.epoch0Key]]) });
+  let trimmed = 2, bytes = 100;
+  const host = memoryHost({ getMeta: scope => scope === 'mailbox'
+    ? { mailboxTrimmed: trimmed, mailboxBytes: bytes, mailboxMaxBytes: 1000, mailboxItems: 1, mailboxMaxItems: 10 } : {} });
+  const handle = acquireHostSync(session, { syncEndpoint: {
+    baseUrl: 'https://host.test/_tendril', fetch: (url, init) => host.handler(new Request(url, init)),
+  } });
+  try {
+    await handle.synchronize();
+    const first = session.status.extensions.hostStorage;
+    assert.deepEqual(first, { state: 'trimmed', trimmed: 2, bytes: 100, maxBytes: 1000, items: 1, maxItems: 10 });
+    bytes = 200;
+    await handle.synchronize();
+    assert.deepEqual(session.status.extensions.hostStorage, first, 'the same trim count produces no status change');
+    trimmed++;
+    await handle.synchronize();
+    assert.deepEqual(session.status.extensions.hostStorage, { ...first, trimmed: 3, bytes: 200 });
+    assert.doesNotThrow(() => { handle.release(); handle.release(); });
+  } finally { handle.release(); await session.close(); }
+});
 
 test('a synchronize() called mid-round includes facts authored just before the call', async () => {
   const device = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });

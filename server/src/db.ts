@@ -1,7 +1,7 @@
 // SQLite storage for the Tendril Durable Object (PROTOCOL section 3).
 
 /** Persistent host storage identity, independent of runtime and application releases. */
-export const STORAGE_SCHEMA_REVISION = 16;
+export const STORAGE_SCHEMA_REVISION = 17;
 
 export class StorageSchemaError extends Error {
   readonly code = 'storage_schema_mismatch';
@@ -29,7 +29,7 @@ CREATE TABLE IF NOT EXISTS mailbox_envelopes (seq INTEGER PRIMARY KEY, digest TE
   author TEXT NOT NULL, uploader TEXT NOT NULL, raw BLOB NOT NULL, stored_at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS mailbox_envelopes_uploader ON mailbox_envelopes (uploader, seq);
 CREATE INDEX IF NOT EXISTS mailbox_envelopes_op ON mailbox_envelopes (op_id);
-CREATE TABLE IF NOT EXISTS mailbox_ops (seq INTEGER PRIMARY KEY, op_id TEXT NOT NULL UNIQUE, author TEXT NOT NULL, author_ts INTEGER NOT NULL,
+CREATE TABLE IF NOT EXISTS mailbox_ops (seq INTEGER PRIMARY KEY, op_id TEXT NOT NULL UNIQUE, log_id TEXT NOT NULL, author TEXT NOT NULL, author_ts INTEGER NOT NULL,
   uploader TEXT NOT NULL, raw BLOB NOT NULL, stored_at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS mailbox_ops_uploader ON mailbox_ops (uploader, seq);
 CREATE TABLE IF NOT EXISTS mailbox_cas (seq INTEGER PRIMARY KEY, hash TEXT NOT NULL UNIQUE, uploader TEXT NOT NULL, bytes BLOB NOT NULL, stored_at INTEGER NOT NULL);

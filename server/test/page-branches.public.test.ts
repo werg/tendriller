@@ -7,7 +7,7 @@ import { createPageGenesis } from '../../session/admission.mjs';
 import { authorityRecord } from '../../contract/authority.mjs';
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import {
-  bytesToHex, createApplicationSession, createLogGenesis, openApplicationDevice,
+  bytesToHex, createApplicationSession, createLogGenesis, decodeSignedOperation, encodeSignedOperation, hexToBytes, openApplicationDevice, signOperationCore, verifySignedOperation,
   type ApplicationSession,
 } from '@chronolog/peer-session';
 import { decodeEncryptedEnvelope, encodeEncryptedEnvelope, encryptedEnvelopeDigest, MemoryBytesStore } from '@chronolog/peer-session/kernel';
@@ -21,6 +21,49 @@ async function json<T>(response: Response): Promise<T> {
   if (!response.ok) throw Object.assign(Error(body.error?.message ?? 'host request failed'), { status: response.status, code: body.error?.code });
   return body;
 }
+
+it('retains the signed public target through tombstoning and applies revocation only to destination-targeted facts', async () => {
+  const page = await createTestPage();
+  const { id: pageId } = await json<{ id: string }>(await page.api('GET', ''));
+  const owner = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
+  const writer = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
+  const created = await createPageGenesis({ identity: owner.identity, wrapKey: owner.wrapKey.publicKey,
+    authority: { mode: 'open', openRead: true, openWrite: true }, privateLog: false,
+    topics: { notes: { module: 'chronolog/crdt', export: 'lwwMap' } } });
+  const session = await createApplicationSession({ device: owner, genesis: created.genesisBytes, casNodes: created.casNodes, wasmModule: quickJsWasm });
+  try {
+    await json(await page.ownerApi('POST', 'peers/enrollment', { action: 'initialize', genesis: authorityRecord(created.genesisBytes),
+      casNodes: created.casNodes.map(node => ({ hash: node.hash, bytes: bytesToHex(node.bytes) })) }));
+    expect((await syncRequest(page.ownerSync, 'control', (await session.exportFacts()).publicOps)).rejected).toEqual([]);
+    const foreignId = 'ab'.repeat(32);
+    const sign = async (logId: string, operationId: string) => encodeSignedOperation(await signOperationCore({
+      version: 1, logId: hexToBytes(logId), author: hexToBytes(writer.identity.publicKey), operationId,
+      authorTimestampMs: BigInt(Date.now()), nonce: crypto.getRandomValues(new Uint8Array(16)), visibility: 'public',
+      updates: [{ topic: 'notes', input: { action: 'set', key: operationId, value: 'retained target' } }],
+    }, writer.identity.privateKey));
+    const local = await sign(created.logId, 'local-target'), foreign = await sign(foreignId, 'foreign-target');
+    const localOp = bytesToHex((await verifySignedOperation(decodeSignedOperation(local))).opId);
+    const foreignOp = bytesToHex((await verifySignedOperation(decodeSignedOperation(foreign))).opId);
+    expect((await syncRequest(page.ownerSync, 'control', [local, foreign])).rejected).toEqual([]);
+    const stored = await inDO(pageId, t => t.db.all<{ op_id: string; log_id: string }>('SELECT op_id, log_id FROM mailbox_ops ORDER BY op_id'));
+    expect(stored).toEqual(expect.arrayContaining([{ op_id: localOp, log_id: created.logId }, { op_id: foreignOp, log_id: foreignId }]));
+    // Quota eviction keeps the verified identity but discards the signed bytes. Revocation must
+    // still know which target was signed and must never try to decode an empty tombstone.
+    await inDO(pageId, t => { t.db.run("UPDATE mailbox_ops SET raw = X''"); });
+    const block = await session.submit({ visibility: 'public', updates: [{ topic: '$admission', input: {
+      action: 'blockAuthor', publicKey: writer.identity.publicKey, reason: 'destination policy changed',
+    } }] });
+    expect((await block.materialized()).outcome).toBe('accepted');
+    const result = await syncRequest(page.ownerSync, 'control', (await session.exportFacts()).publicOps);
+    expect(result.status).toBe(200); expect(result.rejected).toEqual([]);
+    expect(await inDO(pageId, t => t.db.all<{ op_id: string; log_id: string; bytes: number }>('SELECT op_id, log_id, LENGTH(raw) AS bytes FROM mailbox_ops')))
+      .toEqual([{ op_id: foreignOp, log_id: foreignId, bytes: 0 }]);
+    const pull = await syncRequest(page.ownerSync, 'control', [], { want: [foreignOp] });
+    expect(pull.status).toBe(200); expect(pull.reply!.push).toEqual([]);
+    expect((await syncRequest(page.ownerSync, 'control', [foreign])).rejected).toEqual([]);
+    expect(await inDO(pageId, t => t.db.one<{ bytes: number }>('SELECT LENGTH(raw) AS bytes FROM mailbox_ops WHERE op_id = ?', foreignOp)?.bytes)).toBe(0);
+  } finally { await session.close(); await writer.close(); }
+});
 
 it('initializes an open page fork from its signed origin and relays original parent envelopes only with child-key proof', async () => {
   const page = await createTestPage();
