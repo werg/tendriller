@@ -9,7 +9,7 @@ publication authority and envelope keys for the new page.
 | Kind | Initial application state | Later parent operations |
 | --- | --- | --- |
 | Copy state (`closed`, the default) | A pinned state replay derivation over exact history, followed by the signed branch rewrite. | Require an explicit import grant. |
-| Copy state and follow parent (`open`) | The same checkpoint and rewritten branch state. | Remain eligible under the child's admission policy when delivered. They run against the child state under its author permissions and reducer guards. |
+| Copy state and allow parent updates (`open`) | The same checkpoint and rewritten branch state. | Remain eligible under the child's admission policy when delivered. They run against the child state under its author permissions and reducer guards. |
 
 Following the parent is separate from the initial state copy. Both modes begin
 from the same exact checkpoint; covered parent operations are not applied twice.
@@ -26,7 +26,9 @@ page fork for application data and verifiable ancestry.
 
 The Notes, Inventory, Knowledge, Session and Call starter pages include a
 **Forks and branches** panel. Open the source as its signed-in page owner, enter a
-name, choose **Copy state** or **Copy state and follow parent**, and select **Fork this page**.
+name, choose **Copy state** or **Copy state and allow parent updates**, and select **Fork this page**.
+Allowing parent updates changes admission policy; an authorized participant still
+delivers each later update explicitly. The choice does not start live synchronization.
 The new page opens in another tab. Keep both tabs open until the panel confirms
 completion. The optional community notice is submitted only after the child has
 initialized successfully.

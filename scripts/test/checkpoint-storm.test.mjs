@@ -197,3 +197,59 @@ test('a newer host checkpoint during the wait cancels the write', async () => {
   assert.equal(uploads, 0);
   assert.equal(writer.stats.suppressed, 1);
 });
+
+for (const field of ['snapshot', 'controlSnapshot']) test(`a trusted ${field} audits before export and can publish the same facts after confirmation`, async () => {
+  const sim = simulation();
+  let audits = 0, exports = 0, uploads = 0;
+  const session = {
+    identity: { publicKey: 'c'.repeat(64) }, genesis: { privateLog: true }, status: { [field]: 'trusted' },
+    isAdministrator: () => true, topic: () => ({ snapshotTrust: 'administrators', admission: {} }),
+    factIds: () => ({ size: 40 }),
+    async auditSnapshot() {
+      if (++audits === 1) return 'incomplete';
+      delete session.status[field];
+      return 'confirmed';
+    },
+    async exportMaterializedSnapshot() { exports++; return new Uint8Array(100); },
+  };
+  const writer = createCheckpointWriter({
+    session, kind: 'agent', now: sim.now, setTimer: sim.setTimer, clearTimer: sim.clearTimer, random: () => 0.5,
+    counters: () => ({}), sync: async () => {}, upload: async () => { uploads++; return { stored: true, opCount: 40 }; },
+  });
+  try {
+    writer.observe({ snapshotOps: -1 });
+    await writer.evaluate();
+    assert.equal(writer.stats.fired,0);
+    await sim.runUntil(60_000);
+    assert.equal(audits,1); assert.equal(exports,0);
+    // Later sync has the needed facts. An incomplete audit must not suppress the next audit.
+    await writer.evaluate();
+    await sim.runUntil(120_000);
+    assert.equal(audits,2); assert.equal(exports,0);
+    await writer.evaluate();
+    await sim.runUntil(130_000);
+    assert.equal(exports,1); assert.equal(uploads,1,'no new operations are needed after the audit');
+  } finally { writer.close(); }
+});
+
+test('an unavailable export does not mark unuploaded facts as attempted', async () => {
+  const sim = simulation();
+  let exports = 0, uploads = 0;
+  const session = {
+    identity: { publicKey: 'd'.repeat(64) }, genesis: { privateLog: true }, status: {},
+    isAdministrator: () => true, topic: () => ({ snapshotTrust: 'administrators', admission: {} }),
+    factIds: () => ({ size: 40 }),
+    async exportMaterializedSnapshot() { return ++exports === 1 ? null : new Uint8Array(100); },
+  };
+  const writer = createCheckpointWriter({
+    session, kind: 'agent', now: sim.now, setTimer: sim.setTimer, clearTimer: sim.clearTimer, random: () => 0.5,
+    counters: () => ({}), sync: async () => {}, upload: async () => { uploads++; return { stored: true, opCount: 40 }; },
+  });
+  try {
+    writer.observe({ snapshotOps: -1 });
+    await writer.evaluate(); await sim.runUntil(10_000);
+    assert.equal(exports,1); assert.equal(uploads,0);
+    await writer.evaluate(); await sim.runUntil(20_000);
+    assert.equal(exports,2); assert.equal(uploads,1);
+  } finally { writer.close(); }
+});

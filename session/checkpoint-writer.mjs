@@ -83,7 +83,7 @@ export function createCheckpointWriter({
   const d = defaults;
   let hostOps = null, hostEpoch = -1, coldBucket = 0, mark = 0, lastAttemptAt = -Infinity, hostSince = -Infinity;
   let lastBundleBytes = null, lastExportMs = 0, msPerOp = d.msPerOp, envelopeBytes = d.envelopeBytes, sampled = false;
-  let perfMark = null, pending = null, writing = false, budget = { day: -1, bytes: 0 }, audited = false, auditTimer = null;
+  let perfMark = null, pending = null, writing = false, budget = { day: -1, bytes: 0 }, auditing = false, auditTimer = null;
   const stats = { fired: 0, suppressed: 0, uploads: 0, accepted: 0, rejected: 0, skipped: 0 };
   const emit = (type, detail = {}) => { try { onEvent?.({ type, ...detail }); } catch {} };
   const self = () => session.identity.publicKey;
@@ -96,7 +96,8 @@ export function createCheckpointWriter({
     if (mode === 'none') return false;
     if (mode === 'administrators' ? !session.isAdministrator?.(self()) : session.status?.canAuthor === false) return false;
     const status = session.status ?? {};
-    if (status.snapshot === 'provisional' || status.stuck) return false;
+    if (status.snapshot === 'provisional' || status.snapshot === 'trusted' ||
+        status.controlSnapshot === 'provisional' || status.controlSnapshot === 'trusted' || status.stuck) return false;
     const history = status.extensions?.history;
     return history === undefined || history === 'current';
   }
@@ -161,13 +162,20 @@ export function createCheckpointWriter({
     return Math.max(d.windowMs, 4 * latency);
   }
 
+  const needsAudit = () => session.status?.snapshot === 'trusted' || session.status?.controlSnapshot === 'trusted';
+
   function maybeAudit() {
-    if (audited || auditTimer || kind === 'phone' || session.status?.snapshot !== 'trusted' || typeof session.auditSnapshot !== 'function') return;
+    if (auditing || auditTimer || kind === 'phone' || !needsAudit() || typeof session.auditSnapshot !== 'function') return;
     if (!session.isAdministrator?.(self())) return;
     auditTimer = setTimer(() => {
       auditTimer = null;
-      if (signal?.aborted || session.status?.snapshot !== 'trusted') return;
-      const run = () => { audited = true; void Promise.resolve(session.auditSnapshot()).then(result => emit('audit', { result }), () => {}); };
+      if (signal?.aborted || !needsAudit()) return;
+      const run = () => {
+        auditing = true;
+        void Promise.resolve().then(() => session.auditSnapshot())
+          .then(result => emit('audit', { result }), () => {})
+          .finally(() => { auditing = false; });
+      };
       if (kind === 'agent' || typeof globalThis.navigator?.getBattery !== 'function') return run();
       globalThis.navigator.getBattery().then(battery => { if (battery.charging) run(); }, () => {});
     }, 60_000);
@@ -211,9 +219,11 @@ export function createCheckpointWriter({
       const started = now();
       const bundle = await session.exportMaterializedSnapshot();
       lastExportMs = Math.max(0, now() - started);
+      // Conditional trust or a concurrent materialization can make export unavailable. No
+      // upload was attempted, so a later audit must be able to publish these same held facts.
+      if (!bundle?.byteLength) return;
       lastAttemptAt = now();
       mark = Math.max(mark, count);
-      if (!bundle?.byteLength) return;
       lastBundleBytes = bundle.byteLength;
       const day = Math.floor(now() / 86_400_000);
       if (budget.day !== day) budget = { day, bytes: 0 };
