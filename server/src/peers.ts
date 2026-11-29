@@ -11,10 +11,11 @@ import { handleDiscoveryWatch, exchangeDiscovery } from './discovery';
 import { handleInvitations, sendPeerInvitation } from './peer-invitations';
 import { handleRelay } from './peer-relay';
 import { handleEnrollment, handleSnapshot } from './authority';
+import { handleControlSnapshot } from './control-snapshot';
 import { exchangePeerPublication } from './peer-publications';
 import { handleRealtimeIce, handleRealtimeSfu } from './realtime';
 
-export const PEER_ROUTE = /^peers\/(?:bootstrap|rendezvous|invitations|relay|enrollment|publication|snapshot|invite|discovery|discovery\/watch|ice|sfu\/(?:sessions|tracks|renegotiate|close|usage|room))$/;
+export const PEER_ROUTE = /^peers\/(?:bootstrap|rendezvous|invitations|relay|enrollment|publication|snapshot|control-snapshot|invite|discovery|discovery\/watch|ice|sfu\/(?:sessions|tracks|renegotiate|close|usage|room))$/;
 /** Public connection configuration is read while serving the page, without a second discovery request. */
 export function peerBootstrap(t: Tendril) {
   return validatePeerBootstrap(t.db.get('peer_bootstrap', { version: 2, endpoints: [] }));
@@ -113,6 +114,7 @@ export async function handlePeers(t: Tendril, req: Request, url: URL, path: stri
   if (path === 'peers/discovery/watch') return handleDiscoveryWatch(t, req, url, principal);
   if (path === 'peers/enrollment') return handleEnrollment(t, req, principal);
   if (path === 'peers/snapshot') return handleSnapshot(t, req, principal);
+  if (path === 'peers/control-snapshot') return handleControlSnapshot(t, req, principal);
   if (path === 'peers/publication') {
     if (req.method !== 'POST') throw new HttpError(405, 'method_not_allowed');
     const input = await readJson(req, 12 * 1024 * 1024) as Record<string, unknown>;

@@ -240,6 +240,22 @@ export function createPeersClient({ base, request: dispatch, fetch: syncFetch, a
       if (!res.ok) return null;
       return res.json().catch(() => null);
     },
+    /**
+     * Store this device's control bundle (`session.exportControlSnapshot()`) on the host, which
+     * serves it to never-opened devices in the bootstrap. Answers `{ stored, reason?, opCount }`.
+     */
+    async uploadControlSnapshot(bytes, options = {}) {
+      if (typeof transport !== 'function' || !/^https?:\/\//i.test(prefix)) return null;
+      const res = await transport(`${prefix}/peers/control-snapshot`, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/octet-stream' },
+        body: bytes,
+        ...(options.signal ? { signal: options.signal } : {}),
+      });
+      if (!res.ok) return null;
+      return res.json().catch(() => null);
+    },
     async discover(options = {}) { return validatePeerDirectory(await discovery('read', {}, options)); },
     async advertise(value, options = {}) {
       return validatePeerAdvertisementPresence(await discovery('advertise', { advertisement: validatePeerAdvertisement(value) }, options));

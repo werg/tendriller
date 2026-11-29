@@ -1,0 +1,144 @@
+import { describe, expect, it } from 'vitest';
+import { env } from 'cloudflare:workers';
+import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
+import sqliteCasWasm from '@chronolog/peer-session/sqlite-cas.wasm';
+import {
+  bytesToHex, connectHttpSync, createApplicationSession, genesisLogId, openApplicationDevice, type ApplicationSession,
+} from '@chronolog/peer-session';
+import { MemoryBytesStore, readSnapshotBundleHeader } from '@chronolog/peer-session/kernel';
+import { authorityRecord, authorityRecordBytes } from '../../contract/authority.mjs';
+import { createPageGenesis } from '../../session/admission.mjs';
+import { create, req, type Handle } from './helpers';
+
+const origin = (h: Handle) => new URL(h.page_url).origin;
+
+async function syncWithHost(h: Handle, session: ApplicationSession) {
+  const link = connectHttpSync(session, {
+    baseUrl: `${h.page_url}_tendril`, mode: 'always', intervalMs: 0,
+    fetch: ((url: string, init: RequestInit) => req(String(url), {
+      ...init, headers: { ...Object.fromEntries(new Headers(init?.headers)), Origin: origin(h) },
+    })) as typeof fetch,
+  });
+  try { return await link.synchronize(); } finally { link.close(); }
+}
+
+async function upload(h: Handle, bytes: Uint8Array) {
+  const response = await req(`${h.page_url}_tendril/peers/control-snapshot`, {
+    method: 'POST', headers: { 'Content-Type': 'application/octet-stream', Origin: origin(h) }, body: bytes,
+  });
+  const body = await response.json() as any;
+  return { status: response.status, body, code: body?.error?.code as string | undefined };
+}
+
+async function bootstrap(h: Handle) {
+  const response = await req(`${h.page_url}_tendril/application?bootstrap=1`, { headers: { Origin: origin(h) } });
+  expect(response.status).toBe(200);
+  return (await response.json() as any).control as { publicOps: unknown[]; casNodes: { hash: string; bytes: string }[]; snapshot?: { bundle: { record: string }; opCount: number } };
+}
+
+/** A private page whose administrator (alice) admitted `members` devices, synced to the host; bob holds no membership. */
+async function privatePage(members: number, snapshotTrust?: 'verify' | 'administrators') {
+  const h = await create();
+  const aliceDev = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
+  const bobDev = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
+  const metadata = await (await req(`${h.page_url}_tendril/application`, { headers: { Origin: origin(h) } })).json() as { admissionAccounts: string[] };
+  const created = await createPageGenesis({
+    identity: aliceDev.identity,
+    wrapKey: aliceDev.wrapKey.publicKey,
+    hostKey: JSON.parse(env.HOST_ATTESTATION_KEY!).publicKey,
+    accounts: metadata.admissionAccounts,
+    privateLog: true,
+    topics: { db: { module: 'chronolog/sql' } },
+    ...(snapshotTrust ? { snapshotTrust } : {}),
+  } as any);
+  const init = await req(`${h.page_url}_tendril/peers/enrollment`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', Origin: origin(h) },
+    body: JSON.stringify({ action: 'initialize', genesis: authorityRecord(created.genesisBytes),
+      casNodes: created.casNodes.map(n => ({ hash: n.hash, bytes: bytesToHex(n.bytes) })) }),
+  });
+  expect(init.status).toBe(200);
+  const open = (device: typeof aliceDev, withKey = true) => createApplicationSession({
+    device, genesis: created.genesisBytes, casNodes: created.casNodes,
+    ...(withKey ? { epochKeys: new Map([[0, created.epoch0Key!]]) } : {}), wasmModule: quickJsWasm, sqliteWasmModule: sqliteCasWasm,
+  });
+  const alice = await open(aliceDev), bob = await open(bobDev);
+  for (let i = 0; i < members; i++) {
+    const m = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
+    await (await alice.admitMember({ publicKey: m.identity.publicKey, wrapKey: m.wrapKey.publicKey, pqWrapKey: m.pqWrapKey!.publicKey, reader: true, writer: false })).materialized();
+    await m.close();
+  }
+  await syncWithHost(h, alice);
+  const logId = bytesToHex(genesisLogId(created.genesisBytes));
+  return { h, alice, bob, logId, open, created };
+}
+
+describe('control snapshot bundles on the blind host', () => {
+  it('stores a member bundle that matches its own control replay and serves it in the bootstrap, which omits the covered ops', async () => {
+    const { h, alice, bob, logId, open } = await privatePage(17, 'administrators');
+    try {
+      expect((await bootstrap(h)).snapshot).toBeUndefined();
+      const bundle = (await alice.exportControlSnapshot({ includeReachableCas: false }))!;
+      const header = (await readSnapshotBundleHeader(bundle, logId))!;
+      expect(header.scope).toBe('control');
+
+      // Refused: tampered, a non-member sealer, and a control bundle on the state route.
+      const tampered = bundle.slice(); tampered[tampered.length - 1] ^= 1;
+      expect((await upload(h, tampered)).code).toBe('invalid_snapshot');
+      await bob.mergeFacts(await alice.exportPublicControlFacts().then(f => ({ ...f, encryptedEnvelopes: [], retentions: [] })));
+      const foreign = await bob.exportControlSnapshot({ includeReachableCas: false });
+      expect(foreign).not.toBeNull();
+      expect(await upload(h, foreign!)).toMatchObject({ status: 403 });
+      const stateRoute = await req(`${h.page_url}_tendril/peers/snapshot`, {
+        method: 'POST', headers: { 'Content-Type': 'application/octet-stream', Origin: origin(h) }, body: bundle,
+      });
+      expect(stateRoute.status).toBe(400);
+
+      const stored = await upload(h, bundle);
+      expect(stored, JSON.stringify(stored.body)).toMatchObject({ status: 201, body: { stored: true, opCount: header.ops.count } });
+      // The same coverage again (or fewer than STEP more ops) is stale.
+      expect(await upload(h, bundle)).toMatchObject({ status: 200, body: { stored: false, reason: 'stale' } });
+
+      // One newer control op: the bootstrap carries the bundle and every op; the device folds only the newer one.
+      const late = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
+      await (await alice.admitMember({ publicKey: late.identity.publicKey, wrapKey: late.wrapKey.publicKey, pqWrapKey: late.pqWrapKey!.publicKey, reader: true, writer: true })).materialized();
+      await syncWithHost(h, alice);
+      const control = await bootstrap(h);
+      expect(control.snapshot?.opCount).toBe(header.ops.count);
+      expect(control.publicOps).toHaveLength(header.ops.count + 1);
+
+      // The admitted device boots from the bootstrap alone: trusted administrator bundle, one op folded.
+      const fresh = await open(late, false);
+      try {
+        expect(await fresh.importControlSnapshot(authorityRecordBytes(control.snapshot!.bundle, 8 * 1024 * 1024))).toBe(true);
+        expect(fresh.status.controlSnapshot).toBe('trusted');
+        await fresh.mergeFacts({ publicOps: control.publicOps.map(r => authorityRecordBytes(r as never)), encryptedEnvelopes: [], casNodes: [], retentions: [], evidence: [] });
+        expect(fresh.isReader(late.identity.publicKey)).toBe(true);
+        expect(fresh.status.keyState).toBe('ready');
+        expect(fresh.partitionRoots().public).toEqual(alice.partitionRoots().public);
+        // Its first control sync finds nothing missing; the covered ops were never replayed.
+        await syncWithHost(h, fresh);
+        expect(fresh.partitionRoots().public).toEqual(alice.partitionRoots().public);
+        expect(await fresh.auditSnapshot()).toBe('confirmed');
+      } finally { await fresh.close(); }
+    } finally { await alice.close(); await bob.close(); }
+  });
+
+  it('refuses a bundle whose coverage is not the host\'s control log, or that is too small', async () => {
+    const { h, alice } = await privatePage(17);
+    try {
+      const small = await privatePage(3);
+      try {
+        const tiny = (await small.alice.exportControlSnapshot({ includeReachableCas: false }))!;
+        expect(await upload(small.h, tiny)).toMatchObject({ status: 200, body: { stored: false, reason: 'too_small' } });
+      } finally { await small.alice.close(); await small.bob.close(); }
+
+      const behind = (await alice.exportControlSnapshot({ includeReachableCas: false }))!;
+      const m = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
+      await (await alice.admitMember({ publicKey: m.identity.publicKey, wrapKey: m.wrapKey.publicKey, reader: true })).materialized();
+      await syncWithHost(h, alice);
+      expect(await upload(h, behind)).toMatchObject({ status: 200, body: { stored: false, reason: 'coverage' } });
+
+      expect((await bootstrap(h)).snapshot).toBeUndefined();
+    } finally { await alice.close(); }
+  });
+});
