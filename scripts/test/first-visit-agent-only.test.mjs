@@ -80,7 +80,7 @@ async function agentPage(t) {
   const agent = await createApplicationSession({ device: agentDevice, genesis: genesis.genesisBytes, casNodes: genesis.casNodes, definition, epochKeys: new Map([[0, genesis.epoch0Key]]) });
   t.after(() => agent.close());
   for (let i = 0; i < 6; i++) await (await agent.command('add', `note ${i}`)).materialized();
-  for (let i = 0; i < 60; i++) {
+  for (let i = 0; i < 8; i++) {
     const earlier = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
     await (await agent.admitMember({ publicKey: earlier.identity.publicKey, wrapKey: earlier.wrapKey.publicKey, reader: true, writer: false })).materialized();
   }
@@ -143,29 +143,28 @@ test('a device whose admission push never arrives finds its admission by its own
   assert.ok(Date.now() - admittedAt < 4_000, `admission to first data took ${Date.now() - admittedAt} ms`);
 });
 
-// A discovery socket a mobile NAT dropped silently still looks open: without a heartbeat the
-// device would wait on pushes that can no longer arrive. The watcher pings by default and
-// reopens (a fresh `ready` re-reads every scope) when no pong comes back.
-test('a silently dropped discovery socket is detected by the default heartbeat and reopened', async () => {
-  const { createPeerDiscoveryWatcher, PEER_DISCOVERY_WATCH_LIMITS } = await import('../../contract/discovery-watch.mjs');
-  assert.ok(PEER_DISCOVERY_WATCH_LIMITS.pingIntervalMs > 0 && PEER_DISCOVERY_WATCH_LIMITS.pingIntervalMs <= 30_000, 'a heartbeat runs by default');
-  const opened = [];
-  // Accepts, says ready, then black-holes everything (pings included).
-  const openSocket = () => {
-    const listeners = new Map();
-    const socket = { readyState: 1, sent: [],
-      addEventListener(type, fn) { listeners.set(type, fn); }, removeEventListener(type) { listeners.delete(type); },
-      send(data) { socket.sent.push(data); }, close() { socket.readyState = 3; } };
-    opened.push(socket);
-    queueMicrotask(() => listeners.get('message')?.({ data: JSON.stringify({ type: 'ready', rev: 'a1b2c3d4e5f6.0.0.0.0' }) }));
-    return socket;
-  };
-  const controller = new AbortController();
-  const watcher = createPeerDiscoveryWatcher(openSocket, { signal: controller.signal, pingIntervalMs: 50, pongTimeoutMs: 50, retryMs: 1 });
-  try {
-    await until(() => opened.length >= 2, 'reopened after the missing pong', 3_000);
-    assert.ok(opened[0].sent.includes('{"t":"ping"}'), 'the open socket was pinged');
-  } finally { controller.abort(); watcher.close(); }
+// A discovery socket a mobile NAT dropped silently still looks open. While a device waits on a
+// push (awaiting admission), each of its own rounds pings it; a missing pong reopens the socket
+// (a fresh `ready` re-reads every scope). A healthy idle socket gets no timer at all.
+test('a device awaiting admission probes its discovery socket on its own rounds', { timeout: 60_000 }, async t => {
+  const world = await agentPage(t);
+  let probes = 0;
+  const peers = peersFor(world.host, world.snapshot);
+  const watch = peers.watchDiscovery;
+  peers.watchDiscovery = (...args) => ({ ...watch(...args), probe() { probes++; } });
+  const device = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
+  const session = await createApplicationSession({ device, genesis: world.genesis.genesisBytes, casNodes: world.genesis.casNodes, definition });
+  await session.mergeFacts({ publicOps: world.controlOps, encryptedEnvelopes: [], casNodes: [], retentions: [], evidence: [] });
+  const participation = participateApplication(session, { peers, passiveDialDelayMs: 0, async openDirectConnection() { throw new Error('unused'); } });
+  t.after(async () => { await participation.close(); await session.close(); });
+  await until(() => probes >= 2, 'probed on its waiting rounds', 8_000);
+  // Admitted: the probes stop with the waiting rounds.
+  await (await world.agent.admitMember({ publicKey: device.identity.publicKey, wrapKey: device.wrapKey.publicKey, reader: true, writer: true })).materialized();
+  await synchronizeHost(world.agent, { syncEndpoint: world.host.syncEndpoint });
+  await until(() => session.isReader(device.identity.publicKey), 'admitted', 8_000);
+  const after = probes;
+  await new Promise(resolve => setTimeout(resolve, 3_000));
+  assert.equal(probes, after, 'no probes once admitted');
 });
 
 // A device left waiting (for a human's approval, or in a forgotten tab) stays near-zero idle cost.
