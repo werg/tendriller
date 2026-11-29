@@ -220,7 +220,7 @@ try {
     if (!lastStatus) return;
     const accessLabel = lastStatus.canAuthor ? 'Local signing/storage ready'
       : admissionState?.phase === 'removed' ? 'This browser was removed (see Devices and access)'
-      : admissionState?.phase === 'waiting-approval' ? 'Waiting for approval in strict mode (see Devices and access)'
+      : admissionState?.phase === 'waiting-approval' ? 'Waiting for approval in paranoid mode (see Devices and access)'
       : admissionState?.phase === 'waiting-keys' ? 'Admitted; waiting for the latest page key (see Devices and access)'
       : submission.snapshot.readOnly ? 'Read-only access (admitted)'
       : 'Not admitted yet (see Devices and access)';

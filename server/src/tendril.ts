@@ -3,6 +3,7 @@ import { isSetupWatch, notifySetupChanged, openSetupHubStream } from './setup-wa
 import { applicationPrepared, withAuthorityMutation } from './authority';
 import { accountEmails, attestGrantedAgent, checkInvite, issueAgentAttestation, ownerAdmissionEmail, recordInviteRedemption } from './admissions';
 import { persistControlReplica, readControlState, takeReplicaBuilds } from './control-replay';
+import { isParanoid } from './control-state';
 import { isPublicationWatch, notifyPublicationWatchers } from "./publication-watch";
 import { lifetimeChangePending, recoverLifetimeChange } from './lifetime';
 import { isPeerSocket, handlePeerMessage, closePeer, nextPeerDeadline, expirePeers, openRendezvousHubStream, handlePeerHubData, closePeerHubStream, type PeerState } from './peers';
@@ -898,7 +899,12 @@ export class Tendril extends DurableObject<Env> {
       const version = Number(url.searchParams.get("version"));
       // The whole version for this principal at once (the Worker keeps it briefly for the visit's
       // other files); one asset-lane charge, like one file. `grant: null`: check files one by one.
-      if (pinnedGrant) return json({ grant: pinnedPublicationGrant(this, version, principal.role) });
+      // Paranoid mode (docs/design/PARANOID_MODE.md): no grant the Worker could keep, so every file
+      // of a visit is authorized on its own and a revocation applies at once.
+      if (pinnedGrant) {
+        const control = await readControlState(this);
+        return json({ grant: control && isParanoid(control) ? null : pinnedPublicationGrant(this, version, principal.role) });
+      }
       return json(pinnedPublicationFile(this, version, url.searchParams.get("path") ?? "", principal.role));
     }
     if (url.pathname === "/claim/session" && req.method === "POST") {

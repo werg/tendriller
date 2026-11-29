@@ -43,6 +43,7 @@ import { HttpError, json, readBody, readJson } from './http';
 import { sha256Hex } from './ids';
 import { etagMatches, immutableObject } from './immutable-cache';
 import { MailboxInputError } from './mailbox';
+import { forbiddenDowngrades } from './paranoid';
 import { pageUrl, publicBase } from './urls';
 import type { Tendril } from './tendril';
 
@@ -416,6 +417,10 @@ export async function syncControlState(
     if (stored !== undefined && stored >= closedThroughMs) continue;
     decodedCheckpoints.push({ cp, raw, scopeId, closedThroughMs });
   }
+  // Paranoid mode: only the owner's own device may end it (paranoid.ts); such an op from anyone
+  // else is neither stored nor relayed.
+  const downgrades = forbiddenDowngrades(t, current, newOps);
+  if (downgrades.size) for (let i = newOps.length - 1; i >= 0; i--) if (downgrades.has(newOps[i].opId)) newOps.splice(i, 1);
   const storedCasHashes = new Set(t.db.all<{ hash: string }>('SELECT hash FROM control_cas').map(row => row.hash));
   const newCas: CasNodeInput[] = [];
   for (const node of incomingCas) if (!storedCasHashes.has(node.hash) && !newCas.some(n => n.hash === node.hash)) newCas.push(node);

@@ -30,7 +30,7 @@ import { selectedApplication } from './application';
 import { withAuthorityMutation } from './authority';
 import { storeSyncFacts, type SyncWriter } from './sync-store';
 import { asBytes } from './bytes';
-import { listCheckpointRows, listControlCasRows, listControlOpRows, readStoredGenesisBytes, rosterMembers } from './control-state';
+import { isParanoid, listCheckpointRows, listControlCasRows, listControlOpRows, readStoredGenesisBytes, rosterMembers } from './control-state';
 import { readControlState } from './control-replay';
 import { listMailboxCasRows, listMailboxEnvelopeRows, listMailboxOpRows } from './mailbox';
 import { HttpError, isPlainObject, json, readJson } from './http';
@@ -161,6 +161,14 @@ function mcpStoreBytes(t: Tendril): number {
 }
 
 /** Browser-facing opt-in enrollment and encrypted envelope sync routes under `_tendril/mcp/*`. */
+/** Hosted MCP is host-trusted: a paranoid page (docs/design/PARANOID_MODE.md) neither connects nor serves it. */
+async function refuseParanoid(t: Tendril): Promise<void> {
+  const state = await readControlState(t);
+  if (state && isParanoid(state)) {
+    throw new HttpError(403, 'paranoid_hosted_mcp', 'This page is in paranoid mode, which refuses hosted MCP (the host would act for you). Run tendril agent run locally, or turn paranoid mode off.');
+  }
+}
+
 export async function handlePageMcp(t: Tendril, req: Request, sub: string, principal: PagePrincipal): Promise<Response> {
   const m = req.method;
   if (!allows(principal, 'page.owner') || !principal.accountId) {
@@ -195,6 +203,7 @@ export async function handlePageMcp(t: Tendril, req: Request, sub: string, princ
 
   if (sub === 'mcp/connect' && m === 'POST') {
     await requireWritesOpen(t.env);
+    await refuseParanoid(t);
     const oauth = await mcpOAuth(t.env);
     if (!oauth) throw new HttpError(503, 'mcp_oauth_unavailable', 'Hosted MCP OAuth is not configured on this service.');
     const body = await readJson(req, 64 * 1024);
@@ -471,6 +480,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
   }
   const conn = t.db.one<McpConnectionRow>('SELECT * FROM mcp_connections WHERE grant_id=?', principal.grant);
   if (!conn) throw new HttpError(404, 'application_not_connected', 'This page is not connected to this OAuth grant.');
+  await refuseParanoid(t);
   const caps = readStoredCapabilities(conn);
 
   const oauth = await mcpOAuth(t.env);

@@ -40,7 +40,7 @@ export function describeAdmissionStatus(status, admission = null) {
 function describeAccess(status, admission) {
   const phase = admission?.phase ?? null;
   if (phase === 'waiting-admission') return { phase: 'key-required', admissionPhase: phase, title: 'Device attached; waiting for admission', detail: 'Waiting for one of your already-admitted devices or your agent to come online to admit this browser. Other admitted devices can keep writing offline. With a passkey, your new devices open this page instantly.' };
-  if (phase === 'waiting-approval') return { phase: 'key-required', admissionPhase: phase, title: 'Waiting for approval', detail: 'This page uses strict mode. Approve this browser in Devices and access on one of your already-admitted devices (or via your agent).' };
+  if (phase === 'waiting-approval') return { phase: 'key-required', admissionPhase: phase, title: 'Waiting for approval', detail: 'This page uses paranoid mode. Approve this browser in Devices and access on one of your already-admitted devices (or via your agent).' };
   if (phase === 'waiting-keys') return { phase: 'key-required', admissionPhase: phase, title: 'Waiting for page keys', detail: 'This browser is already admitted and is fetching or waiting for the latest encrypted page key from another admitted device or agent.' };
   if (phase === 'removed') return { phase: 'key-required', admissionPhase: phase, title: 'This browser was removed', detail: 'This browser was removed from the page. Once the removal is confirmed on the page log, this page deletes its local copy and keys from this device.' };
   if (status?.keyState === 'missing-keys') {
@@ -51,7 +51,7 @@ function describeAccess(status, admission) {
     return { phase: 'connected', admissionPhase: phase, readOnly: true, title: 'Read-only access', detail: 'This browser is admitted with read-only access. It can read and sync locally, but cannot save new edits.' };
   }
   if (status?.canAuthor === false && status?.keyState !== 'ready' && status?.keyState !== 'public') {
-    return { phase: 'key-required', title: 'Device attached; waiting for admission', detail: 'An online admitted device or agent that holds the page keys admits this device automatically (or an administrator device approves it in strict mode). Other admitted devices can keep writing; account access alone cannot decrypt data.' };
+    return { phase: 'key-required', title: 'Device attached; waiting for admission', detail: 'An online admitted device or agent that holds the page keys admits this device automatically (or an administrator device approves it in paranoid mode). Other admitted devices can keep writing; account access alone cannot decrypt data.' };
   }
   return { phase: 'connected', ...(phase ? { admissionPhase: phase } : {}), title: 'Local session ready', detail: 'Save can store signed work with zero peers. Network delivery and optional history admission are separate.' };
 }

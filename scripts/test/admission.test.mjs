@@ -197,7 +197,7 @@ test('browser-first: the owner browser creates; the agent is admitted from its s
     // An attested agent gets exactly the page's agent grant: an editor, never promoted automatically.
     const agentGrant = agent.session.member(signer.publicKey);
     assert.deepEqual([agentGrant.reader, agentGrant.writer, agentGrant.administrator], [true, true, false]);
-    await assert.rejects(agent.admission.call('admission.mode', 'strict'), error =>
+    await assert.rejects(agent.admission.call('admission.paranoid', true), error =>
       error.code === 'ADMINISTRATOR_REQUIRED' && /this agent is a writer/u.test(error.message) && /agent-grant/u.test(error.message));
     await relay(browser, agent);
     assert.deepEqual(await messages(agent), ['browser first']);
@@ -208,7 +208,7 @@ test('browser-first: the agent that created the page is admitted as an administr
   const w = await world();
   try {
     const browser = await w.participant({ principal: owner });
-    await browser.admission.call('admission.mode', 'strict');
+    await browser.admission.call('admission.paranoid', true);
     const signer = await createSigningIdentity(), store = new MemoryStore();
     const agentDevice = await openApplicationDevice({ store, create: true, managedSigner: signer });
     const agentWrap = agentDevice.wrapKey;
@@ -216,7 +216,7 @@ test('browser-first: the agent that created the page is admitted as an administr
     // Strict mode holds the attested agent; the administrator approves it as an administrator.
     await w.host.grantAgent({ publicKey: signer.publicKey, wrapKey: agentWrap.publicKey, handle: 'atlas' });
     const agent = await w.participant({ principal: { agent: { publicKey: signer.publicKey } }, subject: 'agent', signer, store, create: false });
-    await until(() => browser.admission.state.pending.some(entry => entry.publicKey === signer.publicKey), 'strict mode holds the agent for approval');
+    await until(() => browser.admission.state.pending.some(entry => entry.publicKey === signer.publicKey), 'paranoid mode holds the agent for approval');
     await browser.admission.call('admission.approve', signer.publicKey, { administrator: true });
     await until(() => agent.admission.state.phase === 'admitted' && agent.admission.state.administrator === true, 'agent admitted as administrator');
     browser.admission.close();
@@ -242,7 +242,7 @@ test('attested mode: with agent grant admin, an online member admits an attested
     const agent = await w.participant({ principal: { agent: { publicKey: signer.publicKey } }, subject: 'agent', signer, store, create: false });
     await until(() => agent.admission.state.phase === 'admitted', 'agent admitted');
     assert.equal(browser.session.member(signer.publicKey).administrator, true);
-    await agent.admission.call('admission.mode', 'strict');
+    await agent.admission.call('admission.paranoid', true);
     const phone = await w.participant({ principal: owner });
     await until(() => agent.admission.state.pending.some(entry => entry.publicKey === phone.device.identity.publicKey), 'agent sees the pending phone');
     await agent.admission.call('admission.approve', phone.device.identity.publicKey);
@@ -626,11 +626,34 @@ test('an administrator uploads the admissions it signed before the org-group rea
   } finally { await w.close(); }
 });
 
-test('strict mode keeps an attested device pending until an administrator approves it', async () => {
+test('paranoid mode is one op: policy mode, snapshot trust none, no other trust while on, and off restores administrators', async () => {
   const w = await world();
   try {
     const admin = await w.participant({ principal: owner });
-    await admin.admission.call('admission.mode', 'strict');
+    assert.equal(admin.admission.state.paranoid, false);
+    assert.deepEqual(await admin.admission.call('admission.paranoid'), { paranoid: false });
+    const on = await admin.admission.call('admission.paranoid', true);
+    assert.equal(on.paranoid, true);
+    assert.match(on.note, /admitted before stay/u);
+    const topic = admin.session.topic('$admission');
+    assert.equal(topic.admission.mode, 'strict');
+    assert.equal(topic.snapshotTrust, 'none');
+    assert.equal(admin.admission.state.paranoid, true);
+    assert.equal(admin.admission.state.snapshotTrust, 'none');
+    await assert.rejects(admin.admission.call('admission.snapshotTrust', 'administrators'), { code: 'PARANOID_SNAPSHOT_TRUST' });
+    await assert.rejects(admin.admission.call('admission.paranoid', 'yes'), { code: 'PARANOID_INPUT_INVALID' });
+    const off = await admin.admission.call('admission.paranoid', false);
+    assert.equal(off.paranoid, false);
+    assert.equal(admin.session.topic('$admission').snapshotTrust, 'administrators');
+    assert.equal(admin.admission.state.paranoid, false);
+  } finally { await w.close(); }
+});
+
+test('paranoid mode keeps an attested device pending until an administrator approves it', async () => {
+  const w = await world();
+  try {
+    const admin = await w.participant({ principal: owner });
+    await admin.admission.call('admission.paranoid', true);
     assert.equal(admin.session.admission.roster().admission.mode, 'strict');
     const phone = await w.participant({ principal: owner });
     await until(() => admin.admission.state.pending.some(entry => entry.publicKey === phone.device.identity.publicKey), 'admin sees pending device');
@@ -718,7 +741,7 @@ test('the host cannot admit: it has no membership key, and its attestation of an
     assert.equal(admin.admission.state.pending.find(entry => entry.publicKey === intruder.publicKey)?.reason, 'account_not_authorized');
 
     // Strict mode: not even an owner-account attestation admits without approval.
-    await admin.admission.call('admission.mode', 'strict');
+    await admin.admission.call('admission.paranoid', true);
     const other = await createSigningIdentity();
     await w.host.forge({ subject: 'device', accountId: 'acct_owner', email: await w.host.emailDigest('owner@example.test'), publicKey: other.publicKey, wrapKey: 'ef'.repeat(32), label: 'owner?' });
     await admin.admission.refresh();
@@ -950,7 +973,7 @@ test('an offline administrator\u2019s policy change merges field by field and ne
     await a.admission.call('admission.revokeInvite', invite.inviteId);
     // b acts later, from a stale view, while offline.
     await new Promise(resolve => setTimeout(resolve, 5));
-    await b.admission.call('admission.mode', 'strict');
+    await b.admission.call('admission.paranoid', true);
     assert.equal(b.session.admission.roster().admission.mode, 'strict', 'accepted locally while offline');
     offline.value = false;
     await b.admission.refresh();

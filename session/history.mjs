@@ -4,7 +4,7 @@
  * "nothing here" from "not here yet".
  *
  * - `awaiting-admission`: the admission controller is waiting for a member to admit this
- *   device (or for an administrator in strict mode).
+ *   device (or for an administrator in paranoid mode).
  * - `catching-up`: admitted, but the page keys or a converged host round are still missing.
  * - `current`: after admission and key arrival, a host round completed with the control
  *   scope (and, on a private log, the mailbox scope) `converged: true`, and each of those scopes
