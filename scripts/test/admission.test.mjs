@@ -1445,16 +1445,25 @@ test('an admission pushed while the adopted control bundle is still replaying ad
     await admin.admission.refresh();
     assert.ok(admin.session.isMember(device.identity.publicKey), 'the member admitted it');
     const facts = await admin.session.exportPublicControlFacts();
-    // As the page Worker opens a never-opened device: the control bundle, then the bootstrap's ops.
+    const bootstrapped = new Set(opened.publicOps.map(op => bytesToHex(op)));
+    const admitting = facts.publicOps.map(op => bytesToHex(op)).filter(op => !bootstrapped.has(op));
+    assert.ok(admitting.length >= 1, 'the admitting commit is newer than the bootstrap');
+    // Deterministic: the bundle's replay cannot settle before the ops it covers arrive, and the
+    // device's own control rounds stay unanswered, so only the push and the replay can admit it.
+    const held = Object.freeze({ ...peers, syncEndpoint: Object.freeze({ ...peers.syncEndpoint,
+      fetch: (url, init) => String(url).endsWith('/sync/control') ? new Promise(() => {}) : peers.syncEndpoint.fetch(url, init) }) });
     const session = await createApplicationSession({ device, applicationId, definition, genesis: opened.genesisBytes, casNodes: opened.casNodes });
     assert.equal(await session.importControlSnapshot(controlBundle), true);
-    await session.mergeFacts({ publicOps: opened.publicOps, encryptedEnvelopes: [], casNodes: opened.casNodes, retentions: [], evidence: [] });
-    // Polls far apart: only the push and the replay's completion can admit it in time.
-    const admission = createAdmission(session, { peers, wrapKey: device.wrapKey, store: device.store, initialControlRevision: opened.controlRevision, enrollment,
+    const admission = createAdmission(session, { peers: held, wrapKey: device.wrapKey, store: device.store, initialControlRevision: opened.controlRevision, enrollment,
       waitingIntervalMs: 60_000, pushedWaitingIntervalMs: 60_000, nudgeIntervalMs: 0 });
     try {
+      const before = session.factIds('public').size;
+      admission.notify({ type: 'admitted', rev: 'a1b2c3d4e5f6.900.0.0.0', publicOps: admitting, casNodes: [] });
+      await until(() => session.factIds('public').size >= before + admitting.length, 'the pushed admission merged', 3_000);
       assert.equal(session.status.controlSnapshot, 'provisional', 'precondition: the control replay is still running');
-      admission.notify({ type: 'admitted', rev: 'a1b2c3d4e5f6.900.0.0.0', publicOps: facts.publicOps.map(op => bytesToHex(op)), casNodes: [] });
+      assert.notEqual(admission.state.phase, 'admitted', 'precondition: membership waits for the replay');
+      // The page bootstrap's ops (the ones the bundle covers) arrive after the push.
+      await session.mergeFacts({ publicOps: opened.publicOps, encryptedEnvelopes: [], casNodes: opened.casNodes, retentions: [], evidence: [] });
       await until(() => admission.state.phase === 'admitted', 'admitted once the replay settles', 3_000);
       assert.equal(session.status.canAuthor, true);
     } finally { admission.close(); await session.close(); }
