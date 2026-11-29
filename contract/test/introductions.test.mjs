@@ -199,11 +199,20 @@ test('the direct deadline cancels the platform opener before the relay opens', a
   assert.equal(stopped, true); assert.equal(f.relayOpenings.length, 1);
 });
 
-test('an uncooperative direct opener stays owned until its late connection is closed', async () => {
-  const pending = Promise.withResolvers(); let closed = false;
-  const f = fixture({}, async () => pending.promise, { directTimeoutMs: 1 });
+test('an uncooperative direct opener stays owned until its late connection is closed', async t => {
+  // The deadline is fired by a mock clock once the opener is running, so the
+  // scenario holds by construction instead of by elapsed wall-clock time.
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const pending = Promise.withResolvers(), started = Promise.withResolvers(), deadline = Promise.withResolvers(); let closed = false;
+  const f = fixture({}, async ({ signal }) => {
+    signal.addEventListener('abort', () => deadline.resolve(signal.reason), { once: true });
+    started.resolve(); return pending.promise;
+  }, { directTimeoutMs: 1 });
   const opening = f.transport.open({ peer: { identity: remote, route: route(remote) } }, options());
-  await new Promise(resolve => setTimeout(resolve, 10));
+  await started.promise; // the deadline timer is armed before the opener runs
+  t.mock.timers.tick(1);
+  assert.equal((await deadline.promise).message, 'PEER_DIRECT_CONNECTION_TIMEOUT');
+  await new Promise(resolve => setImmediate(resolve)); // flush every pending microtask; the opener still holds the work
   assert.equal(f.relayOpenings.length, 0, 'Do not free the physical opening budget while the platform still owns work');
   pending.resolve({ async close() { closed = true; } });
   await opening; assert.equal(closed, true); assert.equal(f.relayOpenings.length, 1);

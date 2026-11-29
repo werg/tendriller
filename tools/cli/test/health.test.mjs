@@ -71,3 +71,16 @@ test('createAgentHealthTracker alerts immediately on critical faults, debounces 
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('trimmed host history is a page fault that says where older history comes from', () => {
+  const fault = classifyAgentReport({ page: 'p1', slug: 'notes', canAuthor: true, database: 'ready',
+    hostStorage: { state: 'trimmed', trimmed: 338, bytes: 16_700_000, maxBytes: 16_777_216, items: 1800, maxItems: 4096 } });
+  assert.equal(fault.kind, 'fault');
+  assert.equal(fault.severity, 'critical');
+  assert.equal(fault.code, 'host_history_trimmed');
+  assert.equal(fault.page, 'notes');
+  assert.match(fault.message, /338 oldest/);
+  assert.match(fault.message, /checkpoint/);
+  // Without the extension, the same report is healthy-neutral as before.
+  assert.equal(classifyAgentReport({ page: 'p1', slug: 'notes', canAuthor: true, database: 'ready' }), null);
+});

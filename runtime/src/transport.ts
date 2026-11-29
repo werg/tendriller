@@ -17,12 +17,12 @@ const pendingWorkOf = (value: unknown): TransportPendingWork => {
   const work = value as TransportPendingWork | null;
   if (!work || typeof work !== 'object' || typeof work.network !== 'boolean' || typeof work.controlSnapshot !== 'boolean'
     || !work.checkpoint || typeof work.checkpoint !== 'object'
-    || ['evaluating', 'scheduled', 'writing', 'auditScheduled', 'auditing'].some(key => typeof work.checkpoint[key as keyof TransportPendingWork['checkpoint']] !== 'boolean')) {
+    || ['evaluating', 'scheduled', 'deferred', 'writing', 'auditScheduled', 'auditing'].some(key => typeof work.checkpoint[key as keyof TransportPendingWork['checkpoint']] !== 'boolean')) {
     throw Error('TRANSPORT_PENDING_WORK_INVALID');
   }
-  const { evaluating, scheduled, writing, auditScheduled, auditing } = work.checkpoint;
+  const { evaluating, scheduled, deferred, writing, auditScheduled, auditing } = work.checkpoint;
   return Object.freeze({ network: work.network, controlSnapshot: work.controlSnapshot,
-    checkpoint: Object.freeze({ evaluating, scheduled, writing, auditScheduled, auditing }) });
+    checkpoint: Object.freeze({ evaluating, scheduled, deferred, writing, auditScheduled, auditing }) });
 };
 
 /** One page registers its participant, without granting the runtime data access. */

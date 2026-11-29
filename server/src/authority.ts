@@ -195,9 +195,7 @@ export function reconcileHostEffects(t: Tendril, state: ControlState): void {
   // A source operation's author role is judged in canonical replay, including
   // the parent's pre-origin history. A child block must not erase that history.
   for (const pk of roster.blockedAuthors) {
-    for (const row of t.db.all<{ op_id: string; raw: ArrayBuffer | Uint8Array }>('SELECT op_id, raw FROM mailbox_ops WHERE author = ?', pk)) {
-      if (bytesToHex(storedKernelOp({ op_id: row.op_id, raw: asBytes(row.raw) }).core.logId) === state.logId) t.db.run('DELETE FROM mailbox_ops WHERE op_id = ?', row.op_id);
-    }
+    t.db.run('DELETE FROM mailbox_ops WHERE author = ? AND log_id = ?', pk, state.logId);
   }
   if (revokedKeys.size > 0) {
     for (const ws of t.ctx.getWebSockets()) {

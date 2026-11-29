@@ -31,7 +31,7 @@ const files = {
     command: async (name, input, options) => { globalThis.__qualificationCommands.push({ name, input, options }); return operation(options.operationId, input); },
     close: async () => { throw Error('The page owner closes the session, never the qualification page directly'); } };
   const participation = { status: { phase: 'connected', connectedPeers: [${JSON.stringify(browser)}], connectionRevision: 3 },
-    pendingWork: { network: false, checkpoint: { evaluating: false, scheduled: false, writing: false, auditScheduled: true, auditing: false }, controlSnapshot: false },
+    pendingWork: { network: false, checkpoint: { evaluating: false, scheduled: false, deferred: false, writing: false, auditScheduled: true, auditing: false }, controlSnapshot: false },
     // The rendezvous controller reports only the selected live route kind, never application byte counters.
     onStatus: () => () => {}, diagnostics: async () => [{ peerId: ${JSON.stringify(browser)}, kind: 'direct' }] };
   return { session, participation, ownerInstanceId: 'owner-instance', async close() { calls.push('owner'); } };

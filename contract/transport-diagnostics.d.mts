@@ -88,6 +88,8 @@ export interface TransportPendingWork {
   readonly checkpoint: {
     readonly evaluating: boolean;
     readonly scheduled: boolean;
+    /** Due work that waits for another ordinary sync and starts no network on its own. */
+    readonly deferred: boolean;
     readonly writing: boolean;
     /** Audits replay held local facts, independently of pending network work. */
     readonly auditScheduled: boolean;

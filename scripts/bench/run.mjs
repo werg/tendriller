@@ -42,6 +42,8 @@ const USAGE = `Usage: npm run bench -- [options]
   --out FILE          result JSON (default test-results/bench/<timestamp>.json)
   --rate-limit N      raise the host's request-rate bindings to at least N/min (default 100000;
                       0 keeps the production values, e.g. PAGE_RATE 600)
+  --h1                browsers talk to the host over Miniflare's HTTP/1.1 directly (default: through an
+                      HTTP/2 front, as to Cloudflare; HTTP/1.1's six connections per host distort load)
   --frames            proxy WebSockets and record host-to-client frames (cold-agent runs keep them)
   --cpu-profile       save DevTools CPU profiles (page + workers) of the first cold and fresh-large run
                       next to the result JSON, and print their top self-time functions
@@ -60,7 +62,7 @@ const { values } = parseArgs({ options: {
   'large-runs': { type: 'string' }, 'large-phone-cpu': { type: 'string', default: '4' }, 'skip-cold-object': { type: 'boolean' },
   items: { type: 'string', default: '200' }, 'small-items': { type: 'string', default: '10' }, shape: { type: 'string', default: 'plain' },
   throttle: { type: 'boolean' }, cpu: { type: 'string' }, latency: { type: 'string' },
-  port: { type: 'string', default: '8795' }, root: { type: 'string' }, out: { type: 'string' }, headed: { type: 'boolean' }, keep: { type: 'boolean' }, 'cpu-profile': { type: 'boolean' }, frames: { type: 'boolean' }, 'rate-limit': { type: 'string', default: '100000' },
+  port: { type: 'string', default: '8795' }, root: { type: 'string' }, out: { type: 'string' }, headed: { type: 'boolean' }, keep: { type: 'boolean' }, 'cpu-profile': { type: 'boolean' }, h1: { type: 'boolean' }, frames: { type: 'boolean' }, 'rate-limit': { type: 'string', default: '100000' },
   help: { type: 'boolean' },
 } });
 if (values.help) { console.log(USAGE); process.exit(0); }
@@ -98,7 +100,7 @@ const result = {
 log(`bench: engine ${build.engineSha256.slice(0, 12)} built ${build.engineArchiveBuiltAt}; throttle ${JSON.stringify(throttle)}`);
 
 const directory = await mkdtemp(join(tmpdir(), 'tbn-'));
-let world, browser, agent;
+let world, browser, agent, front;
 // Every agent-program stdout line with its arrival time (wall clock), for timing what it reports.
 const agentLines = [];
 const profiles = [];
@@ -115,7 +117,13 @@ try {
   const hostItemsBeforeRestart = [];
   let hostRestarted = false;
 
-  browser = await launchBrowser({ certificatePin: await localCertificatePin(port), port, headless: !values.headed });
+  if (!values.h1) {
+    const { startH2Front } = await import('../harness/h2-front.mjs');
+    front = await startH2Front({ upstreamPort: port });
+    log(`bench: browsers reach the host through an HTTP/2 front on port ${front.port}`);
+  }
+  result.environment.protocol = front ? 'h2' : 'http/1.1';
+  browser = await launchBrowser({ certificatePin: front?.certificatePin ?? await localCertificatePin(port), port, frontPort: front?.port, headless: !values.headed });
   result.environment.chromium = browser.version();
   const profile = async options => { const value = await newProfile(browser, options); profiles.push(value); return value; };
 
@@ -507,6 +515,7 @@ setInterval(() => {
   result.server.scenarios = aggregateRoutes([...hostItemsBeforeRestart, ...await hostLog.since(hostRestarted ? 0 : scenarioSeq)]);
   result.server.setupRequests = setupSeq;
   result.finishedAt = new Date().toISOString();
+  if (front) result.environment.front = front.stats();
   result.environment.loadAverageAtEnd = loadavg().map(v => Math.round(v * 10) / 10);
   if (Math.max(result.environment.loadAverageAtStart[0], result.environment.loadAverageAtEnd[0]) > cpus().length / 2)
     log(`bench: WARNING load average ${result.environment.loadAverageAtStart[0]} -> ${result.environment.loadAverageAtEnd[0]} on ${cpus().length} CPUs; compare only against runs made under similar load`);
@@ -520,6 +529,7 @@ setInterval(() => {
 } finally {
   for (const value of profiles) await value.context.close().catch(() => {});
   await browser?.close().catch(() => {});
+  await front?.close().catch(() => {});
   if (agent) await agent.stop().catch(() => {});
   await world?.host.dispose().catch(() => {});
   if (!values.keep) await rm(directory, { recursive: true, force: true }).catch(() => {});

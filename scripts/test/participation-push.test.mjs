@@ -103,7 +103,7 @@ test('pending-work reads stay inside the local owner and initiate no host traffi
       const work = await h.controller.extensions.call('participation.pendingWork');
       assert.deepEqual(work, h.controller.pendingWork);
       assert.equal(work.network, false);
-      assert.deepEqual(work.checkpoint, { evaluating: false, scheduled: false, writing: false, auditScheduled: false, auditing: false });
+      assert.deepEqual(work.checkpoint, { evaluating: false, scheduled: false, deferred: false, writing: false, auditScheduled: false, auditing: false });
     }
     assert.deepEqual(h.calls, before);
   } finally { await h.close(); }

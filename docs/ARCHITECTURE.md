@@ -64,7 +64,7 @@ feed retain it in topic state; see [State models](STATE_MODELS.md) and
 
 - `@tendriller/core` — host SDK, blind-host control client, session owners, v2 admission, participation, and collaboration.
 - `@tendriller/runtime` — browser kernel, optional voice module, manifest, and assets.
-- `@tendriller/engine` — bundled Cloudflare Worker (`dist/engine/worker.mjs` + static `emscripten-module.wasm` + static `sqlite-cas.wasm`), `Tendril` / `Admission` / `AgentHub` Durable Objects (bound as storage revision 16 classes `TendrilS16` / `AdmissionS16` / `AgentHubS16`), D1 migrations, and public Vitest fixture.
+- `@tendriller/engine` — bundled Cloudflare Worker (`dist/engine/worker.mjs` + static `emscripten-module.wasm` + static `sqlite-cas.wasm`), `Tendril` / `Admission` / `AgentHub` Durable Objects (bound as storage revision 17 classes `TendrilS17` / `AdmissionS17` / `AgentHubS17`), D1 migrations, and public Vitest fixture.
 - `@tendriller/tools` — self-contained `tendril` and `tendril-preview` executables consuming built public artifacts.
 
 `scripts/check-boundaries.mjs` verifies zero `node:*` imports in `dist/engine/worker.mjs`, clean `chronolog-authority-package/v2` (`dirty: false`) provenance, and strict package boundaries.

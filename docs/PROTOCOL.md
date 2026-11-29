@@ -83,4 +83,4 @@ Publishing UI code signs a public-control operation targeting `$publications` na
 
 ## Storage and lifecycle
 
-Host storage (DO schema revision 16) contains account access, `LogGenesis`, verified `$*` public-control ops & public CAS, admission evidence, opaque blind-mailbox envelopes, R2 code assets, and bounded audit metadata. The host keeps delivery records and public control state. Readers materialize their own application databases and hold epoch keys.
+Host storage (DO schema revision 17) contains account access, `LogGenesis`, verified `$*` public-control ops & public CAS, admission evidence, opaque blind-mailbox envelopes, R2 code assets, and bounded audit metadata. The host keeps delivery records and public control state. Readers materialize their own application databases and hold epoch keys.
