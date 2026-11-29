@@ -13,6 +13,8 @@ const el = (tag, text, className) => {
   if (className) node.className = className;
   return node;
 };
+// A component's zero-record line. It keeps its own text (`data-empty`) for `markZeroRecords`.
+const emptyNote = text => { const node = el('p', text, 'sc-empty'); node.dataset.empty = text; return node; };
 const button = (text, onClick, className = 'sc-button') => {
   const node = el('button', text, className); node.type = 'button';
   node.addEventListener('click', onClick); return node;
@@ -111,7 +113,7 @@ export function mountDecisions(container, { onDecide }) {
   const card = section(container, { id: 'decisions', title: 'Needs you' });
   const drafts = new Map(), sending = new Set();
   const list = el('ul', undefined, 'sc-decisions'); card.body.append(list);
-  const empty = el('p', 'Nothing is waiting for you.', 'sc-empty'); card.body.append(empty);
+  const empty = emptyNote('Nothing is waiting for you.'); card.body.append(empty);
   const decide = async (item, decision, note, status) => {
     sending.add(item.id); status.textContent = 'Sending…';
     try { await onDecide({ id: item.id, decision, ...(note ? { note } : {}), title: item.title }); drafts.delete(item.id); status.textContent = 'Sent. Saved on this device; the agent sees it at its next step.'; }
@@ -156,7 +158,7 @@ const TODO_LABELS = { pending: 'To do', active: 'In progress', done: 'Done', blo
 export function mountTodos(container, { onToggle }) {
   const card = section(container, { id: 'todos', title: 'Tasks' });
   const list = el('ol', undefined, 'sc-todos'); card.body.append(list);
-  const empty = el('p', 'No tasks yet.', 'sc-empty'); card.body.append(empty);
+  const empty = emptyNote('No tasks yet.'); card.body.append(empty);
   const render = keyed(view => {
     card.meta.textContent = view.progress.total ? `${view.progress.done} of ${view.progress.total} done` : '';
     empty.hidden = view.todos.length > 0;
@@ -189,7 +191,7 @@ const POINT_LABELS = { decision: 'Decision', finding: 'Finding', risk: 'Risk', q
 export function mountPoints(container) {
   const card = section(container, { id: 'points', title: 'Key points' });
   const list = el('ul', undefined, 'sc-points'); card.body.append(list);
-  const empty = el('p', 'No key points yet.', 'sc-empty'); card.body.append(empty);
+  const empty = emptyNote('No key points yet.'); card.body.append(empty);
   const render = keyed(view => {
     empty.hidden = view.points.length > 0;
     list.replaceChildren(...view.points.map(point => {
@@ -205,7 +207,7 @@ const EVENT_LABELS = { info: 'Update', milestone: 'Milestone', tool: 'Tool', tes
 export function mountTimeline(container, { limit = 60 } = {}) {
   const card = section(container, { id: 'timeline', title: 'Timeline' });
   const list = el('ol', undefined, 'sc-timeline'); card.body.append(list);
-  const empty = el('p', 'No activity yet.', 'sc-empty'); card.body.append(empty);
+  const empty = emptyNote('No activity yet.'); card.body.append(empty);
   const more = button('Show older', () => { shown += limit; render(JSON.stringify([lastView.events, shown]), lastView); });
   card.body.append(more);
   let shown = limit, lastView;
@@ -272,7 +274,7 @@ const ARTIFACT_LABELS = { link: 'Link', pr: 'Pull request', commit: 'Commit', fi
 export function mountArtifacts(container) {
   const card = section(container, { id: 'artifacts', title: 'Artifacts' });
   const list = el('ul', undefined, 'sc-artifacts'); card.body.append(list);
-  const empty = el('p', 'No artifacts yet.', 'sc-empty'); card.body.append(empty);
+  const empty = emptyNote('No artifacts yet.'); card.body.append(empty);
   const render = keyed(view => {
     empty.hidden = view.artifacts.length > 0;
     list.replaceChildren(...view.artifacts.map(item => {
@@ -285,6 +287,20 @@ export function mountArtifacts(container) {
     }));
   });
   return { update: view => render(JSON.stringify(view.artifacts), view) };
+}
+
+/**
+ * Set every component's zero-record line from `zeroRecordState(history)`
+ * (shared/helpers/persisted-view.mjs): its own text ("No tasks yet.") only when the state is
+ * `empty` (this device is current), otherwise the joining, syncing or offline text, so a first
+ * visit never claims a session is empty while its history is still arriving.
+ */
+export function markZeroRecords(root, zero) {
+  for (const node of root.querySelectorAll('.sc-empty[data-empty]')) {
+    const text = !zero || zero.kind === 'empty' ? node.dataset.empty : zero.text;
+    if (node.textContent !== text) node.textContent = text;
+    node.dataset.state = zero?.kind ?? 'empty';
+  }
 }
 
 /** Refresh relative times (“2 minutes ago”) without re-rendering. */

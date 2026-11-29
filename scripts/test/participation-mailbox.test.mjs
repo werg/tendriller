@@ -278,3 +278,34 @@ test('control bundle: no upload while within 16 ops of the host bundle, on a war
     device.close(); await controller.close();
   }
 });
+
+test('a private log whose control state has not arrived yet (epoch -1) waits for it instead of giving the snapshot up', async () => {
+  const host = syncHost([envelope(1)]);
+  const device = mockSession([], { wantsSnapshot: true });
+  let epoch = -1;
+  device.session.currentEpoch = () => epoch;
+  const peers = peersFor(host, { async fetchSnapshot() { return { bytes: new Uint8Array([1, 2, 3]), opCount: 1 }; } });
+  const controller = participate(device.session, peers);
+  await tick(200);
+  assert.equal(device.session.imported.length, 0, 'no import that could not open');
+  assert.equal(device.envelopes.size, 0, 'the mailbox stays held');
+  epoch = 0;
+  device.deliverKey();
+  await tick(200);
+  assert.equal(device.session.imported.length, 1);
+  assert.equal(device.session.imported[0].envelopesHeld, 0);
+  device.close(); await controller.close();
+});
+
+test('adoptedStateRead resolves on the first readView and restores the session\'s own method', async () => {
+  const { adoptedStateRead } = await import('../../session/participation.mjs');
+  class Session { async readView() { return { revision: 'r' }; } }
+  const session = new Session();
+  const waiting = adoptedStateRead(session, { timeoutMs: 1000 });
+  assert.ok(Object.hasOwn(session, 'readView'), 'observed while waiting');
+  assert.deepEqual(await session.readView(), { revision: 'r' }, 'the read itself is unchanged');
+  assert.equal(await waiting, true);
+  assert.equal(Object.hasOwn(session, 'readView'), false, 'the prototype method is back');
+  assert.equal(await adoptedStateRead(session, { timeoutMs: 20 }), false, 'nobody reads: it times out');
+  assert.equal(Object.hasOwn(session, 'readView'), false);
+});

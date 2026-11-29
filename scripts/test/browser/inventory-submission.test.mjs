@@ -35,7 +35,8 @@ async function bundles() {
           // Durable across reloads like the retained owner profile: operations and the derived inventory.
           const store = JSON.parse(localStorage.getItem('fixture-store') || '{"ops":[],"version":0,"initialized":false,"stock":{},"transfers":[]}');
           const persist = () => localStorage.setItem('fixture-store', JSON.stringify(store));
-          const status = { canAuthor: true, phase: 'ready', database: 'ready', connectedPeers: 0, pendingOperations: 0, materializationError: null };
+          // A device whose history is current: zero bins may then claim an empty inventory.
+          const status = { canAuthor: true, phase: 'ready', database: 'ready', connectedPeers: 0, pendingOperations: 0, materializationError: null, extensions: { history: 'current' } };
           const statusListeners = new Set(), changeListeners = new Set(), factListeners = new Set(), calls = [];
           const mode = { beforeSave: false };
           const emitStatus = () => { for (const fn of [...statusListeners]) fn({ ...status }); };

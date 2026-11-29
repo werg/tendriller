@@ -8,12 +8,12 @@ import { createApplicationBackend, createLiveView } from '@chronolog/peer-sessio
 import { browserProfileId } from '../../shared/helpers/browser-profile.mjs';
 import { loadPublicConfiguration } from '../../shared/helpers/boot-fetch.mjs';
 import { pageElement, untilLocalOpen } from '../../shared/helpers/page-element.mjs';
-import { liveViewKey, liveViewStorage, persistedSnapshot } from '../../shared/helpers/persisted-view.mjs';
+import { liveViewKey, liveViewStorage, persistedSnapshot, syncState, zeroRecordState } from '../../shared/helpers/persisted-view.mjs';
 import { openPageStorage } from '../../shared/helpers/page-storage.mjs';
 import { mountDevices } from '../../shared/helpers/devices-view.mjs';
 import { messageDelivery, watchAgentsPresence } from '../../shared/helpers/agent-requests.mjs';
 import { mountConnectedAgentChat } from '../../shared/ui/chat-session.mjs';
-import { COMPONENTS, SESSION_STYLE, mountArtifacts, mountBurndown, mountCharts, mountControls, mountDecisions, mountMetrics, mountNow, mountPoints, mountTimeline, mountTodos, tickRelativeTimes } from '../../shared/ui/session-components.mjs';
+import { COMPONENTS, SESSION_STYLE, mountArtifacts, mountBurndown, mountCharts, mountControls, mountDecisions, mountMetrics, mountNow, mountPoints, mountTimeline, mountTodos, markZeroRecords, tickRelativeTimes } from '../../shared/ui/session-components.mjs';
 import { deriveSessionView } from './domain.mjs';
 
 const $ = selector => pageElement(selector);
@@ -35,6 +35,9 @@ if (!layout.includes('chat')) $('#chat-tab').hidden = true;
 
 let session, attachment, live, devices, chat, presence, closeTicker;
 let current = null, sending = Promise.resolve();
+// The latest session status and live snapshot: the first result renders at once (on a first visit,
+// the adopted snapshot), marked "Syncing…" and with no empty claims until this device is current.
+let syncStatus = null, shown = null, viewProblem = false;
 const components = [];
 const command = (name, input) => {
   if (!session) return Promise.reject(Error('This device is still opening its local copy.'));
@@ -60,11 +63,18 @@ for (const name of layout) {
   $('#main-column').lastElementChild.dataset.tab = TAB_OF[name];
   components.push(mounted);
 }
+function renderSync() {
+  if (!shown || viewProblem) return;
+  const sync = syncState(syncStatus, { stale: shown.stale === true });
+  $('#open-status').textContent = shown.stale ? 'Showing the copy saved on this device; refreshing…' : sync.text;
+  $('#open-status').hidden = !$('#open-status').textContent;
+  $('#open-status').dataset.sync = sync.kind;
+  markZeroRecords($('#main-column'), zeroRecordState(syncStatus?.extensions?.history ?? null));
+}
 function render(snapshot) {
-  current = snapshot.value;
-  $('#open-status').textContent = snapshot.stale ? 'Showing the copy saved on this device; refreshing…' : '';
-  $('#open-status').hidden = !snapshot.stale;
+  current = snapshot.value; shown = snapshot; viewProblem = false;
   for (const component of components) component.update(current);
+  renderSync();
   const waiting = current.decisions.filter(item => item.decision === null).length;
   $('#needs-count').hidden = waiting === 0; $('#needs-count').textContent = String(waiting);
   $('#needs-count').setAttribute('aria-label', `${waiting} waiting for you`);
@@ -149,17 +159,21 @@ async function connect() {
     attachment = await openBrowserOwner({ workerUrl: new URL('./worker.mjs', import.meta.url), profileId, applicationId: configuration.applicationId, configuration, timeoutMs: 30_000,
       onRetry: ({ delayMs }) => { $('#connection').textContent = `Retrying in ${Math.ceil(delayMs / 1000)} s`; } });
     session = attachment.session;
+    syncStatus = session.status ?? null;
     window.tendril.application.install(createApplicationBackend(session));
     window.tendril.signals.install(session.signals);
     window.tendril.transport.install(session);
     session.onStatus(status => {
+      const syncChanged = syncState(status).kind !== syncState(syncStatus).kind || (status.extensions?.history ?? null) !== (syncStatus?.extensions?.history ?? null);
+      syncStatus = status;
+      if (syncChanged) renderSync();
       const state = status.canAuthor ? (status.connectedPeers > 0 ? 'online' : 'offline') : 'unknown';
       $('#connection').dataset.state = state;
       $('#connection').textContent = !status.canAuthor ? 'Not admitted yet' : status.connectedPeers > 0 ? 'Synced live' : 'Saved on this device';
       $('#connection').title = `${status.connectedPeers} connected peers. Saving never waits for the network.`;
     });
-    devices = mountDevices({ root: $('#devices'), session, pageUrl: configuration.page_url, storage });
-    live = createLiveView(session, deriveSessionView, { persistKey: viewKey, storage: liveViewStorage(profileId), onError: error => { $('#open-status').hidden = false; $('#open-status').textContent = `View not current: ${error.message}. The last snapshot stays on screen.`; } });
+    devices = mountDevices({ root: $('#devices'), session, pageUrl: configuration.page_url, storage, configuration });
+    live = createLiveView(session, deriveSessionView, { persistKey: viewKey, storage: liveViewStorage(profileId), onError: error => { viewProblem = true; $('#open-status').hidden = false; $('#open-status').textContent = `View not current: ${error.message}. The last snapshot stays on screen.`; } });
     live.subscribe(render);
     watchPresence();
     await mountChat();
@@ -167,7 +181,7 @@ async function connect() {
     try { await live.ready({ timeoutMs: 30_000 }); } catch { /* onError explains */ }
     window.tendril.ready();
   } catch (error) {
-    $('#open-status').hidden = false;
+    viewProblem = true; $('#open-status').hidden = false;
     $('#open-status').textContent = `This device could not open its local copy: ${error.message}. Reload to retry; nothing you wrote is lost.`;
   }
 }

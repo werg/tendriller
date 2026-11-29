@@ -5,7 +5,7 @@ import { mountDevices } from '../../shared/helpers/devices-view.mjs';
 import { mountGovernanceBanner } from '../../shared/helpers/governance.mjs';
 import { enableHostedMcp } from '../../shared/helpers/hosted-mcp.mjs';
 import { deriveKnowledge } from './domain.mjs';
-import { liveViewKey, liveViewStorage, persistedSnapshot } from '../../shared/helpers/persisted-view.mjs';
+import { liveViewKey, liveViewStorage, persistedSnapshot, syncState, zeroRecordState } from '../../shared/helpers/persisted-view.mjs';
 import { openPageStorage } from '../../shared/helpers/page-storage.mjs';
 import { addPrivateGroupMember, createPrivateGroup, isSealedCell, listPrivateGroups, sealForGroup, sealedGroupOf, unsealRows } from '../../shared/helpers/private-rows.mjs';
 
@@ -29,6 +29,9 @@ let canWrite = false;
 // Plaintext of sealed bodies this device opened (null: not a member of that private group).
 const opened = new Map();
 let lastSnapshot = null;
+// The latest session status: a first-visit snapshot renders at once, marked "Syncing…" until the device is current;
+// an uninitialized or empty database is claimed only once the device is current.
+let syncStatus = null;
 
 async function openSealed(bodies) {
   const pending = [...new Set(bodies)].filter(body => isSealedCell(body) && !opened.has(body));
@@ -64,10 +67,14 @@ function renderResults(snapshot) {
   const data = snapshot.value;
   void openSealed(data.items.map(item => item.body)).then(changed => { if (changed && lastSnapshot === snapshot) renderResults(snapshot); });
   if (!snapshot.stale) $('#view-error').hidden = true;
-  $('#init-banner').hidden = data.initialized;
+  const sync = syncState(syncStatus, { stale: snapshot.stale === true });
+  const zero = zeroRecordState(syncStatus?.extensions?.history ?? null, { empty: 'No matching memories yet.' });
+  $('#init-banner').hidden = data.initialized || zero.kind !== 'empty';
   $('#summary').textContent = data.initialized
-    ? `${data.items.length} shown of ${data.total} memories · mode: ${data.mode} · rev ${snapshot.revision.digest.slice(0, 10)}${snapshot.stale ? ' · saved on this device, refreshing' : ''}`
+    ? `${data.items.length} shown of ${data.total} memories · mode: ${data.mode} · rev ${snapshot.revision.digest.slice(0, 10)}${sync.text ? ` · ${sync.text}` : ''}`
+    : zero.kind !== 'empty' ? zero.text
     : 'Database not initialized yet — click Initialize memory database to create FTS5 + sqlite-vec tables.';
+  $('#summary').dataset.sync = sync.kind;
 
   const tagButtons = [
     (() => {
@@ -90,7 +97,7 @@ function renderResults(snapshot) {
   if (!data.items.length) {
     const empty = document.createElement('p');
     empty.className = 'muted';
-    empty.textContent = data.initialized ? 'No matching memories yet.' : '';
+    empty.textContent = data.initialized ? zero.text : '';
     $('#results').replaceChildren(empty);
     return;
   }
@@ -232,14 +239,19 @@ try {
     onRetry: ({ delayMs }) => { $('#session-status').textContent = `The host could not be reached. Opening retries in ${Math.ceil(delayMs / 1000)} s.`; },
   });
   session = attachment.session;
+  syncStatus = session.status ?? null;
   // Lets the runtime observe this device's admission (confirmed-removal wipe) and host delivery (durable storage).
   window.tendril?.transport?.install(session);
   govBanner = mountGovernanceBanner({ root: $('#governance-slot'), session });
   hostedMcp = enableHostedMcp({ session, label: 'Knowledge & AI Memory' });
-  devices = mountDevices({ root: $('#devices'), session });
-  const adm = await session.extensions.call('admission.state', []).catch(() => null);
-  setWriteEnabled(adm ? adm.canWrite !== false : true);
-  $('#session-status').textContent = 'Local encrypted database ready (offline-capable).';
+  devices = mountDevices({ root: $('#devices'), session, configuration });
+  // Re-render when the catch-up state changes (Syncing…, then the page's own empty state).
+  session.onStatus?.(status => {
+    const changed = syncState(status).kind !== syncState(syncStatus).kind || (status.extensions?.history ?? null) !== (syncStatus?.extensions?.history ?? null);
+    syncStatus = status;
+    if (changed && lastSnapshot) renderResults(lastSnapshot);
+  });
+  // The first result renders as soon as the session can read it; nothing here waits for admission.
   live = createLiveView(
     session,
     view => deriveKnowledge(view, { query: $('#search-q').value, mode: $('#search-mode').value, tag: activeTag }),
@@ -250,6 +262,9 @@ try {
     },
   );
   live.subscribe(renderResults);
+  const adm = await session.extensions.call('admission.state', []).catch(() => null);
+  setWriteEnabled(adm ? adm.canWrite !== false : true);
+  $('#session-status').textContent = 'Local encrypted database ready (offline-capable).';
   await refreshGroups();
   // Keys for groups this device was added to arrive with replication.
   offChange = session.onChange?.(() => { opened.forEach((value, key) => { if (value === null) opened.delete(key); }); void refreshGroups(); });
