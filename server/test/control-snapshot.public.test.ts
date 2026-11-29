@@ -5,10 +5,10 @@ import sqliteCasWasm from '@chronolog/peer-session/sqlite-cas.wasm';
 import {
   bytesToHex, connectHttpSync, createApplicationSession, genesisLogId, hexToBytes, openApplicationDevice, type ApplicationSession,
 } from '@chronolog/peer-session';
-import { MemoryBytesStore, readSnapshotBundleHeader } from '@chronolog/peer-session/kernel';
+import { MemoryBytesStore, parseCasRef, readSnapshotBundleHeader } from '@chronolog/peer-session/kernel';
 import { authorityRecord, authorityRecordBytes } from '../../contract/authority.mjs';
 import { createPageGenesis } from '../../session/admission.mjs';
-import { create, req, type Handle } from './helpers';
+import { create, inDO, req, type Handle } from './helpers';
 
 const origin = (h: Handle) => new URL(h.page_url).origin;
 
@@ -73,13 +73,14 @@ async function privatePage(members: number, snapshotTrust?: 'verify' | 'administ
 }
 
 describe('control snapshot bundles on the blind host', () => {
-  it('stores a member bundle that matches its own control replay and serves it in the bootstrap, which omits the covered ops', async () => {
+  it('serves a matching member bundle with durable execution data for a cold device to fold newer controls', async () => {
     const { h, alice, bob, logId, open } = await privatePage(17, 'administrators');
     try {
       expect((await bootstrap(h)).snapshot).toBeUndefined();
       const bundle = (await alice.exportControlSnapshot({ includeReachableCas: false }))!;
       const header = (await readSnapshotBundleHeader(bundle, logId))!;
       expect(header.scope).toBe('control');
+      const executionRoot = await inDO(h.id, async t => parseCasRef((await (await import('../src/control-replay')).readControlState(t))!.control.executionState.public));
 
       // Refused: tampered, a non-member sealer, and a control bundle on the state route.
       const tampered = bundle.slice(); tampered[tampered.length - 1] ^= 1;
@@ -95,6 +96,7 @@ describe('control snapshot bundles on the blind host', () => {
 
       const stored = await upload(h, bundle);
       expect(stored, JSON.stringify(stored.body)).toMatchObject({ status: 201, body: { stored: true, opCount: header.ops.count } });
+      expect((await bootstrap(h)).casNodes.some(node => node.hash === executionRoot), 'snapshot acceptance persists the verified execution root').toBe(true);
       // The same coverage again (or fewer than STEP more ops) is stale.
       expect(await upload(h, bundle)).toMatchObject({ status: 200, body: { stored: false, reason: 'stale' } });
 
@@ -102,9 +104,11 @@ describe('control snapshot bundles on the blind host', () => {
       const late = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
       await (await alice.admitMember({ publicKey: late.identity.publicKey, wrapKey: late.wrapKey.publicKey, pqWrapKey: late.pqWrapKey!.publicKey, reader: true, writer: true })).materialized();
       await syncWithHost(h, alice);
+      await inDO(h.id, t => { t.ctx.abort('Control snapshot cold restart'); }).catch(() => {});
       const control = await bootstrap(h);
       expect(control.snapshot?.opCount).toBe(header.ops.count);
       expect(control.publicOps).toHaveLength(header.ops.count + 1);
+      expect(control.casNodes.some(node => node.hash === executionRoot), 'the served snapshot retains its execution root after the live root advances').toBe(true);
 
       // The admitted device boots from the bootstrap alone: trusted administrator bundle, one op folded.
       const fresh = await open(late, false);

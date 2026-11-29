@@ -35,7 +35,7 @@ import {
   type ControlState, type VerifiedControlOp,
 } from './control-state';
 import { commitControlState, readControlState, replayBlindHostControl, replayStoredControl, withControlCandidate } from './control-replay';
-import { bootstrapControlSnapshot } from './control-snapshot';
+import { bootstrapControlSnapshot, controlSnapshotReferencedCas } from './control-snapshot';
 import { closeDiscoveryHubStream, hostRevision, notifyDiscoveryWatchers, queueAdmissionPush, type DiscoveryState } from './discovery';
 import { closeHubSubscriber, listHubSubscribers, type HubSubscriber } from './hub-streams';
 import { closePeerHubStream, type PeerState } from './peers';
@@ -473,7 +473,9 @@ export async function syncControlState(
     const existingCheckpoints = t.db.one<{ n: number }>('SELECT COUNT(*) AS n FROM checkpoints')?.n ?? 0;
     if (existingCheckpoints + newCps.length > MAX_CHECKPOINTS) throw new HttpError(413, 'checkpoints_limit');
 
-    const referenced = state.control.referencedCasHashes;
+    const snapshotCas = await controlSnapshotReferencedCas(t, state,
+      new Map([...listControlCasRows(t), ...newCas].map(node => [node.hash, node.bytes])));
+    const referenced = new Set([...state.control.referencedCasHashes, ...snapshotCas]);
     const staleCas = [...storedCasHashes].filter(hash => !referenced.has(hash));
     const kept = t.db.all<{ hash: string; n: number }>('SELECT hash, LENGTH(bytes) AS n FROM control_cas').filter(row => referenced.has(row.hash));
     let keptNodes = kept.length, keptBytes = kept.reduce((sum, row) => sum + row.n, 0);
@@ -837,7 +839,9 @@ export async function notarizeBlindFrontier(
   await withControlCandidate(t, state.genesisBytes, candidate, () => false, async ({ state: verified, commit }) => {
     if (verified.control.admission.equivocations.length > 0) throw new HttpError(500, 'notary_equivocation_guard');
     if (verified.control.admission.closedThroughMs !== closedThrough) throw new HttpError(409, 'notary_checkpoint_unverified');
-    const referenced = verified.control.referencedCasHashes;
+    const snapshotCas = await controlSnapshotReferencedCas(t, verified,
+      new Map([...existingCas, ...publicCas].map(node => [node.hash, node.bytes])));
+    const referenced = new Set([...verified.control.referencedCasHashes, ...snapshotCas]);
     if (publicCas.some(node => !referenced.has(node.hash))) throw new HttpError(409, 'notary_dependency_unreferenced');
     const retained = new Map([...existingCas, ...publicCas].filter(node => referenced.has(node.hash)).map(node => [node.hash, node.bytes]));
     if (retained.size > CONTROL_CAS_LIMITS.nodes || [...retained.values()].reduce((total, bytes) => total + bytes.byteLength, 0) > CONTROL_CAS_LIMITS.totalBytes) {
