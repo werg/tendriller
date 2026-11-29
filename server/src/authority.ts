@@ -821,7 +821,7 @@ export async function notarizeBlindFrontier(
     logId: state.logId, scopeId, closedThroughMs: closedThrough,
     includedSetDigest: computeIncludedSetDigest(derived.inclusions.map(entry => entry.opId)),
     historyDigest: derived.snapshot.historyDigest, stateRoot: derived.snapshot.stateRoot,
-    seenOpsRoot: derived.snapshot.seenOpsRoot, derivation: derived.derivation,
+    derivation: derived.derivation,
     inclusions: derived.inclusions,
   };
   const checkpoint: AdmissionEvidence = { kind: 'checkpoint', payload, data: { signatures: [await signAdmissionCheckpoint(payload, hostIdentity)] } };
@@ -872,7 +872,7 @@ interface StoredSnapshotMeta {
 /**
  * Mailbox envelopes a stored snapshot lets the host drop: only when the bundle's embedded
  * admission evidence verifies under this log's `$admission` policy AND attests exactly the
- * bundle's frontier (`snapshotEvidence`: roots, seen-op root and covered op set), the sealer is
+ * bundle's frontier (`snapshotEvidence`: state roots and covered operation set), the sealer is
  * an admitted writing member, and each envelope is one the host stores for a covered op. The
  * covered envelope set itself is bound by the bundle seal (`readSnapshotBundleHeader`).
  */
@@ -895,8 +895,8 @@ async function compactableEnvelopes(t: Tendril, state: ControlState, header: Sna
 }
 
 /**
- * Blind R2-cached snapshot bundle (`GET` / `POST _tendril/peers/snapshot`), Chronolog bundle v5:
- * CBOR `[5, logId, sealing, epoch|null, sealer, signature, header, body]`. The host reads only the
+ * Blind R2-cached snapshot bundle (`GET` / `POST _tendril/peers/snapshot`), Chronolog bundle v6:
+ * CBOR `[6, logId, sealing, epoch|null, sealer, signature, header, body]`. The host reads only the
  * sealed header (`readSnapshotBundleHeader`), never the body. Readers may fetch it; only a writer
  * may replace it, the sealer must be an admitted writer, and a private bundle must be sealed under
  * the log's current epoch. Op counts come from the header (`ops.count`); a bundle never replaces one

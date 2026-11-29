@@ -151,6 +151,51 @@ test('fork bootstrap carries freshly created TreeKEM nodes and bounds unrelated 
   } finally { await child?.close(); await f.source.close(); }
 });
 
+for (const privateLog of [false, true]) test(`fork bootstrap reads only needed execution paths from a large ${privateLog ? 'private control' : 'public application'} history`, { timeout: 60_000 }, async () => {
+  const f = await fixture({ privateLog });
+  let child;
+  try {
+    const sourceMember = f.source.topic('$admission').members[f.device.identity.publicKey];
+    for (let index = 0; index < 80; index++) {
+      const update = privateLog
+        ? { topic: '$admission', input: { action: 'setMember', member: sourceMember } }
+        : { topic: 'value', input: { value: `revision ${index}` } };
+      const operation = await f.source.submit({ visibility: 'public', updates: [update], operationId: `source-prefix-${index}` });
+      assert.equal((await operation.materialized()).outcome, 'accepted');
+    }
+    const checkpoint = await f.source.checkpoint();
+    const execution = await f.source.exportCasNodes([checkpoint.snapshot.executionState.public.slice('cas:sha256-'.length)], false,
+      { subgraph: true, maxNodes: 4096, maxBytes: 8 * 1024 * 1024 });
+    assert(execution.length > 128, 'the source execution graph exceeds one initialization request');
+    const prepared = await f.create();
+    const device = await openApplicationDevice({ store: new MemoryBytesStore(), create: true,
+      managedSigner: f.device.identity, managedWrapKey: f.device.wrapKey, managedPqWrapKey: f.device.pqWrapKey });
+    child = await createApplicationSession({ device, genesis: prepared.genesisBytes, casNodes: prepared.casNodes,
+      ...(privateLog ? { epochKeys: new Map([[0, prepared.epoch0Key]]) } : {}) });
+    if (privateLog) await child.initializeBranchKeys(prepared.groupEpochKeys);
+    const control = await child.submit({ visibility: 'public', operationId: 'first-child-control', updates: [{
+      topic: '$admission', input: { action: 'setMember', member: child.topic('$admission').members[device.identity.publicKey] },
+    }] });
+    assert.equal((await control.materialized()).outcome, 'accepted');
+    const facts = await child.exportPublicControlFacts();
+    let uploaded;
+    const peers = {
+      async application() { return { selection: { id: app }, genesis: null }; },
+      async initialize(input) { uploaded = input; return { selection: { id: app }, genesis: input.genesis }; },
+    };
+    await initializePageFork({ store: device.store, peers, applicationId: app, prepared,
+      publicOps: facts.publicOps, casNodes: facts.casNodes });
+    assert(uploaded.casNodes.length <= 128);
+    assert(uploaded.publicOps.length > 0);
+    const verified = await Promise.all(uploaded.publicOps.map(async record => verifySignedOperation(decodeSignedOperation(authorityRecordBytes(record)))));
+    const result = await replayBlindHostControl({ genesis: prepared.genesis,
+      publicOps: verified.map(({ core, opId }) => ({ core, opId, verified: true })),
+      publicCasNodes: uploaded.casNodes.map(node => ({ hash: node.hash, bytes: Uint8Array.from(Buffer.from(node.bytes, 'hex')) })) });
+    assert.deepEqual(result.pendingDependencies, []);
+    assert(result.outcomes.every(outcome => outcome.outcome === 'accepted'));
+  } finally { await child?.close(); await f.source.close(); }
+});
+
 test('fork initialization refuses a different host genesis and never overwrites a cached target', async () => {
   const f = await fixture();
   try {

@@ -120,9 +120,9 @@ const reference = async (t: Tendril) => {
   const { readStoredGenesisBytes } = await import('../src/control-state');
   return (await replayStoredControl(t, readStoredGenesisBytes(t)!)).control;
 };
-const sameControl = (a: { stateRoot: string; historyDigest: string; seenOpsRoot: string }, b: typeof a) =>
-  expect({ stateRoot: a.stateRoot, historyDigest: a.historyDigest, seenOpsRoot: a.seenOpsRoot })
-    .toEqual({ stateRoot: b.stateRoot, historyDigest: b.historyDigest, seenOpsRoot: b.seenOpsRoot });
+const sameControl = (a: { stateRoot: string; historyDigest: string; executionState: Readonly<Record<string, string>> }, b: typeof a) =>
+  expect({ stateRoot: a.stateRoot, historyDigest: a.historyDigest, executionState: a.executionState })
+    .toEqual({ stateRoot: b.stateRoot, historyDigest: b.historyDigest, executionState: b.executionState });
 
 it('retracts a non-member\'s rejected op in the same pass and keeps the replica equal to the stored inputs', async () => {
   const { id, admitOp, signAs } = await rootedPage();

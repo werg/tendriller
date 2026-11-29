@@ -3,7 +3,7 @@ import { env } from 'cloudflare:workers';
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import sqliteCasWasm from '@chronolog/peer-session/sqlite-cas.wasm';
 import {
-  bytesToHex, connectHttpSync, createApplicationSession, genesisLogId, openApplicationDevice, type ApplicationSession,
+  bytesToHex, connectHttpSync, createApplicationSession, genesisLogId, hexToBytes, openApplicationDevice, type ApplicationSession,
 } from '@chronolog/peer-session';
 import { MemoryBytesStore, readSnapshotBundleHeader } from '@chronolog/peer-session/kernel';
 import { authorityRecord, authorityRecordBytes } from '../../contract/authority.mjs';
@@ -109,6 +109,11 @@ describe('control snapshot bundles on the blind host', () => {
       // The admitted device boots from the bootstrap alone: trusted administrator bundle, one op folded.
       const fresh = await open(late, false);
       try {
+        // The real browser installs the bootstrap's public CAS before adopting
+        // its bundle; exact derivation and execution roots are resolved there.
+        await fresh.mergeFacts({ publicOps: [], encryptedEnvelopes: [], casNodes: control.casNodes.map(node => ({
+          hash: node.hash, bytes: hexToBytes(node.bytes), partition: 'public' as const,
+        })), retentions: [], evidence: [] });
         expect(await fresh.importControlSnapshot(authorityRecordBytes(control.snapshot!.bundle, 8 * 1024 * 1024))).toBe(true);
         expect(fresh.status.controlSnapshot).toBe('trusted');
         await fresh.mergeFacts({ publicOps: control.publicOps.map(r => authorityRecordBytes(r as never)), encryptedEnvelopes: [], casNodes: [], retentions: [], evidence: [] });

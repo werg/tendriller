@@ -15,9 +15,9 @@
  * total. A full mailbox evicts oldest rows first (envelopes from epochs before
  * the latest stored snapshot go first), so it never wedges.
  */
-import { bytesToHex, decodeRecord, hexToBytes } from '@chronolog/authority';
+import { bytesToHex, hexToBytes } from '@chronolog/authority';
 import {
-  ANONYMOUS_AUTHOR, decodeCasNode, decodeEncryptedEnvelope, encryptedEnvelopeDigest, envelopeMailboxSigningBytes, verifyEd25519Sync,
+  ANONYMOUS_AUTHOR, decodeEncryptedEnvelope, encryptedEnvelopeDigest, envelopeMailboxSigningBytes, verifyEd25519Sync,
 } from '@chronolog/peer-session/kernel';
 import { participantIdentity, type Principal } from './access';
 import { asBytes, blob, type CasNodeInput } from './bytes';
@@ -184,23 +184,6 @@ export function storeMailboxOps(t: Tendril, state: ControlState, ops: readonly V
   return { added, known, rejected: refused.length, refused };
 }
 
-/**
- * Detect `TopicKernel.hashSeenOpsSet` blobs (canonical CBOR arrays of
- * `"public:<author>:<opId>"` / `"encrypted:<author>:<opId>"` strings), which are
- * never dereferenced from CAS and must never persist on the blind host.
- */
-export function isSeenOpsCasBlob(encoded: Uint8Array): boolean {
-  try {
-    const node = decodeCasNode(encoded);
-    if (node.links.length !== 0 || node.bytes.length === 0) return false;
-    const payload = decodeRecord<unknown>(node.bytes);
-    if (!Array.isArray(payload) || payload.length === 0) return false;
-    return payload.every(item => typeof item === 'string' && /^(?:public|encrypted):[0-9a-f]{64}:/.test(item));
-  } catch {
-    return false;
-  }
-}
-
 /** Store hash-verified public CAS nodes for a public log. Synchronous. */
 export function storeMailboxCas(t: Tendril, state: ControlState, nodes: readonly CasNodeInput[], writer: MailboxWriter): MailboxStoreResult {
   const added: string[] = [], known: string[] = [], refused: MailboxRefusal[] = [];
@@ -210,7 +193,6 @@ export function storeMailboxCas(t: Tendril, state: ControlState, nodes: readonly
     if (t.db.one('SELECT 1 AS x FROM mailbox_cas WHERE hash = ?', node.hash) || t.db.one('SELECT 1 AS x FROM control_cas WHERE hash = ?', node.hash)) {
       known.push(node.hash); continue;
     }
-    if (isSeenOpsCasBlob(node.bytes)) { refused.push({ id: node.hash, reason: 'policy' }); continue; }
     if (!makeRoom(t, 'mailbox_cas', writer, node.bytes.byteLength, MAILBOX_LIMITS.casItems, MAILBOX_LIMITS.casBytes)) { refused.push({ id: node.hash, reason: 'size' }); continue; }
     t.db.run('INSERT INTO mailbox_cas(seq, hash, uploader, bytes, stored_at) VALUES(?, ?, ?, ?, ?)',
       nextSeq(t), node.hash, writer.uploader, blob(node.bytes), now);
