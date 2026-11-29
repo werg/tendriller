@@ -1,5 +1,5 @@
 /**
- * Control snapshot bundles (`POST _tendril/peers/control-snapshot`): a member-sealed Chronolog v4
+ * Control snapshot bundles (`POST _tendril/peers/control-snapshot`): a member-sealed Chronolog v6
  * bundle of the public control partition (`scope: 'control'`, plaintext), so a never-opened
  * device adopts the control state instead of replaying every control op before it is admitted.
  *
@@ -16,11 +16,13 @@
  *   stored one (bounds the upload rate to one per STEP control ops), within `MAX_BYTES`.
  * A page that never received one (old pages) bootstraps with every control op, as before.
  */
-import { readSnapshotBundleHeader } from '@chronolog/peer-session/kernel';
+import { collectControlReferencedCasHashes, decodeCasNode, parseCasRef, readSnapshotBundleHeader } from '@chronolog/peer-session/kernel';
 import { authorityRecord } from '../../contract/authority.mjs';
 import type { Principal } from './access';
-import { readControlState } from './control-replay';
-import { isBlocked, isReader, listControlOpRows, requirePrincipalRole, type ControlState } from './control-state';
+import { CONTROL_CAS_LIMITS, freshAuthorityAccess, withAuthorityMutation } from './authority';
+import { readComputedControlCas, readControlState, withControlCandidate } from './control-replay';
+import { isBlocked, isReader, listControlCasRows, listControlOpRows, requirePrincipalRole, type ControlState } from './control-state';
+import { blob } from './bytes';
 import { HttpError, json, readBody } from './http';
 import { sha256Hex } from './ids';
 import { immutableObject } from './immutable-cache';
@@ -39,6 +41,8 @@ interface StoredControlSnapshotMeta {
   readonly opCount: number;
   readonly stateRoot: string;
   readonly historyDigest: string;
+  /** Own replay roots at the matched frontier; keep them while this bundle is served. */
+  readonly executionState: Readonly<Record<string, string>>;
   readonly size: number;
   readonly uploadedAt: number;
 }
@@ -49,11 +53,15 @@ const objectKey = (t: Tendril, hash: string): string => `t/${t.tid}/control-snap
 export async function handleControlSnapshot(t: Tendril, req: Request, principal: Principal): Promise<Response> {
   if (req.method !== 'POST') throw new HttpError(405, 'method_not_allowed');
   if (!t.env.FILES) throw new HttpError(503, 'storage_unavailable', 'Snapshot storage is unavailable');
+  const rawBuf = await readBody(req, MAX_BYTES);
+  return withAuthorityMutation(t, () => storeControlSnapshot(t, rawBuf, principal));
+}
+
+async function storeControlSnapshot(t: Tendril, rawBuf: ArrayBuffer, principal: Principal): Promise<Response> {
   const state = await readControlState(t);
   if (!state) throw new HttpError(409, 'application_uninitialized');
   requirePrincipalRole(t, state, principal, 'read');
   if (!state.genesis.privateLog) throw new HttpError(400, 'invalid_snapshot', 'Control snapshots are for private logs; a public log has one partition');
-  const rawBuf = await readBody(req, MAX_BYTES);
   const raw = new Uint8Array(rawBuf);
   const header = await readSnapshotBundleHeader(raw, state.logId).catch(() => null);
   if (!header || header.scope !== 'control') throw new HttpError(400, 'invalid_snapshot', 'Invalid control snapshot bundle');
@@ -69,15 +77,61 @@ export async function handleControlSnapshot(t: Tendril, req: Request, principal:
   }
   if (!rootsMatch(state, header)) throw new HttpError(400, 'invalid_snapshot', 'The control snapshot does not match the control log');
 
+  // The root-only bundle need not upload execution metadata that this host has
+  // already computed. Persist its exact public graph here so suffix reads still
+  // work after the live root advances and this Durable Object is evicted.
+  const existing = new Map(listControlCasRows(t).map(node => [node.hash, node.bytes]));
+  const retained = new Map([...existing].filter(([hash]) => state.control.referencedCasHashes.has(hash)));
+  let retainedBytes = [...retained.values()].reduce((sum, bytes) => sum + bytes.byteLength, 0);
+  const queue = state.control.executionState.public ? [parseCasRef(state.control.executionState.public)] : [];
+  const queued = new Set(queue);
+  for (let index = 0; index < queue.length; index++) {
+    const hash = queue[index];
+    const bytes = existing.get(hash) ?? await readComputedControlCas(t, hash);
+    if (!bytes) throw new HttpError(409, 'control_snapshot_dependency_missing');
+    if (!retained.has(hash)) { retained.set(hash, bytes); retainedBytes += bytes.byteLength; }
+    if (bytes.byteLength > CONTROL_CAS_LIMITS.nodeBytes || retained.size > CONTROL_CAS_LIMITS.nodes || retainedBytes > CONTROL_CAS_LIMITS.totalBytes) {
+      throw new HttpError(413, 'control_snapshot_cas_limit');
+    }
+    for (const link of decodeCasNode(bytes).links) {
+      if (queued.has(link)) continue;
+      if (queued.size >= CONTROL_CAS_LIMITS.nodes) throw new HttpError(413, 'control_snapshot_cas_limit');
+      queued.add(link); queue.push(link);
+    }
+  }
+  const addedCas = [...retained].filter(([hash]) => !existing.has(hash)).map(([hash, bytes]) => ({ hash, bytes }));
+  const staleCas = [...existing.keys()].filter(hash => !retained.has(hash));
   const hash = await sha256Hex(rawBuf);
-  await t.env.FILES.put(objectKey(t, hash), rawBuf, { httpMetadata: { contentType: 'application/octet-stream' } });
   const next: StoredControlSnapshotMeta = {
     hash, sealer: header.sealer, opCount: header.ops.count,
     stateRoot: header.stateRoot, historyDigest: header.historyDigest, size: raw.byteLength, uploadedAt: t.now(),
+    executionState: state.control.executionState,
   };
-  t.db.set(META_KEY, next);
+  await withControlCandidate(t, state.genesisBytes, { publicOps: [], publicCas: addedCas, checkpoints: [] }, () => false, async ({ commit }) => {
+    await freshAuthorityAccess(t, principal);
+    await t.env.FILES.put(objectKey(t, hash), rawBuf, { httpMetadata: { contentType: 'application/octet-stream' } });
+    t.transaction(() => {
+      for (const hash of staleCas) t.db.run('DELETE FROM control_cas WHERE hash = ?', hash);
+      for (const node of addedCas) t.db.run('INSERT OR IGNORE INTO control_cas(hash, bytes) VALUES(?, ?)', node.hash, blob(node.bytes));
+      t.db.set(META_KEY, next);
+      commit({ droppedCas: staleCas });
+    });
+  });
   if (prev && prev.hash !== hash) t.ctx.waitUntil(t.env.FILES.delete(objectKey(t, prev.hash)).catch(() => {}));
   return json({ stored: true, hash, opCount: next.opCount, size: next.size }, 201);
+}
+
+/**
+ * A root-only bundle still needs its original execution graph when folding a
+ * newer operation. The current root alone no longer reaches every old trie node.
+ * Retain the served frontier's public graph under the ordinary control CAS quota.
+ */
+export async function controlSnapshotReferencedCas(
+  t: Tendril, state: ControlState, casNodes: ReadonlyMap<string, Uint8Array>,
+): Promise<ReadonlySet<string>> {
+  const meta = t.db.get<StoredControlSnapshotMeta | null>(META_KEY, null);
+  if (!meta || !isReader(state, meta.sealer)) return new Set();
+  return collectControlReferencedCasHashes({ executionState: meta.executionState, casNodes });
 }
 
 function rootsMatch(state: ControlState, header: { readonly stateRoot: string; readonly historyDigest: string; readonly partitions: Readonly<Record<string, { readonly stateRoot: string | null; readonly historyDigest: string | null }>> }): boolean {

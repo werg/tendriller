@@ -48,6 +48,11 @@ read until fetched. Snapshot bundles carry these roots, while exact source histo
 and its replay derivation remain verifiable audit evidence. The host retains the
 reachable public execution graph alongside control code and verified derivations.
 Private execution roots stay in encrypted snapshots and branch bootstrap data.
+When the host serves a control snapshot, it durably pins that snapshot's verified
+public execution graph within the control CAS quota. Advancing the current root
+does not remove the older trie paths a new device needs to fold the suffix, and
+host eviction does not discard them. A root-only bundle still omits those CAS
+resources; bootstrap and ordinary CAS requests provide them separately.
 
 Local operation inspection is asynchronous because a retained receipt can require
 a CAS read. `chronolog_history` is a local top-level query diagnostic and is empty

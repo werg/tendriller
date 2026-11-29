@@ -312,6 +312,15 @@ export function persistControlReplica(t: Tendril): Promise<void> {
   });
 }
 
+/** Read one encoded public node computed by this verified control replica. */
+export function readComputedControlCas(t: Tendril, hash: string): Promise<Uint8Array | null> {
+  return withReplicaLock(t, async () => {
+    const genesis = readStoredGenesisBytes(t);
+    if (!genesis || !/^[0-9a-f]{64}$/u.test(hash)) return null;
+    return (await currentReplica(t, genesis)).control.readPublicCas(hash);
+  });
+}
+
 async function replicaState(replica: Replica, genesisBytes: Uint8Array): Promise<ControlState> {
   return {
     logId: bytesToHex(genesisLogId(genesisBytes)), genesis: replica.control.genesis, genesisBytes,
