@@ -257,7 +257,7 @@ export async function qualifyFirstAppNetwork({ page, context, peer, expect, tran
       // Keep the same bounded settle and strict idle window, retaining all tail work as evidence.
       settleQuiet = await waitForHostQuiet({ counters: transportCounters, signal, pendingWork: async () => {
         const [browser, native] = await Promise.all([
-          page.evaluate(() => window.tendril.application.backend.extensions.call('participation.pendingWork', [])),
+          page.evaluate(() => window.tendril.transport.pendingWork()),
           peer.request('pending-work'),
         ]);
         return { browser, native };

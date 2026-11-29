@@ -1,6 +1,6 @@
 import {test,expect,type Page} from '@playwright/test';
 import {build} from 'esbuild';
-const compiled=await build({stdin:{contents:"export {mountUtility} from './runtime/src/utility.ts';export {createTransportBinding} from './runtime/src/transport.ts';",resolveDir:new URL('../..',import.meta.url).pathname,loader:'ts'},bundle:true,format:'iife',globalName:'Inspector',platform:'browser',write:false});
+const compiled=await build({stdin:{contents:"export {mountUtility} from './runtime/src/utility.ts';export {createTransportBinding} from './runtime/src/transport.ts';export {createApplicationBackend} from '@chronolog/peer-session/browser';",resolveDir:new URL('../..',import.meta.url).pathname,loader:'ts'},bundle:true,format:'iife',globalName:'Inspector',platform:'browser',write:false});
 async function fixture(page:Page,registered=true,roster:any[]=[],admission:any=null){
  await page.route('https://inspector.test/**',route=>route.fulfill({contentType:'text/html',body:'<!doctype html><title>Transport inspector</title><body><button>App</button></body>'}));
  await page.goto('https://inspector.test/');await page.addScriptTag({content:compiled.outputFiles[0].text});
@@ -19,6 +19,29 @@ async function openSync(page: Page) {
   await page.getByRole('button',{name:'Page options',exact:true}).click();
   await page.getByRole('button',{name:/Sync & connections/}).click();
 }
+test('browser pending work reaches the installed owner without exposing extensions on the application backend',async({page})=>{
+ await fixture(page,false);
+ await page.evaluate(()=>{
+  const w=window as any;
+  w.pendingReads=[];
+  w.work={network:true,checkpoint:{evaluating:false,scheduled:true,writing:false,auditScheduled:true,auditing:false},controlSnapshot:false};
+  const unused=()=>{throw Error('MUST_NOT_READ_APPLICATION');};
+  const session={...w.source,applicationId:'c'.repeat(64),identity:{publicKey:'a'.repeat(64)},signal:new AbortController().signal,
+   submit:unused,command:unused,query:unused,topic:unused,describe:unused,changes:unused,readView:unused,readEvents:unused,operations:{},
+   extensions:{async call(name:string,args:unknown[]){w.pendingReads.push({name,args});return w.work;},subscribe(){return()=>{};}}};
+  // The real public backend factory intentionally has no owner-extension escape. This is the template's
+  // actual composition path: its full session is registered separately with the runtime transport.
+  w.tendril={application:{backend:w.Inspector.createApplicationBackend(session)},transport:w.binding.api};
+  w.tendril.transport.install(session);
+ });
+ expect(await page.evaluate(()=>'extensions' in(window as any).tendril.application.backend)).toBe(false);
+ expect(await page.evaluate(()=>({reads:(window as any).pendingReads,hostReads:(window as any).hostReads}))).toEqual({reads:[],hostReads:0});
+ expect(await page.evaluate(()=>(window as any).tendril.transport.pendingWork())).toEqual({network:true,checkpoint:{evaluating:false,scheduled:true,writing:false,auditScheduled:true,auditing:false},controlSnapshot:false});
+ await page.evaluate(()=>{const w=window as any;w.work={...w.work,network:false,checkpoint:{...w.work.checkpoint,scheduled:false}};});
+ expect((await page.evaluate(()=>(window as any).tendril.transport.pendingWork())).network).toBe(false);
+ expect(await page.evaluate(()=>({calls:(window as any).pendingReads,samples:(window as any).reads,hostReads:(window as any).hostReads}))).toEqual({
+  calls:[{name:'participation.pendingWork',args:[]},{name:'participation.pendingWork',args:[]}],samples:0,hostReads:0});
+});
 test('Page options shows only authenticated local evidence and samples again only on explicit action',async({page})=>{
  await page.clock.install();await fixture(page);expect(await page.evaluate(()=>(window as any).reads)).toBe(0);
  await page.clock.fastForward(3600_000);expect(await page.evaluate(()=>(window as any).reads)).toBe(0);
