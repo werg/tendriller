@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { createReviewDiagnostics, reviewError, reviewNativeError } from '../review/diagnostics.mjs';
+import { createReviewDiagnostics, reviewError, reviewMcpCode, reviewNativeError } from '../review/diagnostics.mjs';
 const options = { origin: 'https://selected.example', pageUrl: 'https://selected.example/PRIVATE_PAGE/',
   apiUrl: 'https://selected.example/api/agent/pages/PRIVATE_PAGE' };
 const hostedUrl = options.pageUrl + '_tendril/mcp/connect';
@@ -57,4 +57,10 @@ test('claim quota and rate errors retain allowlisted codes and numeric limits, n
   assert(!JSON.stringify(d.snapshot()).includes('PRIVATE'));
   context.emit('response',{url:()=>hostedUrl,status:()=>403,request:()=>({method:()=> 'GET'}),json:async()=>({error:{code:'PRIVATE_CODE',limit:'PRIVATE_LIMIT'}})});
   await d.capture(page);assert(!JSON.stringify(d.snapshot()).includes('PRIVATE'));
+});
+test('a failed MCP call records only a known structured error code', () => {
+  assert.equal(reviewMcpCode('rate_limited'), 'rate_limited');
+  assert.equal(reviewMcpCode('mcp_not_member'), 'mcp_not_member');
+  assert.equal(reviewMcpCode('PRIVATE_CODE https://example.test/PRIVATE'), 'redacted');
+  assert.equal(reviewMcpCode(undefined), undefined);
 });

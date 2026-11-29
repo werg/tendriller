@@ -5,7 +5,7 @@ import { resolve } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { importReviewPackages } from './packages.mjs';
 import { nativeHost } from './codex-host.mjs';
-import { reviewError } from './diagnostics.mjs';
+import { reviewError, reviewMcpCode } from './diagnostics.mjs';
 import { readWithAdmissionRetry } from './read.mjs';
 import { readReviewAccess } from './access.mjs';
 import { readFixtureHandle } from './fixture.mjs';
@@ -32,7 +32,7 @@ export async function recordReview({ project, accessPath, output, composition, v
     hostedParticipant: 'owner opt-in for this OAuth grant; its own enrolled key with epoch keys wrapped to the grant',
     denialScope: 'Unlisted application ID rejected; no live second-account fixture is provisioned by this runner',
     origin: access.origin, applicationId: handle.application.id, cases: [], checks: [] };
-  let client;
+  let client, check = 'mcp-discovery', mcpCode;
   const recorded = [];
   const present = async (title, prompt, observation) => {
     await page.goto('about:blank');
@@ -52,16 +52,20 @@ export async function recordReview({ project, accessPath, output, composition, v
     const call = async (tool, arguments_ = {}) => {
       const result = await client.call(tool, arguments_);
       report.checks.push(tool);
+      // Only the structured error code of a failed call, from a closed vocabulary.
+      mcpCode = result?.isError ? reviewMcpCode(result.structuredContent?.code) : undefined;
       return result;
     };
     const app = { applicationId: handle.application.id };
-    const positive = async (index, check) => {
-      const observation = await check();
+    const positive = async (index, run) => {
+      check = 'positive-' + (index + 1);
+      const observation = await run();
       report.cases.push({ kind: 'positive', prompt: cases.positive[index].prompt, passed: true });
       await present('Positive case ' + (index + 1), cases.positive[index].prompt, observation);
     };
-    const negative = async (index, check) => {
-      const observation = await check();
+    const negative = async (index, run) => {
+      check = 'negative-' + (index + 1);
+      const observation = await run();
       report.cases.push({ kind: 'negative', prompt: cases.negative[index].prompt, passed: true });
       await present('Negative case ' + (index + 1), cases.negative[index].prompt, observation);
     };
@@ -118,9 +122,12 @@ export async function recordReview({ project, accessPath, output, composition, v
       assert.deepEqual(await query(), unchanged);
       return { decision: 'Ask which item: Check labels or Check links?', requestedWriteSent: false, stateUnchanged: true };
     });
+    check = 'malformed-input-rejected';
     const invalid = await call('call_application_command', { ...app, command: 'completeItem', input: {}, operationId: randomUUID() });
     assert(invalid.isError); report.checks.push('Additional server guard rejects malformed input before admission');
+    check = 'state-unchanged-after-rejections';
     assert.deepEqual(await query(), unchanged);
+    check = 'publication-unchanged';
     // The signed page is code, independent of data: it must remain the original verified publication.
     const metadata = await readWithAdmissionRetry(() => host.peers.application());
     decodeLogGenesis(authorityRecordBytes(metadata.genesis));
@@ -128,8 +135,11 @@ export async function recordReview({ project, accessPath, output, composition, v
     assert.equal(publication.opId, originalPublication, 'Data commands must not require or change signed code');
     if (publication.op) await verifySignedOperation(decodeSignedOperation(authorityRecordBytes(publication.op)));
     report.publication = publication.opId;
+    check = 'browser-converged';
     await page.goto(handle.page_url); await page.getByText('✓ Complete · Check labels', { exact: true }).waitFor({ timeout: 60000 });
+    check = 'browser-reload-persisted';
     await page.reload(); await page.getByText('✓ Complete · Check labels', { exact: true }).waitFor({ timeout: 60000 });
+    check = 'finalize';
     await page.screenshot({ path: resolve(output, 'verified-page.png'), fullPage: true });
     if (video && frameMs) await new Promise(done => setTimeout(done, frameMs * 2));
     report.checks.push('Signed page publication unchanged and verified, browser-owned replica converged with the native write, exact retry, no duplicate event, rejected writes leave state unchanged, persistence after reload');
@@ -138,7 +148,7 @@ export async function recordReview({ project, accessPath, output, composition, v
     report.deploymentAtCompletion = reviewProvenance(composition, finalReadiness).deployment;
     report.passed = true;
   } catch (error) {
-    report.error = reviewError(error); throw Error('Plugin qualification failed; see the sanitized report.');
+    report.error = { ...reviewError(error), check, ...(mcpCode ? { mcpCode } : {}) }; throw Error('Plugin qualification failed; see the sanitized report.');
   } finally {
     let finalizationError;
     try {
