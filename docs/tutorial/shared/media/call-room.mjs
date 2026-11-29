@@ -1,6 +1,7 @@
 // Transport-agnostic WebRTC video/audio + custom binary data streaming + on-device
 // per-person transcription controller for Tendriller browser pages.
 import { callSignalTopics, mergeUtterances } from '../helpers/call-domain.mjs';
+import { PRESENCE_EVERY_MS, PRESENCE_TTL_MS, createPresenceRoster } from './call-presence.mjs';
 
 /**
  * Default MediaTransport: binds directly to Chronolog's tab-owned direct RTCPeerConnections
@@ -14,7 +15,27 @@ export function createChronologDirectTransport(attachment) {
     peers: () => attachment.rtc.peers(),
     getPeer: peerId => attachment.rtc.getPeer(peerId),
     onPeer: listener => attachment.rtc.onPeer(listener),
+    // Ask the session to retry its relayed peers over direct WebRTC (`reconsiderConnections`).
+    reconsider: typeof attachment.wake === 'function' ? () => attachment.wake() : undefined,
   });
+}
+
+// Promotion from relay to direct is only reconsidered when this asks for it (and on network
+// changes, focus and resume); the session itself waits 30 s between attempts per peer.
+const RELAY_UPGRADE_EVERY_MS = 30_000;
+// A peer the session gave up dialing (its directory hint went stale) is dialed again only when
+// the session re-reads the directory: while joined, ask for that once a minute.
+const REDISCOVER_EVERY_MS = 60_000;
+// A received track that has not started this long after it arrived is stuck: after a
+// renegotiation glare rollback, Chromium can leave a receiver muted while RTP keeps arriving.
+// The receiver then asks the sender (`call/media.resend`) to send its tracks again on fresh
+// transceivers. At most once per peer in RESEND_EVERY_MS, on either side.
+const RESEND_AFTER_MS = 6_000;
+const RESEND_EVERY_MS = 20_000;
+
+/** Whether this browser can open direct WebRTC connections at all (strict networks may not). */
+function probeDirect() {
+  try { new globalThis.RTCPeerConnection().close(); return true; } catch { return false; }
 }
 
 function adaptiveVideoConstraints(peerCount) {
@@ -34,11 +55,11 @@ export function createMediaRoom({
   persistTranscript = false,
   agentAudio = 'ask', // 'ask' | 'allow' | 'deny'
   allowSyntheticGesture = false,
+  resendAfterMs = RESEND_AFTER_MS,
   loadVoice = () => (typeof runtime?.loadVoice === 'function' ? runtime.loadVoice() : import(runtime.assetUrl('voice.mjs'))),
   onChange,
   onUtterance,
   onAgentAudioRequest,
-  onWaitingKnock,
 } = {}) {
   if (!session) throw Error('createMediaRoom requires a Chronolog session');
   const stop = new AbortController();
@@ -62,9 +83,16 @@ export function createMediaRoom({
   let screenSensorHandle = null;
   let wakeLockLease = null;
 
-  const peerSenders = new Map(); // peerId -> { audio?: sender, video?: sender, screen?: sender }
-  const remoteStreams = new Map(); // peerId -> MediaStream
-  const remotePresence = new Map(); // peerId -> presence card
+  // Per peer, the direct link (tab peer handle) the state belongs to. A peer can reconnect
+  // over a new link before the old one reports `disconnected`: state of another link is never
+  // reused for, or deleted by, the current one.
+  const peerSenders = new Map(); // peerId -> { peer, audio?: sender, video?: sender, screen?: sender }
+  const remoteMedia = new Map(); // peerId -> { peer, stream: MediaStream, tracks: Map<track, streamId> }
+  const roster = createPresenceRoster({ selfKey: myKey, callId });
+  let directCapable;
+  const canOpenDirect = () => (directCapable ??= probeDirect());
+  // The participants the last snapshot showed (see `tick`).
+  let shownMembership = '';
   const approvedAudioAgents = new Set();
   const deniedAudioAgents = new Set();
   const liveUtterances = [];
@@ -81,11 +109,15 @@ export function createMediaRoom({
 
   const directPeerIds = () => new Set((transport?.peers() ?? []).map(p => p.peerId));
 
-  const isAgentMode = (peerId, mode) => remotePresence.get(peerId)?.kind === 'agent' && remotePresence.get(peerId)?.mode === mode;
+  // Media goes only to participants in the call: a peer whose presence has not arrived yet (it
+  // may be an agent that has not asked for audio), or who left, gets none until it is joined.
+  const inCall = info => Boolean(info) && info.joined !== false && info.mode !== 'left' && info.mode !== 'lobby';
+  const agentApproved = peerId => agentAudio === 'allow' || approvedAudioAgents.has(peerId);
 
   const shouldSendAudioTo = peerId => {
-    const info = remotePresence.get(peerId);
-    if (!info || info.kind !== 'agent') return true;
+    const info = roster.get(peerId);
+    if (!inCall(info)) return false;
+    if (info.kind !== 'agent') return true;
     if (info.mode === 'transcript') return false;
     if (info.mode === 'audio' || info.mode === 'av') {
       if (agentAudio === 'allow' || approvedAudioAgents.has(peerId)) return true;
@@ -96,15 +128,17 @@ export function createMediaRoom({
   };
 
   const shouldSendVideoTo = peerId => {
-    const info = remotePresence.get(peerId);
-    if (info?.kind === 'agent' && info.mode !== 'av') return false;
+    const info = roster.get(peerId);
+    if (!inCall(info)) return false;
+    // An agent sees video only in 'av' mode, with the same explicit approval as audio.
+    if (info.kind === 'agent') return info.mode === 'av' && agentApproved(peerId) && !deniedAudioAgents.has(peerId);
     return true;
   };
 
   const syncTracksToPeer = peer => {
     if (!joined || !peer?.media?.available) return;
     let entry = peerSenders.get(peer.peerId);
-    if (!entry) peerSenders.set(peer.peerId, entry = {});
+    if (!entry || entry.peer !== peer) peerSenders.set(peer.peerId, entry = { peer });
 
     const audioTrack = localStream?.getAudioTracks()[0] ?? null;
     const videoTrack = localStream?.getVideoTracks()[0] ?? null;
@@ -148,20 +182,85 @@ export function createMediaRoom({
     for (const peer of peers) syncTracksToPeer(peer);
   };
 
+  // The tile shows one MediaStream per peer holding the tracks that are live right now: a
+  // track whose sender stopped (screen share ended, a link replaced) is muted and leaves the
+  // stream, so the tile's video element never selects a dead track. Camera video comes before
+  // the screen share (the sender names its screen stream in its presence).
+  const rebuildRemoteStream = peerId => {
+    const media = remoteMedia.get(peerId);
+    if (!media) return;
+    const screenStreamId = roster.get(peerId)?.screenStreamId ?? null;
+    const wanted = [...media.tracks.entries()]
+      .filter(([track]) => track.readyState !== 'ended' && !track.muted)
+      .sort(([a, aStream], [b, bStream]) => (a.kind === b.kind ? Number(aStream === screenStreamId) - Number(bStream === screenStreamId) : 0))
+      .map(([track]) => track);
+    const current = media.stream.getTracks();
+    if (current.length === wanted.length && current.every((track, i) => track === wanted[i])) return;
+    // One MediaStream per link, changed in place (the tile's video element keeps playing it).
+    // Order matters to the video element (it plays the first video track): when the order is
+    // wrong, take the tracks out and put them back in order.
+    const kept = current.filter(track => wanted.includes(track));
+    const appended = [...kept, ...wanted.filter(track => !kept.includes(track))];
+    const ordered = appended.every((track, i) => track === wanted[i]);
+    for (const track of current) if (!ordered || !wanted.includes(track)) media.stream.removeTrack(track);
+    const present = media.stream.getTracks();
+    for (const track of wanted) if (!present.includes(track)) media.stream.addTrack(track);
+  };
+
+  const lastResendRequest = new Map(); // peerId -> ms
+  const lastResend = new Map(); // peerId -> ms
+  const watchTrackStart = (peer, track) => {
+    const timer = setTimeout(() => {
+      track.removeEventListener?.('unmute', started);
+      if (lifetime.aborted || !joined || !track.muted || track.readyState === 'ended') return;
+      if (transport?.getPeer(peer.peerId) !== peer || !inCall(roster.get(peer.peerId))) return;
+      const now = Date.now();
+      if (now - (lastResendRequest.get(peer.peerId) ?? -Infinity) < RESEND_EVERY_MS) return;
+      lastResendRequest.set(peer.peerId, now);
+      void session.signals?.send(callSignalTopics.mediaResend, { callId, to: peer.peerId, atMs: now }, { ttlMs: 10_000, signal: lifetime }).catch(() => {});
+    }, resendAfterMs);
+    const started = () => clearTimeout(timer);
+    track.addEventListener?.('unmute', started, { once: true });
+    timer.unref?.();
+  };
+  /** Send our tracks to `peerId` again on fresh transceivers (its receivers never started). */
+  const resendTo = peerId => {
+    const peer = transport?.getPeer(peerId);
+    const entry = peerSenders.get(peerId);
+    if (!peer || !entry || entry.peer !== peer) return;
+    const now = Date.now();
+    if (now - (lastResend.get(peerId) ?? -Infinity) < RESEND_EVERY_MS) return;
+    lastResend.set(peerId, now);
+    for (const kind of ['audio', 'video', 'screen']) {
+      if (entry[kind]) { try { peer.media.removeTrack(entry[kind]); } catch {} }
+    }
+    peerSenders.set(peerId, { peer });
+    syncTracksToPeer(peer);
+  };
+
+  const attachedPeers = new WeakSet();
   const attachIncomingPeer = peer => {
-    if (!peer) return;
+    if (!peer || attachedPeers.has(peer)) return;
+    attachedPeers.add(peer);
     if (peer.media?.available) {
-      peer.media.onTrack(({ track }) => {
-        let stream = remoteStreams.get(peer.peerId);
-        if (!stream) {
-          stream = new MediaStream();
-          remoteStreams.set(peer.peerId, stream);
+      peer.media.onTrack(({ track, streams }) => {
+        if (!track) return;
+        let media = remoteMedia.get(peer.peerId);
+        if (!media || media.peer !== peer) remoteMedia.set(peer.peerId, media = { peer, stream: new MediaStream(), tracks: new Map() });
+        if (!media.tracks.has(track)) {
+          media.tracks.set(track, streams?.[0]?.id ?? null);
+          if (track.muted) watchTrackStart(peer, track);
+          const refresh = () => {
+            if (remoteMedia.get(peer.peerId) !== media) return;
+            if (track.readyState === 'ended') media.tracks.delete(track);
+            rebuildRemoteStream(peer.peerId);
+            emitChange();
+          };
+          track.addEventListener?.('ended', refresh, { once: true });
+          track.addEventListener?.('mute', refresh);
+          track.addEventListener?.('unmute', refresh);
         }
-        if (!stream.getTracks().includes(track)) stream.addTrack(track);
-        track.addEventListener?.('ended', () => {
-          stream.removeTrack(track);
-          emitChange();
-        }, { once: true });
+        rebuildRemoteStream(peer.peerId);
         emitChange();
       });
     }
@@ -208,9 +307,13 @@ export function createMediaRoom({
   const offTransport = transport?.onPeer(({ type, peer }) => {
     if (type === 'connected') attachIncomingPeer(peer);
     else {
-      peerSenders.delete(peer.peerId);
-      remoteStreams.delete(peer.peerId);
+      // Only the link this state belongs to may retire it (a replacement may already be up).
+      if (peerSenders.get(peer.peerId)?.peer === peer) peerSenders.delete(peer.peerId);
+      if (remoteMedia.get(peer.peerId)?.peer === peer) remoteMedia.delete(peer.peerId);
       for (const spec of dataStreamSpecs.values()) spec.channels.delete(peer.peerId);
+      // A closed tab takes its links with it: lapse its presence within seconds unless it
+      // heartbeats again over another link.
+      if (!transport.getPeer(peer.peerId)) roster.linkLost(peer.peerId);
       emitChange();
     }
   });
@@ -229,42 +332,71 @@ export function createMediaRoom({
         screenSharing,
         speaking: speakingLevel > 0.08,
         savingTranscript,
+        direct: canOpenDirect(),
+        ...(screenStream ? { screenStreamId: screenStream.id } : {}),
         atMs: Date.now(),
+        everyMs: PRESENCE_EVERY_MS,
         ...override,
-      }, { ttlMs: 30_000, signal: lifetime });
+      }, { ttlMs: PRESENCE_TTL_MS, signal: lifetime });
     } catch { /* Ephemeral presence drops cleanly when offline. */ }
   };
 
-  // Subscribe to call presence, live transcripts, and waiting-room knocks over session.signals.
+  // Participants leave the grid on their own clock (missed heartbeats, a closed link), not
+  // only when a signal arrives: re-render whenever the set of current participants changes.
+  // While joined, ask the session to reconsider its connections (`transport.reconsider`): for a
+  // relayed participant that could use direct WebRTC (both browsers can open direct
+  // connections; asked from the lower-keyed side only) every 30 s, and once a minute anyway so
+  // peers it stopped dialing are found again.
+  let lastUpgradeAt = 0, lastRediscoverAt = 0;
+  const tick = () => {
+    if (lifetime.aborted) return;
+    if (roster.membershipKey() !== shownMembership) emitChange();
+    if (!joined || typeof transport?.reconsider !== 'function') return;
+    const now = Date.now();
+    const direct = directPeerIds();
+    const relayed = canOpenDirect() && now - lastUpgradeAt >= RELAY_UPGRADE_EVERY_MS && roster.current().some(info => info.kind !== 'agent'
+      && info.direct === true && info.mode === 'av' && !direct.has(info.authorId) && myKey < info.authorId);
+    if (!relayed && now - lastRediscoverAt < REDISCOVER_EVERY_MS) return;
+    if (relayed) lastUpgradeAt = now;
+    lastRediscoverAt = now;
+    try { transport.reconsider(); } catch {}
+  };
+  const rosterTimer = setInterval(tick, 1_000);
+  rosterTimer.unref?.();
+
+  // Subscribe to call presence and live transcripts over session.signals.
   const signalLoop = (async () => {
     if (!session.signals) return;
     try {
       for await (const frame of session.signals.subscribe({
-        topics: [callSignalTopics.presence, callSignalTopics.final, callSignalTopics.waitingRoomKnock],
+        topics: [callSignalTopics.presence, callSignalTopics.final, callSignalTopics.mediaResend],
         mode: 'all',
         signal: lifetime,
       })) {
         const payload = frame.payload;
         if (!payload || typeof payload !== 'object') continue;
         if (frame.topic === callSignalTopics.presence) {
-          if (payload.callId !== callId) continue;
-          const prev = remotePresence.get(frame.authorId);
-          remotePresence.set(frame.authorId, { ...payload, authorId: frame.authorId, receivedAtMs: Date.now() });
+          const { accepted, previous: prev } = roster.apply(frame);
+          if (!accepted) continue;
+          if (payload.screenStreamId !== prev?.screenStreamId) rebuildRemoteStream(frame.authorId);
           if (payload.kind === 'agent' && (payload.mode === 'audio' || payload.mode === 'av')) {
             if (agentAudio === 'ask' && !approvedAudioAgents.has(frame.authorId) && !deniedAudioAgents.has(frame.authorId) && prev?.mode !== payload.mode) {
               try { onAgentAudioRequest?.({ agentKey: frame.authorId, handle: payload.handle, bio: payload.bio, mode: payload.mode }); } catch {}
             }
-            const peer = transport?.getPeer(frame.authorId);
-            if (peer) syncTracksToPeer(peer);
           }
+          // Joining, leaving or changing mode decides what this peer is sent.
+          const peer = transport?.getPeer(frame.authorId);
+          if (peer) syncTracksToPeer(peer);
           emitChange();
+        } else if (frame.topic === callSignalTopics.mediaResend) {
+          if (payload.callId === callId && payload.to === myKey && frame.authorId !== myKey && joined) resendTo(frame.authorId);
         } else if (frame.topic === callSignalTopics.final) {
           if (payload.callId !== callId || !payload.text) continue;
           const utterance = {
             utteranceId: String(payload.utteranceId ?? crypto.randomUUID()),
             callId,
             author: frame.authorId,
-            displayName: remotePresence.get(frame.authorId)?.displayName ?? frame.authorId.slice(0, 8),
+            displayName: roster.get(frame.authorId)?.displayName ?? frame.authorId.slice(0, 8),
             seq: typeof payload.seq === 'number' ? payload.seq : 0,
             text: String(payload.text),
             startedAtMs: Number(payload.startedAtMs) || Date.now(),
@@ -276,9 +408,6 @@ export function createMediaRoom({
           if (liveUtterances.length > 500) liveUtterances.shift();
           try { onUtterance?.(utterance); } catch {}
           emitChange();
-        } else if (frame.topic === callSignalTopics.waitingRoomKnock) {
-          if (payload.callId !== callId) continue;
-          try { onWaitingKnock?.({ authorId: frame.authorId, ...payload }); } catch {}
         }
       }
     } catch { /* Closed. */ }
@@ -332,8 +461,8 @@ export function createMediaRoom({
   const stopHardware = async () => {
     try { transcriber?.dispose(); } catch {}
     transcriber = null;
-    for (const [peerId, entry] of peerSenders) {
-      const peer = transport?.getPeer(peerId);
+    for (const entry of peerSenders.values()) {
+      const peer = entry.peer;
       if (peer?.media?.available) {
         if (entry.audio) try { peer.media.removeTrack(entry.audio); } catch {}
         if (entry.video) try { peer.media.removeTrack(entry.video); } catch {}
@@ -413,12 +542,13 @@ export function createMediaRoom({
       }
 
       joined = true;
+      lastRediscoverAt = Date.now();
       if (displayName && typeof session.command === 'function') {
         void session.command('callProfileSet', { displayName }, { operationId: `profile:${myKey}:${displayName}` }).catch(() => {});
       }
       syncAllPeers();
       await publishPresence();
-      presenceTimer = setInterval(() => { void publishPresence(); }, 10_000);
+      presenceTimer = setInterval(() => { void publishPresence(); }, PRESENCE_EVERY_MS);
 
       // Start continuous on-device per-person transcription on the local AEC mic track.
       if (audioEnabled && transcription !== 'off' && localStream) {
@@ -586,10 +716,10 @@ export function createMediaRoom({
     const direct = directPeerIds();
     const isSfu = transport?.kind === 'cloudflare-sfu';
     const transportState = typeof transport?.state === 'function' ? transport.state() : null;
-    const now = Date.now();
     const participants = [];
-    for (const [peerId, info] of remotePresence) {
-      if (now - info.receivedAtMs > 45_000) continue;
+    // Joined participants whose heartbeat is current; never this device itself.
+    for (const info of roster.current()) {
+      const peerId = info.authorId;
       const hasMedia = direct.has(peerId);
       participants.push({
         peerId,
@@ -597,18 +727,20 @@ export function createMediaRoom({
         kind: info.kind || 'human',
         handle: info.handle,
         mode: info.mode,
-        joined: info.joined !== false,
+        joined: true,
+        direct: info.direct !== false,
         muted: Boolean(info.muted),
         cameraOn: Boolean(info.cameraOn),
         screenSharing: Boolean(info.screenSharing),
         speaking: Boolean(info.speaking),
         transportKind: hasMedia ? (isSfu ? 'sfu' : 'direct') : 'relay',
         mediaAvailable: hasMedia,
-        stream: remoteStreams.get(peerId) ?? null,
+        stream: remoteMedia.get(peerId)?.stream ?? null,
         audioApproved: info.kind === 'agent' ? (agentAudio === 'allow' || approvedAudioAgents.has(peerId)) : true,
       });
     }
     const humans = participants.filter(p => p.kind !== 'agent');
+    shownMembership = participants.map(p => p.peerId).join(',');
     if (joined && typeof transport?.evaluate === 'function') {
       const hasRelayOnlyPeer = humans.some(p => !p.mediaAvailable);
       void transport.evaluate({ peerCount: humans.length, hasRelayOnlyPeer }).catch(() => {});
@@ -641,6 +773,7 @@ export function createMediaRoom({
   const dispose = async () => {
     await leave();
     stop.abort(new Error('MEDIA_ROOM_DISPOSED'));
+    clearInterval(rosterTimer);
     offTransport?.();
     if (typeof transport?.dispose === 'function') await transport.dispose().catch(() => {});
     offSensors?.();

@@ -232,18 +232,6 @@ export async function prepareGolden({ root, firstAppArchive, directory, port, pa
       assert.match(published.publicationId ?? '', /^[a-f0-9]{64}$/, 'Publication must return a receipt.');
       media[slug] = { slug, id: created.id, page_url: created.page_url, nativeDeviceId: prepared.publisherKey, built: join('pages', slug, 'dist'), template: 'call' };
     }
-    // Known product bug (reported by the media harness): followCall treats session.onPeerLink's
-    // unsubscribe function as a promise (`.then is not a function`), so the call page's agent never
-    // starts, and the failed open leaks its device store (every retry: BYTES_STORE_IN_USE). Only
-    // this fixture's copy of the kit file is patched, so the call page can be exercised at all.
-    const workarounds = [];
-    if (withMedia) {
-      const file = join(app, 'shared/media/call-agent.mjs');
-      const source = await readFile(file, 'utf8');
-      const patched = source.replace('void session.onPeerLink(', 'void Promise.resolve(session.onPeerLink(').replace(/\}\)\.then\(off => \{ offPeerLinks = off;/, '})).then(off => { offPeerLinks = off;');
-      if (patched !== source) { await writeFile(file, patched); workarounds.push('call-agent onPeerLink promise (fixture copy of shared/media/call-agent.mjs patched)'); }
-    }
-
     log('chaos setup: owner browser initializes each page, then admits the agent from its signed grant');
     // Browsers reach the host over HTTP/2, as they reach Cloudflare (scripts/harness/h2-front.mjs).
     setupFront = await startH2Front({ upstreamPort: port });
@@ -313,7 +301,7 @@ export async function prepareGolden({ root, firstAppArchive, directory, port, pa
     const stopped = await agent.stop(); agent = undefined;
     assert.deepEqual(stopped, { code: 0, signal: null }, 'Setup agent program must exit cleanly.');
     const golden = { format: 'tendriller-chaos-golden-v2', port, service: SERVICE, version, agentId: workspaceFile.agent.id, pages,
-      ...(withMedia ? { media, workarounds } : {}),
+      ...(withMedia ? { media } : {}),
       ownerProfile: OWNER_PROFILE, profile,
       core: { source: proof.source, dirty: proof.dirty, version },
       chronolog: { source: sessionProof.source, dirty: sessionProof.dirty, authority: authorityProof.source },
