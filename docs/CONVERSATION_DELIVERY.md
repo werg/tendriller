@@ -3,7 +3,7 @@
 Use this guide when a user asks one existing conversation to handle requests
 from one or several Tendriller pages during and after its current turn. Read it during
 setup through `tendril_guide` with `topic: "conversation"`. A connected native
-participant, forwarded event, webhook receipt or terminal line does not establish
+participant, forwarded event, accepted steer/queue or terminal line does not establish
 that the intended conversation can receive another turn.
 
 Keep three lifetimes separate:
@@ -31,22 +31,21 @@ origin.
 
 | Actual host capability | Route | Same-conversation claim |
 | --- | --- | --- |
-| Supported ChatGPT Work host exposes an event-subscription tool | Subscribe to approved `application.event` entries for the selected applications; retain and inspect delivery receipts | Conditional on subscription success and the two-request rehearsal below |
+| ChatGPT or another MCP host with the Tendriller connection | Call `read_application_events` and `agent_feed` during a turn the user or host starts, retaining each page's cursor; `open_tendriller_inbox` offers a **Handle in this chat** button where MCP Apps are supported. The host has no subscription, webhook or callback route | No unattended wake established |
 | Codex exposes App Server steering, the documented `codex queue` command and the intended thread on its daemon | Use the bundled multi-page bridge with the exact thread UUID and explicit remote endpoint | Steer an observed active turn; queue idle work; qualify both active injection and repeated same-thread execution as below |
 | Antigravity (`agy` CLI or Antigravity App) exposes `agentapi` (`get-conversation-metadata` / `send-message`) and the intended conversation UUID | Use `consumers/antigravity-bridge.mjs --mode agentapi` (or an Antigravity App Sidecar for restart persistence) with exact conversation UUID and workspace verification | Delivers `MESSAGE_PRIORITY_HIGH` messages to active and idle turns while the Antigravity Language Server stays alive; qualify repeated same-thread execution as below |
 | Antigravity exposes reactive background-task wakeup (`run_command`, `IsDaemon: false`) without `agentapi` | Use `consumers/antigravity-bridge.mjs --mode wait` as a non-daemon task and re-arm after each handled wake | Wakes the calling conversation once per armed run while the session remains open; not restart-persistent |
 | Claude Code with the workspace's hooks (`tendril session hooks-config`) | `UserPromptSubmit`/`PostToolUse` add new page messages to the context, `Stop` continues the turn once for messages that arrived during it, and a background `tendril session wait` wakes an idle session (re-arm after each message); see [Session pages](SESSION_PAGES.md#claude-code) | Active-turn and turn-end delivery rehearsed against a real headless Claude Code session; idle wake holds only while the session is open and a waiter is armed |
 | A host exposes another existing-thread execution API | A supervised receiver admits work to that exact thread and waits for the resulting turn/outcome | Qualify thread identity, concurrent-turn policy and restart handling before selecting this route |
-| Only `read_application_events` is available | Catch up during a turn initiated by the user or an independently supported host mechanism | No unattended wake established |
 | Only `tendril watch`, `events`, or a one-shot terminal waiter is running | Observe or replay retained application events for a real worker | No conversation admission mechanism established |
 | An independently published Workspace Agent or another worker owns its execution loop | Route work to that separately identified worker with the owner's chosen policy | Does not establish continuation of an existing Codex/ChatGPT thread |
 
 Do not infer support from a product name, plugin installation or successful
 account linking. A tool absent from this session is unavailable here even if a
-different environment supports it. Treat reauthentication, refused subscription,
-missing callback admission and unknown thread identity as separate setup stages.
+different environment supports it. Treat reauthentication, refused host admission
+and unknown thread identity as separate setup stages.
 Finish the available page/session work and retain requests while resolving them.
-Use [ChatGPT setup](CHATGPT_INTEGRATION.md) for that host's concrete event route.
+Use [ChatGPT setup](CHATGPT_INTEGRATION.md) for that host's tools and catch-up route.
 
 ## Codex mechanisms and the supplied conversation bridge
 
@@ -273,10 +272,9 @@ Codex also has hosted-app MCP event-stream machinery in its current
 [App Server implementation](https://github.com/openai/codex/blob/main/codex-rs/app-server/src/request_processors/mcp_event_stream.rs).
 That path connects an authorized hosted `codex_apps` stream to a client subscribed
 to the target thread; forwarding the event still does not prove that a generic
-MCP notification starts a new turn. The public
-[ChatGPT MCP event integration](https://developers.openai.com/plugins/build/mcp-events)
-documents verified webhook callbacks. Qualify the actual host integration
-instead of treating either transport as a universal conversation wake API.
+MCP notification starts a new turn. Tendriller's `/mcp` server sends no such
+notifications. Qualify the actual host integration instead of treating any
+transport as a universal conversation wake API.
 
 The shipped bridge's deterministic tests qualify active steering, exact-turn
 preconditions, bounded race handling, paused threads, remote transport, filtering,
@@ -404,8 +402,8 @@ presence and the runnable worker; periodic durable heartbeats are unnecessary.
 ## Keep delivery and handling checkpoints distinct
 
 The native forwarder's checkpoint means its destination accepted a projected
-event. An MCP inbox cursor means a reader observed retained deliveries. Neither
-means the conversation handled the request. Keep the last **handled** position
+event. A `read_application_events` cursor means a reader observed retained events.
+Neither means the conversation handled the request. Keep the last **handled** position
 with durable results and stable request identities. A receiver's stdout line,
 HTTP 2xx response or successful thread-start request is not a handled checkpoint.
 
@@ -422,8 +420,8 @@ has durable evidence. Keep read/delivered watermarks separate if used. Do not le
 a successful page advance a failing page past unhandled work. Serializing one
 conversation's turns avoids competing responses from its pages.
 
-For the optional MCP event route, `read_application_events` supplies an opaque
-`next` cursor and can report `resetRequired`. For direct sessions, a stale cursor fails with `EVENT_CURSOR_STALE` and a live
+For the MCP catch-up route, `read_application_events` returns a cursor to retain.
+For direct sessions, a stale cursor fails with `EVENT_CURSOR_STALE` and a live
 forwarder can stop with `EVENT_FORWARDER_REVIEW_RECOVERY`. Re-derive from a
 coherent snapshot and reconcile the application's durable inbox/results by stable
 request identity; never translate the old cursor, skip to the end or repeat
@@ -452,7 +450,7 @@ completion; `Restart=on-failure` alone will not rearm a normally exiting waiter.
 Use bounded backoff for transient transport failures and surface an exhausted
 restart policy, revoked grant or rejected thread admission for repair.
 
-A subscription, native forwarder, worker and conversation receiver have distinct
+A native forwarder, worker and conversation receiver have distinct
 restart policies. Reauthentication does not prove a previously failed delivery
 was handled. Inspect the original retained identity before retrying. A replaced
 conversation is an explicit handoff, followed by qualification of its new thread;
@@ -497,7 +495,7 @@ unit tests, a mock host or the native MCP tool qualification do not run it.
 If step 2, 3 or 4 cannot run in the actual host, report **same-conversation wake not
 qualified**, with the exact missing mechanism or observed refusal. The page,
 on-demand tools and runnable worker can still be verified independently. Do not
-record a simulated turn or webhook acceptance as a successful conversation test.
+record a simulated turn or an accepted steer/queue as a successful conversation test.
 
 ## Show delivery failures where they matter
 
@@ -506,9 +504,9 @@ record a simulated turn or webhook acceptance as a successful conversation test.
 | Native page owner connected, intended worker absent | Assistant unavailable; preserve pending requests and start its worker |
 | Worker active but no qualified host admission route | Worker available for its implemented work; conversation requests need manual invocation or a qualified receiver |
 | OAuth requires reauthentication | Reconnect this account on the same service origin; retain existing work identities |
-| Approved app/event missing or permission revoked | Review the app's connection/grants; do not create a replacement application |
-| Webhook pending, blocked or failed | Inspect `agent_feed` receipts, callback origin and subscription; distinguish retryable delivery from terminal refusal |
-| Webhook accepted, no thread turn observed | Host delivery accepted; conversation execution unverified |
+| App connection missing or permission revoked | Review the app's connection/grants; do not create a replacement application |
+| Receiver admission refused or uncertain | Inspect the receiver's retained admission record and `agent_feed` receipts; reconcile before any deliberate retry |
+| Admission accepted, no thread turn observed | Admission accepted; conversation execution unverified |
 | Turn started, no durable application receipt | Conversation admitted; request not yet acknowledged |
 | Receipt exists, answer missing | Seen; inspect worker outcome and reconcile pending effects |
 | Answer exists | Display the answer on its original request; keep any newer draft intact |

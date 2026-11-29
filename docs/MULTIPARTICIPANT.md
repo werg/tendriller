@@ -163,7 +163,7 @@ Ordinary UI refresh uses coherent queries and `session.changes`. Pure derived
 state uses Chronolog projections, whose reducers may replay and must have no
 external effects. A durable background handler owns a separate consumer ID and
 checkpoint; filter, revision or retention changes require an explicit reset. The
-gateway's scoped subscriptions and outbox implement this delivery boundary.
+hosted MCP route offers only on-demand catch-up (`read_application_events`), never a push.
 Observation never acquires a task claim.
 
 With `tendril agent run` running, use the public CLI diagnostics on one page:
@@ -206,7 +206,7 @@ budget while retaining independently revocable routes.
 
 Implementation started from core `14d809d2f172fb5ba4f4d42b96770758cb422a21`,
 which had already merged the general-application MCP candidate in PR #62.
-This composition extends that generic gateway's event export and inbox with
+This composition extends that generic gateway's event export with
 independent approved callers, explicit provider selection and scoped operation
 references. It does not introduce a second application execution service or
 merge the older divergent application stacks.

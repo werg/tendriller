@@ -44,10 +44,10 @@ preempt a running tool or bypass approval.
 Then qualify idle wake with a real request after the turn ends and another after
 the answering turn ends. The receiver uses queue/resume only when the thread is
 idle or unloaded; plain `codex queue` alone waits while a turn is running.
-A one-shot waiter or accepted steer/queue/webhook does not establish actual
+A one-shot waiter or accepted steer/queue does not establish actual
 handling. Preserve explicit interruption and report admission failures.
 
-Page residency, a durable operation set, an optional MCP gateway, hibernating sockets and retained inboxes do not establish supported future wake or handoff to an existing ChatGPT/other assistant conversation. Say which actively running process observes work. Do not imply conversation execution after it ends.
+Page residency, a durable operation set, an optional MCP gateway, hibernating sockets and retained events do not establish supported future wake or handoff to an existing ChatGPT/other assistant conversation. Say which actively running process observes work. Do not imply conversation execution after it ends.
 
 ## Evidence in the final handoff
 
