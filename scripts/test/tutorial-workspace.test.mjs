@@ -168,7 +168,7 @@ export const definition = defineApplication({
     assert.equal(owner.session.status.canAuthor, true, 'local authoring needs only stored authority, keys and storage');
     const operation = await owner.session.command('record', { text: 'Retained observation' }, { operationId: 'record-one' });
     assert.equal((await operation.materialized()).outcome, 'accepted');
-    assert.equal(operation.inspect().finalized, false);
+    assert.equal((await operation.inspect()).finalized, false);
     assert.deepEqual((await owner.session.query('entries', null)).value, ['Retained observation']);
     await flush();
     assert(reports.some(value => value.setup?.state === 'connected' || value.state === 'setup_connected' || value.setup), 'setup notices arrive through the page client socket');

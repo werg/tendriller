@@ -177,7 +177,7 @@ try {
     session = await p.createApplicationSession({ device, definition, applicationId: authority.descriptor.payload.applicationId });
     const retained = (await session.query('observations', null)).value; assert.equal(retained.length, 1); assert.equal(retained[0].operationId, report.operationId);
     assert.equal(retained[0].opId, report.operation.opId);
-    assert.equal(session.operations.get(report.operation.opId).inspect().materialized.outcome, 'accepted');
+    assert.equal((await (await session.operations.get(report.operation.opId)).inspect()).materialized.outcome, 'accepted');
   });
   assert.deepEqual(errors, []); assert.equal(await page.evaluate(() => window.mediaError ?? null), null);
   report.status = 'passed'; report.stage = 'complete'; console.log(JSON.stringify(report, null, 2));
