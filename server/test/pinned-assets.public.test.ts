@@ -1,5 +1,5 @@
 import { env } from 'cloudflare:workers';
-import { describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it } from 'vitest';
 import {
   bytesToHex, createLogGenesis, createSigningIdentity, encodeLogGenesis, encodeSignedOperation,
   genesisLogId, hexToBytes, signOperationCore,
@@ -11,6 +11,7 @@ import { reconcileHostEffects } from '../src/authority';
 import { readControlState } from '../src/control-replay';
 import { createVersion, storeContent } from '../src/files';
 import { route } from '../src/router';
+import { GRANT_TTL_MS, grantClock } from '../src/pinned-grants';
 import { CONTROL_LANE } from '../src/traffic-budget';
 import { BASE, api, create, inDO, ownerHeaders, req, type Handle } from './helpers';
 import { peerApiJson } from './peer-exchange';
@@ -67,8 +68,14 @@ async function publishFiles(h: Handle, files: Array<[string, string, string]>) {
   });
 }
 
+// Pinned-file grants last GRANT_TTL_MS per isolate (pinned-grants.ts); `expireGrants` moves their clock past it.
+let grantOffset = 0;
+grantClock.now = () => Date.now() + grantOffset;
+afterAll(() => { grantClock.now = () => Date.now(); });
+const expireGrants = () => { grantOffset += GRANT_TTL_MS + 1; };
+
 describe('pinned publication assets', () => {
-  it('serves pinned files after one check, without charging the page or owner budget', async () => {
+  it('serves a visit\'s pinned files after one grant check, without charging the page or owner budget', async () => {
     const h = await create();
     await publishFiles(h, [['index.html', 'text/html', '<main>one</main>'], ['app.js', 'text/javascript', 'self.one = 1;']]);
     const router = countedRouter(), budget = await budgets(h, false);
@@ -81,7 +88,13 @@ describe('pinned publication assets', () => {
         expect(response.headers.get('Content-Type')).toBe('text/javascript');
       }
       expect(budget.charged).toEqual({ page: 0, account: 0 });
-      expect(router.calls).toEqual(Array(5).fill('/claim/publication-file'));
+      expect(router.calls).toEqual(['/claim/publication-files']);
+      // Concurrent first requests share the one check in flight.
+      expireGrants();
+      router.calls.length = 0;
+      const burst = await Promise.all(Array.from({ length: 8 }, () => router.fetch(h.page_url + '_publications/1/app.js', { headers: ownerHeaders(h.page_url) })));
+      expect(burst.map(item => item.response.status)).toEqual(Array(8).fill(200));
+      expect(router.calls).toEqual(['/claim/publication-files']);
       // Everything else on the page still charges, and is refused, by the exhausted budget.
       expect((await router.fetch(h.page_url + '_tendril/application', { headers: ownerHeaders(h.page_url) })).response.status).toBe(429);
       expect(budget.charged.page).toBe(1);
@@ -122,6 +135,9 @@ describe('pinned publication assets', () => {
     const wrongKey = h.page_url.replace(/\/s\/[^/]+\//, `/s/${'a'.repeat(26)}/`);
     expect((await router.fetch(wrongKey + '_publications/1/app.js', { headers: ownerHeaders(h.page_url) })).body).not.toContain('secret');
     await inDO(h.id, t => t.db.run('DELETE FROM page_sessions'));
+    // The revoked session's grant answers its immutable files until it expires (GRANT_TTL_MS), no longer.
+    expect((await router.fetch(h.page_url + '_publications/1/app.js', { headers: ownerHeaders(h.page_url) })).response.status).toBe(200);
+    expireGrants();
     const revoked = await router.fetch(h.page_url + '_publications/1/app.js', { headers: ownerHeaders(h.page_url) });
     expect(revoked.response.status).toBe(302);
     expect(revoked.body).not.toContain('secret');
@@ -195,6 +211,7 @@ describe('rolled-back publications', () => {
       t.transaction(() => reconcileHostEffects(t, folded as typeof state));
     });
     await rollBack(false);
+    expireGrants();
     const withdrawn = await router.fetch(asset, { headers: ownerHeaders(h.page_url) });
     expect(withdrawn.response.status).toBe(404);
     expect(withdrawn.body).not.toContain('provisional');
@@ -202,6 +219,7 @@ describe('rolled-back publications', () => {
     expect(document.response.status).toBe(404);
     // A later fold that accepts the release again restores it.
     await rollBack(true);
+    expireGrants();
     expect((await router.fetch(asset, { headers: ownerHeaders(h.page_url) })).body).toBe('self.release = "provisional";');
   });
 });

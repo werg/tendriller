@@ -25,7 +25,7 @@ import { DeadlineAlarm } from './alarm';
 import { admitPageTraffic, assetLaneOf, controlLaneOf } from './traffic-budget';
 import { requestTiming, withServerTiming } from './server-timing';
 import { Transactions, type CommitEffect } from './transactions';
-import { createVersion, deleteUnreferencedContent, pinnedPublicationFile, servedVersion, storeContent, versionFiles, type VersionFile } from './files';
+import { createVersion, deleteUnreferencedContent, pinnedPublicationFile, pinnedPublicationGrant, servedVersion, storeContent, versionFiles, type VersionFile } from './files';
 import { HttpError, json, readJson, toErrorResponse } from './http';
 import { parseShareExpiry } from './sharing';
 import { AGENT_PQ_WRAP_KEY_RE, AGENT_PUBLIC_KEY_RE, AGENT_WRAP_KEY_RE, handleAgentGrants, mirroredAgents, notifyAgentHub, notifyGrantedAgents, validAgentBio, validAgentHandle, writeLocalGrant } from './agent-grants';
@@ -878,7 +878,8 @@ export class Tendril extends DurableObject<Env> {
       return json({ status: row?.approved === 1 ? "approved" : row?.approved === -1 ? "declined" : row ? "pending" : "none" });
     }
     const pinnedAsset = url.pathname === "/claim/publication-file" && req.method === "GET";
-    if ((url.pathname === "/claim/check" || pinnedAsset) && req.method === "GET") {
+    const pinnedGrant = url.pathname === "/claim/publication-files" && req.method === "GET";
+    if ((url.pathname === "/claim/check" || pinnedAsset || pinnedGrant) && req.method === "GET") {
       const { principal } = await authenticateLocalPage(this, req, link, { bare });
       if (principal.role === "display") {
         await this.recordVisitorSignal("display", req.headers.get("x-visitor-ip") ?? "");
@@ -887,14 +888,17 @@ export class Tendril extends DurableObject<Env> {
       const status = await this.checkPagePolicy(principal.role === "display" ? null : principal.accountId);
       if (status === "page") throw new HttpError(403, "disabled");
       if (status === "visitor" || !currentPrincipal(this, principal, bare ? undefined : key)) throw new HttpError(401, "unauthorized");
-      if (!pinnedAsset) return json({ role: principal.role });
+      if (!pinnedAsset && !pinnedGrant) return json({ role: principal.role });
       // A pinned publication file: resolved here, served by the Worker from the immutable byte
       // cache. It charges no page or owner budget, only this principal's asset allowance.
       const wait = assetLaneOf(this).take(principal.accountId ? `account:${principal.accountId}` : `link:${principal.linkId}`);
       if (wait > 0) throw new HttpError(429, "asset_rate_limited", "Too many page asset requests. Try again shortly.", undefined,
         { "Retry-After": String(Math.max(1, Math.ceil(wait / 1000))) });
-      if (isArchived(this)) return json({ document: true });
+      if (isArchived(this)) return json(pinnedGrant ? { grant: { document: true } } : { document: true });
       const version = Number(url.searchParams.get("version"));
+      // The whole version for this principal at once (the Worker keeps it briefly for the visit's
+      // other files); one asset-lane charge, like one file. `grant: null`: check files one by one.
+      if (pinnedGrant) return json({ grant: pinnedPublicationGrant(this, version, principal.role) });
       return json(pinnedPublicationFile(this, version, url.searchParams.get("path") ?? "", principal.role));
     }
     if (url.pathname === "/claim/session" && req.method === "POST") {

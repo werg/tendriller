@@ -5,7 +5,8 @@
 // once when the version is created, keeps only paths of the version's own files with fitting
 // types, and then:
 // - announces them on the entry document's response as `Link` headers (`rel=preload` /
-//   `rel=modulepreload`, which Cloudflare can also send as 103 Early Hints), and
+//   module scripts as `rel=preload; as=script; crossorigin`, the form a module script consumes
+//   and Cloudflare forwards as 103 Early Hints; it drops `modulepreload`), and
 // - passes `worker` and `wasm` to the page runtime (`__TENDRIL__.boot`), which starts the page
 //   Worker as soon as it runs and compiles the WASM from the preloaded responses
 //   (runtime/src/prestart.ts).
@@ -71,13 +72,15 @@ const encodePath = (path: string) => path.split("/").map(encodeURIComponent).joi
  * `Link` header values announcing what the hinted document fetches first, as absolute paths under
  * the pinned publication base. Request modes match the document's own fetches, so each preload is
  * consumed: `fetch()` and `<link rel=preload as=fetch crossorigin>` (same-origin credentials) for
- * configuration and WASM, module scripts for `modulepreload`.
+ * configuration and WASM; `as=script; crossorigin` (CORS, same-origin credentials) for module
+ * scripts, which a `<script type=module>` consumes and which Cloudflare's 103 Early Hints carry
+ * (it drops `modulepreload`).
  */
 export function bootLinks(hints: BootHints, publicationBase: string): string[] {
   const url = (path: string) => `<${publicationBase}${encodePath(path)}>`;
   return [
     ...(hints.configuration ? [`${url(hints.configuration)}; rel=preload; as=fetch; crossorigin`] : []),
-    ...hints.modules.map(path => `${url(path)}; rel=modulepreload`),
+    ...hints.modules.map(path => `${url(path)}; rel=preload; as=script; crossorigin`),
     ...hints.wasm.map(path => `${url(path)}; rel=preload; as=fetch; crossorigin`),
   ];
 }
