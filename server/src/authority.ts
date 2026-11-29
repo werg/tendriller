@@ -29,7 +29,7 @@ import { blob, isHex32, parseCasNodesInput, verifyCasNodes, type CasNodeInput } 
 import {
   GENESIS_KEY, activeLogId, admissionPolicy, admissionSchedule, canWrite, closedThroughMs, currentEpoch, isAdministrator,
   isBlocked, isReader, listCheckpointRows, listControlCasRows, listControlOpRows, principalHasRole, principalKeys, reachedEpoch, readStoredGenesisBytes, recordMemberAccount,
-  requirePrincipalRole, rosterKeys, servedRelease, verifyPublicControlOp,
+  publications, requirePrincipalRole, rosterKeys, servedRelease, verifyPublicControlOp,
   type ControlState, type VerifiedControlOp,
 } from './control-state';
 import { commitControlState, readControlState, replayBlindHostControl, replayStoredControl, withControlCandidate } from './control-replay';
@@ -149,10 +149,32 @@ export function isAnonymousPrincipal(t: Tendril, principal: Principal): boolean 
 }
 
 /**
+ * A host version whose signed release op is stored but no longer accepted by the fold (a late
+ * revocation or conflict rolled it back) stops serving at its pinned URL. Reversible: a later
+ * fold that accepts the release again clears it. Releases older than the reducer's bounded
+ * history window are not judged.
+ */
+function reconcileWithdrawnVersions(t: Tendril, state: ControlState): void {
+  const { current, history } = publications(state);
+  const live = new Set([current, ...history].flatMap(release => release ? [release.opId] : []));
+  const judgedFrom = history.length >= PUBLICATION_HISTORY_WINDOW ? history[0]!.timestampMs : -Infinity;
+  const withdrawn = t.db.all<{ k: string; v: string; author_ts: number }>(
+    "SELECT m.k, m.v, o.author_ts FROM meta m JOIN control_ops o ON o.op_id = substr(m.k, 13) WHERE m.k >= 'pub_version:' AND m.k < 'pub_version;'")
+    .filter(row => !live.has(row.k.slice('pub_version:'.length)) && row.author_ts >= judgedFrom)
+    .map(row => Number(JSON.parse(row.v))).filter(Number.isSafeInteger).sort((a, b) => a - b);
+  if (JSON.stringify(withdrawn) !== JSON.stringify(t.db.get<number[]>('withdrawn_versions', []))) {
+    if (withdrawn.length) t.db.set('withdrawn_versions', withdrawn); else t.db.del('withdrawn_versions');
+  }
+}
+/** `chronolog/publications` keeps the latest 128 releases in `$publications.history`. */
+const PUBLICATION_HISTORY_WINDOW = 128;
+
+/**
  * Reconcile host-side effects after any control state change:
  * 1. Close discovery/relay/rendezvous sockets of revoked or blocked members.
  * 2. Purge blocked authors' public mailbox ops.
  * 3. Serve the release `$publications` selects (finalized only under a finalizing `$admission` schedule).
+ *    Withdraw rolled-back versions from their pinned URLs.
  * 4. Mirror on-log `$admission` group rules for org-group admission and departure webhooks.
  * Synchronous; call inside the transaction that committed the inputs.
  */
@@ -195,6 +217,7 @@ export function reconcileHostEffects(t: Tendril, state: ControlState): void {
     const mapped = t.db.get<number | null>(`pub_version:${effectiveRelease.opId}`, null);
     if (mapped !== null && mapped !== currentVersion) t.db.set('current', mapped);
   }
+  reconcileWithdrawnVersions(t, state);
 
   const groupPolicy = admissionPolicy(state)?.groupPolicy;
   const rules = groupPolicy && Array.isArray(groupPolicy.rules)

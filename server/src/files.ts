@@ -11,7 +11,8 @@ import { appleTouchIcon, iconRasterRequest, rasterFavicon } from "./icon-raster"
 import { allPageBases, extractAuthoredBranding } from "./page-icon";
 import { MAX_FILES_PER_VERSION } from "./limits";
 import { isHtmlType } from "./mime";
-import { assetResponse, etagMatches, immutableObject } from "./immutable-cache";
+import { assetResponse, etagMatches, immutableObject, type CacheContext } from "./immutable-cache";
+import type { Env } from "./env";
 import { brandMark } from "./brand";
 import { icon, renderShell } from "./accounts/ui";
 import { broadcastSummary, publicBroadcastKeys, recordPageVersion } from "./broadcasts";
@@ -339,6 +340,27 @@ export async function createVersion(t: Tendril, files: Map<string, VersionFile>,
 /** Only a verified signed publication transaction selects the current code version. */
 export function servedVersion(t: Tendril): number { return t.db.get<number>('current', 0); }
 
+/**
+ * Retained versions whose signed release the control log no longer accepts (a late revocation
+ * or conflict rolled it back). `reconcileHostEffects` keeps this set; a later fold that accepts
+ * the release again clears it. Their pinned URLs are not served.
+ */
+export function withdrawnVersions(t: Tendril): readonly number[] { return t.db.get<number[]>('withdrawn_versions', []); }
+
+/**
+ * A pinned `_publications/<n>/<path>` request resolved to its immutable file, or `document` when
+ * the full page path must answer it (HTML injection, directory index, owner review, archived page).
+ */
+export function pinnedPublicationFile(t: Tendril, version: number, path: string, role: string):
+  { file: VersionFile } | { document: true } | { missing: true } | { restricted: true } {
+  const index = Number.isSafeInteger(version) && !withdrawnVersions(t).includes(version) ? publicationIndex(t, version) : null;
+  if (!index) return { missing: true };
+  if (index.riskScore >= 5) return role === "owner" ? { document: true } : { restricted: true };
+  const file = path === "" || path.endsWith("/") ? null : index.files.get(path) ?? null;
+  if (!file || isHtmlType(file.type)) return path === "" || path.endsWith("/") || file ? { document: true } : { missing: true };
+  return { file };
+}
+
 export function listVersions(t: Tendril) {
   const rows = t.db.all(
     "SELECT v.version, v.created_at, v.message, v.by, (SELECT COUNT(*) FROM version_files f WHERE f.version = v.version) AS files FROM versions v ORDER BY v.version DESC",
@@ -384,7 +406,7 @@ export async function servePageFile(t: Tendril, req: Request, base: string, rest
   const introductions = () => role !== "display" ? peerBootstrap(t) : undefined;
   const pinned = /^_publications\/([1-9][0-9]*)\/(.*)$/.exec(rest);
   let version = pinned ? Number(pinned[1]) : servedVersion(t);
-  const index = Number.isSafeInteger(version) ? publicationIndex(t, version) : null;
+  const index = Number.isSafeInteger(version) && !(pinned && withdrawnVersions(t).includes(version)) ? publicationIndex(t, version) : null;
   if (pinned) {
     if (!index) throw new HttpError(404, "publication_not_found", "The publication is no longer retained");
     rest = pinned[2];
@@ -499,6 +521,24 @@ export async function servePageFile(t: Tendril, req: Request, base: string, rest
   const html = injectRuntime(rawHtml, config);
   rememberInjected(t, htmlTag, html);
   return new Response(html, { headers });
+}
+
+/**
+ * The Worker's response for an authorized pinned publication file. The bytes come from the
+ * named immutable byte cache keyed by page and content hash (`t/<page>/files/<sha256>`), so a
+ * key never spans pages, and only the page's own authorization check (which resolved this
+ * file from a retained, non-withdrawn version) can name it.
+ */
+export async function pinnedAssetResponse(env: Env, req: Request, pageId: string, version: number, file: VersionFile,
+  context?: CacheContext): Promise<Response> {
+  const headers = new Headers({ "Cache-Control": "private, max-age=31536000, immutable", "X-Tendril-Version": String(version),
+    "X-Tendril-Publication": String(version), "X-Content-Type-Options": "nosniff", "Content-Type": file.type, ETag: `"${file.hash}"` });
+  if (etagMatches(req.headers.get("If-None-Match"), headers.get("ETag")!)) return new Response(null, { status: 304, headers });
+  const obj = await immutableObject(env, `t/${pageId}/files/${file.hash}`, {
+    head: req.method === "HEAD", sha256: file.hash, expectedBytes: file.size, context });
+  if (!obj) return new Response("File content missing", { status: 500, headers: { "Cache-Control": "no-store" } });
+  headers.set("Content-Length", String(file.size));
+  return assetResponse(req, new Response(obj.body, { headers }));
 }
 
 async function readStored(t: Tendril, file: VersionFile, req: Request, timing?: ServerTiming) {
