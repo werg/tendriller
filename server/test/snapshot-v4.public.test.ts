@@ -117,32 +117,36 @@ describe('Chronolog v4 snapshot bundles on the blind host', () => {
     } finally { await alice.close(); await bob.close(); }
   });
 
-  it('compacts only mailbox envelopes of covered ops when the embedded admission evidence verifies for a writing member sealer', async () => {
+  it('retains private envelopes when admission evidence attests only public controls', async () => {
     const { h, alice, bob, logId } = await privatePage({
       admissionSchedule: signer => [{ effectiveAfterMs: 0, policy: { kind: 'signed-frontier', signer } }],
     });
     try {
       await author(alice, 3);
+      const control = await alice.submit({ visibility: 'public', updates: [{
+        topic: '$admission', input: { action: 'setSnapshotTrust', mode: 'verify' },
+      }] });
+      expect((await control.materialized()).outcome).toBe('accepted');
       const through = BigInt(Date.now());
       const { evidence } = await alice.admission.createCheckpoint({ throughMs: through });
+      expect(evidence.payload).toMatchObject({ inclusions: [{ opId: control.id }] });
       await alice.admission.submitEvidence([evidence]);
-      await author(alice, 0); // nothing new: the checkpoint covers every op
       await syncWithHost(h, alice);
       const before = await mailboxCount(h);
       expect(before).toBeGreaterThan(0);
       const bundle = (await alice.exportMaterializedSnapshot())!;
       const header = (await readSnapshotBundleHeader(bundle, logId))!;
-      expect(header.evidence.length).toBeGreaterThan(0);
+      expect(header.evidence, 'a public control proof cannot attest the private state bundle').toEqual([]);
       expect(header.envelopes.count).toBeGreaterThan(0);
-      // An envelope of an op outside the covered set stays.
+      // Both the bundled history and a later private envelope stay available.
       await (await alice.command('exec', { statements: [{ sql: 'INSERT INTO notes(id, body) VALUES (?, ?)', params: ['late', 'after checkpoint'] }] }, { operationId: 'late' })).materialized();
       await syncWithHost(h, alice);
       const stored = await upload(h, bundle);
       expect(stored, JSON.stringify(stored.body)).toMatchObject({ status: 201, body: { stored: true } });
-      expect(stored.body.compacted).toBe(header.envelopes.count);
+      expect(stored.body.compacted).toBe(0);
       const left = await inDO(h.id, t => t.db.all<{ digest: string }>('SELECT digest FROM mailbox_envelopes').map(row => row.digest));
-      expect(left.length).toBe(before + 1 - header.envelopes.count);
-      expect(left.some(digest => header.envelopes.ids.includes(digest))).toBe(false);
+      expect(left.length).toBe(before + 1);
+      expect(header.envelopes.ids.every(digest => left.includes(digest))).toBe(true);
     } finally { await alice.close(); await bob.close(); }
   });
 });
