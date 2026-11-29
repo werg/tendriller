@@ -10,6 +10,7 @@ import { exportSourceHandoff } from './handoff.mjs';
 import { exportWorkspaceCheckpoint, restoreWorkspaceCheckpoint } from './checkpoint.mjs';
 import { acknowledgeWorkspaceBroadcast, adoptWorkspace, describeWorkspace, findWorkspace, initWorkspace, joinWorkspace, openWorkspace, reenrollWorkspace, savePrivateJson, syncWorkspaceBroadcasts, updateWorkspaceProfile, upgradeWorkspace, verifyWorkspaceComposition, workspaceKey } from './workspace.mjs';
 import { attachPage, runAgent } from './agent.mjs';
+import { setAdmissionSetting } from './admission-settings.mjs';
 import { changePageLifecycle, listPages } from './page-lifecycle.mjs';
 import { sessionCommand } from './companion.mjs';
 import { createPageFromTemplate, describeTemplate, ejectInstance, listTemplates, rawParams, scaffoldTemplate, syncTemplateInstances, buildWorkspacePage, publishWorkspacePage } from './templates.mjs';
@@ -574,6 +575,14 @@ async function pageAdmission(workspace, action, slug, value, flags, signal) {
     const owned = await attachPage(workspace, slug, { signal });
     try { return await owned.session.extensions.call(name, input); } finally { await owned.detach(); }
   };
+  // One attachment for the change and its read-back; a failure names the page's pinned admission module.
+  const confirmedSetting = async (setting, requested) => {
+    const owned = await attachPage(workspace, slug, { signal });
+    try {
+      return await setAdmissionSetting({ setting, slug, value: requested, call: (name, ...input) => owned.session.extensions.call(name, input),
+        pinned: () => owned.session.topic?.('$reducers')?.imports?.['chronolog/admission'] });
+    } finally { await owned.detach(); }
+  };
   if (action === 'devices') {
     const state = await call('admission.state');
     return { page: slug, phase: state.phase, paranoid: state.paranoid, ownerGrant: state.ownerGrant, agentGrant: state.agentGrant, signalPolicy: state.signalPolicy, snapshotTrust: state.snapshotTrust, administrator: state.administrator, members: state.members, keyrings: state.keyrings, pending: state.pending, invites: state.invites };
@@ -585,17 +594,17 @@ async function pageAdmission(workspace, action, slug, value, flags, signal) {
   }
   if (action === 'paranoid') {
     if (value !== undefined && !['on', 'off'].includes(value)) throw invalid('page paranoid takes on or off');
-    return { page: slug, ...await call('admission.paranoid', value === undefined ? null : value === 'on') };
+    return value === undefined ? { page: slug, ...await call('admission.paranoid', null) } : confirmedSetting('paranoid', value);
   }
   if (action === 'owner-grant') { if (!['admin', 'writer', 'reader'].includes(value)) throw invalid('page owner-grant takes admin, writer or reader'); return call('admission.ownerGrant', value); }
   if (action === 'agent-grant') { if (!['admin', 'writer', 'reader'].includes(value)) throw invalid('page agent-grant takes admin, writer or reader'); return call('admission.agentGrant', value); }
   if (action === 'signals') {
     if (value !== undefined && !['writers', 'readers', 'open'].includes(value)) throw invalid('page signals takes writers, readers or open');
-    return { page: slug, ...await call('admission.signalPolicy', value ?? null) };
+    return value === undefined ? { page: slug, ...await call('admission.signalPolicy', null) } : confirmedSetting('signals', value);
   }
   if (action === 'snapshot-trust') {
     if (value !== undefined && !['verify', 'administrators', 'none'].includes(value)) throw invalid('page snapshot-trust takes verify, administrators or none');
-    return { page: slug, ...await call('admission.snapshotTrust', value ?? null) };
+    return value === undefined ? { page: slug, ...await call('admission.snapshotTrust', null) } : confirmedSetting('snapshot-trust', value);
   }
   if (action === 'revoke-invite') { if (!/^[0-9a-f]{32}$/u.test(value ?? '')) throw invalid('page revoke-invite requires the invite id'); return call('admission.revokeInvite', value); }
   if (action === 'group') {
@@ -759,7 +768,7 @@ export function runExecutable(argv = process.argv.slice(2), options = {}) {
     const quotaFields = rawErr
       ? Object.fromEntries(quotaKeys.filter(k => rawErr[k] !== undefined).map(k => [k, rawErr[k]]))
       : {};
-    console.error(jsonText({ error: { code: error.code ?? 'command_failed', message: error.message, ...quotaFields },
+    console.error(jsonText({ error: { code: error.code ?? 'command_failed', message: error.message, ...(error.hint ? { hint: error.hint } : {}), ...(error.details ? { details: error.details } : {}), ...quotaFields },
       diagnostic: diagnosticFinding(error, { scope: error.scope ?? {} }),
       ...(Number.isInteger(error.status) ? { status: error.status } : {}), ...(error.operation ? { operation: error.operation } : {}),
       ...(error.publication ? { publication: error.publication } : {}),
