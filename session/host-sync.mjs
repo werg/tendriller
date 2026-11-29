@@ -309,6 +309,7 @@ function startRound(entry) {
     if (mailbox) { entry.mailboxHeld = false; result = { ...result, mailbox }; }
     return result;
   })().then(result => {
+    observeHostStorage(entry.session, result?.mailbox?.meta);
     reportRound(entry.session, Object.freeze({ seq, ok: true, control: summary(result?.control), mailbox: summary(result?.mailbox), mailboxHeld: entry.mailboxHeld, requests: requests(), error: null }));
     // The covered envelopes (and the replay they start) follow the rounds already queued.
     if (!entry.next) startBackfill(entry);
@@ -383,7 +384,6 @@ export function acquireHostSync(session, peers, { holdMailbox } = {}) {
       if (holdMailbox && current.holdMailbox === holdMailbox) current.holdMailbox = null;
       if (--current.refs > 0) return;
       current.link.close();
-    observeHostStorage(entry.session, result?.mailbox?.meta);
       if (links.get(session) === current) links.delete(session);
     },
   });
