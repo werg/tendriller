@@ -97,7 +97,7 @@ email, account credentials or application keys.
    session. `npm run init` makes the agent the page's creator
    (descriptor, genesis membership, first epoch key). Keep `npm run agent` running:
    after the owner's own sign-in the host attests the browser's keys and the agent
-   admits it and wraps its keys. Further devices, strict-mode approval and invites
+   admits it and wraps its keys. Further devices, paranoid-mode approval and invites
    use the same admission. Keep the starter's connection component (`connection.mjs`,
    `connect-view.mjs`): opening the page connects, with no approval screen. Never
    ship separate request/connect buttons. Ordinary Save depends on local durable

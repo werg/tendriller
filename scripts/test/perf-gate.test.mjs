@@ -2,7 +2,7 @@
 // and on a slower page only when time budgets are enforced.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { budgetsFrom, check } from '../bench/gate.mjs';
+import { budgetsFrom, check, mergeBudgets } from '../bench/gate.mjs';
 
 const stat = (median, max = median, p90 = max) => ({ median, max, p90, min: median });
 const scenario = (counters, data = 3000) => ({
@@ -10,7 +10,7 @@ const scenario = (counters, data = 3000) => ({
   counters: Object.fromEntries(Object.entries(counters).map(([key, value]) => [key, stat(value)])),
 });
 const result = (counters = { 'vm.native.call': 18, 'cbor.encode': 464, 'kernel.materialize.ms': 300 }, data) =>
-  ({ scenarios: { cold: scenario(counters, data), warm: scenario(counters, 250), 'fresh-large': scenario(counters, data) } });
+  ({ scenarios: { cold: scenario(counters, data), warm: scenario(counters, 250), 'fresh-large': scenario(counters, data), 'cold-agent': scenario(counters, data) } });
 
 test('a baseline passes its own budgets; totals in ms are not counted', () => {
   const budgets = budgetsFrom(result());
@@ -21,7 +21,7 @@ test('a baseline passes its own budgets; totals in ms are not counted', () => {
 test('a new hot path fails at once, whatever the machine: the 70,835 view-bridge calls', () => {
   const budgets = budgetsFrom(result());
   const failed = check(result({ 'vm.native.call': 18, 'cbor.encode': 464, 'vm.bridge.view': 70_835 }), budgets).filter(row => !row.ok && row.enforced);
-  assert.deepEqual(failed.map(row => `${row.scenario} ${row.metric}`), ['cold vm.bridge.view', 'warm vm.bridge.view', 'fresh-large vm.bridge.view']);
+  assert.deepEqual(failed.map(row => `${row.scenario} ${row.metric}`), ['cold vm.bridge.view', 'warm vm.bridge.view', 'fresh-large vm.bridge.view', 'cold-agent vm.bridge.view']);
 });
 
 test('a known counter fails past 3x its baseline worst run plus slack', () => {
@@ -41,4 +41,41 @@ test('a slower page only warns until time budgets are enforced; missing counters
   assert.ok(check(noCounters, budgets).some(row => !row.ok && row.enforced && row.metric === 'worker:perf-counters'));
   const missing = result(); delete missing.scenarios.warm;
   assert.ok(check(missing, budgets).some(row => !row.ok && row.enforced && row.scenario === 'warm'));
+});
+
+// The opt-in large-page scenarios: optional, pinned to their fixture, tighter time budgets.
+const fixture = { ops: 5000, members: 100, removals: 4, seed: 1, runs: 5 };
+const largeResult = (data = 20_000, options = fixture) => ({ ...result(), options: { large: options }, scenarios: { ...result().scenarios,
+  large: { summary: { ...scenario({}).summary, dataRendered: stat(data, data + 500, data + 500), historyCurrent: stat(data + 2000), backgroundReplayMs: stat(300) },
+    counters: { 'vm.native.call': stat(400) } },
+  'large-warm': scenario({ 'vm.native.call': 200 }, 800) } });
+
+test('large-page budgets are optional, pinned to their fixture, and +20% with a 1 s floor', () => {
+  const budgets = budgetsFrom(largeResult());
+  assert.deepEqual(Object.keys(budgets.scenarios), ['cold', 'warm', 'fresh-large', 'cold-agent', 'large', 'large-warm']);
+  assert.equal(budgets.scenarios.large.optional, true);
+  assert.equal(budgets.scenarios.large.times.dataRendered, 24_000);
+  assert.equal(budgets.scenarios.large.times.historyCurrent, 26_400);
+  assert.equal(budgets.scenarios.large.times.backgroundReplayMs, 1_300);
+  assert.equal(budgets.scenarios['large-warm'].times.dataRendered, 1_800);
+  assert.equal(budgets.scenarios.large.counters['vm.native.call'], 400 * 3 + 50);
+  assert.deepEqual(check(largeResult(), budgets).filter(row => !row.ok), []);
+  // A result without the large scenarios skips them; a slower large page only warns.
+  assert.ok(check(result(), budgets).every(row => row.ok));
+  assert.ok(check(result(), budgets).some(row => row.scenario === 'large' && row.metric === 'skipped'));
+  assert.ok(check(largeResult(24_001), budgets).some(row => !row.ok && !row.enforced && row.scenario === 'large' && row.metric === 'dataRendered'));
+  // Another number of runs is the same page; another page shape fails.
+  assert.ok(check(largeResult(20_000, { ...fixture, runs: 1 }), budgets).every(row => row.ok));
+  const other = check(largeResult(20_000, { ...fixture, ops: 300 }), budgets).filter(row => !row.ok && row.enforced);
+  assert.deepEqual(other.map(row => `${row.scenario} ${row.kind}`), ['large fixture', 'large-warm fixture']);
+});
+
+test('writing only the large-page budgets keeps every other budget', () => {
+  const existing = budgetsFrom(result());
+  const fresh = budgetsFrom(largeResult(), { scenarios: ['large', 'large-warm'] });
+  assert.deepEqual(Object.keys(fresh.scenarios), ['large', 'large-warm']);
+  const merged = mergeBudgets(existing, fresh);
+  assert.deepEqual(merged.scenarios.cold, existing.scenarios.cold);
+  assert.deepEqual(merged.scenarios.large, fresh.scenarios.large);
+  assert.throws(() => budgetsFrom(result(), { scenarios: ['large'] }), /no large scenario/);
 });

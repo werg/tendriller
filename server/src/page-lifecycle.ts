@@ -51,6 +51,8 @@ export interface PageIndexRow {
   reserved: number;
   host_bytes: number;
   subdomain: string | null;
+  /** Paranoid mode as the page's blind replica last saw it (NULL: not known yet). */
+  paranoid: number | null;
 }
 
 export interface ListedPage {
@@ -72,6 +74,8 @@ export interface ListedPage {
   bytes: number;
   /** Bytes the host held when the page was archived. */
   archived_bytes: number;
+  /** Paranoid mode (docs/design/PARANOID_MODE.md); null before the page has data. */
+  paranoid: boolean | null;
 }
 
 export function lifecycleOf(row: Pick<PageIndexRow, 'state' | 'host_data_deleted_at'>): Lifecycle {
@@ -88,11 +92,12 @@ export function listedPage(row: PageIndexRow): ListedPage {
     archived_at: row.archived_at, archive_reason: row.archive_reason,
     host_data_deleted_at: row.host_data_deleted_at, restored_at: row.restored_at,
     bytes: row.reserved, archived_bytes: row.host_bytes,
+    paranoid: row.paranoid === null || row.paranoid === undefined ? null : row.paranoid === 1,
   };
 }
 
 const SELECT_ROW = `SELECT t.id, t.owner_account, t.name, t.slug, t.application_id, t.state, t.lifetime, t.created_at,
-  t.last_active_at, t.archived_at, t.archive_reason, t.host_data_deleted_at, t.restored_at, t.pinned, t.reserved, t.host_bytes,
+  t.last_active_at, t.archived_at, t.archive_reason, t.host_data_deleted_at, t.restored_at, t.pinned, t.reserved, t.host_bytes, t.paranoid,
   (SELECT s.subdomain FROM page_subdomains s WHERE s.tendril_id = t.id) AS subdomain FROM tendrils t`;
 
 const SORTS: Record<LifecycleSort, string> = {
@@ -196,6 +201,17 @@ export async function listAccountPages(env: Env, accountId: string, query: PageL
   };
 }
 
+/**
+ * Pages this account takes part in without owning them (attested memberships, invite
+ * redemptions, guest links; mirrored by each page object into `page_participants`).
+ */
+export async function listSharedPages(env: Env, accountId: string, limit = 100): Promise<ListedPage[]> {
+  const rows = await env.ACCOUNTS.prepare(`${SELECT_ROW} JOIN page_participants p ON p.page_id = t.id
+    WHERE p.account_id = ? AND (t.owner_account IS NULL OR t.owner_account != ?) AND t.state != 'held'
+    ORDER BY COALESCE(t.last_active_at, t.created_at) DESC, t.id DESC LIMIT ?`).bind(accountId, accountId, limit).all<PageIndexRow>();
+  return rows.results.map(listedPage);
+}
+
 export interface LifecycleUsage {
   activePages: { used: number; limit: number | null };
   archivedPages: number;
@@ -203,6 +219,8 @@ export interface LifecycleUsage {
   totalPages: number;
   storage: { used: number; limit: number | null };
   autoDeleteArchived: boolean;
+  /** The account default for new pages: paranoid mode (docs/design/PARANOID_MODE.md). */
+  defaultParanoid: boolean;
   archiveIdleDays: number;
 }
 
@@ -214,8 +232,8 @@ export async function lifecycleUsage(env: Env, accountId: string): Promise<Lifec
         COALESCE(SUM(CASE WHEN state = 'archived' THEN 1 ELSE 0 END), 0) AS archived,
         COALESCE(SUM(CASE WHEN state = 'archived' AND host_data_deleted_at IS NOT NULL THEN 1 ELSE 0 END), 0) AS deleted
       FROM tendrils WHERE owner_account = ?`).bind(accountId).first<{ total: number; active: number; archived: number; deleted: number }>(),
-    env.ACCOUNTS.prepare('SELECT reserved, auto_delete_archived FROM accounts WHERE id = ?').bind(accountId)
-      .first<{ reserved: number; auto_delete_archived: number }>(),
+    env.ACCOUNTS.prepare('SELECT reserved, auto_delete_archived, default_paranoid FROM accounts WHERE id = ?').bind(accountId)
+      .first<{ reserved: number; auto_delete_archived: number; default_paranoid: number }>(),
     accountLimits(env, accountId),
   ]);
   return {
@@ -225,6 +243,7 @@ export async function lifecycleUsage(env: Env, accountId: string): Promise<Lifec
     totalPages: counts?.total ?? 0,
     storage: { used: account?.reserved ?? 0, limit: limits.storage },
     autoDeleteArchived: (account?.auto_delete_archived ?? 1) === 1,
+    defaultParanoid: account?.default_paranoid === 1,
     archiveIdleDays: ARCHIVE_IDLE / DAY,
   };
 }

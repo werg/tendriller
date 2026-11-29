@@ -114,7 +114,7 @@ describe('boot hint parsing and WASM type (unit)', () => {
     ]);
   });
 
-  it('preloads the Worker\'s first module wave (into the HTTP cache its own fetches hit), never twice, only JavaScript files', () => {
+  it('prefetches the Worker\'s first module wave (into the HTTP cache its own fetches hit), never twice, only JavaScript files', () => {
     const files = new Map([
       ['index.html', { path: 'index.html', type: 'text/html', size: 1 }],
       ['page.mjs', { path: 'page.mjs', type: 'text/javascript', size: 1 }],
@@ -128,8 +128,8 @@ describe('boot hint parsing and WASM type (unit)', () => {
     expect(bootLinks(hints, '/_publications/3/')).toEqual([
       '</_publications/3/page.mjs>; rel=preload; as=script; crossorigin',
       '</_publications/3/x.wasm>; rel=preload; as=fetch; crossorigin',
-      '</_publications/3/worker.mjs>; rel=preload; as=script; crossorigin',
-      '</_publications/3/chunks/a.mjs>; rel=preload; as=script; crossorigin',
+      '</_publications/3/worker.mjs>; rel=prefetch',
+      '</_publications/3/chunks/a.mjs>; rel=prefetch',
     ]);
     // Hints stored before workerModules existed still produce their links.
     const { workerModules: _, ...stored } = hints;

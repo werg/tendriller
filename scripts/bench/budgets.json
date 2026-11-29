@@ -80,6 +80,33 @@
         "ed25519.memo": 62,
         "reducer.unmetered.3b920363:keyGroups.calls": 62
       }
+    },
+    "cold-agent": {
+      "times": {
+        "tendrilReady": 4377,
+        "dataRendered": 5264
+      },
+      "counters": {
+        "cbor.decode": 128,
+        "cbor.encode": 1523,
+        "ed25519.memo": 59,
+        "ed25519.verify": 74,
+        "ed25519.verify.platform": 74,
+        "kernel.materialize": 68,
+        "kernel.publicEvaluation.shared": 62,
+        "reducer.unmetered.1be0af9a:attestedAdmission.calls": 86,
+        "reducer.unmetered.3b920363:keyGroups.calls": 59,
+        "reducer.unmetered.7de654bc:signedReleases.calls": 53,
+        "session.open.cold": 53,
+        "session.rematerialize": 56,
+        "sha256Sync": 1382,
+        "vm.admit": 56,
+        "vm.authorize": 62,
+        "vm.native.call": 125,
+        "vm.query": 56,
+        "vm.reduce": 71,
+        "vm.verify": 53
+      }
     }
   }
 }

@@ -19,7 +19,7 @@ npm run bench:compare -- before.json after.json   # medians, change and Mann-Whi
 |---|---|
 | `--runs N` | repetitions per load scenario (default 5) |
 | `--ops N` | operations per convergence scenario (default 10) |
-| `--scenarios LIST` | `cold,warm,converge,fresh-large,agent,cold-agent` (default all) |
+| `--scenarios LIST` | `cold,warm,converge,fresh-large,large,agent,cold-agent` (default all but `large`) |
 | `--items N` / `--small-items N` | existing notes on the large (200) / small (10) page |
 | `--rate-limit N` | raise the host's rate-limit bindings to at least N per minute (default 100000; `0` keeps production values such as PAGE_RATE 600/min) |
 | `--shape email` | seed the small page like a mail dashboard: every other note a 5-16 KB body (use with `--small-items 80`) |
@@ -29,6 +29,10 @@ npm run bench:compare -- before.json after.json   # medians, change and Mann-Whi
 | `--port N` | loopback HTTPS port (default 8795) |
 | `--out FILE` | result path (default `test-results/bench/<timestamp>.json`) |
 | `--cpu-profile` | save `.cpuprofile` files (page and every Worker, from worker start) of the first `cold` and `fresh-large` run and the last `cold-agent` run next to the result JSON and print their top self-time functions; profiling slows those runs |
+| `--large-runs N` | cold visits per `large` variant (desktop, phone; default `--runs`) |
+| `--large-ops`, `--large-notes`, `--large-deletes`, `--large-records`, `--large-state-bytes`, `--large-members`, `--large-removals`, `--large-waves`, `--large-member-role`, `--large-seed` | the large page's fixture (see "Large page") |
+| `--large-phone-cpu N` | CPU slowdown of the `large-phone` variant (default 4) |
+| `--skip-cold-object` | skip the large page's cold page-object visit (it restarts the local host) |
 | `--headed`, `--keep` | show Chromium; keep the temporary world directory |
 
 Every load also records the document's source (`documentFromServiceWorker`), first contentful
@@ -72,9 +76,62 @@ not comparable with a quiet run.
      its own list shows it (`localMs`) and until the warm profile renders it
      (`remoteMs`). Both clocks are the same machine's `Date.now()`.
    - `fresh-large`: like `cold`, on the 200-note page; done when all notes render.
+   - `large` (opt-in, see "Large page"): a long-lived page, cold on desktop and phone, warm
+     reopens, and one visit on a cold page object.
    - `agent`: starts `tendril agent run` (admitted by the owner browser), then
      `tendril --page small command putNote … --wait materialized`; reports CLI time
      and time until the warm browser renders the note.
+
+## Large page
+
+`--scenarios large` adds a third page, `bulk`, seeded by `large-page.mjs` so it looks like a
+long-lived page (defaults: 5,000 operations; 3,000 notes of 120 B-6 KB, 1,946 edits, 50 deletes and
+4 inline records of 50-200 KB, ~5 MiB of note text alive at the end; 100 members admitted in 10
+waves; 4 of them removed, one key rotation each). Plan and text are deterministic per `--large-seed`.
+
+- **Operations**: the owner tab submits `putNote`/`deleteNote` through
+  `window.tendril.application.backend.submit` in batches of 16; any rejection fails the setup.
+- **Members**: each is a synthetic device of the owner account with its own Ed25519 signing key,
+  X25519 wrap key and X-Wing (post-quantum) wrap key. Its signed enrollment proof is POSTed to
+  `_tendril/peers/enrollment` from the owner's page origin, so the host attests it as it attests a
+  browser, and the online owner admits it (`session.admitMember`, attested owner-account
+  auto-admission). They join as writers (`--large-member-role writer`, set once through the
+  Devices panel; `admin` keeps the page default) and never come online. At most 32 per wave (the
+  host keeps 64 pending sign-ins).
+- **Removals**: "Remove device" in the owner's Devices panel (`session.removeMember` with
+  `rotateEpoch`), spread over the history, so later operations are sealed under new epochs.
+
+`result.setup.bulk` records the seeding time (`opsMs`, `admitMs`, `removeMs`, `msPerOp`,
+`msPerMember`, `msPerRemoval`). `node scripts/bench/large-page.mjs [--dry-run] [--keep] [--ops N ...]`
+seeds the same page in a world of its own (`--dry-run` prints the plan only).
+
+Then, for `large` (desktop, `--cpu`) and `large-phone` (390x844, `--large-phone-cpu`, default 4x),
+`--large-runs` fresh profiles each make a cold first visit; afterwards the tab closes and the same
+profile reopens the page in a new tab (`large-warm`, `large-phone-warm`). Besides the load metrics:
+
+| Metric | Source |
+|---|---|
+| `dataRendered` | all notes rendered (the first data a user sees of this page) |
+| `historyCurrent` | first session status with `extensions.history === 'current'` (`session/history.mjs`), watched through `window.tendril.application.backend.onStatus` |
+| `snapshotProvisional`, `snapshotVerified` | Chronolog `status.snapshot`: the state rests on another device's snapshot bundle (`provisional`), then its background verifying replay verified it (the field leaves `provisional`) |
+| `controlSnapshotProvisional`, `controlSnapshotVerified` | the same for the control state (`status.controlSnapshot`) |
+| `backgroundReplayMs`, `controlReplayMs` | verified - max(`dataRendered`, provisional); null when no bundle was provisional (adopted and verified before the status showed it, or none adopted) |
+| `backgroundMs` | from `dataRendered` until history is current and every provisional bundle verified |
+| `backgroundRequests`, `backgroundBytes` | page and worker requests (Playwright) started in that window, and their header+body bytes |
+| `backgroundSpanMs` (+ per-run `backgroundSpans`) | `tendril.perf()` history spans (host-sync, mailbox backfill, merges, snapshot import) started in that window |
+| `snapshotBytes` | size of the imported snapshot (`participation:snapshot-import`) |
+| `releaseSaved` | the page's Service Worker activated (the release is saved), before the warm reopen |
+
+`large-cold-object` (skip with `--skip-cold-object`): Miniflare cannot evict a single Durable
+Object, so every tab on the page is closed and the whole local host is restarted on its persisted
+storage, making every Worker isolate and Durable Object cold (a superset of an idle page object).
+The last desktop profile then reopens the page: `firstRequest` / `firstRequests` are its first
+network requests to the page origin (path, status, TTFB, `Server-Timing`), `firstHostItems` the
+host's first logged requests after the restart. The owner tab comes back afterwards, so `agent`
+still finds a member online (the agent program also opens `bulk` and replays its history).
+
+The perf gate budgets `large`, `large-warm`, `large-phone` and `large-phone-warm` as optional
+scenarios pinned to their fixture (`options.large`); see `gate.mjs`.
 
 ## Load metrics (ms since navigation start)
 

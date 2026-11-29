@@ -137,15 +137,19 @@ export const FUEL_MODES = Object.freeze(['trusted', 'metered']);
 // ---- paranoid mode ---------------------------------------------------------------------------
 // One per-page switch that turns off every optimization trading security for speed
 // (docs/design/PARANOID_MODE.md). On the log it is the std `$admission` policy mode
-// `PARANOID_ON_LOG` (the std module's name for "every admission needs an administrator"), plus
-// `snapshotTrust: 'none'` written in the same op; Tendriller APIs only ever say "paranoid". While
-// it is on, every Tendriller check treats snapshot trust as `none`, whatever the field says.
+// `'paranoid'`, plus `snapshotTrust: 'none'` written in the same op. While it is on, the std
+// reducer answers snapshot trust `none` and every Tendriller check does the same. Only an owner
+// device leaves it: an administrator whose recorded host attestation (`member.attested`) names an
+// account in `accounts` with subject `device` (otherwise `paranoid_downgrade_forbidden`).
 export const PARANOID_ON_LOG = 'paranoid';
 
-/** Whether an `$admission` topic value (or its `admission` policy) is in paranoid mode. */
+/**
+ * Whether an `$admission` topic value (or its `admission` policy) is in paranoid mode. Like the
+ * std reducer, a stored `'strict'` (no longer accepted by `setMode`) reads as paranoid: fail safe.
+ */
 export function paranoidOf(admissionTopic) {
   const policy = admissionTopic && typeof admissionTopic === 'object' && 'admission' in admissionTopic ? admissionTopic.admission : admissionTopic;
-  return policy?.mode === PARANOID_ON_LOG;
+  return policy?.mode === PARANOID_ON_LOG || policy?.mode === 'strict';
 }
 
 /** `status.stuck` (the op an unmetered reducer hung at on this replica) as plain data, or null. */
@@ -236,7 +240,7 @@ function buildAuthorityTopic(authority, identity, wrapKey, pqWrapKey) {
  * `admission: null`, or a custom `topics.$admission` reducer to opt out of host-attested
  * admission completely. `signalPolicy` (`writers` by default, `readers` or `open`) sets who may
  * publish presence/live signals; the genesis also pins `agentGrant` so any member can admit an
- * attested owner agent. `snapshotTrust` (`verify` by default, `administrators` or `none`) sets
+ * attested owner agent. `snapshotTrust` (`administrators` by default, `verify` or `none`) sets
  * whose snapshot bundles a new device adopts without replaying history (`SNAPSHOT_TRUST_MODES`).
  * `paranoid: true` turns off every optimization that trades security for speed: each admission
  * needs an administrator, snapshot trust is `none` and fuel is `metered` (docs/design/PARANOID_MODE.md).
@@ -264,9 +268,9 @@ export async function createPageGenesis({
   // A Tendriller-managed signal preset applies to attested and open pages; multisig pages and
   // custom `$admission` reducers keep their own signal rules.
   const callerAdmission = Boolean(topics && Object.hasOwn(topics, '$admission'));
-  // New pages pin `verify` (docs/design/ADMIN_CHECKPOINTS.md); a custom `$admission` reducer
-  // keeps its own (Chronolog's `verify` when it says nothing).
-  const trust = paranoid ? 'none' : snapshotTrust !== undefined ? snapshotTrustMode(snapshotTrust) : callerAdmission ? undefined : 'verify';
+  // New pages trust administrators' checkpoints by default (docs/design/ADMIN_CHECKPOINTS.md);
+  // a custom `$admission` reducer keeps its own (Chronolog's `verify` when it says nothing).
+  const trust = paranoid ? 'none' : snapshotTrust !== undefined ? snapshotTrustMode(snapshotTrust) : callerAdmission ? undefined : 'administrators';
   const signals = authority?.mode === 'multisig' || callerAdmission ? undefined : { rules: signalRules(signalPolicy) };
   const authorityState = builtAuthority?.topic.initialState
     ? { ...builtAuthority.topic.initialState, ...(signals ? { signals } : {}), ...(trust ? { snapshotTrust: trust } : {}) }
@@ -1389,6 +1393,43 @@ export function createAdmission(session, {
     } finally { keys.wipe(); }
   }
 
+  // The std reducer lets only an owner device leave paranoid mode: an administrator whose
+  // recorded host attestation (`member.attested`, subject `device`) names an account in
+  // `accounts`. A device admitted without one (the creator of a browser-first page) records its
+  // own: a fresh host attestation in a self `setMember`, sent in the paranoid op itself. Entering
+  // paranoid mode, a device matched only by its email digest also adds its account id, which the
+  // reducer would refuse once the mode is on. Agents never record one. Offline it adds nothing.
+  async function ownerDeviceUpdates(entering) {
+    if (subject !== 'device' || typeof peers.enroll !== 'function') return [];
+    const perms = roster();
+    const policy = perms.admission ?? {};
+    const self = (perms.members ?? []).find(m => m.publicKey === identity.publicKey);
+    if (!self?.administrator || !policy.hostKey) return [];
+    const accounts = policy.accounts ?? [];
+    if (self.attested?.subject === 'device' && accounts.includes(self.attested.accountId)) return [];
+    let fresh;
+    try {
+      const proof = await enrollmentProof({ pageId: session.applicationId ?? applicationId, identity, wrapKey: wrapKey.publicKey, pqWrapKey, now });
+      fresh = await verifiedAttestation(await peers.enroll(record(proof)));
+    } catch { return []; }
+    const p = fresh.payload;
+    if ((p.subject ?? 'device') !== 'device' || typeof p.inviteId === 'string' || !attestedAccountAuthorized(policy, p)) return [];
+    const member = {
+      publicKey: identity.publicKey,
+      wrapKey: p.wrapKey,
+      ...(p.pqWrapKey ? { pqWrapKey: p.pqWrapKey } : {}),
+      ...(self.label ? { label: self.label } : {}),
+      subject: 'device',
+      ...(self.scopes?.length ? { scopes: self.scopes } : {}),
+      ...(Number.isSafeInteger(self.expiresAtMs) ? { expiresAtMs: self.expiresAtMs } : {}),
+      reader: self.reader, writer: self.writer, administrator: self.administrator,
+    };
+    return [
+      { topic: '$admission', input: { action: 'setMember', member, attestation: fresh } },
+      ...(entering && !accounts.includes(p.accountId) ? [{ topic: '$admission', input: { action: 'addAccount', account: p.accountId } }] : []),
+    ];
+  }
+
   async function administer(work) {
     requireAdmin();
     const res = await work();
@@ -1453,7 +1494,8 @@ export function createAdmission(session, {
      * sets the std policy mode, `snapshotTrust: 'none'` and clears `$reducers.unmetered` (sent
      * without that update when `$seals` freezes it); passkey keyrings are removed. It applies from
      * the op onward: members admitted before stay. Off: mode attested and snapshot trust
-     * verify; the unmetered list is not restored.
+     * administrators; the unmetered list is not restored. Every replica accepts off only from an
+     * owner device (`ownerDeviceUpdates`), so an agent's attempt is `paranoid_downgrade_forbidden`.
      */
     async 'admission.paranoid'(on) {
       if (on === undefined || on === null) return { paranoid: paranoidOf(roster().admission) };
@@ -1462,32 +1504,8 @@ export function createAdmission(session, {
         if (on && (roster().mode ?? 'attested') === 'open') throw failure('PARANOID_OPEN_PAGE', 'An open page admits anyone, so it cannot be paranoid.');
         const updates = on
           ? [{ topic: '$admission', input: { action: 'setMode', mode: PARANOID_ON_LOG } }, { topic: '$admission', input: { action: 'setSnapshotTrust', mode: 'none' } }]
-          : [{ topic: '$admission', input: { action: 'setMode', mode: 'attested' } }, { topic: '$admission', input: { action: 'setSnapshotTrust', mode: 'verify' } }];
-        if (!on && paranoidOf(roster().admission)) {
-          const member = session.member(identity.publicKey), policy = roster().admission;
-          const held = member?.attested?.attestation;
-          const ownerDevice = held?.payload?.subject === 'device' && policy.accounts?.includes(held.payload.accountId)
-            && await verifyHostAttestationV2(held, policy.hostKey, { logId: applicationId, atMs: held.payload.issuedAt });
-          if (!ownerDevice) {
-            // A genesis creator did not enroll to obtain its original roles.
-            // On this explicit downgrade, record a verified owner-device proof
-            // in the same atomic op, preserving every existing role. An agent
-            // or another account cannot manufacture that proof by relabelling.
-            await attest();
-            const payload = attestation?.payload;
-            if (payload?.subject !== 'device' || !policy.accounts?.includes(payload.accountId)) {
-              throw failure('PARANOID_OWNER_DEVICE_REQUIRED', 'Only a verified device of the page owner can turn paranoid mode off.');
-            }
-            const { attested: _attested, ...existing } = member;
-            // The proof binds this device's current wrapping keys as well as its
-            // signing identity; a genesis creator may predate its PQ key entry.
-            const self = { ...existing, subject: 'device',
-              ...(payload.wrapKey ? { wrapKey: payload.wrapKey } : {}),
-              ...(payload.pqWrapKey ? { pqWrapKey: payload.pqWrapKey } : {}),
-            };
-            updates.unshift({ topic: '$admission', input: { action: 'setMember', member: self, attestation } });
-          }
-        }
+          : [{ topic: '$admission', input: { action: 'setMode', mode: 'attested' } }, { topic: '$admission', input: { action: 'setSnapshotTrust', mode: 'administrators' } }];
+        updates.unshift(...await ownerDeviceUpdates(on));
         const unmetered = on ? [...(session.topic?.('$reducers')?.unmetered ?? [])].filter(ref => typeof ref === 'string') : [];
         const submit = async list => {
           const op = await session.submit({ visibility: 'public', awaitMaterialized: true, updates: list });
@@ -1498,6 +1516,9 @@ export function createAdmission(session, {
         let refused = await submit(unmetered.length ? [...updates, { topic: '$reducers', input: { unmetered: { remove: unmetered } } }] : updates);
         // A sealed `$reducers.unmetered` refuses the whole op: switch without metering.
         if (refused && unmetered.length) { fuel = 'unmetered (sealed)'; refused = await submit(updates); }
+        if (refused === 'paranoid_downgrade_forbidden') {
+          throw failure('ADMISSION_POLICY_REJECTED', 'Only one of the page owner\'s own signed-in devices can turn paranoid mode off, never an agent (paranoid_downgrade_forbidden).', { rejectionCode: refused });
+        }
         if (refused) throw failure('ADMISSION_POLICY_REJECTED', `The page refused this access change (${refused}).`, { rejectionCode: refused });
         const removed = on ? await removeKeyrings() : [];
         return {
@@ -1770,7 +1791,20 @@ export function createAdmission(session, {
   };
 
   const stopChanges = session.onChange(() => { observeMembership(); emit(); confirmRemovalSoon(); });
-  const stopStatus = session.onStatus?.(status => { if (observeSnapshotRejections(status) | observeStuck(status)) emit(); }) ?? (() => {});
+  // A provisional control bundle (`status.controlSnapshot`, adopted at boot) answers reads only:
+  // membership and keys come from this replica's own control replay, and its completion is a
+  // status notice, not a change. Re-judge membership then, or an admission that arrived (pushed
+  // or synced) while the replay ran would wait for the next poll.
+  let controlSnapshotSeen = session.status?.controlSnapshot ?? null;
+  function observeControlSettled(status) {
+    const next = status?.controlSnapshot ?? null;
+    if (next === controlSnapshotSeen) return false;
+    controlSnapshotSeen = next;
+    rosterMemo = null;
+    observeMembership();
+    return true;
+  }
+  const stopStatus = session.onStatus?.(status => { if (observeSnapshotRejections(status) | observeStuck(status) | observeControlSettled(status)) emit(); }) ?? (() => {});
   // If openPageGenesis already fetched fresh control state in its bootstrap RTT, record its
   // revision so the initial admission pass avoids a redundant second control synchronization.
   if (typeof initialControlRevision === 'string' && initialControlRevision.length > 0) {

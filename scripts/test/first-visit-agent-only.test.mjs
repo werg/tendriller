@@ -1,0 +1,158 @@
+// First visit whose only online member is the agent program, on a page whose host holds a
+// control bundle. The new device adopts that bundle provisionally at boot: reads come from it,
+// but membership and keys wait for the device's own background control replay, whose
+// completion is a status notice only (`status.controlSnapshot` clears), not a change. An
+// admission that arrives while the replay runs must still give first data at once, and a device
+// whose admission push never arrives must find it by its own host rounds, not the slow poll.
+// Real Chronolog sessions and participation against an in-memory sync-v3 host.
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { createApplicationSession, createLiveView, createLogGenesis, defineApplication, defineCommand, openApplicationDevice } from '@chronolog/peer-session';
+import { MemoryBytesStore } from '@chronolog/peer-session/kernel';
+import { createHttpSyncHandler } from '@chronolog/peer-session/mirror';
+import { participateApplication } from '../../session/participation.mjs';
+import { synchronizeHost } from '../../session/host-sync.mjs';
+import { adoptedSnapshotReads } from '../../docs/tutorial/shared/helpers/persisted-view.mjs';
+
+const NOTES = `export default {
+  reduce(state, tx) { return { ok: true, state: [...(Array.isArray(state) ? state : []), tx.payload], events: [] }; },
+  query(state) { return Array.isArray(state) ? state : []; },
+};`;
+const definition = defineApplication({ id: 'agent-only', version: '1', commands: {
+  add: defineCommand({ description: 'Add a note', input: { type: 'string' }, prepare: text => [{ topic: 'notes', input: text }] }),
+}, queries: {} });
+
+const until = async (predicate, label, timeoutMs = 10_000) => {
+  const deadline = Date.now() + timeoutMs;
+  while (!await predicate()) {
+    if (Date.now() > deadline) throw Error(`Timed out: ${label}`);
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
+};
+
+function memoryHost() {
+  const facts = { control: new Map(), mailbox: new Map() };
+  const store = {
+    async listIds(scope) { return [...facts[scope].keys()]; },
+    async getFacts(scope, ids) { return ids.filter(id => facts[scope].has(id)).map(id => facts[scope].get(id)); },
+    async putFacts(scope, items) { for (const item of items) facts[scope].set(item.id, item); return { accepted: items.length }; },
+  };
+  const handler = createHttpSyncHandler({ store, basePath: '/_tendril' });
+  return { syncEndpoint: { baseUrl: 'https://host.test/_tendril', fetch: (url, init) => handler(new Request(url, init)) } };
+}
+
+/** Host peers surface; the discovery socket says `ready` and then nothing (no push arrives). */
+function peersFor(host, snapshot) {
+  const idle = signal => new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }));
+  return {
+    syncEndpoint: host.syncEndpoint,
+    async fetchSnapshot() { return { bytes: snapshot }; },
+    async discover() { return { applicationId: 'app', peers: [], revision: 'a1b2c3d4e5f6.0' }; },
+    async advertise() { return { ok: true }; }, async withdraw() { return { ok: true }; },
+    watchDiscovery(_id, { signal }) {
+      return { ready: Promise.resolve(), closed: Promise.resolve({ code: 1000, reason: '' }), close() {},
+        notifications: { async *[Symbol.asyncIterator]() { yield { type: 'ready' }; await idle(signal); } } };
+    },
+    listenInvitations(_id, { signal }) {
+      return { ready: Promise.resolve(), closed: Promise.resolve({ code: 1000, reason: '' }), close() {},
+        invitations: { async *[Symbol.asyncIterator]() { await idle(signal); } } };
+    },
+    async invite() {}, rendezvous() { return { ready: new Promise(() => {}), close() {} }; }, relay() { throw new Error('unused'); },
+  };
+}
+
+/** The agent's private page: notes, many earlier admissions (so a control bundle pays), all on the host. */
+async function agentPage(t) {
+  const agentDevice = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
+  const genesis = await createLogGenesis({
+    creator: { publicKey: agentDevice.identity.publicKey, wrapKey: agentDevice.wrapKey.publicKey, reader: true, writer: true, administrator: true, publisher: true },
+    privateLog: true, imports: { 'app/notes': NOTES }, topics: { notes: { module: 'app/notes' } },
+  });
+  const agent = await createApplicationSession({ device: agentDevice, genesis: genesis.genesisBytes, casNodes: genesis.casNodes, definition, epochKeys: new Map([[0, genesis.epoch0Key]]) });
+  t.after(() => agent.close());
+  for (let i = 0; i < 6; i++) await (await agent.command('add', `note ${i}`)).materialized();
+  for (let i = 0; i < 60; i++) {
+    const earlier = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
+    await (await agent.admitMember({ publicKey: earlier.identity.publicKey, wrapKey: earlier.wrapKey.publicKey, reader: true, writer: false })).materialized();
+  }
+  const snapshot = await agent.exportMaterializedSnapshot();
+  const controlBundle = await agent.exportControlSnapshot({ minOps: 1 });
+  assert.ok(snapshot?.byteLength && controlBundle?.byteLength, 'the agent sealed a snapshot and a control bundle');
+  const host = memoryHost();
+  await synchronizeHost(agent, { syncEndpoint: host.syncEndpoint });
+  return { agent, genesis, host, snapshot, controlBundle, controlOps: (await agent.exportFacts()).publicOps };
+}
+
+/** A new device as the page Worker opens it: control bundle, then the bootstrap's control ops. */
+async function openNewDevice(t, { genesis, host, snapshot, controlBundle, controlOps }) {
+  const device = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
+  const session = await createApplicationSession({ device, genesis: genesis.genesisBytes, casNodes: genesis.casNodes, definition });
+  assert.equal(await session.importControlSnapshot(controlBundle), true, 'the control bundle is adopted');
+  await session.mergeFacts({ publicOps: controlOps, encryptedEnvelopes: [], casNodes: [], retentions: [], evidence: [] });
+  const participation = participateApplication(session, { peers: peersFor(host, snapshot), passiveDialDelayMs: 0, async openDirectConnection() { throw new Error('unused'); } });
+  const live = createLiveView(adoptedSnapshotReads(session), view => view.query('notes', null));
+  t.after(async () => { live.close(); await participation.close(); await session.close(); });
+  return { device, session, live };
+}
+
+test('an admission merged while the provisional control bundle is still replaying gives first data at once', { timeout: 60_000 }, async t => {
+  const world = await agentPage(t);
+  const { device, session, live } = await openNewDevice(t, world);
+  // The admission arrives (as the host's `admitted` push would) while the bundle is provisional.
+  await (await world.agent.admitMember({ publicKey: device.identity.publicKey, wrapKey: device.wrapKey.publicKey, reader: true, writer: true })).materialized();
+  assert.equal(session.status.controlSnapshot, 'provisional', 'precondition: the control replay is still running');
+  await session.mergeFacts({ ...(await world.agent.exportFacts()), encryptedEnvelopes: [], casNodes: [], retentions: [] });
+  const admittedAt = Date.now();
+  assert.equal(session.isReader(device.identity.publicKey), false, 'precondition: access waits for the replay');
+  await until(() => live.snapshot?.value?.length === 6, 'first data after the replay settles', 3_000);
+  assert.ok(Date.now() - admittedAt < 3_000);
+});
+
+test('a device whose admission push never arrives finds its admission by its own host rounds', { timeout: 60_000 }, async t => {
+  const world = await agentPage(t);
+  const { device, session, live } = await openNewDevice(t, world);
+  await until(() => session.status.controlSnapshot === undefined, 'the control replay settled');
+  await new Promise(resolve => setTimeout(resolve, 200));
+  // The agent admits it on the host only; no push and no peer link reach the device.
+  await (await world.agent.admitMember({ publicKey: device.identity.publicKey, wrapKey: device.wrapKey.publicKey, reader: true, writer: true })).materialized();
+  await synchronizeHost(world.agent, { syncEndpoint: world.host.syncEndpoint });
+  const admittedAt = Date.now();
+  await until(() => session.isReader(device.identity.publicKey), 'admitted within the first backoff rounds', 3_000);
+  await until(() => live.snapshot?.value?.length === 6, 'first data', 3_000);
+  assert.ok(Date.now() - admittedAt < 4_000, `admission to first data took ${Date.now() - admittedAt} ms`);
+});
+
+// A discovery socket a mobile NAT dropped silently still looks open: without a heartbeat the
+// device would wait on pushes that can no longer arrive. The watcher pings by default and
+// reopens (a fresh `ready` re-reads every scope) when no pong comes back.
+test('a silently dropped discovery socket is detected by the default heartbeat and reopened', async () => {
+  const { createPeerDiscoveryWatcher, PEER_DISCOVERY_WATCH_LIMITS } = await import('../../contract/discovery-watch.mjs');
+  assert.ok(PEER_DISCOVERY_WATCH_LIMITS.pingIntervalMs > 0 && PEER_DISCOVERY_WATCH_LIMITS.pingIntervalMs <= 30_000, 'a heartbeat runs by default');
+  const opened = [];
+  // Accepts, says ready, then black-holes everything (pings included).
+  const openSocket = () => {
+    const listeners = new Map();
+    const socket = { readyState: 1, sent: [],
+      addEventListener(type, fn) { listeners.set(type, fn); }, removeEventListener(type) { listeners.delete(type); },
+      send(data) { socket.sent.push(data); }, close() { socket.readyState = 3; } };
+    opened.push(socket);
+    queueMicrotask(() => listeners.get('message')?.({ data: JSON.stringify({ type: 'ready', rev: 'a1b2c3d4e5f6.0.0.0.0' }) }));
+    return socket;
+  };
+  const controller = new AbortController();
+  const watcher = createPeerDiscoveryWatcher(openSocket, { signal: controller.signal, pingIntervalMs: 50, pongTimeoutMs: 50, retryMs: 1 });
+  try {
+    await until(() => opened.length >= 2, 'reopened after the missing pong', 3_000);
+    assert.ok(opened[0].sent.includes('{"t":"ping"}'), 'the open socket was pinged');
+  } finally { controller.abort(); watcher.close(); }
+});
+
+// A device left waiting (for a human's approval, or in a forgotten tab) stays near-zero idle cost.
+test('the awaiting-admission round schedule is fast for two minutes, then once a minute', async () => {
+  const { admissionPollDelay } = await import('../../session/participation.mjs');
+  const rounds = untilMs => { let t = 0, n = 0; while (true) { t += admissionPollDelay(n, t); if (t > untilMs) return n; n++; } };
+  assert.equal(admissionPollDelay(0, 0), 1000, 'the first own round follows within a second');
+  assert.ok(rounds(10_000) >= 3, 'several rounds in the first ten seconds');
+  assert.ok(rounds(10 * 60_000) <= 40, `at most ~40 rounds in ten minutes (${rounds(10 * 60_000)})`);
+  assert.ok(rounds(60 * 60_000) <= 85, `about one a minute after that (${rounds(60 * 60_000)} in an hour)`);
+});

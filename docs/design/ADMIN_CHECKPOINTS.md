@@ -5,17 +5,17 @@
 > - Only administrators write the checkpoints the host serves to `administrators` pages. The owner's agent is the preferred writer.
 > - No new coordination protocol. Writers avoid storms with a randomized backoff that scales with the number of online admins, and they stand down on evidence the host already returns.
 
-Status: design; implementation in stages 2–3 of the paranoid/checkpoint work.
+Status: implemented. Snapshot bundles use Chronolog v6 and commit topic state together with partitioned execution-state roots.
 
 ## 1. What exists
 
 | Piece | Where | Today |
 | --- | --- | --- |
-| App snapshot upload | `session/participation.mjs` `maybeUploadSnapshot` | After each host sync, any device with `canAuthor` exports (`session.exportMaterializedSnapshot()`) once it holds 25 more ops than the host's bundle is known to cover. Calls `exportFacts()` on every sync to count ops. Client cap 15 MB. |
-| Host store/serve | `server/src/authority.ts` `handleSnapshot` (`GET`/`POST _tendril/peers/snapshot`) | Reads only the sealed header (`readSnapshotBundleHeader`). POST: principal must write, sealer must be an admitted writer, private bundle under the current epoch, `ops.count` not below the stored one. One R2 object `t/<tid>/snapshots/<hash>`, meta `latest_snapshot`. Compacts covered mailbox envelopes when embedded evidence verifies. GET serves it to readers. Cap 16 MB. |
+| App snapshot upload | `session/checkpoint-writer.mjs`, called by `session/participation.mjs` | After host sync, eligible writers compare replay cost with export/upload cost, wait a randomized backoff, and stand down on a newer host frontier. The writer samples envelope bytes once and reads fact counts without exporting the whole history on each sync. Client cap 15 MB. |
+| Host store/serve | `server/src/app-snapshot.ts` `handleSnapshot` (`GET`/`POST _tendril/peers/snapshot`) | Reads only the sealed header. Trust mode controls sealer eligibility; exact host-held coverage, the current private epoch, minimum progress and rate limits govern replacement. One R2 object `t/<tid>/snapshots/<hash>`, meta `latest_snapshot`. Compaction requires exact verified state evidence; public/control-only evidence cannot compact private envelopes. Cap 16 MB. |
 | Cold boot | `participation.mjs` `hydrateFromSnapshot`, `snapshotPrefetch` | A device that `wantsSnapshotBootstrap()` fetches the bundle beside the genesis bootstrap and adopts it. |
 | Control snapshots | `server/src/control-snapshot.ts` | Precedent: reader-sealed control bundle, ≥ 16 ops and ≥ 16 more than the stored one, exact coverage, roots equal the host's blind replay, served inside `?bootstrap=1`, not served once the sealer stops being a reader. |
-| Adoption trust | Chronolog `peer-session/src/snapshot.ts` `adopt` | Own or evidence-verified bundle: verified. `administrators` and sealer `can('administrator')` at the bundle's `frontierMaxTimestampMs` (`queryAt`, falling back to current state): trusted, no replay. Otherwise provisional with background replay. `none`: never adopted. |
+| Adoption trust | Chronolog `peer-session/src/snapshot.ts` `adopt` | Own or evidence-verified bundle: verified. `administrators` and a sealer authorized at the frontier and still an administrator in the replica's own current control state: trusted, subject to revalidation and optional audit. Otherwise provisional with background replay. `none`: never adopted. |
 | Change push | `server/src/discovery.ts` `notifyDiscoveryWatchers(t, scope)` | Bumps the scope counter and sends `{type:'changed', rev}`; clients re-sync the stale scopes. |
 | Sync reply meta | `server/src/sync-store.ts` `scopeMeta` | Flat CBOR fields on every `sync/control` and `sync/mailbox` reply (`stateRoot`, `controlRevision`, `mailboxRevision`, …). |
 | Timing | Chronolog `perfCounters()` | Process-wide `kernel.materialize` / `kernel.materialize.ms` (per pass, not per op). |
@@ -25,11 +25,11 @@ Status: design; implementation in stages 2–3 of the paranoid/checkpoint work.
 `createPageGenesis` / `openPageGenesis` (`session/admission.mjs`) write `snapshotTrust: 'administrators'` into the genesis `$admission` state unless the caller passes another mode or `paranoid: true` (then `none`). `snapshotTrustOf` keeps reading `verify` for an absent field (pages created before the change keep their behaviour; no migration). The CLI default `--snapshot-trust` follows.
 
 Chronolog semantics (unchanged, confirmed in `snapshot.ts`):
-- admin at the bundle frontier (by the replica's own `$admission` replay): trusted, no replay; `status.snapshot === 'trusted'`;
+- admin at the bundle frontier and still an administrator in the replica's own known current `$admission` state: trusted without immediate replay; `status.snapshot === 'trusted'`;
 - any other sealer: provisional, background replay (verify);
 - a device's own bundle: verified.
 
-**Removed admins.** `#wasAdministrator` asks `can('administrator')` *at the frontier time*. A bundle sealed while the sealer was an admin stays trusted after removal, and a removed admin can seal a bundle whose header claims an old frontier (a cold device holds none of the covered ops to contradict it). Mitigations here: the host serves an app bundle only while its sealer is still an administrator (same rule as `bootstrapControlSnapshot`), and removal of the sealer drops the stored bundle. **Chronolog request (C1):** trust only when the sealer was an admin at the frontier *and* is not in `$admission.admission.removed` / still an admin in the replica's current control state. The host check covers honest hosts until then.
+**Removed admins (C1 implemented).** A foreign administrator bundle requires both frontier authorization and current authorization from the replica's own control state. `stillAdministrator` rejects removed members; later control changes revalidate a trusted base. The host independently stops serving the app bundle when its sealer loses the required role. These checks use the verified control facts available to the device; a host withholding a revocation cannot make the device know a fact it has not received.
 
 ## 3. Host acceptance (`POST peers/snapshot`)
 
@@ -38,7 +38,7 @@ The host reads the page's mode from its blind replica: `trust = $admission.snaps
 1. `paranoid` or `trust === 'none'`: `403 snapshots_disabled`. GET answers 204. Control snapshots likewise (§7).
 2. `trust === 'administrators'`: the sealer must be `isAdministrator(state, sealer)` and not blocked (`403 forbidden`, "Snapshot sealer is not an administrator"). `trust === 'verify'`: today's writer rule.
 3. Header checks as today (scope `state`, log id, sealing matches privacy, epoch not ahead; older epoch answers `stale_epoch`).
-4. **Coverage:** every covered envelope (`header.envelopes.ids`, private) or op (`header.ops.ids`, public) is one the host stores (`mailbox_envelopes.digest` / `mailbox_ops.op_id`). Otherwise `{stored:false, reason:'coverage'}`.
+4. **Coverage:** every covered operation (`header.ops.ids`, on both private and public pages) must appear in the host's control/mailbox rows or its exact receipts from the last stored bundle. Every covered private envelope must map to one of those covered operations. The receipts are replaced with the new bundle's checked coverage and survive mailbox eviction or verified compaction; their size stays bounded by that bundle. An unknown op, unknown envelope or mismatched association returns `{stored:false, reason:'coverage'}`.
 5. **Strictly newer:** same epoch needs `opCount ≥ prev.opCount + 16` (`APP_SNAPSHOT_STEP`); a later epoch is always newer. Otherwise `{stored:false, reason:'stale', currentOps}`.
 6. **Rate:** at most one accepted bundle per page per 5 min (`APP_SNAPSHOT_MIN_INTERVAL_MS`), unless backstop: `opCount − prev.opCount ≥ 2000`, a later epoch, or no stored bundle. Otherwise `{stored:false, reason:'rate', retryAfterMs}`.
 7. On store: write R2 + meta (adds `admin: boolean`), then `notifyDiscoveryWatchers(t, 'm')` — the existing push that makes every watcher run a mailbox round and read the new meta (§4). This is the suppression signal.
@@ -57,6 +57,8 @@ GET and the boot prefetch serve the stored bundle only while rule 1 is off and, 
 | `snapshotEpoch` | its epoch (`-1` none) |
 | `snapshotAt` | its `uploadedAt` ms (`0` none) |
 | `coldVisits` | bucket 0–3 |
+
+The host reads the bounded upload body before entering its authority mutation queue, then checks current permissions, trust, epoch and previous frontier. The queue remains held through storage and publication, and authenticated access is rechecked before committing. A slow body cannot preserve an earlier permission or trust policy, and concurrent writes cannot replace a newer frontier using stale checks.
 
 The boot path already returns the bundle itself; its header gives the same numbers. `contract/peers.mjs` `uploadSnapshot` passes the JSON answer through unchanged (`reason`, `currentOps`, `retryAfterMs`).
 
@@ -83,7 +85,7 @@ Replaces `maybeUploadSnapshot`. It runs only where participation runs: the nativ
 Upload cost "changed pages only" needs **Chronolog request (C2):** `session.snapshotDelta(sinceStateRoot) → { pages, bytes }` (CAS page diff between two state roots) and a CAS-backed bundle (header + root, pages uploaded through `/_tendril/cas`). Until then `D_bytes` is the full bundle size, which over-counts cost and so only makes the writer lazier.
 
 **Rule.**
-- Floor: `U_ops ≥ 16`, and this writer's last accepted or attempted upload ≥ 5 min ago.
+- Floor: `U_ops ≥ 16`, this writer's last accepted or attempted upload ≥ 5 min ago, and the host's checkpoint ≥ 5 min old (first seen locally, or its `snapshotAt`) unless `U_ops ≥ 2000`: the host's own rate rule, mirrored so a rival never uploads into a certain `rate` refusal.
 - Write when `benefit ≥ α · cost`, with `benefit = (U_ms + U_bytes / bw_down) · max(1, V_expected)`, `cost = E_ms + D_bytes / bw_up`, `α = 2`, `bw_down = 2 MB/s`, `bw_up = 0.5 MB/s`.
 - Backstop (ignores V): `U_ops ≥ 2000`, `U_bytes ≥ 8 MB`, or `U_ms ≥ 2000` (already phone-scaled), or the host serves none (`H_ops = -1`) and `U_ops ≥ 16`.
 - Skip with a diagnostic (`participation:checkpoint-skipped`, reason `too_large`) above 15 MB; and when this writer's daily budget (64 MB uploaded per page per UTC day, kept in memory; the agent is long-lived) would be exceeded.
@@ -119,17 +121,17 @@ No app or control bundle is written (writer ineligible; control uploads skip), s
 ## 8. Threat model
 
 - **Compromised admin key:** can hand cold devices a forged state on `administrators` pages until an audit catches it. An admin can already admit/remove members and rewrite reducers, so the boundary barely moves. Paranoid or `verify` pages keep full verification.
-- **Removed admin:** host stops serving its bundle (§3); a malicious host could still serve one, which C1 closes.
+- **Removed admin:** host stops serving its bundle (§3); replicas also reject trust when their own current control state removes the sealer (C1).
 - **Malicious host:** can withhold or serve stale bundles (availability only; the device verifies the seal and decides trust from its own control replay); can lie about `snapshotOps` / `coldVisits` to make writers over- or under-write (bounded by the per-writer floor and budget).
 - **Non-admin writer on an `administrators` page:** refused by the host; a peer-pushed bundle from it is provisional in Chronolog anyway.
 - **Audits:** admin devices and the agent run `session.auditSnapshot()` at low priority when idle (agent: after 60 s without writes; browser: only when not on battery or charging, via `navigator.getBattery()` when present). A disproved bundle becomes a `SnapshotRejection` (`SNAPSHOT_REJECTED` diagnostic) and is never adopted again.
 
 ## 9. Tests and measurement
 
-Unit (host, `server/test`): admin-only acceptance on `administrators`; writer path on `verify`; 403 under `none`/paranoid; coverage; step; rate limit and each backstop; sealer removed → GET 204 and `snapshotOps = -1`; cold-visit buckets and the per-hour write cap; meta fields in both sync scopes; `changed` push on store.
+Unit (host, `server/test`): admin-only acceptance on `administrators`; writer path on `verify`; 403 under `none`/paranoid; unknown operation and mismatched envelope coverage, including after mailbox eviction; slow-body policy changes; step; rate limit and each backstop; sealer removed → GET 204 and `snapshotOps = -1`; cold-visit buckets and the per-hour write cap; meta fields in both sync scopes; `changed` push on store.
 
 Unit (writer, `session/test`): rule inputs (floor, benefit/cost, backstops, cap, budget); eligibility guards; backoff ranges per device kind; suppression on `snapshotOps > H₀`; no retry after `stale`/`rate`/`coverage`.
 
-**Storm test** (`session/test/checkpoint-storm.test.mjs`, simulated clock, in-process host handler): 3 admin browsers (one phone) + the agent, bursts of 50 ops every 30 s and 1 op/s background for 1 simulated hour, host propagation latency 1 s. Report intents (rule fired), uploads, accepted, rejected. Assert: accepted ≤ 1 per trigger window and ≤ 12/hour; uploads − accepted ≤ 0.25 × triggers + 1; no writer uploads twice inside 5 min; with the agent online, ≥ 80 % of accepted checkpoints are the agent's.
+**Storm test** (`scripts/test/checkpoint-storm.test.mjs`, simulated clock, in-process host handler): 3 admin browsers (one phone) + the agent, bursts of 50 ops every 30 s and 1 op/s background for 1 simulated hour, host propagation latency 1 s. Report intents (rule fired), uploads, accepted, rejected. Assert: accepted ≤ 1 per trigger window and ≤ 12/hour; uploads − accepted ≤ 0.25 × triggers + 1; no writer uploads twice inside 5 min; with the agent online, ≥ 80 % of accepted checkpoints are the agent's.
 
 **Large page** (the perf session's gate scenario: 5k ops, 5 MB state, 100 members; run through `scripts/bench`, which that session owns): cold first data, time to `current`, background bytes for `administrators` vs `verify` vs `none`; checkpoints and bytes written per hour at 1 op/s and under bursts. Until that scenario lands, the storm test logs bundle bytes per hour from a synthetic 5 MB state.

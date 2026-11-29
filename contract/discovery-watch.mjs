@@ -5,7 +5,7 @@ export const clientCloseCode = code => code === 1000 || (Number.isInteger(code) 
 export const PEER_DISCOVERY_PROTOCOL = 'tendriller.discovery.v1';
 // `admittedBytes` bounds the one frame that carries state: an `admitted` push (see below).
 export const PEER_DISCOVERY_WATCH_LIMITS = Object.freeze({ messageBytes: 128, admittedBytes: 256 * 1024, openTimeoutMs: 15_000,
-  retryMs: 1000, maxRetryMs: 60_000 });
+  retryMs: 1000, maxRetryMs: 60_000, pingIntervalMs: 25_000 });
 export class PeerDiscoveryWatchError extends Error {
   constructor(code, message) { super(message); this.name = 'PeerDiscoveryWatchError'; this.code = code; this.retryable = false; }
 }
@@ -93,7 +93,10 @@ export function validatePeerDiscoveryWatchOptions({ timeoutMs = PEER_DISCOVERY_W
 /** One owned receive-only subscription with zero-wake edge ping/pong liveness detection. */
 export function createPeerDiscoveryWatcher(openSocket, options = {}) {
   const { signal } = options, { timeoutMs, retryMs, maxRetryMs } = validatePeerDiscoveryWatchOptions(options);
-  const pingIntervalMs = options.pingIntervalMs ?? 0;
+  // Liveness by default: a socket a NAT or carrier dropped silently looks open forever, so an
+  // open socket pings every 25 s (answered at the edge by the host's auto-response, no object
+  // wake) and reconnects, re-reading every scope on `ready`, when no pong arrives in 5 s.
+  const pingIntervalMs = options.pingIntervalMs ?? PEER_DISCOVERY_WATCH_LIMITS.pingIntervalMs;
   const pongTimeoutMs = options.pongTimeoutMs ?? 5_000;
   let ended = false, failure, socket, detach = () => {}, openTimer, retryTimer, pingTimer, pongTimer, failures = 0;
   let reading = false, waiting, resolveReady, rejectReady, resolveClosed, probing, probeController;

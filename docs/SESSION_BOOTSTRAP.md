@@ -81,9 +81,9 @@ The controller returns `{state,subscribe,refresh,extensions,call,close}`. Pass `
 | Action | Effect |
 | --- | --- |
 | `admission.state` / `admission.refresh` | Current `AdmissionState` (phase, mode, ownerGrant, agentGrant, signalPolicy, members, pending, invites, notices) |
-| `admission.approve(publicKey,{writer?,administrator?})` | Administrator: admit a pending device (strict mode, other accounts, previously removed keys); without flags an owner-account device gets the policy grant, an invitee its role, another account editor rights |
+| `admission.approve(publicKey,{writer?,administrator?})` | Administrator: admit a pending device (paranoid mode, other accounts, previously removed keys); without flags an owner-account device gets the policy grant, an invitee its role, another account editor rights |
 | `admission.remove(publicKey)` | Administrator: sign the member's revocation and a new epoch wrapped only to the remaining members |
-| `admission.paranoid(true\|false)` | Administrator: require approval; turning it off additionally requires a verified owner-account device |
+| `admission.paranoid(true\|false)` | Administrator: paranoid mode on or off (no value answers the state). On: one op sets the std policy mode `paranoid`, `snapshotTrust: 'none'` and clears `$reducers.unmetered`; passkey keyrings are removed. Members admitted before stay. See [Paranoid mode](SECURITY_SCENARIOS.md#paranoid-mode) |
 | `admission.ownerGrant('admin'\|'writer'\|'reader')` | Administrator: sign the policy grant owner-account devices receive on admission (default `admin`) |
 | `admission.agentGrant('admin'\|'writer'\|'reader')` | Administrator: sign the policy grant attested owner agents receive (default `writer`, which publishes); any member admits an attested agent with exactly it |
 | `admission.grant(publicKey,{writer?,administrator?})` | Administrator: change a member's rights |
