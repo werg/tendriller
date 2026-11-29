@@ -202,7 +202,7 @@ export function leftoverLocalData(data) {
   const leftover = {
     databases: (data.databases ?? []).filter(name => /^chronolog/i.test(name)),
     caches: data.caches ?? [],
-    localStorage: (data.localStorage ?? []).filter(key => /^(chronolog:|tendril:)/.test(key) && !key.startsWith('tendril:storage-notice:')),
+    localStorage: (data.localStorage ?? []).filter(key => /^(chronolog:|tendril:)/.test(key) && !key.startsWith('tendril:storage-notice:') && key !== 'tendril:local-removed'),
     serviceWorkers: data.serviceWorkers ?? 0,
   };
   return leftover.databases.length || leftover.caches.length || leftover.localStorage.length || leftover.serviceWorkers ? leftover : {};

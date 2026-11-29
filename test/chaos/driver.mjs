@@ -733,6 +733,10 @@ async function nativeCommand(world, params) {
 
 /** What this tab's origin still stores locally: IndexedDB names, Cache Storage keys, localStorage keys, Service Workers. */
 export async function readLocalData(page) {
+  // Through the DevTools protocol: a removed page blocks its own storage APIs after closing, so
+  // reading from page script would see nothing (or fail) even with data left on disk.
+  const viaProtocol = await readLocalDataByProtocol(page).catch(() => null);
+  if (viaProtocol) return viaProtocol;
   return page.evaluate(async () => {
     const databases = indexedDB.databases ? (await indexedDB.databases()).map(db => db.name) : [];
     // Caches with at least one entry (an emptied cache name holds no data).
@@ -742,6 +746,34 @@ export async function readLocalData(page) {
     const workers = navigator.serviceWorker ? (await navigator.serviceWorker.getRegistrations()).length : 0;
     return { databases, caches: cacheKeys, localStorage: keys, serviceWorkers: workers };
   }).catch(error => ({ error: String(error?.message ?? error).slice(0, 200) }));
+}
+
+async function readLocalDataByProtocol(page) {
+  const origin = new URL(page.url()).origin;
+  if (!/^https?:/.test(origin)) return null;
+  const cdp = await page.context().newCDPSession(page);
+  try {
+    const storageKey = (await cdp.send('Storage.getStorageKeyForFrame', { frameId: (await cdp.send('Page.getFrameTree')).frameTree.frame.id }).catch(() => null))?.storageKey;
+    const target = storageKey ? { storageKey } : { securityOrigin: origin };
+    const { databaseNames } = await cdp.send('IndexedDB.requestDatabaseNames', target);
+    const { caches: cacheList } = await cdp.send('CacheStorage.requestCacheNames', target);
+    const cacheKeys = [];
+    for (const cache of cacheList) {
+      const { cacheDataEntries } = await cdp.send('CacheStorage.requestEntries', { cacheId: cache.cacheId, skipCount: 0, pageSize: 1 });
+      if (cacheDataEntries.length) cacheKeys.push(cache.cacheName);
+    }
+    await cdp.send('DOMStorage.enable');
+    const { entries } = await cdp.send('DOMStorage.getDOMStorageItems', { storageId: { ...(storageKey ? { storageKey } : { securityOrigin: origin }), isLocalStorage: true } });
+    // Registrations (running or not) arrive as events once the domain is enabled.
+    const registrations = new Map();
+    cdp.on('ServiceWorker.workerRegistrationUpdated', ({ registrations: list }) => {
+      for (const item of list) if (new URL(item.scopeURL).origin === origin) registrations.set(item.registrationId, !item.isDeleted);
+    });
+    await cdp.send('ServiceWorker.enable');
+    await new Promise(resolve => setTimeout(resolve, 250));
+    const workers = [...registrations.values()].filter(Boolean).length;
+    return { databases: databaseNames, caches: cacheKeys, localStorage: entries.map(([key]) => key), serviceWorkers: workers, via: 'protocol' };
+  } finally { await cdp.detach().catch(() => {}); }
 }
 
 /**
