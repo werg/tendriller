@@ -70,6 +70,14 @@ function onLogGrant(grant, defaults = DEFAULT_OWNER_GRANT) {
 export const SIGNAL_POLICIES = Object.freeze(['writers', 'readers', 'open']);
 const SIGNAL_TTL_MS = 30_000;
 const REMOVAL_CONFIRMATIONS = 2;
+/**
+ * An authenticated host refusal that agrees this device is no longer a member: the host
+ * refused its mailbox scope with 403 `participant_member_required` (no key of this principal
+ * reads the log). Control syncs are never refused for a removed device; a transient failure
+ * (offline, 429, 5xx, a truncated reply) never qualifies.
+ */
+const hostRefusedAsRemoved = error => error?.hostRefusal?.scope === 'mailbox' && error.hostRefusal.status === 403
+  && error.hostRefusal.code === 'participant_member_required';
 // `agent/*` signals a viewer sends to agents (`agent-requests.mjs` presence ping, `signal-request.mjs` RPC).
 const VIEWER_AGENT_TOPICS = Object.freeze(['agent/presence/ping', 'agent/rpc/req']);
 const PRESET_AUTHORS = Object.freeze({ writers: 'writer', readers: 'reader', open: '*' });
@@ -471,6 +479,8 @@ export function createAdmission(session, {
   // soon (not at the next scheduled poll), doubling to `maxRemovalConfirmDelayMs` while the
   // host fails, and never sooner than a host Retry-After.
   removalConfirmDelayMs = 250, maxRemovalConfirmDelayMs = 4_000,
+  // Delay of the background admission-metadata index after a member's host sync.
+  indexDelayMs = 1_000,
 } = {}) {
   const identity = session.device.identity;
   const applicationId = session.logId ?? session.applicationId;
@@ -595,8 +605,9 @@ export function createAdmission(session, {
       redemptions: inviteRedemptions(item.inviteId).size,
       expired: now() >= item.expiresAtMs,
     }));
-    // Confirmed removal: phase `removed`, this key on the verified on-log removed list, and
-    // two consecutive completed control syncs agreeing. Pages wipe local data only on this.
+    // Confirmed removal: phase `removed`, this key on the verified on-log removed list, and the
+    // host agreeing: two consecutive completed control syncs, or a host refusal of this
+    // principal's mailbox as a non-reader (`hostRefusedAsRemoved`). Pages wipe local data only on this.
     const selfRemoved = phase === 'removed' && removedOnLog() && removalSyncs >= REMOVAL_CONFIRMATIONS;
     const blockedAuthors = Object.freeze(Array.isArray(perms.blockedAuthors) ? [...perms.blockedAuthors] : []);
     return Object.freeze({
@@ -676,14 +687,32 @@ export function createAdmission(session, {
   // Public control facts move only over the session's shared sync-v3 link (`host-sync.mjs`).
   const syncWithHost = () => span('admission:control-sync', syncWithHostOnce);
   async function syncWithHostOnce() {
-    const result = await span('admission:control-sync:request', () => synchronizeHost(session, peers));
+    let result;
+    try { result = await span('admission:control-sync:request', () => synchronizeHost(session, peers)); }
+    catch (error) {
+      // The host refused this principal's mailbox as a non-reader while the verified log shows
+      // this device removed: the host agrees, so the removal is confirmed without further syncs.
+      if (removedOnLog() && hostRefusedAsRemoved(error)) { removalSyncs = REMOVAL_CONFIRMATIONS; return; }
+      throw error;
+    }
     removalSyncs = removedOnLog() ? removalSyncs + 1 : 0;
     const seen = syncRevisions(result);
     if (typeof seen.control === 'string') revisions.observe('control', seen.control);
     // Admission metadata (devices list, invite redemptions) is indexed off the sync path: it
     // costs two Ed25519 verifications per public op, which a device awaiting admission (a first
     // visit) would otherwise pay before it can see that it was admitted.
-    if (session.isMember(identity.publicKey)) void indexMeta().catch(() => {});
+    if (session.isMember(identity.publicKey)) scheduleIndexMeta();
+  }
+
+  // The index runs `indexDelayMs` after a sync, not at once: right after admission it would
+  // compete with the first mailbox round on the Worker thread and delay first data. Syncs
+  // meanwhile share the one pending timer (so frequent syncs cannot postpone it forever), and
+  // the next sync after it fired arms it again. `adminDuties()` awaits `indexMeta()` itself.
+  let indexTimer;
+  function scheduleIndexMeta() {
+    if (closed || indexTimer !== undefined) return;
+    indexTimer = setTimeout(() => { indexTimer = undefined; void indexMeta().catch(() => {}); }, indexDelayMs);
+    indexTimer.unref?.();
   }
 
   /** Index admission metadata from the session's public control facts once they changed (one pass at a time). */
@@ -1381,6 +1410,8 @@ export function createAdmission(session, {
       subscribe(listener) { const wrapped = value => listener({ topic: 'admission', state: value }); listeners.add(wrapped); return () => listeners.delete(wrapped); },
     }),
     call: (name, ...args) => actions[name] ? actions[name](...args) : Promise.reject(failure('EXTENSION_UNKNOWN')),
-    close() { if (closed) return; closed = true; clearTimeout(timer); timerDueAt = Infinity; stopChanges(); stopStatus(); stopFactsWatch(); lifetime.abort(failure('ADMISSION_CLOSED')); listeners.clear(); },
+    /** True while a background admission-metadata index is scheduled (diagnostics and tests). */
+    get indexPending() { return indexTimer !== undefined; },
+    close() { if (closed) return; closed = true; clearTimeout(timer); clearTimeout(indexTimer); indexTimer = undefined; timerDueAt = Infinity; stopChanges(); stopStatus(); stopFactsWatch(); lifetime.abort(failure('ADMISSION_CLOSED')); listeners.clear(); },
   });
 }

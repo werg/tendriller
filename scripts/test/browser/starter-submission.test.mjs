@@ -151,9 +151,9 @@ const browser = await chromium.launch({ headless: true, executablePath: process.
 test.after(async () => { await browser.close(); server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); });
 const url = `http://127.0.0.1:${server.address().port}/`;
 
-async function open(t, { failOpen = false, viewport = { width: 390, height: 844 }, history, configurationFaults = [], local = false } = {}) {
-  const context = await browser.newContext({ viewport });
-  t.after(() => context.close());
+async function open(t, { failOpen = false, viewport = { width: 390, height: 844 }, history, configurationFaults = [], local = false, base = '/', context: shared } = {}) {
+  const context = shared ?? await browser.newContext({ viewport });
+  if (!shared) t.after(() => context.close());
   const page = await context.newPage(), errors = [];
   // Transient faults for the first configuration.json requests ('503' or 'truncated'), then the real file.
   if (configurationFaults.length) {
@@ -175,7 +175,7 @@ async function open(t, { failOpen = false, viewport = { width: 390, height: 844 
       sensors: { status: () => ({ active: [], pending: [] }), on: () => () => {}, stopAll() {} } };
   };
   await page.addInitScript({ content: built.transport + ';(' + runtimeFixture.toString() + ')();' });
-  if (local) await page.addInitScript({ content: built.device + `;window.tendrilDevice = FixtureDevice.createDevice({ base: '/' }, {
+  if (local) await page.addInitScript({ content: built.device + `;window.tendrilDevice = FixtureDevice.createDevice({ base: ${JSON.stringify(base)} }, {
     bus: { on: () => () => {}, emit() {} }, installation: { status: () => ({ state: 'manual' }), on: () => () => {} } });
     window.tendril.local = window.tendrilDevice.api;` });
   if (failOpen) await page.addInitScript(() => sessionStorage.setItem('fixture-fail-open', '1'));
@@ -451,6 +451,52 @@ test('a removed device writes nothing more: pagehide and closing the tab leave n
   probe.on('pageerror', error => errors.push(error.message));
   await probe.goto(url + 'probe');
   const left = await probe.evaluate(async () => ({ databases: (await indexedDB.databases()).map(db => db.name).filter(name => name.startsWith('chronolog-')), keys: Object.keys(localStorage) }));
-  assert.deepEqual(left, { databases: [], keys: [] });
+  // Only the removal marker (not page data) remains.
+  assert.deepEqual(left, { databases: [], keys: ['tendril:local-removed'] });
   assert.deepEqual(errors, []);
+});
+
+const leftovers = page => page.evaluate(async () => ({
+  databases: (await indexedDB.databases()).map(db => db.name).filter(name => name.startsWith('chronolog-')),
+  keys: Object.keys(localStorage).filter(key => key !== 'tendril:local-removed'),
+}));
+
+test('two tabs of one profile, entered through different bases: only one confirms the removal, and both end closed with no databases', { timeout: 40000 }, async t => {
+  const first = await open(t, { local: true });
+  await settled(first.page);
+  const second = await open(t, { local: true, base: '/s/abcdefghijklmnopqrstuvwxyz/', context: first.context });
+  await settled(second.page);
+  await second.page.locator('#note').fill('Draft in the second tab');
+  await second.page.waitForFunction(async () => (await indexedDB.databases()).some(db => db.name.startsWith('chronolog-views:')));
+  // Only the first tab's admission controller confirms the removal.
+  await first.page.evaluate(() => fixture.removed());
+  for (const { page } of [first, second]) {
+    await page.getByRole('heading', { name: 'This device was removed' }).waitFor();
+    assert.equal(await page.evaluate(() => tendril.local.closed), true);
+  }
+  // The second tab, still open, can neither recreate a database nor write a key.
+  const late = await second.page.evaluate(() => {
+    let threw = false;
+    try { indexedDB.open('chronolog-views:late'); } catch (error) { threw = error.name === 'InvalidStateError'; }
+    localStorage.setItem('tendril-page:late', '1');
+    window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: false }));
+    return threw;
+  });
+  assert.equal(late, true);
+  assert.deepEqual(await leftovers(second.page), { databases: [], keys: [] });
+  assert.deepEqual([...first.errors, ...second.errors], []);
+});
+
+test('a tab that reloads after the removal wipe boots to the removal page, not the app', { timeout: 30000 }, async t => {
+  const { page, errors } = await open(t, { local: true });
+  await settled(page);
+  await page.evaluate(() => fixture.removed());
+  await page.getByRole('heading', { name: 'This device was removed' }).waitFor();
+  await page.reload();
+  await page.getByRole('heading', { name: 'This device was removed' }).waitFor();
+  assert.equal(await page.evaluate(() => tendril.local.closed), true);
+  assert.equal(await page.locator('#note').count(), 0, 'the app did not boot');
+  assert.deepEqual(await leftovers(page), { databases: [], keys: [] });
+  // Errors from the app's own boot attempt against a closed document are expected; nothing else.
+  assert.deepEqual(errors.filter(message => !/local data was removed/.test(message)), []);
 });

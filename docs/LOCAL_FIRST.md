@@ -94,11 +94,15 @@ Removal is never inferred from a host reply or a transient phase. The admission 
 
 - the phase is `removed`;
 - this device's key is on the verified on-log `$admission.admission.removed` list, which an administrator-signed `removeMember` writes and readmission clears;
-- two consecutive completed host control syncs agreed.
+- the host agreed: either two consecutive completed host control syncs, or the host refused this principal's mailbox sync with 403 `participant_member_required` (no key of the signed-in account or link reads the log any more).
+
+The host never refuses a removed device's control sync, so the device can always learn of its removal and of a readmission. A transient failure (offline, 429, 5xx, a truncated reply) never counts as agreement.
 
 The confirming syncs do not wait for the next scheduled poll. As soon as the phase is `removed` and the key is on the verified removed list (from a host sync, a host push or a peer), the controller runs the next control sync 250 ms later, so a pushed removal wipes the device in about 1.5 s. A failed sync retries after 250 ms, doubling to 4 s and never sooner than the host's Retry-After (`removalConfirmDelayMs`, `maxRemovalConfirmDelayMs`).
 
 A device that learns of its removal from a peer while the host is unreachable waits until the host syncs before it wipes anything. A device that is merely waiting for admission is never `removed`.
+
+Only one tab needs to confirm. Every tab of the page shares one profile and one origin, whatever base it was entered through (`/s/<key>/` or the bare `/`). The confirming tab tells the others over the origin's `tendril-local` BroadcastChannel, and each of them closes and wipes at once, without a confirmation of its own.
 
 Admission traffic is never starved by other traffic on the page. Each page request (except pinned `_publications/<n>/` asset files, which have their own per-principal allowance) is charged to the page budget and to its owner account's budget (`PAGE_RATE`, `ACCOUNT_RATE`), shared by every device on the page. A refused request gets 429 `page_rate_limited` or `account_rate_limited` with `Retry-After: 5`. A control sync (a browser's `POST _tendril/sync/control`, or the agent's `POST /api/agent/pages/:id/sync/control`, whose lane principal is the agent) that these budgets refuse can still pass on the page's control lane (`CONTROL_LANE` in `server/src/traffic-budget.ts`), which is used only then. The lane allows each account (or the shared open-public link) a burst of 6 syncs, refilling one every 3 s, and the whole page a burst of 30, refilling one per second. Waiting for admission, removal and readmission all travel on the control scope, so they get through on a busy page, while minting many principals still cannot bypass the page budget. The session's own retries back off and honour Retry-After too: the participation retry (1 s doubling to 30 s) and the host-sync link's background rounds.
 
@@ -107,15 +111,17 @@ Admission traffic is never starved by other traffic on the page. Each page reque
 From the moment a removal wipe starts (a confirmed removal, or **Sign out and remove this page's data from this device**), the document writes no more local data. A late `pagehide`, `visibilitychange` or input handler cannot leave fresh data on a removed device.
 
 - **`tendril.local.closed`** turns true synchronously, before any wipe runs, and stays true for the life of the document. `tendril.local.onClose(listener)` runs each listener once, at that moment. For sign-out, it turns true before the logout request.
-- **Every wipe registered when the removal starts still runs**, including one whose owner unregisters it from a close listener.
-- **The runtime blocks writes in the document.** Right after the close, `localStorage.setItem` and `sessionStorage.setItem` do nothing (removal still works). Once the wipes finish, `indexedDB.open` throws `InvalidStateError`, so nothing recreates a deleted `chronolog-*` database.
+- **Every tab closes before anything is deleted.** At the close the tab broadcasts it to the page's other tabs, which close and acknowledge. Nothing is deleted until 250 ms have passed since the close and since the latest acknowledgement (at most 1 s).
+- **Every wipe registered when the removal starts still runs**, including one whose owner unregisters it from a close listener. Afterwards the runtime also deletes every `chronolog-*` database left at the origin, unregisters every service worker there and removes every `tendril:` key.
+- **The runtime blocks writes in the document.** Right after the close, `localStorage.setItem` and `sessionStorage.setItem` do nothing (removal still works). `indexedDB.open` throws `InvalidStateError` (`deleteDatabase` still works), `new Worker` and `new SharedWorker` throw, and service worker registration and `caches.open` reject. Nothing in that document recreates a deleted `chronolog-*` database, a session Worker, a device key or a saved release.
+- **A removal marker survives the wipe.** The close writes `tendril:local-removed` (`{ reason, at }`, not page data) to `localStorage`. A tab that missed the broadcast closes on its `storage` event, or when it returns from the back/forward cache or becomes visible. A tab opened or reloaded later closes at boot, before the page can open its session, and shows the removal page. Only a sign-in navigation (`?_tendril_signin=1`, the removal page's **Open this page again** link) clears the marker. The page then boots as a new device.
 - **The starter helpers stop at the close**, so templates need no checks of their own:
   - `openPageStorage({ profileId })` (`shared/helpers/page-storage.mjs`) gives `{ storage, viewId, persistent }`. Pass its `storage` to `createViewStore` and `mountDevices`. Its keys live under one per-profile namespace, `tendril-page:<profileId>:`. After the close, writes are no-ops and reads return null. The wipe deletes the whole namespace and the tab's view id.
   - `liveViewStorage(profileId)` (`persisted-view.mjs`) neither reads nor writes IndexedDB after the close. This covers both live-view snapshots and `persistedSnapshot`.
   - After the close, `registerLifecycleFlush` never flushes, `mountDevTelemetry` closes, and `mountObservations` closes. The wipe deletes the panel's pending observation.
 - **The templates shut down in a close listener.** Each template stops its live view, its listeners and its attachment from `tendril.local.onClose`, before the removal page replaces the document. Its `pagehide` handlers null-guard the DOM reads they make.
 
-Afterwards the device holds no `chronolog-*` IndexedDB database and no key of this page in `localStorage`.
+Afterwards the device holds no `chronolog-*` IndexedDB database and no key of this page in `localStorage` except the removal marker.
 
 ## Durable storage
 
