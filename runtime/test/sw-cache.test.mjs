@@ -60,7 +60,7 @@ async function worker(net, stores = new Map(), clients = new Map(), { beforePut,
     async keys() { return [...stores.keys()]; },
     async delete(name) { return stores.delete(name); },
   };
-  runInNewContext(built.outputFiles[0].text, { URL, Response, Request, Headers, MessageChannel, ArrayBuffer, crypto: webcrypto, caches, fetch: net.fetch, ...timers,
+  runInNewContext(built.outputFiles[0].text, { URL, Response, Request, Headers, MessageChannel, AbortController, ArrayBuffer, crypto: webcrypto, caches, fetch: net.fetch, ...timers,
     self: { registration: { scope }, skipWaiting() {}, addEventListener(type, fn) { listeners.set(type, fn); },
       clients: { async claim() {}, async matchAll() { return [...clients].map(([id, url]) => ({ id, url, postMessage(data, ports) { sent.push({ id, data }); respond?.(data, ports ?? []); } })); },
         async get(id) { return { id, url: clients.get(id) ?? scope, postMessage(data) { sent.push({ id, data }); } }; } } },

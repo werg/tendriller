@@ -229,16 +229,16 @@ export function createDevice(cfg: TendrilConfig, { bus, installation }: { bus: B
     const registrations = typeof container.getRegistrations === "function"
       ? await container.getRegistrations().catch(() => [] as readonly ServiceWorkerRegistration[])
       : [await container.getRegistration(base).catch(() => undefined)].filter((item): item is ServiceWorkerRegistration => !!item);
+    // Every worker of a registration hears the forget: one still installing (a base entered for
+    // the first time) is saving the whole release, and unregistering alone would let it finish.
     await Promise.all(registrations.map(async registration => {
-      const worker = registration.active;
-      if (worker) {
-        await new Promise<void>(resolve => {
-          const channel = new MessageChannel();
-          const timer = setTimeout(resolve, FORGET_TIMEOUT_MS);
-          channel.port1.onmessage = () => { clearTimeout(timer); channel.port1.close(); resolve(); };
-          try { worker.postMessage({ t: "forget" }, [channel.port2]); } catch { clearTimeout(timer); resolve(); }
-        });
-      }
+      const workers = new Set([registration.installing, registration.waiting, registration.active].filter((item): item is ServiceWorker => !!item));
+      await Promise.all([...workers].map(worker => new Promise<void>(resolve => {
+        const channel = new MessageChannel();
+        const timer = setTimeout(resolve, FORGET_TIMEOUT_MS);
+        channel.port1.onmessage = () => { clearTimeout(timer); channel.port1.close(); resolve(); };
+        try { worker.postMessage({ t: "forget" }, [channel.port2]); } catch { clearTimeout(timer); resolve(); }
+      })));
       await registration.unregister().catch(() => false);
     }));
   };

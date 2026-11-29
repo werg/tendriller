@@ -39,6 +39,11 @@ const expiredClients = new Set<string>();
 /** Navigations carrying this query parameter go to the host, which signs the device in again. */
 const SIGN_IN_PARAM = "_tendril_signin";
 let sequence: Promise<void> = Promise.resolve();
+// Release saves download a whole asset graph and can run for seconds. A removal's forget
+// aborts them (this signal), so it never waits behind a download, and from then on this
+// worker adds no Cache Storage entry (`forgetLocalData`).
+const saving = new AbortController();
+let forgotten = false;
 const queued = (task: () => Promise<void>): Promise<void> => {
   const pending = sequence.then(task, task);
   sequence = pending.catch(() => {});
@@ -66,6 +71,7 @@ async function readRegistry(): Promise<Registry> {
   return registry!;
 }
 async function writeRegistry(value: Registry) {
+  if (forgotten) return;
   registry = value;
   await (await caches.open(META_CACHE)).put(META_KEY, new Response(JSON.stringify(value), { headers: { "Content-Type": "application/json" } }));
 }
@@ -105,7 +111,7 @@ async function saveAsset(cache: Cache, url: string, asset: PublicationAsset, pub
   // re-read from the network once. HTML carries live host configuration and is
   // always read from the network.
   for (const mode of html ? ["no-store"] as const : ["default", "reload"] as const) {
-    const response = await fetch(url, { cache: mode });
+    const response = await fetch(url, { cache: mode, signal: saving.signal });
     if (!response.ok || noStore(response)) throw new Error("Publication asset is unavailable: " + url);
     // HTML contains the page's generated config and runtime injection. Its manifest
     // identifies source content, while the response identifies the publication.
@@ -136,7 +142,7 @@ async function savePublication(publication: PublicationManifest, selection?: num
   const cache = await caches.open(cacheName(publication.id));
   const runtimeURL = absolute("manifest.json", absolute(publication.runtime.base));
   const cachedManifest = await cache.match(runtimeURL);
-  const runtimeResponse = cachedManifest || await fetch(runtimeURL, { cache: "no-store" });
+  const runtimeResponse = cachedManifest || await fetch(runtimeURL, { cache: "no-store", signal: saving.signal });
   if (!runtimeResponse.ok || noStore(runtimeResponse)) throw new Error("Runtime manifest is unavailable");
   const runtime = await runtimeResponse.clone().json();
   const runtimeId = new URL(publication.runtime.base, SCOPE).pathname.split("/").filter(Boolean).at(-1);
@@ -157,7 +163,7 @@ async function savePublication(publication: PublicationManifest, selection?: num
 
 async function update(): Promise<void> {
   const selection = ++selectionRequest;
-  const response = await fetch(SCOPE + "_tendril/info", { cache: "no-store" });
+  const response = await fetch(SCOPE + "_tendril/info", { cache: "no-store", signal: saving.signal });
   if (!response.ok) return;
   const info = await response.json();
   await savePublication(info.publication, selection);
@@ -327,6 +333,25 @@ async function navigate(event: FetchEvent): Promise<Response> {
     await writeRegistry(next);
   });
   return saved;
+}
+
+/**
+ * This page's data was removed from the device: abort every release save in flight, make
+ * Cache Storage writes no-ops for the rest of this worker's life (a fetch still in progress
+ * or a save queued behind the forget cannot recreate a cache; serving still works), then
+ * drop the scope's caches. It runs at once and again after the save queue drains, so it
+ * never waits behind a download and nothing a save had already started survives it.
+ */
+function forgetLocalData(): Promise<void> {
+  if (!forgotten) {
+    forgotten = true;
+    saving.abort();
+    const proto = (self as unknown as { Cache?: { prototype: Cache } }).Cache?.prototype;
+    if (proto) for (const name of ["put", "add", "addAll"] as const) {
+      try { Object.defineProperty(proto, name, { value: async () => {}, configurable: true, writable: true }); } catch { /* Not replaceable. */ }
+    }
+  }
+  return Promise.all([forgetScope(), queued(forgetScope)]).then(() => {});
 }
 
 async function forgetScope(): Promise<void> {
@@ -532,7 +557,7 @@ sw.addEventListener("message", event => {
   if (data?.t === "forget") {
     // This page's data was removed from the device (removal or "Sign out and remove"):
     // drop every saved release of this scope, the registry and the share inbox.
-    event.waitUntil(queued(forgetScope).then(
+    event.waitUntil(forgetLocalData().then(
       () => event.ports[0]?.postMessage({ t: "forget", status: "done" }),
       () => event.ports[0]?.postMessage({ t: "forget", status: "error" })));
     return;
