@@ -45,11 +45,11 @@ The tab's `session.status.extensions.history` says whether this device holds the
 | Value | When |
 | --- | --- |
 | `awaiting-admission` | The admission phase is `waiting-admission` or `waiting-approval`. |
-| `unknown` | The latest host round failed and no peer is connected (also for a removed or closed device). Nothing can be said. |
+| `unknown` | The latest host round failed and no peer is connected (also for a removed or closed device). Nothing can be said. A round that failed only because its holder closed the link (`HTTP_SYNC_CLOSED`, for example when another tab took the network role), or a failure that ends after a later round started, does not count. |
 | `catching-up` | The page keys are still missing, or no qualifying host round has converged yet. |
 | `current` | A host round that **started** after admission and key arrival completed with the control scope `converged: true` and, on a private log where this device is a reader, the mailbox scope `converged: true` and not held back for a snapshot. |
 
-`current` means exactly this: at that round, this device held everything the host held. It never claims more. When the device becomes ready, its owner requests one host round, and retries with backoff from 1 s to 30 s until a round converges. A later round that does not converge returns it to `catching-up`.
+`current` means exactly this: at that round, this device held everything the host held. It never claims more. When the device becomes ready, its owner requests one host round, and retries with backoff from 1 s to 30 s until a round converges. A later round that does not converge returns it to `catching-up`. A later round that fails turns a `current` device `unknown`, and the owner keeps retrying on the same backoff until the host answers again. These rounds are the owner's own (`history:host-sync` on the timeline), so a tab that is not the network leader, whose participation is paused while a sibling tab syncs, still reaches `current` by itself.
 
 The owner Worker derives it (`trackHistory`, from the admission phase and the host sync-v3 rounds) and publishes it as the `history` status extension (`session.setStatusExtension('history', …)`, from `serveBrowserOwner` in `session/worker.mjs`); a change is an ordinary status notice.
 
@@ -79,6 +79,8 @@ See `scripts/bench/README.md`.
 ### The first visit after a publish
 
 A new publication's files are cold at the edge until something reads them. When the host accepts a publish (`page publish`, or a browser publisher), the Worker that forwarded it reads every pinned asset of the release once, in the background (`warmPinnedAssets` in `server/src/files.ts`), through the same path that serves `_publications/<n>/` files. It skips HTML (the page object renders it) and stops at 256 files, 8 MiB per file or 64 MiB in all. That byte cache is the Workers Cache API, which is per data center. So warming covers the data center that handled the publish, which for an agent next to its person is usually theirs. A visitor elsewhere still reads each file from R2, which is global, on the first request in their data center.
+
+The page runtime starts the page Worker from the document before the page's modules load (`runtime/src/prestart.ts`), and posts it the WASM it compiled from the document's preloads. The page's first `new Worker(sameUrl, { type: 'module' })`, inside `openBrowserOwner`, adopts that Worker, and every reload does the same with its own new Worker.
 
 The starter build (`shared/page-build.mjs`) turns the session's own lazy chunks into static imports of `worker.mjs`. These are Chronolog's and QuickJS's `import()` splits: the session runtime, the IndexedDB store, and the QuickJS FFI and Emscripten loader. They then download with the Worker's first module wave instead of in sequential waves inside session creation. A page's own `import()` calls stay lazy.
 

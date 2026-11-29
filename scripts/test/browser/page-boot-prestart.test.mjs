@@ -34,7 +34,7 @@ async function bundled(entry, globalName) {
   return result.outputFiles[0].text;
 }
 
-test('the runtime starts the page Worker and its WASM compiles before page.mjs has loaded; every preload is used', { skip: 'Worker prestart is disabled (runtime/src/index.ts PRESTART_ENABLED): a reload left the tab offline' }, async t => {
+test('the runtime starts the page Worker and its WASM compiles before page.mjs has loaded; every preload is used', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'page-boot-prestart-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const src = join(dir, 'src'), out = join(dir, 'dist');
@@ -128,4 +128,14 @@ test('the runtime starts the page Worker and its WASM compiles before page.mjs h
   }
   await page.waitForTimeout(4_000);
   assert.deepEqual(warnings, [], 'no preload unused on the warm visit either');
+
+  // Repeated reloads: each document starts its own Worker and the page adopts exactly that one,
+  // with the WASM from the document, while the previous document's Worker goes away.
+  for (let n = 0; n < 4; n++) {
+    await page.reload();
+    await page.waitForFunction(() => window.pageReady && window.timeline.filter(name => name.includes('wasm-from-document')).length >= 2, null, { timeout: 15_000 });
+    assert.equal(await page.evaluate(() => window.workerError ?? null), null, `reload ${n + 1}: the Worker loaded`);
+    assert.deepEqual(await page.evaluate(() => ['runtime:worker-prestart', 'runtime:worker-adopted'].map(name => performance.getEntriesByName(`tendril:${name}`).length)), [1, 1],
+      `reload ${n + 1}: one Worker started and adopted`);
+  }
 });

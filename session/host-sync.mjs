@@ -62,7 +62,10 @@ export function hostRequestsSent(session) { return roundsOf(session).requests; }
 /** The last completed or failed host round of `session`, or null. */
 export function lastHostRound(session) { return roundsOf(session).last; }
 /**
- * Observe completed host rounds: `{ seq, ok, control, mailbox, mailboxHeld, requests, error }`.
+ * Observe completed host rounds: `{ seq, ok, control, mailbox, mailboxHeld, requests, error }`,
+ * plus `closed: true` on a failed round whose link its holder closed meanwhile (the failure is
+ * that close, not the host). Rounds report when they end, so a long round can report after a
+ * later one (compare `seq`).
  * `control` / `mailbox` are `{ converged, pulled }` (mailbox null when the round ran no
  * mailbox scope); `mailboxHeld` is true when the mailbox scope was deferred during the round;
  * `requests` is `{ control, mailbox }`, the `hostRequestsSent` index of each scope's last
@@ -296,7 +299,9 @@ function startRound(entry) {
     if (refusal && error && typeof error === 'object' && error.status === refusal.status && !error.hostRefusal) {
       try { Object.defineProperty(error, 'hostRefusal', { value: refusal, enumerable: false }); } catch {}
     }
-    reportRound(entry.session, Object.freeze({ seq, ok: false, control: null, mailbox: null, mailboxHeld: entry.mailboxHeld, requests: requests(), error: String(error?.code ?? error?.name ?? error?.message ?? error) }));
+    // A round its holder ended by closing the link (a pause or release, HTTP_SYNC_CLOSED) says
+    // nothing about the host: `closed` marks it.
+    reportRound(entry.session, Object.freeze({ seq, ok: false, closed: entry.link.signal.aborted, control: null, mailbox: null, mailboxHeld: entry.mailboxHeld, requests: requests(), error: String(error?.code ?? error?.name ?? error?.message ?? error) }));
     throw error;
   }).finally(() => { if (entry.running === round) { entry.running = null; entry.roundCovered = null; } });
   entry.roundCovered?.catch(() => {});

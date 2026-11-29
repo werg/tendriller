@@ -252,3 +252,74 @@ test('a host sync refused with 429 waits for the host Retry-After before the nex
     sessionAbort.abort();
   }
 });
+
+test('a pause that closes the host sync link mid-round (HTTP_SYNC_CLOSED) always resumes: the next run syncs, reads the directory and advertises', async () => {
+  const selfKey = '11'.repeat(32);
+  const sessionAbort = new AbortController();
+  const memory = memorySyncEndpoint();
+  const log = [];
+  let slow = true;
+  const idle = signal => ({
+    ready: Promise.resolve(),
+    closed: Promise.resolve({ code: 1000, reason: '' }),
+    async *[Symbol.asyncIterator]() { if (!signal?.aborted) await new Promise(resolve => signal?.addEventListener('abort', resolve, { once: true })); },
+    close() {},
+  });
+  // Every request of the first run hangs until its signal aborts (the pause); later ones answer.
+  const hang = signal => new Promise((_, reject) => {
+    const abort = () => reject(signal.reason ?? new Error('ABORTED'));
+    if (signal?.aborted) abort(); else signal?.addEventListener('abort', abort, { once: true });
+  });
+  const peers = {
+    syncEndpoint: Object.freeze({ baseUrl: memory.endpoint.baseUrl, fetch: async (url, init) => {
+      log.push(`sync:${slow ? 'hung' : 'ok'}`);
+      if (slow) await hang(init?.signal);
+      return memory.endpoint.fetch(url, init);
+    } }),
+    async discover({ signal } = {}) { log.push(`directory:${slow ? 'hung' : 'ok'}`); if (slow) await hang(signal); return { peers: [] }; },
+    async advertise(_ad, { signal } = {}) { log.push(`advertise:${slow ? 'hung' : 'ok'}`); if (slow) await hang(signal); return { ok: true }; },
+    async withdraw() { return { ok: true }; },
+    watchDiscovery(_id, { signal }) { const watch = idle(signal); return { ...watch, notifications: watch }; },
+    listenInvitations(_id, { signal }) { const watch = idle(signal); return { ...watch, invitations: watch }; },
+    async invite() { throw new Error('unused'); },
+    rendezvous() { throw new Error('unused'); },
+    relay() { throw new Error('unused'); },
+  };
+  const session = {
+    ...noFacts,
+    identity: { publicKey: selfKey },
+    device: { storageId: 'self-store', identity: { publicKey: selfKey } },
+    signal: sessionAbort.signal,
+    isReader: () => false,
+    onChange: () => () => {},
+    async connectPeer() { throw new Error('unused'); },
+  };
+  const controller = participateApplication(session, { peers, passiveDialDelayMs: 0, async openDirectConnection() { throw new Error('unused'); } });
+  const until = async (predicate, label) => {
+    const deadline = Date.now() + 5_000;
+    while (!predicate() && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 20));
+    assert.ok(predicate(), `${label}: ${log.join(', ')}`);
+  };
+  try {
+    await until(() => log.includes('sync:hung') && log.includes('directory:hung') && log.includes('advertise:hung'), 'the first run is in flight');
+    // Another tab takes the network role and hands it back at once: the first run's round, directory
+    // read and advertisement are still unwinding (their link closed) when the next run starts.
+    slow = false;
+    controller.setActive(false);
+    const resumedAt = Date.now();
+    controller.setActive(true);
+    await until(() => log.includes('sync:ok') && log.includes('directory:ok'), 'the resumed run synced and read the directory');
+    // At once, not after a retry backoff (1 s): the resumed run does not join the paused run's pass.
+    assert.ok(Date.now() - resumedAt < 700, `resumed after ${Date.now() - resumedAt} ms`);
+    await until(() => log.includes('advertise:ok'), 'the resumed run advertised');
+    assert.equal(controller.active, true);
+    // And it keeps resuming: a second pause and resume while idle syncs again.
+    const before = log.filter(entry => entry === 'sync:ok').length;
+    controller.setActive(false);
+    controller.setActive(true);
+    await until(() => log.filter(entry => entry === 'sync:ok').length > before, 'a second resume synced again');
+  } finally {
+    await controller.close();
+    sessionAbort.abort();
+  }
+});
