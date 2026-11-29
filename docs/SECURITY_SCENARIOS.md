@@ -35,11 +35,11 @@ A new device can skip replaying the whole history by adopting a snapshot bundle 
 
 | Page | Snapshot trust | What it means |
 | --- | --- | --- |
-| Personal or single-owner page (journal, one person's devices and agent) | `administrators` (default for new pages) | Fast cold start. A bundle sealed by a member who was an administrator at its frontier is used as is, with no replay. The host serves it only while its sealer is still an administrator. |
+| Personal or single-owner page (journal, one person's devices and agent) | `administrators` (default for new pages) | Fast cold start. A bundle sealed by a member who was an administrator at its frontier is used as is, without waiting for a replay. Devices that hold the covered operations replay them in the background and discard a bundle that does not match. The host serves it only while its sealer is still an administrator. |
 | Multi-party page with members you do not fully trust (team board, family list, invited people) | `verify` | The bundle is adopted provisionally: reads are served at once and a background replay checks it. A bundle the replay disproves is discarded. |
 | High assurance (booking, payments, anything audited) | `none`, or paranoid mode | Another device's bundle is never adopted. The device replays history before it reads, so a first visit to a large page is slow. |
 
-The trade-off, in plain words: trusting administrators' snapshots means trusting them not to forge state, including content attributed to other people. An administrator's forged bundle is not checked unless someone audits it (`session.auditSnapshot()`). Keep `administrators` only when the administrators are the person and their own devices and agent; pick `verify` for pages with other administrators.
+The trade-off, in plain words: trusting administrators' snapshots means trusting them not to forge state, including content attributed to other people. A forged administrator bundle is caught only on devices that hold the operations it covers (they replay them in the background) or that call `session.auditSnapshot()`; a cold device that never fetches them reads the forged state. Keep `administrators` only when the administrators are the person and their own devices and agent; pick `verify` for pages with other administrators.
 
 Administrators write the checkpoints the host serves (the owner's agent first): a device writes one only when a cold visitor's replay would cost clearly more than its upload, waits a random delay scaled by the online administrators, and stands down when the host already holds a newer one. The host accepts at most one per page per 5 minutes.
 
@@ -70,7 +70,7 @@ npm run init -- <slug> [--authority attested|multisig|open] [--owner-grant reade
 
 In code: `openPageGenesis({ authority, ownerGrant, admissionSchedule, seals, keysPolicy, signalPolicy, snapshotTrust, fuel, paranoid, ... })` or `createPageGenesis({ ..., fuel: 'metered' })` from `@tendriller/core/admission`.
 
-`tendril page snapshot-trust <slug> [verify|administrators|none]` changes snapshot trust later (an administrator action); with no value it prints the current mode. In the page owner, `admission.snapshotTrust` does the same. `session.auditSnapshot()` replays the history a bundle trusted without replay covers and compares (`confirmed`, `rejected`, `incomplete` or `none`); `session.status.snapshotTrusted` is true while such a bundle is in use.
+`tendril page snapshot-trust <slug> [verify|administrators|none]` changes snapshot trust later (an administrator action); with no value it prints the current mode. In the page owner, `admission.snapshotTrust` does the same. `session.auditSnapshot()` waits for (or runs) the background replay of the history a trusted bundle covers and compares (`confirmed`, `rejected`, `incomplete` or `none`); `session.status.snapshotTrusted` is true until that replay settles.
 
 Key policy (`minSuite`, `paddingBucketBytes`, `hideEnvelopeAuthor`, `rotateOnRemove`, `distribution`) and initial key groups: configure via genesis options today (`keysPolicy` and `session.groups.create`); dedicated setup flag coming. Existing groups are managed with `tendril groups list|create|rotate|add-member|remove-member`.
 

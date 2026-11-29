@@ -12,8 +12,9 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 // `Local signing and storage ready · N connected peers · database X`, and #count
 // reports the rendered live materialized snapshot (`… · local snapshot <digest> · revisable`,
 // or `— not current` when the live view failed). There is no #data-status/#peer-status.
-const AUTHOR_READY = /^Local signing(?: and |\/)storage ready · /;
-export const CONNECTED = /^Local signing(?: and |\/)storage ready · [1-9]\d* (?:connected )?peers/;
+// A device invited read-only reports `Read-only access (admitted) · …` instead (features preset).
+const AUTHOR_READY = /^(?:Local signing(?: and |\/)storage ready|Read-only access \(admitted\)) · /;
+export const CONNECTED = /^(?:Local signing(?: and |\/)storage ready|Read-only access \(admitted\)) · [1-9]\d* (?:connected )?peers/;
 const SNAPSHOT_CURRENT = /local snapshot [0-9a-f]{12} (?:· revisable|\(revisable\))/;
 /** Heal liveness: local author+storage ready, at least one connected peer, and a current rendered snapshot. */
 export const isConnectedAndReady = view => !view.error && CONNECTED.test(view.peer ?? '') && SNAPSHOT_CURRENT.test(view.data ?? '') && !view.viewError;
@@ -190,7 +191,7 @@ async function openRefused(world, runtime, page, url) {
 }
 
 /** Run `fn(page)` in the planned administrator tab, or (heal, or when it is gone) in the harness owner profile on that page. */
-async function withAdminTab(world, runtime, admin, slug, fn) {
+export async function withAdminTab(world, runtime, admin, slug, fn) {
   const page = admin ? runtime.profiles.get(admin.profile)?.tabs.get(admin.tab) : null;
   if (page && !page.isClosed()) return fn(page);
   const owner = await launchProfile(world, OWNER_PROFILE, { trace: false });
@@ -204,12 +205,12 @@ async function withAdminTab(world, runtime, admin, slug, fn) {
 }
 
 /** Create an on-log email invite with the devices view's form; returns the invite link it shows. */
-async function createInvite(page, email) {
+export async function createInvite(page, email, role = 'writer') {
   const form = page.locator('#devices .admission-invite');
   await form.waitFor({ state: 'attached', timeout: 60_000 });
   await form.locator('select').first().selectOption('email');
   await form.locator('input[type="email"]').fill(email);
-  await form.locator('select[aria-label="Invite role"]').selectOption('writer');
+  await form.locator('select[aria-label="Invite role"]').selectOption(role);
   await form.locator('button[type="submit"]').evaluate(button => button.click());
   const field = page.locator('#devices input[aria-label="Invite link"]');
   await field.waitFor({ state: 'attached', timeout: 60_000 });

@@ -438,8 +438,8 @@ export function renderPricingPage(options: {
           ${compareRow("Cloud relay fallback", [cell("5 hrs / mo", "2 concurrent · 1h sessions"), cell("50 hrs / mo", "16 concurrent · 2h sessions"), cell("250 hrs / mo", "64 concurrent · 4h sessions")])}
 
           <tr class="cat-row"><th colspan="4">Hosted MCP</th></tr>
-          ${compareRow("Enabled pages", [cell("1 page"), cell("25 pages"), cell("100 pages")])}
-          ${compareRow("Monthly calls", [cell("250 / mo"), cell("15,000 / mo"), cell("100,000 / mo")])}
+          ${compareRow("Enabled pages", [cell("3 pages"), cell("25 pages"), cell("100 pages")])}
+          ${compareRow("Monthly calls", [cell("2,500 / mo"), cell("50,000 / mo"), cell("250,000 / mo")])}
           ${compareRow("Synced state per page", [cell("50 MB"), cell("500 MB"), cell("2 GB")])}
 
           <tr class="cat-row"><th colspan="4">Identity, teams &amp; domains</th></tr>

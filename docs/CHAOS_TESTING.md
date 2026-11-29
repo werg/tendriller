@@ -51,7 +51,7 @@ fixture's page identities and would deliver their work into the next run's host.
 | `--replay REPORT.json` | Re-run exactly the action log of an earlier report |
 | `--shrink [--shrink-budget 40] [--shrink-attempts 1]` | After a failure, delta-debug the action log to a minimal sequence that still fails. For a timing-dependent failure, `--shrink-attempts N` counts a candidate as failing if any of N runs fails |
 | `--network` | Add packet-fault actions from the [Docker network lab](../test/e2e/network-qualification/faults.mjs). They are only available inside that lab's container; elsewhere the run prints that they are disabled and records the limit |
-| `--preset chaos\|membership\|network\|stress` | Action weights. `chaos` (default) is the registry as defined; `membership` favours people joining, being approved and removed; `network` favours traffic shaping, dropped sockets and clock skew; `stress` is sustained concurrent load without kills, pauses or restarts |
+| `--preset chaos\|membership\|network\|stress\|media\|features` | Action weights. `chaos` (default) is the registry as defined; `membership` favours people joining, being approved and removed; `network` favours traffic shaping, dropped sockets and clock skew; `stress` is sustained concurrent load without kills, pauses or restarts; `media` and `features` add a call page (see [Media and feature presets](#media-and-feature-presets)) |
 | `--no-accounts`, `--no-shaping`, `--no-skew` | Leave out the other-account actions, the front-Worker traffic shaping actions, or agent clock skew (all on by default) |
 | `--rate-limit N` | Raise the host's rate limits to at least N (stress runs with many participants) |
 | `--artifact-root DIR` | Take `dist/` and `package.json` from a clean artifact build (`npm run artifacts:snapshot`) |
@@ -208,6 +208,30 @@ invariants are the same as chaos; its use is the latency, request and memory pic
 sustained concurrent load, compared across commits. The bench (`npm run bench`) stays the
 place for comparable fault-free numbers on a quiet machine: shared setup, front Worker and
 comparison, separate run modes.
+
+## Media and feature presets
+
+`--preset media` and `--preset features` need a fixture with a media page: a fresh `--fixture`
+directory is prepared with one `call` template page beside the notes pages, and every profile is
+launched with Chromium's fake camera, microphone and screen capture. Media actions
+(`media.*`, `viewer.*` in `test/chaos/actions.mjs`) weigh 0 in the registry, so the other presets
+plan exactly what they planned before. `media` makes participants open the call, join under the
+name `chaos-<profile>`, toggle camera, microphone and screen share, reload, close and leave, under
+dropped sockets, offline spells, shaping, agent kills and host restarts. One call tab in five
+cannot create `RTCPeerConnection`s (a strict-NAT stand-in: there is no TURN/SFU locally), so the
+relay path is exercised too. At each heal every call tab is observed (`test/chaos/media.mjs`): a
+tile counts as receiving media only if frames of the stream it shows are actually rendered
+(`requestVideoFrameCallback` on a probe fed the tile's own `MediaStream`), its brightness tells a
+live camera from a disabled one, and inbound audio packets and energy come from the receivers of
+that stream. The invariants (`call-*`, `participants-visible`, `media-flows`, `camera-state-shown`,
+`mute-state-shown`, `muted-is-silent`, `screen-share-delivered`, `relay-honest`, `left-disappears`)
+are checked by `checkCallViews` in `test/chaos/invariants.mjs`. `features` mixes read-only
+invitees (`viewer.join` creates a "Can read" invite in an owner tab; `viewer.write` tries Save, and
+when the page refuses, submits through the page's application backend like a modified client;
+`viewer-never-writes`, `viewer-reads`) with a lighter call workload and the usual faults.
+`media.invite`, `media.remove` and `media.revokedJoin` exist but no preset weights them: the call
+template has no admission UI and its agent is a writer, so nothing can invite or remove a device
+on the call page.
 
 ## Read a report
 

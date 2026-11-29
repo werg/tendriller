@@ -43,6 +43,22 @@ test('an invalidation during initial output resets the revised snapshot instead 
   assert.equal(output[2].revision.digest, nextRevision.digest); assert.equal(releases, 2);
 });
 
+test('a settled snapshot that fills in earlier events under the same digest resets the event watch', async () => {
+  const stop = new AbortController(), changed = Promise.withResolvers();
+  const trusted = { ...revision, eventsFrom: 10, basis: { state: 'trusted', control: 'replayed' } };
+  const settled = { ...revision, eventsFrom: 0, basis: { state: 'replayed', control: 'replayed' } };
+  let captures = 0;
+  const session = {
+    async *changes({ signal }) { await changed.promise; yield { ...change, revision: settled }; await new Promise(resolve => { signal.addEventListener('abort', resolve, { once: true }); if (signal.aborted) resolve(); }); },
+    async readView() { const current = captures++ ? settled : trusted; return { revision: current,
+      readEvents: () => ({ revision: current, events: [{ id: `from-${current.eventsFrom}` }], cursor: `c${current.eventsFrom}`, hasMore: false }), release() {} }; },
+  };
+  const output = [];
+  await watchSession({ session }, value => { output.push(value); if (output.length === 1) changed.resolve(); if (output.length === 3) stop.abort(); }, { signal: stop.signal, events: true });
+  assert.deepEqual(output.map(value => value.kind), ['snapshot', 'reset', 'snapshot']);
+  assert.deepEqual(output[2].events, [{ id: 'from-0' }]);
+});
+
 test('change watches preserve their output and reject an unexplained stream end', async () => {
   const output = [];
   await assert.rejects(watchSession({ session: { async *changes() { yield change; } } }, value => output.push(value)), error => {

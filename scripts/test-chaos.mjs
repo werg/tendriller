@@ -11,7 +11,7 @@ import { createPlanner, runIdForSeed } from '../test/chaos/planner.mjs';
 import { runChaos, INJECTED_FAULTS } from '../test/chaos/runner.mjs';
 import { buildReport, harnessIdentity, replayEntries } from '../test/chaos/report.mjs';
 import { ddmin } from '../test/chaos/shrink.mjs';
-import { applicableEntries, PRESETS, registryFor } from '../test/chaos/actions.mjs';
+import { applicableEntries, PRESETS, MEDIA_PRESETS, registryFor } from '../test/chaos/actions.mjs';
 import { createModel } from '../test/chaos/model.mjs';
 import { installLocalDispatcher, makeWorkDirectory, openWorld, prepareGolden } from '../test/chaos/environment.mjs';
 import { readTabState } from '../test/chaos/driver.mjs';
@@ -110,25 +110,41 @@ const work = await makeWorkDirectory();
 // A run killed with SIGINT/SIGTERM must not leave its agent program, browsers or host running:
 // orphans keep the same page identities and would deliver their work into the next run's host.
 let activeWorld = null, interrupted = false;
+function killAgentNow() {
+  const agent = activeWorld?.agent;
+  if (!agent || agent.child.exitCode !== null || agent.child.signalCode !== null) return;
+  agent.requestedExit = true;
+  try { agent.child.kill('SIGCONT'); agent.child.kill('SIGKILL'); } catch {}
+}
+// Backstop: whatever path exits the process, never leave the agent program behind.
+process.on('exit', killAgentNow);
 for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => {
   if (interrupted) return;
   interrupted = true;
   console.log(`chaos: ${signal}, closing the world`);
+  // The agent program first: closing browsers can outlast the hard exit below, and an agent left
+  // running keeps delivering into the next run's host on this port (seen in practice).
+  killAgentNow();
   const hard = setTimeout(() => process.exit(130), 30_000); hard.unref();
   void (activeWorld?.close() ?? Promise.resolve()).catch(() => {})
     .then(() => values.keep ? undefined : rm(work, { recursive: true, force: true }).catch(() => {}))
     .finally(() => process.exit(130));
 });
 const goldenDirectory = values.fixture ? resolve(values.fixture) : join(work, 'golden');
+// Media presets need the call page (and fake media devices) in the fixture.
+const wantsMedia = MEDIA_PRESETS.includes(config.preset ?? 'chaos');
 let golden;
 if (existsSync(join(goldenDirectory, 'golden.json'))) {
   golden = JSON.parse(await readFile(join(goldenDirectory, 'golden.json'), 'utf8'));
   if (golden.port !== port || Object.keys(golden.pages).length !== config.pages || (golden.profile ?? 'events') !== profile)
     throw Error(`Fixture ${goldenDirectory} was prepared for profile ${golden.profile ?? 'events'}, port ${golden.port}, ${Object.keys(golden.pages).length} pages.`);
+  if (wantsMedia && !golden.media) throw Error(`Fixture ${goldenDirectory} has no media page; preset ${config.preset} needs one (prepare a new fixture).`);
   console.log(`chaos: reusing prepared fixture ${goldenDirectory}`);
 } else {
-  golden = await prepareGolden({ root, firstAppArchive, directory: goldenDirectory, port, pages: config.pages, profile });
+  golden = await prepareGolden({ root, firstAppArchive, directory: goldenDirectory, port, pages: config.pages, profile, media: wantsMedia });
 }
+for (const item of golden.workarounds ?? []) limits.push(`Fixture workaround for a known product bug: ${item}.`);
+if (golden.media) limits.push('Media: one call page (call template) with Chromium fake camera, microphone and screen capture; no TURN/SFU locally, so a relay-only participant is simulated by a tab that cannot create RTCPeerConnections.');
 const harness = harnessIdentity(repository);
 
 /** One complete run from a fresh copy of the golden fixture. */
