@@ -1,0 +1,227 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { readFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { fileURLToPath } from 'node:url';
+import { chromium } from '@playwright/test';
+import { build } from 'esbuild';
+
+// The actual session companion template (docs/tutorial/templates/session) in Chromium: its
+// components, phone tabs, deep links and Back, decisions, task ticks, quick actions and the
+// text chat. Deterministic session boundary: the browser owner is a fixture whose
+// `readView().query('session')` returns the reducer's row shape and which records commands.
+// The reducer itself is covered by scripts/test/session-companion.test.mjs on a real session.
+// Run: node --test scripts/test/browser/session-template.test.mjs
+const root = fileURLToPath(new URL('../../../', import.meta.url));
+const session = root + 'node_modules/@chronolog/peer-session/index.mjs';
+
+async function bundles() {
+  const page = await build({ entryPoints: [root + 'docs/tutorial/templates/session/page.mjs'], bundle: true, write: false, format: 'esm', platform: 'browser',
+    plugins: [{ name: 'session-fixture', setup(builder) {
+      builder.onResolve({ filter: /^@tendriller\/core\/browser-owner$/ }, args => ({ path: args.path, namespace: 'fixture' }));
+      builder.onResolve({ filter: /^@chronolog\/peer-session(\/browser)?$/ }, args => ({ path: args.path, namespace: 'fixture-session' }));
+      builder.onLoad({ filter: /.*/, namespace: 'fixture-session' }, () => ({ resolveDir: root, contents:
+        `export * from ${JSON.stringify(session)}; export const createApplicationBackend = () => ({});
+         export { createIndexedDbSnapshotStorage, persistentStorageState } from ${JSON.stringify(root + 'node_modules/@chronolog/peer-session/browser.mjs')};` }));
+      builder.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({ resolveDir: root, contents: `
+        export async function openBrowserOwner() {
+          const me = 'b'.repeat(64), agent = 'a'.repeat(64), applicationId = 'c'.repeat(64), now = Date.now();
+          const raw = window.fixtureRaw ?? {
+            meta: [['session', JSON.stringify({ title: 'Fix login', goal: 'Users can sign in', state: 'active' }), agent, now - 60000],
+                   ['status', JSON.stringify({ text: 'Running the auth tests', phase: 'working', detail: 'Suite 3 of 4', progress: 0.5 }), agent, now - 30000]],
+            todos: [['t1', 'Reproduce', 'done', 1, null, 0, now - 50000, now - 40000, null, now - 40000],
+                    ['t2', 'Fix the cookie', 'active', 3, null, 1, now - 50000, null, null, now - 30000],
+                    ['t3', 'Add a regression test', 'pending', 2, null, 2, now - 50000, null, null, now - 50000]],
+            points: [['p1', 'The cookie is dropped on the 302', 'finding', now - 45000, agent]],
+            events: [['e1', now - 20000, 'test', '41 passed, 1 failed', 'FAIL redirect.test.ts', null, agent], ['e2', now - 35000, 'milestone', 'Reproduced', null, 'https://example.test/log', agent]],
+            charts: [['machine.cpu', 'cpu', 'line', '%', now - 1000], ['tests', 'Tests', 'bar', '', now - 1000]],
+            series: [['machine.cpu', 'cpu', now - 3000, 40], ['machine.cpu', 'cpu', now - 1000, 62], ['tests', 'passed', 1, 38], ['tests', 'passed', 2, 41]],
+            artifacts: [['a1', 'PR #12', 'pr', 'https://example.test/pr/12', null, now - 10000], ['a2', 'Bad link', 'link', 'javascript:alert(1)', null, now - 9000]],
+            decisions: [['d1', 'approval', 'Run the migration?', 'Adds one column', JSON.stringify(['approve', 'deny']), agent, now - 5000, null, null, null, null],
+                        ['q1', 'question', 'Keep the old endpoint?', null, JSON.stringify(['yes', 'no']), agent, now - 4000, null, null, null, null]],
+          };
+          const messages = [];
+          const calls = [], changeListeners = new Set(), statusListeners = new Set();
+          let version = 0;
+          const status = { canAuthor: true, phase: 'ready', database: 'ready', connectedPeers: 1, extensions: { history: 'current' } };
+          const revision = () => ({ digest: 'revision-' + version, view: 'local', executionManifestDigest: 'e'.repeat(64), policyDigest: 'f'.repeat(64) });
+          const changed = () => { version++; for (const fn of [...changeListeners]) fn({ kind: 'materialized', revision: revision(), revisedOpIds: [] }); };
+          const feed = () => ({ messages: messages.map(m => ({ ...m })), activity: [], receipts: {} });
+          const owner = { applicationId, identity: { publicKey: me }, signal: new AbortController().signal,
+            extensions: { async call(name) { if (name !== 'admission.state') throw Error('unsupported ' + name);
+              return { phase: 'admitted', publicKey: me, mode: 'attested', administrator: true, canAdmit: true, members: [{ publicKey: me, self: true, reader: true, writer: true, administrator: true, label: 'Browser device' }], pending: [], invites: [], notices: [] }; },
+              subscribe() { return () => {}; } },
+            signals: { async send() {}, subscribe({ signal }) { return { async *[Symbol.asyncIterator]() { await new Promise(resolve => signal?.addEventListener('abort', resolve)); } }; } },
+            get status() { return { ...status }; },
+            onStatus(fn) { statusListeners.add(fn); fn({ ...status }); return () => statusListeners.delete(fn); },
+            onChange(fn) { changeListeners.add(fn); return () => changeListeners.delete(fn); },
+            async *changes({ signal } = {}) { while (!signal?.aborted) { await new Promise(resolve => { const off = owner.onChange(() => { off(); resolve(); }); signal?.addEventListener('abort', resolve); }); if (!signal?.aborted) yield { revision: revision() }; } },
+            async diagnostics() { return []; },
+            async readView() { return { applicationId, revision: revision(), release() {}, query(topic) { if (topic !== 'session') throw Error('unknown topic ' + topic); return structuredClone(raw); },
+              readEvents() { return { revision: revision(), events: [], cursor: '', hasMore: false }; } }; },
+            async query(name) { if (name === 'agentFeed') return { value: feed() }; throw Error('unknown query ' + name); },
+            async command(name, input, options) {
+              calls.push({ name, input, options });
+              if (name === 'decide') { const row = raw.decisions.find(item => item[0] === input.id); row[7] = input.decision; row[8] = input.note ?? null; row[9] = me; row[10] = Date.now(); }
+              if (name === 'upsertTodo') { const row = raw.todos.find(item => item[0] === input.id); row[2] = input.state; }
+              if (name === 'agentMessage' || name === 'sessionControl' || name === 'decide') messages.push({ author: me, operationId: options.operationId, atMs: Date.now(), channel: 'chat', to: [], text: input.text ?? name, expectReply: true, replyToUser: false, hopCount: 0 });
+              changed();
+              return { id: 'op', operationId: options.operationId, stored: true, inspect: () => ({ stored: true }), materialized: async () => ({ outcome: 'accepted' }) };
+            },
+          };
+          window.fixture = { calls, raw, changed, agentSays(text) { messages.push({ author: agent, operationId: 'agent-' + messages.length, atMs: Date.now(), channel: 'chat', to: [], text, inReplyTo: { author: me, operationId: messages.at(-1).operationId } }); changed(); } };
+          return { session: owner, detach: async () => {}, suspend: async () => {}, resume: async () => {} };
+        }
+      ` }));
+    } }] });
+  return { page: page.outputFiles[0].text, html: (await readFile(root + 'docs/tutorial/templates/session/index.html', 'utf8')).replaceAll('{{title}}', 'Fix login').replaceAll('{{goal}}', 'Users can sign in') };
+}
+
+const built = await bundles();
+const server = createServer((req, res) => {
+  const path = new URL(req.url, 'http://fixture').pathname;
+  res.setHeader('Content-Type', path === '/page.mjs' ? 'text/javascript' : path === '/configuration.json' ? 'application/json' : 'text/html');
+  res.end(path === '/page.mjs' ? built.page : path === '/configuration.json'
+    ? JSON.stringify({ applicationId: 'c'.repeat(64), page_url: `http://127.0.0.1:${server.address().port}/`, params: { title: 'Fix login', goal: 'Users can sign in', layout: ['now', 'controls', 'decisions', 'todos', 'burndown', 'points', 'timeline', 'metrics', 'charts', 'artifacts', 'chat'], chat: true } })
+    : built.html);
+});
+await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+const browser = await chromium.launch({ headless: true, executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined });
+test.after(async () => { await browser.close(); server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); });
+const url = `http://127.0.0.1:${server.address().port}/`;
+
+async function open(t, { viewport = { width: 390, height: 844 }, colorScheme = 'light', hash = '' } = {}) {
+  const context = await browser.newContext({ viewport, colorScheme });
+  t.after(() => context.close());
+  const page = await context.newPage(), errors = [];
+  page.setDefaultTimeout(8000);
+  page.on('pageerror', error => errors.push(error.message));
+  await page.addInitScript(() => {
+    window.tendril = { application: { install() {} }, signals: { install() {} }, transport: { install() {} }, on: () => () => {}, ready() { window.tendrilReady = true; },
+      // No voice module here: the page falls back to its text chat over the same request pipe.
+      loadVoice: async () => { throw Error('voice not available in this fixture'); } };
+  });
+  await page.goto(url + hash);
+  await page.waitForFunction(() => window.tendrilReady && document.querySelector('.sc-now-text')?.textContent === 'Running the auth tests');
+  return { page, errors };
+}
+
+test('the session page renders every component from one snapshot, with safe links and no horizontal scroll at 390 px', { timeout: 30000 }, async t => {
+  const { page, errors } = await open(t);
+  assert.equal(await page.title(), 'Fix login');
+  assert.equal(await page.locator('.sc-phase').textContent(), 'Working');
+  assert.equal(await page.locator('[role=progressbar]').getAttribute('aria-valuenow'), '50');
+  assert.equal(await page.locator('#needs-count').textContent(), '2');
+  await page.getByRole('link', { name: 'Tasks' }).click();
+  assert.match(await page.locator('#todos .sc-card-meta').textContent(), /1 of 3 done/);
+  assert.equal(await page.locator('#burndown svg[role=img]').count(), 1);
+  assert.match(await page.locator('#burndown svg').getAttribute('aria-label'), /Burn-down: 5 of 6 planned units remain/);
+  await page.getByRole('link', { name: 'Activity' }).click();
+  assert.match(await page.locator('#metrics').textContent(), /cpu62%/);
+  assert.equal(await page.locator('#charts h3').textContent(), 'Tests');
+  assert.equal(await page.locator('#timeline a').getAttribute('href'), 'https://example.test/log');
+  await page.getByRole('link', { name: 'Now' }).click();
+  assert.equal(await page.locator('#artifacts a').count(), 1, 'a javascript: link renders as text, never an anchor');
+  assert.equal(await page.locator('#artifacts strong').textContent(), 'Bad link');
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+  assert.deepEqual(errors, []);
+});
+
+test('phone tabs are hash views: Back returns to the previous view and item deep links open their tab', { timeout: 30000 }, async t => {
+  const { page, errors } = await open(t);
+  assert.equal(await page.evaluate(() => document.body.dataset.view), 'now');
+  assert.equal(await page.locator('#todos').isVisible(), false);
+  await page.getByRole('link', { name: 'Tasks' }).click();
+  await page.locator('#todos').waitFor({ state: 'visible' });
+  assert.equal(await page.locator('#now').isVisible(), false);
+  assert.equal(await page.getByRole('link', { name: 'Tasks' }).getAttribute('aria-current'), 'page');
+  await page.getByRole('link', { name: 'Chat' }).click();
+  await page.locator('#chat').waitFor({ state: 'visible' });
+  assert.equal(await page.locator('#todos').isVisible(), false);
+  await page.goBack();
+  await page.waitForFunction(() => document.body.dataset.view === 'tasks');
+  await page.goto(url + '#todo-t3');
+  await page.waitForFunction(() => document.body.dataset.view === 'tasks' && document.querySelector('#todo-t3'));
+  await page.goto(url + '#decision-q1');
+  await page.waitForFunction(() => document.body.dataset.view === 'now');
+  assert.deepEqual(errors, []);
+});
+
+test('on a phone the runtime dock has its own slot at the tab bar’s right end and never covers page content', { timeout: 30000 }, async t => {
+  const { page, errors } = await open(t);
+  // Stand-in for the runtime's <tendril-utility> dock: fixed bottom-right, placed and sized with the
+  // same expressions as runtime/src/utility-layout.ts and its measured --tendril-utility-* outputs.
+  await page.evaluate(() => {
+    document.documentElement.style.setProperty('--tendril-utility-width', '102px');
+    document.documentElement.style.setProperty('--tendril-utility-height', '54px');
+    const dock = document.createElement('div'); dock.id = 'dock-fixture';
+    dock.style.cssText = 'position:fixed;width:102px;height:54px;right:max(12px,env(safe-area-inset-right),var(--tendril-utility-inset-right,0px));bottom:max(12px,env(safe-area-inset-bottom),var(--tendril-utility-inset-bottom,0px))';
+    document.body.append(dock);
+  });
+  const covered = () => page.evaluate(() => {
+    const dock = document.getElementById('dock-fixture').getBoundingClientRect(), tabs = document.querySelector('.tabs').getBoundingClientRect();
+    const out = [];
+    if (dock.top < tabs.top || dock.bottom > tabs.bottom) out.push(`dock ${dock.top}-${dock.bottom} outside tab bar ${tabs.top}-${tabs.bottom}`);
+    for (const link of document.querySelectorAll('.tabs a')) if (link.getBoundingClientRect().right > dock.left) out.push(`tab ${link.textContent} under the dock`);
+    // Content visible above the tab bar never reaches under the dock; the last content scrolls clear of the bar.
+    const last = [...document.querySelectorAll('main *')].filter(el => el.checkVisibility()).at(-1);
+    const bottom = last?.getBoundingClientRect().bottom;
+    if (last && bottom > tabs.top) out.push(`last content (${last.tagName.toLowerCase()}#${last.id}) ends at ${bottom}, under the tab bar at ${tabs.top}`);
+    return out;
+  });
+  for (const view of ['now', 'tasks', 'activity', 'chat']) {
+    await page.locator(`.tabs a[data-view=${view}]`).click();
+    await page.waitForFunction(v => document.body.dataset.view === v, view);
+    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    assert.deepEqual(await covered(), [], view);
+  }
+  await page.locator('.tabs a[data-view=tasks]').click();
+  assert.equal(await page.locator('.sc-todo-icon').count(), 0, 'the checkbox and state text carry a task’s state; no extra status glyph');
+  assert.deepEqual(errors, []);
+});
+
+test('people decide, tick tasks, steer and chat; each is one recorded command with a fresh operation id', { timeout: 30000 }, async t => {
+  const { page, errors } = await open(t, { viewport: { width: 1280, height: 900 } });
+  const approval = page.locator('#decision-d1');
+  await approval.locator('textarea').fill('staging first');
+  await approval.getByRole('button', { name: 'Approve' }).click();
+  await page.waitForFunction(() => /Approved — staging first/.test(document.querySelector('#decision-d1')?.textContent ?? ''));
+  // A question keeps its typed draft while other data updates arrive.
+  await page.locator('#decision-q1 textarea').fill('Keep it for one week');
+  await page.evaluate(() => { fixture.raw.points.push(['p2', 'New point', 'risk', Date.now(), 'a'.repeat(64)]); fixture.changed(); });
+  await page.waitForFunction(() => document.querySelectorAll('.sc-point').length === 2);
+  assert.equal(await page.locator('#decision-q1 textarea').inputValue(), 'Keep it for one week');
+  await page.locator('#decision-q1').getByRole('button', { name: 'Send answer' }).click();
+  await page.locator('#todo-box-t3').check();
+  await page.getByRole('button', { name: 'Pause' }).click();
+  await page.getByRole('button', { name: 'What are you doing?' }).click();
+  await page.locator('#fallback-text').fill('Use port 8080');
+  await page.locator('#fallback-text').press('Enter');
+  await page.waitForFunction(() => fixture.calls.length === 6);
+  const calls = await page.evaluate(() => fixture.calls);
+  assert.deepEqual(calls.map(call => call.name), ['decide', 'decide', 'upsertTodo', 'sessionControl', 'sessionControl', 'agentMessage']);
+  assert.deepEqual(calls[0].input, { id: 'd1', decision: 'approve', note: 'staging first', title: 'Run the migration?' });
+  assert.deepEqual(calls[1].input, { id: 'q1', decision: 'Keep it for one week', title: 'Keep the old endpoint?' });
+  assert.deepEqual(calls[2].input, { id: 't3', state: 'done' });
+  assert.deepEqual(calls.slice(3, 5).map(call => call.input.action), ['pause', 'status']);
+  assert.deepEqual(calls[5].input, { channel: 'chat', to: [], text: 'Use port 8080' });
+  assert.equal(new Set(calls.map(call => call.options.operationId)).size, 6);
+  // The agent's reply appears in the chat; the delivery state of the person's message follows it.
+  await page.evaluate(() => fixture.agentSays('Using port 8080 now.'));
+  await page.waitForFunction(() => /Using port 8080 now\./.test(document.querySelector('.fallback-chat')?.textContent ?? ''));
+  assert.match(await page.locator('.fallback-chat li[data-role=user]').last().textContent(), /Use port 8080Answered/);
+  assert.deepEqual(errors, []);
+});
+
+test('dark mode and keyboard: every control is reachable and charts expose a readout', { timeout: 30000 }, async t => {
+  const { page, errors } = await open(t, { viewport: { width: 1280, height: 900 }, colorScheme: 'dark' });
+  const background = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
+  assert.equal(background, 'rgb(11, 15, 28)');
+  await page.locator('#charts svg').focus();
+  await page.keyboard.press('ArrowLeft');
+  assert.match(await page.locator('#charts .viz-readout').textContent(), /passed 38/);
+  const reached = new Set();
+  for (let i = 0; i < 40; i++) { await page.keyboard.press('Tab'); reached.add(await page.evaluate(() => document.activeElement?.textContent?.trim() || document.activeElement?.id)); }
+  for (const name of ['What are you doing?', 'Pause', 'Stop', 'Approve', 'Deny']) assert.ok(reached.has(name), `${name} is reachable by keyboard`);
+  assert.deepEqual(errors, []);
+});

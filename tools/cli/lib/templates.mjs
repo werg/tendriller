@@ -1,0 +1,471 @@
+// Page templates and template instances: volume production of pages from templates kept in
+// the workspace repository.
+//
+//   templates/<name>/template.json   manifest: name, version, title, icon, params, page defaults,
+//                                    optional `extends` (a manifest-only variant of another template)
+//   templates/<name>/*.mjs, index.html  page source (agent.mjs, setup.mjs, build.mjs, publish.mjs, ...)
+//   pages/<slug>/instance.json       which template (name, version, digest) and params this page uses;
+//                                    the page has no copied source, only its build output (dist/)
+//
+// An instance is built from its template's source on every build, so changing a template and
+// running `tendril page sync-template` updates every page made from it (UI and `$reducers`).
+// `tendril page eject` copies the source into pages/<slug>/ when one page must diverge.
+import { existsSync } from 'node:fs';
+import { cp, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
+import { createHash, randomBytes } from 'node:crypto';
+import { createRequire } from 'node:module';
+import { basename, join, relative } from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+export const TEMPLATE_FILE = 'template.json';
+export const INSTANCE_FILE = 'instance.json';
+export const TEMPLATE_FORMAT = 'tendriller-template/v1';
+export const INSTANCE_FORMAT = 'tendriller-page-instance/v1';
+const NAME = /^[a-z][a-z0-9-]{0,47}$/u;
+const VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/u;
+const PARAM = /^[a-z][A-Za-z0-9_]{0,47}$/u;
+const PARAM_TYPES = new Set(['string', 'number', 'boolean', 'list']);
+const CODE_FILES = Object.freeze(['agent.mjs', 'setup.mjs', 'build.mjs', 'publish.mjs']);
+const SKIP = new Set(['dist', 'node_modules', '.DS_Store']);
+const failure = (code, message, exit = 64) => Object.assign(Error(message), { code, exit });
+const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
+
+async function readJson(path, optional = false) {
+  try { return JSON.parse(await readFile(path, 'utf8')); }
+  catch (error) {
+    if (optional && error.code === 'ENOENT') return null;
+    if (error instanceof SyntaxError) throw failure('template_state_invalid', `${path} is not valid JSON.`, 1);
+    throw error;
+  }
+}
+async function writeJson(path, value) {
+  const temporary = `${path}.${randomBytes(6).toString('hex')}.tmp`;
+  await writeFile(temporary, JSON.stringify(value, null, 2) + '\n', { flag: 'wx' });
+  await rename(temporary, path);
+}
+
+/** Validate one manifest as written (before `extends` is resolved). */
+export function validateManifest(value, name) {
+  const where = `templates/${name}/${TEMPLATE_FILE}`;
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw failure('template_invalid', `${where} must be a JSON object.`);
+  if (value.format !== TEMPLATE_FORMAT) throw failure('template_invalid', `${where} needs "format": "${TEMPLATE_FORMAT}".`);
+  if (value.name !== name) throw failure('template_invalid', `${where} names "${value.name}"; it must match its folder (${name}).`);
+  if (typeof value.version !== 'string' || !VERSION.test(value.version)) throw failure('template_invalid', `${where} needs a semantic "version" (for example 1.0.0).`);
+  for (const key of ['title', 'description']) if (typeof value[key] !== 'string' || !value[key].trim() || value[key].length > 400) throw failure('template_invalid', `${where} needs a short "${key}".`);
+  if (value.extends !== undefined && (typeof value.extends !== 'string' || !NAME.test(value.extends) || value.extends === name)) throw failure('template_invalid', `${where} "extends" must name another template.`);
+  if (value.session !== undefined && typeof value.session !== 'boolean') throw failure('template_invalid', `${where} "session" is true or false.`);
+  if (value.choose !== undefined && (!Array.isArray(value.choose) || value.choose.some(item => typeof item !== 'string' || item.length > 200))) throw failure('template_invalid', `${where} "choose" lists short phrases describing when to pick it.`);
+  const params = value.params ?? {};
+  if (typeof params !== 'object' || Array.isArray(params)) throw failure('template_invalid', `${where} "params" is an object.`);
+  for (const [key, spec] of Object.entries(params)) {
+    if (!PARAM.test(key) || !spec || typeof spec !== 'object' || !PARAM_TYPES.has(spec.type)) throw failure('template_invalid', `${where} param ${key} needs a type: ${[...PARAM_TYPES].join(', ')}.`);
+    if (spec.default !== undefined) coerceParam(key, spec, spec.default, where);
+  }
+  const page = value.page ?? {};
+  if (typeof page !== 'object' || Array.isArray(page) || Object.keys(page).some(key => !['name', 'icon', 'themeColor'].includes(key))) throw failure('template_invalid', `${where} "page" takes name, icon and themeColor.`);
+  return value;
+}
+
+function coerceParam(key, spec, raw, where = 'param') {
+  const bad = () => failure('template_param_invalid', `${where}: ${key} must be a ${spec.type}${spec.enum ? ` (${spec.enum.join(', ')})` : ''}.`);
+  let value = raw;
+  if (spec.type === 'string') {
+    if (typeof value !== 'string') throw bad();
+    if (value.length > (spec.maxLength ?? 2000)) throw failure('template_param_invalid', `${where}: ${key} is longer than ${spec.maxLength ?? 2000} characters.`);
+    if (spec.enum && !spec.enum.includes(value)) throw bad();
+  } else if (spec.type === 'number') {
+    value = typeof value === 'string' && value.trim() ? Number(value) : value;
+    if (typeof value !== 'number' || !Number.isFinite(value)) throw bad();
+  } else if (spec.type === 'boolean') {
+    if (typeof value === 'string') value = /^(1|true|yes|on)$/iu.test(value) ? true : /^(0|false|no|off)$/iu.test(value) ? false : value;
+    if (typeof value !== 'boolean') throw bad();
+  } else {
+    value = typeof value === 'string' ? value.split(',').map(item => item.trim()).filter(Boolean) : value;
+    if (!Array.isArray(value) || value.length > 64 || value.some(item => typeof item !== 'string' || item.length > 200)) throw bad();
+    if (spec.enum && value.some(item => !spec.enum.includes(item))) throw bad();
+  }
+  return value;
+}
+
+const templatesDir = root => join(root, 'templates');
+
+/** The manifests in this workspace, resolved through `extends`, sorted by name. */
+export async function listTemplates(root) {
+  const entries = await readdir(templatesDir(root), { withFileTypes: true }).catch(error => { if (error.code === 'ENOENT') return []; throw error; });
+  const out = [];
+  for (const entry of entries.filter(item => item.isDirectory()).sort((a, b) => a.name.localeCompare(b.name))) {
+    if (!existsSync(join(templatesDir(root), entry.name, TEMPLATE_FILE))) continue;
+    const template = await loadTemplate(root, entry.name);
+    out.push(summary(template));
+  }
+  return out;
+}
+
+const summary = template => ({
+  name: template.name, version: template.version, title: template.manifest.title, description: template.manifest.description,
+  ...(template.manifest.icon ? { icon: template.manifest.icon } : {}),
+  session: template.manifest.session === true,
+  ...(template.manifest.choose ? { choose: template.manifest.choose } : {}),
+  ...(template.chain.length > 1 ? { extends: template.chain[1] } : {}),
+  params: Object.fromEntries(Object.entries(template.manifest.params).map(([key, spec]) => [key, { type: spec.type, ...(spec.default === undefined ? {} : { default: spec.default }), ...(spec.description ? { description: spec.description } : {}), ...(spec.required ? { required: true } : {}) }])),
+});
+
+/**
+ * One template resolved through its `extends` chain: the merged manifest (child params and
+ * page defaults override the base), the folder holding the code (the first template in the
+ * chain with agent.mjs), and a digest over every file of every template in the chain.
+ */
+export async function loadTemplate(root, name) {
+  if (typeof name !== 'string' || !NAME.test(name)) throw failure('template_unknown', 'Name a template with lowercase letters, digits and dashes; see tendril template list.');
+  const chain = [], manifests = [];
+  for (let current = name; current;) {
+    if (chain.includes(current)) throw failure('template_invalid', `templates/${name} extends itself through ${chain.join(' -> ')}.`);
+    if (chain.length >= 4) throw failure('template_invalid', `templates/${name} extends more than four levels.`);
+    const manifest = await readJson(join(templatesDir(root), current, TEMPLATE_FILE), true);
+    if (!manifest) throw failure('template_unknown', chain.length ? `templates/${chain.at(-1)} extends ${current}, which has no ${TEMPLATE_FILE}.` : `No template ${name} (templates/${name}/${TEMPLATE_FILE}); see tendril template list.`);
+    validateManifest(manifest, current);
+    chain.push(current); manifests.push(manifest);
+    current = manifest.extends;
+  }
+  const codeName = chain.find(item => CODE_FILES.every(file => existsSync(join(templatesDir(root), item, file))));
+  if (!codeName) throw failure('template_invalid', `No template in ${chain.join(' -> ')} has page source (${CODE_FILES.join(', ')}).`);
+  const merged = { ...manifests.at(-1) };
+  merged.params = {};
+  merged.page = {};
+  for (const manifest of [...manifests].reverse()) {
+    Object.assign(merged, Object.fromEntries(Object.entries(manifest).filter(([key]) => !['params', 'page', 'extends', 'name', 'version'].includes(key))));
+    for (const [key, spec] of Object.entries(manifest.params ?? {})) merged.params[key] = { ...merged.params[key], ...spec };
+    Object.assign(merged.page, manifest.page ?? {});
+  }
+  merged.name = name; merged.version = manifests[0].version;
+  return Object.freeze({ name, version: manifests[0].version, chain: Object.freeze(chain), manifest: merged,
+    directory: join(templatesDir(root), name), codeDirectory: join(templatesDir(root), codeName), codeName,
+    digest: await templateDigest(root, chain) });
+}
+
+/** SHA-256 over the relative path and bytes of every file in every template of `chain`. */
+export async function templateDigest(root, chain) {
+  const hash = createHash('sha256');
+  for (const name of chain) {
+    const base = join(templatesDir(root), name);
+    for (const path of await filesUnder(base)) hash.update(`${name}/${path}\0${sha256(await readFile(join(base, path)))}\n`);
+  }
+  return hash.digest('hex');
+}
+async function filesUnder(base, prefix = '') {
+  const out = [];
+  for (const entry of (await readdir(join(base, prefix), { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name))) {
+    if (SKIP.has(entry.name)) continue;
+    const path = prefix ? `${prefix}/${entry.name}` : entry.name;
+    if (entry.isDirectory()) out.push(...await filesUnder(base, path));
+    else if (entry.isFile()) out.push(path);
+  }
+  return out;
+}
+
+/** Defaults, then `raw` (strings from --param k=v or JSON values); unknown and missing required params fail. */
+export function resolveParams(template, raw = {}) {
+  const specs = template.manifest.params;
+  const unknown = Object.keys(raw).filter(key => !Object.hasOwn(specs, key));
+  if (unknown.length) throw failure('template_param_unknown', `Template ${template.name} has no param ${unknown.join(', ')}. It takes: ${Object.keys(specs).join(', ') || 'none'}.`);
+  const params = {};
+  for (const [key, spec] of Object.entries(specs)) {
+    if (Object.hasOwn(raw, key)) params[key] = coerceParam(key, spec, raw[key]);
+    else if (spec.default !== undefined) params[key] = structuredClone(spec.default);
+    else if (spec.required) throw failure('template_param_missing', `Template ${template.name} needs --param ${key}=… (${spec.description ?? spec.type}).`);
+  }
+  return params;
+}
+
+/** `--param k=v` (repeatable) and `--params JSON` as one raw object. */
+export function rawParams(flags) {
+  const raw = {};
+  if (flags.params !== undefined) {
+    let parsed;
+    try { parsed = JSON.parse(flags.params); } catch { throw failure('template_param_invalid', '--params takes a JSON object.'); }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw failure('template_param_invalid', '--params takes a JSON object.');
+    Object.assign(raw, parsed);
+  }
+  for (const item of [flags.param ?? []].flat()) {
+    const at = String(item).indexOf('=');
+    if (at < 1) throw failure('template_param_invalid', `--param takes key=value, got ${JSON.stringify(String(item).slice(0, 80))}.`);
+    raw[String(item).slice(0, at)] = String(item).slice(at + 1);
+  }
+  return raw;
+}
+
+/** Replace `{{param}}` in a page-name pattern (plain text). */
+export const fillPattern = (pattern, params) => String(pattern).replace(/\{\{\s*([A-Za-z0-9_]+)\s*\}\}/gu, (match, key) => {
+  const value = params[key];
+  return value === undefined ? '' : Array.isArray(value) ? value.join(', ') : String(value);
+}).trim();
+
+export const slugify = text => String(text).normalize('NFKD').replace(/[̀-ͯ]/gu, '').toLowerCase()
+  .replace(/[^a-z0-9]+/gu, '-').replace(/^-+|-+$/gu, '');
+
+/**
+ * A session page's slug and title come from the session: the title param (or the repository
+ * name and date), and a short digest of the session id so two sessions never share a slug.
+ */
+export function sessionIdentity({ id, title, repo, startedAt = new Date() }) {
+  if (typeof id !== 'string' || !/^[A-Za-z0-9._:-]{1,200}$/u.test(id)) throw failure('session_id_invalid', 'A session id is 1-200 characters of letters, digits and . _ : -.');
+  const day = startedAt.toISOString().slice(0, 10);
+  const name = title?.trim() || `${repo ? basename(repo) : 'Session'} · ${day}`;
+  const suffix = sha256(id).slice(0, 6);
+  const stem = slugify(title?.trim() || (repo ? basename(repo) : 'session')).slice(0, 48 - 9) || 'session';
+  return { slug: `${stem.replace(/-+$/u, '')}-${suffix}`.replace(/^-/u, 's-'), title: name.slice(0, 200) };
+}
+
+export const instancePath = (root, slug) => join(root, 'pages', slug, INSTANCE_FILE);
+export const readInstance = (root, slug) => readJson(instancePath(root, slug), true);
+
+/** Every instance in the workspace (pages/<slug>/instance.json). */
+export async function listInstances(root) {
+  const entries = await readdir(join(root, 'pages'), { withFileTypes: true }).catch(error => { if (error.code === 'ENOENT') return []; throw error; });
+  const out = [];
+  for (const entry of entries.filter(item => item.isDirectory()).sort((a, b) => a.name.localeCompare(b.name))) {
+    const instance = await readInstance(root, entry.name);
+    if (instance?.format === INSTANCE_FORMAT) out.push({ slug: entry.name, ...instance });
+  }
+  return out;
+}
+
+/** The instance bound to an agent session id, or null. */
+export async function findSessionInstance(root, sessionId) {
+  return (await listInstances(root)).find(instance => instance.session?.id === sessionId) ?? null;
+}
+
+/**
+ * Where a page's Node modules (agent.mjs, setup.mjs, build.mjs, publish.mjs) and source live:
+ * its template's code folder for an instance, otherwise pages/<slug>/ itself.
+ */
+export async function pageSource(root, slug) {
+  const instance = await readInstance(root, slug);
+  if (instance?.format === INSTANCE_FORMAT) {
+    const template = await loadTemplate(root, instance.template);
+    return { kind: 'instance', directory: template.codeDirectory, output: join(root, 'pages', slug, 'dist'), instance, template };
+  }
+  // A copied (or ejected) source page keeps building with the params it was created with.
+  const origin = await readJson(join(root, 'pages', slug, 'origin.json'), true);
+  return { kind: 'source', directory: join(root, 'pages', slug), output: join(root, 'pages', slug, 'dist'), instance: null, template: null,
+    ...(origin?.format === INSTANCE_FORMAT ? { params: origin.params ?? {}, origin: { name: origin.template, version: origin.templateVersion } } : {}) };
+}
+
+/** True when pages/<slug>/ can run in `tendril agent run` (source or instance). */
+export function hasPageModule(root, slug) {
+  return existsSync(join(root, 'pages', slug, 'agent.mjs')) || existsSync(instancePath(root, slug));
+}
+
+async function importEsbuild(root) {
+  const require = createRequire(join(root, 'package.json'));
+  let path;
+  try { path = require.resolve('esbuild'); }
+  catch { throw failure('esbuild_missing', 'Building a page needs esbuild in this workspace (npm install --save-dev --save-exact esbuild).', 1); }
+  return import(pathToFileURL(path).href);
+}
+
+/** Build one page (instance or source page) into pages/<slug>/dist/ and return that folder. */
+export async function buildWorkspacePage(workspace, slug, { context, signal } = {}) {
+  const source = await pageSource(workspace.root, slug);
+  const page = context ?? await workspace.pageContext(slug, { signal });
+  const { build } = await importEsbuild(workspace.root);
+  const module = await import(pathToFileURL(join(source.directory, 'build.mjs')).href);
+  const options = { bundle: build, root: pathToFileURL(source.directory + '/'), output: pathToFileURL(source.output + '/') };
+  if (source.instance) Object.assign(options, { params: source.instance.params ?? {}, template: { name: source.template.name, version: source.template.version, digest: source.template.digest } });
+  else if (source.params) Object.assign(options, { params: source.params, template: source.origin });
+  const built = await module.buildPage(page, options);
+  return { built: String(built), source, context: page };
+}
+
+/** Sign and upload the built pages/<slug>/dist/ as the page's next `$publications` release. */
+export async function publishWorkspacePage(workspace, slug, { context, source, signal } = {}) {
+  const resolved = source ?? await pageSource(workspace.root, slug);
+  const page = context ?? await workspace.pageContext(slug, { signal });
+  const module = await import(pathToFileURL(join(resolved.directory, 'publish.mjs')).href);
+  return module.publishPage(page, { root: pathToFileURL(resolved.output + '/') });
+}
+
+const timed = async (timings, label, run) => {
+  const started = performance.now();
+  try { return await run(); } finally { timings[label] = Math.round(performance.now() - started); }
+};
+
+/**
+ * Create a page from a template in one call: host page, instance record, genesis (this
+ * agent creates the page keys), build and signed publication. Retrying the same call resumes
+ * the same page (page creation keeps its intent; init, build and publish are idempotent).
+ * A session page (`session`) gets its slug and title from the session and is reused when the
+ * same session asks again.
+ */
+export async function createPageFromTemplate(workspace, { template: name, slug, params: raw = {}, session, name: pageName, icon, themeColor, subdomain, genesis = {}, publish = true, signal } = {}) {
+  const timings = {}, started = performance.now();
+  const template = await loadTemplate(workspace.root, name);
+  if (session) {
+    const existing = await findSessionInstance(workspace.root, session.id);
+    if (existing) {
+      const page = await workspace.page(existing.slug).catch(() => null);
+      if (page && (!slug || slug === existing.slug)) return { slug: existing.slug, id: page.id, page_url: page.page_url, template: existing.template, session: existing.session, resumed: true };
+    }
+  }
+  let params = resolveParams(template, raw);
+  let sessionRecord;
+  if (session) {
+    // The session names its page; a template's default title does not.
+    const identity = sessionIdentity({ id: session.id, title: typeof raw.title === 'string' && raw.title ? raw.title : session.title, repo: session.repo ?? session.cwd });
+    slug ??= identity.slug;
+    if (Object.hasOwn(template.manifest.params, 'title') && !raw.title) params = { ...params, title: identity.title };
+    sessionRecord = { id: session.id, ...(session.host ? { host: session.host } : {}), ...(session.cwd ? { cwd: session.cwd } : {}), ...(session.repo ? { repo: session.repo } : {}), startedAt: (session.startedAt ?? new Date()).toISOString() };
+  }
+  if (typeof slug !== 'string' || !/^[a-z0-9][a-z0-9-]{0,47}$/u.test(slug)) throw failure('invalid_slug', 'Use a page slug of lowercase letters, digits and dashes (max 48), or pass --agent-session.');
+  const folder = join(workspace.root, 'pages', slug);
+  const prior = await readInstance(workspace.root, slug);
+  if (prior && prior.template !== template.name) throw failure('page_instance_mismatch', `pages/${slug} is an instance of ${prior.template}, not ${template.name}.`);
+  if (!prior) {
+    const present = await readdir(folder).catch(error => { if (error.code === 'ENOENT') return []; throw error; });
+    if (present.length) throw failure('page_folder_not_empty', `pages/${slug}/ already holds page source; choose another slug or continue that page.`);
+  }
+  const title = pageName ?? (template.manifest.page.name ? fillPattern(template.manifest.page.name, params) : '') ?? '';
+  const page = await timed(timings, 'create', () => workspace.createPage(slug, {
+    name: (title || template.manifest.title).slice(0, 200),
+    ...(subdomain ? { subdomain } : {}),
+    ...((icon ?? template.manifest.page.icon ?? template.manifest.icon) ? { icon: icon ?? template.manifest.page.icon ?? template.manifest.icon } : {}),
+    ...((themeColor ?? template.manifest.page.themeColor) ? { theme_color: themeColor ?? template.manifest.page.themeColor } : {}),
+  }, { signal }));
+  const instance = prior ?? {
+    format: INSTANCE_FORMAT, template: template.name, templateVersion: template.version, templateDigest: template.digest,
+    params, ...(sessionRecord ? { session: sessionRecord } : {}), createdAt: new Date().toISOString(),
+  };
+  await mkdir(folder, { recursive: true });
+  if (!prior) await writeJson(instancePath(workspace.root, slug), instance);
+  const result = { slug, id: page.id, page_url: page.page_url, template: template.name, templateVersion: instance.templateVersion, params: instance.params, ...(instance.session ? { session: instance.session } : {}) };
+  const context = await workspace.pageContext(slug, { signal });
+  const setup = await import(pathToFileURL(join(template.codeDirectory, 'setup.mjs')).href);
+  const initialized = await timed(timings, 'init', () => setup.initializePage(context, genesis));
+  // --no-publish stops before build and publish only: `tendril page publish` needs the initialized page.
+  if (!publish) return { ...result, creator: initialized.creator, timings: { ...timings, total: Math.round(performance.now() - started) }, next: `tendril page publish ${slug}` };
+  const built = await timed(timings, 'build', () => buildWorkspacePage(workspace, slug, { context, signal }));
+  const published = await timed(timings, 'publish', () => publishWorkspacePage(workspace, slug, { context, source: built.source, signal }));
+  timings.total = Math.round(performance.now() - started);
+  return { ...result, creator: initialized.creator, publicationId: published.publicationId, version: published.version, timings,
+    next: 'Give the person page_url now. Keep tendril agent run running: it admits their browser and serves this page; it picks up the new page by itself.' };
+}
+
+/**
+ * Bring instances up to date with their templates: rebuild and republish the UI when the
+ * template digest changed (or `force`), and upgrade changed `$reducers` imports through the
+ * running agent program (`attach`) when the template's domain changed.
+ */
+export async function syncTemplateInstances(workspace, { slug, template: only, force = false, attach, dryRun = false, signal } = {}) {
+  const instances = (await listInstances(workspace.root)).filter(item => (!slug || item.slug === slug) && (!only || item.template === only));
+  if (slug && !instances.length) throw failure('page_instance_unknown', `pages/${slug} is not a template instance.`);
+  const results = [];
+  for (const instance of instances) {
+    const template = await loadTemplate(workspace.root, instance.template);
+    const outdated = template.digest !== instance.templateDigest;
+    const entry = { slug: instance.slug, template: template.name, from: instance.templateVersion, to: template.version, outdated };
+    if ((!outdated && !force) || dryRun) { results.push({ ...entry, action: outdated ? 'would-sync' : 'current' }); continue; }
+    if (!existsSync(join(workspace.paths.pages, (await workspace.page(instance.slug)).id, 'initialized.json'))) { results.push({ ...entry, action: 'skipped', reason: 'not_initialized' }); continue; }
+    const reducers = attach ? await syncReducers(workspace, instance.slug, template, { attach, signal }) : { action: 'skipped', reason: 'agent_program_required' };
+    const built = await buildWorkspacePage(workspace, instance.slug, { signal });
+    const published = await publishWorkspacePage(workspace, instance.slug, { context: built.context, source: built.source, signal });
+    await writeJson(instancePath(workspace.root, instance.slug), { ...instance, slug: undefined, templateVersion: template.version, templateDigest: template.digest, syncedAt: new Date().toISOString() });
+    results.push({ ...entry, action: 'synced', reducers, publicationId: published.publicationId, version: published.version });
+  }
+  return { instances: results };
+}
+
+/** Publish every template import whose CAS hash differs from the live `$reducers` binding. */
+async function syncReducers(workspace, slug, template, { attach, signal }) {
+  const domain = await import(pathToFileURL(join(template.codeDirectory, 'domain.mjs')).href);
+  const imports = domain.imports ?? {};
+  const { computeCasHash } = await import('@chronolog/peer-session/kernel');
+  const owned = await attach(slug, { signal });
+  try {
+    const live = await owned.session.topic('$reducers');
+    const changed = {}, casNodes = [];
+    for (const [specifier, source] of Object.entries(imports)) {
+      if (typeof source !== 'string') continue;
+      const bytes = new TextEncoder().encode(source), hash = computeCasHash(bytes, []);
+      if (live?.imports?.[specifier] === `cas:sha256-${hash}`) continue;
+      changed[specifier] = `cas:sha256-${hash}`;
+      casNodes.push({ hash, bytes, partition: 'public' });
+    }
+    const topics = {};
+    for (const [topic, binding] of Object.entries(domain.topics ?? {})) {
+      const current = live?.topics?.[topic];
+      if (!current || current.module !== binding.module || JSON.stringify(current.config ?? null) !== JSON.stringify(binding.config ?? null)) topics[topic] = binding;
+    }
+    if (!Object.keys(changed).length && !Object.keys(topics).length) return { action: 'current' };
+    const { dryRunReducerUpgrade } = await import('@chronolog/peer-session/kernel');
+    for (const [specifier] of Object.entries(changed)) {
+      const dry = await dryRunReducerUpgrade({ specifier, source: imports[specifier] });
+      if (!dry.ok) throw failure('reducer_dry_run_failed', `Template ${template.name} reducer ${specifier} failed its dry run: ${dry.error ?? 'unknown error'}. Nothing was published.`, 1);
+    }
+    await owned.session.mergeFacts({ publicOps: [], encryptedEnvelopes: [], casNodes, retentions: [], evidence: [] });
+    const operation = await owned.session.submit({ visibility: 'public', operationId: `template-sync-${template.digest.slice(0, 16)}`,
+      updates: [{ topic: '$reducers', input: { ...(Object.keys(changed).length ? { imports: changed } : {}), ...(Object.keys(topics).length ? { topics } : {}) } }] });
+    const outcome = await operation.materialized({ signal: AbortSignal.any([AbortSignal.timeout(30_000), ...(signal ? [signal] : [])]) });
+    return { action: outcome.outcome === 'accepted' ? 'published' : 'rejected', imports: Object.keys(changed), topics: Object.keys(topics), ...(outcome.rejectionCode ? { code: outcome.rejectionCode } : {}) };
+  } finally { await owned.detach(); }
+}
+
+/** Scaffold a template: a manifest-only variant (`extendsName`) or a copy of another template's source (`from`). */
+export async function scaffoldTemplate(root, name, { from, extendsName, title, description } = {}) {
+  if (!NAME.test(name ?? '')) throw failure('template_name_invalid', 'Name the template with lowercase letters, digits and dashes (max 48).');
+  const directory = join(templatesDir(root), name);
+  if (existsSync(directory)) throw failure('template_exists', `templates/${name} already exists.`);
+  if (!!from === !!extendsName) throw failure('template_base_required', 'Use --extends BASE for a variant that reuses BASE\'s source, or --from BASE to copy BASE\'s source into a new template.');
+  const base = await loadTemplate(root, from ?? extendsName);
+  await mkdir(directory, { recursive: true });
+  if (from) {
+    for (const entry of await readdir(base.codeDirectory)) if (!SKIP.has(entry) && entry !== TEMPLATE_FILE) await cp(join(base.codeDirectory, entry), join(directory, entry), { recursive: true, errorOnExist: true, force: false });
+  }
+  const manifest = {
+    format: TEMPLATE_FORMAT, name, version: '0.1.0',
+    title: title ?? `${base.manifest.title} (${name})`, description: description ?? `Adapted from ${base.name}. Describe when to choose it.`,
+    ...(extendsName ? { extends: extendsName } : {}),
+    ...(base.manifest.session ? { session: true } : {}),
+    choose: base.manifest.choose ?? [],
+    params: from ? base.manifest.params : {},
+    page: from ? base.manifest.page : {},
+  };
+  await writeJson(join(directory, TEMPLATE_FILE), manifest);
+  const template = await loadTemplate(root, name);
+  return { ...summary(template), directory: relative(root, directory), next: from
+    ? `Edit templates/${name}/ (domain.mjs, page.mjs, index.html), then tendril page new <slug> --template ${name}.`
+    : `Edit templates/${name}/${TEMPLATE_FILE} (params defaults, page name and icon), then tendril page new <slug> --template ${name}.` };
+}
+
+/**
+ * Copy a template's source into pages/<slug>/ as a source page (`npm run page:new`, or an
+ * ejected instance) and record where it came from in pages/<slug>/origin.json; its build
+ * keeps those params. The folder must be empty apart from an instance.json being ejected.
+ */
+export async function copyTemplateToPage(root, slug, name, { params: raw = {}, resolved, session } = {}) {
+  const template = await loadTemplate(root, name);
+  const params = resolved ?? resolveParams(template, raw);
+  const folder = join(root, 'pages', slug);
+  await mkdir(folder, { recursive: true });
+  for (const entry of await readdir(template.codeDirectory)) if (!SKIP.has(entry) && entry !== TEMPLATE_FILE) await cp(join(template.codeDirectory, entry), join(folder, entry), { recursive: true, errorOnExist: true, force: false });
+  const origin = { format: INSTANCE_FORMAT, template: template.name, templateVersion: template.version, templateDigest: template.digest, params, copiedAt: new Date().toISOString(), ...(session ? { session } : {}) };
+  await writeJson(join(folder, 'origin.json'), origin);
+  return { template, params, origin };
+}
+
+/** Copy an instance's template source into pages/<slug>/ so this one page can diverge. */
+export async function ejectInstance(root, slug) {
+  const source = await pageSource(root, slug);
+  if (source.kind !== 'instance') throw failure('page_instance_unknown', `pages/${slug} is not a template instance.`);
+  const { origin } = await copyTemplateToPage(root, slug, source.template.name, { resolved: source.instance.params ?? {}, session: source.instance.session });
+  await rm(instancePath(root, slug));
+  return { slug, ejected: true, from: { template: origin.template, version: origin.templateVersion }, params: origin.params,
+    next: `pages/${slug}/ now holds its own source and no longer follows ${origin.template}; its build keeps the params in origin.json.` };
+}
+
+/** Template, version and instances for one template. */
+export async function describeTemplate(root, name) {
+  const template = await loadTemplate(root, name);
+  const instances = (await listInstances(root)).filter(item => item.template === name)
+    .map(item => ({ slug: item.slug, version: item.templateVersion, current: item.templateDigest === template.digest, ...(item.session ? { session: item.session.id } : {}) }));
+  return { ...summary(template), digest: template.digest, source: relative(root, template.codeDirectory), chain: template.chain, page: template.manifest.page, instances };
+}

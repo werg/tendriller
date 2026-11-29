@@ -4,7 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  bytesToHex, createApplicationSession, createSigningIdentity, decodeRecord, defineApplication, defineCommand,
+  bytesToHex, createApplicationSession, createLogGenesis, createSigningIdentity, decodeRecord, defineApplication, defineCommand,
   defineQuery, encodeSignedOperation, hexToBytes, httpSyncFactId, openApplicationDevice, signOperationCore,
 } from '@chronolog/peer-session';
 import { createAdmission, openPageGenesis } from '../../session/admission.mjs';
@@ -70,8 +70,13 @@ async function world({ owner } = {}) {
     const wrapKey = device.wrapKey;
     const base = host.client(principal);
     // `offline.value = true` cuts this participant's host sync (control facts), like a lost network.
+    // `offline.inFlight` counts host requests sent before the cut that have not answered yet.
     const peers = offline ? Object.freeze({ ...base, syncEndpoint: Object.freeze({ baseUrl: base.syncEndpoint.baseUrl,
-      fetch: (url, init) => offline.value ? Promise.reject(Object.assign(new Error('offline'), { code: 'OFFLINE' })) : base.syncEndpoint.fetch(url, init) }) }) : wrapPeers(base);
+      fetch: (url, init) => {
+        if (offline.value) return Promise.reject(Object.assign(new Error('offline'), { code: 'OFFLINE' }));
+        offline.inFlight = (offline.inFlight ?? 0) + 1;
+        return base.syncEndpoint.fetch(url, init).finally(() => { offline.inFlight--; });
+      } }) }) : wrapPeers(base);
     const openedGenesis = await openPageGenesis({
       store: device.store,
       identity: device.identity,
@@ -1003,41 +1008,45 @@ test('a forged snapshot bundle a member sealed is rejected by a fresh device in 
     await writer.admission.call('admission.redeem', writerInvite.fragment);
     await until(() => writer.admission.state.phase === 'admitted' && writer.session.status.canAuthorData !== false, 'writer admitted');
     const readerInvite = await admin.admission.call('admission.invite', { binding: { kind: 'open' }, role: 'reader' });
-    const fresh = await w.participant({ principal: { account: { accountId: 'acct_fresh', email: null } } });
+    const freshOffline = { value: false };
+    const fresh = await w.participant({ principal: { account: { accountId: 'acct_fresh', email: null } }, offline: freshOffline });
     await fresh.admission.call('admission.redeem', readerInvite.fragment);
     await until(() => fresh.admission.state.phase === 'admitted' && fresh.session.status.keyState === 'ready', 'fresh device admitted with keys');
     const sealer = writer.device.identity.publicKey;
     const { logId } = writer.session;
     const key = epoch => writer.session.epochKey(epoch) ?? undefined;
     assert.equal(fresh.session.genesis.initialTopics.$admission.snapshotTrust, undefined, 'verify, the default');
-    // A bundle is adopted only when it covers everything the fresh device already holds. The fresh
-    // device's admission loop can still pick up a control op in the background, so re-take the
-    // writer's view of it and re-forge until the bundle covers the fresh device's current frontier.
-    let coveredFacts, forged, adopted = false, attempt = -1;
+    // A bundle is adopted only when it covers everything the fresh device holds, and the replay
+    // verdict must come from the covered facts alone. A fresh device left online keeps synchronizing
+    // with the host in the background, and under load a late control op (an admin's member duties)
+    // can land between the forge and the import (bundle refused) or during the replay. Cut both off the
+    // host and let replies already in flight land; from here on nothing reaches the fresh device
+    // except what this test hands it.
     writerOffline.value = true;
-    while (++attempt < 5 && !adopted) {
-      await relay(fresh, writer);
-      // What the bundle claims to cover: the writer's history at this point.
-      for (const text of [`one-${attempt}`, `two-${attempt}`]) await (await writer.session.command('say', text)).materialized();
-      const covered = await openSnapshotBundle(await writer.session.exportMaterializedSnapshot(), logId, true, key);
-      coveredFacts = await writer.session.exportFacts();
-      // The state it actually carries: the writer's state after messages nobody else ever receives.
-      for (const text of [`forged-${attempt}-1`, `forged-${attempt}-2`]) await (await writer.session.command('say', text)).materialized();
-      const carried = await openSnapshotBundle(await writer.session.exportMaterializedSnapshot(), logId, true, key);
-      forged = await encodeSnapshotBundle({
-        logId,
-        cache: { ...carried.cache, frontierOpIds: covered.header.ops.ids, frontierMaxTimestampMs: covered.cache.frontierMaxTimestampMs },
-        casNodes: carried.casNodes,
-        partitions: carried.header.partitions,
-        envelopes: snapshotCoverage(covered.header.envelopes.ids),
-        evidence: [],
-        sealer: writer.device.identity,
-        encryption: { epoch: carried.header.epoch, key: key(carried.header.epoch) },
-      });
-      adopted = await fresh.session.importMaterializedSnapshot(forged);
-    }
-    // Earlier attempts' forged ops are real ops that later covered facts carry; only this bundle's are forged.
-    const forgedTexts = [`forged-${attempt - 1}-1`, `forged-${attempt - 1}-2`];
+    freshOffline.value = true;
+    await until(() => !writerOffline.inFlight && !freshOffline.inFlight, 'host replies in flight landed');
+    await new Promise(resolve => setTimeout(resolve, 0));
+    await fresh.session.retryMaterialization();
+    await relay(fresh, writer);
+    // What the bundle claims to cover: the writer's history at this point.
+    for (const text of ['one', 'two']) await (await writer.session.command('say', text)).materialized();
+    const covered = await openSnapshotBundle(await writer.session.exportMaterializedSnapshot(), logId, true, key);
+    const coveredFacts = await writer.session.exportFacts();
+    // The state it actually carries: the writer's state after messages nobody else ever receives.
+    const forgedTexts = ['forged-1', 'forged-2'];
+    for (const text of forgedTexts) await (await writer.session.command('say', text)).materialized();
+    const carried = await openSnapshotBundle(await writer.session.exportMaterializedSnapshot(), logId, true, key);
+    const forged = await encodeSnapshotBundle({
+      logId,
+      cache: { ...carried.cache, frontierOpIds: covered.header.ops.ids, frontierMaxTimestampMs: covered.cache.frontierMaxTimestampMs },
+      casNodes: carried.casNodes,
+      partitions: carried.header.partitions,
+      envelopes: snapshotCoverage(covered.header.envelopes.ids),
+      evidence: [],
+      sealer: writer.device.identity,
+      encryption: { epoch: carried.header.epoch, key: key(carried.header.epoch) },
+    });
+    const adopted = await fresh.session.importMaterializedSnapshot(forged);
     assert.equal(adopted, true, 'adopted provisionally');
     assert.equal(fresh.session.snapshotTrusted, false, 'a writer bundle is never trusted without replay');
     // The covered ops arrive; the background replay disproves the bundle.
@@ -1058,4 +1067,25 @@ test('a forged snapshot bundle a member sealed is rejected by a fresh device in 
     fresh.session.setConnectedPeers(1); fresh.session.setConnectedPeers(0);
     assert.equal(fresh.admission.state.notices.filter(n => n.kind === 'snapshot-rejected').length, 1);
   } finally { await w.close(); }
+});
+
+test('a multi-member genesis names no creator: keyed $admission.members order is canonical, not authorship', async () => {
+  const host = await createAdmissionHost({});
+  const devices = [];
+  for (let i = 0; i < 6; i++) devices.push(await openApplicationDevice({ store: new MemoryStore(), create: true }));
+  devices.sort((a, b) => a.identity.publicKey < b.identity.publicKey ? -1 : 1);
+  // The creator sorts last, so the genesis map's first key is the other member.
+  const creator = devices.at(-1), other = devices[0];
+  const member = d => ({ publicKey: d.identity.publicKey, wrapKey: d.wrapKey.publicKey, reader: true, writer: true });
+  const created = await createLogGenesis({ creator: { ...member(creator), administrator: true, publisher: true }, members: [member(other)], privateLog: false, imports, topics });
+  assert.equal(Object.keys(created.genesis.initialTopics.$admission.members)[0], other.identity.publicKey);
+  const session = await createApplicationSession({ device: creator, definition, genesis: created.genesisBytes, casNodes: created.casNodes });
+  const admission = createAdmission(session, { peers: host.client(owner), wrapKey: creator.wrapKey, store: creator.store, memberIntervalMs: 50 });
+  try {
+    await until(() => admission.state?.members?.length === 2, 'roster snapshot');
+    const byKey = new Map(admission.state.members.map(m => [m.publicKey, m]));
+    assert.notEqual(byKey.get(other.identity.publicKey).via, 'creator');
+    assert.notEqual(byKey.get(other.identity.publicKey).subject, 'creator');
+    assert.equal(admission.state.members.some(m => m.via === 'creator'), false);
+  } finally { admission.close(); await session.close(); }
 });
