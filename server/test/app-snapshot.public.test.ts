@@ -142,7 +142,7 @@ describe('admin checkpoints on the blind host', () => {
       expect(snapshotSyncMeta(t, stateWith([])).snapshotOps).toBe(-1);
       // Paranoid mode serves nothing even for a current administrator.
       const paranoid = stateWith([sealer]) as any;
-      paranoid.control.roster.admission = { mode: 'strict' };
+      paranoid.control.roster.admission = { mode: 'paranoid' };
       expect(servedSnapshotMeta(t, paranoid)).toBeNull();
       // On a verify page a writer's bundle stays served while the sealer can write.
       expect(servedSnapshotMeta(t, stateWith([], 'verify', [sealer]))?.opCount).toBe(40);

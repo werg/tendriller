@@ -17,13 +17,13 @@ Status: v1 implemented (2026-11-29): the keyring member, the account-wide broker
 - **Rotation needs no PRF.** Sealing to the keyring uses only its public keys. `rotateOnRemove` therefore keeps working with nobody unlocking the passkey. The boxes are X-Wing, so they are post-quantum.
 - **Security improves if the owner opts in.** Today a stolen OAuth session, or an active host forging attestations, gets an owner device auto-admitted by the agent with every key. An opt-in `ownerAdmitters: 'keyring'` policy would make owner-device admission need the passkey too.
 - **Latency:** admission falls from about 4–6 RTT plus agent work (about 1.5 s on loopback, unbounded with no member online) to about 1 RTT after the bootstrap, plus one biometric prompt. The prompt overlaps the bootstrap. The data download is unchanged, so it is close to a warm visit but not equal to one.
-- **Off where human approval is the point:** strict mode (the reducer already refuses it), multisig and open pages. Existing attested pages work as they are and get the feature when the owner next visits.
+- **Off where human approval is the point:** paranoid mode (the reducer already refuses it), multisig and open pages. Existing attested pages work as they are and get the feature when the owner next visits.
 
 ## 1. Background: what happens today
 
 1. The new device signs a fresh `EnrollmentRequest` with a single-use `nonce` and `issuedAt` within the host's proof window. The host consumes the nonce (`consumeEnrollmentNonce`) and returns a `chronolog/host-attestation/v2`: `{ logId, publicKey, wrapKey, pqWrapKey, accountId, email digest, subject, issuedAt, expiresAtMs = issuedAt + 10 min, nonce }`.
 2. The host stores the attestation as pending and pushes the `admissions` revision to the members.
-3. An online member, usually the agent, runs `classify` and `adminDuties` (`session/admission.mjs`). It checks the signature, expiry, `removed`, strict mode and whether the account is in `accounts`. Then `session.admitMember` writes one public op: `$admission setMember{attestation}` plus `$keys grantGroupBoxes` for every retained epoch.
+3. An online member, usually the agent, runs `classify` and `adminDuties` (`session/admission.mjs`). It checks the signature, expiry, `removed`, paranoid mode and whether the account is in `accounts`. Then `session.admitMember` writes one public op: `$admission setMember{attestation}` plus `$keys grantGroupBoxes` for every retained epoch.
 4. The member uploads the op. The host replays it blind and pushes it to the device. The device syncs, unseals its box and fetches the mailbox.
 
 In attested mode the member makes **no judgement**. Every check it runs is also enforced by the reducer (`preauthorizedGrant`, `verifyHostAttestation`). The member contributes three things only:
@@ -49,7 +49,7 @@ The reducer change would be small. Today `setMember` by a non-admin requires `en
 | Being `admittedBy` | Yes | `admittedBy` becomes the device itself. `chronolog/groups` lets only an administrator, the member itself or its `admittedBy` write its boxes, so a **non-admin agent can no longer backfill** a self-admitted device. Only admin devices, the agent if it is an admin, can. |
 | The keys | **Yes** | This is the real problem. A self-admitted member has no epoch key. It cannot decrypt, and it cannot write encrypted ops. It has to wait for a key holder (§3). |
 
-**Revocation.** The `removed` list blocks the removed key from being admitted again, and the attestation must name the signing key. But neither M1 nor today's flow stops a stolen OAuth session from minting a *new* key and being admitted again. Today the agent does that within seconds. The fix is the same in both cases: a device removal should also revoke the host sessions that enrolled that key (the host knows key→account through `member_accounts`). An owner who suspects compromise can also switch to strict mode or to `ownerAdmitters: 'keyring'` (§5).
+**Revocation.** The `removed` list blocks the removed key from being admitted again, and the attestation must name the signing key. But neither M1 nor today's flow stops a stolen OAuth session from minting a *new* key and being admitted again. Today the agent does that within seconds. The fix is the same in both cases: a device removal should also revoke the host sessions that enrolled that key (the host knows key→account through `member_accounts`). An owner who suspects compromise can also switch to paranoid mode or to `ownerAdmitters: 'keyring'` (§5).
 
 **Replay.** An attestation is bound to `publicKey`, `wrapKey`, `pqWrapKey`, `logId` and its expiry. A replayed attestation is useless without the device's private signing key. Proofs are single-use at the host, and the reducer counts invite uses in canonical order. Replay is not a new issue.
 
@@ -170,7 +170,7 @@ Detect support at run time: `PublicKeyCredential.getClientCapabilities()` report
   - Without it, the keyring holds one box per retained epoch, and each self-admission re-seals N epoch keys to the device: about 1.2 KB × N per op with X-Wing.
   - With a history key H (wrapping epoch keys 0..e, each new H wrapping the previous one), the keyring holds a box for the current H and the current epoch, and the self-admission op is a constant two boxes per group.
   - Build the two together. It is not a dependency.
-- **Strict mode:** must be off, and already is. `preauthorizedGrant` returns `attestation_policy_mismatch` in strict mode for any non-admin admitter, and the keyring is never an admin. `tendril page mode <slug> strict` should also remove the keyring (with rotation), so that in strict mode every key holder was approved by an administrator.
+- **Paranoid mode:** must be off, and already is. `preauthorizedGrant` returns `attestation_policy_mismatch` in paranoid mode for any non-admin admitter, and the keyring is never an admin. `tendril page paranoid <slug> on` removes the keyring (with rotation), so that in paranoid mode every key holder was approved by an administrator.
 - **Multisig pages:** off. `multisigAdmission` changes members only through M-of-N proposals and has no attestation path. Tendriller refuses to enroll a keyring there.
 - **Open pages:** not applicable; there are no keys.
 - **Invites and agents:** a keyring must not admit invitees or agents, only the owner's own devices. v1 enforces this in the Tendriller client. v2 enforces it in the reducer (§5.1).

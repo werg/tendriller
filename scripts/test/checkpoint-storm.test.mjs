@@ -168,7 +168,7 @@ test('a refusal moves the mark and is never retried; trust none and non-administ
 
   // Paranoid mode reads as trust none even if the field says otherwise.
   trust = 'administrators'; admin = true;
-  session.topic = () => ({ snapshotTrust: 'administrators', admission: { mode: 'strict' } });
+  session.topic = () => ({ snapshotTrust: 'administrators', admission: { mode: 'paranoid' } });
   const paranoid = createCheckpointWriter({ session, kind: 'agent', now: sim.now, setTimer: sim.setTimer, clearTimer: sim.clearTimer, counters: () => ({}), sync: async () => {}, upload: async () => ({ stored: true }) });
   paranoid.observe({ snapshotOps: -1 });
   await paranoid.evaluate();

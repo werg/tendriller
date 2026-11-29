@@ -49,7 +49,7 @@ async function buildGenesis(
   options: {
     accounts: string[];
     hostKey?: string;
-    mode?: 'attested' | 'strict';
+    mode?: 'attested' | 'paranoid';
     admissionSchedule?: readonly AdmissionScheduleEntry[];
     publisher?: boolean;
     extraMembers?: Array<Record<string, unknown>>;

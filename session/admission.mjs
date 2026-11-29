@@ -137,15 +137,19 @@ export const FUEL_MODES = Object.freeze(['trusted', 'metered']);
 // ---- paranoid mode ---------------------------------------------------------------------------
 // One per-page switch that turns off every optimization trading security for speed
 // (docs/design/PARANOID_MODE.md). On the log it is the std `$admission` policy mode
-// `PARANOID_ON_LOG` (the std module's name for "every admission needs an administrator"), plus
-// `snapshotTrust: 'none'` written in the same op; Tendriller APIs only ever say "paranoid". While
-// it is on, every Tendriller check treats snapshot trust as `none`, whatever the field says.
-export const PARANOID_ON_LOG = 'strict';
+// `'paranoid'`, plus `snapshotTrust: 'none'` written in the same op. While it is on, the std
+// reducer answers snapshot trust `none` and every Tendriller check does the same. Only an owner
+// device leaves it: an administrator whose recorded host attestation (`member.attested`) names an
+// account in `accounts` with subject `device` (otherwise `paranoid_downgrade_forbidden`).
+export const PARANOID_ON_LOG = 'paranoid';
 
-/** Whether an `$admission` topic value (or its `admission` policy) is in paranoid mode. */
+/**
+ * Whether an `$admission` topic value (or its `admission` policy) is in paranoid mode. Like the
+ * std reducer, a stored `'strict'` (no longer accepted by `setMode`) reads as paranoid: fail safe.
+ */
 export function paranoidOf(admissionTopic) {
   const policy = admissionTopic && typeof admissionTopic === 'object' && 'admission' in admissionTopic ? admissionTopic.admission : admissionTopic;
-  return policy?.mode === PARANOID_ON_LOG;
+  return policy?.mode === PARANOID_ON_LOG || policy?.mode === 'strict';
 }
 
 /** `status.stuck` (the op an unmetered reducer hung at on this replica) as plain data, or null. */
@@ -1383,6 +1387,43 @@ export function createAdmission(session, {
     } finally { keys.wipe(); }
   }
 
+  // The std reducer lets only an owner device leave paranoid mode: an administrator whose
+  // recorded host attestation (`member.attested`, subject `device`) names an account in
+  // `accounts`. A device admitted without one (the creator of a browser-first page) records its
+  // own: a fresh host attestation in a self `setMember`, sent in the paranoid op itself. Entering
+  // paranoid mode, a device matched only by its email digest also adds its account id, which the
+  // reducer would refuse once the mode is on. Agents never record one. Offline it adds nothing.
+  async function ownerDeviceUpdates(entering) {
+    if (subject !== 'device' || typeof peers.enroll !== 'function') return [];
+    const perms = roster();
+    const policy = perms.admission ?? {};
+    const self = (perms.members ?? []).find(m => m.publicKey === identity.publicKey);
+    if (!self?.administrator || !policy.hostKey) return [];
+    const accounts = policy.accounts ?? [];
+    if (self.attested?.subject === 'device' && accounts.includes(self.attested.accountId)) return [];
+    let fresh;
+    try {
+      const proof = await enrollmentProof({ pageId: session.applicationId ?? applicationId, identity, wrapKey: wrapKey.publicKey, pqWrapKey, now });
+      fresh = await verifiedAttestation(await peers.enroll(record(proof)));
+    } catch { return []; }
+    const p = fresh.payload;
+    if ((p.subject ?? 'device') !== 'device' || typeof p.inviteId === 'string' || !attestedAccountAuthorized(policy, p)) return [];
+    const member = {
+      publicKey: identity.publicKey,
+      wrapKey: p.wrapKey,
+      ...(p.pqWrapKey ? { pqWrapKey: p.pqWrapKey } : {}),
+      ...(self.label ? { label: self.label } : {}),
+      subject: 'device',
+      ...(self.scopes?.length ? { scopes: self.scopes } : {}),
+      ...(Number.isSafeInteger(self.expiresAtMs) ? { expiresAtMs: self.expiresAtMs } : {}),
+      reader: self.reader, writer: self.writer, administrator: self.administrator,
+    };
+    return [
+      { topic: '$admission', input: { action: 'setMember', member, attestation: fresh } },
+      ...(entering && !accounts.includes(p.accountId) ? [{ topic: '$admission', input: { action: 'addAccount', account: p.accountId } }] : []),
+    ];
+  }
+
   async function administer(work) {
     requireAdmin();
     const res = await work();
@@ -1447,7 +1488,8 @@ export function createAdmission(session, {
      * sets the std policy mode, `snapshotTrust: 'none'` and clears `$reducers.unmetered` (sent
      * without that update when `$seals` freezes it); passkey keyrings are removed. It applies from
      * the op onward: members admitted before stay. Off: mode attested and snapshot trust
-     * administrators; the unmetered list is not restored.
+     * administrators; the unmetered list is not restored. Every replica accepts off only from an
+     * owner device (`ownerDeviceUpdates`), so an agent's attempt is `paranoid_downgrade_forbidden`.
      */
     async 'admission.paranoid'(on) {
       if (on === undefined || on === null) return { paranoid: paranoidOf(roster().admission) };
@@ -1457,6 +1499,7 @@ export function createAdmission(session, {
         const updates = on
           ? [{ topic: '$admission', input: { action: 'setMode', mode: PARANOID_ON_LOG } }, { topic: '$admission', input: { action: 'setSnapshotTrust', mode: 'none' } }]
           : [{ topic: '$admission', input: { action: 'setMode', mode: 'attested' } }, { topic: '$admission', input: { action: 'setSnapshotTrust', mode: 'administrators' } }];
+        updates.unshift(...await ownerDeviceUpdates(on));
         const unmetered = on ? [...(session.topic?.('$reducers')?.unmetered ?? [])].filter(ref => typeof ref === 'string') : [];
         const submit = async list => {
           const op = await session.submit({ visibility: 'public', awaitMaterialized: true, updates: list });
@@ -1467,6 +1510,9 @@ export function createAdmission(session, {
         let refused = await submit(unmetered.length ? [...updates, { topic: '$reducers', input: { unmetered: { remove: unmetered } } }] : updates);
         // A sealed `$reducers.unmetered` refuses the whole op: switch without metering.
         if (refused && unmetered.length) { fuel = 'unmetered (sealed)'; refused = await submit(updates); }
+        if (refused === 'paranoid_downgrade_forbidden') {
+          throw failure('ADMISSION_POLICY_REJECTED', 'Only one of the page owner\'s own signed-in devices can turn paranoid mode off, never an agent (paranoid_downgrade_forbidden).', { rejectionCode: refused });
+        }
         if (refused) throw failure('ADMISSION_POLICY_REJECTED', `The page refused this access change (${refused}).`, { rejectionCode: refused });
         const removed = on ? await removeKeyrings() : [];
         return {

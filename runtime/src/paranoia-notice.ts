@@ -1,14 +1,16 @@
 // In-page notice for a viewer whose account prefers paranoid pages (docs/design/PARANOID_MODE.md).
 //
-// After the page has loaded, the runtime asks `_tendril/viewer`, which answers only for this
-// viewer's own page session. When the preference is on and the page is not paranoid, a
-// dismissible notice names what the page trades for speed; on the viewer's own page it says how
-// to turn paranoid mode on. Nothing is written to any log, and the dismissal stays in this
-// browser. The notice lives in a closed shadow root: page code cannot read it casually, though
-// page code runs in the same document and can observe layout.
-import type { HostServices } from "../../contract/index.mjs";
+// The host puts `{ notice: trades }` into this viewer's own navigated document
+// (`__TENDRIL__.paranoia`) when their preference is on and the page is not paranoid, so a page
+// load makes no extra request. The runtime takes it out of the configuration at start, so
+// `tendril.config` never carries it. A dismissible notice names what the page trades for speed;
+// on the viewer's own page it says how to turn paranoid mode on. Nothing is written to any log,
+// and the dismissal stays in this browser. The notice lives in a closed shadow root: page code
+// cannot read it casually, though page code runs in the same document and can observe layout.
+import type { ParanoiaNotice } from "../../contract/index.mjs";
+import type { TendrilConfig } from "./types";
 
-interface ViewerParanoia { paranoidPreference: boolean; owner: boolean; paranoid: boolean; trades: string[] }
+interface ViewerParanoia { owner: boolean; trades: readonly string[] }
 
 const TRADE_TEXT: Record<string, string> = {
   "admin-snapshots": "trusts administrators' snapshots without checking them",
@@ -32,28 +34,20 @@ export function paranoiaNoticeText(view: ViewerParanoia): string {
 
 const dismissKey = (base: string) => `tendriller:paranoia-dismissed:${base}`;
 
-export function scheduleParanoiaNotice(host: Pick<HostServices, "request">, base: string): void {
+/** Take the host's notice out of `cfg` and show it after load, unless it was dismissed here. */
+export function scheduleParanoiaNotice(cfg: TendrilConfig): void {
+  const paranoia: ParanoiaNotice | undefined = cfg.paranoia;
+  try { delete cfg.paranoia; } catch { /* A frozen configuration keeps it. */ }
+  if (!paranoia || !Array.isArray(paranoia.notice)) return;
   if (typeof document === "undefined" || typeof addEventListener !== "function") return;
-  const run = () => void showParanoiaNotice(host, base).catch(() => {});
+  const view = { owner: cfg.viewerRole === "owner", trades: paranoia.notice.filter(trade => typeof trade === "string") };
+  const run = () => { try { showParanoiaNotice(view, cfg.base); } catch { /* No notice. */ } };
   if (document.readyState === "complete") setTimeout(run, 0);
   else addEventListener("load", () => setTimeout(run, 0), { once: true });
 }
 
-const checkedKey = (base: string) => `tendriller:paranoia-checked:${base}`;
-/** A "nothing to show" answer is reused for a day, so a normal page load makes no extra request. */
-const RECHECK_MS = 24 * 3_600_000;
-
-async function showParanoiaNotice(host: Pick<HostServices, "request">, base: string): Promise<void> {
-  try {
-    if (localStorage.getItem(dismissKey(base)) === "1") return;
-    if (Date.now() - Number(localStorage.getItem(checkedKey(base)) ?? 0) < RECHECK_MS) return;
-  } catch { /* No storage: ask each time. */ }
-  if (typeof navigator !== "undefined" && navigator.onLine === false) return;
-  const view = await host.request<ViewerParanoia>("viewer");
-  if (!view?.paranoidPreference || view.paranoid) {
-    try { localStorage.setItem(checkedKey(base), String(Date.now())); } catch { /* Asked again next load. */ }
-    return;
-  }
+function showParanoiaNotice(view: ViewerParanoia, base: string): void {
+  try { if (localStorage.getItem(dismissKey(base)) === "1") return; } catch { /* No storage: show it. */ }
   const holder = document.createElement("div");
   const root = holder.attachShadow({ mode: "closed" });
   const style = document.createElement("style");

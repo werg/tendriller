@@ -64,8 +64,8 @@ export interface ControlGroupRule {
 /** Host-attested admission policy carried in the `$admission` roster summary. */
 export interface ControlAdmissionPolicy {
   readonly hostKey?: string;
-  /** The std policy mode; `'strict'` is paranoid mode on the log (docs/design/PARANOID_MODE.md). */
-  readonly mode?: 'attested' | 'strict';
+  /** The std policy mode; `'paranoid'` is paranoid mode (docs/design/PARANOID_MODE.md). */
+  readonly mode?: 'attested' | 'paranoid';
   readonly accounts?: readonly string[];
   readonly grant?: { readonly reader: boolean; readonly writer: boolean; readonly administrator: boolean };
   readonly invites?: readonly ControlInvite[];
@@ -208,12 +208,13 @@ const pinnedSnapshotTrust = (state: ControlState): unknown =>
 
 /**
  * Paranoid mode (docs/design/PARANOID_MODE.md): on a host-attested page the std `$admission`
- * policy mode `'strict'`; on a multisig page (which admits nobody automatically) snapshot trust
- * `none`. An open page is never paranoid.
+ * policy mode `'paranoid'`; on a multisig page (which admits nobody automatically) snapshot trust
+ * `none`. An open page is never paranoid. Like the std reducer, a stored `'strict'` (which
+ * `setMode` no longer accepts) reads as paranoid: fail safe.
  */
 export function isParanoid(state: ControlState): boolean {
   const policy = admissionPolicy(state);
-  if (policy) return policy.mode === 'strict';
+  if (policy) return policy.mode === 'paranoid' || (policy.mode as string | undefined) === 'strict';
   const roster = state.control.roster;
   return !roster.openRead && !roster.openWrite && pinnedSnapshotTrust(state) === 'none';
 }
