@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
+// Every account migration in order, as deploys apply them (`wrangler d1 migrations apply`).
+const MIGRATIONS = readdirSync(new URL('../../server/migrations/', import.meta.url)).filter(name => /^\d{4}_[a-z0-9_]+\.sql$/.test(name)).sort();
 
 test('the fresh account baseline enforces reservations and account limits atomically', t => {
   const db = new DatabaseSync(':memory:'); t.after(() => db.close());
@@ -25,7 +27,7 @@ test('the fresh account baseline enforces reservations and account limits atomic
 test('the account schema holds OAuth, assistant and agent tables, and agent rows cascade with their account and page', t => {
   const db = new DatabaseSync(':memory:'); t.after(() => db.close());
   db.exec('PRAGMA foreign_keys = ON');
-  for (const file of ['0001_accounts.sql', '0002_agents.sql', '0003_broadcasts.sql', '0004_account_limits.sql', '0005_billing_and_tiers.sql', '0006_oauth_connections_and_groups.sql', '0007_custom_domains.sql', '0008_custom_subdomains.sql', '0009_premium_grants.sql', '0010_operational_analytics.sql'])
+  for (const file of MIGRATIONS)
     db.exec(readFileSync(new URL('../../server/migrations/' + file, import.meta.url), 'utf8'));
   for (const table of ['integration_oauth_access', 'integration_oauth_codes', 'integration_oauth_refresh',
     'integration_oauth_grants', 'integration_oauth_intents', 'mcp_connections', 'agents', 'agent_grants', 'agent_join_codes',
@@ -53,7 +55,7 @@ test('the account schema holds OAuth, assistant and agent tables, and agent rows
 test('configurable account limits default to production caps and allow unlimited NULL caps for localhost', t => {
   const db = new DatabaseSync(':memory:'); t.after(() => db.close());
   db.exec('PRAGMA foreign_keys = ON');
-  for (const file of ['0001_accounts.sql', '0002_agents.sql', '0003_broadcasts.sql', '0004_account_limits.sql', '0005_billing_and_tiers.sql', '0006_oauth_connections_and_groups.sql', '0007_custom_domains.sql', '0008_custom_subdomains.sql', '0009_premium_grants.sql', '0010_operational_analytics.sql'])
+  for (const file of MIGRATIONS)
     db.exec(readFileSync(new URL('../../server/migrations/' + file, import.meta.url), 'utf8'));
   db.exec("INSERT INTO accounts(id,created_at,email) VALUES('owner',1,'owner@example.test')");
   // Default unified page & resident cap is 20.
