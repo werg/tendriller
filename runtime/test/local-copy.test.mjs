@@ -12,9 +12,9 @@ function element(tag) {
   return { tag, children: [], style: {}, textContent: '', append(...nodes) { this.children.push(...nodes); }, focus() {} };
 }
 
-function environment({ installed = false, persisted = false, online = true, globals = {} } = {}) {
+function environment({ installed = false, persisted = false, online = true, globals = {}, store: shared, href = 'https://page.example/s/key/notes.html#n=1', base = '/s/key/' } = {}) {
   const calls = { persist: 0, persisted: 0, fetches: [], swMessages: [], unregistered: 0 };
-  const store = new Map([['tendril:utility-corner:https://page.example/s/key/', 'top-left'], ['unrelated', 'kept']]);
+  const store = shared ?? new Map([['tendril:utility-corner:https://page.example/s/key/', 'top-left'], ['unrelated', 'kept']]);
   const localStorage = {
     get length() { return store.size; }, key: i => [...store.keys()][i] ?? null,
     getItem: key => store.get(key) ?? null, setItem: (key, value) => store.set(key, String(value)), removeItem: key => store.delete(key),
@@ -31,7 +31,7 @@ function environment({ installed = false, persisted = false, online = true, glob
   const documentElement = { replaced: null, replaceChildren(...nodes) { this.replaced = nodes; } };
   const window = new EventTarget();
   const context = { window, navigator, localStorage, URL, MessageChannel, console, setTimeout, clearTimeout,
-    location: new URL('https://page.example/s/key/notes.html#n=1'),
+    location: new URL(href),
     document: { documentElement, createElement: element },
     fetch: async (url, init) => { calls.fetches.push({ url: String(url), method: init?.method }); return new Response(null, { status: 200 }); }, ...globals };
   runInNewContext(compiled.outputFiles[0].text, context);
@@ -40,7 +40,7 @@ function environment({ installed = false, persisted = false, online = true, glob
   const installListeners = new Set();
   const installation = { status: () => ({ state: installed ? 'installed' : 'manual', platform: 'android' }),
     on(listener) { installListeners.add(listener); return () => installListeners.delete(listener); } };
-  const controller = context.Local.createDevice({ base: '/s/key/' }, { bus, installation });
+  const controller = context.Local.createDevice({ base }, { bus, installation });
   return { context, controller, calls, events, store, documentElement, window,
     install() { installed = true; for (const listener of installListeners) listener({ state: 'installed', platform: 'android' }); } };
 }
@@ -114,7 +114,7 @@ test('sign out keeps the copy and shows "Sign in to sync"; the other choice also
   assert.equal(body.children[0].children[0].textContent, 'Signed out');
 });
 
-test('local data closes when the removal starts: listeners run before any wipe, every registered wipe still runs, and Web Storage and IndexedDB stop writing', async () => {
+test('local data closes when the removal starts: listeners run before any wipe, every registered wipe still runs, and Web Storage and IndexedDB stop writing at the close', async () => {
   class Storage { constructor() { this.map = new Map(); } setItem(key, value) { this.map.set(key, String(value)); } getItem(key) { return this.map.get(key) ?? null; } removeItem(key) { this.map.delete(key); } }
   class IDBFactory { open(name) { return { name }; } deleteDatabase(name) { return { name }; } }
   const env = environment({ globals: { Storage, IDBFactory, DOMException } });
@@ -122,13 +122,18 @@ test('local data closes when the removal starts: listeners run before any wipe, 
   const tab = new env.context.Storage(), idb = new env.context.IDBFactory();
   assert.equal(api.closed, false);
   // A page owner that detaches (unregistering its wipe) from its close listener is still wiped.
-  const unregister = api.registerWipe(async () => { order.push(['wipe', api.closed]); tab.setItem('late', 'x'); assert.deepEqual(idb.open('during'), { name: 'during' }); });
+  const unregister = api.registerWipe(async () => {
+    order.push(['wipe', api.closed]); tab.setItem('late', 'x');
+    assert.throws(() => idb.open('during'), error => error.name === 'InvalidStateError', 'no database opens once local data closed');
+    assert.deepEqual(idb.deleteDatabase('chronolog-device:p'), { name: 'chronolog-device:p' }, 'deleting still works');
+    order.push(['wiped']);
+  });
   api.onClose(() => { order.push(['close', api.closed]); unregister(); });
   tab.setItem('before', '1');
   const forgotten = api.forget({ reason: 'removed' });
   assert.equal(api.closed, true, 'closed synchronously, before any wipe or await');
   await forgotten;
-  assert.deepEqual(order, [['close', true], ['wipe', true]]);
+  assert.deepEqual(order, [['close', true], ['wipe', true], ['wiped']]);
   assert.equal(tab.getItem('before'), '1');
   assert.equal(tab.getItem('late'), null, 'setItem is a no-op once closed');
   tab.removeItem('before');
@@ -202,4 +207,102 @@ test('the storage notice appears only once this device holds writes it could not
   keptSource.push('delivery', { pending: 1 });
   await settle();
   assert.equal(kept.controller.api.storage.notice, false, 'already persistent: nothing to ask');
+});
+
+/** One origin's tabs: a shared `localStorage` map, IndexedDB database list and BroadcastChannel hub (with `storage` events). */
+function origin() {
+  const store = new Map([['tendril:utility-corner:https://page.example/s/key/', 'top-left'], ['tendril:utility-corner:https://page.example/', 'top-right']]);
+  const databases = new Set(['chronolog-device:p', 'chronolog-views:p']);
+  const log = [], channels = new Set(), windows = new Set();
+  class BroadcastChannel {
+    constructor(name) { this.name = name; this.onmessage = null; channels.add(this); }
+    postMessage(data) { for (const other of channels) if (other !== this && other.name === this.name) setTimeout(() => other.onmessage?.({ data: structuredClone(data) }), 1); }
+    close() { channels.delete(this); }
+  }
+  // Each tab's Storage writes go to the shared map; other tabs get a `storage` event.
+  function tab(label, { href = 'https://page.example/s/key/notes.html', base = '/s/key/' } = {}) {
+    class Storage {
+      get length() { return store.size; }
+      key(i) { return [...store.keys()][i] ?? null; }
+      getItem(key) { return store.get(key) ?? null; }
+      removeItem(key) { store.delete(key); }
+      setItem(key, value) {
+        store.set(key, String(value));
+        for (const w of windows) if (w.label !== label) w.target.dispatchEvent(Object.assign(new Event('storage'), { key, newValue: String(value) }));
+      }
+    }
+    class IDBFactory {
+      open(name) { log.push([label, 'open', name]); databases.add(name); return { name }; }
+      deleteDatabase(name) { log.push([label, 'delete', name]); databases.delete(name); const request = {}; setTimeout(() => request.onsuccess?.(), 1); return request; }
+      async databases() { return [...databases].map(name => ({ name })); }
+    }
+    const localStorage = new Storage(), indexedDB = new IDBFactory();
+    const env = environment({ store, href, base, globals: { Storage, IDBFactory, DOMException, BroadcastChannel, localStorage, indexedDB } });
+    windows.add({ label, target: env.window });
+    env.controller.api.onClose(() => log.push([label, 'closed']));
+    env.controller.api.registerWipe(async () => { log.push([label, 'wipe']); indexedDB.deleteDatabase('chronolog-device:p'); indexedDB.deleteDatabase('chronolog-views:p'); });
+    return Object.assign(env, { localStorage, indexedDB });
+  }
+  return { store, databases, log, tab, channels };
+}
+const heading = env => env.documentElement.replaced?.[1]?.children[0]?.children[0]?.textContent ?? null;
+const until = async (predicate, label) => { for (let i = 0; i < 400 && !predicate(); i++) await new Promise(resolve => setTimeout(resolve, 5)); assert.ok(predicate(), label); };
+
+test('a sibling tab entered through another base closes on the confirming tab\'s close, before any database is deleted, and both end wiped', async () => {
+  const page = origin();
+  const confirming = page.tab('a', { href: 'https://page.example/s/key/notes.html', base: '/s/key/' });
+  // The other tab entered through the bare page URL: a different base, the same origin.
+  const sibling = page.tab('b', { href: 'https://page.example/', base: '/' });
+  const source = owner();
+  confirming.controller.attach(source);
+  source.push('admission', { phase: 'removed', selfRemoved: true });
+  assert.equal(confirming.controller.api.closed, true);
+  await until(() => sibling.controller.api.closed, 'the sibling closed without its own confirmation');
+  await until(() => heading(confirming) && heading(sibling), 'both tabs show the removal page');
+  assert.equal(heading(sibling), 'This device was removed');
+  const firstDelete = page.log.findIndex(entry => entry[1] === 'delete');
+  assert.ok(page.log.findIndex(entry => entry[0] === 'b' && entry[1] === 'closed') < firstDelete, `every tab closed before the first delete: ${JSON.stringify(page.log)}`);
+  assert.deepEqual([...page.databases], []);
+  // A late write in the sibling recreates nothing.
+  assert.throws(() => sibling.indexedDB.open('chronolog-views:p'), error => error.name === 'InvalidStateError');
+  sibling.localStorage.setItem('tendril-page:p:view', 'late');
+  assert.equal(page.store.has('tendril-page:p:view'), false);
+  // The runtime keys of both bases are gone; only the removal marker remains.
+  assert.deepEqual([...page.store.keys()], [confirming.context.Local.REMOVED_MARKER]);
+  assert.equal(JSON.parse(page.store.get(confirming.context.Local.REMOVED_MARKER)).reason, 'removed');
+});
+
+test('a sibling that missed the channel message closes on the removal marker\'s storage event', async () => {
+  const page = origin();
+  const confirming = page.tab('a');
+  const sibling = page.tab('b');
+  // The message never reaches the sibling (for example, it was frozen at the time).
+  for (const channel of page.channels) if (channel !== [...page.channels][0]) channel.onmessage = null;
+  const source = owner();
+  confirming.controller.attach(source);
+  source.push('admission', { phase: 'removed', selfRemoved: true });
+  await until(() => sibling.controller.api.closed && heading(sibling), 'the marker closed and wiped the sibling');
+  assert.deepEqual([...page.databases], []);
+});
+
+test('a tab opened or reloaded after the wipe boots to the removal page and creates nothing; a sign-in navigation clears the marker', async () => {
+  const page = origin();
+  const removed = page.tab('a'), source = owner();
+  removed.controller.attach(source);
+  source.push('admission', { phase: 'removed', selfRemoved: true });
+  await until(() => heading(removed), 'wiped');
+  // The reload (any base): closed at boot, before the page could open its session.
+  page.databases.add('chronolog-views:p');
+  const reloaded = page.tab('a2', { href: 'https://page.example/', base: '/' });
+  assert.equal(reloaded.controller.api.closed, true, 'closed synchronously at boot');
+  assert.throws(() => reloaded.indexedDB.open('chronolog-device:p'), error => error.name === 'InvalidStateError');
+  await until(() => heading(reloaded), 'the reload shows the removal page');
+  assert.equal(heading(reloaded), 'This device was removed');
+  assert.deepEqual([...page.databases], [], 'a leftover database is swept');
+  // "Open this page again": the sign-in navigation clears the marker, and the next boot opens the app.
+  reloaded.context.Local.clearRemovedMarker();
+  const reopened = page.tab('a3');
+  await settle();
+  assert.equal(reopened.controller.api.closed, false);
+  assert.equal(heading(reopened), null);
 });

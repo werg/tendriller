@@ -391,6 +391,71 @@ test('a removal learned from a peer is confirmed by prompt control syncs, not th
   } finally { await w.close(); }
 });
 
+test('a removed device whose mailbox the host refuses as a non-reader confirms the removal without further completed syncs', async () => {
+  const w = await world();
+  try {
+    const admin = await w.participant({ principal: owner, ownerGrant: 'writer' });
+    const link = { refuse: false, refused: 0 }, self = { key: null, session: null };
+    const lost = await w.participant({ principal: owner, admissionOptions: { memberIntervalMs: 0 }, wrapPeers: base => Object.freeze({ ...base,
+      syncEndpoint: Object.freeze({ baseUrl: base.syncEndpoint.baseUrl, fetch: (url, init) => {
+        if (!link.refuse) return base.syncEndpoint.fetch(url, init);
+        // The host refuses this principal's mailbox (no key of it reads the log any more) ...
+        if (/\/sync\/mailbox$/u.test(String(url))) {
+          link.refused++;
+          return Promise.resolve(new Response(JSON.stringify({ error: { code: 'participant_member_required', message: 'Only admitted readers can reconcile the mailbox' } }), { status: 403, headers: { 'Content-Type': 'application/json' } }));
+        }
+        // ... and, once the removal reached this device, its control syncs never complete again.
+        if (!self.session.isMember(self.key)) return Promise.resolve(new Response('unavailable', { status: 503 }));
+        return base.syncEndpoint.fetch(url, init);
+      } }) }) });
+    self.key = lost.device.identity.publicKey; self.session = lost.session;
+    await until(() => lost.admission.state.phase === 'admitted', 'admitted');
+    await admin.admission.call('admission.remove', lost.device.identity.publicKey);
+    link.refuse = true;
+    await lost.admission.refresh();
+    await until(() => lost.admission.state.selfRemoved === true, 'confirmed by the host refusal', 5_000);
+    assert.ok(link.refused >= 1);
+
+    // A transient failure of the same request never confirms anything.
+    const cut = { value: false };
+    const other = await w.participant({ principal: owner, admissionOptions: { memberIntervalMs: 0 }, wrapPeers: base => Object.freeze({ ...base,
+      syncEndpoint: Object.freeze({ baseUrl: base.syncEndpoint.baseUrl, fetch: (url, init) => cut.value
+        ? Promise.resolve(new Response('unavailable', { status: 503 })) : base.syncEndpoint.fetch(url, init) }) }) });
+    await until(() => other.admission.state.phase === 'admitted', 'second device admitted');
+    cut.value = true;
+    await admin.admission.call('admission.remove', other.device.identity.publicKey);
+    await relay(admin, other);
+    await until(() => other.admission.state.phase === 'removed', 'removed phase from peer facts');
+    await new Promise(resolve => setTimeout(resolve, 1_000));
+    assert.equal(other.admission.state.selfRemoved, false, 'a 503 is not host agreement');
+  } finally { await w.close(); }
+});
+
+test('the admission metadata index runs on a coalesced timer after a member\'s host sync, and close() clears it', async () => {
+  const w = await world();
+  try {
+    const admin = await w.participant({ principal: owner, ownerGrant: 'writer' });
+    const member = await w.participant({ principal: owner, admissionOptions: { indexDelayMs: 200, memberIntervalMs: 0 } });
+    await until(() => member.admission.state.phase === 'admitted', 'admitted');
+    // The index still runs after admission: the device's own attested account shows up.
+    await until(() => member.admission.state.members.find(m => m.self)?.accountId === 'acct_owner', 'metadata indexed after admission');
+    // A sync schedules the index instead of running it inline; syncs meanwhile share the one
+    // timer, so frequent syncs never postpone it.
+    await until(() => !member.admission.indexPending, 'idle');
+    const armedAt = Date.now();
+    await member.admission.refresh(['control']);
+    assert.equal(member.admission.indexPending, true, 'scheduled, not run inline');
+    for (let i = 0; i < 3; i++) { await new Promise(resolve => setTimeout(resolve, 50)); await member.admission.refresh(['control']); }
+    await until(() => !member.admission.indexPending, 'the timer fires despite frequent syncs', 2_000);
+    assert.ok(Date.now() - armedAt < 600, 'not postponed by the later syncs');
+    await member.admission.refresh(['control']);
+    assert.equal(member.admission.indexPending, true);
+    member.admission.close();
+    assert.equal(member.admission.indexPending, false, 'close() clears the timer');
+    void admin;
+  } finally { await w.close(); }
+});
+
 test('a member whose host push was dropped still admits a waiting device, because the waiting device nudges the host', async () => {
   const w = await world();
   try {

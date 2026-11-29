@@ -177,6 +177,8 @@ export interface PageAdmission {
   notify(notification: Readonly<{ type: string; rev?: string }>): void;
   readonly extensions: ApplicationOwnerExtensions;
   call(name: string, ...args: unknown[]): Promise<unknown>;
+  /** True while the background admission-metadata index is scheduled (`indexDelayMs` after a member's host sync). */
+  readonly indexPending: boolean;
   close(): void;
 }
 export declare function createAdmission(session: ApplicationSession, options: {
@@ -196,6 +198,8 @@ export declare function createAdmission(session: ApplicationSession, options: {
    */
   readonly nudgeIntervalMs?: number;
   readonly maxNudgeIntervalMs?: number;
+  /** Delay of the background admission-metadata index after a member's host sync (syncs meanwhile share the pending timer; default 1 s). */
+  readonly indexDelayMs?: number;
   readonly waitingIntervalMs?: number;
   /** Fallback poll while waiting once host pushes have been observed. Defaults to 15 seconds. */
   readonly pushedWaitingIntervalMs?: number;

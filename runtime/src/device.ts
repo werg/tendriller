@@ -18,20 +18,72 @@ export function confirmedRemoval(state: unknown): boolean {
   return !!value && typeof value === "object" && value.phase === "removed" && value.selfRemoved === true;
 }
 
-/** After a removal wipe starts, `localStorage.setItem` and `sessionStorage.setItem` do nothing in this document (removal still works). */
-function freezeWebStorage(): void {
+/**
+ * One page owns its origin, so every tab of it, whatever base it entered through (`/s/<key>/`
+ * or the bare `/`), shares this channel and the removal marker below.
+ */
+const LOCAL_CHANNEL = "tendril-local";
+/**
+ * The removal marker: `{ reason, at }`, written to `localStorage` when local data closes. It is
+ * not page data. A tab that boots, or comes back from the back/forward cache, while it is set
+ * shows the removal page and writes nothing; a sibling tab that missed the channel message
+ * sees it through the `storage` event. Only a sign-in navigation (`?_tendril_signin=1`, the
+ * removal page's "Open this page again") clears it.
+ */
+export const REMOVED_MARKER = "tendril:local-removed";
+/** The closing tab waits this long after its close broadcast (and after each sibling's ack) before deleting anything. */
+export const CLOSE_ACK_MS = 250;
+const CLOSE_ACK_MAX_MS = 1_000;
+const SWEEP_TIMEOUT_MS = 3_000;
+type ForgetReason = "removed" | "signed-out";
+const forgetReason = (value: unknown): ForgetReason | null => value === "removed" || value === "signed-out" ? value : null;
+
+function readRemovedMarker(): ForgetReason | null {
   try {
-    const proto = (globalThis as { Storage?: { prototype: Storage } }).Storage?.prototype;
-    if (proto) Object.defineProperty(proto, "setItem", { value: function setItem() { /* Local data removed. */ }, configurable: true, writable: true });
-  } catch { /* No Web Storage. */ }
+    const raw = localStorage.getItem(REMOVED_MARKER);
+    return raw === null ? null : forgetReason((JSON.parse(raw) as { reason?: unknown } | null)?.reason) ?? "removed";
+  } catch { return null; }
 }
 
-/** After the wipes, opening an IndexedDB database in this document fails instead of recreating a removed one. */
-function freezeIndexedDb(): void {
-  try {
-    const proto = (globalThis as { IDBFactory?: { prototype: IDBFactory } }).IDBFactory?.prototype;
-    if (proto) Object.defineProperty(proto, "open", { value: function open() { throw new DOMException("This page's local data was removed from this device", "InvalidStateError"); }, configurable: true, writable: true });
-  } catch { /* No IndexedDB. */ }
+/** Called by the runtime when a sign-in navigation reached the host: the person opened this page again. */
+export function clearRemovedMarker(): void {
+  try { localStorage.removeItem(REMOVED_MARKER); } catch { /* Storage unavailable. */ }
+}
+
+const removedError = () => new DOMException("This page's local data was removed from this device", "InvalidStateError");
+function replaceMethod(proto: object | undefined, name: string, value: (...args: never[]) => unknown): void {
+  try { if (proto) Object.defineProperty(proto, name, { value, configurable: true, writable: true }); } catch { /* Not replaceable. */ }
+}
+
+/**
+ * From the close on, this document creates no local data: Web Storage `setItem` does nothing
+ * (removal still works), `indexedDB.open` throws (`deleteDatabase` still works), no Worker
+ * can start (a session Worker would recreate the profile's databases and key), and no service
+ * worker registers or Cache Storage cache opens.
+ */
+function freezeLocalWrites(): void {
+  const scope = globalThis as Record<string, unknown> & { Storage?: { prototype: Storage }; IDBFactory?: { prototype: IDBFactory };
+    ServiceWorkerContainer?: { prototype: ServiceWorkerContainer }; CacheStorage?: { prototype: CacheStorage } };
+  replaceMethod(scope.Storage?.prototype, "setItem", function setItem() { /* Local data removed. */ });
+  replaceMethod(scope.IDBFactory?.prototype, "open", function open() { throw removedError(); });
+  replaceMethod(scope.ServiceWorkerContainer?.prototype, "register", function register() { return Promise.reject(removedError()); });
+  replaceMethod(scope.CacheStorage?.prototype, "open", function open() { return Promise.reject(removedError()); });
+  for (const name of ["Worker", "SharedWorker"]) {
+    if (typeof scope[name] !== "function") continue;
+    try { Object.defineProperty(scope, name, { value: function RemovedWorker() { throw removedError(); }, configurable: true, writable: true }); } catch { /* Not replaceable. */ }
+  }
+}
+
+/** Delete every `chronolog-*` database left at this origin (one page owns it); a blocked delete finishes once its holder lets go. */
+async function sweepDatabases(): Promise<void> {
+  const factory = (globalThis as { indexedDB?: IDBFactory }).indexedDB;
+  if (typeof factory?.databases !== "function") return;
+  const names = (await factory.databases().catch(() => [])).map(db => db.name).filter((name): name is string => !!name?.startsWith("chronolog-"));
+  await Promise.all(names.map(name => new Promise<void>(resolve => {
+    const timer = setTimeout(resolve, SWEEP_TIMEOUT_MS);
+    const done = () => { clearTimeout(timer); resolve(); };
+    try { const request = factory.deleteDatabase(name); request.onsuccess = done; request.onerror = done; } catch { done(); }
+  })));
 }
 
 /** A device's undelivered write needs durable storage while it cannot reach the host. */
@@ -117,66 +169,105 @@ export function createDevice(cfg: TendrilConfig, { bus, installation }: { bus: B
     h1.tabIndex = -1; h1.focus();
   };
 
+  // Every service worker registered at this origin (one per base the page was entered through).
   const forgetServiceWorker = async () => {
     if (typeof navigator === "undefined" || !("serviceWorker" in navigator)) return;
-    const registration = await navigator.serviceWorker.getRegistration(base).catch(() => undefined);
-    const worker = registration?.active;
-    if (worker) {
-      await new Promise<void>(resolve => {
-        const channel = new MessageChannel();
-        const timer = setTimeout(resolve, FORGET_TIMEOUT_MS);
-        channel.port1.onmessage = () => { clearTimeout(timer); channel.port1.close(); resolve(); };
-        try { worker.postMessage({ t: "forget" }, [channel.port2]); } catch { clearTimeout(timer); resolve(); }
-      });
-    }
-    await registration?.unregister().catch(() => false);
+    const container = navigator.serviceWorker;
+    const registrations = typeof container.getRegistrations === "function"
+      ? await container.getRegistrations().catch(() => [] as readonly ServiceWorkerRegistration[])
+      : [await container.getRegistration(base).catch(() => undefined)].filter((item): item is ServiceWorkerRegistration => !!item);
+    await Promise.all(registrations.map(async registration => {
+      const worker = registration.active;
+      if (worker) {
+        await new Promise<void>(resolve => {
+          const channel = new MessageChannel();
+          const timer = setTimeout(resolve, FORGET_TIMEOUT_MS);
+          channel.port1.onmessage = () => { clearTimeout(timer); channel.port1.close(); resolve(); };
+          try { worker.postMessage({ t: "forget" }, [channel.port2]); } catch { clearTimeout(timer); resolve(); }
+        });
+      }
+      await registration.unregister().catch(() => false);
+    }));
   };
 
+  // The runtime's own keys for every base of this origin; the removal marker stays.
   const forgetRuntimeKeys = () => {
     try {
       for (let index = localStorage.length - 1; index >= 0; index--) {
         const key = localStorage.key(index);
-        if (key?.startsWith("tendril:") && key.endsWith(base)) localStorage.removeItem(key);
+        if (key?.startsWith("tendril:") && key !== REMOVED_MARKER) localStorage.removeItem(key);
       }
     } catch { /* Storage unavailable. */ }
   };
 
+  // Sibling tabs of this page (any base) hold the same profile open. The channel is per origin.
+  const tabId = Math.random().toString(36).slice(2) + Date.now().toString(36);
+  let siblings: BroadcastChannel | undefined;
+  try { siblings = new BroadcastChannel(LOCAL_CHANNEL); } catch { /* Single tab only. */ }
+  const post = (message: Record<string, unknown>) => { try { siblings?.postMessage(message); } catch { /* Channel closed. */ } };
+  let lastAck = 0;
+
   // From the first moment of a removal wipe, nothing in this document may write local data
   // again: `closed` turns true and close listeners run synchronously (starter helpers turn
-  // their view store, draft, snapshot and flush paths into no-ops), and Web Storage writes
-  // in this document become no-ops, so a late `pagehide` save cannot leave fresh data.
-  // Every wipe registered when local data closes still runs, even one whose owner detaches
-  // (and unregisters it) from a close listener.
+  // their view store, draft, snapshot and flush paths into no-ops), the removal marker is
+  // written, every sibling tab is told to close, and this document's local writes stop
+  // (`freezeLocalWrites`), so a late `pagehide` save cannot leave fresh data. Every wipe
+  // registered when local data closes still runs, even one whose owner detaches (and
+  // unregisters it) from a close listener.
   let wipesAtClose: Array<() => Promise<unknown>> = [];
-  const close = () => {
+  const close = (reason: ForgetReason) => {
     if (closed) return;
     closed = true;
     wipesAtClose = [...localData];
+    try { localStorage.setItem(REMOVED_MARKER, JSON.stringify({ reason, at: Date.now() })); } catch { /* Storage unavailable. */ }
+    post({ t: "close", reason, from: tabId });
     for (const listener of [...closeListeners]) { try { listener(); } catch (error) { console.warn("[tendril] local close listener failed:", error); } }
     closeListeners.clear();
-    freezeWebStorage();
+    freezeLocalWrites();
   };
 
-  // Sibling tabs of this page hold the same profile open; each detaches and wipes too.
-  let siblings: BroadcastChannel | undefined;
-  try { siblings = new BroadcastChannel("tendril-local:" + base); } catch { /* Single tab only. */ }
+  // Siblings ack the close; nothing is deleted until CLOSE_ACK_MS after the close and after
+  // the latest ack (at most CLOSE_ACK_MAX_MS), so every tab has stopped writing first.
+  const ackWindow = async () => {
+    if (!siblings) return;
+    const started = Date.now();
+    lastAck = started;
+    while (Date.now() - lastAck < CLOSE_ACK_MS && Date.now() - started < CLOSE_ACK_MAX_MS) {
+      await new Promise(resolve => setTimeout(resolve, Math.max(10, CLOSE_ACK_MS - (Date.now() - lastAck))));
+    }
+  };
+
   const forget: RuntimeLocalCopy["forget"] = ({ reason }) => forgetting ??= (async () => {
-    close();
+    close(reason);
+    await ackWindow();
     const wipes = new Set([...wipesAtClose, ...localData]);
-    try { siblings?.postMessage({ t: "forget", reason }); } catch { /* Channel closed. */ }
     for (const wipe of wipes) { try { await wipe(); } catch (error) { console.warn("[tendril] local data wipe failed:", error); } }
-    // The profile's databases are gone; opening any database now would recreate one.
-    freezeIndexedDb();
+    // Whatever a wipe did not cover (a profile no tab of this document opened, a database a
+    // sibling recreated before its close) goes too.
+    await sweepDatabases().catch(() => {});
     await forgetServiceWorker().catch(() => {});
     forgetRuntimeKeys();
     setNotice(false);
     renderRemovalPage(reason);
   })();
 
+  // A sibling's close needs no confirmation of this tab's own: it already confirmed (or the
+  // person chose "Sign out and remove"). Close at once, ack, then wipe and show the removal page.
   if (siblings) siblings.onmessage = event => {
-    const reason = (event.data as { t?: unknown; reason?: unknown } | null)?.reason;
-    if ((event.data as { t?: unknown })?.t === "forget" && (reason === "removed" || reason === "signed-out")) void forget({ reason });
+    const data = event.data as { t?: unknown; reason?: unknown; from?: unknown; to?: unknown } | null;
+    if (data?.t === "closed") { if (data.to === tabId) lastAck = Date.now(); return; }
+    const reason = forgetReason(data?.reason);
+    if (data?.t !== "close" || !reason) return;
+    void forget({ reason });
+    post({ t: "closed", from: tabId, to: data.from });
   };
+  // A tab that missed the channel message (or was in the back/forward cache) sees the marker.
+  const honourMarker = () => { const reason = readRemovedMarker(); if (reason && !closed) void forget({ reason }); };
+  if (typeof window !== "undefined") {
+    window.addEventListener?.("storage", event => { if ((event as StorageEvent).key === REMOVED_MARKER && (event as StorageEvent).newValue !== null) honourMarker(); });
+    window.addEventListener?.("pageshow", event => { if ((event as PageTransitionEvent).persisted) honourMarker(); });
+  }
+  if (typeof document !== "undefined") document.addEventListener?.("visibilitychange", () => { if (document.visibilityState === "visible") honourMarker(); });
 
   const api: RuntimeLocalCopy = Object.freeze({
     get session() { return session; },
@@ -197,7 +288,7 @@ export function createDevice(cfg: TendrilConfig, { bus, installation }: { bus: B
     forget,
     async signOut(options: { readonly removeData?: boolean } = {}) {
       // Removing this device's copy closes local data before the logout round trip.
-      if (options.removeData) close();
+      if (options.removeData) close("signed-out");
       // Ending an already-expired session answers 401; either way this page is signed out.
       try {
         const response = await fetch(cfg.base + "_tendril/auth/logout", { method: "POST", credentials: "same-origin", cache: "no-store", redirect: "manual" });
@@ -243,6 +334,10 @@ export function createDevice(cfg: TendrilConfig, { bus, installation }: { bus: B
     if (pending === 0 || started) considerDelivery();
   };
   if (typeof window !== "undefined") window.addEventListener?.("offline", () => { if (pending > 0) offerStorage(); });
+
+  // A tab opened or reloaded after this page's data was removed from this device shows the
+  // removal page and creates nothing (no Worker, database or key) until a sign-in navigation.
+  honourMarker();
 
   let attached = false;
   return {

@@ -12,7 +12,7 @@ import { installSensorWrappers } from "./sensors";
 import { runtimeAsset } from "./assets";
 import { savePublicationOffline } from "./publication";
 import { createInstallation } from "./installation";
-import { createDevice, SIGN_IN_PARAM } from "./device";
+import { clearRemovedMarker, createDevice, SIGN_IN_PARAM } from "./device";
 import type { TendrilConfig } from "./types";
 import type { RuntimeApi, RuntimeServices } from "../../contract/index.mjs";
 import { createTransportBinding } from "./transport";
@@ -73,10 +73,15 @@ export function startRuntime(cfg: TendrilConfig, options: RuntimeOptions = {}): 
   });
   const broadcasts = createBroadcastsStore(cfg, { autoFetch: options.watchPublication === true });
   const core = createCore(cfg, options.application);
-  // A sign-in navigation reached the host and came back signed in: drop its marker.
+  // A sign-in navigation reached the host and came back signed in: drop its marker. It is
+  // also how a person opens this page again after its data was removed from this device
+  // (the removal page's link), so the removal marker goes too, before the device boots.
   try {
     const here = new URL(location.href);
-    if (here.searchParams.has(SIGN_IN_PARAM)) { here.searchParams.delete(SIGN_IN_PARAM); history.replaceState(history.state, "", here.href); }
+    if (here.searchParams.has(SIGN_IN_PARAM)) {
+      clearRemovedMarker();
+      here.searchParams.delete(SIGN_IN_PARAM); history.replaceState(history.state, "", here.href);
+    }
   } catch { /* No history in this document. */ }
   const pinned = explicitlyPinned(cfg);
   guardLiveHistoryNavigation(cfg, pinned);

@@ -254,8 +254,9 @@ export interface RuntimeLocalCopy {
    * removal, or "Sign out and remove this page's data"), for the rest of this document's life.
    * From then on every local write must be a no-op: the starter helpers (`openPageStorage`,
    * `liveViewStorage`, `registerLifecycleFlush`, `mountDevTelemetry`) check it, and the runtime
-   * makes `localStorage`/`sessionStorage` `setItem` do nothing and, once the wipes finish,
-   * `indexedDB.open` throw in this document.
+   * makes `localStorage`/`sessionStorage` `setItem` do nothing, `indexedDB.open` and `new Worker`
+   * throw, and service worker registration reject in this document. Every tab of the page closes
+   * together, and a tab opened later boots closed until a sign-in navigation.
    */
   readonly closed: boolean;
   /** Run `listener` once, synchronously, when local data closes (immediately if it already has). */
