@@ -14,8 +14,10 @@ import {extractVerifiedTarGz} from '../../contract/release-verify.mjs';
 import {createHash} from 'node:crypto';
 
 for(const preferredTransport of ['auto','loopback-tcp'])test(`real ${preferredTransport} IPC connects, authenticates fallback and closes`,async t=>{
-  const directory=await mkdtemp(join(await realpath(tmpdir()),'portable-ipc-'));t.after(()=>rm(directory,{recursive:true,force:true}));
-  const fence=openExclusiveSqliteFence(join(directory,'owner.sqlite'));t.after(()=>fence.close());
+  const directory=await mkdtemp(join(await realpath(tmpdir()),'portable-ipc-'));
+  let fence;
+  t.after(async()=>{try{fence?.close();}finally{await rm(directory,{recursive:true,force:true});}});
+  fence=openExclusiveSqliteFence(join(directory,'owner.sqlite'));
   const listener=await listenLocalIpc(directory,socket=>{socket.on('error',()=>{});socket.end('ready');},{preferredTransport,fence});
   const {socket,descriptor}=await connectLocalIpc(directory);
   try {
@@ -50,12 +52,13 @@ test('capability probe never infers a working SQL engine from WebAssembly presen
 
 test('failed IPC descriptor publication closes the listening socket',async t=>{
   const directory=await mkdtemp(join(await realpath(tmpdir()),'portable-listen-failure-'));
-  t.after(()=>rm(directory,{recursive:true,force:true}));
+  let fence;
+  t.after(async()=>{try{fence?.close();}finally{await rm(directory,{recursive:true,force:true});}});
   const {mkdir}=await import('node:fs/promises');
   await mkdir(join(directory,'endpoint.json'));
   const servers=()=>process.getActiveResourcesInfo().filter(type=>type==='TCPServerWrap').length;
   const before=servers();
-  const fence=openExclusiveSqliteFence(join(directory,'owner.sqlite'));t.after(()=>fence.close());
+  fence=openExclusiveSqliteFence(join(directory,'owner.sqlite'));
   await assert.rejects(listenLocalIpc(directory,socket=>socket.destroy(),{preferredTransport:'loopback-tcp',fence}));
   // libuv destroys the closed server resource after its close callback.
   for(let turn=0;turn<16 && servers()>before;turn++)await new Promise(resolve=>setImmediate(resolve));

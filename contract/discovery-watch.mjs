@@ -1,4 +1,4 @@
-/** Hibernatable routing invalidations. There is no heartbeat or HTTP polling fallback. */
+/** Hibernatable routing invalidations with edge-answered liveness probes and no HTTP polling fallback. */
 /** A close code a WebSocket client may send (1000 or 3000-4999); semantic codes such as 1008 become 1000. */
 export const clientCloseCode = code => code === 1000 || (Number.isInteger(code) && code >= 3000 && code <= 4999) ? code : 1000;
 
