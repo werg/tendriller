@@ -30,15 +30,24 @@ const until = async (predicate, label, timeoutMs = 10_000) => {
   }
 };
 
+/** In-memory sync-v3 host. `hold()` keeps control facts from leaving it until `release()`. */
 function memoryHost() {
   const facts = { control: new Map(), mailbox: new Map() };
+  let gate = null, open = () => {};
   const store = {
     async listIds(scope) { return [...facts[scope].keys()]; },
-    async getFacts(scope, ids) { return ids.filter(id => facts[scope].has(id)).map(id => facts[scope].get(id)); },
+    async getFacts(scope, ids) {
+      if (scope === 'control') await gate;
+      return ids.filter(id => facts[scope].has(id)).map(id => facts[scope].get(id));
+    },
     async putFacts(scope, items) { for (const item of items) facts[scope].set(item.id, item); return { accepted: items.length }; },
   };
   const handler = createHttpSyncHandler({ store, basePath: '/_tendril' });
-  return { syncEndpoint: { baseUrl: 'https://host.test/_tendril', fetch: (url, init) => handler(new Request(url, init)) } };
+  return {
+    syncEndpoint: { baseUrl: 'https://host.test/_tendril', fetch: (url, init) => handler(new Request(url, init)) },
+    hold() { gate = new Promise(resolve => { open = resolve; }); },
+    release() { open(); gate = null; },
+  };
 }
 
 /** Host peers surface; the discovery socket says `ready` and then nothing (no push arrives). */
@@ -84,11 +93,16 @@ async function agentPage(t) {
 }
 
 /** A new device as the page Worker opens it: control bundle, then the bootstrap's control ops. */
-async function openNewDevice(t, { genesis, host, snapshot, controlBundle, controlOps }) {
+/**
+ * A new device as the page Worker opens it: the control bundle, then the bootstrap's control ops.
+ * `bootstrap: false` defers those ops: the bundle's verifying replay cannot finish without the
+ * ops it covers, so the bundle stays provisional until the test merges them.
+ */
+async function openNewDevice(t, { genesis, host, snapshot, controlBundle, controlOps }, { bootstrap = true } = {}) {
   const device = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
   const session = await createApplicationSession({ device, genesis: genesis.genesisBytes, casNodes: genesis.casNodes, definition });
   assert.equal(await session.importControlSnapshot(controlBundle), true, 'the control bundle is adopted');
-  await session.mergeFacts({ publicOps: controlOps, encryptedEnvelopes: [], casNodes: [], retentions: [], evidence: [] });
+  if (bootstrap) await session.mergeFacts({ publicOps: controlOps, encryptedEnvelopes: [], casNodes: [], retentions: [], evidence: [] });
   const participation = participateApplication(session, { peers: peersFor(host, snapshot), passiveDialDelayMs: 0, async openDirectConnection() { throw new Error('unused'); } });
   const live = createLiveView(adoptedSnapshotReads(session), view => view.query('notes', null));
   t.after(async () => { live.close(); await participation.close(); await session.close(); });
@@ -97,13 +111,20 @@ async function openNewDevice(t, { genesis, host, snapshot, controlBundle, contro
 
 test('an admission merged while the provisional control bundle is still replaying gives first data at once', { timeout: 60_000 }, async t => {
   const world = await agentPage(t);
-  const { device, session, live } = await openNewDevice(t, world);
-  // The admission arrives (as the host's `admitted` push would) while the bundle is provisional.
+  // Deterministic: until the covered ops arrive, the bundle's replay cannot settle. The host
+  // holds them back too, so no round of the device fetches them early.
+  world.host.hold();
+  const { device, session, live } = await openNewDevice(t, world, { bootstrap: false });
   await (await world.agent.admitMember({ publicKey: device.identity.publicKey, wrapKey: device.wrapKey.publicKey, reader: true, writer: true })).materialized();
+  const facts = await world.agent.exportFacts();
+  // The admission arrives first, as the host's `admitted` push would: only the admitting op.
+  await session.mergeFacts({ publicOps: [facts.publicOps.at(-1)], encryptedEnvelopes: [], casNodes: facts.casNodes, retentions: [], evidence: [] });
   assert.equal(session.status.controlSnapshot, 'provisional', 'precondition: the control replay is still running');
-  await session.mergeFacts({ ...(await world.agent.exportFacts()), encryptedEnvelopes: [], casNodes: [], retentions: [] });
-  const admittedAt = Date.now();
   assert.equal(session.isReader(device.identity.publicKey), false, 'precondition: access waits for the replay');
+  // Then the ops the bundle covers (the page bootstrap's), and the host answers again.
+  await session.mergeFacts({ publicOps: world.controlOps, encryptedEnvelopes: [], casNodes: [], retentions: [], evidence: [] });
+  world.host.release();
+  const admittedAt = Date.now();
   await until(() => live.snapshot?.value?.length === 6, 'first data after the replay settles', 3_000);
   assert.ok(Date.now() - admittedAt < 3_000);
 });
