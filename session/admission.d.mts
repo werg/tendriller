@@ -123,8 +123,8 @@ export interface AdmissionPending {
   readonly reason: string | null;
 }
 /**
- * A device-view notice. Kinds: `new-device`, `pending`, `rejected`, `removed`, `error`,
- * `org-admitted`, `org-offboarded`, and `snapshot-rejected` (a snapshot bundle `publicKey`
+ * A device-view notice. Kinds: `new-device`, `passkey-added` (a passkey keyring joined), `pending`,
+ * `rejected`, `removed`, `error`, `org-admitted`, `org-offboarded`, and `snapshot-rejected` (a snapshot bundle `publicKey`
  * sealed did not match the page's history and was discarded; carries `label`, `trusted`,
  * `frontier`).
  */
@@ -135,8 +135,18 @@ export interface AdmissionNotice {
   readonly publicKey: string;
   readonly [key: string]: unknown;
 }
+/** A passkey keyring on the log (a reader-only member whose keys a passkey derives). */
+export interface AdmissionKeyring { readonly publicKey: string; readonly scope: KeyringScope }
 export interface AdmissionState {
   readonly phase: AdmissionPhase;
+  /** The page's log id (the keyring derivation and the passkey broker bind to it). */
+  readonly logId: string;
+  /** Passkey keyrings on the log. */
+  readonly keyrings: readonly AdmissionKeyring[];
+  /** This waiting device can let itself in with a keyring's passkey (`admission.keyring.unlock`). */
+  readonly keyringUnlock: boolean;
+  /** This administrator device can register a passkey keyring (`admission.keyring.enroll`). */
+  readonly keyringEnroll: boolean;
   readonly authorityMode: 'attested' | 'open' | 'multisig' | 'custom';
   readonly privateLog: boolean;
   readonly openRead: boolean;
@@ -236,4 +246,41 @@ export declare function enrollEarly(options: {
   readonly applicationId: string;
   readonly now?: () => number;
 }): Promise<EarlyEnrollment | null>;
+// ---- passkey keyrings (session/keyring.mjs) ----
+/** `account`: one passkey on the service origin (its broker derives a secret per page); `page`: a passkey on the page origin. */
+export type KeyringScope = 'account' | 'page';
+export declare const KEYRING_SCOPES: readonly KeyringScope[];
+export declare const KEYRING_SUBJECT: 'keyring';
+export declare const KEYRING_LABEL: string;
+export interface KeyringKeys {
+  readonly publicKey: string;
+  readonly identity: SigningIdentity;
+  readonly wrapKey: DeviceWrapKey;
+  readonly pqWrapKey: { readonly publicKey: string; readonly secretKey: Uint8Array };
+  /** Zero the X-Wing seed. */
+  wipe(): void;
+}
+/** PRF input of a page-scope passkey: SHA-256("tendriller/keyring/v1" ‖ logId). */
+export declare function keyringPrfSalt(logId: string): Promise<Uint8Array>;
+/** Derive a keyring's Ed25519, X25519 and X-Wing keys from its 32-byte secret and the log id. */
+export declare function deriveKeyringKeys(secret: Uint8Array, logId: string): Promise<KeyringKeys>;
+export declare function isKeyringMember(member: unknown): boolean;
+export declare function keyringScopeOf(member: unknown): KeyringScope;
+/** The reader-only member record an administrator admits for a keyring. */
+export declare function keyringMemberRecord(keys: KeyringKeys, scope?: KeyringScope): {
+  readonly publicKey: string; readonly wrapKey: string; readonly pqWrapKey: string; readonly subject: 'keyring'; readonly label: string;
+  readonly scopes: readonly string[]; readonly reader: true; readonly writer: false; readonly administrator: false; readonly publisher: false;
+};
+/** Open the keyring's lockboxes in every flat envelope group, checked against each epoch's `keyCommitment`. */
+export declare function openKeyringBoxes(keysState: unknown, keys: KeyringKeys, logId: string): Promise<{ readonly group: string; readonly epoch: number; readonly key: Uint8Array }[]>;
+/** Sign the keyring's self-admission of `device`: `$admission setMember` plus `$keys grantGroupBoxes` to it, in one public operation. */
+export declare function signKeyringAdmission(options: {
+  readonly logId: string;
+  readonly keys: KeyringKeys;
+  readonly keysState: unknown;
+  readonly attestation: unknown;
+  readonly device: { readonly publicKey: string; readonly wrapKey?: string; readonly pqWrapKey?: string; readonly label?: string; readonly subject?: string };
+  readonly grant: OwnerGrant & { readonly publisher: boolean; readonly scopes?: readonly string[] };
+  readonly now?: number;
+}): Promise<{ readonly opBytes: Uint8Array; readonly keys: { readonly group: string; readonly epoch: number; readonly key: Uint8Array }[] }>;
 export declare function composeOwnerExtensions(...extensions: readonly ApplicationOwnerExtensions[]): ApplicationOwnerExtensions;

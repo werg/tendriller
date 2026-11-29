@@ -24,7 +24,7 @@ test('CLI accepts explicit stable operation flags and refuses missing values', (
 });
 test('public CLI advertises the workspace, one agent program and page-scoped commands', async () => {
   const result = await run(process.execPath, [cli, '--help']);
-  for (const text of ['workspace init --service', 'page new <slug>', 'agent run', 'mcp-stdio', '--page <slug|id>', 'publish <directory>'])
+  for (const text of ['workspace init --service', 'page new <slug>', 'page passkey <slug> [status|account|page|off|remove]', 'agent run', 'mcp-stdio', '--page <slug|id>', 'publish <directory>'])
     assert(result.stdout.includes(text), text);
   assert.doesNotMatch(result.stdout, /--session|--mode|--tendril|token create|TENDRIL_TOKEN|\bnew \[name\]/);
   for (const command of ['state', 'stream', 'workflow', 'ack', 'rollback', 'new', 'token', 'peer', 'serve']) {

@@ -22,6 +22,7 @@ export const REVIEW_FIXTURE_FILES = [
   ['support/browser-bootstrap.mjs', 'docs/tutorial/shared/helpers/browser-bootstrap.mjs'],
   ['support/browser-profile.mjs', 'docs/tutorial/shared/helpers/browser-profile.mjs'],
   ['support/devices-view.mjs', 'docs/tutorial/shared/helpers/devices-view.mjs'],
+  ['support/passkey.mjs', 'docs/tutorial/shared/helpers/passkey.mjs'],
   ['support/hosted-mcp.mjs', 'docs/tutorial/shared/helpers/hosted-mcp.mjs'],
 ];
 export function installReviewFixtureSources(root, project) {

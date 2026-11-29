@@ -39,7 +39,7 @@ export function describeAdmissionStatus(status, admission = null) {
 
 function describeAccess(status, admission) {
   const phase = admission?.phase ?? null;
-  if (phase === 'waiting-admission') return { phase: 'key-required', admissionPhase: phase, title: 'Device attached; waiting for admission', detail: 'Waiting for one of your already-admitted devices or your agent to come online to admit this browser. Other admitted devices can keep writing offline.' };
+  if (phase === 'waiting-admission') return { phase: 'key-required', admissionPhase: phase, title: 'Device attached; waiting for admission', detail: 'Waiting for one of your already-admitted devices or your agent to come online to admit this browser. Other admitted devices can keep writing offline. With a passkey, your new devices open this page instantly.' };
   if (phase === 'waiting-approval') return { phase: 'key-required', admissionPhase: phase, title: 'Waiting for approval', detail: 'This page uses strict mode. Approve this browser in Devices and access on one of your already-admitted devices (or via your agent).' };
   if (phase === 'waiting-keys') return { phase: 'key-required', admissionPhase: phase, title: 'Waiting for page keys', detail: 'This browser is already admitted and is fetching or waiting for the latest encrypted page key from another admitted device or agent.' };
   if (phase === 'removed') return { phase: 'key-required', admissionPhase: phase, title: 'This browser was removed', detail: 'This browser was removed from the page. Once the removal is confirmed on the page log, this page deletes its local copy and keys from this device.' };

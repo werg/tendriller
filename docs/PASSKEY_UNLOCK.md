@@ -1,73 +1,65 @@
-# Passkey unlock for same-account devices (design draft)
+# Passkey unlock: new devices open the page instantly
 
-Status: proposal (2026-11-28). Not implemented.
+A passkey lets the owner's new devices open a private page at once, even when the agent program and every other device are offline. It is optional and never required: without it (or in a browser without WebAuthn PRF), a new device waits for an online member, usually the agent, exactly as before.
 
-## Problem
+The design and its threat analysis are in [Self-admission of an owner's own devices](design/SELF_ADMISSION.md). This page describes what is implemented (v1, client-only, no Chronolog change).
 
-A new browser device of the page owner's account is admitted only when another member
-that holds the epoch key is online: the host attests the device, an online member runs
-`admitMember` (seals an HPKE lockbox of the epoch key to the device's wrap key in `$keys`),
-and the device unwraps it. Measured on loopback this chain costs about 1.5 s of a 3.2 s
-cold load (`npm run bench`, boot phases `admission:*` and `owner admission:*`). If no
-member is online (the laptop is closed, the agent program is stopped), the device waits
-indefinitely. The host cannot help: it never holds data keys.
+## What the person sees
 
-OAuth does not change this. The host is the OAuth client, so anything derived from the
-sign-in (tokens, claims, account id) is also known to the host; a key derived from it
-would let the host decrypt.
+- **Devices and access** on an administrator device: "Set up a passkey so this page opens instantly on your new devices", with one button. Once set up, the device list shows **Passkey unlock** with **Remove passkey**.
+- **A new device waiting for admission**: "With a passkey, your new devices open this page instantly." If the page has a passkey, an **Open with passkey** button follows. One tap and one biometric prompt let the device in.
+- A browser without PRF never sees a passkey button.
 
-## Proposal
+## How it works
 
-Use a WebAuthn passkey with the PRF extension as a per-account unlock factor whose secret
-never leaves the authenticator and which the platform syncs across the account's devices
-(iCloud Keychain, Google Password Manager).
+1. **The keyring.** The passkey's PRF output yields a 32-byte secret per page. From it, `session/keyring.mjs` derives an Ed25519 signing key, an X25519 wrap key and an X-Wing wrap key: `seed = HKDF(secret, salt = logId, info = "tendriller/keyring/v1")`, then one HKDF per key. The keys belong to a **keyring member**: an ordinary `$admission` member with `subject: 'keyring'`, reader only (`writer`, `administrator` and `publisher` are false), label "Passkey unlock" and the scope `keyring:account` or `keyring:page`.
+2. **Enrollment** (an administrator device, one tap): the device evaluates the passkey, derives the keyring keys and admits the keyring with `session.admitMember`. That one public operation seals every retained epoch of the default key group to the keyring (X-Wing). Flat envelope groups the device holds get the keyring too (`session.groups.addMember`). The seed is never stored.
+3. **Rotation needs no prompt.** The keyring is a reader like any other, so every later rotation (`rotateOnRemove`, a removal) seals the new epoch to its public keys.
+4. **Unlock** (the new device, one tap): the device evaluates the passkey, rebuilds the keyring keys and finds the matching keyring member. It opens the keyring's lockboxes and checks each key against the epoch's `keyCommitment`. Then it signs **one** public operation as the keyring:
+   - `$admission setMember`: this device's key and wrap keys, its host attestation, and exactly the on-log owner grant;
+   - `$keys grantGroupBoxes`: the epoch keys, sealed to this device's own wrap keys.
 
-1. **Enrollment** (an admitted owner device, explicit user action "Unlock new devices with
-   a passkey"): create or reuse a passkey for the page origin's RP ID with
-   `extensions.prf`, evaluate PRF on a random per-page salt, derive a wrapping key with
-   HKDF (`info = "tendriller/passkey-unlock/v1" || applicationId || credentialId`), and
-   wrap the current epoch key (and later epochs, see rotation).
-2. **Publication**: append the wrapped key as a passkey lockbox to `$keys`
-   (public control topic, ciphertext only): `{ kind: 'passkey-prf', credentialId, salt,
-   epoch, accountBinding, ciphertext }`. The host stores and serves it like any other
-   lockbox and learns nothing.
-3. **Unlock** (a new device of the same account, after host attestation): the host's
-   attestation proves the account; the device reads the passkey lockbox, calls
-   `navigator.credentials.get({ allowCredentials: [credentialId], extensions: { prf: { eval: { first: salt } } } })`,
-   derives the same wrapping key and unwraps the epoch key locally. It then admits
-   **itself** only if policy allows (see below); otherwise it can read immediately while
-   its membership op waits for an administrator.
-4. **Rotation**: on `removeMember(..., { rotate: true })` the rotating member re-wraps the
-   new epoch key under every still-valid passkey lockbox it can unlock (it needs a PRF
-   evaluation, i.e. a user gesture on that device) or drops them; a dropped lockbox falls
-   back to member admission. Revoking a passkey removes its lockboxes.
+   The `chronolog/admission` reducer already lets a reader admit a host-attested owner device with exactly the owner grant, and `chronolog/groups` lets the member's `admittedBy` (the keyring) write its boxes. The host replays the operation blind and serves the device's mailbox from then on.
 
-## Admission policy
+The new device then catches up on data like any admitted device. On loopback the admission took about 0.3 s after the tap (`scripts/test/browser/passkey-unlock.test.mjs`).
 
-The epoch key alone gives read access. Writing needs membership in `$admission`. Options:
+## Account-wide or per page
 
-- a **self-admission grant** in the admission policy: a device holding a host attestation
-  for an owner account *and* proof of passkey unlock (a signature over the attestation
-  with a key derived from the PRF output, verifiable against a public key stored with the
-  lockbox) may append its own `setMember` op; the `$admission` reducer checks both.
-- or read-only until an online member admits it (no reducer change; still removes the
-  "nothing to show" wait).
+| Scope | Passkey | Who runs the ceremony | Choose when |
+| --- | --- | --- | --- |
+| `account` (default) | One passkey for all of the owner's pages, RP ID = the service host | The service's broker iframe, `/passkey/broker` | Almost always: one passkey, one prompt, every page |
+| `page` | One passkey per page, RP ID = the page origin | The page itself | The owner does not want to trust the host-served broker, or the page lives on a custom domain |
+| `off` | none | - | The page must never let a device in without a member online |
+
+**The broker** is a small document on the service origin. A page embeds it as an iframe; the button is inside the iframe, so the tap is the iframe's own user activation (Safari requires one). The broker evaluates PRF with one fixed account-wide input and returns to the page only `HKDF(PRF output, salt = page origin, info = "tendriller/keyring/account/v1" ‖ origin ‖ logId)`. The origin is the browser-checked `MessageEvent.origin`, not a value the page claims, so a page can only ever derive a secret for its own origin. The broker answers only page origins on `PAGE_BASE_DOMAIN` (CSP `frame-ancestors` and an origin check), makes no requests and holds no account data. If no passkey exists yet, **Set up a passkey** first tries the existing passkey, then offers **Create a passkey**.
+
+**A per-page passkey** is evaluated with `SHA-256("tendriller/keyring/v1" ‖ logId)` as the PRF input, and its output is the secret.
+
+## Configure it (agents)
+
+```sh
+tendril page passkey <slug>             # status: the offer and the keyrings on the log
+tendril page passkey <slug> account     # offer the account-wide passkey (default)
+tendril page passkey <slug> page        # offer a per-page passkey; removes the account keyring
+tendril page passkey <slug> off         # offer nothing and remove every keyring
+tendril page passkey <slug> remove      # remove the keyrings, keep the offer
+```
+
+The offer is a build setting: the command records it in `.tendriller/pages/<id>/passkey.json`, and `buildTemplatePage` writes it into the page's `configuration.json` as `passkey` (`account` when absent). So `account`, `page` and `off` rebuild and republish the page; pass `--no-publish` to do that later. A page with its own build adds `"passkey": "page" | "off"` to `configuration.json` itself. Removing keyrings is an on-log administrator action, and each removal rotates the page key. If the agent is not an administrator (browser-first pages make the agent a writer), remove **Passkey unlock** in Devices and access on an administrator device instead. `tendril page devices <slug>` lists the keyrings too.
+
+In the page owner the admission extension exposes `admission.keyring.status`, `admission.keyring.enroll(secretHex, { scope })`, `admission.keyring.unlock(secretHex)` and `admission.keyring.remove({ scope? })`. The admission state carries `keyrings` (`[{ publicKey, scope }]`), `keyringEnroll` (this administrator device may set one up) and `keyringUnlock` (this waiting device may let itself in). In page code, `docs/tutorial/shared/helpers/passkey.mjs` (`passkeyButton`, `passkeySupported`, `passkeyScope`) runs the ceremony, and `mountDevices({ configuration })` shows it.
+
+## Where it is off
+
+- **Strict mode.** A reader cannot admit an attested device in strict mode, and `tendril page mode <slug> strict` (or the strict switch) removes every keyring, rotating the key. In strict mode every key holder was approved by an administrator.
+- **Multisig and open pages.** Multisig changes members only by M-of-N proposals; open pages have no keys.
+- **Tree key distribution** (`distribution: 'tree'`). The keyring would have to replay every tree epoch; v1 refuses to enroll it.
+- **Agents and invitees.** v1 limits keyring-signed admissions to the owner account's own devices in the client. The reducer would accept any attested newcomer a reader may admit; enforcing this on the log is the design's v2 (`ownerAdmitters`).
 
 ## Limits
 
-- Passkeys do not sync across ecosystems (Apple and Android devices of one person);
-  those devices keep using member admission. WebAuthn cross-device authentication (scan
-  a QR code with the phone that holds the passkey) covers "unlock this laptop with my
-  phone" without an online member.
-- PRF support: Chrome/Edge and Android, Safari 18+ with iCloud Keychain; others fall back.
-- Losing every passkey loses only this shortcut, never data (members still hold keys).
-- The RP ID is the page origin, so each page needs its own credential, or pages share a
-  parent RP ID: a decision for the hosting layout.
-
-## Open questions
-
-1. Lockbox schema in `$keys` and whether Chronolog's `$keys` reducer accepts a non-HPKE
-   lockbox kind (likely an upstream change).
-2. Self-admission rule in the `$admission` reducer (upstream or a custom reducer module).
-3. UX for enrollment: offer it right after the first device creates the page, or on the
-   first time a second device had to wait.
+- **PRF support varies** (see the design's §3.5). The page asks `PublicKeyCredential.getClientCapabilities()` and never decides by user agent. A ceremony that returns no PRF output shows "This passkey or browser can't open pages" and the device keeps waiting for a member.
+- **Passkeys do not sync across ecosystems.** An Apple device and an Android device of one person hold different passkeys. Set up one passkey per ecosystem: each becomes its own keyring.
+- **Custom domains** cannot embed the broker (it accepts only `PAGE_BASE_DOMAIN` origins), and a page reachable on two origins derives a different secret on each. Use `page` scope on a custom domain.
+- **Losing every passkey** loses only the shortcut. Data is safe. Remove the keyring, which rotates the key.
+- **Clock bound.** The keyring-signed admission carries the new device's own clock. The reducer checks only that the attestation has not expired, so the device could date its admission back by up to the attestation lifetime (10 minutes). Chronolog's admission reducer is gaining a lower bound (`issuedAt - 2 min`) for every attested admission; nothing in Tendriller needs to change for it.

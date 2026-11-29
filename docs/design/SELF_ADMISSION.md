@@ -7,7 +7,7 @@
 > - The UI must say plainly that setting up a passkey makes the page load fast on new devices.
 
 
-Status: proposal (2026-11-29). Not implemented. It supersedes the key handling in [Passkey unlock](../PASSKEY_UNLOCK.md), which stays as background.
+Status: v1 implemented (2026-11-29): the keyring member, the account-wide broker (default) and per-page passkeys, client-only. [Passkey unlock](../PASSKEY_UNLOCK.md) describes what shipped. v2 (`ownerAdmitters`, on-log keyring limits) is not implemented; the issue-time lower bound is being added to Chronolog's admission reducer.
 
 ## Executive summary
 

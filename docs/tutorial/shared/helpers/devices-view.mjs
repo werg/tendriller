@@ -3,13 +3,19 @@
 // state with an Administrator badge, "New device signed in" and security notices (a member's
 // snapshot that did not match the page history), pending sign-ins
 // with Approve, Remove device, the strict-mode switch, the rights the owner's own
-// signed-in devices join with (administrator by default) and invites. All actions run in the owner (its signer and
-// keys); this page only calls them and re-renders the next coherent state.
+// signed-in devices join with (administrator by default), invites and passkey unlock (helpers/passkey.mjs: a
+// passkey lets the owner's new devices open the page with no other device online). All actions run in the owner
+// (its signer and keys); this page only calls them and re-renders the next coherent state.
+import { passkeyButton, passkeyScope, passkeySupported } from './passkey.mjs';
 const short = key => `${key.slice(0, 8)}…${key.slice(-4)}`;
 const roleOf = member => member.administrator ? 'Administrator' : member.writer ? 'Can edit' : 'Can read';
+const isKeyring = member => member.subject === 'keyring';
+const PASSKEY_PITCH = 'With a passkey, your new devices open this page instantly.';
+const PASSKEY_ERRORS = { prf_unsupported: 'This passkey or browser can’t open pages. Your new devices keep waiting for your agent or another device instead.',
+  cancelled: 'The passkey prompt was closed. Try again when you are ready.', failed: 'The passkey did not work this time. Try again.' };
 const grantRole = grant => grant?.administrator ? 'admin' : grant?.writer ? 'writer' : 'reader';
 const WAITING = {
-  'waiting-admission': 'Waiting for one of your devices or your agent to come online to let this browser in. Keep this page open; it retries automatically.',
+  'waiting-admission': `Waiting for one of your devices or your agent to come online to let this browser in. Keep this page open; it retries automatically. ${PASSKEY_PITCH}`,
   'waiting-approval': 'Signed in. An administrator must approve this browser on one of their devices (this page uses strict mode). It retries automatically.',
   'waiting-keys': 'Admitted. Waiting for a device or agent that holds the page keys to send them to this browser.',
   removed: 'This browser was removed from the page. New changes are no longer shared with it, and its local copy and keys are deleted from this device once the removal is confirmed.',
@@ -50,11 +56,17 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const button = (text, onClick, props = {}) => { const node = element('button', { type: 'button', className: 'secondary', textContent: text, ...props }); node.addEventListener('click', onClick); return node; };
 
 /** Mount into `root` (an empty section). Returns { close }. */
-export function mountDevices({ root, session, pageUrl = location.href, storage }) {
+export function mountDevices({ root, session, pageUrl = location.href, storage, configuration = null }) {
   const ids = { mode: `${root.id || 'devices'}-strict`, kind: `${root.id || 'devices'}-invite-kind`, owner: `${root.id || 'devices'}-owner-grant` };
   const banner = element('p', { role: 'status', className: 'admission-banner' });
   const status = element('p', { role: 'status', className: 'muted' });
   const linkCard = element('div', { className: 'device-link' });
+  // Passkey unlock: set up on an administrator device, used on a waiting one. Hidden where the
+  // page turned it off (`configuration.passkey: 'off'`) or the browser has no WebAuthn PRF.
+  const passkeyCard = element('div', { className: 'passkey-unlock', dataset: { passkey: 'none' } });
+  const scope = passkeyScope(configuration), serviceOrigin = configuration?.serviceOrigin ?? null;
+  let passkeyShown = null, passkeyControl = null, passkeyAllowed = false;
+  void passkeySupported().then(value => { passkeyAllowed = value; if (state) renderPasskey(state); });
   let linkShown = null, invitePanel = null, waitingSince = null, graceTimer;
   const notices = element('ul', { className: 'admission-notices', ariaLabel: 'Device notices' });
   // The full key lets an administrator approve this device from another device or the CLI.
@@ -79,7 +91,7 @@ export function mountDevices({ root, session, pageUrl = location.href, storage }
   inviteForm.append(element('label', { htmlFor: ids.kind, textContent: 'Invite someone' }), kind, email, element('label', { textContent: 'Role' }), role,
     element('label', { textContent: 'Public link limit' }), max, element('label', { textContent: 'Expires after (days)' }), days, element('button', { type: 'submit', textContent: 'Create invite' }), created);
   const adminTools = element('div', {}, element('h3', { textContent: 'Access settings' }), modeLabel, ownerGrantRow, inviteForm, element('h3', { textContent: 'Invites' }), invites);
-  root.replaceChildren(element('h2', { id: `${root.id || 'devices'}-heading`, textContent: 'Devices and access' }), banner, linkCard, notices, selfKeyLabel, selfKey,
+  root.replaceChildren(element('h2', { id: `${root.id || 'devices'}-heading`, textContent: 'Devices and access' }), banner, passkeyCard, linkCard, notices, selfKeyLabel, selfKey,
     element('h3', { textContent: 'Devices and agents with access' }), summary, members, pendingSection, adminTools, status);
   let state, closed = false;
   const seen = new Set((() => { try { return JSON.parse(storage?.getItem('admission:seen') ?? '[]'); } catch { return []; } })());
@@ -104,10 +116,12 @@ export function mountDevices({ root, session, pageUrl = location.href, storage }
     banner.textContent = WAITING[value.phase] ?? ''; banner.hidden = !WAITING[value.phase];
     if (value.error && value.phase !== 'admitted') banner.textContent += ` (Last attempt: ${value.error}.)`;
     renderLink(value);
+    renderPasskey(value);
     renderList(notices, value.notices.filter(item => !seen.has(item.id) && item.kind !== 'removed' || item.kind === 'removed' && item.self), item => item.id, item => element('li', { dataset: { kind: item.kind } },
       item.kind === 'new-device' ? `New ${item.subject === 'agent' ? 'agent' : 'device'} signed in: ${item.label ?? 'device'} (${short(item.publicKey)}).`
         : item.kind === 'pending' ? `${item.label ?? 'A device'} (${short(item.publicKey)}) is waiting: ${REASONS[item.reason] ?? item.reason}.`
           : item.kind === 'rejected' ? `Rejected sign-in from ${item.label ?? 'a device'}${item.publicKey ? ` (${short(item.publicKey)})` : ''}: ${REASONS[item.reason] ?? item.reason}.`
+            : item.kind === 'passkey-added' ? 'Passkey unlock was set up: your new devices can open this page with your passkey.'
             : item.kind === 'error' ? `Admission sync error: ${item.error ?? 'unknown error'}.`
               // Security notice: the session already discarded the bundle and re-derived from signed history.
               : item.kind === 'snapshot-rejected' ? `A snapshot from ${item.label ?? 'a member'}${item.publicKey ? ` (${short(item.publicKey)})` : ''} did not match the page’s history and was discarded.`
@@ -118,9 +132,12 @@ export function mountDevices({ root, session, pageUrl = location.href, storage }
     renderList(members, value.members, member => member.publicKey, member => element('li', { dataset: { role: member.administrator ? 'administrator' : member.writer ? 'writer' : 'reader' } },
       element('strong', { textContent: member.self ? `${member.label} (this ${value.subject === 'agent' ? 'agent' : 'device'})` : member.label }), ' ',
       member.administrator ? adminBadge() : null, member.administrator ? ' ' : null,
-      element('span', { className: 'muted', textContent: `${roleOf(member)} · ${member.subject === 'agent' ? 'agent' : member.via === 'invited' ? 'invited' : member.subject} · key ${short(member.publicKey)}${member.accountId ? ` · account ${member.accountId}` : ''}` }),
-      value.administrator && !member.self ? button(`Remove ${member.subject === 'agent' ? 'agent' : 'device'}`, () => {
-        if (confirm(`Remove ${member.label} (${short(member.publicKey)})? It loses access to new changes and the page key is rotated.`)) void call('admission.remove', member.publicKey).catch(() => {});
+      element('span', { className: 'muted', textContent: isKeyring(member) ? `Lets your own new devices in · ${member.scopes?.includes('keyring:page') ? 'passkey for this page' : 'one passkey for all your pages'} · key ${short(member.publicKey)}`
+        : `${roleOf(member)} · ${member.subject === 'agent' ? 'agent' : member.via === 'invited' ? 'invited' : member.subject} · key ${short(member.publicKey)}${member.accountId ? ` · account ${member.accountId}` : ''}` }),
+      value.administrator && !member.self ? button(isKeyring(member) ? 'Remove passkey' : `Remove ${member.subject === 'agent' ? 'agent' : 'device'}`, () => {
+        const question = isKeyring(member) ? 'Remove passkey unlock? New devices then wait for your agent or another device. The page key is rotated.'
+          : `Remove ${member.label} (${short(member.publicKey)})? It loses access to new changes and the page key is rotated.`;
+        if (confirm(question)) void call('admission.remove', member.publicKey).catch(() => {});
       }, { dataset: { action: 'remove' } }) : null));
     pendingSection.hidden = value.pending.length === 0;
     renderList(pending, value.pending, item => item.publicKey, item => element('li', {},
@@ -132,6 +149,47 @@ export function mountDevices({ root, session, pageUrl = location.href, storage }
     renderList(invites, value.invites, item => item.inviteId, item => element('li', {},
       `${item.binding.kind === 'email' ? `For ${item.binding.email}` : item.binding.kind === 'open' ? 'Single-use link' : `Public link${item.maxUses ? ` (up to ${item.maxUses})` : ''}`} · ${item.role === 'admin' ? 'administrator' : item.role === 'writer' ? 'can edit' : 'can read'} · used ${item.redemptions}${item.maxUses ? `/${item.maxUses}` : ''} · ${item.revoked ? 'revoked' : item.expired ? 'expired' : `expires ${new Date(Number(item.expiresAtMs)).toLocaleDateString()}`}`,
       !item.revoked && !item.expired ? button('Revoke', () => void call('admission.revokeInvite', item.inviteId).catch(() => {}), { dataset: { action: 'revoke' } }) : null));
+  }
+  function renderPasskey(value) {
+    const keyrings = value.keyrings ?? [];
+    const has = keyrings.length > 0;
+    // A waiting device unlocks with the scope of a keyring the page holds (the configured one first).
+    const unlockScope = keyrings.some(k => k.scope === scope) ? scope : keyrings[0]?.scope ?? scope;
+    const kind = !passkeyAllowed || scope === 'off' && !value.keyringUnlock ? 'none'
+      : value.keyringUnlock ? `unlock:${unlockScope}`
+        : value.phase === 'admitted' && value.keyringEnroll && !keyrings.some(k => k.scope === scope) && scope !== 'off' ? `setup:${scope}`
+          : value.phase === 'admitted' && has ? 'on' : 'none';
+    if (kind === passkeyShown) return;
+    passkeyShown = kind; passkeyCard.dataset.passkey = kind.split(':')[0];
+    passkeyControl?.close(); passkeyControl = null;
+    const note = element('p', { role: 'status', className: 'muted passkey-status' });
+    const report = code => { note.textContent = PASSKEY_ERRORS[code] ?? PASSKEY_ERRORS.failed; };
+    if (kind.startsWith('unlock:')) {
+      passkeyControl = passkeyButton({ mode: 'unlock', scope: unlockScope, serviceOrigin, logId: value.logId, onError: report,
+        onUnsupported: () => { passkeyCard.replaceChildren(); },
+        onSecret: async secret => {
+          note.textContent = 'Opening with your passkey…';
+          try { await session.extensions.call('admission.keyring.unlock', [secret]); note.textContent = 'Opened with your passkey.'; }
+          catch (error) { note.textContent = `${error.message ?? error}`; }
+        } });
+      passkeyCard.replaceChildren(element('h3', { textContent: 'Open this page with your passkey' }),
+        element('p', { textContent: 'You set up a passkey for this page. Use it to open the page here now, without waiting for your agent or another device.' }),
+        passkeyControl.element, note);
+    } else if (kind.startsWith('setup:')) {
+      passkeyControl = passkeyButton({ mode: 'setup', scope, serviceOrigin, logId: value.logId, onError: report,
+        onUnsupported: () => { passkeyCard.replaceChildren(); },
+        onNeedCreate: () => { note.textContent = 'No passkey yet. Create one; your password manager or phone keeps it.'; },
+        onSecret: async secret => {
+          note.textContent = 'Setting up your passkey…';
+          try { await session.extensions.call('admission.keyring.enroll', [secret, { scope }]); note.textContent = 'Passkey set up. Your new devices open this page instantly.'; }
+          catch (error) { note.textContent = `Could not set up the passkey: ${error.message ?? error}`; }
+        } });
+      passkeyCard.replaceChildren(element('h3', { textContent: 'Open this page instantly on new devices' }),
+        element('p', { textContent: 'Set up a passkey so this page opens instantly on your new devices, even when your agent and your other devices are offline.' }),
+        passkeyControl.element, note);
+    } else if (kind === 'on') {
+      passkeyCard.replaceChildren(element('p', { className: 'muted', textContent: 'Passkey unlock is on: your new devices open this page instantly with your passkey.' }));
+    } else passkeyCard.replaceChildren();
   }
   function renderLink(value) {
     // Open pages admit anyone; there is nothing to link.
@@ -215,5 +273,5 @@ export function mountDevices({ root, session, pageUrl = location.href, storage }
     history.replaceState(history.state, '', location.pathname + location.search);
     void admitScanned(scanned[1]);
   }
-  return Object.freeze({ get state() { return state; }, close() { closed = true; clearTimeout(graceTimer); stop(); } });
+  return Object.freeze({ get state() { return state; }, close() { closed = true; clearTimeout(graceTimer); passkeyControl?.close(); stop(); } });
 }

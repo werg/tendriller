@@ -120,6 +120,7 @@ tendril page invite notes --email friend@example.com | --open | --public [--max 
 tendril page revoke-invite notes INVITE_ID
 tendril page signals notes [writers|readers|open]   # who may publish presence/live signals
 tendril page snapshot-trust notes [verify|administrators|none]   # whose snapshots a new device adopts without replay
+tendril page passkey notes [status|account|page|off|remove] [--no-publish]   # passkey unlock for your new devices (default account)
 tendril page group notes [--add github-team:acme/eng --role writer] [--remove RULE_ID]
 tendril connection providers [--server https://YOUR_HOST]
 tendril connection connect github --tier agent-held|host-brokered [--custody personal|page] [--scopes s1,s2] [--page notes]
@@ -219,7 +220,12 @@ agent members (viewers may still send `agent/presence/ping` and `agent/rpc/req`)
 `verify` (the default: adopt, serve reads, verify by background replay), `administrators`
 (trust bundles an administrator sealed: a fast cold start that trusts administrators not to
 forge state) or `none` (always replay). Set it at creation with
-`npm run init -- <slug> --snapshot-trust verify|administrators|none`. All but
+`npm run init -- <slug> --snapshot-trust verify|administrators|none`.
+`passkey` sets how the page offers passkey unlock to the owner's new devices: `account` (the
+default, one passkey for all pages through the service broker), `page` (a passkey for this page
+only) or `off`; it rebuilds and republishes the page unless `--no-publish`. `off` and `remove`
+also remove the passkey keyrings (an administrator action that rotates the key). See
+[Passkey unlock](../PASSKEY_UNLOCK.md). All but
 `devices`, and `signals` or `snapshot-trust` without a value, need an administrator: the creator agent is
 one; owner devices are not unless promoted. See
 [security scenarios](../SECURITY_SCENARIOS.md).
