@@ -13,6 +13,7 @@ import { serviceDescriptor } from "./descriptor";
 import { AGENT_SCOPES, accountActive, allows, authenticateLocalPage, currentPrincipal, type Principal } from "./access";
 import { isAdministrator, principalKeys } from "./control-state";
 import { readControlState } from "./control-replay";
+import { viewerParanoia } from "./paranoid";
 import { handleManagement } from "./management";
 import { currentIconRaster, iconRasterResponse, iconRasterTag, remoteIconSize, storeIconRaster } from "./icon-raster";
 import { buildManifestIcons, resolvedSvgResponse } from "./page-icon";
@@ -434,6 +435,7 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
     return new Response(null, { status: servedVersion(t) > 0 ? 204 : 202, headers: { "Cache-Control": "no-store", "Tendril-Publication-Version": String(servedVersion(t)) } });
   }
 
+  if (sub === "viewer" && m === "GET") return viewerParanoia(t, principal.role === "display" ? null : session?.account_id ?? null);
   if (sub === "info" && m === "GET") {
     const v = servedVersion(t);
     return json({

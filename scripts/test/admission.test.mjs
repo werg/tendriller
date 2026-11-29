@@ -626,7 +626,7 @@ test('an administrator uploads the admissions it signed before the org-group rea
   } finally { await w.close(); }
 });
 
-test('paranoid mode is one op: policy mode, snapshot trust none, no other trust while on, and off restores verify', async () => {
+test('paranoid mode is one op: policy mode, snapshot trust none, no other trust while on, and off restores administrators', async () => {
   const w = await world();
   try {
     const admin = await w.participant({ principal: owner });
@@ -644,7 +644,7 @@ test('paranoid mode is one op: policy mode, snapshot trust none, no other trust 
     await assert.rejects(admin.admission.call('admission.paranoid', 'yes'), { code: 'PARANOID_INPUT_INVALID' });
     const off = await admin.admission.call('admission.paranoid', false);
     assert.equal(off.paranoid, false);
-    assert.equal(admin.session.topic('$admission').snapshotTrust, 'verify');
+    assert.equal(admin.session.topic('$admission').snapshotTrust, 'administrators');
     assert.equal(admin.admission.state.paranoid, false);
   } finally { await w.close(); }
 });
@@ -1206,16 +1206,16 @@ async function createPageGenesisWith(options) {
   return createPageGenesis({ identity: await createSigningIdentity(), wrapKey: (await createWrapKeyPair()).publicKey, ...options });
 }
 
-test('snapshot trust is pinned for open and multisig authority modes too, defaults to verify, and paranoid pins none', async () => {
+test('snapshot trust is pinned for open and multisig authority modes too, defaults to administrators, and paranoid pins none', async () => {
   const open = await createPageGenesisWith({ authority: { mode: 'open' }, snapshotTrust: 'administrators' });
   assert.equal(open.genesis.initialTopics.$admission.snapshotTrust, 'administrators');
   assert.equal(open.genesis.initialTopics.$admission.openWrite, true, 'the authority state is kept');
   const multisig = await createPageGenesisWith({ authority: { mode: 'multisig', threshold: 1 }, snapshotTrust: 'none' });
   assert.equal(multisig.genesis.initialTopics.$admission.snapshotTrust, 'none');
   const attested = await createPageGenesisWith({ hostKey: 'f'.repeat(64) });
-  assert.equal(attested.genesis.initialTopics.$admission.snapshotTrust, 'verify', 'new pages pin verify');
-  const admins = await createPageGenesisWith({ hostKey: 'f'.repeat(64), snapshotTrust: 'administrators' });
-  assert.equal(admins.genesis.initialTopics.$admission.snapshotTrust, 'administrators');
+  assert.equal(attested.genesis.initialTopics.$admission.snapshotTrust, 'administrators', 'new pages trust administrators\' checkpoints');
+  const verify = await createPageGenesisWith({ hostKey: 'f'.repeat(64), snapshotTrust: 'verify' });
+  assert.equal(verify.genesis.initialTopics.$admission.snapshotTrust, 'verify');
   const paranoid = await createPageGenesisWith({ hostKey: 'f'.repeat(64), paranoid: true });
   assert.equal(paranoid.genesis.initialTopics.$admission.snapshotTrust, 'none', 'paranoid trusts no snapshot');
   assert.equal(paranoid.genesis.initialTopics.$admission.admission.mode, 'strict');
@@ -1361,3 +1361,47 @@ test('a stuck unmetered reducer surfaces as admission state.stuck; an administra
     await assert.rejects(admin.admission.call('admission.quarantine', 'nope'), { code: 'QUARANTINE_INPUT_INVALID' });
   } finally { await w.close(); }
 });
+
+// --- Agent-only first visit with a provisional control bundle ---
+test('an admission pushed while the adopted control bundle is still replaying admits the device without waiting for a poll', async () => {
+  const w = await world();
+  try {
+    // `verify`: a member's control bundle is adopted provisionally and verified by a replay.
+    const admin = await w.participant({ principal: owner, admissionOptions: { memberIntervalMs: 0 }, genesisOptions: { snapshotTrust: 'verify' } });
+    await until(() => admin.admission.state.phase === 'admitted', 'creator admitted');
+    // Enough earlier admissions that the host's control bundle spares a replay.
+    for (let i = 0; i < 40; i++) {
+      const earlier = await openApplicationDevice({ store: new MemoryStore(), create: true });
+      await (await admin.session.admitMember({ publicKey: earlier.identity.publicKey, wrapKey: earlier.wrapKey.publicKey, reader: true, writer: false })).materialized();
+    }
+    await admin.admission.refresh();
+    const controlBundle = await admin.session.exportControlSnapshot({ minOps: 1 });
+    assert.ok(controlBundle?.byteLength, 'the member sealed a control bundle');
+    const store = new MemoryStore();
+    const device = await openApplicationDevice({ store, create: true });
+    const peers = w.host.client(owner);
+    const applicationId = w.host.state.applicationId;
+    // Boot: the device enrolls beside its genesis bootstrap; the member (the agent) admits it
+    // right after, while the device's session is still opening.
+    const enrollment = enrollEarly({ store: device.store, identity: device.identity, wrapKey: device.wrapKey.publicKey, peers, applicationId });
+    const opened = await openPageGenesis({ store: device.store, identity: device.identity, wrapKey: device.wrapKey, peers, applicationId, create: false, imports, topics });
+    await enrollment;
+    await admin.admission.refresh();
+    assert.ok(admin.session.isMember(device.identity.publicKey), 'the member admitted it');
+    const facts = await admin.session.exportPublicControlFacts();
+    // As the page Worker opens a never-opened device: the control bundle, then the bootstrap's ops.
+    const session = await createApplicationSession({ device, applicationId, definition, genesis: opened.genesisBytes, casNodes: opened.casNodes });
+    assert.equal(await session.importControlSnapshot(controlBundle), true);
+    await session.mergeFacts({ publicOps: opened.publicOps, encryptedEnvelopes: [], casNodes: opened.casNodes, retentions: [], evidence: [] });
+    // Polls far apart: only the push and the replay's completion can admit it in time.
+    const admission = createAdmission(session, { peers, wrapKey: device.wrapKey, store: device.store, initialControlRevision: opened.controlRevision, enrollment,
+      waitingIntervalMs: 60_000, pushedWaitingIntervalMs: 60_000, nudgeIntervalMs: 0 });
+    try {
+      assert.equal(session.status.controlSnapshot, 'provisional', 'precondition: the control replay is still running');
+      admission.notify({ type: 'admitted', rev: 'a1b2c3d4e5f6.900.0.0.0', publicOps: facts.publicOps.map(op => bytesToHex(op)), casNodes: [] });
+      await until(() => admission.state.phase === 'admitted', 'admitted once the replay settles', 3_000);
+      assert.equal(session.status.canAuthor, true);
+    } finally { admission.close(); await session.close(); }
+  } finally { await w.close(); }
+});
+// --- end agent-only first visit ---

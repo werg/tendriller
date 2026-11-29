@@ -14,7 +14,7 @@ import {
   type AdmissionCheckpointPayload, type AdmissionEvidence, type AdmissionInclusion, type Signed,
 } from '@chronolog/authority';
 import {
-  decodeLogGenesis, genesisLogId, readSnapshotBundleHeader, snapshotEvidence, type ControlAdmissionSummary, type SnapshotBundleHeader,
+  decodeLogGenesis, genesisLogId, type ControlAdmissionSummary,
 } from '@chronolog/peer-session/kernel';
 import {
   authorityRecord, authorityRecordBytes, type AuthorityRecord, type HostAppConfig, type HostApplication,
@@ -28,7 +28,7 @@ import { selectedApplication } from './application';
 import { blob, isHex32, parseCasNodesInput, verifyCasNodes, type CasNodeInput } from './bytes';
 import {
   GENESIS_KEY, admissionPolicy, admissionSchedule, canWrite, closedThroughMs, currentEpoch, isAdministrator,
-  isBlocked, isReader, listCheckpointRows, listControlCasRows, listControlOpRows, principalHasRole, principalKeys, reachedEpoch, readStoredGenesisBytes, recordMemberAccount,
+  isBlocked, isReader, listCheckpointRows, listControlCasRows, listControlOpRows, principalKeys, readStoredGenesisBytes, recordMemberAccount,
   publications, requirePrincipalRole, rosterKeys, servedRelease, verifyPublicControlOp,
   type ControlState, type VerifiedControlOp,
 } from './control-state';
@@ -40,10 +40,9 @@ import { closePeerHubStream, type PeerState } from './peers';
 import { hostAttestationKey, loadHostAttestationIdentity } from './host-attestation';
 import { isAllowedPageHost } from './hostnames';
 import { HttpError, json, readBody, readJson } from './http';
-import { sha256Hex } from './ids';
-import { etagMatches, immutableObject } from './immutable-cache';
 import { MailboxInputError } from './mailbox';
-import { forbiddenDowngrades } from './paranoid';
+import { accountRequiresParanoid, forbiddenDowngrades, requireParanoidFor } from './paranoid';
+import { recordColdVisit } from './app-snapshot';
 import { pageUrl, publicBase } from './urls';
 import type { Tendril } from './tendril';
 
@@ -61,8 +60,6 @@ const ADMINISTRATOR_RESERVE = 256;
 export const CONTROL_CAS_LIMITS = { nodes: 1024, nodeBytes: 512 * 1024, totalBytes: 8 * 1024 * 1024 };
 const MAX_PUBLIC_CAS_BYTES = CONTROL_CAS_LIMITS.nodeBytes;
 const MAX_CHECKPOINTS = 256;
-const MAX_SNAPSHOT_BYTES = 16 * 1024 * 1024;
-const SNAPSHOT_META_KEY = 'latest_snapshot';
 const ENROLLMENT_PROOF_WINDOW_MS = 300_000;
 
 export const ENROLLMENT_REQUEST_DOMAIN = 'chronolog/enrollment-request/v2';
@@ -254,6 +251,8 @@ export async function applicationMetadata(t: Tendril, options: { readonly includ
   }
   const genesisRec = t.db.get<AuthorityRecord | null>(GENESIS_KEY, null);
   const controlSnapshot = options.includeControl && genesisRec !== null && state ? await bootstrapControlSnapshot(t, state) : null;
+  // Only a never-opened device reads the control bootstrap: count it (app-snapshot.ts).
+  if (options.includeControl && genesisRec !== null) recordColdVisit(t);
   return {
     selection: selectedApplication(t),
     configuration: t.db.get<HostAppConfig | null>(CONFIG, null),
@@ -265,6 +264,9 @@ export async function applicationMetadata(t: Tendril, options: { readonly includ
     hostAttestationKey: hostAttestationKey(t.env),
     admissionAccounts: await admissionAccounts(t),
     inviteBase: `${publicBase(t.env)}/invite/${t.tid}/`,
+    // The creator's bootstrap before genesis: the owner account's default, which `openPageGenesis`
+    // applies (one D1 read, only then; `initializeGenesis` enforces it either way).
+    ...(options.includeControl && genesisRec === null && await accountRequiresParanoid(t, t.db.get<string | null>('owner_account', null)) ? { paranoidRequired: true } : {}),
     ...(seededVersion ? { seededVersion } : {}),
     ...(options.includeControl && genesisRec !== null ? {
       control: {
@@ -725,6 +727,8 @@ async function initializeGenesis(
   if (!admins.length) throw new HttpError(400, 'authority_root_member_invalid');
 
   const owner = t.db.get<string | null>('owner_account', null);
+  // The owner account's default (docs/design/PARANOID_MODE.md): a new page must be paranoid.
+  await requireParanoidFor(t, owner, state);
   if (principal.kind === 'agent') {
     requireAgentScope(principal, 'control:write');
     const grant = localAgentGrant(t, principal.agentId);
@@ -859,132 +863,4 @@ export async function notarizeBlindFrontier(
     });
   });
   return { checkpoint: authorityRecord(rawCp), closedThroughMs: closedThrough.toString(), includedCount: inclusions.length };
-}
-
-interface StoredSnapshotMeta {
-  hash: string;
-  sealer: string;
-  epoch: number;
-  stateRoot: string;
-  historyDigest: string;
-  opCount: number;
-  size: number;
-  uploadedAt: number;
-}
-
-/**
- * Mailbox envelopes a stored snapshot lets the host drop: only when the bundle's embedded
- * admission evidence verifies under this log's `$admission` policy AND attests exactly the
- * bundle's frontier (`snapshotEvidence`: roots, seen-op root and covered op set), the sealer is
- * an admitted writing member, and each envelope is one the host stores for a covered op. The
- * covered envelope set itself is bound by the bundle seal (`readSnapshotBundleHeader`).
- */
-async function compactableEnvelopes(t: Tendril, state: ControlState, header: SnapshotBundleHeader): Promise<string[]> {
-  if (!state.genesis.privateLog || header.evidence.length === 0 || header.envelopes.count === 0) return [];
-  const sealer = state.control.roster.members.find(m => m.publicKey === header.sealer);
-  if (!sealer || sealer.writer !== true || isBlocked(state, header.sealer)) return [];
-  let attesting: AdmissionEvidence | null = null;
-  try {
-    const verified = await replayStoredControl(t, state.genesisBytes, { checkpoints: header.evidence });
-    attesting = await snapshotEvidence(header, verified.control.admission.verifiedEvidence);
-  } catch { return []; }
-  if (!attesting) return [];
-  const coveredOps = new Set(header.ops.ids), coveredEnvelopes = new Set(header.envelopes.ids);
-  const out: string[] = [];
-  for (const row of t.db.all<{ digest: string; op_id: string }>('SELECT digest, op_id FROM mailbox_envelopes')) {
-    if (coveredEnvelopes.has(row.digest) && coveredOps.has(row.op_id)) out.push(row.digest);
-  }
-  return out;
-}
-
-/**
- * Blind R2-cached snapshot bundle (`GET` / `POST _tendril/peers/snapshot`), Chronolog bundle v4:
- * CBOR `[4, logId, sealing, epoch|null, sealer, signature, header, body]`. The host reads only the
- * sealed header (`readSnapshotBundleHeader`), never the body. Readers may fetch it; only a writer
- * may replace it, the sealer must be an admitted writer, and a private bundle must be sealed under
- * the log's current epoch. Op counts come from the header (`ops.count`); a bundle never replaces one
- * of a later epoch or with more ops. Storing a snapshot deletes mailbox envelopes only when
- * `compactableEnvelopes` proves them covered by verified admission evidence.
- */
-export async function handleSnapshot(t: Tendril, req: Request, principal: Principal): Promise<Response> {
-  if (!t.env.FILES) throw new HttpError(503, 'storage_unavailable', 'Snapshot storage is unavailable');
-  const state = await readControlState(t);
-  if (!state) throw new HttpError(409, 'application_uninitialized');
-  requirePrincipalRole(t, state, principal, 'read');
-
-  if (req.method === 'GET' || req.method === 'HEAD') {
-    const meta = t.db.get<StoredSnapshotMeta | null>(SNAPSHOT_META_KEY, null);
-    if (!meta) return new Response(null, { status: 204, headers: { 'Cache-Control': 'private, no-cache' } });
-    const etag = `"${meta.hash}"`;
-    const headers = new Headers({
-      'Content-Type': 'application/octet-stream',
-      'Cache-Control': 'private, no-cache',
-      'ETag': etag,
-      'X-Tendril-Snapshot-Epoch': String(meta.epoch),
-      'X-Tendril-Snapshot-Root': meta.stateRoot,
-      'X-Tendril-Snapshot-Digest': meta.historyDigest,
-      'X-Content-Type-Options': 'nosniff',
-    });
-    if (etagMatches(req.headers.get('If-None-Match'), etag)) return new Response(null, { status: 304, headers });
-    if (req.method === 'HEAD') {
-      headers.set('Content-Length', String(meta.size));
-      return new Response(null, { status: 200, headers });
-    }
-    const cached = await immutableObject(t.env, `t/${t.tid}/snapshots/${meta.hash}`, { context: t.ctx });
-    if (!cached) {
-      t.db.del(SNAPSHOT_META_KEY);
-      return new Response(null, { status: 204, headers: { 'Cache-Control': 'private, no-cache' } });
-    }
-    const len = cached.headers.get('Content-Length');
-    if (len) headers.set('Content-Length', len);
-    return new Response(cached.body, { status: 200, headers });
-  }
-
-  if (req.method === 'POST') {
-    if (!principalHasRole(t, state, principal, 'write') || (isAnonymousPrincipal(t, principal) && !state.control.roster.openWrite)) {
-      throw new HttpError(403, 'participant_member_required', 'Only writers can replace the snapshot');
-    }
-    const rawBuf = await readBody(req, MAX_SNAPSHOT_BYTES);
-    const raw = new Uint8Array(rawBuf);
-    if (raw.byteLength < 32) throw new HttpError(400, 'invalid_snapshot', 'Snapshot bundle is empty');
-    // The seal (Ed25519 over the header and body hash), coverage digests and partition roots are
-    // verified here without any key. A private body is sealed under the default group's epoch key.
-    const header = await readSnapshotBundleHeader(raw, state.logId).catch(() => null);
-    if (!header || header.scope !== 'state' || header.logId !== state.logId || (header.sealing === 'epoch') !== state.genesis.privateLog) {
-      throw new HttpError(400, 'invalid_snapshot', 'Invalid snapshot bundle');
-    }
-    if (!canWrite(state, header.sealer) || state.control.roster.openWrite && !state.control.roster.writers.includes(header.sealer) && !isAdministrator(state, header.sealer)) {
-      throw new HttpError(403, 'forbidden', 'Snapshot sealer is not an admitted writer');
-    }
-    const epochNow = reachedEpoch(state);
-    if (header.sealing === 'epoch') {
-      if (header.epoch > epochNow) throw new HttpError(400, 'invalid_snapshot', 'Snapshot epoch is ahead of the log');
-      // Sealed under a rotated-out epoch: newly admitted devices could not open it.
-      if (header.epoch < epochNow) return json({ stored: false, reason: 'stale_epoch', currentEpoch: epochNow });
-    }
-    const opCount = header.ops.count;
-    const epoch = header.epoch;
-
-    const prev = t.db.get<StoredSnapshotMeta | null>(SNAPSHOT_META_KEY, null);
-    if (prev && (epoch < prev.epoch || (epoch === prev.epoch && opCount < prev.opCount))) {
-      return json({ stored: false, reason: 'stale', currentOps: prev.opCount, hash: prev.hash });
-    }
-    const hash = await sha256Hex(rawBuf);
-    if (prev?.hash === hash) return json({ stored: true, deduplicated: true, hash, opCount: prev.opCount });
-    const compact = await compactableEnvelopes(t, state, header);
-    await t.env.FILES.put(`t/${t.tid}/snapshots/${hash}`, rawBuf, { httpMetadata: { contentType: 'application/octet-stream' } });
-    const nextMeta: StoredSnapshotMeta = {
-      hash, sealer: header.sealer, epoch, stateRoot: header.stateRoot, historyDigest: header.historyDigest,
-      opCount, size: raw.byteLength, uploadedAt: t.now(),
-    };
-    t.transaction(() => {
-      t.db.set(SNAPSHOT_META_KEY, nextMeta);
-      for (const digest of compact) t.db.run('DELETE FROM mailbox_envelopes WHERE digest = ?', digest);
-      if (compact.length) notifyDiscoveryWatchers(t, 'm');
-    });
-    if (prev && prev.hash !== hash) t.ctx.waitUntil(t.env.FILES.delete(`t/${t.tid}/snapshots/${prev.hash}`).catch(() => {}));
-    return json({ stored: true, hash, opCount: nextMeta.opCount, size: nextMeta.size, compacted: compact.length }, 201);
-  }
-
-  throw new HttpError(405, 'method_not_allowed');
 }

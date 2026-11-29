@@ -20,7 +20,7 @@ import { readSnapshotBundleHeader } from '@chronolog/peer-session/kernel';
 import { authorityRecord } from '../../contract/authority.mjs';
 import type { Principal } from './access';
 import { readControlState } from './control-replay';
-import { isBlocked, isReader, listControlOpRows, requirePrincipalRole, type ControlState } from './control-state';
+import { isBlocked, isReader, listControlOpRows, requirePrincipalRole, snapshotTrust, type ControlState } from './control-state';
 import { HttpError, json, readBody } from './http';
 import { sha256Hex } from './ids';
 import { immutableObject } from './immutable-cache';
@@ -53,6 +53,7 @@ export async function handleControlSnapshot(t: Tendril, req: Request, principal:
   if (!state) throw new HttpError(409, 'application_uninitialized');
   requirePrincipalRole(t, state, principal, 'read');
   if (!state.genesis.privateLog) throw new HttpError(400, 'invalid_snapshot', 'Control snapshots are for private logs; a public log has one partition');
+  if (snapshotTrust(state) === 'none') throw new HttpError(403, 'snapshots_disabled', 'This page trusts no snapshot (paranoid mode or snapshot trust none); every device replays its history.');
   const rawBuf = await readBody(req, MAX_BYTES);
   const raw = new Uint8Array(rawBuf);
   const header = await readSnapshotBundleHeader(raw, state.logId).catch(() => null);
@@ -92,7 +93,7 @@ function rootsMatch(state: ControlState, header: { readonly stateRoot: string; r
  */
 export async function bootstrapControlSnapshot(t: Tendril, state: ControlState): Promise<{ readonly record: { readonly record: string }; readonly opCount: number } | null> {
   const meta = t.db.get<StoredControlSnapshotMeta | null>(META_KEY, null);
-  if (!meta || !t.env.FILES) return null;
+  if (!meta || !t.env.FILES || snapshotTrust(state) === 'none') return null;
   // A sealer removed since is no longer served (devices would judge its bundle on its own anyway).
   if (!isReader(state, meta.sealer)) return null;
   const cached = await immutableObject(t.env, objectKey(t, meta.hash), { sha256: meta.hash, expectedBytes: meta.size, context: t.ctx }).catch(() => null);

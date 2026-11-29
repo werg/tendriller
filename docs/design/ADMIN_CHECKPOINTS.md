@@ -83,7 +83,7 @@ Replaces `maybeUploadSnapshot`. It runs only where participation runs: the nativ
 Upload cost "changed pages only" needs **Chronolog request (C2):** `session.snapshotDelta(sinceStateRoot) → { pages, bytes }` (CAS page diff between two state roots) and a CAS-backed bundle (header + root, pages uploaded through `/_tendril/cas`). Until then `D_bytes` is the full bundle size, which over-counts cost and so only makes the writer lazier.
 
 **Rule.**
-- Floor: `U_ops ≥ 16`, and this writer's last accepted or attempted upload ≥ 5 min ago.
+- Floor: `U_ops ≥ 16`, this writer's last accepted or attempted upload ≥ 5 min ago, and the host's checkpoint ≥ 5 min old (first seen locally, or its `snapshotAt`) unless `U_ops ≥ 2000`: the host's own rate rule, mirrored so a rival never uploads into a certain `rate` refusal.
 - Write when `benefit ≥ α · cost`, with `benefit = (U_ms + U_bytes / bw_down) · max(1, V_expected)`, `cost = E_ms + D_bytes / bw_up`, `α = 2`, `bw_down = 2 MB/s`, `bw_up = 0.5 MB/s`.
 - Backstop (ignores V): `U_ops ≥ 2000`, `U_bytes ≥ 8 MB`, or `U_ms ≥ 2000` (already phone-scaled), or the host serves none (`H_ops = -1`) and `U_ops ≥ 16`.
 - Skip with a diagnostic (`participation:checkpoint-skipped`, reason `too_large`) above 15 MB; and when this writer's daily budget (64 MB uploaded per page per UTC day, kept in memory; the agent is long-lived) would be exceeded.

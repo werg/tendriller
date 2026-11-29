@@ -26,11 +26,15 @@ export async function listPages(workspace, flags = {}, { signal } = {}) {
   const result = await client.pages.list({ state, limit, signal,
     ...(flags.search ? { search: String(flags.search) } : {}), ...(flags.sort ? { sort: flags.sort } : {}), ...(flags.cursor ? { cursor: String(flags.cursor) } : {}) });
   const self = await client.self({ signal }).catch(() => null);
+  // With the owner's paranoid default on, pages that are not paranoid are flagged.
+  const wantParanoid = self?.account?.account_defaults?.paranoid === true;
   return {
     pages: result.pages.map(page => ({
       slug: local.get(page.id) ?? page.slug ?? null, id: page.id, name: page.name ?? null, lifecycle: page.lifecycle ?? 'active',
       pinned: Boolean(page.pinned), last_active_at: page.last_active_at ?? null, archived_at: page.archived_at ?? null,
       bytes: page.bytes ?? 0, page_url: page.page_url ?? null, local: local.has(page.id),
+      paranoid: page.paranoid ?? null,
+      ...(wantParanoid && page.paranoid === false ? { flag: 'not paranoid' } : {}),
     })),
     total: result.total ?? result.pages.length,
     next_cursor: result.next_cursor ?? null,

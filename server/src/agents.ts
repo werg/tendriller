@@ -344,6 +344,8 @@ async function agentSelf(env: Env, agent: GrantedAgent) {
       : {
           claimed: true,
           email: row?.email ?? null,
+          // The owner's defaults for new pages, read-only for agents (docs/design/PARANOID_MODE.md).
+          account_defaults: { paranoid: pageUsage?.defaultParanoid ?? false },
           ...(ent ? {
             plan: ent.plan,
             unlimitedHost: ent.unlimitedHost,

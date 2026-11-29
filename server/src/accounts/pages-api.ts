@@ -9,7 +9,7 @@ import { publicBase } from "../urls";
 import { serviceSession } from "./auth";
 import { requireWritesOpen } from "../service-state";
 import { cleanupPageCustomDomain } from "../custom-domains";
-import { bulkLifecycle, lifecycleUsage, listAccountPages, parseListQuery, runQuotaCheck } from "../page-lifecycle";
+import { bulkLifecycle, lifecycleUsage, listAccountPages, listSharedPages, parseListQuery, runQuotaCheck } from "../page-lifecycle";
 
 /** Delete a page entirely from the host (its devices keep their data). */
 export async function removeOwnedPage(env: Env, accountId: string, id: string): Promise<void> {
@@ -25,6 +25,11 @@ export async function removeOwnedPage(env: Env, accountId: string, id: string): 
 
 export async function setAutoDeleteArchived(env: Env, accountId: string, enabled: boolean): Promise<void> {
   await env.ACCOUNTS.prepare("UPDATE accounts SET auto_delete_archived = ? WHERE id = ?").bind(enabled ? 1 : 0, accountId).run();
+}
+
+/** The account default for new pages: paranoid mode (owner-only; docs/design/PARANOID_MODE.md). */
+export async function setDefaultParanoid(env: Env, accountId: string, enabled: boolean): Promise<void> {
+  await env.ACCOUNTS.prepare("UPDATE accounts SET default_paranoid = ? WHERE id = ?").bind(enabled ? 1 : 0, accountId).run();
 }
 
 function sameOrigin(req: Request, env: Env): void {
@@ -50,11 +55,12 @@ export async function routeAccountPagesApi(req: Request, env: Env, url: URL): Pr
     if (session.suspendedAt) throw new HttpError(403, "suspended", "Account access is limited to notices and appeals");
     const headers = { "Cache-Control": "private, no-store" };
     if (path === "/api/account/pages" && (req.method === "GET" || req.method === "HEAD")) {
-      const [listing, usage] = await Promise.all([
+      const [listing, usage, shared] = await Promise.all([
         listAccountPages(env, session.accountId, parseListQuery(url)),
         lifecycleUsage(env, session.accountId),
+        listSharedPages(env, session.accountId),
       ]);
-      return json({ ...listing, usage }, 200, headers);
+      return json({ ...listing, shared, usage }, 200, headers);
     }
     if (path === "/api/account/pages/bulk" && req.method === "POST") {
       sameOrigin(req, env);
@@ -69,9 +75,15 @@ export async function routeAccountPagesApi(req: Request, env: Env, url: URL): Pr
       sameOrigin(req, env);
       await requireWritesOpen(env);
       const body = await jsonBody(req);
-      if (typeof body.autoDeleteArchived !== "boolean") throw new HttpError(400, "bad_request", "Expected { autoDeleteArchived: boolean }");
-      await setAutoDeleteArchived(env, session.accountId, body.autoDeleteArchived);
-      if (body.autoDeleteArchived) await runQuotaCheck(env, session.accountId);
+      const autoDelete = body.autoDeleteArchived, paranoid = body.defaultParanoid;
+      if ((autoDelete !== undefined && typeof autoDelete !== "boolean") || (paranoid !== undefined && typeof paranoid !== "boolean") || (autoDelete === undefined && paranoid === undefined)) {
+        throw new HttpError(400, "bad_request", "Expected { autoDeleteArchived?: boolean, defaultParanoid?: boolean }");
+      }
+      if (typeof paranoid === "boolean") await setDefaultParanoid(env, session.accountId, paranoid);
+      if (typeof autoDelete === "boolean") {
+        await setAutoDeleteArchived(env, session.accountId, autoDelete);
+        if (autoDelete) await runQuotaCheck(env, session.accountId);
+      }
       return json({ usage: await lifecycleUsage(env, session.accountId) }, 200, headers);
     }
     throw new HttpError(405, "method_not_allowed");
@@ -92,7 +104,10 @@ export async function dashboardPagesForm(req: Request, env: Env, url: URL, accou
     const form = new URLSearchParams(new TextDecoder().decode(await readBody(req, 32 * 1024)));
     const back = new URLSearchParams();
     for (const key of ["q", "state", "sort"]) { const value = form.get(key); if (value) back.set(key, value); }
-    if (url.pathname === "/dashboard/settings") {
+    if (url.pathname === "/dashboard/settings" && form.get("setting") === "paranoid") {
+      await setDefaultParanoid(env, accountId, form.get("default_paranoid") === "1");
+      back.set("settings_saved", "1");
+    } else if (url.pathname === "/dashboard/settings") {
       const enabled = form.get("auto_delete_archived") === "1";
       await setAutoDeleteArchived(env, accountId, enabled);
       if (enabled) await runQuotaCheck(env, accountId);

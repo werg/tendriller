@@ -14,7 +14,7 @@ const envelope = n => encodeEncryptedEnvelope({
 const digest = raw => bytesToHex(encryptedEnvelopeDigest(raw));
 
 /** In-memory sync-v3 host recording every pushed fact id. */
-function syncHost(initial = []) {
+function syncHost(initial = [], extraMeta = {}) {
   const held = new Map(initial.map(raw => [digest(raw), raw]));
   const pushed = [], requests = [];
   const store = {
@@ -22,9 +22,9 @@ function syncHost(initial = []) {
     async getFacts(scope, ids) { return scope === 'mailbox' ? ids.filter(id => held.has(id)).map(id => ({ id, bytes: held.get(id) })) : []; },
     async putFacts(scope, items) {
       for (const item of items) { pushed.push(item.id); if (scope === 'mailbox') held.set(item.id, item.bytes); }
-      return { accepted: items.length, meta: { controlRevision: `${NONCE}.0`, mailboxRevision: `${NONCE}.${held.size}` } };
+      return { accepted: items.length, meta: { controlRevision: `${NONCE}.0`, mailboxRevision: `${NONCE}.${held.size}`, ...extraMeta } };
     },
-    async getMeta() { return { controlRevision: `${NONCE}.0`, mailboxRevision: `${NONCE}.${held.size}` }; },
+    async getMeta() { return { controlRevision: `${NONCE}.0`, mailboxRevision: `${NONCE}.${held.size}`, ...extraMeta }; },
   };
   const handler = createHttpSyncHandler({ store, basePath: '/_tendril' });
   return {
@@ -138,24 +138,47 @@ test('while a fetched snapshot waits for its key the mailbox is held, then adopt
   device.close(); await controller.close();
 });
 
-test('a reloaded device never re-uploads the snapshot of history it booted with', async () => {
-  // A page with 40 operations: before, every boot uploaded a whole snapshot after its first sync,
-  // a request that could land after the page looked converged and idle.
+test('a reloaded device whose history the host checkpoint covers uploads nothing; enough new ops earn one checkpoint', async () => {
+  // A page with 40 operations whose host checkpoint covers them all (`snapshotOps` in sync meta).
   const shared = Array.from({ length: 40 }, (_, n) => envelope(n + 1));
-  const host = syncHost(shared);
+  const meta = { snapshotOps: 40, snapshotEpoch: 0, coldVisits: 1 };
+  const host = syncHost(shared, meta);
   const device = mockSession(shared);
   const uploads = [];
   device.session.exportMaterializedSnapshot = async () => new Uint8Array(64);
-  const controller = participate(device.session, peersFor(host, {
-    async uploadSnapshot(bytes) { uploads.push(device.envelopes.size); return { stored: true }; },
-  }));
+  const controller = participateApplication(device.session, {
+    peers: peersFor(host, { async uploadSnapshot() { uploads.push(device.envelopes.size); meta.snapshotOps = device.envelopes.size; return { stored: true, opCount: device.envelopes.size }; } }),
+    passiveDialDelayMs: 0, async openDirectConnection() { throw new Error('unused'); },
+    writerKind: 'agent', checkpointOptions: { random: () => 0 },
+  });
   await tick(300);
   await controller.resume(); await tick(100);
-  assert.deepEqual(uploads, [], 'the booted history is already the host\'s');
+  assert.deepEqual(uploads, [], 'the booted history is already covered by the host checkpoint');
   for (let n = 0; n < 25; n++) device.author(100 + n);
   await tick(300);
-  await controller.resume(); await tick(100);
-  assert.deepEqual(uploads, [65], 'twenty-five operations this session added earn one upload');
+  await controller.resume(); await tick(300);
+  assert.deepEqual(uploads, [65], 'twenty-five uncovered operations earn one checkpoint');
+  for (let n = 0; n < 25; n++) device.author(200 + n);
+  await tick(300);
+  await controller.resume(); await tick(300);
+  assert.deepEqual(uploads, [65], 'no second checkpoint from this writer inside five minutes');
+  device.close(); await controller.close();
+});
+
+test('a host that reports no checkpoint frontier never gets an upload', async () => {
+  const shared = Array.from({ length: 40 }, (_, n) => envelope(n + 1));
+  const host = syncHost(shared);
+  const device = mockSession(shared);
+  let uploads = 0;
+  device.session.exportMaterializedSnapshot = async () => new Uint8Array(64);
+  const controller = participateApplication(device.session, {
+    peers: peersFor(host, { async uploadSnapshot() { uploads++; return { stored: true }; } }),
+    passiveDialDelayMs: 0, async openDirectConnection() { throw new Error('unused'); }, writerKind: 'agent', checkpointOptions: { random: () => 0 },
+  });
+  for (let n = 0; n < 30; n++) device.author(100 + n);
+  await tick(300);
+  await controller.resume(); await tick(300);
+  assert.equal(uploads, 0);
   device.close(); await controller.close();
 });
 
