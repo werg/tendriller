@@ -34,7 +34,7 @@ async function bundled(entry, globalName) {
   return result.outputFiles[0].text;
 }
 
-test('the runtime starts the page Worker and its WASM compiles before page.mjs has loaded; every preload is used', async t => {
+test('the runtime starts the page Worker and its WASM compiles before page.mjs has loaded; every preload is used', { skip: 'Worker prestart is disabled (runtime/src/index.ts PRESTART_ENABLED): a reload left the tab offline' }, async t => {
   const dir = await mkdtemp(join(tmpdir(), 'page-boot-prestart-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const src = join(dir, 'src'), out = join(dir, 'dist');
