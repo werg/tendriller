@@ -5,7 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   bytesToHex, createApplicationSession, createLogGenesis, createSigningIdentity, decodeRecord, defineApplication, defineCommand,
-  defineQuery, encodeSignedOperation, hexToBytes, httpSyncFactId, openApplicationDevice, signOperationCore,
+  defineQuery, encodeSignedOperation, hexToBytes, httpSyncFactId, keyedMapGet, keyedMapKeys, openApplicationDevice, signOperationCore,
 } from '@chronolog/peer-session';
 import { createAdmission, enrollEarly, openPageGenesis } from '../../session/admission.mjs';
 import { authorityRecord, authorityRecordBytes } from '../../contract/authority.mjs';
@@ -262,7 +262,7 @@ test('concurrent admission by two members is idempotent and converges on identic
     await until(() => third.admission.state.phase === 'admitted', 'third admitted');
     await Promise.all([first.admission.refresh(), second.admission.refresh(), third.admission.refresh()]);
     const expected = [first, second, third].map(p => p.device.identity.publicKey).sort();
-    assert.deepEqual(Object.keys(w.host.state.control.permissions.members).sort(), expected);
+    assert.deepEqual(keyedMapKeys(w.host.state.control.permissions.members), expected);
     for (const p of [first, second, third]) {
       assert.deepEqual(p.session.admission.roster().members.map(m => m.publicKey).sort(), expected);
     }
@@ -709,7 +709,7 @@ test('the host cannot admit: it has no membership key, and its attestation of an
     await createHttpSyncClient(endpoint.baseUrl, { fetch: endpoint.fetch }).reconcile('control', {
       ids, getFacts: async () => [{ id: forgedId, bytes: forgedRaw }], onReceive: async () => [],
     });
-    assert.equal(Object.hasOwn(w.host.state.control.permissions.members, intruder.publicKey), false);
+    assert.equal(keyedMapGet(w.host.state.control.permissions.members, intruder.publicKey), undefined);
 
     // A host-signed attestation without the owner account stays pending in attested mode.
     await w.host.forge({ subject: 'device', accountId: 'acct_stranger', email: 'stranger@example.test', publicKey: intruder.publicKey, wrapKey: 'cd'.repeat(32), label: 'stranger' });
@@ -894,7 +894,7 @@ test('a member without a PQ wrap key can open the lockbox sealed for it in an X-
     const keys = first.session.keysState();
     const entry = keys.epochs?.[String(epoch)] ?? Object.values(keys.groups ?? {})[0]?.epochs?.[String(epoch)];
     assert.ok(entry, `epoch ${epoch} in keysState: ${JSON.stringify(Object.keys(keys))}`);
-    const box = entry.boxes[member.identity.publicKey];
+    const box = keyedMapGet(entry.boxes, member.identity.publicKey);
     assert.ok(box, 'a lockbox was sealed for the member');
     const opened = await chronolog.hpkeOpenEpochKey(member.wrapKey.privateKey, member.wrapKey.publicKey, box, first.session.logId, epoch, member.pqWrapKey?.secretKey)
       .catch(error => error);
@@ -914,7 +914,7 @@ test('a classical X25519 lockbox granted into an X-Wing epoch (grantBoxes, as ba
     const second = await w.participant({ principal: owner, pq: true });
     await until(() => second.admission.state.phase === 'admitted' && second.session.status.keyState === 'ready', 'PQ device admitted');
     const epoch = first.session.currentEpoch(), logId = first.session.logId;
-    const ownBox = first.session.keysState().groups.default.epochs[String(epoch)].boxes[first.device.identity.publicKey];
+    const ownBox = keyedMapGet(first.session.keysState().groups.default.epochs[String(epoch)].boxes, first.device.identity.publicKey);
     const epochKey = await chronolog.hpkeOpenEpochKey(first.device.wrapKey.privateKey, first.device.wrapKey.publicKey, ownBox, logId, epoch, first.device.pqWrapKey?.secretKey);
     const member = await openApplicationDevice({ store: new MemoryStore(), create: true });
     await first.session.admitMember({ publicKey: member.identity.publicKey, wrapKey: member.wrapKey.publicKey,
@@ -923,7 +923,7 @@ test('a classical X25519 lockbox granted into an X-Wing epoch (grantBoxes, as ba
     await first.session.submit({ awaitMaterialized: true, updates: [{ topic: '$keys',
       input: { action: 'grantGroupBoxes', member: member.identity.publicKey, epochBoxes: { [String(epoch)]: classical }, replace: true } }] });
     const entry = first.session.keysState().groups.default.epochs[String(epoch)];
-    const box = entry.boxes[member.identity.publicKey];
+    const box = keyedMapGet(entry.boxes, member.identity.publicKey);
     const opened = await chronolog.hpkeOpenEpochKey(member.wrapKey.privateKey, member.wrapKey.publicKey, box, logId, epoch, member.pqWrapKey?.secretKey)
       .catch(error => error);
     assert.ok(opened instanceof Uint8Array, `the member opens its granted lockbox (epoch suite ${entry.suite ?? 'x25519'}, stored box suite ${box.suite ?? 'x25519'}, encapsulated key ${box.encapsulatedKey.length / 2} bytes): ${opened?.message ?? ''}`);
@@ -1133,7 +1133,7 @@ test('hosted MCP: the assistant keeps reading after a rotation; disconnecting re
     assert.equal(record.wrapKey, grantWrap.publicKey, 'the hosted identity is sealed to the grant key');
     assert.equal(record.subject, 'agent');
     const opens = async epoch => {
-      const box = admin.session.topic('$keys').groups.default.epochs[String(epoch)]?.boxes?.[publicKey];
+      const box = keyedMapGet(admin.session.topic('$keys').groups.default.epochs[String(epoch)]?.boxes, publicKey);
       if (!box) return null;
       return bytesToHex(await hpkeOpenEpochKey(await importWrapPrivateKey(grantWrap.privateKey), grantWrap.publicKey, box, admin.session.logId, epoch));
     };
