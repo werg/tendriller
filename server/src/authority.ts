@@ -35,7 +35,7 @@ import {
   type ControlState, type VerifiedControlOp,
 } from './control-state';
 import { commitControlState, readControlState, replayBlindHostControl, withControlCandidate } from './control-replay';
-import { bootstrapControlSnapshot, controlSnapshotReferencedCas } from './control-snapshot';
+import { bootstrapControlCas, bootstrapControlSnapshot, controlSnapshotReferencedCas } from './control-snapshot';
 import { closeDiscoveryHubStream, hostRevision, notifyDiscoveryWatchers, queueAdmissionPush, type DiscoveryState } from './discovery';
 import { closeHubSubscriber, listHubSubscribers, type HubSubscriber } from './hub-streams';
 import { closePeerHubStream, type PeerState } from './peers';
@@ -259,6 +259,8 @@ export async function applicationMetadata(t: Tendril, options: { readonly includ
   }
   const genesisRec = t.db.get<AuthorityRecord | null>(GENESIS_KEY, null);
   const controlSnapshot = options.includeControl && genesisRec !== null && state ? await bootstrapControlSnapshot(t, state) : null;
+  const controlOps = options.includeControl && genesisRec !== null ? listControlOpRows(t) : [];
+  const controlCas = options.includeControl && state ? await bootstrapControlCas(t, state, controlOps, controlSnapshot?.executionState) : [];
   // Only a never-opened device reads the control bootstrap: count it (app-snapshot.ts).
   if (options.includeControl && genesisRec !== null) recordColdVisit(t);
   return {
@@ -281,9 +283,9 @@ export async function applicationMetadata(t: Tendril, options: { readonly includ
         // Every op, also with a control snapshot: a device that adopts it folds only the ops newer
         // than its frontier, and verifies (snapshotTrust verify) or audits it with the covered ones
         // at once instead of after its first control sync (which would fetch them anyway).
-        publicOps: listControlOpRows(t).map(r => authorityRecord(r.raw)),
+        publicOps: controlOps.map(r => authorityRecord(r.raw)),
         ...(controlSnapshot ? { snapshot: { bundle: controlSnapshot.record, opCount: controlSnapshot.opCount } } : {}),
-        casNodes: listControlCasRows(t).map(row => ({ hash: row.hash, bytes: bytesToHex(row.bytes) })),
+        casNodes: controlCas.map(row => ({ hash: row.hash, bytes: bytesToHex(row.bytes) })),
         checkpoints: listCheckpointRows(t).map(r => authorityRecord(r.raw)),
         revision: hostRevision(t, 'c'),
       },

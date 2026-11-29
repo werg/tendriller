@@ -6,18 +6,25 @@ import {
   bytesToHex, connectHttpSync, createApplicationSession, genesisLogId, hexToBytes, openApplicationDevice, type ApplicationSession,
 } from '@chronolog/peer-session';
 import { MemoryBytesStore, parseCasRef, readSnapshotBundleHeader } from '@chronolog/peer-session/kernel';
+import { decodeHttpSyncPayload } from '@chronolog/peer-session/mirror';
 import { authorityRecord, authorityRecordBytes } from '../../contract/authority.mjs';
 import { createPageGenesis } from '../../session/admission.mjs';
 import { create, inDO, req, type Handle } from './helpers';
 
 const origin = (h: Handle) => new URL(h.page_url).origin;
 
-async function syncWithHost(h: Handle, session: ApplicationSession) {
+async function syncWithHost(h: Handle, session: ApplicationSession, requestedCas?: Set<string>) {
   const link = connectHttpSync(session, {
     baseUrl: `${h.page_url}_tendril`, mode: 'always', intervalMs: 0,
-    fetch: ((url: string, init: RequestInit) => req(String(url), {
-      ...init, headers: { ...Object.fromEntries(new Headers(init?.headers)), Origin: origin(h) },
-    })) as typeof fetch,
+    fetch: ((url: string, init: RequestInit) => {
+      if (requestedCas) {
+        expect(init.body).toBeInstanceOf(Uint8Array);
+        for (const hash of decodeHttpSyncPayload(init.body as Uint8Array).casWant ?? []) requestedCas.add(hash);
+      }
+      return req(String(url), {
+        ...init, headers: { ...Object.fromEntries(new Headers(init?.headers)), Origin: origin(h) },
+      });
+    }) as typeof fetch,
   });
   try { return await link.synchronize(); } finally { link.close(); }
 }
@@ -73,10 +80,11 @@ async function privatePage(members: number, snapshotTrust?: 'verify' | 'administ
 }
 
 describe('control snapshot bundles on the blind host', () => {
-  it('serves a matching member bundle with durable execution data for a cold device to fold newer controls', async () => {
+  it('serves execution roots in a small bootstrap and lazily supplies suffix paths after a cold restart', async () => {
     const { h, alice, bob, logId, open } = await privatePage(17, 'administrators');
     try {
-      expect((await bootstrap(h)).snapshot).toBeUndefined();
+      const initial = await bootstrap(h);
+      expect(initial.snapshot).toBeUndefined();
       const bundle = (await alice.exportControlSnapshot({ includeReachableCas: false }))!;
       const header = (await readSnapshotBundleHeader(bundle, logId))!;
       expect(header.scope).toBe('control');
@@ -96,7 +104,11 @@ describe('control snapshot bundles on the blind host', () => {
 
       const stored = await upload(h, bundle);
       expect(stored, JSON.stringify(stored.body)).toMatchObject({ status: 201, body: { stored: true, opCount: header.ops.count } });
-      expect((await bootstrap(h)).casNodes.some(node => node.hash === executionRoot), 'snapshot acceptance persists the verified execution root').toBe(true);
+      const rootBootstrap = await bootstrap(h);
+      expect(rootBootstrap.casNodes.some(node => node.hash === executionRoot), 'snapshot acceptance persists the verified execution root').toBe(true);
+      const retainedNodes = await inDO(h.id, t => t.db.one<{ count: number }>('SELECT COUNT(*) AS count FROM control_cas')!.count);
+      expect(retainedNodes).toBeGreaterThan(128);
+      expect(rootBootstrap.casNodes).toHaveLength(initial.casNodes.length + 1);
       // The same coverage again (or fewer than STEP more ops) is stale.
       expect(await upload(h, bundle)).toMatchObject({ status: 200, body: { stored: false, reason: 'stale' } });
 
@@ -109,8 +121,10 @@ describe('control snapshot bundles on the blind host', () => {
       expect(control.snapshot?.opCount).toBe(header.ops.count);
       expect(control.publicOps).toHaveLength(header.ops.count + 1);
       expect(control.casNodes.some(node => node.hash === executionRoot), 'the served snapshot retains its execution root after the live root advances').toBe(true);
+      expect(control.casNodes).toHaveLength(rootBootstrap.casNodes.length);
 
-      // The admitted device boots from the bootstrap alone: trusted administrator bundle, one op folded.
+      // The device adopts the trusted base from its descriptor, then asks for
+      // only the trie paths needed by the newer admission through ordinary sync.
       const fresh = await open(late, false);
       try {
         // The real browser installs the bootstrap's public CAS before adopting
@@ -122,11 +136,16 @@ describe('control snapshot bundles on the blind host', () => {
         expect(fresh.status.controlSnapshot).toBe('trusted');
         expect(await fresh.exportControlSnapshot({ minOps: 0, includeReachableCas: false })).toBeNull();
         await fresh.mergeFacts({ publicOps: control.publicOps.map(r => authorityRecordBytes(r as never)), encryptedEnvelopes: [], casNodes: [], retentions: [], evidence: [] });
-        expect(fresh.isReader(late.identity.publicKey)).toBe(true);
+        const requestedCas = new Set<string>();
+        // Each ordinary sync bounds dependency traversal; later rounds continue
+        // the same missing paths without downloading the rest of the graph.
+        for (let round = 0; round < 4 && !fresh.isReader(late.identity.publicKey); round++) {
+          await syncWithHost(h, fresh, requestedCas);
+        }
+        expect(requestedCas.size).toBeGreaterThan(0);
+        expect(requestedCas.size).toBeLessThan(retainedNodes - rootBootstrap.casNodes.length);
+        expect(fresh.isReader(late.identity.publicKey), JSON.stringify({ requested: requestedCas.size, missing: fresh.missingCasDependencies(), controlSnapshot: fresh.status.controlSnapshot })).toBe(true);
         expect(fresh.status.keyState).toBe('ready');
-        expect(fresh.partitionRoots().public).toEqual(alice.partitionRoots().public);
-        // Its first control sync finds nothing missing; the covered ops were never replayed.
-        await syncWithHost(h, fresh);
         expect(fresh.partitionRoots().public).toEqual(alice.partitionRoots().public);
         // Receiving the covered facts does not turn administrator trust into a
         // locally verified checkpoint. Only the explicit replay audit can do so.

@@ -15,6 +15,14 @@ Status: implemented. Snapshot bundles use Chronolog v6 and commit topic state to
 | Host store/serve | `server/src/app-snapshot.ts` `handleSnapshot` (`GET`/`POST _tendril/peers/snapshot`) | Reads only the sealed header. Trust mode controls sealer eligibility; exact host-held coverage, the current private epoch, minimum progress and rate limits govern replacement. One R2 object `t/<tid>/snapshots/<hash>`, meta `latest_snapshot`. Compaction requires exact verified state evidence; public/control-only evidence cannot compact private envelopes. Cap 16 MB. |
 | Cold boot | `participation.mjs` `hydrateFromSnapshot`, `snapshotPrefetch` | A device that `wantsSnapshotBootstrap()` fetches the bundle beside the genesis bootstrap and adopts it. |
 | Control snapshots | `server/src/control-snapshot.ts` | Precedent: reader-sealed control bundle, ≥ 16 ops and ≥ 16 more than the stored one, exact coverage, roots equal the host's blind replay, served inside `?bootstrap=1`, not served once the sealer stops being a reader. |
+
+Control bootstrap carries reducer and data dependencies plus the public execution
+descriptor for the served snapshot. The host retains that snapshot's execution
+graph across later control changes and restarts, but does not include every trie
+node in each bootstrap response. Ordinary bounded sync rounds request only the
+missing paths needed for the next transition. This delivery rule does not change
+the snapshot's trust policy or turn an unaudited administrator seal into local
+verification.
 | Adoption trust | Chronolog `peer-session/src/snapshot.ts` `adopt` | Own or evidence-verified bundle: verified. `administrators` and a sealer authorized at the frontier and still an administrator in the replica's own current control state: trusted, subject to revalidation and optional audit. Otherwise provisional with background replay. `none`: never adopted. |
 | Change push | `server/src/discovery.ts` `notifyDiscoveryWatchers(t, scope)` | Bumps the scope counter and sends `{type:'changed', rev}`; clients re-sync the stale scopes. |
 | Sync reply meta | `server/src/sync-store.ts` `scopeMeta` | Flat CBOR fields on every `sync/control` and `sync/mailbox` reply (`stateRoot`, `controlRevision`, `mailboxRevision`, …). |
