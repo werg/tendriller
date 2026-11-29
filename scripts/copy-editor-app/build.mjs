@@ -86,7 +86,7 @@ export async function renderEditableSitePages({ repoRoot, displayOrigin, bundle 
     unlimitedHost: false,
     inGracePeriod: false,
     limits: { pages: 20, residents: 20, agents: 5 },
-    mcpUsage: { calls: 42, cap: 250 },
+    mcpUsage: { calls: 42, cap: 2_500 },
     tendrils: [
       { id: samplePageId, lifetime: 'resident', state: 'active', created_at: sampleNow - 86_400_000 * 5 },
       { id: samplePage2Id, lifetime: 'ad_hoc', state: 'active', created_at: sampleNow - 86_400_000 * 2 },

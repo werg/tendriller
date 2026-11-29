@@ -161,7 +161,7 @@ if (!args["skip-polar"]) {
 
     const proMonth = await ensureProduct({
       name: "Tendriller Pro (Monthly)",
-      description: "100 pages, 25 residents, 2 GB assets, 100 GB SFU/TURN, 15k hosted MCP calls/mo, host-brokered personal OAuth.",
+      description: "100 pages, 25 residents, 2 GB assets, 100 GB SFU/TURN, 50k hosted MCP calls/mo, host-brokered personal OAuth.",
       interval: "month",
       amountCents: 1200,
       mediaCentsPerGb: 10,
@@ -177,7 +177,7 @@ if (!args["skip-polar"]) {
     });
     const teamMonth = await ensureProduct({
       name: "Tendriller Team (Monthly)",
-      description: "500 pages, 100 residents, 20 GB assets, 500 GB SFU/TURN, 100k hosted MCP calls/mo, Team OAuth tie-ins, custom domain.",
+      description: "500 pages, 100 residents, 20 GB assets, 500 GB SFU/TURN, 250k hosted MCP calls/mo, Team OAuth tie-ins, custom domain.",
       interval: "month",
       amountCents: 3900,
       mediaCentsPerGb: 8,
