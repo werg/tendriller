@@ -13,15 +13,22 @@ import { createLocalDispatcher, localCertificatePin, startAgentProgram } from '.
 import { hostLog as createHostLog } from './host.mjs';
 import { buildIdentity, prepareWorld } from './workspace.mjs';
 import { launchBrowser, measureLoad, MILESTONES, newProfile, throttlePage } from './browser.mjs';
-import { aggregateRoutes, flattenPerf, medianRun, perfCounters, summarize, summarizeRuns, table } from './stats.mjs';
+import { backgroundAfterFirstData, importPeerSession, LARGE_FLAG_NAMES, largeFlagName, largeOptionsFromFlags, openOwnerTab, planLargePage, seedLargePage, watchHistory } from './large-page.mjs';
+import { aggregateRoutes, flattenPerf, medianRun, parseServerTiming, perfCounters, summarize, summarizeRuns, table } from './stats.mjs';
 
 const root = resolve(import.meta.dirname, '../..');
 const execute = promisify(execFile);
-const ALL = ['cold', 'warm', 'converge', 'fresh-large', 'agent', 'cold-agent'];
+const ALL = ['cold', 'warm', 'converge', 'fresh-large', 'large', 'agent', 'cold-agent'];
+// `large` (a long-lived page: thousands of ops, ~100 members, key rotations) is opt-in.
+const DEFAULT_SCENARIOS = ALL.filter(name => name !== 'large');
+const LARGE_FLAGS = LARGE_FLAG_NAMES.map(name => largeFlagName(name, 'large-'));
+// Report rows of the large-page load scenarios.
+const LARGE_LOADS = ['large', 'large-warm', 'large-phone', 'large-phone-warm'];
+const LARGE_KEYS = ['historyCurrent', 'snapshotVerified', 'controlReplayMs', 'backgroundMs', 'backgroundReplayMs', 'backgroundSpanMs', 'backgroundBytes', 'backgroundRequests', 'releaseSaved', 'documentFromServiceWorker'];
 const USAGE = `Usage: npm run bench -- [options]
   --runs N            repetitions per load scenario (default 5)
   --ops N             operations for convergence scenarios (default 10)
-  --scenarios LIST    comma list of ${ALL.join(',')} (default all)
+  --scenarios LIST    comma list of ${ALL.join(',')} (default all but large)
   --items N           existing notes on the large page (default 200)
   --small-items N     existing notes on the small page (default 10)
   --shape email       small page shaped like a mail dashboard: every other note a 5-16 KB body
@@ -38,10 +45,19 @@ const USAGE = `Usage: npm run bench -- [options]
   --frames            proxy WebSockets and record host-to-client frames (cold-agent runs keep them)
   --cpu-profile       save DevTools CPU profiles (page + workers) of the first cold and fresh-large run
                       next to the result JSON, and print their top self-time functions
+  --large-runs N      cold loads per large-page variant (desktop, phone; default --runs)
+  --large-ops N, --large-notes N, --large-deletes N, --large-records N, --large-state-bytes N,
+  --large-members N, --large-removals N, --large-waves N, --large-member-role writer|admin, --large-seed N
+                      the large page's fixture (scripts/bench/large-page.mjs; defaults 5000 ops,
+                      ~5 MiB of notes, 4 records of 50-200 KB, 100 members, 4 removals)
+  --large-phone-cpu N CPU slowdown of the phone variant (default 4; viewport 390x844)
+  --skip-cold-object  skip the large page's cold page-object visit (restarts the local host)
   --headed            show the browser
   --keep              keep the temporary world directory`;
 const { values } = parseArgs({ options: {
-  runs: { type: 'string', default: '5' }, ops: { type: 'string', default: '10' }, scenarios: { type: 'string', default: ALL.join(',') },
+  runs: { type: 'string', default: '5' }, ops: { type: 'string', default: '10' }, scenarios: { type: 'string', default: DEFAULT_SCENARIOS.join(',') },
+  ...Object.fromEntries(LARGE_FLAGS.map(name => [name, { type: 'string' }])),
+  'large-runs': { type: 'string' }, 'large-phone-cpu': { type: 'string', default: '4' }, 'skip-cold-object': { type: 'boolean' },
   items: { type: 'string', default: '200' }, 'small-items': { type: 'string', default: '10' }, shape: { type: 'string', default: 'plain' },
   throttle: { type: 'boolean' }, cpu: { type: 'string' }, latency: { type: 'string' },
   port: { type: 'string', default: '8795' }, root: { type: 'string' }, out: { type: 'string' }, headed: { type: 'boolean' }, keep: { type: 'boolean' }, 'cpu-profile': { type: 'boolean' }, frames: { type: 'boolean' }, 'rate-limit': { type: 'string', default: '100000' },
@@ -50,8 +66,11 @@ const { values } = parseArgs({ options: {
 if (values.help) { console.log(USAGE); process.exit(0); }
 const int = (name, min = 1) => { const value = Number(values[name]); if (!Number.isSafeInteger(value) || value < min) throw Error(`--${name} must be an integer >= ${min}`); return value; };
 const runs = int('runs'), ops = int('ops'), items = int('items'), smallItems = int('small-items'), port = int('port', 1024);
+const largeRuns = values['large-runs'] === undefined ? runs : int('large-runs'), largePhoneCpu = int('large-phone-cpu');
 const scenarios = values.scenarios.split(',').map(value => value.trim()).filter(Boolean);
 for (const scenario of scenarios) if (!ALL.includes(scenario)) throw Error(`Unknown scenario ${scenario}. ${USAGE}`);
+// Validated now, so a bad --large-* flag fails before the world is set up.
+const largePlan = scenarios.includes('large') ? planLargePage(largeOptionsFromFlags(values, 'large-')) : null;
 const shape = values.shape;
 if (!['plain', 'email'].includes(shape)) throw Error(`Unknown --shape ${shape}. ${USAGE}`);
 const throttle = { cpu: values.cpu ? Number(values.cpu) : values.throttle ? 4 : 1, latencyMs: values.latency ? Number(values.latency) : values.throttle ? 150 : 0 };
@@ -70,7 +89,8 @@ const build = await buildIdentity(measured);
 const git = async args => (await execute('git', args, { cwd: measured })).stdout.trim();
 const result = {
   format: 'tendriller-bench-v1', startedAt: new Date().toISOString(),
-  options: { runs, ops, items, smallItems, shape, scenarios, throttle, port },
+  options: { runs, ops, items, smallItems, shape, scenarios, throttle, port,
+    ...(largePlan ? { large: { ...largePlan.options, runs: largeRuns, phoneCpu: largePhoneCpu, expectedNotes: largePlan.expectedNotes } } : {}) },
   environment: { measuredRoot: measured, cpus: cpus().length, loadAverageAtStart: loadavg().map(v => Math.round(v * 10) / 10), node: process.version, platform: `${process.platform}-${process.arch}`, gitHead: await git(['rev-parse', 'HEAD']),
     gitDirtyFiles: (await git(['status', '--porcelain'])).split('\n').filter(Boolean).length, build },
   setup: {}, scenarios: {}, server: {},
@@ -84,12 +104,16 @@ const agentLines = [];
 const profiles = [];
 try {
   const setupStarted = Date.now();
-  world = await prepareWorld({ root: measured, directory, port, pages: ['small', 'large'], log, frames: Boolean(values.frames), rateLimit: Number(values['rate-limit']) });
+  world = await prepareWorld({ root: measured, directory, port, pages: ['small', 'large', ...(largePlan ? ['bulk'] : [])], log, frames: Boolean(values.frames), rateLimit: Number(values['rate-limit']) });
   result.setup.worldMs = Date.now() - setupStarted;
   result.setup.pages = world.pages;
   result.setup.chronolog = world.chronolog;
   const hostLog = createHostLog(world.service);
   const setupSeq = await hostLog.seq();
+  // The large scenario's cold page-object visit restarts the host, which empties the front
+  // Worker's request log: what it held is kept here.
+  const hostItemsBeforeRestart = [];
+  let hostRestarted = false;
 
   browser = await launchBrowser({ certificatePin: await localCertificatePin(port), port, headless: !values.headed });
   result.environment.chromium = browser.version();
@@ -195,11 +219,12 @@ setInterval(() => {
         hostRoutes: aggregateRoutes(representative.hostItems) } };
     log(`bench: ${name}: dataRendered median ${summary.dataRendered?.median} ms p90 ${summary.dataRendered?.p90} ms`);
   };
-  const coldLoad = async (slug, expected, label) => {
-    const fresh = await profile({ label, expected });
+  const coldLoad = async (slug, expected, label, { viewport, cpu = throttle.cpu, initScript, timeoutMs } = {}) => {
+    const fresh = await profile({ label, expected, ...(viewport ? { viewport } : {}) });
+    if (initScript) await fresh.context.addInitScript(initScript);
     const page = await fresh.context.newPage();
-    await throttlePage(page, throttle);
-    const load = await measureLoad({ profile: fresh, page, url: world.pages[slug].page_url, hostLog,
+    await throttlePage(page, { cpu });
+    const load = await measureLoad({ profile: fresh, page, url: world.pages[slug].page_url, hostLog, ...(timeoutMs ? { timeoutMs } : {}),
       ...(profileDir && !profiled.has(slug) ? { cpuProfile: join(profileDir, `${label}`) } : {}) });
     profiled.add(slug);
     load.errors = fresh.errors;
@@ -288,6 +313,122 @@ setInterval(() => {
     loadScenario('fresh-large', loads);
   });
 
+  // A long-lived page (scripts/bench/large-page.mjs): seeded once, then cold first visits on a
+  // desktop and a phone profile (each followed by a warm reopen in a new tab of the same
+  // profile once the release is saved), then one visit after the host went cold.
+  if (largePlan) await runScenario('large', async () => {
+    const bulk = world.pages.bulk, plan = largePlan, url = bulk.page_url;
+    log(`bench: large page: seed ${plan.totals.ops} ops, ${plan.totals.members} members, ${plan.totals.removals} removals (${Math.round(plan.totals.finalTextBytes / 1024)} KiB of notes)`);
+    const createStarted = Date.now();
+    const tab = ownerTabs.bulk = await owner.context.newPage();
+    await openOwnerTab(tab, url);
+    const created = Date.now() - createStarted;
+    const seeded = await seedLargePage({ tab, pageUrl: url, peerSession: await importPeerSession(world.app), plan, log });
+    result.setup.bulk = { firstBrowserCreateMs: created, ...seeded, members: seeded.members.length, removed: seeded.removed.length };
+    log(`bench: large page seeded in ${seeded.seedMs} ms (${seeded.msPerOp} ms/op, ${seeded.msPerMember} ms/member, ${seeded.msPerRemoval} ms/removal)`);
+    await checkpoint();
+    // A long-lived page's owner has uploaded its snapshots before a new device arrives.
+    await sleep(5_000);
+    const timeoutMs = 300_000;
+    /** After first data: wait until history is current (and an adopted snapshot verified), then record the background work. */
+    const settle = async (page, load, profileValue) => {
+      const settled = await page.waitForFunction(() => { const marks = window.__bench?.marks ?? {};
+        return 'historyCurrent' in marks && (!('snapshotProvisional' in marks) || 'snapshotVerified' in marks)
+          && (!('controlSnapshotProvisional' in marks) || 'controlSnapshotVerified' in marks); }, null, { timeout: timeoutMs, polling: 100 })
+        .then(() => true, () => false);
+      const after = await page.evaluate(() => { let perf = null; try { perf = window.tendril?.perf?.() ?? null; } catch {}
+        return { marks: { ...window.__bench?.marks }, transitions: window.__benchHistory ?? [], entries: perf ? JSON.parse(JSON.stringify(perf.entries)) : [] }; });
+      const round = value => Number.isFinite(value) ? Math.round(value * 10) / 10 : null;
+      const { historyCurrent, snapshotProvisional, snapshotVerified, controlSnapshotProvisional, controlSnapshotVerified } = after.marks;
+      const dataRendered = load.metrics.dataRendered;
+      const background = backgroundAfterFirstData({ requests: profileValue.requests, entries: after.entries, timeOrigin: load.timeOrigin, dataRendered,
+        until: Math.max(historyCurrent ?? -Infinity, snapshotVerified ?? -Infinity, controlSnapshotVerified ?? -Infinity) });
+      const { backgroundSpans, ...numbers } = background ?? {};
+      // The background verifying replay of an adopted snapshot bundle, from first data (or adoption) until verified.
+      const replay = (from, to) => Number.isFinite(to) ? round(Math.max(0, to - Math.max(dataRendered ?? 0, from))) : null;
+      Object.assign(load.metrics, { historyCurrent: round(historyCurrent), snapshotProvisional: round(snapshotProvisional), snapshotVerified: round(snapshotVerified),
+        controlSnapshotProvisional: round(controlSnapshotProvisional), controlSnapshotVerified: round(controlSnapshotVerified),
+        backgroundReplayMs: replay(snapshotProvisional, snapshotVerified), controlReplayMs: replay(controlSnapshotProvisional, controlSnapshotVerified), ...numbers });
+      Object.assign(load, { backgroundSettled: settled, backgroundSpans: backgroundSpans ?? {}, historyTransitions: after.transitions.map(item => ({ ...item, t: round(item.t) })) });
+      return load;
+    };
+    /** Wait until the release is saved for offline use (the page's Service Worker activated); ms since navigation. */
+    const releaseSaved = page => page.evaluate(async limit => {
+      const started = performance.now();
+      while (performance.now() - started < limit) {
+        const registration = await navigator.serviceWorker?.getRegistration?.().catch(() => null);
+        if (registration?.active?.state === 'activated') return performance.now();
+        await new Promise(resolve => setTimeout(resolve, 250));
+      }
+      return null;
+    }, 120_000);
+    const desktop = { width: 1280, height: 900 }, phone = { width: 390, height: 844 };
+    let keep = null;
+    for (const [name, viewport, cpu] of [['large', desktop, throttle.cpu], ['large-phone', phone, largePhoneCpu]]) {
+      const loads = [], reopens = [];
+      for (let index = 0; index < largeRuns; index++) {
+        log(`bench: ${name} cold first visit ${index + 1}/${largeRuns} (cpu ${cpu}x)`);
+        const { fresh, page, load } = await coldLoad('bulk', plan.expectedNotes, `${name}-${index}`, { viewport, cpu, initScript: watchHistory, timeoutMs });
+        load.errors = fresh.errors;
+        loads.push(await settle(page, load, fresh));
+        const saved = await releaseSaved(page);
+        load.metrics.releaseSaved = saved === null ? null : Math.round(saved * 10) / 10;
+        // Warm reopen: the tab is closed, then the same profile opens the page in a new tab.
+        await page.close();
+        const reopen = await fresh.context.newPage();
+        await throttlePage(reopen, { cpu });
+        log(`bench: ${name} warm reopen ${index + 1}/${largeRuns}`);
+        const warmLoad = await measureLoad({ profile: fresh, page: reopen, url, hostLog, timeoutMs });
+        reopens.push(await settle(reopen, warmLoad, fresh));
+        await reopen.close();
+        // The last desktop profile (admitted, release saved) makes the cold page-object visit.
+        if (name === 'large' && index === largeRuns - 1 && !values['skip-cold-object']) keep = fresh;
+        else { await fresh.context.close(); profiles.splice(profiles.indexOf(fresh), 1); }
+      }
+      loadScenario(name, loads);
+      loadScenario(`${name}-warm`, reopens);
+      await checkpoint();
+    }
+
+    // Cold page object: Miniflare cannot evict one Durable Object, so the whole local host is
+    // restarted on its persisted storage: every Worker isolate and Durable Object then starts cold
+    // (a superset of an idle page object). No tab is open on the page meanwhile, so the first
+    // request to it comes from this visit.
+    if (keep) await runScenario('large-cold-object', async () => {
+      await ownerTabs.bulk.close().catch(() => {});
+      hostItemsBeforeRestart.push(...await hostLog.since(hostRestarted ? 0 : scenarioSeq));
+      const restartStarted = Date.now();
+      await world.host.restart();
+      hostRestarted = true;
+      const restartMs = Date.now() - restartStarted;
+      if (throttle.latencyMs) await hostLog.setLatency(throttle.latencyMs);
+      log(`bench: host restarted in ${restartMs} ms; large page visit on a cold page object`);
+      const page = await keep.context.newPage();
+      await throttlePage(page, { cpu: throttle.cpu });
+      const fromRequest = keep.requests.length;
+      const load = await settle(page, await measureLoad({ profile: keep, page, url, hostLog, timeoutMs }), keep);
+      const pageHost = new URL(url).hostname;
+      const network = keep.requests.slice(fromRequest).filter(request => request.status !== null && new URL(request.url).hostname === pageHost)
+        .sort((a, b) => a.startWall - b.startWall);
+      const describe = request => request && { method: request.method, path: new URL(request.url).pathname.replace(/[a-f0-9]{64}/g, m => m.slice(0, 8) + '…'),
+        status: request.status, worker: !request.frame, start: Math.round(request.startWall - load.timeOrigin), ttfb: request.ttfb >= 0 ? Math.round(request.ttfb) : null,
+        serverTiming: request.serverTiming, ...(request.serverTiming ? { serverTimingMs: parseServerTiming(request.serverTiming) } : {}) };
+      const hostItems = (await hostLog.since(0)).slice(0, 16).map(item => ({ t: Math.round(item.t - load.timeOrigin), method: item.method, route: item.route,
+        status: item.status, ms: item.ms, ws: item.ws || undefined, serverTiming: item.serverTiming }));
+      result.scenarios['large-cold-object'] = { restartMs, simulated: 'host restart (all Workers and Durable Objects cold, storage persisted)',
+        firstRequest: describe(network[0]), firstRequests: network.slice(0, 8).map(describe), firstHostItems: hostItems,
+        // The request that constructed the page's Durable Object (its Server-Timing has do-construct,
+        // do-first-request and the control-replica load/restore/fold of server/src/tendril.ts).
+        pageObjectStart: describe(network.find(request => /do-construct/.test(request.serverTiming ?? ''))) ?? null,
+        metrics: load.metrics, backgroundSpans: load.backgroundSpans, perf: load.perf, waterfall: load.waterfall };
+      log(`bench: cold page object: first request ${network[0]?.method} ${network[0] ? new URL(network[0].url).pathname : '-'} ttfb ${network[0]?.ttfb} ms; dataRendered ${load.metrics.dataRendered} ms`);
+      await page.close();
+      await keep.context.close(); profiles.splice(profiles.indexOf(keep), 1);
+      // The owner comes back, so later scenarios (the agent's admission) find an online member.
+      ownerTabs.bulk = await owner.context.newPage();
+      await openOwnerTab(ownerTabs.bulk, url);
+    });
+  });
   if (scenarios.includes('agent')) await runScenario('agent', async () => {
     if (!warm) throw Error('warm profile unavailable');
     const { hubMs, admittedMs } = await startAgent();
@@ -363,7 +504,7 @@ setInterval(() => {
     loadScenario('cold-agent', loads);
   });
 
-  result.server.scenarios = aggregateRoutes(await hostLog.since(scenarioSeq));
+  result.server.scenarios = aggregateRoutes([...hostItemsBeforeRestart, ...await hostLog.since(hostRestarted ? 0 : scenarioSeq)]);
   result.server.setupRequests = setupSeq;
   result.finishedAt = new Date().toISOString();
   result.environment.loadAverageAtEnd = loadavg().map(v => Math.round(v * 10) / 10);
@@ -389,22 +530,26 @@ setInterval(() => {
 function printReport(result) {
   const loadKeys = ['ttfb', 'domContentLoaded', ...MILESTONES, 'requests', 'transferBytes', 'hostRequests', 'idleGapMs'];
   const rows = [];
-  for (const name of ['cold', 'warm', 'fresh-large']) {
+  for (const name of ['cold', 'warm', 'fresh-large', ...LARGE_LOADS]) {
     const scenario = result.scenarios[name]; if (!scenario?.summary) continue;
-    for (const key of loadKeys) if (scenario.summary[key]) rows.push({ scenario: name, metric: key, ...scenario.summary[key] });
+    for (const key of [...loadKeys, ...(LARGE_LOADS.includes(name) ? LARGE_KEYS : [])]) if (scenario.summary[key]) rows.push({ scenario: name, metric: key, ...scenario.summary[key] });
   }
   for (const [name, keys] of [['converge', ['localMs', 'remoteMs']], ['agent', ['cliMs', 'remoteMs', 'afterCliMs']]]) {
     const scenario = result.scenarios[name]; if (!scenario?.summary) continue;
     for (const key of keys) rows.push({ scenario: name, metric: key, ...scenario.summary[key] });
   }
   console.log('\n' + table(rows, ['scenario', 'metric', 'n', 'median', 'p90', 'min', 'max']));
-  for (const name of ['cold', 'warm', 'fresh-large']) {
+  for (const name of ['cold', 'warm', 'fresh-large', 'large', 'large-phone']) {
     const phases = result.scenarios[name]?.phases; if (!phases || !Object.keys(phases).length) continue;
     console.log(`\n${name} boot phases (tendril.perf(): 'at' = ms since navigation start, 'span' = duration; medians over runs):`);
     console.log(table(Object.entries(phases).filter(([key]) => !key.endsWith('@start'))
       .map(([key, value]) => ({ phase: key, start: key.startsWith('span ') ? phases[`${key}@start`]?.median : value.median, ...value }))
       .sort((a, b) => (a.start ?? 0) - (b.start ?? 0)), ['phase', 'n', 'start', 'median', 'p90', 'min', 'max']));
   }
+  const coldObject = result.scenarios['large-cold-object'];
+  if (coldObject?.firstRequest) console.log(`\nlarge cold page object (host restarted ${coldObject.restartMs} ms): first request ${coldObject.firstRequest.method} ${coldObject.firstRequest.path} ` +
+    `${coldObject.firstRequest.status} ttfb ${coldObject.firstRequest.ttfb} ms, Server-Timing: ${coldObject.firstRequest.serverTiming ?? '-'}; dataRendered ${coldObject.metrics?.dataRendered} ms` +
+    (coldObject.pageObjectStart ? `\n  page object constructed by ${coldObject.pageObjectStart.method} ${coldObject.pageObjectStart.path}: ${coldObject.pageObjectStart.serverTiming}` : ''));
   if (result.failures?.length) console.log(`\nFAILED scenarios: ${result.failures.join(', ')}`);
   for (const name of ['cold', 'fresh-large']) {
     for (const run of result.scenarios[name]?.runs ?? []) for (const profile of run.cpuProfiles ?? []) {

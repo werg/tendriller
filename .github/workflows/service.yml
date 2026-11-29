@@ -287,7 +287,7 @@ jobs:
       # The bench measures the built dist/ + server/public (scripts/bench/README.md).
       - run: npm run build
       - name: Bench cold, warm and fresh-device loads
-        run: npm run bench -- --runs 5 --scenarios cold,warm,fresh-large --out .results/performance/bench.json
+        run: npm run bench -- --runs 5 --scenarios cold,warm,fresh-large,cold-agent --out .results/performance/bench.json
       - name: Gate on the committed budgets
         run: node scripts/bench/gate.mjs --result .results/performance/bench.json
       - name: Membership chaos (seed 31)
