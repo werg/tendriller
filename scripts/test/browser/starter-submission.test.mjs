@@ -151,7 +151,7 @@ const browser = await chromium.launch({ headless: true, executablePath: process.
 test.after(async () => { await browser.close(); server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); });
 const url = `http://127.0.0.1:${server.address().port}/`;
 
-async function open(t, { failOpen = false, viewport = { width: 390, height: 844 }, history, configurationFaults = [], local = false, base = '/', context: shared } = {}) {
+async function open(t, { failOpen = false, viewport = { width: 390, height: 844 }, history, configurationFaults = [], local = false, base = '/', context: shared, prepare } = {}) {
   const context = shared ?? await browser.newContext({ viewport });
   if (!shared) t.after(() => context.close());
   const page = await context.newPage(), errors = [];
@@ -180,6 +180,7 @@ async function open(t, { failOpen = false, viewport = { width: 390, height: 844 
     window.tendril.local = window.tendrilDevice.api;` });
   if (failOpen) await page.addInitScript(() => sessionStorage.setItem('fixture-fail-open', '1'));
   if (history) await page.addInitScript(value => sessionStorage.setItem('fixture-history', value), history);
+  await prepare?.(page);
   await page.goto(url);
   return { page, errors, context };
 }
@@ -496,7 +497,56 @@ test('a tab that reloads after the removal wipe boots to the removal page, not t
   await page.getByRole('heading', { name: 'This device was removed' }).waitFor();
   assert.equal(await page.evaluate(() => tendril.local.closed), true);
   assert.equal(await page.locator('#note').count(), 0, 'the app did not boot');
+  // The page's own module never ran in the reloaded document: it never opened its owner.
+  assert.equal(await page.evaluate(() => window.ownerAttachments ?? 0), 0);
   assert.deepEqual(await leftovers(page), { databases: [], keys: [] });
-  // Errors from the app's own boot attempt against a closed document are expected; nothing else.
-  assert.deepEqual(errors.filter(message => !/local data was removed/.test(message)), []);
+  assert.deepEqual(errors, []);
+});
+
+test('a tab opened with the removal marker set never runs the page module: no page errors, the removal page shows', { timeout: 30000 }, async t => {
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  t.after(() => context.close());
+  const marker = await context.newPage();
+  await marker.goto(url + 'probe');
+  await marker.evaluate(() => localStorage.setItem('tendril:local-removed', JSON.stringify({ reason: 'removed', at: Date.now() })));
+  await marker.close();
+  const { page, errors } = await open(t, { local: true, context });
+  await page.getByRole('heading', { name: 'This device was removed' }).waitFor();
+  assert.equal(await page.evaluate(() => tendril.local.closed), true);
+  assert.deepEqual(await page.evaluate(() => ({ ran: window.ownerAttachments ?? 0, fixture: typeof window.fixture, app: document.querySelectorAll('#note, #form, main #notes').length,
+    scripts: document.querySelectorAll('script').length })), { ran: 0, fixture: 'undefined', app: 0, scripts: 0 });
+  // Load finished as usual (nothing stopped the document); a moment later still nothing ran.
+  await page.waitForTimeout(300);
+  assert.equal(await page.evaluate(() => window.ownerAttachments ?? 0), 0);
+  assert.deepEqual(errors, []);
+});
+
+test('a removal while the page module is mid-boot, and late handlers after the removal page replaced the app, raise no page errors', { timeout: 40000 }, async t => {
+  const first = await open(t, { local: true });
+  await settled(first.page);
+  // The second tab's module is waiting on its configuration when the first tab's removal closes it.
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  const second = await open(t, { local: true, context: first.context, prepare: page => page.route('**/configuration.json', async route => { await held; await route.continue(); }) });
+  await first.page.locator('#note').fill('Draft typed before the removal');
+  await first.page.evaluate(() => fixture.removed());
+  for (const { page } of [first, second]) await page.getByRole('heading', { name: 'This device was removed' }).waitFor();
+  release();
+  // The held module resumes against the removal page and starts nothing.
+  await second.page.waitForTimeout(500);
+  assert.equal(await second.page.evaluate(() => window.ownerAttachments ?? 0), 0);
+  // Late activity in the first tab: the owner keeps reporting status, admission and facts, the
+  // hash changes and the lifecycle events fire, all against the removal page.
+  await first.page.evaluate(async () => {
+    fixture.canAuthor(false); fixture.peers(2); fixture.history('catching-up'); fixture.peerNote('late', 'Late note'); fixture.removed();
+    location.hash = 'note=late';
+    window.dispatchEvent(new HashChangeEvent('hashchange'));
+    window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: false }));
+    window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+    document.dispatchEvent(new Event('visibilitychange'));
+    await new Promise(resolve => setTimeout(resolve, 200));
+  });
+  assert.equal(await first.page.locator('#note').count(), 0);
+  assert.deepEqual(await leftovers(first.page), { databases: [], keys: [] });
+  assert.deepEqual([...first.errors, ...second.errors], []);
 });

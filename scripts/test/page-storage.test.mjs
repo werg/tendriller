@@ -5,6 +5,7 @@ import { guardStorage, localDataClosed, openPageStorage } from '../../docs/tutor
 import { liveViewStorage, persistedSnapshot } from '../../docs/tutorial/shared/helpers/persisted-view.mjs';
 import { registerLifecycleFlush } from '../../docs/tutorial/shared/helpers/diagnostics-panel.mjs';
 import { mountDevTelemetry } from '../../docs/tutorial/shared/helpers/dev-telemetry.mjs';
+import { pageElement, untilLocalOpen } from '../../docs/tutorial/shared/helpers/page-element.mjs';
 
 // The starter's local write paths stop for good once this page's local data closes
 // (`tendril.local.closed`: a confirmed removal or "Sign out and remove"), and the removal
@@ -67,6 +68,36 @@ test('a page opened after the close neither writes its view id nor fails without
   assert.equal(volatile.persistent, false);
   volatile.storage.setItem('k', 'v');
   assert.equal(volatile.storage.getItem('k'), 'v');
+});
+
+test('after the close, reads answer their fallback even when browser storage itself throws', async () => {
+  const page = runtime();
+  const broken = { get length() { throw Error('gone'); }, key() { throw Error('gone'); }, getItem() { throw Error('gone'); }, setItem() { throw Error('gone'); }, removeItem() { throw Error('gone'); } };
+  const storage = guardStorage(broken, { runtime: page });
+  assert.throws(() => storage.getItem('k'), /gone/, 'before the close, a storage failure is the page\'s to handle');
+  await page.remove();
+  assert.equal(storage.getItem('k'), null);
+  assert.equal(storage.key(0), null);
+  assert.equal(storage.length, 0);
+  storage.setItem('k', 'v'); storage.removeItem('k');
+  const store = createViewStore({ storage, applicationId: reference.applicationId, profileId: 'profile-4', viewId: 'view-4' });
+  assert.equal(store.readDraft('editor'), null);
+});
+
+test('pageElement finds nothing as null until the close, then a detached stand-in; untilLocalOpen holds a closed page', async t => {
+  const page = runtime(), created = [];
+  globalThis.document = { querySelector: selector => (selector === '#here' ? { id: 'here' } : null),
+    createElement(tag) { const element = { tag, isConnected: false }; created.push(element); return element; } };
+  t.after(() => { delete globalThis.document; });
+  assert.deepEqual(pageElement('#here', { runtime: page }), { id: 'here' });
+  assert.equal(pageElement('#gone', { runtime: page }), null);
+  assert.equal(await Promise.race([untilLocalOpen({ runtime: page }).then(() => 'open'), new Promise(resolve => setTimeout(resolve, 20, 'held'))]), 'open');
+  await page.remove();
+  const standIn = pageElement('#gone', { runtime: page });
+  assert.equal(standIn.tag, 'input');
+  standIn.value = 'late'; standIn.textContent = 'late';
+  assert.equal(created.length, 1);
+  assert.equal(await Promise.race([untilLocalOpen({ runtime: page }).then(() => 'open'), new Promise(resolve => setTimeout(resolve, 20, 'held'))]), 'held');
 });
 
 test('guardStorage passes writes through until the close, then drops them', () => {

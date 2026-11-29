@@ -12,6 +12,8 @@
 // shown in a status notice ("Opening retries in N s…"), and coming back online retries at once.
 // Evaluation errors in page code are not load failures and are left alone.
 
+import { localDataRemoved } from "./device";
+
 const STORAGE_KEY = "tendril:boot-retry";
 /** Cache-busting re-adds of the entry script before falling back to a reload. */
 const ENTRY_RETRIES = 2;
@@ -116,6 +118,8 @@ export function installBootRetry(): () => void {
     // Only the document's own module scripts (they run before `load`) and this module's retries;
     // a module script a page inserts later is the page's to handle.
     if (loaded && target.dataset.tendrilRetry === undefined) return;
+    // A document held at the removal page drops the page's scripts on purpose.
+    if (localDataRemoved()) return;
     failed = target;
     schedule();
   };

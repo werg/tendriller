@@ -7,6 +7,7 @@ import { openBrowserOwner } from '@tendriller/core/browser-owner';
 import { createApplicationBackend, createLiveView } from '@chronolog/peer-session/browser';
 import { browserProfileId } from '../../shared/helpers/browser-profile.mjs';
 import { loadPublicConfiguration } from '../../shared/helpers/boot-fetch.mjs';
+import { pageElement, untilLocalOpen } from '../../shared/helpers/page-element.mjs';
 import { liveViewKey, liveViewStorage, persistedSnapshot } from '../../shared/helpers/persisted-view.mjs';
 import { openPageStorage } from '../../shared/helpers/page-storage.mjs';
 import { mountDevices } from '../../shared/helpers/devices-view.mjs';
@@ -15,9 +16,11 @@ import { mountConnectedAgentChat } from '../../shared/ui/chat-session.mjs';
 import { COMPONENTS, SESSION_STYLE, mountArtifacts, mountBurndown, mountCharts, mountControls, mountDecisions, mountMetrics, mountNow, mountPoints, mountTimeline, mountTodos, tickRelativeTimes } from '../../shared/ui/session-components.mjs';
 import { deriveSessionView } from './domain.mjs';
 
-const $ = selector => document.querySelector(selector);
+const $ = selector => pageElement(selector);
 document.head.append(Object.assign(document.createElement('style'), { textContent: SESSION_STYLE }));
 const configuration = await loadPublicConfiguration({ url: new URL('./configuration.json', import.meta.url) });
+// Removed from this device while the configuration loaded: start nothing more.
+await untilLocalOpen();
 const params = configuration.params ?? {};
 const profileId = browserProfileId(configuration.applicationId);
 const { storage } = openPageStorage({ profileId });

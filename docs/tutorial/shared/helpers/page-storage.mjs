@@ -23,7 +23,8 @@ export function localDataClosed(runtime = globalThis.tendril) {
 
 /**
  * Wrap a Web Storage-shaped `storage` so it stops at removal: after `tendril.local.closed`,
- * `setItem` does nothing, `getItem`/`key` return null and `length` is 0.
+ * `setItem` does nothing, `getItem`/`key` return null and `length` is 0, without touching
+ * `storage` (so a view store's `readDraft` answers null, never throws).
  */
 export function guardStorage(storage, { runtime = globalThis.tendril } = {}) {
   const open = () => !localDataClosed(runtime);
@@ -32,7 +33,8 @@ export function guardStorage(storage, { runtime = globalThis.tendril } = {}) {
     key: index => (open() ? storage.key(index) : null),
     getItem: key => (open() ? storage.getItem(key) : null),
     setItem(key, value) { if (open()) storage.setItem(key, value); },
-    removeItem(key) { storage.removeItem(key); },
+    // Removal still works after the close; storage that is already gone has nothing to remove.
+    removeItem(key) { try { storage.removeItem(key); } catch (error) { if (open()) throw error; } },
   });
 }
 
