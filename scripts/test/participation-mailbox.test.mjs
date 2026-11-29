@@ -159,6 +159,33 @@ test('a reloaded device never re-uploads the snapshot of history it booted with'
   device.close(); await controller.close();
 });
 
+test('a boot-fetched snapshot and the envelopes prefetched while waiting are used on admission without another fetch or round', async () => {
+  const host = syncHost([envelope(1), envelope(2)]);
+  const device = mockSession([], { wantsSnapshot: true, keyMissing: true });
+  let fetches = 0;
+  const boot = Promise.resolve({ bytes: new Uint8Array([1, 2, 3]), opCount: 2 });
+  const peers = peersFor(host, { async fetchSnapshot() { fetches++; return null; } });
+  const controller = participateApplication(device.session, { peers, passiveDialDelayMs: 0, snapshotPrefetch: boot, async openDirectConnection() { throw new Error('unused'); } });
+  await tick(300);
+  assert.equal(fetches, 0, 'the snapshot the boot fetched is used, not fetched again');
+  assert.equal(device.envelopes.size, 0, 'prefetched envelopes stay buffered ciphertext while the key is missing');
+  const prefetches = host.requests.filter(url => url.endsWith('/sync/mailbox')).length;
+  assert.ok(prefetches >= 1, 'the mailbox was prefetched while waiting');
+  let mailboxRequestsAtMerge = null;
+  const merge = device.session.mergeFacts;
+  device.session.mergeFacts = async (delta, options) => {
+    await merge(delta, options);
+    if (mailboxRequestsAtMerge === null && device.envelopes.size === 2) mailboxRequestsAtMerge = host.requests.filter(url => url.endsWith('/sync/mailbox')).length;
+  };
+  device.deliverKey();
+  await tick(300);
+  assert.equal(device.session.imported.length, 1, 'the prefetched snapshot is imported on admission');
+  assert.equal(device.session.imported[0].envelopesHeld, 0, 'adopted before any envelope is merged');
+  assert.equal(device.envelopes.size, 2);
+  assert.equal(mailboxRequestsAtMerge, prefetches, 'the envelopes came from the prefetch, not a mailbox round after admission');
+  device.close(); await controller.close();
+});
+
 test('the mailbox stays held until the snapshot import finishes, so no request asks for covered history', async () => {
   const host = syncHost([envelope(1), envelope(2)]);
   const device = mockSession([], { wantsSnapshot: true });
@@ -199,4 +226,55 @@ test('a key that arrives while the snapshot downloads adopts it as soon as the d
   assert.equal(device.session.imported.length, 1, 'adopted without waiting for another change');
   assert.equal(device.session.imported[0].envelopesHeld, 0);
   device.close(); await controller.close();
+});
+
+/** A mock session holding `publicOps` control ops that can export a control bundle. */
+function controlSession(publicOps, status = {}) {
+  const device = mockSession([]);
+  const exports = [];
+  const privateIds = device.session.factIds;
+  Object.assign(device.session, {
+    factIds(scope) {
+      if (scope !== 'public') return privateIds(scope);
+      const ids = new FactIdSet();
+      for (let i = 0; i < publicOps; i++) ids.add(i.toString(16).padStart(64, '0'));
+      return ids;
+    },
+    status: { canAuthor: false, ...status },
+    async exportControlSnapshot(options) { exports.push(options); return new Uint8Array([9, 9, 9]); },
+  });
+  return { ...device, exports };
+}
+
+const uploadsFor = host => {
+  const uploads = [];
+  return { uploads, peers: peersFor(host, { async uploadControlSnapshot(bytes) { uploads.push(bytes); return { stored: true, opCount: 0 }; } }) };
+};
+
+test('control bundle: a device whose bootstrap had none seeds the host once after its first sync', async () => {
+  const host = syncHost();
+  const device = controlSession(30);
+  const { uploads, peers } = uploadsFor(host);
+  const controller = participateApplication(device.session, { peers, passiveDialDelayMs: 0, controlSnapshotOps: 0, async openDirectConnection() { throw new Error('unused'); } });
+  await tick(300);
+  assert.equal(uploads.length, 1);
+  assert.deepEqual(device.exports, [{ includeReachableCas: false, minOps: 16 }]);
+  device.close(); await controller.close();
+});
+
+test('control bundle: no upload while within 16 ops of the host bundle, on a warm boot, or while the device\'s own bundle is provisional', async () => {
+  for (const [ops, options, status] of [
+    [40, { controlSnapshotOps: 30 }, {}],
+    [500, {}, {}],
+    [40, { controlSnapshotOps: 0 }, { controlSnapshot: 'provisional' }],
+  ]) {
+    const host = syncHost();
+    const device = controlSession(ops, status);
+    const { uploads, peers } = uploadsFor(host);
+    const controller = participateApplication(device.session, { peers, passiveDialDelayMs: 0, ...options, async openDirectConnection() { throw new Error('unused'); } });
+    await tick(300);
+    assert.equal(uploads.length, 0, JSON.stringify({ ops, options, status }));
+    assert.equal(device.exports.length, 0);
+    device.close(); await controller.close();
+  }
 });

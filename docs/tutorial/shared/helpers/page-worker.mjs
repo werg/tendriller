@@ -34,7 +34,7 @@ const quickJsWasmPromise = span('worker:quickjs-compile', () => compileWasm(quic
  * Chronolog's boot work so far (`perfCounters()`: QuickJS calls, SQLite, CBOR, hashing, with
  * `.ms` totals) as one `worker:perf-counters` mark, recorded once the session is ready for the
  * tab. The counters come from the vendored `@chronolog/peer-session` when it exports them
- * (f10fab1 does not yet); without the export there is no mark.
+ * (96d8dd06 does); without the export there is no mark.
  */
 async function markPerfCounters() {
   try {
@@ -103,6 +103,13 @@ export function servePageWorker({
               ...(definition ? { definition } : {}),
             }));
             mark('worker:materialized-cache', { hits: session.materializedCacheHits ?? null });
+            // A never-opened device starts from the host's member-sealed control bundle instead of
+            // replaying the control log; the merge below then folds only the ops newer than it.
+            if (opened.controlSnapshot && session.wantsControlSnapshot?.()) {
+              const adopted = await span('worker:control-snapshot', () => session.importControlSnapshot(opened.controlSnapshot).catch(() => false),
+                { bytes: opened.controlSnapshot.byteLength });
+              mark('worker:control-snapshot-adopted', { adopted, state: session.controlSnapshot ?? null });
+            }
             if (opened.publicOps.length > 0 || (opened.checkpoints?.length ?? 0) > 0) {
               await span('worker:merge-genesis-facts', () => session.mergeFacts({
                 publicOps: opened.publicOps,
@@ -117,12 +124,16 @@ export function servePageWorker({
               peers: opened.peers,
               wrapKey: opened.wrapKey,
               ...(opened.controlRevision ? { initialControlRevision: opened.controlRevision } : {}),
+              enrollment: opened.enrollment,
             });
             participation = participateApplication(session, {
               peers: opened.peers,
               openDirectConnection,
               active: initialNetworkActive,
               onNotification: notification => admission.notify(notification),
+              snapshotPrefetch: opened.snapshotPrefetch,
+              // What the host's control bundle covers, when this boot read the host's bootstrap.
+              ...(opened.fromCache ? {} : { controlSnapshotOps: opened.controlSnapshotOps ?? 0 }),
             });
             Object.defineProperty(session, 'participation', { value: participation });
             // `status.extensions.history` for the tab (published by serveBrowserOwner): awaiting-admission, catching-up, current or unknown.

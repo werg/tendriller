@@ -1,5 +1,5 @@
 import { createPeersClient } from '@tendriller/core/peers';
-import { createAdmission, openPageGenesis } from '@tendriller/core/admission';
+import { createAdmission, enrollEarly, isFirstVisit, openPageGenesis } from '@tendriller/core/admission';
 
 function decodeBlueprintImports(blueprint) {
   const casList = blueprint?.reducers?.casModules;
@@ -109,6 +109,20 @@ export async function bootstrapBrowser({ configuration, device, imports, topics,
     effectiveTopics = { ...(bp.reducers.topics ?? {}) };
     extraCasNodes = decoded.casNodes;
   }
+  // A never-opened device enrolls (fresh single-use proof of its keys) and fetches the sealed
+  // snapshot at once, beside the genesis bootstrap: both need no control state. A warm device
+  // does neither here; its admission controller attests only if it is still no member.
+  const firstVisit = isFirstVisit({ store: device.store, applicationId: configuration.applicationId }).catch(() => false);
+  const enrollment = enrollEarly({
+    store: device.store,
+    identity: device.identity,
+    wrapKey: wrapKey.publicKey,
+    ...(device.pqWrapKey?.publicKey ? { pqWrapKey: device.pqWrapKey.publicKey } : {}),
+    peers,
+    applicationId: configuration.applicationId,
+  });
+  const snapshotPrefetch = firstVisit.then(cold => cold && typeof peers.fetchSnapshot === 'function'
+    ? peers.fetchSnapshot({ signal }).catch(() => null) : null);
   const opened = await openPageGenesis({
     store: device.store,
     identity: device.identity,
@@ -124,7 +138,7 @@ export async function bootstrapBrowser({ configuration, device, imports, topics,
   const casNodes = extraCasNodes.length
     ? [...opened.casNodes, ...extraCasNodes.filter(c => !opened.casNodes.some(o => o.hash === c.hash))]
     : opened.casNodes;
-  return { ...opened, casNodes, peers, wrapKey, blueprint: bp };
+  return { ...opened, casNodes, peers, wrapKey, blueprint: bp, enrollment, snapshotPrefetch };
 }
 
 /**
@@ -170,13 +184,15 @@ export async function finalizeFirstBrowserGenesis({ session, opened }) {
 }
 
 /** Start the one admission controller beside an open browser session; pass its extensions to the owner. */
-export function admitBrowserSession(session, { peers, wrapKey, onEpochRotated, initialControlRevision } = {}) {
+export function admitBrowserSession(session, { peers, wrapKey, onEpochRotated, initialControlRevision, enrollment } = {}) {
   return createAdmission(session, {
     peers,
     wrapKey,
     store: session.device.store,
     subject: 'device',
     ...(initialControlRevision ? { initialControlRevision } : {}),
+    // The attestation this device requested at the start of its first boot (`enrollEarly`).
+    ...(enrollment ? { enrollment } : {}),
     ...(onEpochRotated ? { onEpochRotated } : {}),
   });
 }

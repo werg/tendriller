@@ -74,7 +74,7 @@ async function initPageAuthority(h: Awaited<ReturnType<typeof create>>) {
     }),
   });
   expect(initRes.status).toBe(200);
-  return { ownerId, ownerWrap, applicationId, hostKey: appMeta.hostAttestationKey };
+  return { ownerId, ownerWrap, applicationId, selectionId: appMeta.selection.id, hostKey: appMeta.hostAttestationKey };
 }
 
 /** An `$admission` `setGroupPolicy` control op, as an administrator's session signs it. */
@@ -151,7 +151,7 @@ it('records Google Workspace hd domains (excluding consumer gmail.com) and syncs
 
 it('admin-signed group policy admits verified org members seamlessly on the page URL and offboards them seamlessly on GitHub org webhook', async () => {
   const h = await create({ name: 'Acme Eng Board' });
-  const { ownerId, applicationId } = await initPageAuthority(h);
+  const { ownerId, applicationId, selectionId } = await initPageAuthority(h);
 
   const rules = [{ ruleId: 'r_eng', group: 'github-team:acme/eng', role: 'writer', label: 'Acme Engineering' }];
   const sync = (op: { record: string }) => syncRequest((scope, body) => req(`${h.page_url}_tendril/sync/${scope}`, {
@@ -199,7 +199,7 @@ it('admin-signed group policy admits verified org members seamlessly on the page
   const aliceDev = await createSigningIdentity();
   const aliceWrap = await generateWrapKeyPair();
   const proof = await signRecord(ENROLLMENT_REQUEST_DOMAIN, {
-    applicationId, publicKey: aliceDev.publicKey, wrapKey: aliceWrap.publicKeyHex,
+    applicationId: selectionId, publicKey: aliceDev.publicKey, wrapKey: aliceWrap.publicKeyHex,
     issuedAt: Date.now(), nonce: bytesToHex(crypto.getRandomValues(new Uint8Array(16))),
   }, aliceDev);
   const enrollRes = await req(`${h.page_url}_tendril/peers/enrollment`, {

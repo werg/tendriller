@@ -117,13 +117,13 @@ interface EnrollmentProof { applicationId: string; publicKey: string; wrapKey: s
 /** Fresh timestamped key proof with a single-use nonce, as a browser device sends. Returns the raw enroll response. */
 async function enrollRaw(
   send: Send,
-  applicationId: string,
   member: Device,
   invite?: { inviteId: string; secret: string },
   alter?: (payload: EnrollmentProof) => EnrollmentProof,
 ): Promise<Response> {
   const payload: EnrollmentProof = {
-    applicationId,
+    // The page's selection id, which a device knows from its configuration before genesis.
+    applicationId: (await body(await send('GET', 'application'))).selection.id,
     publicKey: member.identity.publicKey,
     wrapKey: member.wrapKey,
     issuedAt: Date.now(),
@@ -134,11 +134,10 @@ async function enrollRaw(
 }
 async function enroll(
   send: Send,
-  applicationId: string,
   member: Device,
   invite?: { inviteId: string; secret: string },
 ): Promise<SignedHostAttestationV2> {
-  return dec<SignedHostAttestationV2>((await body(await enrollRaw(send, applicationId, member, invite))).attestation);
+  return dec<SignedHostAttestationV2>((await body(await enrollRaw(send, member, invite))).attestation);
 }
 
 async function ownerRooted(page: Page, options: Partial<Parameters<typeof buildGenesis>[1]> = {}) {
@@ -190,7 +189,7 @@ describe('browser device enrollment', () => {
     const page = await createTestPage();
     const { fixture } = await ownerRooted(page);
     const member = await device();
-    const signed = await enroll(page.ownerApi, fixture.logId, member);
+    const signed = await enroll(page.ownerApi, member);
     const pageId = (await body(await page.api('GET', ''))).id as string;
     const owner = await inDO(pageId, t => t.db.get<string>('owner_account', ''));
     const expected = { logId: fixture.logId, atMs: signed.payload.issuedAt };
@@ -241,7 +240,7 @@ describe('browser device enrollment', () => {
     const endpoint = `${handle.page_url}_tendril/peers/enrollment`;
     const jsonHdr = { 'Content-Type': 'application/json' };
     const proof = await signRecord(ENROLLMENT_REQUEST_DOMAIN, {
-      applicationId: fixture.logId, publicKey: member.identity.publicKey, wrapKey: member.wrapKey,
+      applicationId: meta.selection.id, publicKey: member.identity.publicKey, wrapKey: member.wrapKey,
       issuedAt: Date.now(), nonce: bytesToHex(crypto.getRandomValues(new Uint8Array(16))),
     }, member.identity);
     const enrollBody = { action: 'enroll', proof: rec(proof) };
@@ -253,8 +252,10 @@ describe('browser device enrollment', () => {
     expect((await api(handle, 'POST', 'peers/enrollment', enrollBody)).status).toBe(403);
     // The two-step challenge form no longer exists.
     expect(await failure(await send('POST', 'peers/enrollment', { action: 'challenge' }))).toEqual({ status: 400, code: 'enrollment_action_invalid' });
-    expect(await failure(await enrollRaw(send, fixture.logId, member, undefined, p => ({ ...p, issuedAt: Date.now() - 10 * 60_000 })))).toEqual({ status: 400, code: 'enrollment_proof_invalid' });
-    expect(await failure(await enrollRaw(send, fixture.logId, member, undefined, p => ({ ...p, applicationId: 'ab'.repeat(32) })))).toEqual({ status: 403, code: 'enrollment_application_mismatch' });
+    expect(await failure(await enrollRaw(send, member, undefined, p => ({ ...p, issuedAt: Date.now() - 10 * 60_000 })))).toEqual({ status: 400, code: 'enrollment_proof_invalid' });
+    expect(await failure(await enrollRaw(send, member, undefined, p => ({ ...p, applicationId: 'ab'.repeat(32) })))).toEqual({ status: 403, code: 'enrollment_application_mismatch' });
+    // The proof names the page's selection id, never the log id.
+    expect(await failure(await enrollRaw(send, member, undefined, p => ({ ...p, applicationId: fixture.logId })))).toEqual({ status: 403, code: 'enrollment_application_mismatch' });
     const legacy = await signRecord(ENROLLMENT_REQUEST_DOMAIN, {
       applicationId: fixture.logId, publicKey: member.identity.publicKey, wrapKey: member.wrapKey, challenge: crypto.randomUUID(),
     }, member.identity);
@@ -353,11 +354,47 @@ describe('agent attestation', () => {
 });
 
 describe('public-control sync, invites, and late-revocation host reconciliation', () => {
+  it('pushes the admitting commit\'s public control ops to the admitted device\'s own discovery socket', async () => {
+    const page = await createTestPage();
+    const { root, fixture } = await ownerRooted(page);
+    const laptop = await device();
+    const laptopAtt = await enroll(page.ownerApi, laptop);
+    const frames = (socket: EventTarget) => {
+      const seen: any[] = [];
+      const ready = new Promise<void>((resolve, reject) => {
+        socket.addEventListener('message', (event: Event) => { const frame = JSON.parse(String((event as MessageEvent).data)); seen.push(frame); if (frame.type === 'ready') resolve(); });
+        socket.addEventListener('error', reject, { once: true });
+      });
+      return { seen, ready };
+    };
+    // The waiting laptop's socket names its attested key; another socket of the same account does not.
+    const own = frames(page.ownerDiscoverySocket(laptop.identity.publicKey));
+    const other = frames(page.ownerDiscoverySocket('observer'));
+    await Promise.all([own.ready, other.ready]);
+    const admitOp = await signControlOp(fixture.logIdBytes, root.identity, [{
+      topic: '$admission',
+      input: {
+        action: 'setMember',
+        member: { publicKey: laptop.identity.publicKey, wrapKey: laptop.wrapKey, reader: true, writer: true, administrator: false, publisher: false },
+        attestation: laptopAtt as any,
+      },
+    }]);
+    expect((await syncOps(page.ownerSync, [admitOp])).accepted).toBe(1);
+    const deadline = Date.now() + 5_000;
+    while ((own.seen.length < 2 || other.seen.length < 2) && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 20));
+    const pushed = own.seen.find(frame => frame.type === 'admitted');
+    expect(pushed).toMatchObject({ type: 'admitted', rev: expect.stringMatching(/^[0-9a-f]{12}(?:\.\d+){4}$/), casNodes: [] });
+    expect(pushed.publicOps).toEqual([bytesToHex(admitOp.raw)]);
+    expect(own.seen.some(frame => frame.type === 'changed')).toBe(false);
+    // Every other watcher gets only the ordinary invalidation, carrying no facts.
+    expect(other.seen.filter(frame => frame.type !== 'ready')).toEqual([{ type: 'changed', rev: pushed.rev }]);
+  });
+
   it('merges member-signed $permissions ops, prunes pending admissions, and enforces invite rules', async () => {
     const page = await createTestPage();
     const { root, fixture } = await ownerRooted(page);
     const laptop = await device();
-    const laptopAtt = await enroll(page.ownerApi, fixture.logId, laptop);
+    const laptopAtt = await enroll(page.ownerApi, laptop);
 
     const admitOp = await signControlOp(fixture.logIdBytes, root.identity, [{
       topic: '$admission',
@@ -401,25 +438,25 @@ describe('public-control sync, invites, and late-revocation host reconciliation'
 
     const guest = await page.participant();
     const other = await page.participant();
-    const guestAtt = await enroll(guest.api, fixture.logId, await device(), openInv.redemption);
+    const guestAtt = await enroll(guest.api, await device(), openInv.redemption);
     expect(guestAtt.payload).toMatchObject({ accountId: guest.account, inviteId: openInv.redemption.inviteId });
-    expect((await enroll(guest.api, fixture.logId, await device(), openInv.redemption)).payload.inviteId).toBe(openInv.redemption.inviteId);
-    expect(await failure(await enrollRaw(other.api, fixture.logId, await device(), openInv.redemption))).toEqual({ status: 409, code: 'invite_redeemed' });
+    expect((await enroll(guest.api, await device(), openInv.redemption)).payload.inviteId).toBe(openInv.redemption.inviteId);
+    expect(await failure(await enrollRaw(other.api, await device(), openInv.redemption))).toEqual({ status: 409, code: 'invite_redeemed' });
 
-    expect(await failure(await enrollRaw(guest.api, fixture.logId, await device(), { ...emailInv.redemption, secret: 'ff'.repeat(32) }))).toEqual({ status: 403, code: 'invite_secret_invalid' });
-    expect(await failure(await enrollRaw(guest.api, fixture.logId, await device(), emailInv.redemption))).toEqual({ status: 403, code: 'invite_email_mismatch' });
-    const boundAtt = await enroll(invitee.api, fixture.logId, await device(), boundInv.redemption);
+    expect(await failure(await enrollRaw(guest.api, await device(), { ...emailInv.redemption, secret: 'ff'.repeat(32) }))).toEqual({ status: 403, code: 'invite_secret_invalid' });
+    expect(await failure(await enrollRaw(guest.api, await device(), emailInv.redemption))).toEqual({ status: 403, code: 'invite_email_mismatch' });
+    const boundAtt = await enroll(invitee.api, await device(), boundInv.redemption);
     expect(boundAtt.payload.email).toBe(boundInv.entry.binding.email);
     // Neither attestations nor the public control state carry a plaintext address.
     expect(guestAtt.payload.email).toMatch(/^h1:[0-9a-f]{64}$/u);
     const control = JSON.stringify(await body(await page.ownerApi('GET', 'application')));
     expect(control).not.toContain('@example');
     expect(JSON.stringify(meta.admissionAccounts)).not.toContain('@');
-    expect(await failure(await enrollRaw(guest.api, fixture.logId, await device(), { inviteId: 'ab'.repeat(16), secret: 'ab'.repeat(32) }))).toEqual({ status: 404, code: 'invite_unknown' });
-    for (let i = 0; i < 2; i++) await enroll((await page.participant()).api, fixture.logId, await device(), pubInv.redemption);
-    expect(await failure(await enrollRaw((await page.participant()).api, fixture.logId, await device(), pubInv.redemption))).toEqual({ status: 409, code: 'invite_exhausted' });
-    expect(await failure(await enrollRaw((await page.participant()).api, fixture.logId, await device(), expiredInv.redemption))).toEqual({ status: 410, code: 'invite_expired' });
-    expect(await failure(await enrollRaw((await page.participant()).api, fixture.logId, await device(), revokedInv.redemption))).toEqual({ status: 410, code: 'invite_revoked' });
+    expect(await failure(await enrollRaw(guest.api, await device(), { inviteId: 'ab'.repeat(16), secret: 'ab'.repeat(32) }))).toEqual({ status: 404, code: 'invite_unknown' });
+    for (let i = 0; i < 2; i++) await enroll((await page.participant()).api, await device(), pubInv.redemption);
+    expect(await failure(await enrollRaw((await page.participant()).api, await device(), pubInv.redemption))).toEqual({ status: 409, code: 'invite_exhausted' });
+    expect(await failure(await enrollRaw((await page.participant()).api, await device(), expiredInv.redemption))).toEqual({ status: 410, code: 'invite_expired' });
+    expect(await failure(await enrollRaw((await page.participant()).api, await device(), revokedInv.redemption))).toEqual({ status: 410, code: 'invite_revoked' });
   });
 
   it('the invite route checks the signed invite, records one use atomically and opens the page gate for that account', async () => {

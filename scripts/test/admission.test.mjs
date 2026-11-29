@@ -7,7 +7,7 @@ import {
   bytesToHex, createApplicationSession, createLogGenesis, createSigningIdentity, decodeRecord, defineApplication, defineCommand,
   defineQuery, encodeSignedOperation, hexToBytes, httpSyncFactId, openApplicationDevice, signOperationCore,
 } from '@chronolog/peer-session';
-import { createAdmission, openPageGenesis } from '../../session/admission.mjs';
+import { createAdmission, enrollEarly, openPageGenesis } from '../../session/admission.mjs';
 import { authorityRecord, authorityRecordBytes } from '../../contract/authority.mjs';
 import { createAdmissionHost } from './helpers/admission-host.mjs';
 import { createHttpSyncClient, FactIdSet } from '@chronolog/peer-session/mirror';
@@ -471,6 +471,70 @@ test('a member whose host push was dropped still admits a waiting device, becaus
     await until(() => newcomer.admission.state.phase === 'admitted', 'newcomer admitted after its nudge re-notified the member', 5_000);
     assert.ok(delivered >= 1, 'the admission came from a fresh host push, not from member polling');
     stop();
+  } finally { await w.close(); }
+});
+
+// Counts this participant's sync-v3 control requests (`sync/control`).
+const countingControl = counter => peers => Object.freeze({ ...peers, syncEndpoint: Object.freeze({ ...peers.syncEndpoint,
+  fetch: (url, init) => { if (String(url).endsWith('/sync/control')) counter.control++; return peers.syncEndpoint.fetch(url, init); } }) });
+
+test('a device that enrolled at boot is admitted before its session opens and applies it as soon as the session opens', async () => {
+  const w = await world();
+  try {
+    const admin = await w.participant({ principal: owner, admissionOptions: { memberIntervalMs: 0 } });
+    await until(() => admin.admission.state.phase === 'admitted', 'creator admitted');
+    const store = new MemoryStore();
+    const device = await openApplicationDevice({ store, create: true });
+    const base = w.host.client(owner);
+    let enrolls = 0;
+    const peers = Object.freeze({ ...base, enroll: (...args) => { enrolls++; return base.enroll(...args); } });
+    const applicationId = w.host.state.applicationId;
+    // Boot: the enrollment needs no control state, so it runs beside the genesis bootstrap.
+    const enrollment = enrollEarly({ store: device.store, identity: device.identity, wrapKey: device.wrapKey.publicKey, peers, applicationId });
+    const opened = await openPageGenesis({ store: device.store, identity: device.identity, wrapKey: device.wrapKey, peers, applicationId, create: false, imports, topics });
+    assert.ok((await enrollment)?.attestation, 'the host attested the device before any session existed');
+    assert.equal(w.host.state.pending.size, 1);
+    // An online member admits it while the device is still opening its session.
+    await admin.admission.refresh();
+    assert.ok(admin.session.isMember(device.identity.publicKey), 'admitted before the session opened');
+    const session = await createApplicationSession({ device, applicationId, definition, genesis: opened.genesisBytes, casNodes: opened.casNodes, publicOps: opened.publicOps });
+    const admission = createAdmission(session, { peers, wrapKey: device.wrapKey, store: device.store, initialControlRevision: opened.controlRevision, enrollment, waitingIntervalMs: 60_000 });
+    try {
+      // The session's discovery socket opening re-reads control once.
+      admission.notify({ type: 'ready' });
+      await until(() => admission.state.phase === 'admitted', 'the earlier admission applied when the session opened', 3_000);
+      assert.equal(session.status.canAuthor, true);
+      assert.equal(enrolls, 1, 'the boot enrollment served the session; it signed no second proof');
+    } finally { admission.close(); await session.close(); }
+  } finally { await w.close(); }
+});
+
+test('a pushed admission is applied without a control round trip', async () => {
+  const w = await world();
+  try {
+    const admin = await w.participant({ principal: owner, admissionOptions: { memberIntervalMs: 0 } });
+    await until(() => admin.admission.state.phase === 'admitted', 'creator admitted');
+    const counter = { control: 0 };
+    // The newcomer never polls: only the host's push can tell it it was admitted.
+    const newcomer = await w.participant({ principal: owner, wrapPeers: countingControl(counter),
+      admissionOptions: { memberIntervalMs: 0, waitingIntervalMs: 0, pushedWaitingIntervalMs: 0, nudgeIntervalMs: 0 } });
+    await until(() => w.host.state.pending.size === 1, 'newcomer attested');
+    await newcomer.admission.refresh();
+    await admin.admission.refresh();
+    assert.ok(admin.session.isMember(newcomer.device.identity.publicKey));
+    assert.equal(newcomer.admission.state.phase, 'waiting-admission');
+    const before = counter.control;
+    // What the host pushes over the device's discovery socket: the admitting commit's public control ops.
+    const facts = await admin.session.exportPublicControlFacts();
+    const rev = 'a1b2c3d4e5f6.900.0.0.0';
+    newcomer.admission.notify({ type: 'admitted', rev, publicOps: facts.publicOps.map(op => bytesToHex(op)), casNodes: [] });
+    await until(() => newcomer.admission.state.phase === 'admitted', 'admitted by the push', 3_000);
+    assert.equal(counter.control - before, 0, 'no control round trip between the push and admission');
+    assert.equal(newcomer.session.status.canAuthor, true, 'the pushed op carried this device\'s lockbox');
+    // The invalidation that the push stood for asks for nothing more on control.
+    newcomer.admission.notify({ type: 'changed', rev });
+    await new Promise(resolve => setTimeout(resolve, 300));
+    assert.equal(counter.control - before, 0, 'the push counts as the control read it stood for');
   } finally { await w.close(); }
 });
 

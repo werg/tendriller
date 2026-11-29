@@ -27,13 +27,14 @@ import {
 import { selectedApplication } from './application';
 import { blob, isHex32, parseCasNodesInput, verifyCasNodes, type CasNodeInput } from './bytes';
 import {
-  GENESIS_KEY, activeLogId, admissionPolicy, admissionSchedule, canWrite, closedThroughMs, currentEpoch, isAdministrator,
+  GENESIS_KEY, admissionPolicy, admissionSchedule, canWrite, closedThroughMs, currentEpoch, isAdministrator,
   isBlocked, isReader, listCheckpointRows, listControlCasRows, listControlOpRows, principalHasRole, principalKeys, reachedEpoch, readStoredGenesisBytes, recordMemberAccount,
   publications, requirePrincipalRole, rosterKeys, servedRelease, verifyPublicControlOp,
   type ControlState, type VerifiedControlOp,
 } from './control-state';
 import { commitControlState, readControlState, replayBlindHostControl, replayStoredControl, withControlCandidate } from './control-replay';
-import { closeDiscoveryHubStream, hostRevision, notifyDiscoveryWatchers, type DiscoveryState } from './discovery';
+import { bootstrapControlSnapshot } from './control-snapshot';
+import { closeDiscoveryHubStream, hostRevision, notifyDiscoveryWatchers, queueAdmissionPush, type DiscoveryState } from './discovery';
 import { closeHubSubscriber, listHubSubscribers, type HubSubscriber } from './hub-streams';
 import { closePeerHubStream, type PeerState } from './peers';
 import { hostAttestationKey, loadHostAttestationIdentity } from './host-attestation';
@@ -251,6 +252,7 @@ export async function applicationMetadata(t: Tendril, options: { readonly includ
     }
   }
   const genesisRec = t.db.get<AuthorityRecord | null>(GENESIS_KEY, null);
+  const controlSnapshot = options.includeControl && genesisRec !== null && state ? await bootstrapControlSnapshot(t, state) : null;
   return {
     selection: selectedApplication(t),
     configuration: t.db.get<HostAppConfig | null>(CONFIG, null),
@@ -265,7 +267,11 @@ export async function applicationMetadata(t: Tendril, options: { readonly includ
     ...(seededVersion ? { seededVersion } : {}),
     ...(options.includeControl && genesisRec !== null ? {
       control: {
+        // Every op, also with a control snapshot: a device that adopts it folds only the ops newer
+        // than its frontier, and verifies (snapshotTrust verify) or audits it with the covered ones
+        // at once instead of after its first control sync (which would fetch them anyway).
         publicOps: listControlOpRows(t).map(r => authorityRecord(r.raw)),
+        ...(controlSnapshot ? { snapshot: { bundle: controlSnapshot.record, opCount: controlSnapshot.opCount } } : {}),
         casNodes: listControlCasRows(t).map(row => ({ hash: row.hash, bytes: bytesToHex(row.bytes) })),
         checkpoints: listCheckpointRows(t).map(r => authorityRecord(r.raw)),
         revision: hostRevision(t, 'c'),
@@ -481,6 +487,11 @@ export async function syncControlState(
       for (const item of newCps) {
         t.db.run('INSERT OR REPLACE INTO checkpoints(scope_id, closed_through, raw) VALUES(?, ?, ?)', item.scopeId, item.closedThroughMs, blob(item.raw));
       }
+      // Devices waiting with an attestation that this commit made readers receive its control
+      // facts over their discovery socket, instead of a control round trip after the invalidation.
+      const admitted = t.db.all<{ public_key: string }>('SELECT public_key FROM admission_attestations').map(row => row.public_key)
+        .filter(key => !isReader(current, key) && isReader(state, key));
+      if (admitted.length && acceptedOps.length) queueAdmissionPush(t, admitted, { publicOps: acceptedOps.map(op => op.raw), casNodes: acceptedNewCas });
       prunePendingAdmissions(t, state);
       reconcileHostEffects(t, state);
       notifyDiscoveryWatchers(t, 'c');
@@ -547,7 +558,7 @@ export async function handleEnrollment(t: Tendril, req: Request, principal: Prin
   try {
     return await withAuthorityMutation(t, async () => {
       await freshAuthorityAccess(t, principal);
-      const accountId = authorityAccount(t, principal), applicationId = activeLogId(t);
+      const accountId = authorityAccount(t, principal);
       const browserOnly = () => { if (principal.kind !== 'page' || !principal.accountId) throw new HttpError(403, 'browser_account_required'); };
       const fields = (...allowed: string[]) => {
         if (Object.keys(input).some(key => key !== 'action' && !allowed.includes(key))) throw new HttpError(400, 'bad_request');
@@ -576,7 +587,9 @@ export async function handleEnrollment(t: Tendril, req: Request, principal: Prin
         if (request.pqWrapKey !== undefined && (typeof request.pqWrapKey !== 'string' || !/^[0-9a-f]{2432}$/u.test(request.pqWrapKey))) {
           throw new HttpError(400, 'enrollment_proof_invalid');
         }
-        if (request.applicationId !== applicationId) throw new HttpError(403, 'enrollment_application_mismatch');
+        // The proof names the page's selection id, which a device knows from its configuration
+        // before it holds the genesis, so it can enroll at the very start of its first boot.
+        if (request.applicationId !== selectedApplication(t).id) throw new HttpError(403, 'enrollment_application_mismatch');
         await freshAuthorityAccess(t, principal);
         const attestation = await attestDevice(t, {
           accountId,
@@ -932,7 +945,7 @@ export async function handleSnapshot(t: Tendril, req: Request, principal: Princi
     // The seal (Ed25519 over the header and body hash), coverage digests and partition roots are
     // verified here without any key. A private body is sealed under the default group's epoch key.
     const header = await readSnapshotBundleHeader(raw, state.logId).catch(() => null);
-    if (!header || header.logId !== state.logId || (header.sealing === 'epoch') !== state.genesis.privateLog) {
+    if (!header || header.scope !== 'state' || header.logId !== state.logId || (header.sealing === 'epoch') !== state.genesis.privateLog) {
       throw new HttpError(400, 'invalid_snapshot', 'Invalid snapshot bundle');
     }
     if (!canWrite(state, header.sealer) || state.control.roster.openWrite && !state.control.roster.writers.includes(header.sealer) && !isAdministrator(state, header.sealer)) {

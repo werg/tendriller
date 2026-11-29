@@ -31,7 +31,7 @@ async function body(response: Response): Promise<any> {
 async function rootedPage() {
   const page = await createTestPage();
   const root = await device();
-  const { admissionAccounts } = await body(await page.ownerApi('GET', 'application'));
+  const { admissionAccounts, selection } = await body(await page.ownerApi('GET', 'application'));
   const created = await createLogGenesis({
     creator: { publicKey: root.identity.publicKey, wrapKey: root.wrapKey, reader: true, writer: true, administrator: true, publisher: true },
     privateLog: true, hostPublicKey: hostKey,
@@ -54,7 +54,7 @@ async function rootedPage() {
   const admitOp = async () => {
     const member = await device();
     const proof = await signRecord('chronolog/enrollment-request/v2', {
-      applicationId: logId, publicKey: member.identity.publicKey, wrapKey: member.wrapKey,
+      applicationId: selection.id, publicKey: member.identity.publicKey, wrapKey: member.wrapKey,
       issuedAt: Date.now(), nonce: bytesToHex(crypto.getRandomValues(new Uint8Array(16))),
     }, member.identity);
     const attestation = decodeRecord(authorityRecordBytes((await body(await page.ownerApi('POST', 'peers/enrollment', { action: 'enroll', proof: rec(proof) }))).attestation));

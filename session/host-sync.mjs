@@ -376,3 +376,45 @@ export function syncRevisions(result) {
     ...(typeof meta?.mailboxRevision === 'string' ? { mailbox: meta.mailboxRevision } : {}),
   };
 }
+
+/**
+ * Fetch, while this device still waits for its admission and key, the mailbox envelopes a
+ * prefetched snapshot does not cover (`covered`: its header's `envelopes.ids`), without merging
+ * them: they stay ciphertext in the returned buffer until the caller merges them after it adopted
+ * the snapshot. The host serves the mailbox to readers and to the page owner's account, so this
+ * works for an attested device of the owner's account and fails (403) for anyone else, whose
+ * envelopes then arrive with the first round after admission as usual. One reconcile, no retry.
+ */
+export async function prefetchMailbox(peers, { covered = [], signal } = {}) {
+  const endpoint = peers?.syncEndpoint;
+  if (typeof endpoint?.baseUrl !== 'string' || !endpoint.baseUrl) return null;
+  const transport = endpoint.fetch ?? ((url, init) => globalThis.fetch(url, init));
+  const client = createHttpSyncClient(endpoint.baseUrl, { fetch: transport, maxPushBytesPerRequest: 2 * 1024 * 1024 });
+  const ids = new FactIdSet();
+  for (const id of covered) if (typeof id === 'string') ids.add(id);
+  const envelopes = new Map(), casNodes = new Map();
+  const startedAt = timelineNow();
+  const result = await client.reconcile('mailbox', {
+    ids,
+    ...(signal ? { signal } : {}),
+    // Nothing is offered: the covered ids are the snapshot's, not envelopes this device holds.
+    getFacts: async () => [],
+    onReceive: async (items, nodes) => {
+      for (const item of items) envelopes.set(item.id, item.bytes);
+      for (const node of nodes) casNodes.set(node.hash, { hash: node.hash, bytes: node.bytes, partition: 'public' });
+      return items.map(item => item.id);
+    },
+  });
+  measure('host-sync:mailbox-prefetch', startedAt, { pulled: envelopes.size, converged: result?.converged === true });
+  return Object.freeze({
+    envelopes: envelopes.size,
+    /** Merge the buffered envelopes as host facts (after the snapshot was adopted). */
+    async merge(session) {
+      if (!envelopes.size) return;
+      const startedMerge = timelineNow();
+      await session.mergeFacts({ publicOps: [], evidence: [], retentions: [], encryptedEnvelopes: [...envelopes.values()], casNodes: [...casNodes.values()] },
+        { source: HTTP_SYNC_SOURCE });
+      measure('host-sync:mailbox-prefetch-merge', startedMerge, { envelopes: envelopes.size });
+    },
+  });
+}

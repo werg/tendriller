@@ -275,3 +275,26 @@ test('changed frames queued behind a busy consumer collapse to the newest vector
   assert.equal((await iterator.next()).value.type, 'ready');
   assert.deepEqual((await iterator.next()).value, { type: 'changed', rev: 'a1b2c3d4e5f6.3.0.0.0' });
 });
+
+test('an admitted push carries bounded hex control facts and is never coalesced away by a later changed frame', async () => {
+  const rev = 'a1b2c3d4e5f6.7.0.0.0';
+  const admitted = { type: 'admitted', rev, publicOps: ['ab'.repeat(300)], casNodes: [{ hash: 'cd'.repeat(32), bytes: 'ef01' }] };
+  assert.deepEqual(validatePeerDiscoveryNotification(admitted), admitted);
+  for (const bad of [{ ...admitted, publicOps: [] }, { ...admitted, publicOps: ['xyz'] }, { ...admitted, extra: 1 },
+    { ...admitted, casNodes: [{ hash: 'short', bytes: 'ab' }] }, { ...admitted, rev: 'nope' }]) {
+    assert.throws(() => validatePeerDiscoveryNotification(bad), { code: 'invalid_discovery_notification' });
+  }
+  const f = fixture(), reader = f.watch.notifications[Symbol.asyncIterator]();
+  f.sockets[0].receive({ type: 'ready' });
+  assert.deepEqual(await reader.next(), { value: { type: 'ready' }, done: false });
+  // Larger than an invalidation, within the admitted bound.
+  f.sockets[0].receive(admitted);
+  f.sockets[0].receive({ type: 'changed', rev: 'a1b2c3d4e5f6.8.0.0.0' });
+  f.sockets[0].receive({ type: 'changed', rev: 'a1b2c3d4e5f6.9.0.0.0' });
+  assert.deepEqual(await reader.next(), { value: admitted, done: false });
+  assert.deepEqual(await reader.next(), { value: { type: 'changed', rev: 'a1b2c3d4e5f6.9.0.0.0' }, done: false });
+  // Only an admitted frame may exceed the invalidation bound.
+  f.sockets[0].receive({ type: 'changed', rev, padding: 'x'.repeat(200) });
+  assert.equal(f.sockets[0].closes.length, 1, 'an oversized invalidation closes the watch');
+  f.watch.close();
+});

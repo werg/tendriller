@@ -263,8 +263,9 @@ describe('Chronolog v2 blind store-and-forward mailbox & blockedAuthors moderati
     expect(initRes.status).toBe(200);
 
     // Direct 1-RTT thin-participant enrollment (zero prior challenge RTT!) carrying pqWrapKey
+    const selectionId = ((await (await req(`${h.page_url}_tendril/application`)).json()) as { selection: { id: string } }).selection.id;
     const directProof = await signRecord('chronolog/enrollment-request/v2', {
-      applicationId: created.logId,
+      applicationId: selectionId,
       publicKey: peerDev.identity.publicKey,
       wrapKey: peerDev.wrapKey.publicKey,
       pqWrapKey: peerDev.pqWrapKey!.publicKey,

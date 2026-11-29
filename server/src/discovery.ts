@@ -3,6 +3,7 @@ import { PEER_DIRECTORY_LIMITS as LIMITS, validatePeerAdvertisement, validatePee
 import { PEER_DISCOVERY_PROTOCOL as PROTOCOL } from '../../contract/discovery-watch.mjs';
 import { accountActive, currentPrincipal, freshPrincipal, pageAccessAllowed, participantIdentity, type Principal } from './access';
 import { selectedApplication } from './application';
+import { principalKeys } from './control-state';
 import { HttpError } from './http';
 import {
   closeHubSubscriber, deliverHubData, listHubSubscribers, putHubSubscriber,
@@ -75,7 +76,9 @@ function removeDiscoveryConnection(t: Tendril, connection: string): void {
  * bumped synchronously with the write that changes its scope; responses capture
  * their scope's counter before reading, so a client whose last response carries
  * a counter at least the notified one already observed that change.
- * Notifications are invalidations only: they carry no state and grant nothing.
+ * Notifications are invalidations that grant nothing. The one exception carries state: an
+ * `admitted` frame hands a device the public control facts of the commit that admitted it
+ * (`queueAdmissionPush`), which that device could read through control sync anyway.
  */
 export type HostScope = 'c' | 'a' | 'd' | 'm';
 interface Revisions { nonce: string; c: number; a: number; d: number; m: number; lastSent?: string }
@@ -101,23 +104,68 @@ function bump(t: Tendril, scope: HostScope): void {
 }
 const readyFrame = (t: Tendril) => JSON.stringify({ type: 'ready', rev: revisionVector(t) });
 
+/**
+ * Control facts a commit pushes to the waiting devices it admitted (`queueAdmissionPush`), sent
+ * with that commit's notification in place of the bare `changed` invalidation.
+ */
+interface AdmissionPush { readonly publicOps: readonly Uint8Array[]; readonly casNodes: readonly { hash: string; bytes: Uint8Array }[] }
+const admissionPushes = new WeakMap<Tendril, Map<string, AdmissionPush>>();
+/** An `admitted` frame stays far below the WebSocket message bound; a larger one is not pushed. */
+const MAX_ADMISSION_FRAME_BYTES = 256 * 1024;
+const hex = (bytes: Uint8Array) => Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
+
+/**
+ * Push the public control ops (and the public CAS they name) of the commit that admitted
+ * `publicKeys` to those devices' open discovery sockets, so a waiting device applies its
+ * admission without a control round trip. The ops are public control facts any page principal
+ * can read through control sync; the device's lockboxes are sealed inside them. Only a browser
+ * socket whose principal holds the attested key receives them; every other watcher gets the
+ * ordinary invalidation. Call inside the transaction, before `notifyDiscoveryWatchers(t, 'c')`.
+ */
+export function queueAdmissionPush(t: Tendril, publicKeys: Iterable<string>, facts: AdmissionPush): void {
+  const keys = [...publicKeys];
+  // Recorded only once the transaction commits (a rolled-back admission pushes nothing), and
+  // before the commit's notification effect, which takes them.
+  t.afterCommit(() => {
+    let pushes = admissionPushes.get(t);
+    if (!pushes) admissionPushes.set(t, pushes = new Map());
+    for (const publicKey of keys) pushes.set(publicKey, facts);
+  });
+}
+function admittedFrame(rev: string, facts: AdmissionPush): string | null {
+  const frame = JSON.stringify({
+    type: 'admitted', rev,
+    publicOps: facts.publicOps.map(hex),
+    casNodes: facts.casNodes.map(node => ({ hash: node.hash, bytes: hex(node.bytes) })),
+  });
+  return frame.length <= MAX_ADMISSION_FRAME_BYTES ? frame : null;
+}
+
 function notify(t: Tendril, scope: HostScope, except?: string) {
   bump(t, scope);
   t.afterCommit(async () => {
     // Several writes in one commit coalesce into one frame carrying the latest vector.
     const state = revisionsOf(t), rev = revisionVector(t), sentKey = `${rev}|${except ?? ''}`;
-    if (state.lastSent === sentKey) return;
+    const pushes = admissionPushes.get(t);
+    admissionPushes.delete(t);
+    if (state.lastSent === sentKey && !pushes) return;
+    const repeated = state.lastSent === sentKey;
     state.lastSent = sentKey;
     const frame = JSON.stringify({ type: 'changed', rev });
     for (const listener of listeners(t)) {
       if (listener.value.connection === except) continue;
       if (listener.kind === 'ws') {
-        try { await fresh(t, listener.value.principal); if (listener.ws.readyState === WebSocket.READY_STATE_OPEN) listener.ws.send(frame); }
+        // A device this commit admitted gets the commit's control facts with the vector.
+        const push = pushes?.get(listener.value.peerId);
+        const pushed = push && principalKeys(t, listener.value.principal).includes(listener.value.peerId) ? admittedFrame(rev, push) : null;
+        if (repeated && !pushed) continue;
+        try { await fresh(t, listener.value.principal); if (listener.ws.readyState === WebSocket.READY_STATE_OPEN) listener.ws.send(pushed ?? frame); }
         catch (err) {
           const revoked = err instanceof HttpError && err.status === 403;
           try { listener.ws.close(revoked ? 4003 : 1013, revoked ? 'Peer discovery access unavailable' : 'Transient discovery error; reconnect'); } catch {}
         }
       } else {
+        if (repeated) continue;
         try {
           await fresh(t, listener.value.principal);
           const delivery = await deliverHubData(t, listener.sub, frame);

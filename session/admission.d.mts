@@ -4,7 +4,7 @@ import type {
 } from '@chronolog/peer-session';
 /** Signed `$admission` history evidence (structurally the Chronolog authority record). */
 export interface AdmissionEvidence { readonly kind: string; readonly payload: unknown; readonly data: unknown }
-import type { AuthorityClient, HostApplication } from '../contract/authority.mjs';
+import type { AuthorityClient, AuthorityRecord, HostApplication } from '../contract/authority.mjs';
 import type { PeersClient } from '../contract/peers.mjs';
 
 export type BytesStore = ApplicationDevice['store'];
@@ -92,6 +92,10 @@ export declare function openPageGenesis(options: PageGenesisOptions & {
   readonly publicOps: readonly Uint8Array[];
   readonly checkpoints?: readonly AdmissionEvidence[];
   readonly controlRevision?: string;
+  /** The host's member-sealed control bundle (`session.importControlSnapshot`), when it has one. */
+  readonly controlSnapshot?: Uint8Array;
+  /** Control ops `controlSnapshot` covers. */
+  readonly controlSnapshotOps?: number;
   readonly created: boolean;
   readonly fromCache?: boolean;
   readonly seededVersion?: HostApplication['seededVersion'];
@@ -173,8 +177,12 @@ export interface PageAdmission {
   subscribe(listener: (state: AdmissionState) => void): () => void;
   /** Re-read host control state and, for capable members, pending admissions. */
   refresh(scopes?: readonly ('control' | 'admissions')[]): Promise<AdmissionState>;
-  /** Feed a discovery notification; only host scopes it changed since the last read are re-read. */
-  notify(notification: Readonly<{ type: string; rev?: string }>): void;
+  /**
+   * Feed a discovery notification; only host scopes it changed since the last read are re-read.
+   * An `admitted` push's public control facts are merged first: when they admit this device, its
+   * control scope counts as read at the pushed revision.
+   */
+  notify(notification: Readonly<{ type: string; rev?: string; publicOps?: readonly string[]; casNodes?: readonly Readonly<{ hash: string; bytes: string }>[] }>): void;
   readonly extensions: ApplicationOwnerExtensions;
   call(name: string, ...args: unknown[]): Promise<unknown>;
   /** True while the background admission-metadata index is scheduled (`indexDelayMs` after a member's host sync). */
@@ -207,5 +215,25 @@ export declare function createAdmission(session: ApplicationSession, options: {
   readonly onEpochRotated?: (info: { epoch: number; reason: string; publicKey: string }) => void | Promise<void>;
   /** Host control revision already read (e.g. by the genesis bootstrap); skips an initial redundant sync. */
   readonly initialControlRevision?: string | null;
+  /** `enrollEarly(...)`'s promise: the first pass uses its attestation when it verifies against genesis. */
+  readonly enrollment?: Promise<EarlyEnrollment | null> | null;
 }): PageAdmission;
+export interface EarlyEnrollment { readonly attestation: AuthorityRecord }
+/** Whether this device store never opened the page (no initialized genesis cached for `applicationId`). */
+export declare function isFirstVisit(options: { readonly store?: BytesStore; readonly applicationId: string }): Promise<boolean>;
+/**
+ * Enroll a never-opened browser device at the start of its first boot, beside the genesis
+ * bootstrap: a fresh single-use proof over the device's identity and wrap keys, bound to the
+ * page's selection id (`applicationId`). Resolves null on a warm visit (genesis already cached)
+ * or a failed request; never rejects.
+ */
+export declare function enrollEarly(options: {
+  readonly store?: BytesStore;
+  readonly identity: SigningIdentity;
+  readonly wrapKey: string;
+  readonly pqWrapKey?: string;
+  readonly peers: Pick<AuthorityClient, 'enroll'>;
+  readonly applicationId: string;
+  readonly now?: () => number;
+}): Promise<EarlyEnrollment | null>;
 export declare function composeOwnerExtensions(...extensions: readonly ApplicationOwnerExtensions[]): ApplicationOwnerExtensions;
