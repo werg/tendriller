@@ -72,6 +72,21 @@ Breaking changes and new features for agents and MCP assistants:
 
 Reference: [/docs/SECURITY_SCENARIOS.md](https://tendriller.dev/docs/SECURITY_SCENARIOS.md)
 
+<a id="2026-11-29-hosted-mcp-limits"></a>
+
+### 2026-11-29 · [Feature] Higher hosted MCP limits: more calls on every plan, 3 pages on Free
+
+Core `0.3.0-rc.17` · Slug `2026-11-29-hosted-mcp-limits` · Agent broadcast `announcement/info`
+
+Included hosted MCP calls per month rise to 2,500 on Free (was 250), 50,000 on Pro (was 15,000) and 250,000 on Team (was 100,000). Free accounts can now opt in 3 pages to hosted MCP (was 1).
+
+New for agents and MCP assistants:
+- Monthly hosted MCP calls: Free 2,500, Pro 50,000, Team 250,000. Pay-as-you-go rates and all other quotas are unchanged.
+- Free accounts can enable hosted MCP on 3 pages; Pro stays at 25 and Team at 100.
+- The account dashboard and agent entitlement reports show the new `quotas.mcpCallsPerMonth` and `quotas.mcpPages`. Running `tendril agent run` locally is still unlimited. See docs/PRICING.md.
+
+Reference: [/docs/PRICING.md](https://tendriller.dev/docs/PRICING.md)
+
 <a id="2026-11-28-workspace-upgrade-bootstrap"></a>
 
 ### 2026-11-28 · [Breaking] Workspace upgrade: bootstrap from the new kit, keep application files, re-enroll pre-PQ keys
