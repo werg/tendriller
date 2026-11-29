@@ -21,6 +21,7 @@ import { polarWebhookRoute, pricingPage, routeBillingDashboard, selfHostPage } f
 import { resolveCustomDomainRequest, routeCustomDomains } from "./custom-domains";
 import { resolveSubdomainRequest } from "./subdomains";
 import { redeemPageCode, routeInvite, routePageAuth } from "./accounts/page";
+import { passkeyBroker } from "./passkey-broker";
 import { CORS_HEADERS, errorResponse, json, readJson, toErrorResponse, withCors } from "./http";
 import { escapeHtml, landingPage } from "./inject";
 import { etagMatches } from "./immutable-cache";
@@ -297,6 +298,7 @@ async function routeInner(
 
   if (path === "/api/webhooks/polar") return polarWebhookRoute(req, env);
   if (path === "/api/invites/redeem" || path.startsWith("/invite/")) return routeInvite(req, env, url);
+  if (path === "/passkey/broker") return passkeyBroker(req, env);
   if (path.startsWith("/api/account/")) {
     const accountPages = await routeAccountPagesApi(req, env, url);
     if (accountPages) return accountPages;

@@ -8,7 +8,7 @@ import { probeCapabilities } from '@tendriller/core/probe';
 import { serveStdioMcp } from './mcp-stdio.mjs';
 import { exportSourceHandoff } from './handoff.mjs';
 import { exportWorkspaceCheckpoint, restoreWorkspaceCheckpoint } from './checkpoint.mjs';
-import { acknowledgeWorkspaceBroadcast, adoptWorkspace, describeWorkspace, findWorkspace, initWorkspace, joinWorkspace, openWorkspace, reenrollWorkspace, syncWorkspaceBroadcasts, updateWorkspaceProfile, upgradeWorkspace, verifyWorkspaceComposition, workspaceKey } from './workspace.mjs';
+import { acknowledgeWorkspaceBroadcast, adoptWorkspace, describeWorkspace, findWorkspace, initWorkspace, joinWorkspace, openWorkspace, reenrollWorkspace, savePrivateJson, syncWorkspaceBroadcasts, updateWorkspaceProfile, upgradeWorkspace, verifyWorkspaceComposition, workspaceKey } from './workspace.mjs';
 import { attachPage, runAgent } from './agent.mjs';
 import { changePageLifecycle, listPages } from './page-lifecycle.mjs';
 import { sessionCommand } from './companion.mjs';
@@ -69,6 +69,9 @@ Workspace (one agent credential and signing key for many pages):
   page revoke-invite <slug> <invite-id> Stop an invite (signed in page state; the host stops redemptions)
   page signals <slug> [writers|readers|open]  Who may publish presence/live signals (default writers); no value prints it
   page snapshot-trust <slug> [verify|administrators|none]  Whose snapshots a new device adopts without replay (default verify); no value prints it
+  page passkey <slug> [status|account|page|off|remove] [--no-publish]  Passkey unlock for the owner's new devices: account (default,
+                                        one passkey for all pages), page (a passkey for this page only), off; account/page/off
+                                        rebuild and republish the offer; off and remove also remove the page's passkey keyrings
   page group <slug> [--add GROUP --role reader|writer|admin] [--remove RULE_ID]  Manage org/team admission rules
   status                                Workspace, agent, grants, active pages/limit, storage and the agent program
   session start [--template session] [--title T] [--goal G] [--param K=V]  Companion page for this agent session
@@ -363,8 +366,9 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
       return { slug, id: page.id, name: page.name, source: page.source };
     }
     if (['devices', 'approve', 'remove-device', 'mode', 'owner-grant', 'agent-grant', 'invite', 'revoke-invite', 'group', 'signals', 'snapshot-trust'].includes(action)) return pageAdmission(workspace, action, slug, id, flags, signal);
+    if (action === 'passkey') return pagePasskey(workspace, slug, id, flags, signal);
     if (['archive', 'restore', 'pin', 'unpin'].includes(action) && args.length === 2) return changePageLifecycle(workspace, action, slug, { signal });
-    throw invalid('Use page new|subdomain|grant|list|archive|restore|pin|unpin|devices|approve|remove-device|mode|owner-grant|agent-grant|invite|revoke-invite|group|signals|snapshot-trust; see --help');
+    throw invalid('Use page new|subdomain|grant|list|archive|restore|pin|unpin|devices|approve|remove-device|mode|owner-grant|agent-grant|invite|revoke-invite|group|signals|snapshot-trust|passkey; see --help');
   }
   if (command === 'agent') {
     if (args[0] === 'profile') {
@@ -512,6 +516,49 @@ async function pageFromTemplate(workspace, slug, flags, signal) {
 }
 
 const KEY_RE = /^[0-9a-f]{64}$/u;
+const PASSKEY_ACTIONS = ['status', 'account', 'page', 'off', 'remove'];
+/**
+ * Passkey unlock of one page. The offer (`account`, `page` or `off`) is a build setting the page's
+ * configuration.json carries, so setting it rebuilds and republishes the page (unless
+ * --no-publish). The keyrings themselves are on-log members: `off` and `remove` remove them
+ * (each removal rotates the page key), which needs this agent to be a page administrator.
+ */
+async function pagePasskey(workspace, slug, value = 'status', flags, signal) {
+  if (!slug) throw invalid('page passkey requires a page slug');
+  if (!PASSKEY_ACTIONS.includes(value)) throw invalid(`page passkey takes ${PASSKEY_ACTIONS.join(', ')}`);
+  const page = await workspace.page(slug);
+  const path = `${page.directory}/passkey.json`;
+  const { readFile } = await import('node:fs/promises');
+  const saved = await readFile(path, 'utf8').then(JSON.parse, () => null);
+  const current = ['account', 'page', 'off'].includes(saved?.scope) ? saved.scope : 'account';
+  const call = async (name, ...input) => {
+    const owned = await attachPage(workspace, slug, { signal });
+    try { return await owned.session.extensions.call(name, input); } finally { await owned.detach(); }
+  };
+  if (value === 'status') {
+    const status = await call('admission.keyring.status').catch(error => ({ error: error.code ?? error.message }));
+    return { page: slug, offer: current, ...status };
+  }
+  const out = { page: slug, offer: value === 'remove' ? current : value };
+  if (value !== 'remove' && value !== current) {
+    await savePrivateJson(path, { scope: value });
+    if (!flags['no-publish']) {
+      const built = await buildWorkspacePage(workspace, slug, { signal });
+      out.published = await publishWorkspacePage(workspace, slug, { context: built.context, source: built.source, signal });
+    } else out.next = `Run tendril page publish ${slug} so the page offers passkey unlock as ${value}.`;
+  }
+  // `off` and `remove` remove every keyring; switching to `page` removes the account-wide one.
+  const scope = value === 'off' || value === 'remove' ? null : value === 'page' ? 'account' : undefined;
+  if (scope !== undefined) {
+    try { Object.assign(out, await call('admission.keyring.remove', scope === null ? {} : { scope })); }
+    catch (error) {
+      if (error.code !== 'ADMINISTRATOR_REQUIRED') throw error;
+      out.keyringsRemaining = true;
+      out.warning = 'This agent is not a page administrator, so it cannot remove passkey keyrings. Remove "Passkey unlock" in Devices and access on an administrator device.';
+    }
+  }
+  return out;
+}
 /** Page admission actions run inside the page owner of the running agent program (its signer, never the host's). */
 async function pageAdmission(workspace, action, slug, value, flags, signal) {
   if (!slug) throw invalid(`page ${action} requires a page slug`);
@@ -521,7 +568,7 @@ async function pageAdmission(workspace, action, slug, value, flags, signal) {
   };
   if (action === 'devices') {
     const state = await call('admission.state');
-    return { page: slug, phase: state.phase, mode: state.mode, ownerGrant: state.ownerGrant, agentGrant: state.agentGrant, signalPolicy: state.signalPolicy, snapshotTrust: state.snapshotTrust, administrator: state.administrator, members: state.members, pending: state.pending, invites: state.invites };
+    return { page: slug, phase: state.phase, mode: state.mode, ownerGrant: state.ownerGrant, agentGrant: state.agentGrant, signalPolicy: state.signalPolicy, snapshotTrust: state.snapshotTrust, administrator: state.administrator, members: state.members, keyrings: state.keyrings, pending: state.pending, invites: state.invites };
   }
   if (action === 'approve' || action === 'remove-device') {
     if (!KEY_RE.test(value ?? '')) throw invalid(`page ${action} requires the device's 64-hex public key (see page devices)`);

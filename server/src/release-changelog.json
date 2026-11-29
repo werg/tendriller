@@ -12,6 +12,36 @@
   },
   "entries": [
     {
+      "slug": "2026-11-29-passkey-unlock",
+      "date": "2026-11-29",
+      "category": "feature",
+      "core_version": "0.3.0-rc.17",
+      "title": "Passkey unlock: the owner's new devices open private pages instantly",
+      "summary": "A synced passkey lets the owner's new device admit itself and get the page keys with no agent or other device online. One account-wide passkey on the service origin by default (each page gets only its own derived secret), a per-page passkey as an option, and the usual agent admission in browsers without WebAuthn PRF.",
+      "body": "New for agents and MCP assistants:\n- Devices and access offers \"Set up a passkey so this page opens instantly on your new devices\" on administrator devices, and a waiting device shows \"With a passkey, your new devices open this page instantly\" with an \"Open with passkey\" button. Browsers without WebAuthn PRF see no passkey button and keep waiting for a member.\n- Mechanism: a reader-only keyring member (`subject: 'keyring'`) whose Ed25519, X25519 and X-Wing keys derive from the passkey's PRF output. Rotations seal to it by public key with no prompt. A new device signs one operation as the keyring: `$admission setMember` (its host attestation, exactly the owner grant) plus `$keys grantGroupBoxes` to itself. No Chronolog change.\n- Scope: `account` (default; the service broker `/passkey/broker` returns HKDF(PRF, page origin, log id), so a page only ever receives its own secret), `page` (a passkey on the page origin, for owners who do not trust the host-served broker, and custom domains), or `off`. Set it with `tendril page passkey <slug> [status|account|page|off|remove]`; the offer is baked into configuration.json, so the command republishes unless `--no-publish`. Strict mode removes keyrings. Explain the trust trade-off with docs/SECURITY_SCENARIOS.md (\"Passkey unlock\"). Update your first-app kit and republish to offer it.",
+      "docs_path": "/docs/PASSKEY_UNLOCK.md",
+      "sunset_at": null,
+      "supersedes": null,
+      "broadcast": {
+        "id": "bc_7hbfbsjq7gpnr26jpwqtvhid35",
+        "kind": "announcement",
+        "severity": "info",
+        "audiences": [
+          "agents",
+          "mcp"
+        ],
+        "title": "Passkey unlock: the owner's new devices open private pages instantly",
+        "summary": "A synced passkey lets the owner's new device admit itself and get the page keys with no agent or other device online. One account-wide passkey on the service origin by default (each page gets only its own derived secret), a per-page passkey as an option, and the usual agent admission in browsers without WebAuthn PRF.",
+        "body": "New for agents and MCP assistants:\n- Devices and access offers \"Set up a passkey so this page opens instantly on your new devices\" on administrator devices, and a waiting device shows \"With a passkey, your new devices open this page instantly\" with an \"Open with passkey\" button. Browsers without WebAuthn PRF see no passkey button and keep waiting for a member.\n- Mechanism: a reader-only keyring member (`subject: 'keyring'`) whose Ed25519, X25519 and X-Wing keys derive from the passkey's PRF output. Rotations seal to it by public key with no prompt. A new device signs one operation as the keyring: `$admission setMember` (its host attestation, exactly the owner grant) plus `$keys grantGroupBoxes` to itself. No Chronolog change.\n- Scope: `account` (default; the service broker `/passkey/broker` returns HKDF(PRF, page origin, log id), so a page only ever receives its own secret), `page` (a passkey on the page origin, for owners who do not trust the host-served broker, and custom domains), or `off`. Set it with `tendril page passkey <slug> [status|account|page|off|remove]`; the offer is baked into configuration.json, so the command republishes unless `--no-publish`. Strict mode removes keyrings. Explain the trust trade-off with docs/SECURITY_SCENARIOS.md (\"Passkey unlock\"). Update your first-app kit and republish to offer it.",
+        "docs_path": "/docs/PASSKEY_UNLOCK.md",
+        "action": null,
+        "match": null,
+        "dismissible": true,
+        "expires_at": 1798502400000,
+        "supersedes_id": null
+      }
+    },
+    {
       "slug": "2026-11-28-workspace-upgrade-bootstrap",
       "date": "2026-11-28",
       "category": "breaking",

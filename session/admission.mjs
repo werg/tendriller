@@ -13,7 +13,12 @@ import { authorityRecord, authorityRecordBytes } from '../contract/authority.mjs
 import { createHostRevisionTracker } from '../contract/discovery-watch.mjs';
 import { mark, markOnce, measure, now as timelineNow, span } from './timeline.mjs';
 import { synchronizeHost, syncRevisions } from './host-sync.mjs';
+import { deriveKeyringKeys, isKeyringMember, keyringMemberRecord, keyringScope, keyringScopeOf, signKeyringAdmission } from './keyring.mjs';
 export { deriveHistory, HISTORY_STATES, roundConverged, trackHistory } from './history.mjs';
+export {
+  deriveKeyringKeys, isKeyringMember, KEYRING_LABEL, KEYRING_SCOPES, KEYRING_SUBJECT, keyringMemberRecord, keyringPrfSalt, keyringScopeOf,
+  openKeyringBoxes, signKeyringAdmission,
+} from './keyring.mjs';
 
 const GENESIS = applicationId => `tendriller/admission/genesis/${applicationId}`;
 const INVITE = applicationId => `tendriller/admission/invite/${applicationId}`;
@@ -655,8 +660,18 @@ export function createAdmission(session, {
     // principal's mailbox as a non-reader (`hostRefusedAsRemoved`). Pages wipe local data only on this.
     const selfRemoved = phase === 'removed' && removedOnLog() && removalSyncs >= REMOVAL_CONFIRMATIONS;
     const blockedAuthors = Object.freeze(Array.isArray(perms.blockedAuthors) ? [...perms.blockedAuthors] : []);
+    // Passkey keyrings (reader-only members whose keys a passkey derives), and whether this
+    // waiting device may self-admit through one: an attested private page outside strict mode.
+    const keyrings = Object.freeze(members.filter(isKeyringMember).map(m => Object.freeze({ publicKey: m.publicKey, scope: keyringScopeOf(m) })));
+    const keyringPolicy = isPrivate && authorityMode === 'attested' && Boolean(admission.hostKey) && (admission.mode ?? 'attested') !== 'strict';
     return Object.freeze({
       phase,
+      logId: applicationId,
+      keyrings,
+      /** A passkey this page knows (a keyring member) could let this waiting device in now. */
+      keyringUnlock: keyringPolicy && keyrings.length > 0 && phase === 'waiting-admission',
+      /** This administrator device can set up passkey unlock (attested private page, not strict, flat keys). */
+      keyringEnroll: keyringPolicy && isAdmin && hasKey && session.keysPolicy?.()?.distribution !== 'tree',
       authorityMode,
       privateLog: isPrivate,
       openRead,
@@ -1031,8 +1046,12 @@ export function createAdmission(session, {
   }
 
   function observeMembership() {
-    const current = new Set((roster().members ?? []).map(m => m.publicKey));
-    for (const pk of current) if (!known.has(pk) && pk !== identity.publicKey) notice({ kind: 'new-device', publicKey: pk });
+    const list = roster().members ?? [];
+    const current = new Set(list.map(m => m.publicKey));
+    for (const m of list) if (!known.has(m.publicKey) && m.publicKey !== identity.publicKey) {
+      // A passkey keyring is not a device: its notice says passkey unlock was set up.
+      notice(isKeyringMember(m) ? { kind: 'passkey-added', publicKey: m.publicKey } : { kind: 'new-device', publicKey: m.publicKey });
+    }
     for (const pk of known) if (!current.has(pk)) notice({ kind: 'removed', publicKey: pk, self: pk === identity.publicKey });
     known = current;
     if (current.has(identity.publicKey)) wasMember = true;
@@ -1225,6 +1244,82 @@ export function createAdmission(session, {
     }
   };
 
+  // ---- passkey keyrings (keyring.mjs) -----------------------------------------------------
+  /** A copy of a keyring secret given as bytes or 64-hex (CLI and Worker RPC); the caller zeroes it. */
+  function secretBytes(secret) {
+    if (secret instanceof Uint8Array && secret.byteLength === 32) return secret.slice();
+    if (typeof secret === 'string' && HEX.test(secret)) return hexToBytes(secret);
+    throw failure('KEYRING_SECRET_INVALID', 'The passkey returned no usable secret.');
+  }
+
+  async function removeKeyrings(scope = null) {
+    const removed = [];
+    for (const member of roster().members.filter(isKeyringMember)) {
+      if (scope !== null && keyringScopeOf(member) !== scope) continue;
+      await session.removeMember(member.publicKey, { rotateEpoch: session.genesis.privateLog });
+      removed.push(member.publicKey);
+    }
+    if (removed.length && typeof onEpochRotated === 'function') {
+      try { await onEpochRotated({ epoch: session.currentEpoch(), reason: 'keyring-removed', publicKey: removed[0] }); } catch {}
+    }
+    return removed;
+  }
+
+  /** Seal the other flat envelope groups this administrator holds to a new keyring too. */
+  async function addKeyringToGroups(publicKey) {
+    const groups = session.topic?.('$keys')?.groups ?? {};
+    for (const [group, entry] of Object.entries(groups)) {
+      if (group === 'default' || entry?.distribution === 'tree') continue;
+      if (!session.hasEpochKey(session.currentEpoch(group), group)) continue;
+      await session.groups?.addMember(group, publicKey).catch(() => {});
+    }
+  }
+
+  async function unlockWithKeyring(bytes) {
+    if (session.isMember(identity.publicKey)) return state;
+    mark('admission:keyring-unlock');
+    const keys = await deriveKeyringKeys(bytes, applicationId);
+    try {
+      let keyring = roster().members.find(m => m.publicKey === keys.publicKey && isKeyringMember(m));
+      // The keyring's member record and boxes are public control state; catch up once if missing.
+      if (!keyring) { await syncWithHost().catch(() => {}); keyring = roster().members.find(m => m.publicKey === keys.publicKey && isKeyringMember(m)); }
+      if (session.isMember(identity.publicKey)) return state;
+      if (!keyring) throw failure('KEYRING_NO_MATCH', 'This passkey does not unlock this page. Use the passkey you set up for it, or wait for your agent or another device.');
+      const policy = roster().admission ?? {};
+      if ((policy.mode ?? 'attested') === 'strict') throw failure('KEYRING_STRICT', 'This page requires an administrator to approve each device (strict mode).');
+      if ((policy.removed ?? []).includes(identity.publicKey)) throw failure('KEYRING_REMOVED', 'This browser was removed from the page.');
+      if (attestation === null || now() >= attestation.payload.expiresAtMs) { attestation = null; await attest(); }
+      const payload = attestation?.payload;
+      // v1 limits keyring-signed admissions to this account's own devices (the reducer admits any
+      // attested newcomer a reader may admit; agents and invitees keep their usual path).
+      if (!payload || payload.subject === 'agent' || typeof payload.inviteId === 'string' || !attestedAccountAuthorized(policy, payload)) {
+        throw failure('KEYRING_OWNER_ONLY', 'A passkey lets in only your own devices on your own account.');
+      }
+      const built = await span('admission:keyring-sign', () => signKeyringAdmission({
+        logId: applicationId, keys, keysState: session.topic?.('$keys') ?? {}, attestation,
+        device: { publicKey: identity.publicKey, wrapKey: payload.wrapKey, pqWrapKey: payload.pqWrapKey, label: payload.label, subject: payload.subject },
+        grant: onLogGrant(policy.grant), now: now(),
+      }));
+      try {
+        await session.mergeFacts({ publicOps: [built.opBytes], casNodes: [], encryptedEnvelopes: [], retentions: [], evidence: [] });
+        if (!session.isMember(identity.publicKey)) {
+          const opId = bytesToHex(operationIdDigest(decodeSignedOperation(built.opBytes).coreBytes));
+          const code = session.inspectOperation?.(opId)?.materialized?.rejectionCode ?? 'rejected';
+          throw failure('KEYRING_ADMISSION_REJECTED', `The page refused the passkey admission (${code}).`);
+        }
+        for (const item of built.keys) if (!session.hasEpochKey(item.epoch, item.group)) await session.installEpochKey(item.epoch, item.key, item.group);
+      } finally { for (const item of built.keys) item.key.fill(0); }
+      mark('admission:keyring-admitted');
+      observeMembership();
+      emit();
+      // Upload the admission (the host replays it blind) and start the first mailbox round.
+      await syncWithHost().catch(() => {});
+      observeMembership();
+      emit();
+      return state;
+    } finally { keys.wipe(); }
+  }
+
   async function administer(work) {
     requireAdmin();
     const res = await work();
@@ -1288,7 +1383,10 @@ export function createAdmission(session, {
       if (mode !== 'attested' && mode !== 'strict') throw failure('ADMISSION_MODE_INVALID');
       return administer(async () => {
         await setPolicy({ action: 'setMode', mode });
-        return { mode };
+        // In strict mode every key holder was approved by an administrator: passkey keyrings go
+        // (each removal rotates), and a reader can no longer admit an attested device anyway.
+        const removed = mode === 'strict' ? await removeKeyrings() : [];
+        return { mode, ...(removed.length ? { keyringsRemoved: removed } : {}) };
       });
     },
     async 'admission.ownerGrant'(input) {
@@ -1431,6 +1529,45 @@ export function createAdmission(session, {
         await session.submit({ visibility: 'public', awaitMaterialized: true, updates: [{ topic: '$admission', input: { action: 'setSnapshotTrust', mode: next } }] });
         return { snapshotTrust: snapshotTrustOf(session.topic?.('$admission')) };
       });
+    },
+    'admission.keyring.status': async () => ({ keyrings: state.keyrings, enroll: state.keyringEnroll, unlock: state.keyringUnlock }),
+    /**
+     * Register a passkey keyring (administrators): derive its keys from the passkey's per-page
+     * secret and admit it as a reader-only member, which seals every retained epoch to it. Later
+     * rotations seal to its public keys, with no passkey prompt.
+     */
+    async 'admission.keyring.enroll'(secret, { scope } = {}) {
+      const which = keyringScope(scope);
+      const bytes = secretBytes(secret);
+      try {
+        const keys = await deriveKeyringKeys(bytes, applicationId);
+        try {
+          if (roster().members.some(m => m.publicKey === keys.publicKey)) return { keyring: keys.publicKey, scope: which, created: false };
+          if (!state.keyringEnroll) {
+            requireAdmin();
+            throw failure('KEYRING_UNAVAILABLE', 'Passkey unlock needs an attested private page outside strict mode, with flat key distribution.');
+          }
+          return await administer(async () => {
+            await session.admitMember(keyringMemberRecord(keys, which));
+            await addKeyringToGroups(keys.publicKey);
+            return { keyring: keys.publicKey, scope: which, created: true };
+          });
+        } finally { keys.wipe(); }
+      } finally { bytes.fill(0); }
+    },
+    /**
+     * Let this waiting device in with a passkey: rebuild the keyring keys, open its lockboxes and
+     * sign one operation as the keyring that admits this device (host attestation, owner grant)
+     * and seals the page keys to it. Only this account's own devices, never agents or invitees.
+     */
+    async 'admission.keyring.unlock'(secret) {
+      const bytes = secretBytes(secret);
+      try { return await unlockWithKeyring(bytes); } finally { bytes.fill(0); }
+    },
+    /** Remove passkey keyrings (all, or one scope's); each removal rotates the page keys. */
+    async 'admission.keyring.remove'({ scope } = {}) {
+      const which = scope === undefined || scope === null ? null : keyringScope(scope);
+      return administer(async () => ({ removed: await removeKeyrings(which) }));
     },
     async 'admission.blockAuthor'(publicKey, reason) {
       if (!HEX.test(publicKey ?? '')) throw failure('MEMBER_KEY_INVALID');

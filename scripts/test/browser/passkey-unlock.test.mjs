@@ -1,0 +1,198 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { execFile } from 'node:child_process';
+import { createRequire } from 'node:module';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import { chromium } from '@playwright/test';
+import { setGlobalDispatcher } from 'undici';
+import {
+  createLocalDispatcher, FIXTURE_OWNER, fixtureBrowserOptions, localCertificatePin, startAgentProgram, startPackedHost, writeLocalNetworkPreload,
+} from '../../first-app-fixture.mjs';
+
+// Passkey self-admission end to end: the packed host under Miniflare, the downloaded first-app
+// starter (notes template) published browser-first, and Chromium with CDP virtual authenticators
+// that support WebAuthn PRF. The owner's first browser sets up the account-wide passkey through the
+// service broker; a new browser profile then lets itself in with that passkey while no member is
+// online (the agent program never ran) and reads the page. Without PRF the agent admits the device.
+//
+// Chromium's virtual authenticator cannot export a credential's PRF secret (CDP credentials carry
+// only the signing key), so the new profile's WebAuthn `get()` on the service origin is relayed to
+// the tab whose authenticator holds the passkey, the way a synced passkey or a phone over hybrid
+// answers it. Everything else (broker, page, Worker session, host) is the shipped code.
+// Run (after npm run build:artifacts): node --test scripts/test/browser/passkey-unlock.test.mjs
+const root = fileURLToPath(new URL('../../../', import.meta.url));
+const require = createRequire(import.meta.url);
+const execute = promisify(execFile);
+const PORT = Number(process.env.PASSKEY_TEST_PORT ?? 8797);
+const shots = join(root, 'test-results/passkey-unlock');
+const jsonFile = async path => JSON.parse(await readFile(path, 'utf8'));
+setGlobalDispatcher(createLocalDispatcher());
+
+async function chronologArchives() {
+  const out = {};
+  for (const [role, name] of [['session', 'peer-session'], ['authority', 'authority']]) {
+    const proof = await jsonFile(join(root, 'node_modules/@chronolog', name, 'provenance.json'));
+    out[role] = join(root, 'test/artifacts', `chronolog-${name}-${proof.source.slice(0, 8)}.tgz`);
+  }
+  return out;
+}
+
+/** Host + downloaded starter workspace + one browser-first notes page, published. */
+async function world(directory) {
+  const version = (await jsonFile(join(root, 'package.json'))).version;
+  const archive = name => join(root, 'dist', `tendriller-${name}-${version}.tgz`);
+  const app = join(directory, 'application'), engine = join(directory, 'engine');
+  await mkdir(app, { recursive: true }); await mkdir(engine, { recursive: true });
+  const run = async (command, args) => (await execute(command, args, { cwd: app, timeout: 300_000, maxBuffer: 64 * 1024 * 1024 })).stdout;
+  await run('tar', ['-xzf', archive('engine'), '-C', engine]);
+  const host = await startPackedHost({ root, engine, directory, port: PORT });
+  try {
+    const source = await fetch(`${host.service}/downloads/tendriller-first-app.tgz`);
+    assert.equal(source.status, 200);
+    await writeFile(join(directory, 'first-app.tgz'), new Uint8Array(await source.arrayBuffer()));
+    await run('tar', ['-xzf', join(directory, 'first-app.tgz'), '-C', app]);
+    const pack = async name => {
+      const result = JSON.parse(await run('npm', ['pack', '--ignore-scripts', '--offline', '--json', '--pack-destination', directory, dirname(require.resolve(`${name}/package.json`))]));
+      return join(directory, result[0].filename);
+    };
+    const chronolog = await chronologArchives();
+    await run('npm', ['install', '--ignore-scripts', '--no-audit', '--no-fund', '--prefer-offline', archive('sdk'), archive('tools'), chronolog.authority, chronolog.session,
+      await pack('esbuild'), await pack(`@esbuild/${process.platform}-${process.arch}`)]);
+    const preload = await writeLocalNetworkPreload(join(directory, 'local-network.mjs'));
+    const cli = join(app, 'node_modules/@tendriller/tools/bin/tendril.mjs');
+    const node = async args => JSON.parse(await run(process.execPath, ['--import', preload, ...args]));
+    await node([cli, 'workspace', 'init', '--service', host.service, '--owner', FIXTURE_OWNER.email, '--handle', 'passkey']);
+    const page = await node([join(app, 'setup.mjs'), 'new', 'notes', '--template', 'notes', '--name', 'Passkey notes', '--icon', '🔑']);
+    await node([join(app, 'setup.mjs'), 'init', 'notes', '--browser-first']);
+    await node([join(app, 'setup.mjs'), 'deploy', 'notes']);
+    const record = await jsonFile(join(app, '.tendriller/pages', page.id, 'page.json'));
+    return { host, app, preload, cli, pageUrl: record.page_url, pageId: page.id };
+  } catch (error) { await host.dispose().catch(() => {}); throw error; }
+}
+
+const authenticator = async (page, { prf = true } = {}) => {
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send('WebAuthn.enable');
+  const { authenticatorId } = await cdp.send('WebAuthn.addVirtualAuthenticator', { options: {
+    protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: true, hasPrf: prf, automaticPresenceSimulation: true } });
+  return { cdp, authenticatorId };
+};
+
+async function profile(browser, { viewport = { width: 1280, height: 900 }, mobile = false } = {}) {
+  const context = await browser.newContext({ viewport, isMobile: mobile, hasTouch: mobile });
+  await context.addCookies([{ name: '__Host-tendriller', value: FIXTURE_OWNER.token, domain: 'service.localhost', path: '/', secure: true, httpOnly: true, sameSite: 'Lax' }]);
+  const errors = [];
+  context.on('weberror', error => errors.push(String(error.error()?.message ?? error.error())));
+  return { context, errors };
+}
+
+const notes = page => page.locator('#notes li');
+const devices = page => page.locator('#devices');
+const canAuthor = page => page.waitForFunction(() => !document.getElementById('submit')?.disabled, null, { timeout: 120_000 });
+
+let directory, w, browser, agent;
+test.before(async () => {
+  directory = await mkdtemp(join(tmpdir(), 'tpk-'));
+  w = await world(directory);
+  browser = await chromium.launch(fixtureBrowserOptions({ certificatePin: await localCertificatePin(PORT), port: PORT }));
+  await mkdir(shots, { recursive: true });
+}, { timeout: 600_000 });
+test.after(async () => {
+  await agent?.stop().catch(() => {});
+  await browser?.close().catch(() => {});
+  await w?.host.dispose().catch(() => {});
+  // Only this run's own temporary world.
+  if (directory?.startsWith(join(tmpdir(), 'tpk-'))) await rm(directory, { recursive: true, force: true }).catch(() => {});
+});
+
+test('a new device opens the page with the account passkey while no member is online; without PRF the agent admits it', { timeout: 600_000 }, async () => {
+  // 1. The owner's first browser creates the page data and sets up the passkey (the agent never ran).
+  const owner = await profile(browser);
+  const ownerTab = await owner.context.newPage();
+  const ownerKey = await authenticator(ownerTab);
+  await ownerTab.goto(w.pageUrl);
+  await canAuthor(ownerTab);
+  await ownerTab.locator('#note').fill('Written on the laptop');
+  await ownerTab.locator('#submit').click();
+  await notes(ownerTab).filter({ hasText: 'Written on the laptop' }).waitFor({ timeout: 60_000 });
+  const setup = devices(ownerTab).locator('.passkey-unlock[data-passkey="setup"]');
+  await setup.waitFor({ timeout: 60_000 });
+  assert.match(await setup.innerText(), /Set up a passkey so this page opens instantly on your new devices/u);
+  const ownerBroker = ownerTab.frameLocator('.passkey-unlock iframe.passkey-broker');
+  await ownerBroker.locator('#passkey').waitFor();
+  assert.equal(await ownerBroker.locator('#passkey').innerText(), 'Set up a passkey');
+  await setup.screenshot({ path: join(shots, 'setup-desktop.png') });
+  // No passkey yet: the broker offers to create one, then creates it and enrolls the keyring.
+  await ownerBroker.locator('#passkey').click();
+  await ownerBroker.locator('#passkey', { hasText: 'Create a passkey' }).waitFor();
+  await ownerBroker.locator('#passkey').click();
+  await devices(ownerTab).locator('.passkey-unlock[data-passkey="on"]').waitFor({ timeout: 30_000 });
+  await devices(ownerTab).locator('.admission-members li', { hasText: 'Passkey unlock' }).waitFor();
+  const { credentials } = await ownerKey.cdp.send('WebAuthn.getCredentials', { authenticatorId: ownerKey.authenticatorId });
+  assert.equal(credentials.length, 1);
+  assert.equal(credentials[0].rpId, 'service.localhost', 'one account-wide passkey on the service origin');
+  await devices(ownerTab).screenshot({ path: join(shots, 'devices-with-passkey-desktop.png') });
+  await ownerTab.waitForTimeout(2_000); // the enrollment op reaches the host (administer syncs it)
+  // The laptop goes away: its tab now only holds the authenticator (the "synced passkey").
+  await ownerTab.goto(`${w.host.service}/passkey/broker`);
+
+  // 2. A new device of the same account: nobody is online to admit it.
+  const phone = await profile(browser, { viewport: { width: 390, height: 844 }, mobile: true });
+  await phone.context.exposeBinding('__passkeyRelay', async (_source, options) => ownerTab.evaluate(async ({ rpId, salt }) => {
+    const credential = await navigator.credentials.get({ publicKey: { challenge: crypto.getRandomValues(new Uint8Array(32)), rpId,
+      userVerification: 'required', extensions: { prf: { eval: { first: new Uint8Array(salt) } } } } });
+    return Array.from(new Uint8Array(credential.getClientExtensionResults().prf.results.first));
+  }, options));
+  await phone.context.addInitScript(service => {
+    if (location.origin !== service || window === top) return;
+    navigator.credentials.get = async ({ publicKey }) => {
+      const first = await window.__passkeyRelay({ rpId: publicKey.rpId, salt: Array.from(new Uint8Array(publicKey.extensions.prf.eval.first)) });
+      return { getClientExtensionResults: () => ({ prf: { results: { first: new Uint8Array(first).buffer } } }) };
+    };
+  }, w.host.service);
+  const phoneTab = await phone.context.newPage();
+  await phoneTab.goto(w.pageUrl);
+  const unlock = devices(phoneTab).locator('.passkey-unlock[data-passkey="unlock"]');
+  await unlock.waitFor({ timeout: 90_000 });
+  assert.match(await devices(phoneTab).locator('.admission-banner').innerText(), /With a passkey, your new devices open this page instantly\./u);
+  const phoneBroker = phoneTab.frameLocator('.passkey-unlock iframe.passkey-broker');
+  await phoneBroker.locator('#passkey', { hasText: 'Open with passkey' }).waitFor();
+  assert.equal(await phoneTab.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, 'the waiting screen fits a phone');
+  await devices(phoneTab).screenshot({ path: join(shots, 'waiting-phone.png') });
+  const started = Date.now();
+  await phoneBroker.locator('#passkey').click();
+  await canAuthor(phoneTab).catch(async error => { throw Object.assign(error, { message: `${error.message}\n${await devices(phoneTab).innerText()}` }); });
+  const admittedMs = Date.now() - started;
+  await notes(phoneTab).filter({ hasText: 'Written on the laptop' }).waitFor({ timeout: 60_000 });
+  await phoneTab.locator('#note').fill('Written on the phone');
+  await phoneTab.locator('#submit').click();
+  await notes(phoneTab).filter({ hasText: 'Written on the phone' }).waitFor({ timeout: 30_000 });
+  await devices(phoneTab).screenshot({ path: join(shots, 'admitted-phone.png') });
+  console.log(`# passkey unlock: admitted ${admittedMs} ms after the tap, with no member online`);
+  assert.deepEqual(phone.errors, []);
+
+  // 3. Fallback: a browser without PRF never sees a passkey button; the agent program admits it.
+  // The phone (an administrator) is online, so it admits the agent program first.
+  const events = [];
+  agent = startAgentProgram({ cwd: w.app, preload: w.preload, cli: w.cli, events });
+  await agent.waitFor(value => value.page === w.pageId && value.canAuthor === true, 'agent admitted', 180_000);
+  await phone.context.close();
+  const desk = await profile(browser);
+  await desk.context.addInitScript(() => {
+    if (typeof PublicKeyCredential === 'function') PublicKeyCredential.getClientCapabilities = async () => ({ 'extension:prf': false });
+  });
+  const deskTab = await desk.context.newPage();
+  await deskTab.goto(w.pageUrl);
+  await canAuthor(deskTab);
+  await notes(deskTab).filter({ hasText: 'Written on the phone' }).waitFor({ timeout: 60_000 });
+  assert.equal(await devices(deskTab).locator('.passkey-unlock').getAttribute('data-passkey'), 'none', 'no passkey offer without PRF');
+  assert.equal(await deskTab.locator('iframe.passkey-broker').count(), 0);
+  assert.ok(events.some(event => event.admission === 'new-device'), 'the agent admitted the browser');
+  await agent.stop(); agent = null;
+  await desk.context.close();
+  await owner.context.close();
+});

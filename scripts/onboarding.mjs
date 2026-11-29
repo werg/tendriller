@@ -58,6 +58,7 @@ export const TUTORIAL_FILES = Object.freeze([
   'shared/helpers/page-element.mjs',
   'shared/helpers/page-storage.mjs',
   'shared/helpers/page-worker.mjs',
+  'shared/helpers/passkey.mjs',
   'shared/helpers/persisted-view.mjs',
   'shared/helpers/prepare-host.mjs',
   'shared/helpers/private-rows.mjs',

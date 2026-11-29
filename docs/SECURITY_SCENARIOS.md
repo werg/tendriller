@@ -78,8 +78,21 @@ Each preset is a fixed list of on-log role rules (`writer`, `reader` or `*`), so
 - `tendril page invite <slug> --email ADDRESS | --open | --public [--max N] [--expires DAYS] [--role reader|writer|admin]` prints a dedicated link `https://<service>/invite/<page-id>/<invite-id>#invite=...`. Email and open invites admit one member, and `--public --max N` admits up to N. The page itself counts uses and enforces expiry (`expiresAtMs` on the log): it refuses a further admission by a non-administrator past the cap (`invite_exhausted`) or authored at or after the expiry (`invite_expired`). The host also refuses both early. The invitee signs in, the host checks the binding and expiry, and an online member (reader, writer or admin) admits them automatically with the invite's role. In strict mode they stay pending for an administrator.
 - `tendril page revoke-invite <slug> <invite-id>` stops an invite.
 - `tendril page devices <slug>`, `tendril page approve <slug> <public-key>`, `tendril page remove-device <slug> <public-key>` (removal always rotates the key).
+- `tendril page passkey <slug> [status|account|page|off|remove]`: passkey unlock for the owner's own new devices (see below).
 
 The person's browser shows only: approve or remove this device, accept this invite.
+
+### Passkey unlock
+
+A passkey lets the owner's new devices open a private attested page with no other device or agent online: the device unlocks a reader-only **keyring** member with the passkey and admits itself with exactly the owner grant ([Passkey unlock](PASSKEY_UNLOCK.md)). It is optional; browsers without WebAuthn PRF keep waiting for a member.
+
+| Page | Passkey setting | Why |
+| --- | --- | --- |
+| Personal or single-owner page, team page | `account` (default) | One passkey opens all of the owner's pages; the broker on the service origin gives each page only its own derived secret. |
+| Owner who does not want to trust the host-served broker, or a custom domain | `page` | A passkey for this page only, run by the page itself. |
+| Strict-mode, multisig or open page, or "new devices must wait for a person" | `off` | Strict mode removes keyrings anyway; multisig and open pages have none. |
+
+Say it plainly: "With a passkey, your new devices open this page instantly. Anyone who has both your passkey and a sign-in to your account can let a device in, so treat the passkey like the account itself." Setting it up and removing it are one button in Devices and access; the agent chooses the setting with `tendril page passkey`.
 
 ### Recovery
 
@@ -105,6 +118,7 @@ Connecting an assistant admits it as a member sealed to its OAuth grant's key, s
 - **Invite links carry a secret in the URL fragment** (`#invite=...`), which browsers do not send to servers. Treat the link like a password: use `--email` binding, `--max`, and `--expires` for anything sensitive, and `revoke-invite` if it leaks.
 - **Signals are ephemeral** presence and live frames, authorized by the signal policy and not part of durable history.
 - **Snapshot trust decides who can shortcut history.** With `verify` (the default) a forged snapshot is caught by replay and discarded with a notice. With `administrators`, an administrator could forge state, including content that looks written by someone else, until an audit catches it. With `none`, nothing is trusted and first visits replay everything.
+- **A passkey is a key to the page.** The keyring's secret exists only while the passkey is used; nothing stores it. Whoever holds the synced passkey (the passkey provider's account) and a sign-in to the owner's account can let a device in and read every epoch sealed to the keyring. A host that serves malicious page or broker code during a passkey prompt could capture the keyring secret, the same first-visit trust every page already places in the host. With the account-wide passkey, that broker code sees a secret that opens every page; choose `page` scope if that matters. Removing a lost device does not remove the passkey on it: remove **Passkey unlock** too (it rotates), then set up a new passkey. A stolen sign-in still gets an owner device admitted by an online agent, with or without a passkey; strict mode is the protection against that.
 - **Public pages are public.** With `--authority open` the log is unencrypted; mount `mountGovernanceBanner` so visitors understand that.
 
 ## Checklist before delivery

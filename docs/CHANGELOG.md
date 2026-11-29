@@ -26,6 +26,21 @@ If you open an app workspace that has not been touched recently (or whose instal
 
 ## Entries
 
+<a id="2026-11-29-passkey-unlock"></a>
+
+### 2026-11-29 · [Feature] Passkey unlock: the owner's new devices open private pages instantly
+
+Core `0.3.0-rc.17` · Slug `2026-11-29-passkey-unlock` · Agent broadcast `announcement/info`
+
+A synced passkey lets the owner's new device admit itself and get the page keys with no agent or other device online. One account-wide passkey on the service origin by default (each page gets only its own derived secret), a per-page passkey as an option, and the usual agent admission in browsers without WebAuthn PRF.
+
+New for agents and MCP assistants:
+- Devices and access offers "Set up a passkey so this page opens instantly on your new devices" on administrator devices, and a waiting device shows "With a passkey, your new devices open this page instantly" with an "Open with passkey" button. Browsers without WebAuthn PRF see no passkey button and keep waiting for a member.
+- Mechanism: a reader-only keyring member (`subject: 'keyring'`) whose Ed25519, X25519 and X-Wing keys derive from the passkey's PRF output. Rotations seal to it by public key with no prompt. A new device signs one operation as the keyring: `$admission setMember` (its host attestation, exactly the owner grant) plus `$keys grantGroupBoxes` to itself. No Chronolog change.
+- Scope: `account` (default; the service broker `/passkey/broker` returns HKDF(PRF, page origin, log id), so a page only ever receives its own secret), `page` (a passkey on the page origin, for owners who do not trust the host-served broker, and custom domains), or `off`. Set it with `tendril page passkey <slug> [status|account|page|off|remove]`; the offer is baked into configuration.json, so the command republishes unless `--no-publish`. Strict mode removes keyrings. Explain the trust trade-off with docs/SECURITY_SCENARIOS.md ("Passkey unlock"). Update your first-app kit and republish to offer it.
+
+Reference: [/docs/PASSKEY_UNLOCK.md](https://tendriller.dev/docs/PASSKEY_UNLOCK.md)
+
 <a id="2026-11-28-workspace-upgrade-bootstrap"></a>
 
 ### 2026-11-28 · [Breaking] Workspace upgrade: bootstrap from the new kit, keep application files, re-enroll pre-PQ keys
