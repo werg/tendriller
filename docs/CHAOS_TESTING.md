@@ -168,6 +168,11 @@ and no packet fault is active. Within `--heal-deadline`:
   from ends with no `chronolog*` IndexedDB database, no non-empty Cache Storage cache, no `chronolog:` or
   `tendril:` localStorage key (the storage-notice flag excepted) and no Service Worker for that
   page's origin, within 30 s.
+  Each removal is also timed in the background from the moment the admin's removal applies
+  (polled every 50 ms through one DevTools session per tab): `removal.closed` (the removed tab's `tendril.local.closed` or its
+  removal page) and `removal.wipe` (the origin empty). `report.removals[]` keeps the removed
+  tab's timeline and console for that window; `removal.wipeAtHeal` is the heal-time fallback.
+  Target: `removal.wipe` about 1.5 s after the removal push arrives (two prompt confirming control syncs).
 - `no-false-empty`: a tab never shows the empty state ("No notes yet") while its page held a
   live note applied by the agent at least 10 s before the tab's last navigation (checked every
   step; notes are never deleted in chaos, so one applied note means the page has a live record).
