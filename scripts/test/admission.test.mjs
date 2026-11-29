@@ -626,7 +626,7 @@ test('an administrator uploads the admissions it signed before the org-group rea
   } finally { await w.close(); }
 });
 
-test('paranoid mode is one op: policy mode, snapshot trust none, no other trust while on, and off restores administrators', async () => {
+test('paranoid mode is one op: policy mode, snapshot trust none, no other trust while on, and off restores verify', async () => {
   const w = await world();
   try {
     const admin = await w.participant({ principal: owner });
@@ -644,7 +644,7 @@ test('paranoid mode is one op: policy mode, snapshot trust none, no other trust 
     await assert.rejects(admin.admission.call('admission.paranoid', 'yes'), { code: 'PARANOID_INPUT_INVALID' });
     const off = await admin.admission.call('admission.paranoid', false);
     assert.equal(off.paranoid, false);
-    assert.equal(admin.session.topic('$admission').snapshotTrust, 'administrators');
+    assert.equal(admin.session.topic('$admission').snapshotTrust, 'verify');
     assert.equal(admin.admission.state.paranoid, false);
   } finally { await w.close(); }
 });
@@ -1206,21 +1206,28 @@ async function createPageGenesisWith(options) {
   return createPageGenesis({ identity: await createSigningIdentity(), wrapKey: (await createWrapKeyPair()).publicKey, ...options });
 }
 
-test('snapshot trust is pinned for open and multisig authority modes too, and defaults to verify', async () => {
+test('snapshot trust is pinned for open and multisig authority modes too, defaults to verify, and paranoid pins none', async () => {
   const open = await createPageGenesisWith({ authority: { mode: 'open' }, snapshotTrust: 'administrators' });
   assert.equal(open.genesis.initialTopics.$admission.snapshotTrust, 'administrators');
   assert.equal(open.genesis.initialTopics.$admission.openWrite, true, 'the authority state is kept');
   const multisig = await createPageGenesisWith({ authority: { mode: 'multisig', threshold: 1 }, snapshotTrust: 'none' });
   assert.equal(multisig.genesis.initialTopics.$admission.snapshotTrust, 'none');
   const attested = await createPageGenesisWith({ hostKey: 'f'.repeat(64) });
-  assert.equal(attested.genesis.initialTopics.$admission.snapshotTrust, undefined, 'unset means the kernel default, verify');
+  assert.equal(attested.genesis.initialTopics.$admission.snapshotTrust, 'verify', 'new pages pin verify');
+  const admins = await createPageGenesisWith({ hostKey: 'f'.repeat(64), snapshotTrust: 'administrators' });
+  assert.equal(admins.genesis.initialTopics.$admission.snapshotTrust, 'administrators');
+  const paranoid = await createPageGenesisWith({ hostKey: 'f'.repeat(64), paranoid: true });
+  assert.equal(paranoid.genesis.initialTopics.$admission.snapshotTrust, 'none', 'paranoid trusts no snapshot');
+  assert.equal(paranoid.genesis.initialTopics.$admission.admission.mode, 'strict');
+  await assert.rejects(createPageGenesisWith({ hostKey: 'f'.repeat(64), paranoid: true, snapshotTrust: 'administrators' }), { code: 'GENESIS_INPUT_INVALID' });
+  await assert.rejects(createPageGenesisWith({ hostKey: 'f'.repeat(64), paranoid: true, fuel: 'trusted' }), { code: 'GENESIS_INPUT_INVALID' });
 });
 
 test('a forged snapshot bundle a member sealed is rejected by a fresh device in verify mode, with one notice naming the sealer', async () => {
   const { encodeSnapshotBundle, openSnapshotBundle, snapshotCoverage } = await import('@chronolog/peer-session/testing');
   const w = await world();
   try {
-    const admin = await w.participant({ principal: owner });
+    const admin = await w.participant({ principal: owner, genesisOptions: { snapshotTrust: 'verify' } });
     const writerInvite = await admin.admission.call('admission.invite', { binding: { kind: 'open' }, role: 'writer' });
     // The writer's forged ops must never reach anyone through the host, so it can go offline.
     const writerOffline = { value: false };
@@ -1235,7 +1242,7 @@ test('a forged snapshot bundle a member sealed is rejected by a fresh device in 
     const sealer = writer.device.identity.publicKey;
     const { logId } = writer.session;
     const key = epoch => writer.session.epochKey(epoch) ?? undefined;
-    assert.equal(fresh.session.genesis.initialTopics.$admission.snapshotTrust, undefined, 'verify, the default');
+    assert.equal(fresh.session.genesis.initialTopics.$admission.snapshotTrust, 'verify', 'verify, set at genesis');
     // A bundle is adopted only when it covers everything the fresh device holds, and the replay
     // verdict must come from the covered facts alone. A fresh device left online keeps synchronizing
     // with the host in the background, and under load a late control op (an admin's member duties)
