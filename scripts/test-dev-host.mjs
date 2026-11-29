@@ -98,7 +98,12 @@ async function claimAndCheck(page, handle, accountId) {
   assert.equal(info.application.id, handle.application.id);
   assert.equal(info.id, handle.id); assert.equal(info.owner_account_id, accountId);
   await page.goto(running.serviceOrigin + '/dashboard');
-  assert.equal(await page.locator(`a[href="${handle.page_url}"]`).count() > 0, true);
+  // Dashboard links enter through the service's first-open sign-in route. Verify
+  // that actual link takes the owner back to the exact claimed page.
+  stage = 'dashboard page open after owner claim';
+  const openLink = page.locator(`a[href="${info.open_url ?? info.page_url}"]`);
+  await Promise.all([page.waitForURL(handle.page_url), openLink.click()]);
+  await page.goto(running.serviceOrigin + '/dashboard');
 }
 
 try {
