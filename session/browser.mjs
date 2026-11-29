@@ -11,7 +11,9 @@ import { mark, measure, now, replayTimeline, timeline } from './timeline.mjs';
 
 export const TAB_OWNER_PROTOCOL = 'tendriller/tab-owner';
 export { persistentStorageState, requestPersistentStorage, wipeBrowserProfile };
-const WIPE_ATTEMPTS = 5, WIPE_RETRY_MS = 1_000;
+// A sibling tab closing at the same moment releases its databases within milliseconds, and
+// a blocked delete completes once it does: retry soon (25 ms, doubling, about 3 s in all).
+const WIPE_ATTEMPTS = 8, WIPE_RETRY_MS = 25;
 const NAMESPACE = 'tendriller';
 
 /**
@@ -129,7 +131,7 @@ async function openOwnerOnce(options) {
       try { return await wipeBrowserProfile(options.profileId, { viewStorage: localStorageOrUndefined() }); }
       catch (error) {
         if (error?.code !== 'BROWSER_PROFILE_WIPE_BLOCKED' && error?.message !== 'BROWSER_PROFILE_WIPE_BLOCKED' || attempt >= WIPE_ATTEMPTS) throw error;
-        await new Promise(resolve => setTimeout(resolve, WIPE_RETRY_MS));
+        await new Promise(resolve => setTimeout(resolve, WIPE_RETRY_MS * 2 ** (attempt - 1)));
       }
     }
   })();

@@ -29,6 +29,8 @@ export class MockServer {
   readonly pages = new Map<string, MockTendril>();
   /** Page-relative path -> how many more requests for it answer 503 (transient host faults). */
   readonly faults = new Map<string, number>();
+  /** Page-relative path -> milliseconds its responses are held (a slow download). */
+  readonly delays = new Map<string, number>();
   get origin() { return `http://127.0.0.1:${this.port}`; }
   create(options: Partial<Pick<MockTendril, 'html' | 'noSw' | 'injection'>> = {}): MockTendril {
     const page = { id: `page-${this.pages.size + 1}`, version: 1, html: '<main>Owned application</main>', noSw: true,
@@ -92,8 +94,11 @@ export class MockServer {
     const rel = decodeURIComponent(match![2]);
     const faults = this.faults.get(rel) ?? 0;
     if (faults > 0) { this.faults.set(rel, faults - 1); res.writeHead(503, { 'Content-Type': 'text/plain', 'Cache-Control': 'no-store' }).end('unavailable'); return; }
-    const send = (status: number, type: string, body: string | Buffer, headers: Record<string, string> = {}) =>
-      res.writeHead(status, { 'Content-Type': type, 'Cache-Control': 'no-cache', ...headers }).end(body);
+    const delay = this.delays.get(rel) ?? 0;
+    const send = (status: number, type: string, body: string | Buffer, headers: Record<string, string> = {}) => {
+      const answer = () => res.writeHead(status, { 'Content-Type': type, 'Cache-Control': 'no-cache', ...headers }).end(body);
+      if (delay > 0) setTimeout(answer, delay); else answer();
+    };
     if (!rel || rel === 'index.html') return send(200, 'text/html', this.publication(page).html, { 'X-Tendril-Publication': String(page.version) });
     const runtime = `_tendril/runtime/${runtimeManifest.id}/`;
     if (rel.startsWith(runtime)) {

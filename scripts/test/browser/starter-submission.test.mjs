@@ -488,6 +488,32 @@ test('two tabs of one profile, entered through different bases: only one confirm
   assert.deepEqual([...first.errors, ...second.errors], []);
 });
 
+// Each tab records, on the shared performance clock, when its local data closed and when its
+// first registered wipe (the first deletion) started.
+const timeRemoval = page => page.evaluate(() => {
+  const now = () => performance.timeOrigin + performance.now(), record = window.removalTimes = {};
+  tendril.local.onClose(() => { record.closed = now(); });
+  tendril.local.registerWipe(async () => { record.wipe ??= now(); });
+});
+for (const both of [false, true]) {
+  test(`two live tabs at different entry URLs, ${both ? 'both confirming' : 'one confirming'} the removal: the sibling closes first and deletion follows its ack at once`, { timeout: 40000 }, async t => {
+    const first = await open(t, { local: true });
+    await settled(first.page);
+    const second = await open(t, { local: true, base: '/s/abcdefghijklmnopqrstuvwxyz/', context: first.context });
+    await settled(second.page);
+    await second.page.locator('#note').fill('Draft in the second tab');
+    for (const { page } of [first, second]) await timeRemoval(page);
+    await Promise.all((both ? [first, second] : [first]).map(({ page }) => page.evaluate(() => fixture.removed())));
+    for (const { page } of [first, second]) await page.getByRole('heading', { name: 'This device was removed' }).waitFor();
+    const [a, b] = await Promise.all([first, second].map(({ page }) => page.waitForFunction(() => window.removalTimes.wipe && window.removalTimes).then(handle => handle.jsonValue())));
+    // Every live tab closed before any tab deleted anything.
+    assert.ok(b.closed < a.wipe && a.closed < b.wipe, JSON.stringify({ a, b }));
+    // Neither waited out CLOSE_ACK_MAX_MS for an ack that never came.
+    assert.ok(a.wipe - a.closed < 300 && b.wipe - b.closed < 300, JSON.stringify({ a, b }));
+    assert.deepEqual([...first.errors, ...second.errors], []);
+  });
+}
+
 test('a tab that reloads after the removal wipe boots to the removal page, not the app', { timeout: 30000 }, async t => {
   const { page, errors } = await open(t, { local: true });
   await settled(page);
