@@ -236,7 +236,7 @@ function buildAuthorityTopic(authority, identity, wrapKey, pqWrapKey) {
  * `admission: null`, or a custom `topics.$admission` reducer to opt out of host-attested
  * admission completely. `signalPolicy` (`writers` by default, `readers` or `open`) sets who may
  * publish presence/live signals; the genesis also pins `agentGrant` so any member can admit an
- * attested owner agent. `snapshotTrust` (`administrators` by default, `verify` or `none`) sets
+ * attested owner agent. `snapshotTrust` (`verify` by default, `administrators` or `none`) sets
  * whose snapshot bundles a new device adopts without replaying history (`SNAPSHOT_TRUST_MODES`).
  * `paranoid: true` turns off every optimization that trades security for speed: each admission
  * needs an administrator, snapshot trust is `none` and fuel is `metered` (docs/design/PARANOID_MODE.md).
@@ -264,9 +264,9 @@ export async function createPageGenesis({
   // A Tendriller-managed signal preset applies to attested and open pages; multisig pages and
   // custom `$admission` reducers keep their own signal rules.
   const callerAdmission = Boolean(topics && Object.hasOwn(topics, '$admission'));
-  // New pages trust administrators' checkpoints by default (docs/design/ADMIN_CHECKPOINTS.md);
-  // a custom `$admission` reducer keeps its own (Chronolog's `verify` when it says nothing).
-  const trust = paranoid ? 'none' : snapshotTrust !== undefined ? snapshotTrustMode(snapshotTrust) : callerAdmission ? undefined : 'administrators';
+  // New pages pin `verify` (docs/design/ADMIN_CHECKPOINTS.md); a custom `$admission` reducer
+  // keeps its own (Chronolog's `verify` when it says nothing).
+  const trust = paranoid ? 'none' : snapshotTrust !== undefined ? snapshotTrustMode(snapshotTrust) : callerAdmission ? undefined : 'verify';
   const signals = authority?.mode === 'multisig' || callerAdmission ? undefined : { rules: signalRules(signalPolicy) };
   const authorityState = builtAuthority?.topic.initialState
     ? { ...builtAuthority.topic.initialState, ...(signals ? { signals } : {}), ...(trust ? { snapshotTrust: trust } : {}) }
@@ -442,7 +442,8 @@ export async function openPageGenesis({
       ...(signalPolicy === undefined ? {} : { signalPolicy }),
       ...(snapshotTrust === undefined ? {} : { snapshotTrust }),
       ...(fuel === undefined ? {} : { fuel }),
-      ...(paranoid === undefined ? {} : { paranoid }),
+      // Unset: the owner account's default for new pages, which the host also enforces.
+      ...(paranoid !== undefined ? { paranoid } : metadata.paranoidRequired === true ? { paranoid: true } : {}),
       frozenReducers,
       salt,
     });
@@ -1446,7 +1447,7 @@ export function createAdmission(session, {
      * sets the std policy mode, `snapshotTrust: 'none'` and clears `$reducers.unmetered` (sent
      * without that update when `$seals` freezes it); passkey keyrings are removed. It applies from
      * the op onward: members admitted before stay. Off: mode attested and snapshot trust
-     * administrators; the unmetered list is not restored.
+     * verify; the unmetered list is not restored.
      */
     async 'admission.paranoid'(on) {
       if (on === undefined || on === null) return { paranoid: paranoidOf(roster().admission) };
@@ -1455,7 +1456,7 @@ export function createAdmission(session, {
         if (on && (roster().mode ?? 'attested') === 'open') throw failure('PARANOID_OPEN_PAGE', 'An open page admits anyone, so it cannot be paranoid.');
         const updates = on
           ? [{ topic: '$admission', input: { action: 'setMode', mode: PARANOID_ON_LOG } }, { topic: '$admission', input: { action: 'setSnapshotTrust', mode: 'none' } }]
-          : [{ topic: '$admission', input: { action: 'setMode', mode: 'attested' } }, { topic: '$admission', input: { action: 'setSnapshotTrust', mode: 'administrators' } }];
+          : [{ topic: '$admission', input: { action: 'setMode', mode: 'attested' } }, { topic: '$admission', input: { action: 'setSnapshotTrust', mode: 'verify' } }];
         const unmetered = on ? [...(session.topic?.('$reducers')?.unmetered ?? [])].filter(ref => typeof ref === 'string') : [];
         const submit = async list => {
           const op = await session.submit({ visibility: 'public', awaitMaterialized: true, updates: list });
@@ -1472,7 +1473,7 @@ export function createAdmission(session, {
           paranoid: on,
           ...(fuel ? { fuel } : {}),
           ...(removed.length ? { keyringsRemoved: removed } : {}),
-          ...(on ? { note: 'Members admitted before stay; review them with tendril page members.' } : { note: 'Unmetered reducers stay metered.' }),
+          ...(on ? { note: 'Members admitted before stay; review them with tendril page devices.' } : { note: 'Unmetered reducers stay metered.' }),
         };
       });
     },
