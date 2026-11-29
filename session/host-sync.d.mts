@@ -8,6 +8,12 @@ export interface HostSyncHandle {
   readonly refusedCas: ReadonlyMap<string, string>;
   /** Join a running synchronization or start one over both sync-v3 scopes. */
   synchronize(): Promise<HttpSyncLinkResult>;
+  /**
+   * Envelope digests an adopted snapshot covers (its header's `envelopes.ids`). Until the session
+   * holds them, rounds fetch only the envelopes the snapshot does not cover; one background
+   * reconcile then fetches the covered ones (for the snapshot's verifying replay).
+   */
+  coverMailbox(ids: Iterable<string>): void;
   /** Close the shared link when the last holder releases it. */
   release(): void;
 }
@@ -42,10 +48,17 @@ export interface HostRound {
   readonly mailbox: HostRoundScope | null;
   /** The mailbox scope was deferred (`holdMailbox`) during the round, so it proves nothing. */
   readonly mailboxHeld: boolean;
+  /**
+   * `hostRequestsSent` index of each scope's last request in the round (null when it sent none):
+   * a converged scope describes the host as of that request.
+   */
+  readonly requests: { readonly control: number | null; readonly mailbox: number | null };
   readonly error: string | null;
 }
 /** Host rounds started for `session` so far. */
 export declare function hostRoundsStarted(session: ApplicationSession): number;
+/** Sync requests sent to the host for `session` so far (the index space of `HostRound.requests`). */
+export declare function hostRequestsSent(session: ApplicationSession): number;
 /** The last completed or failed host round of `session`, or null. */
 export declare function lastHostRound(session: ApplicationSession): HostRound | null;
 /** Observe completed and failed host rounds. */

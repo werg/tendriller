@@ -7,20 +7,22 @@
  *   device (or for an administrator in strict mode).
  * - `catching-up`: admitted, but the page keys or a converged host round are still missing.
  * - `current`: after admission and key arrival, a host round completed with the control
- *   scope (and, on a private log, the mailbox scope) `converged: true`: at that round this
- *   device held everything the host held. It never claims more than that.
+ *   scope (and, on a private log, the mailbox scope) `converged: true`, and each of those scopes
+ *   sent its last request after admission and key arrival: as of those requests this device held
+ *   everything the host held. It never claims more than that. A round that was already running
+ *   at admission counts when its requests came after it, so it needs no second round.
  * - `unknown`: the last host round failed and no peer is connected, so nothing can be said.
  *
  * Local authoring never waits for any of these.
  */
-import { hostRoundsStarted, onHostRound, synchronizeHost } from './host-sync.mjs';
+import { hostRequestsSent, hostRoundsStarted, onHostRound, synchronizeHost } from './host-sync.mjs';
 
 export const HISTORY_STATES = Object.freeze(['awaiting-admission', 'catching-up', 'current', 'unknown']);
 
 const KEYS_READY = new Set(['public', 'ready']);
 
 /**
- * Pure derivation. `verdict` is the result of the latest host round that started after
+ * Pure derivation. `verdict` is the result of the latest host round that completed after
  * admission and key arrival (`current`, `behind`, or null before one completed);
  * `hostReachable` is the outcome of the latest host round of any kind (null before one).
  */
@@ -32,11 +34,15 @@ export function deriveHistory({ admissionPhase = null, keysReady = false, verdic
   return verdict === 'current' ? 'current' : 'catching-up';
 }
 
-/** Whether a completed host round proves this device held everything the host held. */
-export function roundConverged(round, { mailboxRequired }) {
-  if (!round?.ok || round.control?.converged !== true) return false;
+/**
+ * Whether a completed host round proves this device held everything the host held, as of
+ * requests sent after request index `after` (`hostRequestsSent`; omitted: any request).
+ */
+export function roundConverged(round, { mailboxRequired, after = -Infinity }) {
+  const fresh = scope => Number.isSafeInteger(round.requests?.[scope]) ? round.requests[scope] > after : after === -Infinity;
+  if (!round?.ok || round.control?.converged !== true || !fresh('control')) return false;
   if (!mailboxRequired) return true;
-  return round.mailboxHeld !== true && round.mailbox?.converged === true;
+  return round.mailboxHeld !== true && round.mailbox?.converged === true && fresh('mailbox');
 }
 
 /**
@@ -96,8 +102,8 @@ export function trackHistory(session, {
     const { admissionPhase, keysReady } = inputs();
     const ready = keysReady && (admissionPhase === null || admissionPhase === 'admitted');
     if (ready && readyAfter === null) {
-      // Only rounds that start from here on can prove this device caught up.
-      readyAfter = hostRoundsStarted(session);
+      // Only requests sent from here on can prove this device caught up.
+      readyAfter = hostRequestsSent(session);
       verdict = null; retries = 0;
       kick();
     } else if (!ready && readyAfter !== null) {
@@ -110,8 +116,9 @@ export function trackHistory(session, {
   const stopRounds = onHostRound(session, round => {
     if (closed) return;
     hostReachable = round.ok;
-    if (readyAfter !== null && round.seq > readyAfter && round.ok) {
-      verdict = roundConverged(round, { mailboxRequired: mailboxRequired() }) ? 'current' : 'behind';
+    // A round whose requests all predate readiness says nothing about the admitted view.
+    if (readyAfter !== null && round.ok && round.requests?.control > readyAfter) {
+      verdict = roundConverged(round, { mailboxRequired: mailboxRequired(), after: readyAfter }) ? 'current' : 'behind';
     }
     if (verdict === 'current') { retries = 0; clearTimeout(retryTimer); retryTimer = undefined; }
     else if (readyAfter !== null) scheduleRetry();

@@ -1,5 +1,6 @@
 import { createPeerIntroductions } from '../contract/introductions.mjs';
 import { openWebSocketConnection } from '@chronolog/peer-session/websocket';
+import { readSnapshotBundleHeader } from '@chronolog/peer-session/kernel';
 import { acquireHostSync, hostPendingDelivery, onHostPendingDelivery, syncRevisions } from './host-sync.mjs';
 import { PEER_TRANSPORT_POLICY } from '../contract/transport-policy.mjs';
 import { createHostRevisionTracker } from '../contract/discovery-watch.mjs';
@@ -238,8 +239,10 @@ export function participateApplication(session, {
   // A device with no history adopts the host's (encrypted) snapshot instead of replaying every
   // operation. The ciphertext is fetched while the device still waits for its epoch key, and the
   // mailbox scope waits until the snapshot is adopted or declined (`holdMailbox`): otherwise
-  // stored envelopes arrive first and the session no longer wants a snapshot bootstrap.
-  let snapshotPrefetch = null, snapshotWaiting = false;
+  // stored envelopes arrive first and the session no longer wants a snapshot bootstrap. An
+  // adopted snapshot's covered envelopes are then fetched after the ones it does not cover
+  // (`coverMailbox`), so first data costs only the history newer than the snapshot.
+  let snapshotPrefetch = null, snapshotWaiting = false, hydrating = null, hydrateAgain = false;
   const holdMailbox = () => !snapshotChecked || snapshotWaiting;
   function settleSnapshot(count) {
     const held = holdMailbox();
@@ -247,7 +250,15 @@ export function participateApplication(session, {
     if (count !== undefined) lastSnapshotOpCount = count;
     return held;
   }
-  async function maybeHydrateFromSnapshot() {
+  /** Coalesced: the onChange and refresh paths share one check and import; a call meanwhile checks again after it. */
+  function maybeHydrateFromSnapshot() {
+    if (hydrating) { hydrateAgain = true; return hydrating; }
+    hydrating = (async () => {
+      do { hydrateAgain = false; await hydrateFromSnapshot(); } while (hydrateAgain && !snapshotChecked);
+    })().finally(() => { hydrating = null; });
+    return hydrating;
+  }
+  async function hydrateFromSnapshot() {
     if (snapshotChecked || signal.aborted || !networkActive) return;
     if (typeof peers.fetchSnapshot !== 'function' || typeof session.importMaterializedSnapshot !== 'function' ||
       typeof session.wantsSnapshotBootstrap !== 'function') {
@@ -260,14 +271,19 @@ export function participateApplication(session, {
       if (!session.wantsSnapshotBootstrap()) { released = settleSnapshot(); }
       else {
         snapshotPrefetch ??= span('participation:snapshot-fetch', () => peers.fetchSnapshot({ signal }).catch(() => null));
+        const fetched = await snapshotPrefetch;
         const epoch = typeof session.currentEpoch === 'function' ? session.currentEpoch() : -1;
         const keyMissing = isPrivate && epoch >= 0 && typeof session.hasEpochKey === 'function' && !session.hasEpochKey(epoch);
-        const fetched = await snapshotPrefetch;
         if (!fetched?.bytes?.byteLength) released = settleSnapshot();
         else if (keyMissing) snapshotWaiting = true; // Adopted once the epoch key arrives (onChange).
         else {
+          // The hold lasts until the coverage is known, so no mailbox request asks for covered history.
+          const adopted = await span('participation:snapshot-import', () => session.importMaterializedSnapshot(fetched.bytes).catch(() => false), { bytes: fetched.bytes.byteLength });
+          if (adopted && isPrivate) {
+            const header = await readSnapshotBundleHeader(fetched.bytes, session.logId).catch(() => null);
+            if (header?.envelopes?.ids?.length) hostSync?.coverMailbox(header.envelopes.ids);
+          }
           released = settleSnapshot();
-          await span('participation:snapshot-import', () => session.importMaterializedSnapshot(fetched.bytes).catch(() => false), { bytes: fetched.bytes.byteLength });
         }
       }
     } catch { released = settleSnapshot(); }
@@ -475,14 +491,13 @@ export function participateApplication(session, {
   let annotated = false;
   try { Object.defineProperty(session, 'diagnostics', { value: diagnostics, configurable: true, writable: true }); annotated = true; } catch {}
 
-  let hydrating = null;
   const stopAuthority = session.onChange(() => {
     opsSinceGc += 1;
     if (opsSinceGc >= 200) void maybeCollectGarbage();
     if (!networkActive) return;
     // A newly admitted device receives its epoch key through a control change, not
     // a host scope this controller re-reads; adopt the waiting snapshot then.
-    if (!snapshotChecked && !hydrating) hydrating = maybeHydrateFromSnapshot().finally(() => { hydrating = null; });
+    if (!snapshotChecked) void maybeHydrateFromSnapshot();
     void advertise();
     for (const peer of lastDirectory) if (session.isReader(peer.identity)) void connect(peer);
   });

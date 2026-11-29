@@ -89,6 +89,17 @@ test('roundConverged requires the mailbox scope on a private log, and never a he
   assert.equal(roundConverged({ ok: false, control: null, mailbox: null }, { mailboxRequired: false }), false);
 });
 
+test('roundConverged with `after` counts a round by when its scopes last asked the host, not when it started', () => {
+  const ok = { converged: true, pulled: 0 };
+  // A round already running at admission whose requests came after it proves the admitted view.
+  const running = { ok: true, control: ok, mailbox: ok, mailboxHeld: false, requests: { control: 5, mailbox: 7 } };
+  assert.equal(roundConverged(running, { mailboxRequired: true, after: 4 }), true);
+  assert.equal(roundConverged(running, { mailboxRequired: true, after: 6 }), false, 'its control scope asked before readiness');
+  assert.equal(roundConverged(running, { mailboxRequired: false, after: 6 }), false);
+  assert.equal(roundConverged({ ...running, requests: { control: 5, mailbox: null } }, { mailboxRequired: true, after: 4 }), false,
+    'a mailbox scope that sent no request proves nothing');
+});
+
 test('awaiting admission, then one round started after admission makes the device current', async () => {
   const { session, host } = await world();
   const admission = fakeAdmission('waiting-admission');

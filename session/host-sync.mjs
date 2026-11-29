@@ -12,9 +12,16 @@
  * pushes operations also carries the public CAS subgraphs those operations name, and
  * whatever the host reports missing (`meta.casWant`). Each node is offered at most
  * once per link and nodes the host sent are never offered back.
+ *
+ * A device that adopted a snapshot bundle covers its history without holding the covered
+ * envelopes (`coverMailbox`). Until it holds them, rounds reconcile the mailbox as if it did, so
+ * the host sends only envelopes the snapshot does not cover; one background reconcile then
+ * fetches the covered envelopes (for the snapshot's verifying replay) after the rounds queued at
+ * that time, so neither first data nor `history` waits for history the snapshot already holds.
  */
-import { connectHttpSync } from '@chronolog/peer-session';
-import { decodeHttpSyncPayload, encodeHttpSyncPayload } from '@chronolog/peer-session/mirror';
+import { connectHttpSync, HTTP_SYNC_SOURCE } from '@chronolog/peer-session';
+import { createHttpSyncClient, decodeHttpSyncPayload, encodeHttpSyncPayload, FactIdSet } from '@chronolog/peer-session/mirror';
+import { measure, now as timelineNow } from './timeline.mjs';
 
 /** Pushed CAS stays below the host's 4 MiB sync request bound. */
 const REQUEST_BUDGET = 3.5 * 1024 * 1024;
@@ -36,7 +43,7 @@ const deliveryOf = session => {
 const rounds = new WeakMap();
 const roundsOf = session => {
   let value = rounds.get(session);
-  if (!value) rounds.set(session, value = { started: 0, last: null, listeners: new Set() });
+  if (!value) rounds.set(session, value = { started: 0, requests: 0, last: null, listeners: new Set() });
   return value;
 };
 function reportRound(session, round) {
@@ -47,12 +54,20 @@ function reportRound(session, round) {
 
 /** Host rounds started for `session` so far (round `seq` values are 1-based and increasing). */
 export function hostRoundsStarted(session) { return roundsOf(session).started; }
+/**
+ * Sync requests sent to the host for `session` so far. A round's `requests` name the index of
+ * the last request of each scope, so its convergence describes the host as of that request.
+ */
+export function hostRequestsSent(session) { return roundsOf(session).requests; }
 /** The last completed or failed host round of `session`, or null. */
 export function lastHostRound(session) { return roundsOf(session).last; }
 /**
- * Observe completed host rounds: `{ seq, ok, control, mailbox, mailboxHeld, error }`.
+ * Observe completed host rounds: `{ seq, ok, control, mailbox, mailboxHeld, requests, error }`.
  * `control` / `mailbox` are `{ converged, pulled }` (mailbox null when the round ran no
- * mailbox scope); `mailboxHeld` is true when the mailbox scope was deferred during the round.
+ * mailbox scope); `mailboxHeld` is true when the mailbox scope was deferred during the round;
+ * `requests` is `{ control, mailbox }`, the `hostRequestsSent` index of each scope's last
+ * request in the round (null when it sent none). Converged roots compare against the host as
+ * of that request, so a round that started earlier still proves what its later requests saw.
  */
 export function onHostRound(session, listener) {
   const value = roundsOf(session);
@@ -91,7 +106,16 @@ function createEntry(session, endpoint) {
   if (typeof endpoint?.baseUrl !== 'string' || !endpoint.baseUrl) throw TypeError('The host peers client has no sync endpoint');
   const transport = endpoint.fetch ?? ((url, init) => globalThis.fetch(url, init));
   const offered = new Set(), wanted = new Set();
-  const entry = { refs: 0, holdMailbox: null, link: null, running: null, next: null, refusedCas: new Map(), session, mailboxHeld: false };
+  const entry = {
+    refs: 0, holdMailbox: null, link: null, running: null, next: null, refusedCas: new Map(), session, mailboxHeld: false, refusal: null,
+    // Per round: the request index of each scope's last request (`hostRequestsSent`).
+    requests: { control: null, mailbox: null },
+    // Snapshot coverage (`coverMailbox`): the covered envelope digests not held yet, the
+    // reconcile of the running round that uses them, and the background fetch of the covered ones.
+    cover: null, roundCovered: null, backfill: null, coveredClient: null, backfillClient: null,
+  };
+  const counter = roundsOf(session);
+  const sent = scope => { counter.requests++; if (scope) entry.requests[scope] = counter.requests; };
 
   async function casFor(push, bodyBytes) {
     const roots = new Set([...wanted].filter(hash => !offered.has(hash)));
@@ -112,15 +136,28 @@ function createEntry(session, endpoint) {
     return out;
   }
 
+  // The host's error code of a refused sync request (`{ error: { code } }`), kept for this round.
+  async function noteRefusal(scope, response) {
+    if (response.ok || !scope) return response;
+    let code = null;
+    try { code = (await response.clone().json())?.error?.code ?? null; } catch {}
+    entry.refusal ??= Object.freeze({ scope, status: response.status, code: typeof code === 'string' ? code : null });
+    return response;
+  }
+
   async function fetchWithCas(url, init = {}) {
     const scope = /\/sync\/(control|mailbox)$/u.exec(String(url))?.[1];
     if (scope === 'mailbox' && entry.holdMailbox?.()) { entry.mailboxHeld = true; return emptyReply(); }
-    if (scope !== 'control' || !(init.body instanceof Uint8Array)) return transport(url, init);
+    // A snapshot covers envelopes this session does not hold yet: the round reconciles the
+    // mailbox with that coverage instead (`coveredMailbox`).
+    if (scope === 'mailbox' && entry.cover) return emptyReply();
+    sent(scope);
+    if (scope !== 'control' || !(init.body instanceof Uint8Array)) return noteRefusal(scope, await transport(url, init));
     const request = decodeHttpSyncPayload(init.body);
     const cas = await casFor(request.push, init.body.byteLength);
     const body = cas.length ? encodeHttpSyncPayload({ ...request, casPush: [...(request.casPush ?? []), ...cas] }).slice() : init.body;
     const response = await transport(url, { ...init, body });
-    if (!response.ok) return response;
+    if (!response.ok) return noteRefusal(scope, response);
     const bytes = new Uint8Array(await response.arrayBuffer());
     for (const node of cas) { offered.add(node.hash); wanted.delete(node.hash); }
     try {
@@ -147,9 +184,86 @@ function createEntry(session, endpoint) {
     maxPushBytesPerRequest: 2 * 1024 * 1024,
   });
   entry.pendingCas = () => wanted.size > 0;
+  // The mailbox reconciles that know a snapshot's coverage: a round's (`coveredMailbox`) and the
+  // background one outside rounds (`startBackfill`).
+  const mailboxClient = inRound => createHttpSyncClient(endpoint.baseUrl, {
+    fetch: async (url, init) => { sent(inRound ? 'mailbox' : null); return noteRefusal('mailbox', await transport(url, init)); },
+    maxPushBytesPerRequest: 2 * 1024 * 1024,
+  });
+  entry.coveredClient = mailboxClient(true);
+  entry.backfillClient = mailboxClient(false);
   setDelivery(session, entry.link.pendingDelivery ?? 0);
   entry.link.onPendingDelivery?.(count => setDelivery(session, count));
   return entry;
+}
+
+const isReader = session => {
+  try { return session.genesis?.privateLog === true && session.isReader(session.device.identity.publicKey); } catch { return false; }
+};
+
+/** Reconcile the mailbox scope from `ids` (a private copy); received envelopes merge like the link's. */
+function reconcileMailbox(entry, client, ids) {
+  const { session } = entry;
+  return client.reconcile('mailbox', {
+    ids,
+    signal: entry.link.signal,
+    // Only envelopes this session holds can be offered (a covered id it lacks has no bytes here).
+    getFacts: async wanted => {
+      const held = session.factIds('private'), out = [];
+      for (const id of wanted) {
+        if (!held.has(id)) continue;
+        const bytes = session.exportFactsById('private', [id]).encryptedEnvelopes[0];
+        if (bytes !== undefined) out.push({ id, bytes });
+      }
+      return out;
+    },
+    onReceive: async (items, casNodes) => {
+      try {
+        await session.mergeFacts({
+          publicOps: [], evidence: [], retentions: [], encryptedEnvelopes: items.map(item => item.bytes),
+          casNodes: casNodes.map(node => ({ hash: node.hash, bytes: node.bytes, partition: 'public' })),
+        }, { source: HTTP_SYNC_SOURCE });
+      } catch { /* reported below by what the session now holds */ }
+      const held = session.factIds('private');
+      return items.filter(item => held.has(item.id)).map(item => item.id);
+    },
+  });
+}
+
+/**
+ * The mailbox scope of a round while a snapshot's coverage is not held yet: reconciled from the
+ * held envelopes plus the covered ones, so the host sends only what the snapshot does not cover.
+ * Null when there is no coverage, the session reads no mailbox, or the scope is held.
+ */
+function coveredMailbox(entry) {
+  if (!entry.cover || entry.holdMailbox?.() || !isReader(entry.session)) return null;
+  const ids = new FactIdSet();
+  for (const id of entry.session.factIds('private').ids('')) ids.add(id);
+  for (const id of entry.cover) ids.add(id);
+  const startedAt = timelineNow();
+  return reconcileMailbox(entry, entry.coveredClient, ids).then(result => {
+    measure('host-sync:mailbox-covered', startedAt, { pulled: result.pulled, converged: result.converged });
+    return result;
+  });
+}
+
+/**
+ * Fetch the envelopes a snapshot covers (its verifying replay needs them) by one ordinary mailbox
+ * reconcile. The coverage ends when it completes; a failed one is retried after a later round.
+ */
+function startBackfill(entry) {
+  if (!entry.cover || entry.backfill || entry.link.signal.aborted) return;
+  const cover = entry.cover;
+  entry.backfill = (async () => {
+    if (isReader(entry.session)) {
+      const ids = new FactIdSet();
+      for (const id of entry.session.factIds('private').ids('')) ids.add(id);
+      const startedAt = timelineNow();
+      const result = await reconcileMailbox(entry, entry.backfillClient, ids);
+      measure('host-sync:mailbox-backfill', startedAt, { pulled: result.pulled, converged: result.converged });
+    }
+    if (entry.cover === cover) entry.cover = null;
+  })().catch(() => {}).finally(() => { entry.backfill = null; });
 }
 
 /** One round: synchronizes again (bounded) while the host still asks for CAS nodes this session holds. */
@@ -157,18 +271,35 @@ function startRound(entry) {
   const counter = roundsOf(entry.session);
   const seq = ++counter.started;
   entry.mailboxHeld = false;
+  entry.refusal = null;
+  entry.requests = { control: null, mailbox: null };
   const summary = scope => scope ? { converged: scope.converged === true, pulled: scope.pulled ?? 0 } : null;
+  const requests = () => Object.freeze({ ...entry.requests });
+  // Runs beside the link's control scope; a coverage that arrives mid-round starts when its
+  // holder synchronizes (`synchronize`), or after the link's scopes at the latest.
+  entry.roundCovered = coveredMailbox(entry);
   const round = (async () => {
     let result = await entry.link.synchronize();
     for (let i = 0; i < 3 && entry.pendingCas() && !entry.link.signal.aborted; i++) result = await entry.link.synchronize();
+    const mailbox = await (entry.roundCovered ??= coveredMailbox(entry));
+    if (mailbox) { entry.mailboxHeld = false; result = { ...result, mailbox }; }
     return result;
   })().then(result => {
-    reportRound(entry.session, Object.freeze({ seq, ok: true, control: summary(result?.control), mailbox: summary(result?.mailbox), mailboxHeld: entry.mailboxHeld, error: null }));
+    reportRound(entry.session, Object.freeze({ seq, ok: true, control: summary(result?.control), mailbox: summary(result?.mailbox), mailboxHeld: entry.mailboxHeld, requests: requests(), error: null }));
+    // The covered envelopes (and the replay they start) follow the rounds already queued.
+    if (!entry.next) startBackfill(entry);
     return result;
   }, error => {
-    reportRound(entry.session, Object.freeze({ seq, ok: false, control: null, mailbox: null, mailboxHeld: entry.mailboxHeld, error: String(error?.code ?? error?.name ?? error?.message ?? error) }));
+    // A refused request names its scope and the host's code (`hostRefusal`), for callers
+    // that must tell a definitive refusal (403 `participant_member_required`) from a transient one.
+    const refusal = entry.refusal;
+    if (refusal && error && typeof error === 'object' && error.status === refusal.status && !error.hostRefusal) {
+      try { Object.defineProperty(error, 'hostRefusal', { value: refusal, enumerable: false }); } catch {}
+    }
+    reportRound(entry.session, Object.freeze({ seq, ok: false, control: null, mailbox: null, mailboxHeld: entry.mailboxHeld, requests: requests(), error: String(error?.code ?? error?.name ?? error?.message ?? error) }));
     throw error;
-  }).finally(() => { if (entry.running === round) entry.running = null; });
+  }).finally(() => { if (entry.running === round) { entry.running = null; entry.roundCovered = null; } });
+  entry.roundCovered?.catch(() => {});
   entry.running = round;
   return round;
 }
@@ -181,6 +312,9 @@ function startRound(entry) {
  */
 function synchronize(entry) {
   if (!entry.running) return startRound(entry);
+  // A coverage set since the running round started: its mailbox reconcile need not wait for the
+  // round's control scope (`coverMailbox` is followed by a synchronize once the hold lifts).
+  if (!entry.roundCovered) { entry.roundCovered = coveredMailbox(entry); entry.roundCovered?.catch(() => {}); }
   entry.next ??= entry.running.catch(() => {}).then(() => { entry.next = null; return startRound(entry); });
   return entry.next;
 }
@@ -205,6 +339,17 @@ export function acquireHostSync(session, peers, { holdMailbox } = {}) {
     get signal() { return current.link.signal; },
     /** CAS hashes the host refused on this link, with its reason (`quota`, `size`, ...). */
     get refusedCas() { return new Map(current.refusedCas); },
+    /**
+     * Envelope digests an adopted snapshot covers (its header's `envelopes.ids`). Until this
+     * session holds them, rounds fetch only the envelopes the snapshot does not cover; one
+     * background reconcile then fetches the covered ones.
+     */
+    coverMailbox(ids) {
+      const held = current.session.factIds('private');
+      const cover = new Set();
+      for (const id of ids) if (typeof id === 'string' && !held.has(id)) cover.add(id);
+      current.cover = cover.size ? cover : null;
+    },
     synchronize: () => synchronize(current),
     release() {
       if (released) return;
