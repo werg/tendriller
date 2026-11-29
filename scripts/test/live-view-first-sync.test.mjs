@@ -52,10 +52,11 @@ function framedPair() {
   return [side(0), side(1)];
 }
 
-// A readable revision is (digest, eventsFrom): a fresh device that adopts a snapshot frontier can
-// reach the final digest before the folded ops' events are replayed, so a view labelled with the
-// current digest alone may still hold a value derived without them.
-const sameRevision = (a, b) => a?.digest === b.digest && a?.eventsFrom === b.eventsFrom;
+// A readable revision is (digest, eventsFrom, basis): a fresh device that adopts a snapshot frontier
+// can reach the final digest before the folded ops' events are replayed, so a view labelled with the
+// current digest alone may still hold a value derived without them; settling the snapshot moves basis.
+const sameRevision = (a, b) => a?.digest === b.digest && a?.eventsFrom === b.eventsFrom &&
+  a?.basis?.state === b.basis?.state && a?.basis?.control === b.basis?.control;
 test('a fresh device\'s live views converge after first sync from an agent, with async multi-batch derive and watchTopics (#166)', {
   timeout: 60_000 }, async t => {
   const agentDevice = await p.openApplicationDevice({ store: new MemoryBytesStore(), create: true });

@@ -15,7 +15,7 @@ Status: design; implementation in stages 2–3 of the paranoid/checkpoint work.
 | Host store/serve | `server/src/authority.ts` `handleSnapshot` (`GET`/`POST _tendril/peers/snapshot`) | Reads only the sealed header (`readSnapshotBundleHeader`). POST: principal must write, sealer must be an admitted writer, private bundle under the current epoch, `ops.count` not below the stored one. One R2 object `t/<tid>/snapshots/<hash>`, meta `latest_snapshot`. Compacts covered mailbox envelopes when embedded evidence verifies. GET serves it to readers. Cap 16 MB. |
 | Cold boot | `participation.mjs` `hydrateFromSnapshot`, `snapshotPrefetch` | A device that `wantsSnapshotBootstrap()` fetches the bundle beside the genesis bootstrap and adopts it. |
 | Control snapshots | `server/src/control-snapshot.ts` | Precedent: reader-sealed control bundle, ≥ 16 ops and ≥ 16 more than the stored one, exact coverage, roots equal the host's blind replay, served inside `?bootstrap=1`, not served once the sealer stops being a reader. |
-| Adoption trust | Chronolog `peer-session/src/snapshot.ts` `adopt` | Own or evidence-verified bundle: verified. `administrators` and sealer `can('administrator')` at the bundle's `frontierMaxTimestampMs` (`queryAt`, falling back to current state): trusted, no replay. Otherwise provisional with background replay. `none`: never adopted. |
+| Adoption trust | Chronolog `peer-session/src/snapshot.ts` `adopt` | Own or evidence-verified bundle: verified. `administrators` and sealer `can('administrator')` at the bundle's `frontierMaxTimestampMs` (`queryAt`, falling back to current state): trusted, used at once; once the covered ops are held, a background replay audits it and becomes the main kernel (`eventsFrom` 0), and the bundle is stored for reload but never sealed into the local cache before that. Otherwise provisional with background replay. `none`: never adopted. |
 | Change push | `server/src/discovery.ts` `notifyDiscoveryWatchers(t, scope)` | Bumps the scope counter and sends `{type:'changed', rev}`; clients re-sync the stale scopes. |
 | Sync reply meta | `server/src/sync-store.ts` `scopeMeta` | Flat CBOR fields on every `sync/control` and `sync/mailbox` reply (`stateRoot`, `controlRevision`, `mailboxRevision`, …). |
 | Timing | Chronolog `perfCounters()` | Process-wide `kernel.materialize` / `kernel.materialize.ms` (per pass, not per op). |
@@ -24,8 +24,8 @@ Status: design; implementation in stages 2–3 of the paranoid/checkpoint work.
 
 `createPageGenesis` / `openPageGenesis` (`session/admission.mjs`) write `snapshotTrust: 'administrators'` into the genesis `$admission` state unless the caller passes another mode or `paranoid: true` (then `none`). `snapshotTrustOf` keeps reading `verify` for an absent field (pages created before the change keep their behaviour; no migration). The CLI default `--snapshot-trust` follows.
 
-Chronolog semantics (unchanged, confirmed in `snapshot.ts`):
-- admin at the bundle frontier (by the replica's own `$admission` replay): trusted, no replay; `status.snapshot === 'trusted'`;
+Chronolog semantics (confirmed in `snapshot.ts`):
+- admin at the bundle frontier (by the replica's own `$admission` replay): trusted, used without waiting for a replay; `status.snapshot === 'trusted'` until the background replay of the covered ops (run once they are held) settles it;
 - any other sealer: provisional, background replay (verify);
 - a device's own bundle: verified.
 
