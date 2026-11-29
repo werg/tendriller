@@ -265,6 +265,16 @@ it('multiplexes control streams over one hub connection onto real page socket en
   connection.send({ t: 'close', s: 2, code: 1000, reason: 'done' });
   expect(await connection.until(frame => frame.s === 2)).toMatchObject({ t: 'closed', s: 2, code: 1000 });
 
+  // Discovery liveness belongs to the physical hub, never the page data route.
+  connection.send({ t: 'open', s: 8, page: h.id, path: `peers/discovery/watch?peerId=${peerId}`, protocols: [PEER_DISCOVERY_PROTOCOL] });
+  expect(await connection.until(frame => frame.s === 8 && frame.t === 'opened')).toEqual({ t: 'opened', s: 8, protocol: PEER_DISCOVERY_PROTOCOL });
+  await connection.until(frame => frame.s === 8 && frame.t === 'data');
+  connection.send({ t: 'ping' });
+  expect(await connection.until(frame => frame.t === 'pong')).toEqual({ t: 'pong' });
+  expect(await inDO(h.id, t => listHubSubscribers(t, 'peer-discovery').length)).toBe(1);
+  connection.send({ t: 'data', s: 8, text: '{"t":"ping"}' });
+  expect(await connection.until(frame => frame.s === 8)).toMatchObject({ t: 'closed', s: 8, code: 1008 });
+
   // Each open checks the grant; failures report 4000 + HTTP status and the error code.
   connection.send({ t: 'open', s: 3, page: other.id, path: 'setup/watch', protocols: [SETUP_WATCH_PROTOCOL] });
   expect(await connection.until(frame => frame.s === 3)).toEqual({ t: 'closed', s: 3, code: 4404, reason: 'not_found' });

@@ -30,10 +30,11 @@ const event = (type, fields = {}) => Object.assign(new Event_(type), fields);
 
 /** A WebSocket-compatible stream: readyState, send, close, binaryType and both listener styles. */
 class HubStream extends EventTarget {
-  #hub; #stream; #closeTimer;
+  #hub; #stream; #closeTimer; #discovery;
   constructor(hub, stream, page, path, protocols) {
     super();
     this.#hub = hub; this.#stream = stream;
+    this.#discovery = path.split('?', 1)[0] === 'peers/discovery/watch';
     this.page = page; this.path = path; this.url = path; this.protocols = protocols;
     this.readyState = CONNECTING; this.protocol = ''; this.extensions = ''; this.bufferedAmount = 0; this.binaryType = 'arraybuffer';
     this.onopen = null; this.onmessage = null; this.onclose = null; this.onerror = null;
@@ -48,6 +49,9 @@ class HubStream extends EventTarget {
   send(data) {
     if (this.readyState === CONNECTING) throw new DOMException('Stream is still connecting', 'InvalidStateError');
     if (this.readyState !== OPEN) return;
+    // Physical discovery sockets use the edge auto-response. Virtual ones probe
+    // their actual hub connection; page discovery remains receive-only.
+    if (this.#discovery && data === '{"t":"ping"}') { this.#hub.probeLiveness(this); return; }
     if (typeof data === 'string') this.#hub.sendFrame({ t: 'data', s: this.#stream, text: data });
     else {
       const bytes = bytesOf(data);
@@ -105,6 +109,7 @@ export function createAgentHub({ service, token, WebSocket: Socket = globalThis.
   if (typeof token !== 'string' || !/^ta_[a-z2-7]{32}$/.test(token)) fail('invalid_hub', 'The hub requires an agent token');
   if (typeof Socket !== 'function') fail('invalid_hub', 'A WebSocket implementation is required');
   const streams = new Map(), pending = new Map(), listeners = new Set(), statusListeners = new Set(), broadcastListeners = new Set();
+  const livenessWaiters = new Set();
   let socket, state = 'idle', failures = 0, retryTimer, pingTimer, lastSeen = 0, nextStream = 1, stopped = false, terminal, connectedOnce = false;
   let currentVersions = versions ?? null;
   let broadcastCursor = Number.isSafeInteger(lastBroadcastSeq) && lastBroadcastSeq >= 0 ? lastBroadcastSeq : 0;
@@ -119,7 +124,18 @@ export function createAgentHub({ service, token, WebSocket: Socket = globalThis.
     if (encoder.encode(text).length > HUB_LIMITS.frameBytes) fail('hub_frame_too_large', 'Hub frames are limited to 1 MiB');
     socket.send(text);
   }
-  function release(stream, value) { if (streams.get(stream) === value) streams.delete(stream); pending.delete(stream); scheduleIdle(); }
+  function probeLiveness(stream) {
+    const pendingReply = livenessWaiters.size > 0;
+    livenessWaiters.add(stream);
+    if (!pendingReply) {
+      try { sendFrame({ t: 'ping' }); }
+      catch (error) { livenessWaiters.delete(stream); throw error; }
+    }
+  }
+  function release(stream, value) {
+    if (streams.get(stream) === value) streams.delete(stream);
+    livenessWaiters.delete(value); pending.delete(stream); scheduleIdle();
+  }
   function scheduleIdle() {
     if (!want() && socket && state === 'connected') {
       const current = socket; socket = undefined; clearInterval(pingTimer);
@@ -136,7 +152,15 @@ export function createAgentHub({ service, token, WebSocket: Socket = globalThis.
     try { frame = JSON.parse(text); } catch { return; }
     if (!frame || typeof frame !== 'object') return;
     if (frame.t === 'ping') { try { sendFrame({ t: 'pong' }); } catch {} return; }
-    if (frame.t === 'pong') return;
+    if (frame.t === 'pong') {
+      if (Object.keys(frame).length === 1) {
+        const waiting = [...livenessWaiters]; livenessWaiters.clear();
+        for (const stream of waiting) {
+          if (streams.get(stream.stream) === stream) stream.receive({ text: '{"t":"pong"}' });
+        }
+      }
+      return;
+    }
     if (frame.t === 'event') {
       if (typeof frame.page !== 'string' || typeof frame.kind !== 'string') return;
       const value = Object.freeze({ page: frame.page, kind: frame.kind, data: frame.data ?? null });
@@ -250,7 +274,7 @@ export function createAgentHub({ service, token, WebSocket: Socket = globalThis.
       if (terminal) fail(terminal === 'replaced' ? 'hub_replaced' : 'hub_access_revoked', 'The hub connection ended permanently');
       if (stopped) fail('hub_closed', 'The hub is closed');
       if (streams.size >= HUB_LIMITS.streams) fail('hub_stream_limit', 'At most 64 hub streams may be open');
-      const stream = new HubStream({ sendFrame, release }, allocate(), page, path, [...protocols]);
+      const stream = new HubStream({ sendFrame, release, probeLiveness }, allocate(), page, path, [...protocols]);
       streams.set(stream.stream, stream);
       if (socket?.readyState === OPEN) openStream(stream);
       else connect();
