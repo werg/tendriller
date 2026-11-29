@@ -15,10 +15,13 @@ import { definition, deriveInventory } from './domain.mjs';
 import { liveViewKey, liveViewStorage, persistedSnapshot } from '../../shared/helpers/persisted-view.mjs';
 import { openPageStorage } from '../../shared/helpers/page-storage.mjs';
 import { loadPublicConfiguration } from '../../shared/helpers/boot-fetch.mjs';
-const $ = id => document.querySelector(id);
+import { pageElement, untilLocalOpen } from '../../shared/helpers/page-element.mjs';
+const $ = id => pageElement(id);
 const diagnostics = mountDiagnosticsPanel($('main') ?? document.body, { appName: 'Shared inventory' });
 let telemetry, unregisterFlush;
 const configuration = await loadPublicConfiguration({ url: new URL('./configuration.json', import.meta.url) });
+// Removed from this device while the configuration loaded: start nothing more.
+await untilLocalOpen();
 const profileId = browserProfileId(configuration.applicationId);
 // Drafts and retained intents; every write is a no-op once a removal wipe starts.
 const { storage, viewId } = openPageStorage({ profileId });

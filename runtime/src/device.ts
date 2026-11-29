@@ -45,6 +45,9 @@ function readRemovedMarker(): ForgetReason | null {
   } catch { return null; }
 }
 
+/** Whether this page's data was removed from this device (the removal marker is set). */
+export function localDataRemoved(): boolean { return readRemovedMarker() !== null; }
+
 /** Called by the runtime when a sign-in navigation reached the host: the person opened this page again. */
 export function clearRemovedMarker(): void {
   try { localStorage.removeItem(REMOVED_MARKER); } catch { /* Storage unavailable. */ }
@@ -149,12 +152,21 @@ export function createDevice(cfg: TendrilConfig, { bus, installation }: { bus: B
     for (const listener of [...sessionListeners]) { try { listener(session); } catch { /* listener error */ } }
   };
 
+  // The removal page replaces the whole document and carries no element ids, so a page
+  // handler that runs after the swap finds none of the app's elements (null, not a stale node).
+  let removalShown: { reason: ForgetReason; head: HTMLElement; body: HTMLElement } | undefined;
   const renderRemovalPage = (reason: "removed" | "signed-out") => {
+    if (typeof document === "undefined") return;
+    const root = document.documentElement;
+    // Still parsing, before the parser made <html>: the observer in holdPageCode renders it then.
+    if (!root) return;
+    if (removalShown?.reason === reason && removalShown.body.isConnected) return;
     const title = reason === "removed" ? "This device was removed" : "Signed out";
     const detail = reason === "removed"
       ? "An administrator removed this device from the page. Its local copy, keys and saved app files were deleted from this device."
       : "You signed out. This page's local copy, keys and saved app files were deleted from this device.";
     const head = document.createElement("head"), body = document.createElement("body");
+    removalShown = { reason, head, body };
     const meta = document.createElement("meta"); meta.name = "viewport"; meta.content = "width=device-width, initial-scale=1";
     const titleEl = document.createElement("title"); titleEl.textContent = title;
     head.append(meta, titleEl);
@@ -165,8 +177,44 @@ export function createDevice(cfg: TendrilConfig, { bus, installation }: { bus: B
     const link = document.createElement("a"); link.href = signInUrl; link.textContent = "Open this page again";
     main.append(h1, p, link);
     body.append(main);
-    document.documentElement.replaceChildren(head, body);
-    h1.tabIndex = -1; h1.focus();
+    root.replaceChildren(head, body);
+    h1.tabIndex = -1; h1.focus?.();
+  };
+
+  // Page code (the page's own scripts) is still ahead while this runtime boots during parsing
+  // (a parser-inserted runtime script, or a test's init script) or as the deferred runtime
+  // script, which runs before the page's module scripts; it has started once
+  // DOMContentLoaded fired. A close before then holds the page code: it never runs.
+  let pageCodeAhead = typeof document !== "undefined" && (document.readyState === "loading" ||
+    (document.readyState === "interactive" && !!document.currentScript));
+  if (pageCodeAhead) document.addEventListener?.("DOMContentLoaded", () => { pageCodeAhead = false; }, { once: true });
+  const holdPageCode = (reason: ForgetReason) => {
+    if (!pageCodeAhead) return;
+    pageCodeAhead = false;
+    if (document.readyState === "loading") {
+      // Still parsing: every node the parser adds from here on goes. A script removed before
+      // its end tag is parsed never runs; its type changes too, so nothing can prepare it.
+      const sweep = (records: MutationRecord[]) => {
+        for (const record of records) for (const node of record.addedNodes) {
+          // The doctype and <html> stay; so does the removal page with whatever the runtime adds to it.
+          if (record.target === document || node === removalShown?.head || node === removalShown?.body ||
+            removalShown?.head.contains(record.target) || removalShown?.body.contains(record.target)) continue;
+          if ((node as Element).localName === "script") (node as HTMLScriptElement).type = "text/x-tendril-held";
+          (node as ChildNode).remove();
+        }
+        renderRemovalPage(reason);
+      };
+      const observer = new MutationObserver(sweep);
+      observer.observe(document, { childList: true, subtree: true });
+      document.addEventListener("DOMContentLoaded", () => { sweep(observer.takeRecords()); observer.disconnect(); }, { once: true });
+    } else if (!document.querySelector("plaintext[data-tendril-held]")) {
+      // The deferred runtime, with the page's module scripts already queued behind it (the
+      // host's removal gate held the document unless the removal began after it was parsed):
+      // a fresh document drops them.
+      try { document.open(); document.write("<!doctype html>"); document.close(); }
+      catch { try { window.stop(); } catch { /* Nothing more to stop. */ } }
+    }
+    renderRemovalPage(reason);
   };
 
   // Every service worker registered at this origin (one per base the page was entered through).
@@ -224,6 +272,9 @@ export function createDevice(cfg: TendrilConfig, { bus, installation }: { bus: B
     for (const listener of [...closeListeners]) { try { listener(); } catch (error) { console.warn("[tendril] local close listener failed:", error); } }
     closeListeners.clear();
     freezeLocalWrites();
+    // Closed before the page's own code started (a boot with the removal marker, or a sibling's
+    // close while this tab was still loading): that code never runs, and the removal page shows now.
+    holdPageCode(reason);
   };
 
   // Siblings ack the close; nothing is deleted until CLOSE_ACK_MS after the close and after
@@ -337,6 +388,7 @@ export function createDevice(cfg: TendrilConfig, { bus, installation }: { bus: B
 
   // A tab opened or reloaded after this page's data was removed from this device shows the
   // removal page and creates nothing (no Worker, database or key) until a sign-in navigation.
+  // The page's own code never runs in it (holdPageCode).
   honourMarker();
 
   let attached = false;

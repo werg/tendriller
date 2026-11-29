@@ -60,6 +60,16 @@ describe("helpers", () => {
     expect(html).toContain("\\u003c/script\\u003e");
   });
 
+  it("puts the removal gate right after the deferred runtime tag, ahead of every page script", () => {
+    const html = injectRuntime('<html><head><script type="module" src="app.mjs"></script></head><body></body></html>', { id: "x", base: "/b/", version: 0,
+      documentPath: null, application: { id: "12".repeat(32) }, features: { speech: null, shared_by: "owner" } });
+    const runtime = html.indexOf('tendril.js"></script>'), gate = html.indexOf('tendril:local-removed'), page = html.indexOf('src="app.mjs"');
+    expect(runtime).toBeGreaterThan(0);
+    expect(gate).toBeGreaterThan(runtime);
+    expect(page).toBeGreaterThan(gate);
+    expect(html).toContain("document.write('<plaintext hidden data-tendril-held>')");
+  });
+
   it("keeps a published page's own web-app manifest", () => {
     const cfg = { id: "x", base: "/b/", version: 1, documentPath: null, application: { id: "12".repeat(32) }, features: { speech: null, shared_by: "owner" } } as any;
     const html = injectRuntime('<head><link rel="icon manifest" href="/b/my-app.webmanifest"></head><body></body>', cfg);

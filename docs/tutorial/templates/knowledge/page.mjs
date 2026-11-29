@@ -10,8 +10,11 @@ import { openPageStorage } from '../../shared/helpers/page-storage.mjs';
 import { addPrivateGroupMember, createPrivateGroup, isSealedCell, listPrivateGroups, sealForGroup, sealedGroupOf, unsealRows } from '../../shared/helpers/private-rows.mjs';
 
 import { loadPublicConfiguration } from '../../shared/helpers/boot-fetch.mjs';
-const $ = sel => document.querySelector(sel);
+import { pageElement, untilLocalOpen } from '../../shared/helpers/page-element.mjs';
+const $ = sel => pageElement(sel);
 const configuration = await loadPublicConfiguration({ url: new URL('./configuration.json', import.meta.url) });
+// Removed from this device while the configuration loaded: start nothing more.
+await untilLocalOpen();
 const profileId = browserProfileId(configuration.applicationId);
 // Drafts; every write is a no-op once a removal wipe starts.
 const { storage, viewId } = openPageStorage({ profileId });

@@ -13,11 +13,14 @@ import { mountDevices } from '../../shared/helpers/devices-view.mjs';
 import { mountHistoryAdmission } from '../../shared/helpers/admission-view.mjs';
 import { deriveNotes } from './domain.mjs';
 import { loadPublicConfiguration } from '../../shared/helpers/boot-fetch.mjs';
-const $ = selector => document.querySelector(selector);
+import { pageElement, untilLocalOpen } from '../../shared/helpers/page-element.mjs';
+const $ = selector => pageElement(selector);
 const diagnostics=mountDiagnosticsPanel($('main')??document.body,{appName:'Shared notes'});
 let telemetry,unregisterFlush;
 // A 5xx, a dropped connection or a truncated body retries by itself with a notice; only a 404 is final.
 const configuration = await loadPublicConfiguration({ url: new URL('./configuration.json', import.meta.url) }), profileId = browserProfileId(configuration.applicationId);
+// Removed from this device while the configuration loaded: start nothing more.
+await untilLocalOpen();
 // This page's drafts and retained intents; every write is a no-op once a removal wipe starts.
 const { storage, viewId, persistent } = openPageStorage({ profileId });
 let persistence = persistent;

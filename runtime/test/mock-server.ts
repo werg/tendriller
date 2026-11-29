@@ -5,12 +5,19 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
+import { REMOVAL_GATE_SCRIPT } from '../../server/src/removal-gate';
 const root = join(dirname(fileURLToPath(import.meta.url)), '../..');
 const asset = (path: string) => readFileSync(join(root, 'dist/runtime/assets', path));
 const runtimeManifest = JSON.parse(asset('manifest.json').toString());
 const hash = (value: string) => createHash('sha256').update(value).digest('hex');
 export interface MockTendril {
   id: string; version: number; html: string; noSw: boolean;
+  /**
+   * How the runtime is injected: `sync` (default) a parser-blocking tag; `host` like the host
+   * does, a deferred tag followed by the removal gate (server/src/inject.ts); `deferred` the
+   * deferred tag alone (a document parsed before the removal began).
+   */
+  injection?: 'sync' | 'host' | 'deferred';
   files: Record<string, { type: string; body: string }>;
   publications: Map<number, { html: string; files: MockTendril['files']; manifest: any }>;
 }
@@ -23,7 +30,7 @@ export class MockServer {
   /** Page-relative path -> how many more requests for it answer 503 (transient host faults). */
   readonly faults = new Map<string, number>();
   get origin() { return `http://127.0.0.1:${this.port}`; }
-  create(options: Partial<Pick<MockTendril, 'html' | 'noSw'>> = {}): MockTendril {
+  create(options: Partial<Pick<MockTendril, 'html' | 'noSw' | 'injection'>> = {}): MockTendril {
     const page = { id: `page-${this.pages.size + 1}`, version: 1, html: '<main>Owned application</main>', noSw: true,
       files: {}, publications: new Map(), ...options };
     this.pages.set(page.id, page); return page;
@@ -42,7 +49,9 @@ export class MockServer {
       application: { id: hash(page.id) }, features: { speech: null, shared_by: 'Fixture' } };
     const html = `<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><base href="${publicationBase}"><script>window.__TENDRIL__=${JSON.stringify(cfg)};</script>` +
       (page.noSw ? '<script>window.__TENDRIL_NO_SW__=true</script>' : '') +
-      `<script src="${this.runtimeUrl(page)}tendril.js"></script><title>Page ${page.id}</title></head><body>${page.html}</body></html>`;
+      (page.injection === 'host' || page.injection === 'deferred'
+        ? `<script defer src="${this.runtimeUrl(page)}tendril.js"></script>${page.injection === 'host' ? REMOVAL_GATE_SCRIPT : ''}`
+        : `<script src="${this.runtimeUrl(page)}tendril.js"></script>`) + `<title>Page ${page.id}</title></head><body>${page.html}</body></html>`;
     const publication = { html, files, manifest }; page.publications.set(version, publication); return publication;
   }
   /** A receive-only, healthy publication endpoint; all other sockets remain observable failures. */
