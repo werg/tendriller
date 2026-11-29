@@ -8,18 +8,26 @@ import { markOnce, measure, now as timelineNow, span } from './timeline.mjs';
 import { createCheckpointWriter, detectWriterKind } from './checkpoint-writer.mjs';
 import { snapshotTrustOf } from './admission.mjs';
 import { readinessOf, reads } from './readiness.mjs';
-import { backoffDelay, schedulerOf } from './sync-scheduler.mjs';
+import { backoffDelay, jitteredBackoff, schedulerOf } from './sync-scheduler.mjs';
+import { OVERLAY_LIMITS, setOnlinePeers, wantedNeighbours } from './overlay.mjs';
 export { PEER_TRANSPORT_POLICY };
 const failureCode = (cause, fallback) => { const code = cause?.code ?? cause?.message; return typeof code === 'string' && /^[A-Za-z][A-Za-z0-9_]{0,95}$/.test(code) ? code : fallback; };
 // `peers/invite` answers 404 `peer_unavailable` when the peer has no live invitation
 // listener (it left): the directory hint is stale, not the route temporarily down.
 const staleHint = cause => [cause, cause?.cause].some(value => value?.code === 'peer_unavailable');
+// The host refused a dial: a busy page's 429 (HTTP `peers/invite`), or a signaling or relay
+// socket refused at its upgrade (browsers hide that status: `*_refused`, contract/peers.mjs).
+const hostRefused = cause => [cause, cause?.cause].some(value => value?.status === 429 ||
+  value?.code === 'rendezvous_refused' || value?.code === 'relay_refused');
+const retryAfterOf = cause => {
+  for (const value of [cause, cause?.cause]) { const ms = Number(value?.retryAfterMs); if (Number.isFinite(ms) && ms > 0) return ms; }
+  return 0;
+};
 const pause = (ms, signal) => new Promise(resolve => {
   const done = () => { clearTimeout(timer); signal.removeEventListener('abort', done); resolve(); };
   const timer = setTimeout(done, ms); timer.unref?.(); signal.addEventListener('abort', done, { once: true });
   if (signal.aborted) done();
 });
-
 
 /**
  * Host notifications (the discovery socket) reach only the profile's network-role leader tab. It
@@ -104,44 +112,126 @@ export function participateApplication(session, {
   });
   signal.addEventListener('abort', () => relay.close(), { once: true });
 
+  // Peer retries and passive dial waits are scheduler tasks (`directory` scope): a dial is a host
+  // round (rendezvous, invite, relay), so the scheduler owns when it runs.
   function cancelPassiveFallback(peerId) {
-    const timer = passiveFallbacks.get(peerId);
-    if (timer !== undefined) { clearTimeout(timer); passiveFallbacks.delete(peerId); }
+    const handle = passiveFallbacks.get(peerId);
+    if (handle !== undefined) { handle.cancel(); passiveFallbacks.delete(peerId); }
   }
   function clearPeerRetry(peerId) {
-    const timer = peerRetryTimers.get(peerId);
-    if (timer !== undefined) { clearTimeout(timer); peerRetryTimers.delete(peerId); }
+    const handle = peerRetryTimers.get(peerId);
+    if (handle !== undefined) { handle.cancel(); peerRetryTimers.delete(peerId); }
   }
   function resetAllRetryBackoffs() {
     peerRetryCounts.clear();
     advertiseFailures = 0;
+    dialHold.failures = 0; dialHold.until = 0;
     scheduler.resetBackoff();
-    for (const timer of peerRetryTimers.values()) clearTimeout(timer);
+    for (const handle of peerRetryTimers.values()) handle.cancel();
     peerRetryTimers.clear();
+    pumpDials();
   }
-  function schedulePeerRetry(peer) {
+  // One retry per peer: 1 s doubling to 2 min with a random 0-25% stretch, never sooner than the
+  // host's Retry-After (a neighbour that keeps failing, e.g. its relay refused by the plan, costs
+  // a few requests an hour; host sync still carries its facts). Only a neighbour this device
+  // still wants is dialed again; a network change or discovery reconnect resets the backoff.
+  function schedulePeerRetry(peer, cause) {
     if (signal.aborted || !networkActive || peerRetryTimers.has(peer.identity) || links.has(peer.identity) || opening.has(peer.identity)) return;
     const count = peerRetryCounts.get(peer.identity) ?? 0;
     peerRetryCounts.set(peer.identity, count + 1);
-    const delay = Math.min(30_000, 1000 * 2 ** Math.min(count, 5));
-    const timer = setTimeout(() => {
-      peerRetryTimers.delete(peer.identity);
+    const delay = jitteredBackoff(count + 1, { retryAfterMs: retryAfterOf(cause), maxMs: 120_000 });
+    const handle = scheduler.dirty('directory', { at: scheduler.now() + delay, reason: 'peer-retry', task: () => {
+      if (peerRetryTimers.get(peer.identity) === handle) peerRetryTimers.delete(peer.identity);
       if (signal.aborted || !networkActive || links.has(peer.identity) || opening.has(peer.identity)) return;
-      if (session.isReader(peer.identity)) void connect(peer);
-    }, delay);
-    timer.unref?.();
-    peerRetryTimers.set(peer.identity, timer);
+      if (session.isReader(peer.identity) && wantedSet().has(peer.identity)) dial(peer);
+    } });
+    peerRetryTimers.set(peer.identity, handle);
   }
   function schedulePassiveFallback(peer) {
     if (signal.aborted || !networkActive || passiveDialDelayMs === 0 || passiveFallbacks.has(peer.identity) || links.has(peer.identity) || opening.has(peer.identity)) return;
     markOnce('participation:passive-wait', { delayMs: passiveDialDelayMs });
-    const timer = setTimeout(() => {
-      passiveFallbacks.delete(peer.identity);
+    const handle = scheduler.dirty('directory', { at: scheduler.now() + passiveDialDelayMs, reason: 'passive-dial', task: () => {
+      if (passiveFallbacks.get(peer.identity) === handle) passiveFallbacks.delete(peer.identity);
       if (signal.aborted || !networkActive || links.has(peer.identity) || opening.has(peer.identity) || !session.isReader(peer.identity)) return;
-      void connect(peer, undefined, false, true);
-    }, passiveDialDelayMs);
-    timer.unref?.();
-    passiveFallbacks.set(peer.identity, timer);
+      if (wantedSet().has(peer.identity)) dial(peer, { fallbackDial: true });
+    } });
+    passiveFallbacks.set(peer.identity, handle);
+  }
+
+  // --- Overlay (session/overlay.mjs) ---
+  // This device links its overlay neighbours among the online readers, not every reader: writes
+  // still reach everyone because Chronolog forwards each fact to its other links. Memoized per
+  // online reader set.
+  // `preferPeers(ids)` adds peers this device links beside its neighbours (a call's members, for
+  // full-mesh media): the other side accepts while it has room.
+  let overlayKey = null, overlayWanted = new Set(), preferred = new Set();
+  function wantedSet() {
+    const online = lastDirectory.map(peer => peer.identity).filter(id => session.isReader(id)).sort();
+    const key = `${online.join()}|${[...preferred].join()}`;
+    if (key !== overlayKey) {
+      overlayKey = key;
+      overlayWanted = wantedNeighbours(session.identity.publicKey, online);
+      for (const id of preferred) if (online.includes(id)) overlayWanted.add(id);
+    }
+    return overlayWanted;
+  }
+  /** Close one link that is not an overlay neighbour, so a neighbour gets its slot. */
+  function makeRoom(peerId) {
+    const wanted = wantedSet();
+    if (!wanted.has(peerId)) return false;
+    const spare = [...links.keys()].find(id => !wanted.has(id) && !opening.has(id));
+    if (spare === undefined) return false;
+    retire(spare); changed();
+    return true;
+  }
+  let reconcileQueued = false;
+  /** Dial the overlay neighbours not linked yet (coalesced: one pass per microtask). */
+  function reconcileLinks() {
+    if (reconcileQueued) return;
+    reconcileQueued = true;
+    queueMicrotask(() => {
+      reconcileQueued = false;
+      if (signal.aborted || !networkActive) return;
+      const wanted = wantedSet();
+      for (const peer of lastDirectory)
+        if (wanted.has(peer.identity) && !links.has(peer.identity) && !opening.has(peer.identity) && session.isReader(peer.identity)) dial(peer);
+    });
+  }
+
+  // --- Bounded dialing ---
+  // At most OVERLAY_LIMITS.dials outgoing dials at once, in order, one entry per peer. A dial the
+  // host refused (429, or a socket refused at its upgrade) holds every queued dial: 1 s doubling
+  // to 60 s, jittered, never sooner than Retry-After; a new link resets it. Invitations (the other
+  // side already dialed) are answered at once.
+  // `epoch` counts holds: dials refused together (one wave, started under the same hold) count once.
+  const dialQueue = new Map(), dialHold = { failures: 0, until: 0, epoch: 0 };
+  let dialsInFlight = 0, dialHoldTask = null;
+  /** Queue one dial of `peer`; resolves when that dial ended (or was dropped). */
+  function dial(peer, { promote = false, fallbackDial = false } = {}) {
+    if (signal.aborted || !networkActive) return Promise.resolve();
+    const queued = dialQueue.get(peer.identity), done = queued?.done ?? Promise.withResolvers();
+    dialQueue.set(peer.identity, { peer, promote: promote || Boolean(queued?.promote), fallbackDial: fallbackDial || Boolean(queued?.fallbackDial), done });
+    pumpDials();
+    return done.promise;
+  }
+  function holdDials(cause, epoch) {
+    if (epoch === dialHold.epoch) { dialHold.failures++; dialHold.epoch++; }
+    dialHold.until = Math.max(dialHold.until, scheduler.now() + jitteredBackoff(Math.max(1, dialHold.failures), { retryAfterMs: retryAfterOf(cause) }));
+  }
+  function pumpDials() {
+    if (signal.aborted || !networkActive) { for (const item of dialQueue.values()) item.done.resolve(); dialQueue.clear(); return; }
+    if (!dialQueue.size) return;
+    if (dialHold.until > scheduler.now()) {
+      if (!dialHoldTask) dialHoldTask = scheduler.dirty('directory', { at: dialHold.until, reason: 'dial-hold', task: () => { dialHoldTask = null; pumpDials(); } });
+      return;
+    }
+    for (const [peerId, item] of dialQueue) {
+      if (dialsInFlight >= OVERLAY_LIMITS.dials) break;
+      dialQueue.delete(peerId);
+      if (links.has(peerId) && !item.promote || opening.has(peerId) || !item.promote && !wantedSet().has(peerId)) { item.done.resolve(); continue; }
+      dialsInFlight++;
+      void connect(item.peer, undefined, item.promote, item.fallbackDial).finally(() => { dialsInFlight--; item.done.resolve(); pumpDials(); });
+    }
   }
 
   const status = () => Object.freeze({
@@ -167,7 +257,7 @@ export function participateApplication(session, {
       if (runSignal.aborted) return;
       error = `advertise:${failureCode(cause, 'advertisement_unavailable')}`; changed();
       if (advertiseRetry) return;
-      const at = Date.now() + backoffDelay(++advertiseFailures, cause?.retryAfterMs);
+      const at = scheduler.now() + backoffDelay(++advertiseFailures, cause?.retryAfterMs);
       advertiseRetry = scheduler.dirty('directory', { at, reason: 'advertise-retry', task: () => { advertiseRetry = null; return advertise(); } });
     }).finally(() => { if (advertising === pass) advertising = undefined; });
     return pass;
@@ -191,7 +281,9 @@ export function participateApplication(session, {
       opening.get(peer.identity)?.abort(new Error('PEER_CONNECTION_SUPERSEDED'));
       if (!upgrade) retire(peer.identity);
     }
-    if (opening.has(peer.identity) && invitation === undefined || links.size + opening.size >= 16) return;
+    if (opening.has(peer.identity) && invitation === undefined) return;
+    // A full device takes a new link only for an overlay neighbour, closing a link that is not one.
+    if (!links.has(peer.identity) && links.size + opening.size >= OVERLAY_LIMITS.links && !makeRoom(peer.identity)) return;
     if (upgrade ? !links.has(peer.identity) || promote && descriptions.get(peer.identity)?.kind !== 'relay' : links.has(peer.identity)) return;
     if (invitation === undefined && !promote && !fallbackDial && session.identity.publicKey > peer.identity) {
       schedulePassiveFallback(peer);
@@ -201,8 +293,8 @@ export function participateApplication(session, {
     clearPeerRetry(peer.identity);
     const controller = new AbortController(), connectionSignal = AbortSignal.any([runSignal, controller.signal]);
     opening.set(peer.identity, controller); introduced.set(peer.identity, invitation?.channel); changed();
-    let connection, route, shouldRetryPeer = false;
-    const dialStartedAt = timelineNow();
+    let connection, route, shouldRetryPeer = false, failure;
+    const dialStartedAt = timelineNow(), holdEpoch = dialHold.epoch;
     const dialKind = promote ? 'upgrade' : invitation !== undefined ? 'invited' : fallbackDial ? 'fallback' : 'dial';
     try {
       const target = { peer, ...(invitation === undefined ? {} : { invitation }) };
@@ -217,6 +309,8 @@ export function participateApplication(session, {
         return;
       }
       links.set(peer.identity, link); connectionRevision++; error = null;
+      dialHold.failures = 0; staleCounts.delete(peer.identity);
+      if (route?.kind === 'relay') schedulePromotion(peer.identity);
       const linked = measure('participation:link', dialStartedAt, { kind: dialKind, route: route?.kind ?? null });
       markOnce('participation:first-link', linked.detail);
       const previousStable = stableTimers.get(peer.identity);
@@ -234,7 +328,10 @@ export function participateApplication(session, {
       link.signal.addEventListener('abort', () => {
         const timer = stableTimers.get(peer.identity);
         if (timer !== undefined) { clearTimeout(timer); stableTimers.delete(peer.identity); }
-        if (links.get(peer.identity) === link) { links.delete(peer.identity); descriptions.delete(peer.identity); connectionRevision++; }
+        if (links.get(peer.identity) === link) {
+          links.delete(peer.identity); descriptions.delete(peer.identity); connectionRevision++;
+          promotionTasks.get(peer.identity)?.cancel(); promotionTasks.delete(peer.identity); promotionCounts.delete(peer.identity);
+        }
         changed();
         if (!runSignal.aborted) schedulePeerRetry(peer);
       }, { once: true });
@@ -249,26 +346,56 @@ export function participateApplication(session, {
         }
         if (staleHint(cause)) {
           // Forget the hint and its backoff; the next directory read decides whether to dial again.
+          // A peer whose invitation listener was only reconnecting keeps its advertisement, so the
+          // directory may never change: read it again after a backoff (15 s doubling to 2 min).
           clearPeerRetry(peer.identity); peerRetryCounts.delete(peer.identity);
           lastDirectory = lastDirectory.filter(entry => entry.identity !== peer.identity);
-        } else shouldRetryPeer = true;
+          const stale = (staleCounts.get(peer.identity) ?? 0) + 1;
+          staleCounts.set(peer.identity, stale);
+          // A task, not a mark: a mark would merge into any earlier pending directory mark.
+          scheduler.dirty('directory', { at: scheduler.now() + jitteredBackoff(stale, { minMs: 15_000, maxMs: 120_000 }), reason: 'stale-hint',
+            task: () => refresh(['directory'], 'stale-hint') });
+        } else {
+          // Answering another's invitation is its dial to retry, not this device's.
+          shouldRetryPeer = invitation === undefined; failure = cause;
+          if (hostRefused(cause)) holdDials(cause, holdEpoch);
+        }
       }
     } finally {
       if (opening.get(peer.identity) === controller) opening.delete(peer.identity);
       changed();
-      if (shouldRetryPeer) schedulePeerRetry(peer);
+      if (shouldRetryPeer) schedulePeerRetry(peer, failure);
     }
   }
 
-  const promoted = new Map();
+  const promoted = new Map(), staleCounts = new Map();
+  // A relay link upgrades to direct by itself too: the lower identity retries the promotion
+  // after 30 s, doubling to 10 min (jittered), while the link stays relayed. A network change,
+  // focus or wake (`reconsiderConnections`) still tries at once.
+  const promotionCounts = new Map(), promotionTasks = new Map();
+  function schedulePromotion(peerId) {
+    if (signal.aborted || !networkActive || promotionTasks.has(peerId) || session.identity.publicKey > peerId) return;
+    if (!links.has(peerId) || descriptions.get(peerId)?.kind !== 'relay') return;
+    const count = (promotionCounts.get(peerId) ?? 0) + 1;
+    promotionCounts.set(peerId, count);
+    const delay = jitteredBackoff(count, { minMs: Math.max(30_000, upgradeCooldownMs), maxMs: 600_000 });
+    const handle = scheduler.dirty('directory', { at: scheduler.now() + delay, reason: 'relay-upgrade', task: async () => {
+      if (promotionTasks.get(peerId) === handle) promotionTasks.delete(peerId);
+      if (!links.has(peerId) || descriptions.get(peerId)?.kind !== 'relay' || opening.has(peerId)) return;
+      promoted.set(peerId, scheduler.now());
+      await dial({ identity: peerId, route: null }, { promote: true });
+      schedulePromotion(peerId);
+    } });
+    promotionTasks.set(peerId, handle);
+  }
   function promoteRelays() {
     if (signal.aborted || !networkActive) return Promise.resolve();
-    const now = Date.now();
+    const now = scheduler.now();
     for (const peerId of promoted.keys()) if (!links.has(peerId)) promoted.delete(peerId);
     const work = [...links.keys()].filter(peerId => descriptions.get(peerId)?.kind === 'relay' && !opening.has(peerId) &&
       now - (promoted.get(peerId) ?? -Infinity) >= upgradeCooldownMs);
     for (const peerId of work) promoted.set(peerId, now);
-    return Promise.allSettled(work.map(peerId => connect({ identity: peerId, route: null }, undefined, true))).then(() => undefined);
+    return Promise.allSettled(work.map(peerId => dial({ identity: peerId, route: null }, { promote: true }))).then(() => undefined);
   }
 
   let snapshotChecked = false;
@@ -363,7 +490,7 @@ export function participateApplication(session, {
   const checkpoints = typeof peers.uploadSnapshot === 'function' && typeof session.exportMaterializedSnapshot === 'function'
     ? createCheckpointWriter({
       // The writer's delays are scheduler tasks (`checkpoint` scope), not timers of its own.
-      setTimer: (fn, delay) => scheduler.dirty('checkpoint', { at: Date.now() + delay, reason: 'checkpoint-writer', task: fn }),
+      setTimer: (fn, delay) => scheduler.dirty('checkpoint', { at: scheduler.now() + delay, reason: 'checkpoint-writer', task: fn }),
       clearTimer: handle => handle?.cancel?.(),
       ...checkpointOptions, session, signal, kind: writerKind, onEvent: onCheckpoint,
       upload: bytes => span('participation:checkpoint-upload', () => peers.uploadSnapshot(bytes, { signal }), { bytes: bytes.byteLength }),
@@ -409,7 +536,7 @@ export function participateApplication(session, {
   let gcInFlight = null, lastGcAt = 0, opsSinceGc = 0;
   function maybeCollectGarbage({ force = false } = {}) {
     if (signal.aborted || typeof session.collectGarbage !== 'function') return Promise.resolve();
-    const now = Date.now();
+    const now = scheduler.now();
     const minInterval = force ? 30_000 : 600_000;
     if (gcInFlight || now - lastGcAt < minInterval) return gcInFlight ?? Promise.resolve();
     lastGcAt = now;
@@ -470,7 +597,8 @@ export function participateApplication(session, {
     const directory = await span('participation:directory', () => adapter.discovery.readDirectory({ signal: runSignal }));
     revisions.observe('directory', directory.revision);
     lastDirectory = directory.peers;
-    for (const peer of directory.peers) if (session.isReader(peer.identity)) void connect(peer);
+    setOnlinePeers(session, directory.peers.map(peer => peer.identity));
+    reconcileLinks();
     if (error?.startsWith('discovery:')) error = null;
   }
 
@@ -556,7 +684,8 @@ export function participateApplication(session, {
       } catch (cause) {
         if (!runSignal.aborted) { error = `discovery:${failureCode(cause, 'discovery_unavailable')}`; changed(); }
       }
-      if (!runSignal.aborted) await pause(Math.min(30_000, 1000 * 2 ** Math.min(failures++, 5)), runSignal);
+      // A refused socket (a busy page) returns after a jittered backoff, not with every other refused device.
+      if (!runSignal.aborted) await pause(jitteredBackoff(++failures, { maxMs: 30_000 }), runSignal);
     }
   }
 
@@ -593,10 +722,14 @@ export function participateApplication(session, {
     hostSync?.release(); hostSync = null;
     // The paused run's requests unwind on its aborted signal; the next run starts its own.
     advertising = undefined;
-    for (const timer of passiveFallbacks.values()) clearTimeout(timer);
+    for (const handle of passiveFallbacks.values()) handle.cancel();
     passiveFallbacks.clear();
-    for (const timer of peerRetryTimers.values()) clearTimeout(timer);
+    for (const handle of peerRetryTimers.values()) handle.cancel();
     peerRetryTimers.clear();
+    for (const item of dialQueue.values()) item.done.resolve();
+    dialQueue.clear(); dialHoldTask?.cancel(); dialHoldTask = null;
+    for (const handle of promotionTasks.values()) handle.cancel();
+    promotionTasks.clear(); promotionCounts.clear();
     for (const timer of stableTimers.values()) clearTimeout(timer);
     stableTimers.clear();
     for (const controller of opening.values()) controller.abort(new Error('PARTICIPATION_PAUSED'));
@@ -675,7 +808,7 @@ export function participateApplication(session, {
     // waiting snapshot (which releases the held mailbox) before it reconciles.
     scheduler.dirty('mailbox', { urgency: 'urgent', reason: 'became-reader' });
     void advertise();
-    for (const peer of lastDirectory) if (session.isReader(peer.identity)) void connect(peer);
+    reconcileLinks();
   });
   // The control replay settled without making this device a reader: resume the waiting rounds.
   const stopControlSettled = readiness.on('control-settled', () => { if (awaitingAdmission()) armAwaiting(); });
@@ -689,7 +822,7 @@ export function participateApplication(session, {
     // a host scope this controller re-reads; adopt the waiting snapshot then.
     if (!snapshotChecked) hydrateOutsideRound('snapshot-released');
     void advertise();
-    for (const peer of lastDirectory) if (session.isReader(peer.identity)) void connect(peer);
+    reconcileLinks();
   });
 
   if (networkActive) startNetworkLoops();
@@ -712,8 +845,19 @@ export function participateApplication(session, {
 
   // Owner extension forwarding host delivery to the tab: `delivery.pending` and
   // `{ topic: 'delivery', state: { pending } }` (the page runtime's durable-storage signal).
+  function preferPeers(ids = []) {
+    preferred = new Set([...ids].filter(id => typeof id === 'string' && id !== session.identity.publicKey).slice(0, OVERLAY_LIMITS.links));
+    reconcileLinks();
+  }
+
   const deliveryExtension = Object.freeze({
-    async call(name) {
+    async call(name, args = []) {
+      // A tab's call room links the other joined call members directly (`preferPeers`); `[]` clears.
+      if (name === 'participation.preferPeers') {
+        const ids = Array.isArray(args?.[0]) ? args[0].filter(id => typeof id === 'string' && /^[0-9a-f]{64}$/u.test(id)) : [];
+        preferPeers(ids);
+        return { preferred: [...preferred] };
+      }
       if (name !== 'delivery.pending') throw Object.assign(Error('EXTENSION_UNKNOWN'), { code: 'EXTENSION_UNKNOWN' });
       return { pending: hostPendingDelivery(session) };
     },
@@ -731,6 +875,8 @@ export function participateApplication(session, {
     onStatus(listener) { listeners.add(listener); try { listener(status()); } catch {} return () => listeners.delete(listener); },
     diagnostics,
     setActive,
+    /** Also link these online readers (at most OVERLAY_LIMITS.links in all), e.g. a call's members. */
+    preferPeers,
     reconsiderConnections() {
       resetAllRetryBackoffs();
       if (!networkActive) return Promise.resolve();

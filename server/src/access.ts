@@ -156,8 +156,9 @@ export function participantIdentity(t: Tendril, principal: Principal): { route: 
   const current = currentPrincipal(t, principal);
   if (!current) throw new HttpError(403, 'forbidden', 'Peer participation requires an authenticated participant');
   if (current.kind === 'page' && current.openPublic === true && t.db.get<boolean>('open_readers', false)) {
-    const owner = t.db.get<string | null>('owner_account', null);
-    return { route: `public:${current.linkId}`, budget: owner ? `account:${owner}` : `public:${t.tid}` };
+    // Anonymous visitors share one budget of their own: never the owner account's, whose
+    // allowance grows with its admitted devices (`participant-budget.ts`).
+    return { route: `public:${current.linkId}`, budget: `public:${t.tid}` };
   }
   if (current.kind === 'page' && (current.role === 'display' || !current.accountId))
     throw new HttpError(403, 'forbidden', 'Peer participation requires an authenticated participant');
