@@ -107,7 +107,7 @@ describe('control snapshot bundles on the blind host', () => {
       const rootBootstrap = await bootstrap(h);
       expect(rootBootstrap.casNodes.some(node => node.hash === executionRoot), 'snapshot acceptance persists the verified execution root').toBe(true);
       const retainedNodes = await inDO(h.id, t => t.db.one<{ count: number }>('SELECT COUNT(*) AS count FROM control_cas')!.count);
-      expect(retainedNodes).toBeGreaterThan(128);
+      expect(retainedNodes).toBeGreaterThan(rootBootstrap.casNodes.length + 20);
       expect(rootBootstrap.casNodes).toHaveLength(initial.casNodes.length + 1);
       // The same coverage again (or fewer than STEP more ops) is stale.
       expect(await upload(h, bundle)).toMatchObject({ status: 200, body: { stored: false, reason: 'stale' } });

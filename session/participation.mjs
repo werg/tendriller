@@ -7,6 +7,8 @@ import { createHostRevisionTracker } from '../contract/discovery-watch.mjs';
 import { markOnce, measure, now as timelineNow, span } from './timeline.mjs';
 import { createCheckpointWriter, detectWriterKind } from './checkpoint-writer.mjs';
 import { snapshotTrustOf } from './admission.mjs';
+import { readinessOf, reads } from './readiness.mjs';
+import { backoffDelay, schedulerOf } from './sync-scheduler.mjs';
 export { PEER_TRANSPORT_POLICY };
 const failureCode = (cause, fallback) => { const code = cause?.code ?? cause?.message; return typeof code === 'string' && /^[A-Za-z][A-Za-z0-9_]{0,95}$/.test(code) ? code : fallback; };
 // `peers/invite` answers 404 `peer_unavailable` when the peer has no live invitation
@@ -18,17 +20,6 @@ const pause = (ms, signal) => new Promise(resolve => {
   if (signal.aborted) done();
 });
 
-// --- Admission wake schedule ---
-/**
- * Delay before the next own control round of a device awaiting admission: 1 s doubling to 5 s
- * during the first two minutes of waiting (an agent or online member admits within seconds),
- * then 60 s (a device waiting for a human's approval; the discovery push and the admission
- * controller's poll still carry the slow path). `count` rounds were scheduled before.
- */
-export function admissionPollDelay(count, waitedMs) {
-  return waitedMs >= 120_000 ? 60_000 : Math.min(5000, 1000 * 2 ** Math.min(count, 3));
-}
-// --- end admission wake schedule ---
 
 /** Optional background introductions. Local authoring and opening never wait for this controller. */
 export function participateApplication(session, {
@@ -63,6 +54,8 @@ export function participateApplication(session, {
   if (typeof session?.connectPeer !== 'function' || typeof session.device?.storageId !== 'string' || !session.device.storageId || typeof openDirectConnection !== 'function') throw TypeError('Provide an owned operation-set session and RTC adapter');
 
   const stop = new AbortController(), signal = AbortSignal.any([stop.signal, session.signal]);
+  // Access and settledness of this device, from Chronolog's status and revision only.
+  const readiness = readinessOf(session);
   const adapter = createPeerIntroductions({
     peers,
     identity: session.identity.publicKey,
@@ -75,7 +68,10 @@ export function participateApplication(session, {
   const links = new Map(), opening = new Map(), listeners = new Set(), descriptions = new Map();
   const introduced = new Map(), passiveFallbacks = new Map(), stableTimers = new Map();
   const peerRetryCounts = new Map(), peerRetryTimers = new Map();
-  let error = null, advertising, refreshing, dirty = false, retry, globalRetryCount = 0, connectionRevision = 0;
+  let error = null, advertising, advertiseFailures = 0, advertiseRetry = null, passes = 0, connectionRevision = 0;
+  // When this controller contacts the host is the session's sync scheduler's (`sync-scheduler.mjs`):
+  // it owns the `control`, `mailbox` and `directory` scopes and the checkpoint writer's delays.
+  const scheduler = schedulerOf(session);
   let networkActive = Boolean(initialActive);
   let activeRun = null;
 
@@ -88,10 +84,9 @@ export function participateApplication(session, {
     if (timer !== undefined) { clearTimeout(timer); peerRetryTimers.delete(peerId); }
   }
   function resetAllRetryBackoffs() {
-    globalRetryCount = 0;
     peerRetryCounts.clear();
-    clearTimeout(retry);
-    retry = undefined;
+    advertiseFailures = 0;
+    scheduler.resetBackoff();
     for (const timer of peerRetryTimers.values()) clearTimeout(timer);
     peerRetryTimers.clear();
   }
@@ -129,31 +124,22 @@ export function participateApplication(session, {
   });
   const changed = () => { for (const listener of listeners) { try { listener(status()); } catch {} } };
 
-  /** One shared retry: 1 s doubling to 30 s, never sooner than the host's Retry-After on `cause`. */
-  function scheduleRetry(cause) {
-    if (retry || signal.aborted || !networkActive) return;
-    const backoff = Math.min(30_000, 1000 * 2 ** Math.min(globalRetryCount++, 5));
-    const after = Number(cause?.retryAfterMs);
-    retry = setTimeout(() => {
-      retry = undefined;
-      if (!networkActive || signal.aborted) return;
-      void advertise();
-      void refresh();
-    }, Number.isFinite(after) && after > 0 ? Math.max(backoff, Math.min(after, 300_000)) : backoff);
-    retry.unref?.();
-  }
-
-  // `advertising` and `refreshing` belong to one network run: a pause drops them
-  // (`stopNetworkLoops`), so a run that resumes while a paused run's request is still unwinding
-  // starts its own instead of joining one whose signal is already aborted.
+  // `advertising` belongs to one network run: a pause drops it (`stopNetworkLoops`), so a run
+  // that resumes while a paused run's request is still unwinding starts its own instead of
+  // joining one whose signal is already aborted. A failed advertisement is retried by a
+  // scheduler task after the one backoff policy (1 s doubling to 60 s, Retry-After first).
   function advertise() {
     if (signal.aborted || !networkActive || advertising) return advertising;
     const runSignal = activeRun?.signal ?? signal;
     const pass = advertising = adapter.discovery.advertise({ identity: session.identity.publicKey, storageId: session.device.storageId }, { signal: runSignal }).then(() => {
-      globalRetryCount = 0;
+      advertiseFailures = 0; advertiseRetry?.cancel(); advertiseRetry = null;
       if (error?.startsWith('advertise:')) { error = null; changed(); }
     }, cause => {
-      if (!runSignal.aborted) { error = `advertise:${failureCode(cause, 'advertisement_unavailable')}`; changed(); scheduleRetry(); }
+      if (runSignal.aborted) return;
+      error = `advertise:${failureCode(cause, 'advertisement_unavailable')}`; changed();
+      if (advertiseRetry) return;
+      const at = Date.now() + backoffDelay(++advertiseFailures, cause?.retryAfterMs);
+      advertiseRetry = scheduler.dirty('directory', { at, reason: 'advertise-retry', task: () => { advertiseRetry = null; return advertise(); } });
     }).finally(() => { if (advertising === pass) advertising = undefined; });
     return pass;
   }
@@ -328,8 +314,18 @@ export function participateApplication(session, {
         }
       }
     } catch { released = settleSnapshot(); }
-    // The mailbox scope was held: fetch what is newer than the snapshot (joins a running sync).
-    if (released) void synchronizeHost();
+    // The mailbox scope was held: what is newer than the snapshot follows with a fresh round
+    // (the running pass's, or one marked by the caller: `hydrateOutsideRound`).
+    if (released) mailboxReleased = true;
+  }
+  let mailboxReleased = false;
+  /** A hydration outside a round (a key arrived): a released mailbox gets its round. */
+  function hydrateOutsideRound(reason) {
+    void maybeHydrateFromSnapshot().then(() => {
+      if (!mailboxReleased) return;
+      mailboxReleased = false;
+      if (networkActive && !signal.aborted) scheduler.dirty('mailbox', { urgency: 'urgent', reason });
+    });
   }
 
   // Admin checkpoints (checkpoint-writer.mjs): after each completed host sync the writer weighs
@@ -337,6 +333,9 @@ export function participateApplication(session, {
   // by the online administrators, and stands down when a sync shows a newer host checkpoint.
   const checkpoints = typeof peers.uploadSnapshot === 'function' && typeof session.exportMaterializedSnapshot === 'function'
     ? createCheckpointWriter({
+      // The writer's delays are scheduler tasks (`checkpoint` scope), not timers of its own.
+      setTimer: (fn, delay) => scheduler.dirty('checkpoint', { at: Date.now() + delay, reason: 'checkpoint-writer', task: fn }),
+      clearTimer: handle => handle?.cancel?.(),
       ...checkpointOptions, session, signal, kind: writerKind, onEvent: onCheckpoint,
       upload: bytes => span('participation:checkpoint-upload', () => peers.uploadSnapshot(bytes, { signal }), { bytes: bytes.byteLength }),
       onlineAdmins: () => new Set(lastDirectory.map(peer => peer.identity)
@@ -357,16 +356,6 @@ export function participateApplication(session, {
   const CONTROL_SNAPSHOT_STEP = 16, CONTROL_SNAPSHOT_MAX_BYTES = 8 * 1024 * 1024;
   let controlSnapshotMark = Number.isSafeInteger(controlSnapshotOps) && controlSnapshotOps >= 0 ? controlSnapshotOps : null;
   let controlUploading = false;
-  function pendingWork() {
-    const checkpoint = checkpoints?.pendingWork ?? { evaluating: false, scheduled: false, deferred: false, writing: false, auditScheduled: false, auditing: false };
-    return Object.freeze({
-      // A checkpoint backoff still belongs to preceding activity, even before its next
-      // HTTP request. Deferred work waits for new activity; audits replay held facts locally.
-      network: checkpoint.evaluating || checkpoint.scheduled || checkpoint.writing || controlUploading,
-      checkpoint: Object.freeze(checkpoint),
-      controlSnapshot: controlUploading,
-    });
-  }
   function maybeUploadControlSnapshot() {
     if (controlUploading || signal.aborted || !networkActive || session.genesis?.privateLog === false) return;
     // Paranoid mode or snapshot trust none: no device adopts another's bundle, so none is offered.
@@ -375,7 +364,8 @@ export function participateApplication(session, {
     const held = session.factIds('public').size;
     if (controlSnapshotMark === null) { controlSnapshotMark = held; return; }
     if (held - controlSnapshotMark < CONTROL_SNAPSHOT_STEP) return;
-    if (!session.isReader(session.identity.publicKey) || session.status?.controlSnapshot === 'provisional') return;
+    const ready = readiness.value;
+    if (!reads(ready.access) || ready.control !== 'own') return;
     controlUploading = true;
     void (async () => {
       try {
@@ -403,7 +393,6 @@ export function participateApplication(session, {
 
   const ALL_SCOPES = Object.freeze(['control', 'directory', 'mailbox']);
   const revisions = createHostRevisionTracker();
-  let pendingScopes = new Set();
 
   /**
    * This run's host link. A link that closed while the network is still owned (nothing but a
@@ -419,25 +408,32 @@ export function participateApplication(session, {
   }
 
   /**
-   * Reconcile with the host over sync-v3; every failure while this controller owns the network
-   * (including a link that closed) retries with the discovery backoff.
+   * One host round over sync-v3 (`critical`: a control pass instead of waiting for a running
+   * round's mailbox). A round's first sync is shared by its owners (`ctx.once`: the admission
+   * controller's control sync is the same request). Failures reach the scheduler, which backs
+   * the scope off.
    */
-  async function synchronizeHost() {
+  const hostRound = options => {
     const link = networkActive && !signal.aborted ? liveHostSync() : null;
-    if (!link) return false;
-    try {
-      const result = await span('participation:host-sync', () => link.synchronize());
-      checkpoints?.observe(result?.mailbox?.meta ?? result?.control?.meta);
-      const seen = syncRevisions(result);
-      if (typeof seen.control === 'string') revisions.observe('control', seen.control);
-      if (typeof seen.mailbox === 'string') revisions.observe('mailbox', seen.mailbox);
-      return true;
-    } catch (cause) {
-      if (!signal.aborted && networkActive) scheduleRetry(cause);
-      return false;
-    } finally {
-      lastHostRoundAt = Date.now(); // admission wake
-    }
+    return link ? span('participation:host-sync', () => link.synchronize(options)) : Promise.resolve(null);
+  };
+  // A round's shared sync belongs to the network run that started it: a pause and resume
+  // in between (another run) syncs on its own.
+  const ctxRuns = new WeakMap();
+  const sharedWith = ctx => {
+    if (!ctx) return null;
+    if (!ctxRuns.has(ctx)) ctxRuns.set(ctx, activeRun);
+    return ctxRuns.get(ctx) === activeRun ? ctx : null;
+  };
+  async function synchronizeHost(ctx, { critical = false } = {}) {
+    const shared = sharedWith(ctx);
+    const result = await (shared ? shared.once('host-round', () => hostRound({ critical })) : hostRound({ critical }));
+    if (!result) return null;
+    checkpoints?.observe(result?.mailbox?.meta ?? result?.control?.meta);
+    const seen = syncRevisions(result);
+    if (typeof seen.control === 'string') revisions.observe('control', seen.control);
+    if (typeof seen.mailbox === 'string') revisions.observe('mailbox', seen.mailbox);
+    return result;
   }
 
   async function readDirectory(runSignal) {
@@ -453,50 +449,70 @@ export function participateApplication(session, {
   // refresh is in flight) is judged against that pass's response revisions.
   let deferredNotification;
   function evaluateNotification() {
-    if (refreshing || !deferredNotification) return;
+    // Judged once every round part that reads this controller's scopes has ended.
+    if (passes || !deferredNotification || ALL_SCOPES.some(scope => scheduler.pending(scope))) return;
     const notification = deferredNotification;
     deferredNotification = undefined;
     const stale = revisions.stale(notification, ALL_SCOPES);
-    if (stale.length) void refresh(stale);
+    if (stale.length) void refresh(stale, 'changed');
   }
 
-  /** Re-read the given host scopes (default all). Concurrent calls coalesce into the running pass. */
-  async function refresh(scopes = ALL_SCOPES) {
-    if (!networkActive || signal.aborted) return;
-    for (const scope of scopes) pendingScopes.add(scope);
-    dirty = true;
-    if (refreshing) return refreshing;
-    const runSignal = activeRun?.signal ?? signal;
-    const pass = refreshing = (async () => {
-      while (dirty && !runSignal.aborted && networkActive) {
-        dirty = false;
-        const want = pendingScopes;
-        pendingScopes = new Set();
-        try {
-          // Peer discovery and connection never wait behind host sync or the snapshot;
-          // the snapshot check precedes the sync so held mailbox facts follow it.
-          await Promise.all([
-            (async () => {
-              if (want.has('control') || want.has('mailbox')) {
-                await maybeHydrateFromSnapshot();
-                if (await synchronizeHost()) {
-                  maybeWriteCheckpoint();
-                  maybeUploadControlSnapshot();
-                }
-              }
-            })(),
-            want.has('directory') ? readDirectory(runSignal) : undefined,
-          ]);
-        } catch (cause) { if (!runSignal.aborted) { error = `discovery:${failureCode(cause, 'discovery_unavailable')}`; scheduleRetry(cause); } }
-        changed();
-      }
-    })().finally(() => {
-      if (refreshing !== pass) return;
-      refreshing = undefined;
-      evaluateNotification();
-    });
-    return pass;
+  /** Re-read the given host scopes (default all): marks them for the scheduler's next round. */
+  function refresh(scopes = ALL_SCOPES, reason = 'refresh') {
+    if (!networkActive || signal.aborted) return Promise.resolve();
+    return Promise.all([...scopes].map(scope => scheduler.dirty(scope, { reason, urgency: 'urgent' }).done)).then(() => undefined);
   }
+
+  // This controller's scopes in a scheduler round. Peer discovery and connection never wait
+  // behind host sync or the snapshot; the snapshot check precedes the mailbox round so held
+  // mailbox facts follow it. A pause ends a pass without counting as a failure.
+  const stopOwning = scheduler.own(['control', 'mailbox', 'directory'], async (scopes, reasons, ctx) => {
+    if (!networkActive || signal.aborted || !activeRun) return;
+    const runSignal = activeRun.signal;
+    passes++;
+    let directoryFailed = false;
+    // A pause ends this pass at once: its requests unwind on their aborted signal in the
+    // background, and the next run's rounds never wait for them.
+    let onPause;
+    const paused = new Promise(resolve => { onPause = resolve; if (runSignal.aborted) resolve(); else runSignal.addEventListener('abort', resolve, { once: true }); });
+    try {
+      const work = Promise.all([
+        (async () => {
+          if (scopes.has('mailbox')) {
+            await maybeHydrateFromSnapshot();
+            const released = mailboxReleased;
+            mailboxReleased = false;
+            // This round's sync is shared; a mailbox it held (the snapshot check was still
+            // pending) gets a round of its own once the hold is released.
+            const result = await synchronizeHost(ctx);
+            if (released && result?.mailboxHeld) await synchronizeHost(null);
+          } else if (scopes.has('control')) {
+            // A device with no history checks for the host's snapshot before control facts
+            // arrive (on a public log they are the history it would otherwise replay).
+            if (!snapshotChecked) await maybeHydrateFromSnapshot();
+            const released = mailboxReleased;
+            mailboxReleased = false;
+            const result = await synchronizeHost(ctx, { critical: true });
+            if (released && result?.mailboxHeld) scheduler.dirty('mailbox', { urgency: 'urgent', reason: 'snapshot-released' });
+          }
+          else return;
+          maybeWriteCheckpoint();
+          maybeUploadControlSnapshot();
+        })(),
+        scopes.has('directory') ? readDirectory(runSignal).catch(cause => { directoryFailed = true; throw cause; }) : undefined,
+      ]);
+      work.catch(() => {});
+      await Promise.race([paused, work]);
+    } catch (cause) {
+      if (runSignal.aborted || signal.aborted) return;
+      if (directoryFailed) error = `discovery:${failureCode(cause, 'discovery_unavailable')}`;
+      throw cause;
+    } finally {
+      runSignal.removeEventListener('abort', onPause);
+      passes--;
+      changed();
+    }
+  }, { settled: () => evaluateNotification() });
 
   async function observe(kind, runSignal, consume) {
     let failures = 0;
@@ -510,10 +526,7 @@ export function participateApplication(session, {
       } catch (cause) {
         if (!runSignal.aborted) { error = `discovery:${failureCode(cause, 'discovery_unavailable')}`; changed(); }
       }
-      if (!runSignal.aborted) {
-        scheduleRetry();
-        await pause(Math.min(30_000, 1000 * 2 ** Math.min(failures++, 5)), runSignal);
-      }
+      if (!runSignal.aborted) await pause(Math.min(30_000, 1000 * 2 ** Math.min(failures++, 5)), runSignal);
     }
   }
 
@@ -540,15 +553,15 @@ export function participateApplication(session, {
     });
     observersDone = Promise.allSettled([notifications, invitations]).then(() => undefined);
     void refresh();
-    admissionPollCount = 0; admissionPollSince = Date.now(); scheduleAdmissionPoll(); // admission wake
+    armAwaiting(); // admission wake
   }
 
   function stopNetworkLoops() {
-    clearTimeout(retry); retry = undefined;
-    stopAdmissionPoll(); // admission wake
+    awaiting.disarm(); // admission wake
+    advertiseRetry?.cancel(); advertiseRetry = null;
     hostSync?.release(); hostSync = null;
     // The paused run's requests unwind on its aborted signal; the next run starts its own.
-    advertising = undefined; refreshing = undefined; dirty = false; pendingScopes = new Set();
+    advertising = undefined;
     for (const timer of passiveFallbacks.values()) clearTimeout(timer);
     passiveFallbacks.clear();
     for (const timer of peerRetryTimers.values()) clearTimeout(timer);
@@ -598,74 +611,52 @@ export function participateApplication(session, {
   try { Object.defineProperty(session, 'diagnostics', { value: diagnostics, configurable: true, writable: true }); annotated = true; } catch {}
 
   // --- Admission wake (first visit while awaiting admission) ---
-  // A device awaiting admission on a private log must not depend on one push or on the
-  // admission controller's slow poll: while it is not a reader it reconciles control on its own
-  // backoff (`admissionPollDelay`: 1 s doubling to 5 s for two minutes, then once a minute, so a
-  // device left waiting for a human's approval stays cheap), and the moment it becomes one it runs a control and mailbox
-  // round (which first adopts the waiting snapshot and merges the prefetched envelopes).
+  // A device awaiting admission on a private log must not depend on one push: while it is not a
+  // reader the scheduler's bounded `awaiting` fallback runs its control rounds (shared with the
+  // admission controller's: 1 s doubling to 5 s for two minutes, then once a minute, so a device
+  // left waiting for a human's approval stays cheap; paused while hidden), and the moment it
+  // becomes one it runs a mailbox round (which first adopts the waiting snapshot and merges the
+  // prefetched envelopes).
   // Becoming a reader is not always a change notice: with a provisional control bundle adopted
   // at boot (`status.controlSnapshot`), access decisions wait for this replica's own control
-  // replay, whose completion is only a status notice. So the reader check runs on both.
-  const awaitingAdmission = () => session.genesis?.privateLog !== false && !session.isReader(session.identity.publicKey);
-  let wasReader = !awaitingAdmission(), admissionPoll, admissionPollCount = 0, admissionPollSince = Date.now(), lastHostRoundAt = 0;
-  function scheduleAdmissionPoll() {
-    if (admissionPoll !== undefined || signal.aborted || !networkActive || !awaitingAdmission()) return;
-    const delay = admissionPollDelay(admissionPollCount++, Date.now() - admissionPollSince);
-    const due = Date.now() + delay;
-    const fire = () => {
-      admissionPoll = undefined;
-      if (signal.aborted || !networkActive || !awaitingAdmission()) return;
-      // A host round finished meanwhile (boot, a notification): wait the full delay after it.
-      // The shared retry is pending (a failed round, the host's Retry-After): it runs the next
-      // round, so this one waits behind it.
-      const next = retry !== undefined ? Date.now() + delay : Math.max(due, lastHostRoundAt + delay);
-      if (next > Date.now()) { admissionPoll = setTimeout(fire, next - Date.now()); admissionPoll.unref?.(); return; }
-      // A provisional control bundle still replaying decides nothing yet; its settling (a
-      // status notice) re-checks and resumes the rounds. One control round, no snapshot work.
-      if (controlReplaying()) return;
-      // While it waits on a push, the device also checks that its discovery socket still answers
-      // (a ping; a missing pong reopens it, and `ready` re-reads every scope). Only here: an
-      // idle admitted page keeps zero traffic and timers.
-      adapter.discovery.probe?.();
-      void synchronizeHost().finally(scheduleAdmissionPoll);
-    };
-    admissionPoll = setTimeout(fire, delay);
-    admissionPoll.unref?.();
-  }
-  function stopAdmissionPoll() { clearTimeout(admissionPoll); admissionPoll = undefined; }
-  /** True when this device just became a reader (and its first reader round was started). */
-  function observeReader() {
-    const reader = !awaitingAdmission();
-    if (reader === wasReader) return false;
-    wasReader = reader;
-    if (!reader) return false;
-    stopAdmissionPoll();
+  // replay, whose completion is only a status notice. The session's readiness (`readiness.mjs`)
+  // watches both and names the edge (`became-reader`).
+  const awaitingAdmission = () => !reads(readiness.value.access);
+  const controlReplaying = () => readiness.value.control === 'provisional';
+  const awaiting = scheduler.fallback('awaiting', {
+    scopes: ['control', 'admissions'],
+    active: () => networkActive && !signal.aborted && awaitingAdmission(),
+    // A provisional control bundle still replaying decides nothing yet; its settling
+    // (`control-settled`) resumes the rounds.
+    skip: controlReplaying,
+    // While it waits on a push, the device also checks that its discovery socket still answers
+    // (a ping; a missing pong reopens it, and `ready` re-reads every scope). Only here: an idle
+    // admitted page keeps zero traffic and timers.
+    onFire: () => adapter.discovery.probe?.(),
+  });
+  function armAwaiting() { if (networkActive && !signal.aborted && awaitingAdmission()) awaiting.arm(); }
+  // This device just became a reader: its first reader round.
+  const stopBecameReader = readiness.on('became-reader', () => {
+    awaiting.disarm();
     markOnce('participation:reader');
-    // The admission controller's pass already read control: adopt the waiting snapshot (which
-    // releases the held mailbox with one round), or, without one, join the link's round.
-    if (networkActive && !signal.aborted) void (snapshotChecked ? synchronizeHost() : maybeHydrateFromSnapshot());
-    return true;
-  }
-  const controlReplaying = () => session.status?.controlSnapshot === 'provisional';
-  let replayingSeen = controlReplaying();
-  const stopReaderStatus = session.onStatus?.(() => {
-    const replaying = controlReplaying();
-    if (replayingSeen && !replaying && awaitingAdmission()) scheduleAdmissionPoll();
-    replayingSeen = replaying;
-    if (!observeReader() || !networkActive) return;
+    if (!networkActive || signal.aborted) return;
+    // The admission controller's pass already read control: the mailbox round adopts the
+    // waiting snapshot (which releases the held mailbox) before it reconciles.
+    scheduler.dirty('mailbox', { urgency: 'urgent', reason: 'became-reader' });
     void advertise();
     for (const peer of lastDirectory) if (session.isReader(peer.identity)) void connect(peer);
-  }) ?? (() => {});
+  });
+  // The control replay settled without making this device a reader: resume the waiting rounds.
+  const stopControlSettled = readiness.on('control-settled', () => { if (awaitingAdmission()) armAwaiting(); });
   // --- end admission wake ---
 
   const stopAuthority = session.onChange(() => {
     opsSinceGc += 1;
     if (opsSinceGc >= 200) void maybeCollectGarbage();
-    observeReader();
     if (!networkActive) return;
     // A newly admitted device receives its epoch key through a control change, not
     // a host scope this controller re-reads; adopt the waiting snapshot then.
-    if (!snapshotChecked) void maybeHydrateFromSnapshot();
+    if (!snapshotChecked) hydrateOutsideRound('snapshot-released');
     void advertise();
     for (const peer of lastDirectory) if (session.isReader(peer.identity)) void connect(peer);
   });
@@ -675,7 +666,7 @@ export function participateApplication(session, {
   const closed = new Promise(resolve => {
     let stopping = false;
     const shutdown = () => {
-      if (stopping) return; stopping = true; stopAuthority(); stopReaderStatus();
+      if (stopping) return; stopping = true; stopAuthority(); stopBecameReader(); stopControlSettled(); stopOwning(); awaiting.release();
       if (annotated && session.diagnostics === diagnostics) { try { delete session.diagnostics; } catch {} }
       const closingLinks = [...links.values()];
       stopNetworkLoops();
@@ -688,11 +679,8 @@ export function participateApplication(session, {
     if (signal.aborted) shutdown();
   });
 
-  // Owner extensions expose local delivery and pending-work diagnostics. Reading them
-  // never starts synchronization, exports a snapshot or changes a writer's schedule.
   const deliveryExtension = Object.freeze({
     async call(name) {
-      if (name === 'participation.pendingWork') return pendingWork();
       if (name !== 'delivery.pending') throw Object.assign(Error('EXTENSION_UNKNOWN'), { code: 'EXTENSION_UNKNOWN' });
       return { pending: hostPendingDelivery(session) };
     },
@@ -704,7 +692,6 @@ export function participateApplication(session, {
   return Object.freeze({
     get status() { return status(); },
     get active() { return networkActive; },
-    get pendingWork() { return pendingWork(); },
     extensions: deliveryExtension,
     signal,
     closed,

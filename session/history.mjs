@@ -11,6 +11,8 @@
  *   sent its last request after admission and key arrival: as of those requests this device held
  *   everything the host held. It never claims more than that. A round that was already running
  *   at admission counts when its requests came after it, so it needs no second round.
+ *   Envelopes this device holds that the host refused for good (a read-only member's write) do
+ *   not count against convergence (`settleRefusedMailbox` in host-sync.mjs).
  * - `unknown`: the last host round failed and no peer is connected, so nothing can be said.
  *
  * Local authoring never waits for any of these.

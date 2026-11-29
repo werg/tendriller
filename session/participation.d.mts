@@ -1,9 +1,6 @@
 import type { ApplicationSession, FramedPeerConnection } from '@chronolog/peer-session';
 import type { PeersClient, PeerRendezvous } from '../contract/peers.mjs';
-import type { TransportPendingWork } from '../contract/transport-diagnostics.mjs';
 export { PEER_TRANSPORT_POLICY } from '../contract/transport-policy.mjs';
-/** Read-only local maintenance diagnostics; reading never starts network or checkpoint work. */
-export type ApplicationPendingWork = TransportPendingWork;
 export interface ApplicationParticipationStatus { readonly phase: 'connecting' | 'connected' | 'disconnected' | 'closed'; readonly connectedPeers: readonly string[]; readonly connectionRevision: number; readonly pendingConnections: number; readonly error: string | null }
 /** One authenticated physical link. Counters are the session's measured framing; absent fields are unmeasured. */
 export interface ApplicationLinkDiagnostics {
@@ -21,13 +18,12 @@ export interface ApplicationParticipation {
   readonly status: ApplicationParticipationStatus;
   readonly signal: AbortSignal;
   readonly closed: Promise<void>;
-  readonly pendingWork: ApplicationPendingWork;
   onStatus(listener: (status: ApplicationParticipationStatus) => void): () => void;
   /** The session's per-link diagnostics, annotated with the route this controller selected.
    * While the controller runs, the owned session's own `diagnostics()` returns the same rows. */
   diagnostics(): Promise<readonly ApplicationLinkDiagnostics[]>;
   reconsiderConnections(): Promise<void>;
-  /** Owner extensions: read-only `participation.pendingWork`, `delivery.pending`, and `{ topic: 'delivery', state: { pending } }` pushes. */
+  /** Owner extensions: `delivery.pending` and `{ topic: 'delivery', state: { pending } }` pushes. */
   readonly extensions: { call(name: string, args?: unknown[]): Promise<unknown>; subscribe(listener: (message: unknown) => void): () => void };
   resume(): Promise<void>;
   close(): Promise<void>;

@@ -94,21 +94,6 @@ test('a pushed change re-reads only its scope; an unchanged vector costs nothing
   await h.close();
 });
 
-test('pending-work reads stay inside the local owner and initiate no host traffic', async () => {
-  const h = harness();
-  try {
-    await new Promise(resolve => setTimeout(resolve, 300));
-    const before = { ...h.calls };
-    for (let i = 0; i < 20; i++) {
-      const work = await h.controller.extensions.call('participation.pendingWork');
-      assert.deepEqual(work, h.controller.pendingWork);
-      assert.equal(work.network, false);
-      assert.deepEqual(work.checkpoint, { evaluating: false, scheduled: false, deferred: false, writing: false, auditScheduled: false, auditing: false });
-    }
-    assert.deepEqual(h.calls, before);
-  } finally { await h.close(); }
-});
-
 test('a local audit basis notification does not re-advertise an unchanged settled route', async () => {
   const h = harness();
   try {

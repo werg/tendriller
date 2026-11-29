@@ -188,7 +188,7 @@ test('a deferred checkpoint waits for a successful ordinary sync after a failed 
   const device = mockSession(shared);
   const fetch = host.endpoint.fetch;
   let failSync = false, failedRequests = 0, exports = 0, uploads = 0, clock = 0;
-  const timers = new Map();
+  const timers = new Map(), events = [];
   host.endpoint.fetch = (url, init) => {
     if (failSync) { failedRequests++; return Promise.resolve(new Response('unavailable', { status: 503 })); }
     return fetch(url, init);
@@ -197,6 +197,7 @@ test('a deferred checkpoint waits for a successful ordinary sync after a failed 
   const controller = participateApplication(device.session, {
     peers: peersFor(host, { async uploadSnapshot() { uploads++; return { stored: true, opCount: shared.length }; } }),
     passiveDialDelayMs: 0, async openDirectConnection() { throw new Error('unused'); }, writerKind: 'agent',
+    onCheckpoint: event => events.push(event.type),
     checkpointOptions: {
       now: () => clock, random: () => 0.5,
       setTimer(fn, ms) { const timer = {}; timers.set(timer, { fn, ms }); return timer; },
@@ -205,24 +206,22 @@ test('a deferred checkpoint waits for a successful ordinary sync after a failed 
   });
   try {
     await tick(300);
-    assert.equal(controller.pendingWork.checkpoint.scheduled, true);
+    assert.ok(events.includes('fired'));
     assert.equal(timers.size, 1);
     const [timer, entry] = [...timers][0];
     clock += entry.ms;
     timers.delete(timer); entry.fn();
-    assert.equal(controller.pendingWork.checkpoint.deferred, true, 'the backoff outlived its activity tail');
-    assert.equal(controller.pendingWork.network, false, 'deferred work starts no network by itself');
+    assert.ok(events.includes('due'), 'the backoff outlived its activity tail');
+    assert.equal(exports, 0, 'deferred work starts no network by itself');
 
     failSync = true;
     await controller.resume();
     assert.ok(failedRequests > 0, 'the ordinary sync actually failed');
-    assert.equal(controller.pendingWork.checkpoint.deferred, true, 'a failed round does not flush deferred work');
     assert.equal(exports, 0);
     assert.equal(uploads, 0);
 
     failSync = false;
     await controller.resume(); await tick();
-    assert.equal(controller.pendingWork.checkpoint.deferred, false);
     assert.equal(exports, 1);
     assert.equal(uploads, 1, 'the completed successful round releases the deferred checkpoint');
   } finally {
