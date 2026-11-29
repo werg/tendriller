@@ -428,7 +428,7 @@ test('a publication whose app cannot initialize this browser\'s page data gets a
       window.fixture={async snapshot(){
         const raw=await store.get('tendriller/admission/genesis/'+configuration.applicationId),intent=raw&&decodeRecord(raw);
         const genesis=intent&&decodeLogGenesis(intent.genesisBytes);
-        const rootMember=genesis?.initialTopics?.$admission?.members?.[0]?.publicKey;
+        const members=genesis?.initialTopics?.$admission?.members??{};const rootMember=Object.keys(members)[0];
         return {profileId,viewId,device:identity.publicKey,draft:view.readDraft('draft'),
           bootstrap:intent&&{publicKey:rootMember,epochKey:Array.from(intent.epoch0Key)}};
       }};
