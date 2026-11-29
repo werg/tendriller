@@ -434,6 +434,8 @@ test('a publication whose app cannot initialize this browser\'s page data gets a
       }};
     ` }, alias: { '@tendriller/core/peers': join(process.cwd(), 'dist/sdk/peers.mjs'),
       '@tendriller/core/authority': join(process.cwd(), 'dist/sdk/authority.mjs'),
+      '@tendriller/core/branches': join(process.cwd(), 'dist/sdk/session/branches.mjs'),
+      '@tendriller/core/browser-branches': join(process.cwd(), 'dist/sdk/session/browser-branches.mjs'),
       '@tendriller/core/admission': join(process.cwd(), 'dist/sdk/session/admission.mjs') }, bundle: true,
       format: 'esm', platform: 'browser', write: false });
     const assets = (version: string) => ({
