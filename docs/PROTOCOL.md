@@ -29,10 +29,11 @@ its bytes. Control sync also carries the public CAS nodes its records name.
 Epoch keys and private-group contents stay with the readers of the relevant
 encrypted partition.
 
-Snapshots: bundle v5 is CBOR `[5, logId, sealing 0|1, epoch|null, sealer,
+Snapshots: bundle v6 is CBOR `[6, logId, sealing 0|1, epoch|null, sealer,
 signature, header, body]`. The host verifies the sealed header with
 `readSnapshotBundleHeader` and takes the op count from it. A checkpoint-backed
-header names the exact replay derivation and its state output. The sealer must be an
+header names the exact replay derivation and its complete state output, including
+partitioned execution-state roots. The sealer must be an
 admitted writer and private bundles must be at the current epoch. Storing a
 snapshot compacts the mailbox only for envelopes the header covers, when the
 sealer is a writing member and the embedded admission evidence verifies for
@@ -40,7 +41,9 @@ exactly that frontier. A device waiting for its key
 prefetches the snapshot and holds back the mailbox download until it has
 adopted it. A session trusts a snapshot only when it is local or bound to
 verified admission evidence; otherwise it is a provisional first paint that
-replay confirms.
+replay confirms. Administrator-policy trust remains conditional across reloads
+and receipt of the covered facts. Such a base cannot be exported as a new local
+snapshot until `auditSnapshot()` confirms it by replay.
 
 With a key group's `hideEnvelopeAuthor` policy enabled, the mailbox verifies the
 `mailboxTag` against that group's per-epoch `mailboxVerifyKey` and the envelope
@@ -63,8 +66,12 @@ page, it derives only public control history; opaque mailbox envelopes never
 provide evidence of private state or private finality. The checkpoint commits to
 the canonical history, the CAS replay derivation, and its state output through the
 same computation attestation format used by builds. The host retains the required
-public CAS graph and reuses the previous checkpoint's signed history, so mailbox
-eviction cannot silently remove a finalized operation from the next frontier.
+public CAS graph and composes the prior complete state with the newly received
+suffix. The prior computation comes from the checkpoint already verified by the
+active admission policy; merely receiving a derivation descriptor does not grant
+that trust. The resulting history commitment retains the prior covered facts,
+so mailbox eviction cannot silently remove a finalized operation from the next
+frontier.
 
 ## Opaque peer relay
 
