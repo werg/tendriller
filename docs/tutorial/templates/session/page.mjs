@@ -8,7 +8,7 @@ import { createApplicationBackend, createLiveView } from '@chronolog/peer-sessio
 import { browserProfileId } from '../../shared/helpers/browser-profile.mjs';
 import { loadPublicConfiguration } from '../../shared/helpers/boot-fetch.mjs';
 import { pageElement, untilLocalOpen } from '../../shared/helpers/page-element.mjs';
-import { liveViewKey, liveViewStorage, persistedSnapshot, syncState, zeroRecordState } from '../../shared/helpers/persisted-view.mjs';
+import { adoptedSnapshotReads, liveViewKey, liveViewStorage, persistedSnapshot, syncState, zeroRecordState } from '../../shared/helpers/persisted-view.mjs';
 import { openPageStorage } from '../../shared/helpers/page-storage.mjs';
 import { mountDevices } from '../../shared/helpers/devices-view.mjs';
 import { messageDelivery, watchAgentsPresence } from '../../shared/helpers/agent-requests.mjs';
@@ -173,7 +173,7 @@ async function connect() {
       $('#connection').title = `${status.connectedPeers} connected peers. Saving never waits for the network.`;
     });
     devices = mountDevices({ root: $('#devices'), session, pageUrl: configuration.page_url, storage, configuration });
-    live = createLiveView(session, deriveSessionView, { persistKey: viewKey, storage: liveViewStorage(profileId), onError: error => { viewProblem = true; $('#open-status').hidden = false; $('#open-status').textContent = `View not current: ${error.message}. The last snapshot stays on screen.`; } });
+    live = createLiveView(adoptedSnapshotReads(session), deriveSessionView, { persistKey: viewKey, storage: liveViewStorage(profileId), onError: error => { viewProblem = true; $('#open-status').hidden = false; $('#open-status').textContent = `View not current: ${error.message}. The last snapshot stays on screen.`; } });
     live.subscribe(render);
     watchPresence();
     await mountChat();

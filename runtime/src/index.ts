@@ -14,10 +14,12 @@ if (!window.tendril) {
   const config = window.__TENDRIL__;
   if (!config) throw new Error("The Tendriller runtime requires an explicit page configuration.");
   // Before the rest of boot: the page Worker fetches its graph and the WASM compiles while the
-  // page's own modules load; the page's `openBrowserOwner` then adopts that Worker.
-  if (PRESTART_ENABLED) prestartPageWorker(config);
+  // page's own modules load; the page's `openBrowserOwner` takes it with `tendril.takeWorker`.
+  const prestarted = PRESTART_ENABLED ? prestartPageWorker(config) : null;
   // The hosted entry keeps the page on the latest selected release (one hibernating watch).
-  const api = startRuntime(config, { watchPublication: true });
+  const api = startRuntime(config, { watchPublication: true, prestarted });
+  // A removed or signed-out-and-wiped device starts nothing: drop a Worker nobody took.
+  if (prestarted) api.local.onClose(() => prestarted.discard());
   Object.defineProperty(window, "tendril", { value: api, configurable: true, enumerable: true, writable: false });
   mountUtility(api);
   rasterizeHomeScreenIcon(config);

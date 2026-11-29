@@ -62,6 +62,8 @@ export interface RuntimeOptions {
   signals?: import("../../contract/signals.mjs").Signals;
   /** Open the page's publication watch and switch to a newly selected release at the next safe point (the hosted tendril.js entry does). */
   watchPublication?: boolean;
+  /** The Worker the document prestarted (prestart.ts); `tendril.takeWorker` hands it over once. */
+  prestarted?: import("./prestart").PrestartedWorker | null;
 }
 export function startRuntime(cfg: TendrilConfig, options: RuntimeOptions = {}): RuntimeApi {
   runtimeMark("runtime:start");
@@ -246,6 +248,7 @@ export function startRuntime(cfg: TendrilConfig, options: RuntimeOptions = {}): 
     identity,
     installation: installation.api,
     local: device.api,
+    takeWorker: url => device.api.closed ? undefined : options.prestarted?.take(url),
     publication: {
       async saveOffline() { await registerOffline(); return savePublicationOffline(cfg.base, slotManager.current ?? cfg.publication); },
       get current() { return slotManager.current; },

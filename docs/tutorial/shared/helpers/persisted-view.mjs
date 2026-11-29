@@ -7,7 +7,9 @@
 // replaces it with a current snapshot. Staleness window: from page start until the first
 // current read (normally well under a second on a warm device). On a first visit the first
 // snapshot worth saving is the one adopted from the host's snapshot bundle as soon as the page
-// keys arrive; it is saved like any other, so a reload during the first visit paints at once.
+// keys arrive (read unsettled through `adoptedSnapshotReads`, so it never waits for the newer
+// envelopes to fold); it is saved like any other, so a reload during the first visit paints at
+// once, and Chronolog re-adopts the provisional bundle itself when the session opens again.
 // It may still be provisional or catching up: `syncState(status)` says so. The copy is device-local
 // derived data, keyed by publication (a new release never renders an older release's value
 // shape). `wipeBrowserProfile` deletes it with the rest of the profile when this device is
@@ -59,9 +61,26 @@ export async function persistedSnapshot(key, profileId) {
 }
 
 /**
+ * The session as `createLiveView`'s source. While the application state rests on an adopted
+ * snapshot bundle (Chronolog's `status.snapshot` is `'provisional'` or `'trusted'`), each read
+ * captures the last committed revision at once (`readView({ settled: false })`): the adopted
+ * state, instead of waiting for the pass that folds the newer envelopes. The view re-derives on
+ * the change that pass commits. Otherwise reads wait for a running materialization as usual, so
+ * a warm boot never derives the empty replica before its local cache is restored.
+ */
+export function adoptedSnapshotReads(session) {
+  return Object.freeze({
+    readView: (options = {}) => session.readView(session.status?.snapshot ? { settled: false, ...options } : options),
+    onChange: listener => session.onChange(listener),
+    onStatus: listener => session.onStatus(listener),
+  });
+}
+
+/**
  * The subtle freshness line for a view that is showing records, from the session status
- * (`status.extensions.history`, and `status.extensions.snapshot`, which is `'provisional'` while
- * the state rests on another member's snapshot a background replay is still verifying) and the
+ * (`status.extensions.history`, and Chronolog's `status.snapshot`: `'provisional'` while the
+ * state rests on another member's snapshot a background replay is still verifying, which reads
+ * as syncing; `'trusted'`, an administrator's bundle used without replay, does not) and the
  * live-view snapshot's `stale` flag (the copy saved on this device, painted before the session
  * opened). A first visit renders the adopted snapshot at once; this line says it is still
  * syncing until a host round proved the device current and the snapshot was verified.
@@ -73,7 +92,7 @@ export function syncState(status, { stale = false } = {}) {
   if (stale) return { kind: 'saved', syncing: true, text: 'Saved on this device · refreshing…' };
   if (history === 'awaiting-admission') return { kind: 'joining', syncing: true, text: 'Joining — waiting for approval' };
   if (history === 'unknown') return { kind: 'offline', syncing: false, text: 'Offline · showing what this device holds' };
-  if (history !== 'current' || status?.extensions?.snapshot === 'provisional') return { kind: 'syncing', syncing: true, text: 'Syncing…' };
+  if (history !== 'current' || status?.snapshot === 'provisional') return { kind: 'syncing', syncing: true, text: 'Syncing…' };
   return { kind: 'current', syncing: false, text: '' };
 }
 

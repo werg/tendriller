@@ -296,16 +296,3 @@ test('a private log whose control state has not arrived yet (epoch -1) waits for
   assert.equal(device.session.imported[0].envelopesHeld, 0);
   device.close(); await controller.close();
 });
-
-test('adoptedStateRead resolves on the first readView and restores the session\'s own method', async () => {
-  const { adoptedStateRead } = await import('../../session/participation.mjs');
-  class Session { async readView() { return { revision: 'r' }; } }
-  const session = new Session();
-  const waiting = adoptedStateRead(session, { timeoutMs: 1000 });
-  assert.ok(Object.hasOwn(session, 'readView'), 'observed while waiting');
-  assert.deepEqual(await session.readView(), { revision: 'r' }, 'the read itself is unchanged');
-  assert.equal(await waiting, true);
-  assert.equal(Object.hasOwn(session, 'readView'), false, 'the prototype method is back');
-  assert.equal(await adoptedStateRead(session, { timeoutMs: 20 }), false, 'nobody reads: it times out');
-  assert.equal(Object.hasOwn(session, 'readView'), false);
-});

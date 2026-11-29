@@ -39,12 +39,23 @@ test('the runtime starts the page Worker and its WASM compiles before page.mjs h
   t.after(() => rm(dir, { recursive: true, force: true }));
   const src = join(dir, 'src'), out = join(dir, 'dist');
   await mkdir(src); await mkdir(out);
-  // A starter-shaped page: page.mjs with a first-level chunk, opening the Worker the way
-  // Chronolog's connectTabWorkerOwner does; the real starter page Worker with SQLite.
+  // A starter-shaped page: page.mjs with a first-level chunk, taking the prestarted Worker the
+  // way openBrowserOwner does (`tendril.takeWorker(url)`, else its own); the real starter page
+  // Worker with SQLite. An ordinary construction of the same URL first proves that nothing is
+  // interposed on `window.Worker`: it is a new Worker, and the take still gets the started one.
   const files = {
     'page.mjs': `import { shared } from './shared.mjs';
       const configuration = await (await fetch(new URL('./configuration.json', import.meta.url))).json();
-      const worker = new Worker(new URL('./worker.mjs', import.meta.url), { type: 'module', name: 'tendriller-tab-test' });
+      const workerUrl = new URL('./worker.mjs', import.meta.url);
+      window.nativeWorkerKept = window.Worker === window.originalWorker;
+      const unrelated = new Worker(workerUrl, { type: 'module', name: 'unrelated' });
+      window.unrelatedAdopted = performance.getEntriesByName('tendril:runtime:worker-adopted').length > 0;
+      unrelated.terminate();
+      window.otherUrlTaken = window.tendril.takeWorker(new URL('./shared.mjs', import.meta.url)) !== undefined;
+      const taken = window.tendril.takeWorker(workerUrl);
+      window.workerTaken = taken !== undefined;
+      window.secondTake = window.tendril.takeWorker(workerUrl) !== undefined;
+      const worker = taken ?? new Worker(workerUrl, { type: 'module', name: 'tendriller-tab-test' });
       window.timeline = [];
       worker.addEventListener('message', ({ data }) => { if (data?.type === 'timeline') window.timeline.push(...data.entries.map(entry => entry.name)); });
       worker.addEventListener('error', event => { window.workerError = event.message || 'failed'; });
@@ -87,7 +98,8 @@ test('the runtime starts the page Worker and its WASM compiles before page.mjs h
     const finish = (status, headers, body) => { response.writeHead(status, headers); response.end(body); responded.set(path, performance.now()); };
     if (path === 'index.html') return finish(200, { 'Content-Type': 'text/html', 'Cache-Control': 'no-cache', Link: links }, html);
     if (path === '_runtime/prestart.js') {
-      return finish(200, { 'Content-Type': 'text/javascript' }, `${prestart};TendrilPrestart.prestartPageWorker(window.__TENDRIL__);`);
+      return finish(200, { 'Content-Type': 'text/javascript' }, `window.originalWorker=window.Worker;${prestart};const prestarted=TendrilPrestart.prestartPageWorker(window.__TENDRIL__);` +
+        'window.tendril={takeWorker:url=>prestarted?.take(url)};');
     }
     if (path === 'page.mjs') await new Promise(resolve => setTimeout(resolve, PAGE_DELAY_MS));
     try {
@@ -106,6 +118,9 @@ test('the runtime starts the page Worker and its WASM compiles before page.mjs h
 
   assert.equal(await page.evaluate(() => window.workerError ?? null), null);
   assert.equal(await page.evaluate(() => performance.getEntriesByName('tendril:runtime:worker-adopted').length), 1, 'the page adopted the started Worker');
+  assert.deepEqual(await page.evaluate(() => ({ native: window.nativeWorkerKept, unrelated: window.unrelatedAdopted, otherUrl: window.otherUrlTaken, taken: window.workerTaken, second: window.secondTake })),
+    { native: true, unrelated: false, otherUrl: false, taken: true, second: false },
+    'window.Worker is the browser\'s own; only an explicit take for the Worker\'s URL hands it over, once');
   const pageLoaded = responded.get('page.mjs');
   assert.ok(requests.get('worker.mjs')[0] < pageLoaded - 1_000, 'worker.mjs was requested while page.mjs was still loading');
   for (const path of hints.wasm) assert.ok(requests.get(path)[0] < pageLoaded - 1_000, `${path} was requested while page.mjs was still loading`);

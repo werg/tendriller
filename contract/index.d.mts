@@ -504,6 +504,14 @@ export interface RuntimeServices {
   readonly installation: RuntimeInstallation;
   /** Sign-in session state, local data removal and on-demand durable storage for this device's copy. */
   readonly local: RuntimeLocalCopy;
+  /**
+   * The page Worker this document started during boot (from the build's boot hints), handed over
+   * once to the first take for its own module URL, with any message it posted meanwhile replayed
+   * after the caller's synchronous listeners; pass it as `worker` to `connectTabWorkerOwner`
+   * (`openBrowserOwner` does). Undefined for any other URL, a second take, a Worker that failed to
+   * load, after 60 s unadopted, or once local data closed: then construct a Worker as usual.
+   */
+  takeWorker(url: string | URL): Worker | undefined;
   /** Pure URL builder for authored document/fragment links; preserves live or explicit pinned navigation. No fetch or navigation. */
   documentUrl(reference: string): string;
   /** Resolve an explicit runtime dependency against the publication-pinned runtime. */
