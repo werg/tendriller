@@ -59,6 +59,25 @@ export function controlLaneOf(host: object): ControlLane {
   return lane;
 }
 
+/**
+ * Pinned publication assets (`GET _publications/<n>/<path>`) are immutable bytes served by the
+ * Worker after one page authorization check; they never charge the page or owner budgets (a cold
+ * first visit fetches dozens). This per-principal allowance bounds abuse instead: a burst of 600
+ * refilling 20 a second, and 6,000 page-wide refilling 100 a second.
+ */
+export const ASSET_LANE = Object.freeze({
+  perPrincipal: Object.freeze({ burst: 600, refillMs: 50 }),
+  page: Object.freeze({ burst: 6_000, refillMs: 10 }),
+});
+
+const assetLanes = new WeakMap<object, ControlLane>();
+/** The pinned-asset allowance of one page host (one per Durable Object instance). */
+export function assetLaneOf(host: object): ControlLane {
+  let lane = assetLanes.get(host);
+  if (!lane) assetLanes.set(host, lane = createControlLane(ASSET_LANE));
+  return lane;
+}
+
 /** A control sync's claim on the control lane, by the principal that sends it. */
 export interface ControlClaim { lane: ControlLane; principal: string; now?: number }
 
