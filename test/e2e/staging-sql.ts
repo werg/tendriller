@@ -163,14 +163,14 @@ export async function runStagingSql({ consumer, handle, page, peers, privateInta
 
     const offline = await a.command('add', { id: 4, title: 'Local edit before loss' }, { operationId: 'offline-tail' });
     expect((await offline.materialized({ signal: AbortSignal.timeout(12_000) })).outcome).toBe('accepted');
-    const original = offline.inspect();
+    const original = await offline.inspect();
     expect((await run(b, 'add', { id: 3, title: 'Concurrent task' }, 'concurrent-b')).outcome).toBe('accepted');
     expect((await b.query('tasks', null)).value).toEqual([[1, 'Retained task'], [3, 'Concurrent task']]);
     const reconnected = await connect(a, b);
     await converge(reconnected);
     const everything = [[1, 'Retained task'], [3, 'Concurrent task'], [4, 'Local edit before loss']];
     for (const session of [a, b]) await expect.poll(async () => JSON.stringify((await session.query('tasks', null)).value)).toBe(JSON.stringify(everything));
-    const after = (await a.operations.get('offline-tail')).inspect();
+    const after = await (await a.operations.get('offline-tail')).inspect();
     expect(after.opId, 'convergence never resubmits or retimestamps the original signed operation').toBe(original.opId);
     expect(after.authorTimestampMs).toBe(original.authorTimestampMs);
     expect(after.materialized.outcome).toBe('accepted');

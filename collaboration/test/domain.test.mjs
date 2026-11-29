@@ -55,7 +55,7 @@ async function harness() {
     });
     const mat = await op.materialized();
     await syncAll();
-    const inspected = op.inspect();
+    const inspected = await op.inspect();
     if (mat.outcome !== 'accepted') {
       throw Object.assign(new Error(mat.rejectionCode || 'rejected'), { code: mat.rejectionCode });
     }

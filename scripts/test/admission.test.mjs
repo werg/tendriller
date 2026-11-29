@@ -1149,7 +1149,7 @@ test('invite expiry is on the log: the kernel rejects a non-administrator admiss
     const member = { publicKey: extra.publicKey, wrapKey: extraWrap.publicKey, subject: 'device', reader: true, writer: true, administrator: false, publisher: false };
     const late = await helper.session.submit({ visibility: 'public', awaitMaterialized: true, authorTimestampMs: BigInt(invite.expiresAtMs),
       updates: [{ topic: '$admission', input: { action: 'setMember', member, attestation } }] });
-    assert.equal(late.inspect().materialized.rejectionCode, 'invite_expired');
+    assert.equal((await late.inspect()).materialized.rejectionCode, 'invite_expired');
   } finally { await w.close(); }
 });
 
@@ -1174,7 +1174,7 @@ test('the kernel caps invite admissions and requires the attested subject', asyn
       subject: 'device', accountId: 'acct_other', email: null, publicKey: extra.publicKey, wrapKey: extraWrap.publicKey, label: 'Other', inviteId: invite.inviteId,
     })).attestation));
     const member = { publicKey: extra.publicKey, wrapKey: extraWrap.publicKey, subject: 'device', reader: true, writer: true, administrator: false, publisher: false };
-    const outcomeOf = async input => (await helper.session.submit({ visibility: 'public', awaitMaterialized: true, updates: [{ topic: '$admission', input }] })).inspect().materialized;
+    const outcomeOf = async input => (await (await helper.session.submit({ visibility: 'public', awaitMaterialized: true, updates: [{ topic: '$admission', input }] })).inspect()).materialized;
     assert.equal((await outcomeOf({ action: 'setMember', member, attestation: forged })).rejectionCode, 'invite_exhausted');
     // An attested device admitted as an agent (or any other subject) is refused.
     const phone = await createSigningIdentity(), phoneWrap = await createWrapKeyPair();

@@ -480,7 +480,7 @@ native session. It never falls back to `openSession`, creates a signer, resets
 authority or opens a replacement native store. Native probes run in bounded child
 processes with raw stdout/stderr discarded. They use `identity.publicKey`,
 `readAuthority()` (or an existing public authority provider's `bundle()`),
-`operations.get(id).inspect()` and handle `materialized()`/`operations.retry(id)`.
+`await (await operations.get(id)).inspect()` and handle `materialized()`/`operations.retry(id)`.
 `decodeLogGenesis` and `genesisLogId` verify the genesis block directly; the observer derives
 read-only membership indexes from `$admission`, not another owned authority store.
 

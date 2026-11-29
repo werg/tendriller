@@ -143,7 +143,7 @@ Chronolog merges flat, immutable, Ed25519-signed operation sets. Canonical order
 const op = await session.command('addTask', { id: 't1', title: 'Ship v2' }, { operationId });
 // Resolved: exact signed intent is durable locally, even offline.
 const current = await op.materialized(); // coherent, revisable local outcome
-const inspection = op.inspect();
+const inspection = await op.inspect();
 // inspection.stored / materialized / retained / finalized / excluded are independent facts.
 ```
 
