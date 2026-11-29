@@ -236,7 +236,7 @@ function buildAuthorityTopic(authority, identity, wrapKey, pqWrapKey) {
  * `admission: null`, or a custom `topics.$admission` reducer to opt out of host-attested
  * admission completely. `signalPolicy` (`writers` by default, `readers` or `open`) sets who may
  * publish presence/live signals; the genesis also pins `agentGrant` so any member can admit an
- * attested owner agent. `snapshotTrust` (`verify` by default, `administrators` or `none`) sets
+ * attested owner agent. `snapshotTrust` (`administrators` by default, `verify` or `none`) sets
  * whose snapshot bundles a new device adopts without replaying history (`SNAPSHOT_TRUST_MODES`).
  * `paranoid: true` turns off every optimization that trades security for speed: each admission
  * needs an administrator, snapshot trust is `none` and fuel is `metered` (docs/design/PARANOID_MODE.md).
@@ -264,9 +264,9 @@ export async function createPageGenesis({
   // A Tendriller-managed signal preset applies to attested and open pages; multisig pages and
   // custom `$admission` reducers keep their own signal rules.
   const callerAdmission = Boolean(topics && Object.hasOwn(topics, '$admission'));
-  // New pages pin `verify` (docs/design/ADMIN_CHECKPOINTS.md); a custom `$admission` reducer
-  // keeps its own (Chronolog's `verify` when it says nothing).
-  const trust = paranoid ? 'none' : snapshotTrust !== undefined ? snapshotTrustMode(snapshotTrust) : callerAdmission ? undefined : 'verify';
+  // New pages trust administrators' checkpoints by default (docs/design/ADMIN_CHECKPOINTS.md);
+  // a custom `$admission` reducer keeps its own (Chronolog's `verify` when it says nothing).
+  const trust = paranoid ? 'none' : snapshotTrust !== undefined ? snapshotTrustMode(snapshotTrust) : callerAdmission ? undefined : 'administrators';
   const signals = authority?.mode === 'multisig' || callerAdmission ? undefined : { rules: signalRules(signalPolicy) };
   const authorityState = builtAuthority?.topic.initialState
     ? { ...builtAuthority.topic.initialState, ...(signals ? { signals } : {}), ...(trust ? { snapshotTrust: trust } : {}) }
@@ -1447,7 +1447,7 @@ export function createAdmission(session, {
      * sets the std policy mode, `snapshotTrust: 'none'` and clears `$reducers.unmetered` (sent
      * without that update when `$seals` freezes it); passkey keyrings are removed. It applies from
      * the op onward: members admitted before stay. Off: mode attested and snapshot trust
-     * verify; the unmetered list is not restored.
+     * administrators; the unmetered list is not restored.
      */
     async 'admission.paranoid'(on) {
       if (on === undefined || on === null) return { paranoid: paranoidOf(roster().admission) };
@@ -1456,7 +1456,7 @@ export function createAdmission(session, {
         if (on && (roster().mode ?? 'attested') === 'open') throw failure('PARANOID_OPEN_PAGE', 'An open page admits anyone, so it cannot be paranoid.');
         const updates = on
           ? [{ topic: '$admission', input: { action: 'setMode', mode: PARANOID_ON_LOG } }, { topic: '$admission', input: { action: 'setSnapshotTrust', mode: 'none' } }]
-          : [{ topic: '$admission', input: { action: 'setMode', mode: 'attested' } }, { topic: '$admission', input: { action: 'setSnapshotTrust', mode: 'verify' } }];
+          : [{ topic: '$admission', input: { action: 'setMode', mode: 'attested' } }, { topic: '$admission', input: { action: 'setSnapshotTrust', mode: 'administrators' } }];
         const unmetered = on ? [...(session.topic?.('$reducers')?.unmetered ?? [])].filter(ref => typeof ref === 'string') : [];
         const submit = async list => {
           const op = await session.submit({ visibility: 'public', awaitMaterialized: true, updates: list });
@@ -1739,7 +1739,20 @@ export function createAdmission(session, {
   };
 
   const stopChanges = session.onChange(() => { observeMembership(); emit(); confirmRemovalSoon(); });
-  const stopStatus = session.onStatus?.(status => { if (observeSnapshotRejections(status) | observeStuck(status)) emit(); }) ?? (() => {});
+  // A provisional control bundle (`status.controlSnapshot`, adopted at boot) answers reads only:
+  // membership and keys come from this replica's own control replay, and its completion is a
+  // status notice, not a change. Re-judge membership then, or an admission that arrived (pushed
+  // or synced) while the replay ran would wait for the next poll.
+  let controlSnapshotSeen = session.status?.controlSnapshot ?? null;
+  function observeControlSettled(status) {
+    const next = status?.controlSnapshot ?? null;
+    if (next === controlSnapshotSeen) return false;
+    controlSnapshotSeen = next;
+    rosterMemo = null;
+    observeMembership();
+    return true;
+  }
+  const stopStatus = session.onStatus?.(status => { if (observeSnapshotRejections(status) | observeStuck(status) | observeControlSettled(status)) emit(); }) ?? (() => {});
   // If openPageGenesis already fetched fresh control state in its bootstrap RTT, record its
   // revision so the initial admission pass avoids a redundant second control synchronization.
   if (typeof initialControlRevision === 'string' && initialControlRevision.length > 0) {

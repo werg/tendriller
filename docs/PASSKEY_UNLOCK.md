@@ -51,7 +51,7 @@ In the page owner the admission extension exposes `admission.keyring.status`, `a
 
 ## Where it is off
 
-- **Strict mode.** A reader cannot admit an attested device in strict mode, and `tendril page mode <slug> strict` (or the strict switch) removes every keyring, rotating the key. In strict mode every key holder was approved by an administrator.
+- **Paranoid mode.** A reader cannot admit an attested device in paranoid mode, and `tendril page paranoid <slug> on` (or the paranoid checkbox) removes every keyring, page scope included, rotating the key. In paranoid mode every key holder was approved by an administrator.
 - **Multisig and open pages.** Multisig changes members only by M-of-N proposals; open pages have no keys.
 - **Tree key distribution** (`distribution: 'tree'`). The keyring would have to replay every tree epoch; v1 refuses to enroll it.
 - **Agents and invitees.** v1 limits keyring-signed admissions to the owner account's own devices in the client. The reducer would accept any attested newcomer a reader may admit; enforcing this on the log is the design's v2 (`ownerAdmitters`).

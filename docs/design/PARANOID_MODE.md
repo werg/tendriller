@@ -19,7 +19,7 @@ Turning it on is **one public op** (`admission.paranoid(true)`), whose updates a
 
 The op then removes passkey keyrings, as strict mode does today. Turning it off is one op: `setMode attested` + `setSnapshotTrust administrators`. The unmetered list is not restored, and the result says so. While paranoid is on, `admission.snapshotTrust` refuses another value (`PARANOID_SNAPSHOT_TRUST`). The host and every Tendriller check also treat `mode === 'strict'` as `none`, whatever `snapshotTrust` says, so a concurrent field-level LWW merge cannot reopen the trust.
 
-The change takes effect from the op onward. Earlier admissions, keyrings already used and bundles already adopted stay as they are. The result and the UI say: "Members admitted before stay; review them with `tendril page members <slug>`."
+The change takes effect from the op onward. Earlier admissions, keyrings already used and bundles already adopted stay as they are. The result and the UI say: "Members admitted before stay; review them with `tendril page devices <slug>`."
 
 `createPageGenesis({ paranoid: true })` / `openPageGenesis({ paranoid })` write `mode: 'strict'`, `snapshotTrust: 'none'` and `fuel: 'metered'` into genesis.
 
@@ -95,7 +95,7 @@ For a page that must never downgrade, `--seals '{"paths":{"$admission":{"admissi
 ## 7. CLI and UI
 
 - `tendril page paranoid <slug> [on|off]`. With no value it prints the state. It replaces `tendril page mode`.
-- `tendril page members <slug>`: the roster review the paranoid-on result points to.
+- `tendril page devices <slug>`: the roster review the paranoid-on result points to.
 - `tendril page new … [--paranoid|--no-paranoid]`; the account default applies when neither is given.
 - `admission.paranoid(on)` (page owner API) replaces `admission.mode`. The Devices and access status carries `paranoid: boolean` instead of `mode`, and the waiting phase stays `waiting-approval`. Reason code `strict_mode` becomes `paranoid_mode`.
 - Devices and access: one checkbox, "Paranoid mode: verify everything yourself; slower page loads", replacing the strict-mode one.

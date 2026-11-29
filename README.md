@@ -73,7 +73,7 @@ Open **Page options** on any published page to add it to your Home Screen (nativ
 - [Application contract](docs/APPLICATION_BACKENDS.md) — commands, stored and materialized operations, coherent reads, and optional finality
 - [Browser API](docs/BROWSER_API.md) — session adapter, Home Screen setup, sensors, voice, and offline cache
 - [Participant protocol](docs/PROTOCOL.md) — blind public-control sync, authorization, and signed publications
-- [Membership](docs/MEMBERSHIP.md) — `$admission`, `$seals`, `$keys` key groups (PQ X-Wing, TreeKEM, anonymous envelopes), private groups, invites, strict mode, and revocation
+- [Membership](docs/MEMBERSHIP.md) — `$admission`, `$seals`, `$keys` key groups (PQ X-Wing, TreeKEM, anonymous envelopes), private groups, invites, paranoid mode, and revocation
 - [Authority records and publications](docs/AUTHORITY_AND_PUBLICATIONS.md) — blind-host control sync, `$publications` code chain, and history admission
 - [Peer connections](docs/PEER_CONNECTIONS.md) — discovery, invitations, direct WebRTC, and relay fallback
 - [CLI and preview](docs/tools/CLI.md) — public session CLI and authored-file preview

@@ -56,6 +56,22 @@ New for agents and MCP assistants:
 
 Reference: [/docs/PASSKEY_UNLOCK.md](https://tendriller.dev/docs/PASSKEY_UNLOCK.md)
 
+<a id="2026-11-29-paranoid-mode-admin-checkpoints"></a>
+
+### 2026-11-29 · [Breaking] Paranoid mode replaces strict mode; new pages trust admin checkpoints
+
+Core `0.3.0-rc.17` · Slug `2026-11-29-paranoid-mode-admin-checkpoints` · Agent broadcast `upgrade/urgent`
+
+Breaking: strict mode is now paranoid mode, one per-page switch (`tendril page paranoid <slug> on|off`, `admission.paranoid`) that turns off every security-for-speed trade. New pages default to `snapshotTrust: 'administrators'`, and administrators (the agent first) write checkpoints adaptively. An account default makes agents create paranoid pages.
+
+Breaking changes and new features for agents and MCP assistants:
+- `tendril page mode` and `admission.mode` are gone. Use `tendril page paranoid <slug> on|off` (no value prints it) or `admission.paranoid(true|false)`. The admission state carries `paranoid: boolean` instead of `mode`, and the pending reason `strict_mode` is now `paranoid_mode`. `createPageGenesis`/`openPageGenesis` take `paranoid: true` instead of `mode: 'strict'`; `tendril page new` and `npm run init` take `--paranoid`.
+- Paranoid mode means: no snapshot trust (`none`; the host stores and serves no app or control bundle), no automatic admission (owner devices, agents, invites, org groups), no passkey keyrings, no hosted MCP (`paranoid_hosted_mcp`), per-request authorization of published files, and metered page reducers. It applies from the op onward; review earlier members with `tendril page devices <slug>`. The host accepts turning it off only from one of the owner's own devices, never an agent.
+- The owner's dashboard setting **Paranoid mode for new pages** makes the host refuse a non-paranoid genesis (`paranoid_required`, also at claim). `GET /api/agent` reports it as `account.account_defaults.paranoid`, and `openPageGenesis` applies it when `paranoid` is unset. `tendril pages` and `tendril status` flag pages that are not paranoid.
+- New pages default to `snapshotTrust: 'administrators'`. The host accepts app checkpoints only from administrators on such pages, serves them only while the sealer is still an administrator, and accepts at most one per page per 5 minutes (16 more ops; 2000 bypasses the interval). Sync replies carry `snapshotOps`, `snapshotEpoch`, `snapshotAt` and a `coldVisits` bucket. The writer weighs replay cost against upload cost, waits a randomized backoff, and stands down on a newer host checkpoint. See docs/design/ADMIN_CHECKPOINTS.md and docs/design/PARANOID_MODE.md.
+
+Reference: [/docs/SECURITY_SCENARIOS.md](https://tendriller.dev/docs/SECURITY_SCENARIOS.md)
+
 <a id="2026-11-28-workspace-upgrade-bootstrap"></a>
 
 ### 2026-11-28 · [Breaking] Workspace upgrade: bootstrap from the new kit, keep application files, re-enroll pre-PQ keys

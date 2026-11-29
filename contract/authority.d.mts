@@ -24,6 +24,8 @@ export interface HostApplication {
   readonly admissionAccounts: readonly string[];
   /** Service-origin prefix of this page's invite links: `<inviteBase><inviteId>#invite=<id>.<secret>`. */
   readonly inviteBase: string;
+  /** Before genesis, when the owner account requires paranoid mode for new pages (`openPageGenesis` applies it). */
+  readonly paranoidRequired?: boolean;
   /** Seeded v1 file manifest on browser-first pages prior to the first signed `$publications` op. */
   readonly seededVersion?: {
     readonly version: number;

@@ -78,7 +78,7 @@ After the first working version, use this dedicated prompt:
 | Flow | Required observation |
 | --- | --- |
 | Fresh owner | Signed UI already published; with the agent program running, sign-in is admitted automatically, showing only a short waiting state (no approval screen or pasted data); a reload and a second tab reopen locally; no extra ordering approval |
-| New second profile | Waiting state honest while no member is online; admitted and keyed automatically; New device notice on existing devices; strict mode holds it for Approve; Remove device ends its access |
+| New second profile | Waiting state honest while no member is online; admitted and keyed automatically; New device notice on existing devices; paranoid mode holds it for Approve; Remove device ends its access |
 | Invites | Email/single-use/public link created, copied once, redeemed in another account; revoke and expiry honest |
 | Local Save | Enabled by local signer/store prerequisites even with zero peers, stale view, unavailable agent or history-admission signer |
 | Offline reload | Complete immutable graph saved; identity/keys/data and separate unsent drafts remain |

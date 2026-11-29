@@ -20,7 +20,7 @@ Then pick the admission preset, key policy, groups, seals, history schedule, sig
 
 | App type | Admission preset | Key policy | Groups | Seals | History schedule | Signal policy | Recovery |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Personal journal | `attested`, `--owner-grant admin`, strict mode if devices are shared | `minSuite: 'xwing'` (post-quantum floor), `hideEnvelopeAuthor: true`, bucket padding | none | optional: seal the reducer once stable | `open` | `writers` | Trusted contacts (M-of-N) |
+| Personal journal | `attested`, `--owner-grant admin`, paranoid mode if devices are shared | `minSuite: 'xwing'` (post-quantum floor), `hideEnvelopeAuthor: true`, bucket padding | none | optional: seal the reducer once stable | `open` | `writers` | Trusted contacts (M-of-N) |
 | Team board | `attested`, `--owner-grant writer`; invite teammates as `writer`, leads as `admin` | defaults; `rotateOnRemove` stays on | one key group per sub-team (topic-bound) | seal reducers after review | `open` | `writers` | Two admins hold recovery |
 | Public guestbook | `open` (`--authority open`); read-only pages use `openWrite: false` | none (log is public, not encrypted) | none | seal the moderation reducer and `$admission` paths | `open` | `open` | Not applicable (no private keys) |
 | Booking / payments | `attested` or `multisig` for membership changes | `minSuite: 'xwing'` | optional finance group | `--seals` on reducers; `append-only` ledger paths | `member-quorum` (`threshold: 2`, `scope: 'admission:attest'`) | `writers` | Trusted contacts and 2 admins |
@@ -35,11 +35,13 @@ A new device can skip replaying the whole history by adopting a snapshot bundle 
 
 | Page | Snapshot trust | What it means |
 | --- | --- | --- |
-| Personal or single-owner page (journal, one person's devices and agent) | `administrators` | Fast cold start. A bundle sealed by a member who was an administrator at its frontier is used as is, with no replay. |
-| Multi-party page with members you do not fully trust (team board, family list, invited people) | `verify` (default) | The bundle is adopted provisionally: reads are served at once and a background replay checks it. A bundle the replay disproves is discarded. |
-| High assurance (booking, payments, anything audited) | `none` | Another device's bundle is never adopted. The device replays history before it reads, so a first visit to a large page is slow. |
+| Personal or single-owner page (journal, one person's devices and agent) | `administrators` (default for new pages) | Fast cold start. A bundle sealed by a member who was an administrator at its frontier is used as is, with no replay. The host serves it only while its sealer is still an administrator. |
+| Multi-party page with members you do not fully trust (team board, family list, invited people) | `verify` | The bundle is adopted provisionally: reads are served at once and a background replay checks it. A bundle the replay disproves is discarded. |
+| High assurance (booking, payments, anything audited) | `none`, or paranoid mode | Another device's bundle is never adopted. The device replays history before it reads, so a first visit to a large page is slow. |
 
-The trade-off, in plain words: trusting administrators' snapshots means trusting them not to forge state, including content attributed to other people. An administrator's forged bundle is not checked unless someone audits it (`session.auditSnapshot()`). Choose `administrators` only when the administrators are the person and their own devices and agent.
+The trade-off, in plain words: trusting administrators' snapshots means trusting them not to forge state, including content attributed to other people. An administrator's forged bundle is not checked unless someone audits it (`session.auditSnapshot()`). Keep `administrators` only when the administrators are the person and their own devices and agent; pick `verify` for pages with other administrators.
+
+Administrators write the checkpoints the host serves (the owner's agent first): a device writes one only when a cold visitor's replay would cost clearly more than its upload, waits a random delay scaled by the online administrators, and stands down when the host already holds a newer one. The host accepts at most one per page per 5 minutes.
 
 When a replay or an audit disproves a bundle, the session discards it, re-derives the state from signed operations and never adopts it again. Devices and access then shows a security notice: "A snapshot from <member> did not match the page's history and was discarded." Diagnostics report a `SNAPSHOT_REJECTED` finding. Ask who controls that member and consider removing it.
 
@@ -61,12 +63,12 @@ Unmetered code keeps its deterministic memory and stack limits; only the fuel co
 ```sh
 npm run init -- <slug> [--authority attested|multisig|open] [--owner-grant reader|writer|admin] \
   [--admission-schedule JSON] [--seals JSON] [--signal-policy writers|readers|open] \
-  [--snapshot-trust verify|administrators|none] [--fuel trusted|metered]
+  [--snapshot-trust verify|administrators|none] [--fuel trusted|metered] [--paranoid]
 ```
 
 `tendril page new --template NAME` takes the same flags, including `--fuel metered`.
 
-In code: `openPageGenesis({ authority, ownerGrant, admissionSchedule, seals, keysPolicy, signalPolicy, snapshotTrust, fuel, ... })` or `createPageGenesis({ ..., fuel: 'metered' })` from `@tendriller/core/admission`.
+In code: `openPageGenesis({ authority, ownerGrant, admissionSchedule, seals, keysPolicy, signalPolicy, snapshotTrust, fuel, paranoid, ... })` or `createPageGenesis({ ..., fuel: 'metered' })` from `@tendriller/core/admission`.
 
 `tendril page snapshot-trust <slug> [verify|administrators|none]` changes snapshot trust later (an administrator action); with no value it prints the current mode. In the page owner, `admission.snapshotTrust` does the same. `session.auditSnapshot()` replays the history a bundle trusted without replay covers and compares (`confirmed`, `rejected`, `incomplete` or `none`); `session.status.snapshotTrusted` is true while such a bundle is in use.
 
@@ -82,9 +84,26 @@ Key policy (`minSuite`, `paddingBucketBytes`, `hideEnvelopeAuthor`, `rotateOnRem
 
 Each preset is a fixed list of on-log role rules (`writer`, `reader` or `*`), so it applies to new members at once without anyone rewriting it. In every preset, `agent/*` topics (agent streams, presence and RPC replies) are accepted only from agent members, except the two that viewers send to agents: `agent/presence/ping` and `agent/rpc/req`. The protocol enforces this: every peer drops an `agent/*` signal from a human member, so clients do not need to filter. `tendril page signals <slug> [writers|readers|open]` sets the preset; with no argument it prints the current one. See [Application signals](APPLICATION_SIGNALS.md).
 
+### Paranoid mode
+
+One per-page switch turns off every optimization that trades security for speed:
+
+- no snapshot is trusted (`snapshotTrust: 'none'`): every device replays the history itself, and the host stores and serves no app or control bundle;
+- no automatic admission: signed-in owner devices, attested agents, invite redemptions and org groups all wait for an administrator's approval;
+- passkey keyrings are removed and cannot be set up (a keyring admits devices by itself);
+- hosted MCP is refused (it is host-trusted);
+- each published file is authorized on every request (no 5-second grant cache);
+- page reducers are metered (`$reducers.unmetered` is cleared; standard modules stay native).
+
+`tendril page paranoid <slug> on|off` (an administrator action; no value prints the state), the **Paranoid mode** checkbox in Devices and access, or `admission.paranoid(true)` in the page owner. `tendril page new --paranoid` (or `openPageGenesis({ paranoid: true })`) creates the page paranoid. It applies from the op onward: members admitted before stay, so review them with `tendril page devices <slug>`. Turning it off is an ordinary administrator op, except that the host accepts it only from one of the owner's own devices, never from an agent.
+
+The account setting **Paranoid mode for new pages** (dashboard settings) makes the host refuse any new page that is not paranoid, including pages agents create (`paranoid_required`); `tendril page new` applies it by itself. With it on, the dashboard, `tendril pages` and `tendril status` flag every page you take part in that is not paranoid, and such a page shows you a notice naming what it trades. Your preference is never written to any page log.
+
+A compromised administrator agent still holds the data keys and can approve members, so keep agents non-administrators (`--agent-grant writer`) where that matters.
+
 ### Admission, invites and devices
 
-- `tendril page mode <slug> attested|strict`: attested auto-admits the owner's signed-in devices; strict holds each for an administrator.
+- `tendril page paranoid <slug> on|off`: off (default) auto-admits the owner's signed-in devices; on holds each for an administrator (see Paranoid mode).
 - `tendril page owner-grant <slug> reader|writer|admin`: rights the owner's devices receive.
 - `tendril page agent-grant <slug> reader|writer|admin`: rights the owner's attested agents receive (default `writer`, which also publishes). Any member admits an attested agent with exactly this grant; `admin` makes attested agents administrators. The agent that created the page is its administrator from genesis.
 - Each policy field (mode, owner grant, agent grant, host key, accounts, invites, removals) is its own signed action. Concurrent changes by administrators on different devices, even offline ones, merge field by field; for one field the later change wins.
@@ -103,7 +122,7 @@ A passkey lets the owner's new devices open a private attested page with no othe
 | --- | --- | --- |
 | Personal or single-owner page, team page | `account` (default) | One passkey opens all of the owner's pages; the broker on the service origin gives each page only its own derived secret. |
 | Owner who does not want to trust the host-served broker, or a custom domain | `page` | A passkey for this page only, run by the page itself. |
-| Strict-mode, multisig or open page, or "new devices must wait for a person" | `off` | Strict mode removes keyrings anyway; multisig and open pages have none. |
+| Paranoid, multisig or open page, or "new devices must wait for a person" | `off` | Paranoid mode removes keyrings anyway; multisig and open pages have none. |
 
 Say it plainly: "With a passkey, your new devices open this page instantly. Anyone who has both your passkey and a sign-in to your account can let a device in, so treat the passkey like the account itself." Setting it up and removing it are one button in Devices and access; the agent chooses the setting with `tendril page passkey`.
 
@@ -131,8 +150,8 @@ Connecting an assistant admits it as a member sealed to its OAuth grant's key, s
 - **The host sees public control state.** Membership, policy and key-group structure are public on the log. Member emails are stored only as salted digests, never plaintext. Key groups use opaque ids, so labels and topic names do not leak.
 - **Invite links carry a secret in the URL fragment** (`#invite=...`), which browsers do not send to servers. Treat the link like a password: use `--email` binding, `--max`, and `--expires` for anything sensitive, and `revoke-invite` if it leaks.
 - **Signals are ephemeral** presence and live frames, authorized by the signal policy and not part of durable history.
-- **Snapshot trust decides who can shortcut history.** With `verify` (the default) a forged snapshot is caught by replay and discarded with a notice. With `administrators`, an administrator could forge state, including content that looks written by someone else, until an audit catches it. With `none`, nothing is trusted and first visits replay everything.
-- **A passkey is a key to the page.** The keyring's secret exists only while the passkey is used; nothing stores it. Whoever holds the synced passkey (the passkey provider's account) and a sign-in to the owner's account can let a device in and read every epoch sealed to the keyring. A host that serves malicious page or broker code during a passkey prompt could capture the keyring secret, the same first-visit trust every page already places in the host. With the account-wide passkey, that broker code sees a secret that opens every page; choose `page` scope if that matters. Removing a lost device does not remove the passkey on it: remove **Passkey unlock** too (it rotates), then set up a new passkey. A stolen sign-in still gets an owner device admitted by an online agent, with or without a passkey; strict mode is the protection against that.
+- **Snapshot trust decides who can shortcut history.** With `administrators` (the default for new pages), an administrator could forge state, including content that looks written by someone else, until an audit catches it; administrator devices and the agent audit trusted bundles in the background when idle. With `verify` a forged snapshot is caught by replay and discarded with a notice. With `none` (and in paranoid mode), nothing is trusted and first visits replay everything.
+- **A passkey is a key to the page.** The keyring's secret exists only while the passkey is used; nothing stores it. Whoever holds the synced passkey (the passkey provider's account) and a sign-in to the owner's account can let a device in and read every epoch sealed to the keyring. A host that serves malicious page or broker code during a passkey prompt could capture the keyring secret, the same first-visit trust every page already places in the host. With the account-wide passkey, that broker code sees a secret that opens every page; choose `page` scope if that matters. Removing a lost device does not remove the passkey on it: remove **Passkey unlock** too (it rotates), then set up a new passkey. A stolen sign-in still gets an owner device admitted by an online agent, with or without a passkey; paranoid mode is the protection against that.
 - **Public pages are public.** With `--authority open` the log is unencrypted; mount `mountGovernanceBanner` so visitors understand that.
 
 ## Checklist before delivery

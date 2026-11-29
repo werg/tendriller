@@ -5,6 +5,8 @@ import { acquireHostSync, hostPendingDelivery, onHostPendingDelivery, prefetchMa
 import { PEER_TRANSPORT_POLICY } from '../contract/transport-policy.mjs';
 import { createHostRevisionTracker } from '../contract/discovery-watch.mjs';
 import { markOnce, measure, now as timelineNow, span } from './timeline.mjs';
+import { createCheckpointWriter, detectWriterKind } from './checkpoint-writer.mjs';
+import { snapshotTrustOf } from './admission.mjs';
 export { PEER_TRANSPORT_POLICY };
 const failureCode = (cause, fallback) => { const code = cause?.code ?? cause?.message; return typeof code === 'string' && /^[A-Za-z][A-Za-z0-9_]{0,95}$/.test(code) ? code : fallback; };
 // `peers/invite` answers 404 `peer_unavailable` when the peer has no live invitation
@@ -36,6 +38,12 @@ export function participateApplication(session, {
   // The snapshot fetch a cold boot started beside its genesis bootstrap (`peers.fetchSnapshot()`),
   // used instead of fetching it again once this controller runs.
   snapshotPrefetch: bootSnapshot = null,
+  // Who writes admin checkpoints from here: `agent` (native), `desktop` or `phone`; detected by default.
+  writerKind = detectWriterKind(),
+  // Checkpoint writer events (`fired`, `suppressed`, `stored`, `rejected`, `skipped`, `audit`).
+  onCheckpoint,
+  // Overrides for the writer (`random`, `defaults`, clocks); tests only.
+  checkpointOptions = {},
 } = {}) {
   if (!Number.isSafeInteger(upgradeCooldownMs) || upgradeCooldownMs < 0 || upgradeCooldownMs > 600_000) throw TypeError('upgradeCooldownMs must be a bounded integer');
   if (!Number.isSafeInteger(passiveDialDelayMs) || passiveDialDelayMs < 0 || passiveDialDelayMs > 30_000) throw TypeError('passiveDialDelayMs must be a bounded integer');
@@ -236,11 +244,7 @@ export function participateApplication(session, {
     return Promise.allSettled(work.map(peerId => connect({ identity: peerId, route: null }, undefined, true))).then(() => undefined);
   }
 
-  // `lastSnapshotOpCount` is the history the host's snapshot is known to cover. It starts unknown;
-  // the first completed host sync sets it to what this device then holds (that history is the
-  // host's already), so a boot or reload never re-uploads it. Only 25 operations this session
-  // authored or received since then make an upload worthwhile.
-  let snapshotChecked = false, lastSnapshotOpCount = null, snapshotUploading = false;
+  let snapshotChecked = false;
   let lastDirectory = [];
   // The host sync-v3 link (`host-sync.mjs`), held while this controller owns the network.
   let hostSync = null;
@@ -256,10 +260,9 @@ export function participateApplication(session, {
   let snapshotPrefetch = bootSnapshot ? span('participation:snapshot-boot-fetch', () => Promise.resolve(bootSnapshot)).catch(() => null) : null;
   let mailboxPrefetch = null, snapshotWaiting = false, hydrating = null, hydrateAgain = false;
   const holdMailbox = () => !snapshotChecked || snapshotWaiting;
-  function settleSnapshot(count) {
+  function settleSnapshot() {
     const held = holdMailbox();
     snapshotChecked = true; snapshotWaiting = false; snapshotPrefetch = null;
-    if (count !== undefined) lastSnapshotOpCount = count;
     return held;
   }
   /** Coalesced: the onChange and refresh paths share one check and import; a call meanwhile checks again after it. */
@@ -317,25 +320,22 @@ export function participateApplication(session, {
     if (released) void synchronizeHost();
   }
 
-  function maybeUploadSnapshot() {
-    if (snapshotUploading || signal.aborted || !networkActive) return;
-    if (typeof peers.uploadSnapshot !== 'function' || typeof session.exportMaterializedSnapshot !== 'function') return;
-    if (session.status?.canAuthor === false) return;
-    snapshotUploading = true;
-    void (async () => {
-      try {
-        const facts = await session.exportFacts();
-        const isPrivate = session.genesis?.privateLog !== false;
-        const opCount = isPrivate ? (facts.encryptedEnvelopes?.length ?? 0) : (facts.publicOps?.length ?? 0);
-        if (lastSnapshotOpCount === null) { lastSnapshotOpCount = opCount; return; }
-        if (opCount < 10 || opCount - lastSnapshotOpCount < 25) return;
-        const bundle = await session.exportMaterializedSnapshot();
-        if (!bundle || bundle.byteLength === 0 || bundle.byteLength > 15 * 1024 * 1024) return;
-        const res = await peers.uploadSnapshot(bundle, { signal }).catch(() => null);
-        // A host already holding a snapshot with more operations covers this one too.
-        if (res?.stored || res?.reason === 'stale') lastSnapshotOpCount = opCount;
-      } catch {}
-    })().finally(() => { snapshotUploading = false; });
+  // Admin checkpoints (checkpoint-writer.mjs): after each completed host sync the writer weighs
+  // a cold device's replay against this device's export and upload, waits a random delay scaled
+  // by the online administrators, and stands down when a sync shows a newer host checkpoint.
+  const checkpoints = typeof peers.uploadSnapshot === 'function' && typeof session.exportMaterializedSnapshot === 'function'
+    ? createCheckpointWriter({
+      ...checkpointOptions, session, signal, kind: writerKind, onEvent: onCheckpoint,
+      upload: bytes => span('participation:checkpoint-upload', () => peers.uploadSnapshot(bytes, { signal }), { bytes: bytes.byteLength }),
+      sync: () => synchronizeHost(),
+      onlineAdmins: () => new Set(lastDirectory.map(peer => peer.identity)
+        .filter(id => id !== session.identity.publicKey && session.isAdministrator?.(id))).size,
+    })
+    : null;
+  signal.addEventListener('abort', () => checkpoints?.close(), { once: true });
+  function maybeWriteCheckpoint() {
+    if (!checkpoints || signal.aborted || !networkActive || !snapshotChecked) return;
+    void checkpoints.evaluate().catch(() => {});
   }
 
   // Control bundle (`session.exportControlSnapshot`, no replay: the control kernel holds it) that
@@ -348,6 +348,8 @@ export function participateApplication(session, {
   let controlUploading = false;
   function maybeUploadControlSnapshot() {
     if (controlUploading || signal.aborted || !networkActive || session.genesis?.privateLog === false) return;
+    // Paranoid mode or snapshot trust none: no device adopts another's bundle, so none is offered.
+    if (snapshotTrustOf(session.topic?.('$admission')) === 'none') return;
     if (typeof peers.uploadControlSnapshot !== 'function' || typeof session.exportControlSnapshot !== 'function' || typeof session.factIds !== 'function') return;
     const held = session.factIds('public').size;
     if (controlSnapshotMark === null) { controlSnapshotMark = held; return; }
@@ -404,6 +406,7 @@ export function participateApplication(session, {
     if (!link) return;
     try {
       const result = await span('participation:host-sync', () => link.synchronize());
+      checkpoints?.observe(result?.mailbox?.meta ?? result?.control?.meta);
       const seen = syncRevisions(result);
       if (typeof seen.control === 'string') revisions.observe('control', seen.control);
       if (typeof seen.mailbox === 'string') revisions.observe('mailbox', seen.mailbox);
@@ -452,7 +455,7 @@ export function participateApplication(session, {
               if (want.has('control') || want.has('mailbox')) {
                 await maybeHydrateFromSnapshot();
                 await synchronizeHost();
-                maybeUploadSnapshot();
+                maybeWriteCheckpoint();
                 maybeUploadControlSnapshot();
               }
             })(),
