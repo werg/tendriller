@@ -39,6 +39,8 @@ export type InjectConfig = {
   defaultView?: string;
   /** Server-rendered install branding, not part of the runtime configuration. */
   branding?: PageBranding;
+  /** The entry document's page Worker and the WASM it compiles at start (boot-hints.ts). */
+  boot?: import("../../contract/index.mjs").RuntimeBootHints;
 } & ({ publication: PublicationManifest; documentPath: string } | { publication?: null; documentPath: null });
 
 /** Escapes a JSON string for safe inclusion inside a <script> element. */
@@ -66,6 +68,7 @@ export function runtimeTags(cfg: InjectConfig, installTags = `<link rel="manifes
     ...(cfg.broadcastLatestSeq ? { broadcastLatestSeq: cfg.broadcastLatestSeq } : {}),
     ...(cfg.viewerRole ? { viewerRole: cfg.viewerRole } : {}),
     ...(cfg.defaultView ? { defaultView: cfg.defaultView } : {}),
+    ...(cfg.boot ? { boot: cfg.boot } : {}),
     features: { ...cfg.features, ...publication?.runtime.features }, ...(publication ? { publication } : {}) };
   return (
     `<base href="${attr(documentBase)}">` +

@@ -12,9 +12,13 @@
 //   in sequential waves inside session creation.
 // - index.html: `<link rel=preload as=fetch>` for configuration.json and `<link rel=modulepreload>`
 //   for page.mjs and its first-level static imports only: what the document's main module
-//   graph needs first. The Worker graph and the WASM get no document preload: a document
-//   preload does not match a Worker module or WASM fetch, so on a slow first visit those
-//   hints only competed for bandwidth and were reported "preloaded but not used".
+//   graph needs first.
+// - tendriller-boot.json (`bootHints`): the same list plus worker.mjs and the WASM its first
+//   module wave imports. The host sends it as `Link` headers on the document response (so the
+//   fetches start before the HTML is parsed, or with 103 Early Hints), and the page runtime
+//   starts worker.mjs as soon as it runs and compiles that WASM from the document, handing both
+//   to the page's `openBrowserOwner`. The Worker's own modules get no preload: a document preload
+//   never matches a Worker's module fetch, so it would be "preloaded but not used".
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { relative, resolve, sep } from 'node:path';
@@ -48,6 +52,33 @@ export function firstLevelImports(metafile, workdir, outdir, entryName) {
     .filter(path => outputs.has(path) && path.endsWith('.mjs'));
   return [entry, ...new Set(direct)];
 }
+
+/**
+ * WASM files (output paths relative to `outdir`, POSIX) that `entry`'s static module graph (with
+ * `eager`, the chunks the build made static imports) imports with the file loader: what the
+ * Worker fetches and compiles when its body runs.
+ */
+export function staticWasm(metafile, workdir, outdir, entryName, eager = []) {
+  if (!metafile?.outputs) return [];
+  const rel = path => relative(outdir, resolve(workdir, path)).split(sep).join('/');
+  const outputs = new Map(Object.entries(metafile.outputs).map(([path, value]) => [rel(path), value]));
+  const seen = new Set(), wasm = new Set();
+  for (const stack = [`${entryName}.mjs`, ...eager]; stack.length;) {
+    const path = stack.pop();
+    if (seen.has(path) || !outputs.has(path)) continue;
+    seen.add(path);
+    for (const item of outputs.get(path).imports ?? []) {
+      if (item.external) continue;
+      const target = rel(item.path);
+      if (item.kind === 'import-statement') stack.push(target);
+      else if (item.kind === 'file-loader' && target.endsWith('.wasm')) wasm.add(target);
+    }
+  }
+  return [...wasm].sort();
+}
+
+/** Published path of the boot hints the host turns into `Link` headers (server/src/boot-hints.ts). */
+export const BOOT_HINTS_FILE = 'tendriller-boot.json';
 
 // Packages whose `import()` splits session creation always reaches. A page's own lazy code
 // (and any other package's) stays lazy.
@@ -105,11 +136,20 @@ export async function bundlePage(bundle, { root, output, extra = {} }) {
     const workerUrl = new URL('worker.mjs', output);
     await writeFile(workerUrl, eager.map(path => `import"./${path}";`).join('') + await readFile(workerUrl, 'utf8'));
   }
-  // The Worker fetches its own graph and WASM; the document preloads only its first modules.
+  // The Worker fetches its own graph; the document preloads only its first modules.
+  const modules = firstLevelImports(page?.metafile, absWorkingDir, outdir, 'page');
   const hints = [
     '<link rel="preload" href="./configuration.json" as="fetch" crossorigin>',
-    ...firstLevelImports(page?.metafile, absWorkingDir, outdir, 'page').map(path => `<link rel="modulepreload" href="./${attr(path)}">`),
+    ...modules.map(path => `<link rel="modulepreload" href="./${attr(path)}">`),
   ].join('');
+  const hasWorker = Boolean(worker?.metafile && Object.keys(worker.metafile.outputs).some(path => path.endsWith('worker.mjs')));
+  await writeFile(new URL(BOOT_HINTS_FILE, output), JSON.stringify({
+    format: 'tendriller-boot/v1',
+    document: 'index.html',
+    configuration: 'configuration.json',
+    modules,
+    ...(hasWorker ? { worker: 'worker.mjs', wasm: staticWasm(worker.metafile, absWorkingDir, outdir, 'worker', eager) } : {}),
+  }) + '\n');
   const htmlUrl = new URL('index.html', output);
   let html;
   try { html = await readFile(htmlUrl, 'utf8'); } catch { return; }
@@ -148,12 +188,15 @@ export async function buildTemplatePage(context, { root, output = new URL('./dis
     if (!['https:', 'http:'].includes(pageUrl.protocol) || pageUrl.username || pageUrl.password || pageUrl.search || pageUrl.hash) {
       throw Error('Invalid public page URL');
     }
+    // `tendril page passkey <slug> account|page|off` records how this page offers passkey unlock.
+    const passkey = (await context.readPrivate('passkey.json', true).catch(() => null))?.scope;
     await mkdir(output, { recursive: true });
     await writeFile(new URL('configuration.json', output), JSON.stringify({
       applicationId: context.page.applicationId,
       page_url: context.page.pageUrl,
       serviceOrigin: context.service,
       pageId: context.page.id,
+      ...(['page', 'off'].includes(passkey) ? { passkey } : {}),
       ...configuration,
       ...(template ? { template: { name: template.name, version: template.version } } : {}),
       ...(Object.keys(params).length ? { params } : {}),

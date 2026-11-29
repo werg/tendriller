@@ -10,7 +10,8 @@ import { holdingPage, injectRuntime, type PublicationManifest } from "./inject";
 import { appleTouchIcon, iconRasterRequest, rasterFavicon } from "./icon-raster";
 import { allPageBases, extractAuthoredBranding } from "./page-icon";
 import { MAX_FILES_PER_VERSION } from "./limits";
-import { isHtmlType } from "./mime";
+import { isHtmlType, servedFileType } from "./mime";
+import { BOOT_HINTS_PATH, bootLinks, parseBootHints, runtimeBoot, type BootHints } from "./boot-hints";
 import { assetResponse, etagMatches, immutableObject, type CacheContext } from "./immutable-cache";
 import type { Env } from "./env";
 import { brandMark } from "./brand";
@@ -104,7 +105,10 @@ function cleanupPrunedVersionMeta(t: Tendril, prunedVersion: number): void {
       t.db.del(`pub_receipt:${opId}`);
     }
   }
+  t.db.del(bootHintsKey(prunedVersion));
 }
+
+const bootHintsKey = (version: number) => `boot_hints:${version}`;
 
 /**
  * Evict the oldest non-current host publication version and immediately garbage-collect
@@ -218,6 +222,8 @@ interface PublicationIndex {
   runtime: { id: string; version: string; features: PublicationManifest["runtime"]["features"] };
   files: ReadonlyMap<string, VersionFile>;
   assets: PublicationManifest["assets"];
+  /** The build's first-visit boot hints for the entry document (boot-hints.ts), if it wrote any. */
+  boot: BootHints | null;
 }
 
 /**
@@ -238,6 +244,7 @@ function publicationIndex(t: Tendril, version: number): PublicationIndex | null 
       runtime: Object.freeze({ id: row.runtime_id, version: row.runtime_version, features: JSON.parse(row.runtime_features) }),
       files: new Map(list.map(file => [file.path, Object.freeze(file)])),
       assets: Object.freeze(list.map(file => Object.freeze({ path: file.path, sha256: file.hash, type: file.type, size: file.size }))) as PublicationManifest["assets"],
+      boot: t.db.get<BootHints | null>(bootHintsKey(version), null),
     });
   }, ["versions", "version_files"]);
 }
@@ -283,6 +290,16 @@ export async function createVersion(t: Tendril, files: Map<string, VersionFile>,
       }
     }
   } catch { /* non-fatal; falls back to meta/generated icon */ }
+  // The build's boot hints, validated against this version's files once (boot-hints.ts).
+  let bootHints: BootHints | null = null;
+  try {
+    const hintsFile = files.get(BOOT_HINTS_PATH);
+    if (hintsFile && hintsFile.size <= 16 * 1024 && t.env.FILES) {
+      const obj = await t.env.FILES.get(fileKey(t, hintsFile.hash));
+      const served = new Map([...files.values()].map(file => [file.path, { ...file, type: servedFileType(file.path, file.type) }]));
+      if (obj) bootHints = parseBootHints(await obj.text(), served, entry);
+    }
+  } catch { /* Non-fatal: the document loads without boot hints. */ }
   const publishedAt = t.now();
   const prunedHashes = new Set<string>();
   const n = t.transaction(() => {
@@ -291,10 +308,11 @@ export async function createVersion(t: Tendril, files: Map<string, VersionFile>,
     t.db.run("INSERT INTO versions (version, created_at, runtime_id, runtime_version, runtime_features, message, by, risk_score, risk_flags) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
       next, publishedAt, runtimeRelease.id, runtimeRelease.version, JSON.stringify(runtimeRelease.features), message, by, riskScore, JSON.stringify(riskFlags));
     for (const f of files.values()) {
-      t.db.run("INSERT INTO version_files (version, path, hash, type, size) VALUES (?, ?, ?, ?, ?)", next, f.path, f.hash, f.type, f.size);
+      t.db.run("INSERT INTO version_files (version, path, hash, type, size) VALUES (?, ?, ?, ?, ?)", next, f.path, f.hash, servedFileType(f.path, f.type), f.size);
 
     }
     t.db.run("UPDATE versions SET entry=? WHERE version=?", entry, next);
+    if (bootHints) t.db.set(bootHintsKey(next), bootHints);
     t.db.set("latest", next);
     t.db.set("current", next);
     if (authoredBranding) {
@@ -479,6 +497,9 @@ export async function servePageFile(t: Tendril, req: Request, base: string, rest
   ]);
   timing?.add("meta", Date.now() - metaStart);
   const pubManifest = publicationManifest(t, version, base);
+  // The build's boot hints apply to the document they were computed for (the entry).
+  const boot = index?.boot && index.boot.document === path ? index.boot : null;
+  const runtimeBootHints = boot ? runtimeBoot(boot) : undefined;
   const rasterIcon = rasterFavicon(t, base);
   const brand = branding();
   const rasterReq = iconRasterRequest(t, role);
@@ -492,12 +513,15 @@ export async function servePageFile(t: Tendril, req: Request, base: string, rest
     ...(linkView ? { defaultView: linkView } : {}),
     branding: { ...brand, appleIcon, rasterIcon },
     iconRaster: rasterReq,
+    ...(runtimeBootHints ? { boot: runtimeBootHints } : {}),
   };
   // The tag covers the authored bytes (by hash) and every injected value.
   const htmlTag = `W/"${(await sha256Hex(`${file.hash}|${JSON.stringify(config)}`)).slice(0, 24)}"`;
   headers.set("ETag", htmlTag);
-  // Only what the document itself uses first. The Worker fetches its own modules and WASM: a
-  // document preload never matches those requests, so it was only reported "preloaded but not used".
+  // Only what the document itself certainly fetches first: the runtime, the first stylesheets
+  // and the build's boot hints (configuration, the entry module graph, and the WASM the runtime
+  // compiles for the page Worker it starts). The Worker's own modules get none: a document
+  // preload never matches a Worker's module fetch, so it would be "preloaded but not used".
   const preloadLinks = [`<${pubManifest.runtime.base}tendril.js>; rel=preload; as=script`];
   let cssPreloads = 0;
   for (const asset of pubManifest.assets) {
@@ -507,6 +531,7 @@ export async function servePageFile(t: Tendril, req: Request, base: string, rest
       cssPreloads++;
     }
   }
+  if (boot) preloadLinks.push(...bootLinks(boot, pubManifest.base));
   headers.set("Link", preloadLinks.join(", "));
   if (etagMatches(req.headers.get("If-None-Match"), htmlTag)) return new Response(null, { status: 304, headers });
   const remembered = injectedHtml.get(t)?.get(htmlTag);

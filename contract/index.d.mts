@@ -144,6 +144,11 @@ export interface PublicationManifest {
   runtime: { version: string; id?: string; base: string; assets?: PublicationAsset[]; features?: RuntimeArtifactFeatures };
   assets: PublicationAsset[];
 }
+/** Paths relative to the publication base (`publication.base`). */
+export interface RuntimeBootHints {
+  readonly worker: string;
+  readonly wasm: readonly string[];
+}
 export type RuntimeConfiguration = {
   id: string; base: string; version: number;
   features: RuntimeArtifactFeatures & { shared_by: string };
@@ -160,6 +165,12 @@ export type RuntimeConfiguration = {
   viewerRole?: Role;
   /** Optional default facet id bound to the share/invite link that opened this page. */
   defaultView?: string;
+  /**
+   * The entry document's page Worker and the WASM it compiles at start, from the build's boot
+   * hints. The runtime starts that Worker as soon as it runs and hands it to the first
+   * `new Worker(<same URL>, { type: "module" })`.
+   */
+  boot?: RuntimeBootHints;
 } & (
   /** Decoded logical path of this document, independently of the publication's root entry. */
   { publication: PublicationManifest; documentPath: string }

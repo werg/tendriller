@@ -1,5 +1,6 @@
 // Shared browser Worker composition helper for Tendriller pages.
-// Uses WebAssembly.compileStreaming, lazy SQLite WASM loading, inline boot configuration
+// Uses WebAssembly.compileStreaming (or the modules the document compiled for a Worker it
+// started early), eager QuickJS and SQLite compiles at Worker start, inline boot configuration
 // (zero configuration.json round-trip when provided), lock-free multi-tab IndexedDB,
 // and stealable network leadership so sibling tabs never bounce host sockets.
 import quickJsWasmUrl from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
@@ -15,17 +16,49 @@ import { admitBrowserSession, bootstrapBrowser, finalizeFirstBrowserGenesis, pag
 import { hostedMcpExtensions } from './hosted-mcp.mjs';
 import { fetchBootJsonOnce, fetchBootResponse } from './boot-fetch.mjs';
 
-const compileWasm = async url => {
+// A Worker the page runtime started from the document (runtime/src/prestart.ts) gets the WASM
+// compiled there, from the document's preloaded responses: first `wasm-plan` (the URLs it will
+// send), then one `wasm` message per URL with its module (null when the document failed).
+const PRESTART_NAME = 'tendriller-prestart', PRESTART_PROTOCOL = 'tendriller/prestart';
+const documentWasm = (() => {
+  if (self.name !== PRESTART_NAME) return null;
+  const modules = new Map();
+  const slot = href => {
+    let entry = modules.get(href);
+    if (!entry) { let resolve; const promise = new Promise(done => { resolve = done; }); modules.set(href, entry = { promise, resolve }); }
+    return entry;
+  };
+  let planned;
+  const plan = new Promise(resolve => { planned = resolve; });
+  self.addEventListener('message', ({ data }) => {
+    // The plan is the first message; any other first message means there is none.
+    if (data?.protocol !== PRESTART_PROTOCOL) { planned(new Set()); return; }
+    if (data.type === 'wasm-plan') planned(new Set(Array.isArray(data.urls) ? data.urls : []));
+    else if (data.type === 'wasm' && typeof data.url === 'string') slot(data.url).resolve(data.module instanceof WebAssembly.Module ? data.module : null);
+  });
+  return async href => (await plan).has(href) ? slot(href).promise : null;
+})();
+
+const downloadWasm = async href => {
   // A 5xx or a dropped connection is a transient owner failure: the tab opens a new Worker on backoff.
-  const response = await fetchBootResponse(new URL(url, self.location.href));
-  if (typeof WebAssembly.compileStreaming === 'function') {
-    try { return await WebAssembly.compileStreaming(response.clone()); } catch { /* Fallback if MIME isn't application/wasm */ }
-  }
-  try { return await WebAssembly.compile(await response.arrayBuffer()); }
-  catch (cause) {
+  const response = await fetchBootResponse(href);
+  try {
+    // Streaming needs the exact media type (the host serves every published .wasm with it).
+    if (typeof WebAssembly.compileStreaming === 'function' && /^application\/wasm\b/iu.test(response.headers.get('Content-Type') ?? '')) {
+      return await WebAssembly.compileStreaming(response);
+    }
+    return await WebAssembly.compile(await response.arrayBuffer());
+  } catch (cause) {
     // A truncated download does not compile; that is a transient host failure too.
-    throw Object.assign(Error(`WASM ${url} arrived incomplete`), { code: 'host_unavailable', transient: true, cause });
+    throw Object.assign(Error(`WASM ${href} arrived incomplete`), { code: 'host_unavailable', transient: true, cause });
   }
+};
+
+const compileWasm = async url => {
+  const href = new URL(url, self.location.href).href;
+  const compiled = await documentWasm?.(href);
+  if (compiled) { mark('worker:wasm-from-document', { url: href }); return compiled; }
+  return downloadWasm(href);
 };
 
 const quickJsWasmPromise = span('worker:quickjs-compile', () => compileWasm(quickJsWasmUrl));
