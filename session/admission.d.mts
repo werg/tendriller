@@ -77,7 +77,7 @@ export declare function createPageGenesis(options: PageGenesisOptions & {
   readonly wrapKey: string;
   readonly hostKey?: string;
   readonly accounts?: readonly string[];
-  readonly mode?: 'attested' | 'strict';
+  readonly mode?: 'attested' | 'paranoid';
   readonly admission?: null;
 }): Promise<CreatedPageGenesis>;
 
@@ -166,7 +166,7 @@ export interface AdmissionState {
    */
   readonly selfRemoved: boolean;
   readonly subject: 'device' | 'agent';
-  readonly mode: 'attested' | 'strict';
+  readonly mode: 'attested' | 'paranoid';
   readonly accounts: readonly string[];
   readonly ownerGrant: OwnerGrant;
   /** The grant attested agents receive (`admission.agentGrant`), as the kernel applies it. */

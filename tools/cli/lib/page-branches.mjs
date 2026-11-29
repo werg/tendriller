@@ -3,7 +3,6 @@
 import { createHash } from 'node:crypto';
 import { lstat, mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import { join, relative } from 'node:path';
-import { createPageFork, decodePageFork, describePageBranches, encodePageFork, initializePageFork, previewPageMerge } from '@tendriller/core/branches';
 import { pageSource, buildWorkspacePage, publishWorkspacePage, INSTANCE_FORMAT } from './templates.mjs';
 import { savePrivateJson } from './workspace.mjs';
 import { withSession } from './session.mjs';
@@ -69,6 +68,7 @@ export async function forkWorkspacePage(workspace, sourceRef, targetSlug, {
   attach,
 } = {}) {
   signal?.throwIfAborted();
+  const { createPageFork, decodePageFork, encodePageFork, initializePageFork } = await import('@tendriller/core/branches');
   if (!SLUG.test(targetSlug ?? '') || !['closed', 'open'].includes(mode)) throw fail('invalid_fork_request', 'Use page fork SOURCE NEW-SLUG, optionally --follow-parent.');
   if (keepParentWriters && mode !== 'open') throw fail('invalid_fork_request', '--keep-parent-writers requires --follow-parent.');
   const sourcePage = await workspace.page(sourceRef);
@@ -153,7 +153,9 @@ export async function forkWorkspacePage(workspace, sourceRef, targetSlug, {
 
 /** A bounded snapshot merge. Future source operations need another explicit merge. */
 export async function mergeWorkspacePages(workspace, sourceRef, targetRef, { operations, dryRun = false, operationId, attach, signal } = {}) {
-  const { decodeRecord, encodeRecord } = await import('@chronolog/peer-session');
+  const [{ decodeRecord, encodeRecord }, { describePageBranches, previewPageMerge }] = await Promise.all([
+    import('@chronolog/peer-session'), import('@tendriller/core/branches'),
+  ]);
   const sourcePage = await workspace.page(sourceRef), targetPage = await workspace.page(targetRef);
   if (sourcePage.id === targetPage.id) throw fail('branch_same_page', 'Choose different source and destination pages.');
   const opIds = selectedOperationIds(operations);

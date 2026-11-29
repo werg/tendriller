@@ -636,16 +636,60 @@ test('paranoid mode is one op: policy mode, snapshot trust none, no other trust 
     assert.equal(on.paranoid, true);
     assert.match(on.note, /admitted before stay/u);
     const topic = admin.session.topic('$admission');
-    assert.equal(topic.admission.mode, 'strict');
+    assert.equal(topic.admission.mode, 'paranoid');
     assert.equal(topic.snapshotTrust, 'none');
     assert.equal(admin.admission.state.paranoid, true);
     assert.equal(admin.admission.state.snapshotTrust, 'none');
     await assert.rejects(admin.admission.call('admission.snapshotTrust', 'administrators'), { code: 'PARANOID_SNAPSHOT_TRUST' });
     await assert.rejects(admin.admission.call('admission.paranoid', 'yes'), { code: 'PARANOID_INPUT_INVALID' });
+    const before = admin.session.member(admin.device.identity.publicKey);
     const off = await admin.admission.call('admission.paranoid', false);
     assert.equal(off.paranoid, false);
     assert.equal(admin.session.topic('$admission').snapshotTrust, 'verify');
     assert.equal(admin.admission.state.paranoid, false);
+    assert.equal(admin.session.member(admin.device.identity.publicKey).attested.accountId, 'acct_owner', 'the genesis creator records its verified owner-device proof');
+    const after = admin.session.member(admin.device.identity.publicKey);
+    for (const role of ['reader', 'writer', 'administrator', 'publisher']) assert.equal(after[role], before[role], `${role} is preserved`);
+  } finally { await w.close(); }
+});
+
+test('paranoid downgrade refuses an administrator agent and a device from another account', async () => {
+  const w = await world();
+  try {
+    const admin = await w.participant({ principal: owner });
+    await admin.admission.call('admission.paranoid', true);
+    const signer = await createSigningIdentity(), store = new MemoryStore();
+    const device = await openApplicationDevice({ store, create: true, managedSigner: signer });
+    await w.host.grantAgent({ publicKey: signer.publicKey, wrapKey: device.wrapKey.publicKey, handle: 'agent' });
+    await device.close();
+    const agent = await w.participant({ principal: { agent: { publicKey: signer.publicKey } }, subject: 'agent', signer, store, create: false });
+    const guest = await w.participant({ principal: { account: { accountId: 'acct_other', email: 'other@example.test' } } });
+    await until(() => [agent, guest].every(value => admin.admission.state.pending.some(entry => entry.publicKey === value.device.identity.publicKey)), 'both administrator candidates pending');
+    for (const value of [agent, guest]) {
+      await admin.admission.call('admission.approve', value.device.identity.publicKey, { administrator: true });
+      await until(() => value.admission.state.phase === 'admitted', 'administrator admitted');
+      assert.equal(value.session.isAdministrator(value.device.identity.publicKey), true);
+      await assert.rejects(value.admission.call('admission.paranoid', false), { code: 'PARANOID_OWNER_DEVICE_REQUIRED' });
+      assert.equal(value.session.topic('$admission').admission.mode, 'paranoid');
+      assert.equal(value.session.topic('$admission').snapshotTrust, 'none');
+    }
+  } finally { await w.close(); }
+});
+
+test('a sealed paranoid downgrade rolls back its self-attestation and both policy changes atomically', async () => {
+  const w = await world();
+  try {
+    const admin = await w.participant({ principal: owner });
+    await admin.admission.call('admission.paranoid', true);
+    const sealed = await admin.session.submit({ visibility: 'public', updates: [{ topic: '$seals', input: {
+      action: 'sealPath', topic: '$admission', path: 'snapshotTrust', mode: 'frozen',
+    } }], awaitMaterialized: true });
+    assert.equal((await sealed.materialized()).outcome, 'accepted');
+    assert.equal(admin.session.member(admin.device.identity.publicKey).attested, undefined);
+    await assert.rejects(admin.admission.call('admission.paranoid', false), { code: 'ADMISSION_POLICY_REJECTED' });
+    assert.equal(admin.session.member(admin.device.identity.publicKey).attested, undefined);
+    assert.equal(admin.session.topic('$admission').admission.mode, 'paranoid');
+    assert.equal(admin.session.topic('$admission').snapshotTrust, 'none');
   } finally { await w.close(); }
 });
 
@@ -654,7 +698,7 @@ test('paranoid mode keeps an attested device pending until an administrator appr
   try {
     const admin = await w.participant({ principal: owner });
     await admin.admission.call('admission.paranoid', true);
-    assert.equal(admin.session.admission.roster().admission.mode, 'strict');
+    assert.equal(admin.session.admission.roster().admission.mode, 'paranoid');
     const phone = await w.participant({ principal: owner });
     await until(() => admin.admission.state.pending.some(entry => entry.publicKey === phone.device.identity.publicKey), 'admin sees pending device');
     await admin.admission.refresh();
@@ -974,7 +1018,7 @@ test('an offline administrator\u2019s policy change merges field by field and ne
     // b acts later, from a stale view, while offline.
     await new Promise(resolve => setTimeout(resolve, 5));
     await b.admission.call('admission.paranoid', true);
-    assert.equal(b.session.admission.roster().admission.mode, 'strict', 'accepted locally while offline');
+    assert.equal(b.session.admission.roster().admission.mode, 'paranoid', 'accepted locally while offline');
     offline.value = false;
     await b.admission.refresh();
     await a.admission.refresh();
@@ -983,7 +1027,7 @@ test('an offline administrator\u2019s policy change merges field by field and ne
       const policy = p.session.admission.roster().admission;
       assert.ok(policy.removed.includes(victim), 'the removal survives the merge');
       assert.equal(policy.invites.find(i => i.inviteId === invite.inviteId).revoked, true, 'the revocation survives the merge');
-      assert.equal(policy.mode, 'strict', 'the offline mode change merges as one field');
+      assert.equal(policy.mode, 'paranoid', 'the offline mode change merges as one field');
     }
     const host = w.host.state.control.permissions.admission;
     assert.ok(host.removed.includes(victim));
@@ -1218,7 +1262,7 @@ test('snapshot trust is pinned for open and multisig authority modes too, defaul
   assert.equal(admins.genesis.initialTopics.$admission.snapshotTrust, 'administrators');
   const paranoid = await createPageGenesisWith({ hostKey: 'f'.repeat(64), paranoid: true });
   assert.equal(paranoid.genesis.initialTopics.$admission.snapshotTrust, 'none', 'paranoid trusts no snapshot');
-  assert.equal(paranoid.genesis.initialTopics.$admission.admission.mode, 'strict');
+  assert.equal(paranoid.genesis.initialTopics.$admission.admission.mode, 'paranoid');
   await assert.rejects(createPageGenesisWith({ hostKey: 'f'.repeat(64), paranoid: true, snapshotTrust: 'administrators' }), { code: 'GENESIS_INPUT_INVALID' });
   await assert.rejects(createPageGenesisWith({ hostKey: 'f'.repeat(64), paranoid: true, fuel: 'trusted' }), { code: 'GENESIS_INPUT_INVALID' });
 });

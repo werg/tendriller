@@ -11,7 +11,6 @@ import { exportWorkspaceCheckpoint, restoreWorkspaceCheckpoint } from './checkpo
 import { acknowledgeWorkspaceBroadcast, adoptWorkspace, describeWorkspace, findWorkspace, initWorkspace, joinWorkspace, openWorkspace, reenrollWorkspace, savePrivateJson, syncWorkspaceBroadcasts, updateWorkspaceProfile, upgradeWorkspace, verifyWorkspaceComposition, workspaceKey } from './workspace.mjs';
 import { attachPage, runAgent } from './agent.mjs';
 import { changePageLifecycle, listPages } from './page-lifecycle.mjs';
-import { forkWorkspacePage, mergeWorkspacePages } from './page-branches.mjs';
 import { sessionCommand } from './companion.mjs';
 import { createPageFromTemplate, describeTemplate, ejectInstance, listTemplates, rawParams, scaffoldTemplate, syncTemplateInstances, buildWorkspacePage, publishWorkspacePage } from './templates.mjs';
 import { connectProvider, listConnections, listProviders, pullAgentConnections, revokeConnection } from './connections.mjs';
@@ -322,11 +321,11 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
   if (command === 'page') {
     const [action, slug, id] = args;
     if (action === 'list' && args.length === 1) return describeWorkspace(workspace, { signal });
-    if (action === 'fork' && args.length === 3) return forkWorkspacePage(workspace, slug, id, {
+    if (action === 'fork' && args.length === 3) return (await import('./page-branches.mjs')).forkWorkspacePage(workspace, slug, id, {
       name: flags.name, mode: flags['follow-parent'] ? 'open' : 'closed', announce: Boolean(flags.announce), keepParentWriters: Boolean(flags['keep-parent-writers']),
       publish: !flags['no-publish'], attach: (ref, options) => attachPage(workspace, ref, options), signal,
     });
-    if (action === 'merge' && args.length === 3) return mergeWorkspacePages(workspace, slug, id, {
+    if (action === 'merge' && args.length === 3) return (await import('./page-branches.mjs')).mergeWorkspacePages(workspace, slug, id, {
       operations: flags.operations, dryRun: Boolean(flags['dry-run']), operationId: flags.operation,
       attach: (ref, options) => attachPage(workspace, ref, options), signal,
     });

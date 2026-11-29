@@ -271,6 +271,10 @@ export async function storeSyncFacts(t: Tendril, scope: HttpSyncScope, items: re
   assembly.wanted.clear();
   const offered = new Set(items.map(raw => bytesToHex(operationIdDigest(raw))));
   const candidates = [...items, ...[...assembly.facts.values()].filter(raw => !offered.has(bytesToHex(operationIdDigest(raw))))];
+  // Preserve sync's per-node refusal contract: an oversized node must not
+  // discard unrelated valid facts or enter the temporary history graph.
+  for (const node of casNodes) if (node.bytes.byteLength > CONTROL_CAS_LIMITS.nodeBytes) refusedCas.push({ hash: node.hash, reason: 'size' });
+  casNodes = casNodes.filter(node => node.bytes.byteLength <= CONTROL_CAS_LIMITS.nodeBytes);
   const incomingHashes = new Set(casNodes.map(node => node.hash));
   const combinedCas = new Map([...assembly.nodes, ...casNodes.map(node => [node.hash, node] as const)]);
   const availableCas = new Map(verifyCasNodes([...combinedCas.values()], CONTROL_CAS_LIMITS.nodeBytes, CONTROL_CAS_LIMITS.nodes + 256)

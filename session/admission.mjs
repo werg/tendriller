@@ -140,7 +140,7 @@ export const FUEL_MODES = Object.freeze(['trusted', 'metered']);
 // `PARANOID_ON_LOG` (the std module's name for "every admission needs an administrator"), plus
 // `snapshotTrust: 'none'` written in the same op; Tendriller APIs only ever say "paranoid". While
 // it is on, every Tendriller check treats snapshot trust as `none`, whatever the field says.
-export const PARANOID_ON_LOG = 'strict';
+export const PARANOID_ON_LOG = 'paranoid';
 
 /** Whether an `$admission` topic value (or its `admission` policy) is in paranoid mode. */
 export function paranoidOf(admissionTopic) {
@@ -1463,6 +1463,31 @@ export function createAdmission(session, {
         const updates = on
           ? [{ topic: '$admission', input: { action: 'setMode', mode: PARANOID_ON_LOG } }, { topic: '$admission', input: { action: 'setSnapshotTrust', mode: 'none' } }]
           : [{ topic: '$admission', input: { action: 'setMode', mode: 'attested' } }, { topic: '$admission', input: { action: 'setSnapshotTrust', mode: 'verify' } }];
+        if (!on && paranoidOf(roster().admission)) {
+          const member = session.member(identity.publicKey), policy = roster().admission;
+          const held = member?.attested?.attestation;
+          const ownerDevice = held?.payload?.subject === 'device' && policy.accounts?.includes(held.payload.accountId)
+            && await verifyHostAttestationV2(held, policy.hostKey, { logId: applicationId, atMs: held.payload.issuedAt });
+          if (!ownerDevice) {
+            // A genesis creator did not enroll to obtain its original roles.
+            // On this explicit downgrade, record a verified owner-device proof
+            // in the same atomic op, preserving every existing role. An agent
+            // or another account cannot manufacture that proof by relabelling.
+            await attest();
+            const payload = attestation?.payload;
+            if (payload?.subject !== 'device' || !policy.accounts?.includes(payload.accountId)) {
+              throw failure('PARANOID_OWNER_DEVICE_REQUIRED', 'Only a verified device of the page owner can turn paranoid mode off.');
+            }
+            const { attested: _attested, ...existing } = member;
+            // The proof binds this device's current wrapping keys as well as its
+            // signing identity; a genesis creator may predate its PQ key entry.
+            const self = { ...existing, subject: 'device',
+              ...(payload.wrapKey ? { wrapKey: payload.wrapKey } : {}),
+              ...(payload.pqWrapKey ? { pqWrapKey: payload.pqWrapKey } : {}),
+            };
+            updates.unshift({ topic: '$admission', input: { action: 'setMember', member: self, attestation } });
+          }
+        }
         const unmetered = on ? [...(session.topic?.('$reducers')?.unmetered ?? [])].filter(ref => typeof ref === 'string') : [];
         const submit = async list => {
           const op = await session.submit({ visibility: 'public', awaitMaterialized: true, updates: list });

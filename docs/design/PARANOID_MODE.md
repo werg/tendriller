@@ -6,22 +6,22 @@
 > - An account default (`defaults.paranoid`, dashboard) holds for pages agents create, and the host enforces it.
 > - A user with the preference on sees every page they take part in that is not paranoid flagged, in the dashboard, in the page and in `tendril status`. The preference itself is never put on any log.
 
-Status: design; implemented in stages 1, 4 and 5 of the paranoid/checkpoint work.
+Status: implemented. The portable Chronolog policy and Tendriller use the same signed `paranoid` value and enforce the owner-device downgrade rule.
 
 ## 1. On-log representation
 
-The `chronolog/admission` std module validates `admission.mode ∈ {attested, strict}`, and Chronolog is out of scope here. So **paranoid is `$admission.admission.mode === 'strict'`**, and Tendriller exposes it only as *paranoid*. The terms `strict` and `attested` appear in no Tendriller API, CLI or UI. **Chronolog request (P1):** rename the std value to `'paranoid'`, and make the `snapshotTrust` query answer `'none'` while it is set.
+The `chronolog/admission` std module validates `admission.mode ∈ {attested, paranoid}`. **Paranoid is `$admission.admission.mode === 'paranoid'`**. The public toggle is `admission.paranoid(on)`; low-level policy and roster data retain the explicit signed mode. Chronolog's `snapshotTrust` query answers `'none'` while paranoid is set.
 
 Turning it on is **one public op** (`admission.paranoid(true)`), whose updates are:
-1. `$admission { action: 'setMode', mode: 'strict' }`
+1. `$admission { action: 'setMode', mode: 'paranoid' }`
 2. `$admission { action: 'setSnapshotTrust', mode: 'none' }`
 3. `$reducers { unmetered: { remove: [...current list] } }` when the list is non-empty. If `$seals` freezes it, the op is sent without this update and the result says `fuel: 'unmetered (sealed)'`.
 
-The op then removes passkey keyrings, as strict mode does today. Turning it off is one op: `setMode attested` + `setSnapshotTrust administrators`. The unmetered list is not restored, and the result says so. While paranoid is on, `admission.snapshotTrust` refuses another value (`PARANOID_SNAPSHOT_TRUST`). The host and every Tendriller check also treat `mode === 'strict'` as `none`, whatever `snapshotTrust` says, so a concurrent field-level LWW merge cannot reopen the trust.
+The op then removes passkey keyrings. Turning it off is one atomic op: `setMode attested` + `setSnapshotTrust verify`, with an owner-device proof when needed (§4). The unmetered list is not restored, and the result says so. While paranoid is on, `admission.snapshotTrust` refuses another value (`PARANOID_SNAPSHOT_TRUST`). The host and every Tendriller check also treat `mode === 'paranoid'` as `none`, whatever `snapshotTrust` says, so a concurrent field-level LWW merge cannot reopen the trust.
 
 The change takes effect from the op onward. Earlier admissions, keyrings already used and bundles already adopted stay as they are. The result and the UI say: "Members admitted before stay; review them with `tendril page members <slug>`."
 
-`createPageGenesis({ paranoid: true })` / `openPageGenesis({ paranoid })` write `mode: 'strict'`, `snapshotTrust: 'none'` and `fuel: 'metered'` into genesis.
+`createPageGenesis({ paranoid: true })` / `openPageGenesis({ paranoid })` write `mode: 'paranoid'`, `snapshotTrust: 'none'` and `fuel: 'metered'` into genesis.
 
 ## 2. Inventory: optimizations that trade security for speed
 
@@ -34,8 +34,8 @@ The change takes effect from the op onward. Earlier admissions, keyrings already
 | 5 | Mailbox compaction on snapshot store | `authority.ts` `compactableEnvelopes` | off: full history stays for replay |
 | 6 | Attested auto-admission of the owner's signed-in devices | `session/admission.mjs` `classify`; std `preauthorizedGrant` | refused (reducer: `attestation_policy_mismatch`) |
 | 7 | Agent auto-admission with `agentGrant` | same | refused (same reducer rule) |
-| 8 | Invite redemption without approval | same | held for approval (today's strict rule) |
-| 9 | Org-group automation (host-attested group → admin device admits) | `admission.mjs` `adminDuties` | **skipped while paranoid**. Strict mode does not cover it today; this closes the gap |
+| 8 | Invite redemption without approval | same | held for approval |
+| 9 | Org-group automation (host-attested group → admin device admits) | `admission.mjs` `adminDuties` | **skipped while paranoid** |
 | 10 | Passkey keyrings, account-wide broker | `session/keyring.mjs`, `server/src/passkey-broker.ts` | all keyrings removed and setup refused, **page scope included**: a keyring self-admits, so it is auto-admission (see Q1) |
 | 11 | Hosted MCP (host-trusted) | `server/src/mcp-participant.ts` `mcp/connect`, `mcpRequest` | `connect` refused (`paranoid_hosted_mcp`). Existing connections stop serving; disconnect stays allowed |
 | 12 | Pinned-file grant cache (revocation lag ≤ 5 s) | `server/src/pinned-grants.ts`, DO `claim/publication-files` | DO answers `{ grant: null }`, so the router authorizes every file |
@@ -54,15 +54,17 @@ The change takes effect from the op onward. Earlier admissions, keyrings already
 
 - **Every replica** (std reducer): rows 6–8 and the trust from update 2.
 - **Tendriller client:** rows 3, 4, 9, 10, plus the `admission.snapshotTrust` guard.
-- **Host (blind replay of `$admission`; `paranoid(state) = admissionPolicy(state)?.mode === 'strict'`):** rows 3, 5, 11, 12, the snapshot endpoints, and the downgrade rule (§4). The DO mirrors the flag into D1 `tendrils.paranoid` whenever a commit changes it (`commitControlState`), for the dashboard (§6).
+- **Host (blind replay of `$admission`; `paranoid(state) = admissionPolicy(state)?.mode === 'paranoid'`):** rows 3, 5, 11, 12, the snapshot endpoints, and the downgrade rule (§4). The DO mirrors the flag into D1 `tendrils.paranoid` whenever a commit changes it (`commitControlState`), for the dashboard (§6).
 
 ## 4. Downgrade rule: an agent alone cannot turn it off
 
-**Rule:** a public op that ends paranoid (`setMode` to `attested`, or `setSnapshotTrust` to anything but `none` while the mode is `strict`) is accepted only when its author is a member of the page owner's own account (`member_accounts.account_id = owner_account`, recorded from a verified host attestation) and is not an agent (`roster member.subject !== 'agent'` and not in `agent_grants`).
+**Rule:** changing away from paranoid requires both administrator authority and a verified owner-account device. Relabelling an agent as a device cannot establish that proof.
 
-**Reducer route: not expressible today.** Std member records keep `subject`, `admittedBy` and the role flags, but not the attested account. An admin agent can admit a fresh key with any `subject` through an administrator `setMember`. So "non-agent admin" is forgeable at reducer level, and `admittedBy` chains lead back to the agent, which is usually the genesis root. **Chronolog request (P2):** record `attested: { accountId, subject }` on a member only when its admission op carries a host attestation that verifies against `admission.hostKey`, and gate `setMode`/`setSnapshotTrust` away from paranoid (and changes to `hostKey`/`accounts` while paranoid) on `actor.attested.accountId ∈ admission.accounts && actor.attested.subject === 'device'`. Then every replica enforces the rule.
+**Every replica:** the standard admission reducer records a member's `attested` metadata only from a valid host attestation bound to the log, signing key and wrapping keys. It independently verifies the retained proof when checking the author of a downgrade: the subject must be `device` and the attested account must appear in the signed admission policy. This also protects changing `hostKey` or `accounts` while paranoid. A directly gossiped operation faces the same rule.
 
-**Interim: host-only.** `syncControlState` refuses such an op (`refusedFacts` reason `policy`, error `paranoid_downgrade_forbidden`) and never relays it. Residual risk: a compromised agent can still push the op directly to peers it is connected to. Their replicas then apply it, and their auto-admission resumes. To blunt that, the Tendriller client computes `effectiveParanoid` from the host-confirmed control state: a downgrade op the host refused stays visible to the device as a refused fact.
+**Explicit owner action:** a genesis creator can already be an administrator without having enrolled. If its retained member record lacks a verified owner-device proof, `admission.paranoid(false)` obtains one through the existing signed self-enrollment flow. It places a self `setMember` update before the mode/trust updates in the same atomic operation, preserving roles and binding its current wrapping keys. An agent or a device from another account gets `PARANOID_OWNER_DEVICE_REQUIRED`. If seals or policy reject any update, the proof, mode and trust all remain unchanged.
+
+**Host boundary:** `syncControlState` additionally checks the page's actual owner account (`member_accounts.account_id = owner_account`), excludes agent grants and passkey keyrings, and refuses unauthorized downgrades with `paranoid_downgrade_forbidden` before relaying them.
 
 For a page that must never downgrade, `--seals '{"paths":{"$admission":{"admission":{"mode":"frozen"}}}}'` makes the setting irreversible for everyone, today.
 
@@ -74,8 +76,8 @@ For a page that must never downgrade, `--seals '{"paths":{"$admission":{"admissi
 - **Host enforcement:** `initializeGenesis` (create, first publish, and the genesis install that claim triggers) refuses a genesis whose `$admission` is not paranoid when the owner account, or for an unclaimed agent page the claiming account, has the default on: `400 paranoid_required` with hint "This account requires paranoid mode for new pages: create the page with `tendril page new … ` (it applies the account default) or turn the default off in the dashboard settings." Claiming an existing non-paranoid unclaimed page under such an account is refused the same way.
 
 **Threat model: compromised agent, default on.**
-- It **cannot** create a non-paranoid page under the account (host refuses), turn paranoid off through the host (§4), connect hosted MCP, auto-admit devices or agents, or get its bundles adopted without replay.
-- It **can** (as the page's admin, which it usually is) approve new members explicitly, read and write all page data, remove the owner's devices, rotate keys, change reducers unless sealed, and gossip a downgrade op to peers it is connected to (§4 residual) until P2 lands. Paranoid mode limits automatic trust. It does not limit an administrator. Keep agents non-admin (`--agent-grant writer`) where that matters.
+- It **cannot** create a non-paranoid page under the account (host refuses), turn paranoid off under the standard policy (§4), connect hosted MCP, auto-admit devices or agents, or get its bundles adopted without replay.
+- It **can** (as the page's admin, which it usually is) approve new members explicitly, read and write all page data, remove the owner's devices, rotate keys, and change reducers unless sealed. Paranoid mode does not remove these administrator powers. Keep agents non-admin (`--agent-grant writer`) where that matters, and seal the admission reducer when its policy must remain fixed.
 
 ## 6. Flagging pages a paranoid user takes part in
 
@@ -102,7 +104,7 @@ For a page that must never downgrade, `--seals '{"paths":{"$admission":{"admissi
 
 ## 8. Tests
 
-Std reducer refusal under paranoid (attested, agent, invite). The paranoid-on op updates all three fields atomically. `snapshotTrust` guard. Keyring removal and refusal. Org automation skipped. Host: snapshot 403/204, control snapshot refused, compaction off, hosted MCP refused, pinned grant null, downgrade refused for agent and non-owner keys and accepted for an owner device, D1 mirror of `paranoid`. Default: `paranoid_required` at genesis install and at claim, and the agent tooling applies it. Viewer endpoint: answers only to the viewer, flags, trades. CLI `page paranoid`. Devices-view checkbox.
+Std reducer refusal under paranoid (attested, agent, invite). The paranoid-on op updates all three fields atomically. `snapshotTrust` guard. Owner-device self-attestation preserves roles on explicit downgrade; administrator agents and other accounts are denied, and a sealed downgrade rolls back proof, mode and trust together. Keyring removal and refusal. Org automation skipped. Host: snapshot 403/204, control snapshot refused, compaction off, hosted MCP refused, pinned grant null, downgrade refused for agent and non-owner keys and accepted for an owner device, D1 mirror of `paranoid`. Default: `paranoid_required` at genesis install and at claim, and the agent tooling applies it. Viewer endpoint: answers only to the viewer, flags, trades. CLI `page paranoid`. Devices-view checkbox.
 
 ## Open questions
 

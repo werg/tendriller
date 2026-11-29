@@ -205,7 +205,7 @@ describe('Tendriller Edge CAS & Derivation Mirror (/_tendril/cas, /_tendril/deri
         authorTimestampMs: t0 + 10n,
         updates: [{ topic: 'items', input: { action: 'set', key: 'k', value: 'v' } }],
       });
-      await (await session.submit({
+      const policyOp = await session.submit({
         visibility: 'public',
         awaitMaterialized: true,
         authorTimestampMs: t0 + 20n,
@@ -221,7 +221,8 @@ describe('Tendriller Edge CAS & Derivation Mirror (/_tendril/cas, /_tendril/deri
             },
           },
         }],
-      })).materialized();
+      });
+      await policyOp.materialized();
 
       const { evidence } = await session.admission.createCheckpoint({
         throughMs: t0 + 100n,
@@ -233,7 +234,10 @@ describe('Tendriller Edge CAS & Derivation Mirror (/_tendril/cas, /_tendril/deri
         }),
       });
       expect(session.admission.status().closedThroughMs).toBe(t0 + 100n);
-      expect(session.admissionStatus(op1.id)).toBe('finalized');
+      // Admission checkpoints on a private page attest only public controls.
+      // Opaque application envelopes neither enter nor finalize in that proof.
+      expect(session.admissionStatus(op1.id)).toBe('local');
+      expect(session.admissionStatus(policyOp.id)).toBe('finalized');
 
       const facts = await session.exportFacts();
       const { decodeOperationCore } = await import('@chronolog/peer-session/kernel');
@@ -249,7 +253,8 @@ describe('Tendriller Edge CAS & Derivation Mirror (/_tendril/cas, /_tendril/deri
         wasmModule: quickJsWasm,
       });
       expect(blind.admission.closedThroughMs).toBe(t0 + 100n);
-      expect(blind.admission.includedOpIds.has(op1.id)).toBe(true);
+      expect(blind.admission.includedOpIds.has(op1.id)).toBe(false);
+      expect(blind.admission.includedOpIds.has(policyOp.id)).toBe(true);
       expect(encodeLogGenesis(created.genesis).length).toBeGreaterThan(0);
     } finally {
       await session.close();
