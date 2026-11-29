@@ -134,6 +134,20 @@ export const SNAPSHOT_TRUST_MODES = Object.freeze(['verify', 'administrators', '
 // runs under genesis `limits.maxFuel`.
 export const FUEL_MODES = Object.freeze(['trusted', 'metered']);
 
+// ---- paranoid mode ---------------------------------------------------------------------------
+// One per-page switch that turns off every optimization trading security for speed
+// (docs/design/PARANOID_MODE.md). On the log it is the std `$admission` policy mode
+// `PARANOID_ON_LOG` (the std module's name for "every admission needs an administrator"), plus
+// `snapshotTrust: 'none'` written in the same op; Tendriller APIs only ever say "paranoid". While
+// it is on, every Tendriller check treats snapshot trust as `none`, whatever the field says.
+export const PARANOID_ON_LOG = 'strict';
+
+/** Whether an `$admission` topic value (or its `admission` policy) is in paranoid mode. */
+export function paranoidOf(admissionTopic) {
+  const policy = admissionTopic && typeof admissionTopic === 'object' && 'admission' in admissionTopic ? admissionTopic.admission : admissionTopic;
+  return policy?.mode === PARANOID_ON_LOG;
+}
+
 /** `status.stuck` (the op an unmetered reducer hung at on this replica) as plain data, or null. */
 const stuckOf = status => status?.stuck
   ? Object.freeze({ opId: status.stuck.opId, topic: status.stuck.topic, method: status.stuck.method, authorTimestampMs: status.stuck.authorTimestampMs })
@@ -144,8 +158,9 @@ function snapshotTrustMode(value) {
   return value;
 }
 
-/** The log's snapshot trust mode as `$admission` holds it (`verify` when unset). */
+/** The log's effective snapshot trust mode as `$admission` holds it (`verify` when unset; `none` while paranoid). */
 export function snapshotTrustOf(admission) {
+  if (paranoidOf(admission)) return 'none';
   return SNAPSHOT_TRUST_MODES.includes(admission?.snapshotTrust) ? admission.snapshotTrust : 'verify';
 }
 
@@ -221,27 +236,37 @@ function buildAuthorityTopic(authority, identity, wrapKey, pqWrapKey) {
  * `admission: null`, or a custom `topics.$admission` reducer to opt out of host-attested
  * admission completely. `signalPolicy` (`writers` by default, `readers` or `open`) sets who may
  * publish presence/live signals; the genesis also pins `agentGrant` so any member can admit an
- * attested owner agent. `snapshotTrust` (`verify` by default, `administrators` or `none`) sets
+ * attested owner agent. `snapshotTrust` (`administrators` by default, `verify` or `none`) sets
  * whose snapshot bundles a new device adopts without replaying history (`SNAPSHOT_TRUST_MODES`).
+ * `paranoid: true` turns off every optimization that trades security for speed: each admission
+ * needs an administrator, snapshot trust is `none` and fuel is `metered` (docs/design/PARANOID_MODE.md).
  * `fuel` (`trusted` by default, or `metered`; `FUEL_MODES`) sets the page's fuel tier: `trusted`
  * runs the standard control bindings unmetered (as native jets) and puts the page's own pinned
  * reducer modules and packages on `$reducers.unmetered`, so only code added later or referenced
  * by a direct hash stays metered at `limits.maxFuel`; `metered` meters every binding.
  */
 export async function createPageGenesis({
-  identity, wrapKey, pqWrapKey, hostKey, accounts = [], mode = 'attested', ownerGrant = DEFAULT_OWNER_GRANT,
+  identity, wrapKey, pqWrapKey, hostKey, accounts = [], paranoid = false, ownerGrant = DEFAULT_OWNER_GRANT,
   subject = 'device', authority = undefined, admission = undefined, privateLog = undefined, signalPolicy = 'writers', snapshotTrust = undefined,
-  fuel = 'trusted', imports, privateImports, packages, bundle, enableMounts, builders, topics, admissionSchedule, seals, keysPolicy, frozenReducers, salt,
+  fuel = undefined, imports, privateImports, packages, bundle, enableMounts, builders, topics, admissionSchedule, seals, keysPolicy, frozenReducers, salt,
 }) {
   if (!HEX.test(identity?.publicKey ?? '') || !HEX.test(wrapKey ?? '')) {
     throw failure('GENESIS_INPUT_INVALID');
   }
-  if (!FUEL_MODES.includes(fuel)) throw failure('GENESIS_INPUT_INVALID', `fuel takes ${FUEL_MODES.join(' or ')}.`);
-  const trust = snapshotTrust === undefined ? undefined : snapshotTrustMode(snapshotTrust);
+  if (typeof paranoid !== 'boolean') throw failure('GENESIS_INPUT_INVALID', 'paranoid takes true or false.');
+  if (fuel !== undefined && !FUEL_MODES.includes(fuel)) throw failure('GENESIS_INPUT_INVALID', `fuel takes ${FUEL_MODES.join(' or ')}.`);
+  if (paranoid && fuel === 'trusted') throw failure('GENESIS_INPUT_INVALID', 'A paranoid page meters every reducer: leave fuel unset or use metered.');
+  if (paranoid && snapshotTrust !== undefined && snapshotTrust !== 'none') throw failure('GENESIS_INPUT_INVALID', 'A paranoid page trusts no snapshot: leave snapshotTrust unset or use none.');
+  if (paranoid && authority?.mode === 'open') throw failure('PARANOID_OPEN_PAGE', 'An open page admits anyone, so it cannot be paranoid.');
+  const fuelTier = fuel ?? (paranoid ? 'metered' : 'trusted');
+  const mode = paranoid ? PARANOID_ON_LOG : 'attested';
   const builtAuthority = buildAuthorityTopic(authority, identity, wrapKey, pqWrapKey);
   // A Tendriller-managed signal preset applies to attested and open pages; multisig pages and
   // custom `$admission` reducers keep their own signal rules.
   const callerAdmission = Boolean(topics && Object.hasOwn(topics, '$admission'));
+  // New pages trust administrators' checkpoints by default (docs/design/ADMIN_CHECKPOINTS.md);
+  // a custom `$admission` reducer keeps its own (Chronolog's `verify` when it says nothing).
+  const trust = paranoid ? 'none' : snapshotTrust !== undefined ? snapshotTrustMode(snapshotTrust) : callerAdmission ? undefined : 'administrators';
   const signals = authority?.mode === 'multisig' || callerAdmission ? undefined : { rules: signalRules(signalPolicy) };
   const authorityState = builtAuthority?.topic.initialState
     ? { ...builtAuthority.topic.initialState, ...(signals ? { signals } : {}), ...(trust ? { snapshotTrust: trust } : {}) }
@@ -268,7 +293,7 @@ export async function createPageGenesis({
       publisher: true,
     },
     privateLog: resolvedPrivateLog,
-    fuel,
+    fuel: fuelTier,
     ...(hostAttested
       ? { admission: { hostKey, mode, accounts: [...accounts], grant, agentGrant: { ...DEFAULT_AGENT_GRANT }, invites: [] } }
       : {}),
@@ -306,7 +331,7 @@ export async function createPageGenesis({
 export async function openPageGenesis({
   store, identity, wrapKey, pqWrapKey, peers, applicationId, create = true, subject = 'device', ownerGrant, authority,
   imports, privateImports, packages, bundle, enableMounts, builders, topics, privateLog, admissionSchedule, seals, keysPolicy,
-  signalPolicy, snapshotTrust, fuel, frozenReducers, salt, signal,
+  signalPolicy, snapshotTrust, fuel, paranoid, frozenReducers, salt, signal,
 }) {
   if (typeof applicationId !== 'string' || applicationId.length === 0) {
     throw failure('GENESIS_INPUT_INVALID', 'openPageGenesis requires the page applicationId.');
@@ -417,6 +442,7 @@ export async function openPageGenesis({
       ...(signalPolicy === undefined ? {} : { signalPolicy }),
       ...(snapshotTrust === undefined ? {} : { snapshotTrust }),
       ...(fuel === undefined ? {} : { fuel }),
+      ...(paranoid === undefined ? {} : { paranoid }),
       frozenReducers,
       salt,
     });
@@ -668,7 +694,7 @@ export function createAdmission(session, {
     const hasKey = !isPrivate || epoch < 0 || session.hasEpochKey(epoch);
     const phase = closed ? 'closed'
       : (!isPrivate && canRead) ? 'admitted'
-      : me === null ? (wasMember ? 'removed' : admission.mode === 'strict' ? 'waiting-approval' : 'waiting-admission')
+      : me === null ? (wasMember ? 'removed' : paranoidOf(admission) ? 'waiting-approval' : 'waiting-admission')
         : !hasKey ? 'waiting-keys' : 'admitted';
     const invites = (admission.invites ?? []).map(item => Object.freeze({
       ...item,
@@ -681,16 +707,16 @@ export function createAdmission(session, {
     const selfRemoved = phase === 'removed' && removedOnLog() && removalSyncs >= REMOVAL_CONFIRMATIONS;
     const blockedAuthors = Object.freeze(Array.isArray(perms.blockedAuthors) ? [...perms.blockedAuthors] : []);
     // Passkey keyrings (reader-only members whose keys a passkey derives), and whether this
-    // waiting device may self-admit through one: an attested private page outside strict mode.
+    // waiting device may self-admit through one: an attested private page outside paranoid mode.
     const keyrings = Object.freeze(members.filter(isKeyringMember).map(m => Object.freeze({ publicKey: m.publicKey, scope: keyringScopeOf(m) })));
-    const keyringPolicy = isPrivate && authorityMode === 'attested' && Boolean(admission.hostKey) && (admission.mode ?? 'attested') !== 'strict';
+    const keyringPolicy = isPrivate && authorityMode === 'attested' && Boolean(admission.hostKey) && !paranoidOf(admission);
     return Object.freeze({
       phase,
       logId: applicationId,
       keyrings,
       /** A passkey this page knows (a keyring member) could let this waiting device in now. */
       keyringUnlock: keyringPolicy && keyrings.length > 0 && phase === 'waiting-admission',
-      /** This administrator device can set up passkey unlock (attested private page, not strict, flat keys). */
+      /** This administrator device can set up passkey unlock (attested private page, not paranoid, flat keys). */
       keyringEnroll: keyringPolicy && isAdmin && hasKey && session.keysPolicy?.()?.distribution !== 'tree',
       authorityMode,
       privateLog: isPrivate,
@@ -704,7 +730,8 @@ export function createAdmission(session, {
       /** This device's own key is in the verified on-log `$admission.admission.removed` list. */
       selfRemoved,
       subject,
-      mode: admission.mode ?? 'attested',
+      /** Paranoid mode (docs/design/PARANOID_MODE.md): every admission needs an administrator, no snapshot is trusted. */
+      paranoid: paranoidOf(admission),
       accounts: [...(admission.accounts ?? [])],
       ownerGrant: Object.freeze({ ...(admission.grant ?? DEFAULT_OWNER_GRANT) }),
       agentGrant: Object.freeze(onLogGrant(admission.agentGrant, KERNEL_AGENT_DEFAULT)),
@@ -931,7 +958,7 @@ export function createAdmission(session, {
     } else {
       reason = 'account_not_authorized';
     }
-    if ((perms.admission?.mode ?? 'attested') === 'strict' && via !== null) { reason = 'strict_mode'; via = null; }
+    if (paranoidOf(perms.admission) && via !== null) { reason = 'paranoid_mode'; via = null; }
     return { attestation: value, payload, via, reason, invite: matchedInvite };
   }
 
@@ -1021,7 +1048,8 @@ export function createAdmission(session, {
     // Org-group admission and departure automation (administrators only).
     // Rules live on-log in `$admission.admission.groupPolicy.rules`; the host supplies its
     // signed group attestations and departures.
-    if (session.isAdministrator(identity.publicKey) && typeof peers.groups === 'function') {
+    // Paranoid mode admits nobody automatically, host-attested org groups included.
+    if (session.isAdministrator(identity.publicKey) && typeof peers.groups === 'function' && !paranoidOf(roster().admission)) {
       const groupsData = await (reads.groups ?? peers.groups({ signal: lifetime.signal }).catch(() => null));
       const permsNow = roster();
       const hostKey = permsNow.admission?.hostKey;
@@ -1320,7 +1348,7 @@ export function createAdmission(session, {
       if (session.isMember(identity.publicKey)) return state;
       if (!keyring) throw failure('KEYRING_NO_MATCH', 'This passkey does not unlock this page. Use the passkey you set up for it, or wait for your agent or another device.');
       const policy = roster().admission ?? {};
-      if ((policy.mode ?? 'attested') === 'strict') throw failure('KEYRING_STRICT', 'This page requires an administrator to approve each device (strict mode).');
+      if (paranoidOf(policy)) throw failure('KEYRING_PARANOID', 'This page is in paranoid mode: an administrator approves each device.');
       if ((policy.removed ?? []).includes(identity.publicKey)) throw failure('KEYRING_REMOVED', 'This browser was removed from the page.');
       if (attestation === null || now() >= attestation.payload.expiresAtMs) { attestation = null; await attest(); }
       const payload = attestation?.payload;
@@ -1413,14 +1441,39 @@ export function createAdmission(session, {
         return { removed: publicKey, epoch };
       });
     },
-    async 'admission.mode'(mode) {
-      if (mode !== 'attested' && mode !== 'strict') throw failure('ADMISSION_MODE_INVALID');
+    /**
+     * Paranoid mode on or off (`true`/`false`; no value answers the current state). On: one op
+     * sets the std policy mode, `snapshotTrust: 'none'` and clears `$reducers.unmetered` (sent
+     * without that update when `$seals` freezes it); passkey keyrings are removed. It applies from
+     * the op onward: members admitted before stay. Off: mode attested and snapshot trust
+     * administrators; the unmetered list is not restored.
+     */
+    async 'admission.paranoid'(on) {
+      if (on === undefined || on === null) return { paranoid: paranoidOf(roster().admission) };
+      if (typeof on !== 'boolean') throw failure('PARANOID_INPUT_INVALID', 'Paranoid mode takes on or off.');
       return administer(async () => {
-        await setPolicy({ action: 'setMode', mode });
-        // In strict mode every key holder was approved by an administrator: passkey keyrings go
-        // (each removal rotates), and a reader can no longer admit an attested device anyway.
-        const removed = mode === 'strict' ? await removeKeyrings() : [];
-        return { mode, ...(removed.length ? { keyringsRemoved: removed } : {}) };
+        if (on && (roster().mode ?? 'attested') === 'open') throw failure('PARANOID_OPEN_PAGE', 'An open page admits anyone, so it cannot be paranoid.');
+        const updates = on
+          ? [{ topic: '$admission', input: { action: 'setMode', mode: PARANOID_ON_LOG } }, { topic: '$admission', input: { action: 'setSnapshotTrust', mode: 'none' } }]
+          : [{ topic: '$admission', input: { action: 'setMode', mode: 'attested' } }, { topic: '$admission', input: { action: 'setSnapshotTrust', mode: 'administrators' } }];
+        const unmetered = on ? [...(session.topic?.('$reducers')?.unmetered ?? [])].filter(ref => typeof ref === 'string') : [];
+        const submit = async list => {
+          const op = await session.submit({ visibility: 'public', awaitMaterialized: true, updates: list });
+          const outcome = op.inspect?.().materialized;
+          return !outcome || outcome.outcome === 'accepted' ? null : outcome.rejectionCode ?? 'rejected';
+        };
+        let fuel = unmetered.length ? 'metered' : undefined;
+        let refused = await submit(unmetered.length ? [...updates, { topic: '$reducers', input: { unmetered: { remove: unmetered } } }] : updates);
+        // A sealed `$reducers.unmetered` refuses the whole op: switch without metering.
+        if (refused && unmetered.length) { fuel = 'unmetered (sealed)'; refused = await submit(updates); }
+        if (refused) throw failure('ADMISSION_POLICY_REJECTED', `The page refused this access change (${refused}).`, { rejectionCode: refused });
+        const removed = on ? await removeKeyrings() : [];
+        return {
+          paranoid: on,
+          ...(fuel ? { fuel } : {}),
+          ...(removed.length ? { keyringsRemoved: removed } : {}),
+          ...(on ? { note: 'Members admitted before stay; review them with tendril page members.' } : { note: 'Unmetered reducers stay metered.' }),
+        };
       });
     },
     async 'admission.ownerGrant'(input) {
@@ -1559,6 +1612,7 @@ export function createAdmission(session, {
     async 'admission.snapshotTrust'(mode) {
       if (mode === undefined || mode === null) return { snapshotTrust: snapshotTrustOf(session.topic?.('$admission')) };
       const next = snapshotTrustMode(mode);
+      if (paranoidOf(roster().admission) && next !== 'none') throw failure('PARANOID_SNAPSHOT_TRUST', 'This page is in paranoid mode, which trusts no snapshot. Turn paranoid mode off first.');
       return administer(async () => {
         await session.submit({ visibility: 'public', awaitMaterialized: true, updates: [{ topic: '$admission', input: { action: 'setSnapshotTrust', mode: next } }] });
         return { snapshotTrust: snapshotTrustOf(session.topic?.('$admission')) };
@@ -1591,7 +1645,7 @@ export function createAdmission(session, {
           if (roster().members.some(m => m.publicKey === keys.publicKey)) return { keyring: keys.publicKey, scope: which, created: false };
           if (!state.keyringEnroll) {
             requireAdmin();
-            throw failure('KEYRING_UNAVAILABLE', 'Passkey unlock needs an attested private page outside strict mode, with flat key distribution.');
+            throw failure('KEYRING_UNAVAILABLE', 'Passkey unlock needs an attested private page outside paranoid mode, with flat key distribution.');
           }
           return await administer(async () => {
             await session.admitMember(keyringMemberRecord(keys, which));

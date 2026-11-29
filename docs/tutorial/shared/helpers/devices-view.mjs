@@ -2,7 +2,7 @@
 // the newcomer's waiting state, every admitted device and agent from signed page
 // state with an Administrator badge, "New device signed in" and security notices (a member's
 // snapshot that did not match the page history), a stuck data update (Skip, administrators), pending sign-ins
-// with Approve, Remove device, the strict-mode switch, the rights the owner's own
+// with Approve, Remove device, the paranoid-mode switch, the rights the owner's own
 // signed-in devices join with (administrator by default), invites and passkey unlock (helpers/passkey.mjs: a
 // passkey lets the owner's new devices open the page with no other device online). All actions run in the owner
 // (its signer and keys); this page only calls them and re-renders the next coherent state.
@@ -16,11 +16,11 @@ const PASSKEY_ERRORS = { prf_unsupported: 'This passkey or browser can’t open 
 const grantRole = grant => grant?.administrator ? 'admin' : grant?.writer ? 'writer' : 'reader';
 const WAITING = {
   'waiting-admission': `Waiting for one of your devices or your agent to come online to let this browser in. Keep this page open; it retries automatically. ${PASSKEY_PITCH}`,
-  'waiting-approval': 'Signed in. An administrator must approve this browser on one of their devices (this page uses strict mode). It retries automatically.',
+  'waiting-approval': 'Signed in. An administrator must approve this browser on one of their devices (this page uses paranoid mode). It retries automatically.',
   'waiting-keys': 'Admitted. Waiting for a device or agent that holds the page keys to send them to this browser.',
   removed: 'This browser was removed from the page. New changes are no longer shared with it, and its local copy and keys are deleted from this device once the removal is confirmed.',
 };
-const REASONS = { strict_mode: 'Needs approval (strict mode)', account_not_authorized: 'Another account — approve only if you know them',
+const REASONS = { paranoid_mode: 'Needs approval (paranoid mode)', account_not_authorized: 'Another account — approve only if you know them',
   invite_invalid: 'Invite revoked, expired or for another email', invite_exhausted: 'Invite already used up — approve to admit anyway', previously_removed: 'Was removed earlier — approve to readmit',
   attestation_signature_invalid: 'Host attestation signature did not match this page’s pinned host key',
   application_id_mismatch: 'Host attestation was issued for a different chain',
@@ -57,7 +57,7 @@ const button = (text, onClick, props = {}) => { const node = element('button', {
 
 /** Mount into `root` (an empty section). Returns { close }. */
 export function mountDevices({ root, session, pageUrl = location.href, storage, configuration = null }) {
-  const ids = { mode: `${root.id || 'devices'}-strict`, kind: `${root.id || 'devices'}-invite-kind`, owner: `${root.id || 'devices'}-owner-grant` };
+  const ids = { mode: `${root.id || 'devices'}-paranoid`, kind: `${root.id || 'devices'}-invite-kind`, owner: `${root.id || 'devices'}-owner-grant` };
   const banner = element('p', { role: 'status', className: 'admission-banner' });
   const status = element('p', { role: 'status', className: 'muted' });
   const linkCard = element('div', { className: 'device-link' });
@@ -78,7 +78,8 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
   const members = element('ul', { className: 'admission-members' }), pending = element('ul', { className: 'admission-pending' });
   const pendingSection = element('div', {}, element('h3', { textContent: 'Waiting to join' }), pending);
   const mode = element('input', { type: 'checkbox', id: ids.mode });
-  const modeLabel = element('label', { htmlFor: ids.mode }, mode, ' Require approval for every new device (strict mode)');
+  const modeLabel = element('label', { htmlFor: ids.mode }, mode, ' Paranoid mode: verify everything yourself; slower page loads',
+    element('span', { className: 'muted', textContent: ' Every new device needs your approval, no snapshot is trusted and all page code is metered. Devices admitted before stay; review them below.' }));
   // The signed admission policy names the rights the owner's own signed-in devices receive.
   const ownerGrant = element('select', { id: ids.owner }, element('option', { value: 'admin', textContent: 'Administrator' }), element('option', { value: 'writer', textContent: 'Can edit' }), element('option', { value: 'reader', textContent: 'Can read' }));
   const ownerGrantRow = element('p', {}, element('label', { htmlFor: ids.owner, textContent: 'Your own signed-in devices join as ' }), ownerGrant,
@@ -148,7 +149,7 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
       element('strong', { textContent: item.label }), ' ', element('span', { className: 'muted', textContent: `${item.email ?? item.accountId} · key ${short(item.publicKey)} · ${REASONS[item.reason] ?? item.reason}` }),
       value.administrator ? button('Approve this device', () => void call('admission.approve', item.publicKey).catch(() => {}), { className: '', dataset: { action: 'approve' } }) : element('span', { className: 'muted', textContent: ' An administrator can approve it.' })));
     adminTools.hidden = !value.administrator;
-    mode.checked = value.mode === 'strict'; mode.disabled = !value.administrator;
+    mode.checked = value.paranoid === true; mode.disabled = !value.administrator;
     if (document.activeElement !== ownerGrant) ownerGrant.value = grantRole(value.ownerGrant); ownerGrant.disabled = !value.administrator;
     renderList(invites, value.invites, item => item.inviteId, item => element('li', {},
       `${item.binding.kind === 'email' ? `For ${item.binding.email}` : item.binding.kind === 'open' ? 'Single-use link' : `Public link${item.maxUses ? ` (up to ${item.maxUses})` : ''}`} · ${item.role === 'admin' ? 'administrator' : item.role === 'writer' ? 'can edit' : 'can read'} · used ${item.redemptions}${item.maxUses ? `/${item.maxUses}` : ''} · ${item.revoked ? 'revoked' : item.expired ? 'expired' : `expires ${new Date(Number(item.expiresAtMs)).toLocaleDateString()}`}`,
@@ -258,7 +259,7 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
     }
     banner.textContent = 'That device’s sign-in did not arrive. Reload it and scan its code again.';
   }
-  mode.addEventListener('change', () => void call('admission.mode', mode.checked ? 'strict' : 'attested').catch(() => { mode.checked = state?.mode === 'strict'; }));
+  mode.addEventListener('change', () => void call('admission.paranoid', mode.checked).catch(() => { mode.checked = state?.paranoid === true; }));
   ownerGrant.addEventListener('change', () => void call('admission.ownerGrant', ownerGrant.value).catch(() => { ownerGrant.value = grantRole(state?.ownerGrant); }));
   const syncKind = () => { email.hidden = kind.value !== 'email'; max.hidden = kind.value !== 'public'; if (kind.value === 'public' && role.value !== 'reader') role.value = 'reader'; };
   kind.addEventListener('change', syncKind); syncKind();

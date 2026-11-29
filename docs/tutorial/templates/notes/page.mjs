@@ -167,7 +167,7 @@ async function connect() {
       if (!lastStatus) return;
       const accessLabel = lastStatus.canAuthor ? 'Local signing and storage ready'
         : admissionState?.phase === 'removed' ? 'This browser was removed (see Devices and access)'
-        : admissionState?.phase === 'waiting-approval' ? 'Waiting for approval in strict mode (see Devices and access)'
+        : admissionState?.phase === 'waiting-approval' ? 'Waiting for approval in paranoid mode (see Devices and access)'
         : admissionState?.phase === 'waiting-keys' ? 'Admitted; waiting for the latest page key (see Devices and access)'
         : submission.snapshot.readOnly ? 'Read-only access (admitted)'
         : 'This browser is not admitted yet (see Devices and access)';

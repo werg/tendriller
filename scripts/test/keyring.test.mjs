@@ -130,7 +130,7 @@ test('a new owner device lets itself in with the passkey while no member is onli
   } finally { await w.close(); }
 });
 
-test('rotation seals to the keyring without the passkey; strict mode and removal take it away', async () => {
+test('rotation seals to the keyring without the passkey; paranoid mode and removal take it away', async () => {
   const w = await world();
   try {
     const laptop = await w.participant();
@@ -153,15 +153,15 @@ test('rotation seals to the keyring without the passkey; strict mode and removal
     await until(async () => (await messages(phone)).includes('after rotation'), 'phone reads after the rotation');
 
     // Strict mode removes every keyring (rotating) and turns the offer off. The phone is an
-    // administrator (the owner grant), so it can switch the page to strict mode itself.
-    const result = await phone.admission.call('admission.mode', 'strict');
+    // administrator (the owner grant), so it can switch the page to paranoid mode itself.
+    const result = await phone.admission.call('admission.paranoid', true);
     assert.deepEqual(result.keyringsRemoved, [keyring]);
     assert.equal(phone.admission.state.keyrings.length, 0);
     assert.equal(phone.session.currentEpoch(), 2, 'the keyring removal rotated');
     await phone.admission.refresh();
     phone.admission.close();
     const late = await w.participant();
-    await until(() => late.admission.state.phase === 'waiting-approval', 'strict mode holds the late device');
+    await until(() => late.admission.state.phase === 'waiting-approval', 'paranoid mode holds the late device');
     assert.equal(late.admission.state.keyringUnlock, false);
     await assert.rejects(late.admission.call('admission.keyring.unlock', hex(passkey)), { code: 'KEYRING_NO_MATCH' });
   } finally { await w.close(); }

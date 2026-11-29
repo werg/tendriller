@@ -5,7 +5,7 @@ export function createSubmissionState(onChange = () => {}) {
     const waitingKeys = state.admissionPhase === 'waiting-keys';
     const available = state.attached && state.keyReady && state.storageReady && !waitingKeys && state.admissionPhase !== 'removed';
     const keyMessage = state.admissionPhase === 'removed' ? 'This browser was removed from the page. New edits are disabled; its local copy and keys are deleted from this device once the removal is confirmed.'
-      : state.admissionPhase === 'waiting-approval' ? 'This browser is waiting for approval in strict mode. See Devices and access.'
+      : state.admissionPhase === 'waiting-approval' ? 'This browser is waiting for approval in paranoid mode. See Devices and access.'
       : waitingKeys ? 'This browser is admitted and waiting for the latest page key. See Devices and access.'
       : state.readOnly ? 'This browser has read-only access to this page.'
       : 'This device is waiting to be admitted to the page. See Devices and access; admitted devices can continue writing.';
