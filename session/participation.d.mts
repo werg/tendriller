@@ -1,20 +1,9 @@
 import type { ApplicationSession, FramedPeerConnection } from '@chronolog/peer-session';
 import type { PeersClient, PeerRendezvous } from '../contract/peers.mjs';
+import type { TransportPendingWork } from '../contract/transport-diagnostics.mjs';
 export { PEER_TRANSPORT_POLICY } from '../contract/transport-policy.mjs';
 /** Read-only local maintenance diagnostics; reading never starts network or checkpoint work. */
-export interface ApplicationPendingWork {
-  /** Scheduled or running checkpoint work that can still issue host requests. */
-  readonly network: boolean;
-  readonly checkpoint: {
-    readonly evaluating: boolean;
-    readonly scheduled: boolean;
-    readonly writing: boolean;
-    /** Audits replay held local facts, independently of pending network work. */
-    readonly auditScheduled: boolean;
-    readonly auditing: boolean;
-  };
-  readonly controlSnapshot: boolean;
-}
+export type ApplicationPendingWork = TransportPendingWork;
 export interface ApplicationParticipationStatus { readonly phase: 'connecting' | 'connected' | 'disconnected' | 'closed'; readonly connectedPeers: readonly string[]; readonly connectionRevision: number; readonly pendingConnections: number; readonly error: string | null }
 /** One authenticated physical link. Counters are the session's measured framing; absent fields are unmeasured. */
 export interface ApplicationLinkDiagnostics {

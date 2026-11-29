@@ -3,6 +3,38 @@ import assert from 'node:assert/strict';
 import {build} from 'esbuild';
 const bundle=await build({entryPoints:[new URL('../src/transport.ts',import.meta.url).pathname],bundle:true,format:'esm',platform:'node',write:false});
 const {createTransportBinding,nameTransportAgents}=await import('data:text/javascript;base64,'+Buffer.from(bundle.outputFiles[0].text).toString('base64'));
+const noWork=()=>({network:false,checkpoint:{evaluating:false,scheduled:false,writing:false,auditScheduled:false,auditing:false},controlSnapshot:false});
+
+test('pending work is an allowlisted local owner read and rejects unavailable or invalid evidence',async()=>{
+ const binding=createTransportBinding(),calls=[];let notify,work={...noWork(),privateData:'must not escape'};
+ await assert.rejects(binding.api.pendingWork(),/TRANSPORT_PENDING_WORK_UNAVAILABLE/);
+ const source={status:{phase:'connected',connectedPeers:[],connectionRevision:0},diagnostics(){throw Error('must not sample');},onStatus(fn){notify=fn;return()=>{};},
+  extensions:{async call(name,args){calls.push({name,args});return work;},subscribe(){return()=>{};}}};
+ binding.api.install(source);
+ assert.deepEqual(await binding.api.pendingWork(),noWork());
+ assert.deepEqual(calls,[{name:'participation.pendingWork',args:[]}]);
+ work={...noWork(),network:true,checkpoint:{...noWork().checkpoint,scheduled:true}};
+ assert.deepEqual(await binding.api.pendingWork(),work);
+ work={network:false};await assert.rejects(binding.api.pendingWork(),/TRANSPORT_PENDING_WORK_INVALID/);
+ source.status={...source.status,phase:'closed'};notify(source.status);
+ await assert.rejects(binding.api.pendingWork(),/TRANSPORT_PENDING_WORK_UNAVAILABLE/);
+ assert.equal(calls.length,3);
+ binding.suspend();
+});
+
+test('pending reads are bounded and cannot return stale evidence across suspension',async t=>{
+ t.mock.timers.enable({apis:['setTimeout']});
+ const binding=createTransportBinding();let complete;
+ binding.api.install({status:{phase:'connected',connectedPeers:[],connectionRevision:0},diagnostics:()=>[],
+  extensions:{call(){return new Promise(resolve=>{complete=resolve;});},subscribe(){return()=>{};}}});
+ const timed=binding.api.pendingWork(),timedAssertion=assert.rejects(timed,/TRANSPORT_PENDING_WORK_TIMED_OUT/);
+ await Promise.resolve();t.mock.timers.tick(5000);await timedAssertion;
+ const stale=binding.api.pendingWork(),staleAssertion=assert.rejects(stale,/TRANSPORT_PENDING_WORK_UNAVAILABLE/);
+ await Promise.resolve();binding.suspend();await assert.rejects(binding.api.pendingWork(),/TRANSPORT_PENDING_WORK_UNAVAILABLE/);
+ binding.resume();complete(noWork());await staleAssertion;
+ binding.suspend();
+});
+
 test('runtime registration is one local source, survives BFCache observation, and never starts a read by itself',async()=>{
  let subscriptions=0,reads=0;
  const source={status:{phase:'connected',connectedPeers:['a'.repeat(64)],connectionRevision:0},onStatus(fn){subscriptions++;fn(this.status);return()=>subscriptions--;},async diagnostics(){reads++;return[{peerId:'a'.repeat(64),kind:'direct',sentReliableBytes:0,receivedReliableBytes:0}];}};
