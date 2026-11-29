@@ -1286,3 +1286,48 @@ test('a multi-member genesis names no creator: keyed $admission.members order is
     assert.equal(admission.state.members.some(m => m.via === 'creator'), false);
   } finally { admission.close(); await session.close(); }
 });
+
+test("a new page's genesis is on trusted fuel: std control unmetered, the page's own reducers allowlisted", async () => {
+  const created = await createPageGenesisWith({ hostKey: 'f'.repeat(64), imports, topics });
+  const reducers = created.genesis.initialTopics.$reducers;
+  assert.equal(reducers.fuelPolicy, 1);
+  assert.deepEqual(reducers.unmetered, [reducers.imports['app/messages']], 'only the page\'s own pinned module');
+  for (const topic of ['$admission', '$keys', '$reducers', '$seals', '$publications']) {
+    assert.deepEqual(reducers.topics[topic].fuel, { mode: 'unmetered' }, topic);
+  }
+  assert.deepEqual(reducers.topics.messages.fuel, { mode: 'unmetered' });
+});
+
+test("fuel: 'metered' opts a page out: no fuel policy, every binding at genesis maxFuel", async () => {
+  const created = await createPageGenesisWith({ hostKey: 'f'.repeat(64), imports, topics, fuel: 'metered' });
+  const reducers = created.genesis.initialTopics.$reducers;
+  assert.equal(reducers.fuelPolicy, undefined);
+  assert.equal(reducers.unmetered, undefined);
+  for (const binding of Object.values(reducers.topics)) assert.equal(binding.fuel, undefined);
+  await assert.rejects(createPageGenesisWith({ hostKey: 'f'.repeat(64), fuel: 'free' }), { code: 'GENESIS_INPUT_INVALID' });
+});
+
+test('a stuck unmetered reducer surfaces as admission state.stuck; an administrator skips it and later updates resume', { timeout: 180_000 }, async () => {
+  // The page's own reducer runs unmetered (trusted fuel), so `hang` never runs out of fuel: the
+  // local watchdog (30 s) stops it and the session reports it as `status.stuck`.
+  const HANG_REDUCER = MESSAGE_REDUCER.replace('reduce(state, tx) {', "reduce(state, tx) {\n    if (tx.payload === 'hang') for (;;) {}");
+  const w = await world();
+  try {
+    const admin = await w.participant({ principal: owner, genesisOptions: { imports: { 'app/messages': HANG_REDUCER } } });
+    await until(() => admin.admission.state.phase === 'admitted', 'admin admitted');
+    assert.equal(admin.admission.state.stuck, null);
+    await admin.session.submit({ visibility: 'encrypted', updates: [{ topic: 'messages', input: 'hang' }] });
+    await until(() => admin.admission.state.stuck !== null, 'stuck surfaces', 120_000);
+    const { stuck } = admin.admission.state;
+    assert.equal(stuck.topic, 'messages');
+    assert.equal(stuck.method, 'reduce');
+    assert.equal(stuck.opId, admin.session.status.stuck.opId);
+    await admin.session.submit({ visibility: 'encrypted', updates: [{ topic: 'messages', input: 'after' }] });
+    assert.ok(!(await messages(admin)).includes('after'), 'later ops wait behind the stuck op');
+    const result = await admin.admission.call('admission.quarantine', stuck.opId);
+    assert.equal(result.quarantined, stuck.opId);
+    await until(async () => admin.admission.state.stuck === null && (await messages(admin)).includes('after'), 'materialization resumes', 60_000);
+    assert.ok(!(await messages(admin)).includes('hang'), 'the quarantined op is never applied');
+    await assert.rejects(admin.admission.call('admission.quarantine', 'nope'), { code: 'QUARANTINE_INPUT_INVALID' });
+  } finally { await w.close(); }
+});

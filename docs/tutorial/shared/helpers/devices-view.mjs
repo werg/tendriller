@@ -1,7 +1,7 @@
 // Devices and access: one reactive view over the owner's admission state. It renders
 // the newcomer's waiting state, every admitted device and agent from signed page
 // state with an Administrator badge, "New device signed in" and security notices (a member's
-// snapshot that did not match the page history), pending sign-ins
+// snapshot that did not match the page history), a stuck data update (Skip, administrators), pending sign-ins
 // with Approve, Remove device, the strict-mode switch, the rights the owner's own
 // signed-in devices join with (administrator by default), invites and passkey unlock (helpers/passkey.mjs: a
 // passkey lets the owner's new devices open the page with no other device online). All actions run in the owner
@@ -69,6 +69,9 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
   void passkeySupported().then(value => { passkeyAllowed = value; if (state) renderPasskey(state); });
   let linkShown = null, invitePanel = null, waitingSince = null, graceTimer;
   const notices = element('ul', { className: 'admission-notices', ariaLabel: 'Device notices' });
+  // `status.stuck`: a reducer hung on this device and later updates wait; an administrator skips it.
+  const stuckCard = element('div', { className: 'admission-stuck', role: 'alert', hidden: true });
+  let stuckShown = null;
   // The full key lets an administrator approve this device from another device or the CLI.
   const selfKey = element('input', { id: 'public-key', readOnly: true, spellcheck: false });
   const selfKeyLabel = element('label', { htmlFor: 'public-key', textContent: 'This device’s key' });
@@ -91,7 +94,7 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
   inviteForm.append(element('label', { htmlFor: ids.kind, textContent: 'Invite someone' }), kind, email, element('label', { textContent: 'Role' }), role,
     element('label', { textContent: 'Public link limit' }), max, element('label', { textContent: 'Expires after (days)' }), days, element('button', { type: 'submit', textContent: 'Create invite' }), created);
   const adminTools = element('div', {}, element('h3', { textContent: 'Access settings' }), modeLabel, ownerGrantRow, inviteForm, element('h3', { textContent: 'Invites' }), invites);
-  root.replaceChildren(element('h2', { id: `${root.id || 'devices'}-heading`, textContent: 'Devices and access' }), banner, passkeyCard, linkCard, notices, selfKeyLabel, selfKey,
+  root.replaceChildren(element('h2', { id: `${root.id || 'devices'}-heading`, textContent: 'Devices and access' }), banner, stuckCard, passkeyCard, linkCard, notices, selfKeyLabel, selfKey,
     element('h3', { textContent: 'Devices and agents with access' }), summary, members, pendingSection, adminTools, status);
   let state, closed = false;
   const seen = new Set((() => { try { return JSON.parse(storage?.getItem('admission:seen') ?? '[]'); } catch { return []; } })());
@@ -117,6 +120,7 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
     if (value.error && value.phase !== 'admitted') banner.textContent += ` (Last attempt: ${value.error}.)`;
     renderLink(value);
     renderPasskey(value);
+    renderStuck(value);
     renderList(notices, value.notices.filter(item => !seen.has(item.id) && item.kind !== 'removed' || item.kind === 'removed' && item.self), item => item.id, item => element('li', { dataset: { kind: item.kind } },
       item.kind === 'new-device' ? `New ${item.subject === 'agent' ? 'agent' : 'device'} signed in: ${item.label ?? 'device'} (${short(item.publicKey)}).`
         : item.kind === 'pending' ? `${item.label ?? 'A device'} (${short(item.publicKey)}) is waiting: ${REASONS[item.reason] ?? item.reason}.`
@@ -149,6 +153,17 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
     renderList(invites, value.invites, item => item.inviteId, item => element('li', {},
       `${item.binding.kind === 'email' ? `For ${item.binding.email}` : item.binding.kind === 'open' ? 'Single-use link' : `Public link${item.maxUses ? ` (up to ${item.maxUses})` : ''}`} · ${item.role === 'admin' ? 'administrator' : item.role === 'writer' ? 'can edit' : 'can read'} · used ${item.redemptions}${item.maxUses ? `/${item.maxUses}` : ''} · ${item.revoked ? 'revoked' : item.expired ? 'expired' : `expires ${new Date(Number(item.expiresAtMs)).toLocaleDateString()}`}`,
       !item.revoked && !item.expired ? button('Revoke', () => void call('admission.revokeInvite', item.inviteId).catch(() => {}), { dataset: { action: 'revoke' } }) : null));
+  }
+  function renderStuck(value) {
+    const key = value.stuck ? `${value.stuck.opId}:${value.administrator}` : null;
+    if (key === stuckShown) return;
+    stuckShown = key; stuckCard.hidden = !value.stuck;
+    if (!value.stuck) { stuckCard.replaceChildren(); return; }
+    const opId = value.stuck.opId;
+    stuckCard.replaceChildren(element('p', { textContent: 'A data update is stuck; an administrator can skip it.' }),
+      value.administrator ? button('Skip this update', () => {
+        if (confirm('Skip this update on every device? It is recorded as skipped and never applied; later updates continue.')) void call('admission.quarantine', opId).catch(() => {});
+      }, { dataset: { action: 'quarantine' } }) : null);
   }
   function renderPasskey(value) {
     const keyrings = value.keyrings ?? [];

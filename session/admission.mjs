@@ -126,6 +126,19 @@ export function signalPolicyPreset(signals) {
 // never adopts another device's bundle.
 export const SNAPSHOT_TRUST_MODES = Object.freeze(['verify', 'administrators', 'none']);
 
+// ---- fuel tier ------------------------------------------------------------------------------
+// `createLogGenesis({ fuel })` for a new page. `trusted` (the Tendriller default): std control
+// bindings unmetered (native jets) and the page's own pinned code on `$reducers.unmetered`;
+// unmetered code keeps memory and stack limits, and a local watchdog reports a hang as
+// `status.stuck` for an administrator to `session.quarantine(opId)`. `metered`: every binding
+// runs under genesis `limits.maxFuel`.
+export const FUEL_MODES = Object.freeze(['trusted', 'metered']);
+
+/** `status.stuck` (the op an unmetered reducer hung at on this replica) as plain data, or null. */
+const stuckOf = status => status?.stuck
+  ? Object.freeze({ opId: status.stuck.opId, topic: status.stuck.topic, method: status.stuck.method, authorTimestampMs: status.stuck.authorTimestampMs })
+  : null;
+
 function snapshotTrustMode(value) {
   if (!SNAPSHOT_TRUST_MODES.includes(value)) throw failure('SNAPSHOT_TRUST_INVALID', `Choose a snapshot trust mode: ${SNAPSHOT_TRUST_MODES.join(', ')}.`);
   return value;
@@ -210,15 +223,20 @@ function buildAuthorityTopic(authority, identity, wrapKey, pqWrapKey) {
  * publish presence/live signals; the genesis also pins `agentGrant` so any member can admit an
  * attested owner agent. `snapshotTrust` (`verify` by default, `administrators` or `none`) sets
  * whose snapshot bundles a new device adopts without replaying history (`SNAPSHOT_TRUST_MODES`).
+ * `fuel` (`trusted` by default, or `metered`; `FUEL_MODES`) sets the page's fuel tier: `trusted`
+ * runs the standard control bindings unmetered (as native jets) and puts the page's own pinned
+ * reducer modules and packages on `$reducers.unmetered`, so only code added later or referenced
+ * by a direct hash stays metered at `limits.maxFuel`; `metered` meters every binding.
  */
 export async function createPageGenesis({
   identity, wrapKey, pqWrapKey, hostKey, accounts = [], mode = 'attested', ownerGrant = DEFAULT_OWNER_GRANT,
   subject = 'device', authority = undefined, admission = undefined, privateLog = undefined, signalPolicy = 'writers', snapshotTrust = undefined,
-  imports, privateImports, packages, bundle, enableMounts, builders, topics, admissionSchedule, seals, keysPolicy, frozenReducers, salt,
+  fuel = 'trusted', imports, privateImports, packages, bundle, enableMounts, builders, topics, admissionSchedule, seals, keysPolicy, frozenReducers, salt,
 }) {
   if (!HEX.test(identity?.publicKey ?? '') || !HEX.test(wrapKey ?? '')) {
     throw failure('GENESIS_INPUT_INVALID');
   }
+  if (!FUEL_MODES.includes(fuel)) throw failure('GENESIS_INPUT_INVALID', `fuel takes ${FUEL_MODES.join(' or ')}.`);
   const trust = snapshotTrust === undefined ? undefined : snapshotTrustMode(snapshotTrust);
   const builtAuthority = buildAuthorityTopic(authority, identity, wrapKey, pqWrapKey);
   // A Tendriller-managed signal preset applies to attested and open pages; multisig pages and
@@ -250,6 +268,7 @@ export async function createPageGenesis({
       publisher: true,
     },
     privateLog: resolvedPrivateLog,
+    fuel,
     ...(hostAttested
       ? { admission: { hostKey, mode, accounts: [...accounts], grant, agentGrant: { ...DEFAULT_AGENT_GRANT }, invites: [] } }
       : {}),
@@ -287,7 +306,7 @@ export async function createPageGenesis({
 export async function openPageGenesis({
   store, identity, wrapKey, pqWrapKey, peers, applicationId, create = true, subject = 'device', ownerGrant, authority,
   imports, privateImports, packages, bundle, enableMounts, builders, topics, privateLog, admissionSchedule, seals, keysPolicy,
-  signalPolicy, snapshotTrust, frozenReducers, salt, signal,
+  signalPolicy, snapshotTrust, fuel, frozenReducers, salt, signal,
 }) {
   if (typeof applicationId !== 'string' || applicationId.length === 0) {
     throw failure('GENESIS_INPUT_INVALID', 'openPageGenesis requires the page applicationId.');
@@ -397,6 +416,7 @@ export async function openPageGenesis({
       keysPolicy,
       ...(signalPolicy === undefined ? {} : { signalPolicy }),
       ...(snapshotTrust === undefined ? {} : { snapshotTrust }),
+      ...(fuel === undefined ? {} : { fuel }),
       frozenReducers,
       salt,
     });
@@ -690,6 +710,11 @@ export function createAdmission(session, {
       agentGrant: Object.freeze(onLogGrant(admission.agentGrant, KERNEL_AGENT_DEFAULT)),
       signalPolicy: signalPolicyPreset(session.topic?.('$admission')?.signals),
       snapshotTrust: snapshotTrustOf(session.topic?.('$admission')),
+      /**
+       * The op this replica's materialization halted at (an unmetered reducer ran past the local
+       * watchdog; later ops wait), or null. An administrator skips it with `admission.quarantine`.
+       */
+      stuck: stuckOf(session.status),
       epoch,
       administrator: isAdmin,
       canAdmit: isAdmin && hasKey,
@@ -714,6 +739,15 @@ export function createAdmission(session, {
     notices = [...notices, entry].slice(-20);
     onEvent(entry);
   };
+  // `status.stuck` changes re-emit the admission state.
+  let stuckSeen = null;
+  function observeStuck(status) {
+    const next = status?.stuck?.opId ?? null;
+    if (next === stuckSeen) return false;
+    stuckSeen = next;
+    if (next !== null) mark('admission:stuck', { topic: status.stuck.topic, method: status.stuck.method });
+    return true;
+  }
   // A snapshot bundle a replay (or an audit) disproved: one notice per bundle, with a stable id
   // so a dismissed notice stays dismissed across reloads. The session already discarded it.
   const rejectedSnapshots = new Set();
@@ -1530,6 +1564,18 @@ export function createAdmission(session, {
         return { snapshotTrust: snapshotTrustOf(session.topic?.('$admission')) };
       });
     },
+    /**
+     * Skip the op materialization is stuck at (administrators): `session.quarantine(opId)` records
+     * it as `quarantined` on every replica, and later ops resume. `opId` defaults to `status.stuck`.
+     */
+    async 'admission.quarantine'(opId) {
+      const target = opId ?? session.status?.stuck?.opId;
+      if (typeof target !== 'string' || !/^[0-9a-f]{64}$/u.test(target)) throw failure('QUARANTINE_INPUT_INVALID', 'Name the stuck update to skip.');
+      return administer(async () => {
+        await session.quarantine(target);
+        return { quarantined: target, stuck: stuckOf(session.status) };
+      });
+    },
     'admission.keyring.status': async () => ({ keyrings: state.keyrings, enroll: state.keyringEnroll, unlock: state.keyringUnlock }),
     /**
      * Register a passkey keyring (administrators): derive its keys from the passkey's per-page
@@ -1638,7 +1684,7 @@ export function createAdmission(session, {
   };
 
   const stopChanges = session.onChange(() => { observeMembership(); emit(); confirmRemovalSoon(); });
-  const stopStatus = session.onStatus?.(status => { if (observeSnapshotRejections(status)) emit(); }) ?? (() => {});
+  const stopStatus = session.onStatus?.(status => { if (observeSnapshotRejections(status) | observeStuck(status)) emit(); }) ?? (() => {});
   // If openPageGenesis already fetched fresh control state in its bootstrap RTT, record its
   // revision so the initial admission pass avoids a redundant second control synchronization.
   if (typeof initialControlRevision === 'string' && initialControlRevision.length > 0) {

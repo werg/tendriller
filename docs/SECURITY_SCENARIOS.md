@@ -43,6 +43,17 @@ The trade-off, in plain words: trusting administrators' snapshots means trusting
 
 When a replay or an audit disproves a bundle, the session discards it, re-derives the state from signed operations and never adopts it again. Devices and access then shows a security notice: "A snapshot from <member> did not match the page's history and was discarded." Diagnostics report a `SNAPSHOT_REJECTED` finding. Ask who controls that member and consider removing it.
 
+### Fuel tier
+
+Every reducer call runs under a fuel budget, so a reducer that loops forever is rejected (`vm:fuel_exhausted`) the same way on every replica. A new page picks its tier at genesis with `fuel`:
+
+| Tier | What runs unmetered | When to choose it |
+| --- | --- | --- |
+| `trusted` (default) | The standard control bindings (`$admission`, `$keys`, `$reducers`, `$seals`, `$publications`, ...), as native jets, and the page's own reducer modules and packages pinned at genesis (listed on `$reducers.unmetered`). Code added later, imported third-party code and direct-hash bindings stay metered. | Most pages: the page's code is your own. Faster replay and cold start. |
+| `metered` | Nothing. Every binding runs under genesis `limits.maxFuel`. | Pages that run reducer code you do not fully trust, or that must reject runaway calls deterministically. |
+
+Unmetered code keeps its deterministic memory and stack limits; only the fuel count is gone. If it hangs, a local watchdog (30 s) stops it on that device. The op gets no outcome, later ops wait behind it, and `session.status.stuck` names it (`opId`, `topic`, `method`). Devices and access shows "A data update is stuck; an administrator can skip it." An administrator's **Skip this update** (`admission.quarantine`, which calls `session.quarantine(opId)`) authors a `$reducers` quarantine just before the op. Every replica then records the op as `quarantined` without evaluating it, and later ops resume. Fix the reducer before more such ops arrive.
+
 ## Surfaces
 
 ### Setup (agent-created page)
@@ -50,10 +61,12 @@ When a replay or an audit disproves a bundle, the session discards it, re-derive
 ```sh
 npm run init -- <slug> [--authority attested|multisig|open] [--owner-grant reader|writer|admin] \
   [--admission-schedule JSON] [--seals JSON] [--signal-policy writers|readers|open] \
-  [--snapshot-trust verify|administrators|none]
+  [--snapshot-trust verify|administrators|none] [--fuel trusted|metered]
 ```
 
-In code: `openPageGenesis({ authority, ownerGrant, admissionSchedule, seals, keysPolicy, signalPolicy, snapshotTrust, ... })` from `@tendriller/core/admission`.
+`tendril page new --template NAME` takes the same flags, including `--fuel metered`.
+
+In code: `openPageGenesis({ authority, ownerGrant, admissionSchedule, seals, keysPolicy, signalPolicy, snapshotTrust, fuel, ... })` or `createPageGenesis({ ..., fuel: 'metered' })` from `@tendriller/core/admission`.
 
 `tendril page snapshot-trust <slug> [verify|administrators|none]` changes snapshot trust later (an administrator action); with no value it prints the current mode. In the page owner, `admission.snapshotTrust` does the same. `session.auditSnapshot()` replays the history a bundle trusted without replay covers and compares (`confirmed`, `rejected`, `incomplete` or `none`); `session.status.snapshotTrusted` is true while such a bundle is in use.
 

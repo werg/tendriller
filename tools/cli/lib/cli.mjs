@@ -40,7 +40,7 @@ Workspace (one agent credential and signing key for many pages):
   workspace reenroll [--service URL] (--owner EMAIL | --code CODE | --credential FILE) [--handle H] [--bio B]  Re-enroll an existing workspace agent preserving signing/wrap keys and local data
   page new <slug> [--name TITLE] [--icon EMOJI|URL] [--theme-color COLOR] [--subdomain NAME]  Create a page (granted to this agent) and its pages/<slug>/ folder
   page new [<slug>] --template NAME [--param KEY=VALUE]... [--params JSON] [--agent-session ID] [--no-publish]
-       [--authority …|--admission-schedule …|--seals …|--signal-policy …|--snapshot-trust …|--owner-grant …]
+       [--authority …|--admission-schedule …|--seals …|--signal-policy …|--snapshot-trust …|--fuel …|--owner-grant …]
                                         Create, initialize, build and publish a page from templates/NAME in one call;
                                         pages/<slug>/instance.json records the template, version and params.
                                         --agent-session ID names the page after that agent session (slug and title)
@@ -154,7 +154,7 @@ const flagsByCommand = {
   guide: ['server'], probe: ['server', 'check-network', 'project'],
   handoff: ['project'], checkpoint: ['secret-env'],
   readiness: ['server'], service: ['server'], broadcasts: ['server', 'audience', 'all', 'ack'], changelog: ['server', 'since', 'since-core', 'category', 'limit'],
-  workspace: ['service', 'owner', 'handle', 'bio', 'code', 'kit', 'previous-kit', 'credential', 'check', 'plan', 'force', 'keep-local'], page: ['template', 'param', 'params', 'agent-session', 'no-publish', 'force', 'dry-run', 'authority', 'open-read', 'open-write', 'signers', 'threshold', 'admission-schedule', 'seals', 'signal-policy', 'snapshot-trust', 'owner-grant', 'browser-first', 'name', 'icon', 'theme-color', 'subdomain', 'clear', 'reassign', 'swap', 'writer', 'admin', 'email', 'open', 'public', 'max', 'expires', 'role', 'add', 'remove', 'label'], agent: ['handle', 'bio'], connection: ['server', 'tier', 'custody', 'scopes', 'actions', 'page', 'label'], 'mcp-stdio': [], pages: ['archived', 'search', 'state', 'sort', 'limit', 'cursor'],
+  workspace: ['service', 'owner', 'handle', 'bio', 'code', 'kit', 'previous-kit', 'credential', 'check', 'plan', 'force', 'keep-local'], page: ['template', 'param', 'params', 'agent-session', 'no-publish', 'force', 'dry-run', 'authority', 'open-read', 'open-write', 'signers', 'threshold', 'admission-schedule', 'seals', 'signal-policy', 'snapshot-trust', 'fuel', 'owner-grant', 'browser-first', 'name', 'icon', 'theme-color', 'subdomain', 'clear', 'reassign', 'swap', 'writer', 'admin', 'email', 'open', 'public', 'max', 'expires', 'role', 'add', 'remove', 'label'], agent: ['handle', 'bio'], connection: ['server', 'tier', 'custody', 'scopes', 'actions', 'page', 'label'], 'mcp-stdio': [], pages: ['archived', 'search', 'state', 'sort', 'limit', 'cursor'],
   template: ['from', 'extends', 'title', 'description'],
   session: ['page', 'agent-session', 'template', 'title', 'goal', 'param', 'params', 'host', 'status', 'phase', 'detail', 'progress', 'kind', 'id', 'url', 'note', 'unit', 'group', 'estimate', 'options', 'to', 'timeout', 'keep', 'summary', 'eager', 'cli', 'every'],
   info: ['show-url'], meta: [], release: [], link: [], notify: ['title', 'body', 'path', 'tag', 'badge'],
@@ -500,6 +500,10 @@ function genesisFlags(flags) {
   if (flags.seals !== undefined) out.seals = json('seals');
   if (flags['signal-policy'] !== undefined) out.signalPolicy = flags['signal-policy'];
   if (flags['snapshot-trust'] !== undefined) out.snapshotTrust = flags['snapshot-trust'];
+  if (flags.fuel !== undefined) {
+    if (!['trusted', 'metered'].includes(flags.fuel)) throw invalid('--fuel takes trusted or metered');
+    out.fuel = flags.fuel;
+  }
   if (flags['owner-grant'] !== undefined) out.ownerGrant = flags['owner-grant'];
   if (flags['browser-first']) out.browserFirst = true;
   return out;

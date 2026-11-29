@@ -3,7 +3,7 @@
 // and the host attestation key) and epoch 0 key before any browser exists.
 import { openPageGenesis } from '@tendriller/core/admission';
 
-export async function initializePageData(context, { imports, topics, browserFirst = false, ownerGrant, authority, privateLog, admissionSchedule, seals, signalPolicy, snapshotTrust } = {}) {
+export async function initializePageData(context, { imports, topics, browserFirst = false, ownerGrant, authority, privateLog, admissionSchedule, seals, signalPolicy, snapshotTrust, fuel } = {}) {
   const marker = { applicationId: context.page.applicationId, publicKey: context.signer.publicKey, creator: browserFirst ? 'browser' : 'agent' };
   const existing = await context.readPrivate('initialized.json', true);
   if (existing && JSON.stringify({ ...existing, creator: marker.creator }) !== JSON.stringify(marker)) {
@@ -29,6 +29,7 @@ export async function initializePageData(context, { imports, topics, browserFirs
         seals,
         ...(signalPolicy === undefined ? {} : { signalPolicy }),
         ...(snapshotTrust === undefined ? {} : { snapshotTrust }),
+        ...(fuel === undefined ? {} : { fuel }),
         create: !browserFirst,
         subject: 'agent',
         ...(ownerGrant === undefined ? {} : { ownerGrant }),
