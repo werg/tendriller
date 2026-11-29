@@ -1,0 +1,180 @@
+// Session companion page: the agent's status, tasks, burn-down, key points, timeline,
+// charts, machine metrics, artifacts and decisions from one coherent snapshot, plus chat and
+// voice (mountConnectedAgentChat) and quick actions that reach the running session.
+// Phone: one view at a time behind a bottom tab bar (#now, #tasks, #activity, #chat; Back
+// returns to the previous view). Desktop: all components with chat beside them.
+import { openBrowserOwner } from '@tendriller/core/browser-owner';
+import { createApplicationBackend, createLiveView } from '@chronolog/peer-session/browser';
+import { browserProfileId } from '../../shared/helpers/browser-profile.mjs';
+import { loadPublicConfiguration } from '../../shared/helpers/boot-fetch.mjs';
+import { liveViewKey, liveViewStorage, persistedSnapshot } from '../../shared/helpers/persisted-view.mjs';
+import { openPageStorage } from '../../shared/helpers/page-storage.mjs';
+import { mountDevices } from '../../shared/helpers/devices-view.mjs';
+import { messageDelivery, watchAgentsPresence } from '../../shared/helpers/agent-requests.mjs';
+import { mountConnectedAgentChat } from '../../shared/ui/chat-session.mjs';
+import { COMPONENTS, SESSION_STYLE, mountArtifacts, mountBurndown, mountCharts, mountControls, mountDecisions, mountMetrics, mountNow, mountPoints, mountTimeline, mountTodos, tickRelativeTimes } from '../../shared/ui/session-components.mjs';
+import { deriveSessionView } from './domain.mjs';
+
+const $ = selector => document.querySelector(selector);
+document.head.append(Object.assign(document.createElement('style'), { textContent: SESSION_STYLE }));
+const configuration = await loadPublicConfiguration({ url: new URL('./configuration.json', import.meta.url) });
+const params = configuration.params ?? {};
+const profileId = browserProfileId(configuration.applicationId);
+const { storage } = openPageStorage({ profileId });
+const viewKey = liveViewKey('session');
+
+// The tab each component lives on at phone width.
+const TAB_OF = { now: 'now', controls: 'now', decisions: 'now', points: 'now', artifacts: 'now', todos: 'tasks', burndown: 'tasks', timeline: 'activity', metrics: 'activity', charts: 'activity', chat: 'chat' };
+const layout = (Array.isArray(params.layout) && params.layout.length ? params.layout : COMPONENTS).filter(name => COMPONENTS.includes(name) && (name !== 'chat' || params.chat !== false));
+if (params.title) { $('#page-title').textContent = params.title; document.title = params.title; }
+$('#page-goal').textContent = params.goal ?? ''; $('#page-goal').hidden = !params.goal;
+if (!layout.includes('chat')) $('#chat-tab').hidden = true;
+
+let session, attachment, live, devices, chat, presence, closeTicker;
+let current = null, sending = Promise.resolve();
+const components = [];
+const command = (name, input) => {
+  if (!session) return Promise.reject(Error('This device is still opening its local copy.'));
+  const run = sending.then(() => session.command(name, input, { operationId: `${name}-${crypto.randomUUID()}` }));
+  sending = run.catch(() => {});
+  return run;
+};
+const handlers = {
+  now: column => mountNow(column),
+  controls: column => mountControls(column, { onControl: action => command('sessionControl', { action }) }),
+  decisions: column => mountDecisions(column, { onDecide: input => command('decide', input) }),
+  todos: column => mountTodos(column, { onToggle: (todo, done) => command('upsertTodo', { id: todo.id, state: done ? 'done' : 'pending' }) }),
+  burndown: column => mountBurndown(column),
+  points: column => mountPoints(column),
+  timeline: column => mountTimeline(column),
+  metrics: column => mountMetrics(column),
+  charts: column => mountCharts(column),
+  artifacts: column => mountArtifacts(column),
+};
+for (const name of layout) {
+  if (name === 'chat') continue;
+  const mounted = handlers[name]($('#main-column'));
+  $('#main-column').lastElementChild.dataset.tab = TAB_OF[name];
+  components.push(mounted);
+}
+function render(snapshot) {
+  current = snapshot.value;
+  $('#open-status').textContent = snapshot.stale ? 'Showing the copy saved on this device; refreshing…' : '';
+  $('#open-status').hidden = !snapshot.stale;
+  for (const component of components) component.update(current);
+  const waiting = current.decisions.filter(item => item.decision === null).length;
+  $('#needs-count').hidden = waiting === 0; $('#needs-count').textContent = String(waiting);
+  $('#needs-count').setAttribute('aria-label', `${waiting} waiting for you`);
+  if (current.session?.title && !params.title) { $('#page-title').textContent = current.session.title; document.title = current.session.title; }
+  if (current.session?.goal && !params.goal) { $('#page-goal').textContent = current.session.goal; $('#page-goal').hidden = false; }
+}
+
+// Views: the hash names a tab (#now, #tasks, #activity, #chat) or an item (#todo-ID, #decision-ID).
+const TABS = ['now', 'tasks', 'activity', 'chat'];
+function route({ focus = false } = {}) {
+  const hash = decodeURIComponent(location.hash.slice(1));
+  const target = hash && !TABS.includes(hash) ? document.getElementById(hash) : null;
+  const tab = TABS.includes(hash) ? hash : target?.closest('[data-tab]')?.dataset.tab ?? 'now';
+  document.body.dataset.view = tab;
+  for (const link of document.querySelectorAll('.tabs a')) link.setAttribute('aria-current', link.dataset.view === tab ? 'page' : 'false');
+  const scrollTarget = target ?? (matchMedia('(max-width: 860px)').matches ? null : document.querySelector(`[data-tab="${tab}"]`));
+  if (scrollTarget && hash) scrollTarget.scrollIntoView({ block: 'start' });
+  if (focus && tab === 'chat') chat?.focus?.();
+}
+window.addEventListener('hashchange', () => route({ focus: true }));
+
+async function mountChat() {
+  if (!layout.includes('chat')) return;
+  const column = $('#chat-column');
+  const card = document.createElement('section');
+  card.className = 'sc-card'; card.id = 'chat'; card.dataset.tab = 'chat'; card.setAttribute('aria-labelledby', 'chat-title');
+  card.innerHTML = '<header class="sc-card-head"><h2 id="chat-title">Chat</h2><p class="sc-card-meta">Messages and voice reach the agent at its next step.</p></header><div class="sc-card-body"><div id="chat-mount"></div></div>';
+  column.append(card);
+  try {
+    chat = await mountConnectedAgentChat({ runtime: window.tendril, session, container: $('#chat-mount'), title: params.title || 'Session chat', layout: 'embedded', consentMode: 'auto', autoSendVoice: true, voiceOutput: 'browser' });
+  } catch (error) {
+    chat = mountFallbackChat($('#chat-mount'), error);
+  }
+}
+
+/** Text chat over the same request pipe when the runtime's voice chat is unavailable. */
+function mountFallbackChat(container, cause) {
+  const wrap = document.createElement('div'); wrap.className = 'fallback-chat';
+  wrap.innerHTML = '<p class="status-line" role="status"></p><ol aria-live="polite" aria-label="Messages"></ol><form><label class="skip" for="fallback-text">Message</label><textarea id="fallback-text" rows="1" maxlength="8000" placeholder="Message the agent"></textarea><button class="sc-button sc-primary" type="submit">Send</button></form>';
+  container.append(wrap);
+  wrap.querySelector('[role=status]').textContent = `Voice is unavailable here (${cause?.message ?? 'not loaded'}); text chat still reaches the agent.`;
+  const list = wrap.querySelector('ol'), text = wrap.querySelector('textarea');
+  const draftKey = 'chat-draft';
+  try { text.value = storage.getItem(draftKey) ?? ''; } catch { /* drafts are optional */ }
+  text.addEventListener('input', () => { try { storage.setItem(draftKey, text.value); } catch { /* optional */ } });
+  wrap.querySelector('form').addEventListener('submit', event => {
+    event.preventDefault();
+    const value = text.value.trim(); if (!value) return;
+    void command('agentMessage', { channel: 'chat', to: [], text: value }).then(() => { text.value = ''; try { storage.removeItem(draftKey); } catch { /* optional */ } void refresh(); })
+      .catch(error => { wrap.querySelector('[role=status]').textContent = `Not sent: ${error.message}`; });
+  });
+  text.addEventListener('keydown', event => { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); wrap.querySelector('form').requestSubmit(); } });
+  const refresh = async () => {
+    const feed = (await session.query('agentFeed', null)).value;
+    const mine = session.identity.publicKey;
+    list.replaceChildren(...feed.messages.slice(-200).map(message => {
+      const li = document.createElement('li'); li.dataset.role = message.author === mine ? 'user' : 'agent';
+      li.textContent = message.text;
+      const meta = document.createElement('small');
+      meta.textContent = message.author === mine ? ({ delivered: 'Delivered', seen: 'Seen', thinking: 'Working on it', answered: 'Answered' }[messageDelivery(message, feed)] ?? '') : 'Agent';
+      li.append(meta);
+      return li;
+    }));
+    list.scrollTop = list.scrollHeight;
+  };
+  const stop = new AbortController();
+  void (async () => { try { await refresh(); for await (const _ of session.changes({ signal: stop.signal })) await refresh(); } catch { /* closed */ } })();
+  return { focus: () => text.focus(), close: () => stop.abort() };
+}
+
+const PRESENCE_TEXT = { online: 'Agent listening', busy: 'Agent working', offline: 'Agent offline', stopped: 'Agent not listening', unknown: 'Agent status unknown' };
+function watchPresence() {
+  presence = watchAgentsPresence(session, { onChange(map) {
+    const states = Object.entries(map).filter(([key]) => key !== session.identity.publicKey).map(([, value]) => value.state);
+    const state = states.includes('busy') ? 'busy' : states.includes('online') ? 'online' : states.includes('stopped') ? 'stopped' : states.includes('offline') ? 'offline' : 'unknown';
+    $('#agent-presence').dataset.state = state; $('#agent-presence').textContent = PRESENCE_TEXT[state];
+  } });
+}
+
+async function connect() {
+  try {
+    attachment = await openBrowserOwner({ workerUrl: new URL('./worker.mjs', import.meta.url), profileId, applicationId: configuration.applicationId, configuration, timeoutMs: 30_000,
+      onRetry: ({ delayMs }) => { $('#connection').textContent = `Retrying in ${Math.ceil(delayMs / 1000)} s`; } });
+    session = attachment.session;
+    window.tendril.application.install(createApplicationBackend(session));
+    window.tendril.signals.install(session.signals);
+    window.tendril.transport.install(session);
+    session.onStatus(status => {
+      const state = status.canAuthor ? (status.connectedPeers > 0 ? 'online' : 'offline') : 'unknown';
+      $('#connection').dataset.state = state;
+      $('#connection').textContent = !status.canAuthor ? 'Not admitted yet' : status.connectedPeers > 0 ? 'Synced live' : 'Saved on this device';
+      $('#connection').title = `${status.connectedPeers} connected peers. Saving never waits for the network.`;
+    });
+    devices = mountDevices({ root: $('#devices'), session, pageUrl: configuration.page_url, storage });
+    live = createLiveView(session, deriveSessionView, { persistKey: viewKey, storage: liveViewStorage(profileId), onError: error => { $('#open-status').hidden = false; $('#open-status').textContent = `View not current: ${error.message}. The last snapshot stays on screen.`; } });
+    live.subscribe(render);
+    watchPresence();
+    await mountChat();
+    route();
+    try { await live.ready({ timeoutMs: 30_000 }); } catch { /* onError explains */ }
+    window.tendril.ready();
+  } catch (error) {
+    $('#open-status').hidden = false;
+    $('#open-status').textContent = `This device could not open its local copy: ${error.message}. Reload to retry; nothing you wrote is lost.`;
+  }
+}
+
+route();
+closeTicker = tickRelativeTimes();
+void persistedSnapshot(viewKey, profileId).then(saved => { if (saved && !live?.snapshot) render(saved); });
+let shutDown = false;
+function shutdown() { if (shutDown) return; shutDown = true; closeTicker?.(); chat?.close?.(); presence?.close?.(); live?.close(); devices?.close(); void attachment?.detach().catch(() => {}); }
+window.addEventListener('pagehide', event => { if (event.persisted) void attachment?.suspend().catch(() => {}); else shutdown(); });
+window.addEventListener('pageshow', event => { if (event.persisted) void attachment?.resume().catch(() => {}); });
+window.tendril?.local?.onClose?.(shutdown);
+void connect();

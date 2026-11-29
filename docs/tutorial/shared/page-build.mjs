@@ -11,7 +11,7 @@
 //   graph needs first. The Worker graph and the WASM get no document preload: a document
 //   preload does not match a Worker module or WASM fetch, so on a slow first visit those
 //   hints only competed for bandwidth and were reported "preloaded but not used".
-import { readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { relative, resolve, sep } from 'node:path';
 
@@ -67,4 +67,52 @@ export async function bundlePage(bundle, { root, output, extra = {} }) {
   const charset = /<meta\s+charset[^>]*>/i.exec(html);
   const at = charset && head && charset.index > head.index ? charset.index + charset[0].length : head ? head.index + head[0].length : 0;
   await writeFile(htmlUrl, html.slice(0, at) + hints + html.slice(at));
+}
+
+const html = value => String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+/** `{{param}}` in index.html becomes the HTML-escaped param value; `{{pageName}}` is the page's name. */
+export function fillTemplateHtml(text, params = {}, { pageName = '' } = {}) {
+  return text.replace(/\{\{\s*([A-Za-z0-9_]+)\s*\}\}/g, (match, key) => {
+    const value = key === 'pageName' ? pageName : params[key];
+    if (value === undefined || value === null) return key === 'title' ? html(pageName) : '';
+    return html(Array.isArray(value) ? value.join(', ') : value);
+  });
+}
+
+/**
+ * The whole build of a template page: `output/configuration.json` (the page's public
+ * identity, plus `template` and `params` for an instance), `index.html` with `{{param}}`
+ * filled in, and the page/Worker bundles. `root` is the template's (or page's) source folder,
+ * `output` the page's own dist/ folder. `configuration` adds public fields; `after` copies
+ * extra assets (facets, slots). Fails closed: no partial dist/ remains.
+ */
+export async function buildTemplatePage(context, { root, output = new URL('./dist/', root), bundle, params = {}, template, configuration = {}, after, label = 'Page' }) {
+  await rm(output, { recursive: true, force: true });
+  try {
+    const prepared = await context.readPrivate('prepared.json');
+    if (prepared.applicationId !== context.page.applicationId || prepared.publisherKey !== context.signer.publicKey) {
+      throw Error('Resume preparation for this exact workspace page; no native initialization is required');
+    }
+    const pageUrl = new URL(context.page.pageUrl);
+    if (!['https:', 'http:'].includes(pageUrl.protocol) || pageUrl.username || pageUrl.password || pageUrl.search || pageUrl.hash) {
+      throw Error('Invalid public page URL');
+    }
+    await mkdir(output, { recursive: true });
+    await writeFile(new URL('configuration.json', output), JSON.stringify({
+      applicationId: context.page.applicationId,
+      page_url: context.page.pageUrl,
+      serviceOrigin: context.service,
+      pageId: context.page.id,
+      ...configuration,
+      ...(template ? { template: { name: template.name, version: template.version } } : {}),
+      ...(Object.keys(params).length ? { params } : {}),
+    }, null, 2) + '\n');
+    await writeFile(new URL('index.html', output), fillTemplateHtml(await readFile(new URL('index.html', root), 'utf8'), params, { pageName: context.page.name ?? '' }));
+    await bundlePage(bundle, { root, output, extra: { logLevel: 'warning' } });
+    if (after) await after({ root, output });
+    return fileURLToPath(output);
+  } catch (cause) {
+    await rm(output, { recursive: true, force: true });
+    throw new Error(`${label} build failed; no publishable dist/ remains. ${cause.message}`, { cause });
+  }
 }

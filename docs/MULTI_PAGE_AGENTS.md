@@ -79,9 +79,16 @@ agent_join_codes(code_hash TEXT PRIMARY KEY, account_id TEXT NOT NULL,
 - `PUT /api/agent/versions` — record the workspace's installed connector/Chronolog package versions for fleet observability.
 - `GET /api/broadcasts` & `GET /.well-known/tendriller-broadcast-keys.json` — active Ed25519-signed system broadcasts (dependency upgrade notices, security advisories, maintenance windows) and public verification keys.
 - `PATCH /api/agent {handle?, bio?}` — update handle or bio and propagate to all granted pages.
-- `GET /api/agent/pages?cursor=` — granted pages: id, name, page_url, scopes,
-  application id, lifetime, `primary_agent_id`, `is_primary`, `agents`. Paged, 100 per page.
-- `POST /api/agent/pages {name?}` — create a page. Unclaimed agents create pages
+- `GET /api/agent/pages?cursor=&search=&state=&sort=&limit=` — granted pages: id, name, slug, page_url, scopes,
+  application id, lifetime, `lifecycle` (`active`, `restoring`, `archived`, `host_data_deleted`, `held`), `pinned`,
+  `last_active_at`, `archived_at`, `bytes`, `primary_agent_id`, `is_primary`, `agents`. Keyset-paged (`next_cursor`,
+  `total`), 100 per page by default; the owner dashboard's `GET /api/account/pages` uses the same contract.
+- `POST /api/agent/pages/<id>/archive`, `POST …/restore`, `PUT|DELETE …/pin` (scope `host:manage`) — the page
+  lifecycle ([Pricing](PRICING.md#unlimited-pages-active-page-limits-and-the-storage-quota)). Restore returns
+  `reseed: "required"` when the host copy was deleted; the running agent program then re-seeds it from its local
+  copy. Hub event `page-lifecycle` (`{lifecycle, reseed?}`) tells the agent program to close an archived page's
+  session or reopen and re-seed a restored one.
+- `POST /api/agent/pages {name?, slug?}` — create a page (`slug` is the workspace slug, recorded for search; at the active-page limit the least recently active idle page is archived first). Unclaimed agents create pages
   owned by `owner_email`. The owner's first sign-in to any of them claims the
   agent and every other page it created for that email (each page object runs
   its ordinary owner claim; a page refused by quota stays an invitation). Claimed agents create pages already owned by the account. The
@@ -150,8 +157,11 @@ my-pages/
   tendriller.json          # { service, agent: { id, name }, kit }
   package.json             # one install
   shared/                  # shared domain helpers and components
-  pages/<slug>/            # per-page source: domain.mjs, page.mjs, ... → dist/
+  templates/<name>/        # template.json + page source; manifest-only variants `extends` a base
+  pages/<slug>/            # instance.json (template, version, params, session) → dist/,
+                           # or a source page: domain.mjs, page.mjs, ..., origin.json → dist/
   .tendriller/             # private, gitignored
+    sessions/              # agent session records (session id → page, delivered page messages)
     agent/                 # identity.sqlite (shared signer), wrap-key.json (X25519 + `pqPublicKey`/`pqSecretKey`), credential.json (token, `wrapKey`, `pqWrapKey`)
     pages/<page-id>/       # device.sqlite, descriptor, cursors, page.json, initialized.json after npm run init
 ```
@@ -161,7 +171,10 @@ my-pages/
   `workspace join --code <code> --handle <handle>` joins an account with a dashboard code;
   `workspace key` then `workspace adopt --credential <file>` registers through
   an account-linked MCP `register_agent`.
-- `tendril page new <slug>` creates a page and its source folder.
+- `tendril page new <slug>` creates a page and its source folder; `tendril page new [slug] --template NAME`
+  creates, initializes, builds and publishes a thin template instance in one call, and
+  `tendril page sync-template` moves instances to their template's current version. Templates and
+  per-session companion pages: [Session pages](SESSION_PAGES.md).
 - `tendril page grant <slug> <page-id>` / `tendril page list` / `tendril status`.
 - `tendril page devices|approve|remove-device|mode|owner-grant|agent-grant|invite|revoke-invite <slug>`
   run admission actions inside the running agent program's page owner.

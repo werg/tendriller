@@ -6,8 +6,10 @@ export const BOOLEAN = new Set([
   "pretty", "help", "yes", "headed", "headless", "desktop", "show-url", "events",
   "check-network", "all", "check", "clear", "reassign", "swap", "writer", "admin",
   "open", "public", "latest", "pack", "skip-dry-run", "wasi", "no-schema", "no-dedup",
-  "plan", "force", "keep-local",
+  "plan", "force", "keep-local", "no-publish", "keep", "dry-run", "eager",
 ]);
+/** Flags that may repeat; their values collect into an array (`--param a=1 --param b=2`). */
+export const REPEATABLE = new Set(["param"]);
 
 const SHORT = { f: "file", h: "help", p: "pretty" };
 
@@ -29,7 +31,7 @@ export function parseArgs(argv) {
           if (i + 1 >= argv.length || argv[i + 1].startsWith("--") || /^-[a-zA-Z]$/.test(argv[i + 1])) throw new Error(`--${name} needs a value`);
           value = argv[++i];
         }
-        flags[name] = value;
+        flags[name] = REPEATABLE.has(name) ? [...(flags[name] ?? []), value] : value;
       }
       continue;
     }

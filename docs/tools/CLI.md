@@ -106,6 +106,10 @@ folder; `--workspace DIR` or `TENDRIL_WORKSPACE` selects one explicitly.
 tendril page new notes [--name "Shared notes"] [--icon 📝] [--theme-color "#165c43"]   # create a page granted to this agent
 tendril page grant garden PAGE_ID                # register a page the owner granted
 tendril page list                                # granted and registered pages
+tendril pages --archived --search notes          # every account page this agent sees, with active/limit and storage
+tendril page archive <slug>                      # free an active slot; host and devices keep the data
+tendril page restore <slug>                      # active again; a deleted host copy is re-seeded by tendril agent run
+tendril page pin <slug> | unpin <slug>           # pinned pages are never archived or deleted automatically
 tendril page devices notes                       # members, pending sign-ins, invites, mode
 tendril page approve notes PUBLIC_KEY [--writer] [--admin]
 tendril page remove-device notes PUBLIC_KEY      # revoke and rotate the page key
@@ -120,7 +124,7 @@ tendril page group notes [--add github-team:acme/eng --role writer] [--remove RU
 tendril connection providers [--server https://YOUR_HOST]
 tendril connection connect github --tier agent-held|host-brokered [--custody personal|page] [--scopes s1,s2] [--page notes]
 tendril connection list | pull | revoke CONNECTION_ID
-tendril status                                   # workspace, agent, grants, agent program
+tendril status                                   # workspace, agent, grants, active pages/limit, storage, agent program
 ```
 
 `page new` creates the page with `POST /api/agent/pages`; the creating agent
@@ -134,6 +138,49 @@ A page's Node source must include `pages/<slug>/agent.mjs` exporting
 `openPage(context)`. The first-app kit supplies templates, initialization and
 builds (`npm run page:new -- <slug>`, `npm run init -- <slug>`). A page is opened
 by the agent program once `.tendriller/pages/<page-id>/initialized.json` exists; `npm run init -- <slug>` writes it.
+
+## Templates and session pages
+
+```sh
+tendril template list                              # templates/<name>/template.json, with choose hints
+tendril template show session                      # digest, source folder, instances and whether each is current
+tendril template new triage --extends session-review [--title T]   # manifest-only variant
+tendril template new board --from notes            # copy a template's source to adapt
+tendril page new standup --template session-brief --param title="Daily standup" [--params JSON] [--no-publish]
+tendril page new --template session --agent-session ID   # slug and title from the agent session
+tendril page sync-template [slug] [--template NAME] [--dry-run] [--force]
+tendril page build|publish|eject <slug>
+```
+
+`page new --template` creates the host page, writes `pages/<slug>/instance.json`
+(template, version, digest, params, session), creates the genesis, builds
+`pages/<slug>/dist/` from the template's source and publishes it, reporting
+per-step `timings`; it takes `npm run init`'s genesis options. An instance's
+`agent.mjs`, `setup.mjs`, `build.mjs` and `publish.mjs` are its template's.
+`sync-template` republishes instances whose template digest changed and, through
+the running agent program, publishes changed `$reducers` imports after a dry run.
+`eject` copies the source into `pages/<slug>/` (recorded in `origin.json`).
+
+```sh
+tendril session start [--template session] --title T [--goal G]   # this session's companion page (resumes)
+tendril session status "Running tests" [--phase working|waiting|blocked|paused|done] [--progress 0.4]
+tendril session todo add|start|done|block|skip|remove|set|list …
+tendril session point "…" [--kind decision|finding|risk|question|note]
+tendril session event "…" [--kind milestone|test|commit|warning|error] [--url U] [--detail D]
+tendril session metric cpu 63 --unit %             # machine tiles; one chart per metric (machine.<name>)
+tendril session chart tests passed '[[1,40],[2,52]]' [--title T] [--kind line|area|bar]
+tendril session artifact "PR #12" --url URL --kind pr
+tendril session approval "Run the migration?" | ask "Keep the endpoint?" --options yes,no
+tendril session inbox | reply --to ID "…" | say "…" | show | list | templates
+tendril session wait [--timeout 1800]              # block until a page message arrives (background task)
+tendril session end [--summary S] [--keep]         # final status, then archive unless pinned or --keep
+tendril session hooks-config [--eager]             # Claude Code .claude/settings.json hooks block
+tendril session hook session-start|prompt|post-tool|stop|session-end   # run by those hooks (JSON on stdin)
+```
+
+The session comes from `--page`, `--agent-session ID`, `CLAUDE_CODE_SESSION_ID` or
+`TENDRIL_SESSION`. Writes attach to `tendril agent run`. See
+[Session pages](../SESSION_PAGES.md).
 
 ## Devices and access
 

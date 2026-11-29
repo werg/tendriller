@@ -21,7 +21,7 @@ test('the core tools archive serves public libraries and commands without a chec
   const pkg = JSON.parse(readFileSync(join(installed, 'package.json')));
   assert.equal(pkg.name, '@tendriller/tools');
   assert.equal(pkg.tendriller.runtime, manifest.runtime);
-  assert.deepEqual(Object.keys(pkg.exports).sort(), ['./pack', './preview', './session', './workspace']);
+  assert.deepEqual(Object.keys(pkg.exports).sort(), ['./pack', './preview', './session', './templates', './workspace']);
   assert.deepEqual(Object.keys(pkg.peerDependencies).sort(), ['@chronolog/peer-session', '@tendriller/core']);
   assert.equal(pkg.dependencies, undefined, 'operational runtime dependencies are bundled');
   assert.doesNotMatch(readFileSync(join(installed, 'THIRD_PARTY_NOTICES.txt'), 'utf8'), /ws@|@modelcontextprotocol/);

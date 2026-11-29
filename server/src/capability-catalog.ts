@@ -58,6 +58,13 @@ const capabilities = [
     api: ['tendril.agents', 'agentMessage', 'agentReceipt', 'agentFeed', 'parseAddressing', 'shouldAgentRespond', 'evaluateFailover'],
     guide: '/docs/AGENT_REQUESTS.md', example: 'shared/helpers/agent-requests.mjs; shared/ui/chat-session.mjs',
     boundary: 'Every agent chooses a unique lowercase @handle and optional bio. One optional primary agent per page handles general messages and steps back on direct @handle mentions; non-primary agents stay silent unless addressed. Failover is user-initiated and never mutates prior signed intents.' },
+  { id: 'session-pages', title: 'Page templates and one companion page per agentic session (status, tasks, burn-down, charts, chat and voice back to the session)',
+    keywords: ['template', 'templates', 'session page', 'companion', 'Claude Code', 'progress', 'todo', 'burn-down', 'metrics', 'remote control', 'hooks', 'volume'],
+    owner: 'Workspace templates and the agent program; a chronolog:sqlite session topic plus the agent request pipe', availability: 'provided-with-example',
+    imports: ['@tendriller/tools/templates', '../../shared/helpers/session-companion.mjs', '../../shared/ui/session-components.mjs'],
+    api: ['tendril template list|show|new', 'tendril page new --template NAME', 'tendril page sync-template', 'tendril session start|status|todo|point|event|metric|chart|artifact|ask|approval|inbox|reply|wait|end', 'tendril session hooks-config', 'createCompanion'],
+    guide: '/docs/SESSION_PAGES.md', example: 'templates/session/; templates/session-monitor/template.json',
+    boundary: 'No page for a one-off question; create it when implementation starts or on request. Page messages reach a session only through a qualified host route (Claude Code hooks and a background waiter, or the Codex/Antigravity bridges); quick actions are requests the agent reads at its next step, not a kill switch. Agents cannot decide their own approvals. End sessions with tendril session end (archives unless pinned).' },
   { id: 'durable-state', title: 'Retained application state, reducers, seals, simulation, commands and queries',
     keywords: ['database', 'persistence', 'CRUD', 'SQLite', 'REST', 'FastAPI', 'shared state', 'checklist', 'reducer', 'CAS', 'seals', 'immutability', 'simulate', 'defineReducer'],
     owner: 'Chronolog Merkle-DAG application session', availability: 'provided',
@@ -255,6 +262,13 @@ const capabilities = [
     api: ['createAgentClient', 'host.peers.prepare', 'tendril --page <slug> publish pages/<slug>/dist'],
     guide: '/docs/BUILD_AN_APP.md', example: 'setup.mjs; pages/<slug>/agent.mjs',
     boundary: 'Owner sign-in, signed device enrollment and publisher rights are separate. Deliver the live page and verified exchange; a source archive alone is not completion.' },
+  { id: 'page-lifecycle', title: 'Unlimited pages: archive, restore, pin and search pages within an active-page limit',
+    keywords: ['archive', 'restore', 'resuscitate', 'quota', 'active pages', 'session page', 'storage', 'pin', 'search pages', 'cleanup'],
+    owner: 'Tendriller host page index plus admitted peers that hold each log', availability: 'provided', imports: ['@tendriller/core'],
+    api: ['tendril pages --search TEXT --archived', 'tendril page archive|restore|pin|unpin <slug>', 'client.pages.list({ search, state, sort })',
+      'client.page(id).archive()', 'client.page(id).restore()', 'GET /api/agent/pages', 'list_pages', 'archive_page', 'restore_page'],
+    guide: '/docs/PRICING.md', example: 'tendril page archive <session-slug> when a session ends',
+    boundary: 'Total pages are unlimited; only active pages count toward the plan limit. Idle pages (nobody connected for 30 days) are archived at the next quota check, and creating a page at the limit archives the least recently active idle page first. Over the storage quota the host copy of the oldest archived pages is deleted (account setting, default on), keeping a tombstone; a device or agent that holds the log re-seeds it on restore. Pinned pages are never archived or deleted automatically. Nothing on any device is ever deleted.' },
 ];
 
 export function capabilityCatalog(base: string) {

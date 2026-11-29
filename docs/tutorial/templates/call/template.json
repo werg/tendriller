@@ -1,0 +1,25 @@
+{
+  "format": "tendriller-template/v1",
+  "name": "call",
+  "version": "1.0.0",
+  "title": "Live call & notes",
+  "description": "WebRTC video/audio room with captions, shared notes and hot-swappable facets.",
+  "icon": "📞",
+  "choose": [
+    "a live call or meeting room",
+    "real-time media with an agent following along"
+  ],
+  "params": {
+    "title": {
+      "type": "string",
+      "maxLength": 200,
+      "default": "Live call & notes",
+      "description": "Page name shown in the browser and the dashboard"
+    }
+  },
+  "page": {
+    "name": "{{title}}",
+    "icon": "📞",
+    "themeColor": "#0f5c6e"
+  }
+}

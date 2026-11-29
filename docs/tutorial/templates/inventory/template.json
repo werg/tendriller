@@ -1,0 +1,25 @@
+{
+  "format": "tendriller-template/v1",
+  "name": "inventory",
+  "version": "1.0.0",
+  "title": "Shared inventory",
+  "description": "Declarative SQL (chronolog/sql) with write RLS, preconditions and user-owned tables.",
+  "icon": "📦",
+  "choose": [
+    "tabular records with rules about who may change what",
+    "stock, bookings or anything with SQL constraints"
+  ],
+  "params": {
+    "title": {
+      "type": "string",
+      "maxLength": 200,
+      "default": "Shared inventory",
+      "description": "Page name shown in the browser and the dashboard"
+    }
+  },
+  "page": {
+    "name": "{{title}}",
+    "icon": "📦",
+    "themeColor": "#1f5f8b"
+  }
+}

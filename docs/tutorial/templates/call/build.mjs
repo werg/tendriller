@@ -1,7 +1,7 @@
-import { copyFile, mkdir, readdir, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, readdir } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { bundlePage } from '../../shared/page-build.mjs';
+import { buildTemplatePage } from '../../shared/page-build.mjs';
 
 async function bundleDynamicModules(bundle, root, output, folder) {
   const dir = new URL(`./${folder}/`, root);
@@ -25,39 +25,19 @@ async function bundleDynamicModules(bundle, root, output, folder) {
       format: 'esm',
       platform: 'browser',
       target: 'es2022',
+      logLevel: 'warning',
     });
   }
 }
 
-export async function buildPage(context, { root = new URL('./', import.meta.url), bundle } = {}) {
-  const output = new URL('./dist/', root);
-  await rm(output, { recursive: true, force: true });
-  try {
-    const prepared = await context.readPrivate('prepared.json');
-    if (prepared.applicationId !== context.page.applicationId || prepared.publisherKey !== context.signer.publicKey) {
-      throw Error('Resume preparation for this exact workspace page; no native initialization is required');
-    }
-    const pageUrl = new URL(context.page.pageUrl);
-    if (!['https:', 'http:'].includes(pageUrl.protocol) || pageUrl.username || pageUrl.password || pageUrl.search || pageUrl.hash) {
-      throw Error('Invalid public page URL');
-    }
-    await mkdir(output);
-    await writeFile(new URL('configuration.json', output), JSON.stringify({
-      applicationId: context.page.applicationId,
-      page_url: context.page.pageUrl,
-      serviceOrigin: context.service,
-      pageId: context.page.id,
-    }, null, 2) + '\n');
-    await copyFile(new URL('index.html', root), new URL('index.html', output));
-    await bundlePage(bundle, { root, output });
-    if (existsSync(new URL('facets.json', root))) {
-      await copyFile(new URL('facets.json', root), new URL('facets.json', output));
-    }
-    await bundleDynamicModules(bundle, root, output, 'facets');
-    await bundleDynamicModules(bundle, root, output, 'slots');
-    return fileURLToPath(output);
-  } catch (cause) {
-    await rm(output, { recursive: true, force: true });
-    throw new Error(`Page build failed; no publishable dist/ remains. ${cause.message}`, { cause });
-  }
+/** Build the call room into its own dist/ (`output`), with hot-swappable facets and slots. */
+export function buildPage(context, { root = new URL('./', import.meta.url), output, bundle, params, template } = {}) {
+  return buildTemplatePage(context, {
+    root, output, bundle, params, template, label: 'Call page',
+    async after({ output: dist }) {
+      if (existsSync(new URL('facets.json', root))) await copyFile(new URL('facets.json', root), new URL('facets.json', dist));
+      await bundleDynamicModules(bundle, root, dist, 'facets');
+      await bundleDynamicModules(bundle, root, dist, 'slots');
+    },
+  });
 }
