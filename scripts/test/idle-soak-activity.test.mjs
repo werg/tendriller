@@ -13,7 +13,7 @@ const config = { hours: 48 };
 test('classification uses only path and returns a fixed category without retaining private URL components', () => {
   const routes = { 'setup/watch':'setup-watch', 'peers/discovery/watch':'discovery-watch',
     'peers/invitations':'invitations', 'peers/rendezvous':'rendezvous', 'peers/relay':'relay',
-    'assistant/adapter':'assistant-provider', 'publication-ready':'publication-watch', 'sync/control':'control' };
+    'publication-ready':'publication-watch', 'sync/control':'control' };
   for (const [route, expected] of Object.entries(routes)) for (const prefix of ['/api/agent/pages/SECRET_ID/', '/_tendril/', '/s/SECRET_KEY/_tendril/']) {
     assert.equal(classifyTransport(`wss://SECRET_USER:SECRET_PASS@secret.example${prefix}${route}?token=SECRET_TOKEN#SECRET`), expected);
     assert.equal(classifyTransport(new URL(`https://another.example${prefix}${route}`)), expected);
@@ -39,7 +39,7 @@ test('receipt timeline validates vocabulary, discards labels/secrets and bounds 
     {source:'native',kind:'requests',count:-1}, {source:'native',kind:'requests',count:0.5}]) assert.equal(record(s,event),false);
   assert.equal(record(s,{source:'native',kind:'requests'},NaN),false);
   const result=report(s); assert(!JSON.stringify(result).includes('SECRET'));
-  assert.equal(result.activityTimelineDropped,17); assert.equal(result.coverage.eventsForwarding,false);
+  assert.equal(result.activityTimelineDropped,17);
   assert.equal(s.coverage.byteScope,'websocket-frames');
   delete s.coverage.byteScope;
   assert.equal(report(s).coverage.byteScope,'websocket-frames');
@@ -63,24 +63,13 @@ test('stop is persisted before abort, with UTC receipt time and phase attributio
   assert.equal(report(s).status,'incomplete-or-over-budget');
 });
 
-test('assistant status timeline accepts only fixed booleans and does not invent traffic or model/wakeup counts', () => {
+test('the removed assistant status event is not recordable and the removed provider route is ordinary control traffic', () => {
   const s=newState(config,0), before={...s.counts}; beginSegment(s,'background',10);
-  assert.equal(s.coverage.mcpOnline,null); assert.equal(s.coverage.mcpStatusAt,null); assert.equal(s.coverage.eventsForwardingBlocked,null);
-  assert(record(s,{source:'native',kind:'assistant-status',eventsForwardingBlocked:false,online:true,eventsForwarding:false,url:'SECRET',status:'SECRET'},11));
-  assert.equal(record(s,{source:'native',kind:'assistant-status',eventsForwardingBlocked:false,online:'SECRET',eventsForwarding:true},12),false);
-  assert.equal(record(s,{source:'browser',kind:'assistant-status',eventsForwardingBlocked:false,online:true,eventsForwarding:true},12),false);
-  assert.equal(record(s,{source:'native',kind:'assistant-status',eventsForwardingBlocked:false,online:true,eventsForwarding:1},12),false);
-  assert.equal(record(s,{source:'native',kind:'assistant-status',eventsForwardingBlocked:false,online:true,eventsForwarding:true,count:2},12),false);
-  markStopRequested(s,12);
-  assert(record(s,{source:'native',kind:'assistant-status',eventsForwardingBlocked:false,online:false,eventsForwarding:false},13));
-  assert.deepEqual(s.counts,before); assert.equal(s.activityTimeline[0].category,'assistant-provider');
-  assert.equal(s.activityTimeline[0].phase,'background'); assert.equal(s.activityTimeline.at(-1).stopping,true);
-  assert(!JSON.stringify(report(s)).includes('SECRET'));
-  assert.equal(record(s,{source:'native',kind:'assistant-status',online:true,eventsForwarding:true,eventsForwardingBlocked:'SECRET'},14),false);
-  assert(record(s,{source:'native',kind:'assistant-status',online:true,eventsForwarding:true,eventsForwardingBlocked:true},15));
-  assert.equal(s.activityTimeline.at(-1).eventsForwardingBlocked,true);
-  assert.deepEqual(s.counts,before);
-  assert.equal(report(s).coverage.eventsForwardingBlocked,null);
+  assert.equal(record(s,{source:'native',kind:'assistant-status',online:true,eventsForwarding:false,eventsForwardingBlocked:false},11),false);
+  assert.deepEqual(s.counts,before); assert.equal(s.activityTimeline.length,0);
+  assert.equal(classifyTransport('wss://h.example/api/agent/pages/ID/assistant/adapter'),'control');
+  assert(!transportCategories.includes('assistant-provider'));
+  for (const key of ['eventsForwarding','eventsForwardingBlocked','mcpOnline','mcpStatusAt']) assert(!(key in report(s).coverage));
 });
 
 test('persistence failure still aborts after recording the stop boundary', () => {
