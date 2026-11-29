@@ -1,14 +1,14 @@
 // Owner dashboard page list at scale (issue #168): active pages as cards, archived pages as a
 // dense, separately searched and paged row list, bulk actions and meters, at desktop and phone
 // widths. The e2e server seeds 45 archived session-page tombstones (15 with the host copy
-// deleted) for the owner account; this spec adds real active pages.
+// deleted) for a dedicated dashboard account, so the bulk archive cannot touch other specs' pages; this spec adds real active pages.
 import { test, expect, type Page } from '@playwright/test';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { claim, createPage, deletePage, SERVICE, OWNER_TOKEN, type Handle } from './local-helpers';
+import { claim, createPage, deletePage, SERVICE, DASHBOARD_OWNER, DASHBOARD_TOKEN, type Handle } from './local-helpers';
 
 const shots = process.env.DASHBOARD_SHOTS ?? join(process.cwd(), 'test-results', 'dashboard-pages');
-const ownerCookie = { name: '__Host-tendriller', value: OWNER_TOKEN, domain: 'service.localhost', path: '/', secure: true, httpOnly: true, sameSite: 'Lax' as const };
+const ownerCookie = { name: '__Host-tendriller', value: DASHBOARD_TOKEN, domain: 'service.localhost', path: '/', secure: true, httpOnly: true, sameSite: 'Lax' as const };
 const SEEDED = 45;
 
 /** Rows whose box lies fully inside the viewport. */
@@ -21,7 +21,7 @@ test('the owner page list shows active cards and a dense, searchable archived li
   await context.addCookies([ownerCookie]);
   const pages: Handle[] = [];
   try {
-    for (let i = 0; i < 2; i++) { const handle = await createPage(); await claim(context, handle); pages.push(handle); }
+    for (let i = 0; i < 2; i++) { const handle = await createPage(DASHBOARD_OWNER); await claim(context, handle); pages.push(handle); }
     const page = await context.newPage();
     const active = (await (await page.request.get(`${SERVICE}/api/account/pages?state=active&limit=1`)).json() as { total: number }).total;
     expect(active).toBeGreaterThanOrEqual(2);

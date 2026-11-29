@@ -7,6 +7,9 @@ export const SERVICE = LOCAL_WORKER_SERVICE;
 export const OWNER = 'owner@example.test';
 export const OWNER_TOKEN = 'tendriller-local-e2e-session';
 export const OTHER_TOKEN = 'tendriller-local-e2e-other-session';
+/** The dashboard spec's own account (it bulk-archives its active pages), so it cannot archive another spec's pages. */
+export const DASHBOARD_OWNER = 'dashboard@example.test';
+export const DASHBOARD_TOKEN = 'tendriller-local-e2e-dashboard-session';
 export const LOGOUT_TOKEN = 'tendriller-local-e2e-logout-session';
 let nextIp = 1;
 let localRequest: Promise<APIRequestContext> | undefined;
