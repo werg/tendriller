@@ -105,6 +105,9 @@ function closeEndpoint(t: Tendril, ep: PeerEndpoint, code: number, reason: strin
   }
 }
 
+/** Response header the page object sets on a publish it accepted, so the Worker warms its pinned assets (`warmAcceptedPublication`). */
+export const PUBLICATION_ACCEPTED_HEADER = 'X-Tendril-Publication-Accepted';
+
 export async function handlePeers(t: Tendril, req: Request, url: URL, path: string, principal: Principal): Promise<Response> {
   if (!authorized(t, principal) || !await freshPrincipal(t, principal)) throw new HttpError(403, 'forbidden', 'Rendezvous requires an authorized page or agent identity');
   if (path === 'peers/discovery/watch') return handleDiscoveryWatch(t, req, url, principal);
@@ -115,7 +118,9 @@ export async function handlePeers(t: Tendril, req: Request, url: URL, path: stri
     const input = await readJson(req, 12 * 1024 * 1024) as Record<string, unknown>;
     if (!input || !['read', 'publish'].includes(String(input.action))) throw new HttpError(400, 'publication_action_invalid');
     const { action, ...payload } = input;
-    return json(await exchangePeerPublication(t, principal, action as 'read' | 'publish', payload));
+    const receipt = await exchangePeerPublication(t, principal, action as 'read' | 'publish', payload);
+    // The Worker that forwarded this publish warms the new release's pinned assets (warmAcceptedPublication).
+    return json(receipt, 200, action === 'publish' ? { [PUBLICATION_ACCEPTED_HEADER]: '1' } : undefined);
   }
   if (path === 'peers/discovery' || path === 'peers/invite') {
     if (req.method !== 'POST') throw new HttpError(405, 'method_not_allowed');

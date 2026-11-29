@@ -41,3 +41,29 @@ test('index.html preloads configuration.json, page.mjs and its first-level impor
     assert.ok(!hints.some(hint => /worker|\.wasm$/.test(hint.href)), 'no Worker module or WASM preload');
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
+
+test('the Worker loads the session packages\' lazy chunks with its first wave; its own lazy code stays lazy', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'page-build-'));
+  try {
+    const src = join(dir, 'src'), out = join(dir, 'dist'), pkg = join(src, 'node_modules/@chronolog/fake');
+    await mkdir(pkg, { recursive: true }); await mkdir(out);
+    const files = {
+      'page.mjs': "document.title = 'page';",
+      'worker.mjs': "import { open } from '@chronolog/fake'; self.open = open; self.later = () => import('./own-lazy.mjs');",
+      'own-lazy.mjs': "export default 'own';",
+      'node_modules/@chronolog/fake/package.json': JSON.stringify({ name: '@chronolog/fake', type: 'module', exports: { '.': './index.mjs' } }),
+      'node_modules/@chronolog/fake/index.mjs': "export const open = async () => (await import('./runtime.mjs')).run();",
+      'node_modules/@chronolog/fake/runtime.mjs': "import { helper } from './helper.mjs'; export const run = () => helper('session runtime');",
+      'node_modules/@chronolog/fake/helper.mjs': "export const helper = value => value;",
+    };
+    for (const [name, body] of Object.entries(files)) await writeFile(join(src, name), body);
+    await bundlePage(build, { root: pathToFileURL(src + '/'), output: pathToFileURL(out + '/'), extra: { logLevel: 'silent' } });
+    const worker = await readFile(join(out, 'worker.mjs'), 'utf8');
+    const statics = [...worker.matchAll(/import\s*"\.\/([^"]+)"/g)].map(match => match[1]);
+    assert.equal(statics.length, 1, `one eager session chunk: ${statics.join(', ')}`);
+    assert.match(statics[0], /^chunks\/runtime-.+\.mjs$/);
+    assert.match(await readFile(join(out, statics[0]), 'utf8'), /session runtime/);
+    assert.match(worker, /import\("\.\/chunks\/own-lazy-[^"]+\.mjs"\)/, 'the page\'s own lazy module stays an import()');
+    assert.ok(!statics.some(path => path.includes('own-lazy')));
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});

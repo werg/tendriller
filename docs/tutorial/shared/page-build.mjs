@@ -5,7 +5,11 @@
 //   Worker/QuickJS code. Only code the page loads lazily (dynamic `import()`) is split out.
 // - worker.mjs: built alone with code splitting. A single flat Worker module was measured
 //   ~190 ms slower to start on every warm reload (the whole graph is compiled before the
-//   Worker answers), so the Worker keeps its chunks and loads them itself.
+//   Worker answers), so the Worker keeps its chunks and loads them itself. The session's own
+//   lazy chunks (Chronolog's and QuickJS's `import()` splits: the session runtime, the
+//   IndexedDB store, the QuickJS FFI and Emscripten loader) become static imports of
+//   worker.mjs (`sessionChunks`), so they download with the Worker's first wave instead of
+//   in sequential waves inside session creation.
 // - index.html: `<link rel=preload as=fetch>` for configuration.json and `<link rel=modulepreload>`
 //   for page.mjs and its first-level static imports only: what the document's main module
 //   graph needs first. The Worker graph and the WASM get no document preload: a document
@@ -45,6 +49,46 @@ export function firstLevelImports(metafile, workdir, outdir, entryName) {
   return [entry, ...new Set(direct)];
 }
 
+// Packages whose `import()` splits session creation always reaches. A page's own lazy code
+// (and any other package's) stays lazy.
+const SESSION_PACKAGES = /(?:^|\/)node_modules\/(?:@chronolog\/|@jitl\/quickjs-|quickjs-emscripten)/;
+
+/**
+ * Output paths (relative to `outdir`, POSIX) of the session's lazy chunks that `entry` does not
+ * already load statically: every dynamic-import target built from a SESSION_PACKAGES module,
+ * reachable from the entry, with its static imports.
+ */
+export function sessionChunks(metafile, workdir, outdir, entryName) {
+  if (!metafile?.outputs) return [];
+  const rel = path => relative(outdir, resolve(workdir, path)).split(sep).join('/');
+  const outputs = new Map(Object.entries(metafile.outputs).map(([path, value]) => [rel(path), value]));
+  const entry = `${entryName}.mjs`;
+  if (!outputs.has(entry)) return [];
+  const edges = (path, kind) => (outputs.get(path)?.imports ?? []).filter(item => !item.external && item.kind === kind)
+    .map(item => rel(item.path)).filter(target => outputs.has(target) && target.endsWith('.mjs'));
+  const closure = (start, into) => {
+    for (const stack = [...start]; stack.length;) {
+      const path = stack.pop();
+      if (into.has(path)) continue;
+      into.add(path);
+      stack.push(...edges(path, 'import-statement'));
+    }
+    return into;
+  };
+  const initial = closure([entry], new Set()), loaded = new Set(initial);
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const path of [...loaded]) {
+      for (const target of edges(path, 'dynamic-import')) {
+        if (loaded.has(target) || !SESSION_PACKAGES.test(outputs.get(target).entryPoint ?? '')) continue;
+        closure([target], loaded);
+        grew = true;
+      }
+    }
+  }
+  return [...loaded].filter(path => !initial.has(path)).sort();
+}
+
 /**
  * Bundle `page.mjs` + `worker.mjs` from `root` into `output` and add preload hints to
  * `output/index.html` (copied there beforehand). `bundle` is esbuild's `build`.
@@ -53,7 +97,14 @@ export function firstLevelImports(metafile, workdir, outdir, entryName) {
 export async function bundlePage(bundle, { root, output, extra = {} }) {
   const absWorkingDir = fileURLToPath(root), outdir = fileURLToPath(output);
   const page = await bundle({ ...common, ...extra, absWorkingDir, outdir, entryPoints: { page: 'page.mjs' }, splitting: true });
-  await bundle({ ...common, ...extra, absWorkingDir, outdir, entryPoints: { worker: 'worker.mjs' }, splitting: true });
+  const worker = await bundle({ ...common, ...extra, absWorkingDir, outdir, entryPoints: { worker: 'worker.mjs' }, splitting: true });
+  // Side-effect-only imports of library modules: they evaluate before worker.mjs's own body and
+  // are the very modules the later `import()` calls resolve to.
+  const eager = sessionChunks(worker?.metafile, absWorkingDir, outdir, 'worker');
+  if (eager.length) {
+    const workerUrl = new URL('worker.mjs', output);
+    await writeFile(workerUrl, eager.map(path => `import"./${path}";`).join('') + await readFile(workerUrl, 'utf8'));
+  }
   // The Worker fetches its own graph and WASM; the document preloads only its first modules.
   const hints = [
     '<link rel="preload" href="./configuration.json" as="fetch" crossorigin>',

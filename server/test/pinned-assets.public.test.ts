@@ -12,7 +12,7 @@ import { readControlState } from '../src/control-replay';
 import { createVersion, storeContent } from '../src/files';
 import { route } from '../src/router';
 import { CONTROL_LANE } from '../src/traffic-budget';
-import { api, create, inDO, ownerHeaders, req, type Handle } from './helpers';
+import { BASE, api, create, inDO, ownerHeaders, req, type Handle } from './helpers';
 import { peerApiJson } from './peer-exchange';
 
 /** Count Worker -> DO requests and Worker-side R2 reads while keeping the real object. */
@@ -142,7 +142,7 @@ describe('pinned publication assets', () => {
 });
 
 /** A signed publisher for `h` (owner/administrator/publisher creator key), as in publication-watch. */
-async function publisher(h: Handle) {
+async function publisher(h: Handle, send: (payload: { op: unknown; assets: unknown[] }) => Promise<unknown> = payload => peerApiJson(h, 'publication/publish', payload)) {
   const author = await createSigningIdentity();
   const appMeta = await (await api(h, 'GET', 'application')).json() as { hostAttestationKey: string; admissionAccounts: string[] };
   const created = await createLogGenesis({
@@ -173,7 +173,7 @@ async function publisher(h: Handle) {
       updates: [{ topic: '$publications', input: { action: 'publish', entry: 'index.html',
         files: encoded.map(f => ({ path: f.path, type: f.type, hash: f.hash, size: f.data.length })) } }],
     }, author.privateKey);
-    return peerApiJson(h, 'publication/publish', {
+    return send({
       op: authorityRecord(encodeSignedOperation(signed)),
       assets: encoded.map(f => ({ hash: f.hash, bytes: btoa(String.fromCharCode(...f.data)) })),
     });
@@ -203,6 +203,36 @@ describe('rolled-back publications', () => {
     // A later fold that accepts the release again restores it.
     await rollBack(true);
     expect((await router.fetch(asset, { headers: ownerHeaders(h.page_url) })).body).toBe('self.release = "provisional";');
+  });
+});
+
+describe('publication warming', () => {
+  it('warms a just-accepted publication\'s pinned assets, so its first visit reads no R2', async () => {
+    const h = await create(), router = countedRouter();
+    const publish = await publisher(h, async payload => {
+      const { response, body } = await router.fetch(new URL(`${h.api}/peers/publication`, BASE).href, { method: 'POST',
+        headers: { Authorization: `Bearer ${h.token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'publish', ...payload }) });
+      expect(response.status, body).toBe(200);
+      expect(response.headers.get('X-Tendril-Publication-Accepted')).toBe('1');
+      return JSON.parse(body);
+    });
+    const receipt = await publish('warm') as { version: number };
+    // The publish's background work (awaited by the counted router) read the asset once; the HTML is the page object's.
+    expect(router.reads.get).toBe(1);
+    const first = await router.fetch(`${h.page_url}_publications/${receipt.version}/app.js`, { headers: ownerHeaders(h.page_url) });
+    expect(first.body).toBe('self.release = "warm";');
+    expect(router.reads.get).toBe(1);
+  });
+
+  it('a publication read warms nothing', async () => {
+    const h = await create(), publish = await publisher(h);
+    await publish('read-only');
+    const router = countedRouter();
+    const { response } = await router.fetch(new URL(`${h.api}/peers/publication`, BASE).href, { method: 'POST',
+      headers: { Authorization: `Bearer ${h.token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'read' }) });
+    expect(response.status).toBe(200);
+    expect(response.headers.get('X-Tendril-Publication-Accepted')).toBeNull();
+    expect(router.reads.get).toBe(0);
   });
 });
 

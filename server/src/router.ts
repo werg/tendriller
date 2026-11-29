@@ -34,7 +34,7 @@ import { capabilityCatalog } from "./capability-catalog";
 import { isBranchPreview, parseBarePagePath, parseKeyedPagePath, parsePageHostLabel, publicBase, type PageRoute } from "./urls";
 import { serviceReadiness } from "./service-state";
 import { PAGE_ACCESS_HEADER } from "./page";
-import { pinnedAssetResponse } from "./files";
+import { pinnedAssetResponse, warmAcceptedPublication } from "./files";
 import { verifyIconToken } from "./page-icon";
 import type { CacheContext } from "./immutable-cache";
 import { ServerTiming, withServerTiming } from "./server-timing";
@@ -286,6 +286,7 @@ async function routeInner(
       "x-tendril-rest": encodeURIComponent(rest),
       "x-visitor-ip": req.headers.get("CF-Connecting-IP") ?? "",
     }));
+    warmAcceptedPublication(env, page.id, response, context);
     const denied = response.headers.get(PAGE_ACCESS_HEADER);
     if (denied === "signin" || denied === "unavailable") {
       await response.body?.cancel();
@@ -302,7 +303,7 @@ async function routeInner(
   }
   if (path.startsWith("/api/")) {
     if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS_HEADERS });
-    return withCors(await api(req, env, url));
+    return withCors(await api(req, env, url, context));
   }
 
 
@@ -523,7 +524,7 @@ function pageAdmissionFailure(req: Request, env: Env, page: { id: string; key: s
   return errorResponse(401, "unauthorized", "Page sign-in required");
 }
 
-async function api(req: Request, env: Env, url: URL): Promise<Response> {
+async function api(req: Request, env: Env, url: URL, context?: CacheContext): Promise<Response> {
   const path = url.pathname;
   try {
     if (path === "/api/service" && req.method === "GET")
@@ -610,7 +611,7 @@ async function api(req: Request, env: Env, url: URL): Promise<Response> {
     if (outboundResponse) return outboundResponse;
     const groupsResponse = await routeGroupsApi(req, env, url);
     if (groupsResponse) return groupsResponse;
-    const agentResponse = await routeAgentApi(req, env, url);
+    const agentResponse = await routeAgentApi(req, env, url, context);
     if (agentResponse) return agentResponse;
     return errorResponse(404, "not_found", "No such API route");
   } catch (err) {

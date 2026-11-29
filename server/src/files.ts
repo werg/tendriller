@@ -1,5 +1,5 @@
 import { selectedApplication } from "./application";
-import { peerBootstrap } from "./peers";
+import { PUBLICATION_ACCEPTED_HEADER, peerBootstrap } from "./peers";
 // Immutable signed code publication storage and serving.
 import type { Tendril } from "./tendril";
 import { addActivity } from "./activity";
@@ -539,6 +539,52 @@ export async function pinnedAssetResponse(env: Env, req: Request, pageId: string
   if (!obj) return new Response("File content missing", { status: 500, headers: { "Cache-Control": "no-store" } });
   headers.set("Content-Length", String(file.size));
   return assetResponse(req, new Response(obj.body, { headers }));
+}
+
+const WARM_MAX_FILES = 256;
+const WARM_MAX_FILE_BYTES = 8 * 1024 * 1024;
+const WARM_MAX_BYTES = 64 * 1024 * 1024;
+const WARM_CONCURRENCY = 4;
+
+/**
+ * Read a just-accepted publication's pinned asset files once through the exact path that serves
+ * them (`pinnedAssetResponse` → `immutableObject`), so the first visitor finds each file in the
+ * byte cache instead of paying a cold R2 read and hash check per chunk. The byte cache is the
+ * Workers Cache API, which is per data center: this warms the data center that handled the
+ * publish (for an agent next to its person, usually theirs). Other data centers stay cold until
+ * their first visitor reads each file from R2, which is global. HTML is skipped: the page object
+ * renders it. Bounded in files and bytes; failures are ignored (warming is only a head start).
+ */
+export async function warmPinnedAssets(env: Env, pageId: string, files: readonly VersionFile[]): Promise<number> {
+  const queue: VersionFile[] = [], seen = new Set<string>();
+  let bytes = 0;
+  for (const file of files) {
+    if (queue.length >= WARM_MAX_FILES) break;
+    if (!file || typeof file.hash !== "string" || !/^[0-9a-f]{64}$/.test(file.hash) || seen.has(file.hash)) continue;
+    if (typeof file.path !== "string" || /\.html?$/i.test(file.path) || isHtmlType(String(file.type))) continue;
+    if (!Number.isSafeInteger(file.size) || file.size > WARM_MAX_FILE_BYTES || bytes + file.size > WARM_MAX_BYTES) continue;
+    seen.add(file.hash); bytes += file.size; queue.push(file);
+  }
+  let warmed = 0;
+  await Promise.all(Array.from({ length: Math.min(WARM_CONCURRENCY, queue.length) }, async () => {
+    for (let file = queue.shift(); file; file = queue.shift()) {
+      try {
+        const object = await immutableObject(env, `t/${pageId}/files/${file.hash}`, { sha256: file.hash, expectedBytes: file.size });
+        await object?.body?.cancel();
+        if (object) warmed++;
+      } catch { /* A cold first visit still reads R2. */ }
+    }
+  }));
+  return warmed;
+}
+
+/** After the page object accepted a publish, warm its pinned assets in the background (the receipt lists them). */
+export function warmAcceptedPublication(env: Env, pageId: string, response: Response, context?: CacheContext): void {
+  if (!context || !response.ok || response.headers.get(PUBLICATION_ACCEPTED_HEADER) !== "1") return;
+  const receipt = response.clone();
+  context.waitUntil(receipt.json<{ release?: { files?: VersionFile[] } }>()
+    .then(value => Array.isArray(value?.release?.files) ? warmPinnedAssets(env, pageId, value.release.files) : 0)
+    .catch(() => 0));
 }
 
 async function readStored(t: Tendril, file: VersionFile, req: Request, timing?: ServerTiming) {
