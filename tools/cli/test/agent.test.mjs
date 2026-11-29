@@ -141,8 +141,8 @@ test('two pages start (and restart) under one agent program without a busy share
         async close() { sessionStop.abort(); await device.close(); } };
       } }) };
     const running = runAgent(workspace, { signal: stop.signal, report: value => reports.push(value), openOwnerSupervisor: async () => supervisor });
-    await until(() => ids.every(id => reports.some(value => value.state === 'running' && value.page === id)) || reports.some(value => value.state === 'page_failed'), 'both pages settle');
     try {
+      await until(() => ids.every(id => reports.some(value => value.state === 'running' && value.page === id)) || reports.some(value => value.state === 'page_failed'), 'both pages settle');
       assert.deepEqual(reports.filter(value => value.state === 'page_failed' || value.state === 'page_retry'), [], 'no spurious page failure or retry');
       assert.equal(new Set(await Promise.all([ws.signer(), ws.signer()])).size, 1, 'one shared signer read');
     } finally { stop.abort(); await running; }

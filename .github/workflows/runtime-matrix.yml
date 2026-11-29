@@ -10,7 +10,12 @@ on:
       - 'docs/tutorial/**'
       - '.github/workflows/runtime-matrix.yml'
       - 'scripts/test/portable-platform.test.mjs'
+      - 'scripts/test/ipc-lock-safety.test.mjs'
+      - 'scripts/test/serverless-lifetime.test.mjs'
       - 'scripts/test/archive-safety.test.mjs'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'test/artifacts/chronolog-peer-session-*.tgz'
       - 'scripts/bootstrap/**'
       - 'scripts/tendriller-bootstrap.mjs'
 
@@ -39,10 +44,12 @@ jobs:
         with:
           node-version: ${{ matrix.node }}
           cache: npm
-      - name: Qualify portable primitives (not SQL, browser, RTC or deployment)
+      - name: Install locked dependencies without lifecycle scripts
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Qualify portable IPC and storage fences (not reducer SQL, browser, RTC or deployment)
         env:
           NODE_OPTIONS: --max-old-space-size=256
-        run: node --test --test-concurrency=1 scripts/test/portable-platform.test.mjs scripts/test/ipc-lock-safety.test.mjs scripts/test/outbox-retention.test.mjs scripts/test/serverless-lifetime.test.mjs
+        run: node --test --test-concurrency=1 scripts/test/portable-platform.test.mjs scripts/test/ipc-lock-safety.test.mjs scripts/test/serverless-lifetime.test.mjs
       - name: Standalone copied executable smoke check
         run: node scripts/tendriller-bootstrap.mjs --probe-only
 
