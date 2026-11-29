@@ -202,7 +202,13 @@ export function servePageWorker({
               extensions: composeOwnerExtensions(...extList),
               history,
               onWake() { void admission?.refresh(); },
-              setNetworkActive(active) { participation?.setActive?.(active); },
+              // A tab that gains the network role after following re-reads admissions: while it
+              // followed, only relayed host notifications reached it.
+              setNetworkActive(active) {
+                const promoted = active && participation?.active === false;
+                participation?.setActive?.(active);
+                if (promoted) void admission?.refresh();
+              },
               async close() { history.close(); admission.close(); await participation.close(); },
             };
           } catch (error) {

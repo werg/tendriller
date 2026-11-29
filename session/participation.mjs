@@ -21,6 +21,29 @@ const pause = (ms, signal) => new Promise(resolve => {
 });
 
 
+/**
+ * Host notifications (the discovery socket) reach only the profile's network-role leader tab. It
+ * relays each one to the profile's other tabs of the same page (`BroadcastChannel` keyed by the
+ * device store and log), so a follower's controllers hear what the leader heard: an administrator
+ * tab that is not the leader sees a newcomer's pending admission at once instead of never. Pure
+ * push: no timer, nothing sent or held on an idle page.
+ */
+function openNotificationRelay(session, receive) {
+  const none = Object.freeze({ post() {}, close() {} });
+  const storageId = session.device?.storageId, logId = session.logId;
+  if (typeof globalThis.BroadcastChannel !== 'function' || typeof storageId !== 'string' || typeof logId !== 'string' || !logId) return none;
+  let channel;
+  try { channel = new globalThis.BroadcastChannel(`tendriller:host-notifications:${storageId}:${logId}`); } catch { return none; }
+  channel.unref?.();
+  channel.onmessage = ({ data }) => {
+    if (data?.type === 'host-notification' && data.notification && typeof data.notification === 'object') receive(data.notification);
+  };
+  return Object.freeze({
+    post(notification) { try { channel.postMessage({ type: 'host-notification', notification }); } catch {} },
+    close() { try { channel.close(); } catch {} },
+  });
+}
+
 /** Optional background introductions. Local authoring and opening never wait for this controller. */
 export function participateApplication(session, {
   peers, openDirectConnection,
@@ -74,6 +97,12 @@ export function participateApplication(session, {
   const scheduler = schedulerOf(session);
   let networkActive = Boolean(initialActive);
   let activeRun = null;
+  // A follower (participation paused) hears the leader's host notifications (`openNotificationRelay`).
+  const relay = openNotificationRelay(session, notification => {
+    if (networkActive || signal.aborted) return;
+    try { onNotification?.(notification); } catch {}
+  });
+  signal.addEventListener('abort', () => relay.close(), { once: true });
 
   function cancelPassiveFallback(peerId) {
     const timer = passiveFallbacks.get(peerId);
@@ -545,6 +574,7 @@ export function participateApplication(session, {
         void advertise();
       }
       try { onNotification?.(notification); } catch {}
+      relay.post(notification);
       deferredNotification = notification;
       evaluateNotification();
     });
