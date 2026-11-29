@@ -116,6 +116,7 @@ test.beforeAll(async () => {
           application: { id: 'e'.repeat(64) },
           features: { speech: null, shared_by: 'Owner' },
         });
+        window.agentsStore = store;
         store.api.registerMcpConnector(async input => {
           window.mcpConnectCalls.push(input);
           mcpConnected = true;
@@ -324,4 +325,24 @@ test('Page options -> Agents & MCP supports primary selection and one-click Host
   await mcpBox.getByRole('button', { name: 'Disconnect' }).click();
   await expect(mcpBox).toContainText('Not connected');
   expect(await page.evaluate(() => (window as any).mcpDisconnected)).toEqual(['og_1']);
+});
+
+test('Hosted MCP keeps the typed handle when the roster re-renders the cards before Connect', async ({ page }) => {
+  // Regression: staging qualification typed a handle, a roster/grants refresh rebuilt the cards,
+  // and Connect then sent the default handle, so "Connected as @<typed>" never appeared.
+  await page.goto(origin);
+  await page.waitForFunction(() => (window as any).ready || false, null, { timeout: 5000 });
+  await page.getByRole('button', { name: 'Page options' }).click();
+  await page.getByRole('button', { name: /Agents & MCP/ }).click();
+  await page.getByRole('tab', { name: 'Hosted MCP' }).click();
+  const card = page.locator('.agent-mcp-box li.agent-card').first();
+  await card.getByRole('textbox').fill('reviewer');
+  // Any roster change (a host notice, the modal's own refresh) rebuilds every card.
+  await page.evaluate(() => (window as any).agentsStore.api.refresh());
+  await expect(card.getByRole('textbox')).toHaveValue('reviewer');
+  await card.getByRole('button', { name: 'Connect to this page', exact: true }).click();
+  await expect(card).toContainText('Connected as @chatgpt');
+  expect(await page.evaluate(() => (window as any).mcpConnectCalls)).toEqual([
+    expect.objectContaining({ grantId: 'og_1', handle: 'reviewer' }),
+  ]);
 });

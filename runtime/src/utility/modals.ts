@@ -507,6 +507,11 @@ export function createAgentsModal(
   let disposed = false;
   let activeTab: "roster" | "add" | "mcp" = "roster";
   let joinCodeData: { code: string; expires_at: number; blurb: string; command: string } | null = null;
+  // The Hosted MCP cards are rebuilt on every roster or grants change (a roster notice, the
+  // modal's own refresh, a connect elsewhere). What the owner typed, and a connect still in
+  // flight, live here so a rebuild between typing and clicking never resets the handle.
+  const mcpHandleDrafts = new Map<string, string>();
+  const mcpConnecting = new Set<string>();
   let joinViewMode: "prompt" | "cli" = "prompt";
   let countdownTimer: ReturnType<typeof setInterval> | null = null;
 
@@ -800,17 +805,21 @@ export function createAgentsModal(
       } else if (api.agents?.canConnectMcp) {
         const defaultHandle = (grant.client_id || "assistant").toLowerCase().replace(/[^a-z0-9_-]/g, "").replace(/^[^a-z]+/, "") || "assistant";
         const handleInput = el("input", undefined, "input");
-        handleInput.type = "text"; handleInput.value = defaultHandle.slice(0, 32);
+        handleInput.type = "text"; handleInput.value = mcpHandleDrafts.get(grant.id) ?? defaultHandle.slice(0, 32);
         handleInput.placeholder = "handle (e.g. chatgpt)";
         handleInput.setAttribute("aria-label", `Handle for ${grant.client_name || grant.client_id}`);
         handleInput.style.flex = "1"; handleInput.style.minWidth = "120px";
+        handleInput.addEventListener("input", () => { mcpHandleDrafts.set(grant.id, handleInput.value); });
         const connBtn = btn("Connect to this page", "btn sm primary");
+        connBtn.disabled = handleInput.disabled = mcpConnecting.has(grant.id);
         connBtn.addEventListener("click", async () => {
+          if (mcpConnecting.has(grant.id)) return;
           const handle = handleInput.value.trim().replace(/^@+/, "").toLowerCase();
           if (!/^[a-z][a-z0-9_-]{1,31}$/.test(handle)) {
             setStatus("Choose a lowercase handle (2–32 chars: a-z, 0-9, _, -).", true);
             return;
           }
+          mcpConnecting.add(grant.id);
           connBtn.disabled = handleInput.disabled = true;
           setStatus(`Connecting @${handle}…`);
           try {
@@ -821,11 +830,16 @@ export function createAgentsModal(
               bio: `Hosted MCP (${grant.client_name || grant.client_id})`,
               label: shared.pageName,
             });
+            mcpHandleDrafts.delete(grant.id);
             await refreshMcpGrants();
             if (!disposed) setStatus(`Connected @${handle} to this page.`);
           } catch (err) {
             if (!disposed) setStatus(err instanceof Error ? err.message : "Could not connect hosted MCP.", true);
-          } finally { if (!disposed) connBtn.disabled = handleInput.disabled = false; }
+          } finally {
+            mcpConnecting.delete(grant.id);
+            // The card may have been rebuilt meanwhile; render enables whichever one is current.
+            if (!disposed) renderHostedMcp();
+          }
         });
         actions.append(handleInput, connBtn);
       } else {
