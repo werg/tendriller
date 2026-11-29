@@ -815,9 +815,23 @@ function watchRemovalWipe(runtime, removal, model) {
       if (closed) {
         const data = await readLocalData(page);
         // The same rule as the removal-wipes-device invariant (the removal marker may stay).
-        const wiped = data && !data.error && Object.keys(leftoverLocalData(data) ?? { unknown: true }).length === 0;
+        const leftover = data && !data.error ? leftoverLocalData(data) : null;
+        const wiped = leftover !== null && Object.keys(leftover).length === 0;
+        // When each kind of local data was first seen gone (ms after the removal), to attribute a slow wipe.
+        if (leftover) {
+          removal.gone ??= {};
+          for (const kind of ['databases', 'caches', 'localStorage', 'serviceWorkers']) {
+            const value = leftover[kind];
+            if (removal.gone[kind] === undefined && !(Array.isArray(value) ? value.length : value)) removal.gone[kind] = Date.now() - removal.at;
+          }
+        }
         if (wiped) {
           removal.wipedAt = Date.now(); sample(runtime, 'removal.wipe', removal.wipedAt - removal.at);
+          // Each tab's own wipe marks (`local:ack-window`, `local:wiped`), ms after the removal.
+          removal.wipeMarks = await Promise.all(pages.map(item => item.isClosed() ? null : item.evaluate(at => {
+            const perf = window.tendril?.perf?.();
+            return (perf?.entries ?? []).filter(e => e.name.startsWith('local:')).map(e => ({ t: Math.round(perf.timeOrigin + e.t - at), name: e.name, ...(e.detail ? { detail: e.detail } : {}) }));
+          }, removal.at).catch(() => null)));
           return;
         }
       }

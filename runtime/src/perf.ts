@@ -6,8 +6,8 @@ const PREFIX = "tendril:";
 const round = (value: number) => Math.round(value * 10) / 10;
 
 /** Record a runtime milestone on the page's Performance timeline. */
-export function runtimeMark(name: string): void {
-  try { performance.mark(PREFIX + name); } catch { /* No Performance timeline. */ }
+export function runtimeMark(name: string, detail?: Record<string, unknown>): void {
+  try { performance.mark(PREFIX + name, detail ? { detail } : undefined); } catch { /* No Performance timeline. */ }
 }
 
 export function readPerf(): RuntimePerf {
