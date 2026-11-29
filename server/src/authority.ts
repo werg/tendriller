@@ -816,7 +816,9 @@ export async function notarizeBlindFrontier(
   const previous = decision.latestCheckpoint?.payload as AdmissionCheckpointPayload | undefined;
   const derived = await createReplayCheckpoint({ genesis: state.genesisBytes, cas,
     inputs: rows.map(storedKernelOp), signedOperation: async opId => signed.get(opId) ?? null,
-    ...(previous?.derivation === undefined ? {} : { base: previous.derivation }),
+    // The preceding computation comes from the checkpoint already verified by the active
+    // admission policy; an arbitrary incoming descriptor is never promoted to this trust.
+    ...(previous?.derivation === undefined ? {} : { base: { computation: previous.derivation, verification: 'admitted' as const } }),
     evidence: decision.verifiedEvidence, scope: publicPage ? 'state' : 'control', throughMs: closedThrough,
     sandboxOptions: { wasmModule: quickJsWasm } });
   const covered = new Set(derived.inclusions.map(entry => entry.opId));

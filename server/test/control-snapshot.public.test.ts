@@ -120,6 +120,7 @@ describe('control snapshot bundles on the blind host', () => {
         })), retentions: [], evidence: [] });
         expect(await fresh.importControlSnapshot(authorityRecordBytes(control.snapshot!.bundle, 8 * 1024 * 1024))).toBe(true);
         expect(fresh.status.controlSnapshot).toBe('trusted');
+        expect(await fresh.exportControlSnapshot({ minOps: 0, includeReachableCas: false })).toBeNull();
         await fresh.mergeFacts({ publicOps: control.publicOps.map(r => authorityRecordBytes(r as never)), encryptedEnvelopes: [], casNodes: [], retentions: [], evidence: [] });
         expect(fresh.isReader(late.identity.publicKey)).toBe(true);
         expect(fresh.status.keyState).toBe('ready');
@@ -127,7 +128,12 @@ describe('control snapshot bundles on the blind host', () => {
         // Its first control sync finds nothing missing; the covered ops were never replayed.
         await syncWithHost(h, fresh);
         expect(fresh.partitionRoots().public).toEqual(alice.partitionRoots().public);
+        // Receiving the covered facts does not turn administrator trust into a
+        // locally verified checkpoint. Only the explicit replay audit can do so.
+        expect(fresh.status.controlSnapshot).toBe('trusted');
+        expect(await fresh.exportControlSnapshot({ minOps: 0, includeReachableCas: false })).toBeNull();
         expect(await fresh.auditSnapshot()).toBe('confirmed');
+        expect(await fresh.exportControlSnapshot({ minOps: 0, includeReachableCas: false })).not.toBeNull();
       } finally { await fresh.close(); }
     } finally { await alice.close(); await bob.close(); }
   });

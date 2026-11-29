@@ -31,6 +31,8 @@ Chronolog semantics (unchanged, confirmed in `snapshot.ts`):
 
 **Removed admins (C1 implemented).** A foreign administrator bundle requires both frontier authorization and current authorization from the replica's own control state. `stillAdministrator` rejects removed members; later control changes revalidate a trusted base. The host independently stops serving the app bundle when its sealer loses the required role. These checks use the verified control facts available to the device; a host withholding a revocation cannot make the device know a fact it has not received.
 
+**Conditional trust survives reload.** A retained administrator bundle keeps its original signature and trust status. Saving it locally or later receiving the covered operations does not make it an independently verified local snapshot. The session refuses app/control snapshot export until a replay audit confirms that base; newer operations can still fold over its complete state while it remains conditionally trusted.
+
 ## 3. Host acceptance (`POST peers/snapshot`)
 
 The host reads the page's mode from its blind replica: `trust = $admission.snapshotTrust` (`state.control.topics.$admission`), `paranoid = admissionPolicy(state).mode === 'paranoid'` (see Paranoid mode for the name).
@@ -66,7 +68,7 @@ The boot path already returns the bundle itself; its header gives the same numbe
 
 Replaces `maybeUploadSnapshot`. It runs only where participation runs: the native agent (`tendril agent run`, `session/native-rtc.mjs`) and the browser's single network-owner Worker (`session/browser.mjs`; follower tabs never own the network), so there is one writer per device.
 
-**Eligibility.** `trust === 'administrators'`: this device is an administrator. `verify`: it can author (today's rule). `none`/paranoid: never. Never while `status.snapshot === 'provisional'`, while `status.stuck` or a materialization is unsettled, before `status.extensions.history === 'current'`, or while a cold snapshot check is pending (`!snapshotChecked`).
+**Eligibility.** `trust === 'administrators'`: this device is an administrator. `verify`: it can author (today's rule). `none`/paranoid: never. Never while either `status.snapshot` or `status.controlSnapshot` is `provisional` or `trusted`, while `status.stuck` or a materialization is unsettled, before `status.extensions.history === 'current'`, or while a cold snapshot check is pending (`!snapshotChecked`).
 
 **When it evaluates.** After each completed host sync (writes, pushes and reconnects cause those) — the only hook today. An idle page runs no sync and therefore no evaluation, so it stays zero-request. The backoff timer (below) is the only timer, and it exists only while a write is pending.
 
