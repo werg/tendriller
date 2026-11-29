@@ -7,15 +7,15 @@
  * to anything but `none` while it is on) is stored and relayed only when its author is one of the
  * page owner's own devices: a member whose host-attested account (`member_accounts`) is the owner
  * account, that is not an agent (roster `subject`, a local agent grant or a hosted MCP key) and
- * not a passkey keyring. The std `$admission` reducer cannot express this yet (it keeps no
- * attested account on members); until it does, the host refuses the op and never relays it.
+ * not a passkey keyring. The std `$admission` reducer independently enforces its signed
+ * owner-device policy; this transport rule also checks the host's page-owner account.
  */
 import { agentKeyHex } from './admissions';
 import { isParanoid, type ControlState, type VerifiedControlOp } from './control-state';
 import type { Tendril } from './tendril';
 
 /** The std policy value that means paranoid on the log. */
-export const PARANOID_ON_LOG = 'strict';
+export const PARANOID_ON_LOG = 'paranoid';
 
 const object = (value: unknown): Record<string, unknown> | null =>
   value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;

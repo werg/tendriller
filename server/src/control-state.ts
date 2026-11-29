@@ -64,8 +64,8 @@ export interface ControlGroupRule {
 /** Host-attested admission policy carried in the `$admission` roster summary. */
 export interface ControlAdmissionPolicy {
   readonly hostKey?: string;
-  /** The std policy mode; `'strict'` is paranoid mode on the log (docs/design/PARANOID_MODE.md). */
-  readonly mode?: 'attested' | 'strict';
+  /** The signed std policy mode (docs/design/PARANOID_MODE.md). */
+  readonly mode?: 'attested' | 'paranoid';
   readonly accounts?: readonly string[];
   readonly grant?: { readonly reader: boolean; readonly writer: boolean; readonly administrator: boolean };
   readonly invites?: readonly ControlInvite[];
@@ -209,8 +209,8 @@ export function admissionPolicy(state: ControlState): ControlAdmissionPolicy | n
   return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as unknown as ControlAdmissionPolicy : null;
 }
 
-/** Paranoid mode (docs/design/PARANOID_MODE.md): the std `$admission` policy mode `'strict'`. */
-export const isParanoid = (state: ControlState): boolean => admissionPolicy(state)?.mode === 'strict';
+/** Paranoid mode (docs/design/PARANOID_MODE.md): the signed std policy value. */
+export const isParanoid = (state: ControlState): boolean => admissionPolicy(state)?.mode === 'paranoid';
 
 /** The page's effective `$admission.snapshotTrust` (`'verify'` when unset, `'none'` while paranoid). */
 export function snapshotTrust(state: ControlState): 'verify' | 'administrators' | 'none' {
