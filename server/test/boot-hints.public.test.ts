@@ -105,12 +105,34 @@ describe('boot hint parsing and WASM type (unit)', () => {
     expect(parseBootHints(JSON.stringify({ format: 'tendriller-boot/v1', document: 'other.html', modules: ['page.mjs'] }), files, 'index.html')).toBeNull();
     // No Worker: no WASM is compiled from the document.
     expect(parseBootHints(JSON.stringify({ format: 'tendriller-boot/v1', modules: ['page.mjs'], wasm: ['x.wasm'], configuration: 'page.mjs' }), files, 'index.html'))
-      .toEqual({ document: 'index.html', modules: ['page.mjs'], wasm: [] });
+      .toEqual({ document: 'index.html', modules: ['page.mjs'], wasm: [], workerModules: [] });
     const hints = parseBootHints(JSON.stringify({ format: 'tendriller-boot/v1', configuration: 'configuration.json', modules: ['page.mjs'], worker: 'page.mjs', wasm: ['x.wasm'] }), files, 'index.html')!;
     expect(bootLinks(hints, '/_publications/2/')).toEqual([
       '</_publications/2/configuration.json>; rel=preload; as=fetch; crossorigin',
       '</_publications/2/page.mjs>; rel=preload; as=script; crossorigin',
       '</_publications/2/x.wasm>; rel=preload; as=fetch; crossorigin',
     ]);
+  });
+
+  it('preloads the Worker\'s first module wave (into the HTTP cache its own fetches hit), never twice, only JavaScript files', () => {
+    const files = new Map([
+      ['index.html', { path: 'index.html', type: 'text/html', size: 1 }],
+      ['page.mjs', { path: 'page.mjs', type: 'text/javascript', size: 1 }],
+      ['worker.mjs', { path: 'worker.mjs', type: 'text/javascript', size: 1 }],
+      ['chunks/a.mjs', { path: 'chunks/a.mjs', type: 'text/javascript', size: 1 }],
+      ['x.wasm', { path: 'x.wasm', type: 'application/wasm', size: 1 }],
+    ]);
+    const hints = parseBootHints(JSON.stringify({ format: 'tendriller-boot/v1', modules: ['page.mjs'], worker: 'worker.mjs', wasm: ['x.wasm'],
+      workerModules: ['worker.mjs', 'chunks/a.mjs', 'page.mjs', 'x.wasm', 'missing.mjs'] }), files, 'index.html')!;
+    expect(hints.workerModules).toEqual(['worker.mjs', 'chunks/a.mjs', 'page.mjs']);
+    expect(bootLinks(hints, '/_publications/3/')).toEqual([
+      '</_publications/3/page.mjs>; rel=preload; as=script; crossorigin',
+      '</_publications/3/x.wasm>; rel=preload; as=fetch; crossorigin',
+      '</_publications/3/worker.mjs>; rel=preload; as=script; crossorigin',
+      '</_publications/3/chunks/a.mjs>; rel=preload; as=script; crossorigin',
+    ]);
+    // Hints stored before workerModules existed still produce their links.
+    const { workerModules: _, ...stored } = hints;
+    expect(bootLinks(stored as typeof hints, '/_publications/3/')).toHaveLength(2);
   });
 });

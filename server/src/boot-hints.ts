@@ -18,6 +18,7 @@ export const BOOT_HINTS_PATH = "tendriller-boot.json";
 export const BOOT_HINTS_FORMAT = "tendriller-boot/v1";
 const MAX_BOOT_HINTS_BYTES = 16 * 1024;
 const MAX_MODULES = 16;
+const MAX_WORKER_MODULES = 48;
 const MAX_WASM = 4;
 
 /** Validated boot hints of one version; every path names a file of that version. */
@@ -32,6 +33,12 @@ export interface BootHints {
   worker?: string;
   /** WASM the Worker compiles at start; the runtime compiles these from the document. */
   wasm: string[];
+  /**
+   * The Worker's first module wave (worker.mjs and its static imports). Their preloads fill the
+   * HTTP cache that the Worker's own module fetches then hit (these files are immutable), so the
+   * wave downloads beside the document's instead of after worker.mjs.
+   */
+  workerModules: string[];
 }
 
 type FileInfo = { path: string; type: string; size: number };
@@ -62,6 +69,7 @@ export function parseBootHints(text: string, files: ReadonlyMap<string, FileInfo
     ...(worker ? { worker } : {}),
     // WASM is compiled from the document only for a page that has a Worker to hand it to.
     wasm: worker ? list(value.wasm, info => /\.wasm$/i.test(info.path), MAX_WASM) : [],
+    workerModules: worker ? list(value.workerModules, info => javascript(info.type), MAX_WORKER_MODULES) : [],
   };
   return hints.configuration || hints.modules.length || hints.worker ? hints : null;
 }
@@ -82,6 +90,8 @@ export function bootLinks(hints: BootHints, publicationBase: string): string[] {
     ...(hints.configuration ? [`${url(hints.configuration)}; rel=preload; as=fetch; crossorigin`] : []),
     ...hints.modules.map(path => `${url(path)}; rel=preload; as=script; crossorigin`),
     ...hints.wasm.map(path => `${url(path)}; rel=preload; as=fetch; crossorigin`),
+    // Hints stored before `workerModules` existed have none.
+    ...(hints.workerModules ?? []).filter(path => !hints.modules.includes(path)).map(path => `${url(path)}; rel=preload; as=script; crossorigin`),
   ];
 }
 

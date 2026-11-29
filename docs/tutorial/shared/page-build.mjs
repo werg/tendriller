@@ -13,12 +13,16 @@
 // - index.html: `<link rel=preload as=fetch>` for configuration.json and `<link rel=modulepreload>`
 //   for page.mjs and its first-level static imports only: what the document's main module
 //   graph needs first.
-// - tendriller-boot.json (`bootHints`): the same list plus worker.mjs and the WASM its first
-//   module wave imports. The host sends it as `Link` headers on the document response (so the
-//   fetches start before the HTML is parsed, or with 103 Early Hints), and the page runtime
+// - tendriller-boot.json (`bootHints`): the same list plus worker.mjs, the WASM its first
+//   module wave imports, and that wave itself (`workerModules`: worker.mjs's static import graph
+//   with the session chunks). The host sends it as `Link` headers on the document response (so
+//   the fetches start before the HTML is parsed, or with 103 Early Hints), and the page runtime
 //   starts worker.mjs as soon as it runs and compiles that WASM from the document, handing both
-//   to the page's `openBrowserOwner`. The Worker's own modules get no preload: a document preload
-//   never matches a Worker's module fetch, so it would be "preloaded but not used".
+//   to the page's `openBrowserOwner`. A document preload is never consumed by the Worker's own
+//   module fetch, but these files are immutable (max-age one year), so the preload fills the
+//   HTTP cache the Worker's fetches then hit: its whole first wave downloads beside page.mjs
+//   instead of after worker.mjs (measured: Worker ready 1.42 -> 0.75 s at 300 ms per request).
+//   index.html carries no Worker hints: only the host's `Link` headers do.
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { relative, resolve, sep } from 'node:path';
@@ -75,6 +79,27 @@ export function staticWasm(metafile, workdir, outdir, entryName, eager = []) {
     }
   }
   return [...wasm].sort();
+}
+
+/**
+ * Output paths (relative to `outdir`, POSIX) of `entry`'s static module graph, `entry` first:
+ * with `eager` (chunks the build made static imports), every module the Worker fetches before its
+ * body runs.
+ */
+export function staticModules(metafile, workdir, outdir, entryName, eager = []) {
+  if (!metafile?.outputs) return [];
+  const rel = path => relative(outdir, resolve(workdir, path)).split(sep).join('/');
+  const outputs = new Map(Object.entries(metafile.outputs).map(([path, value]) => [rel(path), value]));
+  const entry = `${entryName}.mjs`;
+  if (!outputs.has(entry)) return [];
+  const seen = new Set();
+  for (const stack = [entry, ...eager]; stack.length;) {
+    const path = stack.pop();
+    if (seen.has(path) || !outputs.has(path) || !path.endsWith('.mjs')) continue;
+    seen.add(path);
+    for (const item of outputs.get(path).imports ?? []) if (!item.external && item.kind === 'import-statement') stack.push(rel(item.path));
+  }
+  return [entry, ...[...seen].filter(path => path !== entry).sort()];
 }
 
 /** Published path of the boot hints the host turns into `Link` headers (server/src/boot-hints.ts). */
@@ -148,7 +173,8 @@ export async function bundlePage(bundle, { root, output, extra = {} }) {
     document: 'index.html',
     configuration: 'configuration.json',
     modules,
-    ...(hasWorker ? { worker: 'worker.mjs', wasm: staticWasm(worker.metafile, absWorkingDir, outdir, 'worker', eager) } : {}),
+    ...(hasWorker ? { worker: 'worker.mjs', wasm: staticWasm(worker.metafile, absWorkingDir, outdir, 'worker', eager),
+      workerModules: staticModules(worker.metafile, absWorkingDir, outdir, 'worker', eager) } : {}),
   }) + '\n');
   const htmlUrl = new URL('index.html', output);
   let html;

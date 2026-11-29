@@ -13,7 +13,7 @@ import { createLocalDispatcher, localCertificatePin, startAgentProgram } from '.
 import { hostLog as createHostLog } from './host.mjs';
 import { buildIdentity, prepareWorld } from './workspace.mjs';
 import { launchBrowser, measureLoad, MILESTONES, newProfile, throttlePage } from './browser.mjs';
-import { aggregateRoutes, flattenPerf, medianRun, summarize, summarizeRuns, table } from './stats.mjs';
+import { aggregateRoutes, flattenPerf, medianRun, perfCounters, summarize, summarizeRuns, table } from './stats.mjs';
 
 const root = resolve(import.meta.dirname, '../..');
 const execute = promisify(execFile);
@@ -188,9 +188,10 @@ setInterval(() => {
   const loadScenario = (name, loads) => {
     const summary = summarizeRuns(loads.map(load => load.metrics));
     const phases = summarizeRuns(loads.map(load => flattenPerf(load.perf)));
+    const counters = summarizeRuns(loads.map(load => perfCounters(load.perf)));
     const representative = medianRun(loads, 'dataRendered');
     result.scenarios[name] = { runs: loads.map(({ waterfall, hostItems, ...load }) => ({ ...load, hostRoutes: aggregateRoutes(hostItems) })),
-      summary, phases, representative: { run: loads.indexOf(representative), waterfall: representative.waterfall,
+      summary, phases, counters, representative: { run: loads.indexOf(representative), waterfall: representative.waterfall,
         hostRoutes: aggregateRoutes(representative.hostItems) } };
     log(`bench: ${name}: dataRendered median ${summary.dataRendered?.median} ms p90 ${summary.dataRendered?.p90} ms`);
   };

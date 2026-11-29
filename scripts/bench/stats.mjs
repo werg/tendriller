@@ -75,6 +75,18 @@ export function aggregateRoutes(items) {
  * Flatten one run's `tendril.perf()` output into numeric keys for `summarizeRuns`:
  * `at <mark>` (ms since navigation start), `span <name>` (duration) and `span <name>@start`.
  */
+/**
+ * Chronolog's boot work counters (`worker:perf-counters`: QuickJS calls and bridges, SQLite, CBOR,
+ * hashing, with `.ms` totals). Call counts are deterministic for a workload, so they flag a
+ * regression on any machine; `.ms` totals are timings like the rest.
+ */
+export function perfCounters(perf) {
+  const entry = (perf?.entries ?? []).find(item => item.name === 'worker:perf-counters');
+  const out = {};
+  for (const [name, value] of Object.entries(entry?.detail ?? {})) if (typeof value === 'number' && Number.isFinite(value)) out[name] = value;
+  return out;
+}
+
 export function flattenPerf(perf) {
   const out = {};
   if (!perf) return out;

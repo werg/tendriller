@@ -156,11 +156,19 @@ export async function routePageAuth(req: Request, env: Env, url: URL): Promise<R
   const key = url.searchParams.get("key") ?? "";
   if (!TENDRIL_ID_RE.test(id) || (!bare && !PAGE_KEY_RE.test(key))) return errorResponse(400, "bad_request", "Invalid page link");
 
-  const verifiedHost = await resolveVerifiedPageHost(env, url.searchParams.get("host"), id);
+  // The page object, the service session, the page's owner row and a custom host are independent
+  // reads: one parallel round instead of four sequential ones on every page sign-in.
+  // (`serviceSession` already excludes accounts being deleted.)
+  const ownerRow = () => env.ACCOUNTS!.prepare("SELECT owner_account FROM tendrils WHERE id = ?").bind(id).first<{ owner_account: string | null }>();
+  const [verifiedHost, infoRes, session, owner] = await Promise.all([
+    resolveVerifiedPageHost(env, url.searchParams.get("host"), id),
+    stub(env, id).fetch(bare ? claimRequest(id, "", "bare-info", {}, true) : claimRequest(id, key, "info")),
+    serviceSession(req, env),
+    ownerRow(),
+  ]);
   const customOrigin = verifiedHost ? pageOriginForHost(env, verifiedHost) : null;
 
   if (bare) {
-    const infoRes = await stub(env, id).fetch(claimRequest(id, "", "bare-info", {}, true));
     if (!infoRes.ok) {
       if (infoRes.status === 404) {
         const transition = missingPageTransition(req, id);
@@ -176,7 +184,6 @@ export async function routePageAuth(req: Request, env: Env, url: URL): Promise<R
       return html("<section class=\"card\"><h1>Page not yet claimed</h1><p class=\"lead\">Open this page using its full setup link to claim it first.</p></section>", 403);
     }
     const returnTo = `/auth/page?tendril=${id}&bare=1${verifiedHost ? `&host=${encodeURIComponent(verifiedHost)}` : ""}`;
-    const session = await serviceSession(req, env);
     if (!session) {
       if (req.method !== "GET") return errorResponse(401, "unauthorized", "Sign in first");
       return html(
@@ -191,10 +198,6 @@ export async function routePageAuth(req: Request, env: Env, url: URL): Promise<R
         customOrigin,
       );
     }
-    const deleting = await env.ACCOUNTS.prepare("SELECT deleting_at FROM accounts WHERE id = ?").bind(session.accountId)
-      .first<{ deleting_at: number | null }>();
-    if (deleting?.deleting_at) return errorResponse(403, "account_deleting", "Account deletion is in progress");
-    const owner = await env.ACCOUNTS.prepare("SELECT owner_account FROM tendrils WHERE id = ?").bind(id).first<{ owner_account: string | null }>();
     if (!owner) return missingPageTransition(req, id) ?? errorResponse(404, "not_found", "No such tendril");
     if (owner.owner_account === session.accountId) {
       return issuePageCode(env, id, "", session.accountId, "owner", verifiedHost, true);
@@ -202,7 +205,6 @@ export async function routePageAuth(req: Request, env: Env, url: URL): Promise<R
     return html("<section class=\"card\"><h1>This page belongs to another account</h1></section>", 403);
   }
 
-  const infoRes = await stub(env, id).fetch(claimRequest(id, key, "info"));
   if (!infoRes.ok) {
     if (infoRes.status === 404) {
       const transition = missingPageTransition(req, id);
@@ -215,7 +217,6 @@ export async function routePageAuth(req: Request, env: Env, url: URL): Promise<R
   }
   const info = await infoRes.json() as { claimed: boolean; expected: string | null; role: string };
   if (info.role !== "owner" && info.role !== "guest") return errorResponse(403, "forbidden", "This link cannot be opened");
-  const session = await serviceSession(req, env);
   const customHost = verifiedHost;
   const returnTo = `/auth/page?tendril=${id}&key=${key}${customHost ? `&host=${encodeURIComponent(customHost)}` : ""}`;
   if (!session) {
@@ -240,10 +241,6 @@ export async function routePageAuth(req: Request, env: Env, url: URL): Promise<R
       customOrigin,
     );
   }
-  const deleting = await env.ACCOUNTS.prepare("SELECT deleting_at FROM accounts WHERE id = ?").bind(session.accountId)
-    .first<{ deleting_at: number | null }>();
-  if (deleting?.deleting_at) return errorResponse(403, "account_deleting", "Account deletion is in progress");
-  const owner = await env.ACCOUNTS.prepare("SELECT owner_account FROM tendrils WHERE id = ?").bind(id).first<{ owner_account: string | null }>();
   if (!owner) return missingPageTransition(req, id) ?? errorResponse(404, "not_found", "No such tendril");
   if (info.role === "owner" && owner.owner_account === session.accountId) return issuePageCode(env, id, key, session.accountId, "owner", customHost);
   if (info.role === "owner" && owner.owner_account) {
