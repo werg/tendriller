@@ -173,11 +173,11 @@ export async function initializePageFork({ store, peers, applicationId, prepared
     // follow through ordinary paged participant sync after initialization.
     const initial = [];
     for (const bytes of publicOps) {
-      const { core } = await verifySignedOperation(decodeSignedOperation(bytes));
+      const { core, opId } = await verifySignedOperation(decodeSignedOperation(bytes));
       if (bytesToHex(core.logId) !== branch.logId || core.visibility !== 'public' || core.historyInclusion || !core.updates.length || core.updates.some(update => !update.topic.startsWith('$'))) continue;
       const defaultKey = core.updates.some(update => update.topic === '$keys' &&
         update.input?.action === 'rotateGroupEpoch' && (update.input.group === undefined || update.input.group === 'default'));
-      initial.push({ bytes, core, defaultKey });
+      initial.push({ bytes, core, opId, defaultKey });
     }
     const bootstrap = await forkBootstrap(branch.genesis, record.casNodes, initial.sort((a, b) => Number(b.defaultKey) - Number(a.defaultKey)), wasmModule);
     signal?.throwIfAborted();
@@ -204,34 +204,68 @@ export async function initializePageFork({ store, peers, applicationId, prepared
 // Loading the execution package is deferred to the participant's initialization
 // call; importing this SDK into a passive page does not instantiate an engine.
 async function forkBootstrap(genesis, nodes, operations, wasmModule) {
-  const { ContentAddressedStore, MemoryBytesStore, collectReducerModuleImports, collectControlReferencedCasHashes } = await import('@chronolog/peer-session/kernel');
+  const { ContentAddressedStore, MemoryBytesStore, MissingDependencyError, openBlindHostControl,
+    collectReducerModuleImports, collectControlReferencedCasHashes } = await import('@chronolog/peer-session/kernel');
   const publicNodes = new Map(nodes.filter(node => node.partition === 'public').map(node => [node.hash, node]));
   const cas = new ContentAddressedStore({ store: new MemoryBytesStore() });
   await cas.putManyVerified([...publicNodes.values()]);
   const reducers = genesis.initialTopics.$reducers;
   const code = await collectReducerModuleImports(reducers, Object.keys(reducers.topics).filter(topic => topic.startsWith('$')), cas, { partition: 'public', ...(wasmModule ? { wasmModule } : {}) });
   const required = await collectControlReferencedCasHashes({ topics: { $reducers: { imports: code.imports,
-    roots: [...code.roots].map(hash => `cas:sha256-${hash}`) } }, cas });
-  const selected = new Map();
+    roots: [...code.roots].map(hash => `cas:sha256-${hash}`) } }, executionState: {}, cas });
+  let selected = new Map();
   let bytes = 0;
-  const add = hashes => {
-    const extra = [...hashes].filter(hash => !selected.has(hash) && publicNodes.has(hash)).map(hash => publicNodes.get(hash));
-    if (selected.size + extra.length > 128 || extra.some(node => node.bytes.length > 512 * 1024) || bytes + extra.reduce((sum, node) => sum + node.bytes.length, 0) > 8 * 1024 * 1024) return false;
-    for (const node of extra) { selected.set(node.hash, node); bytes += node.bytes.length; }
+  const add = (stage, hashes) => {
+    const extra = [...new Set(hashes)].filter(hash => !stage.nodes.has(hash)).map(hash => publicNodes.get(hash));
+    if (extra.some(node => !node || node.bytes.length > 512 * 1024) || stage.nodes.size + extra.length > 128 ||
+      stage.bytes + extra.reduce((sum, node) => sum + node.bytes.length, 0) > 8 * 1024 * 1024) return false;
+    for (const node of extra) { stage.nodes.set(node.hash, node); stage.bytes += node.bytes.length; }
     return true;
   };
-  if (!add(required)) throw failure('PAGE_FORK_CONTROL_BOOTSTRAP_LIMIT', 'The destination control code exceeds the host’s bounded initialization request.');
-  const publicOps = [];
-  for (const op of operations) {
-    if (publicOps.length === 32) break;
-    const refs = await collectControlReferencedCasHashes({ publicOps: [op.core], cas });
-    if (add(refs)) publicOps.push(op.bytes);
+  const seed = { nodes: selected, bytes };
+  if (!add(seed, required) || (genesis.executionState?.public && !add(seed, [genesis.executionState.public.slice('cas:sha256-'.length)]))) {
+    throw failure('PAGE_FORK_CONTROL_BOOTSTRAP_LIMIT', 'The destination control code and execution root exceed the host’s bounded initialization request.');
   }
-  // Seed as much of the reachable public graph as fits. Historical/unrelated
-  // CAS never displaces code or TreeKEM nodes needed to replay initial controls.
-  const remaining = await collectControlReferencedCasHashes({ genesis, publicOps: operations.map(op => op.core), cas });
-  for (const hash of remaining) add([hash]);
-  return { casNodes: [...selected.values()], publicOps };
+  bytes = seed.bytes;
+  const probe = await openBlindHostControl({ genesis, publicCasNodes: [...selected.values()], ...(wasmModule ? { wasmModule } : {}) });
+  const publicOps = [];
+  // Follow the kernel's missing paths, never expand the complete inherited
+  // execution graph just to initialize a page. Each attempt adds at least one
+  // bounded node, or defers the operation to ordinary paged sync.
+  const hydrate = async (inputs, stage) => {
+    for (;;) {
+      let pending;
+      try { pending = (await probe.apply({ publicOps: inputs })).pendingDependencies; }
+      catch (error) {
+        if (!(error instanceof MissingDependencyError)) throw error;
+        pending = [`${error.kind}/${error.hash}`];
+      }
+      if (!pending.length) return true;
+      const hashes = pending.map(dependency => dependency.slice(dependency.indexOf('/') + 1));
+      if (hashes.some(hash => !HEX.test(hash) || stage.nodes.has(hash))) return false;
+      if (!add(stage, hashes)) return false;
+      await probe.addCasNodes(hashes.map(hash => stage.nodes.get(hash)));
+    }
+  };
+  try {
+    if (!await hydrate([], seed)) throw failure('PAGE_FORK_CONTROL_BOOTSTRAP_LIMIT', 'The origin needs more control dependencies than fit in one initialization request.');
+    bytes = seed.bytes;
+    for (const op of operations) {
+      if (publicOps.length === 32) break;
+      const stage = { nodes: new Map(selected), bytes };
+      const refs = await collectControlReferencedCasHashes({ publicOps: [op.core], executionState: {}, cas });
+      if (!add(stage, refs)) continue;
+      await probe.addCasNodes([...stage.nodes.values()].filter(node => !selected.has(node.hash)));
+      const input = { core: op.core, opId: op.opId, verified: true };
+      if (await hydrate([input], stage)) {
+        selected = stage.nodes; bytes = stage.bytes; publicOps.push(op.bytes);
+      } else {
+        await probe.retract([bytesToHex(op.opId)]);
+        await probe.dropCasNodes([...stage.nodes.keys()].filter(hash => !selected.has(hash)));
+      }
+    }
+    return { casNodes: [...selected.values()], publicOps };
+  } finally { probe.dispose(); }
 }
 
 /** A small, serializable lineage/registry model for page UI and CLI. */

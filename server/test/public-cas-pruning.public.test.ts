@@ -1,12 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_GENESIS_LIMITS, encodeRecord } from '@chronolog/peer-session';
+import { DEFAULT_GENESIS_LIMITS } from '@chronolog/peer-session';
 import {
   casRef, collectControlReferencedCasHashes, computeCasHash, ContentAddressedStore, encodeCasNode, MemoryBytesStore, putPackageDag,
 } from '@chronolog/peer-session/kernel';
-import { isSeenOpsCasBlob } from '../src/mailbox';
 
 describe('collectControlReferencedCasHashes', () => {
-  it('retains genesis/reducer modules, chronolog-pkg/v1 subgraphs, and $mounts while excluding unreferenced seenOps blobs', async () => {
+  it('retains genesis/reducer modules, chronolog-pkg/v1 subgraphs, and $mounts while excluding unrelated CAS', async () => {
     const utf8 = (s: string) => new TextEncoder().encode(s);
 
     const leafBytes = utf8('export const helper = () => 42;');
@@ -33,15 +32,15 @@ describe('collectControlReferencedCasHashes', () => {
     const mountedRootHash = computeCasHash(mountedRootBytes, []);
     const mountedRootNode = encodeCasNode(mountedRootBytes, []);
 
-    const leakedSeenOpsBytes = utf8('encrypted:deadbeef:op-1,encrypted:deadbeef:op-2');
-    const leakedSeenOpsHash = computeCasHash(leakedSeenOpsBytes, []);
-    const leakedSeenOpsNode = encodeCasNode(leakedSeenOpsBytes, []);
+    const unrelatedBytes = utf8('unrelated attachment');
+    const unrelatedHash = computeCasHash(unrelatedBytes, []);
+    const unrelatedNode = encodeCasNode(unrelatedBytes, []);
 
     const casMap = new Map<string, Uint8Array>([
       [leafHash, leafNode],
       [reducerHash, reducerNode],
       [mountedRootHash, mountedRootNode],
-      [leakedSeenOpsHash, leakedSeenOpsNode],
+      [unrelatedHash, unrelatedNode],
       ...pkgSubgraph.map(n => [n.hash, n.bytes] as const),
     ]);
 
@@ -63,6 +62,7 @@ describe('collectControlReferencedCasHashes', () => {
 
     const kept = await collectControlReferencedCasHashes({
       genesis,
+      executionState: {},
       publicOps: [],
       topics: {
         $reducers: genesis.initialTopics.$reducers,
@@ -76,18 +76,18 @@ describe('collectControlReferencedCasHashes', () => {
     expect(kept.has(leafHash)).toBe(true);
     for (const n of pkgSubgraph) expect(kept.has(n.hash)).toBe(true);
     expect(kept.has(mountedRootHash)).toBe(true);
-    expect(kept.has(leakedSeenOpsHash)).toBe(false);
+    expect(kept.has(unrelatedHash)).toBe(false);
     expect(kept.size).toBe(3 + pkgSubgraph.length);
   });
 
-  it('detects canonical CBOR seenOps CAS blobs without flagging normal reducer or data nodes', () => {
-    const author = 'a'.repeat(64);
-    const seenOpsBlob = encodeCasNode(encodeRecord([`encrypted:${author}:op-1`, `public:${author}:op-2`]), []);
-    const reducerBlob = encodeCasNode(new TextEncoder().encode('export default { reduce(s) { return { ok: true, state: s }; } }'), []);
-    const normalListBlob = encodeCasNode(encodeRecord(['hello', 'world']), []);
-
-    expect(isSeenOpsCasBlob(seenOpsBlob)).toBe(true);
-    expect(isSeenOpsCasBlob(reducerBlob)).toBe(false);
-    expect(isSeenOpsCasBlob(normalListBlob)).toBe(false);
+  it('retains the complete public execution graph without retaining private execution roots', async () => {
+    const cas = new ContentAddressedStore({ store: new MemoryBytesStore() });
+    const leaf = await cas.put(new TextEncoder().encode('public operation receipts'), [], 'public');
+    const root = await cas.put(new TextEncoder().encode('public execution indexes'), [leaf], 'public');
+    const privateRoot = await cas.put(new TextEncoder().encode('private execution indexes'), [], 'private');
+    const kept = await collectControlReferencedCasHashes({
+      executionState: { public: casRef(root), default: casRef(privateRoot) }, cas,
+    });
+    expect([...kept].sort()).toEqual([root, leaf].sort());
   });
 });

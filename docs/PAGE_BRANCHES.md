@@ -118,6 +118,14 @@ destination reducers may be supplied through Chronolog's lower-level `origin`
 option. Source authors gain no destination permissions from provenance alone.
 
 Application state must contain the information needed for future transitions.
+Chronolog also copies an explicit execution-state context: small operation
+receipts, topic revisions and author heads used by guards. The default projection
+retains a receipt only when all of its touched topics were copied unchanged.
+Selecting part of an atomic change does not claim its full effect was copied.
+Lower-level `session.fork({ execution: 'reset' })` starts fresh guard context;
+both modes retain applicable effect coverage so later synchronization cannot
+apply already copied effects again. These indexes are committed state, not a
+hidden source operation stream, and private indexes remain encrypted.
 Emitted events are useful for notifications and read-side inspection; a view
 that needs to survive a state copy should retain its durable data in a topic.
 The Session and Call starter feeds use the SQL-backed `retained-feed.mjs`

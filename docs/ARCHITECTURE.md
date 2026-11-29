@@ -12,7 +12,7 @@ Tendriller is built around **Chronolog (`chronolog`) as the central pipe**. Ever
 | Pipe / transport | Package | Role and boundary |
 | --- | --- | --- |
 | Full peer session | `@chronolog/peer-session` (`/native`, `/worker`, `/browser`) | Durable local storage (`node:sqlite` / IndexedDB), `TopicKernel`, QuickJS-NG + `sqlite-cas.wasm`, operation journal, signals, chunked content, direct WebRTC + WS relay. |
-| Blind-host control kernel | `@chronolog/peer-session/kernel` + `@chronolog/authority` | Pure `TopicKernel({ blindHostMode: true })` running in Tendriller's Cloudflare Worker Durable Object over *only* public `$*` control operations (`$reducers`, `$admission`, `$seals`, `$keys`, `$publications`, `$mounts`, `$builders`), also extracting `mailboxVerifyKeys` for anonymous padded envelopes, `onlog_group_rules` from `$admission.admission.groupPolicy`, `seenOpsRoot` and the normalized `admissionSchedule`. The host and every session derive control state through the same `materializeControl`. |
+| Blind-host control kernel | `@chronolog/peer-session/kernel` + `@chronolog/authority` | Pure `TopicKernel({ blindHostMode: true })` running in Tendriller's Cloudflare Worker Durable Object over *only* public `$*` control operations (`$reducers`, `$admission`, `$seals`, `$keys`, `$publications`, `$mounts`, `$builders`, `$branches`), also extracting `mailboxVerifyKeys` for padded envelopes, `onlog_group_rules` from `$admission.admission.groupPolicy`, committed public execution-state roots and the normalized `admissionSchedule`. The host and every session derive control state through the same `materializeControl`. |
 | Host fact sync | `session/host-sync.mjs` (`connectHttpSync` from `@chronolog/peer-session`) + `server/src/sync-store.ts` | One sync-v3 link per session carries every fact to and from the host (`more` continuation; replies report `accepted`, `rejected` and `casRejected` with retryable flags, plus `controlRevision`, `mailboxRevision`, `casWant`). A busy host answers 429 `sync_busy`. |
 | CAS & derivation mirror | `@chronolog/peer-session/mirror` (`createCasMirrorHandler`, `isServableTree`) | Serves only the public partition at `/_tendril/{cas,derivations,audits,trees}/*`. CAS writes come only from owners and publishers; trees are served only for the served release (anything else is an inert sandboxed attachment with nosniff and private caching). |
 | Reactive views & draft store | `@chronolog/peer-session` (`createLiveView`, `createViewStore`) | Coherent snapshot reads + separate local drafts and retained operation references. |
@@ -36,9 +36,24 @@ Tendriller is built around **Chronolog (`chronolog`) as the central pipe**. Ever
 On private logs (`privateLog: true`), operations are partitioned strictly by visibility:
 - **Public control operations (`visibility: 'public'`)** may update *only* `$*` control topics (`$reducers`, `$admission`, `$seals`, `$keys`, `$publications`, `$mounts`, `$builders`), and their reducers may read *only* public `$*` topics and public CAS nodes.
 - **Encrypted application operations (`visibility: 'encrypted'`)** are 192-bit HKDF per-op AES-256-GCM (`hkdf-aes-256-gcm`) encrypted under the current epoch key of one **key group**—`default` or an opaque 64-hex group id that the topic is bound to via `$reducers.topics[t].group`, with the group id bound into the AEAD AAD—optionally padded to power-of-2 buckets with `ANONYMOUS_AUTHOR` + `mailboxTag`. They may update *only* the non-`$` application topics of their own group (`group:mismatch`) and observe only `$*` plus that group (including private groups in a `chronolog/groups:privateGroups` topic).
-- Idempotency (`seenOpsRoot`) is scoped to `(visibility, author, operationId)`, so an encrypted operation can never collide with or influence a public control operation.
+- Idempotency is recorded in partitioned execution state and scoped to `(source log, visibility, author, operationId)`, so foreign identities and encrypted operations cannot collide with public control operations.
 
 State and history are committed per partition: `public` plus one partition per key group (`session.partitionRoots()`). Because of this invariant, Tendriller's blind Cloudflare Worker holds only the `public` partition and derives bit-for-bit identical `$admission`, `$seals`, `$keys`, and `$publications` state to every full peer, whatever groups those peers can decrypt. Non-member control ops that the kernel rejects are not stored.
+
+Each partition's state root commits both topic state and explicit execution-state
+indexes: operation receipts, retry handles, applied-effect coverage, topic revisions,
+author heads and epoch counters. Reducers and guards read those indexes by hash;
+they do not require the original operation stream. Missing CAS paths suspend the
+read until fetched. Snapshot bundles carry these roots, while exact source history
+and its replay derivation remain verifiable audit evidence. The host retains the
+reachable public execution graph alongside control code and verified derivations.
+Private execution roots stay in encrypted snapshots and branch bootstrap data.
+
+Local operation inspection is asynchronous because a retained receipt can require
+a CAS read. `chronolog_history` is a local top-level query diagnostic and is empty
+during reductions, assumptions and nested queries. Applications that need a durable
+feed retain it in topic state; see [State models](STATE_MODELS.md) and
+[Page branches](PAGE_BRANCHES.md).
 
 ## Build boundaries
 

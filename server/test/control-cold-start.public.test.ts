@@ -65,7 +65,8 @@ const reference = async (t: Tendril) => {
   const { readStoredGenesisBytes } = await import('../src/control-state');
   return (await replayStoredControl(t, readStoredGenesisBytes(t)!)).control;
 };
-const roots = (c: { stateRoot: string; historyDigest: string; seenOpsRoot: string }) => ({ stateRoot: c.stateRoot, historyDigest: c.historyDigest, seenOpsRoot: c.seenOpsRoot });
+const roots = (c: { stateRoot: string; historyDigest: string; executionState: Readonly<Record<string, string>> }) =>
+  ({ stateRoot: c.stateRoot, historyDigest: c.historyDigest, executionState: c.executionState });
 
 /** Flush the debounced replica-state save, then run `work` on the page object. */
 const flushed = <T>(id: string, work: (t: Tendril, key: string) => T | Promise<T>) => inDO(id, async t => {
