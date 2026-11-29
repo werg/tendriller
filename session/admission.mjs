@@ -504,8 +504,11 @@ export function createAdmission(session, {
   let known = new Set((roster().members ?? []).map(m => m.publicKey));
   let seenPending = new Set();
   let seenRejected = new Set();
-  // Genesis `$admission.members` is keyed by public key; a Tendriller genesis seeds only the creator.
-  const creatorKey = Object.keys(session.genesis?.initialTopics?.$admission?.members ?? {})[0] ?? null;
+  // Genesis `$admission.members` is a map keyed (and canonically sorted) by public key, so
+  // key order never names the creator. A Tendriller genesis seeds only the creator; a genesis
+  // with several members names no creator.
+  const genesisMembers = Object.keys(session.genesis?.initialTopics?.$admission?.members ?? {});
+  const creatorKey = genesisMembers.length === 1 ? genesisMembers[0] : null;
   const admittedMeta = new Map();
   const seenMetaOps = new Set();
   // Public facts arrived since admission metadata was last indexed (host sync or peers).
@@ -677,10 +680,25 @@ export function createAdmission(session, {
     removalSyncs = removedOnLog() ? removalSyncs + 1 : 0;
     const seen = syncRevisions(result);
     if (typeof seen.control === 'string') revisions.observe('control', seen.control);
-    if (!metaDirty) return;
+    // Admission metadata (devices list, invite redemptions) is indexed off the sync path: it
+    // costs two Ed25519 verifications per public op, which a device awaiting admission (a first
+    // visit) would otherwise pay before it can see that it was admitted.
+    if (session.isMember(identity.publicKey)) void indexMeta().catch(() => {});
+  }
+
+  /** Index admission metadata from the session's public control facts once they changed (one pass at a time). */
+  let indexing = null;
+  function indexMeta() {
+    if (indexing) return indexing;
+    if (!metaDirty || closed) return Promise.resolve(false);
     metaDirty = false;
-    const facts = await span('admission:control-sync:export', () => session.exportPublicControlFacts());
-    await span('admission:control-sync:index', () => indexPublicOpsMeta(facts.publicOps), { ops: facts.publicOps.length });
+    indexing = (async () => {
+      const facts = await span('admission:control-sync:export', () => session.exportPublicControlFacts());
+      const updated = await span('admission:control-sync:index', () => indexPublicOpsMeta(facts.publicOps), { ops: facts.publicOps.length });
+      if (updated && !closed) emit();
+      return updated;
+    })().finally(() => { indexing = null; });
+    return indexing;
   }
 
   // Re-presenting a still-valid attestation replaces the host's one pending row for this key
@@ -786,6 +804,8 @@ export function createAdmission(session, {
   }
 
   async function adminDuties() {
+    // Invite redemptions come from the indexed admission metadata.
+    await indexMeta().catch(() => {});
     const administrator = session.isAdministrator(identity.publicKey) && typeof peers.groups === 'function';
     // The org-group read does not depend on pending admissions; fetch both at once.
     const groupsRead = administrator ? peers.groups({ signal: lifetime.signal }).catch(() => null) : null;
