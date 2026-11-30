@@ -12,7 +12,7 @@ import { participateApplication } from '@tendriller/core/participation';
 import { composeOwnerExtensions, trackHistory } from '@tendriller/core/admission';
 import { initializePageFork } from '@tendriller/core/branches';
 import { browserBranchExtensions } from '@tendriller/core/browser-branches';
-import { decryptPrivateBlob, openEncryptedRelease } from '@tendriller/core/private-publication';
+import { openEncryptedRelease, openPrivateBlob } from '@tendriller/core/private-publication';
 import { recoverPublicationAsset, releaseBlobRefs } from '@tendriller/core/publication-blobs';
 import { mark, span } from '@tendriller/core/timeline';
 import { browserProfileId } from './browser-profile.mjs';
@@ -301,13 +301,7 @@ export function servePageWorker({
                   if (!(epochKey instanceof Uint8Array)) return null;
                   const ciphertext = await fetchOpaqueBlob(blob.cipherHash, baseUrl);
                   if (!ciphertext) return null;
-                  const bytes = await decryptPrivateBlob(ciphertext, {
-                    epochKey,
-                    logId: session.applicationId,
-                    group,
-                    epoch: blob.epoch,
-                    expectedPlainHash: blob.plainHash,
-                  });
+                  const bytes = await openPrivateBlob({ ciphertext, epochKey, logId: session.applicationId, meta: blob });
                   return { bytes, type: blob.type || 'application/octet-stream' };
                 }
                 throw Object.assign(Error('EXTENSION_UNKNOWN'), { code: 'EXTENSION_UNKNOWN' });
