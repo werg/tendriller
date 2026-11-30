@@ -51,4 +51,6 @@ export interface ApplicationTransportOptions {
   /** A snapshot fetch (`peers.fetchSnapshot()`) a cold boot started beside its genesis bootstrap; used instead of fetching again. */
   readonly snapshotPrefetch?: Promise<{ readonly bytes: Uint8Array } | null> | null;
 }
+/** One viewer read of a page: adopt the host's state snapshot, then one host round (newer ops, archived segments). */
+export declare function readPublicPage(session: ApplicationSession, peers: unknown, options?: { readonly signal?: AbortSignal }): Promise<{ readonly snapshot: boolean; readonly round: unknown }>;
 export declare function participateApplication(session: ApplicationSession, options: ApplicationTransportOptions): ApplicationParticipation;
