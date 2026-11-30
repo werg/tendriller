@@ -1,5 +1,6 @@
 import { readTransportDiagnostics } from './transport-diagnostics.mjs';
 import { transportCauseSummary } from './transport-causes.mjs';
+import { specificNextAction } from './diagnostic-actions.mjs';
 export { transportCauseSummary } from './transport-causes.mjs';
 /** Inert, redacted observations. Diagnostics never submit work or activate data. */
 export const DIAGNOSTIC_PROTOCOL = 'tendriller.diagnostics.v1';
@@ -58,8 +59,8 @@ const endpointOf = value => value ? { ...pick(value,['ownerInstanceId','endpoint
 
 /** Preserve the exact underlying code while mapping it to a concrete safe action. */
 export function diagnosticFinding(error, { scope = {}, state = {}, severity = 'error' } = {}) {
-  const candidate = typeof error === 'string' ? error : error?.code ??
-    (Object.hasOwn(actions,error?.message)||Object.hasOwn(aliases,error?.message)?error.message:undefined);
+  const known = value => Object.hasOwn(actions, value) || Object.hasOwn(aliases, value) || specificNextAction(value) !== null;
+  const candidate = typeof error === 'string' ? error : error?.code ?? (typeof error?.message === 'string' && known(error.message) ? error.message : undefined);
   const code = typeof candidate === 'string' && /^[A-Za-z][A-Za-z0-9_]{0,95}$/u.test(candidate) ? candidate : 'DIAGNOSTIC_UNAVAILABLE';
   const mapped = aliases[code] ?? code;
   const transportCauses = transportCauseSummary(error);
@@ -70,7 +71,7 @@ export function diagnosticFinding(error, { scope = {}, state = {}, severity = 'e
     ...(transportCauses ? { transportCauses } : {}),
     ...(missing?.length ? { missingCapabilities:missing } : {}),
     retrySafe:['OWNER_BUSY','DATA_IDLE','DATA_OPENING'].includes(mapped),
-    nextAction:missing?.length ? missingCapabilityAction(missing) : actions[mapped] ?? actions.DIAGNOSTIC_UNAVAILABLE };
+    nextAction:missing?.length ? missingCapabilityAction(missing) : actions[mapped] ?? specificNextAction(mapped) ?? actions.DIAGNOSTIC_UNAVAILABLE };
 }
 /** The action for an attachment missing named capabilities; attachments are never elevated silently. */
 const missingCapabilityAction = names => {

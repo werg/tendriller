@@ -1,5 +1,6 @@
 /** Optional collaboration contracts. Routing is never a grant or a privacy boundary. */
 import { SessionError, canonicalJson } from '@chronolog/peer-session';
+import { specificNextAction } from '../session/diagnostic-actions.mjs';
 export { canonicalJson };
 export function identifier(value, name = 'identity') {
   if (typeof value !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,159}$/u.test(value)) throw new CollaborationError('INVALID_IDENTITY', `Invalid ${name}`);
@@ -38,7 +39,7 @@ export class CollaborationError extends SessionError {
     super(code, message);
     this.scope = Object.freeze({ ...scope });
     this.retrySafe = false;
-    this.nextAction = actions[code] ?? 'Inspect the original operation and current projection before retrying.';
+    this.nextAction = actions[code] ?? specificNextAction(code) ?? 'Inspect the original operation and current projection before retrying.';
     this.name = 'CollaborationError';
   }
 }
