@@ -30,6 +30,7 @@ const actions = {
   DELIVERY_EXHAUSTED: 'Inspect the retained delivery receipt and approve any new delivery attempt explicitly.',
   EFFECT_OUTCOME_UNKNOWN: 'Reconcile the original provider idempotency key and receipt before any further dispatch.',
   SNAPSHOT_REJECTED: 'A snapshot bundle another member sealed did not match the replay of the page history it claimed to cover; it was discarded and the state re-derived from signed operations. Ask who controls that member (status.snapshotRejections names the sealer) and consider removing it; with snapshotTrust administrators, run an audit (session.auditSnapshot()).',
+  VERIFICATION_AUDIT_MISMATCH: 'A local verification audit recomputed a topic’s active verification derivation and got a different output than claimed in $reducers. Inspect status.verificationAuditMismatches and challenge the claim in $builders.',
   HISTORY_UNKNOWN: 'Neither the host nor a peer is reachable, so this device cannot tell whether it holds the page history. Local saving continues; reconnect to catch up.',
   DIAGNOSTIC_UNAVAILABLE: 'Inspect the original error locally and reconnect the retained owner; no retry safety has been established.',
 };
@@ -46,7 +47,10 @@ const text = value => typeof value === 'string' && value.length <= 256 && !/[\u0
 const pick = (value, keys) => Object.fromEntries(keys.flatMap(key => text(value?.[key]) === undefined ? [] : [[key,value[key]]]));
 const capabilitiesOf = value => Array.isArray(value) ? [...new Set(value.filter(item => typeof item === 'string' && /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/u.test(item)))].slice(0,32) : null;
 const stateOf = value => ({ ...pick(value,['phase','database']), ...pick(value?.extensions,['history']),
-  ...(Array.isArray(value?.snapshotRejections) && value.snapshotRejections.length ? {snapshotRejections:value.snapshotRejections.length} : {}), ...(typeof value?.canAuthor === 'boolean' ? {canAuthor:value.canAuthor} : {}),
+  ...(Array.isArray(value?.snapshotRejections) && value.snapshotRejections.length ? {snapshotRejections:value.snapshotRejections.length} : {}),
+  ...(Array.isArray(value?.verificationAuditMismatches) && value.verificationAuditMismatches.length ? {verificationAuditMismatches:value.verificationAuditMismatches.length} : {}),
+  ...(Array.isArray(value?.verificationAuditSkipped) && value.verificationAuditSkipped.length ? {verificationAuditSkipped:value.verificationAuditSkipped.length} : {}),
+  ...(typeof value?.canAuthor === 'boolean' ? {canAuthor:value.canAuthor} : {}),
   ...(Number.isSafeInteger(value?.connectedPeers) && value.connectedPeers >= 0 ? {connectedPeers:value.connectedPeers} : {}) });
 const endpointOf = value => value ? { ...pick(value,['ownerInstanceId','endpointId','endpointIncarnation','state','evidence','contextEvidence']),
   identity:pick(value.identity,['principalId','agentBindingId','deviceProfileId']),
@@ -81,6 +85,7 @@ export async function diagnoseApplicationSession(session, { mode = 'own', signal
   if(status.phase==='closed')add('OWNER_UNREACHABLE');
   else if(status.phase==='awaiting-keys')add('KEYS_UNAVAILABLE');
   if(status.snapshotRejections>0)add('SNAPSHOT_REJECTED','warning');
+  if(status.verificationAuditMismatches>0)add('VERIFICATION_AUDIT_MISMATCH','warning');
   if(status.history==='unknown')add('HISTORY_UNKNOWN','info');
   if(status.database==='failed')add('DATA_UNAVAILABLE');
   else if(status.database==='idle')add('DATA_IDLE','info');
