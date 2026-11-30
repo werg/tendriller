@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createApplicationSession, decodeRecord, decodeSignedOperation, inspectBranch, openApplicationDevice, verifySignedOperation } from '@chronolog/peer-session';
 import { MemoryBytesStore, computeCasHash, replayBlindHostControl } from '@chronolog/peer-session/kernel';
 import { createPageGenesis, openPageGenesis } from '../../session/admission.mjs';
-import { createPageFork, followParent, forkPage, initializePageFork, mergePages, validatePageFork, previewPageMerge } from '../../session/branches.mjs';
+import { controlDependencies, createPageFork, followParent, forkPage, initializePageFork, mergePages, validatePageFork, previewPageMerge } from '../../session/branches.mjs';
 import { authorityRecord, authorityRecordBytes } from '../../contract/authority.mjs';
 
 const app = 'ab'.repeat(32), hostKey = 'cd'.repeat(32);
@@ -293,4 +293,14 @@ test('a dry-run merge leaves the target unchanged', async () => {
     // simulates (unreferenced CAS, no state); mergePages imports no source history for a dry run.
     await assert.rejects(mergePages(f.source, child, {}), { code: 'PAGE_MERGE_OPERATION_REQUIRED' });
   } finally { await child?.close(); await f.source.close(); }
+});
+
+test('fork initialization asks CAS only for CAS dependencies; ops waiting for history are deferred, unknown kinds fail closed', () => {
+  const hash = 'a'.repeat(64), op = 'b'.repeat(64), other = 'c'.repeat(64);
+  assert.deepEqual(controlDependencies([`cas/${hash}`, `module/${other}`, `sqlite/${hash}`]), { hashes: [hash, other, hash], waiting: [] });
+  assert.deepEqual(controlDependencies([`history/${op}`, `excluded/${other}`, `cas/${hash}`]),
+    { hashes: [hash], waiting: [{ kind: 'history', opId: op }, { kind: 'excluded', opId: other }] });
+  for (const bad of [`frontier/${hash}`, 'cas/not-hex', hash]) {
+    assert.throws(() => controlDependencies([bad]), { code: 'PAGE_FORK_CONTROL_DEPENDENCY_UNKNOWN' });
+  }
 });
