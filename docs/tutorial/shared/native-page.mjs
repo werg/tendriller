@@ -15,8 +15,17 @@ const digest = value => createHash('sha256').update(value).digest('hex');
 
 // Every page of the agent program runs its reducer calls on the same two worker threads, so a long
 // call never stalls the program's sync, admissions or signing (idle workers never keep it alive).
-let reducerHost;
-const sharedReducerHost = () => reducerHost ??= createNodeReducerHost();
+// The threads start once a page has opened: compiling both while the program opens its pages (often
+// while a browser tab boots against it, the cold-agent bench) tripled that tab's boot; calls before
+// then run in process.
+const REDUCER_WORKERS_AFTER_OPEN_MS = 1_500;
+let reducerHost, reducerStart;
+const sharedReducerHost = () => reducerHost ??= createNodeReducerHost({ deferStart: true });
+function startReducerWorkersSoon() {
+  if (reducerStart || !reducerHost) return;
+  reducerStart = setTimeout(() => { reducerHost.start?.(); }, REDUCER_WORKERS_AFTER_OPEN_MS);
+  reducerStart.unref?.();
+}
 
 export function publicationControl(context, definition) {
   return Object.freeze({
@@ -145,6 +154,7 @@ export async function openNativePage(context, { definition, imports, topics, ass
     const owned = { session, participation };
     lifecycle = superviseParticipant({ owned, signal: context.signal, report: context.report, watch: callbacks => watchApplicationSetup({ page: context.host, ...callbacks }), ...optional });
     const owner = createApplicationOwner(session, { extensions: composeOwnerExtensions(admission.extensions, createSourceOwnerExtensions(session)) });
+    startReducerWorkersSoon();
     const close = owner.close.bind(owner);
     let closing;
     return Object.assign(owner, {
