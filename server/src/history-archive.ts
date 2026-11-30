@@ -572,6 +572,28 @@ async function refreshReplayBase(t: Tendril, state: ControlState): Promise<boole
 /** Decoded cold CAS segments by hash (immutable: kept for the isolate). */
 const casSegmentCache = new WeakMap<Tendril, Map<string, Map<string, Uint8Array>>>();
 
+async function readCasSegment(t: Tendril, hash: string): Promise<Map<string, Uint8Array>> {
+  const cache = casSegmentCache.get(t) ?? new Map<string, Map<string, Uint8Array>>();
+  casSegmentCache.set(t, cache);
+  const held = cache.get(hash);
+  if (held) return held;
+  const entry = t.db.one<SegmentRow>('SELECT hash, kind, first_seq, last_seq, count, bytes FROM history_segments WHERE hash = ?', hash);
+  if (!entry) throw new HttpError(503, 'history_segment_unavailable');
+  const record = await readSegment(t, activeLogId(t), entry);
+  const nodes = new Map(record.ops.map(bytes => [hashCasNode(bytes), bytes]));
+  cache.set(hash, nodes);
+  return nodes;
+}
+
+export async function loadArchivedControlCas(t: Tendril, hash: string): Promise<Uint8Array | null> {
+  const row = t.db.one<{ segment: string }>('SELECT segment FROM history_cas WHERE hash = ?', hash);
+  if (!row) return null;
+  const bytes = (await readCasSegment(t, row.segment)).get(hash);
+  if (!bytes) throw new HttpError(503, 'history_segment_invalid', 'A CAS segment does not hold a node it is listed for');
+  return bytes;
+}
+
+
 /**
  * Every control CAS node the page holds: hot rows plus the cold tier (each `cas` segment read once
  * per isolate and hash-verified). For replays from genesis (`replayStoredControl`, a kept replica
@@ -582,20 +604,12 @@ export async function loadControlCasRows(t: Tendril): Promise<Array<{ hash: stri
   const coldRows = t.db.all<{ hash: string; segment: string }>('SELECT hash, segment FROM history_cas');
   if (!coldRows.length) return rows;
   const hot = new Set(rows.map(row => row.hash));
-  const cache = casSegmentCache.get(t) ?? new Map<string, Map<string, Uint8Array>>();
-  casSegmentCache.set(t, cache);
-  const logId = activeLogId(t);
   const needed = new Set(coldRows.filter(row => !hot.has(row.hash)).map(row => row.segment));
-  await Promise.all([...needed].filter(hash => !cache.has(hash)).map(async hash => {
-    const entry = t.db.one<SegmentRow>('SELECT hash, kind, first_seq, last_seq, count, bytes FROM history_segments WHERE hash = ?', hash);
-    if (!entry) throw new HttpError(503, 'history_segment_unavailable');
-    const record = await readSegment(t, logId, entry);
-    cache.set(hash, new Map(record.ops.map(bytes => [hashCasNode(bytes), bytes])));
-  }));
+  const segments = new Map(await Promise.all([...needed].map(async hash => [hash, await readCasSegment(t, hash)] as const)));
   const out = [...rows];
   for (const row of coldRows) {
     if (hot.has(row.hash)) continue;
-    const bytes = cache.get(row.segment)?.get(row.hash);
+    const bytes = segments.get(row.segment)?.get(row.hash);
     if (!bytes) throw new HttpError(503, 'history_segment_invalid', 'A CAS segment does not hold a node it is listed for');
     out.push({ hash: row.hash, bytes });
   }
@@ -610,10 +624,11 @@ const controlSegmentCache = new WeakMap<Tendril, Map<string, Map<string, Uint8Ar
  * from their control segments (each read once per isolate and verified). The complete control
  * history for replays, notarization, hosted MCP and a cold boot without a trusted control bundle.
  */
-export async function loadControlOpRows(t: Tendril): Promise<Array<{ op_id: string; author: string; author_ts: number; raw: Uint8Array }>> {
+export async function loadControlOpRows(t: Tendril, afterMs?: number): Promise<Array<{ op_id: string; author: string; author_ts: number; raw: Uint8Array }>> {
   const rows = t.db.all<{ op_id: string; author: string; author_ts: number; raw: ArrayBuffer | Uint8Array; segment: string | null }>(
     `SELECT o.op_id, o.author, o.author_ts, o.raw, h.segment FROM control_ops o LEFT JOIN history_control h ON h.op_id = o.op_id
-     ORDER BY o.author_ts, o.author, o.op_id`);
+     ${afterMs === undefined ? '' : 'WHERE o.author_ts > ?'} ORDER BY o.author_ts, o.author, o.op_id`,
+    ...(afterMs === undefined ? [] : [afterMs]));
   const needed = new Set(rows.filter(row => row.raw.byteLength === 0).map(row => row.segment));
   if (needed.has(null)) throw new HttpError(500, 'control_store_corrupt', 'An archived control op has no segment');
   const cache = controlSegmentCache.get(t) ?? new Map<string, Map<string, Uint8Array>>();
@@ -773,7 +788,7 @@ export async function historyMaintenance(t: Tendril): Promise<void> {
 // ---------------------------------------------------------------------------------------------
 // Full public history, one segment at a time (A6)
 
-export interface PublicHistoryRow { readonly op_id: string; readonly author: string; readonly raw: Uint8Array }
+export interface PublicHistoryRow { readonly op_id: string; readonly author: string; readonly author_ts: number; readonly raw: Uint8Array }
 
 /**
  * Every public application op the host holds, oldest first: archived segments (verified, filtered
@@ -781,22 +796,35 @@ export interface PublicHistoryRow { readonly op_id: string; readonly author: str
  * one segment's bytes are held at a time; callers that keep a subset (notarization) stay bounded
  * by what they keep, not by the page's history.
  */
-export async function* publicHistory(t: Tendril, logId: string): AsyncGenerator<PublicHistoryRow> {
+export async function* publicHistory(
+  t: Tendril, logId: string, { afterMs, throughMs }: { afterMs?: number; throughMs?: number } = {},
+): AsyncGenerator<PublicHistoryRow> {
+  let filter = 'log_id = ?';
+  const args: Array<string | number> = [logId];
+  if (afterMs !== undefined) { filter += ' AND author_ts > ?'; args.push(afterMs); }
+  if (throughMs !== undefined) { filter += ' AND author_ts <= ?'; args.push(throughMs); }
+  if (t.db.one(`SELECT 1 FROM mailbox_ops WHERE segment IS NULL AND spill <> -1 AND LENGTH(raw) = 0 AND ${filter} LIMIT 1`, ...args)) {
+    throw new HttpError(409, 'public_history_incomplete', 'The host is missing a signed operation needed for this replay.');
+  }
   const segments = t.db.all<SegmentRow>("SELECT hash, kind, first_seq, last_seq, count, bytes FROM history_segments WHERE kind = 'ops' ORDER BY first_seq");
   for (const segment of segments) {
-    const rows = new Map(t.db.all<{ op_id: string; author: string }>('SELECT op_id, author FROM mailbox_ops WHERE segment = ?', segment.hash)
-      .map(row => [row.op_id, row.author]));
+    const rows = new Map(t.db.all<Omit<PublicHistoryRow, 'raw'>>(
+      `SELECT op_id, author, author_ts FROM mailbox_ops WHERE segment = ? AND ${filter}`, segment.hash, ...args,
+    ).map(row => [row.op_id, row]));
     if (!rows.size) continue;
     const record = await readSegment(t, logId, segment);
     for (const raw of record.ops) {
-      const id = opIdOf(raw), author = rows.get(id);
-      if (author !== undefined) yield { op_id: id, author, raw };
+      const id = opIdOf(raw), row = rows.get(id);
+      if (row !== undefined) {
+        rows.delete(id);
+        yield { ...row, raw };
+      }
     }
+    if (rows.size) throw new HttpError(503, 'history_segment_invalid', 'A history segment is missing a listed operation');
   }
-  for (const row of t.db.all<{ op_id: string; author: string; raw: ArrayBuffer | Uint8Array }>(
-    'SELECT op_id, author, raw FROM mailbox_ops WHERE segment IS NULL AND LENGTH(raw) > 0 ORDER BY seq')) {
-    yield { op_id: row.op_id, author: row.author, raw: asBytes(row.raw) };
-  }
+  for (const row of t.db.all<Omit<PublicHistoryRow, 'raw'> & { raw: ArrayBuffer | Uint8Array }>(
+    `SELECT op_id, author, author_ts, raw FROM mailbox_ops WHERE segment IS NULL AND LENGTH(raw) > 0 AND ${filter} ORDER BY seq`, ...args,
+  )) yield { ...row, raw: asBytes(row.raw) };
 }
 
 export interface EnvelopeHistoryRow { readonly digest: string; readonly epoch: number; readonly author: string; readonly raw: Uint8Array }

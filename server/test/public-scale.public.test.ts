@@ -16,7 +16,7 @@ import { ALLOWANCES, chargesOwner } from '../src/capacity';
 import { sha256Hex } from '../src/ids';
 import { readControlState } from '../src/control-replay';
 import { storeSyncFacts } from '../src/sync-store';
-import { archiveHistory, HISTORY_SEGMENT_FORMAT, type HistoryManifest } from '../src/history-archive';
+import { archiveHistory, HISTORY_SEGMENT_FORMAT, historySegmentKey, publicHistory, type HistoryManifest } from '../src/history-archive';
 import { admitPageTraffic } from '../src/traffic-budget';
 import { advance, create, inDO, req, type Handle } from './helpers';
 
@@ -156,12 +156,15 @@ describe('public tendril & large-group scaling', () => {
         .bind(h.id).first<{ open_readers: number; private_log: number }>();
       expect(row).toEqual({ open_readers: 1, private_log: 0 });
 
+      const firstAuthorTime = Date.now() - 1_000;
       for (let i = 0; i < 6; i++) {
         const sub = await admin.submit({
           visibility: 'public',
+          authorTimestampMs: BigInt(firstAuthorTime + i),
           updates: [{ topic: 'notes', input: { key: `k${i}`, value: `v${i}` } }],
         });
         expect((await sub.materialized()).outcome).toBe('accepted');
+        if (i === 3) await syncWithHost(h, admin);
       }
       await syncWithHost(h, admin);
 
@@ -251,6 +254,15 @@ describe('public tendril & large-group scaling', () => {
         headers: { Origin: origin(h), 'If-None-Match': etag },
       });
       expect(head304.status).toBe(304);
+
+      await inDO(h.id, async t => {
+        const state = (await readControlState(t))!;
+        await t.env.FILES!.delete(historySegmentKey(h.id, segmentHash));
+        const suffix: number[] = [];
+        for await (const row of publicHistory(t, state.logId, { afterMs: firstAuthorTime + 3 })) suffix.push(row.author_ts);
+        expect(suffix.sort((a, b) => a - b)).toEqual([firstAuthorTime + 4, firstAuthorTime + 5]);
+        await expect(publicHistory(t, state.logId).next()).rejects.toMatchObject({ code: 'history_segment_unavailable' });
+      });
     } finally {
       await admin.close();
     }
