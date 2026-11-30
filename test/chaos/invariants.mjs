@@ -2,6 +2,10 @@
 // { kind: 'agent' | 'tab', id, slug, rows: [{ text, operationId, author }] }.
 // Tab rows carry the 12-character author prefix the notes template renders.
 import { tokenOf } from './text.mjs';
+import { HISTORY_INVARIANTS } from './history-actions.mjs';
+import { OPEN_INVARIANTS } from './open-actions.mjs';
+import { HOSTED_INVARIANTS } from './hosted-actions.mjs';
+import { FORK_INVARIANTS } from './forks-actions.mjs';
 
 export const INVARIANTS = Object.freeze({
   'unique-operation-ids': 'No operation ID appears twice in one view.',
@@ -45,6 +49,10 @@ export const INVARIANTS = Object.freeze({
   'viewer-never-writes': 'A note saved on a device invited with the read-only role never appears in the agent query or any tab (its own included, once healed).',
   'viewer-reads': 'A device invited with the read-only role is admitted by an online member and, at heal, shows every saved note like any member.',
   'removed-cannot-join': 'A device removed from the call page shows in nobody\'s grid, renders nobody\'s media, and is not a member of the page.',
+  ...HISTORY_INVARIANTS,
+  ...OPEN_INVARIANTS,
+  ...HOSTED_INVARIANTS,
+  ...FORK_INVARIANTS,
 });
 
 /** Mean luminance (0..255) above which a rendered video tile shows a picture, and below which it is black. */

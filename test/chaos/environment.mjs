@@ -31,6 +31,8 @@ export const PAGE_SLUGS = Object.freeze(['notes', 'journal', 'diary', 'ledger'])
 export const SQL_PAGE_SLUGS = Object.freeze(['inventory', 'warehouse', 'depot', 'stock']);
 /** Media pages a fixture prepared with `media: true` adds beside the notes pages (the kit's `call` template). */
 export const MEDIA_PAGE_SLUGS = Object.freeze(['call']);
+/** Open-write pages a fixture prepared with `open: true` adds (agent-created notes pages, `--authority open`). */
+export const OPEN_PAGE_SLUGS = Object.freeze(['square']);
 /** Chromium flags for media runs: fake camera/microphone/screen without permission prompts. */
 export const MEDIA_BROWSER_ARGS = Object.freeze(['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream',
   '--auto-select-desktop-capture-source=Entire screen', '--autoplay-policy=no-user-gesture-required']);
@@ -118,7 +120,7 @@ async function run(command, args, options = {}) {
 // program is then started while those tabs stay online, the owner browser admits
 // the agent from its signed host grant and wraps the page keys to it (no copied
 // artifacts), every page is verified open and authoring, then it is stopped cleanly.
-export async function prepareGolden({ root, firstAppArchive, directory, port, pages: pageCount = 2, profile = 'events', media: withMedia = false, log = console.log }) {
+export async function prepareGolden({ root, firstAppArchive, directory, port, pages: pageCount = 2, profile = 'events', media: withMedia = false, open: withOpen = false, log = console.log }) {
   const profileSpec = FIRST_APP_PROFILES[profile];
   if (!profileSpec) throw Error(`Unsupported chaos profile: ${profile}`);
   const isSql = profile === 'sql';
@@ -220,6 +222,21 @@ export async function prepareGolden({ root, firstAppArchive, directory, port, pa
       pages[slug] = { slug, id: created.id, page_url: created.page_url, nativeDeviceId: prepared.publisherKey,
         built: join('pages', slug, 'dist') };
     }
+    // Open-write pages: the agent creates the genesis (openRead + openWrite, a public log) and signs its
+    // history frontier; the owner browser takes no part. Not notes pages of the model either.
+    const open = {};
+    if (withOpen) for (const slug of OPEN_PAGE_SLUGS) {
+      log(`chaos setup: create, prepare and publish open-write page ${slug} v1 (${templateName}, agent-created genesis)`);
+      const signer = Object.values(pages)[0].nativeDeviceId;
+      const created = await setup(['new', slug, '--template', templateName, '--name', `Chaos ${slug}`]);
+      await setup(['init', slug, '--authority', 'open', '--admission-schedule', JSON.stringify({ kind: 'signed-frontier', signer })]);
+      const prepared = await jsonFile(join(app, '.tendriller/pages', created.id, 'prepared.json'));
+      assert.equal(prepared.publisherKey, signer, 'The open page must use the shared workspace signer.');
+      await markUiVersion(join(app, 'pages', slug), 1);
+      const published = await setup(['deploy', slug]);
+      assert.match(published.publicationId ?? '', /^[a-f0-9]{64}$/, 'Publication must return a receipt.');
+      open[slug] = { slug, id: created.id, page_url: created.page_url, nativeDeviceId: prepared.publisherKey, built: join('pages', slug, 'dist'), authority: 'open' };
+    }
     // Media pages (call template): not notes pages, so the notes invariants never look at them.
     const media = {};
     if (withMedia) for (const slug of MEDIA_PAGE_SLUGS) {
@@ -250,14 +267,14 @@ export async function prepareGolden({ root, firstAppArchive, directory, port, pa
       try {
       await tab.goto(page.page_url, { timeout: 60_000 });
       if (isSql) {
-        await waitFor(() => tab.locator('#initialize').isEnabled(), Boolean, 60_000, `owner browser ready on ${page.slug}`);
+        await waitFor(() => tab.locator('#initialize').isEnabled(), Boolean, 180_000, `owner browser ready on ${page.slug}`);
         await tab.locator('#initialize').click();
         await waitFor(() => tab.locator('#summary').textContent(), text => /2 bins/.test(text ?? ''), 60_000, `initial SQL tables materialized on ${page.slug}`);
       } else {
-        await waitFor(() => tab.locator('#submit').isEnabled(), Boolean, 60_000, `owner browser ready on ${page.slug}`);
+        await waitFor(() => tab.locator('#submit').isEnabled(), Boolean, 180_000, `owner browser ready on ${page.slug}`);
       }
       page.ownerDeviceId = await tab.locator('#public-key').inputValue();
-      } catch (error) { log(`chaos setup: owner tab diagnostics ${page.slug}: url=${tab.url()} hasRuntime=${await tab.evaluate(() => Boolean(window.tendril)).catch(e => e.message)} hasConfig=${await tab.evaluate(() => Boolean(window.__TENDRIL__)).catch(e => e.message)}\n${messages.join('\n')}`); throw error; }
+      } catch (error) { log(`chaos setup: owner tab diagnostics ${page.slug}: url=${tab.url()} hasRuntime=${await tab.evaluate(() => Boolean(window.tendril)).catch(e => e.message)} hasConfig=${await tab.evaluate(() => Boolean(window.__TENDRIL__)).catch(e => e.message)} shows=${await tab.evaluate(() => ['connection-status', 'submission-status', 'count', 'empty'].map(id => `${id}: ${document.getElementById(id)?.textContent?.trim().slice(0, 200) ?? '-'}`).join(' | ')).catch(e => e.message)}\n${messages.join('\n')}`); throw error; }
     }
 
     for (const page of Object.values(media)) {
@@ -296,12 +313,22 @@ export async function prepareGolden({ root, firstAppArchive, directory, port, pa
         );
       }
     }
+    for (const page of Object.values(open)) {
+      await agent.waitFor(value => value.page === page.id && value.state === 'running', `open page ${page.slug} running`, 90_000);
+      // An agent-created page publishes through the agent program's session (`$publications`): the
+      // setup deploy above ran before it, so the host would keep showing "waiting for publication".
+      const published = await tendril(['--page', page.slug, 'publish', join(app, page.built), '--operation', `chaos-${page.slug}-publication-1`]);
+      assert.ok(published.opId ?? published.receipt?.publicationId ?? published.publicationId, `Open page ${page.slug} publication: ${JSON.stringify(published).slice(0, 300)}`);
+      await waitFor(() => fetch(new URL('/', page.page_url)).then(response => response.text()), text => typeof text === 'string' && !/WAITING FOR PUBLICATION/i.test(text),
+        90_000, `open page ${page.slug} served to anonymous visitors`);
+    }
     for (const tab of tabs) await tab.close();
     await owner.close(); owner = undefined;
     const stopped = await agent.stop(); agent = undefined;
     assert.deepEqual(stopped, { code: 0, signal: null }, 'Setup agent program must exit cleanly.');
     const golden = { format: 'tendriller-chaos-golden-v2', port, service: SERVICE, version, agentId: workspaceFile.agent.id, pages,
       ...(withMedia ? { media } : {}),
+      ...(withOpen ? { open } : {}),
       ownerProfile: OWNER_PROFILE, profile,
       core: { source: proof.source, dirty: proof.dirty, version },
       chronolog: { source: sessionProof.source, dirty: sessionProof.dirty, authority: authorityProof.source },
@@ -353,7 +380,9 @@ export async function openWorld({ golden, goldenDirectory, directory, transport 
   // The shared front Worker (scripts/harness/front-worker.mjs) logs every request and
   // shapes traffic on demand; `rateLimit` raises the host's rate limits (stress runs).
   const host = await startPackedHost({ root: rateLimit ? await benchConfigRoot({ root: repository, directory, rateLimit }) : repository,
-    engine, directory, port: golden.port, seed: false, proxyScript: frontWorkerSource({ trackSockets: true }) });
+    engine, directory, port: golden.port, seed: false, proxyScript: frontWorkerSource({ trackSockets: true }),
+    // Hosted MCP actions (hosted preset) mint their own grant with the application scopes.
+    oauthScopes: ['tendrils:create', 'tendrils:list', 'applications:read', 'applications:write'] });
   await seedAccounts(host.accounts);
   const agentPreload = await writeAgentPreload(join(directory, 'agent-preload.mjs'), preload);
   const lifetime = (event, detail = {}) => log(`chaos lifetime: ${new Date().toISOString()} ${event} ${JSON.stringify(detail)}`);
@@ -394,7 +423,7 @@ export async function openWorld({ golden, goldenDirectory, directory, transport 
       agent.child.stderr.on('data', bytes => { void appendFile(err, bytes).catch(() => {}); });
       if (wait) {
         await agent.waitFor(value => value.hub === 'connected', 'a hub connection', 90_000);
-        for (const page of [...Object.values(golden.pages), ...Object.values(golden.media ?? {})])
+        for (const page of [...Object.values(golden.pages), ...Object.values(golden.media ?? {}), ...Object.values(golden.open ?? {})])
           await agent.waitFor(value => value.page === page.id && value.state === 'running', `page ${page.slug} running`, 90_000);
       }
       return agent;
@@ -454,8 +483,9 @@ export async function openWorld({ golden, goldenDirectory, directory, transport 
 
 /** Launch (or relaunch) a persistent Chromium profile with the fixture's trust, cookie and transport setup. */
 export async function launchProfile(world, id, { trace = world.trace, account = 'owner' } = {}) {
-  const signedIn = ACCOUNTS[account];
-  if (!signedIn) throw Error(`Unknown chaos account: ${account}`);
+  // `anonymous`: a visitor with no account (no session cookie), for open pages.
+  const signedIn = account === 'anonymous' ? null : ACCOUNTS[account];
+  if (!signedIn && account !== 'anonymous') throw Error(`Unknown chaos account: ${account}`);
   const userDataDir = world.profileDirectory(id);
   await mkdir(userDataDir, { recursive: true });
   // The harness owns signal handling (scripts/test-chaos.mjs closes agent, browsers and host together);
@@ -472,7 +502,7 @@ export async function launchProfile(world, id, { trace = world.trace, account = 
       }
     };
   }, { mode: world.transport });
-  await context.addCookies([{ name: '__Host-tendriller', value: signedIn.token,
+  if (signedIn) await context.addCookies([{ name: '__Host-tendriller', value: signedIn.token,
     domain: 'service.localhost', path: '/', secure: true, httpOnly: true, sameSite: 'Lax' }]);
   if (world.contexts) { world.contexts.add(context); context.on('close', () => world.contexts.delete(context)); }
   if (trace) await context.tracing.start({ screenshots: true, snapshots: true, title: `chaos ${id}` }).catch(() => {});

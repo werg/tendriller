@@ -11,7 +11,7 @@ import { createPlanner, runIdForSeed } from '../test/chaos/planner.mjs';
 import { runChaos, INJECTED_FAULTS } from '../test/chaos/runner.mjs';
 import { buildReport, harnessIdentity, replayEntries } from '../test/chaos/report.mjs';
 import { ddmin } from '../test/chaos/shrink.mjs';
-import { applicableEntries, PRESETS, MEDIA_PRESETS, registryFor } from '../test/chaos/actions.mjs';
+import { applicableEntries, PRESETS, MEDIA_PRESETS, OPEN_PRESETS, registryFor } from '../test/chaos/actions.mjs';
 import { createModel } from '../test/chaos/model.mjs';
 import { installLocalDispatcher, makeWorkDirectory, openWorld, prepareGolden } from '../test/chaos/environment.mjs';
 import { readTabState } from '../test/chaos/driver.mjs';
@@ -133,17 +133,21 @@ for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => {
 const goldenDirectory = values.fixture ? resolve(values.fixture) : join(work, 'golden');
 // Media presets need the call page (and fake media devices) in the fixture.
 const wantsMedia = MEDIA_PRESETS.includes(config.preset ?? 'chaos');
+// Open-write presets need the agent-created open page.
+const wantsOpen = OPEN_PRESETS.includes(config.preset ?? 'chaos');
 let golden;
 if (existsSync(join(goldenDirectory, 'golden.json'))) {
   golden = JSON.parse(await readFile(join(goldenDirectory, 'golden.json'), 'utf8'));
   if (golden.port !== port || Object.keys(golden.pages).length !== config.pages || (golden.profile ?? 'events') !== profile)
     throw Error(`Fixture ${goldenDirectory} was prepared for profile ${golden.profile ?? 'events'}, port ${golden.port}, ${Object.keys(golden.pages).length} pages.`);
   if (wantsMedia && !golden.media) throw Error(`Fixture ${goldenDirectory} has no media page; preset ${config.preset} needs one (prepare a new fixture).`);
+  if (wantsOpen && !golden.open) throw Error(`Fixture ${goldenDirectory} has no open-write page; preset ${config.preset} needs one (prepare a new fixture).`);
   console.log(`chaos: reusing prepared fixture ${goldenDirectory}`);
 } else {
-  golden = await prepareGolden({ root, firstAppArchive, directory: goldenDirectory, port, pages: config.pages, profile, media: wantsMedia });
+  golden = await prepareGolden({ root, firstAppArchive, directory: goldenDirectory, port, pages: config.pages, profile, media: wantsMedia, open: wantsOpen });
 }
 for (const item of golden.workarounds ?? []) limits.push(`Fixture workaround for a known product bug: ${item}.`);
+if (golden.open) limits.push('Open page: one agent-created notes page with --authority open (openRead, openWrite: a public log) and a signed-frontier history schedule signed by the agent program; visitors are browser profiles without an account cookie.');
 if (golden.media) limits.push('Media: one call page (call template) with Chromium fake camera, microphone and screen capture; no TURN/SFU locally, so a relay-only participant is simulated by a tab that cannot create RTCPeerConnections.');
 const harness = harnessIdentity(repository);
 
@@ -243,7 +247,8 @@ try {
     }, { budget: positive('shrink-budget', values['shrink-budget']),
       // Entries a candidate cannot apply would be skipped anyway; equivalent candidates share a trial.
       normalize: subset => applicableEntries(subset, { pages: Object.keys(golden.pages), browsers: config.browsers,
-        network: config.network, hostRestart: config.hostRestart, accounts: config.accounts, shaping: config.shaping, skew: config.skew }, createModel),
+        network: config.network, hostRestart: config.hostRestart, accounts: config.accounts, shaping: config.shaping, skew: config.skew,
+        media: Object.keys(golden.media ?? {}), open: Object.keys(golden.open ?? {}) }, createModel),
       onTrial: ({ trial, size, failed }) => console.log(`chaos shrink trial ${trial}: ${size} entries -> ${failed ? 'reproduces' : 'passes'}`) });
     report.shrink = { signature, original: candidates.length, minimal: shrunk.minimal, trials: shrunk.trials, exhausted: shrunk.exhausted, history: shrunk.history };
     const minimalPath = reportPath.replace(/\.json$/, '-minimal.json');

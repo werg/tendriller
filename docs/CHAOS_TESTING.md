@@ -281,8 +281,9 @@ sync-v3 CBOR by `readHistoryManifest`).
   `revoked-writes-refused` and `removal-wipes-device`. Pages are created with the default `visible` key
   history: Tendriller has no switch for `from-join`, so "a joiner cannot read pre-join content" is not tested.
 - `--preset open`: the fixture gets an agent-created open-write page (`square`: `--authority open`, a
-  public log, with a `signed-frontier` history schedule signed by the agent). `open.visit` opens it in a
-  browser profile without an account cookie (anonymous visitor), `open.anonWrite` saves there online or
+  public log, with a `signed-frontier` history schedule signed by the agent; setup publishes its UI through
+  the running agent program, as an agent-created page needs). `open.visit` opens its bare origin in a
+  browser profile without an account cookie (an anonymous visitor), `open.anonWrite` saves there online or
   offline, `open.memberWrite` saves as the agent, `open.close` closes the history (`admission close`
   then `admission submit`, through a moment 0-20 s ago). An anonymous note stamped at or before the
   frontier that the agent had not applied is *closed*; one it applied between its two reads around the
