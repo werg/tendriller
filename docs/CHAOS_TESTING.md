@@ -51,7 +51,7 @@ fixture's page identities and would deliver their work into the next run's host.
 | `--replay REPORT.json` | Re-run exactly the action log of an earlier report |
 | `--shrink [--shrink-budget 40] [--shrink-attempts 1]` | After a failure, delta-debug the action log to a minimal sequence that still fails. For a timing-dependent failure, `--shrink-attempts N` counts a candidate as failing if any of N runs fails |
 | `--network` | Add packet-fault actions from the [Docker network lab](../test/e2e/network-qualification/faults.mjs). They are only available inside that lab's container; elsewhere the run prints that they are disabled and records the limit |
-| `--preset chaos\|membership\|network\|stress\|media\|features` | Action weights. `chaos` (default) is the registry as defined; `membership` favours people joining, being approved and removed; `network` favours traffic shaping, dropped sockets and clock skew; `stress` is sustained concurrent load without kills, pauses or restarts; `media` and `features` add a call page (see [Media and feature presets](#media-and-feature-presets)) |
+| `--preset chaos\|membership\|network\|stress\|slow\|media\|features` | Action weights. `chaos` (default) is the registry as defined; `membership` favours people joining, being approved and removed; `network` favours traffic shaping, dropped sockets and clock skew; `stress` is sustained concurrent load without kills, pauses or restarts; `slow` adds operations whose reducer call runs for seconds (see [Slow reducer preset](#slow-reducer-preset)); `media` and `features` add a call page (see [Media and feature presets](#media-and-feature-presets)) |
 | `--no-accounts`, `--no-shaping`, `--no-skew` | Leave out the other-account actions, the front-Worker traffic shaping actions, or agent clock skew (all on by default) |
 | `--rate-limit N` | Raise the host's rate limits to at least N (stress runs with many participants) |
 | `--artifact-root DIR` | Take `dist/` and `package.json` from a clean artifact build (`npm run artifacts:snapshot`) |
@@ -208,6 +208,20 @@ invariants are the same as chaos; its use is the latency, request and memory pic
 sustained concurrent load, compared across commits. The bench (`npm run bench`) stays the
 place for comparable fault-free numbers on a quiet machine: shared setup, front Worker and
 comparison, separate run modes.
+
+## Slow reducer preset
+
+`--preset slow` exercises long reducer calls. On first use per page, `reducer.slow` has the agent
+program publish a `slow` topic (`@chaos/slow`, `reducers publish` then `reducers set` with its own
+metered budget of 12,000 fuel ticks); then a tab saves an operation on it whose single call burns
+60-90% of that budget, roughly ten seconds of QuickJS on every device that replays it (each tab's
+reducer worker and the agent program's). While the devices replay it the action probes every open
+tab twice a second (a `readView`, a save of a spin-0 call on the slow page's tabs, the connection
+status) and the agent program every 1.5 s (its attach CLI `status`), and reports
+`responsive-during-long-reducer` when a tab takes over 5 s to answer or save, a tab that was
+connected stays disconnected for three probes, or the agent takes over 10 s. Convergence of the
+slow topic is covered by the heal invariants (`same-snapshot`). Weight 0 elsewhere, so other
+presets plan what they planned before.
 
 ## Media and feature presets
 

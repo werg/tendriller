@@ -473,6 +473,7 @@ export async function runChaos({ world, config, planner, replay, injectFault, lo
         if (entry.name === 'browser.draftReload') count('draft-survives-reload');
         if (entry.name === 'agent.start') count('agent-restarts');
         if (entry.name === 'guest.join' && entry.params.via === 'invite') count('invite-admits');
+        if (entry.name === 'reducer.slow') count('responsive-during-long-reducer');
         const result = await EXECUTORS[entry.name](world, runtime, entry.params, model);
         const { violations: observed = [], ...rest } = result ?? {};
         entry.result = rest; entry.status = rest.skipped ? 'skipped-at-runtime' : 'ok';

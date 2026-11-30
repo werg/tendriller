@@ -30,6 +30,7 @@ export const INVARIANTS = Object.freeze({
   'admission-completes': 'At a heal phase every approved guest device has been admitted.',
   'invite-admits': 'A device presenting a valid on-log invite for its account is admitted by an online member without anyone approving it (checked without traffic shaping).',
   'same-snapshot': 'At a heal phase every member tab of a page renders the same materialized snapshot digest.',
+  'responsive-during-long-reducer': 'While every device replays an operation whose single reducer call runs for seconds, each open tab answers a read and stores a save within 5 s, keeps its peer connection, and the agent program answers its attach CLI within 10 s.',
   // Media (call page; media and features presets).
   'call-join': 'An admitted participant who clicks "Join call" is in the call within 30 s.',
   'call-stays-joined': 'At a heal phase a participant who joined and did not leave, reload, close or get removed is still in the call (faults recovered).',
