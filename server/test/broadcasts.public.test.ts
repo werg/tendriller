@@ -274,7 +274,8 @@ describe("System-wide Ed25519-signed broadcasts and version inventory", () => {
     const agentFeedRes = await req("/api/broadcasts?audience=agents", { anonymous: true });
     expect(agentFeedRes.status).toBe(200);
     const agentFeed = await agentFeedRes.json() as { keys: BroadcastPublicJwk[]; broadcasts: SignedBroadcast[] };
-    const releaseId = cl.entries[0].broadcast_id!;
+    // A release entry may opt out of the broadcast (`broadcast: false`); take the newest feature that broadcasts.
+    const releaseId = cl.entries.find(e => e.broadcast_id !== null)?.broadcast_id ?? null;
     expect(releaseId).toMatch(/^bc_[a-z2-7]{26}$/);
     const bundled = agentFeed.broadcasts.find(b => b.payload.id === releaseId);
     expect(bundled).toBeTruthy();
