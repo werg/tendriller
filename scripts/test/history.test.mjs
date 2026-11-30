@@ -220,10 +220,34 @@ test('an envelope the host refuses for good (a read-only member\'s write) never 
     assert.equal(refused.length, 1, 'the device holds one envelope the host will not store');
     const round = await synchronizeHost(session, host.peers);
     assert.ok(host.state.refused > 0 && !host.facts.mailbox.has(refused[0]), 'the host refused the envelope');
-    assert.ok(round.mailbox.rejected?.some(item => item.id === refused[0]), 'the refusal is still reported');
+    assert.ok(round.mailbox.refused?.some(item => item.id === refused[0] && item.code === 'auth'), 'the refusal is reported as refused for good');
+    assert.ok(!round.mailbox.rejected?.some(item => item.id === refused[0]), 'not as a retryable rejection');
     assert.equal(round.mailbox.converged, true, 'apart from what it refused, the host holds what the device holds');
     await until(() => history.value === 'current', 'current despite the refused envelope');
+    assert.deepEqual(session.status.extensions?.hostRefused, { facts: 1, control: 0, mailbox: 1, codes: { auth: 1 } }, 'published as hostRefused');
   } finally { history.close(); await session.close(); }
+});
+
+test('a change of this device\'s access offers refused facts again', async () => {
+  const { session, host } = await world({ privateLog: true });
+  const handle = acquireHostSync(session, host.peers);
+  try {
+    host.state.refuse = scope => scope === 'mailbox';
+    await (await session.command('say', 'refused at first', { operationId: 'refused-2' })).materialized();
+    const id = [...session.factIds('private').ids('')].at(-1);
+    let round = await handle.synchronize();
+    assert.ok(round.mailbox.refused?.some(item => item.id === id), 'refused for good');
+    host.state.refuse = null;
+    round = await handle.synchronize();
+    assert.ok(!host.facts.mailbox.has(id), 'not offered again while the access is unchanged');
+    // The device's access changes (administrator to writer): every client offers it again.
+    session.isAdministrator = () => false;
+    session.setStatusExtension('probe', 1);
+    round = await handle.synchronize();
+    assert.ok(host.facts.mailbox.has(id), 'offered again after the access change, and stored');
+    assert.equal(round.mailbox.refused?.length ?? 0, 0);
+    await until(() => session.status.extensions?.hostRefused === undefined, 'hostRefused cleared');
+  } finally { handle.release(); await session.close(); }
 });
 
 test('the owner publishes history as the history status extension', async () => {

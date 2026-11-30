@@ -7,6 +7,8 @@ const suites = [
   ["runtime/test/tts/playwright.config.ts"],
   ["runtime/test/voice-controls.playwright.config.ts"],
   ["runtime/test/app-helpers.playwright.config.ts"],
+  // Call room: real two-peer WebRTC media, presence and stalled-renegotiation recovery.
+  ["runtime/test/call-room.playwright.config.ts"],
   ["test/e2e/playwright.config.ts"],
   ["tools/preview/test/preview.playwright.config.ts"],
 ];

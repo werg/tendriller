@@ -19,7 +19,8 @@
 // - `page`: a passkey whose RP ID is the page origin; the secret is its PRF output.
 import {
   bytesToHex, encodeSignedOperation, hexToBytes, hpkeOpenEpochKey, hpkeSealEpochKey, importSigningIdentity,
-  createPqWrapKeyPair, KEY_BOX_SUITE_X25519, KEY_BOX_SUITE_XWING, keyedMapGet, normalizeJsonValue, signOperationCore,
+  createPqWrapKeyPair, KEY_BOX_SUITE_X25519, KEY_BOX_SUITE_XWING, keyedMapGet, normalizeJsonValue, readLockboxFromSet,
+  resolveGrantedBox, signOperationCore,
 } from '@chronolog/peer-session';
 
 export const KEYRING_SUBJECT = 'keyring';
@@ -128,16 +129,38 @@ const commitment = async key => bytesToHex(new Uint8Array(await crypto.subtle.di
   new Uint8Array([...utf8('chronolog/epoch-key-commitment/v2:'), ...key]))));
 
 /**
+ * A `$keys` epoch's lockbox for `publicKey`, in any form Chronolog writes it: inline, a CAS grant
+ * (`{ ref }`, `chronolog-lockbox-grant/v1`) or the epoch's CAS lockbox set (`boxesRef` +
+ * `activeMembers`, `chronolog-lockbox-set/v1`). `getCas(hash)` returns a public CAS node's bytes
+ * or null; a box whose node is not held yet is null (the next control round brings it).
+ */
+export async function epochLockbox(entry, epoch, publicKey, getCas) {
+  const get = async hash => (await getCas?.(hash).catch(() => null)) ?? null;
+  const value = keyedMapGet(entry?.boxes, publicKey);
+  const found = value !== undefined
+    ? await resolveGrantedBox(value, Number(epoch), get)
+    : typeof entry?.boxesRef === 'string' && (entry.activeMembers ?? []).includes(publicKey)
+      ? await readLockboxFromSet(entry.boxesRef, publicKey, get) : { box: null };
+  return 'box' in found ? found.box : null;
+}
+
+/** `epochLockbox`'s CAS reader over a session: the content of a public CAS node it holds, or null. */
+export function sessionCasReader(session) {
+  return async hash => (await session.cas?.get(hash, 'public'))?.bytes ?? null;
+}
+
+/**
  * Open every lockbox `$keys` holds for the keyring, in every flat envelope group, and check each
  * key against its epoch's `keyCommitment`. A box that does not open or does not match is skipped
- * (a later rotation or an administrator's backfill heals it). Returns `[{ group, epoch, key }]`.
+ * (a later rotation or an administrator's backfill heals it). `getCas` reads the public CAS that
+ * lockbox sets and grant nodes live in (`epochLockbox`). Returns `[{ group, epoch, key }]`.
  */
-export async function openKeyringBoxes(keysState, keys, logId) {
+export async function openKeyringBoxes(keysState, keys, logId, getCas) {
   const out = [];
   for (const [group, state] of Object.entries(keysState?.groups ?? {})) {
     if (!state || state.distribution === 'tree') continue;
     for (const [epoch, entry] of Object.entries(state.epochs ?? {})) {
-      const box = keyedMapGet(entry?.boxes, keys.publicKey);
+      const box = await epochLockbox(entry, epoch, keys.publicKey, getCas);
       if (!box) continue;
       let key;
       try {
@@ -164,8 +187,8 @@ async function sealFor(device, key, scope, epoch, minSuite) {
  * keyring opened. Returns `{ opBytes, keys: [{ group, epoch, key }] }`; the caller merges the
  * operation into its session, installs the keys, uploads the operation and zeroes the keys.
  */
-export async function signKeyringAdmission({ logId, keys, keysState, attestation, device, grant, now = Date.now() }) {
-  const opened = await openKeyringBoxes(keysState, keys, logId);
+export async function signKeyringAdmission({ logId, keys, keysState, getCas, attestation, device, grant, now = Date.now() }) {
+  const opened = await openKeyringBoxes(keysState, keys, logId, getCas);
   if (!opened.some(item => item.group === DEFAULT_GROUP)) {
     for (const item of opened) item.key.fill(0);
     throw failure('KEYRING_KEYS_MISSING', 'This passkey holds no page key yet; an administrator device will add it on its next visit.');

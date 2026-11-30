@@ -435,7 +435,7 @@ export function renderPricingPage(options: {
           <tr class="cat-row"><th colspan="4">Sync, video calls &amp; relay</th></tr>
           ${compareRow("Direct peer-to-peer sync", [cell("Unlimited"), cell("Unlimited"), cell("Unlimited")])}
           ${compareRow("Group video calls & firewall relay", [cell("2 GB / mo", "Trial for 1:1 & audio"), cell("100 GB / mo", "Up to 12 people · 720p"), cell("500 GB / mo", "Up to 50 people · 1080p + screen")])}
-          ${compareRow("Cloud relay fallback", [cell("5 hrs / mo", "2 concurrent · 1h sessions"), cell("50 hrs / mo", "16 concurrent · 2h sessions"), cell("250 hrs / mo", "64 concurrent · 4h sessions")])}
+          ${compareRow("Cloud relay fallback", [cell("5 hrs / mo", "8 concurrent · 1h sessions"), cell("50 hrs / mo", "16 concurrent · 2h sessions"), cell("250 hrs / mo", "64 concurrent · 4h sessions")])}
 
           <tr class="cat-row"><th colspan="4">Hosted MCP</th></tr>
           ${compareRow("Enabled pages", [cell("3 pages"), cell("25 pages"), cell("100 pages")])}

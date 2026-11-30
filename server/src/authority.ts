@@ -16,7 +16,7 @@ import {
 } from '@chronolog/authority';
 import {
   ContentAddressedStore, MemoryBytesStore, createReplayCheckpoint, decodeSignedOperation, parseCasRef,
-  decodeLogGenesis, genesisLogId, type ControlAdmissionSummary,
+  decodeLogGenesis, genesisLogId, MAX_CONTROL_OP_BYTES, type ControlAdmissionSummary,
 } from '@chronolog/peer-session/kernel';
 import {
   authorityRecord, authorityRecordBytes, type AuthorityRecord, type HostAppConfig, type HostApplication,
@@ -55,11 +55,71 @@ const MAX_PUBLIC_OPS = 2048;
 const MAX_CONTROL_OPS_PER_AUTHOR = 256;
 const ADMINISTRATOR_RESERVE = 256;
 /**
- * Public control CAS the host retains: referenced nodes only, each at most
- * `nodeBytes`, together at most `nodes` / `totalBytes`. Not frozen so tests can
- * exercise per-hash quota refusals without uploading megabytes.
+ * Public control CAS the host retains: referenced nodes only, each at most `nodeBytes`. Together
+ * at most `nodes` / `totalBytes` (reducer code, packages, publication trees, TreeKEM nodes), plus
+ * an allowance the accepted `$keys` state earns (`controlCasQuota`): CAS lockbox sets and grant
+ * nodes of large key groups (Chronolog `chronolog-lockbox-set/v1`, `chronolog-lockbox-grant/v1`)
+ * grow with members x rotations, ~2.5 KB per X-Wing box, so a fixed 8 MB held only ~3 rotations
+ * of a 1,000-member group. The allowance is `lockboxBytes` per recipient of each lockbox-set
+ * epoch (plus `lockboxSetNodes` nodes) and per granted `{ ref }` box, capped at `maxNodes` /
+ * `maxTotalBytes` whatever the state says. Not frozen so tests can exercise per-hash quota
+ * refusals without uploading megabytes.
  */
-export const CONTROL_CAS_LIMITS = { nodes: 1024, nodeBytes: 512 * 1024, totalBytes: 8 * 1024 * 1024 };
+export const CONTROL_CAS_LIMITS = {
+  nodes: 1024, nodeBytes: 512 * 1024, totalBytes: 8 * 1024 * 1024,
+  lockboxBytes: 4 * 1024, lockboxSetNodes: 258,
+  // The host replays control with every retained node in memory (`control-replay.ts`), within
+  // the Durable Object's 128 MB isolate: the ceiling leaves room for the kernel.
+  maxNodes: 16_384, maxTotalBytes: 48 * 1024 * 1024,
+};
+
+/**
+ * The values of a Chronolog keyed member map (`$keys` epoch `boxes`): flat `{ [pk]: value }` or
+ * bucketed by the key's first byte `{ [pk.slice(0, 2)]: { [pk]: value } }`.
+ */
+function keyedMapValues(map: unknown): unknown[] {
+  if (!map || typeof map !== 'object' || Array.isArray(map)) return [];
+  const out: unknown[] = [];
+  for (const [key, value] of Object.entries(map as Record<string, unknown>)) {
+    if (/^[0-9a-f]{64}$/u.test(key)) out.push(value);
+    else if (/^[0-9a-f]{2}$/u.test(key) && value && typeof value === 'object' && !Array.isArray(value)) {
+      for (const [pk, inner] of Object.entries(value as Record<string, unknown>)) if (/^[0-9a-f]{64}$/u.test(pk) && pk.startsWith(key)) out.push(inner);
+    }
+  }
+  return out;
+}
+
+/**
+ * The control CAS quota of a judged control state: the base limits plus the allowance its
+ * `$keys` lockbox sets (`boxesRef` + `activeMembers`) and CAS grant boxes (`{ ref }`) earn. Only
+ * state the `chronolog/groups` reducer accepted counts (every box it names is validated against
+ * a member's keys), and the result never exceeds `maxNodes` / `maxTotalBytes`.
+ */
+export function controlCasQuota(state: ControlState): { nodes: number; totalBytes: number } {
+  const limits = CONTROL_CAS_LIMITS;
+  let nodes = limits.nodes, totalBytes = limits.totalBytes;
+  const keys = state.control.topics.$keys as { groups?: Record<string, { epochs?: Record<string, unknown> } | undefined> } | null | undefined;
+  const grantRefs = new Set<string>();
+  for (const group of Object.values(keys?.groups ?? {})) {
+    for (const entry of Object.values(group?.epochs ?? {})) {
+      if (!entry || typeof entry !== 'object') continue;
+      const epoch = entry as { boxesRef?: unknown; activeMembers?: unknown; boxes?: unknown };
+      if (typeof epoch.boxesRef === 'string') {
+        const recipients = Array.isArray(epoch.activeMembers) ? epoch.activeMembers.length : 0;
+        nodes += limits.lockboxSetNodes;
+        totalBytes += (recipients + 1) * limits.lockboxBytes;
+      }
+      for (const box of keyedMapValues(epoch.boxes)) {
+        const ref = box && typeof box === 'object' ? (box as { ref?: unknown }).ref : undefined;
+        if (typeof ref !== 'string') continue;
+        grantRefs.add(ref);
+        totalBytes += limits.lockboxBytes;
+      }
+    }
+  }
+  nodes += grantRefs.size;
+  return { nodes: Math.min(nodes, limits.maxNodes), totalBytes: Math.min(totalBytes, limits.maxTotalBytes) };
+}
 const MAX_PUBLIC_CAS_BYTES = CONTROL_CAS_LIMITS.nodeBytes;
 const MAX_CHECKPOINTS = 256;
 const ENROLLMENT_PROOF_WINDOW_MS = 300_000;
@@ -406,7 +466,7 @@ export async function syncControlState(
   const storedOpIds = new Set(t.db.all<{ op_id: string }>('SELECT op_id FROM control_ops').map(row => row.op_id));
   const newOps: VerifiedControlOp[] = [];
   for (const raw of incomingOpsRaw) {
-    if (raw.byteLength > 256 * 1024) throw new HttpError(413, 'operation_too_large');
+    if (raw.byteLength > MAX_CONTROL_OP_BYTES) throw new HttpError(413, 'operation_too_large');
     const verified = await verifyPublicControlOp(raw, undefined, true);
     if (!storedOpIds.has(verified.opId) && !newOps.some(n => n.opId === verified.opId)) newOps.push(verified);
   }
@@ -496,13 +556,14 @@ export async function syncControlState(
     const staleCas = [...storedCasHashes].filter(hash => !referenced.has(hash));
     const kept = t.db.all<{ hash: string; n: number }>('SELECT hash, LENGTH(bytes) AS n FROM control_cas').filter(row => referenced.has(row.hash));
     let keptNodes = kept.length, keptBytes = kept.reduce((sum, row) => sum + row.n, 0);
+    const quota = controlCasQuota(state);
     // Each offered node is judged on its own: unreferenced nodes are not retained, and
     // nodes beyond the quota are refused by hash instead of failing the whole batch.
     const acceptedNewCas: CasNodeInput[] = [];
     const refusedCas: CasRefusal[] = [...oversize];
     for (const node of newCas) {
       if (!referenced.has(node.hash)) { refusedCas.push({ hash: node.hash, reason: 'unreferenced' }); continue; }
-      if (keptNodes + 1 > CONTROL_CAS_LIMITS.nodes || keptBytes + node.bytes.byteLength > CONTROL_CAS_LIMITS.totalBytes) {
+      if (keptNodes + 1 > quota.nodes || keptBytes + node.bytes.byteLength > quota.totalBytes) {
         refusedCas.push({ hash: node.hash, reason: 'quota' }); continue;
       }
       acceptedNewCas.push(node); keptNodes++; keptBytes += node.bytes.byteLength;
@@ -740,7 +801,7 @@ async function initializeGenesis(
   const initialOpsRaw = Array.isArray(initialOpsInput) ? initialOpsInput : [];
   if (initialOpsRaw.length > 32) throw new HttpError(400, 'too_many_operations');
   const verifiedOps: VerifiedControlOp[] = [];
-  for (const item of initialOpsRaw) verifiedOps.push(await verifyPublicControlOp(authorityRecordBytes(item, 256 * 1024), logId));
+  for (const item of initialOpsRaw) verifiedOps.push(await verifyPublicControlOp(authorityRecordBytes(item, MAX_CONTROL_OP_BYTES), logId));
 
   // Full deterministic replay; `$admission` is read through its normalized roster
   // query, so any admission module (attested, open, multisig, custom) works.

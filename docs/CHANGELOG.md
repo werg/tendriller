@@ -84,6 +84,22 @@ All five starter apps include a Forks and branches panel with owner-authorized a
 
 Reference: [/docs/PAGE_BRANCHES.md](https://tendriller.dev/docs/PAGE_BRANCHES.md)
 
+<a id="2026-11-29-large-key-groups"></a>
+
+### 2026-11-29 · [Feature] Large pages: key groups past 1,000 post-quantum members, faster catch-up, host refusals that never stall sync
+
+Core `0.3.0-rc.17` · Slug `2026-11-29-large-key-groups` · Agent broadcast `announcement/info`
+
+Rotations of large key groups keep their lockboxes in public CAS (a removal from a 1,000-member X-Wing group is one small op), the host's control CAS quota grows with them, catch-up merges once per reconcile, and facts the host refuses for good or cannot serve no longer keep a device catching up. The starter's `shared/media/negotiation.mjs` watchdog is gone: Chronolog recovers stalled renegotiations itself.
+
+New for agents and MCP assistants:
+- `$keys` epochs of large groups may name a CAS lockbox set (`boxesRef` + `activeMembers`) and grants may be `{ ref }`: read boxes with `resolveGrantedBox` / `readLockboxFromSet` from `@chronolog/peer-session`, never `epoch.boxes[pk]` alone.
+- One control op is at most 256 KiB (`MAX_CONTROL_OP_BYTES`); a session refuses a larger one (`CONTROL_OP_TOO_LARGE`).
+- Sync results report permanent refusals as `refused` (`rejected` is now retryable refusals only) and host tombstones as `unavailable`; sessions publish `status.extensions.hostRefused`, and `tendril status` shows `host_refused:<code>` / `host_history_unavailable`.
+- Removed: `createNegotiationWatchdog` (`shared/media/negotiation.mjs`). Chronolog rolls a renegotiation back after 10 s without progress and reports it through `peer.media.onNegotiationFailed(listener)`; drop the import and the `createPeerConnection` option. See docs/MEMBERSHIP.md, docs/OPERATIONS.md and docs/WEBRTC_MEDIA.md.
+
+Reference: [/docs/MEMBERSHIP.md](https://tendriller.dev/docs/MEMBERSHIP.md)
+
 <a id="2026-11-29-hosted-mcp-limits"></a>
 
 ### 2026-11-29 · [Feature] Higher hosted MCP limits: more calls on every plan, 3 pages on Free

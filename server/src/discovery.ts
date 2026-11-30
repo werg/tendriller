@@ -4,6 +4,7 @@ import { PEER_DISCOVERY_PROTOCOL as PROTOCOL } from '../../contract/discovery-wa
 import { accountActive, currentPrincipal, freshPrincipal, pageAccessAllowed, participantIdentity, type Principal } from './access';
 import { selectedApplication } from './application';
 import { principalKeys } from './control-state';
+import { budgetAllows, participantRetryHeaders } from './participant-budget';
 import { HttpError } from './http';
 import {
   closeHubSubscriber, deliverHubData, listHubSubscribers, putHubSubscriber,
@@ -223,8 +224,9 @@ export async function handleDiscoveryWatch(t: Tendril, req: Request, url: URL, p
   const owner = identity(t, principal), all = listeners(t), previous = all.filter(l => l.value.peerId === peerId);
   if (previous.some(l => l.value.owner !== owner)) throw new HttpError(409, 'peer_identity_conflict');
   const budget = participantIdentity(t, principal).budget;
-  if (!previous.length && (all.length >= LIMITS.peers || all.filter(l => participantIdentity(t, l.value.principal).budget === budget).length >= LIMITS.peersPerPrincipal))
-    throw new HttpError(429, 'peer_directory_full');
+  if (!previous.length && (all.length >= LIMITS.peers ||
+      !await budgetAllows(t, budget, all.filter(l => participantIdentity(t, l.value.principal).budget === budget).length, LIMITS.peersPerPrincipal, LIMITS.peersPerDevice)))
+    throw new HttpError(429, 'peer_directory_full', undefined, undefined, participantRetryHeaders());
   const staleConnections = new Set(previous.map(l => l.value.connection));
   for (const stale of previous) retireListener(t, stale, 4000, 'Discovery listener replaced');
   const [client, server] = Object.values(new WebSocketPair());
@@ -260,8 +262,9 @@ export async function openDiscoveryHubStream(
   const owner = identity(t, principal), all = listeners(t), previous = all.filter(l => l.value.peerId === peerId);
   if (previous.some(l => l.value.owner !== owner)) throw new HttpError(409, 'peer_identity_conflict');
   const budget = participantIdentity(t, principal).budget;
-  if (!previous.length && (all.length >= LIMITS.peers || all.filter(l => participantIdentity(t, l.value.principal).budget === budget).length >= LIMITS.peersPerPrincipal))
-    throw new HttpError(429, 'peer_directory_full');
+  if (!previous.length && (all.length >= LIMITS.peers ||
+      !await budgetAllows(t, budget, all.filter(l => participantIdentity(t, l.value.principal).budget === budget).length, LIMITS.peersPerPrincipal, LIMITS.peersPerDevice)))
+    throw new HttpError(429, 'peer_directory_full', undefined, undefined, participantRetryHeaders());
   const staleConnections = new Set(previous.map(l => l.value.connection));
   for (const stale of previous) retireListener(t, stale, 4000, 'Discovery listener replaced');
   const connection = crypto.randomUUID();

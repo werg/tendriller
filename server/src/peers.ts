@@ -2,6 +2,7 @@ import { PEER_RENDEZVOUS_LIMITS as LIMITS, PEER_RENDEZVOUS_PROTOCOL, validatePee
 import { participantIdentity, requireAgentScope, pageAccessAllowed, accountActive, freshPrincipal } from './access';
 import type { Principal } from './access';
 import { HttpError, json, readJson } from './http';
+import { budgetAllows, pageAllowance, participantRetryHeaders } from './participant-budget';
 import {
   closeHubSubscriber, deleteHubSubscriber, deliverHubData, getHubSubscriber, listHubSubscribers, putHubSubscriber,
   type HubStreamDataResult, type HubStreamOpenResult, type HubStreamRef, type HubSubscriber,
@@ -161,8 +162,9 @@ export async function handlePeers(t: Tendril, req: Request, url: URL, path: stri
   if (existing.length >= 2 || existing.some(p => p.value.ready || p.value.peerId === peerId))
     throw new HttpError(409, 'peer_channel_full', 'A rendezvous has exactly two distinct endpoints');
   const pendingPeers = peers(t), budget = participantIdentity(t, principal).budget;
-  if (pendingPeers.length >= LIMITS.sessions * 2 || pendingPeers.filter(p => participantIdentity(t, p.value.principal).budget === budget).length >= LIMITS.sessions)
-    throw new HttpError(429, 'peer_quota', 'Too many pending rendezvous for this account or application');
+  if (pendingPeers.length >= pageAllowance(t, LIMITS.pageSessions, LIMITS.pageSessionsPerParticipant, LIMITS.maxPageSessions) ||
+      !await budgetAllows(t, budget, pendingPeers.filter(p => participantIdentity(t, p.value.principal).budget === budget).length, LIMITS.sessions, LIMITS.sessionsPerDevice))
+    throw new HttpError(429, 'peer_quota', 'Too many pending rendezvous for this account or application', undefined, participantRetryHeaders());
   const [client, server] = Object.values(new WebSocketPair());
   const first = existing.length ? existing[0] : null;
   const value: PeerAttachment = {
@@ -204,8 +206,9 @@ export async function openRendezvousHubStream(
   if (existing.length >= 2 || existing.some(p => p.value.ready || p.value.peerId === peerId))
     throw new HttpError(409, 'peer_channel_full', 'A rendezvous has exactly two distinct endpoints');
   const pendingPeers = peers(t), budget = participantIdentity(t, principal).budget;
-  if (pendingPeers.length >= LIMITS.sessions * 2 || pendingPeers.filter(p => participantIdentity(t, p.value.principal).budget === budget).length >= LIMITS.sessions)
-    throw new HttpError(429, 'peer_quota', 'Too many pending rendezvous for this account or application');
+  if (pendingPeers.length >= pageAllowance(t, LIMITS.pageSessions, LIMITS.pageSessionsPerParticipant, LIMITS.maxPageSessions) ||
+      !await budgetAllows(t, budget, pendingPeers.filter(p => participantIdentity(t, p.value.principal).budget === budget).length, LIMITS.sessions, LIMITS.sessionsPerDevice))
+    throw new HttpError(429, 'peer_quota', 'Too many pending rendezvous for this account or application', undefined, participantRetryHeaders());
   const first = existing.length ? existing[0] : null;
   let state: PeerState = {
     channel, session: first?.value.session ?? crypto.randomUUID(), peerId, principal,

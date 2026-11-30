@@ -232,18 +232,7 @@ export declare function createAdmission(session: ApplicationSession, options: {
   readonly initialControlRevision?: string | null;
   /** `enrollEarly(...)`'s promise: the first pass uses its attestation when it verifies against genesis. */
   readonly enrollment?: Promise<EarlyEnrollment | null> | null;
-  /** Optional callback returning online peer public keys for deterministic admission leader jitter. */
-  readonly onlinePeers?: (() => readonly string[]) | null;
-  readonly leaderStepMs?: number;
-  readonly leaderMaxDelayMs?: number;
 }): PageAdmission;
-/** Deterministic leader delay (ms) to prevent concurrent online admins from duplicating admission ops. */
-export declare function admissionLeaderDelayMs(
-  targetPublicKey: string,
-  selfPublicKey: string,
-  onlineCandidates?: readonly string[],
-  options?: { readonly stepMs?: number; readonly maxDelayMs?: number },
-): number;
 export interface EarlyEnrollment { readonly attestation: AuthorityRecord }
 /** Whether this device store never opened the page (no initialized genesis cached for `applicationId`). */
 export declare function isFirstVisit(options: { readonly store?: BytesStore; readonly applicationId: string }): Promise<boolean>;
@@ -288,12 +277,14 @@ export declare function keyringMemberRecord(keys: KeyringKeys, scope?: KeyringSc
   readonly scopes: readonly string[]; readonly reader: true; readonly writer: false; readonly administrator: false; readonly publisher: false;
 };
 /** Open the keyring's lockboxes in every flat envelope group, checked against each epoch's `keyCommitment`. */
-export declare function openKeyringBoxes(keysState: unknown, keys: KeyringKeys, logId: string): Promise<{ readonly group: string; readonly epoch: number; readonly key: Uint8Array }[]>;
+export declare function openKeyringBoxes(keysState: unknown, keys: KeyringKeys, logId: string, getCas?: (hash: string) => Promise<Uint8Array | null>): Promise<{ readonly group: string; readonly epoch: number; readonly key: Uint8Array }[]>;
 /** Sign the keyring's self-admission of `device`: `$admission setMember` plus `$keys grantGroupBoxes` to it, in one public operation. */
 export declare function signKeyringAdmission(options: {
   readonly logId: string;
   readonly keys: KeyringKeys;
   readonly keysState: unknown;
+  /** Public CAS bytes by hash (CAS lockbox sets and grant nodes of large groups); null when not held. */
+  readonly getCas?: (hash: string) => Promise<Uint8Array | null>;
   readonly attestation: unknown;
   readonly device: { readonly publicKey: string; readonly wrapKey?: string; readonly pqWrapKey?: string; readonly label?: string; readonly subject?: string };
   readonly grant: OwnerGrant & { readonly publisher: boolean; readonly scopes?: readonly string[] };

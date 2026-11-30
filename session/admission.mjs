@@ -15,7 +15,8 @@ import { mark, markOnce, measure, now as timelineNow, span } from './timeline.mj
 import { synchronizeHost, syncRevisions } from './host-sync.mjs';
 import { readinessOf, reads } from './readiness.mjs';
 import { awaitingFallbackDelay, schedulerOf } from './sync-scheduler.mjs';
-import { deriveKeyringKeys, isKeyringMember, keyringMemberRecord, keyringScope, keyringScopeOf, signKeyringAdmission } from './keyring.mjs';
+import { onlinePeersOf } from './overlay.mjs';
+import { deriveKeyringKeys, isKeyringMember, keyringMemberRecord, keyringScope, keyringScopeOf, sessionCasReader, signKeyringAdmission } from './keyring.mjs';
 export { deriveHistory, HISTORY_STATES, roundConverged, trackHistory } from './history.mjs';
 export {
   deriveKeyringKeys, isKeyringMember, KEYRING_LABEL, KEYRING_SCOPES, KEYRING_SUBJECT, keyringMemberRecord, keyringPrfSalt, keyringScopeOf,
@@ -33,47 +34,6 @@ const codeOf = error => String(error?.code ?? error?.message ?? 'ADMISSION_FAILE
 const randomHex = bytes => bytesToHex(crypto.getRandomValues(new Uint8Array(bytes)));
 const sha256Hex = async bytes => bytesToHex(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)));
 const conflict = error => error?.status === 409 || /CONFLICT|initialized/iu.test(codeOf(error));
-
-function fnv1a32(input) {
-  let hash = 0x811c9dc5;
-  for (let i = 0; i < input.length; i++) {
-    hash ^= input.charCodeAt(i);
-    hash = Math.imul(hash, 0x01000193) >>> 0;
-  }
-  return hash >>> 0;
-}
-
-/**
- * Deterministic leader jitter for concurrent admissions.
- * Ranks `selfPublicKey` among all online eligible candidates by FNV-1a of
- * `${targetPublicKey}:${candidateKey}` so rank 0 admits immediately (`0` ms)
- * while other online admins stagger by `stepMs` (capped at `maxDelayMs`),
- * eliminating duplicate admission op stampedes.
- */
-export function admissionLeaderDelayMs(targetPublicKey, selfPublicKey, onlineCandidates = [], { stepMs = 400, maxDelayMs = 2400 } = {}) {
-  const self = typeof selfPublicKey === 'string' ? selfPublicKey : '';
-  if (!self) return 0;
-  const set = new Set([self]);
-  for (const key of onlineCandidates ?? []) {
-    if (typeof key === 'string' && HEX.test(key)) set.add(key);
-  }
-  if (set.size <= 1) return 0;
-  const ranked = [...set].sort((a, b) => {
-    const ha = fnv1a32(`${targetPublicKey}:${a}`);
-    const hb = fnv1a32(`${targetPublicKey}:${b}`);
-    return ha !== hb ? ha - hb : a < b ? -1 : a > b ? 1 : 0;
-  });
-  const rank = ranked.indexOf(self);
-  return rank <= 0 ? 0 : Math.min(maxDelayMs, rank * stepMs);
-}
-
-const waitAbortable = (ms, signal) => new Promise(resolve => {
-  if (ms <= 0 || signal?.aborted) { resolve(); return; }
-  const done = () => { clearTimeout(timer); signal?.removeEventListener('abort', done); resolve(); };
-  const timer = setTimeout(done, ms);
-  timer.unref?.();
-  signal?.addEventListener('abort', done, { once: true });
-});
 
 // Every grant names each flag explicitly: the kernel's non-admin admission check compares the
 // member record with the pre-authorized policy grant field for field.
@@ -606,6 +566,28 @@ function attestedAccountAuthorized(admission, payload) {
   return false;
 }
 
+/** How long each admitter ranked below the first waits, per rank, before admitting an arrival itself. */
+export const ADMISSION_STANDBY_MS = 400;
+
+/**
+ * This member's place among the online members that could admit `arrivingKey` (0: it admits at
+ * once). Every member computes the same order, without a message: ascending SHA-256 of the
+ * arriving key followed by the member's key (hex text), so each arrival has its own, uniformly
+ * drawn first admitter. The others wait `rank * ADMISSION_STANDBY_MS` and stand down when the
+ * admission has appeared meanwhile; a first admitter that is offline or slow only delays.
+ */
+export async function admissionRank(arrivingKey, self, candidates = []) {
+  const ids = [...new Set([...candidates, self])].filter(id => id !== arrivingKey);
+  if (ids.length < 2) return 0;
+  const encoder = new TextEncoder();
+  const scored = await Promise.all(ids.map(async id => {
+    const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', encoder.encode(`${arrivingKey}${id}`)));
+    return [id, Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('')];
+  }));
+  scored.sort((a, b) => a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0);
+  return scored.findIndex(([id]) => id === self);
+}
+
 /**
  * Unified admission controller for one open session (browser device or native agent).
  * Syncs public-control ops (`$admission`, `$keys`, `$seals`, `$publications`) with the
@@ -1048,6 +1030,30 @@ export function createAdmission(session, {
     return { groups, admissions };
   }
 
+  // Arrivals this member is standing by for (another online member ranks first): public key ->
+  // the time it admits them itself if they are still pending (`admissionRank`).
+  const standbys = new Map();
+  /** True while this member waits for a better-ranked online member to admit `publicKey`. */
+  async function standingBy(publicKey) {
+    const t = now();
+    for (const [key, until] of standbys) if (until < t - 300_000) standbys.delete(key);
+    if (standbys.has(publicKey)) return standbys.get(publicKey) > t;
+    // Online members (participation's last directory read) that could admit it, as this member can.
+    const online = onlinePeersOf(session);
+    const candidates = (online ?? []).filter(id => id !== identity.publicKey && id !== publicKey &&
+      (session.isAdministrator(id) || session.isReader(id)));
+    const rank = candidates.length ? await admissionRank(publicKey, identity.publicKey, candidates) : 0;
+    if (rank <= 0) return false;
+    const until = t + rank * ADMISSION_STANDBY_MS;
+    standbys.set(publicKey, until);
+    markOnce('admission:standby', { rank });
+    // One admissions round when the wait ends: the host lists it no more once it was admitted.
+    // A task that marks then, not a mark at `until`: a mark merges into any earlier pending one.
+    scheduler.dirty('admissions', { at: until, reason: 'admission-standby',
+      task: () => { scheduler.dirty('admissions', { urgency: 'urgent', reason: 'admission-standby' }); } });
+    return true;
+  }
+
   async function adminDuties(reads = readPending()) {
     // Invite redemptions come from the indexed admission metadata, indexed while the host reads.
     const [, result] = await Promise.all([indexMeta().catch(() => {}), reads.admissions]);
@@ -1087,34 +1093,10 @@ export function createAdmission(session, {
     let changed = false;
     const policy = roster().admission ?? {};
     const grantDefault = onLogGrant(policy.grant);
-    const readOnlineAdmitters = () => {
-      try {
-        const raw = typeof onlinePeers === 'function'
-          ? onlinePeers()
-          : (typeof session.participation?.onlinePeers === 'function' ? session.participation.onlinePeers() : []);
-        return Array.isArray(raw) ? raw.filter(key => typeof key === 'string' && session.isMember(key)) : [];
-      } catch {
-        return [];
-      }
-    };
-    const eligible = classified.filter(e => e.via !== null);
-    const onlineAdmitters = eligible.length > 0 ? readOnlineAdmitters() : [];
-    for (const entry of eligible) {
-      if (session.isMember(entry.payload.publicKey)) continue;
-      if (onlineAdmitters.length > 0 && leaderStepMs > 0) {
-        const delay = admissionLeaderDelayMs(entry.payload.publicKey, identity.publicKey, onlineAdmitters, {
-          stepMs: leaderStepMs,
-          maxDelayMs: leaderMaxDelayMs,
-        });
-        if (delay > 0) {
-          await waitAbortable(delay, lifetime.signal);
-          if (lifetime.signal.aborted) break;
-          if (session.isMember(entry.payload.publicKey)) continue;
-          await syncWithHost().catch(() => {});
-          if (lifetime.signal.aborted) break;
-          if (session.isMember(entry.payload.publicKey)) continue;
-        }
-      }
+    for (const entry of classified.filter(e => e.via !== null)) {
+      if (session.isMember(entry.payload.publicKey)) { standbys.delete(entry.payload.publicKey); continue; }
+      // Several online members: the first-ranked admits, the others wait their turn.
+      if (await standingBy(entry.payload.publicKey)) continue;
       const roleGrant = entry.invite
         ? inviteGrant(entry.invite)
         : entry.payload.subject === 'agent' ? agentGrant(policy) : grantDefault;
@@ -1467,6 +1449,8 @@ export function createAdmission(session, {
       }
       const built = await span('admission:keyring-sign', () => signKeyringAdmission({
         logId: applicationId, keys, keysState: session.topic?.('$keys') ?? {}, attestation,
+        // Large groups keep lockboxes in public CAS (lockbox sets, grant nodes).
+        getCas: sessionCasReader(session),
         device: { publicKey: identity.publicKey, wrapKey: payload.wrapKey, pqWrapKey: payload.pqWrapKey, label: payload.label, subject: payload.subject },
         grant: onLogGrant(policy.grant), now: now(),
       }));

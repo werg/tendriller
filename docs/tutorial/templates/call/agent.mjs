@@ -10,25 +10,33 @@ import { definition, imports, topics } from './domain.mjs';
 export async function openPage(context) {
   const owner = await openNativePage(context, { definition, imports, topics });
   const mode = process.env.TENDRIL_CALL_AGENT_MODE === 'audio' ? 'audio' : 'transcript';
-  const call = followCall(owner.session, {
-    handle: context.agent?.handle ?? 'scribe',
-    bio: mode === 'audio' ? 'Listening to call audio & transcript' : 'Following per-person call transcript',
-    mode,
-    onUtterance(utterance) {
-      context.report?.({
-        state: 'call_utterance',
-        speaker: utterance.displayName,
-        speakerId: utterance.speakerId,
-        text: utterance.text,
-        addressedTo: utterance.addressedTo,
-      });
-    },
-    onAudioTrack(speaker, audio) {
-      context.report?.({ state: 'call_audio_track', speaker: speaker.displayName, speakerId: speaker.speakerId });
-      // Consume raw `.rtp`, `.pcm({ sampleRate: 16000 })`, or `.utterances({ vad: true })` here.
-      void audio;
-    },
-  });
+  let call;
+  // The page is open from here on: a failure to follow the call must close it again, or the
+  // next start finds this page's device store still held (BYTES_STORE_IN_USE).
+  try {
+    call = followCall(owner.session, {
+      handle: context.agent?.handle ?? 'scribe',
+      bio: mode === 'audio' ? 'Listening to call audio & transcript' : 'Following per-person call transcript',
+      mode,
+      onUtterance(utterance) {
+        context.report?.({
+          state: 'call_utterance',
+          speaker: utterance.displayName,
+          speakerId: utterance.speakerId,
+          text: utterance.text,
+          addressedTo: utterance.addressedTo,
+        });
+      },
+      onAudioTrack(speaker, audio) {
+        context.report?.({ state: 'call_audio_track', speaker: speaker.displayName, speakerId: speaker.speakerId });
+        // Consume raw `.rtp`, `.pcm({ sampleRate: 16000 })`, or `.utterances({ vad: true })` here.
+        void audio;
+      },
+    });
+  } catch (error) {
+    await owner.close().catch(() => {});
+    throw error;
+  }
   const close = owner.close.bind(owner);
   return Object.assign(owner, {
     call,

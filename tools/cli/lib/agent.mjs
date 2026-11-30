@@ -297,7 +297,9 @@ export async function runAgent(workspace, { signal, report: rawReport = () => {}
         canAuthor: status.canAuthorData ?? status.canAuthor, ...(status.canAuthorControl !== undefined ? { canAuthorControl: status.canAuthorControl } : {}),
         ...(status.keyState ? { keyState: status.keyState } : {}), database: status.database,
         // The host trimmed old envelopes for space (tendril status shows it; older history comes from checkpoints or peers).
-        ...(status.extensions?.hostStorage ? { hostStorage: status.extensions.hostStorage } : {}) }));
+        ...(status.extensions?.hostStorage ? { hostStorage: status.extensions.hostStorage } : {}),
+        // Facts this agent holds that the host refused for good (`auth`: written without the role).
+        ...(status.extensions?.hostRefused ? { hostRefused: status.extensions.hostRefused } : {}) }));
       // Once per page: a lockbox that exists but does not open is reported with the cause.
       entry.stopUnsealDiagnosis = owner.session.onStatus(status => {
         if (status.keyState !== 'pending-unseal' || entry.unsealDiagnosed) return;
@@ -427,9 +429,16 @@ async function diagnoseUnseal(session) {
     const group = session.keysState?.().groups?.default;
     const epoch = group?.currentEpoch;
     const entry = group?.epochs?.[String(epoch)];
-    const { keyedMapGet, keyedMapKeys, hpkeOpenEpochKey, epochKeyCommitmentV2 } = await import('@chronolog/peer-session');
-    const box = keyedMapGet(entry?.boxes, session.identity.publicKey);
+    const { keyedMapGet, keyedMapKeys, hpkeOpenEpochKey, epochKeyCommitmentV2, readLockboxFromSet, resolveGrantedBox } = await import('@chronolog/peer-session');
+    // The box may be inline, a CAS grant (`{ ref }`) or in the epoch's CAS lockbox set (`boxesRef`).
+    const getCas = async hash => (await session.cas?.get(hash, 'public'))?.bytes ?? null;
+    const inline = keyedMapGet(entry?.boxes, session.identity.publicKey);
+    const found = inline !== undefined ? await resolveGrantedBox(inline, Number(epoch), getCas)
+      : typeof entry?.boxesRef === 'string' ? await readLockboxFromSet(entry.boxesRef, session.identity.publicKey, getCas) : { box: null };
+    const box = found.box ?? null;
     return {
+      boxForm: inline !== undefined ? (inline?.ref ? 'grant-ref' : 'inline') : entry?.boxesRef ? 'lockbox-set' : 'none',
+      ...(found.missing ? { boxMissingCas: found.missing } : {}),
       epoch,
       rosterWrapKeyMatches: self?.wrapKey ? self.wrapKey === deviceWrap : null,
       rosterHasPqWrapKey: Boolean(self?.pqWrapKey), deviceHasPqWrapKey: Boolean(device.pqWrapKey?.secretKey),
@@ -437,7 +446,7 @@ async function diagnoseUnseal(session) {
       boxSuite: box?.suite ?? 'x25519', epochSuite: entry?.suite ?? 'x25519',
       encapsulatedKeyBytes: typeof box?.encapsulatedKey === 'string' ? box.encapsulatedKey.length / 2 : null,
       ciphertextBytes: typeof box?.ciphertext === 'string' ? box.ciphertext.length / 2 : null,
-      boxedMembers: keyedMapKeys(entry?.boxes).length,
+      boxedMembers: entry?.boxesRef ? (entry.activeMembers ?? []).length : keyedMapKeys(entry?.boxes).length,
       open: await (async () => {
         const key = await hpkeOpenEpochKey(device.wrapKey.privateKey, deviceWrap, box, session.logId, epoch, device.pqWrapKey?.secretKey);
         const commitment = entry.keyCommitment;

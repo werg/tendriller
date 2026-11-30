@@ -180,7 +180,9 @@ export async function startPackedHost({ root, engine, directory, kit, port = DEF
     oauthKey.privateKey, new TextEncoder().encode(signingInput))).toString('base64url');
   await accounts.batch([
     accounts.prepare("UPDATE service_state SET mode = 'open' WHERE id = 1"),
-    accounts.prepare('INSERT INTO accounts (id, created_at, email) VALUES (?, ?, ?)').bind('e2e-owner', now, 'owner@example.test'),
+    // `TENDRILLER_FIXTURE_PLAN` (e.g. `team`): the owner's plan in this local host only, for scale and
+    // chaos runs whose relay leases (charged to the page owner) would otherwise bind on Free.
+    accounts.prepare('INSERT INTO accounts (id, created_at, email, plan) VALUES (?, ?, ?, ?)').bind('e2e-owner', now, 'owner@example.test', process.env.TENDRILLER_FIXTURE_PLAN || 'free'),
     accounts.prepare('INSERT INTO identities (provider, subject, account_id, login, email, created_at) VALUES (?, ?, ?, ?, ?, ?)')
       .bind('github', 'e2e-subject', 'e2e-owner', 'e2e-owner', 'owner@example.test', now),
     accounts.prepare('INSERT INTO identity_emails (provider, subject, email) VALUES (?, ?, ?)').bind('github', 'e2e-subject', 'owner@example.test'),

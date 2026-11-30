@@ -32,6 +32,8 @@ export interface PeerDiscoveryWatchOptions {
   readonly signal?: AbortSignal;
   readonly timeoutMs?: number;
   readonly retryMs?: number;
+  /** Random source for the 0-25% reconnect jitter (tests: `() => 0`). */
+  readonly random?: () => number;
   readonly maxRetryMs?: number;
   /** Optional failure-only authenticated self check; reject with HTTP status on refusal. Never called while healthy. */
   readonly probeAccess?: (options: { readonly signal: AbortSignal }) => Promise<unknown>;

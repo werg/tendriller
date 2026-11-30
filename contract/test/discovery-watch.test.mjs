@@ -18,7 +18,8 @@ class Socket extends EventTarget {
 }
 function fixture(options = {}, factory) {
   const sockets = [];
-  const watch = createPeerDiscoveryWatcher(() => { const socket = factory?.() ?? new Socket(); sockets.push(socket); return socket; }, options);
+  // Jitter off (`random: () => 0`): these tests pin exact reconnect times.
+  const watch = createPeerDiscoveryWatcher(() => { const socket = factory?.() ?? new Socket(); sockets.push(socket); return socket; }, { random: () => 0, ...options });
   return {watch,sockets};
 }
 

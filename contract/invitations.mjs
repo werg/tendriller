@@ -1,7 +1,9 @@
 import { validatePeerId } from './discovery.mjs';
 
 export const PEER_INVITATION_PROTOCOL = 'tendriller.invitations.v1';
-export const PEER_INVITATION_LIMITS = Object.freeze({ listeners: 64, listenersPerPrincipal: 8,
+// Like the directory: `listeners` per page; an account holds `listenersPerPrincipal` plus
+// `listenersPerDevice` per device admitted as a reader.
+export const PEER_INVITATION_LIMITS = Object.freeze({ listeners: 256, listenersPerPrincipal: 8, listenersPerDevice: 1,
   pending: 8, invitationsPerMinute: 32, messageBytes: 1024, openTimeoutMs: 15_000 });
 const bytes = value => new TextEncoder().encode(value).byteLength;
 const failure = (code, message) => Object.assign(new Error(message), { code });

@@ -68,7 +68,8 @@ export function createPeerIntroductions({ peers, identity, openDirectConnection,
             // Keep an uncooperative platform opener charged to the session's
             // physical-opening budget until it actually relinquishes resources.
             await owned.catch(() => {}); signal.throwIfAborted();
-            if (directOnly) throw error;
+            // The host refused the signaling socket (a busy page): its relay would be refused too.
+            if (directOnly || error?.code === 'rendezvous_refused') throw error;
           }
         } finally { clearTimeout(timer); signaling.close(); }
         signal.throwIfAborted();

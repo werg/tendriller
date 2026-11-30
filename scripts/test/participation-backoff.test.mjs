@@ -2,12 +2,14 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { FactIdSet } from '@chronolog/peer-session/mirror';
 import { participateApplication } from '../../session/participation.mjs';
+import { schedulerOf } from '../../session/sync-scheduler.mjs';
+import { manualClock } from './helpers/manual-clock.mjs';
 import { memorySyncEndpoint } from './helpers/sync-endpoint.mjs';
 
 // The `connectHttpSync` surface of a stub session that holds no facts.
 const noFacts = {
   genesis: { privateLog: false }, onFacts: () => () => {}, factIds: () => new FactIdSet(),
-  exportFactsById: () => ({ publicOps: [], encryptedEnvelopes: [], evidence: [] }), missingCasDependencies: () => [], async mergeFacts() {},
+  exportFactsById: () => ({ publicOps: [], encryptedEnvelopes: [], evidence: [] }), missingCasDependencies: () => [], async mergeFacts() {}, isBlockedAuthor: () => false, member: () => null, snapshotCoveredFactIds: () => new FactIdSet(), snapshotCoveredFactIds: () => [],
 };
 
 function makeStubController({ stableLinkMs, dropAfterMs }) {
@@ -208,8 +210,11 @@ test('a failed connection attempt still schedules a peer retry after clearing op
 });
 
 test('a host sync refused with 429 waits for the host Retry-After before the next round', async () => {
+  // The session's scheduler runs on a manual clock: rounds happen only when the test advances it,
+  // so the Retry-After gap is exact whatever the machine's load.
   const selfKey = '11'.repeat(32);
   const sessionAbort = new AbortController();
+  const c = manualClock(Date.now());
   const rounds = [];
   const base = memorySyncEndpoint().endpoint;
   const idle = signal => ({
@@ -219,8 +224,8 @@ test('a host sync refused with 429 waits for the host Retry-After before the nex
     close() {},
   });
   const peers = {
-    syncEndpoint: Object.freeze({ baseUrl: base.baseUrl, fetch: async (url, init) => {
-      rounds.push(Date.now());
+    syncEndpoint: Object.freeze({ baseUrl: base.baseUrl, fetch: async () => {
+      rounds.push(c.now());
       return new Response('{"error":{"code":"page_rate_limited"}}', { status: 429, headers: { 'Retry-After': '3' } });
     } }),
     async discover() { return { peers: [] }; },
@@ -241,12 +246,20 @@ test('a host sync refused with 429 waits for the host Retry-After before the nex
     onChange: () => () => {},
     async connectPeer() { throw new Error('unused'); },
   };
+  schedulerOf(session, { now: c.now, setTimer: c.setTimer, clearTimer: c.clearTimer, visible: true });
   const controller = participateApplication(session, { peers, passiveDialDelayMs: 0, async openDirectConnection() { throw new Error('unused'); } });
   try {
-    const deadline = Date.now() + 5_000;
-    while (rounds.length < 2 && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 50));
-    assert.equal(rounds.length, 2, `expected a retry within 5 s, saw ${rounds.length} round(s)`);
-    assert.ok(rounds[1] - rounds[0] >= 2_900, `the retry honoured Retry-After: 3 (gap ${rounds[1] - rounds[0]} ms)`);
+    const t0 = c.now();
+    await c.advance(0);
+    for (let i = 0; i < 50 && !rounds.length; i++) await c.advance(0);
+    assert.ok(rounds.length >= 1, 'the first round ran');
+    const first = rounds.length;
+    assert.ok(rounds.every(at => at === t0), 'the first round ran at once');
+    await c.advance(2_999);
+    assert.equal(rounds.length, first, 'no round before Retry-After: 3 ran out');
+    await c.advance(1_000);
+    assert.ok(rounds.length > first, 'the round is retried once Retry-After passed');
+    assert.ok(rounds.slice(first).every(at => at - t0 >= 3_000), `retries waited for Retry-After (${rounds.map(at => at - t0)})`);
   } finally {
     await controller.close();
     sessionAbort.abort();
@@ -318,6 +331,37 @@ test('a pause that closes the host sync link mid-round (HTTP_SYNC_CLOSED) always
     controller.setActive(false);
     controller.setActive(true);
     await until(() => log.filter(entry => entry === 'sync:ok').length > before, 'a second resume synced again');
+  } finally {
+    await controller.close();
+    sessionAbort.abort();
+  }
+});
+
+test('a tab asks participation to link its call members through the participation.preferPeers owner extension', async () => {
+  const selfKey = '11'.repeat(32), bob = '22'.repeat(32);
+  const sessionAbort = new AbortController();
+  const idle = signal => ({
+    ready: Promise.resolve(), closed: Promise.resolve({ code: 1000, reason: '' }),
+    async *[Symbol.asyncIterator]() { if (!signal?.aborted) await new Promise(resolve => signal?.addEventListener('abort', resolve, { once: true })); },
+    close() {},
+  });
+  const peers = {
+    syncEndpoint: Object.freeze({ baseUrl: 'https://host.test/_tendril', fetch: async () => new Response('{}', { status: 503 }) }),
+    async discover() { return { peers: [] }; }, async advertise() { return { ok: true }; }, async withdraw() { return { ok: true }; },
+    watchDiscovery(_id, { signal }) { const watch = idle(signal); return { ...watch, notifications: watch }; },
+    listenInvitations(_id, { signal }) { const watch = idle(signal); return { ...watch, invitations: watch }; },
+    async invite() { throw new Error('unused'); }, rendezvous() { throw new Error('unused'); }, relay() { throw new Error('unused'); },
+  };
+  const session = {
+    ...noFacts, identity: { publicKey: selfKey }, device: { storageId: 'self-store', identity: { publicKey: selfKey } },
+    signal: sessionAbort.signal, isReader: () => false, onChange: () => () => {}, async connectPeer() { throw new Error('unused'); },
+  };
+  const controller = participateApplication(session, { peers, passiveDialDelayMs: 0, async openDirectConnection() { throw new Error('unused'); } });
+  try {
+    // Its own key and anything that is not a public key are left out.
+    assert.deepEqual(await controller.extensions.call('participation.preferPeers', [[bob, selfKey, 'not-a-key']]), { preferred: [bob] });
+    assert.deepEqual(await controller.extensions.call('participation.preferPeers', [[]]), { preferred: [] });
+    await assert.rejects(controller.extensions.call('participation.unknown', []), { code: 'EXTENSION_UNKNOWN' });
   } finally {
     await controller.close();
     sessionAbort.abort();
