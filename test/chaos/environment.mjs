@@ -319,8 +319,20 @@ export async function prepareGolden({ root, firstAppArchive, directory, port, pa
       // setup deploy above ran before it, so the host would keep showing "waiting for publication".
       const published = await tendril(['--page', page.slug, 'publish', join(app, page.built), '--operation', `chaos-${page.slug}-publication-1`]);
       assert.ok(published.opId ?? published.receipt?.publicationId ?? published.publicationId, `Open page ${page.slug} publication: ${JSON.stringify(published).slice(0, 300)}`);
-      await waitFor(() => fetch(new URL('/', page.page_url)).then(response => response.text()), text => typeof text === 'string' && !/WAITING FOR PUBLICATION/i.test(text),
-        90_000, `open page ${page.slug} served to anonymous visitors`);
+      // Under the signed-frontier schedule the release stays provisional until the frontier signer
+      // closes history over it; a fresh host (every run copies the fixture) then serves it.
+      const closed = await tendril(['--page', page.slug, 'admission', 'close', '--through', String(Date.now())]);
+      await tendril(['--page', page.slug, 'admission', 'submit', JSON.stringify(closed.checkpoint)]);
+      // An anonymous visitor (no account cookie) on the bare origin can then write.
+      const visitor = await launchProfile(setupWorld, `anonymous-${page.slug}`, { account: 'anonymous' });
+      try {
+        const tab = visitor.pages()[0] ?? await visitor.newPage();
+        await waitFor(async () => {
+          if (!tab.url().startsWith(new URL('/', page.page_url).origin) || /WAITING FOR PUBLICATION/i.test(await tab.locator('body').innerText({ timeout: 2_000 }).catch(() => '')))
+            await tab.goto(new URL('/', page.page_url).href, { timeout: 60_000 });
+          return tab.locator('#submit').isEnabled({ timeout: 2_000 });
+        }, Boolean, 120_000, `open page ${page.slug} writable by an anonymous visitor`);
+      } finally { await visitor.close().catch(() => {}); }
     }
     for (const tab of tabs) await tab.close();
     await owner.close(); owner = undefined;

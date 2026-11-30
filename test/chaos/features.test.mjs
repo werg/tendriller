@@ -9,7 +9,7 @@ import { INVARIANTS } from './invariants.mjs';
 import { checkCoveredDownloads, coveredSegments, summarizeManifest } from './history-actions.mjs';
 import { checkClosedExcluded, closedOpenNotes, compareTokenSets, requiredOpenNotes } from './open-actions.mjs';
 import { checkCpuBudgetReply, checkMcpRead } from './hosted-actions.mjs';
-import { checkForkBootstrap, checkMerge, requiredForkNotes } from './forks-actions.mjs';
+import { checkDerivedRelease, checkForkBootstrap, checkMerge, requiredForkNotes } from './forks-actions.mjs';
 
 /** Plan `steps` actions of a preset against a model, applying each with plausible results; asserts eligibility. */
 function plan(preset, seed, { steps = 150, open = [], browsers = 6, accounts = false } = {}) {
@@ -155,4 +155,13 @@ test('the keys preset mixes removals (key rotations) with checkpoint joins after
   const names = out.map(entry => entry.name);
   for (const name of ['guest.join', 'guest.approve', 'guest.remove', 'history.fill', 'history.seal']) assert.ok(names.includes(name), name);
   assert.deepEqual(plan('keys', 9, { accounts: true, steps: 200 }).out, out);
+});
+
+test('a source publication is served as published and re-derives to its tree', () => {
+  const root = `cas:sha256-${'a'.repeat(64)}`, other = `cas:sha256-${'b'.repeat(64)}`;
+  assert.deepEqual(checkDerivedRelease({ slug: 'square', published: root, served: root, derived: root }), []);
+  assert.deepEqual(checkDerivedRelease({ slug: 'square', published: root, served: root }), []);
+  assert.equal(checkDerivedRelease({ slug: 'square', published: root, served: other })[0].detail, 'the served release is not the published tree');
+  assert.equal(checkDerivedRelease({ slug: 'square', published: root, served: root, derived: other })[0].detail, 're-deriving the release yields another tree');
+  assert.ok(ACTIONS['source.publish'] && INVARIANTS['served-release-is-derived']);
 });

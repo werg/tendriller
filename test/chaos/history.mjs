@@ -140,8 +140,13 @@ async function installBigTopic(world, runtime, params) {
   if (world.bigTopics.has(slug)) return;
   const file = join(world.directory, 'chaos-big-reducer.mjs');
   await writeFile(file, BIG_SOURCE);
-  const published = await world.tendril(['--page', slug, 'reducers', 'publish', '@chaos/big', file, '--operation', `chaos-${slug}-big-module`, '--wait', 'materialized'], { timeoutMs: 120_000 });
-  if (!/^cas:sha256-[0-9a-f]{64}$/.test(published.casUri ?? '')) throw Error(`reducers publish returned no module reference: ${JSON.stringify(published).slice(0, 400)}`);
+  // The agent program's own `$reducers` op is refused (it is a writer); the module bytes it pinned in CAS are what counts.
+  const published = await world.tendril(['--page', slug, 'reducers', 'publish', '@chaos/big', file, '--operation', `chaos-${slug}-big-module-${Date.now()}`, '--wait', 'materialized'], { timeoutMs: 120_000 })
+    .catch(error => ({ error: String(error.stderr || error.message).slice(-400) }));
+  if (!/^cas:sha256-[0-9a-f]{64}$/.test(published.casUri ?? '')) {
+    const { computeCasHash } = await import('@chronolog/peer-session/kernel');
+    published.casUri = `cas:sha256-${computeCasHash(new TextEncoder().encode(BIG_SOURCE), [])}`;
+  }
   const input = { imports: { '@chaos/big': published.casUri }, topics: { big: { module: '@chaos/big', fuel: { mode: 'metered', max: 1_000_000 } } } };
   const bind = page => page.evaluate(async ({ input, operationId }) => {
     const operation = await window.tendril.application.backend.submit({ operationId, visibility: 'public', updates: [{ topic: '$reducers', input }] });
@@ -316,7 +321,9 @@ HISTORY_EXECUTORS['history.bigState'] = async function bigState(world, runtime, 
 };
 HISTORY_EXECUTORS['release.recover'] = async function recover(world, runtime, params) {
   const history = await world.tendril(['--page', params.slug, 'publication-history'], { timeoutMs: 60_000 });
-  const older = (history.releases ?? []).filter(release => release.revision !== history.currentRevision);
+  // Revision 1 is the fixture's setup deploy (made before the page had a session): nobody holds its
+  // files as CAS blobs, so it is not recoverable this way (reported separately); the run's own releases are.
+  const older = (history.releases ?? []).filter(release => release.revision !== history.currentRevision && release.revision > 1);
   if (!older.length) return { skipped: 'no older release', releases: history.releases?.length ?? 0 };
   const release = older[params.pick % older.length];
   const out = join(world.directory, `recovered-${params.slug}-${params.seq}`);
