@@ -15,7 +15,7 @@ import { requireAgentScope, type Principal } from './access';
 import { authorityAccount, authorityError, freshAuthorityAccess, reconcileHostEffects, withAuthorityMutation } from './authority';
 import {
   activeLogId, canReadBranch, finalizedPublications, hasFinalizingPolicy, principalKeys, publicationsBranches, readStoredGenesisBytes,
-  servedRelease, verifyPublicControlOp, type ControlRelease,
+  servedRelease, verifyPublicControlOp, type ControlRelease, type ControlState,
 } from './control-state';
 import { readControlState, withControlCandidate } from './control-replay';
 import type { HostAppConfig } from '../../contract/authority.mjs';
@@ -68,6 +68,17 @@ function publicationRejected(code: string | null): HttpError {
     : new HttpError(409, 'peer_publication_rejected', `The $publications reducer rejected this release${code ? ` (${code})` : ''}`);
 }
 
+/**
+ * Whether the host may serve release `opId` of `branch`: always under an open schedule (served
+ * provisionally); under a finalizing schedule once the admitted `$publications` names it.
+ */
+function releaseAdmitted(state: ControlState, branch: string, opId: string): boolean {
+  if (!hasFinalizingPolicy(state)) return true;
+  const fin = finalizedPublications(state);
+  const entry = fin?.branches?.[branch] ?? (branch === publicationsBranches(state).defaultBranch ? fin : undefined);
+  return Boolean(entry && (entry.current?.opId === opId || (entry.history ?? []).some(h => h.opId === opId)));
+}
+
 export interface PeerPublicationReceipt {
   readonly opId: string;
   readonly branch?: string;
@@ -75,6 +86,11 @@ export interface PeerPublicationReceipt {
   readonly version: number;
   readonly release: ControlRelease;
   readonly finalized: boolean;
+  /**
+   * Whether the page serves this release now. Under a finalizing `$admission` schedule a release
+   * is served once history closes over it (the frontier signer's checkpoint); until then `false`.
+   */
+  readonly served?: boolean;
 }
 
 function record(value: unknown, fields: readonly string[]): Record<string, any> {
@@ -131,7 +147,7 @@ export async function exchangePeerPublication(
             throw new HttpError(access.hidden ? 404 : 403, access.hidden ? 'not_found' : 'branch_forbidden');
           }
         }
-        return structuredClone(receipt);
+        return receipt && state ? { ...structuredClone(receipt), served: releaseAdmitted(state, receipt.branch ?? publicationsBranches(state).defaultBranch, receipt.opId) } : structuredClone(receipt);
       }
       if (!state) {
         return structuredClone(t.db.get<PeerPublicationReceipt | null>('bootstrap_pub_receipt', null));
@@ -285,7 +301,7 @@ export async function exchangePeerPublication(
         beforeCommit: () => freshAuthorityAccess(t, principal),
         commit(version) {
           t.db.set(`pub_version:${parsed.opId}`, version);
-          receipt = { opId: parsed.opId, revision: 0, version, release, finalized: false };
+          receipt = { opId: parsed.opId, revision: 0, version, release, finalized: false, served: true };
           t.db.set(`pub_receipt:${parsed.opId}`, receipt);
           t.db.set('bootstrap_pub_receipt', receipt);
           notifyDiscoveryWatchers(t, 'c');
@@ -332,7 +348,8 @@ export async function exchangePeerPublication(
           const finTopic = finalizedPublications(nextState);
           const finOpId = finTopic?.branches?.[targetBranch]?.current?.opId ?? (targetBranch === nextPub.defaultBranch ? finTopic?.current?.opId : undefined);
           const finalized = hasFinalizingPolicy(nextState) && finOpId === parsed.opId;
-          receipt = { opId: parsed.opId, branch: targetBranch, revision: release.revision, version, release, finalized };
+          receipt = { opId: parsed.opId, branch: targetBranch, revision: release.revision, version, release, finalized,
+            served: releaseAdmitted(nextState, targetBranch, parsed.opId) };
           t.db.set(`pub_receipt:${parsed.opId}`, receipt);
           // Under a finalizing `$admission` schedule `current` stays on the last finalized
           // release until this one is finalized.

@@ -86,6 +86,12 @@ export async function publishPage(context, { root, session, derivation, branch, 
     version: receipt.version,
     treeRoot,
     ...(derivation ? { derivation } : {}),
-    next: 'Open this ready signed page. The owner signs in and syncs directly with peers over Chronolog.',
+    // Under a finalizing history schedule (signed-frontier, quorums) the host serves a release once
+    // history closes over it; until then the page keeps serving the previous one (or waits).
+    served: receipt.served !== false,
+    ...(receipt.served === false ? {
+      waiting: 'history_admission',
+      next: `Not served yet: this page serves a release once its history frontier closes over it. When this agent signs the frontier, keep tendril agent run running (it closes history over each release); otherwise the frontier signer runs tendril --page <slug> admission close --through ${Date.now()} and admission submit <checkpoint>.`,
+    } : { next: 'Open this ready signed page. The owner signs in and syncs directly with peers over Chronolog.' }),
   };
 }

@@ -641,6 +641,8 @@ describe('public-control sync, invites, and late-revocation host reconciliation'
       assets: [{ hash, bytes: btoa(String.fromCharCode(...html)) }],
     }));
     expect(receipt.finalized).toBe(false);
+    // The receipt says so: the publisher can tell the page waits for history to close over it.
+    expect(receipt.served).toBe(false);
     // Served release is not yet active before checkpoint!
     expect(await body(await page.ownerApi('POST', 'peers/publication', { action: 'read' }))).toBeNull();
 
@@ -673,6 +675,7 @@ describe('public-control sync, invites, and late-revocation host reconciliation'
     expect(head.opId).toBe(pubOp.opId);
     expect(head.finalized).toBe(true);
     expect(await (await page.asset()).text()).toContain('Finalized UI');
+    expect((await body(await page.ownerApi('POST', 'peers/publication', { action: 'read', id: pubOp.opId }))).served).toBe(true);
   });
 
   it('returns structured 400 for malformed canonical records at untrusted request boundaries', async () => {
