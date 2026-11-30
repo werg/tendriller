@@ -56,6 +56,7 @@ export interface Link {
   role: Role;
   label: string | null;
   expected_email?: string | null;
+  default_branch?: string | null;
   created_at: number;
   expires_at: number | null;
   created_by_agent?: number;
@@ -350,12 +351,13 @@ export class Tendril extends DurableObject<Env> {
           const label = typeof body.label === "string" ? body.label.trim().slice(0, 100) || null : null;
           const email = validOptionalEmail(body.email);
           const view = typeof body.view === "string" ? body.view.trim() || null : null;
+          const branch = typeof body.branch === "string" ? body.branch.trim() || null : null;
           const link = await this.createLink(body.role, label, parseShareExpiry(body.expires_in), false, () => {
             owns();
             const total = this.db.one<{ n: number }>("SELECT COUNT(*) AS n FROM links")?.n ?? 0;
             if (total >= 50) throw new HttpError(429, "link_limit", "At most 50 links are allowed per page");
-          }, email, view);
-          addActivity(this, { kind: "link", summary: `Created ${body.role} link${label ? ` (${label})` : ""}${email ? ` for ${email}` : ""}`, by: `owner:${accountId}` });
+          }, email, view, branch);
+          addActivity(this, { kind: "link", summary: `Created ${body.role} link${label ? ` (${label})` : ""}${branch ? ` [~${branch}]` : ""}${email ? ` for ${email}` : ""}`, by: `owner:${accountId}` });
           return json(this.renderLink(link), 201);
         }
       }
@@ -936,8 +938,8 @@ export class Tendril extends DurableObject<Env> {
       const control = await readControlState(this);
       // Only a finalized release's files may be cached as immutable (files.ts `pinnedAssetResponse`).
       const finalized = control !== null && versionFinalized(this, control, version);
-      if (pinnedGrant) return json({ grant: control && isParanoid(control) ? null : pinnedPublicationGrant(this, version, principal.role, finalized) });
-      return json(pinnedPublicationFile(this, version, url.searchParams.get("path") ?? "", principal.role, finalized));
+      if (pinnedGrant) return json({ grant: control && isParanoid(control) ? null : pinnedPublicationGrant(this, version, principal.role, finalized, control, principal) });
+      return json(pinnedPublicationFile(this, version, url.searchParams.get("path") ?? "", principal.role, finalized, control, principal));
     }
     if (url.pathname === "/claim/session" && req.method === "POST") {
       const b = await readJson(req, 4096);
@@ -980,10 +982,13 @@ export class Tendril extends DurableObject<Env> {
           throw new HttpError(403, "wrong_guest_email", "This invitation is for a different email address");
         }
       }
-      const existingGuest = this.db.one<{ approved: number }>("SELECT approved FROM guest_accounts WHERE account_id = ? AND link_id = ?", b.account_id, link.id);
+      const existingGuest = this.db.one<{ approved: number; default_branch: string | null }>("SELECT approved, default_branch FROM guest_accounts WHERE account_id = ? AND link_id = ?", b.account_id, link.id);
       if (!existingGuest) await this.requireGuestRoom(b.account_id);
-      this.db.run("INSERT OR IGNORE INTO guest_accounts (account_id, link_id, approved, created_at) VALUES (?, ?, 1, ?)",
-        b.account_id, link.id, this.now());
+      this.db.run("INSERT OR IGNORE INTO guest_accounts (account_id, link_id, approved, created_at, default_branch) VALUES (?, ?, 1, ?, ?)",
+        b.account_id, link.id, this.now(), link.default_branch ?? null);
+      if (existingGuest && !existingGuest.default_branch && link.default_branch) {
+        this.db.run("UPDATE guest_accounts SET default_branch = ? WHERE account_id = ? AND link_id = ?", link.default_branch, b.account_id, link.id);
+      }
       const row = this.db.one<{ approved: number }>("SELECT approved FROM guest_accounts WHERE account_id = ? AND link_id = ?", b.account_id, link.id);
       await this.recordVisitorSignal("guest", b.account_id);
       if (this.db.get<boolean>("disabled", false)) throw new HttpError(403, "disabled");
@@ -1252,12 +1257,16 @@ export class Tendril extends DurableObject<Env> {
     return row && (row.expires_at === null || row.expires_at > this.now()) ? row : null;
   }
 
-  async createLink(role: Role, label: string | null, expiresIn: number | null, fromAgent = false, beforeInsert?: () => void, expectedEmail: string | null = null, targetView: string | null = null): Promise<Link> {
+  async createLink(role: Role, label: string | null, expiresIn: number | null, fromAgent = false, beforeInsert?: () => void, expectedEmail: string | null = null, targetView: string | null = null, defaultBranch: string | null = null): Promise<Link> {
     if (expectedEmail !== null && role !== "guest") throw new HttpError(400, "bad_request", "Email restriction is only supported on guest invite links");
     const email = expectedEmail === null ? null : validOptionalEmail(expectedEmail);
     const view = targetView === null || targetView === "" ? null : targetView.trim();
     if (view !== null && !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(view)) {
       throw new HttpError(400, "bad_request", "view must be a lowercase facet id (a-z, 0-9, _, -)");
+    }
+    const branch = defaultBranch === null || defaultBranch === "" ? null : defaultBranch.trim();
+    if (branch !== null && !/^[a-z0-9][a-z0-9_-]{0,47}$/.test(branch)) {
+      throw new HttpError(400, "bad_request", "branch must be a lowercase branch id (a-z, 0-9, _, -)");
     }
     const id = newLinkId();
     const key = newPageKey();
@@ -1270,19 +1279,20 @@ export class Tendril extends DurableObject<Env> {
         const n = this.db.one<{ n: number }>("SELECT COUNT(*) AS n FROM links WHERE role = 'display'")?.n ?? 0;
         if (n >= 3) throw new HttpError(413, "quota", "At most three display links are allowed", { limit: 3, used: n });
       }
-      this.db.run("INSERT INTO links (id, key, key_hash, role, label, created_at, expires_at, created_by_agent) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", id, key, hash, role, label, now, expires, fromAgent ? 1 : 0);
+      this.db.run("INSERT INTO links (id, key, key_hash, role, label, created_at, expires_at, created_by_agent, default_branch) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", id, key, hash, role, label, now, expires, fromAgent ? 1 : 0, branch);
       if (email) this.db.set(`link_email:${id}`, email);
       if (view) this.db.set(`link_view:${id}`, view);
     });
-    return { id, key, role, label, expected_email: email, created_at: now, expires_at: expires, created_by_agent: fromAgent ? 1 : 0 };
+    return { id, key, role, label, expected_email: email, default_branch: branch, created_at: now, expires_at: expires, created_by_agent: fromAgent ? 1 : 0 };
   }
 
   renderLink(l: Link) {
     const email = l.expected_email !== undefined ? l.expected_email : this.db.get<string | null>(`link_email:${l.id}`, null);
     const view = this.db.get<string | null>(`link_view:${l.id}`, null);
+    const branch = l.default_branch ?? null;
     const baseUrl = this.linkUrl(l.key);
     const url = view ? `${baseUrl}?view=${encodeURIComponent(view)}` : baseUrl;
-    return { id: l.id, url, role: l.role, label: l.label ?? null, email: email ?? null, ...(view ? { view } : {}), created_at: l.created_at, expires_at: l.expires_at ?? null };
+    return { id: l.id, url, role: l.role, label: l.label ?? null, email: email ?? null, ...(view ? { view } : {}), ...(branch ? { branch } : {}), created_at: l.created_at, expires_at: l.expires_at ?? null };
   }
 
   listLinks() {

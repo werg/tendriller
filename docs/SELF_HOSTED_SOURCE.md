@@ -44,50 +44,62 @@ repository. The CLI, `git-remote-tendril`, hosted and local MCP and the browser 
   Public pages store public blobs; each pushed commit names its new blobs through one linking CAS
   node, so host sync carries them to the host's CAS mirror with the push. Private pages store
   convergent-encrypted content, so the blind host sees no filename and no byte.
-- **Lossless Git.** Commits travel as raw Git objects, so signatures (`gpgsig`), `mergetag` and any
-  other header round-trip with the same commit ID. Readers verify every directory against its Git
-  tree SHA and every file against its Git blob SHA, so a peer or mirror serving content cannot alter
-  it. Unchanged directories are reused, never stored twice.
+- **Lossless Git.** Commits and annotated tags travel as raw Git objects, so signatures (`gpgsig`),
+  `mergetag`, taggers, and any other header round-trip with the exact same Git SHA-1. Readers verify
+  every directory against its Git tree SHA and every file against its Git blob SHA, so a peer or
+  mirror serving content cannot alter it. Unchanged directories and locally present objects are
+  reused incrementally, never transferred twice.
 - **Commits are never dropped.** A push always stores its commits; only the ref moves. When the ref
   moved since you read it (for example a concurrent push from an offline device ordered earlier) and
-  your push is not a fast-forward of the new tip, the push lands under `refs/conflicts/<opId>`. Fetch
-  it, merge, and push again. A stale push that is still in your view is refused with
-  `non_fast_forward` unless forced.
+  your push is not a fast-forward of the new tip, the push lands under
+  `refs/conflicts/<branch>/<opId>` (auto-fetched into `refs/remotes/origin/conflicts/*`). Fetch it,
+  merge, and push again. A stale push that is still in your view is refused with `non_fast_forward`
+  unless forced (or guarded with `--force-with-lease`).
 - **Retries are idempotent.** Every write takes an `operationId`; the reducer records each author's
-  outcome per `operationId`, and a retry returns that record instead of building a new commit.
+  outcome per `operationId`, and a retry replays cleanly while re-pushing a previous tip
+  (`A -> B -> A -> B`) or delete/recreate/delete still applies.
 - **Bounded and paginated.** A push stores at most 256 commits per operation (longer pushes are
   split; only the last part moves the ref). `refs`, `log`, `tree` and `diff` are paginated with a
   `cursor`, so a long history never exceeds the reducer's output limits.
 - **One path policy.** `sourcePathPolicy` rejects empty, `.`, `..` and `.git` segments (any case),
   `__proto__`, backslashes and control characters, for every writer and reader. Public pages also
-  refuse `.env*`, `.tendriller/`, `node_modules/`, `wrap-key.json`, `*.pem` and `*.key` unless
-  `allowUnignored` is set; review the diff for credentials stored under ordinary filenames.
-- **Authorization.** Pushing requires `publisher` or `administrator`; `force` on the default branch
-  requires `administrator`.
+  refuse `.env*` (except `.env.example`/`.env.sample`/`.env.template`), `.tendriller/`,
+  `node_modules/`, `wrap-key.json`, `*.pem` and `*.key` unless `allowUnignored` is set; review the
+  diff for credentials stored under ordinary filenames.
+- **Authorization.** Pushing to shared/default branches requires `publisher` or `administrator`;
+  `force` on the default branch requires `administrator`. Branches configured in `$publications` may
+  grant branch-scoped write/publish rights to a specific participant key, capability scope
+  (`scope:branch:<name>`), or host-attested `owner.accountId`.
 - **Derivation input.** Each commit exposes `treeHash` (`cas:sha256-…` of its root tree), the
   input a build derivation names for the release built from that commit.
 
-## 3. Local coding agent DX (`git-remote-tendril` & `tendril source`)
+## 3. Local coding agent DX (`git-remote-tendril`, `tendril git` & `tendril source`)
 
-`@tendriller/tools` installs `git-remote-tendril` onto `PATH` alongside `tendril`. The helper moves
-exact Git objects between your local repository and the page (`fetch` and `push` capabilities), so
-any coding agent can use standard Git:
+`@tendriller/tools` installs `git-remote-tendril` onto `PATH` alongside `tendril` (and `tendril git <args...>` prepends `git-remote-tendril` to `PATH` automatically if it is not globally installed). The helper speaks full `gitremote-helpers(7)` (`fetch`, `push`, and `option` for `verbosity`, `progress`, `cloning`, `dry-run`, `cas`, and `push-option`), so any coding agent can use standard Git:
 
 ```sh
-tendril source checkout notes ./work/notes     # or: git clone tendril://page/notes ./work/notes
+# Workspace pages (clean URL syntax; legacy tendril://page/<slug> also supported):
+git clone tendril://notes ./work/notes         # or: tendril source checkout notes ./work/notes
 cd ./work/notes
 git checkout -b add-tags
 git commit -am "Add tag filtering"
-git push origin add-tags
+git push --dry-run origin add-tags             # validate without mutating the page
+git push -o publish origin add-tags            # push AND build+publish branch release in one step
+git push --force-with-lease origin add-tags    # atomic CAS lease check
+git push origin --tags                         # lossless lightweight + annotated tags
+git push origin --delete add-tags              # delete remote branch
+
+# Zero-setup read-only clone of any public openRead page (no workspace or daemon needed):
+git clone tendril::https://abc.pages.tendriller.dev/ ./public-copy
 
 tendril source status|refs|tree|log|diff notes   # inspect, paginated with --cursor/--limit
 tendril source read notes page.mjs --ref add-tags
-tendril source publish notes ./work/notes --message "Release tag filtering"
+tendril source publish notes --ref add-tags --branch add-tags --message "Release tag filtering"
 ```
 
-`git push` answers `ok` once the push is stored on the page. If another device's push to the same
-branch is ordered first, your commits stay under `refs/conflicts/<opId>` (visible with
-`git ls-remote origin`).
+- **Works outside the workspace:** Cloning or running `tendril source checkout` records `tendril.workspace` in the clone's local `.git/config`, so subsequent `git pull`, `git fetch`, and `git push` commands from `/tmp/...` or any other folder find the workspace automatically.
+- **Commit-based publishing:** `tendril source publish <slug>` builds directly from the verified Git commit in `source` (and refuses dirty checkouts unless `--from-dir` is explicitly passed), ensuring the published `treeRoot` matches a committed SHA.
+- **Conflict recovery:** If another device's push to the same branch is ordered first, your commits stay under `refs/conflicts/<branch>/<opId>`. Clones and checkouts automatically configure `+refs/conflicts/*:refs/remotes/origin/conflicts/*`, so `git fetch` brings conflict refs right into `origin/conflicts/<branch>/<opId>` for `git merge` or `git cherry-pick`.
 
 ### Release provenance and drift
 
@@ -129,22 +141,58 @@ In code: `createSourceRepo(session).derivation({ ref, fn, params, inputs })` and
 
 ### Forks as Git remotes
 
-- Branches are refs of the page repository (`refs/heads/*`, `refs/tags/*`).
-- Separate pages (forks) map to **Git remotes**: `origin` → `tendril://page/<slug>`; `upstream` →
-  `tendril://https/<parent-url>` (added by `tendril source checkout` / `tendril source remotes` when
-  the page is a fork). A remote URL resolves to a page of your workspace (including pages granted to
-  your agent); a page your agent cannot open must be forked or granted first.
+- Branches are refs of the page repository (`refs/heads/*`, `refs/tags/*`, `refs/conflicts/*`).
+- Separate pages (forks) map to **Git remotes**: `origin` → `tendril://<slug>`; `upstream` →
+  real HTTPS URL with `remote.upstream.vcs = tendril` (added by `tendril source checkout` /
+  `tendril source remotes` when the page is a fork; `tendril::https://...` also works anywhere on
+  the command line). A remote URL resolves to a page of your workspace (including pages granted to
+  your agent), or opens a public `openRead` page read-only with zero setup.
 
 ### Two-way GitHub mirroring
 
 ```sh
-tendril source mirror notes --github org/notes-starter --direction both
+tendril source mirror notes --github org/notes-starter --direction both [--all]
 ```
 
-Fast-forward only and never forced. The page records the mirror URL without credentials, query or
-fragment, and errors never echo a token embedded in the URL.
+Fast-forward only and never forced (divergent histories fail cleanly with `non_fast_forward`). Pass `--all` to mirror all branches and tags, omit the URL on later runs to reuse the recorded mirror, or pass `--clear` to remove it. The page records the mirror URL without credentials, query or fragment, and errors never echo a token embedded in the URL.
 
-## 4. Git-less / remote agent DX (MCP `source_*` tools)
+## 4. Published Branch Views (`P~<branch>/`), Participant Routing & Branch ACLs
+
+A single Tendril page can publish **multiple built UIs from different Git branches over the exact same Chronolog state** (`$publications` format `chronolog-publications/v2`):
+
+- **Addressable branch URLs:** Every published branch is addressable at `P~<branch>/` (where `P` is `/` or `/s/<key>/`; `P~<branch>` without a trailing slash redirects `302` to `P~<branch>/`). Top-level paths starting with `_tendril`, `_publications`, or `~` are reserved across the build, contract, and `$publications` reducer. `window.tendril.identity.base` remains anchored at `P`, while `window.tendril.identity.branch` (`sessionBranch()` / `mountBranchSwitcher` in `@tendriller/kit`) exposes `{ id, base, defaultBranch, isPersonal, readable }`.
+- **Automatic per-participant default routing at root `P`:** Opening root `P` resolves the signed-in viewer's branch in priority order (without putting PII on the public log — bindings use opaque `accountId`, `publicKey`, or `linkId`):
+  1. Explicit `$publications.routes` (`account:<id>` or `pk:<hex>`) or `guest_accounts.default_branch`
+  2. Invite link `links.default_branch` (copied onto `guest_accounts.default_branch` on guest redemption)
+  3. Personal branch whose `policy.kind === 'personal'` and `policy.owner.accountId` matches the viewer
+  4. Global `$publications.defaultBranch` (`main` by default)
+- **"Prepare & Invite" workflow:** Prepare a companion branch (for example `supervisor` with a high-level executive dashboard over the same Chronolog SQL/event topics), publish it (`tendril source publish <slug> --ref supervisor --branch supervisor`), configure its read policy (`tendril source branch-policy <slug> supervisor --read-mode restricted ...`), and create a branch-bound guest invite (`POST _tendril/links` with `{ role: "guest", branch: "supervisor", email }`). The moment the invitee signs in, root `P` opens straight into their dedicated `supervisor` UI!
+- **Branch-level access controls:**
+  - **Write/publish ACL (on-log in `$publications` and `chronolog/source`):** `admins`, `publishers`, or `restricted` (by explicit `keys`, `$admission` capability `scopes`, or host-attested `owner.accountId`). A participant who is only a `writer` (not a global `publisher`) can still push and publish to their own personal branch while being denied writes to `main`.
+  - **Read ACL (enforced by the host on `P~<branch>/`, `_publications/<v>/`, `_tendril/info`, `_tendril/cas/*`, and `_tendril/trees/*`):** `all`, `members`, or `restricted` (`accounts`, `links`, `keys`, `groups`), with optional `hidden: true` (returns `404` instead of `403` to hide branch existence from unauthorized viewers). Administrators and the page owner can always read every branch.
+  - **Branch retention & offline SW:** Version GC preserves every active branch head (never evicting another branch's live version), and the Service Worker caches visited branches per branch (`latestByBranch`) for full offline reloads.
+
+### When to use Published Branch Views vs. Facets vs. Page Forks
+
+| Situation | Recommended pattern |
+| --- | --- |
+| Small role-specific tabs inside one shared codebase | **Single branch + Facets** (`facets.json` / `?view=`) |
+| Distinct UIs over the **same** Chronolog state (e.g., worker vs. supervisor dashboard, or participants evolving their own personal UIs via their own agents) | **Published Branch Views** (`P~<branch>/` + participant routing + branch ACLs) |
+| Distinct UIs **and** subsets of the underlying data must be hidden from other participants | **Published Branch Views + Chronolog Key Groups / `privateGroups` / SQL RLS** (remember: branch read ACLs gate UI code, not encrypted log data!) |
+| Participants need independent, diverging application state (sandboxes, personal copies of a starter) | **Page Forks** (`tendril page fork` / `mountPublicStarterBar`) |
+
+Manage branches and policies from the CLI:
+
+```sh
+tendril source branches <slug>
+tendril source branch-policy <slug> supervisor --kind shared --read-mode restricted --read-accounts <accountId>
+tendril source route <slug> account:<accountId> supervisor
+tendril source publish <slug> --ref supervisor --branch supervisor
+tendril source default-branch <slug> main
+tendril source delete-branch <slug> old-preview
+```
+
+## 5. Git-less / remote agent DX (MCP `source_*` tools)
 
 Hosted MCP, `tendril mcp-stdio` and `tendril source` dispatch through one tool table
 (`SOURCE_TOOLS` in `@tendriller/core/source-tools`), so names, schemas and behaviour match on every
@@ -153,18 +201,21 @@ surface:
 | Tool | Purpose |
 | --- | --- |
 | `source_refs` | Branches, tags and `refs/conflicts/*`, paginated |
+| `source_branches` | Combined view of Git branches and published `$publications` branches, policies, and routes |
 | `source_tree` | Files (path, mode, Git blob SHA, size) at `ref`, paginated |
 | `source_read` | One verified file at `ref` (UTF-8, or base64 for binary) |
 | `source_log` | Commit history from `ref`, newest first, paginated |
 | `source_diff` | Paths added, modified or deleted between `base` (default the first parent) and `head` |
-| `source_publication` | The served release's source tree (from its signed derivation) and `drift` against `ref` |
+| `source_publication` | A branch's served release source tree (from its signed derivation) and `drift` against `ref` |
 | `source_commit` | Apply a `{ [path]: content \| null }` patch with a stable `operationId`; `expectedOldSha` names the commit you edited; `dryRunReducerPath` loads a changed reducer in QuickJS first |
+| `source_delete_ref` | Delete a branch, tag, or resolved conflict ref |
+| `source_default_branch` | Read or change the repository's default branch |
 
 On private pages the trees and files are encrypted content held by the page's devices. Use the
 local tools there (`tendril mcp-stdio`, `tendril source`, `git-remote-tendril`); hosted MCP answers
 `source_private_unavailable`, because a RAM-only participant can neither fetch nor keep those bytes.
 
-## 5. Public starters and temporary forks
+## 6. Public starters and temporary forks
 
 Any `openRead` Tendril can be tried and forked by **any** visitor into their own private encrypted Tendril:
 

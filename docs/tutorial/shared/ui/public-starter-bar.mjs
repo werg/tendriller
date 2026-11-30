@@ -215,7 +215,10 @@ export function mountPublicStarterBar({
         btn.disabled = true;
         btn.textContent = 'Keeping...';
         try {
-          const res = await fetch(pageEndpoint ? new URL('lifecycle/keep', pageEndpoint) : './_tendril/lifecycle/keep', { method: 'POST', credentials: 'same-origin' });
+          const keepUrl = pageEndpoint
+            ? new URL('lifecycle/keep', pageEndpoint)
+            : new URL('_tendril/lifecycle/keep', window.tendril?.identity?.base ?? location.href);
+          const res = await fetch(keepUrl, { method: 'POST', credentials: 'same-origin' });
           if (!res.ok) throw new Error((await res.json().catch(() => null))?.error?.message ?? `HTTP ${res.status}`);
           host.innerHTML = '<span><strong>Kept!</strong> This Tendril is now permanent in your account.</span>';
           setTimeout(() => host.remove(), 4000);

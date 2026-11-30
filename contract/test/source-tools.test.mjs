@@ -9,7 +9,7 @@ const repo = calls => new Proxy({}, { get: (_, method) => async (...args) => {
 
 test('each source tool has a closed object schema and a scope', () => {
   for (const tool of SOURCE_TOOLS) {
-    assert.match(tool.name, /^source_[a-z]+$/u);
+    assert.match(tool.name, /^source_[a-z][a-z_]+$/u);
     assert.ok(tool.scope === 'read' || tool.scope === 'write', tool.name);
     assert.equal(tool.inputSchema.type, 'object');
     assert.equal(tool.inputSchema.additionalProperties, false);

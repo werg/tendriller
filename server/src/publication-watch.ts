@@ -1,5 +1,8 @@
 import { currentPrincipal, pagePolicy, type PagePrincipal } from './access';
 import { pageAgents } from './agent-grants';
+import { readControlState } from './control-replay';
+import { canReadBranch } from './control-state';
+import { servedVersion } from './files';
 import { HttpError } from './http';
 import type { Tendril } from './tendril';
 
@@ -11,13 +14,14 @@ interface Watch {
   principal: PagePrincipal;
   key: string;
   current: number;
+  branch?: string;
 }
 const attachment = (socket: WebSocket): Watch | null => {
   const value = socket.deserializeAttachment() as Watch | null;
   return value?.kind === tag && value.protocol === 1 ? value : null;
 };
 export const isPublicationWatch = (socket: WebSocket): boolean => socket.deserializeAttachment()?.kind === tag;
-const selected = (t: Tendril) => t.db.get<number>('current', 0);
+const selected = (t: Tendril, branch?: string) => servedVersion(t, branch);
 function send(socket: WebSocket, value: Watch, current: number): void {
   socket.send(JSON.stringify({ type: 'publication', version: 1, current }));
   socket.serializeAttachment({ ...value, current } satisfies Watch);
@@ -35,9 +39,19 @@ function sendAgents(t: Tendril, socket: WebSocket, value: Watch): void {
 }
 
 /** Authentication belongs to the page, not to the independently enrolled application participant. */
-export function watchPublication(t: Tendril, req: Request, principal: PagePrincipal, key: string): Response {
+export async function watchPublication(t: Tendril, req: Request, principal: PagePrincipal, key: string): Promise<Response> {
   if (!(req.headers.get('Sec-WebSocket-Protocol') ?? '').split(',').map(x => x.trim()).includes(PUBLICATION_WATCH_PROTOCOL))
     throw new HttpError(400, 'publication_protocol_required');
+  const requestedBranch = new URL(req.url).searchParams.get('branch')?.trim() || undefined;
+  if (requestedBranch !== undefined) {
+    if (!/^[a-z0-9][a-z0-9_-]{0,47}$/.test(requestedBranch)) {
+      throw new HttpError(400, 'bad_request', 'Invalid branch name');
+    }
+    const access = canReadBranch(t, await readControlState(t), principal, requestedBranch);
+    if (!access.allowed) {
+      throw new HttpError(access.hidden ? 404 : 403, access.hidden ? 'not_found' : 'branch_forbidden');
+    }
+  }
   const active = t.ctx.getWebSockets(tag).filter(socket => {
     if (socket.readyState !== WebSocket.READY_STATE_OPEN) return false;
     const value = attachment(socket);
@@ -47,7 +61,7 @@ export function watchPublication(t: Tendril, req: Request, principal: PagePrinci
   if (active.length >= 32) throw new HttpError(429, 'watch_limit', 'Too many publication viewers');
   const [client, server] = Object.values(new WebSocketPair());
   t.ctx.acceptWebSocket(server, [tag]);
-  const value: Watch = { kind: tag, protocol: 1, principal, key, current: selected(t) };
+  const value: Watch = { kind: tag, protocol: 1, principal, key, current: selected(t, requestedBranch), ...(requestedBranch ? { branch: requestedBranch } : {}) };
   send(server, value, value.current);
   return new Response(null, { status: 101, webSocket: client, headers: { 'Sec-WebSocket-Protocol': PUBLICATION_WATCH_PROTOCOL } });
 }
@@ -62,13 +76,13 @@ export function notifyPublicationWatchers(t: Tendril): void {
       if (!value) { socket.close(4003, 'Publication watch expired'); return; }
       try {
         if (!currentPrincipal(t, value.principal, value.key)) { socket.close(4003, 'Page access ended'); return; }
-        if (value.current === selected(t)) return;
+        if (value.current === selected(t, value.branch)) return;
         const visitor = value.principal.role === 'guest' ? value.principal.accountId : null;
         let policy = policies.get(visitor);
         if (!policy) policies.set(visitor, policy = pagePolicy(t, visitor));
         if (await policy !== 'active' || !currentPrincipal(t, value.principal, value.key)) { socket.close(4003, 'Page access ended'); return; }
         if (socket.readyState !== WebSocket.READY_STATE_OPEN) return;
-        const current = selected(t), latest = attachment(socket);
+        const current = selected(t, value.branch), latest = attachment(socket);
         if (latest && latest.current !== current) send(socket, latest, current);
       } catch { try { socket.close(1011, 'Publication watch interrupted'); } catch { /* disconnected */ } }
     }));

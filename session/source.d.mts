@@ -49,7 +49,7 @@ export declare function defaultGitIdentity(options?: Partial<GitIdentity>): GitI
 export declare function bytesToBase64(bytes: Uint8Array): string;
 export declare function base64ToBytes(text: string): Uint8Array;
 
-export type GitObjectType = 'blob' | 'tree' | 'commit';
+export type GitObjectType = 'blob' | 'tree' | 'commit' | 'tag';
 export interface GitTreeEntry { readonly name: string; readonly mode: string; readonly sha: string }
 export declare function gitObjectSha(type: GitObjectType, body: Uint8Array): string;
 export declare function encodeGitTree(entries: readonly GitTreeEntry[]): Uint8Array;
@@ -103,9 +103,12 @@ export declare function readPublicSourceTree(cas: ApplicationSession['cas'], tre
 
 export interface SourceRepo {
   readonly privateLog: boolean;
+  isPrivateLog(): Promise<boolean>;
+  readonly cas: Pick<ApplicationSession['cas'], 'put' | 'get' | 'has'> | null;
   /** Bind the `source` topic (an administrator's `$reducers` update); writes call it first. Reads of an unbound page return an empty repository. */
   init(options?: { readonly operationId?: string }): Promise<{ readonly topic: string; readonly bound: true; readonly created: boolean; readonly opId?: string }>;
   initialized(): boolean;
+  isInitialized(): Promise<boolean>;
   /** Store the publication derivation (source commit tree -> published tree) of `ref`'s commit; private pages salt the input. Pass `derivation` to `publishPage`. */
   derivation(options?: {
     readonly ref?: string;
@@ -116,12 +119,17 @@ export interface SourceRepo {
     /** Further named public inputs (`deps`, `lock`). */
     readonly inputs?: Readonly<Record<string, string>>;
   }): Promise<{ readonly commitSha: string; readonly treeHash: string; readonly derivation: string; readonly verifiable: boolean }>;
-  /** The served release's provenance against `ref`: `drift` is true when its source tree is not `ref`'s (null when unknown, with `reason`). */
-  publication(options?: { readonly ref?: string }): Promise<SourcePublication>;
+  /** The served release's provenance against `ref` (or `branch`): `drift` is true when its source tree is not `ref`'s (null when unknown, with `reason`). */
+  publication(options?: { readonly ref?: string; readonly branch?: string }): Promise<SourcePublication>;
+  /** List published branches & policies from `$publications` together with source branch heads. */
+  branches(): Promise<{ readonly defaultBranch: string; readonly routes: Readonly<Record<string, string>>; readonly branches: readonly { readonly name: string; readonly sourceSha: string | null; readonly published: { readonly revision: number; readonly opId: string; readonly timestampMs: number; readonly derivation: string | null; readonly treeRoot: string | null } | null; readonly policy: Record<string, unknown> | null }[] }>;
+  /** All verified regular files of `ref` (skipping symlinks & submodules). */
+  readAllFiles(ref?: string): Promise<{ readonly commit: SourceCommit; readonly files: Map<string, { readonly mode: string; readonly bytes: Uint8Array }> }>;
   summary(): Promise<{ readonly initialized: boolean; readonly format: string; readonly defaultBranch: string; readonly head: string | null; readonly refCount: number; readonly commitCount: number; readonly mirror: { readonly url: string; readonly lastSha?: string } | null }>;
-  refs(options?: { readonly prefix?: string; readonly cursor?: string; readonly limit?: number }): Promise<{ readonly defaultBranch: string; readonly refs: readonly { readonly name: string; readonly sha: string }[]; readonly cursor: string | null }>;
-  resolve(ref?: string | null): Promise<string | null>;
+  refs(options?: { readonly prefix?: string; readonly cursor?: string; readonly limit?: number }): Promise<{ readonly defaultBranch: string; readonly refs: readonly { readonly name: string; readonly sha: string; readonly opId?: string }[]; readonly cursor: string | null }>;
+  resolve(ref?: string | null, options?: { readonly peel?: boolean }): Promise<string | null>;
   getCommit(refOrSha?: string): Promise<SourceCommit | null>;
+  getTag(sha: string): Promise<{ readonly sha: string; readonly raw: Uint8Array; readonly targetSha: string; readonly targetType: string } | null>;
   has(shas: readonly string[]): Promise<readonly string[]>;
   log(options?: { readonly ref?: string; readonly limit?: number; readonly cursor?: string }): Promise<{ readonly head: string | null; readonly commits: readonly SourceCommit[]; readonly cursor: string | null }>;
   tree(ref?: string, options?: { readonly cursor?: string; readonly limit?: number }): Promise<{ readonly commitSha: string | null; readonly treeSha: string | null; readonly treeHash: string | null; readonly files: readonly { readonly path: string; readonly mode: string; readonly sha: string; readonly bytes: number }[]; readonly cursor: string | null }>;
@@ -138,14 +146,18 @@ export interface SourceRepo {
     readonly expectedOldSha?: string | null;
     readonly force?: boolean;
     readonly allowUnignored?: boolean;
+    readonly skipIfUnchanged?: boolean;
     readonly operationId?: string;
   }): Promise<SourcePushResult & { readonly commitSha?: string; readonly treeSha?: string; readonly treeHash?: string }>;
   importGit(options: {
     readonly ref?: string;
     readonly newSha?: string;
-    readonly commits: readonly { readonly sha?: string; readonly raw: Uint8Array }[];
+    readonly commits?: readonly { readonly sha?: string; readonly raw: Uint8Array }[];
+    readonly tags?: readonly { readonly sha?: string; readonly raw: Uint8Array }[];
     readonly expectedOldSha?: string | null;
     readonly force?: boolean;
+    readonly cas?: boolean;
+    readonly allowUnignored?: boolean;
     readonly operationId?: string;
     loadTree(sha: string): Promise<readonly GitTreeEntry[]>;
     loadBlob(sha: string): Promise<Uint8Array>;
@@ -155,26 +167,31 @@ export interface SourceRepo {
     readonly exclude?: readonly string[];
     write(type: GitObjectType, sha: string, body: Uint8Array): Promise<void> | void;
     skip?(sha: string): boolean;
-  }): Promise<{ readonly commits: number }>;
+    has?(shas: readonly string[]): Promise<Set<string> | readonly string[]> | Set<string> | readonly string[];
+  }): Promise<{ readonly commits: number; readonly tags?: number }>;
   push(options: {
     readonly ref?: string;
     readonly newSha?: string;
     readonly commits?: readonly { readonly sha: string; readonly raw: Uint8Array; readonly treeRef: SourceContentRef; readonly treeHash: string; readonly files: number; readonly bytes: number }[];
+    readonly tags?: readonly { readonly sha: string; readonly raw: Uint8Array }[];
     readonly expectedOldSha?: string | null;
     readonly force?: boolean;
+    readonly cas?: boolean;
     readonly operationId?: string;
   }): Promise<SourcePushResult>;
   request(operationId: string): Promise<SourcePushResult | null>;
-  deleteRef(options: { readonly ref: string; readonly expectedOldSha?: string; readonly operationId?: string }): Promise<{ readonly ref: string; readonly deleted: true }>;
+  deleteRef(options: { readonly ref: string; readonly expectedOldSha?: string; readonly operationId?: string }): Promise<{ readonly ref: string; readonly deleted: true; readonly replayed?: true }>;
   setDefaultBranch(branch: string, options?: { readonly operationId?: string }): Promise<void>;
   setMirror(options: { readonly url: string | null; readonly lastSha?: string; readonly operationId?: string }): Promise<void>;
 }
 
 export declare function createSourceRepo(session: ApplicationSession, options?: { readonly topic?: string }): SourceRepo;
+export declare function createSourceOwnerExtensions(session: ApplicationSession): { call(name: string, args?: readonly unknown[]): Promise<unknown> };
 export declare function casMirrorContentSource(mirror: CasMirrorClient, options?: { readonly maxBytes?: number }): { manifest(): Promise<null>; chunk(): Promise<null>; blobInfo(hash: string): Promise<{ readonly hash: string; readonly bytes: number } | null>; blobChunk(hash: string, index: number): Promise<Uint8Array | null> };
 
 export interface SourcePublication {
-  readonly published: { readonly revision: number; readonly opId: string; readonly treeRoot: string | null; readonly derivation: string | null; readonly signer: string | null;
+  readonly branch?: string;
+  readonly published: { readonly branch?: string; readonly revision: number; readonly opId: string; readonly treeRoot: string | null; readonly derivation: string | null; readonly signer: string | null;
     /** The release's build: pinned (`verifiable: true`, re-derivable) or external (trust-only, with a `note`). */
     readonly build?: { readonly fn: string; readonly profile: string; readonly verifiable: boolean; readonly note?: string } } | null;
   readonly head: { readonly commitSha: string; readonly treeHash: string } | null;

@@ -63,9 +63,44 @@ export const SOURCE_TOOLS = Object.freeze([
   {
     name: 'source_publication',
     scope: 'read',
-    description: 'Provenance of the served release against `ref` (default HEAD): the source commit tree its signed derivation names, and `drift: true` when that is not `ref`’s tree (publish again to serve it).',
-    inputSchema: object({ ref }),
+    description: 'Provenance of the served release for `branch` (default branch when omitted) against `ref` (default that branch’s HEAD): the source commit tree its signed derivation names, and `drift: true` when that is not `ref`’s tree.',
+    inputSchema: object({ ref, branch: { type: 'string', minLength: 1, maxLength: 48, pattern: '^[a-z0-9][a-z0-9_-]{0,47}$', description: 'Published UI branch name (defaults to the page default branch).' } }),
     run: (repo, args) => repo.publication(args),
+  },
+  {
+    name: 'source_branches',
+    scope: 'read',
+    description: 'List all published UI branches, their policies, participant routes, and source branch heads.',
+    inputSchema: object({}),
+    run: repo => repo.branches(),
+  },
+  {
+    name: 'source_delete_ref',
+    scope: 'write',
+    description: 'Delete a non-default branch, tag, or resolved conflict ref (`refs/conflicts/...`) from this page’s self-hosted Git source.',
+    inputSchema: object({
+      ref: { type: 'string', minLength: 1, maxLength: 256, description: 'Full ref name (e.g. refs/heads/feat or refs/conflicts/main/...).' },
+      expectedOldSha: { type: 'string', pattern: '^[0-9a-f]{40}$' },
+      operationId,
+    }, ['ref', 'operationId']),
+    run: (repo, args) => repo.deleteRef({
+      ref: args.ref.startsWith('refs/') ? args.ref : `refs/heads/${args.ref}`,
+      ...(args.expectedOldSha ? { expectedOldSha: args.expectedOldSha } : {}),
+      operationId: args.operationId,
+    }),
+  },
+  {
+    name: 'source_default_branch',
+    scope: 'write',
+    description: 'Change the default branch of this page’s self-hosted Git source (administrators only).',
+    inputSchema: object({
+      branch: { type: 'string', minLength: 1, maxLength: 48, pattern: '^[a-z0-9][a-z0-9_-]{0,47}$' },
+      operationId,
+    }, ['branch', 'operationId']),
+    async run(repo, args) {
+      await repo.setDefaultBranch(args.branch, { operationId: args.operationId });
+      return { defaultBranch: args.branch, updated: true };
+    },
   },
   {
     name: 'source_commit',

@@ -81,6 +81,23 @@ Breaking for agents and MCP assistants:
 
 Reference: [/docs/PROTOCOL.md](https://tendriller.dev/docs/PROTOCOL.md)
 
+<a id="2026-11-30-git-dx-and-published-branch-views"></a>
+
+### 2026-11-30 · [Feature] Published Branch Views (P~<branch>/), participant routing, branch ACLs, and native Git remote DX
+
+Core `0.3.0-rc.17` · Slug `2026-11-30-git-dx-and-published-branch-views` · Changelog only
+
+A single Tendril page can now publish distinct UIs from separate Git branches over the same Chronolog state (`$publications` v2) with addressable `P~<branch>/` URLs, automatic per-participant routing at root `P`, branch-level read/write ACLs, and native Git remote helper support (`tendril://<slug>`, `tendril::https://...`, `tendril git`, `--dry-run`, `--force-with-lease`, annotated tags, `-o publish`, zero-setup public clones, and auto-fetched branch conflict refs).
+
+Major upgrades across Chronolog (`$publications` v2, `chronolog/source`), Tendriller host (`STORAGE_SCHEMA_REVISION = 18`), runtime/SW, `@tendriller/kit`, CLI, and MCP:
+- **Published Branch Views (`P~<branch>/`):** Publish independent built releases per branch over the same Chronolog state (`tendril source publish <slug> --ref <ref> --branch <name>` or `git push -o publish`). Explicit URLs at `P~<branch>/` (`P~<branch>` redirects 302 to `P~<branch>/`); root `P` automatically routes each participant via `$publications.routes` → invite link `branch` (`POST _tendril/links { branch }`) / `guest_accounts.default_branch` → personal branch owned by `accountId` → global `defaultBranch`.
+- **Branch-level ACLs:** On-log write/publish ACLs (`admins` / `publishers` / `restricted` by key, capability scope, or owner `accountId`) enforced by both `$publications` and `chronolog/source`, letting personal participant agents push and publish to their own branch without global publish rights on `main`. Host read ACLs (`all` / `members` / `restricted` + `hidden: true` returning 404) enforced across `P~<branch>/`, pinned `_publications/<v>/`, `_tendril/info`, `_tendril/cas/*`, and `_tendril/trees/*`. Branch-safe version GC never evicts any active branch head, and the Service Worker caches visited branches per branch (`latestByBranch`).
+- **Native Git remote DX (`git-remote-tendril` & `tendril git`):** Clean `tendril://<slug>`, `tendril::https://...`, and `remote.<name>.vcs = tendril` URLs; `tendril.workspace` config persisted on clone so clones work outside workspaces; zero-setup read-only `git clone tendril::https://...` on public `openRead` pages; full support for `--dry-run`, `--force-with-lease` (`cas`), lightweight + lossless annotated `--tags`, `--delete`, `-o publish`, incremental fetch/push, and branch-scoped conflict refs (`refs/conflicts/<branch>/<opId>`) auto-fetched to `origin/conflicts/*`.
+- **Kit & MCP:** `@tendriller/kit` exports `sessionBranch()`, `branchUrl()`, and `mountBranchSwitcher()`; `SOURCE_TOOLS` adds `source_branches`, `source_delete_ref`, `source_default_branch`, and branch-aware `source_publication`.
+- **Reserved top-level paths:** `_tendril`, `_publications`, and `~*` are rejected uniformly across `contract/paths.mjs`, `pack.mjs`, `page-derivation.mjs`, and `$publications`.
+
+Reference: [/docs/SELF_HOSTED_SOURCE.md](https://tendriller.dev/docs/SELF_HOSTED_SOURCE.md)
+
 <a id="2026-11-30-bounded-reads-large-pages"></a>
 
 ### 2026-11-30 · [Breaking] Pages past 5,000 notes: paged notes query, full-table SQL reads that never run out of faults, browsers that open 400-member pages

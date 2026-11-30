@@ -13,7 +13,7 @@ import { attachPage, runAgent } from './agent.mjs';
 import { setAdmissionSetting } from './admission-settings.mjs';
 import { changePageLifecycle, listPages } from './page-lifecycle.mjs';
 import { sessionCommand } from './companion.mjs';
-import { createPageFromTemplate, describeTemplate, ejectInstance, listTemplates, rawParams, scaffoldTemplate, syncTemplateInstances, buildWorkspacePage, publishWorkspacePage, publishFromSource } from './templates.mjs';
+import { createPageFromTemplate, describeTemplate, ejectInstance, listTemplates, rawParams, scaffoldTemplate, syncTemplateInstances, buildWorkspacePage, publishWorkspacePage, publishFromSource, publishFromCommit } from './templates.mjs';
 import { connectProvider, listConnections, listProviders, pullAgentConnections, revokeConnection } from './connections.mjs';
 
 export const usage = `Usage: tendril <command> [options]
@@ -54,13 +54,20 @@ Workspace (one agent credential and signing key for many pages):
   page build|publish <slug>             Build pages/<slug>/dist/ (instance or source page); publish builds and signs it
   page eject <slug>                     Copy an instance's template source into pages/<slug>/ so it can diverge
   source init <slug>                    Add the page's Git source repository (administrators; the first commit also adds it)
-  source status|refs|tree|log|diff <slug> [--ref REF] [--base B --head H] [--cursor C] [--limit N]  Inspect the page's Git source (paginated); status reports the served release's source and drift
+  source status|refs|tree|log|diff <slug> [--branch B] [--ref REF] [--base B --head H] [--cursor C] [--limit N]  Inspect the page's Git source (paginated); status reports the served release's source and drift
   source read <slug> <path> [--ref REF] Read one verified file of the page's Git source
-  source checkout <slug> [dir]          Checkout self-hosted source into a Git repo with origin=tendril://... and upstream/fork remotes
-  source push <slug> [dir] [--message MSG] [--ref REF] [--allow-unignored]  Commit a folder into the Tendril's source topic
-  source publish <slug> [dir] [--message MSG]  Commit the folder, then build and publish it with a signed derivation from that commit
-  source mirror <slug> --github URL [--direction push|pull|both] [--branch B]  Lossless two-way GitHub mirror (bit-identical SHAs)
-  source remotes <slug> [dir]           Configure origin, upstream (parent fork), and $branches fork remotes on a checkout
+  source branches <slug>                List published UI branches, access policies, participant routes, and source branch heads
+  source branch-policy <slug> <branch> [--kind shared|personal] [--read all|members|restricted] [--write admins|publishers|restricted] [--owner-account ID] [--owner-key PK] [--read-accounts CSV] [--read-links CSV] [--read-keys CSV] [--read-groups CSV] [--write-keys CSV] [--write-scopes CSV] [--hidden] [--label TEXT] [--description TEXT]
+  source delete-branch <slug> <branch>  Delete a non-default published UI branch from $publications
+  source route <slug> <target> [branch | --clear]  Bind or clear a default branch route (account:<id> or pk:<64-hex>)
+  source delete-ref <slug> <ref>        Delete a non-default Git ref (e.g. a resolved refs/conflicts/... ref)
+  source default-branch <slug> <branch> Set the default branch of the page's source (and $publications if present)
+  source checkout <slug> [dir] [--branch B]  Checkout self-hosted source into a Git repo with origin tracking, conflicts refspec, and upstream/fork remotes
+  source push <slug> [dir] [--message MSG] [--ref REF] [--allow-unignored] [--snapshot]  Commit a non-Git folder into the Tendril's source topic
+  source publish <slug> [dir] [--branch B] [--ref REF] [--from-dir] [--message MSG]  Build and publish an already-pushed commit (or --from-dir snapshot) with a signed derivation
+  source mirror <slug> [--remote URL | --github URL | --clear] [--direction push|pull|both] [--branch B] [--all]  Lossless two-way Git mirror (reuses saved mirror URL)
+  source remotes <slug> [dir]           Configure origin, upstream (parent fork), $branches fork remotes, and tendril.workspace on a checkout
+  git <git-args...>                     Run Git with this workspace's git-remote-tendril on PATH and TENDRIL_WORKSPACE set
   template list | show <name>           Templates in templates/ (with when to choose each) and their instances
   template new <name> (--extends BASE | --from BASE) [--title T] [--description D]  Scaffold a variant or a copy
   page subdomain <slug> <name|--clear> [--reassign] [--swap]  Set, rename, move/swap, or clear a page's named subdomain (paid plans)
@@ -169,7 +176,7 @@ const flagsByCommand = {
   guide: ['server'], probe: ['server', 'check-network', 'project'],
   handoff: ['project'], checkpoint: ['secret-env'],
   readiness: ['server'], service: ['server'], broadcasts: ['server', 'audience', 'all', 'ack'], changelog: ['server', 'since', 'since-core', 'category', 'limit'],
-  workspace: ['service', 'owner', 'handle', 'bio', 'code', 'kit', 'previous-kit', 'credential', 'check', 'plan', 'force', 'keep-local'], page: ['template', 'param', 'params', 'agent-session', 'no-publish', 'force', 'dry-run', 'follow-parent', 'keep-parent-writers', 'clean', 'announce', 'operations', 'operation', 'authority', 'open-read', 'open-write', 'signers', 'threshold', 'admission-schedule', 'seals', 'signal-policy', 'snapshot-trust', 'fuel', 'owner-grant', 'paranoid', 'no-paranoid', 'browser-first', 'name', 'icon', 'theme-color', 'subdomain', 'clear', 'reassign', 'swap', 'writer', 'admin', 'email', 'open', 'public', 'max', 'expires', 'role', 'add', 'remove', 'label'], source: ['ref', 'base', 'head', 'prefix', 'cursor', 'limit', 'message', 'allow-unignored', 'github', 'direction', 'branch'], agent: ['handle', 'bio'], connection: ['server', 'tier', 'custody', 'scopes', 'actions', 'page', 'label'], 'mcp-stdio': [], pages: ['archived', 'search', 'state', 'sort', 'limit', 'cursor'],
+  workspace: ['service', 'owner', 'handle', 'bio', 'code', 'kit', 'previous-kit', 'credential', 'check', 'plan', 'force', 'keep-local'], page: ['template', 'param', 'params', 'agent-session', 'no-publish', 'force', 'dry-run', 'follow-parent', 'keep-parent-writers', 'clean', 'announce', 'operations', 'operation', 'authority', 'open-read', 'open-write', 'signers', 'threshold', 'admission-schedule', 'seals', 'signal-policy', 'snapshot-trust', 'fuel', 'owner-grant', 'paranoid', 'no-paranoid', 'browser-first', 'name', 'icon', 'theme-color', 'subdomain', 'clear', 'reassign', 'swap', 'writer', 'admin', 'email', 'open', 'public', 'max', 'expires', 'role', 'add', 'remove', 'label', 'branch'], source: ['ref', 'base', 'head', 'prefix', 'cursor', 'limit', 'message', 'allow-unignored', 'github', 'remote', 'direction', 'branch', 'all', 'clear', 'from-dir', 'snapshot', 'kind', 'read', 'write', 'owner-account', 'owner-key', 'read-accounts', 'read-links', 'read-keys', 'read-groups', 'write-keys', 'write-scopes', 'hidden', 'label', 'description', 'operation'], agent: ['handle', 'bio'], connection: ['server', 'tier', 'custody', 'scopes', 'actions', 'page', 'label'], 'mcp-stdio': [], pages: ['archived', 'search', 'state', 'sort', 'limit', 'cursor'],
   template: ['from', 'extends', 'title', 'description'],
   session: ['page', 'agent-session', 'template', 'title', 'goal', 'param', 'params', 'host', 'status', 'phase', 'detail', 'progress', 'kind', 'id', 'url', 'note', 'unit', 'group', 'estimate', 'options', 'to', 'timeout', 'keep', 'summary', 'eager', 'cli', 'every'],
   info: ['show-url'], meta: [], release: [], link: [], notify: ['title', 'body', 'path', 'tag', 'badge'],
@@ -181,7 +188,7 @@ const arity = { self: [0, 0], endpoints: [0, 0], doctor: [0, 0], describe: [0, 0
   blueprint: [1, 2], branches: [0, 2], content: [2, 3], definition: [0, 0], publication: [0, 0], 'publication-history': [0, 0],
   'publication-operation': [1, 1], 'publication-recover': [1, 2], 'publication-rollback': [1, 1],
   publish: [1, 1], guide: [0, 0], probe: [0, 0], handoff: [2, 2], checkpoint: [2, 2],
-  readiness: [0, 0], service: [0, 0], broadcasts: [0, 0], changelog: [0, 0], workspace: [1, 1], page: [1, 3], source: [2, 3], pages: [0, 0], template: [1, 2], session: [1, 64], agent: [1, 1], connection: [1, 2], 'mcp-stdio': [0, 0],
+  readiness: [0, 0], service: [0, 0], broadcasts: [0, 0], changelog: [0, 0], workspace: [1, 1], page: [1, 3], source: [2, 4], pages: [0, 0], template: [1, 2], session: [1, 64], agent: [1, 1], connection: [1, 2], 'mcp-stdio': [0, 0],
   info: [0, 0], meta: [1, 1], release: [0, 0], link: [1, 2], notify: [0, 0], activity: [0, 0], remove: [0, 0] };
 const workspaceFree = new Set(['guide', 'probe', 'handoff', 'readiness', 'service', 'broadcasts', 'changelog', 'registry']);
 const invalid = message => Object.assign(Error(message), { exit: 64 });
@@ -396,65 +403,272 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
     throw invalid('Use page new|fork|merge|subdomain|grant|list|archive|restore|pin|unpin|devices|approve|remove-device|paranoid|owner-grant|agent-grant|invite|revoke-invite|group|signals|snapshot-trust|passkey; see --help');
   }
   if (command === 'source') {
-    const [action, slug, maybeArg] = args;
-    const usage = 'Use source init|status|refs|tree|read|log|diff|checkout|push|publish|mirror|remotes <slug> [dir|path]';
-    if (!slug) throw invalid(usage);
+    const [action, slug, maybeArg, extraArg] = args;
+    const usageText = 'Use source init|status|refs|tree|read|log|diff|branches|branch-policy|delete-branch|route|delete-ref|default-branch|checkout|push|publish|mirror|remotes <slug> [dir|path|branch]';
+    if (!slug) throw invalid(usageText);
     const [sourceGit, { createSourceRepo }, { runSourceTool }] = await Promise.all([
       import('./source-git.mjs'), import('@tendriller/core/source'), import('@tendriller/core/source-tools')]);
-    const { join } = await import('node:path');
+    const { existsSync } = await import('node:fs');
+    const { join, resolve } = await import('node:path');
     const { readFile } = await import('node:fs/promises');
+    const { execFileSync } = await import('node:child_process');
     const pageDir = maybeArg || join(workspace.root, 'pages', slug);
-    const readForkParentUrl = async () => {
-      try {
-        const forkMeta = JSON.parse(await readFile(join(workspace.root, 'pages', slug, 'fork.json'), 'utf8'));
-        return forkMeta?.sourcePageUrl ?? forkMeta?.parentUrl ?? null;
-      } catch { return null; }
+    const readUpstreamUrl = async () => {
+      for (const candidate of [join(workspace.root, 'pages', slug, 'fork.json'), join(pageDir, 'fork.json')]) {
+        try {
+          const forkMeta = JSON.parse(await readFile(candidate, 'utf8'));
+          const url = forkMeta?.sourcePageUrl ?? forkMeta?.parentUrl ?? null;
+          if (url) return url;
+        } catch { /* optional */ }
+      }
+      for (const candidate of [join(pageDir, 'tendril.json'), join(workspace.root, 'pages', slug, 'tendril.json')]) {
+        try {
+          const manifest = JSON.parse(await readFile(candidate, 'utf8'));
+          if (typeof manifest?.upstreamUrl === 'string' && manifest.upstreamUrl) return manifest.upstreamUrl;
+        } catch { /* optional */ }
+      }
+      return null;
     };
+    const resolveForkRemotes = async session => {
+      try {
+        const { describePageBranches } = await import('@tendriller/core/branches');
+        const info = await describePageBranches(session);
+        const byLogId = new Map();
+        for (const p of await workspace.pages()) {
+          const rec = await workspace.page(p.slug).catch(() => null);
+          if (rec?.page_url) byLogId.set(rec.id, { slug: p.slug, url: rec.page_url });
+          try {
+            const forkMeta = JSON.parse(await readFile(join(workspace.root, 'pages', p.slug, 'fork.json'), 'utf8'));
+            if (forkMeta?.logId && rec?.page_url) byLogId.set(forkMeta.logId, { slug: p.slug, url: rec.page_url });
+          } catch { /* optional */ }
+        }
+        const remotes = [];
+        for (const b of info?.branches ?? []) {
+          const match = byLogId.get(b.logId);
+          if (match && match.slug !== slug) remotes.push({ name: `fork-${match.slug}`, url: match.url });
+        }
+        return remotes;
+      } catch { return []; }
+    };
+    const defaultCommitAuthor = () => {
+      try {
+        const name = execFileSync('git', ['config', '--get', 'user.name'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+        const email = execFileSync('git', ['config', '--get', 'user.email'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+        if (name && email) return { name, email, timestampSec: Math.floor(Date.now() / 1000), tzOffset: '+0000' };
+      } catch { /* fall back to agent handle */ }
+      const handle = workspace.config.agent?.handle || 'agent';
+      return { name: `@${handle}`, email: `${handle}@tendriller.local`, timestampSec: Math.floor(Date.now() / 1000), tzOffset: '+0000' };
+    };
+    const csvFlag = name => typeof flags[name] === 'string' && flags[name].trim() ? flags[name].split(',').map(s => s.trim()).filter(Boolean) : undefined;
     const pick = keys => Object.fromEntries(keys.filter(key => flags[key] !== undefined).map(key => [key, key === 'limit' ? intFlag(flags.limit, '--limit', 1, 10_000) : flags[key]]));
+    const agentDefaultBranch = async () => {
+      try {
+        const page = await workspace.page(slug);
+        if (typeof page.default_branch === 'string' && page.default_branch) return page.default_branch;
+        const client = await workspace.client();
+        const info = await client.page(page.id).request('', { signal });
+        return typeof info?.default_branch === 'string' && info.default_branch ? info.default_branch : undefined;
+      } catch { return undefined; }
+    };
     return withSession(options => attachPage(workspace, slug, options), async ({ session }) => {
       const repo = createSourceRepo(session);
-      if (action === 'status') return { slug, ...await repo.summary(), publication: await repo.publication(pick(['ref'])) };
+      if (action === 'status') {
+        const branch = flags.branch ?? (flags.ref ? undefined : await agentDefaultBranch());
+        return { slug, ...await repo.summary(), publication: await repo.publication({ ...pick(['ref', 'branch']), ...(branch && !flags.branch ? { branch } : {}) }) };
+      }
       if (action === 'init') return { slug, ...await repo.init() };
       if (action === 'refs') return runSourceTool('source_refs', repo, pick(['prefix', 'cursor', 'limit']));
       if (action === 'tree') return runSourceTool('source_tree', repo, pick(['ref', 'cursor', 'limit']));
       if (action === 'log') return runSourceTool('source_log', repo, pick(['ref', 'cursor', 'limit']));
       if (action === 'diff') return runSourceTool('source_diff', repo, pick(['base', 'head', 'cursor', 'limit']));
+      if (action === 'branches') {
+        const page = await workspace.page(slug);
+        const listed = await repo.branches();
+        const base = page.page_url ? page.page_url.replace(/\/+$/u, '') : null;
+        return {
+          slug,
+          ...listed,
+          branches: listed.branches.map(b => ({
+            ...b,
+            ...(base ? { url: b.name === listed.defaultBranch ? `${base}/` : `${base}/~${b.name}/` } : {}),
+          })),
+        };
+      }
+      if (action === 'branch-policy') {
+        if (!maybeArg) throw invalid('Use source branch-policy <slug> <branch> [--kind shared|personal] [--read ...] [--write ...]');
+        const kind = flags.kind ?? 'shared';
+        const owner = {
+          ...(flags['owner-account'] ? { accountId: String(flags['owner-account']) } : {}),
+          ...(flags['owner-key'] ? { publicKey: String(flags['owner-key']) } : {}),
+        };
+        const write = {
+          mode: flags.write ?? (kind === 'personal' ? 'restricted' : 'publishers'),
+          ...(csvFlag('write-keys') ? { keys: csvFlag('write-keys') } : {}),
+          ...(csvFlag('write-scopes') ? { scopes: csvFlag('write-scopes') } : {}),
+        };
+        const read = {
+          mode: flags.read ?? (kind === 'personal' ? 'restricted' : 'all'),
+          ...(csvFlag('read-keys') ? { keys: csvFlag('read-keys') } : {}),
+          ...(csvFlag('read-accounts') ? { accounts: csvFlag('read-accounts') } : {}),
+          ...(csvFlag('read-links') ? { links: csvFlag('read-links') } : {}),
+          ...(csvFlag('read-groups') ? { groups: csvFlag('read-groups') } : {}),
+          ...(flags.hidden ? { hidden: true } : {}),
+        };
+        const policy = {
+          kind,
+          ...(Object.keys(owner).length ? { owner } : {}),
+          ...(flags.label ? { label: String(flags.label) } : {}),
+          ...(flags.description ? { description: String(flags.description) } : {}),
+          write,
+          read,
+        };
+        const op = await session.submit({
+          visibility: 'public',
+          ...(flags.operation ? { operationId: flags.operation } : {}),
+          updates: [{ topic: '$publications', input: { action: 'configureBranch', branch: maybeArg, policy } }],
+        });
+        const settled = await op.materialized({ signal });
+        if (settled.outcome !== 'accepted') throw Object.assign(Error(`Branch policy rejected: ${settled.rejectionCode ?? 'rejected'}`), { code: settled.rejectionCode ?? 'branch_policy_rejected' });
+        return { slug, branch: maybeArg, policy, opId: op.id };
+      }
+      if (action === 'delete-branch') {
+        if (!maybeArg) throw invalid('Use source delete-branch <slug> <branch>');
+        const op = await session.submit({
+          visibility: 'public',
+          ...(flags.operation ? { operationId: flags.operation } : {}),
+          updates: [{ topic: '$publications', input: { action: 'deleteBranch', branch: maybeArg } }],
+        });
+        const settled = await op.materialized({ signal });
+        if (settled.outcome !== 'accepted') throw Object.assign(Error(`Delete branch rejected: ${settled.rejectionCode ?? 'rejected'}`), { code: settled.rejectionCode ?? 'delete_branch_rejected' });
+        return { slug, branch: maybeArg, deleted: true, opId: op.id };
+      }
+      if (action === 'route') {
+        if (!maybeArg) throw invalid('Use source route <slug> <account:ID|pk:HEX> <branch | --clear>');
+        const clear = Boolean(flags.clear);
+        const targetBranch = extraArg ?? flags.branch;
+        if (!clear && !targetBranch) throw invalid('Supply a branch name or --clear');
+        const op = await session.submit({
+          visibility: 'public',
+          ...(flags.operation ? { operationId: flags.operation } : {}),
+          updates: [{ topic: '$publications', input: clear ? { action: 'deleteRoute', target: maybeArg } : { action: 'setRoute', target: maybeArg, branch: targetBranch } }],
+        });
+        const settled = await op.materialized({ signal });
+        if (settled.outcome !== 'accepted') throw Object.assign(Error(`Route update rejected: ${settled.rejectionCode ?? 'rejected'}`), { code: settled.rejectionCode ?? 'route_rejected' });
+        return { slug, target: maybeArg, branch: clear ? null : targetBranch, opId: op.id };
+      }
+      if (action === 'delete-ref') {
+        if (!maybeArg) throw invalid('Use source delete-ref <slug> <ref>');
+        const ref = maybeArg.startsWith('refs/') ? maybeArg : `refs/heads/${maybeArg}`;
+        return repo.deleteRef({ ref, ...(flags.operation ? { operationId: flags.operation } : {}) });
+      }
+      if (action === 'default-branch') {
+        if (!maybeArg) throw invalid('Use source default-branch <slug> <branch>');
+        await repo.setDefaultBranch(maybeArg, ...(flags.operation ? [{ operationId: flags.operation }] : []));
+        // Also switch $publications default branch if that branch exists in $publications.
+        const pub = (await session.query('$publications', { kind: 'branches' }))?.value;
+        let publicationsUpdated = false;
+        if (pub?.branches?.some(b => b.name === maybeArg)) {
+          const op = await session.submit({ visibility: 'public', updates: [{ topic: '$publications', input: { action: 'setDefaultBranch', branch: maybeArg } }] });
+          publicationsUpdated = (await op.materialized({ signal })).outcome === 'accepted';
+        }
+        return { slug, defaultBranch: maybeArg, publicationsUpdated };
+      }
       if (action === 'read') {
         if (!maybeArg) throw invalid('Use source read <slug> <path> [--ref REF]');
         return runSourceTool('source_read', repo, { path: maybeArg, ...pick(['ref']) });
       }
       if (action === 'checkout' || action === 'remotes') {
-        const upstreamUrl = await readForkParentUrl();
+        const upstreamUrl = await readUpstreamUrl();
+        const forkRemotes = await resolveForkRemotes(session);
         const originUrl = sourceGit.formatTendrilRemoteUrl(slug);
-        if (action === 'remotes') return sourceGit.configureSourceRemotes(pageDir, { originUrl, upstreamUrl });
-        return sourceGit.checkoutSourceToDirectory(session, pageDir, { originUrl, upstreamUrl });
+        if (action === 'remotes') return sourceGit.configureSourceRemotes(pageDir, { originUrl, upstreamUrl, forkRemotes, workspaceRoot: workspace.root });
+        const nestedWarning = !maybeArg && existsSync(join(workspace.root, '.git'))
+          ? 'Note: workspace root is already a Git repository; pass an explicit external directory (e.g. `tendril source checkout <slug> ./work/<slug>`) to avoid nested .git repos.'
+          : undefined;
+        let gitHelperOnPath = true;
+        try { execFileSync('which', ['git-remote-tendril'], { stdio: 'ignore' }); } catch { gitHelperOnPath = false; }
+        const checkoutBranch = flags.branch ?? await agentDefaultBranch();
+        const checked = await sourceGit.checkoutSourceToDirectory(session, pageDir, {
+          originUrl, upstreamUrl, forkRemotes, workspaceRoot: workspace.root, ...(checkoutBranch ? { branch: checkoutBranch } : {}),
+        });
+        return {
+          ...checked,
+          ...(nestedWarning ? { warning: nestedWarning } : {}),
+          ...(!gitHelperOnPath ? { hint: 'git-remote-tendril is not on PATH; run `tendril git ...` or add node_modules/.bin to PATH.' } : {}),
+        };
       }
-      if (action === 'push' || action === 'publish') {
-        const message = typeof flags.message === 'string' && flags.message.trim() ? flags.message : action === 'publish' ? 'Publish Tendril\n' : 'Update Tendril source\n';
+      if (action === 'push') {
+        if (existsSync(join(pageDir, '.git')) && !flags.snapshot) {
+          throw invalid(`${pageDir} is a Git checkout. Use \`git commit && git push\` (or \`tendril git push\`) so your local Git history stays in sync, or pass --snapshot to force a directory commit.`);
+        }
+        const message = typeof flags.message === 'string' && flags.message.trim() ? flags.message : 'Update Tendril source\n';
+        const targetBranch = flags.branch ?? (flags.ref ? undefined : await agentDefaultBranch());
         const pushed = await sourceGit.commitDirectoryToSource(session, pageDir, {
-          message, ...(flags.ref ? { ref: flags.ref } : {}), allowUnignored: Boolean(flags['allow-unignored']),
+          message, author: defaultCommitAuthor(), ...(flags.ref ? { ref: flags.ref } : {}), ...(targetBranch && !flags.ref ? { ref: targetBranch } : {}), allowUnignored: Boolean(flags['allow-unignored']),
         });
         if (pushed.outcome === 'conflict') {
           throw Object.assign(Error(`The branch moved concurrently; this commit is kept as ${pushed.conflictRef}. Merge it and push again.`), { code: 'source_conflict' });
         }
-        const result = { slug, commitSha: pushed.commitSha, treeSha: pushed.treeSha, treeHash: pushed.treeHash, outcome: pushed.outcome };
-        if (action === 'push') return result;
-        // The release names its derivation (this commit's tree -> the published tree) and carries
-        // this agent's signed publication claim; a standard build is pinned and re-derivable.
+        return { slug, commitSha: pushed.commitSha, treeSha: pushed.treeSha, treeHash: pushed.treeHash, outcome: pushed.outcome };
+      }
+      if (action === 'publish') {
+        const fromDir = Boolean(flags['from-dir']);
+        const hasGit = existsSync(join(pageDir, '.git'));
+        // Default: publish an already-pushed commit directly from the source repo without synthesizing a junk commit.
+        if (!fromDir && (!maybeArg || hasGit)) {
+          if (hasGit) {
+            const dirty = execFileSync('git', ['status', '--porcelain'], { cwd: pageDir, encoding: 'utf8' }).trim();
+            if (dirty) throw invalid(`${pageDir} has uncommitted changes. Commit and \`git push\` first, or pass --from-dir to snapshot the folder.`);
+            const localHead = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: pageDir, encoding: 'utf8' }).trim();
+            const localBranch = execFileSync('git', ['symbolic-ref', '--short', 'HEAD'], { cwd: pageDir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim() || undefined;
+            const targetBranch = flags.branch ?? localBranch;
+            const targetRef = flags.ref ?? (targetBranch ? `refs/heads/${targetBranch}` : undefined);
+            const remoteHead = await repo.resolve(targetRef ?? null, { peel: true });
+            if (!remoteHead || (!flags.ref && remoteHead !== localHead)) {
+              throw invalid(`Local HEAD (${localHead.slice(0, 10)}) is not pushed to ${targetRef ?? 'origin'}. Run \`git push\` (or \`git push -o publish\`) first.`);
+            }
+            return publishFromCommit(workspace, slug, { session, repo, branch: targetBranch, ref: targetRef, commitSha: remoteHead, signal });
+          }
+          // If no explicit dir was passed and source already has commits, publish directly from the repo commit.
+          const summary = await repo.summary();
+          const defaultAgentBranch = flags.branch ?? (flags.ref ? undefined : await agentDefaultBranch());
+          if (summary.commitCount > 0 || flags.ref || defaultAgentBranch) {
+            return publishFromCommit(workspace, slug, { session, repo, ...(defaultAgentBranch ? { branch: defaultAgentBranch } : {}), ...(flags.ref ? { ref: flags.ref } : {}), signal });
+          }
+        }
+        // Directory snapshot path (`--from-dir` or initial publish of a non-Git pages/<slug>/ folder).
+        const targetBranch = flags.branch ?? (typeof flags.ref === 'string' && !flags.ref.startsWith('refs/') ? flags.ref : await agentDefaultBranch());
+        const message = typeof flags.message === 'string' && flags.message.trim() ? flags.message : 'Publish Tendril\n';
+        const pushed = await sourceGit.commitDirectoryToSource(session, pageDir, {
+          message, author: defaultCommitAuthor(), ...(flags.ref ? { ref: flags.ref } : targetBranch ? { ref: targetBranch } : {}), allowUnignored: Boolean(flags['allow-unignored']),
+        });
+        if (pushed.outcome === 'conflict') {
+          throw Object.assign(Error(`The branch moved concurrently; this commit is kept as ${pushed.conflictRef}. Merge it and push again.`), { code: 'source_conflict' });
+        }
         const { files, fileModes } = await sourceGit.collectDirectorySourceFiles(pageDir, { allowUnignored: Boolean(flags['allow-unignored']) });
         const commitFiles = new Map(Object.entries(files).filter(([path]) => fileModes[path] !== '120000'));
-        return { ...result, ...await publishFromSource(workspace, slug, { session, repo, pageDir, commitSha: pushed.commitSha, commitFiles, signal }) };
+        return {
+          slug, commitSha: pushed.commitSha, treeSha: pushed.treeSha, treeHash: pushed.treeHash, outcome: pushed.outcome,
+          ...await publishFromSource(workspace, slug, { session, repo, pageDir, commitSha: pushed.commitSha, commitFiles, ...(targetBranch ? { branch: targetBranch } : {}), signal }),
+        };
       }
       if (action === 'mirror') {
-        const github = flags.github;
-        if (typeof github !== 'string' || !github.trim()) throw invalid('source mirror requires --github <owner/repo or git URL>');
-        const gitUrl = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/u.test(github.trim()) ? `https://github.com/${github.trim()}.git` : github.trim();
+        if (flags.clear) {
+          await repo.setMirror({ url: null });
+          return { slug, mirror: null, cleared: true };
+        }
+        const rawRemote = flags.remote ?? flags.github ?? (await repo.summary()).mirror?.url;
+        if (typeof rawRemote !== 'string' || !rawRemote.trim()) {
+          throw invalid('source mirror requires --remote <owner/repo or git URL> (or a previously recorded mirror URL)');
+        }
+        const gitUrl = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/u.test(rawRemote.trim()) ? `https://github.com/${rawRemote.trim()}.git` : rawRemote.trim();
         return sourceGit.mirrorSourceWithGitRemote(session, gitUrl, {
           direction: typeof flags.direction === 'string' ? flags.direction : 'both',
           ...(typeof flags.branch === 'string' ? { branch: flags.branch } : {}),
+          all: Boolean(flags.all),
         });
       }
-      throw invalid(usage);
+      throw invalid(usageText);
     }, { signal });
   }
   if (command === 'agent') {
@@ -734,6 +948,26 @@ export function jsonText(value, pretty) {
 
 /** Parse, validate and run one invocation. `attach` replaces the agent attachment in tests only. */
 export async function main(argv, { attach } = {}) {
+  // Raw Git passthrough: prepend workspace `node_modules/.bin` + our bin dir to PATH and set TENDRIL_WORKSPACE.
+  if (argv[0] === 'git') {
+    const { spawnSync } = await import('node:child_process');
+    const { delimiter, dirname, join, resolve } = await import('node:path');
+    const { fileURLToPath } = await import('node:url');
+    const ws = process.env.TENDRIL_WORKSPACE || findWorkspace({ cwd: process.cwd() });
+    const binDirs = [
+      ...(ws ? [join(resolve(ws), 'node_modules', '.bin')] : []),
+      resolve(dirname(fileURLToPath(import.meta.url)), '..', 'bin'),
+    ];
+    const env = {
+      ...process.env,
+      ...(ws ? { TENDRIL_WORKSPACE: resolve(ws) } : {}),
+      PATH: [...binDirs, process.env.PATH || ''].filter(Boolean).join(delimiter),
+    };
+    const res = spawnSync('git', argv.slice(1), { stdio: 'inherit', env });
+    if (res.error) throw res.error;
+    if (res.status) process.exitCode = res.status;
+    return;
+  }
   const { cmd, args, flags } = parseArgs(argv);
   if (flags.help || cmd === 'help' || cmd === undefined) { console.log(usage); return; }
   if (!Object.hasOwn(flagsByCommand, cmd)) throw invalid(`Unknown command: ${cmd}`);

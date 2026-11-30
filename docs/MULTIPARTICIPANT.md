@@ -66,6 +66,14 @@ receipt is outcome-unknown. No component promises exactly-once external effects.
 Addressing and filtering do not restrict history readership. Private projections
 need separate grants/keys or an explicitly approved sanitized export. Camera,
 microphone, focus, navigation, and speech stay under the receiving view's control.
+When distinct participants need genuinely separate UIs over the same Chronolog
+state (for example, preparing a `supervisor` dashboard branch alongside `main`, or
+letting each participant's agent evolve a personal branch without write access to
+`main`), use **Published Branch Views** (`P~<branch>/`, per-participant default
+routing, and branch-level read/write ACLs; see
+[Self-hosted source & Published Branch Views](SELF_HOSTED_SOURCE.md#4-published-branch-views-pbranch-participant-routing--branch-acls)).
+Remember that branch read ACLs gate UI code only; pair with Chronolog key groups
+or private groups whenever underlying state must also be confidential.
 
 ## Compose the public modules
 

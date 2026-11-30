@@ -75,6 +75,8 @@ export function agentPageSummary(t: Tendril, agentId: string) {
     lifetime: t.db.get('lifetime', 'ad_hoc'),
     application: { id: selectedApplication(t).id }, claimed: t.db.get<string | null>('owner_account', null) !== null,
     expires_at: t.expiresAt(), scopes: grant?.scopes ?? [], granted_by: grant?.granted_by ?? null,
+    ...(grant?.default_branch ? { default_branch: grant.default_branch } : {}),
+    ...(grant?.allowed_branches ? { allowed_branches: grant.allowed_branches } : {}),
     primary_agent_id: roster.primary_agent_id, is_primary: roster.primary_agent_id === agentId, agents: roster.agents,
   };
 }
@@ -264,7 +266,9 @@ route("POST", /^links$/, async (t, req) => {
   if (expiresIn !== null && !(expiresIn > 0)) throw new HttpError(400, "bad_request", "expires_in must be a positive number of seconds");
   const label = typeof b.label === "string" ? b.label.slice(0, 100) : null;
   const email = validOptionalEmail(b.email);
-  return json(t.renderLink(await t.createLink(b.role, label, expiresIn, true, undefined, email)), 201);
+  const view = typeof b.view === "string" ? b.view.trim() || null : null;
+  const branch = typeof b.branch === "string" ? b.branch.trim() || null : null;
+  return json(t.renderLink(await t.createLink(b.role, label, expiresIn, true, undefined, email, view, branch)), 201);
 });
 
 route("GET", /^links$/, (t) => json({ links: t.listLinks().filter((l) => l.role !== "display") }));

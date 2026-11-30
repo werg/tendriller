@@ -17,3 +17,4 @@ export { mountGovernanceBanner } from './helpers/governance.mjs';
 export { createSignalRequests } from './helpers/signal-request.mjs';
 export { createDraftGuard, holdWhilePendingOperations } from './helpers/live-updates.mjs';
 export { mountPublicStarterBar } from './ui/public-starter-bar.mjs';
+export { branchUrl, mountBranchSwitcher, sessionBranch } from './helpers/branch-view.mjs';

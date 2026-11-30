@@ -464,8 +464,9 @@ async function routeInner(
       }
       if (granted?.grant) {
         const resolved = resolvePinnedFile(granted.grant, pinned[2]);
-        if ("file" in resolved) return pinnedAssetResponse(env, req, page.id, version, resolved.file, context, { isPublic: await isPublicReadablePage(env, page.id), finalized: resolved.finalized });
+        if ("file" in resolved) return pinnedAssetResponse(env, req, page.id, version, resolved.file, context, { isPublic: (await isPublicReadablePage(env, page.id)) && resolved.branchPublic !== false, finalized: resolved.finalized });
         if ("missing" in resolved) return errorResponse(404, "publication_not_found", "The publication is no longer retained", undefined, { "Cache-Control": "no-store" });
+        if ("branchForbidden" in resolved) return errorResponse(403, "branch_forbidden", "You do not have access to this branch", undefined, { "Cache-Control": "no-store" });
         if ("restricted" in resolved) return errorResponse(403, "publication_restricted", "This publication requires owner review", undefined, { "Cache-Control": "no-store" });
       }
       // No grant (too many files, or a shared check was refused): this file is checked on its own.
@@ -474,9 +475,10 @@ async function routeInner(
         const check = await timing.time("do", () => stub(env, page.id).fetch(new Request(`https://tendril.internal/claim/publication-file?${query}`, { headers: claimHeaders })));
         if (!check.ok && ![401, 403, 404].includes(check.status)) return check;
         if (!check.ok) { await check.body?.cancel(); return pageAdmissionFailure(req, env, page, check.status === 403, customHost); }
-        const resolved = await check.json<{ file?: { path: string; hash: string; type: string; size: number }; finalized?: boolean; missing?: true; restricted?: true }>();
-        if (resolved.file) return pinnedAssetResponse(env, req, page.id, version, resolved.file, context, { isPublic: await isPublicReadablePage(env, page.id), finalized: resolved.finalized === true });
+        const resolved = await check.json<{ file?: { path: string; hash: string; type: string; size: number }; finalized?: boolean; branchPublic?: boolean; missing?: true; restricted?: true; branchForbidden?: true }>();
+        if (resolved.file) return pinnedAssetResponse(env, req, page.id, version, resolved.file, context, { isPublic: (await isPublicReadablePage(env, page.id)) && resolved.branchPublic !== false, finalized: resolved.finalized === true });
         if (resolved.missing) return errorResponse(404, "publication_not_found", "The publication is no longer retained", undefined, { "Cache-Control": "no-store" });
+        if (resolved.branchForbidden) return errorResponse(403, "branch_forbidden", "You do not have access to this branch", undefined, { "Cache-Control": "no-store" });
         if (resolved.restricted) return errorResponse(403, "publication_restricted", "This publication requires owner review", undefined, { "Cache-Control": "no-store" });
       }
       // Otherwise (owner review, archived page, an HTML file) the full page path answers.

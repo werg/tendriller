@@ -177,9 +177,15 @@ function entriesOf(params) {
 export async function runPageBuild({ files, lock, params }, { esbuild }) {
   if (params?.protocol !== PAGE_BUILD_PROTOCOL) throw failure('page_build_protocol', `Unsupported page build ${params?.protocol}.`);
   const out = new Map();
+  const isReservedPubPath = p => /^(?:_tendril|_publications)(?:\/|$)/u.test(p) || p.startsWith('~');
   if (params.mode === 'copy') {
     const prefix = params.root ? `${params.root}/` : '';
-    for (const [path, bytes] of [...files].sort(([a], [b]) => a < b ? -1 : 1)) if (path.startsWith(prefix)) out.set(path.slice(prefix.length), bytes);
+    for (const [path, bytes] of [...files].sort(([a], [b]) => a < b ? -1 : 1)) {
+      if (!path.startsWith(prefix)) continue;
+      const rel = path.slice(prefix.length);
+      if (isReservedPubPath(rel)) throw failure('page_build_reserved_path', `Published path ${rel} uses a reserved Tendriller prefix (_tendril, _publications, or ~).`);
+      out.set(rel, bytes);
+    }
     if (!out.has('index.html')) throw failure('page_build_entry_missing', `${params.root || 'The source'} has no index.html.`);
     return out;
   }
@@ -205,6 +211,7 @@ export async function runPageBuild({ files, lock, params }, { esbuild }) {
     add(await esbuild.build({ ...options, splitting: false, entryPoints: { [module.replace(/\.(?:m?js)$/u, '')]: `${params.root}/${module}` } }));
   }
   for (const file of params.copy ?? []) {
+    if (isReservedPubPath(file)) throw failure('page_build_reserved_path', `Published path ${file} uses a reserved Tendriller prefix (_tendril, _publications, or ~).`);
     const bytes = vfs.get(`${params.root}/${file}`);
     if (!bytes) throw failure('page_input_missing', `${params.root}/${file} is missing.`);
     out.set(file, bytes);
