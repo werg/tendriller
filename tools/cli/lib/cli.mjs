@@ -130,7 +130,7 @@ Page application session (attaches to tendril agent run; --page <slug|id>):
   logs [--topics JSON] [--latest]
   signal <topic> <json> [--ttl MILLISECONDS]
   topic <name> | sql <query|exec|migrate|migrate-file|rls|schema|tables|audit|conflicts|resolve-conflict|history> [json|file.sql|opId] [--topic sql] [--table T] [--limit N] [--all] [--op ID|--at MS] [--resolution TEXT] [--policies file.json] [--operation ID]
-  reducers [inspect|set <json>|publish <spec> <file.mjs|.ts> [--pack] [--skip-dry-run] [--bind topic=spec[:export]]] [--operation ID]
+  reducers [inspect|set <json>|publish <spec> <file.mjs|.ts> [--pack] [--verify] [--closed-imports] [--skip-dry-run] [--bind topic=spec[:export]]] [--operation ID]
   mount [inspect|set <alias> <json>|remove <alias>] [--operation ID] | builders [inspect|sanctions|add <pk> [json]|remove <pk>|set-policy <json>|pardon <pk>|challenge <json>|attest <json>|prove <json>|reopen <json>|fault <json>] [--operation ID]
   derive <drv-ref|drv-json> [--wasi] | registry init [out.json] [--name TEXT]
   admission [status] | admission op <opId> | admission notarize | admission close --through MS | admission submit <record>
@@ -138,7 +138,8 @@ Page application session (attaches to tendril agent run; --page <slug|id>):
   admission members | set-member <member-json> | remove-member <pk> (always rotates the epoch key) | invite|revoke-invite|set-open|set-admin|set-antispam|block-author|unblock-author|vouch-author|multisig-propose|multisig-approve|multisig-cancel|recovery-status|recovery-setup|recovery-request|recovery-approve|recovery-complete <json|id> [--operation ID]
   groups [list] | get <id> | of <topic> | create <json> | rotate <id> [json] | add-member <id> <pk> [--admin] | remove-member <id> <pk>
          [--registry TOPIC] [--operation ID]   Key groups: per-topic envelope keys ($keys) or sealed private groups
-  seals [inspect] | seals seal <json> --operation ID   Irreversibly freeze reducers or JSON paths ($seals)
+  seals [inspect|audit] | seals seal <json> --operation ID | seals spec <json> --operation ID
+                                               Inspect/audit $seals, irreversibly freeze reducers/paths, or install/tighten $seals.specs verification gates
   simulate <topic> <json> | simulate <updates-json-array>   Dry-run against the current state without signing
   blueprint export [out.json] [--title TEXT] [--no-schema]
   branches [status|enable|include|close|select] [LOG_HASH] [--operations HASH,HASH] --operation ID
@@ -165,7 +166,7 @@ const flagsByCommand = {
   retry: ['wait'], events: ['cursor', 'topics', 'limit'], watch: ['events', 'cursor', 'topics', 'limit'],
   logs: ['topics', 'latest'],
   signal: ['ttl'], topic: [], sql: ['topic', 'policies', 'table', 'limit', 'all', 'op', 'at', 'resolution', 'operation', 'author-time', 'wait'],
-  reducers: ['bind', 'pack', 'skip-dry-run', 'operation', 'author-time', 'wait'],
+  reducers: ['bind', 'pack', 'verify', 'closed-imports', 'skip-dry-run', 'operation', 'author-time', 'wait'],
   mount: ['operation', 'author-time', 'wait'],
   builders: ['operation', 'author-time', 'wait'],
   derive: ['wasi'],

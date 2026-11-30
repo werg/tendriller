@@ -38,7 +38,8 @@ test('page fork preserves state and Merkle ancestry while resetting target contr
     assert.deepEqual(Object.keys(fork.genesis.initialTopics.$admission.members), [f.device.identity.publicKey]);
     assert.equal(fork.genesis.initialTopics.$admission.admission.hostKey, hostKey);
     assert.deepEqual(fork.genesis.initialTopics.$admission.admission.accounts, ['child-owner']);
-    assert.equal(fork.genesis.initialTopics.$publications.current, null);
+    assert.equal(fork.genesis.initialTopics.$publications.format, 'chronolog-publications/v2');
+    assert.deepEqual(fork.genesis.initialTopics.$publications.branches, {});
     assert(!Object.hasOwn(fork.genesis.initialTopics, 'value'));
     assert(!Buffer.from(fork.genesisBytes).includes(Buffer.from('PRIVATE_FORK_VALUE_98234')));
     assert(fork.casNodes.filter(node => node.partition === 'public').every(node => !Buffer.from(node.bytes).includes(Buffer.from('PRIVATE_FORK_VALUE_98234'))));
