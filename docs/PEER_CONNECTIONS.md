@@ -42,6 +42,15 @@ online. Up to 9 online every pair links. Every device computes the same neighbou
 directory, so for each pair the lower identity dials and the higher one dials only after a passive
 wait. Measured: diameter 3 hops at 30 online, 4 at 100, 6 at 256.
 
+Only peers take part. A device's role is one readiness fact (`readiness.role`, `session/readiness.mjs`):
+a `viewer` reads a public log without writing it (not a writer, not an administrator); everyone
+else is a `peer`. A viewer opens no discovery or invitation socket, advertises nothing, links
+nobody and is linked by nobody: it reads from the host alone, through the edge-cached history head
+and segments ([history archive](PROTOCOL.md#history-archive), `host-sync.mjs`), on a 5-10 s poll. Every peer judges the others by the same verified control
+state, so a viewer never enters anyone's ring. The role follows membership: a viewer made a writer
+becomes a peer at once (it opens its sockets, re-reads the directory and dials its neighbours),
+and a writer demoted to reader closes them and goes back to reading the history head.
+
 A device keeps at most 12 links (Chronolog's own limit is 16). A full device takes a new link only
 for a neighbour, closing a link that is not one. `participation.preferPeers(ids)` adds peers to link
 beside the neighbours (a call's members, for full-mesh media).

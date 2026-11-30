@@ -115,7 +115,10 @@ async function signAttestation(
   const host = await requireHostAttestationIdentity(t.env);
   const now = t.now();
   const logId = activeLogId(t);
+  // One host-attestation primitive: a member record (`grant: 'member'`) here; a host pass is the
+  // same record with `grant: 'pass'` (`issueHostPass`, authority.ts).
   const payload: HostAttestationV2Payload = {
+    grant: 'member',
     subject: fields.subject,
     pageId: t.tid,
     logId,

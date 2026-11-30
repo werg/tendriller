@@ -254,38 +254,37 @@ export function createPeersClient({ base, request: dispatch, fetch: syncFetch, a
         historyDigest: res.headers.get('X-Tendril-Snapshot-Digest'),
       };
     },
-    async fetchPublicFeed(options = {}) {
+    /**
+     * The page's history head (`GET _tendril/history/head`): the manifest and the tail as one
+     * sync-v3 CBOR message, edge-cached by path. `{ bytes, etag }`, `{ notModified, etag }` for
+     * a matching `ifNoneMatch`, or null when the host has none (private log, no access).
+     */
+    async fetchHistoryHead(options = {}) {
       if (typeof transport !== 'function' || !/^https?:\/\//i.test(prefix)) return null;
-      const params = new URLSearchParams();
-      if (Number.isSafeInteger(options.sinceSeq) && options.sinceSeq > 0) params.set('sinceSeq', String(options.sinceSeq));
-      if (typeof options.sinceControl === 'string' && options.sinceControl) params.set('sinceControl', options.sinceControl);
-      const qs = params.toString();
-      const headers = options.ifNoneMatch ? { 'If-None-Match': options.ifNoneMatch } : {};
-      const res = await transport(`${prefix}/public/feed${qs ? `?${qs}` : ''}`, {
+      const res = await transport(`${prefix}/history/head`, {
         method: 'GET',
         credentials: 'same-origin',
-        headers,
+        headers: options.ifNoneMatch ? { 'If-None-Match': options.ifNoneMatch } : {},
         ...(options.signal ? { signal: options.signal } : {}),
       });
       if (res.status === 304) return { notModified: true, etag: res.headers.get('ETag') };
-      if (!res.ok) return null;
-      const body = await res.json().catch(() => null);
-      return body ? { ...body, etag: res.headers.get('ETag') } : null;
+      if (!res.ok) { await res.body?.cancel(); return null; }
+      return { bytes: new Uint8Array(await res.arrayBuffer()), etag: res.headers.get('ETag') };
     },
-    async fetchPublicPack(hash, options = {}) {
+    /** One history segment the current manifest lists, by SHA-256 (verify the hash before use). */
+    async fetchHistorySegment(hash, options = {}) {
       if (typeof transport !== 'function' || !/^https?:\/\//i.test(prefix) || !/^[0-9a-f]{64}$/.test(String(hash))) return null;
-      const res = await transport(`${prefix}/public/pack/${hash}`, {
+      const res = await transport(`${prefix}/history/segment/${hash}`, {
         method: 'GET',
         credentials: 'same-origin',
-        cache: 'force-cache',
         ...(options.signal ? { signal: options.signal } : {}),
       });
-      if (!res.ok) return null;
+      if (!res.ok) { await res.body?.cancel(); return null; }
       return new Uint8Array(await res.arrayBuffer());
     },
-    async requestCapabilityAttestation(publicKey, options = {}) {
-      const body = { publicKey, ...(Array.isArray(options.capabilities) ? { capabilities: options.capabilities } : {}) };
-      return request('peers/capability', { method: 'POST', body, signal: options.signal });
+    /** A host pass (`grant: 'pass'`, writer only) for `publicKey`: pass it as an op's `attestation` on a public page with `passes`. */
+    async requestPass(publicKey, options = {}) {
+      return request('peers/enrollment', { method: 'POST', body: { action: 'pass', publicKey }, signal: options.signal });
     },
     async uploadSnapshot(bytes, options = {}) {
       if (typeof transport !== 'function' || !/^https?:\/\//i.test(prefix)) return null;
@@ -316,10 +315,7 @@ export function createPeersClient({ base, request: dispatch, fetch: syncFetch, a
       if (!res.ok) return null;
       return res.json().catch(() => null);
     },
-    async discover(options = {}) {
-      const payload = Number.isSafeInteger(options.sample) && options.sample >= 1 ? { sample: options.sample } : {};
-      return validatePeerDirectory(await discovery('read', payload, options));
-    },
+    async discover(options = {}) { return validatePeerDirectory(await discovery('read', {}, options)); },
     async advertise(value, options = {}) {
       return validatePeerAdvertisementPresence(await discovery('advertise', { advertisement: validatePeerAdvertisement(value) }, options));
     },

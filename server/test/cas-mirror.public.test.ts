@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import {
-  casRef, ContentAddressedStore, MemoryBytesStore, putPackageDag, putTreeDag, signBuildAttestation,
+  casRef, ContentAddressedStore, MemoryBytesStore, putPackageDag, putTreeDag, signClaim,
 } from '@chronolog/peer-session/kernel';
 import { createCasMirrorClient, createHttpSyncClient, FactIdSet, type HttpSyncFactItem } from '@chronolog/peer-session/mirror';
 import { createLogGenesis, createApplicationSession, openApplicationDevice } from '@chronolog/peer-session';
@@ -75,8 +75,8 @@ describe('Tendriller Edge CAS & Derivation Mirror (/_tendril/cas, /_tendril/deri
     // 3. Publish and verify Ed25519 derivation attestation (forged rejected!)
     const builder = await createSigningIdentity();
     const drvRef = casRef('11'.repeat(32));
-    const att = await signBuildAttestation(
-      { drvRef, outputRef: pkg.ref, runtime: 'chronolog-quickjs/v2' },
+    const att = await signClaim(
+      { kind: 'build', drvRef, outputRef: pkg.ref, runtime: 'chronolog-quickjs/v2' },
       builder.publicKey,
       builder.privateKey,
     );

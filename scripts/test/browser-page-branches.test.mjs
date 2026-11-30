@@ -39,7 +39,7 @@ test('browser Workers transfer an exact private fork only to the target-owned de
   const target = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
   const stranger = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
   const requestId = 'fork-worker-transfer';
-  const handoff = { requestId, sourceOrigin: 'https://source.example', parentLogId: f.genesis.logId, mode: 'closed', label: 'My fork', keepParentWriters: false };
+  const handoff = { requestId, sourceOrigin: 'https://source.example', parentLogId: f.genesis.logId, mode: 'closed', label: 'My fork', keepParentWriters: false, lifetime: 'ad_hoc', starter: 'state' };
   const channel = new BroadcastChannel(`${protocol}:${targetId}:${requestId}`);
   let prepared, child;
   try {
@@ -81,7 +81,7 @@ test('document receiver binds encrypted package relay to the exact source window
   let bridge;
   try {
     bridge = openForkHandoffReceiver({ applicationId: appId, page_url: 'https://target.example/page/', forkHandoff: {
-      requestId, sourceOrigin: 'https://source.example', parentLogId, mode: 'closed', label: 'Target', keepParentWriters: false,
+      requestId, sourceOrigin: 'https://source.example', parentLogId, mode: 'closed', label: 'Target', keepParentWriters: false, lifetime: 'ad_hoc', starter: 'state',
     } });
     const message = { protocol, type: 'package', requestId, applicationId: appId, sealed: { ciphertext: 'opaque' } };
     await view.emit(message, {}, 'https://source.example');
@@ -120,7 +120,7 @@ test('browser provider validates the returned page and ignores messages from oth
         assert.equal(url.href, 'https://source.example/page/_tendril/branches');
         assert.deepEqual(JSON.parse(options.body), request);
         return Response.json({ id: 'abcdefghijkl', name: request.name, page_url: 'https://target.example/page/', application: { id: targetId },
-          forkHandoff: { requestId, parentLogId: parent, mode: 'closed', sourceOrigin: view.location.origin, label: request.name, keepParentWriters: false } });
+          forkHandoff: { requestId, parentLogId: parent, mode: 'closed', sourceOrigin: view.location.origin, label: request.name, keepParentWriters: false, lifetime: 'ad_hoc', starter: 'state' } });
       },
     });
     const finished = provider(request);

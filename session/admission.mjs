@@ -208,7 +208,7 @@ export async function inviteEmailDigest(secretBytes, email) {
   return `i1:${bytesToHex(new Uint8Array(mac))}`;
 }
 
-function buildAuthorityTopic(authority, identity, wrapKey, pqWrapKey) {
+function buildAuthorityTopic(authority, identity, wrapKey, pqWrapKey, hostKey) {
   if (!authority || authority.mode === 'attested') return null;
   if (authority.mode === 'multisig') {
     const rawSigners = Array.isArray(authority.signers) ? authority.signers : [];
@@ -252,8 +252,8 @@ function buildAuthorityTopic(authority, identity, wrapKey, pqWrapKey) {
           members: {},
           openRead: authority.openRead !== false,
           openWrite: authority.openWrite !== false,
-          admission: null,
-          ...(authority.capabilityPolicy ? { capabilityPolicy: authority.capabilityPolicy } : {}),
+          // Host passes (`passes: { capabilities: ['writer'], maxAgeMs? }`) are signed by the host key.
+          admission: authority.passes ? { hostKey, passes: authority.passes } : null,
           ...(authority.antiSpam ? { antiSpam: authority.antiSpam } : {}),
         },
       },
@@ -282,7 +282,7 @@ function buildAuthorityTopic(authority, identity, wrapKey, pqWrapKey) {
 export async function createPageGenesis({
   identity, wrapKey, pqWrapKey, hostKey, accounts = [], paranoid = false, ownerGrant = DEFAULT_OWNER_GRANT,
   subject = 'device', authority = undefined, admission = undefined, privateLog = undefined, signalPolicy = 'writers', snapshotTrust = undefined,
-  fuel = undefined, imports, privateImports, packages, bundle, enableMounts, enableBranches = true, includeSource = true, builders, topics, admissionSchedule, seals, keysPolicy, frozenReducers, salt,
+  fuel = undefined, imports, privateImports, packages, bundle, enableMounts, enableBranches = true, builders, topics, admissionSchedule, seals, keysPolicy, frozenReducers, salt,
 }) {
   if (!HEX.test(identity?.publicKey ?? '') || !HEX.test(wrapKey ?? '')) {
     throw failure('GENESIS_INPUT_INVALID');
@@ -294,7 +294,7 @@ export async function createPageGenesis({
   if (paranoid && authority?.mode === 'open') throw failure('PARANOID_OPEN_PAGE', 'An open page admits anyone, so it cannot be paranoid.');
   const fuelTier = fuel ?? (paranoid ? 'metered' : 'trusted');
   const mode = paranoid ? PARANOID_ON_LOG : 'attested';
-  const builtAuthority = buildAuthorityTopic(authority, identity, wrapKey, pqWrapKey);
+  const builtAuthority = buildAuthorityTopic(authority, identity, wrapKey, pqWrapKey, hostKey);
   // A Tendriller-managed signal preset applies to attested and open pages; multisig pages and
   // custom `$admission` reducers keep their own signal rules.
   const callerAdmission = Boolean(topics && Object.hasOwn(topics, '$admission'));
@@ -302,12 +302,15 @@ export async function createPageGenesis({
   // a custom `$admission` reducer keeps its own (Chronolog's `verify` when it says nothing).
   const trust = paranoid ? 'none' : snapshotTrust !== undefined ? snapshotTrustMode(snapshotTrust) : callerAdmission ? undefined : 'administrators';
   const signals = authority?.mode === 'multisig' || callerAdmission ? undefined : { rules: signalRules(signalPolicy) };
+  // The built `$admission` state replaces Chronolog's seed, so it carries the history-admission
+  // schedule itself (a signed-frontier closing policy on open-write pages, LOCAL_FIRST.md).
+  const schedule = admissionSchedule?.map(entry => ({ effectiveAfterMs: Number(entry.effectiveAfterMs), policy: entry.policy }));
   const authorityState = builtAuthority?.topic.initialState
-    ? { ...builtAuthority.topic.initialState, ...(signals ? { signals } : {}), ...(trust ? { snapshotTrust: trust } : {}) }
+    ? { ...builtAuthority.topic.initialState, ...(signals ? { signals } : {}), ...(trust ? { snapshotTrust: trust } : {}), ...(schedule ? { schedule } : {}) }
     : undefined;
-  const baseTopics = includeSource && !(topics && Object.hasOwn(topics, 'source'))
-    ? { ...(topics ?? {}), source: { module: 'chronolog/source', export: 'sourceRepo' } }
-    : topics;
+  // The SQL-backed `source` repository is bound on first use (`createSourceRepo().init()`), so a
+  // page that never stores source never needs SQLite to open.
+  const baseTopics = topics;
   const resolvedTopics = builtAuthority && !callerAdmission
     ? { ...(baseTopics ?? {}), $admission: authorityState ? { ...builtAuthority.topic, initialState: authorityState } : builtAuthority.topic }
     : baseTopics;
@@ -647,10 +650,6 @@ export function createAdmission(session, {
   removalConfirmDelayMs = 250, maxRemovalConfirmDelayMs = 4_000,
   // Delay of the background admission-metadata index after a member's host sync (a scheduler task).
   indexDelayMs = 1_000,
-  // Optional callback returning online peer public keys for deterministic admission leader jitter.
-  onlinePeers = null,
-  leaderStepMs = 400,
-  leaderMaxDelayMs = 2_400,
 } = {}) {
   const identity = session.device.identity;
   const applicationId = session.logId ?? session.applicationId;

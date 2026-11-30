@@ -1,9 +1,9 @@
 // Try-Before-You-Fork bar, Ephemeral 24h "Keep" banner, and In-Browser Source Inspector.
 // Works on any public read-only starter (`openRead && !openWrite`), any live public page,
-// and any hosted ephemeral fork (`configuration.ephemeralExpiresAt`).
+// and any hosted ephemeral fork (`configuration.expiresAt`).
 import { createCasMirrorClient } from '@chronolog/peer-session/mirror';
 import { createBrowserPageForkProvider } from '@tendriller/core/browser-branches';
-import { listSourceFiles, readSourceFileBytes } from '@tendriller/core/source';
+import { casMirrorContentSource, createSourceRepo } from '@tendriller/core/source';
 
 const escapeHtml = value => String(value ?? '')
   .replaceAll('&', '&amp;')
@@ -21,10 +21,11 @@ function formatRemaining(expiresAt) {
 /**
  * Mounts the starter / ephemeral-fork / source-inspector bar into `container`.
  *
- * - On an ephemeral hosted fork (`configuration.ephemeralExpiresAt`): shows countdown + "Keep this Tendril" button.
+ * - On an ephemeral hosted fork (`configuration.expiresAt`): shows countdown + "Keep this Tendril" button
+ *   (the page lifecycle's `keep` action: the page becomes resident in the slot it already holds).
  * - On a public read-only starter (`openRead && !openWrite`): offers instant "Try locally" (real local in-memory fork),
- *   "Try with my agent (24h)" (real hosted ephemeral fork), "Fork to my Tendriller" (clean / sample-data / follow),
- *   and "Inspect source" (in-browser viewer over the `source` topic's `chronolog-tree/v1`).
+ *   "Try with my agent (24h)" (real hosted ephemeral fork), "Fork to my Tendriller" (starter: state / clean / follow),
+ *   and "Inspect source" (in-browser viewer over the page's verified Git source repository).
  * - On a public open-write page: offers a clean "Fork my own copy" + "Inspect source" action.
  */
 export function mountPublicStarterBar({
@@ -39,12 +40,17 @@ export function mountPublicStarterBar({
   serviceOrigin = configuration.serviceOrigin ?? '',
   pageId = configuration.pageId ?? '',
 } = {}) {
-  let expiresAt = Number.isFinite(configuration.ephemeralExpiresAt) ? configuration.ephemeralExpiresAt : null;
+  let expiresAt = Number.isFinite(configuration.expiresAt) ? configuration.expiresAt : null;
   const isEphemeral = expiresAt !== null && expiresAt > 0;
   const pageEndpoint = configuration.page_url ? new URL('_tendril/', configuration.page_url) : null;
   const forkPage = pageEndpoint && session?.extensions?.call ? createBrowserPageForkProvider({ session, configuration }) : null;
-  const publicMirror = openRead && pageEndpoint ? createCasMirrorClient(pageEndpoint.href) : undefined;
+  // Read-only visitors may have no connected peer: the host's public CAS mirror serves public blobs,
+  // which the repository verifies against their Git SHAs like any other source.
   if (!openRead && !isEphemeral) return { unmount() {} };
+  const detachMirror = openRead && pageEndpoint && session?.content?.attachSource
+    ? session.content.attachSource('tendril-cas-mirror', casMirrorContentSource(createCasMirrorClient(pageEndpoint.href)))
+    : () => {};
+  const repo = session?.content ? createSourceRepo(session) : null;
 
   const host = document.createElement('aside');
   host.className = 'tendril-starter-bar';
@@ -71,7 +77,8 @@ export function mountPublicStarterBar({
 
   async function openSourceInspector() {
     closeOverlays();
-    const listed = listSourceFiles(session);
+    let listed = null;
+    try { listed = repo ? await repo.tree(undefined, { limit: 2000 }) : null; } catch { listed = null; }
     drawer = document.createElement('section');
     drawer.setAttribute('aria-label', 'Tendril source inspector');
     drawer.style.cssText = [
@@ -82,7 +89,7 @@ export function mountPublicStarterBar({
     const files = listed?.files ?? [];
     drawer.innerHTML = `
       <header style="display:flex;align-items:center;justify-content:space-between;padding:10px 14px;border-bottom:1px solid #1e293b;font-family:system-ui,sans-serif">
-        <div><strong>Self-Hosted Source</strong> ${listed ? `<span style="opacity:.7">commit ${escapeHtml(listed.commitSha.slice(0, 10))} · ${files.length} files</span>` : '<span style="opacity:.7">No source commits yet</span>'}</div>
+        <div><strong>Self-Hosted Source</strong> ${listed?.commitSha ? `<span style="opacity:.7">commit ${escapeHtml(listed.commitSha.slice(0, 10))} · ${files.length}${listed.cursor ? '+' : ''} files</span>` : '<span style="opacity:.7">No source commits yet</span>'}</div>
         <button type="button" data-close style="${btnStyle(false)}">Close</button>
       </header>
       <div style="display:grid;grid-template-columns:220px 1fr;min-height:0">
@@ -94,8 +101,6 @@ export function mountPublicStarterBar({
     const nav = drawer.querySelector('[data-list]');
     const pre = drawer.querySelector('[data-code]');
     const decoder = new TextDecoder();
-    const state = session?.topic?.('source');
-    const commit = listed ? state?.commits?.[listed.commitSha] : null;
     for (const file of files) {
       const item = document.createElement('button');
       item.type = 'button';
@@ -104,8 +109,7 @@ export function mountPublicStarterBar({
       item.addEventListener('click', async () => {
         pre.textContent = 'Loading...';
         try {
-          const bytes = commit ? await readSourceFileBytes(session, commit, file.path, { state, publicMirror }) : null;
-          pre.textContent = bytes ? decoder.decode(bytes) : `File ${file.path} not cached locally.`;
+          pre.textContent = decoder.decode((await repo.read(listed.commitSha, file.path)).bytes);
         } catch (err) {
           pre.textContent = `Could not read ${file.path}: ${err.message}`;
         }
@@ -115,19 +119,18 @@ export function mountPublicStarterBar({
     document.body.appendChild(drawer);
   }
 
-  async function dispatchPublicFork({ name, starterMode, ephemeral, keepLocalEdits }) {
+  async function dispatchPublicFork({ name, starter, lifetime, keepLocalEdits }) {
     if (typeof onFork === 'function') {
-      return onFork({ name, starterMode, ephemeral, keepLocalEdits });
+      return onFork({ name, starter, lifetime, keepLocalEdits });
     }
     if (forkPage) {
       return forkPage({ requestId: crypto.randomUUID(), name: name || 'My Tendril',
-        mode: starterMode === 'follow' ? 'open' : 'closed', announce: false, keepParentWriters: false,
-        starterMode, ...(ephemeral ? { ephemeral: true } : {}) });
+        mode: starter === 'follow' ? 'open' : 'closed', announce: false, keepParentWriters: false, starter, lifetime });
     }
     const base = serviceOrigin || window.location.origin;
     const url = new URL('/fork', base);
     if (pageId) url.searchParams.set('from', pageId);
-    if (ephemeral) url.searchParams.set('ephemeral', '1');
+    if (lifetime === 'ephemeral') url.searchParams.set('lifetime', 'ephemeral');
     if (name) url.searchParams.set('name', name);
     window.open(url.toString(), '_blank', 'noopener');
   }
@@ -152,9 +155,9 @@ export function mountPublicStarterBar({
         </label>
         ${canTransferState ? `<fieldset style="border:1px solid #334155;border-radius:8px;padding:10px;display:grid;gap:6px;font-size:13px">
           <legend style="padding:0 6px;color:#94a3b8">Starting state</legend>
-          <label><input type="radio" name="starterMode" value="sample-data" checked> <strong>Start with sample data</strong> — copy current starter data &amp; source</label>
-          <label><input type="radio" name="starterMode" value="clean"> <strong>Clean start</strong> — keep the source and reducer bindings, reset application state</label>
-          ${ephemeralDefault ? '' : '<label><input type="radio" name="starterMode" value="follow"> <strong>Follow upstream updates</strong> — use an unencrypted log so later public source operations can be pulled</label>'}
+          <label><input type="radio" name="starter" value="state" checked> <strong>Start with sample data</strong> — copy current starter data &amp; source</label>
+          <label><input type="radio" name="starter" value="clean"> <strong>Clean start</strong> — keep the source and reducer bindings, reset application state</label>
+          ${ephemeralDefault ? '' : '<label><input type="radio" name="starter" value="follow"> <strong>Follow upstream updates</strong> — use an unencrypted log so later public source operations can be pulled</label>'}
         </fieldset>` : ''}
         <p data-error role="status" hidden></p>
         <label style="font-size:13px"><input type="checkbox" name="ephemeral" ${ephemeralDefault ? 'checked' : ''}> Temporary 24h tryout (auto-expires unless you click Keep)</label>
@@ -173,11 +176,11 @@ export function mountPublicStarterBar({
       const button = form.querySelector('[type=submit]');
       button.disabled = true;
       try {
-        const starterMode = String(fd.get('starterMode') ?? 'sample-data');
+        const starter = String(fd.get('starter') ?? 'state');
         await dispatchPublicFork({
           name: String(fd.get('name') ?? '').trim(),
-          starterMode,
-          ephemeral: starterMode !== 'follow' && fd.get('ephemeral') !== null,
+          starter,
+          lifetime: starter !== 'follow' && fd.get('ephemeral') !== null ? 'ephemeral' : 'ad_hoc',
           keepLocalEdits: fd.get('keepLocalEdits') !== null,
         });
         closeOverlays();
@@ -212,8 +215,8 @@ export function mountPublicStarterBar({
         btn.disabled = true;
         btn.textContent = 'Keeping...';
         try {
-          const res = await fetch(pageEndpoint ? new URL('page/keep', pageEndpoint) : './_tendril/page/keep', { method: 'POST', credentials: 'same-origin' });
-          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          const res = await fetch(pageEndpoint ? new URL('lifecycle/keep', pageEndpoint) : './_tendril/lifecycle/keep', { method: 'POST', credentials: 'same-origin' });
+          if (!res.ok) throw new Error((await res.json().catch(() => null))?.error?.message ?? `HTTP ${res.status}`);
           host.innerHTML = '<span><strong>Kept!</strong> This Tendril is now permanent in your account.</span>';
           setTimeout(() => host.remove(), 4000);
         } catch (err) {
@@ -251,7 +254,7 @@ export function mountPublicStarterBar({
 
   render();
   if (isEphemeral && pageEndpoint) {
-    void fetch(new URL('page/keep', pageEndpoint), { credentials: 'same-origin', cache: 'no-store' }).then(async response => {
+    void fetch(new URL('lifecycle', pageEndpoint), { credentials: 'same-origin', cache: 'no-store' }).then(async response => {
       if (!response.ok) return;
       const current = await response.json();
       if (current.expiresAt === null) { expiresAt = null; if (openRead) render(); else host.remove(); }
@@ -263,6 +266,7 @@ export function mountPublicStarterBar({
   return {
     unmount() {
       closeOverlays();
+      detachMirror();
       host.remove();
     },
   };

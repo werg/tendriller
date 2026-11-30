@@ -37,6 +37,6 @@ describe('Dashboard page creation UI', () => {
     expect(rendered.body).not.toContain('Browser-first (no agent required)');
     expect(rendered.body).not.toContain('instant-create-title');
     expect(rendered.body).toContain('id="build-prompt"');
-    expect(rendered.body).toContain('action="/dashboard/t/aaaaaaaaaaaa/remix"');
+    expect(rendered.body).toContain('action="/dashboard/t/aaaaaaaaaaaa/fork"');
   });
 });

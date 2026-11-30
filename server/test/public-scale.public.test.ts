@@ -7,18 +7,18 @@ import {
   decodeRecord, openApplicationDevice, type ApplicationSession, type OperationAttestation,
 } from '@chronolog/peer-session';
 import { MemoryBytesStore } from '@chronolog/peer-session/kernel';
-import { encodeHttpSyncPayload } from '@chronolog/peer-session/mirror';
+import { decodeHttpSyncPayload, encodeHttpSyncPayload } from '@chronolog/peer-session/mirror';
 import { authorityRecord } from '../../contract/authority.mjs';
-import { validatePeerDirectory } from '../../contract/discovery.mjs';
 import { createPageGenesis } from '../../session/admission.mjs';
 import { participantIdentity, type PagePrincipal } from '../src/access';
-import { handleCasMirror, SYNC_LIMITS } from '../src/cas-mirror';
+import { handleCasMirror } from '../src/cas-mirror';
+import { ALLOWANCES, chargesOwner } from '../src/capacity';
 import { sha256Hex } from '../src/ids';
-import { compactStoredControlOps, readControlState, replayStoredControl } from '../src/control-replay';
-import { listPublicPacks, maybeRollupPublicPacks, PUBLIC_PACK_FORMAT, readPublicMailboxOps } from '../src/public-packs';
+import { readControlState } from '../src/control-replay';
+import { storeSyncFacts } from '../src/sync-store';
+import { archiveHistory, HISTORY_SEGMENT_FORMAT, historySegmentKey, publicHistory, type HistoryManifest } from '../src/history-archive';
 import { admitPageTraffic } from '../src/traffic-budget';
-import { agentPrincipal, api, create, grantAgent, inDO, joinAccountAgent, ownerHeaders, req, type Handle } from './helpers';
-import { peerApi, peerApiJson } from './peer-exchange';
+import { advance, create, inDO, req, type Handle } from './helpers';
 
 const origin = (h: Handle) => new URL(h.page_url).origin;
 
@@ -46,13 +46,10 @@ const hostAttestationPublicKey = JSON.parse(env.HOST_ATTESTATION_KEY!).publicKey
 async function createPublicPage(options: {
   openRead?: boolean;
   openWrite?: boolean;
-  capabilityPolicy?: Record<string, unknown>;
+  passes?: Record<string, unknown>;
 } = {}) {
   const h = await create();
   const adminDev = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
-  const capPolicy = options.capabilityPolicy
-    ? { ...options.capabilityPolicy, issuerKey: options.capabilityPolicy.issuerKey ?? hostAttestationPublicKey }
-    : undefined;
   const created = await createPageGenesis({
     identity: adminDev.identity,
     wrapKey: adminDev.wrapKey.publicKey,
@@ -61,8 +58,9 @@ async function createPublicPage(options: {
       mode: 'open',
       openRead: options.openRead ?? true,
       openWrite: options.openWrite ?? false,
-      ...(capPolicy ? { capabilityPolicy: capPolicy } : {}),
+      ...(options.passes ? { passes: options.passes } : {}),
     },
+    hostKey: hostAttestationPublicKey,
     imports: { 'app/notes': NOTES_REDUCER },
     topics: { notes: { module: 'app/notes' } },
   } as any);
@@ -90,13 +88,13 @@ describe('public tendril & large-group scaling', () => {
   it('isolates openPublic traffic budgets from owner ACCOUNT_RATE and allows >8 concurrent public sync readers', async () => {
     const { h, admin } = await createPublicPage({ openRead: true, openWrite: false });
     try {
-      // 1. Verify admitPageTraffic({ chargeAccount: false }) does not call ACCOUNT_RATE.
+      // 1. Traffic on the public budget charges no account (chargesOwner), only the page.
       let accountCalls = 0, pageCalls = 0;
       const fakeEnv = {
         PAGE_RATE: { limit: async () => { pageCalls++; return { success: true }; } },
         ACCOUNT_RATE: { limit: async () => { accountCalls++; return { success: false }; } },
       } as any;
-      await admitPageTraffic(fakeEnv, 'tid-1', 'acct-owner', undefined, { chargeAccount: false });
+      await admitPageTraffic(fakeEnv, 'tid-1', chargesOwner(`public:tid-1`) ? 'acct-owner' : null);
       expect(pageCalls).toBe(1);
       expect(accountCalls).toBe(0);
 
@@ -130,8 +128,8 @@ describe('public tendril & large-group scaling', () => {
             },
           }),
         });
-        // Hold 10 (> SYNC_LIMITS.perPrincipal = 8) concurrent anonymous public viewers simultaneously.
-        const count = SYNC_LIMITS.perPrincipal + 2;
+        // Hold 10 (> ALLOWANCES.sync.perBudget = 8) concurrent anonymous public viewers simultaneously.
+        const count = ALLOWANCES.sync.perBudget + 2;
         const pending = Array.from({ length: count }, () => handleCasMirror(t, held(), 'sync/control', pubPrincipal));
         try {
           // Owner still gets its own sync request cleanly without colliding with public bucket.
@@ -150,7 +148,7 @@ describe('public tendril & large-group scaling', () => {
     }
   });
 
-  it('serves immutable public snapshots, rolls up R2 public fact packs, and serves short-TTL public feed', async () => {
+  it('serves the public snapshot, archives public ops into history segments, and serves the short-TTL history head', async () => {
     const { h, admin, created } = await createPublicPage({ openRead: true, openWrite: false });
     try {
       // D1 mirrors open_readers=1 and private_log=0 so the edge Worker can bypass the DO for immutable objects.
@@ -196,69 +194,75 @@ describe('public tendril & large-group scaling', () => {
 
       const snapByHash = await req(`${h.page_url}_tendril/peers/snapshot/${upBody.hash}`, { headers: { Origin: origin(h) } });
       expect(snapByHash.status).toBe(200);
-      expect(snapByHash.headers.get('Cache-Control')).toContain('public, max-age=31536000, immutable');
+      expect(snapByHash.headers.get('Cache-Control')).toBe('public, max-age=60');
       expect(new Uint8Array(await snapByHash.arrayBuffer())).toEqual(snapBytes);
 
-      // Roll up the first 4 public mailbox_ops into an immutable R2 pack and verify tombstoning + pack serving + feed.
+      // Archive the first 4 public mailbox_ops into one history segment: their rows stay (ids,
+      // quotas) without bytes, and the segment is served by hash while the manifest lists it.
       const rolled = await inDO(h.id, async t => {
         const state = (await readControlState(t))!;
-        const packed = await maybeRollupPublicPacks(t, state, { packSize: 4 });
-        const packs = listPublicPacks(t);
-        const tombstoned = t.db.one<{ n: number }>('SELECT COUNT(*) AS n FROM mailbox_ops WHERE LENGTH(raw) = 0')!.n;
+        const archived = await archiveHistory(t, state, { segmentOps: 4, controlSegmentOps: 10_000 });
+        const segments = t.db.all<{ hash: string; count: number }>("SELECT hash, count FROM history_segments WHERE kind = 'ops'");
+        const archivedRows = t.db.one<{ n: number }>('SELECT COUNT(*) AS n FROM mailbox_ops WHERE LENGTH(raw) = 0 AND segment IS NOT NULL')!.n;
         const live = t.db.one<{ n: number }>('SELECT COUNT(*) AS n FROM mailbox_ops WHERE LENGTH(raw) > 0')!.n;
-        return { packed, packs, tombstoned, live };
+        return { archived, segments, archivedRows, live };
       });
-      expect(rolled.packed).toBe(4);
-      expect(rolled.packs).toHaveLength(1);
-      expect(rolled.tombstoned).toBe(4);
+      expect(rolled.archived).toBe(4);
+      expect(rolled.segments).toHaveLength(1);
+      expect(rolled.archivedRows).toBe(4);
       expect(rolled.live).toBe(2);
 
-      const packHash = rolled.packs[0]!.hash;
-      const packRes = await req(`${h.page_url}_tendril/public/pack/${packHash}`, { headers: { Origin: origin(h) } });
-      expect(packRes.status).toBe(200);
-      expect(packRes.headers.get('Cache-Control')).toContain('public, max-age=31536000, immutable');
-      const decodedPack = decodeRecord(new Uint8Array(await packRes.arrayBuffer())) as { format: string; ops: Uint8Array[] };
-      expect(decodedPack.format).toBe(PUBLIC_PACK_FORMAT);
-      expect(decodedPack.ops).toHaveLength(4);
+      const segmentHash = rolled.segments[0]!.hash;
+      const segmentRes = await req(`${h.page_url}_tendril/history/segment/${segmentHash}`, { headers: { Origin: origin(h) } });
+      expect(segmentRes.status).toBe(200);
+      expect(segmentRes.headers.get('Cache-Control')).toBe('public, max-age=60');
+      const decodedSegment = decodeRecord(new Uint8Array(await segmentRes.arrayBuffer())) as { format: string; ops: Uint8Array[] };
+      expect(decodedSegment.format).toBe(HISTORY_SEGMENT_FORMAT);
+      expect(decodedSegment.ops).toHaveLength(4);
 
-      // A new active peer uses ordinary sync, including bytes whose hot rows were packed.
+      // An active peer syncs: archived ids are listed but unavailable by sync (they live in
+      // segments), so sync converges with the tail; the segments come from the archive.
       const freshDevice = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
       const fresh = await createApplicationSession({
         device: freshDevice, genesis: created.genesisBytes, casNodes: created.casNodes,
         wasmModule: quickJsWasm, sqliteWasmModule: sqliteCasWasm,
       });
       try {
-        expect((await syncWithHost(h, fresh)).control?.converged).toBe(true);
+        const synced = await syncWithHost(h, fresh);
+        expect(synced.control?.converged).toBe(true);
+        expect(synced.control?.unavailable?.length).toBe(4);
+        await fresh.mergeFacts({ publicOps: decodedSegment.ops, encryptedEnvelopes: [], casNodes: [], retentions: [], evidence: [] });
         expect(fresh.topic('notes')).toEqual(admin.topic('notes'));
       } finally { await fresh.close(); }
 
-      const feedRes = await req(`${h.page_url}_tendril/public/feed`, { headers: { Origin: origin(h) } });
-      expect(feedRes.status).toBe(200);
-      expect(feedRes.headers.get('Cache-Control')).toContain('public, max-age=2');
-      const feed = await feedRes.json() as any;
-      expect(feed.snapshot?.hash).toBe(upBody.hash);
-      expect(feed.packs).toHaveLength(1);
-      expect(feed.packs[0].hash).toBe(packHash);
-      expect(feed.tailOps).toHaveLength(2);
+      // The edge cached the head the snapshot request read (before the archive) for 2 s.
+      await new Promise(resolve => setTimeout(resolve, 2_100));
+      const headRes = await req(`${h.page_url}_tendril/history/head`, { headers: { Origin: origin(h) } });
+      expect(headRes.status).toBe(200);
+      expect(headRes.headers.get('Cache-Control')).toBe('public, max-age=2');
+      expect(headRes.headers.get('Content-Type')).toBe('application/vnd.chronolog.sync-v3+cbor');
+      const head = decodeHttpSyncPayload(new Uint8Array(await headRes.arrayBuffer()));
+      const manifest = decodeRecord(head.meta!.manifest as Uint8Array) as HistoryManifest;
+      expect(manifest.stateSnapshot?.outputRef).toBe(`cas:sha256-${upBody.hash}`);
+      expect(manifest.segments.filter(s => s.kind === 'ops').map(s => s.hash)).toEqual([segmentHash]);
+      const controlTail = Number(head.meta!.controlTail);
+      expect(head.push.length - controlTail).toBe(2);
 
-      // A suffix read skips an unavailable pack of older operations, while a cold replay
-      // must report the gap. Arrival sequence is solely the pack lookup cursor.
-      await inDO(h.id, async t => {
-        const state = (await readControlState(t))!;
-        const firstPackThrough = t.db.one<{ ts: number }>('SELECT MAX(author_ts) AS ts FROM mailbox_ops WHERE seq <= ?', rolled.packs[0]!.lastSeq)!.ts;
-        await t.env.FILES!.delete(`t/${t.tid}/public-packs/${packHash}`);
-        const suffix = await readPublicMailboxOps(t, state.logId, { afterMs: firstPackThrough });
-        expect(suffix.every(row => row.author_ts > firstPackThrough)).toBe(true);
-        expect(suffix).toHaveLength(2);
-        await expect(readPublicMailboxOps(t, state.logId)).rejects.toMatchObject({ code: 'public_pack_unavailable' });
-      });
-
-      // Conditional ETag 304 on feed.
-      const etag = feedRes.headers.get('ETag')!;
-      const feed304 = await req(`${h.page_url}_tendril/public/feed`, {
+      // Conditional ETag 304 on the head.
+      const etag = headRes.headers.get('ETag')!;
+      const head304 = await req(`${h.page_url}_tendril/history/head`, {
         headers: { Origin: origin(h), 'If-None-Match': etag },
       });
-      expect(feed304.status).toBe(304);
+      expect(head304.status).toBe(304);
+
+      await inDO(h.id, async t => {
+        const state = (await readControlState(t))!;
+        await t.env.FILES!.delete(historySegmentKey(h.id, segmentHash));
+        const suffix: number[] = [];
+        for await (const row of publicHistory(t, state.logId, { afterMs: firstAuthorTime + 3 })) suffix.push(row.author_ts);
+        expect(suffix).toEqual([firstAuthorTime + 4, firstAuthorTime + 5]);
+        await expect(publicHistory(t, state.logId).next()).rejects.toMatchObject({ code: 'history_segment_unavailable' });
+      });
     } finally {
       await admin.close();
     }
@@ -268,7 +272,7 @@ describe('public tendril & large-group scaling', () => {
     const { h, admin, created } = await createPublicPage({
       openRead: true,
       openWrite: false,
-      capabilityPolicy: { allowedCapabilities: ['writer'], maxAgeMs: 600_000 },
+      passes: { capabilities: ['writer'], maxAgeMs: 600_000 },
     });
     const visitorDev = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
     const visitor = await createApplicationSession({
@@ -293,11 +297,12 @@ describe('public tendril & large-group scaling', () => {
       expect(redeemed.status).toBe(303);
       const barePage = { ...h, page_url: redeemed.headers.get('Location')! };
       const cookie = redeemed.headers.get('Set-Cookie')!.split(';')[0]!;
-      const capRes = await req(`${barePage.page_url}_tendril/peers/capability`, {
+      // A pass is the host-attestation record with `grant: 'pass'`, issued by enrollment.
+      const capRes = await req(`${barePage.page_url}_tendril/peers/enrollment`, {
         method: 'POST',
         anonymous: true,
         headers: { 'Content-Type': 'application/json', Origin: origin(barePage), Cookie: cookie },
-        body: JSON.stringify({ publicKey: visitorDev.identity.publicKey, capabilities: ['writer'] }),
+        body: JSON.stringify({ action: 'pass', publicKey: visitorDev.identity.publicKey }),
       });
       expect(capRes.status).toBe(200);
       const capJson = await capRes.json() as {
@@ -306,6 +311,9 @@ describe('public tendril & large-group scaling', () => {
       };
       expect(capJson.capabilities).toEqual(['writer']);
       const attestation = capJson.attestation;
+      expect(attestation.payload).toMatchObject({ grant: 'pass', capabilities: ['writer'] });
+      // The pass names no account: the host keeps the issuing account to itself.
+      expect(attestation.payload).not.toHaveProperty('accountId');
 
       // Visitor is NOT a writer and NOT in $admission.members, yet can author and sync an attested op cleanly!
       expect(visitor.isWriter(visitorDev.identity.publicKey)).toBe(false);
@@ -322,94 +330,31 @@ describe('public tendril & large-group scaling', () => {
       expect((admin.topic('notes') as any)?.['guest-msg']).toBe('hello-stateless');
       // $admission.members stays empty (no visitor bloat!).
       expect(Object.keys((admin.topic('$admission') as any)?.members ?? {})).not.toContain(visitorDev.identity.publicKey);
+
+      // The kernel judges a pass at the author-chosen time only; the host also judges arrival.
+      // Relayed by any participant (here the host's own participant), an op arriving after expiry
+      // (plus skew) is not stored though it is dated inside the window, and neither is one whose
+      // account has been suspended since.
+      const relay = async () => {
+        const facts = await visitor.exportFacts();
+        return inDO(h.id, async t => {
+          const result = await storeSyncFacts(t, 'control', facts.publicOps, [], { principal: null, writer: { uploader: 'host', owner: false } });
+          return { refused: result.refusedFacts.map(r => r.reason), stored: t.db.one<{ n: number }>('SELECT COUNT(*) AS n FROM mailbox_ops')!.n };
+        });
+      };
+      const before = (await relay()).stored;
+      await (await visitor.submit({ visibility: 'public', updates: [{ topic: 'notes', input: { key: 'late', value: 'x' } }], attestation })).materialized();
+      await advance(h.id, 600_000 + 5 * 60_000 + 1_000);
+      expect(await relay()).toEqual({ refused: ['auth'], stored: before });
+      await advance(h.id, -(600_000 + 5 * 60_000 + 1_000));
+      expect((await relay()).stored).toBe(before + 1);
+
+      await (await visitor.submit({ visibility: 'public', updates: [{ topic: 'notes', input: { key: 'suspended', value: 'x' } }], attestation })).materialized();
+      await env.ACCOUNTS.prepare('UPDATE accounts SET suspended_at = ? WHERE id = ?').bind(Date.now(), visitorAccount).run();
+      expect(await relay()).toEqual({ refused: ['auth'], stored: before + 1 });
     } finally {
       await visitor.close();
       await admin.close();
-    }
-  });
-
-  it('compacts stored control ops behind a verified control checkpoint and prunes superseded scope checkpoints', async () => {
-    const { h, admin, created } = await createPublicPage({ openRead: true, openWrite: false });
-    try {
-      // Author several control ops on $admission (e.g. setting antiSpam config or adding/removing moderators).
-      const firstAuthorTime = Date.now() - 1_000;
-      for (let i = 0; i < 6; i++) {
-        const sub = await admin.submit({
-          visibility: 'public',
-          authorTimestampMs: BigInt(firstAuthorTime + i),
-          updates: [{ topic: '$admission', input: { action: 'setAntiSpam', antiSpam: { minIntervalMs: 100 + i, maxPayloadBytes: 4096 } } }],
-        });
-        expect((await sub.materialized()).outcome).toBe('accepted');
-      }
-      await syncWithHost(h, admin);
-
-      // Store >260 sequential checkpoints for the SAME scope_id to prove PK accumulation is fixed.
-      await inDO(h.id, async t => {
-        for (let ts = 1; ts <= 270; ts++) {
-          t.db.run('DELETE FROM checkpoints WHERE scope_id = ? AND closed_through < ?', 'scope-a', ts);
-          t.db.run('INSERT OR REPLACE INTO checkpoints(scope_id, closed_through, raw) VALUES(?, ?, ?)', 'scope-a', ts, new Uint8Array([1, 2, 3]));
-        }
-        const rows = t.db.one<{ n: number }>('SELECT COUNT(*) AS n FROM checkpoints WHERE scope_id = ?', 'scope-a')!.n;
-        expect(rows).toBe(1);
-        // Clean up synthetic test checkpoint rows before real compaction replay.
-        t.db.run('DELETE FROM checkpoints WHERE scope_id = ?', 'scope-a');
-      });
-
-      const before = await inDO(h.id, async t => {
-        const state = (await readControlState(t))!;
-        const count = t.db.one<{ n: number }>('SELECT COUNT(*) AS n FROM control_ops')!.n;
-        return { stateRoot: state.control.stateRoot, historyDigest: state.control.historyDigest, count };
-      });
-      expect(before.count).toBe(6);
-
-      const compacted = await inDO(h.id, async t => {
-        const removed = await compactStoredControlOps(t);
-        const remaining = t.db.one<{ n: number }>('SELECT COUNT(*) AS n FROM control_ops')!.n;
-        const replayed = await replayStoredControl(t, created.genesisBytes);
-        const kept = (await readControlState(t))!;
-        return {
-          removed,
-          remaining,
-          replayedRoot: replayed.control.stateRoot,
-          keptRoot: kept.control.stateRoot,
-        };
-      });
-      expect(compacted.removed).toBe(6);
-      expect(compacted.remaining).toBe(0);
-      expect(compacted.replayedRoot).toBe(before.stateRoot);
-      expect(compacted.keptRoot).toBe(before.stateRoot);
-    } finally {
-      await admin.close();
-    }
-  });
-
-  it('returns bounded random peer directory samples without breaking strict directory validation', async () => {
-    const h = await create();
-    const agents = await Promise.all(
-      Array.from({ length: 3 }, async (_, i) => grantAgent(h, await joinAccountAgent(h, `peer-agent-${i}`), ['host:read', 'participants:connect'])),
-    );
-    const headers = { Upgrade: 'websocket', 'Sec-WebSocket-Protocol': 'tendriller.discovery.v1' };
-    const sockets: WebSocket[] = [];
-    try {
-      for (let i = 0; i < 8; i++) {
-        const a = agents[i % agents.length]!;
-        const peerId = (i + 1).toString(16).padStart(64, '0');
-        const wsRes = await api(a, 'GET', `peers/discovery/watch?peerId=${peerId}`, undefined, headers);
-        expect(wsRes.status).toBe(101);
-        wsRes.webSocket!.accept();
-        sockets.push(wsRes.webSocket!);
-        const adv = await peerApi(a, 'discovery/advertise', {
-          advertisement: { peerId, storageId: `store:${i}`, routes: [{ kind: 'invitation', peerId }] },
-        });
-        expect(adv.status).toBe(200);
-      }
-      const full = validatePeerDirectory(await peerApiJson(agents[0]!, 'discovery/read'));
-      expect(full.peers).toHaveLength(8);
-
-      const sampled = validatePeerDirectory(await peerApiJson(agents[0]!, 'discovery/read', { sample: 3 }));
-      expect(sampled.peers).toHaveLength(3);
-    } finally {
-      for (const s of sockets) try { s.close(); } catch {}
     }
   });
 });

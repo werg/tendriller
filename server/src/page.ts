@@ -15,7 +15,7 @@ import { isAdministrator, principalKeys } from "./control-state";
 import { readControlState } from "./control-replay";
 import { handleManagement } from "./management";
 import { handlePageBranches } from './page-branches';
-import { handlePublicFeed, handlePublicPack } from './public-packs';
+import { handleHistoryHead, handleHistorySegment } from './history-archive';
 import { currentIconRaster, iconRasterResponse, iconRasterTag, remoteIconSize, storeIconRaster } from "./icon-raster";
 import { buildManifestIcons, resolvedSvgResponse } from "./page-icon";
 import { addActivity } from "./activity";
@@ -30,6 +30,7 @@ import { renderShell } from "./accounts/ui";
 import { copyAttrs, renderCopyText, SITE_COPY } from "./site-copy";
 import { requireWritesOpen } from "./service-state";
 import { admitPageTraffic, controlLaneOf } from "./traffic-budget";
+import { chargesOwner } from "./capacity";
 import { DEFAULT_THEME_COLOR, isEmojiIcon, pageIcons, resolveShortcuts } from "./pwa";
 import { deletePushSubscription, savePushSubscription, validatePushSubscriptionInput, vapidConfig } from "./push";
 import { listActiveBroadcasts } from "./broadcasts";
@@ -37,6 +38,7 @@ import { etagMatches } from "./immutable-cache";
 import { requestTiming } from "./server-timing";
 import { clearPageSessionCookieHeader } from "./accounts/local-auth";
 import { archivedError, autoRestore, hostDataDeleted, isArchived, noteActivity } from "./page-archive";
+import { ephemeralExpiry, keepLocal } from "./lifetime";
 
 /**
  * Page management (links, guests, agent grants, primary agent) is open to the owner account
@@ -118,14 +120,13 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
   // generic budget refuses may still pass on the page's control lane (strict per principal),
   // so admission and removal are never starved by other traffic on a busy page.
   const controlSync = rest === "_tendril/sync/control" && req.method === "POST";
+  // Anonymous visitors' traffic is charged to the page's public budget, never the owner's account.
+  const budget = principal.openPublic ? `public:${t.tid}` : principal.accountId ? `account:${principal.accountId}` : `link:${principal.linkId}`;
   await admitPageTraffic(
     t.env,
     t.tid,
-    t.db.get<string | null>("owner_account", null),
-    controlSync
-      ? { lane: controlLaneOf(t), principal: principal.accountId ? `account:${principal.accountId}` : `link:${principal.linkId}` }
-      : undefined,
-    { chargeAccount: !principal.openPublic },
+    chargesOwner(budget) ? t.db.get<string | null>("owner_account", null) : null,
+    controlSync ? { lane: controlLaneOf(t), principal: budget } : undefined,
   );
   const signOut = rest === "_tendril/auth/logout" && req.method === "POST";
   if (writes && !signOut && !(upgrade && rest === "_tendril/publication-ready")) await requireWritesOpen(t.env);
@@ -157,14 +158,15 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
   }
   if (PEER_ROUTE.test(sub)) return handlePeers(t, req, url, sub, principal);
   if (CAS_MIRROR_ROUTE.test(sub)) return handleCasMirror(t, req, sub, principal);
-  if (sub === 'public/feed') return handlePublicFeed(t, req, url, principal);
-  if (/^public\/pack\/[0-9a-f]{64}$/.test(sub)) return handlePublicPack(t, req, principal, sub.slice('public/pack/'.length));
+  if (sub === 'history/head') return handleHistoryHead(t, req, principal);
+  if (/^history\/segment\/[0-9a-f]{64}$/.test(sub)) return handleHistorySegment(t, req, principal, sub.slice('history/segment/'.length));
   if (sub === "application") return handleApplication(t, req, principal);
   if (sub === 'branches') return handlePageBranches(t, req, principal);
-  if (sub === 'page/keep' && (m === 'GET' || m === 'POST')) {
-    if (!allows(principal, 'page.owner')) throw new HttpError(403, 'owner_required', 'Only the page owner can keep a temporary fork.');
-    if (m === 'GET') return json({ expiresAt: t.db.get<number | null>('ephemeral_expires_at', null) }, 200, { 'Cache-Control': 'no-store' });
-    return json(await t.keepEphemeralPage(`owner:${principal.accountId}`), 200, { 'Cache-Control': 'no-store' });
+  // The page-origin form of the owner's lifecycle actions (page-lifecycle.ts): its lifetime, and `keep`.
+  if ((sub === 'lifecycle' && m === 'GET') || (sub === 'lifecycle/keep' && m === 'POST')) {
+    if (!allows(principal, 'page.owner') || !principal.accountId) throw new HttpError(403, 'owner_required', 'Only the page owner can change its lifetime.');
+    if (m === 'GET') return json({ lifetime: t.db.get<string>('lifetime', 'ad_hoc'), expiresAt: ephemeralExpiry(t) }, 200, { 'Cache-Control': 'no-store' });
+    return json(await keepLocal(t, `owner:${principal.accountId}`), 200, { 'Cache-Control': 'no-store' });
   }
   if (sub === 'manage') {
     if (principal.openPublic) throw new HttpError(403, 'forbidden');

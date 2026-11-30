@@ -1,7 +1,6 @@
 // Test-only loopback plumbing around the actual starter workspace and its inventory
 // template, never a replacement page, Worker, domain, session implementation,
 // command bridge or SQL engine.
-import { build } from 'esbuild';
 import { access, cp, mkdtemp, mkdir, copyFile, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -88,7 +87,8 @@ export async function prepareSqlTutorial(consumer?: string) {
 
     const prepared = await (await pageModule('setup.mjs')).initializePage(context, { browserFirst: true });
     expect(prepared).toMatchObject({ prepared: true, creator: 'browser', dataInitialized: false });
-    const built = await (await pageModule('build.mjs')).buildPage(context, { bundle: build });
+    const { buildWorkspacePage } = await load('node_modules/@tendriller/tools/lib/templates.mjs');
+    const { built } = await buildWorkspacePage({ root: workspaceRoot, pageContext: async () => context }, SLUG, { context });
 
     for (const file of await readdir(built, { recursive: true, withFileTypes: true })) {
       if (!file.isFile()) continue;
