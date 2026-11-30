@@ -30,6 +30,31 @@ const HEX = /^[0-9a-f]{64}$/u;
 const failure = (code, message = code, extra = {}) => Object.assign(new Error(message), { code, ...extra });
 const decode = value => decodeRecord(authorityRecordBytes(value));
 const record = value => authorityRecord(encodeRecord(value));
+
+/**
+ * The bundle's CAS nodes the genesis itself needs (the reducer modules it names, and what they
+ * link), for the genesis cache. The rest of a control bundle (lockbox sets and grant nodes, the
+ * control ops and snapshot) grows with members and rotations; the session stores it with its
+ * other facts on open, so the cache need not copy it (at 400 members it outgrew a browser record).
+ */
+function genesisCasNodes(genesis, nodes) {
+  const byHash = new Map(nodes.map(node => [node.hash, node]));
+  const named = JSON.stringify(genesis, (_key, value) => value instanceof Uint8Array ? null : value).match(/[0-9a-f]{64}/gu) ?? [];
+  const queue = named.filter(hash => byHash.has(hash)), kept = new Set();
+  while (queue.length > 0) {
+    const hash = queue.pop();
+    if (kept.has(hash)) continue;
+    kept.add(hash);
+    // A node's links are 32-byte CBOR byte strings (0x58 0x20 + hash).
+    const bytes = byHash.get(hash).bytes;
+    for (let i = 0; i + 34 <= bytes.length; i++) {
+      if (bytes[i] !== 0x58 || bytes[i + 1] !== 0x20) continue;
+      const link = bytesToHex(bytes.subarray(i + 2, i + 34));
+      if (byHash.has(link) && !kept.has(link)) queue.push(link);
+    }
+  }
+  return nodes.filter(node => kept.has(node.hash));
+}
 const codeOf = error => String(error?.code ?? error?.message ?? 'ADMISSION_FAILED');
 const randomHex = bytes => bytesToHex(crypto.getRandomValues(new Uint8Array(bytes)));
 const sha256Hex = async bytes => bytesToHex(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)));
@@ -379,16 +404,17 @@ export async function openPageGenesis({
     ...(n.partition ? { partition: n.partition } : {}),
   }));
 
+  // The genesis, the nodes it needs, the history evidence and the epoch 0 key: not the control ops,
+  // snapshot or lockbox nodes, which grow with members and rotations. The session stores those with
+  // its other facts on open; a cached reopen catches up whatever it lacks.
   const persistCached = async record => {
     const clean = {
       initialized: Boolean(record.initialized),
       logId: record.logId,
       genesisBytes: record.genesisBytes,
-      casNodes: sanitizeCas(record.casNodes),
-      publicOps: record.publicOps ?? [],
+      casNodes: sanitizeCas(record.genesis ? genesisCasNodes(record.genesis, record.casNodes ?? []) : record.casNodes),
       checkpoints: record.checkpoints ?? [],
       ...(record.controlRevision ? { controlRevision: record.controlRevision } : {}),
-      ...(record.controlSnapshot instanceof Uint8Array ? { controlSnapshot: record.controlSnapshot } : {}),
       ...(record.epoch0Key instanceof Uint8Array ? { epoch0Key: record.epoch0Key } : {}),
     };
     const encoded = encodeRecord(clean);
@@ -480,6 +506,7 @@ export async function openPageGenesis({
     initialized: true,
     logId,
     genesisBytes,
+    genesis,
     casNodes: intent.casNodes,
     publicOps: [],
     ...(intent.epoch0Key ? { epoch0Key: intent.epoch0Key } : {}),

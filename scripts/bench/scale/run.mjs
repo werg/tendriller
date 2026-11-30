@@ -243,7 +243,9 @@ try {
       try {
         const openedProbe = await probe.call('open');
         const admitted = await probe.call('waitAdmitted', { timeoutMs: 600_000 });
-        const notes = (await admin.call('notes')).count;
+        const adminNotes = await admin.call('notes');
+        const notes = adminNotes.count;
+        if (adminNotes.error) { result.failures.push({ rung, kind: 'admin-notes', error: adminNotes.error }); log(`scale: rung ${rung}: the admin's notes query failed: ${adminNotes.error}`); }
         const current = await probe.call('waitNotes', { count: notes, timeoutMs: 600_000 }).catch(error => ({ error: String(error.message).slice(0, 200) }));
         const stats = await probe.call('stats');
         row.probes.push({ openMs: openedProbe.openMs, genesisMs: openedProbe.genesisMs, admittedMs: Date.now() - t0, admittedAfterOpenMs: admitted.ms, dataMs: current.ms ?? null, dataError: current.error ?? null, notes,
@@ -302,7 +304,8 @@ function summarizeHost(items) {
 
 /** A fresh Chromium profile (new owner-account device) opens the page: first data, history current, then a warm reopen. */
 async function coldVisit({ browser, world, hostLog, timeoutMs, label }) {
-  const expected = (await admin.call('notes')).count ?? 0;
+  // The page lists the newest page of notes (`page`), not all of them (`count`).
+  const expected = (await admin.call('notes')).page ?? 0;
   const profile = await newProfile(browser, { label, expected });
   await profile.context.addInitScript(watchHistory);
   try {
