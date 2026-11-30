@@ -60,17 +60,18 @@ const TRANSIENT_STATUS = (status: number) => status === 408 || status === 429 ||
 /** Waits between attempts of a boot fetch (each jittered to 50–100 %): about 4 s at most in all. */
 const FETCH_RETRY_DELAYS_MS = [300, 900, 2_500];
 /**
- * A GET for an immutable asset or a page document, retried through transient failures (a
- * dropped connection, 408/429/502/503/504) so a flaky network never strands a page whose
- * module graph or document is one request short. The last answer (or error) is returned as is.
+ * A GET for an immutable asset or a page document, retried through transient answers
+ * (408/429/502/503/504: a gateway or an overloaded host that is reachable) so a flaky network
+ * never strands a page whose module graph or document is one request short. A fetch that fails
+ * outright is not retried here: it cannot be told apart from an offline device, which must fall
+ * through at once to the saved release, a peer copy or the retrying page (the page's own boot
+ * recovery retries those). The last answer (or error) is returned as is.
  */
 async function fetchRetrying(request: Request, delays = FETCH_RETRY_DELAYS_MS): Promise<Response> {
   for (let attempt = 0; ; attempt++) {
-    let response: Response | undefined, error: unknown;
-    try { response = await fetch(request); } catch (caught) { error = caught; }
-    if (response && !TRANSIENT_STATUS(response.status)) return response;
-    if (attempt >= delays.length || request.signal?.aborted) { if (response) return response; throw error; }
-    await response?.body?.cancel().catch(() => {});
+    const response = await fetch(request);
+    if (!TRANSIENT_STATUS(response.status) || attempt >= delays.length || request.signal?.aborted) return response;
+    await response.body?.cancel().catch(() => {});
     await new Promise(resolve => setTimeout(resolve, Math.round(delays[attempt]! * (0.5 + Math.random() * 0.5))));
   }
 }
