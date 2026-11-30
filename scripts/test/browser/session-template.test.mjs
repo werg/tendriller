@@ -19,6 +19,11 @@ async function bundles() {
   const page = await build({ entryPoints: [root + 'docs/tutorial/templates/session/page.mjs'], bundle: true, write: false, format: 'esm', platform: 'browser',
     plugins: [{ name: 'session-fixture', setup(builder) {
       builder.onResolve({ filter: /^@tendriller\/core\/(branches|browser-branches)$/ }, args => ({ path: root + 'dist/sdk/session/' + args.path.split('/').at(-1) + '.mjs' }));
+      builder.onResolve({ filter: /^@tendriller\/kit(\/.*)?$/ }, args => {
+        const sub = args.path.slice('@tendriller/kit'.length);
+        const mapped = !sub ? 'index.mjs' : sub === '/starter-bar' ? 'ui/public-starter-bar.mjs' : `${sub.slice(1)}.mjs`;
+        return { path: root + 'docs/tutorial/shared/' + mapped };
+      });
       builder.onResolve({ filter: /^@tendriller\/core\/browser-owner$/ }, args => ({ path: args.path, namespace: 'fixture' }));
       builder.onResolve({ filter: /^@chronolog\/peer-session(\/browser)?$/ }, args => ({ path: args.path, namespace: 'fixture-session' }));
       builder.onLoad({ filter: /.*/, namespace: 'fixture-session' }, () => ({ resolveDir: root, contents:

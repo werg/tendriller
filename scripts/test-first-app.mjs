@@ -34,12 +34,12 @@ if (!values['session-archive'] && !values['first-app-archive']) throw Error('Use
 if (values['session-archive'] && values['first-app-archive']) throw Error('Do not override the session in an immutable first-app kit');
 if (values['session-archive'] && !values['authority-archive']) throw Error('An explicitly selected session also needs its matching public --authority-archive');
 if (!['direct','relay'].includes(values.transport)) throw Error('Choose --transport direct or relay');
-if (values['first-app-archive'] && values.profile) throw Error('An immutable kit selects first-app-profile.json; do not override its profile');
 const selectedKitProfile = values['first-app-archive'] ? JSON.parse((await execute('tar', ['-xOf', resolve(values['first-app-archive']), 'first-app-profile.json'], { maxBuffer: 16 * 1024 })).stdout) : null;
-const selectedProfile = selectedKitProfile?.profile ?? values.profile ?? 'events';
+if (selectedKitProfile && selectedKitProfile.profile !== 'universal' && values.profile) throw Error('An immutable kit selects first-app-profile.json; do not override its profile');
+const selectedProfile = selectedKitProfile?.profile === 'universal' ? (values.profile ?? 'events') : (selectedKitProfile?.profile ?? values.profile ?? 'events');
 const profileSpec = FIRST_APP_PROFILES[selectedProfile];
 assert.ok(profileSpec, 'Select the supported events or sql profile');
-if (selectedKitProfile) assert.deepEqual(selectedKitProfile, { profile: selectedProfile, ...profileSpec }, 'The kit profile must name the exact selected package roles');
+if (selectedKitProfile) assert.deepEqual({ session: selectedKitProfile.session, packages: selectedKitProfile.packages }, profileSpec, 'The kit profile must name the exact selected package roles');
 const sqlBrowser = selectedProfile === 'sql';
 const feedbackQualification=Boolean(values['feedback-qualification']),networkLab=values['network-lab-profile'];
 const nativeWorkspace=Boolean(values['native-workspace']||values['native-only']||values['sql-native-only']||feedbackQualification||networkLab);

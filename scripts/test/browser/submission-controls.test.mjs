@@ -11,8 +11,16 @@ import { build } from 'esbuild';
 test('documented multi-control wiring releases all eligible actions without data rerender or lost editor state', { timeout: 30000 }, async t => {
   const guide = await readFile(new URL('../../../docs/APP_PATTERNS.md', import.meta.url), 'utf8');
   const example = guide.match(/```js\n(\/\/ submission-controls-example\n[\s\S]*?)\n```/)[1];
+  const root = fileURLToPath(new URL('../../../', import.meta.url));
   const bundle = await build({ stdin: { contents: example, resolveDir: fileURLToPath(new URL('../../../docs/tutorial/templates/notes/', import.meta.url)) },
-    bundle: true, write: false, format: 'iife', globalName: 'Example' });
+    bundle: true, write: false, format: 'iife', globalName: 'Example',
+    plugins: [{ name: 'kit-local', setup(builder) {
+      builder.onResolve({ filter: /^@tendriller\/kit(\/.*)?$/ }, args => {
+        const sub = args.path.slice('@tendriller/kit'.length);
+        const mapped = !sub ? 'index.mjs' : sub === '/starter-bar' ? 'ui/public-starter-bar.mjs' : `${sub.slice(1)}.mjs`;
+        return { path: root + 'docs/tutorial/shared/' + mapped };
+      });
+    } }] });
   const browser = await chromium.launch({ headless: true, executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined });
   t.after(() => browser.close());
   for (const width of [1200, 320]) {

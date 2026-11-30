@@ -9,6 +9,7 @@ import { createServer } from 'node:http';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { createHash } from 'node:crypto';
+import { RESOURCE_LIMITS } from '../../contract/limits.mjs';
 import { attachNativeSession, createNativeAttachmentKey, createNativeSessionSupervisor, createNativeWorkspaceSupervisor } from '../../session/native.mjs';
 import { createCollaborationClient } from '../client.mjs';
 import { createNativeFrames } from '../../session/native-transport.mjs';
@@ -655,7 +656,7 @@ test('raw authenticated publication uploads bound fragments, files and aggregate
   const hash = 'aa'.repeat(32), slice = 'A'.repeat(512 * 1024);
   await assert.rejects(call('publishStage', ['invalid', hash, '', false]), { code: 'SUPERVISOR_PROTOCOL_INVALID' });
   await assert.rejects(call('publishCommit', ['invalid', {}]), { code: 'SUPERVISOR_PROTOCOL_INVALID' });
-  for (let i = 0; i < 256; i++) await call('publishStage', ['files', i.toString(16).padStart(64, '0'), '', true]);
+  for (let i = 0; i < RESOURCE_LIMITS.files_per_publication; i++) await call('publishStage', ['files', i.toString(16).padStart(64, '0'), '', true]);
   await assert.rejects(call('publishStage', ['files', hash, '', true]), { code: 'SUPERVISOR_PROTOCOL_INVALID' });
   await assert.rejects(call('publishCommit', ['files', {}]), { code: 'SUPERVISOR_PROTOCOL_INVALID' });
   await call('publishStage', ['incomplete', hash, slice, false]);
@@ -663,8 +664,9 @@ test('raw authenticated publication uploads bound fragments, files and aggregate
   for (let i = 0; i < 4; i++) await call('publishStage', ['slot-' + i, hash, '', true]);
   await assert.rejects(call('publishStage', ['slot-4', hash, '', true]), { code: 'APPLICATION_ATTACHMENT_REQUEST_LIMIT' });
   for (let i = 0; i < 4; i++) await call('publishAbort', ['slot-' + i]);
-  for (let i = 0; i < 11; i++) await call('publishStage', ['one', hash, slice, false]);
-  for (let i = 0; i < 11; i++) await call('publishStage', ['two', hash, slice, false]);
+  const halfSlices = Math.floor(RESOURCE_LIMITS.page_bytes / (2 * slice.length));
+  for (let i = 0; i < halfSlices; i++) await call('publishStage', ['one', hash, slice, false]);
+  for (let i = 0; i < halfSlices; i++) await call('publishStage', ['two', hash, slice, false]);
   await assert.rejects(call('publishStage', ['two', hash, slice, false]), { code: 'PEER_PUBLICATION_TOO_LARGE' });
   await call('publishAbort', ['one']);
   assert.equal((await session.query('notes', null)).value.length, 0, 'upload rejection leaves the authenticated data facade usable');
