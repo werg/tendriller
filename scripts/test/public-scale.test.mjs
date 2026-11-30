@@ -335,6 +335,23 @@ test('coverControl: a trusted snapshot sends no backfill request; an explicit au
   } finally { await close(); }
 });
 
+test('an explicit audit of a trusted snapshot fetches the archived segments it covers before replaying', async () => {
+  const { reader, link, close, fetched, uncoveredSegment, coveredIds } = await coveredPublicSnapshot('administrators', { withPeers: true });
+  try {
+    await link.synchronize();
+    assert.deepEqual(fetched, [uncoveredSegment], 'rounds skip the covered segment');
+    // No cover pending (the host archived the covered ops; nothing left to backfill over sync):
+    // the audit still fetches the archived covered segment before it replays.
+    link.coverControl([]);
+    assert.equal(link.controlCoverage, 'none');
+    const result = await link.audit();
+    assert.equal(new Set(fetched).size, 2, 'the audit fetched the covered segment too');
+    const held = reader.factIds('public');
+    assert.ok(coveredIds.every(id => held.has(id)), 'every covered op is held for the replay');
+    assert.ok(['confirmed', 'none'].includes(result), result);
+  } finally { await close(); }
+});
+
 test('a session that adopted a snapshot skips the history segments it covers and fetches the rest', async () => {
   const { reader, link, coveredIds, close, writerOps, logId, opCount, fetched, uncoveredSegment } = await coveredPublicSnapshot('administrators', { withPeers: true });
   try {
