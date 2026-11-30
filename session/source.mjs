@@ -8,7 +8,7 @@
 //
 // `createSourceRepo(session)` is the single interface for the CLI, `git-remote-tendril`, hosted and
 // stdio MCP and the browser kit. It works in Node, browsers, Workers and hosted MCP (zero `node:*`).
-import { computeBlobDagHash, encodeGitCommitPayload, sha1Bytes } from '@chronolog/peer-session/kernel';
+import { computeBlobDagHash, decodeDerivationNode, encodeGitCommitPayload, openSaltedDerivationInput, parseCasRef, putPublicationDerivation, sha1Bytes } from '@chronolog/peer-session/kernel';
 
 export const SOURCE_TOPIC = 'source';
 export const SOURCE_FORMAT = 'chronolog-source/v2';
@@ -19,6 +19,8 @@ export const PAGE_MANIFEST_FORMAT = 'tendriller-page/v1';
 /** The reducer's per-operation commit bound; longer pushes are split into storing chunks. */
 export const MAX_COMMITS_PER_PUSH = 256;
 export const MAX_SOURCE_PAGE = 256;
+/** The build a release made from a page's source names (external, trust-only): its `fn` is this id's public CAS node. */
+export const SOURCE_BUILD_FN = 'tendriller/page-build@1';
 /** The `$reducers` binding of a page's source repository. */
 export const SOURCE_BINDING = Object.freeze({ module: 'chronolog/source', export: 'sourceRepo' });
 /** `session.content` public blob chunk size. */
@@ -511,6 +513,52 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
     return { sha: gitObjectSha('commit', raw), raw, treeRef: tree.ref, files: tree.files, bytes: tree.bytes, treeHash: await treeHashOf(tree), ...(objects ? { objects } : {}) };
   }
 
+  const sourceGroup = () => session.topic?.('$reducers')?.topics?.[topic]?.group ?? 'default';
+
+  /**
+   * Store the publication derivation of `ref`'s commit (source tree -> published tree) in public
+   * CAS. The input is the commit's tree (`treeHash`); a private page salts it under its source
+   * key group's current epoch, so the public node reveals nothing about private source.
+   */
+  async function derivation({ ref, fn: builder = SOURCE_BUILD_FN, params = {} } = {}) {
+    const fn = /^cas:sha256-[0-9a-f]{64}$/u.test(builder) ? builder : `cas:sha256-${await session.cas.put(encoder.encode(builder), [], 'public')}`;
+    const commit = await commitOf(ref ?? null);
+    if (!commit) throw failure('source_ref_not_found', `This page's source has no commit at ${ref ?? 'its default branch'}.`);
+    let salt;
+    if (privateLog) {
+      const group = sourceGroup(), epoch = session.currentEpoch(group), epochKey = epoch >= 0 ? session.epochKey(epoch, group) : null;
+      if (!epochKey) throw failure('source_key_unavailable', 'This device holds no current key for the page\'s source, so it cannot salt the derivation input.');
+      salt = { group, epoch, epochKey };
+    }
+    const drv = await putPublicationDerivation(session.cas, { source: commit.treeHash, fn, profile: 'external', params, ...(salt ? { salt } : {}) });
+    return { commitSha: commit.sha, treeHash: commit.treeHash, derivation: drv.ref };
+  }
+
+  /**
+   * The served release's provenance against `ref` (default branch): `source` is the commit tree
+   * its derivation names, and `drift` is true when that is not `ref`'s tree (null when the release
+   * names no derivation, or its node or salt key is not on this device).
+   */
+  async function publication({ ref } = {}) {
+    const current = (await session.query('$publications', {}))?.value?.current ?? null;
+    const commit = await commitOf(ref ?? null);
+    const head = commit ? { commitSha: commit.sha, treeHash: commit.treeHash } : null;
+    if (!current) return { published: null, head, source: null, drift: head !== null };
+    const published = { revision: current.revision, opId: current.opId, treeRoot: current.treeRoot ?? null, derivation: current.derivation ?? null, signer: current.claim?.signer ?? null };
+    if (!current.derivation) return { published, head, source: null, drift: null, reason: 'no_derivation' };
+    const node = await session.cas.get(parseCasRef(current.derivation), 'public');
+    if (!node) return { published, head, source: null, drift: null, reason: 'derivation_unavailable' };
+    const input = decodeDerivationNode(node.bytes).inputs.find(i => i.name === 'source');
+    if (!input) return { published, head, source: null, drift: null, reason: 'no_source_input' };
+    let source;
+    try {
+      source = 'salted' in input ? await openSaltedDerivationInput(input, (group, epoch) => session.epochKey(epoch, group)) : input.ref;
+    } catch {
+      return { published, head, source: null, drift: null, reason: 'source_key_unavailable' };
+    }
+    return { published, head, source, drift: head === null || source !== head.treeHash };
+  }
+
   async function treeHashOf(tree) {
     if (tree.body) return `cas:sha256-${computeBlobDagHash(tree.body)}`;
     return `cas:sha256-${computeBlobDagHash(await fetchVerified(tree.ref, 'tree', tree.sha))}`;
@@ -526,6 +574,8 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
     refs: ({ prefix, cursor, limit } = {}) => query({ kind: 'refs', ...(prefix ? { prefix } : {}), ...(cursor ? { cursor } : {}), ...(limit ? { limit } : {}) }),
     resolve: async ref => (await query({ kind: 'resolve', ref: ref ?? null }))?.sha ?? null,
     getCommit: commitOf,
+    derivation,
+    publication,
     has: async shas => (await query({ kind: 'has', shas }))?.present ?? [],
 
     /** `{ head, commits, cursor }` newest first; at most 256 per page. */

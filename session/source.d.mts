@@ -1,4 +1,4 @@
-import type { ApplicationSession, GitIdentity } from '@chronolog/peer-session';
+import type { ApplicationSession, GitIdentity, JsonValue } from '@chronolog/peer-session';
 import type { CasMirrorClient } from '@chronolog/peer-session/mirror';
 
 export declare const SOURCE_TOPIC: 'source';
@@ -9,6 +9,8 @@ export declare const PAGE_MANIFEST_FILE: 'tendril.json';
 export declare const PAGE_MANIFEST_FORMAT: 'tendriller-page/v1';
 export declare const MAX_COMMITS_PER_PUSH: 256;
 export declare const MAX_SOURCE_PAGE: 256;
+/** The build a release made from a page's source names (`profile: 'external'`, trust-only). */
+export declare const SOURCE_BUILD_FN: 'tendriller/page-build@1';
 /** The `$reducers` binding a page's source repository uses (added on first write). */
 export declare const SOURCE_BINDING: { readonly module: 'chronolog/source'; readonly export: 'sourceRepo' };
 export declare const DEFAULT_SOURCE_IGNORE: readonly string[];
@@ -101,6 +103,10 @@ export interface SourceRepo {
   /** Bind the `source` topic (an administrator's `$reducers` update); writes call it first. Reads of an unbound page return an empty repository. */
   init(options?: { readonly operationId?: string }): Promise<{ readonly topic: string; readonly bound: true; readonly created: boolean; readonly opId?: string }>;
   initialized(): boolean;
+  /** Store the publication derivation (source commit tree -> published tree) of `ref`'s commit; private pages salt the input. Pass `derivation` to `publishPage`. */
+  derivation(options?: { readonly ref?: string; /** A builder id (pinned as a public CAS node) or `cas:sha256-…` ref (default SOURCE_BUILD_FN). */ readonly fn?: string; readonly params?: Readonly<Record<string, JsonValue>> }): Promise<{ readonly commitSha: string; readonly treeHash: string; readonly derivation: string }>;
+  /** The served release's provenance against `ref`: `drift` is true when its source tree is not `ref`'s (null when unknown, with `reason`). */
+  publication(options?: { readonly ref?: string }): Promise<SourcePublication>;
   summary(): Promise<{ readonly initialized: boolean; readonly format: string; readonly defaultBranch: string; readonly head: string | null; readonly refCount: number; readonly commitCount: number; readonly mirror: { readonly url: string; readonly lastSha?: string } | null }>;
   refs(options?: { readonly prefix?: string; readonly cursor?: string; readonly limit?: number }): Promise<{ readonly defaultBranch: string; readonly refs: readonly { readonly name: string; readonly sha: string }[]; readonly cursor: string | null }>;
   resolve(ref?: string | null): Promise<string | null>;
@@ -155,3 +161,12 @@ export interface SourceRepo {
 
 export declare function createSourceRepo(session: ApplicationSession, options?: { readonly topic?: string }): SourceRepo;
 export declare function casMirrorContentSource(mirror: CasMirrorClient, options?: { readonly maxBytes?: number }): { manifest(): Promise<null>; chunk(): Promise<null>; blobInfo(hash: string): Promise<{ readonly hash: string; readonly bytes: number } | null>; blobChunk(hash: string, index: number): Promise<Uint8Array | null> };
+
+export interface SourcePublication {
+  readonly published: { readonly revision: number; readonly opId: string; readonly treeRoot: string | null; readonly derivation: string | null; readonly signer: string | null } | null;
+  readonly head: { readonly commitSha: string; readonly treeHash: string } | null;
+  /** The source tree (`cas:sha256-…`) the release's derivation names. */
+  readonly source: string | null;
+  readonly drift: boolean | null;
+  readonly reason?: 'no_derivation' | 'derivation_unavailable' | 'no_source_input' | 'source_key_unavailable';
+}

@@ -6,24 +6,27 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { createApplicationSession, createLogGenesis, MemoryBytesStore, openApplicationDevice } from '@chronolog/peer-session';
+import { publicationProvenance } from '@chronolog/peer-session/kernel';
 import { createSourceRepo } from '@tendriller/core/source';
 import { checkoutSourceToDirectory, commitDirectoryToSource, mirrorSourceWithGitRemote, runGitRemoteHelper } from '../lib/source-git.mjs';
 import { listTools, serveStdioMcp } from '../lib/mcp-stdio.mjs';
+import { runSessionCommand } from '../lib/session.mjs';
 
 const env = { GIT_AUTHOR_NAME: 'Alice Dev', GIT_AUTHOR_EMAIL: 'alice@example.com', GIT_COMMITTER_NAME: 'Alice Dev', GIT_COMMITTER_EMAIL: 'alice@example.com', GIT_CONFIG_NOSYSTEM: '1', HOME: tmpdir() };
 const git = (cwd, args, extra = {}, input) => execFileSync('git', args, { cwd, encoding: 'utf8', input, maxBuffer: 256 * 1024 * 1024, env: { ...process.env, ...env, ...extra } }).trim();
 const at = seconds => ({ GIT_AUTHOR_DATE: `${seconds} +0100`, GIT_COMMITTER_DATE: `${seconds} +0100` });
 
-async function openSourceLog({ privateLog = false, bound = true } = {}) {
+async function openSourceLog({ privateLog = false, bound = true, builders } = {}) {
   const device = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
   const created = await createLogGenesis({
     creator: { publicKey: device.identity.publicKey, wrapKey: device.wrapKey.publicKey, reader: true, writer: true, administrator: true, publisher: true },
     privateLog,
     ...(bound ? { topics: { source: { module: 'chronolog/source', export: 'sourceRepo' } } } : {}),
+    ...(builders ? { builders } : {}),
   });
   const open = async (dev = device) => createApplicationSession({ device: dev, genesis: created.genesisBytes, casNodes: created.casNodes,
     ...(created.epoch0Key ? { epochKeys: new Map([[0, created.epoch0Key]]) } : {}) });
-  return { session: await open(), open, created };
+  return { session: await open(), open, created, device };
 }
 
 /** Drive the remote helper in-process, as git would through `git-remote-tendril`. */
@@ -159,6 +162,56 @@ test('a page binds its source repository on first write, so pages without source
     assert.equal(repo.initialized(), true);
     assert.deepEqual(session.topic('$reducers').topics.source, { module: 'chronolog/source', export: 'sourceRepo' });
     assert.equal((await repo.init()).created, false);
+  } finally { await session.close(); }
+});
+
+for (const privateLog of [false, true]) {
+  test(`a release built from source names its derivation, and drift follows HEAD's tree (${privateLog ? 'private, salted' : 'public'})`, async () => {
+    const { session, device } = await openSourceLog({ privateLog });
+    try {
+      const repo = createSourceRepo(session);
+      assert.deepEqual(await repo.publication(), { published: null, head: null, source: null, drift: false });
+      const first = await repo.commit({ files: { 'index.html': '<p>v1</p>\n' }, message: 'v1', operationId: 'v1' });
+      const { derivation, treeHash } = await repo.derivation();
+      assert.equal(treeHash, first.treeHash);
+      const node = await session.cas.get(derivation.slice('cas:sha256-'.length), 'public');
+      const text = new TextDecoder().decode(node.bytes);
+      assert.equal(text.includes(treeHash.slice('cas:sha256-'.length)), !privateLog, 'a private source tree is only named salted');
+      const treeRoot = `cas:sha256-${'ab'.repeat(32)}`;
+      const provenance = await publicationProvenance({ derivation, treeRoot, runtime: 'test' }, device.identity);
+      const op = await session.submit({ operationId: 'publish-1', visibility: 'public', updates: [{ topic: '$publications', input: {
+        action: 'publish', entry: 'index.html', files: [{ path: 'index.html', hash: 'cd'.repeat(32), size: 10, type: 'text/html' }], ...provenance } }] });
+      assert.equal((await op.materialized()).outcome, 'accepted');
+      const clean = await repo.publication();
+      assert.equal(clean.drift, false);
+      assert.equal(clean.source, first.treeHash);
+      assert.equal(clean.published.derivation, derivation);
+      assert.equal(clean.published.signer, device.identity.publicKey);
+      await repo.commit({ files: { 'index.html': '<p>v2</p>\n' }, message: 'v2', operationId: 'v2' });
+      const drifted = await repo.publication();
+      assert.equal(drifted.drift, true);
+      assert.equal(drifted.source, first.treeHash);
+      assert.equal((await repo.publication({ ref: first.commitSha })).drift, false);
+    } finally { await session.close(); }
+  });
+}
+
+test('tendril builders drives every $builders action through one table', async () => {
+  const { session } = await openSourceLog({ builders: { builders: [], threshold: 1 } });
+  try {
+    let n = 0;
+    const run = (...args) => runSessionCommand({ session }, 'builders', args, { wait: 'materialized', operation: `builders-${n++}` });
+    const key = 'ef'.repeat(32);
+    await run('add', key);
+    assert.deepEqual(session.topic('$builders').builders, [key]);
+    await run('remove', key);
+    assert.deepEqual(session.topic('$builders').builders, []);
+    await run('set-policy', '{"quorum":3}');
+    assert.equal(session.topic('$builders').quorum, 3);
+    const pardon = await run('pardon', key);
+    assert.equal(JSON.stringify(pardon).includes('not_distrusted'), true, JSON.stringify(pardon));
+    assert.deepEqual((await run('sanctions')).sanctions, []);
+    await assert.rejects(run('nope'), /builders inspect\|sanctions/u);
   } finally { await session.close(); }
 });
 
