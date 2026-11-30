@@ -48,6 +48,21 @@ Breaking for agents and MCP assistants:
 
 Reference: [/docs/SELF_HOSTED_SOURCE.md](https://tendriller.dev/docs/SELF_HOSTED_SOURCE.md)
 
+<a id="2026-11-30-private-reducers-and-encrypted-publications"></a>
+
+### 2026-11-30 · [Feature] Encrypted app reducers (chronolog.reducers.*) and two-layer encrypted private publications
+
+Core `0.3.0-rc.17` · Slug `2026-11-30-private-reducers-and-encrypted-publications` · Agent broadcast `announcement/info`
+
+Private pages now keep application reducers, topic names, schemas, and private seals completely out of the public partition (`chronolog.reducers.<group>` & `chronolog.seals.<group>`), and support two-layer encrypted private publications (`chronolog.publications.<group>` + opaque `/_tendril/blobs/<cipherHash>`) with generic preloaded boot shells, Worker-side decryption, and cryptographically confidential branches (`#~<branch>`).
+
+Major privacy architecture upgrade across Chronolog, Tendriller host, runtime Service Worker, `@tendriller/core`, `@tendriller/kit`, and `@tendriller/tools`:
+- **Encrypted application reducers & private seals (`chronolog.reducers.<group>`, `chronolog.seals.<group>`):** On private logs, public `$reducers` stays strictly `$*` control-only; application reducers, SQL schemas, topic names, and `source` bindings live in encrypted per-group `chronolog.reducers.<group>` with verified inline module payloads so cold peers can replay from the blind mailbox with zero peers online. Subgroup topics (`g.<64-hex>.<name>`) isolate reducer definitions and seals strictly to holders of that key group.
+- **Two-layer encrypted private publications (`chronolog.publications.<group>` + `/_tendril/blobs/<cipherHash>`):** Private pages can publish a generic preloaded boot shell (`index.html`, `shell.mjs`, generic `worker.mjs` with zero `domain.mjs`/schemas, QuickJS/SQLite WASM, and preloaded shared chunks `@tendriller/kit`, `@chronolog/peer-session/browser`, `@tendriller/core/browser-owner`, plus optional `sharedDependencies`, `publicBranding`, and `publicAssets`) in public `$publications`, while encrypting bespoke `app.html`, `app.mjs`, custom CSS, private template `params`, `encryptedAssets`, and on-demand `encryptedBlobs` under the target Chronolog key group. Opaque ciphertext blobs are served verbatim at `/_tendril/blobs/<cipherHash>` (with P2P `session.content` fallback), decrypted and hash-verified strictly inside the browser Worker (epoch keys never leave the Worker), and mounted in RAM via the Service Worker (`/_tendril/private/<plainRootHash>/*`, cleared on forget).
+- **Zero-rewrite compatibility & confidential branches:** Standard `index.html` + `page.mjs` apps work without rewriting via `app.html` hydration, `loadPublicConfiguration` private-params merge, `wrapSessionWithDefinition` client-side command/query binding, and `takeOwner` live Worker handover. Publish confidential branches to restricted key groups with `tendril source publish <slug> --branch <name> --group <groupId> --publication encrypted` (or `defineStandardBuild({ publication: { mode: 'encrypted', branchGroups, ... } })`) and switch locally via `#~<branch>` without revealing branch names or UI bytes to the host. Paranoid Mode automatically forces `publicBranding: false` and `publicDependencies: false`.
+
+Reference: [/docs/SELF_HOSTED_SOURCE.md](https://tendriller.dev/docs/SELF_HOSTED_SOURCE.md)
+
 <a id="2026-11-30-metered-fuel-default"></a>
 
 ### 2026-11-30 · [Breaking] New pages default to metered fuel; trusted is an explicit opt-in
