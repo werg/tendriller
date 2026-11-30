@@ -55,6 +55,12 @@ describe('control CAS delivery', () => {
         expect((await (await admin.admitMember({ ...member, reader: true, writer: true })).materialized()).outcome).toBe('accepted');
         members.push(member);
       }
+      // Before the rotation the epoch's later holders are granted through CAS grant nodes. (The key
+      // chain prunes a non-current epoch's boxes after the next linked rotation, so count them now.)
+      const before = (admin.topic('$keys') as any).groups.default;
+      const grants = Object.values(before.epochs[String(before.currentEpoch)].boxes as Record<string, Record<string, unknown>>)
+        .flatMap(bucket => Object.values(bucket)).filter(box => typeof (box as { ref?: unknown })?.ref === 'string').length;
+      expect(grants).toBeGreaterThan(8);
       expect((await (await admin.removeMember(members[0].publicKey, { rotateEpoch: true })).materialized()).outcome).toBe('accepted');
       const keys = (admin.topic('$keys') as any).groups.default;
       const entry = keys.epochs[String(keys.currentEpoch)];
@@ -68,9 +74,6 @@ describe('control CAS delivery', () => {
         return root ? decodeCasNode(new Uint8Array(root.bytes)).links.length : 0;
       });
       expect(buckets).toBeGreaterThan(8);
-      const grants = Object.values(keys.epochs[String(keys.currentEpoch - 1)].boxes as Record<string, Record<string, unknown>>)
-        .flatMap(bucket => Object.values(bucket)).filter(box => typeof (box as { ref?: unknown })?.ref === 'string').length;
-      expect(grants).toBeGreaterThan(8);
 
       const counter = { control: 0 };
       const observerPeers = { syncEndpoint: { baseUrl: `${h.page_url}_tendril`, fetch: hostFetch(h, counter) } };

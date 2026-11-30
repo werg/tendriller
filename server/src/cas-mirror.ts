@@ -18,8 +18,8 @@ import {
   createCasMirrorHandler,
   createHttpSyncHandler,
   type CasMirrorStore,
-  type MirrorAuditAttestation,
-  type MirrorBuildAttestation,
+  type MirrorAuditClaim,
+  type MirrorDerivationClaim,
 } from '@chronolog/peer-session/mirror';
 import { allows, currentPrincipal, hasAgentScope, participantIdentity, type Principal } from './access';
 import { authorityError, freshAuthorityAccess, isAnonymousPrincipal, isPageOrigin, withAuthorityMutation } from './authority';
@@ -102,21 +102,23 @@ function createTendrilMirrorStore(t: Tendril, state: ControlState | null, princi
       t.db.run('INSERT OR IGNORE INTO control_cas(hash, bytes) VALUES(?, ?)', hash, blob(encodedNode));
     },
 
+    // Derivation claims (build, publication, state, control, checkpoint) by drv hash.
     async listAttestations(drvHash) {
-      return t.db.get<MirrorBuildAttestation[]>(`cas_drv:${drvHash}`, []);
+      return t.db.get<MirrorDerivationClaim[]>(`cas_drv:${drvHash}`, []);
     },
     async putAttestation(drvHash, attestation) {
       const key = `cas_drv:${drvHash}`;
-      const existing = t.db.get<MirrorBuildAttestation[]>(key, []);
+      const existing = t.db.get<MirrorDerivationClaim[]>(key, []);
       if (existing.some(a => a.signer === attestation.signer && a.payload.outputRef === attestation.payload.outputRef && a.payload.runtime === attestation.payload.runtime)) return;
       t.db.set(key, [...existing, attestation].slice(-MAX_ATTESTATIONS_PER_HASH));
     },
-    async listAudits(pkgHash) {
-      return t.db.get<MirrorAuditAttestation[]>(`cas_audit:${pkgHash}`, []);
+    // Audit claims by the audited output's hash.
+    async listAudits(outputHash) {
+      return t.db.get<MirrorAuditClaim[]>(`cas_audit:${outputHash}`, []);
     },
-    async putAudit(pkgHash, audit) {
-      const key = `cas_audit:${pkgHash}`;
-      const existing = t.db.get<MirrorAuditAttestation[]>(key, []);
+    async putAudit(outputHash, audit) {
+      const key = `cas_audit:${outputHash}`;
+      const existing = t.db.get<MirrorAuditClaim[]>(key, []);
       if (existing.some(a => a.signer === audit.signer && a.payload.verdict === audit.payload.verdict && (a.payload.notes ?? '') === (audit.payload.notes ?? ''))) return;
       t.db.set(key, [...existing, audit].slice(-MAX_ATTESTATIONS_PER_HASH));
     },
