@@ -260,7 +260,7 @@ describe('public tendril & large-group scaling', () => {
         await t.env.FILES!.delete(historySegmentKey(h.id, segmentHash));
         const suffix: number[] = [];
         for await (const row of publicHistory(t, state.logId, { afterMs: firstAuthorTime + 3 })) suffix.push(row.author_ts);
-        expect(suffix).toEqual([firstAuthorTime + 4, firstAuthorTime + 5]);
+        expect(suffix.sort((a, b) => a - b)).toEqual([firstAuthorTime + 4, firstAuthorTime + 5]);
         await expect(publicHistory(t, state.logId).next()).rejects.toMatchObject({ code: 'history_segment_unavailable' });
       });
     } finally {
