@@ -18,10 +18,10 @@
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import sqliteCasWasm from '@chronolog/peer-session/sqlite-cas.wasm';
 import {
-  bytesToHex, decodeRecord, importSigningIdentity,
-  type AdmissionEvidence, type ApplicationSession,
+  bytesToHex, computeIncludedSetDigest, decodeRecord, hasReferencedCheckpointCoverage, importSigningIdentity,
+  type AdmissionEvidence, type ApplicationSession, type SignedAdmissionCheckpointPayload,
 } from '@chronolog/peer-session';
-import { dryRunReducerUpgrade, runEphemeralHostedSession } from '@chronolog/peer-session/kernel';
+import { dryRunReducerUpgrade, parseCasRef, runEphemeralHostedSession } from '@chronolog/peer-session/kernel';
 import { activeGrant } from './accounts/oauth-data';
 import { allows, type PagePrincipal } from './access';
 import { addActivity } from './activity';
@@ -32,9 +32,10 @@ import { storeSyncFacts, type SyncWriter } from './sync-store';
 import { asBytes } from './bytes';
 import { isParanoid, listCheckpointRows, readStoredGenesisBytes, rosterMembers } from './control-state';
 import { readControlState } from './control-replay';
+import { hostRevision } from './discovery';
 import { listMailboxCasRows } from './mailbox';
 import { servedSnapshotBytes } from './app-snapshot';
-import { envelopeHistory, historyClosed, loadControlCasRows, loadControlOpRows, publicHistory } from './history-archive';
+import { envelopeHistory, historyClosed, loadArchivedControlCas, loadControlCasRows, loadControlOpRows, publicHistory } from './history-archive';
 import { createSourceRepo } from '../../session/source.mjs';
 import { runSourceTool, sourceTool } from '../../contract/source-tools.mjs';
 import { HttpError, isPlainObject, json, readJson } from './http';
@@ -323,11 +324,12 @@ async function requireMcpStoreRoom(t: Tendril, addedBytes: number): Promise<void
  * propagate so a call never reports success for writes the host dropped.
  */
 async function exportHostedDelta(t: Tendril, grantId: string, delta: Awaited<ReturnType<typeof runEphemeralHostedSession>>['delta'],
-  sealed: { requests?: Uint8Array; requestsKey: string; snapshotKey: string }): Promise<void> {
+  sealed: { requests?: Uint8Array; requestsKey: string; snapshotKey: string }, ensureCurrent: () => void): Promise<void> {
   const publicCas = ((delta as { newPublicCasNodes?: readonly { hash: string; bytes: Uint8Array }[] }).newPublicCasNodes ?? [])
     .map(node => ({ hash: node.hash, bytes: node.bytes }));
   const writer: SyncWriter = { principal: null, writer: { uploader: `mcp:${grantId}`, owner: true } };
   await withAuthorityMutation(t, async () => {
+    ensureCurrent();
     await requireMcpStoreRoom(t, delta.newEnvelopes.reduce((sum, env) => sum + env.raw.byteLength, 0) +
       delta.newSealedPrivateCas.reduce((sum, item) => sum + item.sealed.byteLength, 0));
     // The same sync-v3 store every replica writes through.
@@ -398,56 +400,85 @@ async function withHostedSession<T>(
     publicKey: material.signingPublicKey,
     privateKey: normalizeEd25519Pkcs8Hex(material.signingSeedHex),
   });
+  const controlRevision = hostRevision(t, 'c');
+  const mailboxRevision = hostRevision(t, 'm');
+  const ensureCurrent = () => {
+    const current = t.db.one<Pick<McpConnectionRow, 'public_key' | 'capabilities' | 'updated_at'>>(
+      'SELECT public_key, capabilities, updated_at FROM mcp_connections WHERE grant_id = ?', row.grant_id);
+    if (!current || current.public_key !== row.public_key || current.capabilities !== row.capabilities || current.updated_at !== row.updated_at) {
+      throw new HttpError(403, 'authorization_revoked');
+    }
+    if (hostRevision(t, 'c') !== controlRevision || hostRevision(t, 'm') !== mailboxRevision) {
+      throw new HttpError(409, 'mcp_replay_changed', 'The page changed during hosted replay. Retry the request.');
+    }
+  };
   await requireHostedMember(t, row.public_key);
 
-  const publicCasMap = new Map<string, { hash: string; bytes: Uint8Array }>();
-  // The runner replays control from genesis: cold CAS (pruned lockbox sets) comes back too.
-  for (const r of await loadControlCasRows(t)) publicCasMap.set(r.hash, { hash: r.hash, bytes: r.bytes });
-  for (const r of listMailboxCasRows(t)) {
-    if (!publicCasMap.has(r.hash)) publicCasMap.set(r.hash, { hash: r.hash, bytes: r.bytes });
-  }
-  const publicCasNodes = [...publicCasMap.values()];
   const casContext = `${t.tid}:${applicationId}:${row.grant_id}:${row.public_key}:cas`;
   const sealedPrivateCas = listSealedPrivCasRows(t, row.grant_id);
 
-  const controlPublicOpRows = await loadControlOpRows(t);
   const control = await readControlState(t);
-  const publicOps = controlPublicOpRows.map(r => r.raw);
-  // History closed behind a frontier: the runner boots from the page's served state snapshot (the
-  // checkpoint), adopted under the page's snapshot trust like any device's, and replays only the
-  // history the host still holds. A trusted checkpoint is enough to read, author, admit and rotate.
-  let checkpointSnapshot: Uint8Array | undefined;
-  if (control && !control.genesis.privateLog && historyClosed(t)) {
-    checkpointSnapshot = await servedSnapshotBytes(t, control) ?? undefined;
-    if (!checkpointSnapshot) throw new HttpError(409, 'public_history_closed', 'This page\'s history before its closed frontier is no longer stored and no checkpoint snapshot is served yet');
+  const publicLog = control !== null && !control.genesis.privateLog;
+  const publicCasMap = new Map<string, { hash: string; bytes: Uint8Array }>();
+  if (!publicLog) {
+    for (const r of await loadControlCasRows(t)) publicCasMap.set(r.hash, r);
+    for (const r of listMailboxCasRows(t)) if (!publicCasMap.has(r.hash)) publicCasMap.set(r.hash, r);
   }
-  if (control && !control.genesis.privateLog) {
-    // The runner replays from memory: archived history streams in one segment at a time and is
-    // bounded only by the hosted replay budget, not by the live mailbox's size.
-    let bytes = 0;
-    for await (const op of publicHistory(t, control.logId)) {
-      bytes += op.raw.byteLength;
-      if (bytes > HOSTED_HISTORY_BYTES) throw new HttpError(413, 'public_history_too_large', 'This page\'s public history exceeds the hosted participant\'s replay budget');
-      publicOps.push(op.raw);
+  const loadPublicCas = (hash: string) => {
+    const stored = t.db.one<{ bytes: ArrayBuffer | Uint8Array }>('SELECT bytes FROM control_cas WHERE hash = ?', hash)
+      ?? t.db.one<{ bytes: ArrayBuffer | Uint8Array }>('SELECT bytes FROM mailbox_cas WHERE hash = ?', hash);
+    return stored === null ? loadArchivedControlCas(t, hash) : Promise.resolve(asBytes(stored.bytes));
+  };
+  const admission = control?.control.admission;
+  const evidence = listCheckpointRows(t).map(r => decodeRecord<AdmissionEvidence>(r.raw));
+  const latest = publicLog && admission?.equivocations.length === 0 ? admission.latestCheckpoint : null;
+  const checkpoint = latest?.payload as SignedAdmissionCheckpointPayload | undefined;
+  // A signed replay checkpoint can stand in for the prefix only when it covers the active frontier.
+  const checkpointTime = Number(checkpoint?.closedThroughMs);
+  const afterMs = checkpoint?.derivation?.runtime === 'chronolog/replay/v1' && Number.isSafeInteger(checkpointTime) &&
+    admission?.closedThroughMs === BigInt(checkpointTime) &&
+    checkpoint.includedSetDigest === computeIncludedSetDigest([...admission.includedOpIds]) &&
+    (!hasReferencedCheckpointCoverage(checkpoint) || await loadPublicCas(parseCasRef(checkpoint.derivation.outputRef)) !== null)
+    ? checkpointTime
+    : undefined;
+  const publicOps: Uint8Array[] = [];
+  let publicBytes = 0;
+  const addPublic = (raw: Uint8Array) => {
+    publicBytes += raw.byteLength;
+    if (publicLog && publicBytes > HOSTED_HISTORY_BYTES) {
+      throw new HttpError(413, 'public_history_too_large', 'The requested public replay exceeds the hosted budget. Use a local peer.');
     }
+    publicOps.push(raw);
+  };
+  for (const row of await loadControlOpRows(t, afterMs)) if (afterMs === undefined || row.author_ts > afterMs) addPublic(row.raw);
+  let checkpointSnapshot: Uint8Array | undefined;
+  if (publicLog) {
+    if (afterMs === undefined && historyClosed(t)) {
+      if (!options.needsEventHistory) checkpointSnapshot = await servedSnapshotBytes(t, control) ?? undefined;
+      if (!checkpointSnapshot) throw new HttpError(409, 'public_history_closed',
+        'The host no longer holds the signed history needed for this request. Use a peer with retained history.');
+    }
+    for await (const row of publicHistory(t, control.logId, afterMs === undefined ? {} : { afterMs })) addPublic(row.raw);
   }
-  // Archived envelopes (evicted, or covered by a stored checkpoint) stream back from their
-  // ciphertext segments under the same replay budget.
   const envelopeRows: Uint8Array[] = [];
   if (control?.genesis.privateLog) {
     let bytes = 0;
     for await (const envelope of envelopeHistory(t, control.logId)) {
       bytes += envelope.raw.byteLength;
-      if (bytes > HOSTED_HISTORY_BYTES) throw new HttpError(413, 'private_history_too_large', 'This page\'s history exceeds the hosted participant\'s replay budget');
+      if (bytes > HOSTED_HISTORY_BYTES) throw new HttpError(413, 'private_history_too_large', 'This page’s history exceeds the hosted participant’s replay budget.');
       envelopeRows.push(envelope.raw);
     }
   }
-  const evidence = listCheckpointRows(t).map(r => decodeRecord<AdmissionEvidence>(r.raw));
+  const admittedCheckpoint = afterMs !== undefined && latest !== null ? {
+    evidence: latest,
+    ...(options.needsEventHistory ? { replayCovered: {
+      bytes: HOSTED_HISTORY_BYTES - publicBytes, operations: 100_000 - publicOps.length,
+    } } : {}),
+  } : undefined;
+  ensureCurrent();
 
-  // Load cached epoch-AEAD-encrypted materialized snapshot for O(1) / suffix-only cold start
-  // (skipped for event/operation-history readers that require full kernel outcomes).
   const snapshotKey = `${SNAPSHOT_PREFIX}${row.grant_id}`;
-  const savedSnapRow = options.needsEventHistory
+  const savedSnapRow = options.needsEventHistory || admittedCheckpoint !== undefined
     ? null
     : t.db.one<{ v: ArrayBuffer | Uint8Array }>('SELECT v FROM mcp_store WHERE k=?', snapshotKey);
   // The runner's own earlier bundle wins; a closed-history page otherwise starts from its checkpoint.
@@ -475,10 +506,12 @@ async function withHostedSession<T>(
         wrapKey,
         publicOps,
         encryptedEnvelopes: envelopeRows,
-        publicCasNodes,
+        publicCasNodes: [...publicCasMap.values()],
+        ...(publicLog ? { loadPublicCas } : {}),
         sealedPrivateCas,
         evidence,
         ...(materializedSnapshot ? { materializedSnapshot } : {}),
+        ...(admittedCheckpoint === undefined ? {} : { admittedCheckpoint, maxSnapshotBytes: 0 }),
         wasmModule: quickJsWasm,
         sqliteWasmModule: sqliteCasWasm,
         unsealPrivateCas: (hash, sealed) => unsealHostedRequests(material.signingSeedHex, `${casContext}:${hash}`, sealed),
@@ -489,8 +522,18 @@ async function withHostedSession<T>(
     const sealedRequests = requestsDirty
       ? await sealHostedRequests(material.signingSeedHex, requestsContext, new TextEncoder().encode(JSON.stringify(requests)))
       : undefined;
-    await exportHostedDelta(t, row.grant_id, delta, { requests: sealedRequests, requestsKey, snapshotKey });
+    await exportHostedDelta(t, row.grant_id, delta, { requests: sealedRequests, requestsKey, snapshotKey }, ensureCurrent);
     return value;
+  } catch (error) {
+    if (error instanceof Error && error.message === 'REPLAY_HISTORY_READ_LIMIT') {
+      throw new HttpError(413, 'public_history_too_large', 'The requested event history exceeds the hosted replay budget. Replay it on a local peer.');
+    }
+    if (error instanceof Error && (error.message.startsWith('CHECKPOINT_') || error.message.startsWith('HOSTED_CHECKPOINT_') ||
+        error.message.startsWith('REPLAY_COVERAGE_') || error.message === 'HOSTED_PUBLIC_REPLAY_INCOMPLETE' ||
+        error.message.startsWith('MISSING_DEPENDENCY:') || error.message.startsWith('CAS_BLOB_MISSING_NODE:'))) {
+      throw new HttpError(409, 'mcp_replay_incomplete', 'Hosted MCP could not reconstruct the required public state. Verify the checkpoint and its dependencies or use a local peer.');
+    }
+    throw error;
   } finally {
     wrapKey.privateKey.fill(0);
   }
@@ -716,7 +759,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
           }
           throw new HttpError(400, 'sql_query_failed', msg);
         }
-      });
+      }, { needsEventHistory: /\bchronolog_history\b/iu.test(sql) });
     }
 
     if (method === 'query_as_of') {
@@ -740,7 +783,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
         } catch (err) {
           throw new HttpError(400, 'time_travel_query_failed', err instanceof Error ? err.message : String(err));
         }
-      });
+      }, { needsEventHistory: true });
     }
 
     if (method === 'list_conflicts') {
