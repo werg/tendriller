@@ -66,8 +66,9 @@ function parseAuthorityOption(values) {
  * `--signal-policy writers|readers|open` says who may publish presence/live signals (default writers);
  * `--snapshot-trust verify|administrators|none` says whose snapshot bundles a new device adopts
  * without replaying history (default administrators; see docs/SECURITY_SCENARIOS.md);
- * `--fuel trusted|metered` sets the fuel tier (default trusted: std control and the page's own
- * reducers run unmetered under a local watchdog; metered meters every binding);
+ * `--fuel metered|trusted` sets the fuel tier (default metered: every binding runs under the genesis
+ * fuel budget; trusted is an opt-in that runs std control and the page's own reducers unmetered
+ * under a local watchdog);
  * `--paranoid` creates the page in paranoid mode (no snapshot trust, every admission approved,
  * metered code); without it the owner account's default applies.
  */

@@ -155,11 +155,11 @@ export function signalPolicyPreset(signals) {
 export const SNAPSHOT_TRUST_MODES = Object.freeze(['verify', 'administrators', 'none']);
 
 // ---- fuel tier ------------------------------------------------------------------------------
-// `createLogGenesis({ fuel })` for a new page. `trusted` (the Tendriller default): std control
-// bindings unmetered (native jets) and the page's own pinned code on `$reducers.unmetered`;
-// unmetered code keeps memory and stack limits, and a local watchdog reports a hang as
-// `status.stuck` for an administrator to `session.quarantine(opId)`. `metered`: every binding
-// runs under genesis `limits.maxFuel`.
+// `createLogGenesis({ fuel })` for a new page. `metered` (the Tendriller default): every binding
+// runs under genesis `limits.maxFuel` (a safety net: a runaway reducer call is rejected the same way
+// on every replica). `trusted` (explicit opt-in): std control bindings unmetered (native jets) and
+// the page's own pinned code on `$reducers.unmetered`; unmetered code keeps memory and stack limits,
+// and a local watchdog reports a hang as `status.stuck` for an administrator to `session.quarantine(opId)`.
 export const FUEL_MODES = Object.freeze(['trusted', 'metered']);
 
 
@@ -275,10 +275,11 @@ function buildAuthorityTopic(authority, identity, wrapKey, pqWrapKey, hostKey) {
  * whose snapshot bundles a new device adopts without replaying history (`SNAPSHOT_TRUST_MODES`).
  * `paranoid: true` turns off every optimization that trades security for speed: each admission
  * needs an administrator, snapshot trust is `none` and fuel is `metered` (docs/design/PARANOID_MODE.md).
- * `fuel` (`trusted` by default, or `metered`; `FUEL_MODES`) sets the page's fuel tier: `trusted`
- * runs the standard control bindings unmetered (as native jets) and puts the page's own pinned
- * reducer modules and packages on `$reducers.unmetered`, so only code added later or referenced
- * by a direct hash stays metered at `limits.maxFuel`; `metered` meters every binding.
+ * `fuel` (`metered` by default, or `trusted`; `FUEL_MODES`) sets the page's fuel tier: `metered`
+ * meters every binding at `limits.maxFuel`; `trusted` (opt-in, never on paranoid pages) runs the
+ * standard control bindings unmetered (as native jets) and puts the page's own pinned reducer
+ * modules and packages on `$reducers.unmetered`, so only code added later or referenced by a
+ * direct hash stays metered.
  */
 export async function createPageGenesis({
   identity, wrapKey, pqWrapKey, hostKey, accounts = [], paranoid = false, ownerGrant = DEFAULT_OWNER_GRANT,
@@ -293,10 +294,9 @@ export async function createPageGenesis({
   if (paranoid && fuel === 'trusted') throw failure('GENESIS_INPUT_INVALID', 'A paranoid page meters every reducer: leave fuel unset or use metered.');
   if (paranoid && snapshotTrust !== undefined && snapshotTrust !== 'none') throw failure('GENESIS_INPUT_INVALID', 'A paranoid page trusts no snapshot: leave snapshotTrust unset or use none.');
   if (paranoid && authority?.mode === 'open') throw failure('PARANOID_OPEN_PAGE', 'An open page admits anyone, so it cannot be paranoid.');
-  // A page that accepts anyone's writes meters its own code too: there someone else's op runs on
-  // every visitor's device, so no pinned module runs unmetered (`trusted`).
-  const openWrite = authority?.mode === 'open' && authority.openWrite !== false;
-  const fuelTier = fuel ?? (paranoid || openWrite ? 'metered' : 'trusted');
+  // Every page is metered unless it opts into `trusted`; an open-write page should not (anyone's op
+  // runs its code on every visitor's device).
+  const fuelTier = fuel ?? 'metered';
   const mode = paranoid ? PARANOID_ON_LOG : 'attested';
   const builtAuthority = buildAuthorityTopic(authority, identity, wrapKey, pqWrapKey, hostKey);
   // A Tendriller-managed signal preset applies to attested and open pages; multisig pages and

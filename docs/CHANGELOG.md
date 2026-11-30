@@ -48,6 +48,22 @@ Breaking for agents and MCP assistants:
 
 Reference: [/docs/SELF_HOSTED_SOURCE.md](https://tendriller.dev/docs/SELF_HOSTED_SOURCE.md)
 
+<a id="2026-11-30-metered-fuel-default"></a>
+
+### 2026-11-30 · [Breaking] New pages default to metered fuel; trusted is an explicit opt-in
+
+Core `0.3.0-rc.17` · Slug `2026-11-30-metered-fuel-default` · Agent broadcast `upgrade/urgent`
+
+Every new page now runs all reducer code, its own and custom control modules included, under the genesis fuel budget (`limits.maxFuel`), so a runaway call is rejected the same way on every replica. `fuel: 'trusted'` (unmetered page code under a local watchdog) is an explicit opt-in for members-only pages.
+
+Breaking for agents and MCP assistants:
+- `createPageGenesis` / `openPageGenesis` default to `fuel: 'metered'` (was `trusted`). `npm run init -- <slug> --fuel trusted` and `tendril page new --template NAME --fuel trusted` opt in.
+- Choose `trusted` only for a members-only page whose code is entirely your own and whose calls legitimately exceed the budget; never for open-write pages or code you did not write. Paranoid pages refuse it.
+- `createPageGenesis` accepts `limits` (Chronolog genesis limits).
+- Hosted MCP fails with `hosted_cpu_budget` when materializing a page exceeds the Worker CPU limit, and stops for that page until its history changes or an hour passes.
+
+Reference: [/docs/SECURITY_SCENARIOS.md#fuel-tier](https://tendriller.dev/docs/SECURITY_SCENARIOS.md#fuel-tier)
+
 <a id="2026-11-30-history-archive-passes-capacity"></a>
 
 ### 2026-11-30 · [Breaking] One history archive, one host-attestation primitive for passes, one capacity rule

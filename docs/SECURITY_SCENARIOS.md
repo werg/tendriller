@@ -51,8 +51,8 @@ Every reducer call runs under a fuel budget, so a reducer that loops forever is 
 
 | Tier | What runs unmetered | When to choose it |
 | --- | --- | --- |
-| `trusted` (default) | The standard control bindings (`$admission`, `$keys`, `$reducers`, `$seals`, `$publications`, ...), as native jets, and the page's own reducer modules and packages pinned at genesis (listed on `$reducers.unmetered`). Code added later, imported third-party code and direct-hash bindings stay metered. | Most pages: the page's code is your own. Faster replay and cold start. |
-| `metered` | Nothing. Every binding runs under genesis `limits.maxFuel`. | Pages that run reducer code you do not fully trust, or that must reject runaway calls deterministically. |
+| `metered` (default) | Nothing. Every binding runs under genesis `limits.maxFuel` (200,000 ticks by default, minutes of worst-case CPU per call). | Every page unless you have a reason: a runaway call is rejected deterministically everywhere. Required for open-write pages in practice (anyone's op runs on every visitor). |
+| `trusted` (opt-in) | The standard control bindings (`$admission`, `$keys`, `$reducers`, `$seals`, `$publications`, ...), as native jets, and the page's own reducer modules and packages pinned at genesis (listed on `$reducers.unmetered`). Code added later, imported third-party code and direct-hash bindings stay metered. | A members-only page whose code is entirely your own and whose calls legitimately exceed the budget. Risk: a reducer that loops hangs every replica until an administrator skips the op (below); never choose it for open-write pages or code you did not write. Not allowed on paranoid pages. |
 
 Unmetered code keeps its deterministic memory and stack limits; only the fuel count is gone. If it hangs, a local watchdog (30 s) stops it on that device. The op gets no outcome, later ops wait behind it, and `session.status.stuck` names it (`opId`, `topic`, `method`). Devices and access shows "A data update is stuck; an administrator can skip it." An administrator's **Skip this update** (`admission.quarantine`, which calls `session.quarantine(opId)`) authors a `$reducers` quarantine just before the op. Every replica then records the op as `quarantined` without evaluating it, and later ops resume. Fix the reducer before more such ops arrive.
 
@@ -63,10 +63,10 @@ Unmetered code keeps its deterministic memory and stack limits; only the fuel co
 ```sh
 npm run init -- <slug> [--authority attested|multisig|open] [--owner-grant reader|writer|admin] \
   [--admission-schedule JSON] [--seals JSON] [--signal-policy writers|readers|open] \
-  [--snapshot-trust verify|administrators|none] [--fuel trusted|metered] [--paranoid]
+  [--snapshot-trust verify|administrators|none] [--fuel metered|trusted] [--paranoid]
 ```
 
-`tendril page new --template NAME` takes the same flags, including `--fuel metered`.
+`tendril page new --template NAME` takes the same flags, including `--fuel trusted` (opt-in).
 
 In code: `openPageGenesis({ authority, ownerGrant, admissionSchedule, seals, keysPolicy, signalPolicy, snapshotTrust, fuel, paranoid, ... })` or `createPageGenesis({ ..., fuel: 'metered' })` from `@tendriller/core/admission`.
 
