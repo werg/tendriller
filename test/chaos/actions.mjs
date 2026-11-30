@@ -4,6 +4,10 @@
 // model. Executors with real side effects live in driver.mjs under the same names.
 import { allocate, bump, callTabs, isOwnerProfile, liveTabs, openProfiles, profileById, revokedTabs, tabById } from './model.mjs';
 import { generateNoteText, noteToken } from './text.mjs';
+import { HISTORY_ACTIONS } from './history-actions.mjs';
+import { OPEN_ACTIONS } from './open-actions.mjs';
+import { HOSTED_ACTIONS } from './hosted-actions.mjs';
+import { FORK_ACTIONS } from './forks-actions.mjs';
 
 // Loading a document needs the network (page code is not saved for offline use by
 // default), so navigation-type actions only pick online profiles. Saving does not.
@@ -433,6 +437,7 @@ export const ACTIONS = ({
     effect(model, params = {}) {
       model.agent = 'running'; model.host = 'running'; model.network = null; model.shaping = null;
       for (const profile of model.profiles) Object.assign(profile, { open: true, online: true });
+      for (const visitor of model.open?.visitors ?? []) visitor.online = true;
       for (const item of params.reopen ?? []) {
         bump(model, 'tab', item.tab);
         const profile = profileById(model, item.profile);
@@ -578,7 +583,7 @@ export const MEDIA_ACTIONS = Object.freeze({
 });
 
 // Registered after every existing action (order of zero-weight entries never changes a draw).
-Object.freeze(Object.assign(ACTIONS, MEDIA_ACTIONS));
+Object.freeze(Object.assign(ACTIONS, MEDIA_ACTIONS, HISTORY_ACTIONS, OPEN_ACTIONS, HOSTED_ACTIONS, FORK_ACTIONS));
 
 export const actionNames = () => Object.keys(ACTIONS);
 
@@ -618,6 +623,43 @@ export const PRESETS = Object.freeze({
     'agent.kill': 0.8, 'agent.stop': 0.3, 'agent.pause': 0.3, 'race.saveKill': 0.3, 'host.restart': 0.5, 'agent.skew': 0.2 }),
   // Niche features mixed with the usual faults: read-only invitees trying to write, a lighter call
   // workload, and ordinary membership churn. Needs a fixture with a media page.
+  // Checkpoints and archived history: batches of notes for an administrator tab's checkpoint writer
+  // to seal, brand-new devices booting from the snapshot (and reloading), late operations stamped
+  // before it, under kills, offline spells, dropped sockets and host restarts. Wants --browsers 6.
+  history: Object.freeze({ 'history.fill': 3, 'history.seal': 4, 'history.join': 2, 'history.lateOp': 2, 'history.bigState': 1, 'release.recover': 1,
+    'browser.addNote': 4, 'browser.enroll': 1, 'browser.burst': 1, 'browser.reload': 1, 'browser.secondTab': 0.5, 'browser.navigate': 0.5,
+    'browser.offline': 1, 'browser.online': 2, 'browser.closeProfile': 0.3, 'agent.command': 1, 'agent.kill': 0.5, 'agent.stop': 0.3,
+    'race.saveKill': 0.3, 'host.restart': 0.3, 'net.dropSockets': 1, 'net.shape': 0.5, 'net.clear': 1, 'publish': 1.2, 'wait': 0.5,
+    'guest.join': 0, 'guest.approve': 0, 'guest.remove': 0, 'revoked.write': 0, 'agent.pause': 0.2, 'agent.skew': 0 }),
+  // Key rotation under history: friends join, are approved and removed (each removal rotates the page
+  // key), removed devices try to write and read; meanwhile history fills, checkpoints seal (the host then
+  // moves pruned lockbox sets into cold `cas` segments, recorded by history.seal) and brand-new devices
+  // join after the rotations and boot from the snapshot. Wants --browsers 6.
+  keys: Object.freeze({ 'guest.join': 3, 'guest.approve': 4, 'guest.remove': 2.5, 'revoked.write': 2, 'history.fill': 2, 'history.seal': 2.5,
+    'history.join': 1.5, 'history.lateOp': 0.5, 'browser.addNote': 3, 'browser.burst': 1, 'browser.enroll': 1, 'agent.command': 1, 'browser.reload': 0.5,
+    'browser.offline': 0.5, 'browser.online': 1.5, 'agent.kill': 0.4, 'host.restart': 0.25, 'net.dropSockets': 0.5, 'agent.pause': 0, 'agent.skew': 0,
+    'net.shape': 0, 'publish': 0.2 }),
+  // An open-write page beside the notes pages: anonymous visitors save (online and offline), the
+  // agent program saves as a member and closes the page's history, under the usual faults. Needs a
+  // fixture with an open page.
+  open: Object.freeze({ 'open.visit': 3, 'open.anonWrite': 8, 'open.memberWrite': 3, 'open.anonOffline': 2, 'open.anonOnline': 3, 'open.close': 2,
+    'browser.addNote': 2, 'browser.enroll': 1, 'agent.command': 1, 'browser.offline': 0.5, 'browser.online': 1, 'agent.kill': 0.5, 'agent.stop': 0.2,
+    'host.restart': 0.3, 'net.dropSockets': 1.5, 'net.shape': 0.5, 'net.clear': 1, 'wait': 1, 'guest.join': 0, 'guest.approve': 0, 'guest.remove': 0,
+    'revoked.write': 0, 'agent.pause': 0, 'agent.skew': 0, 'browser.draftReload': 0.5, 'browser.reload': 0.5 }),
+  // Hosted MCP on the open page: writes (some at the same moment as a visitor's Save) and reads through
+  // the host's MCP endpoint beside anonymous visitors and the agent, batches that push the page's
+  // public history toward archive segments, history closes, agent kills and host restarts (the hosted
+  // participant restores from its saved snapshot or the page checkpoint). Needs a fixture with an open page.
+  hosted: Object.freeze({ 'mcp.connect': 20, 'mcp.write': 6, 'mcp.read': 5, 'open.fill': 1.5, 'open.visit': 2, 'open.anonWrite': 4, 'open.memberWrite': 2,
+    'open.anonOffline': 1, 'open.anonOnline': 2, 'open.close': 1, 'browser.addNote': 1, 'browser.enroll': 0.5, 'agent.command': 0.5, 'agent.kill': 0.5,
+    'host.restart': 0.6, 'net.dropSockets': 1, 'wait': 1, 'guest.join': 0, 'guest.approve': 0, 'guest.remove': 0, 'revoked.write': 0, 'agent.pause': 0,
+    'agent.skew': 0, 'net.shape': 0.3, 'net.clear': 1, 'browser.offline': 0.3, 'browser.online': 1 }),
+  // Forks of the open page (whose history open.fill pushes toward the archive) edited beside their
+  // parent, previewed and merged back, under kills and host restarts. Needs a fixture with an open page.
+  forks: Object.freeze({ 'fork.create': 3, 'fork.edit': 6, 'fork.merge': 2.5, 'open.fill': 1, 'open.memberWrite': 4, 'open.visit': 1.5, 'open.anonWrite': 3,
+    'open.anonOffline': 0.5, 'open.anonOnline': 1.5, 'open.close': 0.5, 'browser.addNote': 1, 'browser.enroll': 0.5, 'agent.command': 0.5, 'agent.kill': 0.5,
+    'agent.stop': 0.2, 'host.restart': 0.4, 'net.dropSockets': 1, 'wait': 0.5, 'guest.join': 0, 'guest.approve': 0, 'guest.remove': 0, 'revoked.write': 0,
+    'agent.pause': 0, 'agent.skew': 0, 'net.shape': 0, 'browser.offline': 0.3, 'browser.online': 1 }),
   features: Object.freeze({ 'viewer.join': 2.5, 'viewer.write': 4, 'guest.join': 1, 'guest.approve': 2.5, 'guest.remove': 1, 'revoked.write': 1.5,
     'media.open': 2, 'media.join': 3, 'media.leave': 1, 'media.camera': 1.5, 'media.mic': 1.5, 'media.screen': 0.5, 'media.reload': 0.7,
     'media.close': 0.5,
@@ -667,8 +709,8 @@ export function applyEntry(model, entry, result, registry = ACTIONS) {
 }
 
 /** The entries of a log that would apply in a dry model run (results unknown). */
-export function applicableEntries(entries, { pages, browsers, network = false, hostRestart = true, accounts = false, shaping = false, skew = false }, createModel) {
-  const model = createModel({ pages, browsers, network, hostRestart, accounts, shaping, skew });
+export function applicableEntries(entries, { pages, browsers, network = false, hostRestart = true, accounts = false, shaping = false, skew = false, media = [], open = [] }, createModel) {
+  const model = createModel({ pages, browsers, network, hostRestart, accounts, shaping, skew, media, open });
   return entries.filter(entry => entry.name === 'heal'
     ? (ACTIONS.heal.effect(model, entry.params ?? {}), true)
     : applyEntry(model, entry, entry.name === 'browser.addNote' || entry.name === 'race.saveKill'
@@ -716,7 +758,27 @@ export function paramsStillValid(model, { name, params }) {
   if (name === 'browser.reopenProfile') return Boolean(profileById(model, params.profile) && !profileById(model, params.profile).open);
   if (name === 'publish') return params.version > model.published[params.slug];
   if (name === 'media.open') { const profile = profileById(model, params.profile); return Boolean(profile?.open && profile.online && !profile.call && !profile.callRevoked); }
-  if (name === 'media.invite' || name === 'viewer.join') return !profileById(model, params.profile);
+  if (name === 'media.invite' || name === 'viewer.join' || name === 'history.join') return !profileById(model, params.profile);
+  if (name === 'fork.create') return !(model.forks ?? []).some(fork => fork.slug === params.slug);
+  if (name === 'fork.edit' || name === 'fork.merge') return (model.forks ?? []).some(fork => fork.slug === params.slug);
+  if (name === 'mcp.connect') return !model.mcp?.connected;
+  if (name === 'mcp.write') return !params.visitorNote || (model.open?.visitors ?? []).some(item => item.id === params.visitorNote.profile && item.tab === params.visitorNote.tab);
+  if (name.startsWith('open.')) {
+    const visitor = (model.open?.visitors ?? []).find(item => item.id === params.profile);
+    if (name === 'open.visit') return !visitor && !profileById(model, params.profile);
+    if (name === 'open.anonWrite') return Boolean(visitor && visitor.tab === params.tab && visitor.slug === params.slug);
+    if (name === 'open.anonOffline') return Boolean(visitor?.online);
+    if (name === 'open.anonOnline') return Boolean(visitor && !visitor.online);
+    return true;
+  }
+  if (name === 'history.bigState') {
+    const profile = profileById(model, params.profile), tab = tabById(model, params.profile, params.tab);
+    return Boolean(profile?.open && profile.online && tab?.slug === params.slug && profile.enrolled.includes(params.slug));
+  }
+  if (name === 'history.seal') {
+    const profile = profileById(model, params.profile), tab = tabById(model, params.profile, params.tab);
+    return Boolean(profile?.open && profile.online && isOwnerProfile(profile) && tab?.slug === params.slug && profile.enrolled.includes(params.slug));
+  }
   if (name === 'viewer.write') {
     const profile = profileById(model, params.profile), tab = tabById(model, params.profile, params.tab);
     return Boolean(profile?.open && profile.role === 'reader' && tab?.slug === params.slug && profile.enrolled.includes(params.slug));
@@ -738,3 +800,5 @@ export function paramsStillValid(model, { name, params }) {
 
 /** Presets that need the fixture's media page (call template) and fake media devices. */
 export const MEDIA_PRESETS = Object.freeze(['media', 'features']);
+/** Presets that need the fixture's open-write page (agent-created, `--authority open`, signed-frontier history). */
+export const OPEN_PRESETS = Object.freeze(['open', 'hosted', 'forks']);

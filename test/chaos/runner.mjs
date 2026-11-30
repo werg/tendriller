@@ -11,6 +11,10 @@ import { callPage, readCallView, MEDIA_EXECUTORS } from './media.mjs';
 import { callTabs, joinedParticipants, participantName, profileById } from './model.mjs';
 import { checkCallViews, checkViewerWrites } from './invariants.mjs';
 import { tokenOf } from './text.mjs';
+import { bigStateHeal } from './history.mjs';
+import { openHeal, openSweep } from './open.mjs';
+import { hostedHeal } from './hosted.mjs';
+import { forksHeal } from './forks.mjs';
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const clip = (value, limit = 4_000) => { const text = JSON.stringify(value); return text && text.length > limit ? `${text.slice(0, limit)}…` : value; };
@@ -25,11 +29,11 @@ const clip = (value, limit = 4_000) => { const text = JSON.stringify(value); ret
 export async function runChaos({ world, config, planner, replay, injectFault, log = console.log }) {
   const model = createModel({ pages: Object.keys(world.golden.pages), browsers: config.browsers,
     network: config.network, hostRestart: config.hostRestart, accounts: Boolean(config.accounts), shaping: Boolean(config.shaping), skew: Boolean(config.skew),
-    media: Object.keys(world.golden.media ?? {}) });
+    media: Object.keys(world.golden.media ?? {}), open: Object.keys(world.golden.open ?? {}) });
   const runtime = createRuntime();
   // Media (call page) runtime state: device keys and entry links per profile/slug, removals, departures.
   Object.assign(runtime, { callDevices: new Map(), callEntry: new Map(), callRemovals: [], departures: [], viewers: new Set() });
-  for (const page of Object.values(world.golden.media ?? {})) {
+  for (const page of [...Object.values(world.golden.media ?? {}), ...Object.values(world.golden.open ?? {})]) {
     runtime.knownDevices.add(page.nativeDeviceId);
     if (page.ownerDeviceId) runtime.knownDevices.add(page.ownerDeviceId);
   }
@@ -105,6 +109,7 @@ export async function runChaos({ world, config, planner, replay, injectFault, lo
       found.push(...authorship(slug, rows, expected));
       found.push(...revocation({ id: `agent/${slug}`, slug, rows }, notes));
     }
+    if (model.config.open?.length) found.push(...await openSweep({ world, model, count }).catch(() => []));
     count('agent-stays-up');
     for (const exit of world.unexpectedExits.splice(0)) found.push({ invariant: 'agent-stays-up', ...exit });
     const errors = runtime.messages.filter(message => message.type === 'pageerror' && !message.reported);
@@ -278,6 +283,18 @@ export async function runChaos({ world, config, planner, replay, injectFault, lo
     }
     if (converged.ok) fail(await membershipAndViews(), entry);
     if (model.config.media?.length && model.profiles.some(profile => profile.callMember)) result.media = await mediaHeal(entry);
+    if (model.config.open?.length) {
+      const open = await openHeal({ world, runtime, model, deadlineMs: config.healDeadlineMs, count });
+      fail(open.violations, entry);
+      result.open = open.results;
+    }
+    if (model.bigState) fail((await bigStateHeal({ world, runtime, model, count })).violations, entry);
+    if (model.forks?.length) fail((await forksHeal({ world, model, deadlineMs: config.healDeadlineMs, count })).violations, entry);
+    if (model.mcp?.connected) {
+      const hosted = await hostedHeal({ world, runtime, model, deadlineMs: config.healDeadlineMs, count });
+      fail(hosted.violations, entry);
+      result.mcp = { ok: hosted.ok };
+    }
     if (injectFault) {
       count('injected-fault');
       const hit = INJECTED_FAULTS[injectFault](entries);
@@ -474,6 +491,7 @@ export async function runChaos({ world, config, planner, replay, injectFault, lo
         if (entry.name === 'agent.start') count('agent-restarts');
         if (entry.name === 'guest.join' && entry.params.via === 'invite') count('invite-admits');
         if (entry.name === 'reducer.slow') count('responsive-during-long-reducer');
+        for (const name of ACTIONS[entry.name].checks ?? []) count(name);
         const result = await EXECUTORS[entry.name](world, runtime, entry.params, model);
         const { violations: observed = [], ...rest } = result ?? {};
         entry.result = rest; entry.status = rest.skipped ? 'skipped-at-runtime' : 'ok';
