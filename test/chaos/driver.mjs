@@ -111,7 +111,7 @@ export function sample(runtime, name, ms) { if (Number.isFinite(ms)) (runtime.sa
  * nothing in the page can recover an injected 5xx on the document itself; every entry navigation of
  * the harness goes through this. Returns the last response (null when the navigation failed).
  */
-export async function gotoLikeAPerson(runtime, page, url, { timeout = 60_000, attempts = 4 } = {}) {
+export async function gotoLikeAPerson(runtime, page, url, { timeout = 60_000, attempts = 4, settleMs = 45_000 } = {}) {
   // The document a person ends up looking at: a page's own redirect (an invite link forwarding to
   // its page) is a second main-frame navigation that `goto` does not report. A failed one (an
   // injected 503) is what a person sees and reloads.
@@ -131,6 +131,9 @@ export async function gotoLikeAPerson(runtime, page, url, { timeout = 60_000, at
         await page.waitForLoadState('load', { timeout: 5_000 }).catch(() => {});
         await sleep(500);
         await page.waitForLoadState('load', { timeout: 5_000 }).catch(() => {});
+        // A person waits while the page says it is retrying: its runtime retry reloads the
+        // document itself once a probe answers, and that reload can still meet a 5xx.
+        await settled(page, () => lastDocument?.status() >= 500, settleMs);
       } catch (caught) { error = caught; }
       const shown = lastDocument ?? response;
       const failed = error !== null || (shown !== null && shown.status() >= 500);
@@ -139,6 +142,23 @@ export async function gotoLikeAPerson(runtime, page, url, { timeout = 60_000, at
       await sleep(Math.round(1_000 * 2 ** retry * (0.5 + Math.random() * 0.5)));
     }
   } finally { page.off('response', onResponse); }
+}
+
+/**
+ * Until the document a person sees is settled: its runtime loaded (or it carries none, like a
+ * host page) and no boot-retry notice is up; or it is a failed document (`failedDocument()`),
+ * which only a person reloads. Gives up quietly after `ms`; the caller judges what is shown.
+ */
+async function settled(page, failedDocument, ms) {
+  const deadline = Date.now() + ms;
+  while (Date.now() < deadline && !failedDocument()) {
+    const state = await page.evaluate(() => ({
+      runtime: Boolean(window.tendril) || !document.querySelector('script[data-tendril-runtime]'),
+      retrying: Boolean(document.querySelector('tendril-boot-retry')),
+    })).catch(() => null);
+    if (state?.runtime && !state.retrying) return;
+    await sleep(500);
+  }
 }
 
 const pageUrl = (world, slug) => world.golden.pages[slug].page_url;
