@@ -2,6 +2,7 @@
 // Portable QuickJS-NG + sqlite-cas.wasm, and atomic `$admission` + `$keys` admission.
 import { bytesToHex, createApplicationSession, describeApplication, encodeSignedOperation, genesisLogId, hexToBytes, verifySignedOperation } from '@chronolog/peer-session';
 import { createApplicationOwner } from '@chronolog/peer-session/worker';
+import { createNodeReducerHost } from '@chronolog/peer-session/native';
 import { authorityRecord, authorityRecordBytes } from '@tendriller/core/authority';
 import { createAdmission, openPageGenesis } from '@tendriller/core/admission';
 import { participateNativeApplication } from '@tendriller/core/native-rtc';
@@ -10,6 +11,11 @@ import { createHash } from 'node:crypto';
 import { superviseParticipant } from './participant-lifecycle.mjs';
 
 const digest = value => createHash('sha256').update(value).digest('hex');
+
+// Every page of the agent program runs its reducer calls on the same two worker threads, so a long
+// call never stalls the program's sync, admissions or signing (idle workers never keep it alive).
+let reducerHost;
+const sharedReducerHost = () => reducerHost ??= createNodeReducerHost();
 
 export function publicationControl(context, definition) {
   return Object.freeze({
@@ -101,6 +107,7 @@ export async function openNativePage(context, { definition, imports, topics, ass
       ...(mirrorUrl ? { casMirrors: [mirrorUrl] } : {}),
       ...(epochKeys ? { epochKeys } : {}),
       definition,
+      reducerHost: sharedReducerHost(),
     });
     // A never-opened agent store starts from the host's member-sealed control bundle (judged under
     // the page's snapshotTrust); the merge below then folds only the control ops newer than it.
