@@ -23,7 +23,7 @@ const sameBytes = (a, b) => a instanceof Uint8Array && b instanceof Uint8Array &
  */
 export async function createPageFork(source, {
   wrapKey, pqWrapKey, creatorPublicKey = source.identity?.publicKey, hostKey, accounts = [], mode = 'closed', label, topics, resourceRoots = [], keepParentWriters = false,
-  subject = 'device', ownerGrant, signalPolicy, snapshotTrust, fuel, paranoid,
+  subject = 'device', ownerGrant, signalPolicy, snapshotTrust, fuel, paranoid, privateLog, resetApplicationState = false,
   signal,
 } = {}) {
   signal?.throwIfAborted();
@@ -43,11 +43,12 @@ export async function createPageFork(source, {
   if (topics !== undefined && (!Array.isArray(topics) || topics.some(topic => typeof topic !== 'string' || topic.startsWith('$') || !Object.hasOwn(reducers.topics, topic)))) throw failure('PAGE_FORK_TOPICS_INVALID');
   const selectedTopics = topics === undefined ? null : new Set(topics);
   const selectedBindings = Object.entries(reducers.topics).filter(([topic]) => !topic.startsWith('$') && (selectedTopics === null || selectedTopics.has(topic)));
+  const copiedTopics = selectedBindings.map(([topic]) => topic).filter(topic => !resetApplicationState || topic === 'source');
   // Applications may declare resources hidden inside SQL cells or other opaque
   // state through this query. Its result must describe this exact snapshot.
   const described = await source.describe();
   if (described.queries.some(query => query.name === 'forkResources')) {
-    const resources = await source.query('forkResources', { topics: selectedBindings.map(([topic]) => topic) });
+    const resources = await source.query('forkResources', { topics: copiedTopics });
     if (resources.revision.stateRoot !== expectedStateRoot) throw failure('PAGE_FORK_SOURCE_CHANGED', 'The page changed while its resources were being selected. Retry from a new snapshot.');
     if (!Array.isArray(resources.value)) throw failure('PAGE_FORK_RESOURCES_INVALID');
     resourceRoots = [...resourceRoots, ...resources.value];
@@ -56,7 +57,7 @@ export async function createPageFork(source, {
   const copiedGroups = new Set(selectedBindings.map(([, binding]) => binding.group ?? 'default'));
   const fresh = await createPageGenesis({
     identity: { publicKey: creatorPublicKey }, wrapKey, pqWrapKey, hostKey, accounts, subject,
-    privateLog: info.privateLog,
+    privateLog: privateLog ?? info.privateLog,
     ownerGrant, signalPolicy, snapshotTrust, fuel, paranoid,
   });
   const controls = fresh.genesis.initialTopics;
@@ -92,7 +93,7 @@ export async function createPageFork(source, {
     $reducers: {
       ...sourceReducers,
       imports: { ...reducers.imports, ...freshReducers.imports },
-      topics: { ...bindings, ...freshReducers.topics },
+      topics: { ...freshReducers.topics, ...bindings },
       // A source's unmetered app hashes keep their explicit policy. The target's
       // control policy is taken from its freshly generated page genesis.
       ...(fuelPolicy === undefined ? {} : { fuelPolicy }),
@@ -100,7 +101,7 @@ export async function createPageFork(source, {
     },
   };
   signal?.throwIfAborted();
-  return source.fork({ origin: encodeLogGenesis({ ...fresh.genesis, initialTopics }), mode, topics: selectedBindings.map(([topic]) => topic), ...(label === undefined ? {} : { label }),
+  return source.fork({ origin: encodeLogGenesis({ ...fresh.genesis, initialTopics }), mode, topics: copiedTopics, ...(label === undefined ? {} : { label }),
     // Copying readable state into this new page deliberately gives its creator
     // the new envelope keys. Source recipients keep only their original scopes.
     groupRecipients: Object.fromEntries(Object.keys(controls.$keys.groups).map(group => [group, [creatorPublicKey]])),

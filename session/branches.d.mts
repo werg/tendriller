@@ -14,6 +14,10 @@ export interface PageForkOptions {
   readonly label?: string;
   /** Application topics to copy; omitted means all source application topics. */
   readonly topics?: readonly string[];
+  /** Choose the encryption partition for a closed fork. */
+  readonly privateLog?: boolean;
+  /** Retain reducer bindings and source history while resetting application state. */
+  readonly resetApplicationState?: boolean;
   /** Canonical CAS references for selected resources hidden inside opaque application state. */
   readonly resourceRoots?: readonly string[];
   /** Explicitly grant existing source contributors writer-only roles in a following branch. */

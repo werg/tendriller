@@ -70,7 +70,8 @@ test('a native probe needs a genuine connection pong and retains the existing mi
   t.mock.timers.tick(1); await flush();
   assert.deepEqual(f.requests, [{ url: `https://service.test/api/agent/pages/${PAGE}/`, method: 'GET' }]);
   assert.equal(connection.frames('close').length, 1);
-  t.mock.timers.tick(1_000); await flush();
+  // Discovery adds up to 25% jitter to the first 1 s retry.
+  t.mock.timers.tick(1_250); await flush();
   const replacement = connection.frames('open').at(-1);
   assert.equal(replacement.s, 2, 'a missing transport reply reopens the page watch after normal backoff');
   connection.push({ t: 'opened', s: 2, protocol: PEER_DISCOVERY_PROTOCOL });

@@ -202,6 +202,7 @@ export async function routePageAuth(req: Request, env: Env, url: URL): Promise<R
     if (owner.owner_account === session.accountId) {
       return issuePageCode(env, id, "", session.accountId, "owner", verifiedHost, true);
     }
+    if (info.open_readers) return issuePageCode(env, id, "", session.accountId, "guest", verifiedHost, true);
     return html("<section class=\"card\"><h1>This page belongs to another account</h1></section>", 403);
   }
 

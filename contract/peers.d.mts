@@ -68,6 +68,7 @@ export interface PeersClient extends AuthorityClient {
         readonly snapshot: { readonly hash: string; readonly opCount: number; readonly stateRoot: string; readonly historyDigest: string; readonly size: number } | null;
         readonly packs: readonly { readonly hash: string; readonly firstSeq: number; readonly lastSeq: number; readonly count: number; readonly bytes: number; readonly createdAt: number }[];
         readonly tailSeq: number;
+        readonly more?: boolean;
         readonly tailOps: readonly string[];
         readonly controlOps?: readonly string[];
         readonly etag: string | null;

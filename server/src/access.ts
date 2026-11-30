@@ -123,7 +123,11 @@ function localPagePrincipal(t: Tendril, identity: Omit<PagePrincipal, "kind" | "
   if (identity.role === "display") {
     if (link.created_by_agent || !t.db.get("owner_account", null)) return null;
   } else if (identity.openPublic === true) {
-    if (identity.role !== "guest" || identity.accountId !== null || !t.db.get<boolean>("open_readers", false)) return null;
+    if (identity.role !== "guest" || !t.db.get<boolean>("open_readers", false)) return null;
+    if (identity.accountId !== null) {
+      const session = identity.sessionHash && localSession(t, identity.sessionHash);
+      if (!session || session.role !== "guest" || session.account_id !== identity.accountId || session.expires_at <= t.now()) return null;
+    }
   } else {
     const session = identity.sessionHash && localSession(t, identity.sessionHash);
     if (!session || session.account_id !== identity.accountId || session.role !== identity.role || session.expires_at <= t.now()) return null;
@@ -179,8 +183,10 @@ export async function authenticateLocalPage(t: Tendril, req: Request, link: Link
       if (principal) return { principal, session };
     }
     if (t.db.get<boolean>("open_readers", false)) {
-      const openPrincipal = localPagePrincipal(t, { role: "guest", accountId: null, linkId: link.id, sessionHash: null, openPublic: true });
-      if (openPrincipal) return { principal: openPrincipal, session: null };
+      const guest = session?.role === "guest" ? session : null;
+      const openPrincipal = localPagePrincipal(t, { role: "guest", accountId: guest?.account_id ?? null,
+        linkId: link.id, sessionHash: guest?.hash ?? null, openPublic: true });
+      if (openPrincipal) return { principal: openPrincipal, session: guest };
     }
     throw new HttpError(401, "unauthorized", "Page sign-in required");
   }

@@ -44,7 +44,9 @@ export function recoverLifetimeChange(t: Tendril): Promise<void> {
         if (target === 'ad_hoc' && t.db.get<Lifetime>('lifetime', 'ad_hoc') === 'resident'
           && t.db.get<string | null>('owner_account', null))
           t.db.set('last_access', t.now());
-        t.db.set('lifetime', target); t.db.del(PENDING);
+        t.db.set('lifetime', target);
+        if (target === 'resident') t.db.del('ephemeral_expires_at');
+        t.db.del(PENDING);
       });
     } catch (error) {
       if (String(error).includes('account_residents_full')) {

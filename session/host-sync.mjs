@@ -269,7 +269,7 @@ const emptyReply = () => new Response(encodeHttpSyncPayload({ format: 'chronolog
   status: 200, headers: { 'Content-Type': 'application/vnd.chronolog.sync-v3+cbor' },
 });
 
-function createEntry(session, endpoint) {
+function createEntry(session, endpoint, publicFeed) {
   if (typeof endpoint?.baseUrl !== 'string' || !endpoint.baseUrl) throw TypeError('The host peers client has no sync endpoint');
   const transport = endpoint.fetch ?? ((url, init) => globalThis.fetch(url, init));
   const offered = new Set(), wanted = new Set();
@@ -278,7 +278,7 @@ function createEntry(session, endpoint) {
     // Per round: the request index of each scope's last request (`hostRequestsSent`).
     requests: { control: null, mailbox: null },
     // Snapshot coverage (`coverMailbox`, `coverControl`, `createCoverage`).
-    coverage: null, controlCovered: null, stopStatus: null,
+    coverage: null, controlCovered: null, stopStatus: null, publicFeed, feedRound: null,
   };
   const counter = roundsOf(session);
   const sent = scope => { counter.requests++; if (scope) entry.requests[scope] = counter.requests; };
@@ -319,7 +319,8 @@ function createEntry(session, endpoint) {
     // A snapshot covers envelopes (private) or public ops (public) this session does not hold yet:
     // the round reconciles that scope with coverage instead of re-downloading covered history.
     if (scope === 'mailbox' && entry.coverage.covers()) return emptyReply();
-    if (scope === 'control' && inRound && entry.controlCovered?.size) return emptyReply();
+    if (scope === 'control' && inRound && (entry.controlCovered?.size ||
+        (!entry.running && entry.publicFeed?.enabled()))) return emptyReply();
     sent(inRound ? scope : null);
     const refusal = response => inRound ? noteRefusal(scope, response) : response;
     if (scope !== 'control' || !(init.body instanceof Uint8Array)) return refusal(await transport(url, init));
@@ -438,10 +439,11 @@ function reconcileMailbox(entry, client, ids) {
 }
 
 /** The public control scope reconciled outside the link (`controlPass` or covered public snapshot round). */
-async function reconcileControl(entry, casWant, coveredIds = null) {
+async function reconcileControl(entry, casWant, coveredIds = entry.controlCovered) {
   const { session } = entry;
   const ids = new FactIdSet();
   for (const id of session.factIds('public').ids('')) ids.add(id);
+  if (coveredIds) for (const id of coveredIds) ids.add(id);
   return entry.controlClient.reconcile('control', {
     ids,
     signal: entry.link.signal,
@@ -456,7 +458,6 @@ async function reconcileControl(entry, casWant, coveredIds = null) {
       return out;
     },
     ...stagedReconcile(session, 'public'),
-    ...(coveredIds?.size ? { settled: [...coveredIds] } : {}),
     ...(casWant ? { casWant } : {}),
   });
 }
@@ -509,7 +510,10 @@ function startRound(entry) {
   // holder synchronizes (`synchronize`), or after the link's scopes at the latest.
   entry.coverage.startRound();
   const round = (async () => {
+    // Publish the round before sending, so it can use sync when the public feed falls back.
+    await Promise.resolve();
     let result = await entry.link.synchronize();
+    for (let i = 0; i < 3 && entry.pendingCas() && !entry.link.signal.aborted; i++) result = await entry.link.synchronize();
     if (entry.controlCovered?.size) {
       const control = await reconcileControl(entry, undefined, entry.controlCovered);
       result = { ...result, control };
@@ -523,7 +527,6 @@ function startRound(entry) {
         }, () => {}).finally(() => { entry.controlBackfilling = false; });
       }
     }
-    for (let i = 0; i < 3 && entry.pendingCas() && !entry.link.signal.aborted; i++) result = await entry.link.synchronize();
     const mailbox = await entry.coverage.roundResult();
     if (mailbox) { entry.mailboxHeld = false; result = { ...result, mailbox }; }
     // Whether this round deferred the mailbox scope (`holdMailbox`): its holder may need another.
@@ -557,7 +560,7 @@ function startRound(entry) {
  * gets one follow-up round after it (shared by all callers arriving meanwhile) instead of
  * waiting for the link's debounced background push.
  */
-function synchronize(entry, { critical = false } = {}) {
+function synchronizeLink(entry, { critical = false } = {}) {
   if (!entry.running) return startRound(entry);
   // A critical caller (control, admissions) does not wait for the running round's mailbox.
   if (critical) return controlPass(entry);
@@ -568,19 +571,39 @@ function synchronize(entry, { critical = false } = {}) {
   return entry.next;
 }
 
+/** A passive feed is a control read for every controller sharing this host link. */
+function synchronize(entry, options) {
+  const feed = entry.publicFeed;
+  if (!feed?.enabled()) return synchronizeLink(entry, options);
+  if (entry.feedRound) return entry.feedRound;
+  const counter = roundsOf(entry.session);
+  const seq = ++counter.started;
+  const requests = Object.freeze({ control: ++counter.requests, mailbox: null });
+  entry.feedRound = (async () => {
+    const result = await feed.pull().catch(() => null);
+    if (!result) return synchronizeLink(entry, options);
+    reportRound(entry.session, Object.freeze({ seq, ok: true,
+      control: { converged: result.control.converged, pulled: result.control.pulled, refused: 0, unavailable: 0 },
+      mailbox: null, mailboxHeld: false, requests, error: null }));
+    return result;
+  })().finally(() => { entry.feedRound = null; });
+  return entry.feedRound;
+}
+
 /**
  * Acquire this session's host sync link. `release()` closes it when the last
  * holder lets go. `holdMailbox`, when given, defers the encrypted mailbox scope
  * while it returns true (for example while a fetched snapshot waits for its key).
  */
-export function acquireHostSync(session, peers, { holdMailbox } = {}) {
+export function acquireHostSync(session, peers, { holdMailbox, publicFeed } = {}) {
   let entry = links.get(session);
   if (!entry || entry.link.signal.aborted) {
-    entry = createEntry(session, peers?.syncEndpoint);
+    entry = createEntry(session, peers?.syncEndpoint, publicFeed);
     links.set(session, entry);
   }
   entry.refs++;
   if (holdMailbox) entry.holdMailbox = holdMailbox;
+  if (publicFeed) entry.publicFeed = publicFeed;
   let released = false;
   const current = entry;
   return Object.freeze({
@@ -617,6 +640,7 @@ export function acquireHostSync(session, peers, { holdMailbox } = {}) {
       if (released) return;
       released = true;
       if (holdMailbox && current.holdMailbox === holdMailbox) current.holdMailbox = null;
+      if (publicFeed && current.publicFeed === publicFeed) current.publicFeed = null;
       if (--current.refs > 0) return;
       current.stopStatus?.();
       current.stopFacts?.();

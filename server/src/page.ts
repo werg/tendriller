@@ -161,6 +161,11 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
   if (/^public\/pack\/[0-9a-f]{64}$/.test(sub)) return handlePublicPack(t, req, principal, sub.slice('public/pack/'.length));
   if (sub === "application") return handleApplication(t, req, principal);
   if (sub === 'branches') return handlePageBranches(t, req, principal);
+  if (sub === 'page/keep' && (m === 'GET' || m === 'POST')) {
+    if (!allows(principal, 'page.owner')) throw new HttpError(403, 'owner_required', 'Only the page owner can keep a temporary fork.');
+    if (m === 'GET') return json({ expiresAt: t.db.get<number | null>('ephemeral_expires_at', null) }, 200, { 'Cache-Control': 'no-store' });
+    return json(await t.keepEphemeralPage(`owner:${principal.accountId}`), 200, { 'Cache-Control': 'no-store' });
+  }
   if (sub === 'manage') {
     if (principal.openPublic) throw new HttpError(403, 'forbidden');
     return handleManagement(t, req, base, principal);

@@ -49,11 +49,14 @@ retry. The panel restores its pending public request after a source-page reload.
 If the target device's private storage was removed before completion, start a
 new explicit fork; the old recipient-encrypted package cannot be reassigned.
 
-The browser allocation endpoint requires the source page's signed-in owner and
-a same-origin request. A guest can read any data their device is authorized to
-read, but this owner allocation route does not grant them a new owner's page.
-Custom applications may provide their own authenticated allocation flow using
-the public composition APIs below.
+On a private page, the signed-in owner can allocate a browser fork. On a public,
+unencrypted page with open read access, a signed-in visitor can create their own
+copy. A closed copy can encrypt future application writes. A following fork
+keeps the parent log's encryption mode so it can accept original signed
+operations. Temporary forks use closed mode and expire after 24 hours unless
+kept as resident pages. The service's `/fork` confirmation copies only the
+published app files. Use the browser fork flow to transfer state and source
+history. See [Self-hosted source](SELF_HOSTED_SOURCE.md).
 
 ## Fork from an agent workspace
 

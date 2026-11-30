@@ -11,6 +11,8 @@ import { handleOutboundCallback, routeOutboundOAuthApi } from "./oauth-outbound/
 import { routeGroupsApi } from "./groups/org-groups";
 import { dashboard } from "./accounts/keys";
 import { routeAccountPagesApi } from "./accounts/pages-api";
+import { remixExistingPage } from "./owner-pages";
+import { requireWritesOpen } from "./service-state";
 import { accountData } from "./accounts/data";
 import { reportPage } from "./abuse/report";
 import { adminAccount, adminPage, appealPage } from "./abuse/admin";
@@ -155,9 +157,12 @@ async function edgeImmutablePublicObject(
     "ETag": etag,
     "X-Content-Type-Options": "nosniff",
   });
-  if (etagMatches(req.headers.get("If-None-Match"), etag)) return new Response(null, { status: 304, headers });
   const obj = await immutableObject(env, r2Key, { head: req.method === "HEAD", sha256: hash, context });
   if (!obj) return null;
+  if (etagMatches(req.headers.get("If-None-Match"), etag)) {
+    await obj.body?.cancel();
+    return new Response(null, { status: 304, headers });
+  }
   const len = obj.headers.get("Content-Length");
   if (len) headers.set("Content-Length", len);
   return new Response(req.method === "HEAD" ? null : obj.body, { status: 200, headers });
@@ -462,6 +467,35 @@ async function routeInner(
 
   if (path === "/api/webhooks/polar") return polarWebhookRoute(req, env);
   if (path === "/api/invites/redeem" || path.startsWith("/invite/")) return routeInvite(req, env, url);
+  if (path === "/fork" && (req.method === "GET" || req.method === "POST")) {
+    const fromId = url.searchParams.get("from") ?? "";
+    if (!TENDRIL_ID_RE.test(fromId)) return errorResponse(400, "invalid_fork_source", "Expected ?from=<12-char page id>.");
+    if (req.method === "POST" && req.headers.get("Origin") !== url.origin) {
+      return errorResponse(403, "bad_origin", "Request must originate from the Tendriller service");
+    }
+    const session = env.ACCOUNTS ? await serviceSession(req, env).catch(() => null) : null;
+    if (!session) {
+      const next = `${url.pathname}${url.search}`;
+      return new Response(null, { status: 302, headers: { Location: `/auth?next=${encodeURIComponent(next)}`, "Cache-Control": "no-store" } });
+    }
+    if (session.suspendedAt) return errorResponse(403, "suspended", "Account access is limited to notices and appeals");
+    const name = url.searchParams.get("name")?.trim() || undefined;
+    const ephemeral = url.searchParams.get("ephemeral") === "1" || url.searchParams.get("ephemeral") === "true";
+    if (req.method === "GET") {
+      const action = escapeHtml('/fork' + url.search);
+      const heading = ephemeral ? 'Start a 24-hour Tendril' : 'Create a Tendril copy';
+      return new Response(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>${heading}</title><main><h1>${heading}</h1><p>Copy the published app into a new page in your account.</p><form method="post" action="${action}"><button>${heading}</button></form></main>`, {
+        headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "Content-Security-Policy": "default-src 'none'; form-action 'self'; frame-ancestors 'none'" },
+      });
+    }
+    try {
+      await requireWritesOpen(env);
+      const created = await remixExistingPage(env, session.accountId, fromId, { name, ...(ephemeral ? { ephemeral: true } : {}) });
+      return new Response(null, { status: 303, headers: { Location: created.open_url ?? created.page_url, "Cache-Control": "no-store" } });
+    } catch (error) {
+      return toErrorResponse(error);
+    }
+  }
   if (path === "/passkey/broker") return passkeyBroker(req, env);
   if (path.startsWith("/api/account/")) {
     const accountPages = await routeAccountPagesApi(req, env, url);

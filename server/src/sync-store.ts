@@ -31,7 +31,7 @@ import { HttpError } from './http';
 import {
   mailboxUsage, mailboxWriter, storeMailboxCas, storeMailboxEnvelopes, storeMailboxOps, type MailboxRefusalReason, type MailboxWriter, type VerifiedMailboxOp,
 } from './mailbox';
-import { schedulePublicPackRollup } from './public-packs';
+import { listPublicPacks, readPublicPackOps, schedulePublicPackRollup, type PublicPackEntry } from './public-packs';
 import type { Tendril } from './tendril';
 
 /** A fact's id exactly as Chronolog's `httpSyncFactId` computes it (op id, evidence digest or envelope digest). */
@@ -243,14 +243,29 @@ async function readScopeFacts(t: Tendril, state: ControlState, principal: Princi
   const evidence = await storedEvidence(t);
   const appOps = publicAppOps(t, state, principal);
   const blocked = new Set(state.control.roster.blockedAuthors);
+  const packs = appOps ? listPublicPacks(t) : [];
+  const packedIds = new Map<PublicPackEntry, string[]>();
   for (const id of ids) {
     const control = t.db.one<{ raw: ArrayBuffer | Uint8Array }>('SELECT raw FROM control_ops WHERE op_id = ?', id);
     if (control) { out.push({ id, bytes: asBytes(control.raw) }); continue; }
     const cp = evidence.get(id);
     if (cp) { out.push({ id, bytes: cp }); continue; }
     if (!appOps) continue;
-    const app = t.db.one<{ raw: ArrayBuffer | Uint8Array; author: string; log_id: string }>('SELECT raw, author, log_id FROM mailbox_ops WHERE op_id = ? AND LENGTH(raw) > 0', id);
-    if (app && (!blocked.has(app.author) || app.log_id !== state.logId)) out.push({ id, bytes: asBytes(app.raw) });
+    const app = t.db.one<{ seq: number; raw: ArrayBuffer | Uint8Array; author: string; log_id: string }>('SELECT seq, raw, author, log_id FROM mailbox_ops WHERE op_id = ?', id);
+    if (!app || (blocked.has(app.author) && app.log_id === state.logId)) continue;
+    if (app.raw.byteLength) { out.push({ id, bytes: asBytes(app.raw) }); continue; }
+    const pack = packs.find(p => p.firstSeq <= app.seq && app.seq <= p.lastSeq);
+    if (!pack) continue;
+    const wanted = packedIds.get(pack) ?? [];
+    wanted.push(id);
+    packedIds.set(pack, wanted);
+  }
+  for (const [pack, wanted] of packedIds) {
+    const archived = await readPublicPackOps(t, state.logId, pack);
+    for (const id of wanted) {
+      const bytes = archived.get(id);
+      if (bytes) out.push({ id, bytes });
+    }
   }
   return out;
 }

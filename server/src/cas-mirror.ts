@@ -174,12 +174,13 @@ export async function handleCasMirror(t: Tendril, req: Request, sub: string, pri
     const mine = active.get(budget) ?? 0;
     const publicBudget = `public:${t.tid}`;
     const publicPending = active.get(publicBudget) ?? 0;
-    const regularPending = () => [...active.values()].reduce((sum, n) => sum + n, 0) - (active.get(publicBudget) ?? 0);
     const pageCap = () => pageAllowance(t, SYNC_LIMITS.pending, SYNC_LIMITS.pendingPerParticipant, SYNC_LIMITS.maxPending);
     const deviceExtra = !pid.openPublic && mine >= SYNC_LIMITS.perPrincipal
       ? await admittedDevices(t, budget) * SYNC_LIMITS.perDevice : 0;
+    const regularPending = [...active.values()].reduce((sum, n) => sum + n, 0) - (active.get(publicBudget) ?? 0);
     const busy = pid.openPublic ? publicPending >= SYNC_LIMITS.pending
-      : regularPending() >= pageCap() || (active.get(budget) ?? 0) >= SYNC_LIMITS.perPrincipal + deviceExtra;
+      : (regularPending >= SYNC_LIMITS.pending && regularPending >= pageCap()) ||
+        (active.get(budget) ?? 0) >= SYNC_LIMITS.perPrincipal + deviceExtra;
     if (busy) {
       const response = errorResponse(429, 'sync_busy', 'This page is busy syncing; retry shortly.');
       response.headers.set('Retry-After', String(SYNC_BUSY_RETRY_AFTER_SECONDS));

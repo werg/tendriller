@@ -1,5 +1,5 @@
 import { createPeerIntroductions } from '../contract/introductions.mjs';
-import { decodeRecord, HTTP_SYNC_SOURCE } from '@chronolog/peer-session';
+import { bytesToHex, decodeRecord, HTTP_SYNC_SOURCE } from '@chronolog/peer-session';
 import { openWebSocketConnection } from '@chronolog/peer-session/websocket';
 import { readSnapshotBundleHeader } from '@chronolog/peer-session/kernel';
 import { acquireHostSync, hostPendingDelivery, onHostPendingDelivery, prefetchMailbox, syncRevisions } from './host-sync.mjs';
@@ -583,7 +583,7 @@ export function participateApplication(session, {
   function liveHostSync() {
     if (hostSync?.signal.aborted && activeRun && !activeRun.signal.aborted && !signal.aborted) {
       hostSync.release();
-      hostSync = acquireHostSync(session, peers, { holdMailbox });
+      hostSync = acquireHostSync(session, peers, { holdMailbox, publicFeed });
     }
     return hostSync;
   }
@@ -620,9 +620,16 @@ export function participateApplication(session, {
     if (!feed) return null;
     if (feed.notModified) {
       if (feed.etag) lastPublicEtag = feed.etag;
-      return { control: { converged: true, pulled: 0 }, mailbox: null };
+      return session.missingCasDependencies?.().length ? null : { control: { converged: true, pulled: 0 }, mailbox: null };
     }
+    if (feed.logId !== session.logId || !Number.isSafeInteger(feed.tailSeq) || feed.tailSeq < lastPublicSeq) return null;
     let pulled = 0;
+    const mergePublicOps = async publicOps => {
+      if (publicOps.length === 0) return;
+      await session.mergeFacts({ publicOps, encryptedEnvelopes: [], casNodes: [], retentions: [], evidence: [] }, { source: HTTP_SYNC_SOURCE });
+      pulled += publicOps.length;
+    };
+    await mergePublicOps((feed.controlOps ?? []).map(base64ToBytes));
     if (feed.snapshot?.hash && typeof session.wantsSnapshotBootstrap === 'function' && session.wantsSnapshotBootstrap() &&
       typeof session.importMaterializedSnapshot === 'function' && typeof peers.fetchSnapshotByHash === 'function') {
       const snap = await peers.fetchSnapshotByHash(feed.snapshot.hash, { signal: runSignal }).catch(() => null);
@@ -635,50 +642,38 @@ export function participateApplication(session, {
         }
       }
     }
-    const publicOps = [];
-    if (Array.isArray(feed.controlOps)) {
-      for (const b64 of feed.controlOps) {
-        if (typeof b64 === 'string') publicOps.push(base64ToBytes(b64));
-      }
+    for (const pack of feed.packs ?? []) {
+      if (seenPublicPacks.has(pack.hash)) continue;
+      const raw = await peers.fetchPublicPack?.(pack.hash, { signal: runSignal }).catch(() => null);
+      if (!raw || raw.byteLength !== pack.bytes) return null;
+      const hash = bytesToHex(new Uint8Array(await crypto.subtle.digest('SHA-256', raw)));
+      if (hash !== pack.hash) return null;
+      const decoded = decodeRecord(raw);
+      if (decoded.format !== 'tendril-public-pack/v1' || decoded.logId !== session.logId ||
+          decoded.firstSeq !== pack.firstSeq || decoded.lastSeq !== pack.lastSeq ||
+          !Array.isArray(decoded.ops) || decoded.ops.length !== pack.count ||
+          decoded.ops.some(op => !(op instanceof Uint8Array))) return null;
+      await mergePublicOps(decoded.ops);
+      seenPublicPacks.add(pack.hash);
     }
-    if (Array.isArray(feed.packs) && typeof peers.fetchPublicPack === 'function') {
-      for (const pack of feed.packs) {
-        if (!pack?.hash || seenPublicPacks.has(pack.hash)) continue;
-        const rawPack = await peers.fetchPublicPack(pack.hash, { signal: runSignal }).catch(() => null);
-        if (!rawPack) continue;
-        try {
-          const decoded = decodeRecord(rawPack);
-          if (Array.isArray(decoded?.ops)) {
-            for (const op of decoded.ops) if (op instanceof Uint8Array) publicOps.push(op);
-          }
-          seenPublicPacks.add(pack.hash);
-        } catch {}
-      }
-    }
-    if (Array.isArray(feed.tailOps)) {
-      for (const b64 of feed.tailOps) {
-        if (typeof b64 === 'string') publicOps.push(base64ToBytes(b64));
-      }
-    }
-    if (publicOps.length > 0) {
-      await session.mergeFacts({ publicOps, encryptedEnvelopes: [], casNodes: [], retentions: [], evidence: [] }, { source: HTTP_SYNC_SOURCE });
-      pulled = publicOps.length;
-    }
-    if (typeof feed.tailSeq === 'number' && feed.tailSeq > lastPublicSeq) lastPublicSeq = feed.tailSeq;
+    await mergePublicOps((feed.tailOps ?? []).map(base64ToBytes));
+    lastPublicSeq = feed.tailSeq;
+    if (feed.more) scheduler.dirty('control', { urgency: 'urgent', reason: 'public-feed-tail' });
+    if (session.missingCasDependencies?.().length) return null;
     if (typeof feed.controlRevision === 'string') {
       lastPublicControlRev = feed.controlRevision;
       revisions.observe('control', feed.controlRevision);
     }
     if (typeof feed.mailboxRevision === 'string') revisions.observe('mailbox', feed.mailboxRevision);
-    if (feed.etag) lastPublicEtag = feed.etag;
-    return { control: { converged: true, pulled, meta: { controlRevision: feed.controlRevision, mailboxRevision: feed.mailboxRevision } }, mailbox: null };
+    lastPublicEtag = feed.more ? null : feed.etag;
+    return { control: { converged: !feed.more, pulled, meta: { controlRevision: feed.controlRevision, mailboxRevision: feed.mailboxRevision } }, mailbox: null };
   }
 
+  const publicFeed = {
+    enabled: () => isPassivePublicViewer() && hostPendingDelivery(session) === 0 && typeof peers.fetchPublicFeed === 'function',
+    pull: () => pullPublicFeed(activeRun?.signal ?? signal),
+  };
   async function synchronizeHost(ctx, { critical = false } = {}) {
-    if (isPassivePublicViewer() && typeof peers.fetchPublicFeed === 'function') {
-      const feedRes = await pullPublicFeed(activeRun?.signal ?? signal);
-      if (feedRes) return feedRes;
-    }
     const shared = sharedWith(ctx);
     const result = await (shared ? shared.once('host-round', () => hostRound({ critical })) : hostRound({ critical }));
     if (!result) return null;
@@ -793,7 +788,11 @@ export function participateApplication(session, {
   }
 
   let observersDone = Promise.resolve();
-  let invitationsStarted = false;
+  let invitationsStarted = false, notificationsStarted = false;
+  const publicFeedPoll = scheduler.fallback('public-feed', {
+    scopes: ['control'], active: () => networkActive && isPassivePublicViewer(),
+    delay: () => 5_000 + Math.random() * 5_000,
+  });
   function ensureInvitationsLoop(runSignal) {
     if (invitationsStarted || isPassivePublicViewer() || runSignal.aborted) return;
     invitationsStarted = true;
@@ -803,13 +802,9 @@ export function participateApplication(session, {
     });
     observersDone = Promise.allSettled([observersDone, invitations]).then(() => undefined);
   }
-  function startNetworkLoops() {
-    if (signal.aborted || activeRun) return;
-    const ctrl = new AbortController();
-    const runSignal = AbortSignal.any([signal, ctrl.signal]);
-    activeRun = { ctrl, signal: runSignal };
-    invitationsStarted = false;
-    hostSync = acquireHostSync(session, peers, { holdMailbox });
+  function ensureNotificationsLoop(runSignal) {
+    if (notificationsStarted || isPassivePublicViewer() || runSignal.aborted) return;
+    notificationsStarted = true;
     const notifications = observe('notifications', runSignal, async notification => {
       if (notification.type === 'ready') {
         markOnce('participation:notifications-ready');
@@ -821,14 +816,26 @@ export function participateApplication(session, {
       deferredNotification = notification;
       evaluateNotification();
     });
-    observersDone = Promise.allSettled([notifications]).then(() => undefined);
+    observersDone = Promise.allSettled([observersDone, notifications]).then(() => undefined);
+  }
+  function startNetworkLoops() {
+    if (signal.aborted || activeRun) return;
+    const ctrl = new AbortController();
+    const runSignal = AbortSignal.any([signal, ctrl.signal]);
+    activeRun = { ctrl, signal: runSignal };
+    invitationsStarted = false;
+    notificationsStarted = false;
+    hostSync = acquireHostSync(session, peers, { holdMailbox, publicFeed });
+    ensureNotificationsLoop(runSignal);
     ensureInvitationsLoop(runSignal);
+    if (isPassivePublicViewer()) publicFeedPoll.arm();
     void refresh();
     armAwaiting(); // admission wake
   }
 
   function stopNetworkLoops() {
     awaiting.disarm(); // admission wake
+    publicFeedPoll.disarm();
     advertiseRetry?.cancel(); advertiseRetry = null;
     hostSync?.release(); hostSync = null;
     // The paused run's requests unwind on its aborted signal; the next run starts its own.
@@ -934,7 +941,16 @@ export function participateApplication(session, {
     // A newly admitted device receives its epoch key through a control change, not
     // a host scope this controller re-reads; adopt the waiting snapshot then.
     if (!snapshotChecked) hydrateOutsideRound('snapshot-released');
-    if (activeRun && !invitationsStarted && !isPassivePublicViewer()) ensureInvitationsLoop(activeRun.signal);
+    if (activeRun) {
+      if (isPassivePublicViewer()) publicFeedPoll.arm();
+      else {
+        const promoted = publicFeedPoll.armed;
+        publicFeedPoll.disarm();
+        ensureNotificationsLoop(activeRun.signal);
+        ensureInvitationsLoop(activeRun.signal);
+        if (promoted) void refresh(['directory'], 'became-active-peer');
+      }
+    }
     void advertise();
     reconcileLinks();
   });
@@ -944,7 +960,7 @@ export function participateApplication(session, {
   const closed = new Promise(resolve => {
     let stopping = false;
     const shutdown = () => {
-      if (stopping) return; stopping = true; stopAuthority(); stopBecameReader(); stopControlSettled(); stopOwning(); awaiting.release();
+      if (stopping) return; stopping = true; stopAuthority(); stopBecameReader(); stopControlSettled(); stopOwning(); awaiting.release(); publicFeedPoll.release();
       if (annotated && session.diagnostics === diagnostics) { try { delete session.diagnostics; } catch {} }
       const closingLinks = [...links.values()];
       stopNetworkLoops();

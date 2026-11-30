@@ -25,6 +25,7 @@ export interface AllocatedOwnerPage {
   open_url?: string;
   version: number;
   application: { id: string };
+  ephemeral_expires_at?: number | null;
 }
 
 function pageStub(env: Env, id: string): DurableObjectStub {
@@ -60,6 +61,8 @@ export async function createOwnerPage(
     authorityHint?: { mode: 'attested' | 'open'; openRead?: boolean; openWrite?: boolean } | null;
     blueprint?: Record<string, unknown> | null;
     activitySummary?: string;
+    ephemeral?: boolean;
+    ephemeralTtlMs?: number;
   } = {},
 ): Promise<AllocatedOwnerPage> {
   if (!env.ACCOUNTS) throw new HttpError(503, 'unavailable', 'Accounts database is not configured');
@@ -123,6 +126,7 @@ export async function createOwnerPage(
           rewriteConfigJson: options.rewriteConfigJson === true,
           authorityHint: options.authorityHint ?? null,
           ...(options.blueprint ? { blueprint: options.blueprint } : {}),
+          ...(options.ephemeral === true ? { ephemeral: true, ...(options.ephemeralTtlMs ? { ephemeralTtlMs: options.ephemeralTtlMs } : {}) } : {}),
           activitySummary: options.activitySummary ?? null,
         }),
       }));
@@ -163,7 +167,7 @@ export async function remixExistingPage(
   env: Env,
   accountId: string,
   sourceId: string,
-  options: { name?: string; applicationId?: string; forkHandoff?: Record<string, unknown> } = {},
+  options: { name?: string; applicationId?: string; forkHandoff?: Record<string, unknown>; ephemeral?: boolean; ephemeralTtlMs?: number } = {},
 ): Promise<AllocatedOwnerPage> {
   const srcRes = await pageStub(env, sourceId).fetch(new Request('https://tendril.internal/remix-source', {
     method: 'GET',
@@ -204,6 +208,7 @@ export async function remixExistingPage(
     name: nextName,
     ...(options.applicationId ? { applicationId: options.applicationId } : {}),
     ...(options.forkHandoff ? { forkHandoff: options.forkHandoff } : {}),
+    ...(options.ephemeral === true ? { ephemeral: true, ...(options.ephemeralTtlMs ? { ephemeralTtlMs: options.ephemeralTtlMs } : {}) } : {}),
     icon: source.icon ?? null,
     theme_color: source.theme_color ?? null,
     entry: source.entry,

@@ -257,7 +257,7 @@ function buildAuthorityTopic(authority, identity, wrapKey, pqWrapKey) {
 export async function createPageGenesis({
   identity, wrapKey, pqWrapKey, hostKey, accounts = [], paranoid = false, ownerGrant = DEFAULT_OWNER_GRANT,
   subject = 'device', authority = undefined, admission = undefined, privateLog = undefined, signalPolicy = 'writers', snapshotTrust = undefined,
-  fuel = undefined, imports, privateImports, packages, bundle, enableMounts, enableBranches = true, builders, topics, admissionSchedule, seals, keysPolicy, frozenReducers, salt,
+  fuel = undefined, imports, privateImports, packages, bundle, enableMounts, enableBranches = true, includeSource = true, builders, topics, admissionSchedule, seals, keysPolicy, frozenReducers, salt,
 }) {
   if (!HEX.test(identity?.publicKey ?? '') || !HEX.test(wrapKey ?? '')) {
     throw failure('GENESIS_INPUT_INVALID');
@@ -280,9 +280,12 @@ export async function createPageGenesis({
   const authorityState = builtAuthority?.topic.initialState
     ? { ...builtAuthority.topic.initialState, ...(signals ? { signals } : {}), ...(trust ? { snapshotTrust: trust } : {}) }
     : undefined;
-  const resolvedTopics = builtAuthority && !callerAdmission
-    ? { ...(topics ?? {}), $admission: authorityState ? { ...builtAuthority.topic, initialState: authorityState } : builtAuthority.topic }
+  const baseTopics = includeSource && !(topics && Object.hasOwn(topics, 'source'))
+    ? { ...(topics ?? {}), source: { module: 'chronolog/source', export: 'sourceRepo' } }
     : topics;
+  const resolvedTopics = builtAuthority && !callerAdmission
+    ? { ...(baseTopics ?? {}), $admission: authorityState ? { ...builtAuthority.topic, initialState: authorityState } : builtAuthority.topic }
+    : baseTopics;
   const resolvedPrivateLog = privateLog ?? builtAuthority?.privateLogDefault ?? true;
   const customPerms = Boolean(resolvedTopics && Object.hasOwn(resolvedTopics, '$admission'));
   const hostAttested = admission !== null && !customPerms;

@@ -42,7 +42,8 @@ import { closePeerHubStream, type PeerState } from './peers';
 import { hostAttestationKey, loadHostAttestationIdentity } from './host-attestation';
 import { isAllowedPageHost } from './hostnames';
 import { HttpError, json, readJson } from './http';
-import { listMailboxCasRows, listMailboxOpRows, MailboxInputError } from './mailbox';
+import { listMailboxCasRows, MailboxInputError } from './mailbox';
+import { readPublicMailboxOps } from './public-packs';
 import { accountRequiresParanoid, forbiddenDowngrades, requireParanoidFor } from './paranoid';
 import { recordColdVisit } from './app-snapshot';
 import { pageUrl, publicBase } from './urls';
@@ -206,7 +207,7 @@ export function withUnconfiguredApplication<T>(t: Tendril, work: () => Promise<T
 /** An anonymous visitor through an open public link. */
 export function isAnonymousPrincipal(t: Tendril, principal: Principal): boolean {
   const current = currentPrincipal(t, principal);
-  return current?.kind === 'page' && current.openPublic === true;
+  return current?.kind === 'page' && current.openPublic === true && current.accountId === null;
 }
 
 /**
@@ -881,7 +882,7 @@ export async function notarizeBlindFrontier(
   const priorClosed = decision.closedThroughMs ?? -1n, closedThrough = BigInt(now);
   if (closedThrough <= priorClosed) throw new HttpError(409, 'notary_frontier_not_advanced');
   const publicPage = !state.genesis.privateLog;
-  const rows = [...listControlOpRows(t), ...(publicPage ? listMailboxOpRows(t) : [])]
+  const rows = [...listControlOpRows(t), ...(publicPage ? await readPublicMailboxOps(t, state.logId) : [])]
     .filter(row => {
       const timestamp = storedKernelOp(row).core.authorTimestampMs;
       return timestamp <= closedThrough && (timestamp > priorClosed || decision.includedOpIds.has(row.op_id));
@@ -956,7 +957,7 @@ const CAPABILITY_PASS_TTL_MS = 60 * 60 * 1000;
  */
 export async function handleCapabilityAttestation(t: Tendril, req: Request, principal: Principal): Promise<Response> {
   if (req.method !== 'POST') throw new HttpError(405, 'method_not_allowed');
-  if (principal.kind !== 'page' || !principal.accountId || principal.openPublic === true) {
+  if (principal.kind !== 'page' || !principal.accountId) {
     throw new HttpError(403, 'account_sign_in_required', 'A signed-in account is required to request a capability pass');
   }
   if (!await pageAccessAllowed(t) || !await accountActive(t, principal.accountId)) {
@@ -964,6 +965,7 @@ export async function handleCapabilityAttestation(t: Tendril, req: Request, prin
   }
   const state = await readControlState(t);
   if (!state) throw new HttpError(409, 'application_uninitialized');
+  if (state.genesis.privateLog || !currentPrincipal(t, principal)) throw new HttpError(403, 'capability_policy_disabled');
   const admissionTopic = state.control.topics.$admission as { readonly capabilityPolicy?: unknown } | null;
   const policy = admissionTopic && typeof admissionTopic === 'object' && !Array.isArray(admissionTopic)
     ? admissionTopic.capabilityPolicy as {
