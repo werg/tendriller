@@ -8,12 +8,15 @@
 //   canAuthor        #submit enabled (session attached, this device admitted and authoring)
 //   tendrilReady     the page called window.tendril.ready() (after its live view's first snapshot)
 //   firstItem        first #notes li rendered
-//   dataRendered     #notes li count >= the expected number of existing notes
+//   dataRendered     #notes li count >= the expected number of existing notes (at most the shown page)
 // Every request of the context (page and workers) is recorded through Playwright.
 import { chromium } from '@playwright/test';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { fixtureBrowserOptions, FIXTURE_OWNER } from '../first-app-fixture.mjs';
+
+/** Notes the starter's list shows before "Show older notes" (`NOTES_PAGE`, docs/tutorial/templates/notes/domain.mjs). */
+export const NOTES_SHOWN = 200;
 
 export const MILESTONES = ['runtimeDefined', 'applicationReady', 'sessionStatus', 'canAuthor', 'tendrilReady', 'firstItem', 'dataRendered'];
 
@@ -66,7 +69,7 @@ export async function newProfile(browser, { expected = 0, viewport = { width: 12
   const context = await browser.newContext({ viewport, ignoreHTTPSErrors: false, ...(storageState ? { storageState } : {}) });
   if (!storageState) await context.addCookies([{ name: '__Host-tendriller', value: FIXTURE_OWNER.token, domain: 'service.localhost', path: '/',
     secure: true, httpOnly: true, sameSite: 'Lax' }]);
-  await context.addInitScript(instrument, { expected });
+  await context.addInitScript(instrument, { expected: Math.min(expected, NOTES_SHOWN) });
   const requests = [], errors = [];
   const finish = async (request, failure) => {
     const timing = request.timing();

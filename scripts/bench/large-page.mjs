@@ -276,7 +276,7 @@ export async function seedLargePage({ tab, pageUrl, peerSession, plan, batch = 1
     }
   }
   if (rejections.length) throw Error(`large page: ${rejections.length} operations rejected (${[...new Set(rejections)].join(', ')})`);
-  await tab.waitForFunction(count => document.querySelectorAll('#notes li').length === count, plan.expectedNotes, { timeout: timeoutMs });
+  await tab.waitForFunction(count => document.querySelectorAll('#notes li').length === count, Math.min(plan.expectedNotes, (await import('./browser.mjs')).NOTES_SHOWN), { timeout: timeoutMs });
   const seedMs = Date.now() - started;
   const per = (ms, count) => count ? Math.round(ms / count * 10) / 10 : null;
   return {

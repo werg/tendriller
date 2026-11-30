@@ -18,7 +18,7 @@
  */
 import { snapshotSyncMeta } from './app-snapshot';
 import { bytesToHex, decodeRecord, evidenceDigest, verifyCapabilityAttestation, type AdmissionEvidence, type CapabilityAttestationPayload } from '@chronolog/authority';
-import { ContentAddressedStore, MemoryBytesStore, MissingDependencyError, decodeSignedOperation, encryptedEnvelopeDigest, isControlTopic, MAX_CONTROL_OP_BYTES,
+import { ContentAddressedStore, MemoryBytesStore, MissingDependencyError, decodeCasNode, decodeSignedOperation, encryptedEnvelopeDigest, isControlTopic, MAX_CONTROL_OP_BYTES,
   operationIdDigest, resolveHistoryInclusion, verifySignedOperation, type CasNode, type CasPartition } from '@chronolog/peer-session/kernel';
 import { FactIdSet, type BlindSyncStore, type HttpSyncFactItem, type HttpSyncScope, type MirrorCasNode } from '@chronolog/peer-session/mirror';
 import type { Principal } from './access';
@@ -270,15 +270,42 @@ async function readScopeFacts(t: Tendril, state: ControlState, principal: Princi
   return out;
 }
 
+/** CAS nodes one `casWant` reply carries (the sync-v3 decoder's bound on `casPush`), and their byte budget. */
+const MAX_CAS_REPLY_NODES = 256;
+const MAX_CAS_REPLY_BYTES = 3 * 1024 * 1024;
+
+/**
+ * The nodes a replica asked for (`casWant`), each followed by the part of its subgraph the host
+ * holds, breadth first, within one reply's bounds. A replica reports only the node its replay
+ * stopped at; a lockbox set's root links one bucket per first public-key byte, so answering the
+ * root alone would cost one round trip (and one rematerialization) per bucket.
+ */
 function readCasNodes(t: Tendril, state: ControlState, principal: Principal | null, hashes: readonly string[]): MirrorCasNode[] {
   const out: MirrorCasNode[] = [];
   const appCas = publicAppOps(t, state, principal);
-  for (const hash of hashes) {
+  const read = (hash: string): Uint8Array | null => {
     const control = t.db.one<{ bytes: ArrayBuffer | Uint8Array }>('SELECT bytes FROM control_cas WHERE hash = ?', hash);
-    if (control) { out.push({ hash, bytes: asBytes(control.bytes) }); continue; }
-    if (!appCas) continue;
+    if (control) return asBytes(control.bytes);
+    if (!appCas) return null;
     const row = t.db.one<{ bytes: ArrayBuffer | Uint8Array }>('SELECT bytes FROM mailbox_cas WHERE hash = ?', hash);
-    if (row) out.push({ hash, bytes: asBytes(row.bytes) });
+    return row ? asBytes(row.bytes) : null;
+  };
+  const seen = new Set<string>();
+  const queue = [...hashes];
+  let bytes = 0;
+  for (let i = 0; i < queue.length && out.length < MAX_CAS_REPLY_NODES; i++) {
+    const hash = queue[i];
+    if (seen.has(hash)) continue;
+    seen.add(hash);
+    const node = read(hash);
+    if (!node) continue;
+    // The asked-for nodes always go; their descendants only while the reply has room.
+    if (i >= hashes.length && bytes + node.byteLength > MAX_CAS_REPLY_BYTES) break;
+    out.push({ hash, bytes: node });
+    bytes += node.byteLength;
+    let links: readonly string[] = [];
+    try { links = decodeCasNode(node).links; } catch { /* stored nodes were validated on put */ }
+    for (const link of links) if (!seen.has(link)) queue.push(link);
   }
   return out;
 }

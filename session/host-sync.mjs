@@ -37,6 +37,8 @@ import { readinessOf, reads } from './readiness.mjs';
 const REQUEST_BUDGET = 3.5 * 1024 * 1024;
 const MAX_CAS_PER_REQUEST = 256;
 const CAS_REF = /cas:sha256-([0-9a-f]{64})|[0-9a-f]{64}/gu;
+// Only explicit `cas:sha256-` refs are pulled (a bare 64-hex string in an op is usually a key, not CAS).
+const PULL_REF = /cas:sha256-([0-9a-f]{64})/gu;
 const latin1 = new TextDecoder('latin1');
 
 const links = new WeakMap();
@@ -341,8 +343,40 @@ function createEntry(session, endpoint, publicFeed) {
       const field = (item, key) => item instanceof Map ? item.get(key) : item?.[key];
       const rejected = reply.casRejected;
       if (Array.isArray(rejected)) for (const item of rejected) if (typeof field(item, 'hash') === 'string') entry.refusedCas.set(field(item, 'hash'), String(field(item, 'code') ?? 'refused'));
+      if (reply.push?.length) await fetchNamedCas(url, init, reply.push);
     } catch {}
     return new Response(bytes, { status: response.status, statusText: response.statusText, headers: response.headers });
+  }
+
+  // Public CAS reaches this session beside the host's operations that name it, before the link
+  // merges them: a rotation's lockbox set, an admission's grant node. Left to replay, each named
+  // node is a pending dependency found one at a time (the replay stops at the first), so a page
+  // with N admissions or a set of N buckets costs N host round trips and N rematerializations.
+  // The host answers each wanted hash with its held subgraph; a hash is asked once per link, and a
+  // reply whose named nodes this session already holds costs no request.
+  const askedCas = new Set();
+  async function fetchNamedCas(url, init, items) {
+    const want = new Set();
+    for (const item of items) {
+      for (const match of latin1.decode(item.bytes).matchAll(PULL_REF)) {
+        const hash = match[1];
+        if (askedCas.has(hash) || offered.has(hash) || session.cas?.hasSync?.(hash, 'public')) continue;
+        want.add(hash);
+      }
+    }
+    for (const hash of want) askedCas.add(hash);
+    const list = [...want];
+    for (let index = 0; index < list.length; index += MAX_CAS_PER_REQUEST) {
+      const casWant = list.slice(index, index + MAX_CAS_PER_REQUEST);
+      const body = encodeHttpSyncPayload({ format: 'chronolog-http-sync/v3', ranges: [], push: [], want: [], casWant }).slice();
+      const response = await transport(url, { ...init, body });
+      if (!response.ok) return;
+      const nodes = decodeHttpSyncPayload(new Uint8Array(await response.arrayBuffer())).casPush ?? [];
+      if (!nodes.length) continue;
+      for (const node of nodes) offered.add(node.hash);
+      await session.mergeFacts({ publicOps: [], evidence: [], retentions: [], encryptedEnvelopes: [],
+        casNodes: nodes.map(node => ({ hash: node.hash, bytes: node.bytes, partition: 'public' })) }, { source: HTTP_SYNC_SOURCE });
+    }
   }
 
   entry.link = connectHttpSync(session, {
@@ -418,10 +452,14 @@ function stagedReconcile(session, scope) {
   return { onReceive, flush, ...(settled.length ? { settled } : {}) };
 }
 
-/** Reconcile the mailbox scope from `ids` (a private copy); received envelopes merge once when it ends. */
-function reconcileMailbox(entry, client, ids) {
+/**
+ * Reconcile the mailbox scope from `ids` (a private copy); received envelopes merge once when it
+ * ends. Own envelopes the host stored settle (`settleDelivered`, as the link's own rounds do), so a
+ * later key rotation does not rewrap and push them again.
+ */
+async function reconcileMailbox(entry, client, ids) {
   const { session } = entry;
-  return client.reconcile('mailbox', {
+  const result = await client.reconcile('mailbox', {
     ids,
     signal: entry.link.signal,
     // Only envelopes this session holds can be offered (a covered id it lacks has no bytes here).
@@ -436,6 +474,8 @@ function reconcileMailbox(entry, client, ids) {
     },
     ...stagedReconcile(session, 'private'),
   });
+  if (result?.delivered?.length) await session.settleDelivered(result.delivered);
+  return result;
 }
 
 /** The public control scope reconciled outside the link (`controlPass` or covered public snapshot round). */
