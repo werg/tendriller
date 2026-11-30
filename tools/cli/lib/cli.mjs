@@ -13,7 +13,7 @@ import { attachPage, runAgent } from './agent.mjs';
 import { setAdmissionSetting } from './admission-settings.mjs';
 import { changePageLifecycle, listPages } from './page-lifecycle.mjs';
 import { sessionCommand } from './companion.mjs';
-import { createPageFromTemplate, describeTemplate, ejectInstance, listTemplates, rawParams, scaffoldTemplate, syncTemplateInstances, buildWorkspacePage, publishWorkspacePage } from './templates.mjs';
+import { createPageFromTemplate, describeTemplate, ejectInstance, listTemplates, rawParams, scaffoldTemplate, syncTemplateInstances, buildWorkspacePage, publishWorkspacePage, publishFromSource } from './templates.mjs';
 import { connectProvider, listConnections, listProviders, pullAgentConnections, revokeConnection } from './connections.mjs';
 
 export const usage = `Usage: tendril <command> [options]
@@ -440,10 +440,10 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
         const result = { slug, commitSha: pushed.commitSha, treeSha: pushed.treeSha, treeHash: pushed.treeHash, outcome: pushed.outcome };
         if (action === 'push') return result;
         // The release names its derivation (this commit's tree -> the published tree) and carries
-        // this agent's signed publication claim, so `source status` can report drift.
-        const { derivation } = await repo.derivation({ ref: pushed.commitSha });
-        const built = await buildWorkspacePage(workspace, slug, { signal });
-        return { ...result, ...await publishWorkspacePage(workspace, slug, { context: built.context, source: built.source, session, derivation, runtime: `tendril-cli/node-${process.versions.node}`, signal }) };
+        // this agent's signed publication claim; a standard build is pinned and re-derivable.
+        const { files, fileModes } = await sourceGit.collectDirectorySourceFiles(pageDir, { allowUnignored: Boolean(flags['allow-unignored']) });
+        const commitFiles = new Map(Object.entries(files).filter(([path]) => fileModes[path] !== '120000'));
+        return { ...result, ...await publishFromSource(workspace, slug, { session, repo, pageDir, commitSha: pushed.commitSha, commitFiles, signal }) };
       }
       if (action === 'mirror') {
         const github = flags.github;
