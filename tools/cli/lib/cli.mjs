@@ -59,7 +59,7 @@ Workspace (one agent credential and signing key for many pages):
   source branches <slug>                List published UI branches, access policies, participant routes, and source branch heads
   source branch-policy <slug> <branch> [--kind shared|personal] [--read all|members|restricted] [--write admins|publishers|restricted] [--owner-account ID] [--owner-key PK] [--read-accounts CSV] [--read-links CSV] [--read-keys CSV] [--read-groups CSV] [--write-keys CSV] [--write-scopes CSV] [--hidden] [--label TEXT] [--description TEXT]
   source delete-branch <slug> <branch>  Delete a non-default published UI branch from $publications
-  source route <slug> <target> [branch | --clear]  Bind or clear a default branch route (account:<id> or pk:<64-hex>)
+  source route <slug> <target> [branch | --clear]  Bind or clear a default branch route (account:<id>, pk:<64-hex>, invite:<32-hex>, or link:<id>)
   source delete-ref <slug> <ref>        Delete a non-default Git ref (e.g. a resolved refs/conflicts/... ref)
   source default-branch <slug> <branch> Set the default branch of the page's source (and $publications if present)
   source checkout <slug> [dir] [--branch B]  Checkout self-hosted source into a Git repo with origin tracking, conflicts refspec, and upstream/fork remotes
@@ -84,8 +84,8 @@ Workspace (one agent credential and signing key for many pages):
   page paranoid <slug> [on|off]         Paranoid mode: approve every device, trust no snapshot, meter all code; no value prints it
   page owner-grant <slug> admin|writer|reader   Rights owner-account devices get on admission (default admin)
   page agent-grant <slug> admin|writer|reader   Rights the owner's attested agents get on admission (default writer)
-  page invite <slug> --email ADDRESS | --open | --public [--max N] [--expires DAYS] [--role reader|writer|admin]
-                                        Prints the dedicated invite link (service /invite/<page>/<invite>#invite=…); an online member admits the invitee
+  page invite <slug> --email ADDRESS | --open | --public [--max N] [--expires DAYS] [--role reader|writer|admin] [--branch NAME]
+                                        Prints the dedicated invite link (service /invite/<page>/<invite>#invite=…); an online member admits the invitee automatically and --branch routes them straight to a prepared UI branch
   page revoke-invite <slug> <invite-id> Stop an invite (signed in page state; the host stops redemptions)
   page signals <slug> [writers|readers|open]  Who may publish presence/live signals (default writers); no value prints it
   page snapshot-trust <slug> [verify|administrators|none]  Whose snapshots a new device adopts without replay (default administrators for new pages); no value prints it
@@ -461,19 +461,19 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
     };
     const csvFlag = name => typeof flags[name] === 'string' && flags[name].trim() ? flags[name].split(',').map(s => s.trim()).filter(Boolean) : undefined;
     const pick = keys => Object.fromEntries(keys.filter(key => flags[key] !== undefined).map(key => [key, key === 'limit' ? intFlag(flags.limit, '--limit', 1, 10_000) : flags[key]]));
-    const agentDefaultBranch = async () => {
+    // This agent's branch is the page's participant route for its key (`$publications.routes`,
+    // `tendril source route <slug> pk:<key> <branch>`), the same route root `P` follows.
+    const agentDefaultBranch = async session => {
       try {
-        const page = await workspace.page(slug);
-        if (typeof page.default_branch === 'string' && page.default_branch) return page.default_branch;
-        const client = await workspace.client();
-        const info = await client.page(page.id).request('', { signal });
-        return typeof info?.default_branch === 'string' && info.default_branch ? info.default_branch : undefined;
+        const pub = (await session.query('$publications', { kind: 'branches' }))?.value;
+        const routed = pub?.routes?.[`pk:${session.identity.publicKey}`];
+        return typeof routed === 'string' && routed ? routed : undefined;
       } catch { return undefined; }
     };
     return withSession(options => attachPage(workspace, slug, options), async ({ session }) => {
       const repo = createSourceRepo(session);
       if (action === 'status') {
-        const branch = flags.branch ?? (flags.ref ? undefined : await agentDefaultBranch());
+        const branch = flags.branch ?? (flags.ref ? undefined : await agentDefaultBranch(session));
         return { slug, ...await repo.summary(), publication: await repo.publication({ ...pick(['ref', 'branch']), ...(branch && !flags.branch ? { branch } : {}) }) };
       }
       if (action === 'init') return { slug, ...await repo.init() };
@@ -543,7 +543,7 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
         return { slug, branch: maybeArg, deleted: true, opId: op.id };
       }
       if (action === 'route') {
-        if (!maybeArg) throw invalid('Use source route <slug> <account:ID|pk:HEX> <branch | --clear>');
+        if (!maybeArg) throw invalid('Use source route <slug> <account:ID|pk:HEX|invite:HEX|link:ID> <branch | --clear>');
         const clear = Boolean(flags.clear);
         const targetBranch = extraArg ?? flags.branch;
         if (!clear && !targetBranch) throw invalid('Supply a branch name or --clear');
@@ -587,7 +587,7 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
           : undefined;
         let gitHelperOnPath = true;
         try { execFileSync('which', ['git-remote-tendril'], { stdio: 'ignore' }); } catch { gitHelperOnPath = false; }
-        const checkoutBranch = flags.branch ?? await agentDefaultBranch();
+        const checkoutBranch = flags.branch ?? await agentDefaultBranch(session);
         const checked = await sourceGit.checkoutSourceToDirectory(session, pageDir, {
           originUrl, upstreamUrl, forkRemotes, workspaceRoot: workspace.root, ...(checkoutBranch ? { branch: checkoutBranch } : {}),
         });
@@ -602,7 +602,7 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
           throw invalid(`${pageDir} is a Git checkout. Use \`git commit && git push\` (or \`tendril git push\`) so your local Git history stays in sync, or pass --snapshot to force a directory commit.`);
         }
         const message = typeof flags.message === 'string' && flags.message.trim() ? flags.message : 'Update Tendril source\n';
-        const targetBranch = flags.branch ?? (flags.ref ? undefined : await agentDefaultBranch());
+        const targetBranch = flags.branch ?? (flags.ref ? undefined : await agentDefaultBranch(session));
         const pushed = await sourceGit.commitDirectoryToSource(session, pageDir, {
           message, author: defaultCommitAuthor(), ...(flags.ref ? { ref: flags.ref } : {}), ...(targetBranch && !flags.ref ? { ref: targetBranch } : {}), allowUnignored: Boolean(flags['allow-unignored']),
         });
@@ -631,13 +631,13 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
           }
           // If no explicit dir was passed and source already has commits, publish directly from the repo commit.
           const summary = await repo.summary();
-          const defaultAgentBranch = flags.branch ?? (flags.ref ? undefined : await agentDefaultBranch());
+          const defaultAgentBranch = flags.branch ?? (flags.ref ? undefined : await agentDefaultBranch(session));
           if (summary.commitCount > 0 || flags.ref || defaultAgentBranch) {
             return publishFromCommit(workspace, slug, { session, repo, ...(defaultAgentBranch ? { branch: defaultAgentBranch } : {}), ...(flags.ref ? { ref: flags.ref } : {}), signal });
           }
         }
         // Directory snapshot path (`--from-dir` or initial publish of a non-Git pages/<slug>/ folder).
-        const targetBranch = flags.branch ?? (typeof flags.ref === 'string' && !flags.ref.startsWith('refs/') ? flags.ref : await agentDefaultBranch());
+        const targetBranch = flags.branch ?? (typeof flags.ref === 'string' && !flags.ref.startsWith('refs/') ? flags.ref : await agentDefaultBranch(session));
         const message = typeof flags.message === 'string' && flags.message.trim() ? flags.message : 'Publish Tendril\n';
         const pushed = await sourceGit.commitDirectoryToSource(session, pageDir, {
           message, author: defaultCommitAuthor(), ...(flags.ref ? { ref: flags.ref } : targetBranch ? { ref: targetBranch } : {}), allowUnignored: Boolean(flags['allow-unignored']),
@@ -929,15 +929,49 @@ async function pageAdmission(workspace, action, slug, value, flags, signal) {
   const kinds = ['email', 'open', 'public'].filter(name => flags[name] !== undefined && flags[name] !== false);
   if (kinds.length !== 1 || value !== undefined) throw invalid('page invite takes exactly one of --email ADDRESS, --open or --public');
   if (kinds[0] === 'email' && typeof flags.email !== 'string') throw invalid('--email requires the invitee address');
+  const branch = flags.branch === undefined ? null : String(flags.branch).trim();
+  if (branch !== null && !/^[a-z0-9][a-z0-9_-]{0,47}$/u.test(branch)) throw invalid('--branch must be a lowercase branch name (a-z, 0-9, _, -)');
   const binding = kinds[0] === 'email' ? { kind: 'email', email: flags.email } : kinds[0] === 'open' ? { kind: 'open' } : { kind: 'public', max: flags.max === undefined ? null : intFlag(flags.max, 'max') };
   const days = flags.expires === undefined ? 7 : intFlag(flags.expires, 'expires');
   const created = await call('admission.invite', { binding, ...(flags.role ? { role: flags.role } : {}), expiresInMs: days * 86_400_000 });
   // The dedicated invite route on the service, never the owner page link: the invitee signs in
   // there, the host checks the signed invite, and the page opens with the fragment carried on.
   const page = await workspace.page(slug);
+  if (branch) {
+    // Store the invite -> branch route directly on-log in `$publications` (no host-side routing state).
+    const owned = await attachPage(workspace, slug, { signal });
+    try {
+      const pub = (await owned.session.query('$publications', { kind: 'branches' }))?.value;
+      const updates = [];
+      if (!pub?.branches?.some(b => b.name === branch)) {
+        updates.push({
+          topic: '$publications',
+          input: { action: 'configureBranch', branch, policy: { kind: 'shared', write: { mode: 'publishers' }, read: { mode: 'all' } } },
+        });
+      }
+      updates.push({ topic: '$publications', input: { action: 'setRoute', target: `invite:${created.inviteId}`, branch } });
+      const op = await owned.session.submit({ visibility: 'public', updates });
+      const settled = await op.materialized({ signal });
+      if (settled.outcome !== 'accepted') {
+        throw Object.assign(Error(`Invite branch route rejected: ${settled.rejectionCode ?? 'rejected'}`), { code: settled.rejectionCode ?? 'route_rejected' });
+      }
+    } finally {
+      await owned.detach();
+    }
+  }
   const link = created.link ?? `${new URL(`/invite/${page.id}/${created.inviteId}`, workspace.config.service).href}#${created.fragment}`;
-  return { inviteId: created.inviteId, role: created.role, binding: created.binding, expiresAtMs: String(created.expiresAtMs), link,
-    note: 'The link fragment carries the invite secret; share it only with the invitee. Revoke with page revoke-invite.' };
+  const readLinkToken = `invite:${created.inviteId}`;
+  return {
+    inviteId: created.inviteId,
+    role: created.role,
+    binding: created.binding,
+    ...(branch ? { branch, readLinkToken } : {}),
+    expiresAtMs: String(created.expiresAtMs),
+    link,
+    note: branch
+      ? `The link fragment carries the invite secret; share it only with the invitee. On sign-in they are auto-admitted and routed to branch '${branch}'. For a restricted/hidden branch, include --read-links ${readLinkToken} in \`tendril source branch-policy\`. Revoke with page revoke-invite.`
+      : 'The link fragment carries the invite secret; share it only with the invitee. Revoke with page revoke-invite.',
+  };
 }
 
 /** JSON output for every command. Chronolog author times and admission records carry BigInt values,

@@ -342,6 +342,7 @@ export async function handleManagement(t: Tendril, req: Request, base: string, p
         if (!existing) throw new HttpError(404, 'not_found', 'No such link');
         t.db.run('DELETE FROM links WHERE id=?', id);
         t.db.del(`link_email:${id}`);
+        t.db.del(`link_invite:${id}`);
         t.db.run('DELETE FROM guest_accounts WHERE link_id=?', id);
         t.closeLinkSockets(id);
         addActivity(t, { kind: 'link', summary: `Revoked ${existing.role} link${existing.label ? ` (${existing.label})` : ''}`, by: `owner:${principal.accountId}` });

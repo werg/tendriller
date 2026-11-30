@@ -11,10 +11,10 @@ import { sha256Hex } from './ids';
 import { authorityRecordBytes } from '../../contract/authority.mjs';
 import { assertFilePath } from '../../contract/index.mjs';
 import { RESOURCE_LIMITS } from '../../contract/limits.mjs';
-import { localAgentGrant, requireAgentScope, type Principal } from './access';
+import { requireAgentScope, type Principal } from './access';
 import { authorityAccount, authorityError, freshAuthorityAccess, reconcileHostEffects, withAuthorityMutation } from './authority';
 import {
-  activeLogId, canPublishBranch, canReadBranch, finalizedPublications, hasFinalizingPolicy, principalKeys, publicationsBranches, readStoredGenesisBytes,
+  activeLogId, canReadBranch, finalizedPublications, hasFinalizingPolicy, principalKeys, publicationsBranches, readStoredGenesisBytes,
   servedRelease, verifyPublicControlOp, type ControlRelease,
 } from './control-state';
 import { readControlState, withControlCandidate } from './control-replay';
@@ -56,6 +56,16 @@ async function storeSuppliedAssets(
     ));
   }
   await freshAuthorityAccess(t, principal);
+}
+
+/** Authorization refusals of the `$publications` reducer (and the admission layer before it). */
+const PUBLICATION_AUTH_CODES = new Set(['publisher_required', 'admin_required', 'branch_write_forbidden', 'publisher_distrusted', 'writer_required', 'author_blocked']);
+
+/** The caller's error for a release the `$publications` reducer refused, under the reducer's own code. */
+function publicationRejected(code: string | null): HttpError {
+  return PUBLICATION_AUTH_CODES.has(code ?? '')
+    ? new HttpError(403, code!, 'The author may not publish this branch')
+    : new HttpError(409, 'peer_publication_rejected', `The $publications reducer rejected this release${code ? ` (${code})` : ''}`);
 }
 
 export interface PeerPublicationReceipt {
@@ -179,12 +189,6 @@ export async function exchangePeerPublication(
     const targetBranch = typeof payload.branch === 'string'
       ? payload.branch
       : (state ? publicationsBranches(state).defaultBranch : 'main');
-    if (principal.kind === 'agent') {
-      const grant = localAgentGrant(t, principal.agentId);
-      if (grant?.allowed_branches && !grant.allowed_branches.includes(targetBranch)) {
-        throw new HttpError(403, 'branch_write_forbidden', `Agent is not granted publish access to branch '${targetBranch}'`);
-      }
-    }
 
     const files = new Map<string, VersionFile>();
     const required = new Map<string, { path: string; hash: string; size: number; type: string }>();
@@ -241,8 +245,15 @@ export async function exchangePeerPublication(
     // Staging: one page of a large release's assets, stored ahead of its publish. Only content the
     // signed release references reaches the host, and only for an author who may publish it.
     if (staging) {
-      const mayPublish = genesisBytes && state ? canPublishBranch(state, parsed.author, targetBranch) : Boolean(config?.publisherKeys?.includes(parsed.author));
-      if (!mayPublish) throw new HttpError(403, 'publisher_required', 'Author is not an authorized publisher or administrator for this branch');
+      // The `$publications` reducer is the one judge of who may publish a branch: stage only for
+      // an op it would accept now (judged, not committed).
+      if (genesisBytes && state) {
+        const outcome = await withControlCandidate(t, genesisBytes, { publicOps: [parsed], publicCas: [], checkpoints: [] }, () => false,
+          ({ outcomes }) => outcomes.get(parsed.opId) ?? null);
+        if (outcome?.outcome !== 'accepted') throw publicationRejected(outcome?.rejectionCode ?? null);
+      } else if (!config?.publisherKeys?.includes(parsed.author)) {
+        throw new HttpError(403, 'publisher_required', 'Author is not in prepared publisherKeys');
+      }
       await storeSuppliedAssets(t, principal, supplied, required);
       return { staged: supplied.size, missing: [...required].filter(([hash, file]) => !storedReady(hash, file.size)).map(([hash]) => hash) };
     }
@@ -287,15 +298,11 @@ export async function exchangePeerPublication(
     // Judge the candidate publication op before writing assets or versions.
     const candidate = { publicOps: [parsed], publicCas: [], checkpoints: [] };
     const entry = payload.entry;
-    return withControlCandidate(t, genesisBytes, candidate, () => false, async ({ state: nextState, commit }) => {
+    return withControlCandidate(t, genesisBytes, candidate, () => false, async ({ state: nextState, outcomes, commit }) => {
       const nextPub = publicationsBranches(nextState);
       const branchEntry = nextPub.branches[targetBranch];
       const accepted = Boolean(branchEntry && (branchEntry.current?.opId === parsed.opId || branchEntry.history.some(h => h.opId === parsed.opId)));
-      if (!accepted) {
-        // Distinguish unauthorized publisher vs revision conflict for clear caller errors.
-        if (!canPublishBranch(state, parsed.author, targetBranch)) throw new HttpError(403, 'publisher_required', 'Author is not an authorized publisher or administrator for this branch');
-        throw new HttpError(409, 'peer_publication_rejected', 'The $publications reducer rejected this release');
-      }
+      if (!accepted) throw publicationRejected(outcomes.get(parsed.opId)?.rejectionCode ?? null);
 
       // Store all referenced assets in R2 before creating the DO version.
       await storeSuppliedAssets(t, principal, supplied, required);

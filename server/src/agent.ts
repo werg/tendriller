@@ -75,8 +75,6 @@ export function agentPageSummary(t: Tendril, agentId: string) {
     lifetime: t.db.get('lifetime', 'ad_hoc'),
     application: { id: selectedApplication(t).id }, claimed: t.db.get<string | null>('owner_account', null) !== null,
     expires_at: t.expiresAt(), scopes: grant?.scopes ?? [], granted_by: grant?.granted_by ?? null,
-    ...(grant?.default_branch ? { default_branch: grant.default_branch } : {}),
-    ...(grant?.allowed_branches ? { allowed_branches: grant.allowed_branches } : {}),
     primary_agent_id: roster.primary_agent_id, is_primary: roster.primary_agent_id === agentId, agents: roster.agents,
   };
 }
@@ -280,6 +278,7 @@ route("DELETE", /^links\/([^/]+)$/, (t, req, url, by, [id]) => {
   if (link.role === "display") throw new HttpError(403, "forbidden", "Only the owner can manage display links");
   t.db.run("DELETE FROM links WHERE id = ?", id);
   t.db.del(`link_email:${id}`);
+  t.db.del(`link_invite:${id}`);
   t.db.run("DELETE FROM guest_accounts WHERE link_id = ?", id);
   t.closeLinkSockets(id);
   return new Response(null, { status: 204 });

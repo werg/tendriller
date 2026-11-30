@@ -11,9 +11,9 @@
  */
 import { bytesToHex, type JsonValue } from '@chronolog/authority';
 import {
-  decodeOperationCore, decodeSignedOperation, genesisLogId,
-  isControlTopic, operationIdDigest, verifySignedOperation,
-  type BlindHostControlResult, type KernelOperationInput, type LogGenesis, type SignedOperation,
+  decodeOperationCore, decodeSignedOperation, evaluateBranchRead, genesisLogId,
+  isControlTopic, operationIdDigest, resolveBranchForPrincipal, verifySignedOperation,
+  type BlindHostControlResult, type BranchAdmissionMemberLike, type BranchReadPrincipal, type KernelOperationInput, type LogGenesis, type SignedOperation,
 } from '@chronolog/peer-session/kernel';
 import { authorityRecordBytes, type AuthorityRecord } from '../../contract/authority.mjs';
 import { currentPrincipal, localAgentGrant, type Principal } from './access';
@@ -103,7 +103,6 @@ export interface BranchReadPolicy {
   readonly keys?: readonly string[];
   readonly accounts?: readonly string[];
   readonly links?: readonly string[];
-  readonly groups?: readonly string[];
   readonly hidden?: boolean;
 }
 
@@ -391,29 +390,43 @@ export function servedReleasesByBranch(state: ControlState): Map<string, { branc
   return out;
 }
 
-/** Whether `key` is permitted to publish to `branch` under `$publications` branch policy. */
-export function canPublishBranch(state: ControlState, key: string, branch?: string): boolean {
-  if (isAdministrator(state, key)) return true;
-  const { defaultBranch, branches } = publicationsBranches(state);
-  const entry = branches[branch ?? defaultBranch];
-  const policy = entry?.policy ?? DEFAULT_BRANCH_POLICY;
-  const write = policy.write ?? { mode: 'publishers' };
-  if (write.mode === 'admins') return false;
-  if (write.mode === 'publishers') return canPublish(state, key);
-  if (write.keys?.includes(key)) return true;
-  if (policy.owner?.publicKey === key) return true;
-  const member = state.control.roster.members.find(m => m.publicKey === key) as { scopes?: readonly string[]; attested?: { accountId?: string } } | undefined;
-  if (write.scopes?.length && Array.isArray(member?.scopes)) {
-    for (const s of write.scopes) {
-      const bare = s.startsWith('scope:') ? s.slice('scope:'.length) : s;
-      if (member.scopes.includes(bare) || member.scopes.includes(s)) return true;
-    }
-  }
-  if (policy.owner?.accountId && write.allowOwnerAccount !== false && member?.attested?.accountId === policy.owner.accountId) return true;
-  return false;
+/**
+ * A coarse upload gate for release content (CAS nodes, staged assets), never a publish verdict:
+ * a publisher or administrator key, or, while some branch's policy is `restricted`, any writer
+ * key. Whether a key may publish a branch is decided only by the `$publications` reducer
+ * (Chronolog's one branch write rule); the host judges the signed op against it.
+ */
+export function mayUploadPublicationContent(state: ControlState, key: string): boolean {
+  if (canPublish(state, key)) return true;
+  if (!canWrite(state, key)) return false;
+  return Object.values(publicationsBranches(state).branches).some(entry => entry.policy?.write?.mode === 'restricted');
 }
 
-/** Whether `principal` may read/load published branch `branch`. */
+function branchPrincipalOf(t: Tendril, current: Principal): BranchReadPrincipal {
+  const ownerAccount = t.db.get<string | null>('owner_account', null);
+  const keys = principalKeys(t, current);
+  const accountId = current.kind === 'page' ? current.accountId : null;
+  const linkId = current.kind === 'page' ? current.linkId : null;
+  const inviteIds: string[] = [];
+  if (linkId) {
+    const linkInvite = t.db.get<string | null>(`link_invite:${linkId}`, null);
+    if (linkInvite) inviteIds.push(linkInvite);
+  }
+  if (accountId) {
+    const redeemed = t.db.all<{ invite_id: string }>(
+      'SELECT invite_id FROM invite_redemptions WHERE account_id = ? ORDER BY redeemed_at DESC LIMIT 32',
+      accountId,
+    );
+    for (const row of redeemed) {
+      if (row.invite_id && !inviteIds.includes(row.invite_id)) inviteIds.push(row.invite_id);
+    }
+  }
+  const isOwner = Boolean(current.kind === 'page' && accountId && accountId === ownerAccount);
+  const isAnonymous = Boolean(current.kind === 'page' && current.openPublic === true && accountId === null);
+  return { accountId, keys, linkId, inviteIds, isOwner, isAnonymous };
+}
+
+/** Whether `principal` may read/load published branch `branch` (evaluated solely by the `$publications` reducer policy). */
 export function canReadBranch(
   t: Tendril,
   state: ControlState | null,
@@ -423,89 +436,24 @@ export function canReadBranch(
   const current = currentPrincipal(t, principal);
   if (!current) return { allowed: false, hidden: false };
   if (!state) return { allowed: true, hidden: false };
-  const { branches } = publicationsBranches(state);
-  const entry = branches[branch];
-  if (!entry) return { allowed: false, hidden: true };
-  const policy = entry.policy ?? DEFAULT_BRANCH_POLICY;
-  const read = policy.read ?? { mode: 'all' };
-  const hidden = Boolean(read.hidden);
-  const ownerAccount = t.db.get<string | null>('owner_account', null);
-  const keys = principalKeys(t, current);
-  if ((current.kind === 'page' && current.accountId && current.accountId === ownerAccount) || keys.some(k => isAdministrator(state, k))) {
-    return { allowed: true, hidden };
-  }
-  if (read.mode === 'all') return { allowed: true, hidden };
-  if (read.mode === 'members') {
-    const isAnon = current.kind === 'page' && current.openPublic === true && current.accountId === null;
-    return { allowed: !isAnon, hidden };
-  }
-  // mode === 'restricted'
-  if (current.kind === 'page') {
-    if (current.accountId && (policy.owner?.accountId === current.accountId || read.accounts?.includes(current.accountId))) {
-      return { allowed: true, hidden };
-    }
-    if (read.links?.includes(current.linkId)) return { allowed: true, hidden };
-  }
-  if (keys.some(k => policy.owner?.publicKey === k || read.keys?.includes(k))) return { allowed: true, hidden };
-  if (read.groups?.length) {
-    const allowedGroups = new Set(read.groups.map(g => g.toLowerCase()));
-    const members = state.control.roster.members as ReadonlyArray<{ publicKey: string; attested?: { accountId?: string; groups?: readonly string[] } }>;
-    for (const m of members) {
-      const matchesPrincipal = keys.includes(m.publicKey) || (current.kind === 'page' && current.accountId !== null && m.attested?.accountId === current.accountId);
-      if (matchesPrincipal && Array.isArray(m.attested?.groups) && m.attested.groups.some(g => allowedGroups.has(String(g).toLowerCase()))) {
-        return { allowed: true, hidden };
-      }
-    }
-  }
-  return { allowed: false, hidden };
+  const members = state.control.roster.members as unknown as readonly BranchAdmissionMemberLike[];
+  return evaluateBranchRead(publicationsBranches(state), branch, branchPrincipalOf(t, current), members);
 }
 
 /**
- * Resolve which published branch root `P` serves for `principal` (4-step priority):
- * 1. Explicit `$publications.routes` (`account:<id>` or `pk:<hex>`) or `guest_accounts.default_branch`
- * 2. Invite `links.default_branch`
- * 3. Personal branch owned by `principal.accountId`
- * 4. Global `$publications.defaultBranch`
+ * Resolve which published branch root `P` serves for `principal`, evaluated solely by the
+ * `$publications` reducer (`account:<id>` -> `pk:<hex>` -> `invite:<inviteId>` -> `link:<linkId>`
+ * -> personal branch owned by `accountId` -> global `defaultBranch`).
  */
 export function resolveParticipantBranch(t: Tendril, state: ControlState | null, principal: Principal): { branch: string; defaultBranch: string; personalized: boolean } {
   if (!state) return { branch: t.db.get<string>('default_branch', 'main'), defaultBranch: t.db.get<string>('default_branch', 'main'), personalized: false };
-  const { defaultBranch, branches, routes } = publicationsBranches(state);
   const current = currentPrincipal(t, principal);
-  const tryBranch = (candidate: string | null | undefined): string | null => {
-    if (!candidate || !branches[candidate]) return null;
-    if (!canReadBranch(t, state, principal, candidate).allowed) return null;
-    // Only route to a branch that actually has a live version (or fall back to defaultBranch).
-    const hasVersion = t.db.one('SELECT 1 AS x FROM branch_versions WHERE branch = ?', candidate);
-    return hasVersion ? candidate : null;
-  };
-  if (current?.kind === 'page') {
-    if (current.accountId) {
-      const byAccount = tryBranch(routes[`account:${current.accountId}`]);
-      if (byAccount) return { branch: byAccount, defaultBranch, personalized: byAccount !== defaultBranch };
-      const guestRow = t.db.one<{ default_branch: string | null }>(
-        'SELECT default_branch FROM guest_accounts WHERE account_id = ? AND approved = 1 AND default_branch IS NOT NULL ORDER BY created_at DESC LIMIT 1',
-        current.accountId,
-      );
-      const byGuest = tryBranch(guestRow?.default_branch);
-      if (byGuest) return { branch: byGuest, defaultBranch, personalized: byGuest !== defaultBranch };
-    }
-    for (const pk of principalKeys(t, current)) {
-      const byPk = tryBranch(routes[`pk:${pk}`]);
-      if (byPk) return { branch: byPk, defaultBranch, personalized: byPk !== defaultBranch };
-    }
-    const linkRow = t.db.one<{ default_branch: string | null }>('SELECT default_branch FROM links WHERE id = ?', current.linkId);
-    const byLink = tryBranch(linkRow?.default_branch);
-    if (byLink) return { branch: byLink, defaultBranch, personalized: byLink !== defaultBranch };
-    if (current.accountId) {
-      for (const [name, entry] of Object.entries(branches)) {
-        if (entry.policy?.kind === 'personal' && entry.policy.owner?.accountId === current.accountId) {
-          const personal = tryBranch(name);
-          if (personal) return { branch: personal, defaultBranch, personalized: personal !== defaultBranch };
-        }
-      }
-    }
-  }
-  return { branch: defaultBranch, defaultBranch, personalized: false };
+  const pub = publicationsBranches(state);
+  if (!current) return { branch: pub.defaultBranch, defaultBranch: pub.defaultBranch, personalized: false };
+  const availableBranches = new Set(t.db.all<{ branch: string }>('SELECT branch FROM branch_versions').map(r => r.branch));
+  const members = state.control.roster.members as unknown as readonly BranchAdmissionMemberLike[];
+  const resolved = resolveBranchForPrincipal(pub, branchPrincipalOf(t, current), { members, availableBranches });
+  return { branch: resolved.branch, defaultBranch: resolved.defaultBranch, personalized: resolved.personalized };
 }
 
 /**

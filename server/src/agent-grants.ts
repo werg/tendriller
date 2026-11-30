@@ -154,28 +154,6 @@ function nextRevision(t: Tendril): number {
   return revision;
 }
 
-const BRANCH_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,47}$/;
-
-function validOptionalBranch(value: unknown): string | null {
-  if (value === undefined || value === null || value === '') return null;
-  if (typeof value !== 'string' || !BRANCH_NAME_RE.test(value.trim())) {
-    throw new HttpError(400, 'invalid_branch', 'Branch name must be 1-48 lowercase letters, digits, hyphens, or underscores.');
-  }
-  return value.trim();
-}
-
-function validOptionalBranchList(value: unknown): string[] | null {
-  if (value === undefined || value === null) return null;
-  if (!Array.isArray(value) || value.length > 64) throw new HttpError(400, 'invalid_allowed_branches');
-  const out: string[] = [];
-  for (const item of value) {
-    const b = validOptionalBranch(item);
-    if (!b) throw new HttpError(400, 'invalid_allowed_branches');
-    if (!out.includes(b)) out.push(b);
-  }
-  return out;
-}
-
 export function writeLocalGrant(
   t: Tendril,
   agentId: string,
@@ -186,22 +164,12 @@ export function writeLocalGrant(
   pqWrapKey: string | null,
   scopes: AgentScope[],
   grantedBy: 'creator' | 'owner',
-  branchOptions?: { defaultBranch?: string | null; allowedBranches?: string[] | null },
 ): LocalAgentGrant {
   const revision = nextRevision(t);
-  const existing = localAgentGrant(t, agentId);
-  const defaultBranch = branchOptions && 'defaultBranch' in branchOptions
-    ? (branchOptions.defaultBranch ?? null)
-    : (existing?.default_branch ?? null);
-  const allowedBranches = branchOptions && 'allowedBranches' in branchOptions
-    ? (branchOptions.allowedBranches ?? null)
-    : (existing?.allowed_branches ?? null);
-  t.db.run(`INSERT INTO agent_grants(agent_id,handle,bio,public_key,wrap_key,pq_wrap_key,scopes,revision,granted_by,granted_at,default_branch,allowed_branches) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
+  t.db.run(`INSERT INTO agent_grants(agent_id,handle,bio,public_key,wrap_key,pq_wrap_key,scopes,revision,granted_by,granted_at) VALUES(?,?,?,?,?,?,?,?,?,?)
     ON CONFLICT(agent_id) DO UPDATE SET handle=excluded.handle,bio=excluded.bio,public_key=excluded.public_key,wrap_key=excluded.wrap_key,
-      pq_wrap_key=excluded.pq_wrap_key,scopes=excluded.scopes,revision=excluded.revision,granted_by=excluded.granted_by,granted_at=excluded.granted_at,
-      default_branch=excluded.default_branch,allowed_branches=excluded.allowed_branches`,
-    agentId, handle, bio, publicKey, wrapKey, pqWrapKey, JSON.stringify(scopes), revision, grantedBy, t.now(),
-    defaultBranch, allowedBranches ? JSON.stringify(allowedBranches) : null);
+      pq_wrap_key=excluded.pq_wrap_key,scopes=excluded.scopes,revision=excluded.revision,granted_by=excluded.granted_by,granted_at=excluded.granted_at`,
+    agentId, handle, bio, publicKey, wrapKey, pqWrapKey, JSON.stringify(scopes), revision, grantedBy, t.now());
   if (!t.db.get<string | null>('primary_agent_id', null)) {
     t.db.set('primary_agent_id', agentId);
   }
@@ -242,7 +210,6 @@ export async function putAgentGrant(
   wrapKey: string,
   pqWrapKey: string | null,
   scopes: AgentScope[],
-  branchOptions?: { defaultBranch?: string | null; allowedBranches?: string[] | null },
 ): Promise<LocalAgentGrant> {
   if (account !== t.db.get<string | null>('owner_account', null)) throw new HttpError(403, 'forbidden', 'Only the page owner can grant agents');
   if (!AGENT_ID_RE.test(agentId)) throw new HttpError(400, 'invalid_agent');
@@ -251,17 +218,11 @@ export async function putAgentGrant(
   if (pqWrapKey !== null && !AGENT_PQ_WRAP_KEY_RE.test(pqWrapKey)) throw new HttpError(400, 'invalid_pq_wrap_key');
   const cleanHandle = validAgentHandle(handle);
   const cleanBio = validAgentBio(bio);
-  const normalizedBranchOptions = branchOptions
-    ? {
-        ...('defaultBranch' in branchOptions ? { defaultBranch: validOptionalBranch(branchOptions.defaultBranch) } : {}),
-        ...('allowedBranches' in branchOptions ? { allowedBranches: validOptionalBranchList(branchOptions.allowedBranches) } : {}),
-      }
-    : undefined;
   const previous = localAgentGrant(t, agentId);
   const previousPrimary = t.db.get<string | null>('primary_agent_id', null);
   const grant = t.transaction(() => {
     if (account !== t.db.get<string | null>('owner_account', null)) throw new HttpError(403, 'forbidden');
-    const next = writeLocalGrant(t, agentId, cleanHandle, cleanBio, publicKey, wrapKey, pqWrapKey, scopes, previous?.granted_by === 'creator' ? 'creator' : 'owner', normalizedBranchOptions);
+    const next = writeLocalGrant(t, agentId, cleanHandle, cleanBio, publicKey, wrapKey, pqWrapKey, scopes, previous?.granted_by === 'creator' ? 'creator' : 'owner');
     if (!previous) addActivity(t, { kind: 'agent_grant', summary: `The owner granted @${cleanHandle} access`, by: `owner:${account}` });
     return next;
   });
@@ -337,18 +298,8 @@ export async function handleAgentGrants(t: Tendril, req: Request, url: URL): Pro
     if (typeof body.publicKey !== 'string') throw new HttpError(400, 'invalid_public_key');
     if (typeof body.wrapKey !== 'string') throw new HttpError(400, 'invalid_wrap_key');
     if (body.pqWrapKey !== undefined && body.pqWrapKey !== null && typeof body.pqWrapKey !== 'string') throw new HttpError(400, 'invalid_pq_wrap_key');
-    const branchOptions = ('defaultBranch' in body || 'allowedBranches' in body || 'default_branch' in body || 'allowed_branches' in body)
-      ? {
-          ...('defaultBranch' in body || 'default_branch' in body ? { defaultBranch: body.defaultBranch ?? body.default_branch ?? null } : {}),
-          ...('allowedBranches' in body || 'allowed_branches' in body ? { allowedBranches: body.allowedBranches ?? body.allowed_branches ?? null } : {}),
-        }
-      : undefined;
-    const grant = await putAgentGrant(t, account, body.agentId, body.handle, body.bio, body.publicKey, body.wrapKey, body.pqWrapKey ?? null, agentScopes(body.scopes), branchOptions);
-    return json({
-      agentId: body.agentId, handle: grant.handle, bio: grant.bio, page: t.tid, scopes: grant.scopes, revision: grant.revision, granted_by: grant.granted_by,
-      ...(grant.default_branch ? { default_branch: grant.default_branch } : {}),
-      ...(grant.allowed_branches ? { allowed_branches: grant.allowed_branches } : {}),
-    });
+    const grant = await putAgentGrant(t, account, body.agentId, body.handle, body.bio, body.publicKey, body.wrapKey, body.pqWrapKey ?? null, agentScopes(body.scopes));
+    return json({ agentId: body.agentId, handle: grant.handle, bio: grant.bio, page: t.tid, scopes: grant.scopes, revision: grant.revision, granted_by: grant.granted_by });
   }
   if (url.pathname === '/agent-grant/profile') {
     const updated = syncAgentProfile(t, body.agentId, body.handle, body.bio);

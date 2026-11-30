@@ -417,6 +417,7 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
     t.db.run("DELETE FROM links WHERE id = ?", id);
     t.db.del(`link_email:${id}`);
     t.db.del(`link_view:${id}`);
+    t.db.del(`link_invite:${id}`);
     t.db.run("DELETE FROM guest_accounts WHERE link_id = ?", id);
     t.closeLinkSockets(id);
     addActivity(t, { kind: "link", summary: `Revoked ${existing.role} link${existing.label ? ` (${existing.label})` : ""}`, by: `owner:${principal.accountId ?? "unknown"}` });

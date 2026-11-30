@@ -140,7 +140,7 @@ it('pins SCHEMA content to STORAGE_SCHEMA_REVISION so table changes cannot ship 
   // and update both pinned values below so existing DO namespaces never silently drift.
   expect({ revision: STORAGE_SCHEMA_REVISION, schemaSha256: hex }).toEqual({
     revision: 18,
-    schemaSha256: '6f1be213af8f15d82829d26efb7fae7316c8b0d6e704811b2da82f685c85755d',
+    schemaSha256: '97cc9817f2b3664ec579c2f8bde6529fb99b903c1c477e10b2d1d785d568fa3c',
   });
 });
 

@@ -9,6 +9,7 @@ import { createCasMirrorClient } from '@chronolog/peer-session/mirror';
 import { authorityRecord } from '../../contract/authority.mjs';
 import { preparePublication } from '../../session/publication.mjs';
 import { pruneOldestNonCurrentVersion, servedVersion } from '../src/files';
+import { inviteEmailDigest } from '../src/admissions';
 import { sha256Hex } from '../src/ids';
 import { createTestPage } from './public-fixture';
 import { inDO, ownerHeaders, req, testWrapKey } from './helpers';
@@ -231,6 +232,10 @@ describe('published branch views, participant routing, and branch ACLs', () => {
           },
         },
       },
+      {
+        topic: '$publications',
+        input: { action: 'setRoute', target: `link:${supervisor.linkId}`, branch: 'supervisor' },
+      },
     ]);
 
     // 4. Owner publishes `supervisor` branch.
@@ -431,19 +436,27 @@ describe('published branch views, participant routing, and branch ACLs', () => {
     expect(manageHtml).toContain('~supervisor/');
     expect(manageHtml).toContain('~alice/');
 
-    // g) `agent_grants.allowed_branches` restricts an agent to its granted branches even if its key is a publisher on-log.
-    await inDO(pageId, t => {
-      t.db.run('UPDATE agent_grants SET allowed_branches = ?', JSON.stringify(['supervisor']));
-    });
-    const scopedMainAttempt = await publishBranch('main', '<!doctype html><title>Blocked Main</title>', [], undefined, page.api);
-    expect(scopedMainAttempt.response.status).toBe(403);
-    const scopedSupPub = await publishBranch('supervisor', '<!doctype html><title>Supervisor v2</title>', [], undefined, page.api);
-    expect(scopedSupPub.response.status).toBe(200);
-    const supHeadV2 = await supervisor.api('HEAD', 'publication-ready?branch=supervisor');
-    expect(supHeadV2.headers.get('Tendril-Publication-Version')).toBe(String((await body(scopedSupPub.response)).version));
-    await inDO(pageId, t => {
-      t.db.run('UPDATE agent_grants SET allowed_branches = NULL');
-    });
+    // g) The `$publications` reducer is the only judge of branch writes: staging assets for a
+    //    branch the author may not publish is refused with the reducer's own code, and a key named in
+    //    a branch policy grants nothing once it is no longer a writer.
+    const stageFor = async (branch: string, signer: typeof aliceSigner, api: typeof alice.api) => {
+      const release = await preparePublication([{ path: 'index.html', bytes: encoder.encode(`<!doctype html><title>${branch}</title>`) }]);
+      const op = await signControlOp(logId, signer, `stage-${branch}-${crypto.randomUUID()}`, [{
+        topic: '$publications', input: { action: 'publish', branch, entry: 'index.html', files: release.files, treeRoot: release.treeRoot },
+      }], Date.now() + 5_000);
+      return api('POST', 'peers/publication', { action: 'stage', op: authorityRecord(op), assets: release.assets });
+    };
+    const stageMain = await stageFor('main', aliceSigner, alice.api);
+    expect(stageMain.status).toBe(403);
+    expect((await stageMain.json() as { error?: { code?: string } }).error?.code).toBe('publisher_required');
+    expect((await stageFor('alice', aliceSigner, alice.api)).status).toBe(200);
+    await syncControlOp([{
+      topic: '$admission',
+      input: { action: 'setMember', member: { publicKey: aliceSigner.publicKey, wrapKey: testWrapKey(), reader: true, writer: false, administrator: false, publisher: false } },
+    }]);
+    expect((await stageFor('alice', aliceSigner, alice.api)).status).toBe(403);
+    const demotedPub = await publishBranch('alice', '<!doctype html><title>Demoted</title>', [], aliceSigner, alice.api);
+    expect(demotedPub.response.status).toBe(403);
   });
 
   it('preserves all live branch heads during version GC while pruning superseded versions', async () => {
@@ -473,5 +486,103 @@ describe('published branch views, participant routing, and branch ACLs', () => {
     expect(pruned.second.prunedVersion).toBeNull();
     expect(pruned.mainVersion).toBe(v2.version);
     expect(pruned.previewVersion).toBe(vPreview.version);
+  });
+
+  it('supports Prepare & Invite by email with auto-admitted signed invites and pre-redemption restricted branch ACLs', async () => {
+    const { page, pageId, publishBranch, syncControlOp, createGuestWithLink } = await setupMultiBranchPage();
+
+    // 1. Publish `main` and prepare a `supervisor` companion branch.
+    await body((await publishBranch('main', '<!doctype html><title>Main</title><body>Worker UI</body>')).response);
+    await body((await publishBranch('supervisor', '<!doctype html><title>Supervisor</title><body>Prepared Supervisor UI</body>')).response);
+
+    // 2. Create a signed on-log email invite for `boss@acme.test` (before they ever have an account!).
+    const inviteId = '11223344556677889900aabbccddeeff';
+    const secret = 'aa'.repeat(32);
+    const secretDigest = await sha256Hex(hexToBytes(secret));
+    const emailDigest = await inviteEmailDigest(secret, 'boss@acme.test');
+    const expiresAtMs = Date.now() + 7 * 86_400_000;
+    await syncControlOp([{
+      topic: '$admission',
+      input: {
+        action: 'createInvite',
+        invite: {
+          inviteId,
+          secretDigest,
+          binding: { kind: 'email', email: emailDigest },
+          role: 'writer',
+          maxUses: 1,
+          expiresAtMs,
+        },
+      },
+    }]);
+
+    // 3. Configure `supervisor` restricted to `invite:<inviteId>` + hidden AND route `invite:<inviteId>` -> `supervisor`
+    //    purely on-log in `$publications` (zero host-side branch permission or route tables!).
+    await syncControlOp([
+      {
+        topic: '$publications',
+        input: {
+          action: 'configureBranch',
+          branch: 'supervisor',
+          policy: {
+            kind: 'shared',
+            write: { mode: 'publishers' },
+            read: { mode: 'restricted', links: [`invite:${inviteId}`], hidden: true },
+          },
+        },
+      },
+      {
+        topic: '$publications',
+        input: { action: 'setRoute', target: `invite:${inviteId}`, branch: 'supervisor' },
+      },
+    ]);
+
+    // Unrelated guest `bob` cannot see `supervisor` (hidden 404) and lands on `main`.
+    const bob = await createGuestWithLink({ email: 'bob@example.test' });
+    expect((await bob.get('~supervisor/')).status).toBe(404);
+    expect((await bob.get('')).headers.get('X-Tendril-Branch')).toBe('main');
+
+    // 4. Wrong-email account cannot redeem the invite (403 invite_email_mismatch).
+    const wrongAccount = crypto.randomUUID();
+    await env.ACCOUNTS.prepare('INSERT INTO accounts(id, created_at, email) VALUES(?, ?, ?)').bind(wrongAccount, Date.now(), 'intruder@evil.test').run();
+    const wrongRedeem = await inDO(pageId, t => t.fetch(new Request('https://tendril.internal/claim/invite', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ account_id: wrongAccount, invite_id: inviteId, secret }),
+    })));
+    expect(wrongRedeem.status).toBe(403);
+
+    // 5. Brand-new `boss@acme.test` account signs up & redeems `/claim/invite` -> receives branch-bound guest link!
+    const bossAccount = crypto.randomUUID();
+    await env.ACCOUNTS.prepare('INSERT INTO accounts(id, created_at, email) VALUES(?, ?, ?)').bind(bossAccount, Date.now(), 'boss@acme.test').run();
+    const bossRedeemRes = await inDO(pageId, t => t.fetch(new Request('https://tendril.internal/claim/invite', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ account_id: bossAccount, invite_id: inviteId, secret }),
+    })));
+    expect(bossRedeemRes.status).toBe(200);
+    const bossRedeem = await body(bossRedeemRes);
+    expect(bossRedeem.role).toBe('guest');
+    expect(bossRedeem.branch).toBe('supervisor');
+
+    // Create page session cookie for boss@acme.test and open root `P` -> immediately served `supervisor` UI!
+    const bossSessionToken = `boss_sess_${crypto.randomUUID()}`;
+    const bossSessionHash = await sha256Hex(bossSessionToken);
+    await inDO(pageId, t => {
+      t.db.run('INSERT INTO page_sessions(hash, account_id, role, expires_at) VALUES(?, ?, ?, ?)',
+        bossSessionHash, bossAccount, 'guest', t.now() + 86_400_000);
+    });
+    const bossUrl = `${new URL(page.pageUrl).origin}/s/${bossRedeem.key}/`;
+    const bossPageRes = await req(bossUrl, {
+      headers: { Origin: new URL(bossUrl).origin, Cookie: `__Host-tendril=${bossSessionToken}` },
+    });
+    expect(bossPageRes.status).toBe(200);
+    expect(bossPageRes.headers.get('X-Tendril-Branch')).toBe('supervisor');
+    expect(bossPageRes.headers.get('Vary')).toContain('Cookie');
+    const bossHtml = await bossPageRes.text();
+    expect(bossHtml).toContain('Prepared Supervisor UI');
+    const bossCfg = parseInjectedConfig(bossHtml);
+    expect(bossCfg.branch.id).toBe('supervisor');
+    expect(bossCfg.branch.readable).toEqual(expect.arrayContaining(['main', 'supervisor']));
   });
 });
