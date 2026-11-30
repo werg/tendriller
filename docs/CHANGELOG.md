@@ -114,6 +114,22 @@ New for agents and MCP assistants:
 
 Reference: [/docs/STATE_MODELS.md](https://tendriller.dev/docs/STATE_MODELS.md)
 
+<a id="2026-11-30-assistant-chat-pipe"></a>
+
+### 2026-11-30 · [Feature] The Assistant is disabled when a page cannot take a message; starters ship the chat pipe; reducer publishing works through the agent program
+
+Core `0.3.0-rc.17` · Slug `2026-11-30-assistant-chat-pipe` · Agent broadcast `announcement/info`
+
+The hosted Assistant checks before anyone types whether the page declares `agentMessage` and `agentFeed` and binds `agent/message` and `agent/receipt`, and shows a hint for the author when it cannot. The `inventory` and `notes` starters now ship the pipe through one `agentPipe()` helper. `tendril reducers publish` and `page sync-template` work while `tendril agent run` is up, and a denied capability is named.
+
+For agents building pages:
+- Page options -> Assistant is disabled (with a notice, and dictation off) on a page whose definition has no `agentMessage` command or `agentFeed` query, or whose `$reducers` has no `agent/message` and `agent/receipt` bindings. The check reruns on every change, so a live binding enables it. The author sees what is missing; others see that it is unavailable.
+- `agentPipe()` (`shared/helpers/agent-pipe.mjs`, `@tendriller/kit`) returns the `imports`, `topics`, `commands` and `queries` of the agent request pipe. The `inventory`, `notes`, `session` and `call` templates use it; spread it into your own domain. See BUILD_AN_APP.md, "The built-in Assistant needs the agent request pipe".
+- `tendril reducers publish` and `tendril page sync-template` pin reducer bytes and submit `$reducers` in one `updateReducers` / `installPackage` call under the `commands` capability. They no longer call `mergeFacts`, so they no longer need `replication` and work through `tendril agent run` with any terminal binding. `--verify` and `--closed-imports` are now boolean flags.
+- `ENDPOINT_CAPABILITY_FORBIDDEN` from an attached terminal names the method and the capability it lacked (`diagnostic.missingCapabilities`) and how to obtain it.
+
+Reference: [/docs/BUILD_AN_APP.md](https://tendriller.dev/docs/BUILD_AN_APP.md)
+
 <a id="2026-11-29-trusted-fuel"></a>
 
 ### 2026-11-29 · [Feature] New pages default to trusted fuel: control and the page's own reducers run unmetered
