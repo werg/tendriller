@@ -4,7 +4,7 @@
 // (zero configuration.json round-trip when provided), lock-free multi-tab IndexedDB,
 // and per-tab networking: every tab is its own connection (docs/MULTI_TAB.md).
 import quickJsWasmUrl from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
-import { createApplicationSession } from '@chronolog/peer-session';
+import { createApplicationSession, privatePublicationsTopic } from '@chronolog/peer-session';
 import { createBrowserReducerHost, isReducerWorkerScope, openBrowserDevice } from '@chronolog/peer-session/worker';
 import { createCasMirrorClient } from '@chronolog/peer-session/mirror';
 import { serveBrowserOwner } from '@tendriller/core/worker-owner';
@@ -12,6 +12,7 @@ import { participateApplication } from '@tendriller/core/participation';
 import { composeOwnerExtensions, trackHistory } from '@tendriller/core/admission';
 import { initializePageFork } from '@tendriller/core/branches';
 import { browserBranchExtensions } from '@tendriller/core/browser-branches';
+import { decryptPrivateBlob, openEncryptedRelease } from '@tendriller/core/private-publication';
 import { recoverPublicationAsset, releaseBlobRefs } from '@tendriller/core/publication-blobs';
 import { mark, span } from '@tendriller/core/timeline';
 import { browserProfileId } from './browser-profile.mjs';
@@ -223,6 +224,78 @@ export function servePageWorker({
                 return found ? { bytes: found.bytes, type: target.type || 'application/octet-stream', source: found.source } : null;
               },
             });
+            const fetchOpaqueBlob = async (cipherHash, baseOverride) => {
+              const rootHref = typeof baseOverride === 'string' && baseOverride ? baseOverride : pageApiBase(configuration);
+              try {
+                const resp = await fetch(new URL(`_tendril/blobs/${cipherHash}`, rootHref), { credentials: 'same-origin' });
+                if (resp.ok) return new Uint8Array(await resp.arrayBuffer());
+              } catch { /* fall back to P2P content */ }
+              try {
+                const data = await session.content.get(cipherHash);
+                if (data instanceof Uint8Array) return data;
+                if (data?.bytes instanceof Uint8Array) return data.bytes;
+              } catch { /* ignore */ }
+              return null;
+            };
+            const privatePubExtension = Object.freeze({
+              async call(name, args) {
+                if (name === 'privatePub.list') {
+                  const groups = new Set(['default']);
+                  for (const g of session.groups?.list?.() ?? []) if (typeof g === 'string') groups.add(g);
+                  const publicationsByGroup = {};
+                  for (const group of groups) {
+                    const state = session.topic?.(privatePublicationsTopic(group));
+                    if (state && typeof state === 'object' && state.branches && Object.keys(state.branches).length > 0) {
+                      publicationsByGroup[group] = state;
+                    }
+                  }
+                  return {
+                    logId: session.applicationId,
+                    selfPublicKey: session.identity.publicKey,
+                    publicationsByGroup,
+                  };
+                }
+                if (name === 'privatePub.open') {
+                  const [{ release, group = 'default', baseUrl } = {}] = args ?? [];
+                  if (!release?.bundle) throw Object.assign(Error('INVALID_PRIVATE_RELEASE'), { code: 'INVALID_PRIVATE_RELEASE' });
+                  const epochKey = session.epochKey(release.bundle.epoch, group);
+                  if (!(epochKey instanceof Uint8Array)) {
+                    throw Object.assign(Error(`Missing epoch key for group ${group} epoch ${release.bundle.epoch}`), { code: 'private_app_key_missing' });
+                  }
+                  const opened = await openEncryptedRelease({
+                    release,
+                    logId: session.applicationId,
+                    epochKey,
+                    fetchBlob: hash => fetchOpaqueBlob(hash, baseUrl),
+                  });
+                  return {
+                    plainRootHash: opened.plainRootHash,
+                    entry: opened.entry,
+                    css: opened.css,
+                    params: opened.params,
+                    blobs: opened.blobs,
+                    files: [...opened.files.entries()].map(([path, entry]) => ({ path, bytes: entry.bytes, type: entry.type })),
+                  };
+                }
+                if (name === 'privatePub.readBlob') {
+                  const [{ blob, group = 'default', baseUrl } = {}] = args ?? [];
+                  if (!blob || typeof blob.cipherHash !== 'string') return null;
+                  const epochKey = session.epochKey(blob.epoch, group);
+                  if (!(epochKey instanceof Uint8Array)) return null;
+                  const ciphertext = await fetchOpaqueBlob(blob.cipherHash, baseUrl);
+                  if (!ciphertext) return null;
+                  const bytes = await decryptPrivateBlob(ciphertext, {
+                    epochKey,
+                    logId: session.applicationId,
+                    group,
+                    epoch: blob.epoch,
+                    expectedPlainHash: blob.plainHash,
+                  });
+                  return { bytes, type: blob.type || 'application/octet-stream' };
+                }
+                throw Object.assign(Error('EXTENSION_UNKNOWN'), { code: 'EXTENSION_UNKNOWN' });
+              },
+            });
             const baseHref = new URL('_tendril/', pageApiBase(configuration)).href;
             const custom = typeof extraExtensions === 'function' ? extraExtensions({ session, admission, opened }) : [];
             if (reducerHost) {
@@ -234,6 +307,7 @@ export function servePageWorker({
               participation.extensions,
               hostedMcpExtensions({ session, admission, base: baseHref }),
               pubRecoveryExtension,
+              privatePubExtension,
               browserBranchExtensions({ session, opened }),
               ...(Array.isArray(custom) ? custom : custom ? [custom] : []),
             ];

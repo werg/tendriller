@@ -65,7 +65,7 @@ const replayed = values.replay ? JSON.parse(await readFile(resolve(values.replay
 const profile = replayed?.config?.profile ?? values.profile;
 const seed = replayed ? replayed.seed : (parseSeed(values.seed) ?? randomSeed());
 const version = JSON.parse(await readFile(join(root, 'package.json'), 'utf8')).version;
-const firstAppArchive = resolve(values['first-app-archive'] ?? join(root, 'dist', profile === 'sql' ? `tendriller-first-app-sql-${version}.tgz` : `tendriller-first-app-${version}.tgz`));
+const firstAppArchive = resolve(values['first-app-archive'] ?? join(root, 'dist', `tendriller-first-app-${version}.tgz`));
 const durationMs = parseDuration(values.duration);
 const config = replayed ? { ...replayed.config, failFast: !values['keep-going'] } : {
   profile,

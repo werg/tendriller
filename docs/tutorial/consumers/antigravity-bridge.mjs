@@ -25,10 +25,10 @@ import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
-import { consumeNativeEvents, openConsumerCheckpoint } from '../shared/helpers/agent-consumer.mjs';
-import { announceAgentPresence, shouldAgentRespond, streamAgentReply } from '../shared/helpers/agent-requests.mjs';
-import { createHealthAlertMonitor, sendAntigravityAlert } from '../shared/helpers/daemon-health.mjs';
-import { createCliLifetime } from '../shared/cli-lifetime.mjs';
+import { consumeNativeEvents, openConsumerCheckpoint } from '@tendriller/kit/helpers/agent-consumer';
+import { announceAgentPresence, shouldAgentRespond, streamAgentReply } from '@tendriller/kit/helpers/agent-requests';
+import { createHealthAlertMonitor, sendAntigravityAlert } from '@tendriller/kit/helpers/daemon-health';
+import { createCliLifetime } from '@tendriller/kit/cli-lifetime';
 
 const executeFile = promisify(execFile);
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/iu;

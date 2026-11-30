@@ -1,6 +1,7 @@
 import { readdir, readFile } from 'node:fs/promises';
-import { bytesToHex, computeCasHash, decodeSignedOperation, encodeSignedOperation, genesisLogId, hexToBytes, operationIdDigest } from '@chronolog/peer-session';
+import { bytesToHex, computeCasHash, decodeSignedOperation, encodeSignedOperation, genesisLogId, hexToBytes, operationIdDigest, privatePublicationsTopic } from '@chronolog/peer-session';
 import { authorityRecord, authorityRecordBytes } from '@tendriller/core/authority';
+import { prepareEncryptedRelease } from '@tendriller/core/private-publication';
 import { preparePublication } from '@tendriller/core/publication';
 
 /**
@@ -93,5 +94,121 @@ export async function publishPage(context, { root, session, derivation, branch, 
       waiting: 'history_admission',
       next: `Not served yet: this page serves a release once its history frontier closes over it. When this agent signs the frontier, keep tendril agent run running (it closes history over each release); otherwise the frontier signer runs tendril --page <slug> admission close --through ${Date.now()} and admission submit <checkpoint>.`,
     } : { next: 'Open this ready signed page. The owner signs in and syncs directly with peers over Chronolog.' }),
+  };
+}
+
+/**
+ * Two-layer private publication:
+ * 1. Publishes the generic public shell & preloaded shared dependencies (`publicRoot`) via `$publications` (when provided).
+ * 2. Encrypts the bespoke app files, CSS, private params, and external encrypted content blobs under
+ *    the target Chronolog key group (`default` or a restricted branch group), uploads opaque ciphertext
+ *    blobs to `/_tendril/blobs/<cipherHash>` (and mirrors them in `session.content` for P2P recovery),
+ *    and submits the signed encrypted release manifest to `chronolog.publications.<group>`.
+ */
+export async function publishEncryptedPage(context, {
+  session,
+  publicRoot,
+  encryptedFiles = [],
+  externalBlobs = [],
+  entry = 'app.mjs',
+  css = [],
+  params,
+  group = 'default',
+  branch = 'main',
+  commitSha,
+  message,
+  derivation,
+  runtime = 'external',
+} = {}) {
+  if (!session) throw Error('publishEncryptedPage requires an open Chronolog session with the target group key.');
+  let publicResult = null;
+  if (publicRoot) {
+    publicResult = await publishPage(context, { root: publicRoot, session, derivation, runtime });
+  }
+  let prepared;
+  if (typeof session.currentEpoch === 'function' && typeof session.epochKey === 'function') {
+    let epoch = await Promise.resolve(session.currentEpoch(group));
+    if (epoch < 0 && group === 'default' && typeof session.rotateEpoch === 'function') {
+      await session.rotateEpoch();
+      epoch = await Promise.resolve(session.currentEpoch(group));
+    }
+    const epochKey = epoch >= 0 ? await Promise.resolve(session.epochKey(epoch, group)) : null;
+    if (!(epochKey instanceof Uint8Array)) {
+      throw Object.assign(Error(`Missing epoch key for group ${group} epoch ${epoch}.`), { code: 'private_pub_key_missing' });
+    }
+    const logId = session.logId || session.applicationId || context.page.applicationId;
+    prepared = await prepareEncryptedRelease({
+      files: encryptedFiles,
+      externalBlobs,
+      entry,
+      css,
+      params,
+      logId,
+      group,
+      epoch,
+      epochKey,
+      commitSha,
+      message,
+    });
+  } else if (typeof session.extensions?.call === 'function') {
+    prepared = await session.extensions.call('privatePub.prepare', [{
+      files: encryptedFiles,
+      externalBlobs,
+      entry,
+      css,
+      params,
+      group,
+      commitSha,
+      message,
+    }]);
+    for (const u of prepared.uploads ?? []) {
+      if (!(u.bytes instanceof Uint8Array)) u.bytes = new Uint8Array(u.bytes);
+    }
+  } else {
+    throw Object.assign(Error(`Cannot seal encrypted release for group ${group}: session exposes neither epochKey() nor privatePub.prepare extension.`), { code: 'private_pub_key_missing' });
+  }
+
+  for (const upload of prepared.uploads) {
+    if (context.host?.blobs?.put) {
+      await context.host.blobs.put(upload.cipherHash, upload.bytes);
+    }
+    if (session.content?.put) {
+      await session.content.put(upload.bytes, { visibility: 'public', mediaType: 'application/octet-stream' }).catch(() => {});
+    }
+  }
+
+  const pubTopic = privatePublicationsTopic(group);
+  const previous = (await session.query(pubTopic, { branch }))?.value ?? null;
+  const prevRev = previous?.revision ?? 0;
+  const op = await session.submit({
+    operationId: `priv-pub-${group.slice(0, 12)}-${branch}-${prepared.plainRootHash.slice(0, 16)}-r${prevRev}`,
+    awaitMaterialized: true,
+    updates: [{
+      topic: pubTopic,
+      input: {
+        action: 'publish',
+        branch,
+        release: prepared.release,
+        ...(prevRev > 0 ? { expectedRevision: prevRev } : {}),
+      },
+    }],
+  });
+  const outcome = await op.materialized();
+  if (outcome.outcome !== 'accepted') {
+    throw Object.assign(Error(`Encrypted publication rejected (${outcome.rejectionCode ?? outcome.outcome})`), { code: outcome.rejectionCode ?? 'private_publication_rejected' });
+  }
+  const pageUrl = context.page.pageUrl;
+  const branchUrl = branch && branch !== 'main' && pageUrl ? `${pageUrl.replace(/\/+$/u, '')}/#~${branch}` : pageUrl;
+  return {
+    page_url: pageUrl,
+    url: branchUrl,
+    encrypted: true,
+    group,
+    branch,
+    opId: op.id,
+    revision: prevRev + 1,
+    plainRootHash: prepared.plainRootHash,
+    bundleCipherHash: prepared.release.bundle.cipherHash,
+    ...(publicResult ? { publicVersion: publicResult.version, publicPublicationId: publicResult.publicationId } : {}),
   };
 }

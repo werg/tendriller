@@ -142,7 +142,7 @@ Best for team workspaces where every admitted teammate shares a single Linear/Gi
 1. **Include `pageConnectionCommands` & `pageConnectionQueries` in your Chronolog application definition** (`docs/tutorial/shared/helpers/connections.mjs`):
 ```js
 import { defineApplication } from '@chronolog/peer-session';
-import { pageConnectionCommands, pageConnectionQueries } from '../../shared/helpers/connections.mjs';
+import { pageConnectionCommands, pageConnectionQueries } from '@tendriller/kit/helpers/connections';
 
 export const definition = defineApplication({
   id: 'team-sprint-board',
@@ -155,8 +155,8 @@ export const definition = defineApplication({
 2. **Wire automatic `K_conn` re-keying on epoch rotation** in both browser and native agent bootstrap so whenever any member is removed OR automatically offboarded from an org, `K_conn` rotates atomically on the host and inside the new Chronolog epoch:
 ```js
 // Browser Worker (`worker.mjs`):
-import { admitBrowserSession } from '../../shared/helpers/browser-bootstrap.mjs';
-import { rekeyAllPageConnections } from '../../shared/helpers/connections.mjs';
+import { admitBrowserSession } from '@tendriller/kit/helpers/browser-bootstrap';
+import { rekeyAllPageConnections } from '@tendriller/kit/helpers/connections';
 
 const admission = admitBrowserSession(session, {
   peers,
@@ -165,8 +165,8 @@ const admission = admitBrowserSession(session, {
 });
 
 // Native Agent (`agent.mjs`):
-import { openNativePage } from '../../shared/native-page.mjs';
-import { rekeyPageConnectionsForAgent } from '../../shared/helpers/connections.mjs';
+import { openNativePage } from '@tendriller/kit/native-page';
+import { rekeyPageConnectionsForAgent } from '@tendriller/kit/helpers/connections';
 
 export function openPage(context) {
   return openNativePage(context, {

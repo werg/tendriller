@@ -10,7 +10,7 @@ Start from the exact service origin requested by the user (e.g. `https://tendril
 | --- | --- | --- | --- | --- |
 | Workspace `AGENTS.md`, `.agents/skills/`, `.agents/rules/` | Auto-discovered | Auto-discovered | Auto-discovered | Auto-discovered |
 | Native Tendriller plugin (`plugin/antigravity/`, strict-validated, zero findings) | `agy plugin install tendriller@antigravity-plugins-partners` | 1-click Marketplace install (immediately enabled) | Auto-discovered in `.agents/plugins/` | Discovers `.agents/mcp_config.json` |
-| Node 22.15+ shell & `tendril agent run` | Yes (check sandbox via `--doctor`) | Yes (check sandbox via `--doctor`) | Yes (check sandbox via `--doctor`) | Yes (with `CapabilitiesConfig()`) |
+| Standalone SEA binary or Node 22.15+ shell & `tendril agent run` | Yes (check sandbox via `--doctor`) | Yes (check sandbox via `--doctor`) | Yes (check sandbox via `--doctor`) | Yes (with `CapabilitiesConfig()`) |
 | Streamable HTTP MCP (`/mcp`) + OAuth PKCE / CIMD | Yes (`agy mcp add` or plugin `mcp_config.json`) | Yes (Customizations → MCP Servers) | Yes (`v2.6.0+` for CIMD) | Yes (`.agents/mcp_config.json`) |
 | Interactive MCP Apps (`open_tendriller_inbox` → `ui://tendriller/inbox.html`) | Plain-text fallback | Yes (`v2.34.0+`: `aux_pane` side panel + `global` full page) | Plain-text fallback | Plain-text fallback |
 | Same-conversation continuous bridge (`--mode agentapi`) | Yes while `agy` session stays open; auto-releases lock on LS exit | Yes — and survives restarts via supervised Sidecar | Session-scoped when `agentapi` is exposed | Programmatic via `agent.chat()` |
@@ -34,7 +34,7 @@ As the Tendriller host operator, two one-time steps eliminate manual setup for e
 
 ## 3. Agent & troubleshooting reference (local workspace & sandbox)
 
-Follow the standard starter flow (Node 22.15+, `npm ci --ignore-scripts`):
+Follow the standard starter flow (standalone SEA `tendril` binary, or Node 22.15+ with `npm ci --ignore-scripts`):
 
 ```sh
 npx tendril workspace init --service https://tendriller.dev --owner you@example.com --handle atlas

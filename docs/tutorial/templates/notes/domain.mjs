@@ -1,6 +1,6 @@
 import { defineApplication, defineCommand, defineQuery } from '@chronolog/peer-session/browser';
-import { agentPipe } from '../../shared/helpers/agent-pipe.mjs';
-import { contentResourceRoots } from '../../shared/helpers/retained-feed.mjs';
+import { agentPipe } from '@tendriller/kit/helpers/agent-pipe';
+import { contentResourceRoots } from '@tendriller/kit/helpers/retained-feed';
 
 const reference = {
   type: 'object',

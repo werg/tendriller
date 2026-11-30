@@ -11,8 +11,10 @@ const hash = value => createHash('sha256').update(value).digest('hex');
 const sha256 = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 const commit = value => typeof value === 'string' && /^[a-f0-9]{40}$/.test(value);
 const fail = (code, message) => { throw Object.assign(Error(message), { code }); };
-const componentRoles = ['sdk', 'runtime', 'engine', 'tools', 'kit', 'authority', 'session', 'session-sql-browser', 'starter'];
-const requiredRoles = [...componentRoles, 'composition', 'first-app', 'first-app-sql', 'core-provenance', 'tools-provenance', 'plugin'];
+const baseComponentRoles = ['sdk', 'runtime', 'engine', 'tools', 'kit', 'authority', 'session', 'starter'];
+const legacyComponentRoles = ['sdk', 'runtime', 'engine', 'tools', 'kit', 'authority', 'session', 'session-sql-browser', 'starter'];
+const baseRequiredRoles = [...baseComponentRoles, 'composition', 'first-app', 'core-provenance', 'tools-provenance', 'plugin'];
+const legacyRequiredRoles = [...legacyComponentRoles, 'composition', 'first-app', 'first-app-sql', 'core-provenance', 'tools-provenance', 'plugin'];
 
 function releaseDownload(base, options = {}) {
   return createReleaseDownloader(base, options);
@@ -38,9 +40,12 @@ export async function verifyPublishedRelease(expected, { fetcher = globalThis.fe
       manifest.runtime !== expected.runtimeId || manifest.composition?.id !== expected.compositionId ||
       manifest.composition?.file !== 'composition.json' ||
       manifest.first_app?.file !== `tendriller-first-app-${expected.coreRelease}.tgz` ||
-      manifest.first_app?.profile !== 'events')
+      !['universal', 'events'].includes(manifest.first_app?.profile))
     fail('release_identity_mismatch', 'The public release manifest does not identify the exact prepared source/release/runtime/composition.');
   const artifacts = manifest.artifacts;
+  const hasLegacySql = Array.isArray(artifacts) && artifacts.some(item => item?.role === 'first-app-sql');
+  const componentRoles = hasLegacySql ? legacyComponentRoles : baseComponentRoles;
+  const requiredRoles = hasLegacySql ? legacyRequiredRoles : baseRequiredRoles;
   if (!Array.isArray(artifacts) || artifacts.length > limits.artifacts ||
       artifacts.some(item => !item || typeof item !== 'object' || Array.isArray(item)) ||
       requiredRoles.some(role => artifacts.filter(item => item.role === role).length !== 1))

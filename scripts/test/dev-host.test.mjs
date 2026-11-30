@@ -45,19 +45,20 @@ async function fixture(t) {
     const value = Buffer.from(content); bytes.set(file, value);
     return { role, file, url: base + file, sha256: hash(value), size: value.length };
   };
-  const components = ['sdk', 'runtime', 'engine', 'tools', 'kit', 'authority', 'session', 'session-sql-browser', 'starter']
+  const components = ['sdk', 'runtime', 'engine', 'tools', 'kit', 'authority', 'session', 'starter']
     .map(role => artifact(role, `${role}-${version}.tgz`));
   const body = { format: 'tendriller-release-composition-v1', version, contract: 3,
     core: { repository: 'werg/tendriller', source, sourceTree: tree, dirty: false }, runtime, profiles:FIRST_APP_PROFILES,
-    chronolog:Object.fromEntries(['authority','session','session-sql-browser'].map(role=>[role,{repository:'werg/chronolog',source:'d'.repeat(40),sourceTree:'e'.repeat(40),dirty:false}])),
+    chronolog:Object.fromEntries(['authority','session'].map(role=>[role,{repository:'werg/chronolog',source:'d'.repeat(40),sourceTree:'e'.repeat(40),dirty:false}])),
     components: components.map(({ role, file, sha256, size }) => ({ role, file, sha256, size })) };
   const composition = { ...body, id: hash(JSON.stringify(body)) };
   const kit = packTarGz([{ path: 'package.json', bytes: json({ name: 'local-app', private: true }) },
     { path: 'README.md', bytes: 'Exact first-app fixture.' }]);
+  const firstApp = { file: `tendriller-first-app-${version}.tgz`, profile: 'universal', packages: FIRST_APP_PROFILES.events.packages, build_dependency: 'esbuild-wasm@0.28.2' };
   const manifest = { format: 'tendriller-core-release', version, contract: 3, source_commit: source, source_tree: tree, runtime,
-    composition: { id: composition.id, file: 'composition.json' }, first_app: { file: `tendriller-first-app-${version}.tgz`, profile: 'events',packages:FIRST_APP_PROFILES.events.packages,build_dependency:'esbuild@0.28.2' },first_apps:{sql:{file:`tendriller-first-app-sql-${version}.tgz`,profile:'sql',packages:FIRST_APP_PROFILES.sql.packages,build_dependency:'esbuild@0.28.2'}},
+    composition: { id: composition.id, file: 'composition.json' }, first_app: firstApp, first_apps: { sql: firstApp },
     artifacts: [...components, artifact('composition', 'composition.json', json(composition)),
-      artifact('first-app', `tendriller-first-app-${version}.tgz`, kit),artifact('first-app-sql',`tendriller-first-app-sql-${version}.tgz`,kit), artifact('core-provenance', 'provenance.json'),
+      artifact('first-app', `tendriller-first-app-${version}.tgz`, kit), artifact('core-provenance', 'provenance.json'),
       artifact('tools-provenance', 'tools-manifest.json'), artifact('plugin', 'plugin.zip')] };
   const files = new Map([
     ['dist/engine/worker.mjs', Buffer.from('export default { fetch() { return new Response("release"); } };')],

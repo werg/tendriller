@@ -1,4 +1,4 @@
-import { mountPageBranches } from '../../shared/helpers/branches-view.mjs';
+import { mountPageBranches } from '@tendriller/kit/helpers/branches-view';
 // Session companion page: the agent's status, tasks, burn-down, key points, timeline,
 // charts, machine metrics, artifacts and decisions from one coherent snapshot, plus chat and
 // voice (mountConnectedAgentChat) and quick actions that reach the running session.
@@ -6,15 +6,15 @@ import { mountPageBranches } from '../../shared/helpers/branches-view.mjs';
 // returns to the previous view). Desktop: all components with chat beside them.
 import { openBrowserOwner } from '@tendriller/core/browser-owner';
 import { createApplicationBackend, createLiveView } from '@chronolog/peer-session/browser';
-import { browserProfileId } from '../../shared/helpers/browser-profile.mjs';
-import { loadPublicConfiguration } from '../../shared/helpers/boot-fetch.mjs';
-import { pageElement, untilLocalOpen } from '../../shared/helpers/page-element.mjs';
-import { adoptedSnapshotReads, liveViewKey, liveViewStorage, persistedSnapshot, syncState, zeroRecordState } from '../../shared/helpers/persisted-view.mjs';
-import { openPageStorage } from '../../shared/helpers/page-storage.mjs';
-import { mountDevices } from '../../shared/helpers/devices-view.mjs';
-import { messageDelivery, watchAgentsPresence } from '../../shared/helpers/agent-requests.mjs';
-import { mountConnectedAgentChat } from '../../shared/ui/chat-session.mjs';
-import { COMPONENTS, SESSION_STYLE, mountArtifacts, mountBurndown, mountCharts, mountControls, mountDecisions, mountMetrics, mountNow, mountPoints, mountTimeline, mountTodos, markZeroRecords, tickRelativeTimes } from '../../shared/ui/session-components.mjs';
+import { browserProfileId } from '@tendriller/kit/helpers/browser-profile';
+import { loadPublicConfiguration } from '@tendriller/kit/helpers/boot-fetch';
+import { pageElement, untilLocalOpen } from '@tendriller/kit/helpers/page-element';
+import { adoptedSnapshotReads, liveViewKey, liveViewStorage, persistedSnapshot, syncState, zeroRecordState } from '@tendriller/kit/helpers/persisted-view';
+import { openPageStorage } from '@tendriller/kit/helpers/page-storage';
+import { mountDevices } from '@tendriller/kit/helpers/devices-view';
+import { messageDelivery, watchAgentsPresence } from '@tendriller/kit/helpers/agent-requests';
+import { mountConnectedAgentChat } from '@tendriller/kit/ui/chat-session';
+import { COMPONENTS, SESSION_STYLE, mountArtifacts, mountBurndown, mountCharts, mountControls, mountDecisions, mountMetrics, mountNow, mountPoints, mountTimeline, mountTodos, markZeroRecords, tickRelativeTimes } from '@tendriller/kit/ui/session-components';
 import { deriveSessionView } from './domain.mjs';
 
 const $ = selector => pageElement(selector);

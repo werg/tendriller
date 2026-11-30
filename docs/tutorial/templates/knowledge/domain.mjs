@@ -2,8 +2,8 @@ import { defineApplication, defineCommand, defineQuery } from '@chronolog/peer-s
 import {
   DEFAULT_EMBED_DIMS,
   HYBRID_MEMORY_REDUCER_SOURCE,
-} from '../../shared/helpers/hybrid-memory.mjs';
-import { PRIVATE_GROUPS_TOPIC, privateGroupsTopic } from '../../shared/helpers/private-rows.mjs';
+} from '@tendriller/kit/helpers/hybrid-memory';
+import { PRIVATE_GROUPS_TOPIC, privateGroupsTopic } from '@tendriller/kit/helpers/private-rows';
 
 const idSchema = { type: 'string', minLength: 1, maxLength: 128 };
 const dims = DEFAULT_EMBED_DIMS;

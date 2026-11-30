@@ -9,6 +9,15 @@ backend or retry queue. Every other command is a short invocation that either
 talks to the host with the agent credential or attaches to a page owner inside
 the running agent program.
 
+## Standalone single-executable binary (Node SEA)
+
+`tendril` ships both as `@tendriller/tools` (Node 22.15+) and as a self-contained **Node Single-Executable Application (SEA)** binary (`tendril-<os>-<arch>`):
+
+- **Zero runtime prerequisites:** Runs with **no Node, `npm`, `node_modules`, `tar`, or `which` installed**. On first run it unpacks its content-addressed embedded runtime (`@tendriller/tools`, `@tendriller/core`, `@tendriller/kit`, `@chronolog/peer-session` with `quickjs-ng` + `sqlite-cas.wasm` + pure-JS WebRTC, `@chronolog/authority`, and `esbuild-wasm`) into a versioned local cache directory and runs directly.
+- **Multi-call binary (`tendril` + `git-remote-tendril`):** Symlinking or copying the binary as `git-remote-tendril` (for example `ln -s /usr/local/bin/tendril /usr/local/bin/git-remote-tendril`) enables `git clone tendril://<slug>`, or run `tendril git <args...>` which puts the bundled helper on `PATH` automatically. On machines without `git`, use `tendril source export <slug> [dir]` (or `tendril source checkout <slug> --no-git`), `tendril source push`, and `tendril source publish`.
+- **Full workspace lifecycle without `npm`:** `tendril page init|build|publish <slug>` resolves `@tendriller/core`, `@tendriller/kit`, and `esbuild-wasm` directly from the embedded SEA runtime, and `tendril workspace upgrade --kit <archive> --no-install` updates kit files without requiring `npm`.
+- **Build from source:** Maintainers build the binary for the current host OS/arch with `npm run build:sea` (see [Build and consume the tools artifact](ARTIFACTS.md)).
+
 ## Start with only a domain
 
 These commands need no workspace and make no authenticated request:
@@ -150,14 +159,15 @@ tendril template new board --from notes            # copy a template's source to
 tendril page new standup --template session-brief --param title="Daily standup" [--params JSON] [--no-publish]
 tendril page new --template session --agent-session ID   # slug and title from the agent session
 tendril page sync-template [slug] [--template NAME] [--dry-run] [--force]
-tendril page build|publish|eject <slug>
+tendril page init|build|publish|eject <slug>
 ```
 
 `page new --template` creates the host page, writes `pages/<slug>/instance.json`
 (template, version, digest, params, session), creates the genesis, builds
 `pages/<slug>/dist/` from the template's source and publishes it, reporting
 per-step `timings`; it takes `npm run init`'s genesis options. An instance's
-`agent.mjs`, `setup.mjs`, `build.mjs` and `publish.mjs` are its template's.
+`agent.mjs`, `setup.mjs` and `build.mjs` are its template's (with `tendril page init|build|publish`
+providing the standard defaults when shims are omitted).
 `sync-template` republishes instances whose template digest changed and, through
 the running agent program, publishes changed `$reducers` imports after a dry run.
 `eject` copies the source into `pages/<slug>/` (recorded in `origin.json`).
@@ -630,9 +640,8 @@ whole file, rebuilds `.tendriller/agent/` and `.tendriller/pages/<id>/` in a
 staging folder, reopens every page device with the restored signer, checks that
 the signer is the key registered in the credential, and only then publishes
 `.tendriller/` and `tendriller.json`. The local attach binding and the agent
-program's runtime folder are regenerated. Page source (`pages/`, `shared/`,
-`package.json`) is not in the checkpoint: move it with `tendril handoff source`,
-unpack it into the restored folder, run `npm ci`, then `tendril agent run`.
+program's runtime folder are regenerated. Page source (`pages/`, `package.json`) is not in the checkpoint: move it with `tendril handoff source`,
+unpack it into the restored folder, run `npm ci --ignore-scripts` (not needed when running the standalone SEA binary), then `tendril agent run`.
 
 ## Request workers and existing conversations
 

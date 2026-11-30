@@ -133,7 +133,7 @@ for (const method of ['fetch', 'info', 'request', 'setSubdomain', 'socket'])
 assert.equal(client.id, 'aaaaaaaaaaaa');
 assert.equal(client.base, 'https://host.test/api/agent/pages/aaaaaaaaaaaa');
 assert.equal(requests, 0);
-const introductions = createPeerIntroductions({ peers: client.peers, identity: '34'.repeat(32),
+const introductions = createPeerIntroductions({ peers: client.peers, identity: '34'.repeat(32), instance: '56'.repeat(16),
   openDirectConnection: async () => ({ close() {} }), openRelayConnection: async () => ({ close() {} }) });
 assert.equal(typeof introductions.discovery.invitations, 'function');
 assert.equal(typeof introductions.transport.open, 'function');
@@ -198,10 +198,10 @@ const ready: ServiceReadiness = requireCreationReady(readiness, {service:origin}
 void ready;
 void client.peers.application(); void client.peers.publication();
 void client.peers.application({ signal: new AbortController().signal });
-const introductions = createPeerIntroductions({ peers: client.peers, identity: '34'.repeat(32),
+const introductions = createPeerIntroductions({ peers: client.peers, identity: '34'.repeat(32), instance: '56'.repeat(16),
   openDirectConnection: async options => { const role:'offerer'|'answerer'=options.role; void role; return { kind:'raw' as const, close() {} }; },
   openRelayConnection: async options => { await options.relay.ready; return { kind:'raw' as const, close() {} }; } });
-const raw = await introductions.transport.open({ peer: { identity:'56'.repeat(32), route:{kind:'invitation',peerId:'56'.repeat(32)} } }, { signal: new AbortController().signal });
+const raw = await introductions.transport.open({ peer: { identity:'56'.repeat(32), instance: '78'.repeat(16), route:{kind:'invitation',peerId:'56'.repeat(32),instance:'78'.repeat(16)} } }, { signal: new AbortController().signal });
 const kind:'raw'=raw.kind; void kind;
 
 void registerAgent('https://host.test', {owner:'owner@example.test',handle:'laptop',publicKey:'A'.repeat(43),wrapKey:'c'.repeat(64)});

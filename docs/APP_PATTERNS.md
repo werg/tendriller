@@ -158,7 +158,7 @@ inline changes. It is a UI specimen, not a connected or persistent application.
 ```js
 import {
   mountListDetail, mountInspector, mountComparison, mountInlineReview, mountViewState,
-} from '../../shared/ui/patterns.mjs';
+} from '@tendriller/kit/ui/patterns';
 ```
 
 | Pattern | Interface | Behavior and application responsibility |
@@ -324,7 +324,7 @@ do not add a second coordinator alongside it:
 
 ```js
 // submission-controls-example
-import { createSubmissionState } from '../../shared/helpers/submission-state.mjs';
+import { createSubmissionState } from '@tendriller/kit/helpers/submission-state';
 
 export function createWriteControls(root) {
   const eligibility = { submit: 'canSubmit', retry: 'canRetry' };
@@ -407,16 +407,16 @@ opens the page on a phone, tablet or laptop, compose `shared/ui/dashboard.mjs`,
 
 ```js
 // Agent program (secrets & local API access stay strictly native; optional for ordinary browser Save):
-import { serveDataFeeds } from '../../shared/helpers/data-feed.mjs';
+import { serveDataFeeds } from '@tendriller/kit/helpers/data-feed';
 const feeds = serveDataFeeds(session, {
   cpu: { pollMs: 5_000, fetch: async () => readHostMetrics() },
   orders: { maxAgeMs: 10_000, fetch: async (query) => fetchPrivateApi(query) },
 });
 
 // Browser page:
-import { useDataFeed } from '../../shared/helpers/data-feed.mjs';
-import { mountDashboardShell, mountMetricCard, mountFeedbackCard } from '../../shared/ui/dashboard.mjs';
-import { mountDevTelemetry } from '../../shared/helpers/dev-telemetry.mjs';
+import { useDataFeed } from '@tendriller/kit/helpers/data-feed';
+import { mountDashboardShell, mountMetricCard, mountFeedbackCard } from '@tendriller/kit/ui/dashboard';
+import { mountDevTelemetry } from '@tendriller/kit/helpers/dev-telemetry';
 
 const shell = mountDashboardShell(document.querySelector('#app'), {
   title: 'Home Server', session,
@@ -448,7 +448,7 @@ For video/audio calls, screen sharing, or low-latency binary streams (`app:*` Da
 ```js
 // Browser: drop-in call UI with hair-check lobby, video grid, screen share,
 // continuous on-device per-person captions, and explicit agent audio consent.
-import { mountCallRoom } from '../../shared/ui/call-room.mjs';
+import { mountCallRoom } from '@tendriller/kit/ui/call-room';
 const ui = await mountCallRoom({
   runtime: window.tendril, session, attachment, peers: window.tendril.host.peers,
   container: document.querySelector('#call-root'),
@@ -462,7 +462,7 @@ attachment.onPeer(peer => {
 });
 
 // Native agent: follow per-person transcripts (default) or opt into raw audio.
-import { createCallAgent } from '../../shared/media/call-agent.mjs';
+import { createCallAgent } from '@tendriller/kit/media/call-agent';
 const agent = createCallAgent({
   session, callId: 'main', handle: 'notetaker', mode: 'transcript',
   onUtterance: u => console.log(`[${u.displayName}] ${u.text}`),
@@ -511,7 +511,7 @@ Publish multiple view modules over one Chronolog session with `facets.json` and 
 ```
 
 ```js
-import { createViewBindingSource } from '../../shared/helpers/view-bindings.mjs';
+import { createViewBindingSource } from '@tendriller/kit/helpers/view-bindings';
 
 const bindings = createViewBindingSource(session, {
   deviceId: session.status.deviceId,

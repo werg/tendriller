@@ -14,7 +14,7 @@ export const BOOLEAN = new Set([
   "plan", "force", "keep-local", "no-install", "no-publish", "keep", "dry-run", "eager", "follow-parent", "keep-parent-writers", "announce", "clean",
   "paranoid", "no-paranoid", "hidden", "archived",
   // source
-  "from-dir", "allow-unignored", "snapshot", "no-git",
+  "from-dir", "allow-unignored", "snapshot", "no-git", "skip-public-shell",
 ]);
 /** Flags that may repeat; their values collect into an array (`--param a=1 --param b=2`). */
 export const REPEATABLE = new Set(["param"]);

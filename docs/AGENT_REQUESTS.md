@@ -14,7 +14,7 @@ pipe with durable checkpoints.
 
 ```js
 import { defineApplication } from '@chronolog/peer-session';
-import { agentRequestCommands, agentRequestQueries } from '../../shared/helpers/agent-requests.mjs';
+import { agentRequestCommands, agentRequestQueries } from '@tendriller/kit/helpers/agent-requests';
 
 export const definition = defineApplication({
   id: 'my-app',
@@ -48,7 +48,7 @@ the application, not a private mailbox; adapt the domain's permissions as needed
 ## 2. Addressing & primary/secondary routing
 
 ```js
-import { parseAddressing, shouldAgentRespond } from '../../shared/helpers/agent-requests.mjs';
+import { parseAddressing, shouldAgentRespond } from '@tendriller/kit/helpers/agent-requests';
 
 const parsed = parseAddressing('@reviewer please check this', roster);
 // -> { to: [reviewer.public_key], handles: ['reviewer'], explicit: true, broadcast: false }
@@ -71,7 +71,7 @@ Never write periodic durable heartbeat records to Chronolog. Use ephemeral
 signals instead:
 
 ```js
-import { announceAgentPresence, streamAgentReply } from '../../shared/helpers/agent-requests.mjs';
+import { announceAgentPresence, streamAgentReply } from '@tendriller/kit/helpers/agent-requests';
 
 const card = announceAgentPresence(session, {
   handle: context.agent.handle,

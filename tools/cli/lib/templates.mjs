@@ -28,7 +28,10 @@ const NAME = /^[a-z][a-z0-9-]{0,47}$/u;
 const VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/u;
 const PARAM = /^[a-z][A-Za-z0-9_]{0,47}$/u;
 const PARAM_TYPES = new Set(['string', 'number', 'boolean', 'list']);
-const CODE_FILES = Object.freeze(['agent.mjs', 'setup.mjs', 'build.mjs', 'publish.mjs']);
+const CODE_FILES = Object.freeze(['agent.mjs', 'build.mjs']);
+const hasTemplateCode = dir =>
+  (existsSync(join(dir, PAGE_MANIFEST_FILE)) && existsSync(join(dir, 'domain.mjs')))
+  || (CODE_FILES.every(file => existsSync(join(dir, file))) && (existsSync(join(dir, 'setup.mjs')) || existsSync(join(dir, 'domain.mjs'))));
 const SKIP = new Set(['dist', 'node_modules', '.DS_Store']);
 const failure = (code, message, exit = 64) => Object.assign(Error(message), { code, exit });
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -130,8 +133,8 @@ export async function loadTemplate(root, name) {
     chain.push(current); manifests.push(manifest);
     current = manifest.extends;
   }
-  const codeName = chain.find(item => CODE_FILES.every(file => existsSync(join(templatesDir(root), item, file))));
-  if (!codeName) throw failure('template_invalid', `No template in ${chain.join(' -> ')} has page source (${CODE_FILES.join(', ')}).`);
+  const codeName = chain.find(item => hasTemplateCode(join(templatesDir(root), item)));
+  if (!codeName) throw failure('template_invalid', `No template in ${chain.join(' -> ')} has page source (tendril.json + domain.mjs, or agent.mjs + build.mjs + setup.mjs/domain.mjs).`);
   const merged = { ...manifests.at(-1) };
   merged.params = {};
   merged.page = {};
@@ -275,18 +278,30 @@ export function hasPageModule(root, slug) {
 
 async function importEsbuild(root) {
   const require = createRequire(join(root, 'package.json'));
-  let path;
-  try { path = require.resolve('esbuild'); }
-  catch { throw failure('esbuild_missing', 'A custom build.mjs needs esbuild in this workspace (npm install --save-dev --save-exact esbuild).', 1); }
-  return import(pathToFileURL(path).href);
+  try {
+    return await import(pathToFileURL(require.resolve('esbuild')).href);
+  } catch {
+    // Fall back to the pinned esbuild-wasm already shipped with @tendriller/tools so custom
+    // build.mjs pages do not require installing a separate native esbuild binary.
+    const { loadPageBuilder } = await import('./page-derivation.mjs');
+    return (await loadPageBuilder()).esbuild;
+  }
 }
 
 async function importSharedKitModule(root, subpath) {
   const local = join(root, 'shared', subpath);
   if (existsSync(local)) return import(pathToFileURL(local).href);
-  const require = createRequire(join(root, 'package.json'));
-  const resolved = require.resolve(`@tendriller/kit/${subpath.replace(/\.mjs$/u, '')}`);
-  return import(pathToFileURL(resolved).href);
+  const spec = `@tendriller/kit/${subpath.replace(/\.mjs$/u, '')}`;
+  try {
+    const require = createRequire(join(root, 'package.json'));
+    return await import(pathToFileURL(require.resolve(spec)).href);
+  } catch (error) {
+    if (process.env.TENDRIL_SEA_RUNTIME_DIR) {
+      const seaRequire = createRequire(join(process.env.TENDRIL_SEA_RUNTIME_DIR, 'package.json'));
+      return import(pathToFileURL(seaRequire.resolve(spec)).href);
+    }
+    throw error;
+  }
 }
 
 async function pageSourceForDir(root, slug, dir) {
@@ -347,6 +362,10 @@ async function pageBuildPlan(workspace, slug, context, pageDir = join(workspace.
   // @tendriller/kit, else none (a page without kit imports).
   let sharedDir = existsSync(shared) ? shared : null;
   if (!sharedDir) { try { sharedDir = dirname(createRequire(join(workspace.root, 'package.json')).resolve('@tendriller/kit/page-build')); } catch { /* no kit installed */ } }
+  if (!sharedDir && process.env.TENDRIL_SEA_RUNTIME_DIR) {
+    const seaKit = join(process.env.TENDRIL_SEA_RUNTIME_DIR, 'node_modules', '@tendriller', 'kit');
+    if (existsSync(seaKit)) sharedDir = seaKit;
+  }
   const workerEntry = existsSync(join(source.directory, 'worker.mjs')) ? 'worker.mjs' : null;
   // Standalone modules: every *.mjs / *.js directly in each declared folder, in name order.
   const modules = [];
@@ -355,8 +374,13 @@ async function pageBuildPlan(workspace, slug, context, pageDir = join(workspace.
     modules.push(...entries.filter(item => item.isFile() && /\.(?:mjs|js)$/u.test(item.name)).map(item => `${folder}/${item.name}`).sort());
   }
   const copy = (declaration?.copy ?? []).filter(file => existsSync(join(source.directory, file)));
+  const rawPub = declaration?.publication ?? source.manifest?.publication ?? null;
+  const publication = typeof rawPub === 'string'
+    ? { mode: rawPub }
+    : (rawPub && typeof rawPub === 'object' ? rawPub : { mode: 'auto' });
   return {
     mode: 'bundle', source, pageDir, label: declaration?.label ?? source.manifest?.title ?? source.manifest?.name ?? slug,
+    publication,
     params: { entry: 'page.mjs', workerEntry, configuration, html: { params, pageName: context.page.name ?? '' }, ...(modules.length ? { modules } : {}), ...(copy.length ? { copy } : {}) },
     collect: { workspaceRoot: workspace.root, pageDir, rootDir: source.directory, entry: 'page.mjs', workerEntry, sharedDir },
   };
@@ -386,6 +410,47 @@ export async function buildWorkspacePage(workspace, slug, { context, signal } = 
   const { buildPageDirectory } = await import('./page-derivation.mjs');
   await buildPageDirectory({ ...(plan.collect ?? { workspaceRoot: workspace.root, pageDir: plan.pageDir }), output: plan.source.output, mode: plan.mode, params: plan.params, label: plan.label });
   return { built: plan.source.output, source: plan.source, context: page, build: { mode: plan.mode, verifiable: true } };
+}
+
+/**
+ * Initialize a page's host definition and Chronolog genesis data. Uses `setup.mjs` when present
+ * for custom initialization, or falls back directly to `domain.mjs` + `@tendriller/kit` helpers
+ * so declarative pages need no boilerplate `setup.mjs` shim.
+ */
+export async function initializeWorkspacePage(workspace, slug, { context, source, genesis = {}, signal } = {}) {
+  const resolved = source ?? await pageSource(workspace.root, slug);
+  const page = context ?? await workspace.pageContext(slug, { signal });
+  const setupScript = join(resolved.directory, 'setup.mjs');
+  if (existsSync(setupScript)) {
+    const setup = await import(pathToFileURL(setupScript).href);
+    return setup.initializePage(page, genesis);
+  }
+  const domainScript = join(resolved.directory, 'domain.mjs');
+  if (!existsSync(domainScript)) {
+    throw failure('page_init_missing', `pages/${slug} needs setup.mjs or domain.mjs to initialize.`);
+  }
+  const [{ prepareHost }, { initializePageData }, domain] = await Promise.all([
+    importSharedKitModule(workspace.root, 'helpers/prepare-host.mjs'),
+    importSharedKitModule(workspace.root, 'helpers/page-data.mjs'),
+    import(pathToFileURL(domainScript).href),
+  ]);
+  const { admissionSchedule, seals, browserFirst = false, ownerGrant, authority, signalPolicy, snapshotTrust, fuel, paranoid } = genesis;
+  const executionProfile = domain.executionProfile ?? 'chronolog-v2-sqlite';
+  const prepared = await prepareHost(page, { definition: domain.definition, executionProfile, admissionSchedule, seals });
+  const initialized = await initializePageData(page, {
+    imports: domain.imports,
+    topics: domain.topics,
+    browserFirst,
+    ownerGrant,
+    authority,
+    admissionSchedule,
+    seals,
+    signalPolicy,
+    snapshotTrust,
+    fuel,
+    paranoid,
+  });
+  return { ...prepared, ...initialized };
 }
 
 /**
@@ -420,16 +485,147 @@ export async function publishWorkspacePage(workspace, slug, { context, source, s
   return published;
 }
 
+/** Exported read-only view of a page's build plan (`mode`, `publication`, etc.). */
+export async function inspectPageBuildPlan(workspace, slug, { context, signal } = {}) {
+  const page = context ?? await workspace.pageContext(slug, { signal });
+  return pageBuildPlan(workspace, slug, page);
+}
+
+async function readSessionPrivacyMeta(session) {
+  if (session?.genesis && typeof session.genesis === 'object') {
+    return {
+      privateLog: Boolean(session.genesis.privateLog),
+      paranoid: Boolean(session.topic?.('$admission')?.paranoid),
+    };
+  }
+  if (typeof session?.extensions?.call === 'function') {
+    try {
+      const meta = await session.extensions.call('source.meta', []);
+      if (meta && typeof meta === 'object') {
+        return { privateLog: meta.privateLog !== false, paranoid: Boolean(meta.paranoid) };
+      }
+    } catch { /* fall back */ }
+  }
+  return { privateLog: true, paranoid: false };
+}
+
+/**
+ * Build and publish a workspace page directly as a two-layer encrypted release
+ * (`tendril page publish <slug> --publication encrypted` or when `defineStandardBuild`
+ * declares `publication: 'encrypted'`). Requires an open Chronolog `session`.
+ */
+export async function publishEncryptedWorkspacePage(workspace, slug, { context, session, branch, group, skipPublicShell = false, signal } = {}) {
+  if (!session) throw failure('encrypted_publish_session_required', `Publishing ${slug} as an encrypted two-layer release requires an open Chronolog session.`);
+  const page = context ?? await workspace.pageContext(slug, { signal });
+  const plan = await pageBuildPlan(workspace, slug, page);
+  if (plan.mode !== 'bundle') {
+    throw failure('encrypted_publish_unsupported', `pages/${slug} uses build mode ${plan.mode}; two-layer encrypted publication requires a standard bundle build.`);
+  }
+  const { buildTwoLayerPrivatePage, writePageOutput } = await import('./page-derivation.mjs');
+  const { publishEncryptedPage } = await importSharedKitModule(workspace.root, 'publish.mjs');
+  const targetBranch = branch || 'main';
+  const targetGroup = group || plan.publication?.branchGroups?.[targetBranch] || plan.publication?.group || 'default';
+  const { paranoid } = await readSessionPrivacyMeta(session);
+  const built = await buildTwoLayerPrivatePage({
+    workspaceRoot: workspace.root,
+    pageDir: plan.pageDir,
+    rootDir: plan.collect?.rootDir ?? plan.pageDir,
+    entry: plan.params.entry ?? 'page.mjs',
+    modules: plan.params.modules ?? [],
+    copy: plan.params.copy ?? [],
+    pageName: plan.params.html?.pageName ?? '',
+    sharedDir: plan.collect?.sharedDir ?? null,
+    configuration: plan.params.configuration,
+    params: plan.params.html?.params ?? {},
+    publication: plan.publication ?? {},
+    paranoid,
+  });
+  const existingPublicMain = (await session.query('$publications', { branch: 'main' }).catch(() => null))?.value ?? null;
+  const hasPublicShell = Boolean(existingPublicMain?.files?.some(f => f.path === 'shell.mjs'));
+  const publishPublicShell = !skipPublicShell && ((targetGroup === 'default' && targetBranch === 'main') || !hasPublicShell);
+  if (publishPublicShell) {
+    await writePageOutput(plan.source.output, built.publicFiles);
+  }
+  const published = await publishEncryptedPage(page, {
+    session,
+    publicRoot: publishPublicShell ? pathToFileURL(plan.source.output + '/') : null,
+    encryptedFiles: built.encryptedFiles,
+    externalBlobs: built.externalBlobs,
+    entry: built.entry,
+    css: built.css,
+    params: built.encryptedParams,
+    group: targetGroup,
+    branch: targetBranch,
+    runtime: 'tendriller-private-page-build/v1',
+  });
+  return { ...published, build: { mode: 'encrypted-two-layer', group: targetGroup, branch: targetBranch, paranoid, publicShellUpdated: publishPublicShell } };
+}
+
 /**
  * Build pages/<slug> from the commit just pushed (`commitFiles`: its regular files) and publish it
- * naming that build's derivation. A standard or copy build is pinned and re-derivable
- * (`verifiable: true`): the release's `treeRoot` is the derivation's output. A custom build.mjs
- * publishes an `external` (trust-only) build and says why in `build.reason`.
+ * naming that build's derivation. On private pages (`privateLog !== false`), bundle builds default
+ * to two-layer encrypted publication (generic public shell + preloaded shared deps in `$publications`,
+ * bespoke encrypted app & assets in `chronolog.publications.<group>` + `/_tendril/blobs/<hash>`).
+ * Pass `publicationMode: 'public'` (or `publication: 'public'` in `defineStandardBuild`) to publish
+ * a classic single-layer public `$publications` release instead.
  */
-export async function publishFromSource(workspace, slug, { session, repo, pageDir, commitSha, commitFiles, branch, signal } = {}) {
+export async function publishFromSource(workspace, slug, { session, repo, pageDir, commitSha, commitFiles, branch, group, publicationMode, skipPublicShell = false, signal } = {}) {
   const context = await workspace.pageContext(slug, { signal });
   const plan = await pageBuildPlan(workspace, slug, context, pageDir);
   if (plan.mode !== 'external') {
+    const { privateLog: isPrivateLog, paranoid } = await readSessionPrivacyMeta(session);
+    const declaredMode = publicationMode ?? plan.publication?.mode ?? 'auto';
+    const existingPublicMain = session
+      ? ((await session.query('$publications', { branch: 'main' }).catch(() => null))?.value ?? null)
+      : null;
+    const hasPublicShell = Boolean(existingPublicMain?.files?.some(f => f.path === 'shell.mjs'));
+    const hasLegacyPublicMain = Boolean(existingPublicMain?.files?.length && !hasPublicShell);
+    const useEncrypted = plan.mode === 'bundle' && isPrivateLog && (
+      declaredMode === 'encrypted'
+      || (group && group !== 'default')
+      || (declaredMode === 'auto' && Boolean(session) && !hasLegacyPublicMain)
+    );
+    if (useEncrypted) {
+      const { buildTwoLayerPrivatePage, writePageOutput } = await import('./page-derivation.mjs');
+      const { publishEncryptedPage } = await importSharedKitModule(workspace.root, 'publish.mjs');
+      const targetBranch = branch || 'main';
+      const targetGroup = group || plan.publication?.branchGroups?.[targetBranch] || plan.publication?.group || 'default';
+      const built = await buildTwoLayerPrivatePage({
+        workspaceRoot: workspace.root,
+        pageDir,
+        rootDir: plan.collect?.rootDir ?? pageDir,
+        entry: plan.params.entry ?? 'page.mjs',
+        modules: plan.params.modules ?? [],
+        copy: plan.params.copy ?? [],
+        pageName: plan.params.html?.pageName ?? '',
+        sharedDir: plan.collect?.sharedDir ?? null,
+        configuration: plan.params.configuration,
+        params: plan.params.html?.params ?? {},
+        publication: plan.publication ?? {},
+        paranoid,
+      });
+      // Never leak a confidential branch name into public `$publications`; only publish/update
+      // the generic public shell on `main` (or when no generic shell exists yet).
+      const publishPublicShell = !skipPublicShell && ((targetGroup === 'default' && targetBranch === 'main') || !hasPublicShell);
+      if (publishPublicShell) {
+        await writePageOutput(plan.source.output, built.publicFiles);
+      }
+      const { derivation } = await repo.derivation({ ref: commitSha }).catch(() => ({ derivation: undefined }));
+      const published = await publishEncryptedPage(context, {
+        session,
+        publicRoot: publishPublicShell ? pathToFileURL(plan.source.output + '/') : null,
+        encryptedFiles: built.encryptedFiles,
+        externalBlobs: built.externalBlobs,
+        entry: built.entry,
+        css: built.css,
+        params: built.encryptedParams,
+        group: targetGroup,
+        branch: targetBranch,
+        commitSha,
+        ...(derivation ? { derivation, runtime: 'tendriller-private-page-build/v1' } : {}),
+      });
+      return { ...published, build: { mode: 'encrypted-two-layer', group: targetGroup, branch: targetBranch, paranoid, publicShellUpdated: publishPublicShell } };
+    }
     const { pinnedPageBuild, writePageOutput, PAGE_BUILD_PROTOCOL } = await import('./page-derivation.mjs');
     const build = await pinnedPageBuild({ cas: session.cas ?? repo.cas, commitFiles, mode: plan.mode, collect: plan.collect ?? { workspaceRoot: workspace.root, pageDir: plan.pageDir }, params: plan.params });
     const { derivation } = await repo.derivation({ ref: commitSha, fn: build.fn, params: build.params, inputs: build.inputs });
@@ -452,7 +648,7 @@ export async function publishFromSource(workspace, slug, { session, repo, pageDi
  * `<workspace>/.tendriller/` (same depth as `pages/<slug>/`) so relative `../../shared/` imports
  * and workspace `node_modules/` resolve identically.
  */
-export async function publishFromCommit(workspace, slug, { session, repo, branch, ref, commitSha, signal } = {}) {
+export async function publishFromCommit(workspace, slug, { session, repo, branch, ref, commitSha, group, publicationMode, skipPublicShell, signal } = {}) {
   const { mkdtemp, writeFile } = await import('node:fs/promises');
   const summary = await repo.summary();
   const targetBranch = branch ?? (ref && ref.startsWith('refs/heads/') ? ref.slice('refs/heads/'.length) : ref && !/^[0-9a-f]{40}$/u.test(ref) && !ref.startsWith('refs/') ? ref : summary.defaultBranch || 'main');
@@ -469,7 +665,7 @@ export async function publishFromCommit(workspace, slug, { session, repo, branch
       await writeFile(full, bytes);
       commitFiles.set(path, bytes);
     }
-    const published = await publishFromSource(workspace, slug, { session, repo, pageDir: scratch, commitSha: commit.sha, commitFiles, branch: targetBranch, signal });
+    const published = await publishFromSource(workspace, slug, { session, repo, pageDir: scratch, commitSha: commit.sha, commitFiles, branch: targetBranch, group, publicationMode, skipPublicShell, signal });
     return { slug, branch: targetBranch, commitSha: commit.sha, treeSha: commit.treeSha, treeHash: commit.treeHash, ...published };
   } finally {
     await rm(scratch, { recursive: true, force: true });
@@ -530,8 +726,7 @@ export async function createPageFromTemplate(workspace, { template: name, slug, 
   if (!prior) await writeJson(instancePath(workspace.root, slug), instance);
   const result = { slug, id: page.id, page_url: page.page_url, ...(page.open_url ? { open_url: page.open_url } : {}), template: template.name, templateVersion: instance.templateVersion, params: instance.params, ...(instance.session ? { session: instance.session } : {}) };
   const context = await workspace.pageContext(slug, { signal });
-  const setup = await import(pathToFileURL(join(template.codeDirectory, 'setup.mjs')).href);
-  const initialized = await timed(timings, 'init', () => setup.initializePage(context, genesis));
+  const initialized = await timed(timings, 'init', () => initializeWorkspacePage(workspace, slug, { context, genesis, signal }));
   // --no-publish stops before build and publish only: `tendril page publish` needs the initialized page.
   if (!publish) return { ...result, creator: initialized.creator, timings: { ...timings, total: Math.round(performance.now() - started) }, next: `tendril page publish ${slug}` };
   const built = await timed(timings, 'build', () => buildWorkspacePage(workspace, slug, { context, signal }));
@@ -572,7 +767,12 @@ async function syncReducers(workspace, slug, template, { attach, signal }) {
   const { computeCasHash } = await import('@chronolog/peer-session/kernel');
   const owned = await attach(slug, { signal });
   try {
-    const live = await owned.session.topic('$reducers');
+    const pubLive = await owned.session.topic('$reducers');
+    const privLive = await Promise.resolve(owned.session.topic('chronolog.reducers.default')).catch(() => null);
+    const live = {
+      imports: { ...(pubLive?.imports ?? {}), ...(privLive?.imports ?? {}) },
+      topics: { ...(pubLive?.topics ?? {}), ...(privLive?.topics ?? {}) },
+    };
     const changed = {}, sources = {};
     for (const [specifier, source] of Object.entries(imports)) {
       if (typeof source !== 'string') continue;

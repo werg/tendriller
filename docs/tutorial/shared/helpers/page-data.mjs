@@ -1,9 +1,12 @@
 // Agent-first page data. `npm run init -- <slug>` creates the page's LogGenesis
-// (pinning `$reducers` ES Modules, `$admission`, `$keys`, `$seals`, `$publications`,
-// and the host attestation key) and epoch 0 key before any browser exists.
-import { openPageGenesis } from '@tendriller/core/admission';
+// (pinning `$admission`, `$keys`, `$seals`, `$publications`, `$reducers`, and the host attestation
+// key) and epoch 0 key before any browser exists. On private pages (`privateLog: true`), application
+// reducers, schemas, and topic names are installed in the encrypted `chronolog.reducers.default`
+// partition by default so the blind host never sees them.
+import { createApplicationSession } from '@chronolog/peer-session';
+import { installPrivateReducers, openPageGenesis } from '@tendriller/core/admission';
 
-export async function initializePageData(context, { imports, topics, browserFirst = false, ownerGrant, authority, privateLog, admissionSchedule, seals, signalPolicy, snapshotTrust, fuel, paranoid } = {}) {
+export async function initializePageData(context, { imports, topics, browserFirst = false, ownerGrant, authority, privateLog, privateReducers = true, admissionSchedule, seals, signalPolicy, snapshotTrust, fuel, paranoid } = {}) {
   const marker = { applicationId: context.page.applicationId, publicKey: context.signer.publicKey, creator: browserFirst ? 'browser' : 'agent' };
   const existing = await context.readPrivate('initialized.json', true);
   if (existing && JSON.stringify({ ...existing, creator: marker.creator }) !== JSON.stringify(marker)) {
@@ -24,6 +27,7 @@ export async function initializePageData(context, { imports, topics, browserFirs
         imports,
         topics,
         ...(privateLog === undefined ? {} : { privateLog }),
+        privateReducers,
         ...(authority === undefined ? {} : { authority }),
         admissionSchedule,
         seals,
@@ -38,6 +42,19 @@ export async function initializePageData(context, { imports, topics, browserFirs
         signal: context.signal,
       });
       created = opened.created;
+      if (opened.privateReducerSeed && opened.genesis?.privateLog) {
+        const session = await createApplicationSession({
+          device,
+          genesis: opened.genesisBytes,
+          casNodes: opened.casNodes,
+          ...(opened.epoch0Key ? { epochKeys: new Map([[0, opened.epoch0Key]]) } : {}),
+        });
+        try {
+          await installPrivateReducers(session, opened.privateReducerSeed, { peers: context.host.peers, signal: context.signal });
+        } finally {
+          await session.close();
+        }
+      }
       metadata = await context.host.peers.application({ signal: context.signal });
     } finally {
       await device.close();

@@ -15,7 +15,7 @@ const writeJson = (path, value) => writeFileSync(path, JSON.stringify(value, nul
 const readJson = path => JSON.parse(readFileSync(path, 'utf8'));
 
 function fixture(t, { sessionDirty = false, sqlEngines = [], nativeRtc = true, werift = '0.27.0',
-  authoritySource = 'a'.repeat(40), corruptAuthorityBinding = false, sqlProof = {}, sqlFiles = {} } = {}) {
+  authoritySource = 'a'.repeat(40), corruptAuthorityBinding = false, sessionProof = {} } = {}) {
   const scratch = tmpdir();
   mkdirSync(scratch, { recursive: true });
   const root = mkdtempSync(join(scratch, 'composition-test-'));
@@ -43,14 +43,7 @@ function fixture(t, { sessionDirty = false, sqlEngines = [], nativeRtc = true, w
     execFileSync('tar', ['--sort=name', '--mtime=@0', '--owner=0', '--group=0', '--numeric-owner', '-czf', destination, '-C', directory, 'package']);
   };
   pack('session', { 'package.json': { name: '@chronolog/peer-session', dependencies: { werift }, exports: Object.fromEntries(['.', './native', './browser', './worker', './kernel', './webrtc', './webrtc-native', './websocket'].map(key => [key, './index.mjs'])) },
-    'index.mjs': 'export const session = true;', 'provenance.json': { ...chronolog, format: 'chronolog-peer-session-package/v2', dirty: sessionDirty, zeroNativeBuild: sqlEngines.length === 0 && nativeRtc } }, join(root, 'session.tgz'));
-  const browserFiles = { 'package.json': { name: '@chronolog/peer-session', exports: Object.fromEntries(['.', './browser', './worker', './kernel', './websocket'].map(key => [key, './index.mjs'])) },
-    'index.mjs': 'export const browser = true;', ...sqlFiles };
-  const browserProof = { ...chronolog, format: 'chronolog-peer-session-package/v2', zeroNativeBuild: true,
-    sha256: Object.fromEntries(Object.entries(browserFiles).map(([name, value]) => [name, digest(typeof value === 'string' ? value : JSON.stringify(value))])), ...sqlProof };
-  pack('browser-sql', { ...browserFiles, 'provenance.json': browserProof }, join(root, 'browser-sql.tgz'));
-  mkdirSync(join(root, 'scripts'));
-  writeJson(join(root, 'scripts/sql-browser-session.json'), { archive: 'browser-sql.tgz', sha256: digest(readFileSync(join(root, 'browser-sql.tgz'))) });
+    'index.mjs': 'export const session = true;', 'provenance.json': { ...chronolog, format: 'chronolog-peer-session-package/v2', dirty: sessionDirty, zeroNativeBuild: sqlEngines.length === 0 && nativeRtc, ...sessionProof } }, join(root, 'session.tgz'));
   pack('authority', { 'package.json': { name: '@chronolog/authority', version: '0.0.0-gaaaaaaaa',
     exports: { '.': './control.mjs' } },
     'control.mjs': 'authority fixture', 'provenance.json': authorityProof }, join(root, 'authority.tgz'));
@@ -105,33 +98,34 @@ function fixture(t, { sessionDirty = false, sqlEngines = [], nativeRtc = true, w
     editProof(name, changes) { const path = join(root, 'dist', name); writeJson(path, { ...readJson(path), ...changes }); } };
 }
 
-test('browser SQL kit selects only its portable exact graph', t => {
+test('universal first-app kit selects its single portable exact graph for both events and SQL', t => {
   const f = fixture(t), manifest = f.prepare();
   const composition = readJson(join(f.root, 'dist/composition.json'));
-  assert.deepEqual(composition.profiles.sql, { session: 'session-sql-browser', packages: ['sdk', 'kit', 'tools', 'authority', 'session-sql-browser'] });
-  const archive = join(f.root, 'dist', manifest.first_apps.sql.file);
+  assert.deepEqual(composition.profiles.sql, { session: 'session', packages: ['sdk', 'kit', 'tools', 'authority', 'session'] });
+  assert.deepEqual(composition.profiles.events, composition.profiles.sql);
+  assert.equal(manifest.first_apps.sql.file, manifest.first_app.file);
+  const archive = join(f.root, 'dist', manifest.first_app.file);
   const entries = execFileSync('tar', ['-tzf', archive], { encoding: 'utf8' }).trim().split('\n');
-  assert.deepEqual(JSON.parse(execFileSync('tar', ['-xOf', archive, 'first-app-profile.json'])), { profile: 'sql', ...composition.profiles.sql });
+  assert.deepEqual(JSON.parse(execFileSync('tar', ['-xOf', archive, 'first-app-profile.json'])), { profile: 'universal', ...composition.profiles.events });
   // The kit records what it owns so workspace upgrade never deletes or overwrites application files (#159).
   const kitFiles = JSON.parse(execFileSync('tar', ['-xOf', archive, 'kit-files.json']));
   assert.equal(kitFiles.format, 'tendriller-kit-files-v1');
   assert.equal(kitFiles.compositionId, composition.id);
   assert.deepEqual(Object.keys(kitFiles.files), [...TUTORIAL_FILES].sort());
-  for (const file of ['setup.mjs', 'shared/local.mjs', 'consumers/codex-queue.mjs'])
+  for (const file of ['setup.mjs', 'templates/notes/page.mjs', 'consumers/codex-queue.mjs'])
     assert.equal(kitFiles.files[file], digest(execFileSync('tar', ['-xOf', archive, file])));
-  const selected = composition.components.filter(item => composition.profiles.sql.packages.includes(item.role));
+  const selected = composition.components.filter(item => composition.profiles.events.packages.includes(item.role));
   assert.deepEqual(entries.filter(name => name.startsWith('packages/') && name.endsWith('.tgz')).sort(), selected.map(item => `packages/${item.file}`).sort());
   for (const item of selected) assert.equal(digest(execFileSync('tar', ['-xOf', archive, `packages/${item.file}`])), item.sha256);
-  const defaultEntries = execFileSync('tar', ['-tzf', join(f.root, 'dist', manifest.first_app.file)], { encoding: 'utf8' });
-  assert(!defaultEntries.includes('sql/engine/'));
-  assert.equal(manifest.first_app.profile, 'events');
+  assert(!entries.some(name => name.includes('sql/engine/')));
+  assert.equal(manifest.first_app.profile, 'universal');
   assert.deepEqual(verifyReleaseArtifacts(f.root, manifest), f.identity);
 });
 
-for (const [name, sqlProof] of [['dirty', { dirty: true }], ['source', { source: 'c'.repeat(40) }],
+for (const [name, sessionProof] of [['dirty', { dirty: true }], ['source', { source: 'c'.repeat(40) }],
   ['tree', { sourceTree: 'c'.repeat(40) }], ['native build', { zeroNativeBuild: false }],
   ['v1 profile', { profile: 'chronolog-crdt-v1' }]])
-  test(`release rejects browser SQL ${name} evidence`, t => assert.throws(fixture(t, { sqlProof }).prepare));
+  test(`release rejects session ${name} evidence`, t => assert.throws(fixture(t, { sessionProof }).prepare));
 
 test('release rejects authority compiled from a different clean Chronolog checkpoint', t => {
   const f = fixture(t, { authoritySource: 'c'.repeat(40) });
@@ -149,7 +143,7 @@ test('release identity binds actual package bytes, starter, companion and comple
   const { id, ...body } = composition;
   assert.equal(id, digest(JSON.stringify(body)));
   assert.equal(manifest.composition.id, id);
-  assert.deepEqual(composition.components.map(item => item.role), ['sdk', 'runtime', 'engine', 'tools', 'kit', 'authority', 'session', 'session-sql-browser', 'starter']);
+  assert.deepEqual(composition.components.map(item => item.role), ['sdk', 'runtime', 'engine', 'tools', 'kit', 'authority', 'session', 'starter']);
   assert.equal(composition.core.source, f.identity.source);
   assert.equal(composition.chronolog.session.source, 'a'.repeat(40));
   const archive = join(f.root, 'dist', manifest.first_app.file);
@@ -330,7 +324,7 @@ test('sealing omits development runtime residue while restored-graph checks reje
 
 test('release requires the native factory and normal exact RTC dependency in the default session', t => {
   assert.throws(fixture(t, { nativeRtc: false }).prepare, /zero-native-build Chronolog v2 session package/);
-  assert.throws(fixture(t, { werift: '^0.27.0' }).prepare, /normal pinned werift@0.27.0 dependency/);
+  assert.throws(fixture(t, { werift: '^0.27.0' }).prepare, /bundled or pinned werift@0.27.0/);
 });
 
 

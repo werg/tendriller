@@ -283,7 +283,7 @@ it('provides a complete public MCP onboarding route without browsing or account 
   expect(start.setup.readinessUrl).toBe(origin + '/api/readiness');
   expect(start.setup).toMatchObject({ conversationGuide: origin + '/docs/CONVERSATION_DELIVERY.md',
     conversationWake: 'not-established', conversationNextAction: expect.stringContaining('same existing thread') });
-  expect(start.text).toContain('Node 24');
+  expect(start.text).toContain('Node 22.15+');
   expect(start.text).toContain('register_agent');
   expect(start.text).toContain('tendril workspace adopt');
   expect(start.text).not.toContain('prepare_tendril_setup');

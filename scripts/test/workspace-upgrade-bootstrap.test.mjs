@@ -68,7 +68,7 @@ test('previous-release workspace with a pre-upgrade CLI upgrades through the new
       { name: '@tendriller/tools', version: tools.version, type: 'module', bin: { tendril: 'bin/tendril.mjs' },
         tendriller: { contract: tools.tendriller.contract, runtime: oldRuntime, sourceCommit: oldSource } }, { 'bin/tendril.mjs': oldCli }) },
   ] });
-  writeFileSync(join(oldKitDir, 'shared/local.mjs'), readFileSync(join(oldKitDir, 'shared/local.mjs'), 'utf8') + '// previous release\n');
+  writeFileSync(join(oldKitDir, 'templates/notes/page.mjs'), readFileSync(join(oldKitDir, 'templates/notes/page.mjs'), 'utf8') + '// previous release\n');
   const oldKit = join(scratch, 'tendriller-first-app-previous.tgz');
   execFileSync('tar', ['-czf', oldKit, '-C', oldKitDir, '.']);
 
@@ -78,6 +78,7 @@ test('previous-release workspace with a pre-upgrade CLI upgrades through the new
   writeJson(join(work, 'package.json'), pkg);
   execFileSync('npm', ['install', '--ignore-scripts', '--no-audit', '--no-fund', '--offline'], { cwd: work, stdio: 'pipe' });
   // Application files under kit-adjacent folders, pages and private state.
+  mkdirSync(join(work, 'shared/helpers'), { recursive: true });
   writeFileSync(join(work, 'shared/helpers/app-events.mjs'), 'export const appEvents = true;\n');
   writeFileSync(join(work, 'consumers/custom-bridge.mjs'), 'export const custom = true;\n');
   mkdirSync(join(work, 'pages/inbox'), { recursive: true });
@@ -115,7 +116,7 @@ rm -rf "$KIT_DIR" "$TOOLS_DIR"
   assert.equal(result.verified, true);
   assert.equal(result.compositionId, newComposition.id);
   assert.equal(result.files.baseline, 'previous-kit');
-  assert.ok(result.files.update.includes('shared/local.mjs'));
+  assert.ok(result.files.update.includes('templates/notes/page.mjs'));
   assert.deepEqual(result.files.conflicts, []);
   assert.deepEqual(result.files.preserved, ['consumers/custom-bridge.mjs', 'shared/helpers/app-events.mjs']);
   assert.notEqual(newComposition.id, oldComposition.id);
@@ -123,7 +124,7 @@ rm -rf "$KIT_DIR" "$TOOLS_DIR"
   assert.equal(readFileSync(join(work, 'shared/helpers/app-events.mjs'), 'utf8'), 'export const appEvents = true;\n');
   assert.equal(readFileSync(join(work, 'consumers/custom-bridge.mjs'), 'utf8'), 'export const custom = true;\n');
   assert.equal(readFileSync(join(work, '.tendriller/agent/credential.json'), 'utf8'), '{"keep":true}');
-  assert.equal(readFileSync(join(work, 'shared/local.mjs'), 'utf8'), readFileSync(join(root, 'docs/tutorial/shared/local.mjs'), 'utf8'));
+  assert.equal(readFileSync(join(work, 'templates/notes/page.mjs'), 'utf8'), readFileSync(join(root, 'docs/tutorial/templates/notes/page.mjs'), 'utf8'));
   assert.equal(JSON.parse(readFileSync(join(work, KIT_FILES), 'utf8')).compositionId, newComposition.id);
   execFileSync(process.execPath, ['--input-type=module', '-e', "const m = await import(process.argv[1]); if (m.appEvents !== true) process.exit(1);", join(work, 'pages/inbox/domain.mjs')]);
 

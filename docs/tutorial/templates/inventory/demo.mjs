@@ -1,7 +1,7 @@
 // Optional read attaches to the page in the ONE running workspace agent. It
 // never seeds schema, opens another signer, or makes browser writes depend on it.
 import {attachPage} from '@tendriller/tools/workspace';
-import {workspace,slugOf} from '../../shared/local.mjs';
+import {workspace,slugOf} from '@tendriller/kit/local';
 let attached,primary;
 try {
  attached=await attachPage(await workspace(),slugOf(import.meta.url),{signal:AbortSignal.timeout(30000)});

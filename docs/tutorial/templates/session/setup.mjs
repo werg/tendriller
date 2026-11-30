@@ -1,5 +1,5 @@
-import { prepareHost } from '../../shared/helpers/prepare-host.mjs';
-import { initializePageData } from '../../shared/helpers/page-data.mjs';
+import { prepareHost } from '@tendriller/kit/helpers/prepare-host';
+import { initializePageData } from '@tendriller/kit/helpers/page-data';
 import { definition, imports, topics } from './domain.mjs';
 
 export async function initializePage(context, { admissionSchedule, seals, browserFirst = false, ownerGrant, authority, signalPolicy, snapshotTrust, fuel, paranoid } = {}) {

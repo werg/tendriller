@@ -75,7 +75,7 @@ repository. The CLI, `git-remote-tendril`, hosted and local MCP and the browser 
 
 ## 3. Local coding agent DX (`git-remote-tendril`, `tendril git` & `tendril source`)
 
-`@tendriller/tools` installs `git-remote-tendril` onto `PATH` alongside `tendril` (and `tendril git <args...>` prepends `git-remote-tendril` to `PATH` automatically if it is not globally installed). The helper speaks full `gitremote-helpers(7)` (`fetch`, `push`, and `option` for `verbosity`, `progress`, `cloning`, `dry-run`, `cas`, and `push-option`), so any coding agent can use standard Git:
+`@tendriller/tools` installs `git-remote-tendril` onto `PATH` alongside `tendril` (and `tendril git <args...>` prepends `git-remote-tendril` to `PATH` automatically if it is not globally installed). The standalone **Node SEA binary** (`tendril-<os>-<arch>`) also bundles `git-remote-tendril` as a multi-call entrypoint (`ln -s tendril git-remote-tendril`, or via `tendril git <args...>`). On machines where `git` itself is not installed, use `tendril source export <slug> [dir]` (or `tendril source checkout <slug> --no-git`), `tendril source push`, and `tendril source publish` — zero Git binary required. The helper speaks full `gitremote-helpers(7)` (`fetch`, `push`, and `option` for `verbosity`, `progress`, `cloning`, `dry-run`, `cas`, and `push-option`), so any coding agent can use standard Git:
 
 ```sh
 # Workspace pages (clean URL syntax; legacy tendril://page/<slug> also supported):

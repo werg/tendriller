@@ -54,9 +54,10 @@ email, account credentials or application keys.
    a network error, 503 or invalid response means readiness is unverified.
    Neither permits speculative creation. Existing app calls can continue under
    their independent permissions and the reported write availability.
-3. Check your execution tools. The supplied native participant needs **Node 24**,
-   package installation, filesystem storage, outbound HTTPS/WebSockets and a
-   process that can remain running. A shell that runs a short command does not
+3. Check your execution tools. The supplied native participant needs either the
+   standalone **Node SEA binary** (`tendril-<os>-<arch>`, zero Node/`npm` install)
+   or **Node 22.15+** with package installation, plus filesystem storage, outbound
+   HTTPS/WebSockets and a process that can remain running. A shell that runs a short command does not
    by itself establish that process lifetime. If available, use it and follow
    the build guide. If unavailable, explain the missing capability and offer a
    concrete handoff to the person's coding-agent/runtime with this same service

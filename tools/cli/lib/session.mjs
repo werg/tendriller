@@ -490,7 +490,23 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
   }
   if (command === 'reducers') {
     const sub = args[0] ?? 'inspect';
-    if (sub === 'inspect') return session.topic('$reducers');
+    if (sub === 'inspect') {
+      const pub = await session.topic('$reducers');
+      if (!pub || typeof pub !== 'object') return pub;
+      const keys = await Promise.resolve(session.topic?.('$keys')).catch(() => null);
+      const groupIds = ['default', ...Object.keys(keys?.groups ?? {}).filter(id => id !== 'default')];
+      const imports = { ...(pub.imports ?? {}) };
+      const topics = { ...(pub.topics ?? {}) };
+      const privateGroups = {};
+      for (const groupId of groupIds) {
+        const priv = await Promise.resolve(session.topic?.(`chronolog.reducers.${groupId}`)).catch(() => null);
+        if (!priv || typeof priv !== 'object') continue;
+        privateGroups[groupId] = priv;
+        if (priv.imports && typeof priv.imports === 'object') Object.assign(imports, priv.imports);
+        if (priv.topics && typeof priv.topics === 'object') Object.assign(topics, priv.topics);
+      }
+      return Object.keys(privateGroups).length ? { ...pub, imports, topics, privateGroups } : pub;
+    }
     if (sub === 'set') {
       const payload = jsonInput(args[1], 'reducers JSON ({ imports?, topics? })');
       const op = await session.submit({

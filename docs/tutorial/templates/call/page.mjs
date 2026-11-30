@@ -1,12 +1,12 @@
-import { mountPageBranches } from '../../shared/helpers/branches-view.mjs';
+import { mountPageBranches } from '@tendriller/kit/helpers/branches-view';
 import { openBrowserOwner } from '@tendriller/core/browser-owner';
 import { createApplicationBackend } from '@chronolog/peer-session/browser';
-import { browserProfileId } from '../../shared/helpers/browser-profile.mjs';
-import { mountCallRoom } from '../../shared/ui/call-room.mjs';
-import { mountDevices } from '../../shared/helpers/devices-view.mjs';
-import { openPageStorage } from '../../shared/helpers/page-storage.mjs';
-import { loadPublicConfiguration } from '../../shared/helpers/boot-fetch.mjs';
-import { untilLocalOpen } from '../../shared/helpers/page-element.mjs';
+import { browserProfileId } from '@tendriller/kit/helpers/browser-profile';
+import { mountCallRoom } from '@tendriller/kit/ui/call-room';
+import { mountDevices } from '@tendriller/kit/helpers/devices-view';
+import { openPageStorage } from '@tendriller/kit/helpers/page-storage';
+import { loadPublicConfiguration } from '@tendriller/kit/helpers/boot-fetch';
+import { untilLocalOpen } from '@tendriller/kit/helpers/page-element';
 
 const root = document.querySelector('#call-root') ?? document.body;
 const configuration = await loadPublicConfiguration({ url: new URL('./configuration.json', import.meta.url) });

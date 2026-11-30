@@ -1,17 +1,17 @@
-import { mountPageBranches } from '../../shared/helpers/branches-view.mjs';
+import { mountPageBranches } from '@tendriller/kit/helpers/branches-view';
 import { openBrowserOwner } from '@tendriller/core/browser-owner';
 import { createLiveView, createViewStore } from '@chronolog/peer-session/browser';
-import { browserProfileId } from '../../shared/helpers/browser-profile.mjs';
-import { mountDevices } from '../../shared/helpers/devices-view.mjs';
-import { mountGovernanceBanner } from '../../shared/helpers/governance.mjs';
-import { enableHostedMcp } from '../../shared/helpers/hosted-mcp.mjs';
+import { browserProfileId } from '@tendriller/kit/helpers/browser-profile';
+import { mountDevices } from '@tendriller/kit/helpers/devices-view';
+import { mountGovernanceBanner } from '@tendriller/kit/helpers/governance';
+import { enableHostedMcp } from '@tendriller/kit/helpers/hosted-mcp';
 import { deriveKnowledge } from './domain.mjs';
-import { adoptedSnapshotReads, liveViewKey, liveViewStorage, persistedSnapshot, syncState, zeroRecordState } from '../../shared/helpers/persisted-view.mjs';
-import { openPageStorage } from '../../shared/helpers/page-storage.mjs';
-import { addPrivateGroupMember, createPrivateGroup, isSealedCell, listPrivateGroups, sealForGroup, sealedGroupOf, unsealRows } from '../../shared/helpers/private-rows.mjs';
+import { adoptedSnapshotReads, liveViewKey, liveViewStorage, persistedSnapshot, syncState, zeroRecordState } from '@tendriller/kit/helpers/persisted-view';
+import { openPageStorage } from '@tendriller/kit/helpers/page-storage';
+import { addPrivateGroupMember, createPrivateGroup, isSealedCell, listPrivateGroups, sealForGroup, sealedGroupOf, unsealRows } from '@tendriller/kit/helpers/private-rows';
 
-import { loadPublicConfiguration } from '../../shared/helpers/boot-fetch.mjs';
-import { pageElement, untilLocalOpen } from '../../shared/helpers/page-element.mjs';
+import { loadPublicConfiguration } from '@tendriller/kit/helpers/boot-fetch';
+import { pageElement, untilLocalOpen } from '@tendriller/kit/helpers/page-element';
 const $ = sel => pageElement(sel);
 const configuration = await loadPublicConfiguration({ url: new URL('./configuration.json', import.meta.url) });
 // Removed from this device while the configuration loaded: start nothing more.

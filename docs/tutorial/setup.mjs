@@ -10,8 +10,8 @@ import {pathToFileURL} from 'node:url';
 import {join} from 'node:path';
 import {parseArgs} from 'node:util';
 import {describeReadiness,requireCreationReady} from '@tendriller/core';
-import {buildWorkspacePage,copyTemplateToPage,listTemplates,loadTemplate,pageSource,publishWorkspacePage} from '@tendriller/tools/templates';
-import {requireEmptyPageFolder,requireSlug,workspace,workspaceRoot} from './shared/local.mjs';
+import {buildWorkspacePage,copyTemplateToPage,initializeWorkspacePage,listTemplates,loadTemplate,pageSource,publishWorkspacePage} from '@tendriller/tools/templates';
+import {requireEmptyPageFolder,requireSlug,workspace,workspaceRoot} from '@tendriller/kit/local';
 const sourceModule=async(slug,name)=>import(pathToFileURL(join((await pageSource(workspaceRoot,slug)).directory,name)).href);
 export async function createPage(slug,{template='notes',name,icon,'theme-color':themeColor}={}) {
  requireSlug(slug);
@@ -104,8 +104,8 @@ export async function run(action,args) {
  if(action==='init'){
   const authority=parseAuthorityOption(values);
   const genesis=parseGenesisOptions(values);
-  const result=await(await sourceModule(slug,'setup.mjs')).initializePage(context,{...genesis,browserFirst:values['browser-first']===true,...(values['owner-grant']===undefined?{}:{ownerGrant:values['owner-grant']}),...(authority===undefined?{}:{authority})});
-  return{...result,next:result.creator==='agent'?`npm run deploy -- ${slug}, then give the owner the page URL. Keep npm run agent running so this agent admits the owner's browsers; it already holds this page's keys and can import data now.`:`npm run deploy -- ${slug}, then give the owner the page URL. Their first browser creates the page data; npm run agent is admitted from its signed grant once a holder is online.`};
+  const result=await initializeWorkspacePage(selected,slug,{context,genesis:{...genesis,browserFirst:values['browser-first']===true,...(values['owner-grant']===undefined?{}:{ownerGrant:values['owner-grant']}),...(authority===undefined?{}:{authority})}});
+  return{...result,next:result.creator==='agent'?`tendril page publish ${slug}, then give the owner the page URL. Keep tendril agent run running so this agent admits the owner's browsers; it already holds this page's keys and can import data now.`:`tendril page publish ${slug}, then give the owner the page URL. Their first browser creates the page data; tendril agent run is admitted from its signed grant once a holder is online.`};
  }
  if(action==='build'||action==='deploy'){
   const{built,source}=await buildWorkspacePage(selected,slug,{context});

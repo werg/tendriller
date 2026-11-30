@@ -38,8 +38,8 @@ Mount `mountCallRoom` from `shared/ui/call-room.mjs` (which wraps `createMediaRo
 ```js
 import { openBrowserOwner } from '@tendriller/core/browser-owner';
 import { createApplicationBackend } from '@chronolog/peer-session';
-import { browserProfileId } from '../../shared/helpers/browser-profile.mjs';
-import { mountCallRoom, renderTabTakeoverBanner } from '../../shared/ui/call-room.mjs';
+import { browserProfileId } from '@tendriller/kit/helpers/browser-profile';
+import { mountCallRoom, renderTabTakeoverBanner } from '@tendriller/kit/ui/call-room';
 
 let attachment, callUi;
 
@@ -102,7 +102,7 @@ What `mountCallRoom` + `createMediaRoom` provide out of the box:
 Use `createCallAgent` from `shared/media/call-agent.mjs` in your native agent participant:
 
 ```js
-import { createCallAgent } from '../../shared/media/call-agent.mjs';
+import { createCallAgent } from '@tendriller/kit/media/call-agent';
 
 // Default: follow per-person transcripts (zero audio bandwidth, works on relay too)
 const agent = createCallAgent({

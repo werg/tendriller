@@ -54,6 +54,11 @@ export interface PageClient {
   /** Pinned pages are never archived or deleted automatically. */
   pin(pinned: boolean, options?: { signal?: AbortSignal }): Promise<PageLifecycleResult>;
   service(): Promise<ServiceDescriptor>;
+  /** Opaque encrypted blob storage (`PUT/GET /_tendril/blobs/<sha256>`). */
+  readonly blobs: {
+    put(hash: string, bytes: Uint8Array | ArrayBuffer, options?: { signal?: AbortSignal }): Promise<{ ok: true; hash: string; size: number; existing: boolean }>;
+    get(hash: string, options?: { signal?: AbortSignal }): Promise<Uint8Array | null>;
+  };
 }
 export interface AgentClient {
   readonly service: string;

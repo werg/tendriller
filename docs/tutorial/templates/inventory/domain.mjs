@@ -1,5 +1,5 @@
 import { defineApplication, defineCommand, defineQuery } from '@chronolog/peer-session/browser';
-import { agentPipe } from '../../shared/helpers/agent-pipe.mjs';
+import { agentPipe } from '@tendriller/kit/helpers/agent-pipe';
 
 const id = { type: 'string', minLength: 1, maxLength: 128 };
 const quantity = { type: 'integer', minimum: 0, maximum: 1_000_000 };

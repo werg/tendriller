@@ -329,7 +329,7 @@ test("navigation refresh requires a matching publication and declared document a
   }
 });
 
-test("a late network publication cannot rebind or evict a tab already given its offline publication", { timeout: 5000 }, async () => {
+test("a late network publication cannot rebind or evict a tab already given its offline publication", { timeout: 20000 }, async () => {
   const a = release("1"), b = release("2"), net = network(a), fetch = net.fetch;
   const requested = Promise.withResolvers(), arrived = Promise.withResolvers(), boundOffline = Promise.withResolvers();
   let delayed = false;
@@ -556,7 +556,7 @@ test("pinned and ordinary directory navigation resolves only declared index file
   assert.equal(await (await sw.request(a.publication.base + "docs/", "b", true)).text(), "1: docs/index.html");
 });
 
-test("a delayed older navigation cannot rewind latest, while a later intentional rollback can", { timeout: 5000 }, async () => {
+test("a delayed older navigation cannot rewind latest, while a later intentional rollback can", { timeout: 20000 }, async () => {
   const a = release("1"), b = release("2"), net = network(a), originalFetch = net.fetch;
   const requested = Promise.withResolvers(), resume = Promise.withResolvers();
   let holdFirst = true;

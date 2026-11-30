@@ -66,9 +66,11 @@ unfinalized operations from a peer before advancing the frontier.
 
 Every release is served immutably at `/_publications/<version>/` with per-file SHA-256 hashes in `_tendril/info` and entry `Link` preload hints for `tendril.js` and CSS. When a page mounts slots (`tendril.publication.mountSlot`) or facets (`tendril.publication.mountFacets`) and a new version arrives whose changed files all belong to owned slots/facets, the runtime hot-swaps only those modules without reloading WebRTC calls or losing local state.
 
-## Served trees and the CAS mirror
+## Served trees, opaque encrypted blobs, and the CAS mirror
 
 The page origin's `/_tendril/{cas,derivations,audits,trees}/*` mirror serves only the `public` partition. Only owners and publishers may write CAS. A `chronolog-tree/v1` tree is served as a page only when it belongs to the served release (`isServableTree`), with a sandboxing CSP, `nosniff` and private caching; any other tree or blob is delivered as an inert sandboxed attachment. When the service worker recovers a pruned asset from a peer, it serves the bytes only if they match the release manifest's SHA-256.
+
+For **two-layer private publications** (`docs/design/PRIVATE_PUBLICATIONS_AND_REDUCERS.md`), public `$publications` serves only the generic preloaded boot shell, Worker/WASM, `@tendriller/kit`, shared public dependencies, and any optional opt-in `publicBranding` / `publicAssets`. The bespoke app UI, CSS, private template params, custom `encryptedAssets`/`encryptedBlobs`, and confidential key-group branches are AEAD-encrypted under the target group's epoch key, stored as opaque verified ciphertext at `/_tendril/blobs/<sha256>` (with zero content scanning and P2P `session.content` fallback), and indexed in the encrypted `chronolog.publications.<group>` topic. Application reducers and topic names live in encrypted `chronolog.reducers.<group>` (never public `$reducers` or `control_cas`).
 
 ### Every retained release stays recoverable
 

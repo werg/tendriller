@@ -172,12 +172,12 @@ A workspace keeps its templates next to its pages:
 
 ```text
 templates/<name>/template.json      manifest (below)
-templates/<name>/domain.mjs …       page source: agent.mjs, setup.mjs, build.mjs, publish.mjs,
+templates/<name>/domain.mjs …       page source: agent.mjs, setup.mjs, build.mjs,
                                     worker.mjs, page.mjs, index.html (omitted by an `extends` variant)
 pages/<slug>/instance.json          an instance: template name, version, digest, params, session
 pages/<slug>/dist/                  its build output (gitignored)
 pages/<slug>/…, origin.json         a source page copied from a template (npm run page:new, page eject)
-shared/                             components and helpers every template imports
+@tendriller/kit                     versioned UI, worker, media and build helpers templates import
 ```
 
 An **instance** has no copied source. It always builds from its template, so a template fix

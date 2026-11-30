@@ -146,9 +146,9 @@
         },
         {
           "icon": "shield",
-          "badge": "Zero-knowledge host",
+          "badge": "Blind relay host",
           "title": "Tendriller",
-          "body": "Hosts your signed page, handles sign-in and invites, and relays sealed envelopes so offline devices catch up automatically — with zero access to your data or keys."
+          "body": "Serves the shared open boot shell and preloaded dependencies, handles sign-in and invites, and relays sealed envelopes & opaque encrypted blobs so offline devices catch up automatically — without access to your private data, app logic, schemas, bespoke UI, or keys."
         },
         {
           "icon": "bot",
@@ -233,9 +233,9 @@
       "items": [
         {
           "icon": "shield",
-          "title": "End-to-end encrypted",
-          "body": "All private application data is encrypted end-to-end with keys that stay on your devices. Tendriller has zero insight into your content — even when holding encrypted updates for offline devices.",
-          "note": "**Exception**: The hosted MCP server encrypts for you but doesn't store the key. **Mostly not needed.**"
+          "title": "End-to-end encrypted — data, logic & bespoke UI",
+          "body": "Your private app data, SQLite databases, Git source, custom reducers, bespoke UI, and confidential branches are encrypted end-to-end with post-quantum X-Wing keys that stay on your devices. Turn on **Paranoid Mode** in one click to disable every speed-for-trust shortcut (manual device approval, full local replay, no snapshots or keyrings, and generic boot branding). Tendriller sees only sign-in/membership metadata, sync timing, and the shared boot shell (plus optional title/icon if you enable them).",
+          "note": "**Host boundaries**: Like every web app, first visit trusts the host for the shared open boot shell; opt-in hosted MCP is host-trusted in RAM (and blocked in Paranoid Mode)."
         },
         {
           "icon": "lock",

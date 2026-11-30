@@ -38,7 +38,7 @@ running tool were both delivered and answered).
 | Register and create | Register the workspace agent once, then create the page; keep preparing | An agent credential, a page ID and stable application ID |
 | Decide the security scenario | Work out who reads and writes, what is private to a subset, what must be final and what a removed member or attacker could do; pick settings from [Security scenarios](SECURITY_SCENARIOS.md) | The person has been told the choice and why |
 | Define state and policy | Declare commands/queries; choose the history-admission schedule (default `open`) | Domain and policy are retained in the page source |
-| Create keys and publish | `npm run init -- <slug>`, then `npm run deploy -- <slug>` | The agent holds the page's genesis and first epoch key (`initialized.json`); a receipt and selected immutable release ready for the owner's first signed-in visit |
+| Create keys and publish | `tendril page init <slug>` (or `npm run init -- <slug>`), then `tendril page publish <slug>` (or `npm run deploy -- <slug>`) | The agent holds the page's genesis and first epoch key (`initialized.json`); a receipt and selected immutable release ready for the owner's first signed-in visit |
 | Owner sign-in | Give the person the already-published page URL | Existing code retained; no new publication needed |
 | Admit the browser | With `npm run agent` running, the agent admits the owner's attested browser and wraps its keys | **Devices and access** lists the browser; the session reads a coherent view |
 | Verify | Save, reload offline, add a second device, inspect operation facts | Retained data, convergent replicas and the same operation identities survive reopening |
@@ -52,7 +52,6 @@ Use the exact supplied/connector origin, including staging. Never substitute pro
 ```sh
 set -eu
 export TENDRILLER_ORIGIN=https://YOUR_SELECTED_SERVICE
-export TENDRILLER_PROFILE=events # choose sql for the ordinary relational starter
 mkdir my-pages && cd my-pages
 curl --fail --show-error --silent "$TENDRILLER_ORIGIN/api/readiness" -o readiness.json
 curl --fail --show-error --silent "$TENDRILLER_ORIGIN/api/service" -o service.json
@@ -70,8 +69,6 @@ assert.match(r.build.sourceCommit, /^[a-f0-9]{40}$/); assert.match(r.build.compo
 const base = 'https://github.com/werg/tendriller/releases/download/source-' + r.build.sourceCommit;
 assert.equal(o.firstApp.release.manifest, base + '/manifest.json');
 assert.equal(o.firstApp.release.archive, base + '/tendriller-first-app-' + s.core_release + '.tgz');
-assert.equal(o.firstApp.release.sqlArchive, base + '/tendriller-first-app-sql-' + s.core_release + '.tgz');
-assert.ok(['events','sql'].includes(process.env.TENDRILLER_PROFILE));
 JS
 ```
 
@@ -79,12 +76,18 @@ These descriptor requests do not follow redirects. Pause, unavailable/unsupporte
 
 ## 2. Install one immutable public composition
 
-Use Node 24 for the supplied tooling, npm, tar and a SHA-256 checker. No private kernel imports or second repository checkout is required. Choose `events` or `sql` **before installing**. Download its advertised `firstApp.release.archive` or `sqlArchive`; both are complete exact kits, not a mutable starter paired with a guessed supplemental engine.
+Use **Node 22.15+** (`npm install --ignore-scripts`). No private kernel imports, C/C++ compiler, or second repository checkout is required. There is **one universal first-app kit** (`firstApp.release.archive`; `sqlArchive` points to the same archive for older scripts): it includes `@tendriller/kit` (shared browser/native helpers — no copied `shared/` folder), `@chronolog/peer-session` (with lazy-loaded `sqlite-cas.wasm` SQL/FTS5/vec + bundled pure-JS WebRTC), `@tendriller/tools` (with `esbuild-wasm`), and all starter templates (`notes`, `inventory`, `knowledge`, `call`, `session`).
+
+**Zero-Node / zero-shell-tool options (no `node`, `npm`, `curl`, `sha256sum`, `tar`, or `git` required):**
+- **Standalone SEA binary (recommended when Node 22.15+ or `npm` is unavailable):** Download the verified `tendril-<os>-<arch>` Node Single-Executable Application (SEA) binary from the release (`SHA256SUMS`), `chmod +x tendril-<os>-<arch>`, and run it directly (for example as `/usr/local/bin/tendril`). It bundles the full `tendril` CLI, `git-remote-tendril` (via multi-call symlink `ln -s tendril git-remote-tendril` or `tendril git ...`), `esbuild-wasm`, `@tendriller/core`, `@tendriller/kit`, `@chronolog/peer-session` (`quickjs-ng` + `sqlite-cas.wasm` + pure-JS WebRTC), and `@chronolog/authority` in one self-contained executable — **no Node install, no `node_modules`, no `tar`, and no `npm` required** (`tendril page init|build|publish`, `tendril agent run`, `tendril workspace upgrade --no-install`, and `tendril source export|push|publish` all work out of the box).
+- **Pure-Node bootstrapper (Node 22.15+, no `curl` / `sha256sum` / `tar`):** Run `node scripts/tendriller-bootstrap.mjs --origin "$TENDRILLER_ORIGIN" --release "$SOURCE_COMMIT"` (or `--archive-file artifacts/"$KIT_FILE" --expected-sha256 "$SHA256"`) to verify and extract the kit using Node built-ins only.
+
+**Standard POSIX shell route:**
 
 ```sh
 RELEASE=$(node -p "JSON.parse(require('fs').readFileSync('service.json')).core_release")
 RELEASE_URL=$(node -p "JSON.parse(require('fs').readFileSync('onboarding.json')).firstApp.release.manifest.slice(0,-'/manifest.json'.length)")
-KIT_URL=$(node -p "const x=JSON.parse(require('fs').readFileSync('onboarding.json')).firstApp.release; process.env.TENDRILLER_PROFILE==='sql'?x.sqlArchive:x.archive")
+KIT_URL=$(node -p "JSON.parse(require('fs').readFileSync('onboarding.json')).firstApp.release.archive")
 KIT_FILE=$(node -p "new URL('$KIT_URL').pathname.split('/').at(-1)")
 export KIT_FILE
 mkdir artifacts
@@ -105,9 +108,8 @@ assert.equal(id, m.composition.id); assert.equal(id, r.build.compositionId);
 assert.equal(c.core.source, r.build.sourceCommit); assert.equal(c.core.dirty, false);
 assert.equal(c.runtime, r.build.runtimeId); assert.equal(c.version, r.build.coreRelease);
 const selected = read('first-app-profile.json');
-assert.equal(selected.profile, process.env.TENDRILLER_PROFILE);
-assert.deepEqual({session:selected.session,packages:selected.packages}, c.profiles[selected.profile]);
-const kit = selected.profile === 'sql' ? m.first_apps.sql : m.first_app;
+assert.ok(['universal', 'events', 'sql'].includes(selected.profile));
+const kit = m.first_app;
 assert.equal(kit.file, process.env.KIT_FILE); assert.deepEqual(kit.packages, selected.packages);
 const kitRecord = m.artifacts.find(item => item.file === kit.file);
 assert.equal(createHash('sha256').update(readFileSync('artifacts/' + kit.file)).digest('hex'), kitRecord.sha256);
@@ -123,10 +125,11 @@ SESSION_ARCHIVE=$(node -p "const fs=require('fs'); const p=JSON.parse(fs.readFil
 npm install --ignore-scripts --save-exact \
   "./packages/tendriller-sdk-$RELEASE.tgz" "./packages/tendriller-kit-$RELEASE.tgz" "./packages/tendriller-tools-$RELEASE.tgz" \
   "./packages/$AUTHORITY_ARCHIVE" "./packages/$SESSION_ARCHIVE"
-npm install --save-dev --save-exact esbuild@0.28.2
 ```
 
-Retain composition, manifest, archive hashes and lockfile. The SDK/runtime/host/tools/kit/authority/session and served starter must belong to that composition; `@tendriller/kit` (the page helpers this guide imports) is the kit archive's exact release package, paired with the same `@tendriller/core`. The [source-only archive](/downloads/tendriller-first-app.tgz) is useful for inspection, not proof of a complete release. A missing release requires operator publication/qualification, not guessed pins. The SQL kit selects `session-sql-browser` and carries the exact qualified browser engine graph. It contains no application native SQL binary; the events kit does not execute SQL. `sql/init` verifies/copies only its four package-public WASM assets, rejects a different retained graph, and needs no separate download or native process.
+`@tendriller/tools` already includes the pinned `esbuild-wasm@0.28.2` page bundler, so no separate native `esbuild` install or postinstall script is required (installing `npm install --save-dev --save-exact esbuild@0.28.2` is optional if you want faster local rebuilds).
+
+Retain composition, manifest, archive hashes and lockfile. The SDK/runtime/host/tools/kit/authority/session and served starter must belong to that composition; `@tendriller/kit` (the page helpers this guide imports) is the kit archive's exact release package, paired with the same `@tendriller/core`. The [source-only archive](/downloads/tendriller-first-app.tgz) is useful for inspection, not proof of a complete release. A missing release requires operator publication/qualification, not guessed pins. The single universal kit carries the exact qualified portable `@chronolog/peer-session` graph (`quickjs-ng` + lazy-loaded `sqlite-cas.wasm` + bundled pure-JS WebRTC) with zero native C/C++ builds. With the standalone SEA binary, pass `--no-install` to `tendril workspace upgrade` to update kit files without invoking `npm`.
 
 **Upgrading an existing workspace to a newer release composition:** Never copy newer archives over `packages/` and run `npm install --package-lock-only` in place — when two releases share the same semver filename (`0.3.0-rc.17`), npm retains the old lockfile's integrity hashes and silently installs stale packages. Verify the new kit as above, then run the upgrader **from the new kit's own tools archive**. This works even when the installed CLI predates `workspace upgrade` (it exits 64 with `Use workspace init, join, key or adopt`), and it leaves the old install untouched until the verified upgrade replaces it:
 
@@ -246,7 +249,7 @@ Every page has an Assistant (Page options -> Assistant, `@<agent-handle>`). It c
 The `inventory`, `notes`, `session` and `call` starters already include all three through one helper, `agentPipe()` from `shared/helpers/agent-pipe.mjs` (`@tendriller/kit`): spread `pipe.imports` and `pipe.topics` into the domain's `imports` and `topics`, and `pipe.commands` and `pipe.queries` into its definition. A page you write from scratch does the same:
 
 ```js
-import { agentPipe } from '../../shared/helpers/agent-pipe.mjs';
+import { agentPipe } from '@tendriller/kit/helpers/agent-pipe';
 const pipe = agentPipe();                       // or agentPipe({ module: 'app/call' }) to share a reducer you already bind
 export const imports = { ...yourImports, ...pipe.imports };
 export const topics = { ...yourTopics, ...pipe.topics };

@@ -31,7 +31,7 @@ The host page selection identifies the delivery scope. `bytesToHex(genesisLogId(
 
 An account login is not a device grant. The agent token is not a device signer. A publisher grant is independent of data access and control administration. A page release does not initialize or replace an application session. The agent's grant lets it create the page keys and publish within the common publication capacity and the unclaimed page's 24-hour expiry; the owner later signs in to open the ready page, with its devices admitted into the existing membership without reset.
 
-See `setup.mjs`, `publish.mjs`, `helpers/prepare-host.mjs`, `helpers/page-data.mjs`, `helpers/browser-bootstrap.mjs` and `helpers/devices-view.mjs` in the tutorial. Private intents/signing identities/epoch keys remain outside `page/`.
+See `tendril page init|publish` (`@tendriller/kit/publish`), `@tendriller/kit/helpers/prepare-host`, `@tendriller/kit/helpers/page-data`, `@tendriller/kit/helpers/browser-bootstrap` and `@tendriller/kit/helpers/devices-view`. Private intents/signing identities/epoch keys remain outside `page/`.
 
 ## Local opening before network discovery
 
