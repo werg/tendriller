@@ -194,12 +194,42 @@ test('an invite answered peer_unavailable drops the hint, then re-reads the dire
     // The stale hint is not retried by itself (the peer may have left) ...
     await new Promise(resolve => setTimeout(resolve, 300));
     assert.equal(invites, invitesBefore);
-    // ... but its listener may only have reconnected without a directory change: 15 s on
-    // (stretched by at most 25%), the directory is read again and a still-advertised peer is dialed.
-    await clock.jump(19_000);
+    // ... but its listener may only have reconnected without a directory change: one re-read
+    // per peer, 15 s doubling per stale answer (stretched by at most 25%), then a
+    // still-advertised peer is dialed.
+    await clock.jump(1.25 * 15_000 * 2 ** (invitesBefore - 1) + 1000);
     const again = Date.now() + 3000;
     while (invites <= invitesBefore && Date.now() < again) await new Promise(resolve => setTimeout(resolve, 10));
     assert.ok(reads > readsBefore, 'the directory was read again');
     assert.ok(invites > invitesBefore, 'the re-read hint was dialed again');
+  } finally { await page.stop(); }
+});
+
+test('a directory read after a stale hint cancels its pending re-read: a settled page makes no late discovery request', async () => {
+  const remotes = keys(1);
+  const clock = skewClock();
+  let invites = 0, reads = 0;
+  const page = stubPage({ remotes, clock, onDiscover: () => { reads++; }, invite() {
+    invites++;
+    // The first dial meets a listener that is reconnecting; the next one is in flight for good
+    // (it neither links nor fails), so only the stale hint could cause another request.
+    if (invites === 1) return Promise.reject(Object.assign(Error('The peer is not listening for invitations'), { status: 404, code: 'peer_unavailable' }));
+    return new Promise(() => {});
+  } });
+  try {
+    const deadline = Date.now() + 3000;
+    while (invites < 1 && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 10));
+    await new Promise(resolve => setTimeout(resolve, 500));
+    // A later read (a notification, a resume) re-decides the peer and dials it again.
+    await page.controller.resume();
+    const redial = Date.now() + 3000;
+    while (invites < 2 && Date.now() < redial) await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(invites, 2, 'the re-read peer was dialed again');
+    await new Promise(resolve => setTimeout(resolve, 200));
+    const readsBefore = reads;
+    // Past the stale hint's 15 s backoff (+25% jitter): its re-read was cancelled by the later read.
+    await clock.jump(19_000);
+    await new Promise(resolve => setTimeout(resolve, 300));
+    assert.equal(reads, readsBefore, 'no stale-hint directory read after a later read');
   } finally { await page.stop(); }
 });
