@@ -1,8 +1,8 @@
 // Operational commands use the application's public session composition. This module
 // has no transport, signer, delivery queue, event checkpoint or data store.
 import { createHash } from 'node:crypto';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve, sep } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import { pack } from './pack.mjs';
 import { diagnoseApplicationSession } from '@tendriller/core/diagnostics';
 import { retainPublicationBlobs, recoverPublication } from '@tendriller/core/publication-blobs';
@@ -472,7 +472,10 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
       let hash, casUri, casNodes, packedMeta;
       if (usePack) {
         const { packReducers } = await import('@chronolog/pack');
-        const packed = await packReducers({ entries: { [specifier]: filePath } });
+        // The packer takes entries relative to a root it may read (no absolute paths): the
+        // reducer's nearest package root, so its imports and lockfile stay in scope.
+        const { cwd, entry: packEntry } = packRoot(resolve(filePath));
+        const packed = await packReducers({ cwd, entries: { [specifier]: packEntry } });
         const entry = packed.entries[specifier];
         hash = entry.pkgHash;
         casUri = entry.pkgRef;
@@ -965,4 +968,14 @@ export async function watchPages(pages, emit, { signal, events = false, cursor =
     throw failure;
   }
   return { ...progress(), reason: signal?.reason?.code === 'invocation_timeout' ? 'timeout' : 'interrupted' };
+}
+
+/** The nearest ancestor of `file` holding a package.json (else its directory), and `file` relative to it. */
+export function packRoot(file) {
+  let dir = dirname(file);
+  for (let at = dir; ; at = dirname(at)) {
+    if (existsSync(join(at, 'package.json'))) { dir = at; break; }
+    if (dirname(at) === at) break;
+  }
+  return { cwd: dir, entry: relative(dir, file).split(sep).join('/') };
 }
