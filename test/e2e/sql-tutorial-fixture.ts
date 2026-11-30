@@ -1,6 +1,7 @@
 // Test-only loopback plumbing around the actual starter workspace and its inventory
 // template, never a replacement page, Worker, domain, session implementation,
 // command bridge or SQL engine.
+import { existsSync } from 'node:fs';
 import { access, cp, mkdtemp, mkdir, copyFile, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -68,6 +69,8 @@ export async function prepareSqlTutorial(consumer?: string) {
     }
     await cp(resolve('dist/sdk'), join(modules, '@tendriller/core'), { recursive: true, dereference: true });
     await cp(resolve('dist/tools'), join(modules, '@tendriller/tools'), { recursive: true, dereference: true });
+    // The tools' one registry dependency: the pinned esbuild-wasm every page build runs.
+    if (!existsSync(join(modules, 'esbuild-wasm'))) await cp(resolve('node_modules/esbuild-wasm'), join(modules, 'esbuild-wasm'), { recursive: true, dereference: true });
     await cp(resolve('node_modules/@chronolog/authority'), join(modules, '@chronolog/authority'), { recursive: true, dereference: true });
     const load = (path: string) => import(pathToFileURL(join(workspaceRoot, path)).href);
     const tools = await load('node_modules/@tendriller/tools/lib/workspace.mjs');
