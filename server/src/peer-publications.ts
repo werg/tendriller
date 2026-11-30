@@ -14,7 +14,7 @@ import { RESOURCE_LIMITS } from '../../contract/limits.mjs';
 import { requireAgentScope, type Principal } from './access';
 import { authorityAccount, authorityError, freshAuthorityAccess, reconcileHostEffects, withAuthorityMutation } from './authority';
 import {
-  activeLogId, canPublish, finalizedPublications, hasFinalizingPolicy, publications, readStoredGenesisBytes,
+  activeLogId, canPublishBranch, finalizedPublications, hasFinalizingPolicy, principalKeys, publicationsBranches, readStoredGenesisBytes,
   servedRelease, verifyPublicControlOp, type ControlRelease,
 } from './control-state';
 import { readControlState, withControlCandidate } from './control-replay';
@@ -60,6 +60,7 @@ async function storeSuppliedAssets(
 
 export interface PeerPublicationReceipt {
   readonly opId: string;
+  readonly branch?: string;
   readonly revision: number;
   readonly version: number;
   readonly release: ControlRelease;
@@ -104,9 +105,12 @@ export async function exchangePeerPublication(
     }
 
     if (action === 'read') {
-      const query = record(input, ['id']);
+      const query = record(input, ['id', 'branch']);
       if (query.id !== undefined && (typeof query.id !== 'string' || !/^[0-9a-f]{64}$/.test(query.id))) {
         throw new HttpError(400, 'peer_publication_id_invalid');
+      }
+      if (query.branch !== undefined && (typeof query.branch !== 'string' || !/^[a-z0-9][a-z0-9_-]{0,47}$/.test(query.branch))) {
+        throw new HttpError(400, 'peer_publication_branch_invalid');
       }
       if (query.id !== undefined) {
         return structuredClone(t.db.get<PeerPublicationReceipt | null>(`pub_receipt:${query.id}`, null));
@@ -114,20 +118,26 @@ export async function exchangePeerPublication(
       if (!state) {
         return structuredClone(t.db.get<PeerPublicationReceipt | null>('bootstrap_pub_receipt', null));
       }
-      const effective = servedRelease(state);
-      if (!effective) return structuredClone(t.db.get<PeerPublicationReceipt | null>('bootstrap_pub_receipt', null));
+      const { defaultBranch } = publicationsBranches(state);
+      const targetBranch = (query.branch as string | undefined) ?? defaultBranch;
+      const effective = servedRelease(state, targetBranch);
+      if (!effective) return targetBranch === defaultBranch ? structuredClone(t.db.get<PeerPublicationReceipt | null>('bootstrap_pub_receipt', null)) : null;
       const version = t.db.get<number | null>(`pub_version:${effective.opId}`, null) ?? 0;
+      const fin = finalizedPublications(state);
+      const finOpId = fin?.branches?.[targetBranch]?.current?.opId ?? (targetBranch === defaultBranch ? fin?.current?.opId : undefined);
       const receipt: PeerPublicationReceipt = {
         opId: effective.opId,
+        branch: targetBranch,
         revision: effective.revision,
         version,
         release: effective,
-        finalized: hasFinalizingPolicy(state) && finalizedPublications(state)?.current?.opId === effective.opId,
+        finalized: hasFinalizingPolicy(state) && finOpId === effective.opId,
       };
       return structuredClone(receipt);
     }
 
-    authorityAccount(t, principal, true);
+    authorityAccount(t, principal, !genesisBytes || !state);
+    if (principal.kind === 'page' && principal.openPublic === true) throw new HttpError(403, 'forbidden');
     if (principal.kind === 'agent') requireAgentScope(principal, 'publication:write');
 
     const value = record(input, ['op', 'assets']);
@@ -135,6 +145,9 @@ export async function exchangePeerPublication(
     const rawOp = authorityRecordBytes(value.op, 512 * 1024);
     const logId = activeLogId(t);
     const parsed = await verifyPublicControlOp(rawOp, logId);
+    if (principal.kind === 'page' && principal.role !== 'owner' && !principalKeys(t, principal).includes(parsed.author)) {
+      throw new HttpError(403, 'publisher_required', 'Participants may only publish operations signed by their own admitted key');
+    }
     const pubUpdate = parsed.kernelInput.core.updates.find(u => u.topic === '$publications');
     if (!pubUpdate || !pubUpdate.input || typeof pubUpdate.input !== 'object' || Array.isArray(pubUpdate.input)) {
       throw new HttpError(400, 'peer_publication_invalid', 'Publication operation must update $publications');
@@ -144,10 +157,16 @@ export async function exchangePeerPublication(
     const existingReceipt = t.db.get<PeerPublicationReceipt | null>(`pub_receipt:${parsed.opId}`, null);
     if (existingReceipt) return structuredClone(existingReceipt);
 
-    const payload = pubUpdate.input as { action?: unknown; entry?: unknown; files?: unknown };
+    const payload = pubUpdate.input as { action?: unknown; branch?: unknown; entry?: unknown; files?: unknown };
     if (payload.action !== 'publish' || typeof payload.entry !== 'string' || !Array.isArray(payload.files) || !payload.files.length || payload.files.length > MAX_PUBLICATION_FILES) {
       throw new HttpError(400, 'peer_publication_invalid', 'Invalid $publications payload');
     }
+    if (payload.branch !== undefined && (typeof payload.branch !== 'string' || !/^[a-z0-9][a-z0-9_-]{0,47}$/.test(payload.branch))) {
+      throw new HttpError(400, 'peer_publication_invalid', 'Invalid $publications branch name');
+    }
+    const targetBranch = typeof payload.branch === 'string'
+      ? payload.branch
+      : (state ? publicationsBranches(state).defaultBranch : 'main');
 
     const files = new Map<string, VersionFile>();
     const required = new Map<string, { path: string; hash: string; size: number; type: string }>();
@@ -204,8 +223,8 @@ export async function exchangePeerPublication(
     // Staging: one page of a large release's assets, stored ahead of its publish. Only content the
     // signed release references reaches the host, and only for an author who may publish it.
     if (staging) {
-      const mayPublish = genesisBytes && state ? canPublish(state, parsed.author) : Boolean(config?.publisherKeys?.includes(parsed.author));
-      if (!mayPublish) throw new HttpError(403, 'publisher_required', 'Author is not an authorized publisher or administrator');
+      const mayPublish = genesisBytes && state ? canPublishBranch(state, parsed.author, targetBranch) : Boolean(config?.publisherKeys?.includes(parsed.author));
+      if (!mayPublish) throw new HttpError(403, 'publisher_required', 'Author is not an authorized publisher or administrator for this branch');
       await storeSuppliedAssets(t, principal, supplied, required);
       return { staged: supplied.size, missing: [...required].filter(([hash, file]) => !storedReady(hash, file.size)).map(([hash]) => hash) };
     }
@@ -251,21 +270,23 @@ export async function exchangePeerPublication(
     const candidate = { publicOps: [parsed], publicCas: [], checkpoints: [] };
     const entry = payload.entry;
     return withControlCandidate(t, genesisBytes, candidate, () => false, async ({ state: nextState, commit }) => {
-      const nextPublications = publications(nextState);
-      const accepted = nextPublications.current?.opId === parsed.opId || nextPublications.history.some(h => h.opId === parsed.opId);
+      const nextPub = publicationsBranches(nextState);
+      const branchEntry = nextPub.branches[targetBranch];
+      const accepted = Boolean(branchEntry && (branchEntry.current?.opId === parsed.opId || branchEntry.history.some(h => h.opId === parsed.opId)));
       if (!accepted) {
         // Distinguish unauthorized publisher vs revision conflict for clear caller errors.
-        if (!canPublish(state, parsed.author)) throw new HttpError(403, 'publisher_required', 'Author is not an authorized publisher or administrator');
+        if (!canPublishBranch(state, parsed.author, targetBranch)) throw new HttpError(403, 'publisher_required', 'Author is not an authorized publisher or administrator for this branch');
         throw new HttpError(409, 'peer_publication_rejected', 'The $publications reducer rejected this release');
       }
 
       // Store all referenced assets in R2 before creating the DO version.
       await storeSuppliedAssets(t, principal, supplied, required);
 
-      const release: ControlRelease = nextPublications.current?.opId === parsed.opId
-        ? nextPublications.current
+      const release: ControlRelease = branchEntry!.current?.opId === parsed.opId
+        ? branchEntry!.current
         : {
-            revision: nextPublications.revision,
+            revision: branchEntry!.revision,
+            branch: targetBranch,
             opId: parsed.opId,
             author: parsed.author,
             timestampMs: Number(parsed.authorTimestampMs),
@@ -276,14 +297,17 @@ export async function exchangePeerPublication(
       let receipt: PeerPublicationReceipt | null = null;
       await createVersion(t, files, null, parsed.author, {
         entry,
+        branch: targetBranch,
         beforeCommit: () => freshAuthorityAccess(t, principal),
         commit(version) {
           t.db.run('INSERT OR IGNORE INTO control_ops(op_id, author, author_ts, raw) VALUES(?, ?, ?, ?)',
             parsed.opId, parsed.author, Number(parsed.authorTimestampMs), rawOp.slice().buffer);
           t.db.set('publications_managed', true);
           t.db.set(`pub_version:${parsed.opId}`, version);
-          const finalized = hasFinalizingPolicy(nextState) && finalizedPublications(nextState)?.current?.opId === parsed.opId;
-          receipt = { opId: parsed.opId, revision: release.revision, version, release, finalized };
+          const finTopic = finalizedPublications(nextState);
+          const finOpId = finTopic?.branches?.[targetBranch]?.current?.opId ?? (targetBranch === nextPub.defaultBranch ? finTopic?.current?.opId : undefined);
+          const finalized = hasFinalizingPolicy(nextState) && finOpId === parsed.opId;
+          receipt = { opId: parsed.opId, branch: targetBranch, revision: release.revision, version, release, finalized };
           t.db.set(`pub_receipt:${parsed.opId}`, receipt);
           // Under a finalizing `$admission` schedule `current` stays on the last finalized
           // release until this one is finalized.

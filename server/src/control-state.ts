@@ -81,17 +81,57 @@ export interface ControlReleaseFile {
 
 export interface ControlRelease {
   readonly revision: number;
+  readonly branch?: string;
   readonly opId: string;
   readonly author: string;
   readonly timestampMs: number;
   readonly entry: string;
   readonly files: readonly ControlReleaseFile[];
+  readonly treeRoot?: string;
+  readonly derivation?: string;
 }
 
-export interface PublicationsTopic {
+export interface BranchWritePolicy {
+  readonly mode: 'admins' | 'publishers' | 'restricted';
+  readonly keys?: readonly string[];
+  readonly scopes?: readonly string[];
+  readonly allowOwnerAccount?: boolean;
+}
+
+export interface BranchReadPolicy {
+  readonly mode: 'all' | 'members' | 'restricted';
+  readonly keys?: readonly string[];
+  readonly accounts?: readonly string[];
+  readonly links?: readonly string[];
+  readonly groups?: readonly string[];
+  readonly hidden?: boolean;
+}
+
+export interface BranchPolicy {
+  readonly kind: 'shared' | 'personal';
+  readonly owner?: { readonly accountId?: string; readonly publicKey?: string };
+  readonly label?: string;
+  readonly description?: string;
+  readonly write: BranchWritePolicy;
+  readonly read: BranchReadPolicy;
+}
+
+export interface BranchPublicationEntry {
+  readonly name: string;
   readonly revision: number;
   readonly current: ControlRelease | null;
   readonly history: readonly ControlRelease[];
+  readonly policy: BranchPolicy;
+}
+
+export interface PublicationsTopic {
+  readonly format?: string;
+  readonly defaultBranch?: string;
+  readonly revision: number;
+  readonly current: ControlRelease | null;
+  readonly history: readonly ControlRelease[];
+  readonly branches?: Readonly<Record<string, BranchPublicationEntry>>;
+  readonly routes?: Readonly<Record<string, string>>;
 }
 
 export interface AdmissionScheduleEntry { readonly effectiveAfterMs: number; readonly policy: JsonValue }
@@ -267,14 +307,51 @@ export function publications(state: ControlState): PublicationsTopic {
   return (state.control.topics.$publications ?? { revision: 0, current: null, history: [] }) as unknown as PublicationsTopic;
 }
 
-export function finalizedPublications(state: ControlState): Pick<PublicationsTopic, 'revision' | 'current'> | null {
-  const value = state.control.finalizedTopics?.$publications as Partial<PublicationsTopic> | undefined;
-  return value ? { revision: value.revision ?? 0, current: value.current ?? null } : null;
+const DEFAULT_BRANCH_POLICY: BranchPolicy = Object.freeze({
+  kind: 'shared',
+  write: Object.freeze({ mode: 'publishers' }),
+  read: Object.freeze({ mode: 'all' }),
+});
+
+/** Normalized branch view of `$publications` (supports both v2 branch state and empty/v1 state). */
+export function publicationsBranches(state: ControlState): {
+  defaultBranch: string;
+  branches: Readonly<Record<string, BranchPublicationEntry>>;
+  routes: Readonly<Record<string, string>>;
+} {
+  const pub = publications(state);
+  if (pub.branches && typeof pub.branches === 'object') {
+    const defaultBranch = typeof pub.defaultBranch === 'string' && pub.defaultBranch ? pub.defaultBranch : 'main';
+    return { defaultBranch, branches: pub.branches, routes: pub.routes ?? {} };
+  }
+  const main: BranchPublicationEntry = {
+    name: 'main',
+    revision: pub.revision ?? 0,
+    current: pub.current ?? null,
+    history: Array.isArray(pub.history) ? pub.history : [],
+    policy: DEFAULT_BRANCH_POLICY,
+  };
+  return { defaultBranch: 'main', branches: { main }, routes: {} };
 }
 
-/** Publications authored in an open scope can serve while a later scope is awaiting evidence. */
-export function servedRelease(state: ControlState): ControlRelease | null {
-  const { current, history } = publications(state);
+export function finalizedPublications(state: ControlState): PublicationsTopic | null {
+  const value = state.control.finalizedTopics?.$publications as Partial<PublicationsTopic> | undefined;
+  return value ? {
+    revision: value.revision ?? 0,
+    current: value.current ?? null,
+    history: Array.isArray(value.history) ? value.history : [],
+    ...(value.defaultBranch ? { defaultBranch: value.defaultBranch } : {}),
+    ...(value.branches ? { branches: value.branches } : {}),
+    ...(value.routes ? { routes: value.routes } : {}),
+  } : null;
+}
+
+function selectServedFrom(
+  state: ControlState,
+  current: ControlRelease | null,
+  history: readonly ControlRelease[],
+  finalized: ControlRelease | null,
+): ControlRelease | null {
   if (!hasFinalizingPolicy(state)) return current;
   const schedule = admissionSchedule(state);
   const inOpenScope = (release: ControlRelease) => {
@@ -282,11 +359,143 @@ export function servedRelease(state: ControlState): ControlRelease | null {
     return entry === undefined || (entry.policy as { readonly kind?: unknown } | null)?.kind === 'open';
   };
   const open = current && inOpenScope(current) ? current : history.filter(inOpenScope).at(-1) ?? null;
-  const finalized = finalizedPublications(state)?.current ?? null;
   if (!open || !finalized) return open ?? finalized;
   if (open.timestampMs !== finalized.timestampMs) return open.timestampMs > finalized.timestampMs ? open : finalized;
   if (open.author !== finalized.author) return open.author > finalized.author ? open : finalized;
   return open.opId > finalized.opId ? open : finalized;
+}
+
+/** Publications authored in an open scope can serve while a later scope is awaiting evidence. */
+export function servedRelease(state: ControlState, branch?: string): ControlRelease | null {
+  const { defaultBranch, branches } = publicationsBranches(state);
+  const target = branch ?? defaultBranch;
+  const entry = branches[target];
+  if (!entry) return null;
+  const finTopic = finalizedPublications(state);
+  const finRelease = finTopic?.branches?.[target]?.current ?? (target === defaultBranch ? finTopic?.current ?? null : null);
+  return selectServedFrom(state, entry.current, entry.history, finRelease);
+}
+
+/** Every currently served branch release (and whether it is finalized). */
+export function servedReleasesByBranch(state: ControlState): Map<string, { branch: string; release: ControlRelease; finalized: boolean }> {
+  const { defaultBranch, branches } = publicationsBranches(state);
+  const finTopic = finalizedPublications(state);
+  const finalizing = hasFinalizingPolicy(state);
+  const out = new Map<string, { branch: string; release: ControlRelease; finalized: boolean }>();
+  for (const [name, entry] of Object.entries(branches)) {
+    const finRelease = finTopic?.branches?.[name]?.current ?? (name === defaultBranch ? finTopic?.current ?? null : null);
+    const release = selectServedFrom(state, entry.current, entry.history, finRelease);
+    if (!release) continue;
+    out.set(name, { branch: name, release, finalized: finalizing && finRelease?.opId === release.opId });
+  }
+  return out;
+}
+
+/** Whether `key` is permitted to publish to `branch` under `$publications` branch policy. */
+export function canPublishBranch(state: ControlState, key: string, branch?: string): boolean {
+  if (isAdministrator(state, key)) return true;
+  const { defaultBranch, branches } = publicationsBranches(state);
+  const entry = branches[branch ?? defaultBranch];
+  const policy = entry?.policy ?? DEFAULT_BRANCH_POLICY;
+  const write = policy.write ?? { mode: 'publishers' };
+  if (write.mode === 'admins') return false;
+  if (write.mode === 'publishers') return canPublish(state, key);
+  if (write.keys?.includes(key)) return true;
+  if (policy.owner?.publicKey === key) return true;
+  const member = state.control.roster.members.find(m => m.publicKey === key) as { scopes?: readonly string[]; attested?: { accountId?: string } } | undefined;
+  if (write.scopes?.length && Array.isArray(member?.scopes)) {
+    for (const s of write.scopes) {
+      const bare = s.startsWith('scope:') ? s.slice('scope:'.length) : s;
+      if (member.scopes.includes(bare) || member.scopes.includes(s)) return true;
+    }
+  }
+  if (policy.owner?.accountId && write.allowOwnerAccount !== false && member?.attested?.accountId === policy.owner.accountId) return true;
+  return false;
+}
+
+/** Whether `principal` may read/load published branch `branch`. */
+export function canReadBranch(
+  t: Tendril,
+  state: ControlState | null,
+  principal: Principal,
+  branch: string,
+): { allowed: boolean; hidden: boolean } {
+  const current = currentPrincipal(t, principal);
+  if (!current) return { allowed: false, hidden: false };
+  if (!state) return { allowed: true, hidden: false };
+  const { branches } = publicationsBranches(state);
+  const entry = branches[branch];
+  if (!entry) return { allowed: false, hidden: true };
+  const policy = entry.policy ?? DEFAULT_BRANCH_POLICY;
+  const read = policy.read ?? { mode: 'all' };
+  const hidden = Boolean(read.hidden);
+  const ownerAccount = t.db.get<string | null>('owner_account', null);
+  const keys = principalKeys(t, current);
+  if ((current.kind === 'page' && current.accountId && current.accountId === ownerAccount) || keys.some(k => isAdministrator(state, k))) {
+    return { allowed: true, hidden };
+  }
+  if (read.mode === 'all') return { allowed: true, hidden };
+  if (read.mode === 'members') {
+    const isAnon = current.kind === 'page' && current.openPublic === true && current.accountId === null;
+    return { allowed: !isAnon, hidden };
+  }
+  // mode === 'restricted'
+  if (current.kind === 'page') {
+    if (current.accountId && (policy.owner?.accountId === current.accountId || read.accounts?.includes(current.accountId))) {
+      return { allowed: true, hidden };
+    }
+    if (read.links?.includes(current.linkId)) return { allowed: true, hidden };
+  }
+  if (keys.some(k => policy.owner?.publicKey === k || read.keys?.includes(k))) return { allowed: true, hidden };
+  return { allowed: false, hidden };
+}
+
+/**
+ * Resolve which published branch root `P` serves for `principal` (4-step priority):
+ * 1. Explicit `$publications.routes` (`account:<id>` or `pk:<hex>`) or `guest_accounts.default_branch`
+ * 2. Invite `links.default_branch`
+ * 3. Personal branch owned by `principal.accountId`
+ * 4. Global `$publications.defaultBranch`
+ */
+export function resolveParticipantBranch(t: Tendril, state: ControlState | null, principal: Principal): { branch: string; defaultBranch: string; personalized: boolean } {
+  if (!state) return { branch: t.db.get<string>('default_branch', 'main'), defaultBranch: t.db.get<string>('default_branch', 'main'), personalized: false };
+  const { defaultBranch, branches, routes } = publicationsBranches(state);
+  const current = currentPrincipal(t, principal);
+  const tryBranch = (candidate: string | null | undefined): string | null => {
+    if (!candidate || !branches[candidate]) return null;
+    if (!canReadBranch(t, state, principal, candidate).allowed) return null;
+    // Only route to a branch that actually has a live version (or fall back to defaultBranch).
+    const hasVersion = t.db.one('SELECT 1 AS x FROM branch_versions WHERE branch = ?', candidate);
+    return hasVersion ? candidate : null;
+  };
+  if (current?.kind === 'page') {
+    if (current.accountId) {
+      const byAccount = tryBranch(routes[`account:${current.accountId}`]);
+      if (byAccount) return { branch: byAccount, defaultBranch, personalized: byAccount !== defaultBranch };
+      const guestRow = t.db.one<{ default_branch: string | null }>(
+        'SELECT default_branch FROM guest_accounts WHERE account_id = ? AND default_branch IS NOT NULL ORDER BY created_at DESC LIMIT 1',
+        current.accountId,
+      );
+      const byGuest = tryBranch(guestRow?.default_branch);
+      if (byGuest) return { branch: byGuest, defaultBranch, personalized: byGuest !== defaultBranch };
+    }
+    for (const pk of principalKeys(t, current)) {
+      const byPk = tryBranch(routes[`pk:${pk}`]);
+      if (byPk) return { branch: byPk, defaultBranch, personalized: byPk !== defaultBranch };
+    }
+    const linkRow = t.db.one<{ default_branch: string | null }>('SELECT default_branch FROM links WHERE id = ?', current.linkId);
+    const byLink = tryBranch(linkRow?.default_branch);
+    if (byLink) return { branch: byLink, defaultBranch, personalized: byLink !== defaultBranch };
+    if (current.accountId) {
+      for (const [name, entry] of Object.entries(branches)) {
+        if (entry.policy?.kind === 'personal' && entry.policy.owner?.accountId === current.accountId) {
+          const personal = tryBranch(name);
+          if (personal) return { branch: personal, defaultBranch, personalized: personal !== defaultBranch };
+        }
+      }
+    }
+  }
+  return { branch: defaultBranch, defaultBranch, personalized: false };
 }
 
 /**
@@ -297,10 +506,13 @@ export function servedRelease(state: ControlState): ControlRelease | null {
 export function versionFinalized(t: Tendril, state: ControlState, version: number): boolean {
   const closed = state.control.admission.closedThroughMs;
   if (!hasFinalizingPolicy(state) || closed === null || !Number.isSafeInteger(version) || version <= 0) return false;
-  const { current, history } = publications(state);
-  const finalized = finalizedPublications(state)?.current ?? null;
-  for (const release of [...history, ...(current ? [current] : []), ...(finalized ? [finalized] : [])]) {
-    if (t.db.get<number | null>(`pub_version:${release.opId}`, null) === version) return BigInt(release.timestampMs) <= closed;
+  const { branches } = publicationsBranches(state);
+  const finTopic = finalizedPublications(state);
+  for (const [name, entry] of Object.entries(branches)) {
+    const fin = finTopic?.branches?.[name]?.current ?? null;
+    for (const release of [...entry.history, ...(entry.current ? [entry.current] : []), ...(fin ? [fin] : [])]) {
+      if (t.db.get<number | null>(`pub_version:${release.opId}`, null) === version) return BigInt(release.timestampMs) <= closed;
+    }
   }
   return false;
 }

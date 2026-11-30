@@ -18,6 +18,7 @@ const SHARE_MAX_TOTAL_BYTES = 10 * 1024 * 1024;
 const SAVE_CONCURRENCY = 4;
 interface Registry {
   latest?: string;
+  latestByBranch?: Record<string, string>;
   publications: Record<string, PublicationManifest>;
   clients: Record<string, string>;
   complete: string[];
@@ -134,7 +135,7 @@ async function bounded<T>(tasks: (() => Promise<T>)[], limit = SAVE_CONCURRENCY)
   return results;
 }
 
-async function savePublication(publication: PublicationManifest, selection?: number): Promise<void> {
+async function savePublication(publication: PublicationManifest, selection?: number, branch?: string | null, updateDefaultLatest = true): Promise<void> {
   if (!validManifest(publication)) throw new Error("Invalid publication manifest");
   const meta = await readRegistry();
   meta.publications[publication.id] = publication;
@@ -155,7 +156,10 @@ async function savePublication(publication: PublicationManifest, selection?: num
     ...runtime.assets.filter((asset: PublicationAsset & { preload?: boolean }) => asset.preload === true).map((asset: PublicationAsset) => () => saveAsset(cache, absolute(encodePublicationPath(asset.path), absolute(publication.runtime.base)), asset, publication)),
   ]);
   if (!meta.complete.includes(publication.id)) meta.complete.push(publication.id);
-  if (selection !== undefined && selection >= savedSelectionRequest) {
+  if (branch) {
+    meta.latestByBranch = { ...(meta.latestByBranch ?? {}), [branch]: publication.id };
+  }
+  if (updateDefaultLatest && selection !== undefined && selection >= savedSelectionRequest) {
     savedSelectionRequest = selection; meta.latest = publication.id;
   }
   await writeRegistry(meta);
@@ -166,7 +170,20 @@ async function update(): Promise<void> {
   const response = await fetch(SCOPE + "_tendril/info", { cache: "no-store", signal: saving.signal });
   if (!response.ok) return;
   const info = await response.json();
-  await savePublication(info.publication, selection);
+  const activeBranch = typeof info?.branch === "string" ? info.branch : null;
+  await savePublication(info.publication, selection, activeBranch, true);
+  // Refresh any other branches this device has already visited offline.
+  const meta = await readRegistry();
+  const branches = info?.branches && typeof info.branches === "object" ? info.branches as Record<string, { publication?: PublicationManifest }> : null;
+  if (branches && meta.latestByBranch) {
+    for (const branch of Object.keys(meta.latestByBranch)) {
+      if (branch === activeBranch) continue;
+      const pub = branches[branch]?.publication;
+      if (pub && validManifest(pub) && meta.latestByBranch[branch] !== pub.id) {
+        await savePublication(pub, undefined, branch, false).catch(() => {});
+      }
+    }
+  }
   await cleanup();
 }
 
@@ -182,7 +199,7 @@ async function cleanup(): Promise<void> {
   let unknown = false;
   for (const client of live) if (!meta.clients[client.id]) { unknown = true; client.postMessage({ t: "publication_request" }); }
   if (!unknown) {
-    const retain = new Set([meta.latest, ...Object.values(meta.clients)].filter(Boolean));
+    const retain = new Set([meta.latest, ...Object.values(meta.latestByBranch ?? {}), ...Object.values(meta.clients)].filter(Boolean));
     // Sweep actual cache keys too. A prior interrupted metadata commit may leave
     // a complete but orphaned publication cache absent from meta.publications.
     // An unannounced live client pauses this sweep above, so offline drafts remain safe.
@@ -218,28 +235,34 @@ async function navigate(event: FetchEvent): Promise<Response> {
   let relative: string | undefined;
   try { relative = decodeURIComponent(requested.pathname.slice(new URL(SCOPE).pathname.length)); }
   catch { /* Malformed paths cannot select a saved file. */ }
-  const pinned = relative === undefined ? null : /^_publications\/([A-Za-z0-9_-]+)\/(.*)$/.exec(relative);
+  const explicitBranch = relative === undefined ? null : /^~([a-z0-9][a-z0-9_-]{0,47})\/(.*)$/.exec(relative);
+  const pinned = !explicitBranch && relative !== undefined ? /^_publications\/([A-Za-z0-9_-]+)\/(.*)$/.exec(relative) : null;
+  const branchName = explicitBranch?.[1] ?? null;
   const pin = pinned?.[1];
   const replaced = (event as FetchEvent & { replacesClientId?: string }).replacesClientId;
-  // The page URL opens the latest complete release, also offline; the tab's own
-  // release is the fallback. Only an explicit /_publications/ID/ URL pins.
-  const prior = pin || [meta.latest, meta.clients[replaced || event.clientId]].find(id => id && meta.complete.includes(id));
+  // The page URL opens the latest complete release, also offline; explicit `~<branch>/`
+  // opens that branch's saved release; explicit `/_publications/ID/` pins.
+  const prior = pin
+    || (branchName
+      ? (meta.latestByBranch?.[branchName] && meta.complete.includes(meta.latestByBranch[branchName]!) ? meta.latestByBranch[branchName] : undefined)
+      : [meta.latest, meta.clients[replaced || event.clientId]].find(id => id && meta.complete.includes(id)));
   const publication = prior && meta.complete.includes(prior) ? meta.publications[prior] : undefined;
-  const path = pinned ? pinned[2] : relative;
+  const path = explicitBranch ? explicitBranch[2] : pinned ? pinned[2] : relative;
   const filename = path === "" ? publication?.entry : path?.endsWith("/") ? path + "index.html" : path;
   const declared = safePath(filename) ? publication?.assets.find(asset => asset.path === filename && asset.type.split(";", 1)[0] === "text/html") : undefined;
   // Ordinary file routing: an offline nested URL must never show another entry page.
   const savedURL = publication && declared ? absolute(encodePublicationPath(declared.path), absolute(publication.base)) : undefined;
   const saved = publication && savedURL ? await (await caches.open(cacheName(publication.id))).match(savedURL) : undefined;
   let networkPublicationId: string | undefined;
-  const selection = pin ? undefined : ++selectionRequest;
+  const selection = pin || branchName ? undefined : ++selectionRequest;
   const network = fetch(event.request).then(async response => {
     if (response.ok && !noStore(response)) {
       const text = await response.clone().text();
       const config = /window\.__TENDRIL__\s*=\s*(\{[\s\S]*?\})\s*;/.exec(text);
       if (config) {
         try {
-          const { publication: current, documentPath } = JSON.parse(config[1]);
+          const { publication: current, documentPath, branch: docBranch } = JSON.parse(config[1]);
+          const resolvedBranch = branchName ?? (typeof docBranch?.id === "string" ? docBranch.id : null);
           if (validManifest(current)) {
             networkPublicationId = current.id;
             const document = safePath(documentPath) && current.assets.find(asset =>
@@ -254,7 +277,7 @@ async function navigate(event: FetchEvent): Promise<Response> {
               next.publications[current.id] = current;
               await writeRegistry(next);
               if (refreshed) await (await caches.open(cacheName(current.id))).put(refreshed.url, refreshed.response);
-              await savePublication(current, selection);
+              await savePublication(current, selection, resolvedBranch, !branchName);
             }).catch(() => {}));
           }
         } catch { /* A non-page navigation has no runtime configuration. */ }
@@ -590,7 +613,12 @@ sw.addEventListener("message", event => {
     const meta = await readRegistry();
     meta.clients[client.id] = data.publication.id;
     await writeRegistry(meta);
-    await savePublication(data.publication);
+    let clientBranch: string | null = typeof data.branch === "string" && /^[a-z0-9][a-z0-9_-]{0,47}$/.test(data.branch) ? data.branch : null;
+    if (!clientBranch && typeof client.url === "string" && client.url.startsWith(SCOPE)) {
+      const m = /^~([a-z0-9][a-z0-9_-]{0,47})(?:\/|$)/.exec(client.url.slice(SCOPE.length).split(/[?#]/, 1)[0]);
+      if (m) clientBranch = m[1];
+    }
+    await savePublication(data.publication, undefined, clientBranch, false);
     await cleanup();
     // Cache entries can become visible before their complete-graph metadata is
     // committed. Only this acknowledgement establishes offline readiness.

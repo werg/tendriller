@@ -20,6 +20,14 @@ export interface PublicationManifest {
   runtime: { id: string; version: string; base: string; features: RuntimeArtifactFeatures };
 }
 
+export interface BranchRuntimeInfo {
+  id: string;
+  base: string;
+  defaultBranch: string;
+  isPersonal: boolean;
+  readable: string[];
+}
+
 export type InjectConfig = {
   id: string;
   base: string;
@@ -27,6 +35,8 @@ export type InjectConfig = {
   features: Features;
   application: import("../../contract/application.mjs").ApplicationSelection;
   peerBootstrap?: import("../../contract/peers.mjs").PeerBootstrap;
+  /** Published branch metadata for this document load (multi-branch views). */
+  branch?: BranchRuntimeInfo;
   /** Asks the owner's page to draw missing home-screen PNG icons (owner only). */
   iconRaster?: { key: string };
   /** Trusted Ed25519 public keys for verifying system-wide signed broadcasts. */
@@ -65,7 +75,7 @@ export function runtimeTags(cfg: InjectConfig, installTags = `<link rel="manifes
   const documentBase = publication ? publication.base + directory.split("/").map(encodeURIComponent).join("/") : cfg.base;
   const runtimeBase = publication?.runtime.base ?? `/_tendril/runtime/${runtimeRelease.id}/`;
   const conf = { id: cfg.id, base: cfg.base, version: cfg.version, documentPath: cfg.documentPath,
-    application: cfg.application, peerBootstrap: cfg.peerBootstrap, ...(cfg.iconRaster ? { iconRaster: cfg.iconRaster } : {}),
+    application: cfg.application, peerBootstrap: cfg.peerBootstrap, ...(cfg.branch ? { branch: cfg.branch } : {}), ...(cfg.iconRaster ? { iconRaster: cfg.iconRaster } : {}),
     ...(cfg.broadcastKeys?.length ? { broadcastKeys: cfg.broadcastKeys } : {}),
     ...(cfg.broadcastLatestSeq ? { broadcastLatestSeq: cfg.broadcastLatestSeq } : {}),
     ...(cfg.viewerRole ? { viewerRole: cfg.viewerRole } : {}),

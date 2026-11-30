@@ -14,7 +14,7 @@ import { existsSync } from 'node:fs';
 import { cp, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { createHash, randomBytes } from 'node:crypto';
 import { createRequire } from 'node:module';
-import { basename, dirname, join, relative } from 'node:path';
+import { basename, dirname, join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 export const TEMPLATE_FILE = 'template.json';
@@ -288,6 +288,27 @@ async function importSharedKitModule(root, subpath) {
   return import(pathToFileURL(resolved).href);
 }
 
+async function pageSourceForDir(root, slug, dir) {
+  const defaultDir = join(root, 'pages', slug);
+  if (resolve(dir) === resolve(defaultDir)) return pageSource(root, slug);
+  const instance = await readJson(join(dir, INSTANCE_FILE), true);
+  if (instance?.format === INSTANCE_FORMAT) {
+    const template = await loadTemplate(root, instance.template);
+    return { kind: 'instance', directory: template.codeDirectory, output: join(defaultDir, 'dist'), instance, template, manifest: null };
+  }
+  const manifest = await readJson(join(dir, PAGE_MANIFEST_FILE), true);
+  const origin = await readJson(join(dir, 'origin.json'), true);
+  return {
+    kind: manifest?.format === PAGE_MANIFEST_FORMAT ? 'declarative' : 'source',
+    directory: dir,
+    output: join(defaultDir, 'dist'),
+    instance: null,
+    template: null,
+    manifest: manifest?.format === PAGE_MANIFEST_FORMAT ? manifest : null,
+    ...(origin?.format === INSTANCE_FORMAT ? { params: origin.params ?? {}, origin: { name: origin.template, version: origin.templateVersion } } : {}),
+  };
+}
+
 /**
  * How pages/<slug> builds. `bundle`: the one pinned page build (page-derivation.mjs) for a
  * declarative tendril.json page or a build.mjs exporting `pageBuild = defineStandardBuild(...)`;
@@ -295,8 +316,7 @@ async function importSharedKitModule(root, subpath) {
  * build.mjs `buildPage` (trust-only when published). `pageDir` is the folder the commit holds.
  */
 async function pageBuildPlan(workspace, slug, context, pageDir = join(workspace.root, 'pages', slug)) {
-  let source = await pageSource(workspace.root, slug);
-  if (!source.instance) source = { ...source, directory: pageDir };
+  const source = await pageSourceForDir(workspace.root, slug, pageDir);
   const buildScript = join(source.directory, 'build.mjs');
   let declaration = null;
   if (existsSync(buildScript)) {
@@ -372,11 +392,16 @@ export async function buildWorkspacePage(workspace, slug, { context, signal } = 
  * release built from the page's source passes its `derivation` (and the live `session` that
  * carries the derivation node to peers and the host mirror).
  */
-export async function publishWorkspacePage(workspace, slug, { context, source, session, derivation, runtime, signal } = {}) {
+export async function publishWorkspacePage(workspace, slug, { context, source, session, derivation, branch, runtime, signal } = {}) {
   const resolved = source ?? await pageSource(workspace.root, slug);
   const page = context ?? await workspace.pageContext(slug, { signal });
   const publishScript = join(resolved.directory, 'publish.mjs');
-  const options = { root: pathToFileURL(resolved.output + '/'), ...(session ? { session } : {}), ...(derivation ? { derivation, runtime } : {}) };
+  const options = {
+    root: pathToFileURL(resolved.output + '/'),
+    ...(session ? { session } : {}),
+    ...(derivation ? { derivation, runtime } : {}),
+    ...(branch ? { branch } : {}),
+  };
   const { publishPage } = existsSync(publishScript)
     ? await import(pathToFileURL(publishScript).href)
     : await importSharedKitModule(workspace.root, 'publish.mjs');
@@ -393,15 +418,15 @@ export async function publishWorkspacePage(workspace, slug, { context, source, s
  * (`verifiable: true`): the release's `treeRoot` is the derivation's output. A custom build.mjs
  * publishes an `external` (trust-only) build and says why in `build.reason`.
  */
-export async function publishFromSource(workspace, slug, { session, repo, pageDir, commitSha, commitFiles, signal } = {}) {
+export async function publishFromSource(workspace, slug, { session, repo, pageDir, commitSha, commitFiles, branch, signal } = {}) {
   const context = await workspace.pageContext(slug, { signal });
   const plan = await pageBuildPlan(workspace, slug, context, pageDir);
   if (plan.mode !== 'external') {
     const { pinnedPageBuild, writePageOutput, PAGE_BUILD_PROTOCOL } = await import('./page-derivation.mjs');
-    const build = await pinnedPageBuild({ cas: session.cas, commitFiles, mode: plan.mode, collect: plan.collect ?? { workspaceRoot: workspace.root, pageDir: plan.pageDir }, params: plan.params });
+    const build = await pinnedPageBuild({ cas: session.cas ?? repo.cas, commitFiles, mode: plan.mode, collect: plan.collect ?? { workspaceRoot: workspace.root, pageDir: plan.pageDir }, params: plan.params });
     const { derivation } = await repo.derivation({ ref: commitSha, fn: build.fn, params: build.params, inputs: build.inputs });
     await writePageOutput(plan.source.output, build.files);
-    const published = await publishWorkspacePage(workspace, slug, { context, source: plan.source, session, derivation, runtime: PAGE_BUILD_PROTOCOL, signal });
+    const published = await publishWorkspacePage(workspace, slug, { context, source: plan.source, session, derivation, branch, runtime: PAGE_BUILD_PROTOCOL, signal });
     if (published.treeRoot !== build.treeRoot) {
       throw failure('publish_tree_mismatch', `The published tree ${published.treeRoot} is not the pinned build's ${build.treeRoot}.`);
     }
@@ -409,8 +434,38 @@ export async function publishFromSource(workspace, slug, { session, repo, pageDi
   }
   const { derivation } = await repo.derivation({ ref: commitSha });
   const built = await buildWorkspacePage(workspace, slug, { context, signal });
-  const published = await publishWorkspacePage(workspace, slug, { context, source: built.source, session, derivation, runtime: `tendril-cli/node-${process.versions.node}`, signal });
+  const published = await publishWorkspacePage(workspace, slug, { context, source: built.source, session, derivation, branch, runtime: `tendril-cli/node-${process.versions.node}`, signal });
   return { ...published, build: { mode: 'external', verifiable: false, reason: plan.reason } };
+}
+
+/**
+ * Build and publish an already-pushed commit from the page's self-hosted `source` repository
+ * without synthesizing a new commit. Materializes the commit's files into a scratch directory under
+ * `<workspace>/.tendriller/` (same depth as `pages/<slug>/`) so relative `../../shared/` imports
+ * and workspace `node_modules/` resolve identically.
+ */
+export async function publishFromCommit(workspace, slug, { session, repo, branch, ref, commitSha, signal } = {}) {
+  const { mkdtemp, writeFile } = await import('node:fs/promises');
+  const summary = await repo.summary();
+  const targetBranch = branch ?? (ref && ref.startsWith('refs/heads/') ? ref.slice('refs/heads/'.length) : ref && !/^[0-9a-f]{40}$/u.test(ref) && !ref.startsWith('refs/') ? ref : summary.defaultBranch || 'main');
+  const targetRef = commitSha ?? ref ?? `refs/heads/${targetBranch}`;
+  const { commit, files } = await repo.readAllFiles(targetRef);
+  const scratchBase = join(workspace.root, '.tendriller');
+  await mkdir(scratchBase, { recursive: true });
+  const scratch = await mkdtemp(join(scratchBase, `commit-${slug}-`));
+  try {
+    const commitFiles = new Map();
+    for (const [path, { bytes }] of files) {
+      const full = join(scratch, path);
+      await mkdir(dirname(full), { recursive: true });
+      await writeFile(full, bytes);
+      commitFiles.set(path, bytes);
+    }
+    const published = await publishFromSource(workspace, slug, { session, repo, pageDir: scratch, commitSha: commit.sha, commitFiles, branch: targetBranch, signal });
+    return { slug, branch: targetBranch, commitSha: commit.sha, treeSha: commit.treeSha, treeHash: commit.treeHash, ...published };
+  } finally {
+    await rm(scratch, { recursive: true, force: true });
+  }
 }
 
 const timed = async (timings, label, run) => {

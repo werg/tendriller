@@ -1,47 +1,169 @@
 #!/usr/bin/env node
-// Git remote helper for `tendril://...` URLs (`git clone|fetch|push tendril://...`).
-import { openWorkspace } from '../lib/workspace.mjs';
+// Git remote helper for `tendril://...`, `tendril::...`, and `remote.<name>.vcs = tendril`.
+import { execFileSync } from 'node:child_process';
+import { openWorkspace, findWorkspace } from '../lib/workspace.mjs';
 import { attachPage } from '../lib/agent.mjs';
 import { withSession } from '../lib/session.mjs';
 import { runGitRemoteHelper } from '../lib/source-git.mjs';
+import { publishFromCommit } from '../lib/templates.mjs';
 
-const [, , remoteName = 'origin', remoteUrl = ''] = process.argv;
+const remoteName = process.argv[2] || 'origin';
+const remoteUrl = process.argv[3] || remoteName;
 
 if (!remoteUrl) {
-  process.stderr.write('Usage: git-remote-tendril <remote-name> <tendril://...>\n');
+  process.stderr.write('Usage: git-remote-tendril <remote-name> [<tendril://... | https://...>]\n');
   process.exit(2);
 }
 
 const clean = url => String(url ?? '').replace(/[?#].*$/su, '').replace(/\/+$/u, '');
+const pageIdFromUrl = url => {
+  const m = /\/t\/([a-z2-7]{12})(?:\/|$)/u.exec(clean(url));
+  return m ? m[1] : null;
+};
 
-/**
- * The workspace page a remote names: a slug or id, or a page URL of this workspace, or a page of
- * another account that was granted to this agent (registered on first use under its id).
- */
-async function resolvePage(workspace, target) {
-  if (target.kind === 'workspace-page') return target.slug;
-  for (const { slug } of await workspace.pages()) {
-    const page = await workspace.page(slug).catch(() => null);
-    if (page && clean(page.page_url) === clean(target.url)) return slug;
-  }
-  const client = await workspace.client();
-  for await (const page of client.pages.all()) {
-    if (clean(page.page_url) !== clean(target.url)) continue;
-    await workspace.page(page.id).catch(error => error.code === 'page_unknown' ? workspace.registerPage(page.id, page) : Promise.reject(error));
-    return page.id;
-  }
-  throw Object.assign(new Error(`${clean(target.url)} is not a page of this workspace or granted to this agent. Fork it (tendril page fork) or ask its owner to grant this agent, then retry.`), { code: 'page_not_granted' });
+/** Read `tendril.workspace` from the local Git repo config (works for clones outside the workspace). */
+function configuredWorkspaceRoot() {
+  try {
+    const out = execFileSync('git', ['config', '--get', 'tendril.workspace'], { stdio: ['ignore', 'pipe', 'ignore'], encoding: 'utf8' }).trim();
+    return out || null;
+  } catch { return null; }
 }
 
-await runGitRemoteHelper({
-  remoteName,
-  remoteUrl,
-  stdin: process.stdin,
-  stdout: process.stdout,
-  stderr: process.stderr,
-  async withTargetSession(target, fn) {
-    const workspace = await openWorkspace({ root: process.env.TENDRIL_WORKSPACE || undefined });
-    const slug = await resolvePage(workspace, target);
-    return withSession(options => attachPage(workspace, slug, options), ({ session }) => fn(session));
-  },
-});
+/** Resolve workspace root: env -> ancestor search -> local git config `tendril.workspace`. */
+function discoverWorkspaceRoot() {
+  if (process.env.TENDRIL_WORKSPACE) return process.env.TENDRIL_WORKSPACE;
+  return findWorkspace({ cwd: process.cwd() }) || configuredWorkspaceRoot() || null;
+}
+
+/** Find a local workspace page matching `target` (slug, id, page_url, bare_url, open_url, or /t/<id>). */
+async function matchWorkspacePage(workspace, target) {
+  if (target.kind === 'workspace-page') {
+    const page = await workspace.page(target.slug);
+    return page.slug;
+  }
+  const want = clean(target.url);
+  const wantId = pageIdFromUrl(want);
+  for (const { slug } of await workspace.pages()) {
+    const page = await workspace.page(slug).catch(() => null);
+    if (!page) continue;
+    if (clean(page.page_url) === want || clean(page.bare_url) === want || clean(page.open_url) === want || (wantId && page.id === wantId)) {
+      return slug;
+    }
+  }
+  return null;
+}
+
+/**
+ * Open an ephemeral read-only Chronolog session against a public `openRead` page URL via
+ * `GET _tendril/application?bootstrap=1` + HTTP sync + `_tendril/cas` mirror (`casMirrorContentSource`).
+ * Needs neither a workspace nor `tendril agent run`.
+ */
+async function withPublicReadOnlySession(rawUrl, fn) {
+  const baseUrl = `${clean(rawUrl)}/`;
+  const appUrl = new URL('_tendril/application?bootstrap=1', baseUrl).href;
+  const res = await fetch(appUrl, { headers: { Accept: 'application/json' } });
+  if (res.status === 401 || res.status === 403) {
+    throw Object.assign(new Error(`${clean(rawUrl)} is private or not granted to this workspace. Fork it (\`tendril page fork\`) or ask its owner to grant this agent, then retry.`), { code: 'page_not_granted' });
+  }
+  if (!res.ok) {
+    throw Object.assign(new Error(`Could not bootstrap ${clean(rawUrl)} (HTTP ${res.status}).`), { code: 'public_bootstrap_failed' });
+  }
+  const metadata = await res.json();
+  if (!metadata?.genesis) {
+    throw Object.assign(new Error(`${clean(rawUrl)} has not been initialized yet.`), { code: 'application_uninitialized' });
+  }
+  const [{ connectHttpSync, createApplicationSession, MemoryBytesStore, openApplicationDevice }, { createCasMirrorClient }, { authorityRecordBytes }, { casMirrorContentSource }] = await Promise.all([
+    import('@chronolog/peer-session'),
+    import('@chronolog/peer-session/mirror'),
+    import('@tendriller/core/authority'),
+    import('@tendriller/core/source'),
+  ]);
+  const genesisBytes = authorityRecordBytes(metadata.genesis, 1024 * 1024);
+  const device = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
+  const mirror = createCasMirrorClient(new URL('_tendril/', baseUrl).href);
+  const controlOps = Array.isArray(metadata.controlOps) ? metadata.controlOps.map(r => authorityRecordBytes(r, 1024 * 1024)) : [];
+  const controlCas = Array.isArray(metadata.controlCas)
+    ? metadata.controlCas.map(c => ({ hash: c.hash, bytes: authorityRecordBytes(c.bytes, 4 * 1024 * 1024), partition: 'public' }))
+    : [];
+  const session = await createApplicationSession({
+    device,
+    genesis: genesisBytes,
+    casNodes: controlCas,
+    contentSource: casMirrorContentSource(mirror),
+  });
+  try {
+    if (session.genesis?.privateLog) {
+      throw Object.assign(new Error(`${clean(rawUrl)} is a private encrypted page. Join or fork it in a Tendriller workspace first.`), { code: 'page_not_granted' });
+    }
+    if (controlOps.length) {
+      await session.mergeFacts({ publicOps: controlOps, encryptedEnvelopes: [], casNodes: controlCas, retentions: [], evidence: [] });
+    }
+    // Pull public control and application ops (including `source`) from the host sync-v3 endpoint.
+    const origin = new URL(baseUrl).origin;
+    const syncLink = connectHttpSync(session, {
+      baseUrl: new URL('_tendril', baseUrl).href,
+      headers: { Origin: origin },
+      mode: 'always',
+      intervalMs: 0,
+    });
+    try {
+      await syncLink.synchronize();
+    } catch { /* best-effort; bootstrap control ops may already carry everything on empty repos */ }
+    finally { syncLink.close(); }
+    return await fn(session, { readOnly: true, url: clean(rawUrl) });
+  } finally {
+    await session.close();
+  }
+}
+
+try {
+  let activeWorkspaceRoot = null;
+  await runGitRemoteHelper({
+    remoteName,
+    remoteUrl,
+    stdin: process.stdin,
+    stdout: process.stdout,
+    stderr: process.stderr,
+    async onCloning() {
+      if (!activeWorkspaceRoot) return;
+      execFileSync('git', ['config', 'tendril.workspace', activeWorkspaceRoot], { stdio: 'ignore' });
+      // Ensure conflict refs are fetched automatically on subsequent `git fetch`.
+      try {
+        const existing = execFileSync('git', ['config', '--get-all', `remote.${remoteName}.fetch`], { stdio: ['ignore', 'pipe', 'ignore'], encoding: 'utf8' });
+        if (!existing.includes('refs/conflicts/*')) {
+          execFileSync('git', ['config', '--add', `remote.${remoteName}.fetch`, `+refs/conflicts/*:refs/remotes/${remoteName}/conflicts/*`], { stdio: 'ignore' });
+        }
+      } catch { /* best-effort */ }
+    },
+    async onPublish({ session, repo, branch, commitSha }) {
+      if (!activeWorkspaceRoot) throw new Error('Publishing requires a workspace page.');
+      const workspace = await openWorkspace({ root: activeWorkspaceRoot });
+      const target = (await import('../lib/source-git.mjs')).parseTendrilRemoteUrl(remoteUrl);
+      const slug = await matchWorkspacePage(workspace, target);
+      if (!slug) throw new Error('Cannot publish to a remote that is not in this workspace.');
+      return publishFromCommit(workspace, slug, { session, repo, branch, commitSha });
+    },
+    async withTargetSession(target, fn) {
+      const root = discoverWorkspaceRoot();
+      if (root) {
+        const workspace = await openWorkspace({ root });
+        const slug = await matchWorkspacePage(workspace, target);
+        if (slug) {
+          activeWorkspaceRoot = workspace.root;
+          return withSession(options => attachPage(workspace, slug, options), ({ session }) => fn(session, { slug, workspaceRoot: workspace.root }));
+        }
+      }
+      if (target.kind === 'url') {
+        return withPublicReadOnlySession(target.url, fn);
+      }
+      if (!root) {
+        throw Object.assign(new Error('No Tendriller workspace found (checked TENDRIL_WORKSPACE, parent folders, and `git config tendril.workspace`). Run from inside a workspace, set TENDRIL_WORKSPACE, or use `tendril git ...`.'), { code: 'workspace_required' });
+      }
+      throw Object.assign(new Error(`Page "${target.slug}" was not found in workspace ${root}. Run \`tendril page list\` to see registered pages.`), { code: 'page_unknown' });
+    },
+  });
+} catch (error) {
+  const msg = error instanceof Error ? error.message : String(error);
+  process.stderr.write(`git-remote-tendril: ${msg}\n`);
+  process.exit(1);
+}

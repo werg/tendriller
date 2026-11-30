@@ -6,12 +6,12 @@ import { handleApplication, selectedApplication } from "./application";
 import type { Tendril } from "./tendril";
 import { validOptionalEmail } from "./tendril";
 import { tendrilMeta } from "./agent";
-import { servePageFile, servedVersion, versionFiles, publicationManifest } from "./files";
+import { defaultBranch, servePageFile, servedVersion, versionFiles, publicationManifest } from "./files";
 import { errorResponse, HttpError, json, readBody, readJson } from "./http";
 import { emojiIconSvg, iconSvg, maskableEmojiIconSvg, maskableIconSvg } from "./inject";
 import { serviceDescriptor } from "./descriptor";
 import { AGENT_SCOPES, accountActive, allows, authenticateLocalPage, currentPrincipal, type Principal } from "./access";
-import { isAdministrator, principalKeys } from "./control-state";
+import { canReadBranch, isAdministrator, principalKeys, publicationsBranches, resolveParticipantBranch } from "./control-state";
 import { readControlState } from "./control-replay";
 import { handleManagement } from "./management";
 import { handlePageBranches } from './page-branches';
@@ -144,7 +144,7 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
 
   if (!rest.startsWith("_tendril/")) {
     if (req.method !== "GET" && req.method !== "HEAD") throw new HttpError(405, "method_not_allowed");
-    return servePageFile(t, req, base, rest, principal.role, session?.account_id ?? null, link.id, requestTiming(req));
+    return servePageFile(t, req, base, rest, principal.role, session?.account_id ?? null, link.id, requestTiming(req), principal);
   }
 
   const sub = rest.slice("_tendril/".length);
@@ -396,13 +396,14 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
     const label = rawLabel || null;
     const email = validOptionalEmail(b.email);
     const view = typeof b.view === "string" ? b.view.trim() || null : null;
+    const branch = typeof b.branch === "string" ? b.branch.trim() || null : null;
     if (email !== null && b.role !== "guest") throw new HttpError(400, "bad_request", "Email restriction is only supported on guest invite links");
     const link = await t.createLink(b.role, label, expiresIn, false, () => {
       if (!currentPrincipal(t, principal, effectiveKey)) throw new HttpError(401, "unauthorized");
       const total = t.db.one<{ n: number }>("SELECT COUNT(*) AS n FROM links")?.n ?? 0;
       if (total >= 50) throw new HttpError(429, "link_limit", "At most 50 links are allowed per page");
-    }, email, view);
-    addActivity(t, { kind: "link", summary: `Created ${b.role} link${label ? ` (${label})` : ""}${view ? ` → ${view}` : ""}${email ? ` for ${email}` : ""}`, by: `owner:${principal.accountId ?? "unknown"}` });
+    }, email, view, branch);
+    addActivity(t, { kind: "link", summary: `Created ${b.role} link${label ? ` (${label})` : ""}${branch ? ` [~${branch}]` : ""}${view ? ` → ${view}` : ""}${email ? ` for ${email}` : ""}`, by: `owner:${principal.accountId ?? "unknown"}` });
     return json(t.renderLink(link), 201);
   }
   const deleteLink = /^links\/([A-Za-z0-9_-]{1,64})$/.exec(sub);
@@ -449,13 +450,51 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
 
   if (sub === "publication-ready" && m === "GET" && upgrade) return watchPublication(t, req, principal, effectiveKey ?? link.key);
   if (sub === "publication-ready" && m === "HEAD") {
-    return new Response(null, { status: servedVersion(t) > 0 ? 204 : 202, headers: { "Cache-Control": "no-store", "Tendril-Publication-Version": String(servedVersion(t)) } });
+    const requestedBranch = url.searchParams.get("branch")?.trim() || null;
+    if (requestedBranch !== null) {
+      if (!/^[a-z0-9][a-z0-9_-]{0,47}$/.test(requestedBranch)) {
+        throw new HttpError(400, "bad_request", "Invalid branch name");
+      }
+      const access = canReadBranch(t, await readControlState(t), principal, requestedBranch);
+      if (!access.allowed) {
+        throw new HttpError(access.hidden ? 404 : 403, access.hidden ? "not_found" : "branch_forbidden");
+      }
+    }
+    const version = servedVersion(t, requestedBranch ?? undefined);
+    return new Response(null, { status: version > 0 ? 204 : 202, headers: { "Cache-Control": "no-store", "Tendril-Publication-Version": String(version) } });
   }
 
   if (sub === "info" && m === "GET") {
-    const v = servedVersion(t);
+    const control = await readControlState(t);
+    const requestedBranch = url.searchParams.get("branch")?.trim() || null;
+    if (requestedBranch !== null && !/^[a-z0-9][a-z0-9_-]{0,47}$/.test(requestedBranch)) {
+      throw new HttpError(400, "bad_request", "Invalid branch name");
+    }
+    const resolved = resolveParticipantBranch(t, control, principal);
+    const activeBranch = requestedBranch ?? resolved.branch;
+    if (requestedBranch !== null) {
+      const access = canReadBranch(t, control, principal, requestedBranch);
+      if (!access.allowed) {
+        throw new HttpError(access.hidden ? 404 : 403, access.hidden ? "not_found" : "branch_forbidden",
+          access.hidden ? "Not found" : "You do not have access to this branch");
+      }
+    }
+    const v = servedVersion(t, activeBranch);
+    const defBranch = control ? publicationsBranches(control).defaultBranch : defaultBranch(t);
+    const branchMap: Record<string, { version: number; publication: ReturnType<typeof publicationManifest> }> = {};
+    const candidateBranches = control ? Object.keys(publicationsBranches(control).branches) : [activeBranch];
+    for (const b of candidateBranches) {
+      if (!canReadBranch(t, control, principal, b).allowed) continue;
+      const bv = servedVersion(t, b);
+      if (bv > 0 || b === activeBranch) {
+        branchMap[b] = { version: bv, publication: publicationManifest(t, bv, base) };
+      }
+    }
     return json({
       application: selectedApplication(t), id: t.tid, version: v, base,
+      branch: activeBranch,
+      defaultBranch: defBranch,
+      branches: branchMap,
       files: v > 0 ? versionFiles(t, v).map((f) => f.path) : [],
       publication: publicationManifest(t, v, base),
       visibility: {

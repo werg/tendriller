@@ -301,7 +301,7 @@ export function watchPublicationUpdates(cfg: TendrilConfig, options: {
   };
 
   if (options.watch) try {
-    watch = watchPublicationSelection({ base: latestUrl(),
+    watch = watchPublicationSelection({ base: latestUrl(), ...(cfg.branch?.id ? { branch: cfg.branch.id } : {}),
       onCurrent({ current }: { current: number }) {
         if (closed) return;
         const epoch = ++noticeEpoch;

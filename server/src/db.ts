@@ -1,7 +1,7 @@
 // SQLite storage for the Tendril Durable Object (PROTOCOL section 3).
 
 /** Persistent host storage identity, independent of runtime and application releases. */
-export const STORAGE_SCHEMA_REVISION = 17;
+export const STORAGE_SCHEMA_REVISION = 18;
 
 export class StorageSchemaError extends Error {
   readonly code = 'storage_schema_mismatch';
@@ -15,7 +15,8 @@ export class StorageSchemaError extends Error {
 export const SCHEMA = `
 CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS agent_grants (agent_id TEXT PRIMARY KEY, handle TEXT NOT NULL, bio TEXT NOT NULL DEFAULT '',
-  public_key TEXT NOT NULL, wrap_key TEXT NOT NULL, pq_wrap_key TEXT, scopes TEXT NOT NULL, revision INTEGER NOT NULL, granted_by TEXT NOT NULL, granted_at INTEGER NOT NULL);
+  public_key TEXT NOT NULL, wrap_key TEXT NOT NULL, pq_wrap_key TEXT, scopes TEXT NOT NULL, revision INTEGER NOT NULL, granted_by TEXT NOT NULL, granted_at INTEGER NOT NULL,
+  default_branch TEXT, allowed_branches TEXT);
 CREATE TABLE IF NOT EXISTS admission_attestations (public_key TEXT PRIMARY KEY, record BLOB NOT NULL, issued_at INTEGER NOT NULL, expires_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS invite_redemptions (invite_id TEXT NOT NULL, account_id TEXT NOT NULL, public_key TEXT NOT NULL,
   redeemed_at INTEGER NOT NULL, PRIMARY KEY (invite_id, account_id));
@@ -49,11 +50,12 @@ CREATE TABLE IF NOT EXISTS mcp_connections (grant_id TEXT PRIMARY KEY, handle TE
   public_key TEXT NOT NULL, wrapped_keys BLOB NOT NULL, label TEXT NOT NULL, capabilities TEXT NOT NULL,
   created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS links (id TEXT PRIMARY KEY, key TEXT NOT NULL, key_hash TEXT NOT NULL UNIQUE, role TEXT NOT NULL,
-  label TEXT, created_at INTEGER NOT NULL, expires_at INTEGER, created_by_agent INTEGER NOT NULL DEFAULT 0);
+  label TEXT, created_at INTEGER NOT NULL, expires_at INTEGER, created_by_agent INTEGER NOT NULL DEFAULT 0, default_branch TEXT);
 CREATE TABLE IF NOT EXISTS guest_accounts (account_id TEXT NOT NULL, link_id TEXT NOT NULL, approved INTEGER NOT NULL,
-  created_at INTEGER NOT NULL, PRIMARY KEY (account_id, link_id));
+  created_at INTEGER NOT NULL, default_branch TEXT, PRIMARY KEY (account_id, link_id));
 CREATE TABLE IF NOT EXISTS versions (version INTEGER PRIMARY KEY, created_at INTEGER NOT NULL, runtime_id TEXT NOT NULL, runtime_version TEXT NOT NULL, runtime_features TEXT NOT NULL,
-  entry TEXT NOT NULL DEFAULT 'index.html', message TEXT, by TEXT, risk_score INTEGER NOT NULL DEFAULT 0, risk_flags TEXT NOT NULL DEFAULT '[]');
+  entry TEXT NOT NULL DEFAULT 'index.html', branch TEXT NOT NULL DEFAULT 'main', message TEXT, by TEXT, risk_score INTEGER NOT NULL DEFAULT 0, risk_flags TEXT NOT NULL DEFAULT '[]');
+CREATE TABLE IF NOT EXISTS branch_versions (branch TEXT PRIMARY KEY, version INTEGER NOT NULL, op_id TEXT NOT NULL, finalized INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS version_files (version INTEGER NOT NULL, path TEXT NOT NULL, hash TEXT NOT NULL,
   type TEXT NOT NULL, size INTEGER NOT NULL, PRIMARY KEY (version, path));
 CREATE TABLE IF NOT EXISTS stored_files (hash TEXT PRIMARY KEY, size INTEGER NOT NULL, created_at INTEGER NOT NULL, risk_score INTEGER NOT NULL DEFAULT 0,
@@ -88,7 +90,7 @@ const MAX_CACHED_ENTRIES = 256;
 export const PRELOADED_META_KEYS: readonly string[] = Object.freeze([
   'id', 'owner_account', 'disabled', 'current', 'latest', 'lifetime', 'last_access', 'name', 'short_name',
   'theme_color', 'icon', 'subdomain', 'application', 'peer_bootstrap', 'owner_label', 'icon_raster',
-  'open_readers', 'open_writers', 'genesis', 'publications_managed',
+  'open_readers', 'open_writers', 'genesis', 'publications_managed', 'default_branch',
 ]);
 
 /**

@@ -32,7 +32,7 @@ import { asBytes, blob, isHex32, parseCasNodesInput, verifyCasNodes, type CasNod
 import {
   GENESIS_KEY, admissionPolicy, admissionSchedule, canWrite, closedThroughMs, currentEpoch, isAdministrator,
   isBlocked, isReader, listCheckpointRows, listControlCasRows, listHotControlOpRows, principalKeys, readStoredGenesisBytes, recordMemberAccount,
-  publications, requirePrincipalRole, rosterKeys, servedRelease, storedKernelOp, verifyPublicControlOp,
+  publicationsBranches, requirePrincipalRole, rosterKeys, servedRelease, servedReleasesByBranch, storedKernelOp, verifyPublicControlOp,
   type ControlState, type VerifiedControlOp,
 } from './control-state';
 import { commitControlState, readControlState, replayBlindHostControl, withControlCandidate } from './control-replay';
@@ -230,9 +230,17 @@ export function isAnonymousPrincipal(t: Tendril, principal: Principal): boolean 
  * history window are not judged.
  */
 function reconcileWithdrawnVersions(t: Tendril, state: ControlState): void {
-  const { current, history } = publications(state);
-  const live = new Set([current, ...history].flatMap(release => release ? [release.opId] : []));
-  const judgedFrom = history.length >= PUBLICATION_HISTORY_WINDOW ? history[0]!.timestampMs : -Infinity;
+  const { defaultBranch, branches } = publicationsBranches(state);
+  const live = new Set<string>();
+  let judgedFrom = -Infinity;
+  for (const [name, entry] of Object.entries(branches)) {
+    if (entry.current) live.add(entry.current.opId);
+    for (const release of entry.history) live.add(release.opId);
+    const windowSize = name === defaultBranch ? PUBLICATION_HISTORY_WINDOW : 32;
+    if (entry.history.length >= windowSize) {
+      judgedFrom = Math.max(judgedFrom, entry.history[0]!.timestampMs);
+    }
+  }
   const withdrawn = t.db.all<{ k: string; v: string; author_ts: number }>(
     "SELECT m.k, m.v, o.author_ts FROM meta m JOIN control_ops o ON o.op_id = substr(m.k, 13) WHERE m.k >= 'pub_version:' AND m.k < 'pub_version;'")
     .filter(row => !live.has(row.k.slice('pub_version:'.length)) && row.author_ts >= judgedFrom)
@@ -293,7 +301,25 @@ export function reconcileHostEffects(t: Tendril, state: ControlState): void {
     }
   }
 
-  const effectiveRelease = servedRelease(state);
+  const { defaultBranch } = publicationsBranches(state);
+  if (t.db.get<string>('default_branch', 'main') !== defaultBranch) t.db.set('default_branch', defaultBranch);
+  const byBranch = servedReleasesByBranch(state);
+  const existingBranches = new Set(t.db.all<{ branch: string }>('SELECT branch FROM branch_versions').map(r => r.branch));
+  for (const [branch, { release, finalized }] of byBranch) {
+    const mapped = t.db.get<number | null>(`pub_version:${release.opId}`, null);
+    if (mapped !== null) {
+      t.db.run(
+        `INSERT INTO branch_versions(branch, version, op_id, finalized) VALUES(?, ?, ?, ?)
+         ON CONFLICT(branch) DO UPDATE SET version = excluded.version, op_id = excluded.op_id, finalized = excluded.finalized`,
+        branch, mapped, release.opId, finalized ? 1 : 0,
+      );
+      existingBranches.delete(branch);
+    }
+  }
+  for (const stale of existingBranches) {
+    t.db.run('DELETE FROM branch_versions WHERE branch = ?', stale);
+  }
+  const effectiveRelease = servedRelease(state, defaultBranch);
   const currentVersion = t.db.get<number>('current', 0);
   if (effectiveRelease === null) {
     if (currentVersion > 0 && t.db.get<boolean>('publications_managed', false)) t.db.set('current', 0);

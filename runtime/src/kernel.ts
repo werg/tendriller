@@ -93,7 +93,8 @@ export function startRuntime(cfg: TendrilConfig, options: RuntimeOptions = {}): 
   const pinned = explicitlyPinned(cfg);
   guardLiveHistoryNavigation(cfg, pinned);
   const fetchLatestPublication = async () => {
-    const info = await core.host.request<{ version: number; publication?: import("../../contract/index.mjs").PublicationManifest | null }>("info");
+    const infoPath = cfg.branch?.id ? `info?branch=${encodeURIComponent(cfg.branch.id)}` : "info";
+    const info = await core.host.request<{ version: number; publication?: import("../../contract/index.mjs").PublicationManifest | null }>(infoPath);
     return {
       version: typeof info?.version === "number" ? info.version : 0,
       publication: info?.publication ?? null,
@@ -181,6 +182,7 @@ export function startRuntime(cfg: TendrilConfig, options: RuntimeOptions = {}): 
     managementUrl: new URL(cfg.base + "_tendril/manage", location.href).href,
     ...(cfg.viewerRole ? { role: cfg.viewerRole } : {}),
     ...(cfg.defaultView ? { defaultView: cfg.defaultView } : {}),
+    ...(cfg.branch ? { branch: Object.freeze({ ...cfg.branch, base: new URL(cfg.branch.base, location.href).href, readable: Object.freeze([...cfg.branch.readable]) }) } : {}),
   });
   let mountedFacetsCatalog: readonly import("../../contract/index.mjs").FacetDescriptor[] = Object.freeze([]);
   const observe = () => observeCapabilities(() => tracker.status().active, report => core.bus.emit("capabilities", report));

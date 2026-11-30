@@ -1,7 +1,7 @@
 // Git <-> page source bridge. Everything about the repository (storage, hashing, path policy,
 // pushes, conflicts) lives in `createSourceRepo` (`@tendriller/core/source`); this module only
 // moves exact Git objects between a local object database and that repository:
-// `git-remote-tendril` (fetch/push capabilities), checkout, directory commits and mirroring.
+// `git-remote-tendril` (fetch/push/option capabilities), checkout, directory commits and mirroring.
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
@@ -17,94 +17,201 @@ const loadSourceCore = () => (_sourceCore ??= import('@tendriller/core/source'))
 const encoder = new TextEncoder();
 const SHA1_RE = /^[0-9a-f]{40}$/u;
 const fail = (code, message) => Object.assign(new Error(message), { code });
+const stripGitSuffix = s => s.replace(/\/+$/u, '').replace(/\.git$/u, '');
 
 export function parseTendrilRemoteUrl(rawUrl) {
-  const text = String(rawUrl ?? '').trim();
-  if (text.startsWith('tendril://page/')) return { kind: 'workspace-page', slug: text.slice('tendril://page/'.length).replace(/\/+$/u, '') };
+  let text = String(rawUrl ?? '').trim();
+  if (text.startsWith('tendril::')) text = text.slice('tendril::'.length);
+  if (text.startsWith('tendril://page/')) return { kind: 'workspace-page', slug: stripGitSuffix(text.slice('tendril://page/'.length)) };
   if (text.startsWith('tendril://https/')) return { kind: 'url', url: `https://${text.slice('tendril://https/'.length)}` };
   if (text.startsWith('tendril://http/')) return { kind: 'url', url: `http://${text.slice('tendril://http/'.length)}` };
   if (/^https?:\/\//u.test(text)) return { kind: 'url', url: text };
-  return { kind: 'workspace-page', slug: text };
+  if (text.startsWith('tendril://')) return { kind: 'workspace-page', slug: stripGitSuffix(text.slice('tendril://'.length)) };
+  return { kind: 'workspace-page', slug: stripGitSuffix(text) };
 }
 
 export function formatTendrilRemoteUrl(target) {
-  if (/^https:\/\//u.test(target)) return `tendril://https/${target.slice('https://'.length)}`;
-  if (/^http:\/\//u.test(target)) return `tendril://http/${target.slice('http://'.length)}`;
-  return `tendril://page/${target}`;
+  if (/^https?:\/\//u.test(target)) return `tendril::${target}`;
+  return `tendril://${target}`;
+}
+
+/** Env scrubbed of outer Git variables so fresh-repo commands stay safe inside Git hooks. */
+function cleanGitEnv(extra = {}) {
+  const env = { ...process.env, ...extra };
+  delete env.GIT_DIR;
+  delete env.GIT_WORK_TREE;
+  delete env.GIT_INDEX_FILE;
+  delete env.GIT_OBJECT_DIRECTORY;
+  delete env.GIT_ALTERNATE_OBJECT_DIRECTORIES;
+  delete env.GIT_COMMON_DIR;
+  return env;
 }
 
 const git = (cwd, args, options = {}) => execFileSync('git', args, { cwd, stdio: ['pipe', 'pipe', 'pipe'], maxBuffer: 256 * 1024 * 1024, ...options });
 const gitText = (cwd, args, options) => git(cwd, args, { encoding: 'utf8', ...options }).trim();
 
 /** Run git against a remote without letting a credential in its URL reach an error message. */
-async function gitRemote(cwd, args, url) {
+async function gitRemote(cwd, args, url, options = {}) {
   const { redactGitRemoteUrl } = await loadSourceCore();
-  try { return gitText(cwd, args); }
+  try { return gitText(cwd, args, options); }
   catch (error) {
     const clean = value => String(value ?? '').replaceAll(url, redactGitRemoteUrl(url));
     throw Object.assign(new Error(clean(error.stderr?.toString?.() || error.message)), { code: error.code === 'non_fast_forward' ? error.code : 'git_remote_failed' });
   }
 }
 
-/**
- * A local Git object database: verified reads through one `git cat-file --batch` process and
- * loose-object writes (exact bytes, so signatures and mergetags survive).
- */
-export async function openGitObjects(cwd) {
-  const gitDir = gitText(cwd, ['rev-parse', '--absolute-git-dir']);
-  if (gitText(cwd, ['rev-parse', '--show-object-format']) !== 'sha1') throw fail('git_object_format', 'Tendril source repositories use SHA-1 Git objects.');
-  const { gitObjectSha } = await loadSourceCore();
-  const child = spawn('git', ['cat-file', '--batch'], { cwd, stdio: ['pipe', 'pipe', 'inherit'] });
-  let buffer = Buffer.alloc(0);
+/** Chunk-backed line/byte reader over a child stdout stream that rejects cleanly on EOF or error. */
+function createStreamReader(child, label) {
+  const chunks = [];
+  let offset = 0;
+  let total = 0;
+  let ended = false;
+  let streamError = null;
   const waiters = [];
-  child.stdout.on('data', chunk => { buffer = Buffer.concat([buffer, chunk]); waiters.shift()?.(); });
-  const more = () => new Promise(resolve => waiters.push(resolve));
-  let queue = Promise.resolve();
-  const read = sha => (queue = queue.then(async () => {
-    child.stdin.write(`${sha}\n`);
-    let nl;
-    while ((nl = buffer.indexOf(10)) < 0) await more();
-    const header = buffer.subarray(0, nl).toString('utf8');
-    if (header.endsWith(' missing')) { buffer = buffer.subarray(nl + 1); return null; }
+  const wake = () => { while (waiters.length) waiters.shift()(); };
+  child.stdout.on('data', chunk => { chunks.push(chunk); total += chunk.length; wake(); });
+  child.stdout.on('end', () => { ended = true; wake(); });
+  child.on('error', error => { streamError = error; ended = true; wake(); });
+  child.on('close', code => {
+    if (code && !streamError) streamError = fail('git_process_failed', `${label} exited with code ${code}`);
+    ended = true;
+    wake();
+  });
+  const wait = () => new Promise((resolveWait, rejectWait) => {
+    if (streamError) return rejectWait(streamError);
+    if (ended) return rejectWait(fail('git_process_eof', `${label} closed unexpectedly`));
+    waiters.push(() => {
+      if (streamError) rejectWait(streamError);
+      else if (total > 0) resolveWait();
+      else if (ended) rejectWait(fail('git_process_eof', `${label} closed unexpectedly`));
+      else resolveWait();
+    });
+  });
+  const compact = () => {
+    if (!chunks.length) return Buffer.alloc(0);
+    if (chunks.length === 1 && offset === 0) return chunks[0];
+    const merged = Buffer.concat(chunks, total + offset).subarray(offset);
+    chunks.length = 0;
+    offset = 0;
+    if (merged.length) chunks.push(merged);
+    return merged;
+  };
+  const take = n => {
+    const buf = compact();
+    const out = buf.subarray(0, n);
+    if (n >= buf.length) { chunks.length = 0; offset = 0; total = 0; }
+    else { offset = n; total = buf.length - n; }
+    return out;
+  };
+  return {
+    async readLine() {
+      while (true) {
+        if (total > 0) {
+          let scanned = 0;
+          for (let i = 0; i < chunks.length; i++) {
+            const start = i === 0 ? offset : 0;
+            const idx = chunks[i].indexOf(10, start);
+            if (idx >= 0) {
+              const lineLen = scanned + (idx - start);
+              const slice = take(lineLen + 1);
+              return slice.subarray(0, lineLen).toString('utf8');
+            }
+            scanned += chunks[i].length - start;
+          }
+        }
+        await wait();
+      }
+    },
+    async readExact(length) {
+      while (total < length) await wait();
+      return take(length);
+    },
+  };
+}
+
+/**
+ * A local Git object database: verified reads through persistent `git cat-file --batch` and
+ * `--batch-check` processes, and loose-object writes (exact bytes, so signatures, annotated tags
+ * and mergetags survive).
+ */
+export async function openGitObjects(cwd, { env } = {}) {
+  const gitOpts = env ? { env } : {};
+  const gitDir = gitText(cwd, ['rev-parse', '--absolute-git-dir'], gitOpts);
+  const objectsDir = resolve(cwd, gitText(cwd, ['rev-parse', '--git-path', 'objects'], gitOpts));
+  if (gitText(cwd, ['rev-parse', '--show-object-format'], gitOpts) !== 'sha1') throw fail('git_object_format', 'Tendril source repositories use SHA-1 Git objects.');
+  const { gitObjectSha } = await loadSourceCore();
+
+  const batchChild = spawn('git', ['cat-file', '--batch'], { cwd, stdio: ['pipe', 'pipe', 'inherit'], ...gitOpts });
+  const batchReader = createStreamReader(batchChild, 'git cat-file --batch');
+  const checkChild = spawn('git', ['cat-file', '--batch-check=%(objectname) %(objecttype)'], { cwd, stdio: ['pipe', 'pipe', 'inherit'], ...gitOpts });
+  const checkReader = createStreamReader(checkChild, 'git cat-file --batch-check');
+
+  let readQueue = Promise.resolve();
+  const readObj = sha => (readQueue = readQueue.then(async () => {
+    batchChild.stdin.write(`${sha}\n`);
+    const header = await batchReader.readLine();
+    if (header.endsWith(' missing')) return null;
     const [, type, size] = header.split(' ');
     const length = Number(size);
-    while (buffer.length < nl + 1 + length + 1) await more();
-    const body = new Uint8Array(buffer.subarray(nl + 1, nl + 1 + length));
-    buffer = buffer.subarray(nl + 2 + length);
+    const rawWithNl = await batchReader.readExact(length + 1);
+    const body = new Uint8Array(rawWithNl.subarray(0, length));
     if (gitObjectSha(type, body) !== sha) throw fail('git_object_hash_mismatch', `Local object ${sha} does not match its id`);
     return { type, body };
   }));
-  const present = new Set();
+
+  const types = new Map(); // sha -> 'commit' | 'tree' | 'blob' | 'tag' | null
+  let checkQueue = Promise.resolve();
+  const checkMissing = shas => (checkQueue = checkQueue.then(async () => {
+    const unknown = [...new Set(shas)].filter(sha => SHA1_RE.test(sha) && !types.has(sha));
+    if (!unknown.length) return;
+    checkChild.stdin.write(unknown.join('\n') + '\n');
+    for (const sha of unknown) {
+      const line = await checkReader.readLine();
+      const match = /^([0-9a-f]{40}) (commit|tree|blob|tag)$/u.exec(line);
+      types.set(sha, match ? match[2] : null);
+    }
+  }));
+
   return {
     gitDir,
+    objectsDir,
     async read(sha, type) {
-      const object = await read(sha);
+      const object = await readObj(sha);
       if (!object || (type && object.type !== type)) throw fail('git_object_missing', `Local ${type ?? 'object'} ${sha} is missing`);
       return object.body;
     },
-    /** Whether `sha` is known to be present (no process spawn). */
-    known: sha => present.has(sha),
-    /** Which of `shas` the local database holds. */
-    has(shas) {
-      const want = shas.filter(sha => !present.has(sha));
-      if (want.length) {
-        const out = git(cwd, ['cat-file', '--batch-check=%(objectname) %(objecttype)'], { input: want.join('\n') + '\n', encoding: 'utf8' });
-        for (const line of out.split('\n')) if (/^[0-9a-f]{40} (?:commit|tree|blob|tag)$/u.test(line)) present.add(line.slice(0, 40));
-      }
-      return new Set(shas.filter(sha => present.has(sha)));
+    async readAny(sha) {
+      const object = await readObj(sha);
+      if (!object) throw fail('git_object_missing', `Local object ${sha} is missing`);
+      return object;
+    },
+    /** Whether `sha` is already known to be present locally. */
+    known: sha => Boolean(types.get(sha)),
+    /** Type of `sha` in the local database, or null if absent. */
+    async typeOf(sha) {
+      await checkMissing([sha]);
+      return types.get(sha) ?? null;
+    },
+    /** Which of `shas` the local database holds (loose or packed, zero extra process spawns). */
+    async has(shas) {
+      await checkMissing(shas);
+      return new Set(shas.filter(sha => Boolean(types.get(sha))));
     },
     async write(type, sha, body) {
-      if (present.has(sha)) return;
-      const path = join(gitDir, 'objects', sha.slice(0, 2), sha.slice(2));
+      if (types.get(sha)) return;
+      const path = join(objectsDir, sha.slice(0, 2), sha.slice(2));
       if (!existsSync(path)) {
-        await mkdir(join(gitDir, 'objects', sha.slice(0, 2)), { recursive: true });
-        const temp = `${path}.${process.pid}.tmp`;
+        await mkdir(join(objectsDir, sha.slice(0, 2)), { recursive: true });
+        const temp = `${path}.${process.pid}.${Math.random().toString(16).slice(2, 8)}.tmp`;
         await writeFile(temp, deflateSync(Buffer.concat([Buffer.from(`${type} ${body.byteLength}\0`), body])), { mode: 0o444 });
         await rename(temp, path);
       }
-      present.add(sha);
+      types.set(sha, type);
     },
-    close() { child.stdin.end(); },
+    close() {
+      try { batchChild.stdin.end(); } catch { /* closing */ }
+      try { checkChild.stdin.end(); } catch { /* closing */ }
+    },
   };
 }
 
@@ -122,46 +229,114 @@ async function allRefs(repo, prefix) {
   return { defaultBranch, refs };
 }
 
-/** Copy the commits reachable from `tips` and missing locally into the local database. */
-async function exportToLocal(repo, objects, tips, cwd) {
-  const localTips = gitText(cwd, ['for-each-ref', '--format=%(objectname)']).split('\n').filter(sha => SHA1_RE.test(sha));
-  const held = objects.has([...new Set([...tips, ...localTips])]);
+/** Copy the commits/tags/trees/blobs reachable from `tips` and missing locally into the local database. */
+async function exportToLocal(repo, objects, tips, cwd, { cloning = false, env, onProgress } = {}) {
+  const localTips = cloning
+    ? []
+    : gitText(cwd, ['for-each-ref', '--format=%(objectname)'], env ? { env } : {}).split('\n').filter(sha => SHA1_RE.test(sha));
+  const held = await objects.has([...new Set([...tips, ...localTips])]);
   const wanted = tips.filter(sha => !held.has(sha));
   if (!wanted.length) return 0;
+  let writtenObjects = 0;
   const result = await repo.exportGit({
     tips: wanted,
     exclude: localTips.filter(sha => held.has(sha)),
     skip: sha => objects.known(sha),
-    write: (type, sha, body) => objects.write(type, sha, body),
+    has: shas => objects.has(shas),
+    write: async (type, sha, body) => {
+      await objects.write(type, sha, body);
+      writtenObjects += 1;
+      if (onProgress && writtenObjects % 50 === 0) onProgress(`Receiving objects: ${writtenObjects}`);
+    },
   });
   return result.commits;
 }
 
-/** Store local commits `base..sha` in the repository and move `ref`. */
-async function importFromLocal(repo, objects, cwd, { ref, sha, expectedOldSha, force, operationId }) {
-  const known = [];
-  for (const candidate of [expectedOldSha, ...(await allRefs(repo)).refs.map(r => r.sha)]) {
-    if (candidate && objects.has([candidate]).has(candidate)) known.push(candidate);
+/** Parse the target SHA and type of a raw Git annotated tag object. */
+function parseTagTarget(raw) {
+  const text = Buffer.from(raw).toString('utf8');
+  const lines = text.split('\n');
+  const obj = /^object ([0-9a-f]{40})$/u.exec(lines[0] ?? '');
+  const type = /^type (commit|tag|tree|blob)$/u.exec(lines[1] ?? '');
+  return obj && type ? { targetSha: obj[1], targetType: type[1] } : null;
+}
+
+/** Store local commits (and annotated tags) reachable from `sha` and move `ref`. */
+async function importFromLocal(repo, objects, cwd, {
+  ref, sha, expectedOldSha, force, cas = false, allowUnignored = false, dryRun = false, operationId, env, onProgress,
+}) {
+  const gitOpts = env ? { env } : {};
+  const remoteAll = (await allRefs(repo)).refs.map(r => r.sha);
+  const candidates = [...new Set([expectedOldSha, ...remoteAll].filter(Boolean))];
+  const heldCandidates = candidates.length ? await objects.has(candidates) : new Set();
+  const known = candidates.filter(c => heldCandidates.has(c));
+
+  // If `sha` is an annotated tag (or chain of tags), collect every tag object and peel to commit.
+  const tags = [];
+  let commitTip = sha;
+  for (let depth = 0; depth < 8 && commitTip; depth++) {
+    const t = await objects.typeOf(commitTip);
+    if (t !== 'tag') break;
+    const raw = await objects.read(commitTip, 'tag');
+    tags.push({ sha: commitTip, raw });
+    const parsed = parseTagTarget(raw);
+    if (!parsed) throw fail('source_tag_invalid', `Malformed annotated tag ${commitTip}`);
+    commitTip = parsed.targetType === 'commit' || parsed.targetType === 'tag' ? parsed.targetSha : null;
   }
-  const list = gitText(cwd, ['rev-list', '--topo-order', '--reverse', sha, ...(known.length ? ['--not', ...new Set(known)] : [])]);
+  tags.reverse();
+
   const commits = [];
-  for (const commitSha of list ? list.split('\n') : []) commits.push({ sha: commitSha, raw: await objects.read(commitSha, 'commit') });
-  const { decodeGitTree } = await loadSourceCore();
+  if (commitTip) {
+    const list = gitText(cwd, ['rev-list', '--topo-order', '--reverse', commitTip, ...(known.length ? ['--not', ...known] : [])], gitOpts);
+    const shas = list ? list.split('\n').filter(Boolean) : [];
+    for (let i = 0; i < shas.length; i++) {
+      const commitSha = shas[i];
+      commits.push({ sha: commitSha, raw: await objects.read(commitSha, 'commit') });
+      if (onProgress && (i + 1) % 50 === 0) onProgress(`Reading commits: ${i + 1}/${shas.length}`);
+    }
+  }
+
+  const { assertPublicSourceSafe, decodeGitTree, parseGitCommit } = await loadSourceCore();
+  if (dryRun) {
+    // Validate commits, trees, path policy and fast-forward/CAS without mutating the page.
+    const seenTrees = new Set();
+    const checkTree = async (treeSha, prefix = '') => {
+      if (seenTrees.has(treeSha)) return;
+      seenTrees.add(treeSha);
+      for (const entry of decodeGitTree(await objects.read(treeSha, 'tree'))) {
+        if (entry.mode === '40000') await checkTree(entry.sha, `${prefix}${entry.name}/`);
+        else if (entry.mode !== '160000' && !(await repo.isPrivateLog()) && !allowUnignored) assertPublicSourceSafe([`${prefix}${entry.name}`]);
+      }
+    };
+    for (const c of commits) await checkTree(parseGitCommit(c.raw).treeSha);
+    const current = await repo.resolve(ref);
+    if (cas && current !== (expectedOldSha ?? null)) return { outcome: 'rejected', rejectionCode: 'non_fast_forward' };
+    if (!force && current && current !== sha) {
+      let isAnc = false;
+      try { git(cwd, ['merge-base', '--is-ancestor', current, commitTip ?? sha], gitOpts); isAnc = true; } catch { isAnc = false; }
+      if (!isAnc) return { outcome: 'rejected', rejectionCode: 'non_fast_forward' };
+    }
+    return { outcome: current === sha ? 'unchanged' : 'updated', dryRun: true };
+  }
+
   return repo.importGit({
-    ref, newSha: sha, commits, expectedOldSha: expectedOldSha ?? null, force, operationId,
+    ref, newSha: sha, commits, tags, expectedOldSha: expectedOldSha ?? null, force, cas, allowUnignored, operationId,
     loadTree: async treeSha => decodeGitTree(await objects.read(treeSha, 'tree')),
     loadBlob: blobSha => objects.read(blobSha, 'blob'),
   });
 }
 
-/** A stable id for one ref update, so a retried `git push` replays rather than repeats. */
-const pushOperationId = (ref, oldSha, newSha) => `git-push-${createHash('sha256').update(`${ref}\0${oldSha ?? ''}\0${newSha}`).digest('hex').slice(0, 40)}`;
+/** A stable id for one ref update scoped to the prior ref opId, so retries replay while A->B->A->B still applies. */
+const pushOperationId = (ref, oldSha, oldOpId, newSha) =>
+  `git-push-${createHash('sha256').update(`${ref}\0${oldSha ?? ''}\0${oldOpId ?? ''}\0${newSha}`).digest('hex').slice(0, 40)}`;
 
 /**
- * `gitremote-helpers(7)` loop with the `fetch` and `push` capabilities: objects move verbatim
+ * `gitremote-helpers(7)` loop with `fetch`, `push` and `option` capabilities: objects move verbatim
  * between the local repository (`GIT_DIR`) and the page repository, verified by their Git ids.
  */
-export async function runGitRemoteHelper({ remoteUrl, stdin, stdout, stderr, withTargetSession, cwd = process.cwd() }) {
+export async function runGitRemoteHelper({
+  remoteUrl, stdin, stdout, stderr, withTargetSession, cwd = process.cwd(), onCloning, onPublish,
+}) {
   const input = stdin[Symbol.asyncIterator]();
   let pending = Buffer.alloc(0);
   const readLine = async () => {
@@ -178,48 +353,148 @@ export async function runGitRemoteHelper({ remoteUrl, stdin, stdout, stderr, wit
   const out = text => stdout.write(text);
   const { createSourceRepo } = await loadSourceCore();
 
-  return withTargetSession(parseTendrilRemoteUrl(remoteUrl), async session => {
+  const state = {
+    verbosity: 1,
+    progress: false,
+    cloning: false,
+    dryRun: false,
+    pushOptions: new Set(),
+    cas: new Map(), // ref -> expectedSha | null
+  };
+  const note = msg => { if (state.verbosity > 0) stderr.write(`remote: ${msg}\n`); };
+  const progress = msg => { if (state.progress && state.verbosity > 0) stderr.write(`remote: ${msg}\n`); };
+
+  const applyOption = line => {
+    const rest = line.slice('option '.length);
+    const sp = rest.indexOf(' ');
+    const name = sp >= 0 ? rest.slice(0, sp) : rest;
+    const value = sp >= 0 ? rest.slice(sp + 1) : '';
+    if (name === 'verbosity') { state.verbosity = Number(value) || 0; return 'ok\n'; }
+    if (name === 'progress') { state.progress = value === 'true'; return 'ok\n'; }
+    if (name === 'cloning') { state.cloning = value === 'true'; return 'ok\n'; }
+    if (name === 'dry-run') { state.dryRun = value === 'true'; return 'ok\n'; }
+    if (name === 'push-option') {
+      if (value === 'publish' || value === 'allow-unignored') { state.pushOptions.add(value); return 'ok\n'; }
+      return `error unsupported push option '${value}' (supported: publish, allow-unignored)\n`;
+    }
+    if (name === 'cas') {
+      const colon = value.indexOf(':');
+      if (colon < 1) return 'error invalid cas option\n';
+      const refName = value.slice(0, colon);
+      const expected = value.slice(colon + 1);
+      state.cas.set(refName, expected && SHA1_RE.test(expected) ? expected : null);
+      return 'ok\n';
+    }
+    return 'unsupported\n';
+  };
+
+  return withTargetSession(parseTendrilRemoteUrl(remoteUrl), async (session, meta = {}) => {
     const repo = createSourceRepo(session);
     let objects;
     const local = async () => (objects ??= await openGitObjects(cwd));
-    const remoteRefs = new Map();
+    const remoteRefs = new Map(); // name -> { sha, opId }
+    let defaultBranch = 'main';
+    let cloningPersisted = false;
+    const maybePersistCloning = async () => {
+      if (cloningPersisted || !state.cloning || typeof onCloning !== 'function') return;
+      cloningPersisted = true;
+      try { await onCloning({ cwd, gitDir: (await local()).gitDir }); } catch { /* best-effort */ }
+    };
     try {
       while (true) {
         const line = await readLine();
         if (line === null || line === '') break;
         if (line === 'capabilities') { out('fetch\npush\noption\n\n'); continue; }
-        if (line.startsWith('option ')) { out('unsupported\n'); continue; }
+        if (line.startsWith('option ')) { out(applyOption(line)); continue; }
         if (line === 'list' || line === 'list for-push') {
-          const { defaultBranch, refs } = await allRefs(repo);
+          await maybePersistCloning();
+          const listed = await allRefs(repo);
+          defaultBranch = listed.defaultBranch;
           remoteRefs.clear();
-          for (const { name, sha } of refs) { remoteRefs.set(name, sha); out(`${sha} ${name}\n`); }
+          for (const { name, sha, opId } of listed.refs) { remoteRefs.set(name, { sha, opId: opId ?? null }); out(`${sha} ${name}\n`); }
           if (remoteRefs.has(`refs/heads/${defaultBranch}`)) out(`@refs/heads/${defaultBranch} HEAD\n`);
+          if (!(await repo.isInitialized()) && line === 'list') {
+            note('This page has not initialized its self-hosted source repository yet. Push commits here (or run `tendril source push`) to initialize it.');
+          }
           out('\n');
           continue;
         }
         if (line.startsWith('fetch ')) {
+          await maybePersistCloning();
           const tips = (await batch(line)).map(l => l.split(' ')[1]).filter(sha => SHA1_RE.test(sha));
-          await exportToLocal(repo, await local(), [...new Set(tips)], cwd);
+          await exportToLocal(repo, await local(), [...new Set(tips)], cwd, { cloning: state.cloning, onProgress: progress });
           out('\n');
           continue;
         }
         if (line.startsWith('push ')) {
-          for (const spec of await batch(line)) {
+          if (meta.readOnly) {
+            for (const spec of await batch(line)) {
+              const m = /^push (\+?)([^:]*):(.+)$/u.exec(spec);
+              if (m) out(`error ${m[3]} read-only public remote (fork this page to push)\n`);
+            }
+            out('\n');
+            continue;
+          }
+          const lines = await batch(line);
+          const specs = [];
+          for (const entry of lines) {
+            if (entry.startsWith('option ')) applyOption(entry);
+            else specs.push(entry);
+          }
+          for (const spec of specs) {
             const m = /^push (\+?)([^:]*):(.+)$/u.exec(spec);
             if (!m) { out(`error ${spec.slice(5)} invalid refspec\n`); continue; }
             const [, plus, src, dst] = m;
-            const oldSha = remoteRefs.get(dst) ?? null;
+            const prev = remoteRefs.get(dst) ?? { sha: null, opId: null };
+            const hasCas = state.cas.has(dst);
+            const expectedOldSha = hasCas ? state.cas.get(dst) : prev.sha;
             try {
               if (!src) {
-                await repo.deleteRef({ ref: dst, ...(oldSha ? { expectedOldSha: oldSha } : {}), operationId: pushOperationId(dst, oldSha, 'delete') });
+                if (state.dryRun) { out(`ok ${dst}\n`); continue; }
+                await repo.deleteRef({ ref: dst, ...(expectedOldSha ? { expectedOldSha } : {}), operationId: pushOperationId(dst, prev.sha, prev.opId, 'delete') });
+                remoteRefs.delete(dst);
                 out(`ok ${dst}\n`);
                 continue;
               }
-              const sha = gitText(cwd, ['rev-parse', '--verify', `${src}^{commit}`]);
-              const result = await importFromLocal(repo, await local(), cwd, { ref: dst, sha, expectedOldSha: oldSha, force: plus === '+', operationId: pushOperationId(dst, oldSha, sha) });
-              if (result.outcome === 'conflict') out(`error ${dst} ${dst} moved concurrently; your commits are kept as ${result.conflictRef ?? sha}\n`);
-              else if (result.outcome === 'rejected') out(`error ${dst} ${result.rejectionCode ?? 'rejected'}\n`);
-              else out(`ok ${dst}\n`);
+              const sha = gitText(cwd, ['rev-parse', '--verify', src]);
+              const result = await importFromLocal(repo, await local(), cwd, {
+                ref: dst,
+                sha,
+                expectedOldSha,
+                force: plus === '+' || hasCas,
+                cas: hasCas,
+                allowUnignored: state.pushOptions.has('allow-unignored'),
+                dryRun: state.dryRun,
+                operationId: pushOperationId(dst, prev.sha, prev.opId, sha),
+                onProgress: progress,
+              });
+              if (result.outcome === 'conflict') {
+                const branch = dst.startsWith('refs/heads/') ? dst.slice('refs/heads/'.length) : dst;
+                const cRef = result.conflictRef ?? sha;
+                note(`${dst} moved concurrently; your commits are preserved at ${cRef}.`);
+                if (dst.startsWith('refs/heads/')) {
+                  note(`To reconcile: git fetch origin && git merge origin/${branch} && git push origin ${branch} :${cRef}`);
+                }
+                out(`error ${dst} ${dst} moved concurrently; kept as ${cRef}\n`);
+              } else if (result.outcome === 'rejected') {
+                out(`error ${dst} ${result.rejectionCode ?? 'rejected'}\n`);
+              } else {
+                if (!state.dryRun) remoteRefs.set(dst, { sha, opId: result.opId ?? null });
+                if (!state.dryRun && dst.startsWith('refs/heads/')) {
+                  const branch = dst.slice('refs/heads/'.length);
+                  if (state.pushOptions.has('publish')) {
+                    if (typeof onPublish !== 'function') throw fail('publish_unavailable', 'Publishing via -o publish is unavailable on this remote.');
+                    const pub = await onPublish({ session, repo, branch, commitSha: sha });
+                    note(`Published branch '${branch}' (rev ${pub?.revision ?? pub?.version ?? '?'})${pub?.url ? ` -> ${pub.url}` : ''}`);
+                  } else if (branch === defaultBranch) {
+                    const pubStatus = await repo.publication({ branch }).catch(() => null);
+                    if (pubStatus?.drift === true) {
+                      note(`Branch '${branch}' is ahead of the live release; publish with \`tendril source publish ${meta.slug ?? '<slug>'}\` or \`git push -o publish\`.`);
+                    }
+                  }
+                }
+                out(`ok ${dst}\n`);
+              }
             } catch (error) {
               stderr.write(`git-remote-tendril: ${dst}: ${error?.message ?? error}\n`);
               out(`error ${dst} ${String(error?.code ?? 'push_failed').replaceAll('\n', ' ')}\n`);
@@ -234,91 +509,195 @@ export async function runGitRemoteHelper({ remoteUrl, stdin, stdout, stderr, wit
   });
 }
 
-export function configureSourceRemotes(dir, { originUrl, upstreamUrl = null, forkRemotes = [] } = {}) {
+export function configureSourceRemotes(dir, { originUrl, upstreamUrl = null, forkRemotes = [], workspaceRoot = null } = {}) {
   if (!existsSync(join(dir, '.git'))) throw new Error('Open an existing Git checkout before configuring Tendril remotes.');
-  const setRemote = (name, url) => {
-    try { git(dir, ['remote', 'remove', name]); } catch { /* not configured */ }
-    git(dir, ['remote', 'add', name, url]);
+  const env = cleanGitEnv();
+  const setRemote = (name, url, { useVcs = false, includeConflicts = false } = {}) => {
+    try { git(dir, ['remote', 'remove', name], { env }); } catch { /* not configured */ }
+    if (useVcs && /^https?:\/\//u.test(url)) {
+      git(dir, ['remote', 'add', name, url], { env });
+      git(dir, ['config', `remote.${name}.vcs`, 'tendril'], { env });
+    } else {
+      git(dir, ['remote', 'add', name, useVcs ? formatTendrilRemoteUrl(url) : url], { env });
+    }
+    if (includeConflicts) {
+      git(dir, ['config', '--add', `remote.${name}.fetch`, `+refs/conflicts/*:refs/remotes/${name}/conflicts/*`], { env });
+    }
   };
-  if (originUrl) setRemote('origin', originUrl);
-  if (upstreamUrl) setRemote('upstream', formatTendrilRemoteUrl(upstreamUrl));
-  for (const fork of forkRemotes) if (/^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$/u.test(fork?.name ?? '') && fork?.url) setRemote(fork.name, formatTendrilRemoteUrl(fork.url));
-  return { directory: dir, originUrl, upstreamUrl };
+  if (originUrl) setRemote('origin', originUrl, { includeConflicts: true });
+  if (upstreamUrl) setRemote('upstream', upstreamUrl, { useVcs: true });
+  for (const fork of forkRemotes) {
+    if (/^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$/u.test(fork?.name ?? '') && fork?.url) {
+      setRemote(fork.name, fork.url, { useVcs: true });
+    }
+  }
+  if (workspaceRoot) git(dir, ['config', 'tendril.workspace', resolve(workspaceRoot)], { env });
+  return { directory: dir, originUrl, upstreamUrl, forkRemotes: forkRemotes.map(f => ({ name: f.name, url: f.url })) };
 }
 
-/** Materialize the page repository into an empty directory with `origin` (and `upstream`) remotes. */
-export async function checkoutSourceToDirectory(session, targetDir, { originUrl, upstreamUrl = null, forkRemotes = [] } = {}) {
+/** Materialize the page repository into an empty directory with standard Git tracking refs and remotes. */
+export async function checkoutSourceToDirectory(session, targetDir, { originUrl, upstreamUrl = null, forkRemotes = [], workspaceRoot = null, branch = null } = {}) {
   const dir = resolve(targetDir);
   await mkdir(dir, { recursive: true });
   if ((await readdir(dir)).length > 0) throw new Error('Source checkout needs an empty directory. Use source remotes to configure an existing checkout.');
   const { createSourceRepo } = await loadSourceCore();
   const repo = createSourceRepo(session);
   const { defaultBranch, refs } = await allRefs(repo);
-  git(dir, ['init', '-q', '-b', defaultBranch]);
-  configureSourceRemotes(dir, { originUrl, upstreamUrl, forkRemotes });
-  const objects = await openGitObjects(dir);
+  const checkoutBranch = branch || defaultBranch;
+  const env = cleanGitEnv();
+  git(dir, ['init', '-q', '-b', checkoutBranch], { env });
+  configureSourceRemotes(dir, { originUrl, upstreamUrl, forkRemotes, workspaceRoot });
+  const objects = await openGitObjects(dir, { env });
   let commits = 0;
-  try { commits = await exportToLocal(repo, objects, [...new Set(refs.map(r => r.sha))], dir); } finally { objects.close(); }
-  for (const { name, sha } of refs) git(dir, ['update-ref', name, sha]);
-  const head = refs.find(r => r.name === `refs/heads/${defaultBranch}`)?.sha ?? null;
-  if (head) git(dir, ['checkout', '-q', defaultBranch]);
-  return { directory: dir, defaultBranch, headSha: head, commitCount: commits, originUrl, upstreamUrl };
+  try { commits = await exportToLocal(repo, objects, [...new Set(refs.map(r => r.sha))], dir, { cloning: true, env }); } finally { objects.close(); }
+  for (const { name, sha } of refs) {
+    if (name.startsWith('refs/heads/')) {
+      git(dir, ['update-ref', `refs/remotes/origin/${name.slice('refs/heads/'.length)}`, sha], { env });
+    } else if (name.startsWith('refs/conflicts/')) {
+      git(dir, ['update-ref', `refs/remotes/origin/conflicts/${name.slice('refs/conflicts/'.length)}`, sha], { env });
+    } else if (name.startsWith('refs/tags/')) {
+      git(dir, ['update-ref', name, sha], { env });
+    }
+  }
+  const headRef = `refs/heads/${checkoutBranch}`;
+  const head = refs.find(r => r.name === headRef)?.sha ?? null;
+  if (head) {
+    git(dir, ['update-ref', headRef, head], { env });
+    git(dir, ['config', `branch.${checkoutBranch}.remote`, 'origin'], { env });
+    git(dir, ['config', `branch.${checkoutBranch}.merge`, headRef], { env });
+    git(dir, ['reset', '-q', '--hard', head], { env });
+  }
+  return { directory: dir, defaultBranch, branch: checkoutBranch, headSha: head, commitCount: commits, originUrl, upstreamUrl };
 }
 
 /**
  * Two-way fast-forward mirror between the page repository and a Git remote (GitHub or any URL).
  * Never force-pushes; the recorded mirror URL never carries credentials.
  */
-export async function mirrorSourceWithGitRemote(session, gitRemoteUrl, { direction = 'both', branch = undefined } = {}) {
+export async function mirrorSourceWithGitRemote(session, gitRemoteUrl, { direction = 'both', branch = undefined, all = false } = {}) {
   if (!['push', 'pull', 'both'].includes(direction)) throw new Error(`Invalid mirror direction: ${direction}. Use push, pull, or both.`);
   const { createSourceRepo, redactGitRemoteUrl } = await loadSourceCore();
   const repo = createSourceRepo(session);
   const summary = await repo.summary();
   const targetBranch = branch ?? summary.defaultBranch ?? 'main';
-  const ref = `refs/heads/${targetBranch}`;
+  const env = cleanGitEnv();
   const scratch = await mkdtemp(join(tmpdir(), 'tendril-mirror-'));
   try {
-    git(scratch, ['init', '-q', '--bare']);
-    const objects = await openGitObjects(scratch);
-    let pulledSha = null, pushedSha = null;
+    git(scratch, ['init', '-q', '--bare'], { env });
+    const objects = await openGitObjects(scratch, { env });
+    const mirrored = [];
     try {
-      let localSha = await repo.resolve(ref);
-      if (localSha) { await exportToLocal(repo, objects, [localSha], scratch); git(scratch, ['update-ref', ref, localSha]); }
-      if (direction !== 'push') {
-        let remoteSha = null;
-        try {
-          await gitRemote(scratch, ['fetch', '-q', gitRemoteUrl, `+${ref}:refs/remotes/mirror/${targetBranch}`], gitRemoteUrl);
-          remoteSha = gitText(scratch, ['rev-parse', `refs/remotes/mirror/${targetBranch}`]);
-        } catch (error) { if (direction === 'pull') throw error; }
-        if (remoteSha && remoteSha !== localSha) {
-          let fastForward = !localSha;
-          if (localSha) { try { git(scratch, ['merge-base', '--is-ancestor', localSha, remoteSha]); fastForward = true; } catch { fastForward = false; } }
-          if (fastForward) {
-            const result = await importFromLocal(repo, objects, scratch, { ref, sha: remoteSha, expectedOldSha: localSha, force: false, operationId: pushOperationId(ref, localSha, remoteSha) });
-            if (result.outcome !== 'updated' && result.outcome !== 'unchanged') throw fail(result.outcome === 'conflict' ? 'non_fast_forward' : 'mirror_pull_rejected', `Mirror pull did not move ${ref}: ${result.outcome}`);
-            pulledSha = localSha = remoteSha;
-            git(scratch, ['update-ref', ref, remoteSha]);
-          } else if (direction === 'pull') {
-            throw fail('non_fast_forward', `${redactGitRemoteUrl(gitRemoteUrl)} ${ref} (${remoteSha.slice(0, 10)}) is not a fast-forward of the page (${localSha.slice(0, 10)}). Merge locally first.`);
-          }
+      // Probe the remote up front so auth/network errors fail immediately instead of being swallowed.
+      const lsRaw = await gitRemote(scratch, ['ls-remote', '--heads', '--tags', gitRemoteUrl], gitRemoteUrl, { env });
+      const remoteMap = new Map();
+      for (const line of lsRaw ? lsRaw.split('\n') : []) {
+        const [sha, name] = line.split('\t');
+        if (SHA1_RE.test(sha ?? '') && name && !name.endsWith('^{}')) remoteMap.set(name, sha);
+      }
+
+      const localAll = await allRefs(repo);
+      const localMap = new Map(localAll.refs.filter(r => r.name.startsWith('refs/heads/') || r.name.startsWith('refs/tags/')).map(r => [r.name, r]));
+      const refsToMirror = all
+        ? [...new Set([...localMap.keys(), ...remoteMap.keys()])].sort()
+        : [`refs/heads/${targetBranch}`];
+
+      const localTips = refsToMirror.map(r => localMap.get(r)?.sha).filter(Boolean);
+      if (localTips.length) {
+        await exportToLocal(repo, objects, [...new Set(localTips)], scratch, { cloning: true, env });
+        for (const ref of refsToMirror) {
+          const entry = localMap.get(ref);
+          if (entry) git(scratch, ['update-ref', ref, entry.sha], { env });
         }
       }
-      if (direction !== 'pull' && localSha) {
-        await gitRemote(scratch, ['push', '-q', gitRemoteUrl, `${ref}:${ref}`], gitRemoteUrl);
-        pushedSha = localSha;
+
+      for (const ref of refsToMirror) {
+        const localEntry = localMap.get(ref) ?? null;
+        let localSha = localEntry?.sha ?? null;
+        const remoteSha = remoteMap.get(ref) ?? null;
+        let pulledSha = null, pushedSha = null;
+
+        if (direction !== 'push' && remoteSha && remoteSha !== localSha) {
+          const tmpRef = `refs/remotes/mirror/${createHash('sha1').update(ref).digest('hex')}`;
+          await gitRemote(scratch, ['fetch', '-q', gitRemoteUrl, `+${ref}:${tmpRef}`], gitRemoteUrl, { env });
+          let fastForward = !localSha;
+          if (localSha) {
+            try { git(scratch, ['merge-base', '--is-ancestor', localSha, remoteSha], { env }); fastForward = true; } catch { fastForward = false; }
+          }
+          if (fastForward) {
+            const result = await importFromLocal(repo, objects, scratch, {
+              ref, sha: remoteSha, expectedOldSha: localSha, force: false,
+              operationId: pushOperationId(ref, localSha, localEntry?.opId ?? null, remoteSha), env,
+            });
+            if (result.outcome !== 'updated' && result.outcome !== 'unchanged') {
+              throw fail(result.outcome === 'conflict' ? 'non_fast_forward' : 'mirror_pull_rejected', `Mirror pull did not move ${ref}: ${result.outcome}`);
+            }
+            pulledSha = localSha = remoteSha;
+            git(scratch, ['update-ref', ref, remoteSha], { env });
+          } else {
+            // Check whether local is ahead of remote (valid push in 'both' mode) or genuinely diverged.
+            let localAhead = false;
+            try { git(scratch, ['merge-base', '--is-ancestor', remoteSha, localSha], { env }); localAhead = true; } catch { localAhead = false; }
+            if (direction === 'pull' || !localAhead) {
+              throw fail('non_fast_forward', `${redactGitRemoteUrl(gitRemoteUrl)} ${ref} (${remoteSha.slice(0, 10)}) and page (${localSha.slice(0, 10)}) have diverged. Merge locally first.`);
+            }
+          }
+        }
+        if (direction !== 'pull' && localSha && localSha !== remoteSha) {
+          await gitRemote(scratch, ['push', '-q', gitRemoteUrl, `${ref}:${ref}`], gitRemoteUrl, { env });
+          pushedSha = localSha;
+        }
+        mirrored.push({ ref, pulledSha, pushedSha, latestSha: pushedSha ?? pulledSha ?? localSha });
       }
     } finally { objects.close(); }
-    const latestSha = pushedSha ?? pulledSha ?? await repo.resolve(ref);
-    await repo.setMirror({ url: gitRemoteUrl, ...(latestSha ? { lastSha: latestSha } : {}) });
-    return { branch: targetBranch, ref, pulledSha, pushedSha, latestSha, remote: redactGitRemoteUrl(gitRemoteUrl) };
+    const primary = mirrored.find(m => m.ref === `refs/heads/${targetBranch}`) ?? mirrored[0] ?? { ref: `refs/heads/${targetBranch}`, pulledSha: null, pushedSha: null, latestSha: null };
+    await repo.setMirror({ url: gitRemoteUrl, ...(primary.latestSha ? { lastSha: primary.latestSha } : {}) });
+    return {
+      branch: targetBranch,
+      ref: primary.ref,
+      pulledSha: primary.pulledSha,
+      pushedSha: primary.pushedSha,
+      latestSha: primary.latestSha,
+      ...(all ? { refs: mirrored } : {}),
+      remote: redactGitRemoteUrl(gitRemoteUrl),
+    };
   } finally {
     await rm(scratch, { recursive: true, force: true });
   }
 }
 
-/** Walk a local page directory into `{ files, fileModes }`, skipping ignored and secret files. */
+/** Simple `.gitignore` matcher for non-Git directory snapshots (`tendril source push`). */
+async function loadGitignoreMatcher(dir) {
+  const path = join(dir, '.gitignore');
+  if (!existsSync(path)) return () => false;
+  const text = await readFile(path, 'utf8').catch(() => '');
+  const rules = [];
+  for (const raw of text.split(/\r?\n/u)) {
+    const line = raw.trim();
+    if (!line || line.startsWith('#')) continue;
+    const negated = line.startsWith('!');
+    const pattern = negated ? line.slice(1) : line;
+    const dirOnly = pattern.endsWith('/');
+    const clean = pattern.replace(/^\/+/u, '').replace(/\/+$/u, '');
+    if (!clean) continue;
+    const anchored = pattern.startsWith('/') || clean.includes('/');
+    const escaped = clean.replace(/[.+^${}()|[\]\\]/gu, '\\$&').replace(/\*\*/gu, '::GLOBSTAR::').replace(/\*/gu, '[^/]*').replace(/\?/gu, '[^/]').replace(/::GLOBSTAR::/gu, '.*');
+    const re = new RegExp(anchored ? `^${escaped}(?:/|$)` : `(?:^|/)${escaped}(?:/|$)`, 'u');
+    rules.push({ negated, dirOnly, re });
+  }
+  return (rel, isDir) => {
+    let ignored = false;
+    for (const rule of rules) {
+      if (rule.dirOnly && !isDir && !rel.includes('/')) continue;
+      if (rule.re.test(rel)) ignored = !rule.negated;
+    }
+    return ignored;
+  };
+}
+
+/** Walk a local page directory into `{ files, fileModes }`, skipping ignored, `.gitignore`d, and secret files. */
 export async function collectDirectorySourceFiles(dir, { allowUnignored = false } = {}) {
   const { isIgnoredSourcePath, normalizeSourcePath } = await loadSourceCore();
+  const gitignored = allowUnignored ? () => false : await loadGitignoreMatcher(dir);
   const files = {}, fileModes = {};
   const walk = async (cur, prefix = '') => {
     for (const entry of (await readdir(cur, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name))) {
@@ -326,6 +705,7 @@ export async function collectDirectorySourceFiles(dir, { allowUnignored = false 
       if (/^\.git[. ]*$/iu.test(entry.name) || (!allowUnignored && isIgnoredSourcePath(rel))) continue;
       const full = join(cur, entry.name);
       const st = await lstat(full);
+      if (!allowUnignored && gitignored(rel, st.isDirectory())) continue;
       if (st.isSymbolicLink()) { files[normalizeSourcePath(rel)] = encoder.encode(await readlink(full)); fileModes[rel] = '120000'; }
       else if (st.isDirectory()) await walk(full, rel);
       else if (st.isFile()) {
@@ -339,8 +719,8 @@ export async function collectDirectorySourceFiles(dir, { allowUnignored = false 
 }
 
 /** Commit a local directory to the page repository (`tendril source push`). */
-export async function commitDirectoryToSource(session, dir, { message = 'Update Tendril source\n', ref, allowUnignored = false, author, operationId } = {}) {
+export async function commitDirectoryToSource(session, dir, { message = 'Update Tendril source\n', ref, allowUnignored = false, author, skipIfUnchanged = true, operationId } = {}) {
   const { createSourceRepo } = await loadSourceCore();
   const { files, fileModes } = await collectDirectorySourceFiles(dir, { allowUnignored });
-  return createSourceRepo(session).commit({ files, fileModes, ...(ref ? { ref } : {}), message, allowUnignored, ...(author ? { author } : {}), ...(operationId ? { operationId } : {}) });
+  return createSourceRepo(session).commit({ files, fileModes, ...(ref ? { ref } : {}), message, allowUnignored, skipIfUnchanged, ...(author ? { author } : {}), ...(operationId ? { operationId } : {}) });
 }

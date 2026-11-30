@@ -122,7 +122,8 @@ test('git push and fetch through git-remote-tendril keep every commit id, signat
     const checkout = join(root, 'c');
     const checked = await checkoutSourceToDirectory(session, checkout, { originUrl: 'tendril://page/notes', upstreamUrl: 'https://starters.example/notes' });
     assert.equal(checked.headSha, next);
-    assert.equal(git(checkout, ['remote', 'get-url', 'upstream']), 'tendril://https/starters.example/notes');
+    assert.equal(git(checkout, ['remote', 'get-url', 'upstream']), 'https://starters.example/notes');
+    assert.equal(git(checkout, ['config', '--get', 'remote.upstream.vcs']), 'tendril');
     assert.equal(readFileSync(join(checkout, 'page.mjs'), 'utf8'), 'export const version = 3;\n');
     const bare = join(root, 'mirror.git');
     git(root, ['init', '-q', '--bare', bare]);
@@ -170,7 +171,7 @@ for (const privateLog of [false, true]) {
     const { session, device } = await openSourceLog({ privateLog });
     try {
       const repo = createSourceRepo(session);
-      assert.deepEqual(await repo.publication(), { published: null, head: null, source: null, drift: false });
+      assert.deepEqual(await repo.publication(), { branch: 'main', published: null, head: null, source: null, drift: false });
       const first = await repo.commit({ files: { 'index.html': '<p>v1</p>\n' }, message: 'v1', operationId: 'v1' });
       const { derivation, treeHash } = await repo.derivation();
       assert.equal(treeHash, first.treeHash);

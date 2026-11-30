@@ -691,6 +691,7 @@ export function createAdmission(session, {
   // device removed. One is not enough: the sync that delivered the removal may not yet
   // have delivered a later readmission.
   let removalSyncs = 0;
+  let mailboxRefusedAsRemoved = false;
   let known = new Set((roster().members ?? []).map(m => m.publicKey));
   let seenPending = new Set();
   let seenRejected = new Set();
@@ -788,7 +789,7 @@ export function createAdmission(session, {
     // Confirmed removal: phase `removed`, this key on the verified on-log removed list, and the
     // host agreeing: two consecutive completed control syncs, or a host refusal of this
     // principal's mailbox as a non-reader (`hostRefusedAsRemoved`). Pages wipe local data only on this.
-    const selfRemoved = phase === 'removed' && removedOnLog() && removalSyncs >= REMOVAL_CONFIRMATIONS;
+    const selfRemoved = phase === 'removed' && removedOnLog() && (removalSyncs >= REMOVAL_CONFIRMATIONS || mailboxRefusedAsRemoved);
     const blockedAuthors = Object.freeze(Array.isArray(perms.blockedAuthors) ? [...perms.blockedAuthors] : []);
     // Passkey keyrings (reader-only members whose keys a passkey derives), and whether this
     // waiting device may self-admit through one: an attested private page outside paranoid mode.
@@ -898,11 +899,15 @@ export function createAdmission(session, {
     let result;
     try { result = await span('admission:control-sync:request', () => ctx ? ctx.once('host-round', request) : request()); }
     catch (error) {
-      // The host refused this principal's mailbox as a non-reader while the verified log shows
-      // this device removed: the host agrees, so the removal is confirmed without further syncs.
-      if (removedOnLog() && hostRefusedAsRemoved(error)) { removalSyncs = REMOVAL_CONFIRMATIONS; return; }
+      // The host refused this principal's mailbox as a non-reader: remember the definitive refusal
+      // even if the removal control op is still finishing background materialization.
+      if (hostRefusedAsRemoved(error)) {
+        mailboxRefusedAsRemoved = true;
+        if (removedOnLog()) { removalSyncs = REMOVAL_CONFIRMATIONS; return; }
+      }
       throw error;
     }
+    if (!removedOnLog()) mailboxRefusedAsRemoved = false;
     removalSyncs = removedOnLog() ? removalSyncs + 1 : 0;
     const seen = syncRevisions(result);
     if (typeof seen.control === 'string') revisions.observe('control', seen.control);
@@ -1298,7 +1303,7 @@ export function createAdmission(session, {
 
   // The verified log shows this device removed, but fewer than REMOVAL_CONFIRMATIONS completed
   // host syncs have agreed yet. The confirming control rounds run at once, not at the next poll.
-  const confirmingRemoval = () => !closed && state.phase === 'removed' && removedOnLog() && removalSyncs < REMOVAL_CONFIRMATIONS;
+  const confirmingRemoval = () => !closed && state.phase === 'removed' && removedOnLog() && removalSyncs < REMOVAL_CONFIRMATIONS && !mailboxRefusedAsRemoved;
   function confirmAt(delay) {
     const at = Date.now() + delay;
     if (confirmDueAt <= at) return;

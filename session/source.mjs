@@ -66,7 +66,7 @@ export function base64ToBytes(text) {
 /** Paths excluded by default from self-hosted Tendril source trees. */
 export const DEFAULT_SOURCE_IGNORE = Object.freeze(['.git', '.tendriller', 'node_modules', 'dist', '.DS_Store', 'configuration.json', 'wrap-key.json', '.env']);
 const SECRET_FILE_PATTERNS = Object.freeze([
-  /(?:^|\/)\.env(?:\..+)?$/iu,
+  /(?:^|\/)\.env(?:\.(?!example$|sample$|template$).+)?$/iu,
   /(?:^|\/)\.tendriller(?:\/|$)/u,
   /(?:^|\/)wrap-key\.json$/iu,
   /(?:^|\/)id_(?:rsa|ed25519|ecdsa)(?:\.pub)?$/iu,
@@ -282,21 +282,52 @@ export async function readPublicSourceTree(cas, treeHash) {
 
 export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
   if (!session?.content || typeof session.query !== 'function') throw failure('source_session_invalid', 'createSourceRepo needs an application session with content.');
-  const privateLog = Boolean(session.genesis?.privateLog);
+  let cachedPrivateLog = typeof session.genesis?.privateLog === 'boolean' ? session.genesis.privateLog : null;
   const trees = boundedMap(4096); // tree sha -> { entries: [{ name, mode, sha, ref }], files, bytes }
   const objects = boundedMap(262_144); // git sha -> content reference (blobs and trees)
 
+  const topicState = async name => {
+    if (typeof session.topic === 'function') return await session.topic(name);
+    return (await session.query(name))?.value ?? null;
+  };
+  const isPrivateLog = async () => {
+    if (cachedPrivateLog !== null) return cachedPrivateLog;
+    if (typeof session.extensions?.call === 'function') {
+      try {
+        const meta = await session.extensions.call('source.meta', []);
+        if (typeof meta?.privateLog === 'boolean') return (cachedPrivateLog = meta.privateLog);
+      } catch { /* fall through */ }
+    }
+    const keys = await topicState('$keys').catch(() => null);
+    return (cachedPrivateLog = Boolean(keys?.groups?.default));
+  };
+  const publicCas = session.cas ?? (typeof session.extensions?.call === 'function' ? {
+    put: (bytes, links = [], partition = 'public') => session.extensions.call('cas.put', [bytes, links, partition]),
+    get: (hash, partition = 'public') => session.extensions.call('cas.get', [hash, partition]),
+    has: (hash, partition = 'public') => session.extensions.call('cas.has', [hash, partition]),
+  } : null);
+
   // The binding is added on first write (`init`), so pages without source never load SQLite.
-  const bound = () => Boolean(session.topic?.('$reducers')?.topics?.[topic]);
+  // Direct sessions return topic state synchronously; attached WorkerApplicationSessions return a Promise.
+  const syncBound = () => {
+    const res = session.topic?.('$reducers');
+    if (res && typeof res.then === 'function') return null;
+    return Boolean(res?.topics?.[topic]);
+  };
+  const isBound = async () => {
+    const sync = syncBound();
+    if (sync !== null) return sync;
+    return Boolean((await topicState('$reducers'))?.topics?.[topic]);
+  };
   const EMPTY = { summary: { format: SOURCE_FORMAT, defaultBranch: 'main', head: null, refCount: 0, commitCount: 0, mirror: null },
-    refs: { defaultBranch: 'main', refs: [], cursor: null }, log: { head: null, commits: [], cursor: null }, commits: { commits: [] }, has: { present: [] } };
-  const query = async input => bound() ? (await session.query(topic, input)).value : (EMPTY[input.kind] ?? null);
+    refs: { defaultBranch: 'main', refs: [], cursor: null }, log: { head: null, commits: [], cursor: null }, commits: { commits: [] }, tags: { tags: [] }, has: { present: [] } };
+  const query = async input => (await isBound()) ? (await session.query(topic, input)).value : (EMPTY[input.kind] ?? null);
   /** Bind the `source` topic (an administrator's `$reducers` update) unless it is bound already. */
   async function init({ operationId = `source-init-${topic}` } = {}) {
-    if (bound()) return { topic, bound: true, created: false };
+    if (await isBound()) return { topic, bound: true, created: false };
     const op = await session.submit({ operationId, visibility: 'public', updates: [{ topic: '$reducers', input: { topics: { [topic]: SOURCE_BINDING } } }] });
     const settled = await op.materialized();
-    if (settled.outcome !== 'accepted' && !bound()) {
+    if (settled.outcome !== 'accepted' && !(await isBound())) {
       throw failure('source_uninitialized', `This page has no source repository yet and ${settled.rejectionCode ?? 'this device'} could not add it: an administrator runs \`tendril source init\` (or commits first).`);
     }
     return { topic, bound: true, created: true, opId: op.id };
@@ -305,17 +336,18 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
   // linking CAS node, so host sync carries them to the host's public CAS mirror with the push.
   let fresh = new Set();
   const put = async (bytes, mediaType) => {
-    const ref = await session.content.put(bytes, privateLog
+    const isPriv = await isPrivateLog();
+    const ref = await session.content.put(bytes, isPriv
       ? { visibility: 'private', deduplicate: true, mediaType }
       : { visibility: 'public', mediaType });
-    if (!privateLog) fresh.add(ref.hash);
+    if (!isPriv) fresh.add(ref.hash);
     return ref;
   };
   const takeFreshObjects = async () => {
     const links = [...fresh].sort();
     fresh = new Set();
-    if (!links.length || typeof session.cas?.put !== 'function') return undefined;
-    return session.cas.put(encoder.encode('chronolog-source-objects/v1'), links, 'public');
+    if (!links.length || typeof publicCas?.put !== 'function') return undefined;
+    return publicCas.put(encoder.encode('chronolog-source-objects/v1'), links, 'public');
   };
 
   async function fetchVerified(ref, type, sha) {
@@ -359,7 +391,8 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
    * Store a Git tree (and every subtree and blob not stored yet). `loadTree(sha)` returns entries
    * `[{ name, mode, sha }]`; `loadBlob(sha)` returns bytes. Known objects are reused unread.
    */
-  async function writeGitTree(sha, { loadTree, loadBlob, publicCheck = !privateLog, prefix = '' }) {
+  async function writeGitTree(sha, { loadTree, loadBlob, publicCheck, prefix = '' }) {
+    const checkPublic = publicCheck ?? !(await isPrivateLog());
     const known = trees.get(sha);
     if (known && objects.get(sha)) return { sha, ref: objects.get(sha), files: known.files, bytes: known.bytes };
     const entries = [];
@@ -368,13 +401,13 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
       if (!sourcePathPolicy.validSegment(entry.name) || !MODE_RE.test(entry.mode)) throw failure('source_path_invalid', `Invalid tree entry ${prefix}${entry.name}`);
       const path = prefix + entry.name;
       if (entry.mode === TREE_MODE) {
-        const sub = await writeGitTree(entry.sha, { loadTree, loadBlob, publicCheck, prefix: `${path}/` });
+        const sub = await writeGitTree(entry.sha, { loadTree, loadBlob, publicCheck: checkPublic, prefix: `${path}/` });
         entries.push({ ...entry, ref: sub.ref });
         files += sub.files; bytes += sub.bytes;
       } else if (entry.mode === GITLINK_MODE) {
         entries.push({ ...entry, ref: null });
       } else {
-        if (publicCheck) assertPublicSourceSafe([path]);
+        if (checkPublic) assertPublicSourceSafe([path]);
         let ref = objects.get(entry.sha);
         if (!ref) {
           const blob = await loadBlob(entry.sha);
@@ -397,10 +430,11 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
 
   /** Store a flat `{ path: { bytes, mode } | { sha, mode } }` map as a Git tree. */
   async function writeFileTree(fileMap, { allowUnignored = false } = {}) {
+    const isPriv = await isPrivateLog();
     const dirs = new Map([['', new Map()]]);
     const blobs = new Map();
     for (const [path, file] of fileMap) {
-      if (!privateLog) assertPublicSourceSafe([path], { allowUnignored });
+      if (!isPriv) assertPublicSourceSafe([path], { allowUnignored });
       const parts = path.split('/');
       for (let i = 1; i < parts.length; i++) {
         const dir = parts.slice(0, i).join('/');
@@ -446,10 +480,17 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
   };
 
   async function commitOf(refOrSha) {
-    const sha = SHA1_RE.test(refOrSha ?? '') ? refOrSha : (await query({ kind: 'resolve', ref: refOrSha ?? null }))?.sha;
+    const sha = SHA1_RE.test(refOrSha ?? '') ? refOrSha : (await query({ kind: 'resolve', ref: refOrSha ?? null, peel: true }))?.sha;
     if (!sha) return null;
     const [row] = (await query({ kind: 'commits', shas: [sha] }))?.commits ?? [];
     return row ? decodeCommit(row) : null;
+  }
+
+  async function tagOf(sha) {
+    if (!SHA1_RE.test(sha ?? '')) return null;
+    const [row] = (await query({ kind: 'tags', shas: [sha] }))?.tags ?? [];
+    if (!row) return null;
+    return { sha: row.sha, raw: base64ToBytes(row.raw), targetSha: row.targetSha, targetType: row.targetType };
   }
 
   async function requireCommit(refOrSha) {
@@ -509,33 +550,53 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
   }
 
   /**
-   * Store `commits` (topologically ordered `{ raw, treeRef, treeHash, files, bytes }`) and move
-   * `ref` to `newSha`. Chunks of 256 commits store first; the last chunk moves the ref.
+   * Store `commits` (topologically ordered `{ raw, treeRef, treeHash, files, bytes }`) and `tags`
+   * (`{ raw }`) and move `ref` to `newSha`. Chunks of 256 store first; the last chunk moves the ref.
    */
-  async function push({ ref, newSha, commits = [], expectedOldSha = null, force = false, operationId = `source-push-${crypto.randomUUID()}` }) {
-    if (ref !== undefined && !SHA1_RE.test(newSha ?? '')) throw failure('source_sha_invalid', `Invalid target commit SHA: ${newSha}`);
+  async function push({ ref, newSha, commits = [], tags = [], expectedOldSha = null, force = false, cas = false, operationId = `source-push-${crypto.randomUUID()}` }) {
+    if (ref !== undefined && !SHA1_RE.test(newSha ?? '')) throw failure('source_sha_invalid', `Invalid target SHA: ${newSha}`);
+    let effectiveOpId = operationId;
     const recorded = await request(operationId);
-    if (recorded && recorded.outcome !== 'rejected') return { ...recorded, replayed: true };
-    // Only send commits the repository does not hold yet.
+    if (recorded && recorded.outcome !== 'rejected') {
+      if (ref === undefined || recorded.outcome === 'conflict') return { ...recorded, replayed: true };
+      const currentSha = (await query({ kind: 'resolve', ref }))?.sha ?? null;
+      if (currentSha === newSha) return { ...recorded, replayed: true };
+      // Ref moved away and back (e.g. A -> B -> A -> B): use a fresh operationId so the update applies.
+      effectiveOpId = `${operationId.slice(0, 480)}#${crypto.randomUUID().slice(0, 8)}`;
+    }
+    // Only send commits and tags the repository does not hold yet.
     const missing = [];
     for (let i = 0; i < commits.length; i += 1024) {
       const shas = commits.slice(i, i + 1024).map(c => c.sha);
       const present = new Set((await query({ kind: 'has', shas }))?.present ?? []);
       missing.push(...commits.slice(i, i + 1024).filter(c => !present.has(c.sha)));
     }
+    const missingTags = [];
+    for (let i = 0; i < tags.length; i += 1024) {
+      const shas = tags.slice(i, i + 1024).map(t => t.sha);
+      const present = new Set((await query({ kind: 'has', shas }))?.present ?? []);
+      missingTags.push(...tags.slice(i, i + 1024).filter(t => !present.has(t.sha)));
+    }
     const wire = c => ({ sha: c.sha, raw: bytesToBase64(c.raw), treeRef: c.treeRef, treeHash: c.treeHash.replace(/^cas:sha256-/u, ''), files: c.files, bytes: c.bytes,
       ...(c.objects ? { objects: c.objects } : {}) });
+    const wireTag = t => ({ sha: t.sha, raw: bytesToBase64(t.raw) });
     const chunks = [];
     for (let i = 0; i < missing.length; i += MAX_COMMITS_PER_PUSH) chunks.push(missing.slice(i, i + MAX_COMMITS_PER_PUSH));
     if (!chunks.length) chunks.push([]);
     // Storing chunks are named by their first commit, so a retry after a partial push reuses them.
-    for (const chunk of chunks.slice(0, -1)) await submit(`${operationId.slice(0, 480)}#${chunk[0].sha.slice(0, 16)}`, { action: 'push', commits: chunk.map(wire) });
-    const last = await submit(operationId, {
-      action: 'push', commits: chunks.at(-1).map(wire),
-      ...(ref !== undefined ? { ref, newSha, expectedOldSha, ...(force ? { force: true } : {}) } : {}),
+    for (const chunk of chunks.slice(0, -1)) await submit(`${effectiveOpId.slice(0, 480)}#${chunk[0].sha.slice(0, 16)}`, { action: 'push', commits: chunk.map(wire) });
+    const tagChunks = [];
+    for (let i = 0; i < missingTags.length; i += MAX_COMMITS_PER_PUSH) tagChunks.push(missingTags.slice(i, i + MAX_COMMITS_PER_PUSH));
+    for (const chunk of tagChunks.slice(0, -1)) await submit(`${effectiveOpId.slice(0, 480)}#t-${chunk[0].sha.slice(0, 16)}`, { action: 'push', tags: chunk.map(wireTag) });
+    const lastTags = tagChunks.length ? tagChunks.at(-1).map(wireTag) : undefined;
+    const last = await submit(effectiveOpId, {
+      action: 'push',
+      commits: chunks.at(-1).map(wire),
+      ...(lastTags?.length ? { tags: lastTags } : {}),
+      ...(ref !== undefined ? { ref, newSha, expectedOldSha, ...(force ? { force: true } : {}), ...(cas ? { cas: true } : {}) } : {}),
     });
-    const record = await query({ kind: 'request', author: session.identity.publicKey, operationId });
-    return { operationId, opId: last.id, ...(record ?? {}), stored: missing.length };
+    const record = await query({ kind: 'request', author: session.identity.publicKey, operationId: last.operationId ?? effectiveOpId });
+    return { operationId: last.operationId ?? effectiveOpId, opId: last.id, ...(record ?? {}), stored: missing.length + missingTags.length };
   }
 
   /** Build a commit object over a stored tree. */
@@ -545,21 +606,25 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
     return { sha: gitObjectSha('commit', raw), raw, treeRef: tree.ref, files: tree.files, bytes: tree.bytes, treeHash: await treeHashOf(tree), ...(objects ? { objects } : {}) };
   }
 
-  const sourceGroup = () => session.topic?.('$reducers')?.topics?.[topic]?.group ?? 'default';
+  const sourceGroup = async () => (await topicState('$reducers'))?.topics?.[topic]?.group ?? 'default';
 
   /**
    * Store the publication derivation of `ref`'s commit (source tree -> published tree) in public
    * CAS. The input is the commit's tree (`treeHash`); a private page salts it under its source
    * key group's current epoch, so the public node reveals nothing about private source.
    */
-  async function derivation({ ref, fn: builder = SOURCE_BUILD_FN, profile, params = {}, inputs } = {}) {
+  async function derivation(options = {}) {
+    if (!session.cas && typeof session.extensions?.call === 'function') {
+      return session.extensions.call('source.derivation', [{ ...options, topic }]);
+    }
+    const { ref, fn: builder = SOURCE_BUILD_FN, profile, params = {}, inputs } = options;
     const pinned = /^cas:sha256-[0-9a-f]{64}$/u.test(builder);
     const fn = pinned ? builder : `cas:sha256-${await session.cas.put(encoder.encode(builder), [], 'public')}`;
     const commit = await commitOf(ref ?? null);
     if (!commit) throw failure('source_ref_not_found', `This page's source has no commit at ${ref ?? 'its default branch'}.`);
     let salt;
-    if (privateLog) {
-      const group = sourceGroup(), epoch = session.currentEpoch(group), epochKey = epoch >= 0 ? session.epochKey(epoch, group) : null;
+    if (await isPrivateLog()) {
+      const group = await sourceGroup(), epoch = session.currentEpoch(group), epochKey = epoch >= 0 ? session.epochKey(epoch, group) : null;
       if (!epochKey) throw failure('source_key_unavailable', 'This device holds no current key for the page\'s source, so it cannot salt the derivation input.');
       salt = { group, epoch, epochKey };
     }
@@ -571,31 +636,37 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
   }
 
   /**
-   * The served release's provenance against `ref` (default branch): `source` is the commit tree
-   * its derivation names, and `drift` is true when that is not `ref`'s tree (null when the release
-   * names no derivation, or its node or salt key is not on this device).
+   * The served release's provenance against `ref` (default branch, or explicit `branch`):
+   * `source` is the commit tree its derivation names, and `drift` is true when that is not `ref`'s
+   * tree (null when the release names no derivation, or its node or salt key is not on this device).
    */
-  async function publication({ ref } = {}) {
-    const current = (await session.query('$publications', {}))?.value?.current ?? null;
-    const commit = await commitOf(ref ?? null);
+  async function publication(options = {}) {
+    if (!session.cas && typeof session.extensions?.call === 'function') {
+      return session.extensions.call('source.publication', [{ ...options, topic }]);
+    }
+    const { ref, branch } = options;
+    const pubState = (await session.query('$publications', branch ? { branch } : {}))?.value ?? null;
+    const current = pubState?.current ?? null;
+    const resolvedBranch = branch ?? pubState?.branch ?? pubState?.defaultBranch ?? 'main';
+    const commit = await commitOf(ref ?? (branch ? `refs/heads/${branch}` : null));
     const head = commit ? { commitSha: commit.sha, treeHash: commit.treeHash } : null;
-    if (!current) return { published: null, head, source: null, drift: head !== null };
-    const published = { revision: current.revision, opId: current.opId, treeRoot: current.treeRoot ?? null, derivation: current.derivation ?? null, signer: current.claim?.signer ?? null };
-    if (!current.derivation) return { published, head, source: null, drift: null, reason: 'no_derivation' };
+    if (!current) return { branch: resolvedBranch, published: null, head, source: null, drift: head !== null };
+    const published = { branch: current.branch ?? resolvedBranch, revision: current.revision, opId: current.opId, treeRoot: current.treeRoot ?? null, derivation: current.derivation ?? null, signer: current.claim?.signer ?? null };
+    if (!current.derivation) return { branch: resolvedBranch, published, head, source: null, drift: null, reason: 'no_derivation' };
     const node = await session.cas.get(parseCasRef(current.derivation), 'public');
-    if (!node) return { published, head, source: null, drift: null, reason: 'derivation_unavailable' };
+    if (!node) return { branch: resolvedBranch, published, head, source: null, drift: null, reason: 'derivation_unavailable' };
     const drv = decodeDerivationNode(node.bytes);
     published.build = { fn: drv.fn, profile: drv.profile, verifiable: drv.verifiable,
       ...(drv.verifiable ? {} : { note: 'external build: trusted on its claim only; re-derivation is impossible (a custom build.mjs or no pinned builder)' }) };
     const input = drv.inputs.find(i => i.name === 'source');
-    if (!input) return { published, head, source: null, drift: null, reason: 'no_source_input' };
+    if (!input) return { branch: resolvedBranch, published, head, source: null, drift: null, reason: 'no_source_input' };
     let source;
     try {
       source = 'salted' in input ? await openSaltedDerivationInput(input, (group, epoch) => session.epochKey(epoch, group)) : input.ref;
     } catch {
-      return { published, head, source: null, drift: null, reason: 'source_key_unavailable' };
+      return { branch: resolvedBranch, published, head, source: null, drift: null, reason: 'source_key_unavailable' };
     }
-    return { published, head, source, drift: head === null || source !== head.treeHash };
+    return { branch: resolvedBranch, published, head, source, drift: head === null || source !== head.treeHash };
   }
 
   async function treeHashOf(tree) {
@@ -604,17 +675,57 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
   }
 
   return Object.freeze({
-    privateLog,
+    get privateLog() { return cachedPrivateLog === true; },
+    isPrivateLog,
+    cas: publicCas,
     init,
-    initialized: bound,
-    summary: async () => ({ ...await query({ kind: 'summary' }), initialized: bound() }),
+    initialized: () => syncBound() ?? false,
+    isInitialized: isBound,
+    summary: async () => ({ ...await query({ kind: 'summary' }), initialized: await isBound() }),
 
-    /** `{ defaultBranch, refs: [{ name, sha }], cursor }`, 256 per page. */
+    /** `{ defaultBranch, refs: [{ name, sha, opId? }], cursor }`, 256 per page. */
     refs: ({ prefix, cursor, limit } = {}) => query({ kind: 'refs', ...(prefix ? { prefix } : {}), ...(cursor ? { cursor } : {}), ...(limit ? { limit } : {}) }),
-    resolve: async ref => (await query({ kind: 'resolve', ref: ref ?? null }))?.sha ?? null,
+    resolve: async (ref, { peel = false } = {}) => (await query({ kind: 'resolve', ref: ref ?? null, ...(peel ? { peel: true } : {}) }))?.sha ?? null,
     getCommit: commitOf,
+    getTag: tagOf,
     derivation,
     publication,
+    /** List published branches & policies from `$publications` together with source branch heads. */
+    async branches() {
+      const pub = (await session.query('$publications', { kind: 'branches' }))?.value ?? { defaultBranch: 'main', branches: [], routes: {} };
+      const sourceRefs = new Map();
+      let cursor;
+      do {
+        const page = await query({ kind: 'refs', prefix: 'refs/heads/', ...(cursor ? { cursor } : {}) });
+        for (const r of page?.refs ?? []) sourceRefs.set(r.name.slice('refs/heads/'.length), r.sha);
+        cursor = page?.cursor;
+      } while (cursor);
+      const pubMap = new Map((pub.branches ?? []).map(b => [b.name, b]));
+      const names = [...new Set([...pubMap.keys(), ...sourceRefs.keys()])].sort();
+      return {
+        defaultBranch: pub.defaultBranch ?? 'main',
+        routes: pub.routes ?? {},
+        branches: names.map(name => {
+          const b = pubMap.get(name) ?? null;
+          return {
+            name,
+            sourceSha: sourceRefs.get(name) ?? null,
+            published: b?.current ? { revision: b.revision, opId: b.current.opId, timestampMs: b.current.timestampMs, derivation: b.current.derivation ?? null, treeRoot: b.current.treeRoot ?? null } : null,
+            policy: b?.policy ?? null,
+          };
+        }),
+      };
+    },
+    /** All verified regular files of `ref` (skipping symlinks & submodules): `Map<path, { mode, bytes }>`. */
+    async readAllFiles(ref) {
+      const commit = await requireCommit(ref);
+      const out = new Map();
+      for await (const f of walk(commit.treeSha, commit.treeRef)) {
+        if (f.mode === '120000' || f.mode === GITLINK_MODE) continue;
+        out.set(f.path, { mode: f.mode, bytes: await readBlob(f.sha, f.ref) });
+      }
+      return { commit, files: out };
+    },
     has: async shas => (await query({ kind: 'has', shas }))?.present ?? [],
 
     /** `{ head, commits, cursor }` newest first; at most 256 per page. */
@@ -681,12 +792,12 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
      * of `ref`. A retry with the same `operationId` returns the first outcome without rebuilding.
      */
     async commit({ patch, files, fileModes = {}, ref, message = 'Update source', author = defaultGitIdentity(), committer = author,
-      expectedOldSha, force = false, allowUnignored = false, operationId = `source-commit-${crypto.randomUUID()}` } = {}) {
+      expectedOldSha, force = false, allowUnignored = false, skipIfUnchanged = false, operationId = `source-commit-${crypto.randomUUID()}` } = {}) {
       const recorded = await request(operationId);
       if (recorded && recorded.outcome !== 'rejected') return { ...recorded, replayed: true };
       const summary = await query({ kind: 'summary' });
-      const targetRef = ref ?? `refs/heads/${summary?.defaultBranch || 'main'}`;
-      const base = expectedOldSha !== undefined ? expectedOldSha : await this.resolve(targetRef);
+      const normalizedRef = ref ? (ref.startsWith('refs/') ? ref : `refs/heads/${ref}`) : `refs/heads/${summary?.defaultBranch || 'main'}`;
+      const base = expectedOldSha !== undefined ? expectedOldSha : await this.resolve(normalizedRef, { peel: true });
       const baseCommit = base ? await requireCommit(base) : null;
       const next = patch ? await flatFiles(baseCommit) : new Map();
       for (const [rawPath, content] of Object.entries(patch ?? files ?? {})) {
@@ -699,49 +810,91 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
         if (next.has(path)) next.set(path, { ...next.get(path), mode });
       }
       const tree = await writeFileTree(next, { allowUnignored });
+      if (skipIfUnchanged && baseCommit && baseCommit.treeSha === tree.sha) {
+        return { operationId, ref: normalizedRef, sha: baseCommit.sha, outcome: 'unchanged', conflictRef: null, commitSha: baseCommit.sha, treeSha: baseCommit.treeSha, treeHash: baseCommit.treeHash };
+      }
       const prepared = await prepareCommit(tree, { parents: baseCommit ? [baseCommit.sha] : [], message, author, committer });
-      const result = await push({ ref: targetRef, newSha: prepared.sha, commits: [prepared], expectedOldSha: base ?? null, force, operationId });
+      const result = await push({ ref: normalizedRef, newSha: prepared.sha, commits: [prepared], expectedOldSha: base ?? null, force, operationId });
       return { ...result, commitSha: prepared.sha, treeSha: tree.sha, treeHash: prepared.treeHash };
     },
 
     /**
      * Import Git commits (topological order, `{ raw }` bodies whose trees `loadTree` / `loadBlob`
-     * read from a local object database) and move `ref`. Hashes are verified on the way in.
+     * read from a local object database) and optional annotated `tags` and move `ref`. Hashes are
+     * verified on the way in; parent commits already in the repository seed known objects so new
+     * branches upload only changed files.
      */
-    async importGit({ ref, newSha, commits, expectedOldSha = null, force = false, operationId, loadTree, loadBlob }) {
+    async importGit({ ref, newSha, commits = [], tags = [], expectedOldSha = null, force = false, cas = false, allowUnignored = false, operationId, loadTree, loadBlob }) {
       const present = new Set(await (async () => {
         const out = [];
         for (let i = 0; i < commits.length; i += 1024) out.push(...await this.has(commits.slice(i, i + 1024).map(c => c.sha)));
         return out;
       })());
-      if (expectedOldSha) await flatFiles(await commitOf(expectedOldSha)).catch(() => null); // seed known objects
+      // Seed known trees/blobs from expectedOldSha and any already-remote parent commits of the pushed range.
+      const seedCommits = new Set();
+      if (expectedOldSha) seedCommits.add(expectedOldSha);
+      const incomingShas = new Set(commits.map(c => c.sha).filter(Boolean));
+      for (const commit of commits) {
+        if (commit.sha && present.has(commit.sha)) continue;
+        const fields = parseGitCommit(commit.raw);
+        for (const p of fields.parents) if (!incomingShas.has(p) || present.has(p)) seedCommits.add(p);
+      }
+      for (const seedSha of seedCommits) {
+        if (seedCommits.size > 16) break;
+        const c = await commitOf(seedSha).catch(() => null);
+        if (c) await flatFiles(c).catch(() => null);
+      }
+      const isPriv = await isPrivateLog();
       const prepared = [];
       for (const commit of commits) {
         const sha = gitObjectSha('commit', commit.raw);
         if (commit.sha && sha !== commit.sha) throw failure('source_commit_hash_mismatch', `Commit ${commit.sha} does not hash to its id`);
         if (present.has(sha)) continue;
         const fields = parseGitCommit(commit.raw);
-        const tree = await writeGitTree(fields.treeSha, { loadTree, loadBlob });
+        let tree;
+        try {
+          tree = await writeGitTree(fields.treeSha, { loadTree, loadBlob, publicCheck: !isPriv && !allowUnignored });
+        } catch (error) {
+          if (error?.code === 'source_secret_blocked') {
+            throw failure(error.code, `Commit ${sha.slice(0, 10)}: ${error.message}`, { commitSha: sha, paths: error.paths });
+          }
+          throw error;
+        }
         const objects = await takeFreshObjects();
         prepared.push({ sha, raw: commit.raw, treeRef: tree.ref, files: tree.files, bytes: tree.bytes, treeHash: await treeHashOf(tree), ...(objects ? { objects } : {}) });
       }
-      return push({ ref, newSha, commits: prepared, expectedOldSha, force, operationId });
+      const preparedTags = [];
+      for (const tag of tags) {
+        const sha = gitObjectSha('tag', tag.raw);
+        if (tag.sha && sha !== tag.sha) throw failure('source_tag_hash_mismatch', `Tag ${tag.sha} does not hash to its id`);
+        preparedTags.push({ sha, raw: tag.raw });
+      }
+      return push({ ref, newSha, commits: prepared, tags: preparedTags, expectedOldSha, force, cas, operationId });
     },
 
     /**
      * Export the objects reachable from `tips` and not from `exclude` (commits newest last) to
-     * `write(type, sha, body)`, verifying every object. `skip(sha)` names objects the target holds.
+     * `write(type, sha, body)`, verifying every object. `skip(sha)` / `has(shas)` skip objects the
+     * target already holds (commits, trees, blobs and annotated tags).
      */
-    async exportGit({ tips, exclude = [], write, skip = () => false }) {
+    async exportGit({ tips, exclude = [], write, skip = () => false, has }) {
+      const checkHas = async shas => {
+        const uniq = [...new Set(shas)].filter(s => !skip(s));
+        if (!uniq.length || typeof has !== 'function') return new Set();
+        const found = await has(uniq);
+        return found instanceof Set ? found : new Set(found);
+      };
       const excluded = new Set();
       const seen = new Set();
       const order = [];
-      const visit = async sha => {
+      const tagObjects = [];
+      const visitCommit = async sha => {
         const stack = [[sha, false]];
         while (stack.length) {
           const [cur, expanded] = stack.pop();
           if (expanded) { order.push(cur); continue; }
           if (seen.has(cur) || excluded.has(cur) || skip(cur)) continue;
+          if ((await checkHas([cur])).has(cur)) { excluded.add(cur); continue; }
           seen.add(cur);
           const commit = await requireCommit(cur);
           stack.push([cur, true]);
@@ -749,15 +902,27 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
         }
       };
       for (const sha of exclude) if (await commitOf(sha)) excluded.add(sha);
-      for (const tip of tips) await visit(tip);
+      for (const tip of tips) {
+        let cur = tip;
+        for (let depth = 0; depth < 8 && cur; depth++) {
+          const tag = await tagOf(cur);
+          if (!tag) break;
+          if (!skip(tag.sha) && !(await checkHas([tag.sha])).has(tag.sha)) tagObjects.push(tag);
+          cur = tag.targetType === 'commit' || tag.targetType === 'tag' ? tag.targetSha : null;
+        }
+        if (cur) await visitCommit(cur);
+      }
       const written = new Set();
       const writeTree = async (sha, ref) => {
         if (written.has(sha) || skip(sha)) return;
+        if ((await checkHas([sha])).has(sha)) { written.add(sha); return; }
         written.add(sha);
         const node = await readTree(sha, ref);
+        const childHeld = await checkHas(node.entries.filter(e => e.mode !== GITLINK_MODE).map(e => e.sha));
         for (const entry of node.entries) {
+          if (entry.mode === GITLINK_MODE || childHeld.has(entry.sha)) continue;
           if (entry.mode === TREE_MODE) await writeTree(entry.sha, entry.ref);
-          else if (entry.mode !== GITLINK_MODE && !written.has(entry.sha) && !skip(entry.sha)) {
+          else if (!written.has(entry.sha) && !skip(entry.sha)) {
             written.add(entry.sha);
             await write('blob', entry.sha, await readBlob(entry.sha, entry.ref));
           }
@@ -770,13 +935,26 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
         await writeTree(commit.treeSha, commit.treeRef);
         await write('commit', sha, commit.raw);
       }
-      return { commits: order.length };
+      for (const tag of tagObjects.reverse()) {
+        if (gitObjectSha('tag', tag.raw) !== tag.sha) throw failure('source_tag_hash_mismatch', `Tag ${tag.sha} does not hash to its id`);
+        await write('tag', tag.sha, tag.raw);
+      }
+      return { commits: order.length, tags: tagObjects.length };
     },
 
     push,
     request,
     async deleteRef({ ref, expectedOldSha, operationId }) {
-      await submit(operationId, { action: 'deleteRef', ref, ...(expectedOldSha ? { expectedOldSha } : {}) });
+      let effectiveOpId = operationId;
+      if (operationId) {
+        const recorded = await request(operationId);
+        if (recorded && recorded.outcome === 'deleted') {
+          const currentSha = (await query({ kind: 'resolve', ref }))?.sha ?? null;
+          if (currentSha === null) return { ref, deleted: true, replayed: true };
+          effectiveOpId = `${operationId.slice(0, 480)}#${crypto.randomUUID().slice(0, 8)}`;
+        }
+      }
+      await submit(effectiveOpId, { action: 'deleteRef', ref, ...(expectedOldSha ? { expectedOldSha } : {}) });
       return { ref, deleted: true };
     },
     async setDefaultBranch(branch, { operationId } = {}) { await submit(operationId, { action: 'setDefaultBranch', branch }); },
@@ -809,4 +987,48 @@ export function casMirrorContentSource(mirror, { maxBytes = 16 * 1024 * 1024 } =
     async blobInfo(hash) { const bytes = await load(hash); return bytes ? { hash, bytes: bytes.byteLength } : null; },
     async blobChunk(hash, index) { const bytes = await load(hash); return bytes ? bytes.subarray(index * CONTENT_CHUNK_BYTES, (index + 1) * CONTENT_CHUNK_BYTES) : null; },
   };
+}
+
+/**
+ * Owner-side extensions for native agents (`createApplicationOwner(session, { extensions })`).
+ * Keeps raw epoch keys inside the owner while letting attached CLI/Git processes put/get public
+ * CAS nodes, compute salted source derivations, verify provenance, and read one signed `$publications` op.
+ */
+export function createSourceOwnerExtensions(session) {
+  const actions = {
+    async 'cas.put'(bytes, links = [], partition = 'public') {
+      if (partition !== 'public') throw failure('CAS_PARTITION_FORBIDDEN', 'Only public CAS nodes may be written through owner extensions.');
+      return session.cas.put(bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes), links, 'public');
+    },
+    async 'cas.get'(hash, partition = 'public') {
+      if (partition !== 'public') throw failure('CAS_PARTITION_FORBIDDEN', 'Only public CAS nodes may be read through owner extensions.');
+      return session.cas.get(hash, 'public');
+    },
+    async 'cas.has'(hash, partition = 'public') {
+      if (partition !== 'public') throw failure('CAS_PARTITION_FORBIDDEN', 'Only public CAS nodes may be queried through owner extensions.');
+      return session.cas.has(hash, 'public');
+    },
+    async 'source.meta'() {
+      return { privateLog: Boolean(session.genesis?.privateLog) };
+    },
+    async 'source.derivation'(opts = {}) {
+      return createSourceRepo(session, opts?.topic ? { topic: opts.topic } : {}).derivation(opts);
+    },
+    async 'source.publication'(opts = {}) {
+      return createSourceRepo(session, opts?.topic ? { topic: opts.topic } : {}).publication(opts);
+    },
+    async 'publication.publicOp'(opId) {
+      if (typeof opId !== 'string' || !/^[0-9a-f]{64}$/u.test(opId)) throw failure('PUBLICATION_OP_ID_INVALID', 'Expected a 64-hex publication operation id.');
+      const { bytesToHex, decodeSignedOperation, operationIdDigest } = await import('@chronolog/peer-session');
+      const facts = await session.exportFacts();
+      return facts.publicOps.find(raw => bytesToHex(operationIdDigest(decodeSignedOperation(raw).coreBytes)) === opId) ?? null;
+    },
+  };
+  return Object.freeze({
+    async call(name, args = []) {
+      const action = actions[name];
+      if (!action) throw failure('EXTENSION_UNKNOWN', `Unknown extension ${name}`);
+      return action(...args);
+    },
+  });
 }

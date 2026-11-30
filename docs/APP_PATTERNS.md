@@ -60,7 +60,7 @@ One Tendriller page can expose multiple URL-addressable views (**facets**) over 
 }
 ```
 
-Optional `defaultFor` rules (`device:<id>`, `participant:<id>`, `role:<r>+form:<f>`, `role:<r>`, `form:<f>`) and per-facet `roles` let one page route different participants, roles, or form factors to dedicated views automatically; see [Dedicated UIs per participant, role, or device](#dedicated-uis-per-participant-role-or-device-facets) for invite-link target views and live Chronolog view bindings (`shared/helpers/view-bindings.mjs`).
+Optional `defaultFor` rules (`device:<id>`, `participant:<id>`, `role:<r>+form:<f>`, `role:<r>`, `form:<f>`) and per-facet `roles` let one page route different participants, roles, or form factors to dedicated views automatically; see [Dedicated UIs per participant, role, or device](#dedicated-uis-per-participant-role-or-device-facets) for invite-link target views and live Chronolog view bindings (`shared/helpers/view-bindings.mjs`). When participants need genuinely separate UI codebases or independent personal UI evolution over the same Chronolog state (for example, preparing a `supervisor` overview branch before inviting a supervisor, or giving each collaborator a personal agent-editable branch with read/write ACLs), use **Published Branch Views** (`P~<branch>/`, `window.tendril.identity.branch`, `sessionBranch()`, `mountBranchSwitcher` from `@tendriller/kit`; see [Self-hosted source & Published Branch Views](SELF_HOSTED_SOURCE.md#4-published-branch-views-pbranch-participant-routing--branch-acls)).
 
 ### 2. Write a facet or slot module (`facets/stage.mjs`)
 

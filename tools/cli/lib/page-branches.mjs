@@ -124,6 +124,7 @@ export async function forkWorkspacePage(workspace, sourceRef, targetSlug, {
     await copyForkSource(workspace, sourcePage.slug, targetSlug, {
       parentLogId: prepared.parentLogId, rootLogId: prepared.rootLogId, logId: prepared.logId,
       originHash: prepared.originHash, mode, sourceSlug: sourcePage.slug,
+      ...(sourcePage.page_url ? { sourcePageUrl: sourcePage.page_url } : {}),
     });
     // Publishing this marker only after the device closes allows the resident
     // agent to open the completed child without racing its initialization.

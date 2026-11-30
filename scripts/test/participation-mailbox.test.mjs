@@ -67,6 +67,10 @@ function mockSession(local = [], { wantsSnapshot = false, keyMissing = false } =
       for (const raw of delta.encryptedEnvelopes) envelopes.set(digest(raw), raw);
       for (const listener of factListeners) listener({ items: delta.encryptedEnvelopes.map(() => ({ source })) });
     },
+    async ingestFacts(delta, opts) {
+      await session.mergeFacts(delta, opts);
+      return { stored: true, materialized: Promise.resolve() };
+    },
     onFacts(listener) { factListeners.add(listener); return () => factListeners.delete(listener); },
     onChange(listener) { changeListeners.add(listener); return () => changeListeners.delete(listener); },
     missingCasDependencies: () => [], diagnostics: () => [],

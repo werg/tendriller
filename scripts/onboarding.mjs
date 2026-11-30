@@ -37,6 +37,7 @@ export const TUTORIAL_FILES = Object.freeze([
   'shared/helpers/boot-fetch.mjs',
   'shared/helpers/browser-bootstrap.mjs',
   'shared/helpers/branches-view.mjs',
+  'shared/helpers/branch-view.mjs',
   'shared/helpers/browser-profile.mjs',
   'shared/helpers/call-domain.mjs',
   'shared/helpers/codex-rpc.mjs',

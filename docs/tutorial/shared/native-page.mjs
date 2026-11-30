@@ -4,7 +4,8 @@ import { bytesToHex, createApplicationSession, describeApplication, encodeSigned
 import { createApplicationOwner } from '@chronolog/peer-session/worker';
 import { createNodeReducerHost } from '@chronolog/peer-session/native';
 import { authorityRecord, authorityRecordBytes } from '@tendriller/core/authority';
-import { createAdmission, openPageGenesis } from '@tendriller/core/admission';
+import { composeOwnerExtensions, createAdmission, openPageGenesis } from '@tendriller/core/admission';
+import { createSourceOwnerExtensions } from '@tendriller/core/source';
 import { participateNativeApplication } from '@tendriller/core/native-rtc';
 import { watchApplicationSetup } from '@tendriller/core/setup';
 import { createHash } from 'node:crypto';
@@ -143,7 +144,7 @@ export async function openNativePage(context, { definition, imports, topics, ass
     catch (error) { context.report({ state: 'optional_assistant_unavailable', code: /^[A-Za-z0-9_]{1,96}$/.test(error?.code ?? '') ? error.code : 'assistant_configuration_unavailable', participantRunning: true }); }
     const owned = { session, participation };
     lifecycle = superviseParticipant({ owned, signal: context.signal, report: context.report, watch: callbacks => watchApplicationSetup({ page: context.host, ...callbacks }), ...optional });
-    const owner = createApplicationOwner(session, { extensions: admission.extensions });
+    const owner = createApplicationOwner(session, { extensions: composeOwnerExtensions(admission.extensions, createSourceOwnerExtensions(session)) });
     const close = owner.close.bind(owner);
     let closing;
     return Object.assign(owner, {
