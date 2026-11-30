@@ -89,8 +89,10 @@ async function withPublicReadOnlySession(rawUrl, fn) {
     device,
     genesis: genesisBytes,
     casNodes: controlCas,
-    contentSource: casMirrorContentSource(mirror),
   });
+  // Source trees and blobs are public content the page's CAS mirror serves (bootstrap carries
+  // control CAS only).
+  session.content.attachSource('tendril-cas-mirror', casMirrorContentSource(mirror));
   try {
     if (session.genesis?.privateLog) {
       throw Object.assign(new Error(`${clean(rawUrl)} is a private encrypted page. Join or fork it in a Tendriller workspace first.`), { code: 'page_not_granted' });
@@ -108,8 +110,10 @@ async function withPublicReadOnlySession(rawUrl, fn) {
     });
     try {
       await syncLink.synchronize();
-    } catch { /* best-effort; bootstrap control ops may already carry everything on empty repos */ }
-    finally { syncLink.close(); }
+    } catch (error) {
+      // A failed sync must fail the fetch: control ops alone would list a stale or empty repository.
+      throw Object.assign(new Error(`Could not sync ${clean(rawUrl)}: ${error?.message ?? error}`), { code: 'public_sync_failed' });
+    } finally { syncLink.close(); }
     return await fn(session, { readOnly: true, url: clean(rawUrl) });
   } finally {
     await session.close();

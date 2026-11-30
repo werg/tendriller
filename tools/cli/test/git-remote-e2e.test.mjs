@@ -73,16 +73,18 @@ async function startSessionTestServer(session, created, { allowPublicSync = true
     }
     return facts;
   };
-  await indexSessionCas();
+  const bootstrapOps = (await indexSessionCas()).publicOps ?? [];
 
   const casStore = {
     async hasNode(hash) {
+      if (!casMap.has(hash)) await indexSessionCas();
       if (casMap.has(hash)) return true;
       const got = await session.cas.get(hash).catch(() => null);
       if (got) { casMap.set(hash, new Uint8Array(got.bytes)); return true; }
       return false;
     },
     async getNode(hash) {
+      if (!casMap.has(hash)) await indexSessionCas();
       if (casMap.has(hash)) return casMap.get(hash);
       const got = await session.cas.get(hash).catch(() => null);
       if (got) { casMap.set(hash, new Uint8Array(got.bytes)); return casMap.get(hash); }
@@ -98,38 +100,24 @@ async function startSessionTestServer(session, created, { allowPublicSync = true
     async putAudit() {},
   };
 
+  // The host's sync-v3 store (`BlindSyncStore`): on a public log every signed operation, `source`
+  // included, is a public fact of the `control` scope; this log has no encrypted envelopes.
+  const controlFacts = async () => {
+    const facts = await indexSessionCas();
+    const { decodeSignedOperation, operationIdDigest } = await import('@chronolog/peer-session');
+    return (facts.publicOps ?? []).map(raw => ({ id: bytesToHex(operationIdDigest(decodeSignedOperation(raw).coreBytes)), bytes: raw }));
+  };
   const syncStore = {
-    async listFactIds(scope) {
-      const facts = await indexSessionCas();
-      const ops = scope === 'control' ? (facts.publicOps ?? []) : [];
-      const envs = scope === 'mailbox' ? (facts.encryptedEnvelopes ?? []) : [];
-      // For a public log, `source` application ops live in `publicOps` too!
-      const ids = [];
-      const { decodeSignedOperation, operationIdDigest } = await import('@chronolog/peer-session');
-      for (const raw of (scope === 'control' ? ops : [...ops, ...envs])) {
-        try {
-          const decoded = decodeSignedOperation(raw);
-          ids.push(bytesToHex(operationIdDigest(decoded.coreBytes)));
-        } catch { /* ignore non-op */ }
-      }
-      return { ids };
+    async listIds(scope) {
+      return scope === 'control' ? (await controlFacts()).map(fact => fact.id) : [];
     },
     async getFacts(scope, ids) {
-      const facts = await indexSessionCas();
+      if (scope !== 'control') return [];
       const want = new Set(ids);
-      const out = [];
-      const { decodeSignedOperation, operationIdDigest } = await import('@chronolog/peer-session');
-      for (const raw of (facts.publicOps ?? [])) {
-        try {
-          const decoded = decodeSignedOperation(raw);
-          const id = bytesToHex(operationIdDigest(decoded.coreBytes));
-          if (want.has(id)) out.push({ id, raw, kind: 'op' });
-        } catch { /* ignore */ }
-      }
-      return out;
+      return (await controlFacts()).filter(fact => want.has(fact.id));
     },
-    async putFacts() { return { accepted: [], refused: [] }; },
-    async getCasNodes(hashes) {
+    async putFacts() { return { accepted: 0 }; },
+    async getCasNodes(_scope, hashes) {
       const out = [];
       for (const h of hashes) {
         const bytes = await casStore.getNode(h);
@@ -155,12 +143,13 @@ async function startSessionTestServer(session, created, { allowPublicSync = true
       const body = chunks.length ? Buffer.concat(chunks) : undefined;
 
       if (url.pathname === '/_tendril/application' && req.method === 'GET') {
-        const facts = await indexSessionCas();
+        // Like the host, bootstrap carries control ops only (here: those that existed at start);
+        // application ops (`source` commits) reach a reader through sync-v3 alone.
         const payload = {
           id: 'testpage1234',
           genesis: authorityRecord(created.genesisBytes),
-          controlOps: (facts.publicOps ?? []).map(op => authorityRecord(op)),
-          controlCas: [...casMap.entries()].map(([hash, bytes]) => ({ hash, bytes: authorityRecord(bytes) })),
+          controlOps: bootstrapOps.map(op => authorityRecord(op)),
+          controlCas: created.casNodes.map(node => ({ hash: node.hash, bytes: authorityRecord(new Uint8Array(node.bytes)) })),
         };
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify(payload));
@@ -195,6 +184,7 @@ async function startSessionTestServer(session, created, { allowPublicSync = true
       res.writeHead(404);
       res.end('not found');
     } catch (err) {
+      console.error('test server error', req.url, err?.stack ?? err);
       res.writeHead(500);
       res.end(String(err));
     }
@@ -485,6 +475,13 @@ test('public openRead page supports zero-setup `git clone tendril::http://...` v
     await gitAsync(root, ['clone', '-q', `tendril::${server.url}/`, dest], gitEnv);
     assert.equal(await gitAsync(dest, ['rev-parse', 'HEAD'], gitEnv), committed.commitSha);
     assert.equal(readFileSync(join(dest, 'page.mjs'), 'utf8'), 'export const greeting = "hello public world";\n');
+
+    // Bootstrap carries no `source` op: the clone above came through sync-v3 and the CAS mirror.
+    // A host whose sync fails must fail the clone instead of listing an empty repository.
+    const noSync = await startSessionTestServer(session, created, { allowPublicSync: false });
+    try {
+      await assert.rejects(() => gitAsync(root, ['clone', '-q', `tendril::${noSync.url}/`, join(root, 'no-sync')], gitEnv), /Could not sync/u);
+    } finally { await noSync.close(); }
 
     // Pushing to a read-only public clone fails cleanly with a clear error message.
     writeFileSync(join(dest, 'page.mjs'), 'export const greeting = "cannot push";\n');
