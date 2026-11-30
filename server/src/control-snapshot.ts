@@ -24,7 +24,7 @@ import type { Principal } from './access';
 import { CONTROL_CAS_LIMITS, freshAuthorityAccess, withAuthorityMutation } from './authority';
 import { readComputedControlCas, readControlState, withControlCandidate } from './control-replay';
 import { isBlocked, isReader, listControlCasRows, requirePrincipalRole, snapshotTrust, storedKernelOp, type ControlState } from './control-state';
-import { scheduleHistoryArchive } from './history-archive';
+import { scheduleHistoryArchive, verifiedSealClaim, type SealClaim } from './history-archive';
 import { blob } from './bytes';
 import { HttpError, json, readBody } from './http';
 import { sha256Hex } from './ids';
@@ -48,8 +48,8 @@ export interface StoredControlSnapshotMeta {
   readonly executionState: Readonly<Record<string, string>>;
   readonly size: number;
   readonly uploadedAt: number;
-  /** The replay derivation the header claims (`header.derivation.drvRef`), null for an unproven cache. */
-  readonly drvRef?: string | null;
+  /** The sealer's verified `control` claim of the bundle's derivation, null for an unproven cache. */
+  readonly claim?: SealClaim | null;
 }
 
 const objectKey = (t: Tendril, hash: string): string => `t/${t.tid}/control-snapshots/${hash}`;
@@ -71,6 +71,7 @@ async function storeControlSnapshot(t: Tendril, rawBuf: ArrayBuffer, principal: 
   const raw = new Uint8Array(rawBuf);
   const header = await readSnapshotBundleHeader(raw, state.logId).catch(() => null);
   if (!header || header.scope !== 'control') throw new HttpError(400, 'invalid_snapshot', 'Invalid control snapshot bundle');
+  const claim = verifiedSealClaim(header);
   if (!isReader(state, header.sealer) || isBlocked(state, header.sealer)) throw new HttpError(403, 'forbidden', 'Snapshot sealer is not an admitted member');
 
   const prev = t.db.get<StoredControlSnapshotMeta | null>(META_KEY, null);
@@ -112,7 +113,7 @@ async function storeControlSnapshot(t: Tendril, rawBuf: ArrayBuffer, principal: 
   const next: StoredControlSnapshotMeta = {
     hash, sealer: header.sealer, opCount: header.ops.count,
     stateRoot: header.stateRoot, historyDigest: header.historyDigest, size: raw.byteLength, uploadedAt: t.now(),
-    executionState: state.control.executionState, drvRef: header.derivation?.drvRef ?? null,
+    executionState: state.control.executionState, claim,
   };
   await withControlCandidate(t, state.genesisBytes, { publicOps: [], publicCas: addedCas, checkpoints: [] }, () => false, async ({ commit }) => {
     await freshAuthorityAccess(t, principal);

@@ -290,7 +290,7 @@ async function coveredPublicSnapshot(snapshotTrust, { withPeers = false } = {}) 
   const uncovered = await historySegment(writer.logId, 'ops', 3, 3, ordered.slice(2));
   const fetched = [];
   const stateSnapshot = { drvRef: null, outputRef: `cas:sha256-${'ab'.repeat(32)}`, coversThroughSeq: 2,
-    claim: { kind: 'sealed-bundle', sealer: writerDev.identity.publicKey, epoch: -1, stateRoot: '', historyDigest: '', opCount: coveredIds.length, size: snapBytes.byteLength } };
+    claim: null, bundle: { sealer: writerDev.identity.publicKey, epoch: -1, stateRoot: '', historyDigest: '', opCount: coveredIds.length, size: snapBytes.byteLength } };
   const link = acquireHostSync(reader, {
     syncEndpoint: { baseUrl: 'https://host.invalid/_tendril', fetch: (url, init) => handler(new Request(url, init)) },
     ...(withPeers ? {

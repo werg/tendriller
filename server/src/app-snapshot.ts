@@ -30,7 +30,7 @@ import {
 } from './control-state';
 import { HttpError, json, readBody } from './http';
 import { sha256Hex } from './ids';
-import { HISTORY_OBJECT_MAX_AGE_S, scheduleHistoryArchive } from './history-archive';
+import { HISTORY_OBJECT_MAX_AGE_S, scheduleHistoryArchive, verifiedSealClaim, type SealClaim } from './history-archive';
 import { etagMatches, immutableObject } from './immutable-cache';
 import type { Tendril } from './tendril';
 
@@ -62,8 +62,8 @@ interface StoredSnapshotMeta {
   uploadedAt: number;
   /** The sealer was an administrator when the host stored it. */
   admin: boolean;
-  /** The replay derivation the header claims (`header.derivation.drvRef`), null for an unproven cache. */
-  drvRef?: string | null;
+  /** The sealer's verified `state` claim of the bundle's derivation, null for an unproven cache. */
+  claim?: SealClaim | null;
   /** Chunk counts for `latest_snapshot_ops:*` / `latest_snapshot_envs:*` (replaces inline `coverage` for large pages). */
   opChunks?: number;
   envChunks?: number;
@@ -297,6 +297,7 @@ async function storeSnapshot(t: Tendril, rawBuf: ArrayBuffer, principal: Princip
   if (!header || header.scope !== 'state' || header.logId !== state.logId || (header.sealing === 'epoch') !== state.genesis.privateLog) {
     throw new HttpError(400, 'invalid_snapshot', 'Invalid snapshot bundle');
   }
+  const claim = verifiedSealClaim(header);
   // A public log's bundle is served in plaintext to every reader (and from the edge): it must not
   // claim a private partition. (The body's CAS partitions are not readable through Chronolog's
   // blind header API; Chronolog's encoder keeps private CAS out of a plaintext bundle.)
@@ -340,7 +341,7 @@ async function storeSnapshot(t: Tendril, rawBuf: ArrayBuffer, principal: Princip
     const nextMeta: StoredSnapshotMeta = {
       hash, sealer: header.sealer, epoch, stateRoot: header.stateRoot, historyDigest: header.historyDigest,
       opCount, size: raw.byteLength, uploadedAt: t.now(), admin: isAdministrator(state, header.sealer),
-      drvRef: header.derivation?.drvRef ?? null, opChunks, envChunks,
+      claim, opChunks, envChunks,
     };
     t.db.set(META_KEY, nextMeta);
     // Covered envelopes leave the hot store for the history archive (spilled: the next archive pass

@@ -92,16 +92,20 @@ snapshot reads, authors, admits and rotates with no history fetch at all.
    ```
    { format: 'tendril-history-manifest/v1', logId, revision,
      segments: [{ hash, kind: 'control' | 'ops' | 'envelopes', firstSeq, lastSeq, count, bytes, covered? }],
-     stateSnapshot: { drvRef, outputRef: 'cas:sha256-<bundle>', claim, coversThroughSeq } | null,
-     controlSnapshot: { drvRef, outputRef, claim, coversThroughSeq: 0 } | null,
+     stateSnapshot: { drvRef, outputRef: 'cas:sha256-<bundle>', claim, bundle, coversThroughSeq } | null,
+     controlSnapshot: { drvRef, outputRef, claim, bundle, coversThroughSeq: 0 } | null,
      coverage: { ops: { throughSeq, count, dropped, closedThroughMs, operations, history },
                  control: { count, operations, history } } }
    ```
 
    The snapshot entry has the shape of a Chronolog derivation result: `drvRef` is the
-   replay derivation the bundle header claims (null for an unproven cache),
-   `outputRef` names the bundle and `claim` is what its blind header states (sealer,
-   epoch, roots, op count, size). Coverage carries that derivation's content-addressed
+   replay derivation the bundle header claims, `claim` is the sealer's signed
+   `state` / `control` claim of it (a Chronolog `SignedClaim`, challengeable on-log;
+   both null for an unproven cache), `outputRef` names the bundle and `bundle` is
+   what its blind header states (sealer, epoch, roots, op count, size). The host
+   refuses an upload whose claim does not verify (`verifyClaim` with the bundle
+   scope), is not the sealer's, or does not state the header's derivation
+   (`invalid_snapshot`). Coverage carries that derivation's content-addressed
    `operations` (the step's `chronolog-history/v3` delta) and cumulative `history`
    refs next to the host-local `throughSeq` / `count`: they are what the snapshot's
    drv inputs and "settled" mean for peers. They are null until the host holds the

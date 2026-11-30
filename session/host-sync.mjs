@@ -691,7 +691,7 @@ async function mergeSegment(session, kind, items) {
 function coveredThrough(entry, manifest) {
   const cursor = entry.feed, snap = manifest.stateSnapshot, cover = entry.coverage?.control?.ids;
   if (snap && typeof snap.outputRef === 'string' && Number.isSafeInteger(snap.coversThroughSeq) && cursor.skip?.ref !== snap.outputRef &&
-      cover && cover.size === snap.claim?.opCount) cursor.skip = { ref: snap.outputRef, through: snap.coversThroughSeq };
+      cover && cover.size === snap.bundle?.opCount) cursor.skip = { ref: snap.outputRef, through: snap.coversThroughSeq };
   return cursor.skip?.through ?? 0;
 }
 
