@@ -19,7 +19,7 @@ function fixture(t) {
     return { role, file, size: bytes.length, sha256: hash(bytes) };
   };
   // These synthetic bytes test identity matching; package execution is qualified separately.
-  const components = ['sdk', 'runtime', 'engine', 'tools', 'authority', 'session', 'session-sql-browser', 'starter'].map(role => artifact(role, role + '.tgz', 'current-' + role));
+  const components = ['sdk', 'runtime', 'engine', 'tools', 'kit', 'authority', 'session', 'session-sql-browser', 'starter'].map(role => artifact(role, role + '.tgz', 'current-' + role));
   const body = { format: 'tendriller-release-composition-v1', version: '0.3.0-test', contract: 3, core: source,
     runtime: 'e'.repeat(64), profiles:FIRST_APP_PROFILES, chronolog:Object.fromEntries(['authority','session','session-sql-browser'].map(role=>[role,{repository:'werg/chronolog',source:'c'.repeat(40),sourceTree:'d'.repeat(40),dirty:false}])), components };
   const composition = { ...body, id: hash(JSON.stringify(body)) };
