@@ -72,6 +72,13 @@ letting each participant's agent evolve a personal branch without write access t
 `main`), use **Published Branch Views** (`P~<branch>/`, per-participant default
 routing, and branch-level read/write ACLs; see
 [Self-hosted source & Published Branch Views](SELF_HOSTED_SOURCE.md#4-published-branch-views-pbranch-participant-routing--branch-acls)).
+To prepare a companion UI and invite a participant by email before they even have a
+Tendriller account, publish the branch (`git push -o publish origin supervisor`),
+issue `tendril page invite <slug> --email boss@acme.com --role writer --branch supervisor`
+(which returns `readLinkToken: "invite:<inviteId>"`), and optionally lock the branch
+with `tendril source branch-policy <slug> supervisor --read restricted --read-links invite:<inviteId> --hidden`.
+On sign-in they are email-verified, auto-admitted by the running agent, and routed
+directly to `supervisor` at root `P`.
 Remember that branch read ACLs gate UI code only; pair with Chronolog key groups
 or private groups whenever underlying state must also be confidential.
 

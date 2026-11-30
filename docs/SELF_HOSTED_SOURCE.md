@@ -161,16 +161,35 @@ Fast-forward only and never forced (divergent histories fail cleanly with `non_f
 A single Tendril page can publish **multiple built UIs from different Git branches over the exact same Chronolog state** (`$publications` format `chronolog-publications/v2`):
 
 - **Addressable branch URLs:** Every published branch is addressable at `P~<branch>/` (where `P` is `/` or `/s/<key>/`; `P~<branch>` without a trailing slash redirects `302` to `P~<branch>/`). Top-level paths starting with `_tendril`, `_publications`, or `~` are reserved across the build, contract, and `$publications` reducer. `window.tendril.identity.base` remains anchored at `P`, while `window.tendril.identity.branch` (`sessionBranch()` / `mountBranchSwitcher` in `@tendriller/kit`) exposes `{ id, base, defaultBranch, isPersonal, readable }`.
-- **Automatic per-participant default routing at root `P`:** Opening root `P` resolves the signed-in viewer's branch in priority order (without putting PII on the public log — bindings use opaque `accountId`, `publicKey`, or `linkId`):
-  1. Explicit `$publications.routes` (`account:<id>` or `pk:<hex>`) or `guest_accounts.default_branch`
-  2. Invite link `links.default_branch` (copied onto `guest_accounts.default_branch` on guest redemption)
-  3. Personal branch whose `policy.kind === 'personal'` and `policy.owner.accountId` matches the viewer
-  4. Global `$publications.defaultBranch` (`main` by default)
-- **"Prepare & Invite" workflow:** Prepare a companion branch (for example `supervisor` with a high-level executive dashboard over the same Chronolog SQL/event topics), publish it (`tendril source publish <slug> --ref supervisor --branch supervisor`), configure its read policy (`tendril source branch-policy <slug> supervisor --read-mode restricted ...`), and create a branch-bound guest invite (`POST _tendril/links` with `{ role: "guest", branch: "supervisor", email }`). The moment the invitee signs in, root `P` opens straight into their dedicated `supervisor` UI!
-- **Branch-level access controls:**
-  - **Write/publish ACL (on-log in `$publications` and `chronolog/source`):** `admins`, `publishers`, or `restricted` (by explicit `keys`, `$admission` capability `scopes`, or host-attested `owner.accountId`). A participant who is only a `writer` (not a global `publisher`) can still push and publish to their own personal branch while being denied writes to `main`.
-  - **Read ACL (enforced by the host on `P~<branch>/`, `_publications/<v>/`, `_tendril/info`, `_tendril/cas/*`, and `_tendril/trees/*`):** `all`, `members`, or `restricted` (`accounts`, `links`, `keys`, `groups`), with optional `hidden: true` (returns `404` instead of `403` to hide branch existence from unauthorized viewers). Administrators and the page owner can always read every branch.
-  - **Branch retention & offline SW:** Version GC preserves every active branch head (never evicting another branch's live version), and the Service Worker caches visited branches per branch (`latestByBranch`) for full offline reloads.
+- **Automatic per-participant default routing at root `P` (100% reducer-owned in `$publications`):** Opening root `P` resolves the signed-in viewer's branch deterministically through `$publications` (`resolveBranchForPrincipal`, zero PII on the public log — bindings use opaque IDs, and zero host-side permission/route tables):
+  1. `$publications.routes['account:<accountId>']`
+  2. `$publications.routes['pk:<64-hex>']` (for any attested device/agent key of the viewer)
+  3. `$publications.routes['invite:<32-hex-inviteId>']` (for any signed `$admission` invite redeemed by the viewer)
+  4. `$publications.routes['link:<linkId>']`
+  5. Personal branch whose `policy.kind === 'personal'` and `policy.owner.accountId` matches the viewer
+  6. Global `$publications.defaultBranch` (`main` by default)
+- **"Prepare & Invite by email" workflow (works even before the invitee has a Tendriller account; 100% on-log):**
+  1. Prepare and publish the companion branch (for example `supervisor` with a high-level executive dashboard over the same Chronolog SQL/event topics):
+     ```sh
+     git checkout -b supervisor
+     # edit UI over the same shared Chronolog topics/reducers
+     git commit -am "Add supervisor executive dashboard"
+     git push -o publish origin supervisor
+     ```
+  2. Issue a signed email invite routed on-log to `supervisor` (email is HMAC-hashed in `$admission`, `routes['invite:<inviteId>'] = 'supervisor'` is signed in `$publications` — zero PII and zero host-only permission tables — and the running agent auto-admits their device on first sign-in with no manual approval):
+     ```sh
+     tendril page invite <slug> --email boss@acme.com --role writer --branch supervisor
+     # Returns { inviteId, branch: "supervisor", readLinkToken: "invite:<inviteId>", link }
+     ```
+  3. *(Optional, for a private/hidden branch restricted from other guests on the same page)* Lock the branch to the pre-redemption invite token before they even create an account:
+     ```sh
+     tendril source branch-policy <slug> supervisor --kind shared --read restricted --read-links invite:<inviteId> --hidden
+     ```
+  4. Send `link` (`/invite/<page>/<inviteId>#invite=...`) to `boss@acme.com`. When they open it and sign in (or sign up) with `boss@acme.com`, the host verifies their email against `$admission`, records the invite redemption, auto-admits their browser into the Chronolog log, and **root `P` opens straight into their prepared `supervisor` UI** backed by live shared data.
+- **Branch-level access controls (single source of truth in `$publications`):**
+  - **Write/publish ACL (enforced on-log by `$publications` and `chronolog/source` via Chronolog's shared `branchWriteAllowed`):** `admins`, `publishers`, or `restricted` (by explicit `keys`, `$admission` capability `scopes`, or host-attested `owner.accountId`; always requires active `writer` status so removed/demoted keys grant nothing). A participant or personal agent who is only a `writer` (not a global `publisher`) can still push and publish to their own personal branch while being denied writes to `main`.
+  - **Read ACL (defined and queried in `$publications` via `canRead` / `evaluateBranchRead`; enforced by the blind host on `P~<branch>/`, `_publications/<v>/`, `_tendril/info`, `_tendril/publication-ready`, `peers/publication`, `_tendril/cas/*`, and `_tendril/trees/*`):** `all`, `members`, or `restricted` (`accounts`, `links` — including pre-redemption `invite:<inviteId>` tokens — `keys`, `groups`), with optional `hidden: true` (returns `404` instead of `403` to hide branch existence from unauthorized viewers). Administrators and the page owner can always read every branch.
+  - **Branch retention & offline SW:** Version GC preserves every active branch head (never evicting another branch's live version), live branch updates notify only tabs watching that branch, and the Service Worker caches visited branches per branch (`latestByBranch`) for full offline reloads.
 
 ### When to use Published Branch Views vs. Facets vs. Page Forks
 
@@ -185,7 +204,8 @@ Manage branches and policies from the CLI:
 
 ```sh
 tendril source branches <slug>
-tendril source branch-policy <slug> supervisor --kind shared --read-mode restricted --read-accounts <accountId>
+tendril source branch-policy <slug> supervisor --kind shared --read restricted --read-links invite:<inviteId> --hidden
+tendril source branch-policy <slug> alice --kind personal --owner-account <accountId> --read restricted --write restricted
 tendril source route <slug> account:<accountId> supervisor
 tendril source publish <slug> --ref supervisor --branch supervisor
 tendril source default-branch <slug> main

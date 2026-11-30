@@ -44,17 +44,12 @@ export function requireAccess(principal: Principal, action: AccessAction): void 
 }
 
 /** The page's synchronous mirror of one agent grant. D1 remains the routing index. */
-export interface LocalAgentGrant { agent_id: string; handle: string; bio: string; public_key: string; wrap_key: string; pq_wrap_key: string | null; scopes: AgentScope[]; revision: number; granted_by: string; granted_at: number; default_branch: string | null; allowed_branches: string[] | null }
+export interface LocalAgentGrant { agent_id: string; handle: string; bio: string; public_key: string; wrap_key: string; pq_wrap_key: string | null; scopes: AgentScope[]; revision: number; granted_by: string; granted_at: number }
 export function localAgentGrant(t: Tendril, agentId: string): LocalAgentGrant | null {
   return t.db.cached(`access:agent:${agentId}`, () => {
-    const row = t.db.one<Omit<LocalAgentGrant, 'scopes' | 'allowed_branches'> & { scopes: string; allowed_branches: string | null }>(
-      'SELECT agent_id,handle,bio,public_key,wrap_key,pq_wrap_key,scopes,revision,granted_by,granted_at,default_branch,allowed_branches FROM agent_grants WHERE agent_id=?', agentId);
-    return row ? Object.freeze({
-      ...row,
-      scopes: JSON.parse(row.scopes) as AgentScope[],
-      default_branch: row.default_branch ?? null,
-      allowed_branches: row.allowed_branches ? JSON.parse(row.allowed_branches) as string[] : null,
-    }) : null;
+    const row = t.db.one<Omit<LocalAgentGrant, 'scopes'> & { scopes: string }>(
+      'SELECT agent_id,handle,bio,public_key,wrap_key,pq_wrap_key,scopes,revision,granted_by,granted_at FROM agent_grants WHERE agent_id=?', agentId);
+    return row ? Object.freeze({ ...row, scopes: JSON.parse(row.scopes) as AgentScope[] }) : null;
   }, ['agent_grants']);
 }
 

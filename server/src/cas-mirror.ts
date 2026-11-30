@@ -24,7 +24,7 @@ import {
 import { allows, currentPrincipal, hasAgentScope, participantIdentity, type Principal } from './access';
 import { authorityError, CONTROL_CAS_LIMITS, freshAuthorityAccess, isAnonymousPrincipal, isPageOrigin, withAuthorityMutation } from './authority';
 import { asBytes, blob } from './bytes';
-import { canPublish, canPublishBranch, canReadBranch, principalHasRole, principalKeys, publicationsBranches, servedReleasesByBranch, type ControlState } from './control-state';
+import { canReadBranch, mayUploadPublicationContent, principalHasRole, principalKeys, publicationsBranches, servedReleasesByBranch, type ControlState } from './control-state';
 import { lease } from './capacity';
 import { readControlState } from './control-replay';
 import { fileKey } from './files';
@@ -54,7 +54,7 @@ const SAFE_HEADERS: Readonly<Record<string, string>> = Object.freeze({
   'Cross-Origin-Resource-Policy': 'same-origin',
 });
 
-/** Owner, or a principal holding a `$publications` publisher/administrator key (or write access to at least one branch). */
+/** Owner, or a principal holding a key that may upload release content (`mayUploadPublicationContent`). */
 function principalCanPublish(t: Tendril, state: ControlState | null, principal: Principal): boolean {
   const current = currentPrincipal(t, principal);
   if (!current) return false;
@@ -66,9 +66,7 @@ function principalCanPublish(t: Tendril, state: ControlState | null, principal: 
   }
   if (state === null) return false;
   const keys = principalKeys(t, principal);
-  if (keys.some(key => canPublish(state, key))) return true;
-  const { branches } = publicationsBranches(state);
-  return Object.keys(branches).some(branch => keys.some(key => canPublishBranch(state, key, branch)));
+  return keys.some(key => mayUploadPublicationContent(state, key));
 }
 
 /** Whether a published file may be read: the owner always; others only from a readable branch version that passed owner review. */
@@ -80,6 +78,19 @@ function publishedFileReadable(t: Tendril, state: ControlState | null, principal
   const rows = t.db.all<{ branch: string }>(`SELECT DISTINCT v.branch FROM version_files f JOIN versions v ON v.version = f.version
     JOIN stored_files s ON s.hash = f.hash WHERE f.hash = ? AND v.risk_score < 5 AND s.status = 'ready'`, hash);
   return rows.some(row => canReadBranch(t, state, principal, row.branch || 'main').allowed);
+}
+
+/**
+ * Whether CAS node `hash` reads the same for every viewer of an open-read page: a public control
+ * node, or a published file of some branch everyone may read. A node only a restricted branch
+ * names is answered per viewer, so it must never be cached as `public`.
+ */
+function casNodePublic(t: Tendril, state: ControlState | null, hash: string): boolean {
+  if (t.db.one('SELECT 1 AS x FROM control_cas WHERE hash = ?', hash)) return true;
+  const branches = state ? publicationsBranches(state).branches : {};
+  return t.db.all<{ branch: string }>(`SELECT DISTINCT v.branch FROM version_files f JOIN versions v ON v.version = f.version
+    WHERE f.hash = ? AND v.risk_score < 5`, hash)
+    .some(row => (branches[row.branch || 'main']?.policy?.read?.mode ?? 'all') === 'all');
 }
 
 function createTendrilMirrorStore(t: Tendril, state: ControlState | null, principal: Principal): CasMirrorStore {
@@ -215,5 +226,9 @@ export async function handleCasMirror(t: Tendril, req: Request, sub: string, pri
     const treePublic = isPublicRead && Boolean(treeMatch && servedTrees.get(treeMatch[1]!));
     return hardened(response, response.headers.get('Cache-Control') === 'no-store' ? 'no-store' : (treePublic ? 'public, max-age=5, stale-while-revalidate=30' : 'private, no-cache'));
   }
-  return hardened(response, req.method !== 'GET' && req.method !== 'HEAD' ? 'private, no-cache' : (isPublicRead ? 'public, max-age=31536000, immutable' : 'private, max-age=31536000, immutable'));
+  if (req.method !== 'GET' && req.method !== 'HEAD') return hardened(response, 'private, no-cache');
+  // One node only (a subgraph answer depends on what this viewer may read).
+  const node = /^cas\/sha256-([0-9a-f]{64})$/.exec(sub);
+  const shared = isPublicRead && !new URL(req.url).search && node !== null && casNodePublic(t, state, node[1]!);
+  return hardened(response, shared ? 'public, max-age=31536000, immutable' : 'private, max-age=31536000, immutable');
 }

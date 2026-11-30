@@ -4,7 +4,7 @@ import { applicationPrepared, withAuthorityMutation } from './authority';
 import { accountEmails, attestGrantedAgent, checkInvite, issueAgentAttestation, ownerAdmissionEmail, recordInviteRedemption } from './admissions';
 import { persistControlReplica, publicReadMirrorDeadline, readControlState, syncPublicReadMirror, takeReplicaBuilds } from './control-replay';
 import { historyDeadline, historyMaintenance } from './history-archive';
-import { isParanoid, versionFinalized } from './control-state';
+import { isParanoid, publicationsBranches, versionFinalized } from './control-state';
 import { requireParanoidFor } from './paranoid';
 import { isPublicationWatch, notifyPublicationWatchers } from "./publication-watch";
 import { EXPIRES as LIFETIME_EXPIRES, ephemeralExpiry, lifetimeChangePending, recoverLifetimeChange } from './lifetime';
@@ -1232,6 +1232,7 @@ export class Tendril extends DurableObject<Env> {
     const main = this.mainLink();
     if (main && accountId === this.db.get<string | null>("owner_account", null)) return json({ key: main.key, role: "owner" });
     const linkKey = `invite_link:${inviteId}`;
+    const inviteBranch = state ? (publicationsBranches(state).routes[`invite:${inviteId}`] ?? null) : null;
     let link = await this.inviteLink(linkKey);
     if (!this.db.one("SELECT 1 AS x FROM guest_accounts WHERE account_id = ? AND approved = 1", accountId)) await this.requireGuestRoom(accountId);
     if (!link) {
@@ -1239,7 +1240,10 @@ export class Tendril extends DurableObject<Env> {
         if (this.db.get<string | null>(linkKey, null)) throw new HttpError(409, "invite_busy", "Retry the invitation.");
       });
       this.db.set(linkKey, created.id);
+      this.db.set(`link_invite:${created.id}`, inviteId);
       link = created;
+    } else if (!this.db.get<string | null>(`link_invite:${link.id}`, null)) {
+      this.db.set(`link_invite:${link.id}`, inviteId);
     }
     const linkId = link.id;
     this.transaction(() => {
@@ -1250,8 +1254,8 @@ export class Tendril extends DurableObject<Env> {
       );
     });
     await this.recordVisitorSignal("guest", accountId);
-    addActivity(this, { kind: "invite", summary: `Invitation ${inviteId.slice(0, 8)} redeemed`, by: `account:${accountId}` });
-    return json({ key: link.key, role: "guest" });
+    addActivity(this, { kind: "invite", summary: `Invitation ${inviteId.slice(0, 8)} redeemed${inviteBranch ? ` [~${inviteBranch}]` : ""}`, by: `account:${accountId}` });
+    return json({ key: link.key, role: "guest", ...(inviteBranch ? { branch: inviteBranch } : {}) });
   }
 
   private async inviteLink(linkKey: string): Promise<{ id: string; key: string } | null> {
