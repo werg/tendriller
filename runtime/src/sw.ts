@@ -51,6 +51,25 @@ const queued = (task: () => Promise<void>): Promise<void> => {
   return pending;
 };
 const absolute = (path: string, base = SCOPE) => new URL(path, base).href;
+/** Answers a retry may outlast: a gateway or overload hiccup, never a refusal or a missing file. */
+const TRANSIENT_STATUS = (status: number) => status === 408 || status === 429 || status === 502 || status === 503 || status === 504;
+/** Waits between attempts of a boot fetch (each jittered to 50–100 %): about 4 s at most in all. */
+const FETCH_RETRY_DELAYS_MS = [300, 900, 2_500];
+/**
+ * A GET for an immutable asset or a page document, retried through transient failures (a
+ * dropped connection, 408/429/502/503/504) so a flaky network never strands a page whose
+ * module graph or document is one request short. The last answer (or error) is returned as is.
+ */
+async function fetchRetrying(request: Request, delays = FETCH_RETRY_DELAYS_MS): Promise<Response> {
+  for (let attempt = 0; ; attempt++) {
+    let response: Response | undefined, error: unknown;
+    try { response = await fetch(request); } catch (caught) { error = caught; }
+    if (response && !TRANSIENT_STATUS(response.status)) return response;
+    if (attempt >= delays.length || request.signal?.aborted) { if (response) return response; throw error; }
+    await response?.body?.cancel().catch(() => {});
+    await new Promise(resolve => setTimeout(resolve, Math.round(delays[attempt]! * (0.5 + Math.random() * 0.5))));
+  }
+}
 const cacheName = (id: string) => PREFIX + id;
 function runtimeBases(base: string): string[] {
   const suffix = /\/_tendril\/runtime\/[a-f0-9]{64}\/$/.exec(new URL(base, SCOPE).pathname)?.[0];
@@ -225,8 +244,23 @@ function navigationAccess(response: Response): "expired" | "gone" | null {
   if (response.type === "opaqueredirect" || (response.status >= 300 && response.status < 400) || response.status === 401) return "expired";
   return [403, 404, 410].includes(response.status) ? "gone" : null;
 }
-function offlinePage(): Response {
-  return new Response('<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Offline</title><main style="font:1.2rem system-ui;padding:2rem"><h1>No connection</h1><p>This page has not been saved on this device yet. It will load when the connection is back.</p></main>', { status: 503, headers: { "Content-Type": "text/html; charset=utf-8" } });
+/**
+ * The document for a page this device has not saved yet while the host cannot be reached (or
+ * keeps answering 502/503/504): a status line that retries by itself with backoff (1 s doubling
+ * to 30 s, carried across its reloads), at once when the device comes back online, and reloads
+ * into the page as soon as the document answers.
+ */
+function retryingPage(): Response {
+  const script = `(function(){var K="tendril:boot-retry",n=0;try{var s=JSON.parse(sessionStorage.getItem(K)||"null");if(s&&s.path===location.pathname&&Date.now()-s.at<6e5)n=s.attempt}catch(e){}` +
+    `n++;try{sessionStorage.setItem(K,JSON.stringify({path:location.pathname,attempt:n,at:Date.now()}))}catch(e){}` +
+    `var d=Math.round(Math.min(3e4,1e3*Math.pow(2,n-1))*(.5+Math.random()*.5)),due=Date.now()+d,el=document.getElementById("retry"),t,c;` +
+    `function tick(){el.textContent="Opening retries in "+Math.max(1,Math.ceil((due-Date.now())/1e3))+" s\u2026"}` +
+    `function now(){clearTimeout(t);clearInterval(c);el.textContent="Opening again\u2026";location.reload()}` +
+    `tick();c=setInterval(tick,1e3);t=setTimeout(now,d);addEventListener("online",now)})()`;
+  return new Response('<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Opening…</title>' +
+    '<main style="font:1.2rem system-ui;padding:2rem"><h1>Opening this page</h1><p>The connection to this page is not working right now. This page has not been saved on this device yet, so it opens as soon as the connection answers.</p>' +
+    `<p id="retry" role="status">Opening retries shortly…</p></main><script>${script}</script>`,
+    { status: 503, headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } });
 }
 
 async function navigate(event: FetchEvent): Promise<Response> {
@@ -255,7 +289,7 @@ async function navigate(event: FetchEvent): Promise<Response> {
   const saved = publication && savedURL ? await (await caches.open(cacheName(publication.id))).match(savedURL) : undefined;
   let networkPublicationId: string | undefined;
   const selection = pin || branchName ? undefined : ++selectionRequest;
-  const network = fetch(event.request).then(async response => {
+  const network = fetchRetrying(event.request).then(async response => {
     if (response.ok && !noStore(response)) {
       const text = await response.clone().text();
       const config = /window\.__TENDRIL__\s*=\s*(\{[\s\S]*?\})\s*;/.exec(text);
@@ -305,8 +339,13 @@ async function navigate(event: FetchEvent): Promise<Response> {
   const signIn = requested.searchParams.has(SIGN_IN_PARAM);
   if (!saved || signIn) {
     if (event.resultingClientId) { staleClients.delete(event.resultingClientId); expiredClients.delete(event.resultingClientId); }
-    try { return selectNetwork(await network); }
-    catch { return offlinePage(); }
+    try {
+      const response = await network;
+      // Still a gateway failure after the retries: a page that retries by itself, never a dead error page.
+      if (response.status === 502 || response.status === 503 || response.status === 504) { await response.body?.cancel().catch(() => {}); return retryingPage(); }
+      return selectNetwork(response);
+    }
+    catch { return retryingPage(); }
   }
   if (refreshRequested) {
     // An explicit refresh prefers the network, but a saved copy exists: never
@@ -467,7 +506,7 @@ async function staticAsset(event: FetchEvent): Promise<Response> {
       if (hit && !noStore(hit)) { response = hit; break; }
     }
     if (!response) {
-      response = await fetch(event.request);
+      response = await fetchRetrying(event.request);
       if (!response.ok) return response;
       if (await digest(response) !== resources[0].asset.sha256) throw new Error("Runtime resource integrity mismatch");
       if (noStore(response)) return response;
@@ -482,8 +521,8 @@ async function staticAsset(event: FetchEvent): Promise<Response> {
   let networkResponse: Response | null = null;
   let networkError: unknown = null;
   try {
-    networkResponse = await fetch(event.request);
-    if (networkResponse.ok || (networkResponse.status !== 404 && networkResponse.status !== 410)) {
+    networkResponse = await fetchRetrying(event.request);
+    if (networkResponse.ok || (networkResponse.status !== 404 && networkResponse.status !== 410 && !TRANSIENT_STATUS(networkResponse.status))) {
       return networkResponse;
     }
   } catch (err) { networkError = err; }
