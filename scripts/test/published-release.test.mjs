@@ -16,7 +16,7 @@ function fixture() {
     return { role, file, url: `${base}/${file}`, sha256: hash(value), size: value.length,
       type: file.endsWith('.tgz') ? 'application/gzip' : 'application/json' };
   };
-  const components = ['sdk', 'runtime', 'engine', 'tools'].map(role => artifact(role, `tendriller-${role}-${version}.tgz`));
+  const components = ['sdk', 'runtime', 'engine', 'tools', 'kit'].map(role => artifact(role, `tendriller-${role}-${version}.tgz`));
   components.push(artifact('authority', `chronolog-authority-${'d'.repeat(40)}.tgz`));
   components.push(artifact('session', `chronolog-peer-session-${'d'.repeat(40)}.tgz`));
   components.push(artifact('session-sql-browser', `chronolog-peer-session-${'d'.repeat(40)}-sql-browser.tgz`));
@@ -54,8 +54,8 @@ function fixture() {
 test('the same exact published composition verifies the kit and every public component anonymously', async () => {
   const f = fixture(), result = await f.check();
   assert.equal(result.compositionId, f.expected.compositionId);
-  assert.equal(result.artifacts, 14);
-  assert.equal(f.calls.length, 15, 'Manifest plus every asset, with no fallback lookup.');
+  assert.equal(result.artifacts, 15);
+  assert.equal(f.calls.length, 16, 'Manifest plus every asset, with no fallback lookup.');
   for (const item of f.manifest.artifacts) assert(f.calls.some(call => call.url === item.url));
   assert(f.calls.every(call => call.url.startsWith(f.base + '/')));
 });

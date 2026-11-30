@@ -764,6 +764,7 @@ export async function acknowledgeWorkspaceBroadcast(workspace, id) {
 const FALLOW_WORKSPACE_MS = 14 * 86_400_000;
 const ROLE_TO_PACKAGE = Object.freeze({
   sdk: '@tendriller/core',
+  kit: '@tendriller/kit',
   tools: '@tendriller/tools',
   authority: '@chronolog/authority',
   session: '@chronolog/peer-session',

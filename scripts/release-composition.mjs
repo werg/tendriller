@@ -11,8 +11,8 @@ import { readBrowserSqlPin } from './session-pin.mjs';
 import { isDeepStrictEqual } from 'node:util';
 
 export const FIRST_APP_PROFILES = Object.freeze({
-  events: Object.freeze({ session: 'session', packages: Object.freeze(['sdk', 'tools', 'authority', 'session']) }),
-  sql: Object.freeze({ session: 'session-sql-browser', packages: Object.freeze(['sdk', 'tools', 'authority', 'session-sql-browser']) }),
+  events: Object.freeze({ session: 'session', packages: Object.freeze(['sdk', 'kit', 'tools', 'authority', 'session']) }),
+  sql: Object.freeze({ session: 'session-sql-browser', packages: Object.freeze(['sdk', 'kit', 'tools', 'authority', 'session-sql-browser']) }),
 });
 
 /** What the first-app kit owns: the workspace upgrader replaces only files whose local bytes
@@ -45,11 +45,13 @@ const json = path => JSON.parse(readFileSync(path, 'utf8'));
 const writeJson = (path, value) => writeFileSync(path, JSON.stringify(value, null, 2) + '\n');
 const fail = message => { throw Error(message); };
 const sha = /^[0-9a-f]{40}$/;
-const roles = ['sdk', 'runtime', 'engine', 'tools'];
+const roles = ['sdk', 'runtime', 'engine', 'tools', 'kit'];
 export const REQUIRED_SDK_EXPORTS = ['.', './contract', './onboarding', './setup', './authority', './application', './signals', './peers',
   './archive', './release-verify', './probe', './serverless',
   './browser-owner', './worker-owner', './native-owner', './ipc', './participation', './native-rtc',
   './transport-diagnostics', './diagnostics', './collaboration', './schema'];
+/** `@tendriller/kit`: the page helpers the docs tell agents to import (`docs/tutorial/shared/`). */
+export const REQUIRED_KIT_EXPORTS = ['.', './starter-bar', './page-build', './publish', './local', './connection'];
 
 export const COMPOSITION_V2_PROFILES = Object.freeze({
   'events-relay-only': Object.freeze({ sql: false, nativeRtc: false, wasmSql: false, nativeSql: false }),
@@ -168,7 +170,7 @@ export function verifyReleaseArtifacts(root, manifest) {
   const required = [...roles, 'authority', 'session', 'session-sql-browser', 'starter', 'composition', 'first-app', 'first-app-sql', 'core-provenance', 'tools-provenance', 'plugin'];
   if (!Array.isArray(manifest.artifacts) || manifest.artifacts.length !== required.length + (manifest.artifacts.some(item => item.role === 'deployment') ? 1 : 0) ||
       required.some(role => manifest.artifacts.filter(item => item.role === role).length !== 1))
-    fail('Release manifest must contain the complete SDK/runtime/engine/tools/session/starter composition and its proofs.');
+    fail('Release manifest must contain the complete SDK/runtime/engine/tools/kit/session/starter composition and its proofs.');
   const names = new Set();
   for (const item of manifest.artifacts) {
     if (typeof item.file !== 'string' || item.file !== basename(item.file) || !/^[a-zA-Z0-9._-]+$/.test(item.file) ||
@@ -183,7 +185,7 @@ export function verifyReleaseArtifacts(root, manifest) {
   }
   const byRole = Object.fromEntries(manifest.artifacts.map(item => [item.role, item]));
   if (manifest.composition?.file !== byRole.composition.file || manifest.first_app?.file !== byRole['first-app'].file ||
-      manifest.first_app?.profile !== 'events' || JSON.stringify(manifest.first_app?.packages) !== JSON.stringify(['sdk', 'tools', 'authority', 'session']))
+      manifest.first_app?.profile !== 'events' || JSON.stringify(manifest.first_app?.packages) !== JSON.stringify(FIRST_APP_PROFILES.events.packages))
     fail('Release discovery must reference its exact composition and complete events first-app kit.');
   const composition = json(join(dist, byRole.composition.file));
   const { id, ...body } = composition;
@@ -220,9 +222,9 @@ export function prepareRelease({ root, version, contract }) {
   const dist = join(root, 'dist'), identity = sourceIdentity(root);
   cleanIdentity(identity, 'werg/tendriller', 'Release checkout');
   const expected = roles.map(role => `tendriller-${role}-${version}.tgz`);
-  const actual = readdirSync(dist).filter(name => /^tendriller-(sdk|runtime|engine|tools)-.*\.tgz$/.test(name));
+  const actual = readdirSync(dist).filter(name => /^tendriller-(sdk|runtime|engine|tools|kit)-.*\.tgz$/.test(name));
   if (JSON.stringify(actual.sort()) !== JSON.stringify([...expected].sort()))
-    fail('Build exactly one matching SDK/runtime/engine/tools release before publication.');
+    fail('Build exactly one matching SDK/runtime/engine/tools/kit release before publication.');
   const core = json(join(dist, 'provenance.json')), tools = json(join(dist, 'tools-manifest.json'));
   cleanIdentity(core, 'werg/tendriller', 'Core provenance', identity);
   cleanIdentity({ repository: 'werg/tendriller', source: tools.source_commit, sourceTree: tools.source_tree, dirty: tools.dirty },
@@ -230,7 +232,7 @@ export function prepareRelease({ root, version, contract }) {
   const components = roles.map((role, index) => component(dist, role, expected[index]));
   for (const item of components) matchesRecorded(item, item.role === 'tools' ? tools : core, 'Build provenance');
   const packages = Object.fromEntries(components.map(item => [item.role, packedArchive(join(dist, item.file))]));
-  const names = { sdk: '@tendriller/core', runtime: '@tendriller/runtime', engine: '@tendriller/engine', tools: '@tendriller/tools' };
+  const names = { sdk: '@tendriller/core', runtime: '@tendriller/runtime', engine: '@tendriller/engine', tools: '@tendriller/tools', kit: '@tendriller/kit' };
   for (const item of components) {
     const pkg = packages[item.role].package;
     if (pkg.name !== names[item.role] || pkg.version !== version || pkg.tendriller?.contract !== contract)
@@ -240,6 +242,9 @@ export function prepareRelease({ root, version, contract }) {
   packageExports(packages.runtime, ['./kernel', './voice', './manifest'], 'Runtime');
   packageExports(packages.engine, ['.', './provenance', './authority-provenance'], 'Engine');
   packageExports(packages.tools, ['./pack', './session', './preview'], 'Tools');
+  packageExports(packages.kit, REQUIRED_KIT_EXPORTS, 'Kit');
+  if (packages.kit.package.peerDependencies?.['@tendriller/core'] !== version)
+    fail('The kit must pair with the exact @tendriller/core of its release.');
   const runtime = verifyRuntimeManifest(packages.runtime.json('assets/manifest.json'));
   for (const asset of runtime.assets) {
     const bytes = packages.runtime.read(`assets/${asset.path}`);

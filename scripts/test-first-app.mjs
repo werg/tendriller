@@ -106,7 +106,7 @@ try {
   const version = (await jsonFile(join(root, 'package.json'))).version;
   const proof = await jsonFile(join(root, 'dist/provenance.json'));
   const toolsProof = await jsonFile(join(root, 'dist/tools-manifest.json'));
-  const archives = Object.fromEntries(['sdk', 'tools', 'engine', 'runtime'].map(name =>
+  const archives = Object.fromEntries(['sdk', 'kit', 'tools', 'engine', 'runtime'].map(name =>
     [name, join(root, 'dist', `tendriller-${name}-${version}.tgz`)]));
   if (values['authority-archive']) archives.authority = resolve(values['authority-archive']);
   if (sessionArchive) archives[profileSpec.session] = sessionArchive;
@@ -213,7 +213,7 @@ try {
   const buildDependencies = [await packDependency('esbuild'),
     await packDependency(`@esbuild/${process.platform}-${process.arch}`)];
   await run('npm', ['install', '--ignore-scripts', '--no-audit', '--no-fund',
-    '--cache', npmCache, archives.sdk, archives.tools, archives.authority, sessionArchive, ...buildDependencies]);
+    '--cache', npmCache, archives.sdk, archives.kit, archives.tools, archives.authority, sessionArchive, ...buildDependencies]);
   const sessionProof = await jsonFile(join(app, 'node_modules/@chronolog/peer-session/provenance.json'));
   if (!values.diagnostic) assert.equal(sessionProof.dirty, false, 'Use a clean, explicitly selected public Chronolog archive.');
   const authorityProof = await jsonFile(join(app, 'node_modules/@chronolog/authority/provenance.json'));

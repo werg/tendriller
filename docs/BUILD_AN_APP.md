@@ -121,12 +121,12 @@ JS
 AUTHORITY_ARCHIVE=$(node -p "JSON.parse(require('fs').readFileSync('composition.json')).components.find(x=>x.role==='authority').file")
 SESSION_ARCHIVE=$(node -p "const fs=require('fs'); const p=JSON.parse(fs.readFileSync('first-app-profile.json')); JSON.parse(fs.readFileSync('composition.json')).components.find(x=>x.role===p.session).file")
 npm install --ignore-scripts --save-exact \
-  "./packages/tendriller-sdk-$RELEASE.tgz" "./packages/tendriller-tools-$RELEASE.tgz" \
+  "./packages/tendriller-sdk-$RELEASE.tgz" "./packages/tendriller-kit-$RELEASE.tgz" "./packages/tendriller-tools-$RELEASE.tgz" \
   "./packages/$AUTHORITY_ARCHIVE" "./packages/$SESSION_ARCHIVE"
 npm install --save-dev --save-exact esbuild@0.28.2
 ```
 
-Retain composition, manifest, archive hashes and lockfile. The SDK/runtime/host/tools/authority/session and served starter must belong to that composition. The [source-only archive](/downloads/tendriller-first-app.tgz) is useful for inspection, not proof of a complete release. A missing release requires operator publication/qualification, not guessed pins. The SQL kit selects `session-sql-browser` and carries the exact qualified browser engine graph. It contains no application native SQL binary; the events kit does not execute SQL. `sql/init` verifies/copies only its four package-public WASM assets, rejects a different retained graph, and needs no separate download or native process.
+Retain composition, manifest, archive hashes and lockfile. The SDK/runtime/host/tools/kit/authority/session and served starter must belong to that composition; `@tendriller/kit` (the page helpers this guide imports) is the kit archive's exact release package, paired with the same `@tendriller/core`. The [source-only archive](/downloads/tendriller-first-app.tgz) is useful for inspection, not proof of a complete release. A missing release requires operator publication/qualification, not guessed pins. The SQL kit selects `session-sql-browser` and carries the exact qualified browser engine graph. It contains no application native SQL binary; the events kit does not execute SQL. `sql/init` verifies/copies only its four package-public WASM assets, rejects a different retained graph, and needs no separate download or native process.
 
 **Upgrading an existing workspace to a newer release composition:** Never copy newer archives over `packages/` and run `npm install --package-lock-only` in place — when two releases share the same semver filename (`0.3.0-rc.17`), npm retains the old lockfile's integrity hashes and silently installs stale packages. Verify the new kit as above, then run the upgrader **from the new kit's own tools archive**. This works even when the installed CLI predates `workspace upgrade` (it exits 64 with `Use workspace init, join, key or adopt`), and it leaves the old install untouched until the verified upgrade replaces it:
 

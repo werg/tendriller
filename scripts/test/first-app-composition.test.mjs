@@ -26,7 +26,7 @@ async function fixture(t) {
   await writeFile(join(archiveRoot, 'package/package.json'), JSON.stringify({ name: '@tendriller/runtime' }));
   await writeFile(join(archiveRoot, 'package/assets/manifest.json'), JSON.stringify(runtime));
   const archives = {}, components = [];
-  for (const role of ['sdk', 'runtime', 'engine', 'tools']) {
+  for (const role of ['sdk', 'runtime', 'engine', 'tools', 'kit']) {
     const file = `tendriller-${role}-${version}.tgz`, path = join(directory, file);
     if (role === 'runtime') execFileSync('tar', ['-czf', path, '-C', archiveRoot, 'package']);
     else await writeFile(path, `exact ${role} archive`);

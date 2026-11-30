@@ -75,12 +75,13 @@ TENDRILLER_CORE_VERSION=$(node -p "JSON.parse(require('fs').readFileSync('compos
 TENDRILLER_SESSION_ARCHIVE=$(node -p "JSON.parse(require('fs').readFileSync('composition.json')).components.find(x=>x.role==='session').file")
 npm install --ignore-scripts --save-exact \
   "./packages/tendriller-sdk-$TENDRILLER_CORE_VERSION.tgz" \
+  "./packages/tendriller-kit-$TENDRILLER_CORE_VERSION.tgz" \
   "./packages/tendriller-tools-$TENDRILLER_CORE_VERSION.tgz" \
   "./packages/$TENDRILLER_SESSION_ARCHIVE"
 npm install --save-dev --save-exact esbuild@0.28.2
 ```
 
-The verified kit supplies SDK, tools and the events session; esbuild is the local
+The verified kit supplies SDK, `@tendriller/kit`, tools and the events session; esbuild is the local
 application bundler. To try an existing page's source, copy it into
 `pages/<slug>/` of this fresh workspace. Keep your production workspace,
 credentials and device storage in their original folder. A local workspace has a
