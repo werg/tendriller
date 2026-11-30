@@ -9,9 +9,10 @@
  * for peers that are offline now.
  *
  * Public CAS reaches the host beside the facts that need it: a control request that
- * pushes operations also carries the public CAS subgraphs those operations name, and
- * whatever the host reports missing (`meta.casWant`). Each node is offered at most
- * once per link and nodes the host sent are never offered back.
+ * pushes operations also carries the public CAS subgraphs those operations name. Whatever
+ * the host reports missing (`meta.casWant`) the Chronolog sync client answers within the same
+ * reconcile (`getCasNodes`). Each node is offered at most once per link and nodes the host
+ * sent are never offered back.
  *
  * A device that adopted a snapshot bundle covers its history without holding the covered
  * envelopes (`coverMailbox`). Until it holds them, rounds reconcile the mailbox as if it did, so
@@ -300,7 +301,7 @@ function createEntry(session, peers) {
   const endpoint = peers?.syncEndpoint;
   if (typeof endpoint?.baseUrl !== 'string' || !endpoint.baseUrl) throw TypeError('The host peers client has no sync endpoint');
   const transport = endpoint.fetch ?? ((url, init) => globalThis.fetch(url, init));
-  const offered = new Set(), wanted = new Set();
+  const offered = new Set();
   const entry = {
     refs: 0, holdMailbox: null, link: null, running: null, next: null, refusedCas: new Map(), session, mailboxHeld: false, refusal: null,
     // Per round: the request index of each scope's last request (`hostRequestsSent`).
@@ -316,7 +317,7 @@ function createEntry(session, peers) {
   const sent = scope => { counter.requests++; if (scope) entry.requests[scope] = counter.requests; };
 
   async function casFor(push, bodyBytes) {
-    const roots = new Set([...wanted].filter(hash => !offered.has(hash)));
+    const roots = new Set();
     for (const item of push) for (const hash of namedHashes(item.bytes)) if (!offered.has(hash)) roots.add(hash);
     if (!roots.size || typeof session.exportCasNodes !== 'function') return [];
     const nodes = await session.exportCasNodes([...roots], false, { subgraph: true, maxNodes: MAX_CAS_PER_REQUEST * 2 }).catch(() => []);
@@ -328,9 +329,6 @@ function createEntry(session, peers) {
       out.push({ hash: node.hash, bytes: node.bytes });
       bytes += node.bytes.byteLength + 80;
     }
-    // A wanted hash this session does not hold cannot be supplied from here.
-    const held = new Set(nodes.map(node => node.hash));
-    for (const hash of wanted) if (!held.has(hash)) wanted.delete(hash);
     return out;
   }
 
@@ -370,12 +368,10 @@ function createEntry(session, peers) {
     const response = await transport(url, { ...init, body });
     if (!response.ok) return response;
     const bytes = new Uint8Array(await response.arrayBuffer());
-    for (const node of cas) { offered.add(node.hash); wanted.delete(node.hash); }
+    for (const node of [...(request.casPush ?? []), ...cas]) offered.add(node.hash);
     try {
       const reply = decodeHttpSyncPayload(bytes);
       for (const node of reply.casPush ?? []) offered.add(node.hash);
-      const want = reply.meta?.casWant;
-      if (Array.isArray(want)) for (const hash of want) if (typeof hash === 'string' && !offered.has(hash)) wanted.add(hash);
       // Nodes the host refused stay offered (no retry loop on this link) but are reported.
       // Nested CBOR maps decode as `Map`s.
       const field = (item, key) => item instanceof Map ? item.get(key) : item?.[key];
@@ -426,7 +422,6 @@ function createEntry(session, peers) {
     // Leaves room for the CAS a request carries beside its facts.
     maxPushBytesPerRequest: 2 * 1024 * 1024,
   });
-  entry.pendingCas = () => wanted.size > 0;
   // The reconciles that know a snapshot's coverage, per scope: a round's (counted as round
   // requests) and the background backfill outside rounds. The control clients carry CAS
   // (`sendControl`); the cover is in the ids they reconcile from, not a skipped request.
@@ -544,6 +539,8 @@ async function reconcileControl(entry, client, ids, casWant) {
       return out;
     },
     ...stagedReconcile(session, 'public'),
+    // The CAS the host asks for while it stores a fact (a checkpoint's coverage, a named graph).
+    getCasNodes: hashes => session.exportCasNodes(hashes, false, { subgraph: true, maxNodes: MAX_CAS_PER_REQUEST * 2 }),
     ...(casWant ? { casWant } : {}),
   });
 }
@@ -578,7 +575,6 @@ function controlPass(entry) {
       for (const hash of missing) requested.add(hash);
       result = await reconcile(missing);
     }
-    for (let i = 0; i < 3 && entry.pendingCas() && !entry.link.signal.aborted; i++) result = await reconcile();
     measure('host-sync:control-pass', startedAt, { pulled: result.pulled, converged: result.converged });
     return Object.freeze({ control: result });
   })().finally(() => { if (entry.control === pass) entry.control = null; });
@@ -587,7 +583,7 @@ function controlPass(entry) {
   return pass.promise;
 }
 
-/** One round: synchronizes again (bounded) while the host still asks for CAS nodes this session holds. */
+/** One round: the link synchronizes every scope; covered scopes reconcile beside it. */
 function startRound(entry) {
   const counter = roundsOf(entry.session);
   const seq = ++counter.started;
@@ -609,7 +605,6 @@ function startRound(entry) {
     // as a viewer's background sync.
     await Promise.resolve();
     let result = await entry.link.synchronize();
-    for (let i = 0; i < 3 && entry.pendingCas() && !entry.link.signal.aborted; i++) result = await entry.link.synchronize();
     const control = await controlCoverage.roundResult();
     if (control) result = { ...result, control };
     // Archived public history the host serves from segments, not by sync (`pullArchive`).
