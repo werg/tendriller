@@ -38,11 +38,13 @@ export const FORK_ACTIONS = {
   'fork.create': {
     weight: 0,
     checks: ['fork-bootstrap'],
-    description: 'The agent program forks the open page (`page fork --announce`: a closed copy of its current state, possibly over archived history), and the parent includes the fork so it can merge back.',
+    description: 'The agent program forks the open page (`page fork --announce`, following the parent or closed, a copy of its current state possibly over archived history), and the parent includes the fork so it can merge back.',
     pre: model => hasOpen(model) && model.agent === 'running' && model.host === 'running' && forksOf(model).length < MAX_FORKS,
-    plan: (rng, model) => ({ parent: rng.pick(model.config.open), slug: `fork${forksOf(model).length}` }),
+    // `open` (--follow-parent) forks of the public open page stay public and may merge back; a `closed`
+    // fork is a private log, whose history the public parent must refuse.
+    plan: (rng, model) => ({ parent: rng.pick(model.config.open), slug: `fork${forksOf(model).length}`, mode: rng.pick(['open', 'open', 'closed']) }),
     effect(model, params) {
-      (model.forks ??= []).push({ slug: params.slug, parent: params.parent, step: model.step });
+      (model.forks ??= []).push({ slug: params.slug, parent: params.parent, mode: params.mode ?? 'closed', step: model.step });
       (model.forkNotes ??= {})[params.slug] = [];
     },
   },
@@ -65,7 +67,7 @@ export const FORK_ACTIONS = {
     checks: ['merge-matches-model'],
     description: 'The agent program previews (`page merge --dry-run`) and merges a fork\'s own writes back into its parent in one atomic inclusion.',
     pre: model => model.agent === 'running' && model.host === 'running' && forksOf(model).length > 0,
-    plan: (rng, model) => { const fork = rng.pick(forksOf(model)); return { slug: fork.slug, parent: fork.parent, seq: model.counters.merge ?? 0 }; },
+    plan: (rng, model) => { const fork = rng.pick(forksOf(model)); return { slug: fork.slug, parent: fork.parent, mode: fork.mode ?? 'closed', seq: model.counters.merge ?? 0 }; },
     effect(model, params, result) {
       model.counters.merge = Math.max(model.counters.merge ?? 0, params.seq + 1);
       if (!result?.mergedTokens) return;
@@ -78,10 +80,28 @@ export const FORK_ACTIONS = {
       }
     },
   },
+  'source.publish': {
+    weight: 0,
+    checks: ['served-release-is-derived'],
+    description: 'The agent program commits the open page\'s folder into its source topic and publishes it with a signed derivation (`source publish --from-dir`); the served release must be that derivation\'s output when re-derived.',
+    pre: model => (model.config.open ?? []).length > 0 && model.agent === 'running' && model.host === 'running',
+    plan: (rng, model) => ({ slug: rng.pick(model.config.open), seq: model.counters.source ?? 0 }),
+    effect(model, params) { model.counters.source = Math.max(model.counters.source ?? 0, params.seq + 1); },
+  },
 };
 
 export const FORK_INVARIANTS = Object.freeze({
   'fork-bootstrap': 'A fork of the open page (whose history may be archived) is created and opens without a history or excluded-dependency failure, holding only notes its parent held.',
-  'merge-matches-model': 'A merge preview selects exactly the fork\'s own accepted writes, and within 60 s of the merge the parent shows every one of their notes.',
+  'merge-matches-model': 'A merge preview of a public (--follow-parent) fork selects exactly its own accepted writes, and within 60 s of the merge the parent shows every one of their notes; a closed (private) fork\'s history is refused by the public parent and never shows there.',
   'fork-converges': 'At a heal phase the agent program shows every note it saved on each fork.',
+  'served-release-is-derived': 'After a source publish, the page\'s served release names the published tree, and re-deriving its derivation yields exactly that tree root.',
 });
+
+/** served-release-is-derived over one source publish: the published, served and re-derived tree roots agree. */
+export function checkDerivedRelease({ slug, published, served, derived }) {
+  const hex = value => /([0-9a-f]{64})/.exec(String(value ?? ''))?.[1] ?? null;
+  const out = [];
+  if (!hex(published) || hex(published) !== hex(served)) out.push({ invariant: 'served-release-is-derived', slug, detail: 'the served release is not the published tree', published, served });
+  else if (derived !== undefined && hex(derived) !== hex(served)) out.push({ invariant: 'served-release-is-derived', slug, detail: 're-deriving the release yields another tree', served, derived });
+  return out;
+}

@@ -1,7 +1,9 @@
 // Executors and heal check of the fork and merge actions (forks-actions.mjs), all through the agent
 // program's CLI: `page fork`, `branches enable|include`, `page merge [--dry-run]`, commands and queries.
 import { EXECUTORS, poll, readAgentRows, sample } from './driver.mjs';
-import { checkForkBootstrap, checkMerge, requiredForkNotes } from './forks-actions.mjs';
+import { checkDerivedRelease, checkForkBootstrap, checkMerge, requiredForkNotes } from './forks-actions.mjs';
+import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { tokenOf } from './text.mjs';
 
 const tokensOf = rows => rows.map(row => tokenOf(row.text ?? '')).filter(Boolean);
@@ -17,7 +19,7 @@ export const FORK_EXECUTORS = {
     const started = Date.now();
     let forked;
     try {
-      forked = await world.tendril(['page', 'fork', params.parent, params.slug, '--announce', '--no-publish'], { timeoutMs: 180_000 });
+      forked = await world.tendril(['page', 'fork', params.parent, params.slug, '--announce', '--no-publish', ...(params.mode === 'open' ? ['--follow-parent'] : [])], { timeoutMs: 180_000 });
     } catch (error) {
       const message = failure(error);
       return { error: message, violations: checkForkBootstrap({ fork: params.slug, error: /PAGE_FORK|history|excluded|dependency/i.test(message) ? message : null, forkTokens: [], parentTokens }) };
@@ -44,6 +46,15 @@ export const FORK_EXECUTORS = {
 
   async 'fork.merge'(world, runtime, params, model) {
     const notes = requiredForkNotes(model, params.slug);
+    if (params.mode === 'closed') {
+      // A private fork's history must not enter the public parent.
+      const refused = await world.tendril(['page', 'merge', params.slug, params.parent, '--operation', `chaos-merge-${params.slug}-${params.seq}`], { timeoutMs: 120_000 })
+        .then(reply => ({ merged: reply }), error => ({ code: /"code":"([A-Z_a-z]+)"/.exec(failure(error))?.[1] ?? failure(error).slice(-200) }));
+      const parent = new Set(tokensOf(await readAgentRows(world, params.parent)));
+      const leaked = notes.map(note => note.token).filter(token => parent.has(token));
+      return { refused: refused.code ?? null, violations: refused.merged || leaked.length ? [{ invariant: 'merge-matches-model', fork: params.slug,
+        detail: 'a closed fork\'s history entered the public parent', leaked, result: refused.merged ? JSON.stringify(refused.merged).slice(0, 300) : null }] : [] };
+    }
     const preview = await world.tendril(['page', 'merge', params.slug, params.parent, '--dry-run'], { timeoutMs: 120_000 });
     // Fork bookkeeping operations (`fork-key-…`) are the branch's own, not application writes.
     const previewed = (preview.operations ?? []).map(row => row.operationId).filter(id => !String(id).startsWith('fork-'));
@@ -58,6 +69,31 @@ export const FORK_EXECUTORS = {
     return { previewed: previewed.length, simulation: preview.preview?.simulation?.ok ?? null, outcomes: Object.fromEntries(Object.entries(outcomes).map(([key, list]) => [key, list.length])),
       mergedTokens: want.filter(token => !missingAfter.includes(token)),
       violations: checkMerge({ fork: params.slug, expected: notes.map(note => note.operationId), previewed, missingAfter }) };
+  },
+
+  async 'source.publish'(world, runtime, params) {
+    const dir = join(world.app, 'pages', params.slug);
+    await writeFile(join(dir, 'chaos-source.txt'), `chaos source publication ${params.seq}\n`);
+    const started = Date.now();
+    let published;
+    // `--from-dir=true`: the CLI's parser does not list from-dir among its boolean flags, so a bare `--from-dir` before another flag is refused.
+    try { published = await world.tendril(['source', 'publish', params.slug, dir, '--from-dir=true', '--message', `chaos ${params.seq}`], { timeoutMs: 300_000 }); }
+    catch (error) { throw Error(`source publish: ${failure(error)}`); }
+    sample(runtime, 'source.publish', Date.now() - started);
+    const served = await poll(() => world.tendril(['--page', params.slug, 'publication'], { timeoutMs: 60_000 }),
+      reply => reply?.release?.treeRoot === published.treeRoot, { timeoutMs: 60_000, intervalMs: 2_000 });
+    const release = served.value?.release ?? null;
+    let derived;
+    if (release?.derivation) {
+      const reply = await world.tendril(['--page', params.slug, 'derive', typeof release.derivation === 'string' ? release.derivation : JSON.stringify(release.derivation)], { timeoutMs: 300_000 })
+        .catch(error => ({ error: failure(error) }));
+      if (reply.error) throw Error(`derive: ${reply.error}`);
+      derived = reply.outputRef ?? null;
+      runtime.derivations = [...(runtime.derivations ?? []), { slug: params.slug, fromCache: reply.fromCache ?? null }];
+    }
+    return { commitSha: published.commitSha ?? null, treeRoot: published.treeRoot ?? null, build: published.build ?? null, served: release?.treeRoot ?? null,
+      derivation: release?.derivation ? String(typeof release.derivation === 'string' ? release.derivation : 'object').slice(0, 80) : null, derived: derived ?? null,
+      violations: checkDerivedRelease({ slug: params.slug, published: published.treeRoot, served: release?.treeRoot, derived }) };
   },
 };
 Object.assign(EXECUTORS, FORK_EXECUTORS);

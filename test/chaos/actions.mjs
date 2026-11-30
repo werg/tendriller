@@ -656,7 +656,7 @@ export const PRESETS = Object.freeze({
     'agent.skew': 0, 'net.shape': 0.3, 'net.clear': 1, 'browser.offline': 0.3, 'browser.online': 1 }),
   // Forks of the open page (whose history open.fill pushes toward the archive) edited beside their
   // parent, previewed and merged back, under kills and host restarts. Needs a fixture with an open page.
-  forks: Object.freeze({ 'fork.create': 3, 'fork.edit': 6, 'fork.merge': 2.5, 'open.fill': 1, 'open.memberWrite': 4, 'open.visit': 1.5, 'open.anonWrite': 3,
+  forks: Object.freeze({ 'fork.create': 3, 'fork.edit': 6, 'fork.merge': 2.5, 'source.publish': 1.5, 'open.fill': 1, 'open.memberWrite': 4, 'open.visit': 1.5, 'open.anonWrite': 3,
     'open.anonOffline': 0.5, 'open.anonOnline': 1.5, 'open.close': 0.5, 'browser.addNote': 1, 'browser.enroll': 0.5, 'agent.command': 0.5, 'agent.kill': 0.5,
     'agent.stop': 0.2, 'host.restart': 0.4, 'net.dropSockets': 1, 'wait': 0.5, 'guest.join': 0, 'guest.approve': 0, 'guest.remove': 0, 'revoked.write': 0,
     'agent.pause': 0, 'agent.skew': 0, 'net.shape': 0, 'browser.offline': 0.3, 'browser.online': 1 }),

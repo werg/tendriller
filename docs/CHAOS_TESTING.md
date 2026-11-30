@@ -301,8 +301,10 @@ sync-v3 CBOR by `readHistoryManifest`).
   the CPU-budget marker in the packed host; host restarts and archive segments are what it can drive.
 - `--preset forks`: `fork.create` (`branches enable` once, `page fork --announce --no-publish` of the open
   page, `branches include` of the child), `fork.edit` (agent notes on a fork, beside parent edits) and
-  `fork.merge` (`page merge --dry-run`, then the merge). Invariants: `fork-bootstrap`,
-  `merge-matches-model` and, at heal, `fork-converges`.
+  `fork.merge` (`page merge --dry-run`, then the merge), plus `source.publish` (`source publish --from-dir`
+  of the open page's folder with a signed derivation; the served release is re-derived with `derive`).
+  Invariants: `fork-bootstrap`, `merge-matches-model`, `served-release-is-derived` and, at heal,
+  `fork-converges`.
 
 ## Read a report
 
