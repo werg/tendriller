@@ -194,6 +194,15 @@ test('Two-layer encrypted private page keeps app HTML/JS/reducers blind to host 
   assert.equal(privMeta.branch, 'secret-ops');
   assert.equal(privMeta.group, 'default');
   assert.deepEqual(privMeta.available, ['main', 'secret-ops']);
+
+  // Save public shell offline and verify 100% offline reload decrypts from IndexedDB ciphertext cache!
+  await tab.evaluate(() => window.tendril.publication.saveOffline());
+  await context.setOffline(true);
+  await tab.reload({ waitUntil: 'domcontentloaded' });
+  await tab.locator('#secret-branch-heading', { hasText: 'Confidential Ops Deck' }).waitFor({ timeout: 60_000 });
+  await tab.locator('#notes li', { hasText: 'Zero-leak encrypted note #1' }).waitFor({ timeout: 60_000 });
+  await context.setOffline(false);
+
   assert.deepEqual(pageErrors, [], `unexpected browser page errors: ${pageErrors.join('; ')}`);
 
   await context.close();

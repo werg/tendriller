@@ -584,6 +584,14 @@ function setShellStatus(heading, detail) {
 }
 
 async function start() {
+  // Capture and strip any #invite=<id>.<secret> fragment before the app mounts so an
+  // invited guest is auto-admitted and receives their group key to unlock the encrypted UI.
+  const inviteFragment = typeof location !== 'undefined' && /^invite=[0-9a-f]{32}\.[0-9a-f]{64}$/u.test(location.hash.slice(1))
+    ? location.hash.slice(1)
+    : null;
+  if (inviteFragment && typeof history !== 'undefined') {
+    history.replaceState(history.state, '', location.pathname + location.search);
+  }
   const configuration = await loadPublicConfiguration({ url: new URL('./configuration.json', import.meta.url) });
   const profileId = browserProfileId(configuration.applicationId);
   const attachment = await openBrowserOwner({
@@ -594,6 +602,10 @@ async function start() {
     timeoutMs: 30_000,
     onRetry: ({ delayMs }) => setShellStatus('Reconnecting…', \`Retrying in \${Math.ceil(delayMs / 1000)} s…\`),
   });
+  if (inviteFragment) {
+    setShellStatus('Accepting invite…', 'Verifying invite link and unlocking encrypted page.');
+    void attachment.session.extensions?.call?.('admission.redeem', [inviteFragment]).catch(() => {});
+  }
   const publicationsByGroup = await waitForEncryptedPublication(attachment.session, {
     timeoutMs: 90_000,
     onStatus: detail => setShellStatus('Unlocking encrypted page…', detail),
