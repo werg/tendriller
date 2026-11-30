@@ -34,14 +34,17 @@ test('reducers publish --verify --closed-imports verifies, binds direct casUri w
   writeFileSync(badFile, 'export default { reduce() { throw new Error("boom"); } };\n');
 
   const submitted = [];
-  let mergedCas = 0;
+  const published_ = [];
+  const operation = async req => ({ id: 'a'.repeat(64), operationId: req.operationId ?? 'op', inspect: async () => ({ stored: true, materialized: { outcome: 'accepted' } }) });
   const session = {
     seals: () => ({ reducers: {}, paths: {} }),
     topic: name => (name === '$seals' ? { reducers: {}, paths: {}, specs: { shop: { core: { kind: 'prop-suite' } } } } : null),
     verificationAuditMismatches: [],
     verificationAuditSkipped: [],
     auditTopicVerifications: async () => [],
-    mergeFacts: async facts => { mergedCas += facts.casNodes?.length ?? 0; },
+    // Reducer bytes reach the owner through updateReducers/installPackage (the `commands` capability), never mergeFacts.
+    updateReducers: async options => { published_.push(['updateReducers', options]); return operation(options); },
+    installPackage: async (pkg, options) => { published_.push(['installPackage', pkg, options]); return { pkgRef: pkg.ref, operation: await operation(options) }; },
     submit: async req => {
       submitted.push(req);
       return { id: 'a'.repeat(64), operationId: req.operationId ?? 'op', inspect: async () => ({ stored: true, materialized: { outcome: 'accepted' } }) };
@@ -60,7 +63,12 @@ test('reducers publish --verify --closed-imports verifies, binds direct casUri w
   assert.match(published.verification.drvRef, /^cas:sha256-[0-9a-f]{64}$/);
   assert.equal(published.topics.shop.closedImports, true);
   assert.equal(published.topics.shop.module, published.casUri);
-  assert(mergedCas > 0);
+  // The packed package is seeded first, then the closedImports binding (which installPackage cannot express) under the given operation id.
+  assert.deepEqual(published_.map(call => call[0]), ['installPackage', 'updateReducers']);
+  assert.equal(published_[0][1].ref, published.casUri); assert(published_[0][1].casNodes.length > 0);
+  assert.equal(published_[0][2].operationId, 'pub-shop-1-package');
+  assert.equal(published_[1][1].operationId, 'pub-shop-1');
+  assert.equal(published_[1][1].topics.shop.closedImports, true);
 
   await assert.rejects(
     runSessionCommand(owned, 'reducers', ['publish', '@app/bad', badFile], { verify: true, 'skip-dry-run': true, operation: 'pub-bad-1' }),
@@ -79,4 +87,20 @@ test('reducers publish --verify --closed-imports verifies, binds direct casUri w
 
   const audited = await runSessionCommand(owned, 'seals', ['audit'], {});
   assert.deepEqual(audited, { ok: true, mismatches: [], skipped: [] });
+});
+
+test('publishReducers: sources pin through updateReducers in one operation; a package with plain alias bindings installs in one operation', async () => {
+  const { publishReducers } = await import('../lib/reducer-publish.mjs');
+  const calls = [];
+  const session = {
+    updateReducers: async options => { calls.push(['updateReducers', options]); return { op: 'update' }; },
+    installPackage: async (pkg, options) => { calls.push(['installPackage', pkg, options]); return { operation: { op: 'install' } }; },
+  };
+  assert.deepEqual(await publishReducers(session, { sources: { '@app/a': 'export default {};' }, topics: { a: { module: '@app/a' } }, operationId: 'one', authorTimestampMs: 5n }), { op: 'update' });
+  assert.deepEqual(calls[0], ['updateReducers', { imports: { '@app/a': 'export default {};' }, topics: { a: { module: '@app/a' } }, operationId: 'one', authorTimestampMs: 5n }]);
+  calls.length = 0;
+  const pkg = { specifier: '@app/p', ref: 'cas:sha256-' + 'a'.repeat(64), casNodes: [] };
+  assert.deepEqual(await publishReducers(session, { pkg, topics: { p: { module: '@app/p', export: 'reducer' } }, operationId: 'two' }), { op: 'install' });
+  assert.deepEqual(calls, [['installPackage', { ref: pkg.ref, casNodes: [] }, { alias: '@app/p', topics: { p: { export: 'reducer' } }, operationId: 'two' }]]);
+  await assert.rejects(publishReducers(session, { pkg, sources: { x: 'y' } }), /separate calls/);
 });

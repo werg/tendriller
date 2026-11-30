@@ -495,6 +495,16 @@ The binding is reused verbatim on restart and never broadened.
 The agent key's publisher grant in the page application remains a separate
 requirement.
 
+A denied action names what it lacked: `ENDPOINT_CAPABILITY_FORBIDDEN` is rethrown with the
+method, the capability this terminal was not granted (`diagnostic.missingCapabilities`),
+and how to obtain it. Because the binding is never broadened, a workspace created before a
+capability was added keeps its old policy; to take the current one, stop `tendril agent run`,
+delete `.tendriller/agent/attach.json` and the `local-terminal` entry of
+`.tendriller/agent/owner/bindings.json`, then start it again. `reducers publish` and
+`page sync-template` need only `commands`: the owner pins the reducer's bytes and submits
+`$reducers` in one call (`updateReducers` / `installPackage`), so they never need
+`replication` (`mergeFacts`, `exportFacts`, `fork`).
+
 ### Reconcile a publication after an uncertain response
 
 Keep the agent program running and inspect through the same page:

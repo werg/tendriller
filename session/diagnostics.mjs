@@ -63,11 +63,20 @@ export function diagnosticFinding(error, { scope = {}, state = {}, severity = 'e
   const code = typeof candidate === 'string' && /^[A-Za-z][A-Za-z0-9_]{0,95}$/u.test(candidate) ? candidate : 'DIAGNOSTIC_UNAVAILABLE';
   const mapped = aliases[code] ?? code;
   const transportCauses = transportCauseSummary(error);
+  // An attachment that lacks authority names exactly what it lacks (`error.missingCapabilities`, set by the
+  // caller that knows the attachment's grant) and how to obtain it. Only validated capability names reach the output.
+  const missing = mapped === 'CAPABILITY_UNAVAILABLE' ? capabilitiesOf(error?.missingCapabilities) : null;
   return { code, severity, scope:pick(scope,scopeKeys), state:stateOf(state),
     ...(transportCauses ? { transportCauses } : {}),
+    ...(missing?.length ? { missingCapabilities:missing } : {}),
     retrySafe:['OWNER_BUSY','DATA_IDLE','DATA_OPENING'].includes(mapped),
-    nextAction:actions[mapped] ?? actions.DIAGNOSTIC_UNAVAILABLE };
+    nextAction:missing?.length ? missingCapabilityAction(missing) : actions[mapped] ?? actions.DIAGNOSTIC_UNAVAILABLE };
 }
+/** The action for an attachment missing named capabilities; attachments are never elevated silently. */
+const missingCapabilityAction = names => {
+  const list = names.map(name => `"${name}"`).join(', ');
+  return `This attachment was not granted ${names.length > 1 ? 'one of the capabilities' : 'the capability'} ${list} that this action needs. Ask whoever runs the owner for a binding whose policy lists it (supervisor.createBinding({ id, policy: { capabilities: [..., ${list}] } })) and attach with that binding; a retained binding is never elevated in place.`;
+};
 
 /** Reading status/description/endpoints is protocol-only and makes no host call. */
 export async function diagnoseApplicationSession(session, { mode = 'own', signal } = {}) {
