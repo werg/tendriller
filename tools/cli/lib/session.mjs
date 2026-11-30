@@ -790,7 +790,9 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
     if (!found || !Array.isArray(found.files)) {
       throw Object.assign(Error(`Historical publication ${target} was not found in $publications`), { code: 'publication_not_found' });
     }
-    const result = await recoverPublication(session, { id: found.opId, payload: { files: found.files } }, { signal });
+    // Peers address the files through the release treeRoot; the host's CAS mirror serves that tree node.
+    const mirror = owned.page?.page_url ? (await import('@chronolog/peer-session/mirror')).createCasMirrorClient(new URL('_tendril/', owned.page.page_url).href) : undefined;
+    const result = await recoverPublication(session, found, { signal, ...(mirror ? { mirror } : {}) });
     if (args[1] && result.complete) {
       const outRoot = resolve(args[1]);
       for (const file of result.files) {

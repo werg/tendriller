@@ -5,11 +5,16 @@ export interface PublicationFileDescriptor {
   readonly type: string;
 }
 
-export interface SignedPublicationLike {
-  readonly id?: string;
-  readonly payload: {
-    readonly files: readonly PublicationFileDescriptor[];
-  };
+/** A `$publications` release record: files named by SHA-256, `treeRoot` naming their CAS blobs. */
+export interface PublicationReleaseLike {
+  readonly opId?: string;
+  readonly files: readonly PublicationFileDescriptor[];
+  readonly treeRoot?: string;
+}
+
+/** The host's CAS mirror (`createCasMirrorClient` from `@chronolog/peer-session/mirror`). */
+export interface PublicationTreeMirror {
+  fetchNode(hash: string): Promise<{ readonly hash: string; readonly bytes: Uint8Array } | null>;
 }
 
 export interface BlobCapableSession {
@@ -31,6 +36,7 @@ export interface BlobCapableSession {
     pruneCache?(options: { readonly maxBytes: number }): Promise<{ readonly evictedCount: number; readonly evictedBytes: number }>;
   };
   topic?(name: string): unknown;
+  readCasPayload?(hash: string, partition?: 'public' | 'private' | 'any'): Promise<{ readonly payload: Uint8Array } | null>;
   readEvents?(options?: { readonly limit?: number }): Promise<{ readonly events?: readonly { readonly payload: unknown }[] }>;
   onChange?(listener: () => void): () => void;
   onPeerLink?(listener: (event: { readonly type: string }) => void): () => void;
@@ -47,6 +53,8 @@ export interface RecoverPublicationAssetOptions {
   readonly cache?: boolean;
   readonly seedFromHost?: boolean;
   readonly signal?: AbortSignal;
+  /** The file's CAS blob ref (from the release treeRoot): without it, no peer recovery. */
+  readonly blob?: string;
 }
 
 export interface RecoveredPublicationAsset {
@@ -82,9 +90,16 @@ export function recoverPublicationAsset(
 
 export function recoverPublication(
   session: BlobCapableSession | null | undefined,
-  publication: SignedPublicationLike,
-  options?: RecoverPublicationAssetOptions,
+  release: PublicationReleaseLike,
+  options?: Omit<RecoverPublicationAssetOptions, 'blob'> & { readonly mirror?: PublicationTreeMirror },
 ): Promise<RecoverPublicationResult>;
+
+/** Each path's CAS blob ref in a release, from its treeRoot (local CAS, else `mirror`); empty when unknown. */
+export function releaseBlobRefs(
+  session: BlobCapableSession | null | undefined,
+  release: PublicationReleaseLike,
+  options?: { readonly mirror?: PublicationTreeMirror },
+): Promise<Map<string, string>>;
 
 export function attachAgentContentPinner(
   session: BlobCapableSession | null | undefined,

@@ -6,12 +6,13 @@
 import quickJsWasmUrl from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import { createApplicationSession } from '@chronolog/peer-session';
 import { openBrowserDevice } from '@chronolog/peer-session/worker';
+import { createCasMirrorClient } from '@chronolog/peer-session/mirror';
 import { serveBrowserOwner } from '@tendriller/core/worker-owner';
 import { participateApplication } from '@tendriller/core/participation';
 import { composeOwnerExtensions, trackHistory } from '@tendriller/core/admission';
 import { initializePageFork } from '@tendriller/core/branches';
 import { browserBranchExtensions } from '@tendriller/core/browser-branches';
-import { recoverPublicationAsset } from '@tendriller/core/publication-blobs';
+import { recoverPublicationAsset, releaseBlobRefs } from '@tendriller/core/publication-blobs';
 import { mark, span } from '@tendriller/core/timeline';
 import { browserProfileId } from './browser-profile.mjs';
 import { admitBrowserSession, bootstrapBrowser, finalizeFirstBrowserGenesis, pageApiBase } from './browser-bootstrap.mjs';
@@ -198,9 +199,13 @@ export function servePageWorker({
                 if (!sha256) return null;
                 const pubState = session.topic?.('$publications');
                 const versions = [pubState?.current, ...(Array.isArray(pubState?.history) ? pubState.history : [])].filter(Boolean);
-                const matched = versions.flatMap(ver => ver.files ?? []).find(f => f.hash === sha256);
-                const target = matched ?? { hash: sha256, size: req.size ?? 0, type: req.type || 'application/octet-stream', path: req.path || '' };
-                const found = await recoverPublicationAsset(session, target, { cache: true });
+                // Peers address a file by its CAS blob ref in the release treeRoot (the host's
+                // CAS mirror serves the tree node), never by the SHA-256 alone.
+                const release = versions.find(ver => (ver.files ?? []).some(f => f.hash === sha256));
+                const target = release?.files.find(f => f.hash === sha256);
+                if (!target) return null;
+                const blobs = await releaseBlobRefs(session, release, { mirror: createCasMirrorClient(new URL('_tendril/', pageApiBase(configuration)).href) });
+                const found = await recoverPublicationAsset(session, target, { cache: true, blob: blobs.get(target.path) });
                 return found ? { bytes: found.bytes, type: target.type || 'application/octet-stream', source: found.source } : null;
               },
             });

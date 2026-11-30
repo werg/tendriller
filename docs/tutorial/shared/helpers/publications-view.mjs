@@ -19,8 +19,8 @@ export function wireServiceWorkerP2pRecovery({ runtime = globalThis.window?.tend
   });
 }
 
-async function verifyReleaseFiles(session, files, { fetchHost } = {}) {
-  return recoverPublication(session, { id: 'verify', payload: { files } }, { fetchHost });
+async function verifyReleaseFiles(session, release, { fetchHost, mirror } = {}) {
+  return recoverPublication(session, release, { fetchHost, mirror });
 }
 
 /** Query the signed `$publications` history from the local Chronolog session. */
@@ -88,7 +88,7 @@ export function mountPublicationsHistory({ root, session, fetchHost } = {}) {
         verifyBtn.disabled = true;
         status.textContent = `Verifying rev ${rel.revision} assets across host & peers…`;
         try {
-          const rec = await verifyReleaseFiles(session, rel.files ?? [], { fetchHost });
+          const rec = await verifyReleaseFiles(session, { ...rel, files: rel.files ?? [] }, { fetchHost });
           status.textContent = rec.complete
             ? `Rev ${rel.revision} complete (${rec.fromHost} from host, ${rec.fromPeers} recovered from P2P peers).`
             : `Rev ${rel.revision} incomplete: ${rec.missing.length} asset(s) missing locally and on connected peers.`;
