@@ -112,14 +112,33 @@ export function sample(runtime, name, ms) { if (Number.isFinite(ms)) (runtime.sa
  * the harness goes through this. Returns the last response (null when the navigation failed).
  */
 export async function gotoLikeAPerson(runtime, page, url, { timeout = 60_000, attempts = 4 } = {}) {
-  for (let retry = 0; ; retry++) {
-    let response = null, error = null;
-    try { response = await page.goto(url, { timeout }); } catch (caught) { error = caught; }
-    const failed = error !== null || (response !== null && response.status() >= 500);
-    if (!failed || retry >= attempts) { if (error && retry >= attempts) throw error; return response; }
-    runtime.navigationRetries = (runtime.navigationRetries ?? 0) + 1;
-    await sleep(Math.round(1_000 * 2 ** retry * (0.5 + Math.random() * 0.5)));
-  }
+  // The document a person ends up looking at: a page's own redirect (an invite link forwarding to
+  // its page) is a second main-frame navigation that `goto` does not report. A failed one (an
+  // injected 503) is what a person sees and reloads.
+  let lastDocument = null;
+  const onResponse = response => {
+    const request = response.request();
+    if (request.isNavigationRequest() && request.frame() === page.mainFrame()) lastDocument = response;
+  };
+  page.on('response', onResponse);
+  try {
+    for (let retry = 0; ; retry++) {
+      let response = null, error = null;
+      try {
+        response = retry > 0 && lastDocument && lastDocument.status() >= 500 && page.url() !== 'about:blank'
+          ? await page.reload({ timeout }) : await page.goto(url, { timeout });
+        // Let a client-side redirect start and its document arrive.
+        await page.waitForLoadState('load', { timeout: 5_000 }).catch(() => {});
+        await sleep(500);
+        await page.waitForLoadState('load', { timeout: 5_000 }).catch(() => {});
+      } catch (caught) { error = caught; }
+      const shown = lastDocument ?? response;
+      const failed = error !== null || (shown !== null && shown.status() >= 500);
+      if (!failed || retry >= attempts) { if (error && retry >= attempts) throw error; return response; }
+      runtime.navigationRetries = (runtime.navigationRetries ?? 0) + 1;
+      await sleep(Math.round(1_000 * 2 ** retry * (0.5 + Math.random() * 0.5)));
+    }
+  } finally { page.off('response', onResponse); }
 }
 
 const pageUrl = (world, slug) => world.golden.pages[slug].page_url;
@@ -675,7 +694,11 @@ Object.assign(EXECUTORS, {
         if (result.violation) violations.push(result.violation);
         return { id, ...(result.error ? { error: result.error.slice(0, 200) } : {}) };
       }
-      void page.goto(entryUrl(world, runtime, params.profile, params.slug), { timeout: 60_000 }).catch(() => {});
+      // Closed while booting: after its document committed (scripts, Worker and sockets still
+      // starting). Closing before the main response arrives trips a Playwright race ("Object with
+      // guid response@… was not bound") that crashes the runner, not the page.
+      const navigation = page.goto(entryUrl(world, runtime, params.profile, params.slug), { timeout: 60_000, waitUntil: 'commit' }).catch(() => {});
+      await navigation;
       await sleep(early.get(id));
       await page.close({ runBeforeUnload: false }).catch(() => {});
       handle.tabs.delete(id);
