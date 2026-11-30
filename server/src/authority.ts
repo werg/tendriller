@@ -355,6 +355,9 @@ export function reconcileHostEffects(t: Tendril, state: ControlState): void {
   ];
   if (JSON.stringify(t.db.get('onlog_group_index', [])) !== JSON.stringify(index)) {
     t.db.set('onlog_group_index', index);
+    // A policy that starts or stops naming a group changes members' attested groups: wake the
+    // administrators' admission duties to fetch and submit the refreshed attestations.
+    notifyDiscoveryWatchers(t, 'a');
     if (t.env.ACCOUNTS) {
       const nowMs = t.now();
       t.afterCommit(() => t.env.ACCOUNTS.batch([
