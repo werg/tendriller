@@ -513,3 +513,49 @@ test('chat presence distinguishes online, busy, stopped, offline, and unknown ho
   assert.equal(mounted.controller.getDockState().presenceStatus, 'offline');
   assert.match(mounted.controller.headerSub.textContent, /Offline/);
 });
+
+const mountedBackend = session => ({
+  ...createApplicationBackend(session),
+  command: (name, input, opts) => session.command(name, JSON.parse(JSON.stringify(input)), opts ? JSON.parse(JSON.stringify(opts)) : undefined),
+});
+const noticeOf = mounted => mounted.controller.body.findAll(el => el.getAttribute?.('data-assistant-unavailable') === 'true')[0];
+
+test('the Assistant is disabled before anyone types when the page declares no agentMessage command, with a hint for the author only', async t => {
+  const definition = defineApplication({ id: 'v2-no-chat', version: '1', commands: {}, queries: {} });
+  const { session } = await createRealV2Session(definition, ['notes']);
+  t.after(() => session.close());
+  for (const [role, expected] of [['owner', /does not declare agentMessage.*agentRequestCommands.*BUILD_AN_APP/s], ['guest', /not available on this page/]]) {
+    const mounted = mountModal({ backend: mountedBackend(session), roster: { viewer: { role, handle: 'v' } } });
+    t.after(() => mounted.controller.dispose());
+    mounted.controller.onOpen();
+    await flush();
+    assert.equal(mounted.controller.getDockState().assistantUnavailable, true);
+    assert.equal(mounted.textarea.disabled, true, 'the composer is off before any message is typed');
+    assert.equal(mounted.sendBtn.disabled, true);
+    assert.equal(noticeOf(mounted).hidden, false);
+    assert.match(noticeOf(mounted).textContent, expected);
+    assert.match(mounted.textarea.placeholder, /unavailable/);
+    // A voice transcript is kept, never sent into the failing command, and says why.
+    mounted.controller.toggleDockVoice();
+    assert.match(mounted.statusStrip.textContent, /unavailable on this page/);
+  }
+});
+
+test('the Assistant is disabled when the standard pipe is declared but its chat topics are not bound, and enables once they are', async t => {
+  const definition = defineApplication({ id: 'v2-unbound-chat', version: '1', commands: { ...agentRequestCommands }, queries: { ...agentRequestQueries } });
+  const { session } = await createRealV2Session(definition, ['notes']);
+  t.after(() => session.close());
+  const mounted = mountModal({ backend: mountedBackend(session) });
+  t.after(() => mounted.controller.dispose());
+  mounted.controller.onOpen();
+  await flush();
+  assert.equal(mounted.textarea.disabled, true);
+  assert.match(noticeOf(mounted).textContent, /agent\/message, agent\/receipt are not bound in \$reducers/);
+  // The publication that binds them re-enables the composer without a reload.
+  await session.updateReducers({ imports: { 'app/pipe': eventReducerSource('agent/message') }, topics: {
+    'agent/message': { module: 'app/pipe' }, 'agent/receipt': { module: 'app/pipe' } }, operationId: 'bind-chat' });
+  for (let i = 0; i < 40 && mounted.textarea.disabled; i++) { await flush(5); await new Promise(r => setTimeout(r, 25)); }
+  assert.equal(mounted.textarea.disabled, false);
+  assert.equal(noticeOf(mounted).hidden, true);
+  assert.equal(mounted.controller.getDockState().assistantUnavailable, false);
+});

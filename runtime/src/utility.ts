@@ -427,6 +427,10 @@ export function mountUtility(api: RuntimeApi): () => void {
     setData(talkPill, "wake", String(st.wakeActive));
 
     setData(talkBtn, "glow", String(st.glowing));
+    // The page cannot take a chat message: the talk button still opens the chat (it explains why); dictation is off.
+    setData(talkBtn, "unavailable", String(st.assistantUnavailable));
+    talkBtn.title = st.assistantUnavailable ? "Assistant unavailable on this page" : "Assistant chat";
+    voiceBtn.disabled = st.assistantUnavailable && !st.recording && !st.working;
     setData(voiceBtn, "recording", String(st.recording));
     setData(voiceBtn, "working", String(st.working && !st.recording));
     setData(voiceBtn, "wake", String(st.wakeActive));
