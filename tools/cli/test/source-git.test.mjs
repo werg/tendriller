@@ -262,6 +262,24 @@ test('a retried commit with the same operationId yields one commit', async () =>
   } finally { await session.close(); }
 });
 
+test('a retried push replays its first outcome and never moves a ref someone advanced since', async () => {
+  const { session } = await openSourceLog();
+  try {
+    const repo = createSourceRepo(session);
+    const who = t => ({ name: 'A', email: 'a@example.com', timestampSec: t, tzOffset: '+0000' });
+    const first = await repo.commit({ files: { 'a.txt': 'one\n' }, message: 'One', operationId: 'c1', author: who(100) });
+    const second = await repo.commit({ files: { 'a.txt': 'two\n' }, message: 'Two', operationId: 'c2', author: who(200) });
+    // Pushing `first` back with force under a fresh id moves main; a retry of that push after
+    // `second` advances main again only replays.
+    const back = await repo.push({ ref: 'refs/heads/main', newSha: first.commitSha, expectedOldSha: second.commitSha, force: true, operationId: 'rewind' });
+    assert.equal(back.outcome, 'updated');
+    const third = await repo.commit({ files: { 'a.txt': 'three\n' }, message: 'Three', operationId: 'c3', author: who(300) });
+    const retry = await repo.push({ ref: 'refs/heads/main', newSha: first.commitSha, expectedOldSha: second.commitSha, force: true, operationId: 'rewind' });
+    assert.equal(retry.replayed, true);
+    assert.equal(await repo.resolve('main'), third.commitSha);
+  } finally { await session.close(); }
+});
+
 test('paths outside the source path policy and secrets on public pages are refused', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'tendril-source-secret-'));
   const { session } = await openSourceLog();
