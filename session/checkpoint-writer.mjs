@@ -22,7 +22,7 @@ import { perfCounters } from '@chronolog/peer-session';
 import { readSnapshotBundleHeader } from '@chronolog/peer-session/kernel';
 import { snapshotTrustOf } from './admission.mjs';
 import { readinessOf } from './readiness.mjs';
-import { closeHistoryOnce, restampExcluded } from './history-closing.mjs';
+import { closeHistoryOnce, evictClosedHistory, restampExcluded } from './history-closing.mjs';
 
 export const CHECKPOINT_DEFAULTS = Object.freeze({
   minOps: 16,
@@ -221,6 +221,8 @@ export function createCheckpointWriter({
       if (through !== null) emit('history-closed', { closedThroughMs: through.toString() });
       const restamped = await restampExcluded(session);
       if (restamped.length) emit('restamped', { count: restamped.length });
+      const evicted = await evictClosedHistory(session);
+      if (evicted) emit('history-evicted', { count: evicted });
     })().catch(error => emit('history-closing-failed', { message: error?.message ?? String(error) })).finally(() => { closingBusy = false; });
   }
 
