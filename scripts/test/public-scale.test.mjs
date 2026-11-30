@@ -335,6 +335,70 @@ test('coverControl: a trusted snapshot sends no backfill request; an explicit au
   } finally { await close(); }
 });
 
+test('after a reload, a device whose adopted frontier settled never downloads the history it covers (covered reconcile, segment skip)', async () => {
+  const writerDev = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
+  const created = await createPageGenesis({
+    identity: writerDev.identity, wrapKey: writerDev.wrapKey.publicKey, hostKey: 'ab'.repeat(32), privateLog: false,
+    imports: { 'app/notes': `export default { reduce(state, tx) { return { ok: true, state: { ...(state ?? {}), [tx.payload.key]: tx.payload.value }, events: [] }; } };` },
+    topics: { notes: { module: 'app/notes' } },
+  });
+  const writer = await createApplicationSession({ device: writerDev, genesis: created.genesisBytes, casNodes: created.casNodes });
+  // Another device of the same identity adopts the writer's own bundle: verified, so settled at once.
+  const readerStore = new MemoryBytesStore();
+  const openReader = async create => createApplicationSession({
+    device: await openApplicationDevice({ store: readerStore, ...(create ? { create: true } : {}), managedSigner: writerDev.identity, managedWrapKey: writerDev.wrapKey }),
+    genesis: created.genesisBytes, casNodes: created.casNodes,
+  });
+  let reader = await openReader(true);
+  const opId = bytes => bytesToHex(operationIdDigest(decodeSignedOperation(bytes).coreBytes));
+  try {
+    for (const key of ['k1', 'k2']) await (await writer.submit({ visibility: 'public', updates: [{ topic: 'notes', input: { key, value: key } }] })).materialized();
+    assert.equal(await reader.importMaterializedSnapshot(await writer.exportMaterializedSnapshot()), true);
+    const covered = [...reader.coveredFactIds('public')];
+    assert.ok(covered.length >= 2, 'the settled frontier covers the history');
+    // A reload: the link's in-memory cover is gone; the persisted coverage is what remains.
+    await reader.close();
+    reader = await openReader(false);
+    for (let i = 0; i < 100 && reader.coveredFactIds('public').size < covered.length; i++) await new Promise(r => setTimeout(r, 20));
+    assert.equal(reader.coveredFactIds('public').size, covered.length);
+    await (await writer.submit({ visibility: 'public', updates: [{ topic: 'notes', input: { key: 'k3', value: 'k3' } }] })).materialized();
+    const factsById = new Map((await writer.exportFacts()).publicOps.map(bytes => [opId(bytes), { id: opId(bytes), kind: 'public-op', bytes }]));
+    const served = [];
+    const handler = createHttpSyncHandler({
+      basePath: '/_tendril',
+      store: {
+        async listIds(scope) { return scope === 'control' ? [...factsById.keys()] : []; },
+        async getFacts(scope, ids) { if (scope !== 'control') return []; served.push(...ids); return ids.filter(id => factsById.has(id)).map(id => factsById.get(id)); },
+        async putFacts(_scope, items) { return { accepted: items.length }; },
+        // The control meta names the history revision, so a round consults the history head.
+        async getMeta(scope) { return scope === 'control' ? { historyRevision: '1.0' } : undefined; },
+      },
+    });
+    // The host archived the history: a segment the served snapshot covers, and one after it.
+    const ordered = [...covered.map(id => factsById.get(id).bytes), ...[...factsById.values()].filter(item => !covered.includes(item.id)).map(item => item.bytes)];
+    const coveredSegment = await historySegment(writer.logId, 'ops', 1, covered.length, ordered.slice(0, covered.length));
+    const rest = await historySegment(writer.logId, 'ops', covered.length + 1, ordered.length, ordered.slice(covered.length));
+    const stateSnapshot = { drvRef: null, outputRef: `cas:sha256-${'cd'.repeat(32)}`, coversThroughSeq: covered.length, claim: null,
+      bundle: { sealer: writerDev.identity.publicKey, epoch: -1, stateRoot: '', historyDigest: '', opCount: covered.length, size: 1 } };
+    const fetched = [];
+    const link = acquireHostSync(reader, {
+      syncEndpoint: { baseUrl: 'https://host.invalid/_tendril', fetch: (url, init) => handler(new Request(url, init)) },
+      async fetchHistoryHead() { return { bytes: historyHead(writer.logId, { segments: [coveredSegment.entry, rest.entry], stateSnapshot }), etag: 'W/"r"' }; },
+      async fetchHistorySegment(hash) { fetched.push(hash); return hash === coveredSegment.entry.hash ? coveredSegment.bytes : hash === rest.entry.hash ? rest.bytes : null; },
+    });
+    try {
+      // A critical control pass (admissions) and an ordinary round.
+      await link.synchronize({ critical: true });
+      await link.synchronize();
+      assert.equal(reader.topic('notes')?.k3, 'k3');
+      assert.deepEqual(served.filter(id => covered.includes(id)), [], 'no covered op was requested');
+      // The persisted coverage still skips the covered segment after the reload.
+      assert.ok(!fetched.includes(coveredSegment.entry.hash), 'the covered segment is skipped');
+      assert.ok(fetched.includes(rest.entry.hash), 'the segment after it is fetched');
+    } finally { link.release(); }
+  } finally { await writer.close(); await reader.close(); }
+});
+
 test('an explicit audit of a trusted snapshot fetches the archived segments it covers before replaying', async () => {
   const { reader, link, close, fetched, uncoveredSegment, coveredIds } = await coveredPublicSnapshot('administrators', { withPeers: true });
   try {

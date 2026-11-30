@@ -310,7 +310,7 @@ function createEntry(session, peers) {
     // A viewer's host reads (`readViewerFeed`) and archived history (`pullArchive`): the peers
     // client that serves them, the head's ETag, the segments merged, the manifest revision whose
     // segments are all held, a snapshot's covered sequence, and the running read.
-    peers, feed: { etag: null, segments: new Set(), history: null, trust: null, skip: null, meta: null }, feedRound: null,
+    peers, feed: { etag: null, segments: new Set(), history: null, trust: null, skip: null, coverage: null, meta: null }, feedRound: null,
   };
   const counter = roundsOf(session);
   const sent = scope => { counter.requests++; if (scope) entry.requests[scope] = counter.requests; };
@@ -488,6 +488,17 @@ function stagedReconcile(session, scope) {
 }
 
 /**
+ * Facts a settled adopted frontier covers and this session does not hold (`coveredFactIds`): the
+ * reconcile counts them as held, so a device booted from a snapshot never downloads covered history
+ * (as Chronolog's own HTTP sync link does). Empty while a snapshot is provisional or trusted, so a
+ * verifying backfill or an audit still fetches what it replays.
+ */
+function coveredOf(session, scope) {
+  const covered = typeof session.coveredFactIds === 'function' ? session.coveredFactIds(scope) : null;
+  return covered?.size ? { covered } : {};
+}
+
+/**
  * Reconcile the mailbox scope from `ids` (a private copy); received envelopes merge once when it
  * ends. Own envelopes the host stored settle (`settleDelivered`, as the link's own rounds do), so a
  * later key rotation does not rewrap and push them again.
@@ -497,6 +508,7 @@ async function reconcileMailbox(entry, client, ids) {
   const result = await client.reconcile('mailbox', {
     ids,
     signal: entry.link.signal,
+    ...coveredOf(session, 'private'),
     // Only envelopes this session holds can be offered (a covered id it lacks has no bytes here).
     getFacts: async wanted => {
       const held = session.factIds('private'), out = [];
@@ -519,6 +531,7 @@ async function reconcileControl(entry, client, ids, casWant) {
   return client.reconcile('control', {
     ids,
     signal: entry.link.signal,
+    ...coveredOf(session, 'public'),
     getFacts: async wanted => {
       const held = session.factIds('public'), out = [];
       for (const id of wanted) {
@@ -688,11 +701,33 @@ async function mergeSegment(session, kind, items) {
  * exactly the snapshot's covered op count), the manifest's `coversThroughSeq` applies, and stays
  * applied after the cover settles.
  */
-function coveredThrough(entry, manifest) {
-  const cursor = entry.feed, snap = manifest.stateSnapshot, cover = entry.coverage?.control?.ids;
+async function coveredThrough(entry, manifest) {
+  const cursor = entry.feed, snap = manifest.stateSnapshot;
   if (snap && typeof snap.outputRef === 'string' && Number.isSafeInteger(snap.coversThroughSeq) && cursor.skip?.ref !== snap.outputRef &&
-      cover && cover.size === snap.bundle?.opCount) cursor.skip = { ref: snap.outputRef, through: snap.coversThroughSeq };
+      await coverSize(entry) === snap.bundle?.opCount) cursor.skip = { ref: snap.outputRef, through: snap.coversThroughSeq };
   return cursor.skip?.through ?? 0;
+}
+
+/**
+ * How many ops the adopted snapshot covers: the link's live cover, else the session's persisted
+ * adopted coverage (`adoptedCoverageRef`, one `chronolog-coverage/v1` blob read with
+ * `readCoverageIds`), which survives a reload. Null when nothing is adopted.
+ */
+async function coverSize(entry) {
+  const live = entry.coverage?.control?.ids;
+  if (live?.size) return live.size;
+  const ref = entry.session.adoptedCoverageRef;
+  if (typeof ref !== 'string') return null;
+  const cursor = entry.feed;
+  if (cursor.coverage?.ref !== ref) {
+    try {
+      const { readCoverageIds } = await import('@chronolog/peer-session/kernel');
+      cursor.coverage = { ref, size: (await readCoverageIds(entry.session.cas, ref)).length };
+    } catch {
+      return null;
+    }
+  }
+  return cursor.coverage.size;
 }
 
 /**
@@ -702,7 +737,7 @@ function coveredThrough(entry, manifest) {
  */
 async function pullSegments(entry, manifest, kind, { skipCovered, signal }) {
   const { session, peers, feed: cursor } = entry;
-  const through = skipCovered && kind === 'ops' ? coveredThrough(entry, manifest) : 0;
+  const through = skipCovered && kind === 'ops' ? await coveredThrough(entry, manifest) : 0;
   // Control segments a trusted bundle covers (`covered`) hold history this session never replays:
   // its control state rests on that bundle (`status.controlSnapshot`, or `status.snapshot` on a
   // public log). A provisional bundle's verifying replay, or a bundle a late earlier op displaced,
