@@ -841,8 +841,18 @@ export async function readAgentRows(world, slug) {
     const reply = await world.tendril(['--page', slug, 'query', 'sql', JSON.stringify({ sql: 'SELECT id, owner FROM inventory ORDER BY id' })], { timeoutMs: 30_000 });
     return (reply.value?.rows ?? []).map(([id, owner]) => ({ text: String(id), author: String(owner), operationId: String(id) }));
   }
-  const reply = await world.tendril(['--page', slug, 'query', 'notes', 'null'], { timeoutMs: 30_000 });
-  return reply.value.map(note => ({ text: note.text, author: note.author, operationId: note.operationId }));
+  // The notes query returns one page (newest 200 by default); history fills go past that, so read
+  // every page by its keyset cursor (oldest note of the previous page).
+  const notes = [];
+  let before = null;
+  for (;;) {
+    const reply = await world.tendril(['--page', slug, 'query', 'notes', JSON.stringify({ limit: 500, ...(before ? { before } : {}) })], { timeoutMs: 30_000 });
+    const page = reply.value ?? [];
+    notes.unshift(...page);
+    if (page.length < 500) break;
+    before = { authorTimestampMs: String(page[0].authorTimestampMs), id: String(page[0].id) };
+  }
+  return notes.map(note => ({ text: note.text, author: note.author, operationId: note.operationId }));
 }
 
 /** One native application command through a separate attach CLI process. */
