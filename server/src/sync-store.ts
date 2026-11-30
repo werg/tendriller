@@ -17,9 +17,9 @@
  * synchronization. Callers hold `withAuthorityMutation`.
  */
 import { snapshotSyncMeta } from './app-snapshot';
-import { bytesToHex, decodeRecord, evidenceDigest, type AdmissionEvidence } from '@chronolog/authority';
+import { bytesToHex, decodeRecord, evidenceDigest, hasReferencedCheckpointCoverage, type AdmissionEvidence } from '@chronolog/authority';
 import { ContentAddressedStore, MemoryBytesStore, MissingDependencyError, decodeCasNode, decodeSignedOperation, encryptedEnvelopeDigest, isControlTopic, MAX_CONTROL_OP_BYTES,
-  operationIdDigest, resolveHistoryInclusion, verifySignedOperation, type CasNode, type CasPartition } from '@chronolog/peer-session/kernel';
+  operationIdDigest, parseCasRef, readCoverageIds, resolveHistoryInclusion, verifySignedOperation, type CasNode, type CasPartition } from '@chronolog/peer-session/kernel';
 import { FactIdSet, type BlindSyncStore, type HttpSyncFactItem, type HttpSyncScope, type MirrorCasNode } from '@chronolog/peer-session/mirror';
 import type { Principal } from './access';
 import { CONTROL_CAS_LIMITS, isAnonymousPrincipal, syncControlState, type CasRefusal } from './authority';
@@ -451,7 +451,7 @@ export async function storeSyncFacts(t: Tendril, scope: HttpSyncScope, items: re
   const assembly = historyAssembly(t);
   assembly.wanted.clear();
   const offered = new Set(items.map(raw => bytesToHex(operationIdDigest(raw))));
-  const candidates = [...items, ...[...assembly.facts.values()].filter(raw => !offered.has(bytesToHex(operationIdDigest(raw))))];
+  const candidates = [...items, ...[...assembly.facts].filter(([key, raw]) => !offered.has(key) && !offered.has(bytesToHex(operationIdDigest(raw)))).map(([, raw]) => raw)];
   // Preserve sync's per-node refusal contract: an oversized node must not
   // discard unrelated valid facts or enter the temporary history graph.
   for (const node of casNodes) if (node.bytes.byteLength > CONTROL_CAS_LIMITS.nodeBytes) refusedCas.push({ hash: node.hash, reason: 'size' });
@@ -460,12 +460,60 @@ export async function storeSyncFacts(t: Tendril, scope: HttpSyncScope, items: re
   const combinedCas = new Map([...assembly.nodes, ...casNodes.map(node => [node.hash, node] as const)]);
   const availableCas = new Map(verifyCasNodes([...combinedCas.values()], CONTROL_CAS_LIMITS.nodeBytes, CONTROL_CAS_LIMITS.nodes + 256)
     .map(node => [node.hash, node] as const));
-  let resolver: HistoryCas | undefined;
+  const resolution: { cas?: HistoryCas } = {};
+  const publicLog = !state.genesis.privateLog;
+  const historyResolver = async () => {
+    if (!resolution.cas) {
+      resolution.cas = new HistoryCas(t, publicLog);
+      await resolution.cas.putManyVerified([...availableCas.values()].map(node => ({ ...node, partition: 'public' as const })));
+    }
+    resolution.cas.beginResolution();
+    return resolution.cas;
+  };
+  const defer = (key: string, id: string, raw: Uint8Array, hashes: readonly string[]) => {
+    const bytes = [...assembly.facts.values()].reduce((sum, value) => sum + value.length, 0);
+    if (raw.length <= 256 * 1024 && (assembly.facts.has(key) || (assembly.facts.size < 64 && bytes + raw.length <= 2 * 1024 * 1024))) {
+      assembly.facts.set(key, raw);
+      for (const hash of hashes) assembly.wanted.add(hash);
+      refusedFacts.push({ id, reason: 'dependency' });
+    } else refusedFacts.push({ id, reason: 'quota' });
+  };
   const passAccounts = new Map<string, Promise<boolean>>();
   for (const raw of candidates) {
     let signed;
     try { signed = decodeSignedOperation(raw); } catch { signed = null; }
     if (!signed) {
+      const cp = (() => { try { return decodeRecord<AdmissionEvidence>(raw); } catch { return null; } })();
+      if (cp !== null && hasReferencedCheckpointCoverage(cp.payload) && cp.payload.logId === state.logId) {
+        const key = bytesToHex(operationIdDigest(raw));
+        const id = await evidenceDigest(cp);
+        if (evidence.length >= MAX_EVIDENCE_PER_PUT) {
+          refusedFacts.push({ id, reason: 'quota' });
+          continue;
+        }
+        const cas = await historyResolver();
+        try {
+          await readCoverageIds(cas, cp.payload.coverageRef, 'public');
+          const root = parseCasRef(cp.payload.coverageRef);
+          for (const hash of await cas.reachable([root])) {
+            if (availableCas.has(hash) || t.db.one('SELECT 1 AS x FROM control_cas WHERE hash = ?', hash)) continue;
+            const bytes = await cas.getRaw(hash, 'public');
+            if (bytes !== null) availableCas.set(hash, { hash, bytes });
+          }
+          assembly.facts.delete(key);
+        } catch (error) {
+          if (error instanceof MissingDependencyError) {
+            const root = await cas.get(parseCasRef(cp.payload.coverageRef), 'public');
+            const missing = new Set([error.hash]);
+            for (const hash of root?.links ?? []) if (await cas.get(hash, 'public') === null) missing.add(hash);
+            defer(key, id, raw, [...missing]);
+          } else {
+            assembly.facts.delete(key);
+            refusedFacts.push({ id, reason: 'policy' });
+          }
+          continue;
+        }
+      }
       if (evidence.length < MAX_EVIDENCE_PER_PUT) evidence.push(raw);
       else refusedFacts.push({ id: await httpSyncFactId('control', raw).catch(() => ''), reason: 'quota' });
       continue;
@@ -478,23 +526,13 @@ export async function storeSyncFacts(t: Tendril, scope: HttpSyncScope, items: re
     let control = verified.core.updates.map(u => isControlTopic(u.topic));
     if (verified.core.historyInclusion !== undefined) {
       try {
-        if (!resolver) {
-          resolver = new HistoryCas(t, !state.genesis.privateLog);
-          await resolver.putManyVerified([...availableCas.values()].map(node => ({ ...node, partition: 'public' as const })));
-        }
-        resolver.beginResolution();
-        const resolved = await resolveHistoryInclusion(resolver, verified.core.historyInclusion, 'public');
+        const resolved = await resolveHistoryInclusion(await historyResolver(), verified.core.historyInclusion, 'public');
         if (!resolved.leaves.length || resolved.leaves.some(leaf => leaf.core.visibility !== 'public')) throw new HttpError(400, 'history_partition_invalid');
         control = resolved.leaves.flatMap(leaf => leaf.core.updates.map(update => isControlTopic(update.topic)));
         assembly.facts.delete(opId);
       } catch (error) {
         if (error instanceof MissingDependencyError) {
-          const bytes = [...assembly.facts.values()].reduce((sum, value) => sum + value.length, 0);
-          if (raw.length <= 256 * 1024 && (assembly.facts.has(opId) || (assembly.facts.size < 64 && bytes + raw.length <= 2 * 1024 * 1024))) {
-            assembly.facts.set(opId, raw);
-            assembly.wanted.add(error.hash);
-            refusedFacts.push({ id: opId, reason: 'dependency' });
-          } else refusedFacts.push({ id: opId, reason: 'quota' });
+          defer(opId, opId, raw, [error.hash]);
         } else {
           assembly.facts.delete(opId);
           refusedFacts.push({ id: opId, reason: error instanceof HttpError && error.status === 413 ? 'size' : 'policy' });
@@ -540,7 +578,7 @@ export async function storeSyncFacts(t: Tendril, scope: HttpSyncScope, items: re
   // Otherwise an early full batch could repeatedly evict the very dependency
   // the next reply asks for, preventing a valid paged graph from completing.
   const orderedCas = [...availableCas.values()].sort((a, b) =>
-    Number(resolver?.requestedHashes.has(b.hash) ?? false) - Number(resolver?.requestedHashes.has(a.hash) ?? false)
+    Number(resolution.cas?.requestedHashes.has(b.hash) ?? false) - Number(resolution.cas?.requestedHashes.has(a.hash) ?? false)
     || Number(incomingHashes.has(b.hash)) - Number(incomingHashes.has(a.hash)));
   const overflowCas = orderedCas.slice(CONTROL_CAS_LIMITS.nodes);
   casNodes = orderedCas.slice(0, CONTROL_CAS_LIMITS.nodes);

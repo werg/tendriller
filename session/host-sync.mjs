@@ -364,7 +364,8 @@ function createEntry(session, peers) {
   async function sendControl(url, init = {}) {
     if (!(init.body instanceof Uint8Array)) return transport(url, init);
     const request = decodeHttpSyncPayload(init.body);
-    const cas = await casFor(request.push, init.body.byteLength);
+    const attached = new Set((request.casPush ?? []).map(node => node.hash));
+    const cas = (await casFor(request.push, init.body.byteLength)).filter(node => !attached.has(node.hash));
     const body = cas.length ? encodeHttpSyncPayload({ ...request, casPush: [...(request.casPush ?? []), ...cas] }).slice() : init.body;
     const response = await transport(url, { ...init, body });
     if (!response.ok) return response;

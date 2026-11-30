@@ -11,12 +11,12 @@
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import sqliteCasWasm from '@chronolog/peer-session/sqlite-cas.wasm';
 import {
-  bytesToHex, computeAdmissionScopeId, computeIncludedSetDigest, decodeRecord, encodeRecord, evidenceDigest, hasReplayCheckpointCoverage,
+  bytesToHex, computeAdmissionScopeId, computeIncludedSetDigest, decodeRecord, encodeRecord, evidenceDigest, hasReferencedCheckpointCoverage, hasReplayCheckpointCoverage, MAX_INLINE_CHECKPOINT_INCLUSIONS,
   recordDigest, signAdmissionCheckpoint, signHostPass, validateApplicationDescription, applicationDescriptionDigest, verifyRecord,
   type AdmissionEvidence, type Signed, type SignedAdmissionCheckpointPayload,
 } from '@chronolog/authority';
 import {
-  ContentAddressedStore, MemoryBytesStore, collectControlReferencedCasHashes, createReplayCheckpoint, createReplaySqliteDriver, decodeSignedOperation, parseCasRef,
+  ContentAddressedStore, MemoryBytesStore, collectControlReferencedCasHashes, createReplayCheckpoint, createReplaySqliteDriver, decodeSignedOperation, parseCasRef, putCoverage,
   decodeLogGenesis, genesisLogId, MAX_CONTROL_OP_BYTES, STANDARD_MODULE_IMPORTS, type ControlAdmissionSummary,
 } from '@chronolog/peer-session/kernel';
 import {
@@ -123,7 +123,7 @@ export function controlCasQuota(state: ControlState): { nodes: number; totalByte
     }
   }
   nodes += grantRefs.size;
-  if (state.control.admission.verifiedEvidence.some(ev => hasReplayCheckpointCoverage(ev.payload))) {
+  if (state.control.admission.verifiedEvidence.some(ev => hasReplayCheckpointCoverage(ev.payload) || hasReferencedCheckpointCoverage(ev.payload))) {
     nodes += REPLAY_CHECKPOINT_CAS_NODES;
     totalBytes += REPLAY_CHECKPOINT_CAS_BYTES;
   }
@@ -132,8 +132,8 @@ export function controlCasQuota(state: ControlState): { nodes: number; totalByte
 const MAX_PUBLIC_CAS_BYTES = CONTROL_CAS_LIMITS.nodeBytes;
 const MAX_CHECKPOINTS = 256;
 const MAX_CHECKPOINT_BYTES = 256 * 1024;
-// The legacy signature canonicalizes the full coverage under a 64 KiB JSON limit.
-const MAX_INLINE_NOTARY_INCLUSIONS = 300;
+// Logs pinned to the previous stock reducer can still notarize with its replay-output coverage.
+const REPLAY_OUTPUT_ADMISSION_MODULE = 'cas:sha256-3807b73cefb04c3a424771bf2558983ea86ca66f930220eaac3041a580ea83f5';
 const REPLAY_CHECKPOINT_CAS_NODES = 4096;
 const NOTARY_REPLAY_BYTES = 24 * 1024 * 1024;
 const REPLAY_CHECKPOINT_CAS_BYTES = 24 * 1024 * 1024;
@@ -578,10 +578,11 @@ export async function syncControlState(
     }
 
     const compact = newCps.filter(item => hasReplayCheckpointCoverage(item.cp.payload));
-    if (compact.length > 0) {
+    const referencedCoverage = newCps.flatMap(({ cp }) => hasReferencedCheckpointCoverage(cp.payload) ? [cp.payload.coverageRef] : []);
+    if (compact.length > 0 || referencedCoverage.length > 0) {
       const stored = new Map([...listControlCasRows(t), ...acceptedNewCas].map(node => [node.hash, node.bytes]));
       const required = await collectControlReferencedCasHashes({
-        executionState: {}, verifiedEvidence: compact.map(item => item.cp), casNodes: stored,
+        executionState: {}, verifiedEvidence: compact.map(item => item.cp), roots: referencedCoverage, casNodes: stored,
       });
       if ([...required].some(hash => !stored.has(hash))) {
         throw new HttpError(409, 'checkpoint_dependencies_missing', 'Store the complete replay checkpoint graph within the control CAS budget.');
@@ -932,13 +933,13 @@ export async function notarizeBlindFrontier(
     ...(previous?.derivation === undefined ? {} : { base: { computation: previous.derivation, verification: 'admitted' as const } }),
     evidence: decision.verifiedEvidence, scope: publicPage ? 'state' : 'control', throughMs: closedThrough,
     sandboxOptions: { wasmModule: quickJsWasm, ...(publicPage ? { sqliteDriver: await createReplaySqliteDriver(sqliteCasWasm) } : {}) } });
-  const covered = new Set(derived.inclusions.map(entry => entry.opId));
+  const covered = new Set(derived.opIds);
   if ([...decision.includedOpIds].some(opId => !covered.has(opId))) {
     throw new HttpError(409, 'notary_history_incomplete', 'Previously finalized signed history must remain available before the frontier advances');
   }
   const shared = {
     logId: state.logId, scopeId, closedThroughMs: closedThrough,
-    includedSetDigest: computeIncludedSetDigest(derived.inclusions.map(entry => entry.opId)),
+    includedSetDigest: computeIncludedSetDigest(derived.opIds),
     historyDigest: derived.snapshot.historyDigest, stateRoot: derived.snapshot.stateRoot,
     derivation: derived.derivation,
   };
@@ -947,19 +948,24 @@ export async function notarizeBlindFrontier(
     topics?: Record<string, { module?: string }>;
   } | null;
   const admissionModule = reducers?.topics?.$admission?.module;
-  const compact = admissionModule !== undefined &&
-    reducers?.imports?.[admissionModule] === STANDARD_MODULE_IMPORTS['chronolog/admission'];
-  if (!compact && derived.inclusions.length > MAX_INLINE_NOTARY_INCLUSIONS) {
+  const admissionRef = admissionModule === undefined ? undefined : reducers?.imports?.[admissionModule];
+  const needsReference = derived.inclusions.length !== derived.opIds.length || derived.opIds.length > MAX_INLINE_CHECKPOINT_INCLUSIONS;
+  let payload: SignedAdmissionCheckpointPayload;
+  if (!needsReference) payload = { ...shared, inclusions: derived.inclusions };
+  else if (admissionRef === STANDARD_MODULE_IMPORTS['chronolog/admission']) {
+    payload = { ...shared, coverageRef: await putCoverage(cas, derived.opIds, 'public') };
+  } else if (admissionRef === REPLAY_OUTPUT_ADMISSION_MODULE) {
+    payload = { ...shared, coverage: 'chronolog-replay-output/v2' };
+  } else {
     throw new HttpError(409, 'notary_admission_upgrade_required',
       'Upgrade the log’s chronolog/admission reducer and its replicas to use compact checkpoint coverage.');
   }
-  const payload: SignedAdmissionCheckpointPayload = compact && derived.inclusions.length > MAX_INLINE_NOTARY_INCLUSIONS
-    ? { ...shared, coverage: 'chronolog-replay-output/v2' }
-    : { ...shared, inclusions: derived.inclusions };
   const checkpoint: AdmissionEvidence = { kind: 'checkpoint', payload, data: { signatures: [await signAdmissionCheckpoint(payload, hostIdentity)] } };
   const rawCp = encodeRecord(checkpoint), publicCas: CasNodeInput[] = [];
   if (rawCp.byteLength > MAX_CHECKPOINT_BYTES) throw new HttpError(413, 'checkpoint_too_large');
-  for (const hash of await cas.reachable([parseCasRef(derived.derivation.drvRef), parseCasRef(derived.derivation.outputRef)])) {
+  for (const hash of await cas.reachable([parseCasRef(derived.derivation.drvRef), parseCasRef(derived.derivation.outputRef),
+    ...(hasReferencedCheckpointCoverage(payload) ? [parseCasRef(payload.coverageRef)] : []),
+  ])) {
     const bytes = await cas.getRaw(hash, 'public');
     if (!bytes) throw new HttpError(409, 'notary_dependency_missing');
     if (bytes.byteLength > CONTROL_CAS_LIMITS.nodeBytes) throw new HttpError(413, 'notary_checkpoint_cas_limit', 'A replay checkpoint dependency exceeds the control CAS node limit.');
@@ -994,7 +1000,7 @@ export async function notarizeBlindFrontier(
       commit({ droppedCas: stale });
     });
   });
-  return { checkpoint: authorityRecord(rawCp), closedThroughMs: closedThrough.toString(), includedCount: derived.inclusions.length };
+  return { checkpoint: authorityRecord(rawCp), closedThroughMs: closedThrough.toString(), includedCount: derived.opIds.length };
 }
 
 /** Longest pass the host issues, whatever the page's `passes.maxAgeMs`. */

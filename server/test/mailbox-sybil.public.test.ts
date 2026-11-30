@@ -9,7 +9,7 @@ import sqliteCasWasm from '@chronolog/peer-session/sqlite-cas.wasm';
 import {
   bytesToHex, connectHttpSync, createApplicationSession, decodeRecord, decodeSignedOperation, openApplicationDevice, type ApplicationSession,
 } from '@chronolog/peer-session';
-import { decodeOperationCore, MemoryBytesStore } from '@chronolog/peer-session/kernel';
+import { decodeDerivationNode, decodeOperationCore, derivationInput, MemoryBytesStore, parseCasRef } from '@chronolog/peer-session/kernel';
 import { authorityRecord } from '../../contract/authority.mjs';
 import { createPageGenesis } from '../../session/admission.mjs';
 import { closeHistoryOnce, restampExcluded } from '../../session/history-closing.mjs';
@@ -57,7 +57,7 @@ async function openWritePage() {
     return { dev, session: await createApplicationSession({ device: dev, genesis: created.genesisBytes, casNodes: created.casNodes, wasmModule: quickJsWasm, sqliteWasmModule: sqliteCasWasm }) };
   };
   const admin = (await open(adminDev)).session;
-  return { h, admin, adminKey: adminDev.identity.publicKey, open };
+  return { h, admin, adminIdentity: adminDev.identity, adminKey: adminDev.identity.publicKey, open };
 }
 
 const count = (session: ApplicationSession, authorTimestampMs?: bigint) =>
@@ -68,7 +68,7 @@ const authorOf = (bytes: Uint8Array) => bytesToHex(decodeOperationCore(decodeSig
 
 describe('history closing on open-write pages', () => {
   it('evicts a spammer\'s anonymous ops behind the member-signed frontier from hot storage and R2; member ops stay; late ops are refused and re-stamped; a fresh device converges', async () => {
-    const { h, admin, adminKey, open } = await openWritePage();
+    const { h, admin, adminIdentity, adminKey, open } = await openWritePage();
     const { dev: spamDev, session: spam } = await open();
     const spamKey = spamDev.identity.publicKey;
     const now = Date.now();
@@ -117,7 +117,7 @@ describe('history closing on open-write pages', () => {
       });
       expect(closed.closedThroughMs).toBe(BigInt(now - HOUR));
       // The frontier is signed by the member device, never by the host.
-      expect(closed.evidence.some(e => e.includes(adminKey))).toBe(true);
+      expect(closed.evidence.some(e => e.includes(adminKey) && e.includes('coverageRef'))).toBe(true);
       if (closed.hostKey) expect(closed.evidence.some(e => e.includes(closed.hostKey!))).toBe(false);
       // Anonymous bytes are gone from hot storage and R2 (segments rewritten, old objects deleted);
       // their ids stay known.
@@ -160,6 +160,39 @@ describe('history closing on open-write pages', () => {
         await syncWithHost(h, fresh, { anonymous: true });
         expect(fresh.topic('counter')).toBe(admin.topic('counter'));
       } finally { await fresh.close(); }
+
+      // A signer on a fresh device holds no covered signed facts. Its next checkpoint carries
+      // exactly the old set plus the suffix, using the admitted state as its replay input.
+      const resumedDevice = await openApplicationDevice({ store: new MemoryBytesStore(), create: true, managedSigner: adminIdentity });
+      const { session: resumed } = await open(resumedDevice);
+      try {
+        expect(await resumed.importMaterializedSnapshot(snapshot)).toBe(true);
+        expect(resumed.status.snapshot).toBeUndefined();
+        expect((await resumed.exportFacts()).publicOps).toHaveLength(0);
+        await syncWithHost(h, resumed);
+        const first = resumed.admission.status();
+        expect(first.includedOpIds.size).toBe(8);
+        expect((await resumed.exportFactsById('public', [...first.includedOpIds])).publicOps).toHaveLength(0);
+        const timestamp = Date.now() + 1_000;
+        expect((await count(resumed, BigInt(timestamp))).outcome).toBe('accepted');
+        const next = await closeHistoryOnce(resumed, { now: timestamp + HOUR, lagMs: HOUR, cadenceMs: 1 });
+        expect(next).toBe(BigInt(timestamp));
+        expect(resumed.admission.status().includedOpIds.size).toBe(11);
+        const payload = resumed.admission.status().latestCheckpoint!.payload as import('@chronolog/authority').ReferencedAdmissionCheckpointPayload;
+        expect(payload.coverageRef).toMatch(/^cas:sha256-/);
+        const node = await resumed.cas.get(parseCasRef(payload.derivation.drvRef), 'public');
+        const drv = decodeDerivationNode(node!.bytes);
+        expect(derivationInput(drv, 'state')).toMatch(/^cas:sha256-/);
+        expect(derivationInput(drv, 'base')).toBeUndefined();
+
+        await syncWithHost(h, resumed);
+        const host = await inDO(h.id, async t => {
+          const state = (await readControlState(t))!;
+          return { closed: state.control.admission.closedThroughMs, included: [...state.control.admission.includedOpIds] };
+        });
+        expect(host.closed).toBe(next);
+        expect(new Set(host.included)).toEqual(resumed.admission.status().includedOpIds);
+      } finally { await resumed.close(); }
     } finally {
       await admin.close();
       await spam.close();
