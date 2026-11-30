@@ -323,6 +323,37 @@ async function requireMcpStoreRoom(t: Tendril, addedBytes: number): Promise<void
  * shared mailbox store, all serialized with every other host writer. Failures
  * propagate so a call never reports success for writes the host dropped.
  */
+/** Storage key of the in-flight hosted run marker (`enterHostedRun`). */
+const HOSTED_RUN_KEY = 'hosted_run';
+/** A run marker older than this, still present, means its isolate was ended (CPU limit) mid-run. */
+const HOSTED_RUN_STALE_MS = 60_000;
+/** An exhausted page is tried again after this (a run may also have ended for an eviction or a deploy). */
+const HOSTED_EXHAUSTED_RETRY_MS = 60 * 60_000;
+
+/**
+ * Mark a hosted run on `inputs` (the page's control and mailbox revisions) durably before it
+ * starts. A marker left by an earlier run on the same inputs means that run's isolate was ended by
+ * the Worker CPU limit: the page is then not materialized again until its history changes (or an
+ * hour passes, since an eviction or a deploy can also end a run), and
+ * the call fails with `hosted_cpu_budget` (replay it on a local peer, or lower `limits.maxFuel`).
+ */
+async function enterHostedRun(t: Tendril, inputs: string): Promise<void> {
+  const marker = t.db.get<{ inputs: string; startedAt: number; exhaustedAt?: number } | null>(HOSTED_RUN_KEY, null);
+  const now = t.now();
+  if (marker && marker.inputs === inputs && (marker.exhaustedAt !== undefined ? now - marker.exhaustedAt < HOSTED_EXHAUSTED_RETRY_MS : now - marker.startedAt > HOSTED_RUN_STALE_MS)) {
+    if (marker.exhaustedAt === undefined) t.db.set(HOSTED_RUN_KEY, { ...marker, exhaustedAt: now });
+    throw new HttpError(503, 'hosted_cpu_budget',
+      'Materializing this page exceeded the hosted CPU budget. Hosted MCP stops for this page until its history changes (or an hour passes); run it on a local peer (tendril mcp-stdio).');
+  }
+  t.db.set(HOSTED_RUN_KEY, { inputs, startedAt: t.now() });
+  // Durable before the run: an isolate ended mid-run must leave the marker behind.
+  await t.ctx.storage.sync();
+}
+
+function leaveHostedRun(t: Tendril): void {
+  t.db.del(HOSTED_RUN_KEY);
+}
+
 async function exportHostedDelta(t: Tendril, grantId: string, delta: Awaited<ReturnType<typeof runEphemeralHostedSession>>['delta'],
   sealed: { requests?: Uint8Array; requestsKey: string; snapshotKey: string }, ensureCurrent: () => void): Promise<void> {
   const publicCas = ((delta as { newPublicCasNodes?: readonly { hash: string; bytes: Uint8Array }[] }).newPublicCasNodes ?? [])
@@ -498,6 +529,11 @@ async function withHostedSession<T>(
 
   // The runner copies the wrap key, opens the lockboxes addressed to it, and zeroes both before returning.
   const wrapKey = { publicKey: wrapPublicKey, privateKey: x25519Pkcs8(wrapPrivateKey) };
+  // CPU budget: page reducers may run long (generous fuel, or unmetered trusted code), and the
+  // Worker's CPU limit ends the isolate mid-run. Such a run never produces a result, so it never
+  // diverges; the guard makes it fail clearly instead of retrying on every call.
+  const hostedInputs = `${controlRevision}:${mailboxRevision}`;
+  await enterHostedRun(t, hostedInputs);
   try {
     const { value, delta } = await runEphemeralHostedSession(
       {
@@ -523,8 +559,10 @@ async function withHostedSession<T>(
       ? await sealHostedRequests(material.signingSeedHex, requestsContext, new TextEncoder().encode(JSON.stringify(requests)))
       : undefined;
     await exportHostedDelta(t, row.grant_id, delta, { requests: sealedRequests, requestsKey, snapshotKey }, ensureCurrent);
+    leaveHostedRun(t);
     return value;
   } catch (error) {
+    leaveHostedRun(t);
     if (error instanceof Error && error.message === 'REPLAY_HISTORY_READ_LIMIT') {
       throw new HttpError(413, 'public_history_too_large', 'The requested event history exceeds the hosted replay budget. Replay it on a local peer.');
     }

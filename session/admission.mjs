@@ -162,6 +162,7 @@ export const SNAPSHOT_TRUST_MODES = Object.freeze(['verify', 'administrators', '
 // runs under genesis `limits.maxFuel`.
 export const FUEL_MODES = Object.freeze(['trusted', 'metered']);
 
+
 // ---- paranoid mode ---------------------------------------------------------------------------
 // One per-page switch that turns off every optimization trading security for speed
 // (docs/design/PARANOID_MODE.md). On the log it is the std `$admission` policy mode
@@ -282,7 +283,7 @@ function buildAuthorityTopic(authority, identity, wrapKey, pqWrapKey, hostKey) {
 export async function createPageGenesis({
   identity, wrapKey, pqWrapKey, hostKey, accounts = [], paranoid = false, ownerGrant = DEFAULT_OWNER_GRANT,
   subject = 'device', authority = undefined, admission = undefined, privateLog = undefined, signalPolicy = 'writers', snapshotTrust = undefined,
-  fuel = undefined, imports, privateImports, packages, bundle, enableMounts, enableBranches = true, builders, topics, admissionSchedule, seals, keysPolicy, frozenReducers, salt,
+  fuel = undefined, limits = undefined, imports, privateImports, packages, bundle, enableMounts, enableBranches = true, builders, topics, admissionSchedule, seals, keysPolicy, frozenReducers, salt,
 }) {
   if (!HEX.test(identity?.publicKey ?? '') || !HEX.test(wrapKey ?? '')) {
     throw failure('GENESIS_INPUT_INVALID');
@@ -292,7 +293,10 @@ export async function createPageGenesis({
   if (paranoid && fuel === 'trusted') throw failure('GENESIS_INPUT_INVALID', 'A paranoid page meters every reducer: leave fuel unset or use metered.');
   if (paranoid && snapshotTrust !== undefined && snapshotTrust !== 'none') throw failure('GENESIS_INPUT_INVALID', 'A paranoid page trusts no snapshot: leave snapshotTrust unset or use none.');
   if (paranoid && authority?.mode === 'open') throw failure('PARANOID_OPEN_PAGE', 'An open page admits anyone, so it cannot be paranoid.');
-  const fuelTier = fuel ?? (paranoid ? 'metered' : 'trusted');
+  // A page that accepts anyone's writes meters its own code too: there someone else's op runs on
+  // every visitor's device, so no pinned module runs unmetered (`trusted`).
+  const openWrite = authority?.mode === 'open' && authority.openWrite !== false;
+  const fuelTier = fuel ?? (paranoid || openWrite ? 'metered' : 'trusted');
   const mode = paranoid ? PARANOID_ON_LOG : 'attested';
   const builtAuthority = buildAuthorityTopic(authority, identity, wrapKey, pqWrapKey, hostKey);
   // A Tendriller-managed signal preset applies to attested and open pages; multisig pages and
@@ -335,6 +339,7 @@ export async function createPageGenesis({
     privateLog: resolvedPrivateLog,
     enableBranches,
     fuel: fuelTier,
+    ...(limits === undefined ? {} : { limits }),
     ...(hostAttested
       ? { admission: { hostKey, mode, accounts: [...accounts], grant, agentGrant: { ...DEFAULT_AGENT_GRANT }, invites: [] } }
       : {}),
@@ -372,7 +377,7 @@ export async function createPageGenesis({
 export async function openPageGenesis({
   store, identity, wrapKey, pqWrapKey, peers, applicationId, create = true, subject = 'device', ownerGrant, authority,
   imports, privateImports, packages, bundle, enableMounts, builders, topics, privateLog, admissionSchedule, seals, keysPolicy,
-  signalPolicy, snapshotTrust, fuel, paranoid, frozenReducers, salt, signal,
+  signalPolicy, snapshotTrust, fuel, limits, paranoid, frozenReducers, salt, signal,
 }) {
   if (typeof applicationId !== 'string' || applicationId.length === 0) {
     throw failure('GENESIS_INPUT_INVALID', 'openPageGenesis requires the page applicationId.');
@@ -487,6 +492,7 @@ export async function openPageGenesis({
       ...(signalPolicy === undefined ? {} : { signalPolicy }),
       ...(snapshotTrust === undefined ? {} : { snapshotTrust }),
       ...(fuel === undefined ? {} : { fuel }),
+      ...(limits === undefined ? {} : { limits }),
       // Unset: the owner account's default for new pages, which the host also enforces.
       ...(paranoid !== undefined ? { paranoid } : metadata.paranoidRequired === true ? { paranoid: true } : {}),
       frozenReducers,

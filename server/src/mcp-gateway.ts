@@ -30,7 +30,7 @@ import {
 import { HttpError, isPlainObject, json, readBody } from './http';
 import { sourceTool, sourceToolDescriptors } from '../../contract/source-tools.mjs';
 import { sha256Hex } from './ids';
-import { APP_ID, REQUEST_LIMIT, mcpOAuth, fields, listConnected, requireScope, resolveConnection, string, type McpPrincipal, type Rpc } from './mcp-shared';
+import { APP_ID, REQUEST_LIMIT, REQUEST_READ_MS, mcpOAuth, fields, listConnected, requireScope, resolveConnection, string, type McpPrincipal, type Rpc } from './mcp-shared';
 
 const PROTOCOL = '2025-11-25';
 const supported = [PROTOCOL, '2025-06-18', '2025-03-26', '2026-07-28'];
@@ -497,7 +497,7 @@ export async function routeMcp(req: Request, env: Env, url: URL): Promise<Respon
     return authorization === null ? challenge() : json({ error: 'unsupported_media_type' }, 415);
 
   let message;
-  try { message = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(await readBody(req, REQUEST_LIMIT, 3000))); }
+  try { message = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(await readBody(req, REQUEST_LIMIT, REQUEST_READ_MS))); }
   catch (error) {
     if (error instanceof HttpError) throw error;
     return json({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Invalid JSON' } }, 400);
@@ -845,7 +845,7 @@ export async function routeMcpHttpGateway(req: Request, env: Env, url: URL): Pro
     if (req.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase() !== 'application/json')
       throw new HttpError(415, 'unsupported_media_type');
     try {
-      const parsed = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(await readBody(req, REQUEST_LIMIT, 3000)));
+      const parsed = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(await readBody(req, REQUEST_LIMIT, REQUEST_READ_MS)));
       if (!isPlainObject(parsed)) throw new HttpError(400, 'invalid_arguments', 'Expected JSON object body.');
       return parsed;
     } catch (error) {

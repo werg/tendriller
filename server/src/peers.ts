@@ -121,9 +121,9 @@ export async function handlePeers(t: Tendril, req: Request, url: URL, path: stri
   if (path === 'peers/publication') {
     if (req.method !== 'POST') throw new HttpError(405, 'method_not_allowed');
     const input = await readJson(req, 12 * 1024 * 1024) as Record<string, unknown>;
-    if (!input || !['read', 'publish'].includes(String(input.action))) throw new HttpError(400, 'publication_action_invalid');
+    if (!input || !['read', 'publish', 'stage'].includes(String(input.action))) throw new HttpError(400, 'publication_action_invalid');
     const { action, ...payload } = input;
-    const receipt = await exchangePeerPublication(t, principal, action as 'read' | 'publish', payload);
+    const receipt = await exchangePeerPublication(t, principal, action as 'read' | 'publish' | 'stage', payload);
     // The Worker that forwarded this publish warms the new release's pinned assets (warmAcceptedPublication).
     return json(receipt, 200, action === 'publish' ? { [PUBLICATION_ACCEPTED_HEADER]: '1' } : undefined);
   }

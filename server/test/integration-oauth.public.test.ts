@@ -669,6 +669,21 @@ it('uses a verified public checkpoint for hosted MCP after mailbox eviction', as
     expect(history.value, JSON.stringify(history.result)).toMatchObject({
       value: { events: [{ payload: { amount: 4 } }, { payload: { amount: 3 } }] },
     });
+
+    // A run whose isolate the Worker CPU limit ended leaves its marker: the next call on the same
+    // history fails clearly (`hosted_cpu_budget`) instead of rerunning, never with a diverged result.
+    await inDO(f.page.id, async t => {
+      const { hostRevision } = await import('../src/discovery');
+      t.db.set('hosted_run', { inputs: `${hostRevision(t, 'c')}:${hostRevision(t, 'm')}`, startedAt: t.now() - 120_000 });
+    });
+    const exhausted = await mcpCall(f.settings, issued.access_token, 'query_application', { applicationId, query: 'count', input: null });
+    expect(JSON.stringify(exhausted.result)).toContain('hosted_cpu_budget');
+    expect(JSON.stringify(await mcpCall(f.settings, issued.access_token, 'query_application', { applicationId, query: 'count', input: null })))
+      .toContain('hosted_cpu_budget');
+    // Tried again after an hour (a run can also end for an eviction or a deploy).
+    await advance(f.page.id, 60 * 60_000 + 1);
+    const retried = await mcpCall(f.settings, issued.access_token, 'query_application', { applicationId, query: 'count', input: null });
+    expect(retried.value, JSON.stringify(retried.result)).toMatchObject({ value: 7 });
   } finally {
     await inDO(f.page.id, t => Object.assign(t.env, restore));
   }

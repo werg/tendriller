@@ -49,10 +49,11 @@ export const SEGMENT_OPS = 256;
 export const CONTROL_SEGMENT_OPS = 64;
 /** Control ops per segment when a control snapshot's covered ops are archived. */
 const COVERED_CONTROL_SEGMENT_OPS = 1024;
-const MAX_SEGMENT_BYTES = 2 * 1024 * 1024;
+/** Segment size: fewer, larger immutable objects (one is built and streamed at a time). */
+const MAX_SEGMENT_BYTES = 8 * 1024 * 1024;
 /** The head's tail: at most this many ops / bytes; past it the head says `more` (read the rest by sync). */
-const HEAD_MAX_OPS = 1024;
-const HEAD_MAX_BYTES = 4 * 1024 * 1024;
+const HEAD_MAX_OPS = 4096;
+const HEAD_MAX_BYTES = 8 * 1024 * 1024;
 /** Edge and browser lifetime of a segment or snapshot answer: short, because membership can change. */
 export const HISTORY_OBJECT_MAX_AGE_S = 60;
 /** The head's public lifetime: thousands of viewers coalesce onto one page-object read per window. */

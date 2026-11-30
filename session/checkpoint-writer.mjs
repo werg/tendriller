@@ -36,7 +36,8 @@ export const CHECKPOINT_DEFAULTS = Object.freeze({
   deviceFactor: 3,
   msPerOp: 2,
   envelopeBytes: 1024,
-  maxUploadBytes: 15 * 1024 * 1024,
+  // Just under the host's bundle cap (app-snapshot.ts MAX_SNAPSHOT_BYTES, 32 MiB).
+  maxUploadBytes: 31 * 1024 * 1024,
   dailyBudgetBytes: 64 * 1024 * 1024,
   windowMs: 10_000,
   // Write once the host mailbox holds this share of its cap in envelopes no checkpoint covers:

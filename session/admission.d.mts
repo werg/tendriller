@@ -73,6 +73,8 @@ type PageGenesisOptions = Pick<CreateLogGenesisOptions,
   readonly snapshotTrust?: SnapshotTrustMode;
   /** Paranoid mode from genesis: std policy mode `paranoid`, snapshot trust `none`, metered fuel. */
   readonly paranoid?: boolean;
+  /** Genesis limits (Chronolog `GenesisLimits`); omitted fields take Chronolog's defaults. */
+  readonly limits?: CreateLogGenesisOptions['limits'];
 };
 
 export declare function createPageGenesis(options: PageGenesisOptions & {

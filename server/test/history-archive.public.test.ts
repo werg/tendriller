@@ -12,7 +12,6 @@ import { createPageGenesis } from '../../session/admission.mjs';
 import { acquireHostSync } from '../../session/host-sync.mjs';
 import { readControlState, replayStoredControl } from '../src/control-replay';
 import { archiveHistory, loadControlCasRows, loadControlOpRows, publicHistory, replayRefs, verifiedSealClaim, type HistoryManifest } from '../src/history-archive';
-import { MAILBOX_LIMITS } from '../src/mailbox';
 import { missingControlCas, storeSyncFacts } from '../src/sync-store';
 import type { Tendril } from '../src/tendril';
 import { create, inDO, req, sleep, type Handle } from './helpers';
@@ -195,11 +194,13 @@ describe('history archive', () => {
     } finally { await admin.close(); }
   });
 
-  it('streams archived public history past the live mailbox limit, one segment at a time', async () => {
+  it('streams archived public history past one in-memory read, one segment at a time', async () => {
     const { h, admin } = await openPage();
+    // The old single read (readPublicMailboxOps) refused past 16 MiB; streaming has no such bound.
+    const OLD_SINGLE_READ_BYTES = 16 * 1024 * 1024;
     try {
       const big = 'x'.repeat(240_000);
-      const opsNeeded = Math.ceil(MAILBOX_LIMITS.totalBytes / 240_000) + 4;
+      const opsNeeded = Math.ceil(OLD_SINGLE_READ_BYTES / 240_000) + 4;
       for (let i = 0; i < opsNeeded; i++) await count(admin, big);
       const ops = (await admin.exportFacts()).publicOps.filter(bytes => bytes.byteLength > 200_000);
       expect(ops).toHaveLength(opsNeeded);
@@ -218,8 +219,8 @@ describe('history archive', () => {
         return { total, bytes, live: t.db.one<{ n: number }>('SELECT COALESCE(SUM(LENGTH(raw)), 0) AS n FROM mailbox_ops')!.n };
       });
       expect(streamed.total).toBe(opsNeeded);
-      expect(streamed.bytes).toBeGreaterThan(MAILBOX_LIMITS.totalBytes);
-      expect(streamed.live).toBeLessThan(MAILBOX_LIMITS.totalBytes);
+      expect(streamed.bytes).toBeGreaterThan(OLD_SINGLE_READ_BYTES);
+      expect(streamed.live).toBeLessThan(streamed.bytes);
     } finally { await admin.close(); }
   });
 

@@ -58,7 +58,7 @@ const ENROLLMENT_NONCES = 'enrollment_nonces';
  * page's complete control history (cold boot, snapshot coverage, notarization and sync's id sets
  * all read it); nothing deletes them. Not frozen so tests can exercise the refusals.
  */
-export const CONTROL_OP_LIMITS = { total: 16_384, perAuthor: 256, administratorReserve: 256 };
+export const CONTROL_OP_LIMITS = { total: 65_536, perAuthor: 4096, administratorReserve: 1024 };
 /**
  * Public control CAS the host retains: referenced nodes only, each at most `nodeBytes`. Together
  * at most `nodes` / `totalBytes` (reducer code, packages, publication trees, TreeKEM nodes), plus
@@ -71,7 +71,7 @@ export const CONTROL_OP_LIMITS = { total: 16_384, perAuthor: 256, administratorR
  * refusals without uploading megabytes.
  */
 export const CONTROL_CAS_LIMITS = {
-  nodes: 1024, nodeBytes: 512 * 1024, totalBytes: 8 * 1024 * 1024,
+  nodes: 4096, nodeBytes: 512 * 1024, totalBytes: 32 * 1024 * 1024,
   lockboxBytes: 4 * 1024, lockboxSetNodes: 258,
   // The host replays control with every retained node in memory (`control-replay.ts`), within
   // the Durable Object's 128 MB isolate: the ceiling leaves room for the kernel.
@@ -621,7 +621,8 @@ const ENROLLMENT_FIELDS = ['action', 'proof', 'invite', 'genesis', 'casNodes', '
 const JOIN_REQUEST_DOMAIN = 'tendriller-join-request-v1';
 const JOIN_REQUESTS_KEY = 'join_requests';
 const JOIN_REQUEST_TTL_MS = 24 * 60 * 60 * 1000;
-const MAX_JOIN_REQUESTS = 32;
+/** Pending multisig join requests kept per page (an event or class asking at once). */
+const MAX_JOIN_REQUESTS = 512;
 
 interface JoinRequestPayload {
   readonly applicationId: string;
@@ -669,7 +670,8 @@ export async function handleEnrollment(t: Tendril, req: Request, principal: Prin
     const served = req.headers.get('x-tendril-origin');
     if (!served || !await isPageOrigin(t, served) || req.headers.get('Origin') !== served) throw new HttpError(403, 'enrollment_origin_forbidden');
   }
-  const input = object(await readJson(req, 4 * 1024 * 1024), ENROLLMENT_FIELDS);
+  // Genesis initialization carries reducer packages as hex CAS nodes: room for large bundles.
+  const input = object(await readJson(req, 32 * 1024 * 1024), ENROLLMENT_FIELDS);
   try {
     return await withAuthorityMutation(t, async () => {
       await freshAuthorityAccess(t, principal);

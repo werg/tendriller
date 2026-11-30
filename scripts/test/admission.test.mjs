@@ -7,7 +7,8 @@ import {
   bytesToHex, createApplicationSession, createLogGenesis, createSigningIdentity, decodeRecord, defineApplication, defineCommand,
   defineQuery, encodeSignedOperation, hexToBytes, httpSyncFactId, keyedMapGet, keyedMapKeys, openApplicationDevice, signOperationCore,
 } from '@chronolog/peer-session';
-import { createAdmission, enrollEarly, openPageGenesis } from '../../session/admission.mjs';
+import { createAdmission, createPageGenesis, enrollEarly, openPageGenesis } from '../../session/admission.mjs';
+import { decodeLogGenesis, MemoryBytesStore } from '@chronolog/peer-session/kernel';
 import { authorityRecord, authorityRecordBytes } from '../../contract/authority.mjs';
 import { createAdmissionHost } from './helpers/admission-host.mjs';
 import { createHttpSyncClient, FactIdSet } from '@chronolog/peer-session/mirror';
@@ -1461,4 +1462,17 @@ test('a stuck unmetered reducer surfaces as admission state.stuck; an administra
     assert.ok(!(await messages(admin)).includes('hang'), 'the quarantined op is never applied');
     await assert.rejects(admin.admission.call('admission.quarantine', 'nope'), { code: 'QUARANTINE_INPUT_INVALID' });
   } finally { await w.close(); }
+});
+
+test('open-write pages meter their own code; limits pass through to genesis', async () => {
+  const device = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
+  const genesisOf = async (options) => decodeLogGenesis((await createPageGenesis({
+    identity: device.identity, wrapKey: device.wrapKey.publicKey, hostKey: 'ab'.repeat(32), ...options,
+  })).genesisBytes);
+  const imports = { 'app/x': 'export default { reduce: (s) => ({ ok: true, state: s }) }' };
+  const open = await genesisOf({ privateLog: false, authority: { mode: 'open' }, imports });
+  assert.deepEqual(open.initialTopics.$reducers?.unmetered ?? [], [], 'an open-write page runs no pinned code unmetered');
+  const tuned = await genesisOf({ privateLog: false, authority: { mode: 'open' }, limits: { maxFuel: 50_000 } });
+  assert.equal(tuned.limits.maxFuel, 50_000);
+  await device.close();
 });

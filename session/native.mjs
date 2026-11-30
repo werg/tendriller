@@ -4,7 +4,8 @@ import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypt
 import { serialize } from 'node:v8';
 import { canonicalJson, decodeSignedOperation, verifySignedOperation } from '@chronolog/peer-session';
 import { authorityRecordBytes } from '../contract/authority.mjs';
-const MAX_PUBLICATION_FILES = 256;
+import { RESOURCE_LIMITS } from '../contract/limits.mjs';
+const MAX_PUBLICATION_FILES = RESOURCE_LIMITS.files_per_publication;
 const identifier = value => { if (typeof value !== 'string' || !value.length || value.length > 512 || /[\u0000-\u001f]/u.test(value)) throw Error('INVALID_IDENTIFIER'); return value; };
 const OWNER_PROTOCOL = 'chronolog/authored-session/owner/v1';
 import { createNativeFrames as frames } from './native-transport.mjs';
@@ -15,7 +16,8 @@ import { retainPublicationBlobs } from './publication-blobs.mjs';
 const PROTOCOL = 'tendriller.native-owner.v1';
 const KEY = /^td_n_[a-f0-9]{64}$/u;
 const PUBLICATION_SLICE = 512 * 1024;
-const PUBLICATION_STAGE_BYTES = 12_000_000;
+// A whole release staged in the owner process (the contract's publish then pages it to the host).
+const PUBLICATION_STAGE_BYTES = RESOURCE_LIMITS.page_bytes;
 const CONTROL_TIMEOUT_MS = 30_000;
 const publicationAsset = (hash, bytes) => typeof hash === 'string' && /^[a-f0-9]{64}$/u.test(hash) &&
   typeof bytes === 'string' && bytes.length % 4 === 0 && /^[A-Za-z0-9+/]*={0,2}$/u.test(bytes);
