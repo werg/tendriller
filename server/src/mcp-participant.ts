@@ -33,6 +33,7 @@ import { asBytes } from './bytes';
 import { isParanoid, listCheckpointRows, listControlCasRows, readStoredGenesisBytes, rosterMembers } from './control-state';
 import { readControlState } from './control-replay';
 import { listMailboxCasRows } from './mailbox';
+import { servedSnapshotBytes } from './app-snapshot';
 import { envelopeHistory, historyClosed, loadControlOpRows, publicHistory } from './history-archive';
 import { createSourceRepo } from '../../session/source.mjs';
 import { runSourceTool, sourceTool } from '../../contract/source-tools.mjs';
@@ -411,9 +412,15 @@ async function withHostedSession<T>(
   const controlPublicOpRows = await loadControlOpRows(t);
   const control = await readControlState(t);
   const publicOps = controlPublicOpRows.map(r => r.raw);
+  // History closed behind a frontier: the runner boots from the page's served state snapshot (the
+  // checkpoint), adopted under the page's snapshot trust like any device's, and replays only the
+  // history the host still holds. A trusted checkpoint is enough to read, author, admit and rotate.
+  let checkpointSnapshot: Uint8Array | undefined;
+  if (control && !control.genesis.privateLog && historyClosed(t)) {
+    checkpointSnapshot = await servedSnapshotBytes(t, control) ?? undefined;
+    if (!checkpointSnapshot) throw new HttpError(409, 'public_history_closed', 'This page\'s history before its closed frontier is no longer stored and no checkpoint snapshot is served yet');
+  }
   if (control && !control.genesis.privateLog) {
-    // Ops behind the closed frontier are no longer held: the runner cannot replay from genesis.
-    if (historyClosed(t)) throw new HttpError(409, 'public_history_closed', 'This page\'s history before its closed frontier is no longer stored; the hosted participant replays complete history only');
     // The runner replays from memory: archived history streams in one segment at a time and is
     // bounded only by the hosted replay budget, not by the live mailbox's size.
     let bytes = 0;
@@ -442,7 +449,8 @@ async function withHostedSession<T>(
   const savedSnapRow = options.needsEventHistory
     ? null
     : t.db.one<{ v: ArrayBuffer | Uint8Array }>('SELECT v FROM mcp_store WHERE k=?', snapshotKey);
-  const materializedSnapshot = savedSnapRow ? asBytes(savedSnapRow.v) : undefined;
+  // The runner's own earlier bundle wins; a closed-history page otherwise starts from its checkpoint.
+  const materializedSnapshot = savedSnapRow ? asBytes(savedSnapRow.v) : checkpointSnapshot;
 
   const requestsKey = `${HOSTED_REQUESTS_PREFIX}${row.grant_id}`;
   const requestsContext = `${t.tid}:${applicationId}:${row.grant_id}:${row.public_key}:requests`;

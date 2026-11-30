@@ -1231,3 +1231,77 @@ it('supports Google Antigravity CIMD OAuth and exposes the Tendriller Inbox MCP 
   expect(content.text).toContain('com.google.antigravity/message');
   expect(content._meta).toEqual({ ui: { csp: { connectDomains: [], resourceDomains: [] } } });
 });
+
+it('hosted MCP on a page whose history closed behind a frontier boots from the served checkpoint, reads and authors', async () => {
+  const f = await hostFixture();
+  const issued = await tokens(f);
+  const restore = await inDO(f.page.id, t => ({ OAUTH_CONFIG_JSON: t.env.OAUTH_CONFIG_JSON, OAUTH_SIGNING_JWK: t.env.OAUTH_SIGNING_JWK }));
+  await inDO(f.page.id, t => { t.env.OAUTH_CONFIG_JSON = f.settings.OAUTH_CONFIG_JSON; t.env.OAUTH_SIGNING_JWK = f.settings.OAUTH_SIGNING_JWK; });
+  try {
+    const pageBase = f.page.page_url, pageOwner = ownerHeaders(pageBase);
+    const grants = await (await request(pageBase + '_tendril/mcp/grants', f.settings, { headers: pageOwner })).json() as { grants: Array<{ id: string; wrap_public_key: string }> };
+    const grantInfo = grants.grants.find(g => g.id === issued.grantId)!;
+    const hostedIdentity = await exportSigningIdentity(await createSigningIdentity());
+    const notes = `export default {
+      reduce(state, tx) { const notes = Array.isArray(state?.notes) ? state.notes : [];
+        return { ok: true, state: { notes: [...notes, tx.payload.text] }, events: [] }; },
+      query(state) { return Array.isArray(state?.notes) ? state.notes : []; },
+      describe() { return { commands: [{ name: 'add', input: { type: 'object' } }], queries: [{ name: 'notes', input: { type: 'null' } }] }; },
+    };`;
+    const hostKey = JSON.parse(env.HOST_ATTESTATION_KEY!).publicKey as string;
+    const owner = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
+    const created = await createLogGenesis({
+      creator: { publicKey: owner.identity.publicKey, wrapKey: owner.wrapKey.publicKey, reader: true, writer: true, administrator: true, publisher: true },
+      privateLog: false, hostPublicKey: hostKey, imports: { 'app/notes': notes }, topics: { notes: { module: 'app/notes', initialState: { notes: [] } } },
+    });
+    const genesisBytes = encodeLogGenesis(created.genesis);
+    const logId = bytesToHex(genesisLogId(genesisBytes));
+    await inDO(f.page.id, t => {
+      t.db.set('application', { id: logId });
+      t.db.set('application_pinned', true);
+      t.db.set('genesis', authorityRecord(genesisBytes));
+      for (const node of created.casNodes) t.db.run('INSERT OR IGNORE INTO control_cas(hash, bytes) VALUES(?, ?)', node.hash, node.bytes.slice().buffer);
+    });
+    f.page.application.id = logId;
+    const session = await createApplicationSession({ device: owner, genesis: genesisBytes, casNodes: created.casNodes, wasmModule: quickJsWasm, sqliteWasmModule: sqliteCasWasm });
+    let closedIds: string[] = [];
+    try {
+      await (await session.admitMember({ publicKey: hostedIdentity.publicKey, wrapKey: grantInfo.wrap_public_key, subject: 'agent', reader: true, writer: true, administrator: false, publisher: false })).materialized();
+      for (const text of ['old-1', 'old-2']) await (await session.submit({ visibility: 'public', updates: [{ topic: 'notes', input: { text } }] })).materialized();
+      const facts = await session.exportFacts();
+      const pushed = await syncRequest((scope, body) => request(`${pageBase}_tendril/sync/${scope}`, f.settings, {
+        method: 'POST', headers: { ...pageOwner, 'Content-Type': 'application/vnd.chronolog.sync-v3+cbor' }, body,
+      }), 'control', facts.publicOps);
+      expect(pushed.rejected).toEqual([]);
+      // The checkpoint: the owner's sealed state snapshot, served by the host.
+      const uploaded = await request(`${pageBase}_tendril/peers/snapshot`, f.settings, {
+        method: 'POST', headers: { ...pageOwner, 'Content-Type': 'application/octet-stream' }, body: (await session.exportMaterializedSnapshot())!,
+      });
+      expect(uploaded.status, await uploaded.clone().text()).toBeLessThan(300);
+    } finally { await session.close(); }
+    // History behind the frontier is closed: the application ops' bytes are gone everywhere.
+    closedIds = await inDO(f.page.id, t => {
+      const ids = t.db.all<{ op_id: string }>("SELECT op_id FROM mailbox_ops WHERE LENGTH(raw) > 0").map(r => r.op_id);
+      t.db.run("UPDATE mailbox_ops SET raw = X'', segment = NULL, spill = -1");
+      return ids;
+    });
+    expect(closedIds.length).toBeGreaterThan(0);
+
+    const wrapped = await sealHostedKeys(grantInfo.wrap_public_key, { signingSeedHex: hostedIdentity.privateKey, signingPublicKey: hostedIdentity.publicKey },
+      `${f.page.id}:${logId}:${issued.grantId}`);
+    const connect = await request(pageBase + '_tendril/mcp/connect', f.settings, {
+      method: 'POST', headers: { ...pageOwner, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ grantId: issued.grantId, handle: 'closer', bio: '', publicKey: hostedIdentity.publicKey, wrappedKeysBase64: base64url(wrapped), label: 'Closed' }),
+    });
+    expect(connect.status, await connect.clone().text()).toBe(201);
+    const read = await mcpCall(f.settings, issued.access_token, 'query_application', { applicationId: logId, query: 'notes', input: null });
+    expect(read.result?.isError, JSON.stringify(read.body)).not.toBe(true);
+    expect(read.value.value).toEqual(['old-1', 'old-2']);
+    const write = await mcpCall(f.settings, issued.access_token, 'call_application_command', { applicationId: logId, command: 'add', input: { text: 'new' }, operationId: 'after-close' });
+    expect(write.value, JSON.stringify(write.result)).toMatchObject({ materialized: { outcome: 'accepted' } });
+    const again = await mcpCall(f.settings, issued.access_token, 'query_application', { applicationId: logId, query: 'notes', input: null });
+    expect(again.value.value).toEqual(['old-1', 'old-2', 'new']);
+  } finally {
+    await inDO(f.page.id, t => { t.env.OAUTH_CONFIG_JSON = restore.OAUTH_CONFIG_JSON; t.env.OAUTH_SIGNING_JWK = restore.OAUTH_SIGNING_JWK; });
+  }
+});

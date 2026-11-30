@@ -118,6 +118,14 @@ export function servedSnapshotMeta(t: Tendril, state: ControlState): StoredSnaps
   return meta;
 }
 
+/** The served state bundle's bytes (R2, edge-cached by hash), or null when none is served. */
+export async function servedSnapshotBytes(t: Tendril, state: ControlState): Promise<Uint8Array | null> {
+  const meta = servedSnapshotMeta(t, state);
+  if (!meta || !t.env.FILES) return null;
+  const object = await immutableObject(t.env, `t/${t.tid}/snapshots/${meta.hash}`, { sha256: meta.hash, expectedBytes: meta.size, context: t.ctx });
+  return object ? new Uint8Array(await object.arrayBuffer()) : null;
+}
+
 /**
  * The op ids the served bundle covers (its checked coverage), or null when no bundle is served.
  * The history archive derives the manifest's `coversThroughSeq` from it, so a viewer that adopted
