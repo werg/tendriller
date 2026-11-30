@@ -277,7 +277,7 @@ export function participateApplication(session, {
     pendingConnections: opening.size,
     error,
   });
-  const changed = () => { for (const listener of listeners) { try { listener(status()); } catch {} } };
+  const changed = () => { armIsolated(); for (const listener of listeners) { try { listener(status()); } catch {} } };
 
   // `advertising` belongs to one peer run: a pause or demotion drops it (`stopPeerLoops`), so a run
   // that resumes while a paused run's request is still unwinding starts its own instead of
@@ -396,8 +396,10 @@ export function participateApplication(session, {
             task: () => { if (staleReads.get(peer.identity) === handle) staleReads.delete(peer.identity); return refresh(['directory'], 'stale-hint'); } });
           staleReads.set(peer.identity, handle);
         } else {
-          // Answering another's invitation is its dial to retry, not this device's.
-          shouldRetryPeer = invitation === undefined; failure = cause;
+          // A failed answer to another's invitation is retried here too: the other side may be
+          // backing off, or unable to reach this device's listener, and an unchanged directory
+          // dials nothing new. The higher identity's retry waits out its passive delay first.
+          shouldRetryPeer = true; failure = cause;
           if (hostRefused(cause)) holdDials(cause, holdEpoch);
         }
       }
@@ -645,6 +647,7 @@ export function participateApplication(session, {
     lastDirectory = directory.peers;
     setOnlinePeers(session, directory.peers.map(peer => peer.identity));
     reconcileLinks();
+    armIsolated();
     // A stale hint's re-read is moot once this read dropped the peer or it is linked or being
     // dialed again; a listed peer that nothing dials keeps it (it is the only redial).
     const listed = new Set(directory.peers.map(peer => peer.identity));
@@ -741,6 +744,21 @@ export function participateApplication(session, {
     }
   }
 
+  // A peer with no link or dial in flight while the directory lists a neighbour it wants is
+  // isolated: its dials, retries and invitations may all have failed quietly (a half-open
+  // invitation socket the host already dropped answers nothing). While isolated it re-reads the
+  // directory, which redials every wanted neighbour, and pings its discovery and invitation
+  // sockets (a missing pong reopens them): 5 s doubling to 60 s, jittered. A link, a pause or an
+  // empty directory ends it.
+  const isolatedActive = () => networkActive && !signal.aborted && peering() && links.size === 0 && opening.size === 0 &&
+    lastDirectory.some(peer => wantedSet().has(peer.identity));
+  const isolated = scheduler.fallback('isolated', {
+    scopes: ['directory'], active: isolatedActive,
+    delay: count => jitteredBackoff(count + 1, { minMs: 5_000, maxMs: 60_000 }),
+    onFire: () => { markOnce('participation:isolated'); adapter.discovery.probe?.(); },
+  });
+  function armIsolated() { try { if (!isolated.armed && isolatedActive()) isolated.arm(); } catch { /* before init */ } }
+
   let observersDone = Promise.resolve();
   // A viewer has no discovery socket to hear the host on, so its host rounds (feed reads,
   // `host-sync.mjs`) run on this bounded poll while it stays a viewer.
@@ -834,6 +852,7 @@ export function participateApplication(session, {
 
   function stopNetworkLoops() {
     awaiting.disarm(); // admission wake
+    isolated.disarm();
     viewerPoll.disarm();
     stopPeerLoops('PARTICIPATION_PAUSED');
     hostSync?.release(); hostSync = null;
@@ -926,7 +945,7 @@ export function participateApplication(session, {
   const closed = new Promise(resolve => {
     let stopping = false;
     const shutdown = () => {
-      if (stopping) return; stopping = true; stopAuthority(); stopBecameReader(); stopControlSettled(); stopOwning(); stopRole(); awaiting.release(); viewerPoll.release();
+      if (stopping) return; stopping = true; stopAuthority(); stopBecameReader(); stopControlSettled(); stopOwning(); stopRole(); awaiting.release(); viewerPoll.release(); isolated.release();
       if (annotated && session.diagnostics === diagnostics) { try { delete session.diagnostics; } catch {} }
       const closingLinks = [...links.values()];
       stopNetworkLoops();
