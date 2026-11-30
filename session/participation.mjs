@@ -309,7 +309,7 @@ export function participateApplication(session, {
         return;
       }
       links.set(peer.identity, link); connectionRevision++; error = null;
-      dialHold.failures = 0; staleCounts.delete(peer.identity);
+      dialHold.failures = 0; staleCounts.delete(peer.identity); cancelStaleRead(peer.identity);
       if (route?.kind === 'relay') schedulePromotion(peer.identity);
       const linked = measure('participation:link', dialStartedAt, { kind: dialKind, route: route?.kind ?? null });
       markOnce('participation:first-link', linked.detail);
@@ -352,9 +352,13 @@ export function participateApplication(session, {
           lastDirectory = lastDirectory.filter(entry => entry.identity !== peer.identity);
           const stale = (staleCounts.get(peer.identity) ?? 0) + 1;
           staleCounts.set(peer.identity, stale);
-          // A task, not a mark: a mark would merge into any earlier pending directory mark.
-          scheduler.dirty('directory', { at: scheduler.now() + jitteredBackoff(stale, { minMs: 15_000, maxMs: 120_000 }), reason: 'stale-hint',
-            task: () => refresh(['directory'], 'stale-hint') });
+          // A task, not a mark: a mark would merge into any earlier pending directory mark. Any
+          // directory read or a link to the peer before it fires decides instead (cancelStaleRead),
+          // so a hint that went stale while a peer reconnected costs no request once settled.
+          cancelStaleRead(peer.identity);
+          const handle = scheduler.dirty('directory', { at: scheduler.now() + jitteredBackoff(stale, { minMs: 15_000, maxMs: 120_000 }), reason: 'stale-hint',
+            task: () => { if (staleReads.get(peer.identity) === handle) staleReads.delete(peer.identity); return refresh(['directory'], 'stale-hint'); } });
+          staleReads.set(peer.identity, handle);
         } else {
           // Answering another's invitation is its dial to retry, not this device's.
           shouldRetryPeer = invitation === undefined; failure = cause;
@@ -368,7 +372,11 @@ export function participateApplication(session, {
     }
   }
 
-  const promoted = new Map(), staleCounts = new Map();
+  const promoted = new Map(), staleCounts = new Map(), staleReads = new Map();
+  function cancelStaleRead(peerId) {
+    const handle = staleReads.get(peerId);
+    if (handle !== undefined) { handle.cancel(); staleReads.delete(peerId); }
+  }
   // A relay link upgrades to direct by itself too: the lower identity retries the promotion
   // after 30 s, doubling to 10 min (jittered), while the link stays relayed. A network change,
   // focus or wake (`reconsiderConnections`) still tries at once.
@@ -599,6 +607,12 @@ export function participateApplication(session, {
     lastDirectory = directory.peers;
     setOnlinePeers(session, directory.peers.map(peer => peer.identity));
     reconcileLinks();
+    // A stale hint's re-read is moot once this read dropped the peer or it is linked or being
+    // dialed again; a listed peer that nothing dials keeps it (it is the only redial).
+    const listed = new Set(directory.peers.map(peer => peer.identity));
+    for (const peerId of [...staleReads.keys()]) {
+      if (!listed.has(peerId) || links.has(peerId) || opening.has(peerId) || dialQueue.has(peerId)) cancelStaleRead(peerId);
+    }
     if (error?.startsWith('discovery:')) error = null;
   }
 
@@ -724,6 +738,8 @@ export function participateApplication(session, {
     advertising = undefined;
     for (const handle of passiveFallbacks.values()) handle.cancel();
     passiveFallbacks.clear();
+    for (const handle of staleReads.values()) handle.cancel();
+    staleReads.clear();
     for (const handle of peerRetryTimers.values()) handle.cancel();
     peerRetryTimers.clear();
     for (const item of dialQueue.values()) item.done.resolve();
