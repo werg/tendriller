@@ -12,8 +12,8 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 // `reducer.slow`: the agent program installs this topic on a page on first use. One call spins
 // `payload.spin` iterations (5,000 per fuel tick: deterministic) under the binding's own budget,
-// ~10 s of QuickJS at SLOW_FUEL on a laptop core.
-const SLOW_FUEL = 12_000, SLOW_SPIN_PER_FUEL = 5_000;
+// 6-10 s of QuickJS at 60-90% of SLOW_FUEL on a laptop core.
+const SLOW_FUEL = 40_000, SLOW_SPIN_PER_FUEL = 5_000;
 const SLOW_SOURCE = `export default {
   reduce(state, tx) {
     const spin = Math.max(0, Math.min(1e9, Number(tx.payload && tx.payload.spin) || 0));
@@ -26,18 +26,33 @@ const SLOW_SOURCE = `export default {
 // Responsiveness limits while devices replay a slow call (`responsive-during-long-reducer`).
 const SLOW_TAB_MS = 5_000, SLOW_AGENT_MS = 10_000;
 
-async function installSlowReducer(world, slug) {
+/**
+ * Install the slow topic on a page once. `$reducers` is an administrator decision, and the agent
+ * program is only a writer (`agent-grant` defaults to writer): the agent program places the module
+ * bytes (`reducers publish` stores the CAS node and serves it to peers; its own `$reducers` op is
+ * refused), then an administrator tab binds the topic.
+ */
+async function installSlowReducer(world, runtime, model, params) {
+  const slug = params.slug;
   world.slowReducers ??= new Set();
   if (world.slowReducers.has(slug)) return;
   const file = join(world.directory, 'chaos-slow-reducer.mjs');
   await writeFile(file, SLOW_SOURCE);
-  const accepted = (step, inspection) => {
-    const outcome = inspection?.materialized;
-    if (outcome?.outcome !== 'accepted') throw Error(`${step} on ${slug} was not accepted: ${JSON.stringify(outcome ?? inspection).slice(0, 400)}`);
-  };
-  accepted('reducers publish', (await world.tendril(['--page', slug, 'reducers', 'publish', '@chaos/slow', file, '--operation', `chaos-${slug}-slow-module`, '--wait', 'materialized'], { timeoutMs: 120_000 })).operation);
-  accepted('reducers set', await world.tendril(['--page', slug, 'reducers', 'set', JSON.stringify({ topics: { slow: { module: '@chaos/slow', fuel: { mode: 'metered', max: SLOW_FUEL } } } }),
-    '--operation', `chaos-${slug}-slow-topic`, '--wait', 'materialized'], { timeoutMs: 120_000 }));
+  const published = await world.tendril(['--page', slug, 'reducers', 'publish', '@chaos/slow', file, '--operation', `chaos-${slug}-slow-module`, '--wait', 'materialized'], { timeoutMs: 120_000 });
+  if (!/^cas:sha256-[0-9a-f]{64}$/.test(published.casUri ?? '')) throw Error(`reducers publish returned no module reference: ${JSON.stringify(published).slice(0, 400)}`);
+  const input = { imports: { '@chaos/slow': published.casUri }, topics: { slow: { module: '@chaos/slow', fuel: { mode: 'metered', max: SLOW_FUEL } } } };
+  const bind = page => page.evaluate(async ({ input, operationId }) => {
+    const backend = window.tendril.application.backend;
+    const operation = await backend.submit({ operationId, visibility: 'public', updates: [{ topic: '$reducers', input }] });
+    const outcome = await operation.materialized();
+    return { outcome: outcome?.outcome ?? null, rejectionCode: outcome?.rejectionCode ?? null };
+  }, { input, operationId: `chaos-${slug}-slow-topic-${Date.now()}` });
+  // The submitting tab when it is an owner device (administrators by default), else the harness owner.
+  const profile = model.profiles.find(item => item.id === params.profile);
+  const admin = (profile?.account ?? 'owner') === 'owner' ? { profile: params.profile, tab: params.tab } : null;
+  let bound = await withAdminTab(world, runtime, admin, slug, bind);
+  if (bound.outcome !== 'accepted' && admin) bound = await withAdminTab(world, runtime, null, slug, bind);
+  if (bound.outcome !== 'accepted') throw Error(`Binding the slow topic on ${slug} was not accepted: ${JSON.stringify(bound)}`);
   world.slowReducers.add(slug);
 }
 
@@ -436,7 +451,7 @@ export const EXECUTORS = {
   async 'reducer.slow'(world, runtime, params, model) {
     const page = runtime.profiles.get(params.profile)?.tabs.get(params.tab);
     if (!page || page.isClosed()) return { skipped: 'tab-closed' };
-    try { await installSlowReducer(world, params.slug); }
+    try { await installSlowReducer(world, runtime, model, params); }
     catch (error) { throw Error(`Slow reducer not installed: ${String(error.stderr || error.message).slice(-800)}`); }
     const spin = Math.round(params.burn * SLOW_FUEL * SLOW_SPIN_PER_FUEL);
     const operationId = `chaos-slow-${params.slug}-${params.seq}`;
