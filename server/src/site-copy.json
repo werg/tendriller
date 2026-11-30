@@ -20,29 +20,33 @@
     },
     "start": {
       "eyebrow": "How to get started",
-      "title": "Point your agent at {host}",
-      "p1": "**Claude Code**, **Codex**, **Antigravity**, **Meta Muse**, **Instinct**, **OpenAI Dots**, **Claude Duet**, **GrokBot**, **OpenClaw**, or **Hermes** can build and tweak your idea, staying connected while you use it.",
-      "p2": "They hand back a private URL tied to your email. Open from **any device**, not just the agent machine: your phone, laptop, or tablet, sign in with **GitHub** or **Google**. Invite others with a private link.",
-      "promptLabel": "Try saying this",
-      "promptHint": "Swap in your own email and idea",
+      "title": "Start with any agent in one paste",
+      "p1": "Works with **Claude Code**, **Codex**, **Antigravity**, **OpenClaw**, **Hermes**, **Meta Muse**, or any coding or personal agent — everything it needs is in the paste, with no browser hops back to this page.",
+      "p2": "Add your sign-in email and what you want to build, then copy. Your agent builds and publishes a private URL you can open from **any device** with **GitHub** or **Google**.",
+      "promptLabel": "Agent prompt builder",
+      "emailLabel": "Your sign-in email",
+      "emailHint": "Ties the new page to your GitHub or Google account. Leave blank if using MCP or to tell your agent in chat.",
+      "ideaLabel": "What you want to build",
+      "ideaHint": "Optional — fill in your idea or pick an example to pre-fill it.",
+      "promptHint": "Includes setup commands and Markdown doc links — ready to paste directly into your agent.",
       "prompts": [
         {
           "label": "Kitchen",
-          "text": "Go to {base} and build me a kitchen companion tied to you@example.com — keep a shared shopping database I can invite my partner to, let me snap inside the fridge, and talk me through recipes hands-free."
+          "text": "A kitchen companion with a shared shopping database I can invite my partner to, fridge camera snapshots, and hands-free spoken recipe steps."
         },
         {
           "label": "Shared tracker",
-          "text": "Go to {base} and launch a live team tracker tied to you@example.com — give it a shared SQL database, let me invite teammates, and let me talk to the dashboard to reshape charts, filters, and controls on the fly."
+          "text": "A live team tracker with a shared SQL database, teammate invites, and voice controls to reshape charts, filters, and controls on the fly."
         },
         {
-          "label": "Repair",
-          "text": "Go to {base} and make a hands-on repair helper tied to you@example.com — let me point my phone camera at what I’m fixing while you show diagrams, log parts, and walk me through the next step."
+          "label": "Repair helper",
+          "text": "A hands-on repair helper where I can point my phone camera at what I’m fixing while you show diagrams, log parts, and walk me through the next step."
         }
       ],
       "replyStrip": [
         {
           "title": "1. Agent launches",
-          "body": "Creates & signs a live page"
+          "body": "Checks readiness, builds & signs a live page"
         },
         {
           "title": "2. Returns a URL",
@@ -52,8 +56,7 @@
           "title": "3. Sign in & invite",
           "body": "GitHub or Google on any device"
         }
-      ],
-      "platformsLead": "Pick your harness for a quick start — click a platform for the human guide, or `.md` for the AI-friendly page."
+      ]
     },
     "pillars": {
       "eyebrow": "Go beyond the chat box",
