@@ -16,27 +16,48 @@ const zlib = require('node:zlib');
 
 // 1. Fast-path: `esbuild-wasm` spawns `process.execPath <cache>/node_modules/esbuild-wasm/bin/esbuild --service=...`.
 // Run that script directly in-process so `@chronolog/pack`'s pinned esbuild-wasm works inside SEA.
-function maybeRunEsbuildService() {
+/**
+ * The esbuild-wasm service script to run in-process, or null: only the one inside this binary's own
+ * hydrated runtime (named by the parent through TENDRIL_SEA_RUNTIME_DIR). Any other path ending in
+ * esbuild-wasm/bin/esbuild is not run.
+ */
+function esbuildServiceScript(argv, env) {
+  const runtimeDir = env.TENDRIL_SEA_RUNTIME_DIR;
+  if (!runtimeDir) return null;
   for (const idx of [1, 2]) {
-    const candidate = process.argv[idx];
-    if (typeof candidate === 'string' && /(?:^|[/\\])esbuild-wasm[/\\]bin[/\\]esbuild$/u.test(candidate) && fs.existsSync(candidate)) {
-      const rest = process.argv.slice(idx + 1);
-      process.argv = [process.execPath, candidate, ...rest];
-      moduleApi.createRequire(candidate)(candidate);
-      return true;
+    const candidate = argv[idx];
+    if (typeof candidate !== 'string' || !/(?:^|[/\\])esbuild-wasm[/\\]bin[/\\]esbuild$/u.test(candidate)) continue;
+    try {
+      const real = fs.realpathSync(candidate);
+      const expected = path.join(fs.realpathSync(runtimeDir), 'node_modules', 'esbuild-wasm', 'bin', 'esbuild');
+      return real === expected ? { script: real, rest: argv.slice(idx + 1) } : null;
+    } catch {
+      return null;
     }
   }
-  return false;
+  return null;
 }
 
-if (maybeRunEsbuildService()) {
-  // Handed off to esbuild-wasm service child; do not run CLI.
-} else {
-  main().catch(error => {
-    process.stderr.write(`tendril-sea: ${error?.stack || error?.message || String(error)}\n`);
-    process.exitCode = Number.isInteger(error?.exit) ? error.exit : 1;
-  });
+function maybeRunEsbuildService() {
+  const service = esbuildServiceScript(process.argv, process.env);
+  if (service === null) return false;
+  process.argv = [process.execPath, service.script, ...service.rest];
+  moduleApi.createRequire(service.script)(service.script);
+  return true;
 }
+
+if (require.main === module || sea.isSea()) {
+  if (maybeRunEsbuildService()) {
+    // Handed off to esbuild-wasm service child; do not run CLI.
+  } else {
+    main().catch(error => {
+      process.stderr.write(`tendril-sea: ${error?.stack || error?.message || String(error)}\n`);
+      process.exitCode = Number.isInteger(error?.exit) ? error.exit : 1;
+    });
+  }
+}
+
+module.exports = { esbuildServiceScript, privateDirectory, ensurePrivateDirectory, extractTarGz };
 
 function defaultCacheRoot() {
   if (process.env.TENDRIL_SEA_CACHE_DIR) return path.resolve(process.env.TENDRIL_SEA_CACHE_DIR);
@@ -46,7 +67,25 @@ function defaultCacheRoot() {
   if (process.env.XDG_CACHE_HOME) return path.join(process.env.XDG_CACHE_HOME, 'tendriller', 'sea');
   const home = os.homedir();
   if (home) return path.join(home, '.cache', 'tendriller', 'sea');
-  return path.join(os.tmpdir(), 'tendriller-sea');
+  return null;
+}
+
+/**
+ * A directory only this user can write: a real directory (no symlink) owned by the current uid,
+ * with no group or other write bit. The runtime executes code from the cache, so a cache another
+ * local user could have planted or can change is never used (POSIX; Windows profile directories
+ * are per-user already).
+ */
+function privateDirectory(dir) {
+  if (typeof process.getuid !== 'function') return true;
+  let st;
+  try { st = fs.lstatSync(dir); } catch { return false; }
+  return st.isDirectory() && !st.isSymbolicLink() && st.uid === process.getuid() && (st.mode & 0o022) === 0;
+}
+
+function ensurePrivateDirectory(dir) {
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  return privateDirectory(dir);
 }
 
 /** Pure-JS POSIX ustar tar.gz extractor (zero external `tar` binary). */
@@ -109,27 +148,43 @@ function hydrateRuntime() {
   }
   const gzBytes = Buffer.from(sea.getRawAsset('runtime.tgz'));
   const digest = crypto.createHash('sha256').update(gzBytes).digest('hex');
-  const cacheRoot = defaultCacheRoot();
+  let cacheRoot = defaultCacheRoot();
+  if (cacheRoot !== null && !ensurePrivateDirectory(cacheRoot)) {
+    process.stderr.write(`tendril-sea: ignoring cache ${cacheRoot} (not a directory only this user can write)\n`);
+    cacheRoot = null;
+  }
+  if (cacheRoot === null) {
+    // No private cache: extract into a fresh 0700 directory of this run (mkdtemp), never a shared path.
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tendriller-sea-'));
+    process.on('exit', () => { try { fs.rmSync(dir, { recursive: true, force: true }); } catch {} });
+    extractTarGz(gzBytes, dir);
+    return { cacheDir: dir, digest };
+  }
   const targetDir = path.join(cacheRoot, `rt-${digest.slice(0, 16)}`);
   const readyFile = path.join(targetDir, '.ready');
-
-  try {
-    if (fs.readFileSync(readyFile, 'utf8').trim() === digest) {
-      return { cacheDir: targetDir, digest };
+  const ready = () => {
+    try {
+      return privateDirectory(targetDir) && fs.readFileSync(readyFile, 'utf8').trim() === digest;
+    } catch {
+      return false;
     }
-  } catch { /* not hydrated yet */ }
+  };
+  if (ready()) return { cacheDir: targetDir, digest };
 
-  fs.mkdirSync(cacheRoot, { recursive: true });
-  const stageDir = path.join(cacheRoot, `.stage-${digest.slice(0, 12)}-${process.pid}-${Date.now()}`);
+  const stageDir = fs.mkdtempSync(path.join(cacheRoot, `.stage-${digest.slice(0, 12)}-`));
   try {
     extractTarGz(gzBytes, stageDir);
     fs.writeFileSync(path.join(stageDir, '.ready'), `${digest}\n`, { mode: 0o644 });
     try {
       fs.renameSync(stageDir, targetDir);
     } catch (error) {
-      // Another concurrent invocation won the race.
-      if (fs.existsSync(readyFile) && fs.readFileSync(readyFile, 'utf8').trim() === digest) {
+      if (ready()) {
+        // Another concurrent invocation won the race.
         fs.rmSync(stageDir, { recursive: true, force: true });
+      } else if (fs.existsSync(targetDir)) {
+        // A partial or foreign directory under our own private cache root: replace it.
+        fs.rmSync(targetDir, { recursive: true, force: true });
+        fs.renameSync(stageDir, targetDir);
       } else {
         throw error;
       }
