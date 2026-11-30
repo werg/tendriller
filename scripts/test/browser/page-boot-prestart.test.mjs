@@ -7,25 +7,16 @@
 // Run: node --test scripts/test/browser/page-boot-prestart.test.mjs (after `npm run build`).
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { extname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { chromium } from '@playwright/test';
 import { build } from 'esbuild';
-import { BOOT_HINTS_FILE, bundlePage } from '../../../docs/tutorial/shared/page-build.mjs';
+import { BOOT_HINTS_FILE, buildPageDirectory } from '../../../tools/cli/lib/page-derivation.mjs';
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
-const sdk = JSON.parse(await readFile(join(root, 'dist/sdk/package.json'), 'utf8'));
-const builtCore = { name: 'built-core', setup(builder) {
-  builder.onResolve({ filter: /^@tendriller\/core(\/.*)?$/ }, args => {
-    const entry = sdk.exports['.' + (args.path.slice('@tendriller/core'.length) || '')];
-    const target = typeof entry === 'string' ? entry : entry?.import;
-    if (!target) return { errors: [{ text: `No built export for ${args.path}` }] };
-    return { path: join(root, 'dist/sdk', target) };
-  });
-} };
 const types = { '.mjs': 'text/javascript', '.js': 'text/javascript', '.wasm': 'application/wasm', '.json': 'application/json', '.html': 'text/html' };
 const PAGE_DELAY_MS = 1_500;
 
@@ -38,7 +29,10 @@ test('the runtime starts the page Worker and its WASM compiles before page.mjs h
   const dir = await mkdtemp(join(tmpdir(), 'page-boot-prestart-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const src = join(dir, 'src'), out = join(dir, 'dist');
-  await mkdir(src); await mkdir(out);
+  await mkdir(src);
+  // The workspace installs the built SDK, as `npm ci` in a kit does.
+  await mkdir(join(dir, 'node_modules/@tendriller'), { recursive: true });
+  await symlink(join(root, 'dist/sdk'), join(dir, 'node_modules/@tendriller/core'));
   // A starter-shaped page: page.mjs with a first-level chunk, taking the prestarted Worker the
   // way openBrowserOwner does (`tendril.takeWorker(url)`, else its own); the real starter page
   // Worker with SQLite. An ordinary construction of the same URL first proves that nothing is
@@ -68,9 +62,8 @@ test('the runtime starts the page Worker and its WASM compiles before page.mjs h
       servePageWorker({ sqliteWasmUrl });`,
   };
   for (const [name, body] of Object.entries(files)) await writeFile(join(src, name), body);
-  await writeFile(join(out, 'index.html'), '<!doctype html><html><head><meta charset="utf-8"><title>t</title></head><body><script type="module" src="./page.mjs"></script></body></html>');
-  await writeFile(join(out, 'configuration.json'), JSON.stringify({ applicationId: 'a'.repeat(64) }));
-  await bundlePage(build, { root: pathToFileURL(src + '/'), output: pathToFileURL(out + '/'), extra: { logLevel: 'silent', plugins: [builtCore] } });
+  await writeFile(join(src, 'index.html'), '<!doctype html><html><head><meta charset="utf-8"><title>t</title></head><body><script type="module" src="./page.mjs"></script></body></html>');
+  await buildPageDirectory({ workspaceRoot: dir, pageDir: src, output: out, params: { entry: 'page.mjs', workerEntry: 'worker.mjs', configuration: { applicationId: 'a'.repeat(64) } } });
 
   const hintsText = await readFile(join(out, BOOT_HINTS_FILE), 'utf8');
   const hints = JSON.parse(hintsText);

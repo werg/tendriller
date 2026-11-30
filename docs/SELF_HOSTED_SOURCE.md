@@ -96,7 +96,7 @@ that build's derivation and this agent's signed `publication` claim (`$publicati
 `{ treeRoot, derivation, claim }`, see Chronolog `docs/DERIVATIONS.md`):
 
 - **Pinned, re-derivable builds** (`verifiable: true`, `profile: 'wasi-cas-v1'`). A declarative
-  `tendril.json` page, a template whose `build.mjs` is `defineStandardBuild(...)` (the kit's
+  `tendril.json` page, a template whose `build.mjs` exports `pageBuild = defineStandardBuild(...)` (the kit's
   standard build), or a page with no build step (a committed `index.html`: the release is a copy
   of the committed files). The build (`tools/cli/lib/page-derivation.mjs`, protocol
   `tendriller-page-build/v1`) runs the pinned esbuild-wasm from `@chronolog/pack` over a virtual
@@ -105,9 +105,13 @@ that build's derivation and this agent's signed `publication` claim (`$publicati
   (entries and the page's public `configuration.json`). The same commit builds to the same
   `treeRoot` and `drvRef` on any machine, and anyone re-derives it from CAS alone
   (`tendril --page <slug> derive <drvRef>` registers the runner). A page file the build reads
-  must be committed as it is on disk (`page_build_uncommitted`).
+  must be committed as it is on disk (`page_build_uncommitted`). It is the only build of such a
+  page: `tendril page build` runs it too (with the workspace's native esbuild of the same
+  version, which writes byte-identical output), so the local `dist/` is the release
+  `source publish` derives. Standalone hot-swappable modules and copied files are declared
+  (`defineStandardBuild({ modules: ['facets', 'slots'], copy: ['facets.json'] })`), not coded.
 - **External builds** (`verifiable: false`, `tendriller/page-build@1`). A custom `build.mjs`
-  (any build other than the standard one) is trusted on its claim only. `source publish` reports
+  exporting `buildPage` (no shipped template has one) is trusted on its claim only. `source publish` reports
   `build.reason: 'custom_build'`, and `source status` shows `publication.published.build` with
   `verifiable: false` and a note. `$builders.requireVerifiable.publications` refuses such
   releases.
