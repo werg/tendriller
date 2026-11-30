@@ -15,11 +15,15 @@ try {
   writeFileSync(join(directory, 'package.json'), JSON.stringify({private: true, type: 'module'}));
   // Include the engine's declared type dependency as an exact local archive so
   // this check needs no registry access, even with an empty npm cache.
+  // The same holds for the tools' one registry dependency, the pinned esbuild-wasm the page build runs.
+  const localArchive = name => JSON.parse(run('npm', ['pack', '--ignore-scripts', '--offline', '--json',
+    '--cache', join(directory, 'npm-cache'), '--pack-destination', directory, join(root, 'node_modules', name)]))[0].filename;
   const workersTypes = JSON.parse(readFileSync(join(root, 'node_modules/@cloudflare/workers-types/package.json')));
-  const [typesArchive] = JSON.parse(run('npm', ['pack', '--ignore-scripts', '--offline', '--json',
-    '--cache', join(directory, 'npm-cache'), '--pack-destination', directory, join(root, 'node_modules/@cloudflare/workers-types')]));
+  const esbuildWasm = JSON.parse(readFileSync(join(root, 'node_modules/esbuild-wasm/package.json')));
+  const typesArchive = localArchive('@cloudflare/workers-types');
+  const esbuildWasmArchive = localArchive('esbuild-wasm');
   run('npm', ['install', '--ignore-scripts', '--offline', '--omit=dev', '--no-audit', '--no-fund',
-    '--cache', join(directory, 'npm-cache'), join(directory, typesArchive.filename),
+    '--cache', join(directory, 'npm-cache'), join(directory, typesArchive), join(directory, esbuildWasmArchive),
     ...['sdk', 'runtime', 'engine', 'tools'].map(name => join(root, 'dist', `tendriller-${name}-${CORE_RELEASE}.tgz`))]);
   const core = JSON.parse(readFileSync(join(directory, 'node_modules/@tendriller/core/package.json')));
   const runtime = JSON.parse(readFileSync(join(directory, 'node_modules/@tendriller/runtime/package.json')));
@@ -27,6 +31,8 @@ try {
   assert.equal(core.dependencies, undefined); assert.equal(runtime.dependencies, undefined);
   assert.deepEqual(engine.dependencies, { '@cloudflare/workers-types': workersTypes.version });
   assert.deepEqual(engine.peerDependencies, { '@tendriller/core': CORE_RELEASE });
+  const tools = JSON.parse(readFileSync(join(directory, 'node_modules/@tendriller/tools/package.json')));
+  assert.equal(tools.dependencies?.['esbuild-wasm'], esbuildWasm.version, 'The tools pin the esbuild-wasm the page build runs');
   const hostProof = JSON.parse(readFileSync(join(directory, 'node_modules/@tendriller/engine/provenance.json')));
   const packagesProof = JSON.parse(readFileSync(join(root, 'dist/provenance.json')));
   assert.equal(hostProof.repository, 'werg/tendriller');
