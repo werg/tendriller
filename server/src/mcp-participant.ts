@@ -717,7 +717,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
         ...(admissionSummary ? { admissionSummary } : {}),
         queries,
         commands,
-        builtinTools: ['agents_list', 'agent_message', 'agent_feed', 'query_sql', 'query_as_of', 'list_conflicts', 'propose_sql_branch', 'query_multiple_applications', 'read_application_events', 'inspect_application_operation'],
+        builtinTools: ['agents_list', 'agent_message', 'agent_feed', 'query_sql', 'query_as_of', 'list_conflicts', 'propose_sql_branch', 'query_multiple_applications', 'read_application_events', 'inspect_application_operation', 'inspect_seals', 'audit_verifications'],
       },
     });
   }
@@ -753,6 +753,56 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
         const op = await session.operations.get(operationId);
         return json({ value: { operationId, operation: op ? await op.inspect() : null } });
       }, { needsEventHistory: true });
+    }
+
+    if (method === 'inspect_seals') {
+      await checkGrant('applications:read');
+      if (!caps.read) throw new HttpError(403, 'read_not_permitted');
+      meterCall();
+      return withHostedSession(t, conn, principal.wrapPublicKey, principal.wrapPrivateKey!, async ({ session }) => {
+        const rawSeals = session.topic('$seals') as { specs?: Record<string, unknown> } | null;
+        const rawReducers = session.topic('$reducers') as { topics?: Record<string, Record<string, unknown>> } | null;
+        const bindings: Record<string, unknown> = {};
+        for (const [topic, b] of Object.entries(rawReducers?.topics ?? {})) {
+          if (!b || typeof b !== 'object') continue;
+          if (b.closedImports === true || (b.verifications && typeof b.verifications === 'object' && Object.keys(b.verifications).length > 0)) {
+            bindings[topic] = {
+              module: b.module,
+              ...(b.closedImports === true ? { closedImports: true } : {}),
+              ...(b.verifications ? { verifications: b.verifications } : {}),
+            };
+          }
+        }
+        return json({
+          value: {
+            applicationId,
+            ...session.seals(),
+            specs: rawSeals?.specs ?? {},
+            bindings,
+            audit: {
+              mismatches: session.verificationAuditMismatches,
+              skipped: session.verificationAuditSkipped,
+            },
+          },
+        });
+      });
+    }
+
+    if (method === 'audit_verifications') {
+      await checkGrant('applications:read');
+      if (!caps.read) throw new HttpError(403, 'read_not_permitted');
+      meterCall();
+      return withHostedSession(t, conn, principal.wrapPublicKey, principal.wrapPrivateKey!, async ({ session }) => {
+        const mismatches = await session.auditTopicVerifications({ respectMode: false, onlyUnseen: false });
+        return json({
+          value: {
+            applicationId,
+            ok: mismatches.length === 0,
+            mismatches,
+            skipped: session.verificationAuditSkipped,
+          },
+        });
+      });
     }
 
     if (method === 'query_sql') {

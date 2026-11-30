@@ -130,26 +130,12 @@ function createInMemoryHost({ hostIdentity, ownerAccount }) {
         wrapKey: proof.payload.wrapKey,
         label: `Device (${accountId})`,
         inviteId: null,
+        ...(accountId === 'alice_org' ? { groups: ['github-team:acme/eng'] } : {}),
         issuedAt: now,
         expiresAtMs: now + 60_000,
         nonce: p.bytesToHex(crypto.getRandomValues(new Uint8Array(32))),
       }, hostIdentity);
       pending.set(proof.payload.publicKey, att);
-      if (accountId === 'alice_org') {
-        const ga = await p.signRecord('tendriller-group-attestation-v1', {
-          pageId: 'aaaaaaaaaaaa',
-          applicationId: logId,
-          accountId,
-          publicKey: proof.payload.publicKey,
-          wrapKey: proof.payload.wrapKey,
-          group: 'github-team:acme/eng',
-          ruleId: 'r_eng',
-          role: 'writer',
-          issuedAt: now,
-          expiresAt: now + 60_000,
-        }, hostIdentity);
-        groupAttestations.set(proof.payload.publicKey, ga);
-      }
       return { ...metadata(), attestation: encode(att) };
     },
     async admissions() {
@@ -259,7 +245,7 @@ test('createAdmission seamlessly admits org members via admin-signed group polic
 
   // Owner refreshes -> automatically verifies signed policy + companion host group attestation -> admits Alice & seals epoch 0 lockbox!
   await ownerAdm.refresh();
-  assert.ok(ownerEvents.some(e => e.kind === 'org-admitted' && e.publicKey === aliceDev.identity.publicKey));
+  assert.ok(ownerEvents.some(e => e.kind === 'new-device' && e.via === 'group' && e.publicKey === aliceDev.identity.publicKey));
   await aliceAdm.refresh();
   assert.equal(aliceAdm.state.phase, 'admitted');
   assert.equal(aliceAdm.state.epoch, 0);

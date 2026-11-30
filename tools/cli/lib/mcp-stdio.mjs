@@ -205,6 +205,30 @@ const TOOL_SPECS = [
       additionalProperties: false,
     },
   },
+  {
+    name: 'seals_inspect',
+    description: 'Inspect kernel-enforced $seals (reducer pins, frozen/append-only paths, and $seals.specs verification gates), topic closedImports/verifications bindings, and verification audit status on this page.',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+  },
+  {
+    name: 'seals_spec_set',
+    description: 'Install or monotonically tighten a kernel-enforced $seals.specs verification gate on a topic (action: sealSpec) with a stable operationId.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        spec: { type: 'object', description: 'sealSpec payload ({ topic, specId, kind, specRef, engineRef, obligations, governance?, onRefuted?, verifierKeys?, threshold?, buildEngineRef?, scope?, attestations? }).' },
+        operationId: { type: 'string', minLength: 1, maxLength: 512 },
+        wait: { type: 'string', enum: ['stored', 'materialized', 'retained', 'finalized'], default: 'materialized' },
+      },
+      required: ['spec', 'operationId'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'verifications_audit',
+    description: 'Recompute and audit active topic verification derivations on this page off the fast path, reporting any output mismatches or skipped derivations.',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+  },
 ];
 // Every page-scoped tool takes `page`; the agent program attaches to that page only.
 const GLOBAL_TOOLS = new Set(['pages_list', 'pages_search', 'page_archive', 'page_restore', 'page_pin', 'system_broadcasts', 'platform_changelog']);
@@ -284,6 +308,14 @@ function validateArguments(name, args, tools) {
     if (typeof args.to !== 'string' || !args.to.trim() || args.to.length > 64) throw invalid('to must be an agent @handle or 64-hex public key');
     if (typeof args.method !== 'string' || !args.method.trim() || args.method.length > 128) throw invalid('method required');
     if (args.timeoutMs !== undefined && (!Number.isSafeInteger(args.timeoutMs) || args.timeoutMs < 500 || args.timeoutMs > 60_000)) throw invalid('timeoutMs must be 500..60000');
+  }
+  if (name === 'seals_spec_set') {
+    if (!plain(args.spec) || typeof args.spec.topic !== 'string' || !args.spec.topic.trim() || typeof args.spec.specId !== 'string' || !args.spec.specId.trim()) {
+      throw invalid('spec must be an object with non-empty topic and specId');
+    }
+    if (typeof args.operationId !== 'string' || !args.operationId.trim() || args.operationId.length > 512 || /[\u0000-\u001f\u007f]/u.test(args.operationId)) {
+      throw invalid('operationId required');
+    }
   }
   if (args.wait !== undefined && !['stored', 'materialized', 'retained', 'finalized'].includes(args.wait)) throw invalid('wait must be stored, materialized, retained or finalized');
   if (args.stopOnError !== undefined && typeof args.stopOnError !== 'boolean') throw invalid('stopOnError must be boolean');
@@ -447,6 +479,59 @@ export async function handleStdioMcpMessage(pages, message, { signal } = {}) {
       }
       if (name === 'state_query') {
         return toolOk(await session.query(args.query, args.input ?? null));
+      }
+      if (name === 'seals_inspect') {
+        const base = typeof session.seals === 'function' ? session.seals() : { reducers: {}, paths: {} };
+        const rawSeals = typeof session.topic === 'function' ? session.topic('$seals') : null;
+        const rawReducers = typeof session.topic === 'function' ? session.topic('$reducers') : null;
+        const specs = rawSeals && typeof rawSeals === 'object' && rawSeals.specs && typeof rawSeals.specs === 'object' ? rawSeals.specs : {};
+        const bindings = {};
+        if (rawReducers && typeof rawReducers === 'object' && rawReducers.topics && typeof rawReducers.topics === 'object') {
+          for (const [topic, b] of Object.entries(rawReducers.topics)) {
+            if (!b || typeof b !== 'object') continue;
+            if (b.closedImports === true || (b.verifications && typeof b.verifications === 'object' && Object.keys(b.verifications).length > 0)) {
+              bindings[topic] = {
+                module: b.module,
+                ...(b.closedImports === true ? { closedImports: true } : {}),
+                ...(b.verifications ? { verifications: b.verifications } : {}),
+              };
+            }
+          }
+        }
+        return toolOk({
+          page: args.page,
+          ...base,
+          specs,
+          bindings,
+          audit: {
+            mismatches: session.verificationAuditMismatches ?? session.status?.verificationAuditMismatches ?? [],
+            skipped: session.verificationAuditSkipped ?? session.status?.verificationAuditSkipped ?? [],
+          },
+        });
+      }
+      if (name === 'seals_spec_set') {
+        try {
+          const op = await session.submit({
+            visibility: 'public',
+            operationId: args.operationId,
+            updates: [{ topic: '$seals', input: { action: 'sealSpec', ...args.spec } }],
+          });
+          return toolOk(await observeSubmission(op, args.wait ?? 'materialized', signal));
+        } catch (error) {
+          return toolOk(await uncertain(session, args.operationId, error));
+        }
+      }
+      if (name === 'verifications_audit') {
+        if (typeof session.auditTopicVerifications !== 'function') {
+          return toolErr('verification_audit_unavailable', 'Verification auditing is unavailable on this session.');
+        }
+        const mismatches = await session.auditTopicVerifications({ respectMode: false, onlyUnseen: false });
+        return toolOk({
+          page: args.page,
+          ok: mismatches.length === 0,
+          mismatches,
+          skipped: session.verificationAuditSkipped ?? session.status?.verificationAuditSkipped ?? [],
+        });
       }
       const sourceTools = await loadSourceTools();
       if (sourceTools.sourceTool(name)) {

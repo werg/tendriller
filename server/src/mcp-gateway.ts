@@ -281,6 +281,10 @@ const tools = [
       limit: { type: 'integer', minimum: 1, maximum: 256 },
     },
     ['applicationId']),
+  tool('inspect_seals', 'Inspect kernel-enforced $seals (reducer pins, frozen/append-only paths, and $seals.specs verification gates), topic closedImports/verifications bindings, and verification audit status.',
+    'applications:read', app, ['applicationId']),
+  tool('audit_verifications', 'Recompute and audit active topic verification derivations on this page, reporting any output mismatches or skipped derivations.',
+    'applications:read', app, ['applicationId']),
 ];
 
 /** The hosted tool table (tests compare its source tools with the stdio server's). */
