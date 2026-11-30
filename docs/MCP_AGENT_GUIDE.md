@@ -152,7 +152,10 @@ On public pages with a verified replay checkpoint, Hosted MCP starts ordinary
 queries and commands from the finalized state and replays the unfinalized
 suffix. The replay runner loads public CAS nodes on demand. Event reads,
 operation inspection, time-travel queries and SQL that reads
-`chronolog_history` replay the signed history as well. Public replay is bounded to 64 MiB per call. If a page changes during a call, retry with the same `operationId`.
+`chronolog_history` replay the full signed history the host still holds
+instead (checkpoint chains keep only each step's suffix); behind a closed
+frontier whose history was evicted they report `public_history_closed`.
+Public replay is bounded to 64 MiB per call. If a page changes during a call, retry with the same `operationId`.
 If the host reports missing history or a replay limit, use a local
 `tendril agent run` participant with the retained history.
 Hosted MCP runs page reducers inside a Worker with a CPU limit. If materializing a

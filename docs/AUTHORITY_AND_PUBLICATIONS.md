@@ -46,7 +46,9 @@ owner can advance it with `POST _tendril/peers/enrollment` and
 `{"action":"notary"}`. A public checkpoint covers admitted application and
 control operations through the reported author time. On a private page it
 covers public control only. After the first checkpoint, the host loads the
-unfinalized suffix and uses the previously admitted computation for the prefix.
+unfinalized suffix and replays it on the previously admitted state (the latest
+checkpoint's output as a `chronolog-replay-state/v1` input), so each step costs its
+suffix, not the page's history (at most 1,000,000 operations and 24 MiB per step).
 
 Every checkpoint signs a public CAS reference (`coverageRef`) to the exact
 covered operation IDs in the shared coverage format (`putCoverage` /

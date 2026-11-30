@@ -465,8 +465,10 @@ async function withHostedSession<T>(
   const latest = publicLog && admission?.equivocations.length === 0 ? admission.latestCheckpoint : null;
   const checkpoint = hasCheckpointCoverage(latest?.payload) ? latest.payload : undefined;
   // A signed replay checkpoint can stand in for the prefix only when it covers the active frontier.
+  // Readers of the full signed history (events, time travel, chronolog_history) replay held history:
+  // checkpoint chains are state-based and keep only each step's suffix.
   const checkpointTime = Number(checkpoint?.closedThroughMs);
-  const afterMs = checkpoint?.derivation?.runtime === 'chronolog/replay/v1' && Number.isSafeInteger(checkpointTime) &&
+  const afterMs = !options.needsEventHistory && checkpoint?.derivation?.runtime === 'chronolog/replay/v1' && Number.isSafeInteger(checkpointTime) &&
     admission?.closedThroughMs === BigInt(checkpointTime) &&
     checkpoint.includedSetDigest === computeIncludedSetDigest([...admission.includedOpIds]) &&
     await loadPublicCas(parseCasRef(checkpoint.derivation.outputRef)) !== null
@@ -500,12 +502,7 @@ async function withHostedSession<T>(
       envelopeRows.push(envelope.raw);
     }
   }
-  const admittedCheckpoint = afterMs !== undefined && latest !== null ? {
-    evidence: latest,
-    ...(options.needsEventHistory ? { replayCovered: {
-      bytes: HOSTED_HISTORY_BYTES - publicBytes, operations: 100_000 - publicOps.length,
-    } } : {}),
-  } : undefined;
+  const admittedCheckpoint = afterMs !== undefined && latest !== null ? { evidence: latest } : undefined;
   ensureCurrent();
 
   const snapshotKey = `${SNAPSHOT_PREFIX}${row.grant_id}`;
@@ -563,11 +560,8 @@ async function withHostedSession<T>(
     return value;
   } catch (error) {
     leaveHostedRun(t);
-    if (error instanceof Error && error.message === 'REPLAY_HISTORY_READ_LIMIT') {
-      throw new HttpError(413, 'public_history_too_large', 'The requested event history exceeds the hosted replay budget. Replay it on a local peer.');
-    }
     if (error instanceof Error && (error.message.startsWith('CHECKPOINT_') || error.message.startsWith('HOSTED_CHECKPOINT_') ||
-        error.message.startsWith('REPLAY_COVERAGE_') || error.message === 'HOSTED_PUBLIC_REPLAY_INCOMPLETE' ||
+        error.message === 'HOSTED_PUBLIC_REPLAY_INCOMPLETE' ||
         error.message.startsWith('MISSING_DEPENDENCY:') || error.message.startsWith('CAS_BLOB_MISSING_NODE:'))) {
       throw new HttpError(409, 'mcp_replay_incomplete', 'Hosted MCP could not reconstruct the required public state. Verify the checkpoint and its dependencies or use a local peer.');
     }

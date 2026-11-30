@@ -16,7 +16,7 @@ import {
   type AdmissionCheckpointPayload, type AdmissionEvidence, type Signed,
 } from '@chronolog/authority';
 import {
-  ContentAddressedStore, MemoryBytesStore, collectControlReferencedCasHashes, createReplayCheckpoint, createReplaySqliteDriver, decodeSignedOperation, parseCasRef, putCoverage,
+  ContentAddressedStore, MemoryBytesStore, collectControlReferencedCasHashes, createReplayCheckpoint, createReplaySqliteDriver, decodeSignedOperation, parseCasRef, putCoverage, readReplayCheckpoint,
   decodeLogGenesis, genesisLogId, MAX_CONTROL_OP_BYTES, type ControlAdmissionSummary,
 } from '@chronolog/peer-session/kernel';
 import {
@@ -927,11 +927,21 @@ export async function notarizeBlindFrontier(
   const existingCas = listControlCasRows(t);
   const readableCas = [...await loadControlCasRows(t), ...(publicPage ? listMailboxCasRows(t) : [])];
   await cas.putManyVerified(readableCas.map(node => ({ ...node, partition: 'public' as const })));
+  // Each step starts from the state the active admission policy already verified (the latest
+  // checkpoint's output) plus the unfinalized suffix: replay is bounded per step, never by the
+  // page's whole history. An arbitrary incoming descriptor is never promoted to this trust.
+  let stateBase: { cache: Awaited<ReturnType<typeof readReplayCheckpoint>>; verification: 'admitted' } | undefined;
+  if (previous?.derivation !== undefined) {
+    const cache = await readReplayCheckpoint(cas, previous.derivation.outputRef, 'public').catch(() => null);
+    if (!cache || cache.stateRoot !== previous.stateRoot || cache.historyDigest !== previous.historyDigest ||
+        computeIncludedSetDigest(cache.frontierOpIds) !== previous.includedSetDigest) {
+      throw new HttpError(409, 'notary_history_incomplete', 'The admitted checkpoint state must remain available before the frontier advances');
+    }
+    stateBase = { cache, verification: 'admitted' };
+  }
   const derived = await createReplayCheckpoint({ genesis: state.genesisBytes, cas,
     inputs: rows.map(storedKernelOp), signedOperation: async opId => signed.get(opId) ?? null,
-    // The preceding computation comes from the checkpoint already verified by the active
-    // admission policy; an arbitrary incoming descriptor is never promoted to this trust.
-    ...(previous?.derivation === undefined ? {} : { base: { computation: previous.derivation, verification: 'admitted' as const } }),
+    ...(stateBase === undefined ? {} : { stateBase }),
     evidence: decision.verifiedEvidence, scope: publicPage ? 'state' : 'control', throughMs: closedThrough,
     sandboxOptions: { wasmModule: quickJsWasm, ...(publicPage ? { sqliteDriver: await createReplaySqliteDriver(sqliteCasWasm) } : {}) } });
   const covered = new Set(derived.opIds);

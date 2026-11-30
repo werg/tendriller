@@ -655,7 +655,12 @@ it('uses a verified public checkpoint for hosted MCP after mailbox eviction', as
     const checkpoint = await notarized.json() as { includedCount: number };
     expect(notarized.status, JSON.stringify(checkpoint)).toBe(200);
     expect(checkpoint.includedCount).toBe(2);
-    await inDO(f.page.id, t => t.db.run("UPDATE mailbox_ops SET raw = X''"));
+    // The mailbox evicts the finalized ops into the history archive: ordinary calls start from the
+    // checkpoint, history readers replay the archive.
+    const { archiveHistory } = await import('../src/history-archive');
+    const { readControlState } = await import('../src/control-replay');
+    expect(await inDO(f.page.id, async t => archiveHistory(t, (await readControlState(t))!, { segmentOps: 1, controlSegmentOps: 10_000 }))).toBeGreaterThan(0);
+    expect(await inDO(f.page.id, t => t.db.one<{ n: number }>('SELECT COUNT(*) AS n FROM mailbox_ops WHERE LENGTH(raw) > 0')!.n)).toBe(0);
 
     const read = await mcpCall(f.settings, issued.access_token, 'query_application', { applicationId, query: 'count', input: null });
     expect(read.value, JSON.stringify(read.result)).toMatchObject({ value: 4 });
