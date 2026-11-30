@@ -6,8 +6,10 @@
 // same status notice ("Opening retries in N s…"), backs off with jitter from 1 s doubling to
 // 30 s (the attempt count is shared with boot-retry through sessionStorage, so it carries across
 // reloads and the runtime clears it once a load completes), retries at once when the device comes
-// back online, and reloads the document only once both the runtime and the document answer, so
-// a reload never lands on a browser error page. A loaded runtime (`window.tendril`) is left alone.
+// back online, and reloads the document only once both the runtime and the document answer. That
+// probe makes a reload into an error page unlikely, not impossible: on a first visit (no service
+// worker yet) the reload itself can still meet a 5xx, which only a person reloading recovers.
+// A loaded runtime (`window.tendril`) is left alone.
 export const RUNTIME_RETRY_SCRIPT =
   `<script>(function(){var K="tendril:boot-retry",h,t,c;` +
   `function read(){try{var s=JSON.parse(sessionStorage.getItem(K)||"null");if(s&&s.path===location.pathname&&Date.now()-s.at<6e5&&s.attempt>=0)return s.attempt}catch(e){}return 0}` +
