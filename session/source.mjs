@@ -8,7 +8,7 @@
 //
 // `createSourceRepo(session)` is the single interface for the CLI, `git-remote-tendril`, hosted and
 // stdio MCP and the browser kit. It works in Node, browsers, Workers and hosted MCP (zero `node:*`).
-import { computeBlobDagHash, decodeDerivationNode, encodeGitCommitPayload, openSaltedDerivationInput, parseCasRef, putPublicationDerivation, sha1Bytes } from '@chronolog/peer-session/kernel';
+import { computeBlobDagHash, decodeDerivationNode, encodeGitCommitPayload, openSaltedDerivationInput, parseCasRef, putPublicationDerivation, readBlobDag, sha1Bytes } from '@chronolog/peer-session/kernel';
 
 export const SOURCE_TOPIC = 'source';
 export const SOURCE_FORMAT = 'chronolog-source/v2';
@@ -248,6 +248,38 @@ function boundedMap(limit) {
  * The page's Git repository. Every listing is paginated; tree and file reads verify bytes against
  * the Git SHAs of the commit, so a peer or mirror serving content cannot alter it.
  */
+/**
+ * Every regular file of a public source tree (`treeHash`, `cas:sha256-…`) read from CAS alone, each
+ * directory and blob verified against its Git SHA: `Map<path, { mode, bytes }>`. A verifier needs
+ * no session for this (symlinks and submodules are skipped: a page build reads neither).
+ */
+export async function readPublicSourceTree(cas, treeHash) {
+  const files = new Map();
+  const get = async (hash, what) => {
+    const bytes = await readBlobDag(cas, hash, 'public');
+    if (!bytes) throw failure('source_object_unavailable', `${what} ${hash} is not in public CAS.`, { hash });
+    return bytes;
+  };
+  const visit = async (bytes, prefix) => {
+    let parsed;
+    try { parsed = JSON.parse(decoder.decode(bytes)); } catch { throw failure('source_tree_invalid', 'Not a source tree'); }
+    if (parsed?.format !== SOURCE_TREE_FORMAT || !Array.isArray(parsed.entries)) throw failure('source_tree_invalid', 'Not a source tree');
+    for (const [name, mode, sha, ref] of parsed.entries) {
+      if (!sourcePathPolicy.validSegment(name) || !MODE_RE.test(mode ?? '') || !SHA1_RE.test(sha ?? '')) throw failure('source_tree_invalid', 'Invalid source tree entry');
+      if (mode === GITLINK_MODE || mode === '120000') continue;
+      if (ref?.visibility !== 'public' || !/^[0-9a-f]{64}$/u.test(ref?.hash ?? '')) throw failure('source_object_private', `${prefix}${name} is not public content.`);
+      const body = await get(ref.hash, mode === TREE_MODE ? 'tree' : 'blob');
+      if (gitObjectSha(mode === TREE_MODE ? 'tree' : 'blob', mode === TREE_MODE ? encodeGitTree(JSON.parse(decoder.decode(body)).entries.map(([n, m, h]) => ({ name: n, mode: m, sha: h }))) : body) !== sha) {
+        throw failure('source_hash_mismatch', `${prefix}${name} does not match its Git SHA`);
+      }
+      if (mode === TREE_MODE) await visit(body, `${prefix}${name}/`);
+      else files.set(`${prefix}${name}`, { mode, bytes: body });
+    }
+  };
+  await visit(await get(parseCasRef(treeHash), 'tree'), '');
+  return files;
+}
+
 export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
   if (!session?.content || typeof session.query !== 'function') throw failure('source_session_invalid', 'createSourceRepo needs an application session with content.');
   const privateLog = Boolean(session.genesis?.privateLog);
@@ -520,8 +552,9 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
    * CAS. The input is the commit's tree (`treeHash`); a private page salts it under its source
    * key group's current epoch, so the public node reveals nothing about private source.
    */
-  async function derivation({ ref, fn: builder = SOURCE_BUILD_FN, params = {} } = {}) {
-    const fn = /^cas:sha256-[0-9a-f]{64}$/u.test(builder) ? builder : `cas:sha256-${await session.cas.put(encoder.encode(builder), [], 'public')}`;
+  async function derivation({ ref, fn: builder = SOURCE_BUILD_FN, profile, params = {}, inputs } = {}) {
+    const pinned = /^cas:sha256-[0-9a-f]{64}$/u.test(builder);
+    const fn = pinned ? builder : `cas:sha256-${await session.cas.put(encoder.encode(builder), [], 'public')}`;
     const commit = await commitOf(ref ?? null);
     if (!commit) throw failure('source_ref_not_found', `This page's source has no commit at ${ref ?? 'its default branch'}.`);
     let salt;
@@ -530,8 +563,11 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
       if (!epochKey) throw failure('source_key_unavailable', 'This device holds no current key for the page\'s source, so it cannot salt the derivation input.');
       salt = { group, epoch, epochKey };
     }
-    const drv = await putPublicationDerivation(session.cas, { source: commit.treeHash, fn, profile: 'external', params, ...(salt ? { salt } : {}) });
-    return { commitSha: commit.sha, treeHash: commit.treeHash, derivation: drv.ref };
+    const drv = await putPublicationDerivation(session.cas, {
+      source: commit.treeHash, fn, profile: profile ?? (pinned ? 'wasi-cas-v1' : 'external'), params,
+      ...(inputs ? { inputs } : {}), ...(salt ? { salt } : {}),
+    });
+    return { commitSha: commit.sha, treeHash: commit.treeHash, derivation: drv.ref, verifiable: (profile ?? (pinned ? 'wasi-cas-v1' : 'external')) !== 'external' };
   }
 
   /**
@@ -548,7 +584,10 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
     if (!current.derivation) return { published, head, source: null, drift: null, reason: 'no_derivation' };
     const node = await session.cas.get(parseCasRef(current.derivation), 'public');
     if (!node) return { published, head, source: null, drift: null, reason: 'derivation_unavailable' };
-    const input = decodeDerivationNode(node.bytes).inputs.find(i => i.name === 'source');
+    const drv = decodeDerivationNode(node.bytes);
+    published.build = { fn: drv.fn, profile: drv.profile, verifiable: drv.verifiable,
+      ...(drv.verifiable ? {} : { note: 'external build: trusted on its claim only; re-derivation is impossible (a custom build.mjs or no pinned builder)' }) };
+    const input = drv.inputs.find(i => i.name === 'source');
     if (!input) return { published, head, source: null, drift: null, reason: 'no_source_input' };
     let source;
     try {

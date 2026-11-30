@@ -98,13 +98,24 @@ export interface SourcePushResult {
   readonly replayed?: true;
 }
 
+/** Every regular file of a public source tree read from CAS alone, verified against Git SHAs. */
+export declare function readPublicSourceTree(cas: ApplicationSession['cas'], treeHash: string): Promise<Map<string, { readonly mode: string; readonly bytes: Uint8Array }>>;
+
 export interface SourceRepo {
   readonly privateLog: boolean;
   /** Bind the `source` topic (an administrator's `$reducers` update); writes call it first. Reads of an unbound page return an empty repository. */
   init(options?: { readonly operationId?: string }): Promise<{ readonly topic: string; readonly bound: true; readonly created: boolean; readonly opId?: string }>;
   initialized(): boolean;
   /** Store the publication derivation (source commit tree -> published tree) of `ref`'s commit; private pages salt the input. Pass `derivation` to `publishPage`. */
-  derivation(options?: { readonly ref?: string; /** A builder id (pinned as a public CAS node) or `cas:sha256-…` ref (default SOURCE_BUILD_FN). */ readonly fn?: string; readonly params?: Readonly<Record<string, JsonValue>> }): Promise<{ readonly commitSha: string; readonly treeHash: string; readonly derivation: string }>;
+  derivation(options?: {
+    readonly ref?: string;
+    /** A pinned builder `cas:sha256-…` ref (profile `wasi-cas-v1`, verifiable), or an external builder id (default SOURCE_BUILD_FN, trust-only). */
+    readonly fn?: string;
+    readonly profile?: 'wasi-cas-v1' | 'quickjs-inline' | 'external';
+    readonly params?: Readonly<Record<string, JsonValue>>;
+    /** Further named public inputs (`deps`, `lock`). */
+    readonly inputs?: Readonly<Record<string, string>>;
+  }): Promise<{ readonly commitSha: string; readonly treeHash: string; readonly derivation: string; readonly verifiable: boolean }>;
   /** The served release's provenance against `ref`: `drift` is true when its source tree is not `ref`'s (null when unknown, with `reason`). */
   publication(options?: { readonly ref?: string }): Promise<SourcePublication>;
   summary(): Promise<{ readonly initialized: boolean; readonly format: string; readonly defaultBranch: string; readonly head: string | null; readonly refCount: number; readonly commitCount: number; readonly mirror: { readonly url: string; readonly lastSha?: string } | null }>;
@@ -163,7 +174,9 @@ export declare function createSourceRepo(session: ApplicationSession, options?: 
 export declare function casMirrorContentSource(mirror: CasMirrorClient, options?: { readonly maxBytes?: number }): { manifest(): Promise<null>; chunk(): Promise<null>; blobInfo(hash: string): Promise<{ readonly hash: string; readonly bytes: number } | null>; blobChunk(hash: string, index: number): Promise<Uint8Array | null> };
 
 export interface SourcePublication {
-  readonly published: { readonly revision: number; readonly opId: string; readonly treeRoot: string | null; readonly derivation: string | null; readonly signer: string | null } | null;
+  readonly published: { readonly revision: number; readonly opId: string; readonly treeRoot: string | null; readonly derivation: string | null; readonly signer: string | null;
+    /** The release's build: pinned (`verifiable: true`, re-derivable) or external (trust-only, with a `note`). */
+    readonly build?: { readonly fn: string; readonly profile: string; readonly verifiable: boolean; readonly note?: string } } | null;
   readonly head: { readonly commitSha: string; readonly treeHash: string } | null;
   /** The source tree (`cas:sha256-…`) the release's derivation names. */
   readonly source: string | null;

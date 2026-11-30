@@ -601,11 +601,13 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
       throw Error('Derivation evaluation is unavailable on this session.');
     }
     const target = rawTarget.trim().startsWith('{') ? jsonInput(rawTarget, 'derivation JSON') : rawTarget.trim();
-    const { createWasiCasRunner } = await import('@chronolog/peer-session/kernel');
-    const result = await session.evaluateDerivation(target, {
-      wasiRunners: { '*': createWasiCasRunner() },
+    // Pinned builders by fn: page releases (tendriller-page-build) and reducer packages (esbuild-wasm).
+    const [{ createWasiCasRunner }, { ESBUILD_BUILDER_REF, createPinnedBuildRunner }, { loadPageBuilder, createPageBuildRunner }] = await Promise.all([
+      import('@chronolog/peer-session/kernel'), import('@chronolog/pack'), import('./page-derivation.mjs')]);
+    const page = await loadPageBuilder();
+    return session.evaluateDerivation(target, {
+      wasiRunners: { [page.ref]: createPageBuildRunner({ esbuild: page.esbuild }), [ESBUILD_BUILDER_REF]: createPinnedBuildRunner(), '*': createWasiCasRunner() },
     });
-    return result;
   }
   if (command === 'admission') {
     const sub = args[0] ?? 'status';

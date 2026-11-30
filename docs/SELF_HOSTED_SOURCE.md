@@ -91,18 +91,37 @@ branch is ordered first, your commits stay under `refs/conflicts/<opId>` (visibl
 
 ### Release provenance and drift
 
-`tendril source publish` records where the release came from. It stores the publication
-derivation of the commit it just pushed (input: that commit's tree `treeHash`; `fn`: the
-`tendriller/page-build@1` builder, `profile: 'external'`) and publishes with this agent's signed
-`publication` claim binding the derivation to the release's `treeRoot` (`$publications`
-`{ treeRoot, derivation, claim }`, see Chronolog `docs/DERIVATIONS.md`). On a private page the
-input is salted under the source key group's current epoch, so the public derivation node names no
-private tree. Anyone who rebuilds the tree differently can challenge the claim in `$builders`
-(`tendril --page <slug> builders challenge|attest|pardon …`).
+`tendril source publish` builds the release from the commit it just pushed and publishes it with
+that build's derivation and this agent's signed `publication` claim (`$publications`
+`{ treeRoot, derivation, claim }`, see Chronolog `docs/DERIVATIONS.md`):
+
+- **Pinned, re-derivable builds** (`verifiable: true`, `profile: 'wasi-cas-v1'`). A declarative
+  `tendril.json` page, a template whose `build.mjs` is `defineStandardBuild(...)` (the kit's
+  standard build), or a page with no build step (a committed `index.html`: the release is a copy
+  of the committed files). The build (`tools/cli/lib/page-derivation.mjs`, protocol
+  `tendriller-page-build/v1`) runs the pinned esbuild-wasm from `@chronolog/pack` over a virtual
+  file system holding only its inputs: `source` (the commit's tree), `deps` (every other file the
+  bundler read: template, kit, `node_modules/…`), `lock` (each import's resolution) and `params`
+  (entries and the page's public `configuration.json`). The same commit builds to the same
+  `treeRoot` and `drvRef` on any machine, and anyone re-derives it from CAS alone
+  (`tendril --page <slug> derive <drvRef>` registers the runner). A page file the build reads
+  must be committed as it is on disk (`page_build_uncommitted`).
+- **External builds** (`verifiable: false`, `tendriller/page-build@1`). A custom `build.mjs`
+  (any build other than the standard one) is trusted on its claim only. `source publish` reports
+  `build.reason: 'custom_build'`, and `source status` shows `publication.published.build` with
+  `verifiable: false` and a note. `$builders.requireVerifiable.publications` refuses such
+  releases.
+
+On a private page the `source` input is salted under the source key group's current epoch, so
+the public derivation node names no private tree; members re-derive it by passing the tree's
+files to `createPageBuildRunner({ readSource })`. The other inputs (`deps`, `lock`) are public:
+the built page code contains them anyway. Anyone who rebuilds the tree differently can challenge
+the claim in `$builders` (`tendril --page <slug> builders challenge|attest|pardon …`).
 
 `tendril source status <slug>` (and the `source_publication` tool) compares the served release's
 source tree with `ref` (default HEAD): `drift: true` means the branch moved since the last publish.
-In code: `createSourceRepo(session).derivation({ ref })` and `.publication({ ref })`.
+In code: `createSourceRepo(session).derivation({ ref, fn, params, inputs })` and
+`.publication({ ref })`.
 
 ### Forks as Git remotes
 

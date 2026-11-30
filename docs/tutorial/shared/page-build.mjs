@@ -289,3 +289,16 @@ export async function buildTemplatePage(context, { root, output = new URL('./dis
     throw new Error(`${label} build failed; no publishable dist/ remains. ${cause.message}`, { cause });
   }
 }
+
+/**
+ * A template's (or page's) standard build: `buildTemplatePage` with no extra steps. Declaring it
+ * (rather than writing a custom buildPage) lets `tendril source publish` run the same build as a
+ * pinned, re-derivable derivation (tools/cli/lib/page-derivation.mjs); a custom build.mjs is
+ * published as an `external`, trust-only build. `configuration(context)` adds public
+ * configuration.json fields.
+ */
+export function defineStandardBuild({ label = 'Page', configuration } = {}, root) {
+  const buildPage = (context, { root: from = root, output, bundle, params, template } = {}) =>
+    buildTemplatePage(context, { root: from, output, bundle, params, template, label, ...(configuration ? { configuration: configuration(context) } : {}) });
+  return Object.assign(buildPage, { standard: Object.freeze({ label, ...(configuration ? { configuration } : {}) }) });
+}
