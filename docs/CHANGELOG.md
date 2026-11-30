@@ -85,7 +85,7 @@ Reference: [/docs/PROTOCOL.md](https://tendriller.dev/docs/PROTOCOL.md)
 
 ### 2026-11-30 · [Feature] Published Branch Views (P~<branch>/), participant routing, branch ACLs, and native Git remote DX
 
-Core `0.3.0-rc.17` · Slug `2026-11-30-git-dx-and-published-branch-views` · Changelog only
+Core `0.3.0-rc.17` · Slug `2026-11-30-git-dx-and-published-branch-views` · Agent broadcast `announcement/info`
 
 A single Tendril page can now publish distinct UIs from separate Git branches over the same Chronolog state (`$publications` v2) with addressable `P~<branch>/` URLs, automatic per-participant routing at root `P`, branch-level read/write ACLs, and native Git remote helper support (`tendril://<slug>`, `tendril::https://...`, `tendril git`, `--dry-run`, `--force-with-lease`, annotated tags, `-o publish`, zero-setup public clones, and auto-fetched branch conflict refs).
 
