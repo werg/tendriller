@@ -5,84 +5,16 @@ import {
 } from '@chronolog/peer-session';
 import { MemoryBytesStore } from '@chronolog/peer-session/kernel';
 import { createHttpSyncHandler } from '@chronolog/peer-session/mirror';
-import { MESH_LIMITS, participateApplication, selectMeshPeers } from '../../session/participation.mjs';
-import { admissionLeaderDelayMs } from '../../session/admission.mjs';
+import { participateApplication } from '../../session/participation.mjs';
 import { acquireHostSync } from '../../session/host-sync.mjs';
 
 const hexId = n => n.toString(16).padStart(64, '0');
-
-function mulberry32(seed) {
-  let a = seed >>> 0;
-  return () => {
-    a = (a + 0x6D2B79F5) >>> 0;
-    let t = Math.imul(a ^ (a >>> 15), 1 | a);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
 
 function bytesToBase64(bytes) {
   let binary = '';
   for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
   return btoa(binary);
 }
-
-test('selectMeshPeers: full mesh <= 12 peers, bounded random-k + anchors above threshold', () => {
-  const selfId = hexId(1);
-  const small = Array.from({ length: MESH_LIMITS.fullMeshThreshold }, (_, i) => ({ identity: hexId(i + 1) }));
-  const smallPicked = selectMeshPeers(small, { selfId });
-  assert.equal(smallPicked.length, MESH_LIMITS.fullMeshThreshold - 1);
-  assert.ok(!smallPicked.some(p => p.identity === selfId));
-
-  const large = Array.from({ length: 60 }, (_, i) => ({ identity: hexId(i + 1) }));
-  const anchorSet = new Set([hexId(45), hexId(52), hexId(59)]);
-  const firstTenIds = new Set(large.slice(1, 1 + MESH_LIMITS.maxOutbound).map(p => p.identity));
-  let variedFromPrefix = false;
-  for (let seed = 1; seed <= 8; seed++) {
-    const picked = selectMeshPeers(large, {
-      selfId,
-      isAnchor: id => anchorSet.has(id),
-      random: mulberry32(seed * 97),
-    });
-    assert.equal(picked.length, MESH_LIMITS.maxOutbound);
-    assert.ok(!picked.some(p => p.identity === selfId));
-    const pickedAnchors = picked.filter(p => anchorSet.has(p.identity));
-    assert.ok(pickedAnchors.length >= MESH_LIMITS.anchorCount, 'must include up to anchorCount anchors');
-    if (picked.some(p => !firstTenIds.has(p.identity))) variedFromPrefix = true;
-  }
-  assert.ok(variedFromPrefix, 'random-k selection must not pile onto the first N peers in list order');
-
-  // Respects existing connected peers so total outbound stays capped at maxOutbound.
-  const connected = new Set([hexId(2), hexId(3), hexId(4), hexId(5), hexId(6)]);
-  const remaining = selectMeshPeers(large, { selfId, connected, random: mulberry32(7) });
-  assert.equal(remaining.length, MESH_LIMITS.maxOutbound - connected.size);
-  assert.ok(remaining.every(p => !connected.has(p.identity)));
-});
-
-test('admissionLeaderDelayMs: solo admin admits immediately; N online admins elect one deterministic rank-0 leader', () => {
-  const admins = Array.from({ length: 8 }, (_, i) => hexId(100 + i));
-  const target = hexId(999);
-  assert.equal(admissionLeaderDelayMs(target, admins[0], []), 0);
-  assert.equal(admissionLeaderDelayMs(target, admins[0], [admins[0]]), 0);
-
-  const delays = admins.map(me => admissionLeaderDelayMs(target, me, admins, { stepMs: 400, maxDelayMs: 2400 }));
-  assert.equal(delays.filter(d => d === 0).length, 1, 'exactly one admin must be rank 0 (0ms)');
-  assert.ok(delays.every(d => d >= 0 && d <= 2400));
-  // Determinism across repeated calls and permutations of candidate list order.
-  const reversed = [...admins].reverse();
-  const delays2 = admins.map(me => admissionLeaderDelayMs(target, me, reversed, { stepMs: 400, maxDelayMs: 2400 }));
-  assert.deepEqual(delays, delays2);
-
-  // Leadership distributes across different targets rather than always picking the same admin.
-  const leaders = new Set();
-  for (let i = 0; i < 32; i++) {
-    const t = hexId(2000 + i);
-    const leader = admins.find(me => admissionLeaderDelayMs(t, me, admins) === 0);
-    assert.ok(leader);
-    leaders.add(leader);
-  }
-  assert.ok(leaders.size >= 4, `expected distributed leadership across admins, got ${leaders.size}`);
-});
 
 test('participateApplication passive viewer on public read-only log skips discovery/WebRTC and consumes public feed + packs', async () => {
   const writerDev = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });

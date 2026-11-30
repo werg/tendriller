@@ -18,9 +18,9 @@
  */
 import { snapshotSyncMeta } from './app-snapshot';
 import { bytesToHex, decodeRecord, evidenceDigest, verifyCapabilityAttestation, type AdmissionEvidence, type CapabilityAttestationPayload } from '@chronolog/authority';
-import { ContentAddressedStore, MemoryBytesStore, MissingDependencyError, decodeSignedOperation, encryptedEnvelopeDigest, isControlTopic,
+import { ContentAddressedStore, MemoryBytesStore, MissingDependencyError, decodeSignedOperation, encryptedEnvelopeDigest, isControlTopic, MAX_CONTROL_OP_BYTES,
   operationIdDigest, resolveHistoryInclusion, verifySignedOperation, type CasNode, type CasPartition } from '@chronolog/peer-session/kernel';
-import type { BlindSyncStore, HttpSyncFactItem, HttpSyncScope, MirrorCasNode } from '@chronolog/peer-session/mirror';
+import { FactIdSet, type BlindSyncStore, type HttpSyncFactItem, type HttpSyncScope, type MirrorCasNode } from '@chronolog/peer-session/mirror';
 import type { Principal } from './access';
 import { CONTROL_CAS_LIMITS, isAnonymousPrincipal, syncControlState, type CasRefusal } from './authority';
 import { asBytes, verifyCasNodes, type CasNodeInput } from './bytes';
@@ -45,6 +45,10 @@ async function httpSyncFactId(scope: HttpSyncScope, bytes: Uint8Array): Promise<
 const MAX_EVIDENCE_PER_PUT = 64;
 /** Missing CAS hashes advertised per reply. */
 const MAX_CAS_WANT = 256;
+// The control store's bound on one public op is Chronolog's `MAX_CONTROL_OP_BYTES` (256 KiB; a
+// session refuses to author a larger one, CONTROL_OP_TOO_LARGE, and `syncControlState` answers
+// 413 above it). Checked per op here, so one oversize op is refused alone (`size`) instead of
+// failing the whole request: a replica re-offers its unsent ops in every request.
 
 export interface SyncWriter {
   /** `null` only for the host's own hosted MCP participant. */
@@ -153,13 +157,32 @@ const publicAppOps = (t: Tendril, state: ControlState, principal: Principal | nu
 const canStore = (t: Tendril, state: ControlState, principal: Principal | null): boolean =>
   principal === null || !isAnonymousPrincipal(t, principal) || state.control.roster.openWrite;
 
-async function listScopeIds(t: Tendril, state: ControlState, principal: Principal | null, scope: HttpSyncScope): Promise<string[]> {
+/**
+ * The mailbox's reconcile id set (every envelope digest, tombstones included), reused across
+ * requests while the id list is unchanged. Building it costs ~5 us per id (a 200k-envelope page
+ * paid ~1 s of page-object CPU on every sync request, scripts/bench/scale/factset-cost.mjs); the list only changes
+ * when a row is inserted or deleted (tombstoning keeps the id), which changes `COUNT(*)` or
+ * `MAX(seq)` (`seq` comes from one increasing counter). Read-only for its users.
+ */
+const mailboxIds = new WeakMap<Tendril, { key: string; ids: FactIdSet }>();
+function mailboxIdSet(t: Tendril): FactIdSet {
+  const shape = t.db.one<{ n: number; s: number | null }>('SELECT COUNT(*) AS n, MAX(seq) AS s FROM mailbox_envelopes');
+  const key = `${shape?.n ?? 0}:${shape?.s ?? 0}`;
+  const cached = mailboxIds.get(t);
+  if (cached?.key === key) return cached.ids;
+  const ids = new FactIdSet();
+  for (const row of t.db.all<{ digest: string }>('SELECT digest FROM mailbox_envelopes')) ids.add(row.digest);
+  mailboxIds.set(t, { key, ids });
+  return ids;
+}
+
+async function listScopeIds(t: Tendril, state: ControlState, principal: Principal | null, scope: HttpSyncScope): Promise<string[] | FactIdSet> {
   if (scope === 'mailbox') {
     if (!state.genesis.privateLog) return [];
     // Tombstones (envelopes evicted for space or covered by a stored checkpoint: id kept, bytes
     // gone) count as held, so full replicas never offer them again. Dropping them from the list
     // once fed an evict-and-reoffer livelock that starved control sync on large pages.
-    return t.db.all<{ digest: string }>('SELECT digest FROM mailbox_envelopes').map(r => r.digest);
+    return mailboxIdSet(t);
   }
   const ids = t.db.all<{ op_id: string }>('SELECT op_id FROM control_ops').map(r => r.op_id);
   ids.push(...(await storedEvidence(t)).keys());
@@ -170,6 +193,39 @@ async function listScopeIds(t: Tendril, state: ControlState, principal: Principa
     }
   }
   return ids;
+}
+
+/**
+ * The mailbox's servable envelopes (bytes kept: not tombstoned) by digest, with their `seq`
+ * (one increasing counter, so arrival order: near author-time order). Reused while the row
+ * count, the newest `seq` and the servable rows are unchanged (a tombstone keeps the row but
+ * drops the bytes, so the servable count and seq sum are part of the key).
+ */
+const mailboxServable = new WeakMap<Tendril, { key: string; seq: Map<string, number> }>();
+function mailboxServableSeq(t: Tendril): Map<string, number> {
+  const shape = t.db.one<{ n: number; s: number | null; live: number | null; sum: number | null }>(
+    'SELECT COUNT(*) AS n, MAX(seq) AS s, SUM(LENGTH(raw) > 0) AS live, SUM(CASE WHEN LENGTH(raw) > 0 THEN seq ELSE 0 END) AS sum FROM mailbox_envelopes');
+  const key = `${shape?.n ?? 0}:${shape?.s ?? 0}:${shape?.live ?? 0}:${shape?.sum ?? 0}`;
+  const cached = mailboxServable.get(t);
+  if (cached?.key === key) return cached.seq;
+  const seq = new Map<string, number>();
+  for (const row of t.db.all<{ digest: string; seq: number }>('SELECT digest, seq FROM mailbox_envelopes WHERE LENGTH(raw) > 0 ORDER BY seq')) seq.set(row.digest, row.seq);
+  mailboxServable.set(t, { key, seq });
+  return seq;
+}
+
+/**
+ * `BlindSyncStore.orderOwed`: the mailbox serves owed envelopes oldest first (`ORDER BY seq` over
+ * rows that still hold bytes), so a catching-up device materializes in near author-time order
+ * across replies. Tombstones (evicted for space or covered by a checkpoint) are left out, which
+ * the handler reports to the client as `unavailable`: it stops asking for them instead of
+ * scanning past them on every reply. Control ids are served as listed.
+ */
+function orderOwed(t: Tendril, state: ControlState, scope: HttpSyncScope, ids: readonly string[]): readonly string[] {
+  if (scope !== 'mailbox') return ids;
+  if (!state.genesis.privateLog) return [];
+  const seq = mailboxServableSeq(t);
+  return ids.filter(id => seq.has(id)).sort((a, b) => seq.get(a)! - seq.get(b)!);
 }
 
 async function readScopeFacts(t: Tendril, state: ControlState, principal: Principal | null, scope: HttpSyncScope, ids: readonly string[]): Promise<HttpSyncFactItem[]> {
@@ -340,7 +396,8 @@ export async function storeSyncFacts(t: Tendril, scope: HttpSyncScope, items: re
       }
     }
     if (control.length && control.every(Boolean)) {
-      if (refusedOps.get(opId) === state.control.stateRoot) refusedFacts.push({ id: opId, reason: 'kernel' });
+      if (raw.byteLength > MAX_CONTROL_OP_BYTES) refusedFacts.push({ id: opId, reason: 'size' });
+      else if (refusedOps.get(opId) === state.control.stateRoot) refusedFacts.push({ id: opId, reason: 'kernel' });
       else controlOps.push({ raw, opId });
     } else if (!control.some(Boolean) && publicAppOps(t, state, principal)) {
       // Following another source is an explicit destination write capability.
@@ -449,6 +506,7 @@ export function createTendrilBlindSyncStore(t: Tendril, state: ControlState, pri
   return {
     listIds: scope => listScopeIds(t, current, principal, scope),
     getFacts: (scope, ids) => readScopeFacts(t, current, principal, scope, ids),
+    orderOwed: (scope, ids) => orderOwed(t, current, scope, ids),
     async putFacts(scope, items, casPush) {
       const result = await storeSyncFacts(t, scope, items.map(item => item.bytes), casPush, { principal, writer: mailboxWriter(t, principal) });
       current = result.state;

@@ -84,3 +84,17 @@ test('trimmed host history is a page fault that says where older history comes f
   // Without the extension, the same report is healthy-neutral as before.
   assert.equal(classifyAgentReport({ page: 'p1', slug: 'notes', canAuthor: true, database: 'ready' }), null);
 });
+
+test('classifyAgentReport reports host refusals for good and history the host cannot serve', () => {
+  const refused = classifyAgentReport({ page: 'p1', slug: 'notes', canAuthor: true,
+    hostRefused: { facts: 2, control: 0, mailbox: 2, codes: { auth: 2 } } });
+  assert.equal(refused.kind, 'fault');
+  assert.equal(refused.severity, 'warn');
+  assert.equal(refused.code, 'host_refused:auth');
+  assert.match(refused.message, /refused 2 updates/);
+  const unavailable = classifyAgentReport({ page: 'p1', slug: 'notes',
+    hostStorage: { state: 'unavailable', trimmed: 0, unavailable: 40, bytes: 0, maxBytes: 0, items: 0, maxItems: 0 } });
+  assert.equal(unavailable.code, 'host_history_unavailable');
+  assert.equal(unavailable.severity, 'warn');
+  assert.match(unavailable.message, /40 older updates/);
+});

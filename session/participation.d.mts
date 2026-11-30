@@ -14,26 +14,6 @@ export interface ApplicationLinkDiagnostics {
   readonly receivedLiveBytes?: number;
   readonly signalRejections?: Readonly<Record<'total' | 'clockSkew' | 'expired' | 'unauthorized' | 'duplicate' | 'capacity', number>>;
 }
-export declare const MESH_LIMITS: Readonly<{
-  fullMeshThreshold: number;
-  maxOutbound: number;
-  maxTotal: number;
-  anchorCount: number;
-  directorySample: number;
-}>;
-/** Select a bounded HyParView-lite peer subset when active peer count exceeds `fullMeshThreshold`. */
-export declare function selectMeshPeers<T extends { readonly identity: string }>(
-  peers: readonly T[],
-  options?: {
-    readonly selfId?: string;
-    readonly connected?: ReadonlySet<string>;
-    readonly isAnchor?: (identity: string) => boolean;
-    readonly fullMeshThreshold?: number;
-    readonly maxOutbound?: number;
-    readonly anchorCount?: number;
-    readonly random?: () => number;
-  },
-): T[];
 export interface ApplicationParticipation {
   readonly status: ApplicationParticipationStatus;
   readonly signal: AbortSignal;
@@ -45,7 +25,13 @@ export interface ApplicationParticipation {
   /** Peer identities currently observed in the discovery directory or connected over P2P. */
   onlinePeers(): readonly string[];
   reconsiderConnections(): Promise<void>;
-  /** Owner extensions: `delivery.pending` and `{ topic: 'delivery', state: { pending } }` pushes. */
+  /**
+   * With many participants online each device links only its overlay neighbours (at most 8;
+   * Chronolog forwards facts across them). Also link these online readers, e.g. a call's members
+   * for full-mesh media; at most 12 links in all.
+   */
+  preferPeers(ids: Iterable<string>): void;
+  /** Owner extension: `delivery.pending` and `{ topic: 'delivery', state: { pending } }` pushes (facts the host has not received yet). */
   readonly extensions: { call(name: string, args?: unknown[]): Promise<unknown>; subscribe(listener: (message: unknown) => void): () => void };
   resume(): Promise<void>;
   close(): Promise<void>;

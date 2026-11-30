@@ -1,9 +1,10 @@
 // Drop-in responsive video conferencing UI for Tendriller pages:
 // - Hair-check lobby (local preview before enrollment completes)
-// - 1-click Waiting Room Admit (wraps Chronolog grant + HPKE exportProvisioning, or custom onAdmit hook)
 // - Single-active-tab takeover banner (`renderTabTakeoverBanner`)
 // - Responsive desktop & 320px video grid, screen share, per-person live transcript,
 //   shared meeting notes, honest relay notice, and persistent agent-modality disclosure pills.
+// Who may join is the page's admission (invites, approvals and removals in the shared
+// devices view, `helpers/devices-view.mjs`), not the call: everyone admitted to the page can join.
 import { createMediaRoom } from '../media/call-room.mjs';
 
 const STYLES = `
@@ -71,7 +72,7 @@ export function renderTabTakeoverBanner(container, { message = 'This page is alr
 
 /**
  * Mount a complete video/audio conferencing experience onto `container`:
- * hair-check lobby, 1-click Waiting Room Admit, adaptive video grid, screen share,
+ * hair-check lobby, adaptive video grid, screen share,
  * per-person on-device captions, opt-in transcript saving, and honest agent disclosure.
  */
 export async function mountCallRoom({
@@ -87,7 +88,6 @@ export async function mountCallRoom({
   agentAudio = 'ask',
   allowSyntheticGesture = false,
   stage = false,
-  onAdmit,
   loadVoice,
 } = {}) {
   if (!container) throw Error('mountCallRoom requires a container element');
@@ -95,7 +95,6 @@ export async function mountCallRoom({
 
   let dismissedConnectivityTip = false;
   let dismissedMeshTip = false;
-  const waitingGuests = new Map();
   const audioConsentPrompts = new Map();
   let releaseReloadHold = null;
   let updateNotice = null; // { kind: 'hot-swapped' | 'reload', version: number } | null
@@ -125,31 +124,7 @@ export async function mountCallRoom({
       audioConsentPrompts.set(req.agentKey, req);
       render(room.snapshot());
     },
-    onWaitingKnock(knock) {
-      waitingGuests.set(knock.authorId, knock);
-      render(room.snapshot());
-    },
   });
-
-  // 1-click Waiting Room Admit: runs custom `onAdmit` or standard v2 `$admission` + `$keys` admission.
-  const admitGuest = async (knock) => {
-    if (typeof onAdmit === 'function') {
-      await onAdmit(knock);
-    } else if (typeof session?.admitMember === 'function') {
-      const publicKey = knock.publicKey ?? knock.authorId;
-      if (typeof publicKey === 'string' && /^[a-f0-9]{64}$/iu.test(publicKey)) {
-        await session.admitMember({
-          publicKey: publicKey.toLowerCase(),
-          ...(typeof knock.wrapKey === 'string' ? { wrapKey: knock.wrapKey } : {}),
-          ...(typeof knock.pqWrapKey === 'string' ? { pqWrapKey: knock.pqWrapKey } : {}),
-          reader: true,
-          writer: true,
-        });
-      }
-    }
-    waitingGuests.delete(knock.authorId);
-    render(room.snapshot());
-  };
 
   // Sync durable transcript changes into the room view.
   const refreshDurable = async () => {
@@ -422,26 +397,6 @@ export async function mountCallRoom({
       actions.append(audioBtn, upLink, dismiss);
       meshTip.append(copy, actions);
       frag.append(meshTip);
-    }
-
-    // 1-click Waiting Room Admit toasts.
-    for (const knock of waitingGuests.values()) {
-      const toast = document.createElement('div');
-      toast.className = 'tr-toast';
-      toast.setAttribute('role', 'alert');
-      const label = document.createElement('span');
-      label.textContent = `${knock.displayName || knock.authorId.slice(0, 8)} is in the waiting room`;
-      const btns = document.createElement('div');
-      btns.style.cssText = 'display:flex;gap:6px';
-      const admit = document.createElement('button');
-      admit.type = 'button'; admit.className = 'tr-btn primary'; admit.textContent = 'Admit';
-      admit.addEventListener('click', () => { admit.disabled = true; void admitGuest(knock); });
-      const deny = document.createElement('button');
-      deny.type = 'button'; deny.className = 'tr-btn'; deny.textContent = 'Deny';
-      deny.addEventListener('click', () => { waitingGuests.delete(knock.authorId); render(room.snapshot()); });
-      btns.append(admit, deny);
-      toast.append(label, btns);
-      frag.append(toast);
     }
 
     // Explicit agent audio consent toasts.

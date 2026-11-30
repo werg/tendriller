@@ -41,7 +41,14 @@ export const PEER_RENDEZVOUS_LIMITS = Object.freeze({
   candidateBytes: 2048,
   maxCandidates: 32,
   messageBytes: 128 * 1024,
+  // Pending (unpaired or exchanging) rendezvous: an account holds `sessions` plus
+  // `sessionsPerDevice` per device admitted as a reader; a page `pageSessions` plus
+  // `pageSessionsPerParticipant` per participant online, at most `maxPageSessions`.
   sessions: 32,
+  sessionsPerDevice: 4,
+  pageSessions: 64,
+  pageSessionsPerParticipant: 4,
+  maxPageSessions: 1024,
   lifetimeMs: 60_000,
 });
 const utf8Bytes = value => new TextEncoder().encode(value).byteLength;
@@ -135,10 +142,15 @@ export function createPeerRendezvous(socket, { signal, timeoutMs = PEER_RENDEZVO
       fail('invalid_rendezvous', 'Unexpected or repeated rendezvous message');
     } catch (error) { close(error instanceof PeerConnectionError ? error : new PeerConnectionError('invalid_rendezvous', 'Invalid rendezvous JSON'), 1008); }
   };
-  const disconnected = () => finish(complete || sent && received ? undefined : new PeerConnectionError('rendezvous_closed', 'Rendezvous closed before description exchange'));
-  const errored = () => close(new PeerConnectionError('rendezvous_failed', 'Rendezvous transport failed'));
+  // A socket that never opened was refused at the upgrade (the host was busy: 429, or access was
+  // refused). Browsers hide the status, so the caller learns only `rendezvous_refused` and backs off.
+  let opened = socket.readyState === 1;
+  const refused = () => new PeerConnectionError('rendezvous_refused', 'The host refused the rendezvous before it opened');
+  const disconnected = () => finish(complete || sent && received ? undefined : !opened && !pairing ? refused()
+    : new PeerConnectionError('rendezvous_closed', 'Rendezvous closed before description exchange'));
+  const errored = () => close(!opened && !pairing ? refused() : new PeerConnectionError('rendezvous_failed', 'Rendezvous transport failed'));
   const cancelled = () => close(signal.reason || new DOMException('Aborted', 'AbortError'));
-  const listeners = [['message', message], ['close', disconnected], ['error', errored]];
+  const listeners = [['open', () => { opened = true; }], ['message', message], ['close', disconnected], ['error', errored]];
   const timer = setTimeout(() => close(new PeerConnectionError('rendezvous_timeout', 'Rendezvous timed out')), timeoutMs);
   for (const [type, listener] of listeners) socket.addEventListener(type, listener);
   signal?.addEventListener('abort', cancelled, { once: true });

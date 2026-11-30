@@ -4,14 +4,17 @@ import { callCommands, callQueries, callSignalTopics, mergeUtterances } from '..
 import { createRtpAudioPublisher, createRtpAudioReceiver, encodeWavPcm16, resampleInt16 } from '../../docs/tutorial/shared/media/native-audio.mjs';
 import { followCall } from '../../docs/tutorial/shared/media/call-agent.mjs';
 import { createMediaRoom } from '../../docs/tutorial/shared/media/call-room.mjs';
+import { LINK_LOST_GRACE_MS, PRESENCE_EVERY_MS, createPresenceRoster } from '../../docs/tutorial/shared/media/call-presence.mjs';
 
 function makeSignalBus() {
   const subs = new Set();
   return {
     createPort(authorId) {
+      const sessionId = `session-${authorId.slice(0, 4)}-${Math.random()}`;
+      let sequence = 0;
       return {
         async send(topic, payload) {
-          const frame = { authorId, topic, payload };
+          const frame = { authorId, sessionId, sequence: ++sequence, topic, payload };
           for (const sub of subs) {
             if (!sub.topics || sub.topics.includes(topic)) sub.push(frame);
           }
@@ -121,13 +124,15 @@ test('followCall attributes per-person transcripts, detects @handle addressing, 
   const stop = new AbortController();
 
   const peerListeners = new Set();
+  let unsubscribed = 0;
   const agentSession = {
     identity: { publicKey: agentKey },
     signal: stop.signal,
     status: { connectedPeers: 2 },
     onStatus: () => () => {},
     signals: bus.createPort(agentKey),
-    async onPeerLink(fn) { peerListeners.add(fn); return () => peerListeners.delete(fn); },
+    // As ApplicationSession.onPeerLink: the unsubscribe function is returned synchronously.
+    onPeerLink(fn) { peerListeners.add(fn); return () => { unsubscribed++; peerListeners.delete(fn); }; },
   };
   const alicePort = bus.createPort(aliceKey);
   const bobPort = bus.createPort(bobKey);
@@ -176,7 +181,15 @@ test('followCall attributes per-person transcripts, detects @handle addressing, 
   assert.equal(audioTracks.length, 1);
   assert.equal(audioTracks[0].speaker.speakerId, aliceKey);
   assert.equal(audioTracks[0].speaker.displayName, 'Alice');
+
+  // The agent's own presence echo is not a participant; Leave removes a participant at once.
+  await bus.createPort(agentKey).send(callSignalTopics.presence, { callId: 'main', kind: 'agent', handle: 'scribe', joined: true });
+  await bobPort.send(callSignalTopics.presence, { callId: 'main', kind: 'human', displayName: 'Bob', joined: false, mode: 'left' });
+  await new Promise(r => setTimeout(r, 10));
+  assert.deepEqual(call.participants().map(p => p.displayName), ['Alice']);
+
   await call.close();
+  assert.equal(unsubscribed, 1, 'close() unsubscribes from peer links');
 });
 
 test('createMediaRoom gates agent audio on explicit approval and fans out custom data streams to direct peers', async () => {
@@ -264,5 +277,334 @@ test('createMediaRoom gates agent audio on explicit approval and fans out custom
     await room.dispose();
   } finally {
     Object.defineProperty(globalThis, 'navigator', { configurable: true, value: origNav });
+  }
+});
+
+test('presence roster: own echo is never a participant, Leave is immediate, silence and lost links expire', () => {
+  let clock = 1_000_000;
+  const self = 'a'.repeat(64), bob = 'b'.repeat(64), carol = 'c'.repeat(64);
+  const roster = createPresenceRoster({ selfKey: self, now: () => clock });
+  const frame = (authorId, payload, sequence, sessionId = `s-${authorId[0]}`) =>
+    ({ authorId, sessionId, sequence, topic: 'call/presence', payload: { callId: 'main', kind: 'human', joined: true, everyMs: PRESENCE_EVERY_MS, ...payload } });
+
+  assert.equal(roster.apply(frame(self, { displayName: 'Me' }, 1)).accepted, false, 'own presence echo is ignored');
+  assert.equal(roster.apply({ ...frame(bob, {}, 1), payload: { callId: 'other', joined: true } }).accepted, false, 'another call');
+  roster.apply(frame(bob, { displayName: 'Bob' }, 1));
+  roster.apply(frame(carol, { displayName: 'Carol' }, 1));
+  assert.deepEqual(roster.current().map(item => item.displayName), ['Bob', 'Carol']);
+
+  // Leave call: gone at once, and a late older heartbeat of the same session cannot bring Bob back.
+  roster.apply(frame(bob, { displayName: 'Bob', joined: false, mode: 'left' }, 3));
+  assert.deepEqual(roster.current().map(item => item.displayName), ['Carol']);
+  assert.equal(roster.apply(frame(bob, { displayName: 'Bob' }, 2)).accepted, false);
+  assert.deepEqual(roster.current().map(item => item.displayName), ['Carol']);
+  // Rejoining (a new tab is a new signal session) counts.
+  roster.apply(frame(bob, { displayName: 'Bob' }, 1, 's-bob-2'));
+  assert.deepEqual(roster.current().map(item => item.displayName), ['Bob', 'Carol']);
+
+  // Three missed heartbeats: Carol drops out.
+  clock += 3 * PRESENCE_EVERY_MS - 1;
+  roster.apply(frame(bob, { displayName: 'Bob' }, 2, 's-bob-2'));
+  assert.deepEqual(roster.current().map(item => item.displayName), ['Bob', 'Carol']);
+  clock += 1;
+  assert.deepEqual(roster.current().map(item => item.displayName), ['Bob']);
+
+  // Bob's direct link closes (his tab closed): he lapses within LINK_LOST_GRACE_MS...
+  roster.linkLost(bob);
+  clock += LINK_LOST_GRACE_MS - 1;
+  assert.deepEqual(roster.current().map(item => item.displayName), ['Bob']);
+  clock += 1;
+  assert.deepEqual(roster.current(), []);
+  // ...unless he heartbeats again over another link.
+  roster.apply(frame(bob, { displayName: 'Bob' }, 3, 's-bob-2'));
+  assert.deepEqual(roster.current().map(item => item.displayName), ['Bob']);
+  // Legacy senders (no everyMs) keep the old 45 s window.
+  roster.apply({ authorId: carol, topic: 'call/presence', payload: { callId: 'main', joined: true, displayName: 'Carol' } });
+  clock += 44_999;
+  assert.ok(roster.current().some(item => item.displayName === 'Carol'));
+});
+
+function fakeTrack(kind) {
+  const listeners = new Map();
+  return {
+    kind, id: `${kind}-${Math.random()}`, enabled: true, readyState: 'live', muted: false,
+    addEventListener(type, fn) { if (!listeners.has(type)) listeners.set(type, new Set()); listeners.get(type).add(fn); },
+    removeEventListener(type, fn) { listeners.get(type)?.delete(fn); },
+    emit(type) { for (const fn of listeners.get(type) ?? []) fn(); },
+    stop() { this.readyState = 'ended'; },
+  };
+}
+function fakePeer(peerId, connectionId) {
+  const trackListeners = new Set();
+  return {
+    peerId, connectionId, added: [], removed: [],
+    media: {
+      available: true,
+      addTrack(track) { const sender = { track }; this.owner.added.push(sender); return sender; },
+      removeTrack(sender) { this.owner.removed.push(sender); },
+      onTrack(fn) { trackListeners.add(fn); return () => trackListeners.delete(fn); },
+    },
+    streams: { available: false },
+    deliver(track, streamId = 'cam') { for (const fn of trackListeners) fn({ track, streams: [{ id: streamId }] }); },
+  };
+}
+
+test('createMediaRoom: own presence never becomes a remote tile, Leave leaves the grid, and a replacement link keeps its media', async () => {
+  const bus = makeSignalBus();
+  const me = '1'.repeat(64), bob = '2'.repeat(64);
+  const stop = new AbortController();
+  const peerListeners = new Set();
+  let current = new Map();
+  const transport = {
+    peers: () => [...current.values()],
+    getPeer: id => current.get(id),
+    onPeer(fn) { peerListeners.add(fn); for (const peer of current.values()) fn({ type: 'connected', peer }); return () => peerListeners.delete(fn); },
+  };
+  const emit = (type, peer) => { for (const fn of peerListeners) fn({ type, peer }); };
+  const origNav = globalThis.navigator, origStream = globalThis.MediaStream;
+  const audio = fakeTrack('audio'), video = fakeTrack('video');
+  const localStream = { id: 'local', getAudioTracks: () => [audio], getVideoTracks: () => [video], getTracks: () => [audio, video] };
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { mediaDevices: { async getUserMedia() { return localStream; } } } });
+  globalThis.MediaStream = class { constructor(tracks = []) { this.tracks = [...tracks]; } getTracks() { return [...this.tracks]; } getVideoTracks() { return this.tracks.filter(t => t.kind === 'video'); } getAudioTracks() { return this.tracks.filter(t => t.kind === 'audio'); } addTrack(t) { this.tracks.push(t); } removeTrack(t) { this.tracks = this.tracks.filter(x => x !== t); } };
+  try {
+    const room = createMediaRoom({ runtime: { on: () => () => {} }, session: { identity: { publicKey: me }, signal: stop.signal, signals: bus.createPort(me) },
+      transport, transcription: 'off', allowSyntheticGesture: true });
+    await room.join({ isTrusted: true }, { displayName: 'Me' });
+    const bobPort = bus.createPort(bob);
+    await bobPort.send(callSignalTopics.presence, { callId: 'main', kind: 'human', mode: 'av', displayName: 'Bob', joined: true, everyMs: PRESENCE_EVERY_MS });
+    await new Promise(r => setTimeout(r, 10));
+    // Our own presence (published on join) came back over the bus: still only Bob is remote.
+    assert.deepEqual(room.snapshot().participants.map(p => p.displayName), ['Bob']);
+
+    // Bob's first link; then a replacement link connects BEFORE the old one reports disconnected.
+    const first = fakePeer(bob, 'c1'); first.media.owner = first;
+    current.set(bob, first); emit('connected', first);
+    assert.equal(first.added.length, 2, 'camera and microphone sent on the first link');
+    const second = fakePeer(bob, 'c2'); second.media.owner = second;
+    current.set(bob, second); emit('connected', second);
+    emit('disconnected', first);
+    assert.equal(second.added.length, 2, 'the replacement link gets its own senders');
+    const remoteVideo = fakeTrack('video'), remoteAudio = fakeTrack('audio');
+    second.deliver(remoteAudio); second.deliver(remoteVideo);
+    const tile = room.snapshot().participants[0];
+    assert.equal(tile.mediaAvailable, true);
+    assert.deepEqual(tile.stream.getTracks(), [remoteAudio, remoteVideo], 'the old link\'s late disconnect does not drop the new media');
+
+    // A screen share arrives as a second video track; it goes after the camera in the tile's stream.
+    const screen = fakeTrack('video');
+    await bobPort.send(callSignalTopics.presence, { callId: 'main', kind: 'human', mode: 'av', displayName: 'Bob', joined: true, screenSharing: true, screenStreamId: 'screen', everyMs: PRESENCE_EVERY_MS });
+    await new Promise(r => setTimeout(r, 10));
+    second.deliver(screen, 'screen');
+    assert.deepEqual(room.snapshot().participants[0].stream.getVideoTracks(), [remoteVideo, screen]);
+    // The share stops: its receiver track is muted and leaves the tile's stream.
+    const tileStream = room.snapshot().participants[0].stream;
+    screen.muted = true; screen.emit('mute');
+    assert.deepEqual(room.snapshot().participants[0].stream.getVideoTracks(), [remoteVideo]);
+    assert.equal(room.snapshot().participants[0].stream, tileStream, 'the tile keeps one MediaStream, changed in place');
+    // A camera that comes back after the share started still goes first.
+    remoteVideo.muted = true; remoteVideo.emit('mute');
+    screen.muted = false; screen.emit('unmute');
+    remoteVideo.muted = false; remoteVideo.emit('unmute');
+    assert.deepEqual(tileStream.getVideoTracks(), [remoteVideo, screen]);
+    screen.muted = true; screen.emit('mute');
+
+    // Bob leaves: gone from the grid at once, and no longer sent our camera and microphone.
+    await bobPort.send(callSignalTopics.presence, { callId: 'main', kind: 'human', displayName: 'Bob', joined: false, mode: 'left' });
+    await new Promise(r => setTimeout(r, 10));
+    assert.deepEqual(room.snapshot().participants, []);
+    assert.equal(second.removed.length, 2);
+
+    // A peer whose presence has not arrived (it may be an agent that never asked for audio) gets nothing until it joins.
+    const carol = '3'.repeat(64), carolLink = fakePeer(carol, 'c3'); carolLink.media.owner = carolLink;
+    current.set(carol, carolLink); emit('connected', carolLink);
+    assert.equal(carolLink.added.length, 0);
+    await bus.createPort(carol).send(callSignalTopics.presence, { callId: 'main', kind: 'human', mode: 'av', displayName: 'Carol', joined: true });
+    await new Promise(r => setTimeout(r, 10));
+    assert.equal(carolLink.added.length, 2);
+    await room.dispose();
+  } finally {
+    Object.defineProperty(globalThis, 'navigator', { configurable: true, value: origNav });
+    globalThis.MediaStream = origStream;
+  }
+});
+
+test('createMediaRoom asks the session to retry direct WebRTC for a relayed participant that could use it', async () => {
+  const bus = makeSignalBus();
+  const me = '1'.repeat(64), bob = '2'.repeat(64), blocked = '3'.repeat(64);
+  const stop = new AbortController();
+  let reconsidered = 0;
+  const origNav = globalThis.navigator, origPc = globalThis.RTCPeerConnection;
+  globalThis.RTCPeerConnection = class { close() {} };
+  const audio = fakeTrack('audio');
+  const localStream = { id: 'local', getAudioTracks: () => [audio], getVideoTracks: () => [], getTracks: () => [audio] };
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { mediaDevices: { async getUserMedia() { return localStream; } } } });
+  try {
+    const room = createMediaRoom({ runtime: { on: () => () => {} }, session: { identity: { publicKey: me }, signal: stop.signal, signals: bus.createPort(me) },
+      transport: { peers: () => [], getPeer: () => undefined, onPeer: () => () => {}, reconsider: () => { reconsidered++; } },
+      transcription: 'off', allowSyntheticGesture: true });
+    await room.join({ isTrusted: true }, { video: false, displayName: 'Me' });
+    // A relayed participant that cannot open direct connections is not worth a retry.
+    await bus.createPort(blocked).send(callSignalTopics.presence, { callId: 'main', kind: 'human', mode: 'av', displayName: 'Blocked', joined: true, direct: false });
+    await new Promise(r => setTimeout(r, 1_200));
+    assert.equal(reconsidered, 0);
+    await bus.createPort(bob).send(callSignalTopics.presence, { callId: 'main', kind: 'human', mode: 'av', displayName: 'Bob', joined: true, direct: true });
+    await new Promise(r => setTimeout(r, 1_200));
+    assert.equal(reconsidered, 1, 'one retry, then the next one waits 30 s');
+    assert.equal(room.snapshot().participants.find(p => p.displayName === 'Bob').transportKind, 'relay');
+    await room.dispose();
+  } finally {
+    Object.defineProperty(globalThis, 'navigator', { configurable: true, value: origNav });
+    globalThis.RTCPeerConnection = origPc;
+  }
+});
+
+test('createMediaRoom: a renegotiation Chronolog gave up on is counted, and a repeated one resends this side\'s tracks', async () => {
+  const bus = makeSignalBus();
+  const alice = '1'.repeat(64), bob = '2'.repeat(64);
+  const stop = new AbortController();
+  const origNav = globalThis.navigator, origStream = globalThis.MediaStream;
+  globalThis.MediaStream = class { constructor(tracks = []) { this.tracks = [...tracks]; } getTracks() { return [...this.tracks]; } addTrack(t) { this.tracks.push(t); } removeTrack(t) { this.tracks = this.tracks.filter(x => x !== t); } };
+  try {
+    const peer = fakePeer(bob, 'a-link'); peer.media.owner = peer;
+    const failed = new Set();
+    // Chronolog's PeerMediaController reports a stalled renegotiation (rolled back to stable).
+    peer.media.onNegotiationFailed = fn => { failed.add(fn); return () => failed.delete(fn); };
+    const fail = failures => { for (const fn of failed) fn({ reason: 'stalled', signalingState: 'have-local-offer', failures }); };
+    const room = createMediaRoom({ runtime: { on: () => () => {} }, session: { identity: { publicKey: alice }, signal: stop.signal, signals: bus.createPort(alice) },
+      transport: { peers: () => [peer], getPeer: id => (id === bob ? peer : undefined), onPeer: fn => { fn({ type: 'connected', peer }); return () => {}; } },
+      transcription: 'off', allowSyntheticGesture: true });
+    const audio = fakeTrack('audio');
+    const local = { id: 'a-local', getAudioTracks: () => [audio], getVideoTracks: () => [], getTracks: () => [audio] };
+    Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { mediaDevices: { async getUserMedia() { return local; } } } });
+    await room.join({ isTrusted: true }, { video: false, displayName: 'Alice' });
+    await bus.createPort(bob).send(callSignalTopics.presence, { callId: 'main', kind: 'human', mode: 'av', displayName: 'Bob', joined: true, direct: true });
+    await new Promise(r => setTimeout(r, 20));
+    const sent = peer.added.length;
+    assert.ok(sent >= 1, 'Alice sends to Bob');
+    // A first stall: Chronolog rolled back and the browser renegotiates; nothing more to do.
+    fail(1);
+    assert.equal(room.snapshot().participants.find(p => p.peerId === bob).negotiationFailures, 1);
+    assert.equal(peer.removed.length, 0);
+    // A second stall on the same link: Alice sends her tracks again on fresh transceivers.
+    fail(2);
+    assert.equal(room.snapshot().participants.find(p => p.peerId === bob).negotiationFailures, 2);
+    assert.equal(peer.removed.length, sent);
+    assert.equal(peer.added.length, 2 * sent);
+    // Rate-limited like call/media.resend.
+    fail(3);
+    assert.equal(peer.added.length, 2 * sent);
+    await room.dispose();
+  } finally {
+    stop.abort();
+    Object.defineProperty(globalThis, 'navigator', { configurable: true, value: origNav });
+    globalThis.MediaStream = origStream;
+  }
+});
+
+test('createMediaRoom asks the session to link the other joined call members directly, and clears it on Leave', async () => {
+  const bus = makeSignalBus();
+  const me = '1'.repeat(64), bob = '2'.repeat(64), carol = '3'.repeat(64);
+  const stop = new AbortController();
+  const origNav = globalThis.navigator, origStream = globalThis.MediaStream;
+  globalThis.MediaStream = class { constructor(tracks = []) { this.tracks = [...tracks]; } getTracks() { return [...this.tracks]; } addTrack(t) { this.tracks.push(t); } removeTrack(t) { this.tracks = this.tracks.filter(x => x !== t); } };
+  const calls = [];
+  // The tab's owner session: `participation.preferPeers` is a participation owner extension.
+  const extensions = { async call(name, args) { calls.push([name, ...args]); return {}; } };
+  try {
+    const audio = fakeTrack('audio');
+    const local = { id: 'local', getAudioTracks: () => [audio], getVideoTracks: () => [], getTracks: () => [audio] };
+    Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { mediaDevices: { async getUserMedia() { return local; } } } });
+    const room = createMediaRoom({ runtime: { on: () => () => {} }, session: { identity: { publicKey: me }, signal: stop.signal, signals: bus.createPort(me), extensions },
+      transport: { peers: () => [], getPeer: () => undefined, onPeer: () => () => {} }, transcription: 'off', allowSyntheticGesture: true });
+    await bus.createPort(bob).send(callSignalTopics.presence, { callId: 'main', kind: 'human', mode: 'av', displayName: 'Bob', joined: true, direct: true });
+    await new Promise(r => setTimeout(r, 20));
+    assert.deepEqual(calls, [], 'nothing is preferred before this device joins');
+    await room.join({ isTrusted: true }, { video: false, displayName: 'Me' });
+    assert.deepEqual(calls.at(-1), ['participation.preferPeers', [bob]]);
+    await bus.createPort(carol).send(callSignalTopics.presence, { callId: 'main', kind: 'agent', mode: 'audio', displayName: 'Carol', joined: true, direct: true });
+    await new Promise(r => setTimeout(r, 1_200));
+    assert.deepEqual(calls.at(-1), ['participation.preferPeers', [bob, carol]], 'a member who joins later is linked too');
+    const before = calls.length;
+    await new Promise(r => setTimeout(r, 1_100));
+    assert.equal(calls.length, before, 'an unchanged membership asks nothing again');
+    await room.leave();
+    assert.deepEqual(calls.at(-1), ['participation.preferPeers', []], 'Leave clears it');
+    await room.dispose();
+  } finally {
+    stop.abort();
+    Object.defineProperty(globalThis, 'navigator', { configurable: true, value: origNav });
+    globalThis.MediaStream = origStream;
+  }
+});
+
+test('createMediaRoom asks a participant whose camera is on but whose video never plays here to send again', async () => {
+  const bus = makeSignalBus();
+  const me = '1'.repeat(64), bob = '2'.repeat(64);
+  const stop = new AbortController();
+  const origNav = globalThis.navigator, origStream = globalThis.MediaStream;
+  globalThis.MediaStream = class { constructor(tracks = []) { this.tracks = [...tracks]; } getTracks() { return [...this.tracks]; } addTrack(t) { this.tracks.push(t); } removeTrack(t) { this.tracks = this.tracks.filter(x => x !== t); } };
+  const requests = [];
+  void (async () => { for await (const frame of bus.createPort(bob).subscribe({ topics: [callSignalTopics.mediaResend], signal: stop.signal })) requests.push(frame); })();
+  try {
+    const peer = fakePeer(bob, 'b-link'); peer.media.owner = peer;
+    const audio = fakeTrack('audio');
+    const local = { id: 'local', getAudioTracks: () => [audio], getVideoTracks: () => [], getTracks: () => [audio] };
+    Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { mediaDevices: { async getUserMedia() { return local; } } } });
+    const room = createMediaRoom({ runtime: { on: () => () => {} }, session: { identity: { publicKey: me }, signal: stop.signal, signals: bus.createPort(me) },
+      transport: { peers: () => [peer], getPeer: id => (id === bob ? peer : undefined), onPeer: fn => { fn({ type: 'connected', peer }); return () => {}; } },
+      transcription: 'off', allowSyntheticGesture: true, resendAfterMs: 30 });
+    await room.join({ isTrusted: true }, { video: false, displayName: 'Me' });
+    // Bob's presence says his camera is on, but only his audio ever plays here.
+    await bus.createPort(bob).send(callSignalTopics.presence, { callId: 'main', kind: 'human', mode: 'av', displayName: 'Bob', joined: true, direct: true, cameraOn: true });
+    const heard = fakeTrack('audio'); peer.deliver(heard);
+    await new Promise(r => setTimeout(r, 2_300));
+    assert.equal(requests.filter(f => f.payload.to === bob).length, 1, 'one resend request, then the rate limit');
+    await room.dispose();
+  } finally {
+    stop.abort();
+    Object.defineProperty(globalThis, 'navigator', { configurable: true, value: origNav });
+    globalThis.MediaStream = origStream;
+  }
+});
+
+test('createMediaRoom: a received track that never starts asks the sender to send again on fresh transceivers', async () => {
+  const bus = makeSignalBus();
+  const alice = '1'.repeat(64), bob = '2'.repeat(64);
+  const stop = new AbortController();
+  const origNav = globalThis.navigator, origStream = globalThis.MediaStream;
+  globalThis.MediaStream = class { constructor(tracks = []) { this.tracks = [...tracks]; } getTracks() { return [...this.tracks]; } addTrack(t) { this.tracks.push(t); } removeTrack(t) { this.tracks = this.tracks.filter(x => x !== t); } };
+  const rooms = [];
+  try {
+    const make = (me, other) => {
+      const audio = fakeTrack('audio'), video = fakeTrack('video');
+      const peer = fakePeer(other, `${me[0]}-link`); peer.media.owner = peer;
+      const room = createMediaRoom({ runtime: { on: () => () => {} }, session: { identity: { publicKey: me }, signal: stop.signal, signals: bus.createPort(me) },
+        transport: { peers: () => [peer], getPeer: id => (id === other ? peer : undefined), onPeer: fn => { fn({ type: 'connected', peer }); return () => {}; } },
+        transcription: 'off', allowSyntheticGesture: true, resendAfterMs: 30 });
+      rooms.push(room);
+      return { room, peer, local: { id: `${me[0]}-local`, getAudioTracks: () => [audio], getVideoTracks: () => [video], getTracks: () => [audio, video] } };
+    };
+    const a = make(alice, bob), b = make(bob, alice);
+    for (const side of [a, b]) {
+      Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { mediaDevices: { async getUserMedia() { return side.local; } } } });
+      await side.room.join({ isTrusted: true }, { displayName: side === a ? 'Alice' : 'Bob' });
+    }
+    await new Promise(r => setTimeout(r, 10));
+    assert.equal(b.peer.added.length, 2, 'Bob sends to Alice once both are in the call');
+    // Alice receives Bob's tracks, but they never start (muted while RTP arrives).
+    const stuck = fakeTrack('video'); stuck.muted = true;
+    a.peer.deliver(stuck);
+    await new Promise(r => setTimeout(r, 80));
+    assert.equal(b.peer.removed.length, 2, 'Bob removed his senders...');
+    assert.equal(b.peer.added.length, 4, '...and added them again on fresh transceivers');
+    // A track that starts in time asks for nothing.
+    const fine = fakeTrack('audio'); fine.muted = true;
+    a.peer.deliver(fine); fine.muted = false; fine.emit('unmute');
+    await new Promise(r => setTimeout(r, 80));
+    assert.equal(b.peer.added.length, 4);
+  } finally {
+    for (const room of rooms) await room.dispose();
+    Object.defineProperty(globalThis, 'navigator', { configurable: true, value: origNav });
+    globalThis.MediaStream = origStream;
   }
 });

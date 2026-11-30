@@ -74,6 +74,7 @@ export const TUTORIAL_FILES = Object.freeze([
   'shared/helpers/view-bindings.mjs',
   'shared/local.mjs',
   'shared/media/call-agent.mjs',
+  'shared/media/call-presence.mjs',
   'shared/media/call-room.mjs',
   'shared/media/camera.mjs',
   'shared/media/inference-client.mjs',

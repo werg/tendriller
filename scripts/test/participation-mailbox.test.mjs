@@ -70,6 +70,8 @@ function mockSession(local = [], { wantsSnapshot = false, keyMissing = false } =
     onFacts(listener) { factListeners.add(listener); return () => factListeners.delete(listener); },
     onChange(listener) { changeListeners.add(listener); return () => changeListeners.delete(listener); },
     missingCasDependencies: () => [], diagnostics: () => [],
+    // Chronolog's sync link re-offers refused facts when this device's standing changes.
+    isBlockedAuthor: () => false, member: () => null, snapshotCoveredFactIds: () => [],
     async exportFacts() { return { encryptedEnvelopes: [...envelopes.values()], publicOps: [], casNodes: [] }; },
     async connectPeer() { throw new Error('unused'); },
     wantsSnapshotBootstrap: () => wantsSnapshot && envelopes.size === 0,
@@ -365,4 +367,51 @@ test('a private log whose control state has not arrived yet (epoch -1) waits for
   assert.equal(device.session.imported.length, 1);
   assert.equal(device.session.imported[0].envelopesHeld, 0);
   device.close(); await controller.close();
+});
+
+test('a follower tab (participation paused) hears the leader\'s host notifications, so its pending admissions update', async () => {
+  // Two tabs of one browser profile on one page: the leader holds the discovery socket, the
+  // follower's participation is paused. A newcomer's enrollment reaches the leader as a host
+  // notification; the follower's admission controller (`onNotification`) must hear it too.
+  const logId = 'ab'.repeat(32);
+  const enrollment = { type: 'changed', rev: `${NONCE}.0.0.1.0` };
+  const leaderHost = syncHost(), followerHost = syncHost();
+  let announce;
+  const announced = new Promise(resolve => { announce = resolve; });
+  const leaderPeers = peersFor(leaderHost, {
+    watchDiscovery(_id, { signal }) {
+      return { ready: Promise.resolve(), closed: Promise.resolve({ code: 1000, reason: '' }), close() {},
+        notifications: { async *[Symbol.asyncIterator]() {
+          yield { type: 'ready' };
+          await announced;
+          yield enrollment;
+          await new Promise(r => signal.addEventListener('abort', r, { once: true }));
+        } } };
+    },
+  });
+  const leader = mockSession(), follower = mockSession();
+  leader.session.logId = logId; follower.session.logId = logId;
+  const heard = { leader: [], follower: [] };
+  const leaderControl = participateApplication(leader.session, { peers: leaderPeers, passiveDialDelayMs: 0, onNotification: n => heard.leader.push(n),
+    async openDirectConnection() { throw new Error('unused'); } });
+  const followerControl = participateApplication(follower.session, { peers: peersFor(followerHost), active: false, passiveDialDelayMs: 0,
+    onNotification: n => heard.follower.push(n), async openDirectConnection() { throw new Error('unused'); } });
+  try {
+    await tick(200);
+    announce();
+    for (let i = 0; i < 50 && !heard.follower.some(n => n.type === 'changed'); i++) await tick(20);
+    assert.ok(heard.leader.some(n => n.type === 'changed'), 'the leader heard the enrollment');
+    assert.deepEqual(heard.follower.find(n => n.type === 'changed'), enrollment, 'the follower heard it through the relay');
+    assert.equal(followerHost.requests.length, 0, 'the paused follower contacted the host itself for none of it');
+    // A promoted follower stops listening to the relay (it has its own socket now) and the old
+    // leader, now paused, hears the new one.
+    followerControl.setActive(true); leaderControl.setActive(false);
+    const before = heard.follower.length;
+    await tick(200);
+    assert.ok(heard.follower.length >= before, 'the promoted tab hears its own notifications');
+    assert.ok(heard.leader.filter(n => n.type === 'changed').length === 1, 'nothing echoes back');
+  } finally {
+    leader.close(); follower.close();
+    await leaderControl.close(); await followerControl.close();
+  }
 });

@@ -156,6 +156,11 @@ async function openOwnerOnce(options) {
     }
   })();
   const unregister = typeof runtime?.local?.registerWipe === 'function' ? runtime.local.registerWipe(wipe) : () => {};
+  // A tab shown again wakes its Worker (store resync, admission re-read, reconnect): a follower
+  // tab holds no discovery socket of its own, so what it missed while hidden is read now.
+  const doc = globalThis.document;
+  const onVisible = () => { if (!detached && doc?.visibilityState === 'visible') { try { attachment.wake(); } catch {} } };
+  doc?.addEventListener?.('visibilitychange', onVisible);
   return Object.freeze({
     session,
     mode: 'dedicated',
@@ -175,6 +180,7 @@ async function openOwnerOnce(options) {
     },
     async detach() {
       try { unregister(); } catch {}
+      try { doc?.removeEventListener?.('visibilitychange', onVisible); } catch {}
       await detach();
     },
     /** Detach and delete this browser profile's local keys, journal and view snapshots on this device. */

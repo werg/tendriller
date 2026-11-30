@@ -25,6 +25,7 @@ import { allows, currentPrincipal, hasAgentScope, participantIdentity, type Prin
 import { authorityError, freshAuthorityAccess, isAnonymousPrincipal, isPageOrigin, withAuthorityMutation } from './authority';
 import { asBytes, blob } from './bytes';
 import { canPublish, principalHasRole, principalKeys, servedRelease, type ControlState } from './control-state';
+import { admittedDevices, pageAllowance } from './participant-budget';
 import { readControlState } from './control-replay';
 import { fileKey } from './files';
 import { errorResponse, HttpError } from './http';
@@ -42,10 +43,11 @@ const MAX_SYNC_REQUEST_BYTES = 4 * 1024 * 1024;
  * Sync requests waiting on one page, in total and per principal budget: a guard against runaway
  * queues, not a throttle. Requests run one at a time inside `withAuthorityMutation`, so a queued
  * request costs only memory while it waits. Each session runs a control and a mailbox round at
- * once, so 64 fits about 30 live sessions on a page, and 8 per principal fits an account's four
- * devices (or an agent's pages sharing one key).
+ * once: a page holds `pending` plus `pendingPerParticipant` per participant online (at most
+ * `maxPending`), and a principal budget `perPrincipal` plus `perDevice` per device of it admitted
+ * as a reader (`participant-budget.ts`), so an unadmitted principal stays at 8.
  */
-export const SYNC_LIMITS = Object.freeze({ pending: 64, perPrincipal: 8 });
+export const SYNC_LIMITS = Object.freeze({ pending: 64, pendingPerParticipant: 2, maxPending: 512, perPrincipal: 8, perDevice: 2 });
 /** Seconds a refused sync round waits before retrying (`Retry-After`). */
 export const SYNC_BUSY_RETRY_AFTER_SECONDS = 1;
 const syncSlots = new WeakMap<Tendril, Map<string, number>>();
@@ -162,18 +164,26 @@ export async function handleCasMirror(t: Tendril, req: Request, sub: string, pri
     if (principal.kind === 'page' && req.headers.has('Origin') && !await isPageOrigin(t, req.headers.get('Origin'))) {
       throw new HttpError(403, 'sync_origin_forbidden');
     }
-    // Bounded waiting: one principal (account, agent or link) holds at most `perPrincipal` of the
-    // `pending` slots; anonymous open-public visitors share an isolated public pool up to `pending`
-    // so concurrent public viewers neither collide at 8 slots nor starve the owner's account slots.
+    // Anonymous viewers share a per-page budget. Reserve the regular sync slots for participants.
     const pid = participantIdentity(t, principal);
     const budget = pid.budget;
-    const principalCap = pid.openPublic ? SYNC_LIMITS.pending : SYNC_LIMITS.perPrincipal;
     const active = syncSlots.get(t) ?? new Map<string, number>();
     syncSlots.set(t, active);
-    if ([...active.values()].reduce((sum, n) => sum + n, 0) >= SYNC_LIMITS.pending || (active.get(budget) ?? 0) >= principalCap) {
-      const busy = errorResponse(429, 'sync_busy', 'This page is busy syncing; retry shortly.');
-      busy.headers.set('Retry-After', String(SYNC_BUSY_RETRY_AFTER_SECONDS));
-      return hardened(busy, 'private, no-store');
+    // Within the base allowance the slot is taken synchronously; past it, the page and principal
+    // allowances that scale with participants online and admitted devices decide.
+    const mine = active.get(budget) ?? 0;
+    const publicBudget = `public:${t.tid}`;
+    const publicPending = active.get(publicBudget) ?? 0;
+    const regularPending = () => [...active.values()].reduce((sum, n) => sum + n, 0) - (active.get(publicBudget) ?? 0);
+    const pageCap = () => pageAllowance(t, SYNC_LIMITS.pending, SYNC_LIMITS.pendingPerParticipant, SYNC_LIMITS.maxPending);
+    const deviceExtra = !pid.openPublic && mine >= SYNC_LIMITS.perPrincipal
+      ? await admittedDevices(t, budget) * SYNC_LIMITS.perDevice : 0;
+    const busy = pid.openPublic ? publicPending >= SYNC_LIMITS.pending
+      : regularPending() >= pageCap() || (active.get(budget) ?? 0) >= SYNC_LIMITS.perPrincipal + deviceExtra;
+    if (busy) {
+      const response = errorResponse(429, 'sync_busy', 'This page is busy syncing; retry shortly.');
+      response.headers.set('Retry-After', String(SYNC_BUSY_RETRY_AFTER_SECONDS));
+      return hardened(response, 'private, no-store');
     }
     active.set(budget, (active.get(budget) ?? 0) + 1);
     const release = () => { const n = (active.get(budget) ?? 1) - 1; if (n) active.set(budget, n); else active.delete(budget); };
