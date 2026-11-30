@@ -5,6 +5,7 @@ import { baseThemeCss } from "./accounts/ui";
 export { landingPage } from "./landing";
 import { DEFAULT_THEME_COLOR, iconMediaType, isEmojiIcon, type PageBranding } from "./pwa";
 import { REMOVAL_GATE_SCRIPT } from "./removal-gate";
+import { RUNTIME_RETRY_SCRIPT } from "./runtime-retry";
 
 // Runtime injection into served HTML (PROTOCOL section 5) and built-in pages.
 
@@ -91,7 +92,10 @@ export function runtimeTags(cfg: InjectConfig, installTags = `<link rel="manifes
     // after parsing, in document order before the page's module scripts, so
     // `window.tendril` exists for every module script and DOMContentLoaded listener.
     // Inline classic scripts in the page body run before it and must not use it.
-    `<script defer src="${attr(runtimeBase)}tendril.js"></script>` +
+    // A runtime that fails to load (a transient 5xx on a flaky first visit) is retried with
+    // backoff and a visible notice, never left stranded (runtime-retry.ts).
+    RUNTIME_RETRY_SCRIPT +
+    `<script defer data-tendril-runtime src="${attr(runtimeBase)}tendril.js"></script>` +
     // After the runtime tag (already queued), ahead of every page script: a document opened
     // on a device whose page data was removed parses none of the page (see removal-gate.ts).
     REMOVAL_GATE_SCRIPT

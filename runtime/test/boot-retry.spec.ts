@@ -60,3 +60,49 @@ test('a failed service worker registration retries later in the session', async 
   await expect.poll(() => mock.faults.get('_tendril/sw.js'), { timeout: 15_000 }).toBe(0);
   await expect.poll(() => page.evaluate(async () => !!(await navigator.serviceWorker.getRegistration())), { timeout: 30_000 }).toBe(true);
 });
+
+test('a runtime that answers 503 on a first visit is retried with a notice, and the page opens with it, without a click', async ({ page }) => {
+  const fixture = mock.create({ html, injection: 'host' }); fixture.files = files;
+  const runtime = mock.runtimeUrl(fixture).slice(mock.base(fixture).length) + 'tendril.js';
+  mock.faults.set(runtime, 2);
+  await mock.prepareBrowser(page, fixture);
+  await page.goto(mock.url(fixture));
+  await expect(page.getByRole('status')).toContainText(/Opening retries in \d+ s/);
+  await page.waitForFunction(() => !!(window as any).tendril, null, { timeout: 30_000 });
+  await expect(page.locator('#app')).toHaveText('Page ready');
+  expect(mock.faults.get(runtime)).toBe(0);
+  await expect(page.locator('tendril-boot-retry')).toHaveCount(0);
+});
+
+async function controlled(page: import('@playwright/test').Page, fixture: ReturnType<MockServer['create']>) {
+  await mock.prepareBrowser(page, fixture);
+  await page.goto(mock.url(fixture));
+  await page.waitForFunction(() => !!window.tendril);
+  await page.evaluate(() => window.tendril.ready());
+  await expect.poll(() => page.evaluate(async () => !!(await navigator.serviceWorker.getRegistration())?.active), { timeout: 30_000 }).toBe(true);
+  await page.reload();
+  await expect.poll(() => page.evaluate(() => !!navigator.serviceWorker.controller), { timeout: 15_000 }).toBe(true);
+}
+
+test('the service worker retries transient failures of a document it has not saved, so the page opens', async ({ page }) => {
+  test.setTimeout(90_000);
+  const fixture = mock.create({ html, noSw: false }); fixture.files = files;
+  await controlled(page, fixture);
+  mock.publication(fixture, 2);
+  mock.faults.set('_publications/2/', 2);
+  await page.goto(mock.url(fixture) + '_publications/2/');
+  await expect(page.locator('#app')).toHaveText('Page ready', { timeout: 30_000 });
+  expect(mock.faults.get('_publications/2/')).toBe(0);
+});
+
+test('a document that keeps failing shows a page that retries by itself, then opens when the host answers', async ({ page }) => {
+  test.setTimeout(120_000);
+  const fixture = mock.create({ html, noSw: false }); fixture.files = files;
+  await controlled(page, fixture);
+  mock.publication(fixture, 3);
+  mock.faults.set('_publications/3/', 1_000);
+  await page.goto(mock.url(fixture) + '_publications/3/');
+  await expect(page.getByRole('status')).toContainText(/Opening retries in \d+ s/);
+  mock.faults.set('_publications/3/', 0);
+  await expect(page.locator('#app')).toHaveText('Page ready', { timeout: 60_000 });
+});
