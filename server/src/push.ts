@@ -279,13 +279,14 @@ export async function sendPushNotification(
   t: Tendril,
   rawPayload: unknown,
   fetchFn: typeof fetch = fetch,
+  options: { readonly roles?: readonly Role[] } = {},
 ): Promise<{ sent: number; failed: number; pruned: number; total: number }> {
   const cfg = vapidConfig(t.env);
   if (!cfg) {
     throw new HttpError(503, "push_not_configured", "Web Push VAPID keys are not configured on this host");
   }
   const payload = validatePushPayload(rawPayload);
-  const subs = listPushSubscriptions(t);
+  const subs = listPushSubscriptions(t).filter(sub => !options.roles || options.roles.includes(sub.role));
   if (subs.length === 0) return { sent: 0, failed: 0, pruned: 0, total: 0 };
 
   const now = t.now();
