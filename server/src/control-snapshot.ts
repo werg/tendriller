@@ -119,7 +119,8 @@ async function storeControlSnapshot(t: Tendril, rawBuf: ArrayBuffer, principal: 
     await freshAuthorityAccess(t, principal);
     await t.env.FILES.put(objectKey(t, hash), rawBuf, { httpMetadata: { contentType: 'application/octet-stream' } });
     t.transaction(() => {
-      for (const hash of staleCas) t.db.run('DELETE FROM control_cas WHERE hash = ?', hash);
+      // Unreferenced control CAS is not deleted here: the history archive moves it to cold `cas`
+      // segments (a replay from genesis may need it again; `archiveControlCas`).
       for (const node of addedCas) t.db.run('INSERT OR IGNORE INTO control_cas(hash, bytes) VALUES(?, ?)', node.hash, blob(node.bytes));
       t.db.set(META_KEY, next);
       commit({ droppedCas: staleCas });

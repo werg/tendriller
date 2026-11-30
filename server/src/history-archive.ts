@@ -22,17 +22,18 @@
  * which travels in sync-v3 meta (`historyRevision`) and in the history head.
  */
 import { bytesToHex, decodeRecord, encodeRecord } from '@chronolog/authority';
+import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import {
-  decodeCasNode, decodeDerivationNode, decodeSignedOperation, derivationInput, encryptedEnvelopeDigest, operationIdDigest, parseCasRef, verifyClaim,
-  type SignedClaim, type SnapshotBundleHeader,
+  controlStateBaseFromBundle, decodeCasNode, decodeDerivationNode, decodeSignedOperation, derivationInput, encryptedEnvelopeDigest, hashCasNode,
+  operationIdDigest, parseCasRef, verifyClaim, type SignedClaim, type SnapshotBundleHeader,
 } from '@chronolog/peer-session/kernel';
 import { decodeHttpSyncPayload, encodeHttpSyncPayload, HTTP_SYNC_V3_MEDIA_TYPE } from '@chronolog/peer-session/mirror';
 import type { Principal } from './access';
 import { servedSnapshotCoveredEnvelopes, servedSnapshotCoveredOps, servedSnapshotMeta } from './app-snapshot';
-import { controlSnapshotCoveredIds, servedControlSnapshotMeta } from './control-snapshot';
-import { asBytes, isHex32 } from './bytes';
-import { readControlState } from './control-replay';
-import { activeLogId, hasFinalizingPolicy, requirePrincipalRole, type ControlState } from './control-state';
+import { controlSnapshotCoveredIds, controlSnapshotReferencedCas, servedControlSnapshotMeta } from './control-snapshot';
+import { asBytes, blob, isHex32 } from './bytes';
+import { readControlState, REPLAY_BASE_KEY, type ReplayBase } from './control-replay';
+import { activeLogId, hasFinalizingPolicy, listControlCasRows, requirePrincipalRole, type ControlState } from './control-state';
 import { hostRevision } from './discovery';
 import { hostAttestationKey } from './host-attestation';
 import { HttpError } from './http';
@@ -61,7 +62,7 @@ const RETRY_MS = 30_000;
 const REVISION_KEY = 'history_revision';
 const RETRY_KEY = 'history_retry_at';
 
-export type SegmentKind = 'ops' | 'control' | 'envelopes';
+export type SegmentKind = 'ops' | 'control' | 'envelopes' | 'cas';
 
 export interface HistorySegmentEntry {
   readonly hash: string;
@@ -206,6 +207,7 @@ function segmentRows(t: Tendril): { valid: SegmentRow[]; stale: SegmentRow[] } {
     `SELECT s.hash, s.kind, s.first_seq, s.last_seq, s.count, s.bytes,
        CASE s.kind WHEN 'ops' THEN (SELECT COUNT(*) FROM mailbox_ops m WHERE m.segment = s.hash)
          WHEN 'envelopes' THEN (SELECT COUNT(*) FROM mailbox_envelopes e WHERE e.segment = s.hash)
+         WHEN 'cas' THEN (SELECT COUNT(*) FROM history_cas c WHERE c.segment = s.hash)
          ELSE (SELECT COUNT(*) FROM history_control c WHERE c.segment = s.hash) END AS held
      FROM history_segments s ORDER BY s.kind <> 'control', s.first_seq, s.created_at`);
   const valid: SegmentRow[] = [], stale: SegmentRow[] = [];
@@ -331,8 +333,9 @@ async function readSegment(t: Tendril, logId: string, entry: SegmentRow): Promis
 }
 
 const opIdOf = (bytes: Uint8Array): string => bytesToHex(operationIdDigest(decodeSignedOperation(bytes).coreBytes));
-/** A segment item's fact id: the op id, or an envelope's digest (the host never opens it). */
-const factIdOf = (kind: SegmentKind, bytes: Uint8Array): string => kind === 'envelopes' ? bytesToHex(encryptedEnvelopeDigest(bytes)) : opIdOf(bytes);
+/** A segment item's id: the op id, an envelope's digest (the host never opens it), or a CAS node's hash. */
+const factIdOf = (kind: SegmentKind, bytes: Uint8Array): string =>
+  kind === 'envelopes' ? bytesToHex(encryptedEnvelopeDigest(bytes)) : kind === 'cas' ? hashCasNode(bytes) : opIdOf(bytes);
 
 class RowsChanged extends Error {}
 
@@ -435,7 +438,9 @@ async function rewriteSegment(t: Tendril, logId: string, stale: SegmentRow): Pro
     ? t.db.all<{ op_id: string }>('SELECT op_id FROM mailbox_ops WHERE segment = ?', stale.hash)
     : stale.kind === 'envelopes'
       ? t.db.all<{ op_id: string }>('SELECT digest AS op_id FROM mailbox_envelopes WHERE segment = ?', stale.hash)
-      : t.db.all<{ op_id: string }>('SELECT op_id FROM history_control WHERE segment = ?', stale.hash);
+      : stale.kind === 'cas'
+        ? t.db.all<{ op_id: string }>('SELECT hash AS op_id FROM history_cas WHERE segment = ?', stale.hash)
+        : t.db.all<{ op_id: string }>('SELECT op_id FROM history_control WHERE segment = ?', stale.hash);
   const keep = new Set(members().map(row => row.op_id));
   const drop = () => {
     t.db.run('DELETE FROM history_segments WHERE hash = ?', stale.hash);
@@ -446,7 +451,7 @@ async function rewriteSegment(t: Tendril, logId: string, stale: SegmentRow): Pro
   } else {
     const old = await readSegment(t, logId, stale);
     const ops = old.ops.filter(bytes => keep.has(factIdOf(stale.kind, bytes)));
-    const seqs = stale.kind === 'control' ? { lo: 0, hi: 0 }
+    const seqs = stale.kind === 'control' || stale.kind === 'cas' ? { lo: 0, hi: 0 }
       : t.db.one<{ lo: number; hi: number }>(`SELECT MIN(seq) AS lo, MAX(seq) AS hi FROM ${stale.kind === 'ops' ? 'mailbox_ops' : 'mailbox_envelopes'} WHERE segment = ?`, stale.hash)!;
     const bytes = encodeSegment(logId, stale.kind, seqs.lo, seqs.hi, ops);
     const hash = await storeSegment(t, bytes, hash => {
@@ -454,7 +459,7 @@ async function rewriteSegment(t: Tendril, logId: string, stale: SegmentRow): Pro
       if (now.length !== ops.length || now.some(row => !keep.has(row.op_id))) throw new RowsChanged();
       t.db.run('INSERT OR IGNORE INTO history_segments(hash, kind, first_seq, last_seq, count, bytes, created_at) VALUES(?, ?, ?, ?, ?, ?, ?)',
         hash, stale.kind, seqs.lo, seqs.hi, ops.length, bytes.byteLength, t.now());
-      t.db.run(`UPDATE ${stale.kind === 'ops' ? 'mailbox_ops' : stale.kind === 'envelopes' ? 'mailbox_envelopes' : 'history_control'} SET segment = ? WHERE segment = ?`, hash, stale.hash);
+      t.db.run(`UPDATE ${stale.kind === 'ops' ? 'mailbox_ops' : stale.kind === 'envelopes' ? 'mailbox_envelopes' : stale.kind === 'cas' ? 'history_cas' : 'history_control'} SET segment = ? WHERE segment = ?`, hash, stale.hash);
       t.db.run('DELETE FROM history_segments WHERE hash = ?', stale.hash);
     });
     if (!hash) return;
@@ -500,6 +505,101 @@ async function archiveCoveredControl(t: Tendril, state: ControlState): Promise<n
     bumpRevision(t);
   });
   return segmented.length;
+}
+
+/**
+ * The cold CAS tier: hot control CAS nodes the verified control state no longer references (its
+ * referenced set plus the served control bundle's execution graph; from a replay base, that is the
+ * base state plus the ops after it) move into immutable `cas` segments, then leave the page object.
+ * Typical: lockbox sets the key chain pruned. They stay durable: a full replay from genesis needs
+ * them again (the groups reducer reads a lockbox set when it replays the rotation that wrote it),
+ * and `loadControlCasRows` brings them back. The hot quota counts only what stays hot.
+ */
+async function archiveControlCas(t: Tendril, state: ControlState): Promise<number> {
+  const hot = new Map(listControlCasRows(t).map(row => [row.hash, row.bytes]));
+  const referenced = new Set([...state.control.referencedCasHashes, ...await controlSnapshotReferencedCas(t, state, hot)]);
+  const cold = [...hot].filter(([hash]) => !referenced.has(hash) && !t.db.one('SELECT 1 AS x FROM history_cas WHERE hash = ?', hash));
+  let archived = 0;
+  for (let at = 0; at < cold.length;) {
+    let size = 0;
+    const take: Array<[string, Uint8Array]> = [];
+    for (; at < cold.length && (take.length === 0 || size + cold[at][1].byteLength <= MAX_SEGMENT_BYTES); at++) { take.push(cold[at]); size += cold[at][1].byteLength; }
+    const bytes = encodeSegment(state.logId, 'cas', 0, 0, take.map(([, node]) => node));
+    const hash = await storeSegment(t, bytes, hash => {
+      for (const [node] of take) if (t.db.one('SELECT 1 AS x FROM history_cas WHERE hash = ?', node)) throw new RowsChanged();
+      t.db.run('INSERT OR IGNORE INTO history_segments(hash, kind, first_seq, last_seq, count, bytes, created_at) VALUES(?, ?, ?, ?, ?, ?, ?)',
+        hash, 'cas', 0, 0, take.length, bytes.byteLength, t.now());
+      for (const [node] of take) {
+        t.db.run('INSERT INTO history_cas(hash, segment) VALUES(?, ?)', node, hash);
+        t.db.run('DELETE FROM control_cas WHERE hash = ?', node);
+      }
+      bumpRevision(t);
+    });
+    if (!hash) break;
+    archived += take.length;
+  }
+  return archived;
+}
+
+/**
+ * Keep the kept replica's replay base equal to the served control bundle (private logs): the
+ * bundle the log's snapshot policy lets this host serve is an accepted control state, so the
+ * replica starts from it (`BlindHostControlOptions.base`) and needs neither the ops it covers nor
+ * their CAS. The base's own nodes stay hot (the replica's state roots them). Returns whether the
+ * base changed (the replica rebuilds on the next read).
+ */
+async function refreshReplayBase(t: Tendril, state: ControlState): Promise<boolean> {
+  const current = t.db.get<ReplayBase | null>(REPLAY_BASE_KEY, null);
+  const meta = state.genesis.privateLog ? servedControlSnapshotMeta(t, state) : null;
+  if (!meta) {
+    if (!current) return false;
+    t.db.del(REPLAY_BASE_KEY);
+    return true;
+  }
+  if (current?.bundle === meta.hash || !t.env.FILES) return false;
+  const object = await immutableObject(t.env, `t/${t.tid}/control-snapshots/${meta.hash}`, { sha256: meta.hash, expectedBytes: meta.size, context: t.ctx });
+  if (!object) return false;
+  const base = await controlStateBaseFromBundle({
+    genesis: state.genesis, bundle: new Uint8Array(await object.arrayBuffer()), publicCasNodes: await loadControlCasRows(t), wasmModule: quickJsWasm,
+  });
+  t.transaction(() => {
+    for (const node of base.nodes) t.db.run('INSERT OR IGNORE INTO control_cas(hash, bytes) VALUES(?, ?)', node.hash, blob(node.bytes));
+    t.db.set(REPLAY_BASE_KEY, { bundle: meta.hash, ref: base.ref } satisfies ReplayBase);
+  });
+  return true;
+}
+
+/** Decoded cold CAS segments by hash (immutable: kept for the isolate). */
+const casSegmentCache = new WeakMap<Tendril, Map<string, Map<string, Uint8Array>>>();
+
+/**
+ * Every control CAS node the page holds: hot rows plus the cold tier (each `cas` segment read once
+ * per isolate and hash-verified). For replays from genesis (`replayStoredControl`, a kept replica
+ * without a base, hosted MCP); a replica on a base needs only the hot rows.
+ */
+export async function loadControlCasRows(t: Tendril): Promise<Array<{ hash: string; bytes: Uint8Array }>> {
+  const rows = listControlCasRows(t);
+  const coldRows = t.db.all<{ hash: string; segment: string }>('SELECT hash, segment FROM history_cas');
+  if (!coldRows.length) return rows;
+  const hot = new Set(rows.map(row => row.hash));
+  const cache = casSegmentCache.get(t) ?? new Map<string, Map<string, Uint8Array>>();
+  casSegmentCache.set(t, cache);
+  const logId = activeLogId(t);
+  const needed = new Set(coldRows.filter(row => !hot.has(row.hash)).map(row => row.segment));
+  await Promise.all([...needed].filter(hash => !cache.has(hash)).map(async hash => {
+    const entry = t.db.one<SegmentRow>('SELECT hash, kind, first_seq, last_seq, count, bytes FROM history_segments WHERE hash = ?', hash);
+    if (!entry) throw new HttpError(503, 'history_segment_unavailable');
+    const record = await readSegment(t, logId, entry);
+    cache.set(hash, new Map(record.ops.map(bytes => [hashCasNode(bytes), bytes])));
+  }));
+  const out = [...rows];
+  for (const row of coldRows) {
+    if (hot.has(row.hash)) continue;
+    const bytes = cache.get(row.segment)?.get(row.hash);
+    if (!bytes) throw new HttpError(503, 'history_segment_invalid', 'A CAS segment does not hold a node it is listed for');
+    out.push({ hash: row.hash, bytes });
+  }
+  return out;
 }
 
 /** Decoded control segments by hash (immutable: kept for the isolate). */
@@ -627,6 +727,10 @@ export function archiveHistory(t: Tendril, state: ControlState, options: { reado
       total += archived;
     }
     total += await archiveCoveredControl(t, state);
+    // A served control bundle becomes the kept replica's replay base; the state it then reports
+    // roots only the base plus later ops, so CAS that only covered ops named can go cold.
+    const current = await refreshReplayBase(t, state) ? (await readControlState(t)) ?? state : state;
+    total += await archiveControlCas(t, current);
     if (t.db.get<number | null>(RETRY_KEY, null) !== null) t.db.del(RETRY_KEY);
     return total;
   })().catch(error => {

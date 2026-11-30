@@ -150,7 +150,7 @@ const FREED_META = ['control_cache', 'latest_snapshot', 'bootstrap_pub_receipt',
   'mailbox_seq', 'join_requests', 'enrollment_nonces', 'known_readers', 'authored_icon', 'authored_theme_color',
   // Version numbers restart at 1 after a purge; a stale withdrawal must not hide the new version 1.
   'withdrawn_versions'];
-const FREED_TABLES = ['control_ops', 'control_cas', 'checkpoints', 'mailbox_envelopes', 'mailbox_ops', 'history_segments', 'history_control', 'mailbox_cas', 'mcp_store',
+const FREED_TABLES = ['control_ops', 'control_cas', 'checkpoints', 'mailbox_envelopes', 'mailbox_ops', 'history_segments', 'history_control', 'history_cas', 'mailbox_cas', 'mcp_store',
   'version_files', 'versions', 'stored_files', 'trusted_versions', 'release_events', 'visitor_signals'];
 
 async function purge(t: Tendril, body: Record<string, unknown>): Promise<Response> {

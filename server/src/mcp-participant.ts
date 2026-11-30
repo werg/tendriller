@@ -30,11 +30,11 @@ import { selectedApplication } from './application';
 import { withAuthorityMutation } from './authority';
 import { storeSyncFacts, type SyncWriter } from './sync-store';
 import { asBytes } from './bytes';
-import { isParanoid, listCheckpointRows, listControlCasRows, readStoredGenesisBytes, rosterMembers } from './control-state';
+import { isParanoid, listCheckpointRows, readStoredGenesisBytes, rosterMembers } from './control-state';
 import { readControlState } from './control-replay';
 import { listMailboxCasRows } from './mailbox';
 import { servedSnapshotBytes } from './app-snapshot';
-import { envelopeHistory, historyClosed, loadControlOpRows, publicHistory } from './history-archive';
+import { envelopeHistory, historyClosed, loadControlCasRows, loadControlOpRows, publicHistory } from './history-archive';
 import { createSourceRepo } from '../../session/source.mjs';
 import { runSourceTool, sourceTool } from '../../contract/source-tools.mjs';
 import { HttpError, isPlainObject, json, readJson } from './http';
@@ -401,7 +401,8 @@ async function withHostedSession<T>(
   await requireHostedMember(t, row.public_key);
 
   const publicCasMap = new Map<string, { hash: string; bytes: Uint8Array }>();
-  for (const r of listControlCasRows(t)) publicCasMap.set(r.hash, { hash: r.hash, bytes: r.bytes });
+  // The runner replays control from genesis: cold CAS (pruned lockbox sets) comes back too.
+  for (const r of await loadControlCasRows(t)) publicCasMap.set(r.hash, { hash: r.hash, bytes: r.bytes });
   for (const r of listMailboxCasRows(t)) {
     if (!publicCasMap.has(r.hash)) publicCasMap.set(r.hash, { hash: r.hash, bytes: r.bytes });
   }

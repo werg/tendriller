@@ -138,6 +138,15 @@ snapshot reads, authors, admits and rotates with no history fetch at all.
    served state snapshot (the checkpoint), adopted under the page's snapshot trust
    like any device's, and replays only the history the host still holds; it refuses
    (`public_history_closed`) only while no snapshot is served.
+4. **Cold control CAS.** Control CAS nodes the verified control state no longer
+   references move into immutable `cas` segments (listed in the manifest) and leave
+   the hot store. On a private log with a served control bundle, the host replays
+   control from that bundle's state (`BlindHostControlOptions.base`, built with
+   `controlStateBaseFromBundle`), so its referenced set is the base plus later ops:
+   a lockbox set the key chain pruned goes cold. Nothing is deleted. Replays from
+   genesis (a late op stamped before the base, `replayStoredControl`, the hosted
+   MCP runner) load cold nodes back, hash-verified and cached per isolate. The host
+   asks clients (`casWant`) only for control CAS it holds neither hot nor cold.
 
 Sync never reads the archive: the control scope lists archived ids (a sorted base
 of the id set, rebuilt only when the archived set changes) but serves them as

@@ -569,7 +569,8 @@ export async function syncControlState(
     await fresh();
     t.transaction(() => {
       if (principal) authorityAccount(t, principal);
-      for (const hash of staleCas) t.db.run('DELETE FROM control_cas WHERE hash = ?', hash);
+      // Unreferenced control CAS is not deleted here: the history archive moves it to cold `cas`
+      // segments (a replay from genesis may need it again; `archiveControlCas`).
       for (const node of acceptedNewCas) t.db.run('INSERT OR IGNORE INTO control_cas(hash, bytes) VALUES(?, ?)', node.hash, blob(node.bytes));
       for (const op of acceptedOps) {
         t.db.run('INSERT OR IGNORE INTO control_ops(op_id, author, author_ts, raw) VALUES(?, ?, ?, ?)', op.opId, op.author, Number(op.authorTimestampMs), blob(op.raw));
@@ -940,7 +941,8 @@ export async function notarizeBlindFrontier(
     await freshAuthorityAccess(t, principal);
     t.transaction(() => {
       authorityAccount(t, principal);
-      for (const hash of stale) t.db.run('DELETE FROM control_cas WHERE hash = ?', hash);
+      // Unreferenced control CAS is not deleted here: the history archive moves it to cold `cas`
+      // segments (a replay from genesis may need it again; `archiveControlCas`).
       for (const node of publicCas) t.db.run('INSERT OR IGNORE INTO control_cas(hash, bytes) VALUES(?, ?)', node.hash, blob(node.bytes));
       t.db.run('DELETE FROM checkpoints WHERE scope_id = ? AND closed_through < ?', scopeId, Number(closedThrough));
       t.db.run('INSERT OR REPLACE INTO checkpoints(scope_id, closed_through, raw) VALUES(?, ?, ?)', scopeId, Number(closedThrough), blob(rawCp));

@@ -364,13 +364,19 @@ function readCasNodes(t: Tendril, state: ControlState, principal: Principal | nu
   return out;
 }
 
-/** CAS nodes stored control ops wait for (replay reports them as pending dependencies). */
-function missingControlCas(t: Tendril, state: ControlState): string[] {
+/**
+ * CAS nodes stored control ops wait for: replay reports them as `cas/<hash>`, `module/<hash>` or
+ * `sqlite/<hash>` pending dependencies. `history/…` (an op parked before a replay base) and
+ * `op/…` / `stuck/…` are not CAS. A node the host holds cold (a `cas` segment) is not asked for:
+ * replays from genesis load it back (`loadControlCasRows`).
+ */
+export function missingControlCas(t: Tendril, state: ControlState): string[] {
   const out: string[] = [];
   for (const dependency of state.control.pendingDependencies) {
-    const hash = /^(?:cas:sha256-)?([0-9a-f]{64})$/u.exec(dependency)?.[1];
+    const hash = /^(?:cas|module|sqlite)\/([0-9a-f]{64})$/u.exec(dependency)?.[1];
     if (out.length >= MAX_CAS_WANT) break;
-    if (hash && !out.includes(hash) && !t.db.one('SELECT 1 AS x FROM control_cas WHERE hash = ?', hash)) out.push(hash);
+    if (hash && !out.includes(hash) && !t.db.one('SELECT 1 AS x FROM control_cas WHERE hash = ?', hash) &&
+        !t.db.one('SELECT 1 AS x FROM history_cas WHERE hash = ?', hash)) out.push(hash);
   }
   return out;
 }
