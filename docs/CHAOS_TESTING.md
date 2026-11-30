@@ -73,7 +73,7 @@ against a model of the world. Its random choices are recorded as explicit parame
 
 | Area | Actions |
 | --- | --- |
-| Browsers | `browser.enroll` (a new persistent profile, enrolled by the running agent program), `addNote` (plain, unicode, emoji/ZWJ, markup, multiline, surrounding whitespace, exactly 2,000 UTF-16 units, over-length), `draftReload`, `reload`, `reopenTab`, `secondTab`, `closeTab`, `tabChurn` (1-4 new tabs of one profile at once, some closed while booting, some existing tabs closed, some left hidden; `tabs` and `stress` presets), `navigate` (to the workspace's other page, enrolling there first if needed), `offline`/`online` (`context.setOffline`), `closeProfile`/`reopenProfile` |
+| Browsers | `browser.enroll` (a new persistent profile, enrolled by the running agent program), `addNote` (plain, unicode, emoji/ZWJ, markup, multiline, surrounding whitespace, exactly 2,000 UTF-16 units, over-length), `draftReload`, `reload`, `reopenTab`, `secondTab`, `closeTab`, `tabChurn` (1-4 new tabs of one profile at once, some closed while booting, some existing tabs closed, some left hidden; `tabs` preset only), `navigate` (to the workspace's other page, enrolling there first if needed), `offline`/`online` (`context.setOffline`), `closeProfile`/`reopenProfile` |
 | Agent program | `agent.command` (native `addNote` through a separate attach CLI), `agent.kill` (SIGKILL), `agent.stop` (SIGTERM), `agent.start`, `agent.pause`/`agent.resume` (SIGSTOP/SIGCONT) |
 | Races | `race.saveKill`: Save in a browser, and 0–400 ms later SIGKILL the agent program while the apply is in flight |
 | Publication | `publish`: a new signed UI version, marked `<!-- chaos-ui-vN -->`, while tabs are open |
