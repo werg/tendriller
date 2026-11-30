@@ -3,12 +3,12 @@
 // A page whose data a browser created opens too: it waits there until a member admits this agent.
 import { reseedPublication } from './page-lifecycle.mjs';
 import { existsSync, watch as watchFiles } from 'node:fs';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { evaluateBroadcastMatch, verifyBroadcastSignature } from '@tendriller/core';
 import { attachAgentContentPinner } from '@tendriller/core/publication-blobs';
 import { pullAgentConnections } from './connections.mjs';
 import { createAgentHealthTracker } from './health.mjs';
-import { acknowledgeWorkspaceBroadcast, detectWorkspaceVersions, readBroadcastState, saveBroadcastState } from './workspace.mjs';
+import { ATTACH_POLICY, acknowledgeWorkspaceBroadcast, detectWorkspaceVersions, readBroadcastState, saveBroadcastState } from './workspace.mjs';
 
 const PAGE_RETRY_MS = 1000, PAGE_MAX_RETRY_MS = 60_000;
 const safeCode = error => /^[A-Za-z0-9_]{1,96}$/u.test(error?.code ?? '') ? error.code : 'page_unavailable';
@@ -411,9 +411,34 @@ export async function attachPage(workspace, ref, { signal, context } = {}) {
   const profile = existsSync(join(workspace.paths.owner, `profile-${page.id}.json`))
     ? await readPrivateJson(workspace.paths.owner, `profile-${page.id}.json`) : null;
   if (!profile) throw Object.assign(Error(`Page ${page.slug} has not been opened by tendril agent run yet. Initialize it, then start or keep the agent program running.`), { code: 'OWNER_UNREACHABLE' });
-  return attachNativeSession({ directory: workspace.paths.owner, token: binding.token, page: page.id, connect: connectApplicationOwner,
+  const owned = await attachNativeSession({ directory: workspace.paths.owner, token: binding.token, page: page.id, connect: connectApplicationOwner,
     applicationId: profile.applicationId,
     ...(context ? { context } : {}), signal });
+  explainCapabilityDenials(owned.session, workspace.paths);
+  return owned;
+}
+
+/**
+ * Name the authority an attached action lacked. The owner reports only `ENDPOINT_CAPABILITY_FORBIDDEN`; this
+ * attachment knows its own grant, so a denied request is rethrown naming the method, the capability this
+ * terminal was not granted, and how to obtain it. Attachments are never elevated in place.
+ */
+export function explainCapabilityDenials(session, paths) {
+  const request = session?.request;
+  if (typeof request !== 'function') return session;
+  const known = ATTACH_POLICY.capabilities.filter(name => name !== 'publish');
+  const wrapped = async function (method, ...rest) {
+    try { return await request.call(session, method, ...rest); }
+    catch (error) {
+      if (error?.code !== 'ENDPOINT_CAPABILITY_FORBIDDEN') throw error;
+      const granted = session.endpoint?.capabilities ?? [], missing = known.filter(name => !granted.includes(name));
+      throw Object.assign(error, { method: String(method), granted, missingCapabilities: missing,
+        message: `ENDPOINT_CAPABILITY_FORBIDDEN: ${String(method)} needs ${missing.length ? (missing.length > 1 ? 'one of ' : '') + missing.map(name => `"${name}"`).join(', ') : 'a capability this terminal was not granted'}, which the agent program's terminal attachment lacks (granted: ${granted.join(', ') || 'none'}).`,
+        hint: `The terminal binding keeps the policy it was created with and is never elevated in place. To obtain ${missing.length ? missing.map(name => `"${name}"`).join(' / ') : 'it'}, stop tendril agent run, delete ${paths ? relative(process.cwd(), paths.attach) || paths.attach : '.tendriller/agent/attach.json'} and the "local-terminal" entry in ${paths ? relative(process.cwd(), join(paths.owner, 'bindings.json')) || join(paths.owner, 'bindings.json') : '.tendriller/agent/owner/bindings.json'}, then start tendril agent run again so it creates the binding with the current policy.` });
+    }
+  };
+  try { Object.defineProperty(session, 'request', { value: wrapped, configurable: true, writable: true }); } catch { /* a sealed session keeps the bare code */ }
+  return session;
 }
 
 /**

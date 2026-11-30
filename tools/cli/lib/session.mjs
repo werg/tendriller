@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { pack } from './pack.mjs';
+import { publishReducers } from './reducer-publish.mjs';
 import { diagnoseApplicationSession } from '@tendriller/core/diagnostics';
 import { retainPublicationBlobs, recoverPublication } from '@tendriller/core/publication-blobs';
 
@@ -502,7 +503,7 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
       const closedImports = Boolean(options['closed-imports']);
       const usePack = Boolean(options.pack) || verify || /\.(?:ts|tsx|mts)$/u.test(filePath);
       const { computeCasHash, dryRunReducerUpgrade } = await import('@chronolog/peer-session/kernel');
-      let hash, casUri, casNodes, packedMeta, verificationMeta;
+      let hash, casUri, casNodes, source, packedMeta, verificationMeta;
       if (usePack) {
         const { packReducers } = await import('@chronolog/pack');
         // The packer takes entries relative to a root it may read (no absolute paths): the
@@ -552,7 +553,7 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
           if (!dry.ok) throw Error(`Packed reducer dry-run failed for ${specifier}: ${dry.error ?? 'unknown error'}`);
         }
       } else {
-        const source = readFileSync(filePath, 'utf8');
+        source = readFileSync(filePath, 'utf8');
         const bytes = new TextEncoder().encode(source);
         if (!options['skip-dry-run']) {
           const dry = await dryRunReducerUpgrade({ specifier, source });
@@ -560,7 +561,6 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
         }
         hash = computeCasHash(bytes, []);
         casUri = `cas:sha256-${hash}`;
-        casNodes = [{ hash, bytes, partition: 'public' }];
       }
       const topicBindings = {};
       if (typeof options.bind === 'string' && options.bind.trim()) {
@@ -576,23 +576,11 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
           };
         }
       }
-      await session.mergeFacts({
-        publicOps: [],
-        encryptedEnvelopes: [],
-        casNodes,
-        retentions: [],
-        evidence: [],
-      });
-      const op = await session.submit({
-        visibility: 'public',
-        ...identity(options),
-        updates: [{
-          topic: '$reducers',
-          input: {
-            imports: { [specifier]: casUri },
-            ...(Object.keys(topicBindings).length ? { topics: topicBindings } : {}),
-          },
-        }],
+      // The owner pins the exact reducer bytes in public CAS and submits `$reducers` in one call, under
+      // the ordinary `commands` capability (no `replication`), so this works through `tendril agent run`.
+      const op = await publishReducers(session, {
+        ...(usePack ? { pkg: { specifier, ref: casUri, casNodes } } : { sources: { [specifier]: source } }),
+        topics: topicBindings, ...identity(options),
       });
       return {
         specifier,

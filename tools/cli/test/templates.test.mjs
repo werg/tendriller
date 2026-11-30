@@ -150,6 +150,34 @@ test('sync-template republishes only instances whose template changed; eject cop
   assert.equal(source.kind, 'source'); assert.deepEqual(source.params, { title: 'Tiny page', size: 2 });
 });
 
+test('sync-template pins changed reducers and bindings through the owner in one `commands` call, never mergeFacts (#171)', async () => {
+  const root = await workspaceFolder();
+  const { workspace } = stubWorkspace(root);
+  globalThis.calls = [];
+  await createPageFromTemplate(workspace, { template: 'tiny', slug: 'one' });
+  await mkdir(join(root, '.tendriller', 'pages', workspace.config.pages.one.id), { recursive: true });
+  await writeFile(join(root, '.tendriller', 'pages', workspace.config.pages.one.id, 'initialized.json'), '{}');
+  const source = 'export default { reduce(state) { return { ok: true, state }; }, query(state) { return state; } };\n';
+  await writeFile(join(root, 'templates', 'tiny', 'domain.mjs'), `export const imports = { 'app/pipe': ${JSON.stringify(source)} }; export const topics = { 'agent/message': { module: 'app/pipe', config: { eventTopic: 'agent/message' } } };\n`);
+  const seen = [];
+  const attach = async () => ({
+    session: {
+      topic: async () => ({ imports: {}, topics: {} }),
+      mergeFacts: async () => { throw Object.assign(Error('ENDPOINT_CAPABILITY_FORBIDDEN'), { code: 'ENDPOINT_CAPABILITY_FORBIDDEN' }); },
+      submit: async () => { throw Error('bytes and bindings travel in one updateReducers call'); },
+      updateReducers: async options => { seen.push(options); return { materialized: async () => ({ outcome: 'accepted' }) }; },
+    },
+    detach: async () => {},
+  });
+  const synced = (await syncTemplateInstances(workspace, { attach })).instances[0];
+  assert.equal(synced.action, 'synced');
+  assert.deepEqual({ action: synced.reducers.action, imports: synced.reducers.imports, topics: synced.reducers.topics }, { action: 'published', imports: ['app/pipe'], topics: ['agent/message'] });
+  assert.equal(seen.length, 1);
+  assert.deepEqual(seen[0].imports, { 'app/pipe': source });
+  assert.equal(seen[0].topics['agent/message'].module, 'app/pipe');
+  assert.match(seen[0].operationId, /^template-sync-/);
+});
+
 test('template new scaffolds a manifest-only variant or a source copy', async () => {
   const root = await workspaceFolder();
   const variant = await scaffoldTemplate(root, 'triage', { extendsName: 'session-review', title: 'Incident triage' });

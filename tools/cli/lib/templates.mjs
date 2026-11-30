@@ -16,6 +16,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { publishReducers } from './reducer-publish.mjs';
 
 export const TEMPLATE_FILE = 'template.json';
 export const INSTANCE_FILE = 'instance.json';
@@ -565,13 +566,13 @@ async function syncReducers(workspace, slug, template, { attach, signal }) {
   const owned = await attach(slug, { signal });
   try {
     const live = await owned.session.topic('$reducers');
-    const changed = {}, casNodes = [];
+    const changed = {}, sources = {};
     for (const [specifier, source] of Object.entries(imports)) {
       if (typeof source !== 'string') continue;
       const bytes = new TextEncoder().encode(source), hash = computeCasHash(bytes, []);
       if (live?.imports?.[specifier] === `cas:sha256-${hash}`) continue;
       changed[specifier] = `cas:sha256-${hash}`;
-      casNodes.push({ hash, bytes, partition: 'public' });
+      sources[specifier] = source;
     }
     const topics = {};
     for (const [topic, binding] of Object.entries(domain.topics ?? {})) {
@@ -584,9 +585,8 @@ async function syncReducers(workspace, slug, template, { attach, signal }) {
       const dry = await dryRunReducerUpgrade({ specifier, source: imports[specifier] });
       if (!dry.ok) throw failure('reducer_dry_run_failed', `Template ${template.name} reducer ${specifier} failed its dry run: ${dry.error ?? 'unknown error'}. Nothing was published.`, 1);
     }
-    await owned.session.mergeFacts({ publicOps: [], encryptedEnvelopes: [], casNodes, retentions: [], evidence: [] });
-    const operation = await owned.session.submit({ visibility: 'public', operationId: `template-sync-${template.digest.slice(0, 16)}`,
-      updates: [{ topic: '$reducers', input: { ...(Object.keys(changed).length ? { imports: changed } : {}), ...(Object.keys(topics).length ? { topics } : {}) } }] });
+    // Reducer bytes and bindings travel in one `commands` call, so this works through `tendril agent run` (no `replication`).
+    const operation = await publishReducers(owned.session, { sources, topics, operationId: `template-sync-${template.digest.slice(0, 16)}` });
     const outcome = await operation.materialized({ signal: AbortSignal.any([AbortSignal.timeout(30_000), ...(signal ? [signal] : [])]) });
     return { action: outcome.outcome === 'accepted' ? 'published' : 'rejected', imports: Object.keys(changed), topics: Object.keys(topics), ...(outcome.rejectionCode ? { code: outcome.rejectionCode } : {}) };
   } finally { await owned.detach(); }

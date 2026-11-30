@@ -150,23 +150,12 @@ export async function publishReducerModule(session, {
     casUri = `cas:sha256-${hash}`;
   }
 
-  // Seed public CAS node so local materializer and sync peers have the exact bytes immediately
-  await session.mergeFacts({
-    publicOps: [],
-    encryptedEnvelopes: [],
-    casNodes: [{ hash, bytes, partition: 'public' }],
-    retentions: [],
-    evidence: [],
-  });
-
-  const payload = {
-    imports: { [specifier]: casUri },
+  // The owner pins the exact bytes in public CAS and submits `$reducers` in one call (the `commands`
+  // capability, so an attached session needs no `replication`).
+  const op = await session.updateReducers({
+    imports: { [specifier]: source },
     ...(Object.keys(topicBindings).length > 0 ? { topics: topicBindings } : {}),
-  };
-  const op = await session.submit({
-    visibility: 'public',
     ...(operationId ? { operationId } : {}),
-    updates: [{ topic: '$reducers', input: payload }],
   });
   return { operation: op, specifier, hash, casUri, described };
 }

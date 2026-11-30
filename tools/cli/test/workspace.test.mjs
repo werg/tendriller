@@ -243,6 +243,60 @@ test('agent run serves an initialized page through one attach socket; CLI comman
   assert(reports.some(value => value.hub === 'reconnecting'), 'a refused hub stays retrying without stopping the pages');
 });
 
+// #171: `reducers publish` seeds the reducer's public CAS node. It used to call `session.mergeFacts`, which needs the broad
+// `replication` capability, so a terminal binding without it (every workspace created before forks, whose retained
+// binding keeps its policy) was refused with a bare ENDPOINT_CAPABILITY_FORBIDDEN. The owner's updateReducers /
+// installPackage pin the exact bytes and submit `$reducers` in one `commands` call.
+test('reducers publish evolves a live page through tendril agent run under a terminal binding without replication', { timeout: 90_000 }, async t => {
+  const fake = await host(t), directory = await workspaceDir(t);
+  await tendril(directory, ['workspace', 'init', '--service', fake.origin, '--owner', 'owner@example.test', '--handle', 'laptop']);
+  await tendril(directory, ['page', 'new', 'notes']);
+  await writeFile(join(directory, 'pages/notes/agent.mjs'), PAGE_MODULE);
+  await writeFile(join(directory, `.tendriller/pages/${PAGE}/initialized.json`), '{}', { mode: 0o600 });
+  // The retained terminal binding of an older workspace: no `replication`.
+  const { createNativeAttachmentKey } = await import('@tendriller/core/native-owner');
+  const legacy = ['commands', 'queries', 'events', 'content', 'signals', 'operations', 'diagnostics', 'admission', 'extensions', 'publish'];
+  await writeFile(join(directory, '.tendriller/agent/attach.json'), JSON.stringify({ id: 'local-terminal', token: createNativeAttachmentKey(), policy: { capabilities: legacy } }), { mode: 0o600 });
+  const run = startAgent(t, directory);
+  await run.waitFor(value => value.state === 'running' && value.page === PAGE);
+
+  const REDUCER = 'export default { reduce(state, tx) { return { ok: true, state: { n: ((state && state.n) || 0) + 1 }, events: [{ topic: "agent-message", payload: tx.payload }] }; }, query(state) { return state ?? { n: 0 }; } };\n';
+  await writeFile(join(directory, 'agent-events.reducer.mjs'), REDUCER);
+  const published = JSON.parse((await tendril(directory, ['--page', 'notes', 'reducers', 'publish', 'app/agent-events', 'agent-events.reducer.mjs',
+    '--bind', 'agent/message=app/agent-events', '--operation', 'bind-1'])).stdout);
+  assert.equal(published.operation.materialized.outcome, 'accepted', JSON.stringify(published));
+  const live = JSON.parse((await tendril(directory, ['--page', 'notes', 'reducers', 'inspect'])).stdout);
+  assert.equal(live.imports['app/agent-events'], published.casUri);
+  assert.equal(live.topics['agent/message'].module, 'app/agent-events');
+
+  // A packed reducer bound with closedImports needs the package seeded first, then the binding; both stay on `commands`.
+  await writeFile(join(directory, 'package.json'), JSON.stringify({ name: 'packed-fixture', version: '0.0.0', type: 'module' }));
+  const packed = JSON.parse((await tendril(directory, ['--page', 'notes', 'reducers', 'publish', 'app/packed', 'agent-events.reducer.mjs', '--pack', '--closed-imports',
+    '--bind', 'agent/receipt=app/packed', '--operation', 'bind-2'])).stdout);
+  assert.equal(packed.packed, true);
+  assert.equal(packed.operation.materialized.outcome, 'accepted', JSON.stringify(packed));
+  const after = JSON.parse((await tendril(directory, ['--page', 'notes', 'reducers', 'inspect'])).stdout);
+  assert.equal(after.imports['app/packed'], packed.casUri);
+  assert.equal(after.topics['agent/receipt'].module, packed.casUri);
+  assert.equal(after.topics['agent/receipt'].closedImports, true);
+
+  // The binding really lacks replication, and the denial names it and how to obtain it.
+  const [{ openWorkspace }, { attachPage }, { diagnosticFinding }] = await Promise.all([import('../lib/workspace.mjs'), import('../lib/agent.mjs'), import('@tendriller/core/diagnostics')]);
+  const attached = await attachPage(await openWorkspace({ root: directory }), 'notes');
+  try {
+    const denied = await attached.session.exportFacts().then(() => null, error => error);
+    assert.equal(denied.code, 'ENDPOINT_CAPABILITY_FORBIDDEN');
+    assert.deepEqual(denied.missingCapabilities, ['replication']);
+    assert.equal(denied.method, 'exportFacts');
+    assert.match(denied.message, /exportFacts needs "replication"/);
+    assert.match(denied.hint, /attach\.json/);
+    const finding = diagnosticFinding(denied);
+    assert.deepEqual(finding.missingCapabilities, ['replication']);
+    assert.match(finding.nextAction, /"replication"/); assert.match(finding.nextAction, /createBinding/);
+  } finally { await attached.detach(); }
+  assert.equal(await run.stop(), 0, run.stderr());
+});
+
 /** Starts the workspace's one agent program and collects its fixed-shape JSON reports. */
 function startAgent(t, directory) {
   const agent = spawn(process.execPath, [cli, 'agent', 'run'], { cwd: directory, env: env(directory), stdio: ['ignore', 'pipe', 'pipe'] });
