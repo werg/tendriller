@@ -57,7 +57,7 @@ export async function closeHistoryOnce(session, { now = Date.now(), cadenceMs, l
   const closed = session.admission.status().closedThroughMs ?? null;
   if (closed !== null && through - BigInt(closed) < BigInt(cadenceMs ?? policy.cadenceMs)) return null;
   if (through <= 0n) return null;
-  const { evidence } = await session.admission.createCheckpoint({ throughMs: through });
+  const { evidence } = await session.admission.createCheckpoint({ throughMs: through, compact: true });
   await session.admission.submitEvidence([evidence]);
   return through;
 }

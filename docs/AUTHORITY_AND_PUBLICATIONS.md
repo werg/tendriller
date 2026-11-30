@@ -49,12 +49,12 @@ covers public control only. After the first checkpoint, the host loads the
 unfinalized suffix and uses the previously admitted computation for the prefix.
 
 Small checkpoints keep inline coverage. Above 300 inclusions, the current stock
-`chronolog/admission` reducer uses the signed replay output to verify the
-inclusion set. The evidence record stays below the 256 KiB record limit. Older
-hash-pinned or custom reducers need an explicit upgrade before hosted
-notarization can advance past the inline coverage threshold. Update replicas to
-a runtime that understands compact evidence before emitting it. Existing inline
-signatures remain valid.
+`chronolog/admission` reducer verifies a signed reference to the exact inclusion
+set in public CAS. The evidence record stays below the 256 KiB record limit.
+Logs pinned to the previous stock reducer continue to use signed replay-output
+coverage. Earlier and custom reducers need an upgrade to use compact evidence.
+Update replicas before emitting the new coverage format. Existing inline and
+replay-output signatures remain valid.
 
 The signed history and replay output still need storage. A compact checkpoint
 earns up to 4,096 additional control CAS nodes and 24 MiB above the ordinary

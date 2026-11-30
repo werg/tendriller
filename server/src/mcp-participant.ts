@@ -18,10 +18,10 @@
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import sqliteCasWasm from '@chronolog/peer-session/sqlite-cas.wasm';
 import {
-  bytesToHex, computeIncludedSetDigest, decodeRecord, importSigningIdentity,
+  bytesToHex, computeIncludedSetDigest, decodeRecord, hasReferencedCheckpointCoverage, importSigningIdentity,
   type AdmissionEvidence, type ApplicationSession, type SignedAdmissionCheckpointPayload,
 } from '@chronolog/peer-session';
-import { dryRunReducerUpgrade, runEphemeralHostedSession } from '@chronolog/peer-session/kernel';
+import { dryRunReducerUpgrade, parseCasRef, runEphemeralHostedSession } from '@chronolog/peer-session/kernel';
 import { activeGrant } from './accounts/oauth-data';
 import { allows, type PagePrincipal } from './access';
 import { addActivity } from './activity';
@@ -437,7 +437,8 @@ async function withHostedSession<T>(
   const checkpointTime = Number(checkpoint?.closedThroughMs);
   const afterMs = checkpoint?.derivation?.runtime === 'chronolog/replay/v1' && Number.isSafeInteger(checkpointTime) &&
     admission?.closedThroughMs === BigInt(checkpointTime) &&
-    checkpoint.includedSetDigest === computeIncludedSetDigest([...admission.includedOpIds])
+    checkpoint.includedSetDigest === computeIncludedSetDigest([...admission.includedOpIds]) &&
+    (!hasReferencedCheckpointCoverage(checkpoint) || await loadPublicCas(parseCasRef(checkpoint.derivation.outputRef)) !== null)
     ? checkpointTime
     : undefined;
   const publicOps: Uint8Array[] = [];
