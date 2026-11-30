@@ -70,7 +70,7 @@ export function reviewComposition(root, { source = sourceIdentity(root) } = {}) 
     assert(recorded && recorded.role === item.role && recorded.sha256 === item.sha256 && recorded.size === item.size, 'Component differs from release manifest');
     components.set(item.role, item);
   }
-  for (const role of ['sdk', 'runtime', 'engine', 'tools', 'authority', 'session', 'session-sql-browser', 'starter']) assert(components.has(role), 'Missing composition role: ' + role);
+  for (const role of ['sdk', 'runtime', 'engine', 'tools', 'kit', 'authority', 'session', 'session-sql-browser', 'starter']) assert(components.has(role), 'Missing composition role: ' + role);
   verifyFirstAppProfiles(composition, manifest);
   const sqlPin = readBrowserSqlPin(root);
   assert.equal(sqlPin.sha256, components.get('session-sql-browser').sha256, 'Composition uses a different browser SQL session than the explicit source pin');
