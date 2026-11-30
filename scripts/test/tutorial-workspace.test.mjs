@@ -25,6 +25,10 @@ async function kit(t) {
   }
   // The tools package is copied so its runtime imports resolve inside this workspace's install.
   await cp(join(root, 'dist/tools'), join(directory, 'node_modules/@tendriller/tools'), { recursive: true });
+  // `npm install` adds the tools' declared dependencies (the pinned esbuild-wasm), and the kit
+  // installs the native esbuild of the same version (docs/BUILD_AN_APP.md).
+  const tools = JSON.parse(await readFile(join(root, 'dist/tools/package.json'), 'utf8'));
+  for (const name of [...Object.keys(tools.dependencies ?? {}), 'esbuild']) await symlink(join(root, 'node_modules', name), join(directory, 'node_modules', name));
   await mkdir(join(directory, 'node_modules/.bin'), { recursive: true });
   await symlink(join(directory, 'node_modules/@tendriller/tools/bin/tendril.mjs'), join(directory, 'node_modules/.bin/tendril'));
   return directory;
