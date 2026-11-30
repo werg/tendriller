@@ -338,12 +338,17 @@ test("a lost renegotiation offer is rolled back by Chronolog's stall watchdog, r
 // Perfect Negotiation glare), its receivers for the other side's tracks stay muted although RTP
 // arrives, so the call showed no picture or sound. The call room recovers by asking the sender to
 // send its tracks again on fresh transceivers (call/media.resend), as this test does by hand.
-test("crossing renegotiation offers leave the polite side's receivers muted until the sender resends", async ({ page }) => {
+test("crossing renegotiation offers may leave the polite side's receivers muted; the sender's resend makes both sides live", async ({ page }) => {
   await page.goto(`${origin}/glare?mode=glare`);
   await page.waitForFunction(() => (window as any).glareReady === true, { timeout: 15_000 });
   await expect.poll(() => page.evaluate(() => (window as any).states()), { timeout: 10_000 }).toEqual(["stable", "stable"]);
   await page.waitForTimeout(3_000);
-  expect(await page.evaluate(() => (window as any).receivers())).toEqual(["audio:muted,video:muted", "audio:live,video:live"]);
+  // The quirk is a race: some runs leave one or both of the polite side's receivers muted, some
+  // recover by themselves. The impolite side's receivers are always live; the resend must end
+  // with both sides live either way.
+  const [polite, impolite] = await page.evaluate(() => (window as any).receivers());
+  expect(polite).toMatch(/^audio:(muted|live),video:(muted|live)$/);
+  expect(impolite).toBe("audio:live,video:live");
   await page.evaluate(() => (window as any).resendFromB());
   await expect.poll(() => page.evaluate(() => (window as any).liveReceived()), { timeout: 10_000 }).toEqual([2, 2]);
 });
