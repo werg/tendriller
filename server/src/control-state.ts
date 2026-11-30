@@ -240,6 +240,24 @@ export function rosterMembers(state: ControlState): ControlMember[] {
     }));
 }
 
+/**
+ * Accounts holding at least one current reader device on the log: a member's recorded host
+ * attestation (subject `device`) names the account. The on-log membership is the account's
+ * access: one of its new devices opens the page by its plain URL and is admitted at the
+ * account's role (Chronolog's std admission pre-authorizes it).
+ */
+export function memberAccountIds(state: ControlState): string[] {
+  const accounts = new Set<string>();
+  for (const raw of state.control.roster.members as unknown as Array<{ publicKey?: unknown; reader?: unknown; subject?: unknown;
+    attested?: { accountId?: unknown; subject?: unknown; attestation?: { payload?: { publicKey?: unknown } } } }>) {
+    const att = raw.attested;
+    if (typeof raw.publicKey !== 'string' || !raw.reader || (raw.subject ?? 'device') !== 'device' || att?.subject !== 'device' ||
+        typeof att.accountId !== 'string' || att.attestation?.payload?.publicKey !== raw.publicKey || isBlocked(state, raw.publicKey)) continue;
+    accounts.add(att.accountId);
+  }
+  return [...accounts].sort();
+}
+
 /** Every key the roster names now or named at genesis, including removed members. */
 export function rosterKeys(state: ControlState): Set<string> {
   const { roster: now, initialRoster: initial } = state.control;

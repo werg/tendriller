@@ -14,6 +14,18 @@ const PASSKEY_PITCH = 'With a passkey, your new devices open this page instantly
 const PASSKEY_ERRORS = { prf_unsupported: 'This passkey or browser can’t open pages. Your new devices keep waiting for your agent or another device instead.',
   cancelled: 'The passkey prompt was closed. Try again when you are ready.', failed: 'The passkey did not work this time. Try again.' };
 const grantRole = grant => grant?.administrator ? 'admin' : grant?.writer ? 'writer' : 'reader';
+const ROLE_WORDS = { admin: 'as an administrator', writer: 'able to edit', reader: 'able to read' };
+/** The waiting banner: phase copy, plus the account's known role and the fingerprint to compare. */
+function waitingText(value) {
+  if (value.denied) return 'An administrator declined this browser. Ask them to approve it, then reload this page to request again.';
+  const base = value.accountRole && value.phase === 'waiting-admission'
+    ? `This is a new device of an account that already uses this page. Waiting for a member to come online to let it in (${ROLE_WORDS[value.accountRole]}). Keep this page open; it continues on its own.`
+    : value.accountRole && value.phase === 'waiting-approval'
+      ? `This is a new device of an account that already uses this page. An administrator must approve it (this page uses paranoid mode); it then joins ${ROLE_WORDS[value.accountRole]}. Keep this page open; it continues on its own.`
+      : WAITING[value.phase] ?? '';
+  return base && (value.phase === 'waiting-admission' || value.phase === 'waiting-approval') && value.fingerprint
+    ? `${base} Device fingerprint: ${value.fingerprint}.` : base;
+}
 const WAITING = {
   'waiting-admission': `Waiting for one of your devices or your agent to come online to let this browser in. Keep this page open; it retries automatically. ${PASSKEY_PITCH}`,
   'waiting-approval': 'Signed in. An administrator must approve this browser on one of their devices (this page uses paranoid mode). It retries automatically.',
@@ -117,7 +129,7 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
   }
   function render(value) {
     if (closed || !value) return; state = value; if (selfKey.value !== value.publicKey) selfKey.value = value.publicKey;
-    banner.textContent = WAITING[value.phase] ?? ''; banner.hidden = !WAITING[value.phase];
+    banner.textContent = waitingText(value); banner.hidden = !banner.textContent;
     if (value.error && value.phase !== 'admitted') banner.textContent += ` (Last attempt: ${value.error}.)`;
     renderLink(value);
     renderPasskey(value);
@@ -143,11 +155,29 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
         const question = isKeyring(member) ? 'Remove passkey unlock? New devices then wait for your agent or another device. The page key is rotated.'
           : `Remove ${member.label} (${short(member.publicKey)})? It loses access to new changes and the page key is rotated.`;
         if (confirm(question)) void call('admission.remove', member.publicKey).catch(() => {});
-      }, { dataset: { action: 'remove' } }) : null));
+      }, { dataset: { action: 'remove' } }) : null,
+      // An account's role lasts while any of its devices is a member: removing all of them ends it.
+      value.administrator && !member.self && member.subject === 'device' && member.attested?.accountId &&
+        !value.members.some(other => other.self && other.attested?.accountId === member.attested.accountId)
+        ? button('Remove all this account\'s devices', () => {
+          const account = member.attested.accountId;
+          const count = value.members.filter(other => other.attested?.accountId === account && other.subject === 'device').length;
+          if (confirm(`Remove all ${count} device${count === 1 ? '' : 's'} of account ${account}? Its new devices then need an invite or approval again. The page key is rotated.`))
+            void call('admission.removeAccount', account).catch(() => {});
+        }, { dataset: { action: 'remove-account' } }) : null));
     pendingSection.hidden = value.pending.length === 0;
-    renderList(pending, value.pending, item => item.publicKey, item => element('li', {},
-      element('strong', { textContent: item.label }), ' ', element('span', { className: 'muted', textContent: `${item.email ?? item.accountId} · key ${short(item.publicKey)} · ${REASONS[item.reason] ?? item.reason}` }),
-      value.administrator ? button('Approve this device', () => void call('admission.approve', item.publicKey).catch(() => {}), { className: '', dataset: { action: 'approve' } }) : element('span', { className: 'muted', textContent: ' An administrator can approve it.' })));
+    renderList(pending, value.pending, item => item.publicKey, item => element('li', { dataset: { accountRole: item.accountRole ?? '' } },
+      item.accountRole
+        ? element('strong', { textContent: `${item.email ?? item.accountId} wants to add a new device` })
+        : element('strong', { textContent: item.label }), ' ',
+      element('span', { className: 'muted', textContent: item.accountRole
+        ? `fingerprint ${item.fingerprint ?? short(item.publicKey)} · joins ${ROLE_WORDS[item.accountRole]} · compare the fingerprint on the new device`
+        : `${item.email ?? item.accountId} · key ${short(item.publicKey)} · ${REASONS[item.reason] ?? item.reason}` }),
+      value.administrator ? button('Approve this device', () => void call('admission.approve', item.publicKey).catch(() => {}), { className: '', dataset: { action: 'approve' } }) : null,
+      value.administrator ? button('Deny', () => {
+        if (confirm(`Deny ${item.fingerprint ?? short(item.publicKey)}? It stays out until an administrator approves it.`)) void call('admission.remove', item.publicKey).catch(() => {});
+      }, { dataset: { action: 'deny' } }) : null,
+      value.administrator ? null : element('span', { className: 'muted', textContent: ' Pending with an administrator.' })));
     adminTools.hidden = !value.administrator;
     mode.checked = value.paranoid === true; mode.disabled = !value.administrator;
     if (document.activeElement !== ownerGrant) ownerGrant.value = grantRole(value.ownerGrant); ownerGrant.disabled = !value.administrator;

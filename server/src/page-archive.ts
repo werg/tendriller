@@ -147,7 +147,7 @@ async function tombstoneOf(t: Tendril, archivedAt: number, bytes: number): Promi
 /** Meta keys that belong to the freed log, envelope and publication state. */
 const FREED_META_PREFIXES = ['pub_receipt:', 'pub_version:', 'cas_drv:', 'cas_audit:'];
 const FREED_META = ['control_cache', 'latest_snapshot', 'bootstrap_pub_receipt', 'publications_managed', 'latest', 'current',
-  'mailbox_seq', 'join_requests', 'enrollment_nonces', 'known_readers', 'authored_icon', 'authored_theme_color',
+  'mailbox_seq', 'join_requests', 'enrollment_nonces', 'known_readers', 'member_account_ids', 'authored_icon', 'authored_theme_color',
   // Version numbers restart at 1 after a purge; a stale withdrawal must not hide the new version 1.
   'withdrawn_versions'];
 const FREED_TABLES = ['control_ops', 'control_cas', 'checkpoints', 'mailbox_envelopes', 'mailbox_ops', 'history_segments', 'history_control', 'history_cas', 'mailbox_cas', 'mcp_store',

@@ -32,7 +32,7 @@ import { asBytes, blob, isHex32, parseCasNodesInput, verifyCasNodes, type CasNod
 import {
   GENESIS_KEY, admissionPolicy, admissionSchedule, canWrite, closedThroughMs, currentEpoch, isAdministrator,
   isBlocked, isReader, listCheckpointRows, listControlCasRows, listHotControlOpRows, principalKeys, readStoredGenesisBytes, recordMemberAccount,
-  publicationsBranches, requirePrincipalRole, rosterKeys, servedRelease, servedReleasesByBranch, storedKernelOp, verifyPublicControlOp,
+  memberAccountIds, publicationsBranches, requirePrincipalRole, rosterKeys, servedRelease, servedReleasesByBranch, storedKernelOp, verifyPublicControlOp,
   type ControlState, type VerifiedControlOp,
 } from './control-state';
 import { commitControlState, readControlState, replayBlindHostControl, withControlCandidate } from './control-replay';
@@ -274,6 +274,10 @@ export function reconcileHostEffects(t: Tendril, state: ControlState): void {
   }
   const mergedKnown = [...new Set([...previousReaders, ...named])].sort();
   if (mergedKnown.length !== previousReaders.size || mergedKnown.some(k => !previousReaders.has(k))) t.db.set('known_readers', mergedKnown);
+  // Host access for an account's new devices follows its on-log membership (access.ts): derived
+  // from the replayed log here, never a separate host-side list.
+  const memberAccounts = memberAccountIds(state);
+  if (JSON.stringify(t.db.get<string[]>('member_account_ids', [])) !== JSON.stringify(memberAccounts)) t.db.set('member_account_ids', memberAccounts);
 
   // A source operation's author role is judged in canonical replay, including
   // the parent's pre-origin history. A child block must not erase that history.

@@ -42,7 +42,7 @@ import { dashboardIconUrl, serveIconBlob } from './page-icon';
 import { isEmojiIcon } from './pwa';
 import { enforceOrgDepartureOnPage, matchingPageGroupRule } from './groups/org-groups';
 import { agentPageApi, barePageUrl, openPageUrl, pageUrl, publicBase } from './urls';
-import { AGENT_HEADER, AGENT_SCOPES, authenticateAgent, authenticateLocalPage, currentPrincipal, pagePolicy, readPageSession, requireAgentScope } from './access';
+import { AGENT_HEADER, AGENT_SCOPES, accountIsPageMember, authenticateAgent, authenticateLocalPage, currentPrincipal, pagePolicy, readPageSession, requireAgentScope } from './access';
 import { agentPageSummary } from './agent';
 import { claimCreatorAgents } from './agents';
 import { reserveActiveSlot, runQuotaCheck } from './page-lifecycle';
@@ -948,7 +948,8 @@ export class Tendril extends DurableObject<Env> {
       if (bare && b.role !== "owner" && !publicGuest) throw new HttpError(403, "forbidden");
       if (b.role === "owner" && (link.role !== "owner" || b.account_id !== this.db.get<string | null>("owner_account", null))) throw new HttpError(403, "forbidden");
       if (b.role === "guest") {
-        const orgApproved = link.role === "owner" && this.db.one("SELECT 1 AS x FROM guest_accounts WHERE account_id = ? AND link_id = '__org__' AND approved = 1", b.account_id);
+        const orgApproved = link.role === "owner" && (accountIsPageMember(this, b.account_id) ||
+          this.db.one("SELECT 1 AS x FROM guest_accounts WHERE account_id = ? AND link_id = '__org__' AND approved = 1", b.account_id));
         const linkApproved = link.role === "guest" && this.db.one("SELECT 1 AS x FROM guest_accounts WHERE account_id = ? AND link_id = ? AND approved = 1", b.account_id, link.id);
         if (!publicGuest && !orgApproved && !linkApproved) throw new HttpError(403, "forbidden");
       }
@@ -959,6 +960,13 @@ export class Tendril extends DurableObject<Env> {
     if (url.pathname === "/claim/org" && req.method === "POST") {
       const b = await readJson(req, 4096);
       if (link.role !== "owner" || !this.db.get<string | null>("owner_account", null) || typeof b.account_id !== "string") throw new HttpError(403, "forbidden");
+      // An account already a member on the log (any of its devices) opens the page by its plain URL;
+      // its new device then joins at the account's role through ordinary attested admission.
+      if (accountIsPageMember(this, b.account_id)) {
+        await this.recordVisitorSignal("guest", b.account_id);
+        if (this.db.get<boolean>("disabled", false)) throw new HttpError(403, "disabled");
+        return json({ approved: true, member: true });
+      }
       const rule = await matchingPageGroupRule(this, b.account_id);
       if (!rule) throw new HttpError(403, "org_membership_required", "Your account does not belong to an authorized organization or team for this page");
       this.db.run("INSERT OR REPLACE INTO guest_accounts (account_id, link_id, approved, created_at) VALUES (?, '__org__', 1, ?)",

@@ -45,6 +45,8 @@ export { deriveHistory, HISTORY_STATES, roundConverged, trackHistory } from './h
 export type { HistoryState, HistoryTracker } from './history.mjs';
 /** On-log email invite binding: `i1:` + HMAC-SHA256(invite secret, normalized email). */
 export declare function inviteEmailDigest(secret: Uint8Array, email: string): Promise<string>;
+/** A device key as people compare it on two screens: the first 16 hex digits in groups of four. */
+export declare function deviceFingerprint(publicKey: string): string;
 
 export interface CreatedPageGenesis {
   readonly logId: string;
@@ -127,6 +129,10 @@ export interface AdmissionPending {
   readonly issuedAt: number;
   readonly expiresAt: number;
   readonly reason: string | null;
+  /** The device key in groups of four hex digits, to compare with the waiting device's screen. */
+  readonly fingerprint: string;
+  /** Another device of an account that is already a member: approving admits it at this role. */
+  readonly accountRole: 'reader' | 'writer' | 'admin' | null;
 }
 /**
  * A device-view notice. Kinds: `new-device`, `passkey-added` (a passkey keyring joined), `pending`,
@@ -147,6 +153,15 @@ export interface AdmissionState {
   readonly phase: AdmissionPhase;
   /** The page's log id (the keyring derivation and the passkey broker bind to it). */
   readonly logId: string;
+  /** This device's key in groups of four hex digits (what an approving administrator compares). */
+  readonly fingerprint: string;
+  /**
+   * While this device waits: the role its account already holds on the page (another of its
+   * devices is a member), which it joins with once a member admits it, or null.
+   */
+  readonly accountRole: 'reader' | 'writer' | 'admin' | null;
+  /** An administrator declined (removed) this device before it was ever admitted. */
+  readonly denied: boolean;
   /** Passkey keyrings on the log. */
   readonly keyrings: readonly AdmissionKeyring[];
   /** This waiting device can let itself in with a keyring's passkey (`admission.keyring.unlock`). */

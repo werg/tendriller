@@ -695,6 +695,59 @@ test('a sealed paranoid downgrade rolls back its self-attestation and both polic
   } finally { await w.close(); }
 });
 
+test('an invited account\'s new device joins at the account\'s role without the invite; removing the account ends it', async () => {
+  const w = await world();
+  try {
+    const admin = await w.participant({ principal: owner });
+    const invite = await admin.admission.call('admission.invite', { binding: { kind: 'open' }, role: 'reader' });
+    const reader = { account: { accountId: 'acct_reader', email: null } };
+    const laptop = await w.participant({ principal: reader });
+    await laptop.admission.call('admission.redeem', invite.fragment);
+    await until(() => laptop.admission.state.phase === 'admitted', 'first device admitted by the invite');
+    // The second device carries no invite (the single-use link is spent): an online member admits it as a reader.
+    const phone = await w.participant({ principal: reader });
+    await until(() => phone.admission.state.accountRole === 'reader' || phone.admission.state.phase === 'admitted', 'the waiting device knows its account role');
+    await until(() => phone.admission.state.phase === 'admitted', 'second device admitted without the invite');
+    const grant = admin.session.member(phone.device.identity.publicKey);
+    assert.deepEqual([grant.reader, grant.writer, grant.administrator], [true, false, false], 'never more than the account holds');
+    assert.match(phone.admission.state.fingerprint, /^[0-9a-f]{4}( [0-9a-f]{4}){3}$/u);
+    // Another account gets nothing from it.
+    const stranger = await w.participant({ principal: { account: { accountId: 'acct_stranger', email: null } } });
+    await until(() => admin.admission.state.pending.some(entry => entry.publicKey === stranger.device.identity.publicKey), 'stranger pending');
+    const pendingStranger = admin.admission.state.pending.find(entry => entry.publicKey === stranger.device.identity.publicKey);
+    assert.equal(pendingStranger.reason, 'account_not_authorized');
+    assert.equal(pendingStranger.accountRole, null);
+
+    // Paranoid: the new device waits for one approval, which admits it at the account's role.
+    await admin.admission.call('admission.paranoid', true);
+    const tablet = await w.participant({ principal: reader });
+    await until(() => tablet.admission.state.phase === 'waiting-approval', 'paranoid: waiting for approval');
+    await until(() => tablet.admission.state.accountRole === 'reader', 'the waiting device shows its account role');
+    await until(() => admin.admission.state.pending.some(entry => entry.publicKey === tablet.device.identity.publicKey), 'admin sees the request');
+    const request = admin.admission.state.pending.find(entry => entry.publicKey === tablet.device.identity.publicKey);
+    assert.equal(request.accountRole, 'reader');
+    assert.equal(request.fingerprint, tablet.admission.state.fingerprint, 'both screens show the same fingerprint');
+    await admin.admission.call('admission.approve', tablet.device.identity.publicKey);
+    await until(() => tablet.admission.state.phase === 'admitted', 'approved without a reload');
+    assert.equal(admin.session.member(tablet.device.identity.publicKey).writer, false);
+    // Deny: the device learns it was declined.
+    const spare = await w.participant({ principal: reader });
+    await until(() => admin.admission.state.pending.some(entry => entry.publicKey === spare.device.identity.publicKey), 'admin sees the spare');
+    await admin.admission.call('admission.remove', spare.device.identity.publicKey);
+    await until(() => spare.admission.state.denied === true, 'the denied device says so');
+    await admin.admission.call('admission.paranoid', false);
+
+    // Removing every device of the account ends its role: its next device waits like a stranger's.
+    const removed = await admin.admission.call('admission.removeAccount', 'acct_reader');
+    assert.deepEqual([...removed.removed].sort(), [laptop, phone, tablet].map(item => item.device.identity.publicKey).sort());
+    const later = await w.participant({ principal: reader });
+    await until(() => admin.admission.state.pending.some(entry => entry.publicKey === later.device.identity.publicKey), 'later device pending');
+    assert.equal(admin.admission.state.pending.find(entry => entry.publicKey === later.device.identity.publicKey).reason, 'account_not_authorized');
+    assert.equal(later.admission.state.accountRole, null);
+    await assert.rejects(admin.admission.call('admission.removeAccount', 'acct_owner'), { code: 'ADMISSION_SELF_REMOVAL' });
+  } finally { await w.close(); }
+});
+
 test('paranoid mode keeps an attested device pending until an administrator approves it', async () => {
   const w = await world();
   try {
