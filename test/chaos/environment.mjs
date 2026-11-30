@@ -324,7 +324,9 @@ export async function prepareGolden({ root, firstAppArchive, directory, port, pa
       // `admission close` yields no checkpoint while nothing new is behind the frontier yet: retry briefly.
       const closed = await waitFor(() => tendril(['--page', page.slug, 'admission', 'close', '--through', String(Date.now())]), value => Boolean(value?.checkpoint),
         60_000, `open page ${page.slug} history close`);
-      await tendril(['--page', page.slug, 'admission', 'submit', JSON.stringify(closed.checkpoint)]);
+      // `admission submit` may print a bare `undefined` (no JSON) when it has nothing to report.
+      await tendril(['--page', page.slug, 'admission', 'submit', JSON.stringify(closed.checkpoint)])
+        .catch(error => { if (!/is not valid JSON/.test(String(error.message))) throw error; });
       // An anonymous visitor (no account cookie) on the bare origin can then write.
       const visitor = await launchProfile(setupWorld, `anonymous-${page.slug}`, { account: 'anonymous' });
       try {

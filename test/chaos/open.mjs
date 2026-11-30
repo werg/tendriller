@@ -51,7 +51,9 @@ export const OPEN_EXECUTORS = {
     const closed = await world.tendril(['--page', params.slug, 'admission', 'close', '--through', String(through)], { timeoutMs: 60_000 });
     // Nothing new to close (the frontier is already at or past `through`, e.g. setup's own close).
     if (!closed.checkpoint) return { skipped: 'nothing to close', requestedThroughMs: through, closedThroughMs: closed.closedThroughMs ?? null };
-    const submitted = await world.tendril(['--page', params.slug, 'admission', 'submit', JSON.stringify(closed.checkpoint)], { timeoutMs: 60_000 });
+    // `admission submit` may print a bare `undefined` (no JSON) when it has nothing to report.
+    const submitted = await world.tendril(['--page', params.slug, 'admission', 'submit', JSON.stringify(closed.checkpoint)], { timeoutMs: 60_000 })
+      .catch(error => { if (/is not valid JSON/.test(String(error.message))) return null; throw error; });
     const seenAfter = await ids();
     const status = await world.tendril(['--page', params.slug, 'admission', 'status'], { timeoutMs: 30_000 }).catch(error => ({ error: error.message.slice(0, 200) }));
     return { closedThroughMs: Number(closed.closedThroughMs), requestedThroughMs: through, submitted: JSON.stringify(submitted).slice(0, 300), status, seenBefore, seenAfter };
