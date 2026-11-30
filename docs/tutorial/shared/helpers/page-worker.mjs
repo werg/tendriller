@@ -71,6 +71,8 @@ const REDUCER_WORKER = isReducerWorkerScope(self);
 const quickJsWasmPromise = REDUCER_WORKER ? null : span('worker:quickjs-compile', () => compileWasm(quickJsWasmUrl));
 // Nested dedicated Workers exist in every current browser; without them reducers run in this Worker.
 const nestedWorkers = typeof Worker === 'function';
+/** How long after its session opens the page Worker starts its reducer workers (past the first render). */
+const REDUCER_WORKERS_AFTER_OPEN_MS = 1_500;
 
 /**
  * Chronolog's boot work so far (`perfCounters()`: QuickJS calls, SQLite, CBOR, hashing, with
@@ -123,9 +125,10 @@ export function servePageWorker({
         },
         async openSession({ signal: openSignal, openDirectConnection, initialNetworkActive = true }) {
           const device = await span('worker:device-open', () => openBrowserDevice({ name: profileId, create: true }));
-          // Reducer calls run on nested Workers (started now, so their module load overlaps genesis).
-          const reducerHost = nestedWorkers ? createBrowserReducerHost() : null;
-          reducerHost?.prestart();
+          // Reducer calls run on nested Workers once those listen; until then (and while booting)
+          // in this Worker. They start after the session is open, so their module loads never
+          // compete with the page's first wave.
+          const reducerHost = nestedWorkers ? createBrowserReducerHost({ deferStart: true }) : null;
           let session, participation, admission, history;
           try {
             const [opened, wasmModule] = await Promise.all([
@@ -223,6 +226,10 @@ export function servePageWorker({
             });
             const baseHref = new URL('_tendril/', pageApiBase(configuration)).href;
             const custom = typeof extraExtensions === 'function' ? extraExtensions({ session, admission, opened }) : [];
+            if (reducerHost) {
+              const startWorkers = setTimeout(() => { reducerHost.start?.(); }, REDUCER_WORKERS_AFTER_OPEN_MS);
+              session.signal.addEventListener('abort', () => clearTimeout(startWorkers), { once: true });
+            }
             const extList = [
               admission.extensions,
               participation.extensions,
