@@ -1419,8 +1419,8 @@ test('a multi-member genesis names no creator: keyed $admission.members order is
   } finally { admission.close(); await session.close(); }
 });
 
-test("a new page's genesis is on trusted fuel: std control unmetered, the page's own reducers allowlisted", async () => {
-  const created = await createPageGenesisWith({ hostKey: 'f'.repeat(64), imports, topics });
+test("fuel: 'trusted' opts a page in: std control unmetered, the page's own reducers allowlisted", async () => {
+  const created = await createPageGenesisWith({ hostKey: 'f'.repeat(64), imports, topics, fuel: 'trusted' });
   const reducers = created.genesis.initialTopics.$reducers;
   assert.equal(reducers.fuelPolicy, 1);
   assert.deepEqual(reducers.unmetered, [reducers.imports['app/messages']], 'only the page\'s own pinned module');
@@ -1430,8 +1430,8 @@ test("a new page's genesis is on trusted fuel: std control unmetered, the page's
   assert.deepEqual(reducers.topics.messages.fuel, { mode: 'unmetered' });
 });
 
-test("fuel: 'metered' opts a page out: no fuel policy, every binding at genesis maxFuel", async () => {
-  const created = await createPageGenesisWith({ hostKey: 'f'.repeat(64), imports, topics, fuel: 'metered' });
+test("a new page's genesis is metered by default: no fuel policy, every binding at genesis maxFuel", async () => {
+  const created = await createPageGenesisWith({ hostKey: 'f'.repeat(64), imports, topics });
   const reducers = created.genesis.initialTopics.$reducers;
   assert.equal(reducers.fuelPolicy, undefined);
   assert.equal(reducers.unmetered, undefined);
@@ -1440,12 +1440,12 @@ test("fuel: 'metered' opts a page out: no fuel policy, every binding at genesis 
 });
 
 test('a stuck unmetered reducer surfaces as admission state.stuck; an administrator skips it and later updates resume', { timeout: 180_000 }, async () => {
-  // The page's own reducer runs unmetered (trusted fuel), so `hang` never runs out of fuel: the
-  // local watchdog (30 s) stops it and the session reports it as `status.stuck`.
+  // On a page that opted into trusted fuel its own reducer runs unmetered, so `hang` never runs out
+  // of fuel: the local watchdog (30 s) stops it and the session reports it as `status.stuck`.
   const HANG_REDUCER = MESSAGE_REDUCER.replace('reduce(state, tx) {', "reduce(state, tx) {\n    if (tx.payload === 'hang') for (;;) {}");
   const w = await world();
   try {
-    const admin = await w.participant({ principal: owner, genesisOptions: { imports: { 'app/messages': HANG_REDUCER } } });
+    const admin = await w.participant({ principal: owner, genesisOptions: { imports: { 'app/messages': HANG_REDUCER }, fuel: 'trusted' } });
     await until(() => admin.admission.state.phase === 'admitted', 'admin admitted');
     assert.equal(admin.admission.state.stuck, null);
     await admin.session.submit({ visibility: 'encrypted', updates: [{ topic: 'messages', input: 'hang' }] });
