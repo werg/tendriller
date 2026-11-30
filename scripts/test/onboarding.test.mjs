@@ -76,8 +76,8 @@ test('the domain-only onboarding graph points to shipped public documents and th
 });
 
 test('the documented visual patterns ship their executable source and actual screenshots', () => {
-  for (const path of ['shared/ui/patterns.mjs', 'shared/ui/showcase.html', 'shared/ui/showcase.mjs'])
-    assert(TUTORIAL_FILES.includes(path), `Missing UI specimen: ${path}`);
+  for (const path of ['docs/tutorial/shared/ui/patterns.mjs', 'docs/tutorial/shared/ui/showcase.html', 'docs/tutorial/shared/ui/showcase.mjs'])
+    assert(readFileSync(join(root, path), 'utf8').length > 0, `Missing UI specimen: ${path}`);
   for (const path of ONBOARDING_IMAGES) {
     const source = readFileSync(join(root, path));
     assert.equal(source.subarray(0, 8).toString('hex'), '89504e470d0a1a0a', `Not a PNG screenshot: ${path}`);
@@ -110,13 +110,14 @@ test('the downloadable starter contains complete parseable source and no local p
       }
     }
   }
-  for (const path of ['setup.mjs', 'shared/local.mjs', 'shared/native-page.mjs', 'shared/cli-lifetime.mjs',
-    'shared/helpers/operation-view.mjs', 'shared/helpers/reviewed-input.mjs',
-    'shared/media/panel.mjs', 'shared/media/inference-client.mjs', 'shared/media/inference-peer.mjs', 'shared/media/provider-openai.mjs',
+  for (const path of ['setup.mjs', 'consumers/codex-queue.mjs', 'consumers/request-worker.mjs',
     'templates/notes/agent.mjs', 'templates/notes/setup.mjs', 'templates/notes/worker.mjs',
     'templates/inventory/setup.mjs', 'templates/inventory/agent.mjs', 'templates/inventory/engine.mjs', 'templates/inventory/domain.mjs',
     'templates/inventory/demo.mjs', 'templates/inventory/worker.mjs'])
     assert(TUTORIAL_FILES.includes(path), `The documented starter is missing ${path}`);
+  // Shared helpers ship in @tendriller/kit (not copied into every workspace), and publish.mjs shims are omitted.
+  assert(!TUTORIAL_FILES.some(path => path.startsWith('shared/')), 'Shared helpers ship via @tendriller/kit, not copied shared/');
+  assert(!TUTORIAL_FILES.some(path => path.endsWith('/publish.mjs')), 'Boilerplate template publish.mjs shims should not be copied');
   // One workspace install: no per-page package, project-level private folder or per-page long-running program.
   for (const removed of ['session.mjs', 'local.mjs', 'account-setup.mjs', 'host-adoption.mjs', 'templates/inventory/package.json', 'deploy/participant.mjs'])
     assert(!TUTORIAL_FILES.includes(removed), `Removed starter file still shipped: ${removed}`);
@@ -161,7 +162,7 @@ test('building a starter excludes nested private state, provider secrets, genera
       assert(!/(?:^|\/)(?:\.tendriller|node_modules|pages|dist)(?:\/|$)|(?:^|\/)\.env|tendriller\.json|provider-local|provider-secrets|local-build|local-run/.test(entry), `Private archive path: ${entry}`);
     const content = execFileSync('tar', ['-xOf', archive], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
     assert(!content.includes(secret), 'Source packaging must never substitute provider credentials or include private files.');
-    const provider = execFileSync('tar', ['-xOf', archive, 'shared/media/provider-openai.mjs'], { encoding: 'utf8' });
+    const provider = readFileSync(join(root, 'docs/tutorial/shared/media/provider-openai.mjs'), 'utf8');
     assert(provider.includes('process.env.OPENAI_API_KEY'), 'The native provider reads its credential at execution time.');
   } finally {
     if (providerKey === undefined) delete process.env.OPENAI_API_KEY;
@@ -193,7 +194,8 @@ test('events and SQL starter qualification use the current pinned session source
   assert(service.includes('npm run release:artifacts'), 'Events qualification prepares the pinned public session in the graph');
   assert(service.includes('test:first-app -- --first-app-archive'), 'Events qualification must use the exact kit');
   assert(workflow.includes("a.role === 'session'"), 'Chronolog session archive already bundles SQLite-CAS');
-  assert(workflow.includes('tendriller-first-app-sql-'));
+  assert(workflow.includes('tendriller-first-app-'));
+  assert(!workflow.includes('tendriller-first-app-sql-'), 'Single universal first-app kit replaces split SQL kit');
   assert(!workflow.includes('--sql-native-only'));
   assert(!workflow.includes('steps.session.outputs.sql_archive'));
   assert(!/chronolog-peer-session-[a-f0-9]{8}-sql\.tgz/.test(workflow));

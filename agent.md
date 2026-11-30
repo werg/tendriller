@@ -6,7 +6,7 @@ For account-linked tools, follow the [MCP agent guide](docs/MCP_AGENT_GUIDE.md).
 
 ## Service and release first
 
-Use the exact service origin supplied by the person or account-linked connector, including staging. Read `/api/service`, `/.well-known/tendriller.json` (using its immutable `firstApp.release` composition route), and `/api/readiness` before downloading or installing packages. Continue only with verified same-origin readiness, `mode: "open"`, and `creation.available: true`. Install with `npm ci --ignore-scripts` on Node 22.15+.
+Use the exact service origin supplied by the person or account-linked connector, including staging. Read `/api/service`, `/.well-known/tendriller.json` (using its immutable `firstApp.release` composition route), and `/api/readiness` before downloading or installing packages. Continue only with verified same-origin readiness, `mode: "open"`, and `creation.available: true`. Run the standalone **Node SEA binary** (`tendril-<os>-<arch>` — zero Node/`npm`/`node_modules`, bundles CLI, `git-remote-tendril`, `esbuild-wasm`, `@tendriller/kit`, `quickjs-ng`, `sqlite-cas.wasm`, and pure-JS WebRTC) or install the universal kit with `npm ci --ignore-scripts` on Node 22.15+. Use `tendril page init|build|publish <slug>` (wired to `npm run init|build|deploy` in the kit) and `tendril source export|push|publish` when Git is not installed.
 
 **Resuming an existing or fallow workspace:** run `tendril status`, `tendril broadcasts`, and `tendril changelog --since YYYY-MM-DD` before modifying or redeploying.
 

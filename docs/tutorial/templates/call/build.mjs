@@ -1,4 +1,4 @@
-import { defineStandardBuild } from '../../shared/page-build.mjs';
+import { defineStandardBuild } from '@tendriller/kit/page-build';
 
 /**
  * The call room: the standard pinned page build plus hot-swappable facets and slots, each bundled

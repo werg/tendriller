@@ -31,6 +31,7 @@ import { fileKey } from './files';
 import { errorResponse, HttpError } from './http';
 import { immutableObject } from './immutable-cache';
 import { guessType } from './mime';
+import { handlePrivateBlob, PRIVATE_BLOB_ROUTE } from './private-blobs';
 import { createTendrilBlindSyncStore } from './sync-store';
 import type { Tendril } from './tendril';
 
@@ -46,7 +47,7 @@ const MAX_MIRROR_CAS_NODES = CONTROL_CAS_LIMITS.maxNodes;
 const MAX_MIRROR_CAS_TOTAL_BYTES = CONTROL_CAS_LIMITS.maxTotalBytes;
 /** One sync-v3 request body (Chronolog's handler default): bounded so one call cannot monopolize the object. */
 const MAX_SYNC_REQUEST_BYTES = 8 * 1024 * 1024;
-export const CAS_MIRROR_ROUTE = /^(?:cas\/(?:batch|(?:sha256-)?[0-9a-f]{64})|(?:derivations|audits)\/(?:sha256-)?[0-9a-f]{64}|trees\/(?:sha256-)?[0-9a-f]{64}(?:\/.*)?|sync\/(?:control|mailbox))$/u;
+export const CAS_MIRROR_ROUTE = /^(?:cas\/(?:batch|(?:sha256-)?[0-9a-f]{64})|(?:derivations|audits)\/(?:sha256-)?[0-9a-f]{64}|trees\/(?:sha256-)?[0-9a-f]{64}(?:\/.*)?|sync\/(?:control|mailbox)|blobs\/[0-9a-f]{64})$/u;
 
 const SAFE_HEADERS: Readonly<Record<string, string>> = Object.freeze({
   'X-Content-Type-Options': 'nosniff',
@@ -172,8 +173,12 @@ function readableServedTreeHashes(t: Tendril, state: ControlState | null, princi
   return out;
 }
 
-/** Handle `/_tendril/{cas,derivations,audits,trees,sync}/*` inside a Tendril Durable Object. */
+/** Handle `/_tendril/{cas,derivations,audits,trees,sync,blobs}/*` inside a Tendril Durable Object. */
 export async function handleCasMirror(t: Tendril, req: Request, sub: string, principal: Principal): Promise<Response> {
+  const blobMatch = PRIVATE_BLOB_ROUTE.exec(sub);
+  if (blobMatch) {
+    return handlePrivateBlob(t, req, blobMatch[1]!, principal);
+  }
   const orig = new URL(req.url);
   const forwarded = new Request(new URL(`/${sub}${orig.search}`, orig.origin).toString(), {
     method: req.method,

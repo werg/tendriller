@@ -8,6 +8,8 @@ export interface BrowserOwnerOptions {
   context?: { viewId?: string; documentPath?: string; publicationId?: string; runId?: string };
   /** Optional inline page configuration forwarded to the Worker in `boot` (skips fetching `configuration.json`). */
   configuration?: unknown;
+  /** Optional client-side ApplicationDefinition (used with generic public Workers on two-layer encrypted pages). */
+  definition?: unknown;
   createPeerConnection?: (configuration: RTCConfiguration) => RtcPeerConnection;
   signal?: AbortSignal;
   timeoutMs?: number;
@@ -48,6 +50,7 @@ export declare function transientOpenError(error: unknown): boolean;
 /** Jittered backoff for open attempt `attempt` (1 s doubling to 30 s), never shorter than the host's Retry-After. */
 export declare function openRetryDelay(attempt: number, error?: unknown, random?: () => number): number;
 export declare const TAB_OWNER_PROTOCOL: 'tendriller/tab-owner';
+export declare function wrapSessionWithDefinition<S>(session: S, definition: unknown): S;
 export declare function openBrowserOwner(options: BrowserOwnerOptions): Promise<BrowserOwnerAttachment>;
 export declare function createBrowserIdentity(options: Pick<BrowserOwnerOptions, 'workerUrl' | 'profileId' | 'configuration' | 'signal' | 'timeoutMs'>): Promise<string>;
 export { persistentStorageState, requestPersistentStorage, wipeBrowserProfile } from '@chronolog/peer-session/browser';

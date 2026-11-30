@@ -6,8 +6,8 @@
 // HPKE lockboxes into `$keys` in one public-control operation).
 import {
   bytesToHex, createLogGenesis, decodeLogGenesis, decodeRecord,
-  decodeSignedOperation, encodeRecord, genesisLogId, hexToBytes, operationIdDigest, signRecord,
-  verifyHostAttestationV2, verifyRecord, verifySignedOperation,
+  decodeSignedOperation, encodeRecord, genesisLogId, hexToBytes, operationIdDigest,
+  privateReducersTopic, signRecord, verifyHostAttestationV2, verifyRecord, verifySignedOperation,
 } from '@chronolog/peer-session';
 import { authorityRecord, authorityRecordBytes } from '../contract/authority.mjs';
 import { createHostRevisionTracker } from '../contract/discovery-watch.mjs';
@@ -283,7 +283,8 @@ function buildAuthorityTopic(authority, identity, wrapKey, pqWrapKey, hostKey) {
  */
 export async function createPageGenesis({
   identity, wrapKey, pqWrapKey, hostKey, accounts = [], paranoid = false, ownerGrant = DEFAULT_OWNER_GRANT,
-  subject = 'device', authority = undefined, admission = undefined, privateLog = undefined, signalPolicy = 'writers', snapshotTrust = undefined,
+  subject = 'device', authority = undefined, admission = undefined, privateLog = undefined, privateReducers = false,
+  signalPolicy = 'writers', snapshotTrust = undefined,
   fuel = undefined, limits = undefined, imports, privateImports, packages, bundle, enableMounts, enableBranches = true, builders, topics, admissionSchedule, seals, keysPolicy, frozenReducers, salt,
 }) {
   if (!HEX.test(identity?.publicKey ?? '') || !HEX.test(wrapKey ?? '')) {
@@ -319,7 +320,59 @@ export async function createPageGenesis({
     ? { ...(baseTopics ?? {}), $admission: authorityState ? { ...builtAuthority.topic, initialState: authorityState } : builtAuthority.topic }
     : baseTopics;
   const resolvedPrivateLog = privateLog ?? builtAuthority?.privateLogDefault ?? true;
-  const customPerms = Boolean(resolvedTopics && Object.hasOwn(resolvedTopics, '$admission'));
+  const usePrivateReducers = Boolean(privateReducers && resolvedPrivateLog);
+  let publicImports = imports;
+  let publicPrivateImports = privateImports;
+  let publicPackages = packages;
+  let publicBundle = bundle;
+  let publicTopics = resolvedTopics;
+  let publicSeals = seals;
+  let privateReducerSeed = undefined;
+  if (usePrivateReducers) {
+    const pubImp = {};
+    const privImp = {};
+    for (const [spec, src] of Object.entries(imports ?? {})) {
+      if (spec.startsWith('chronolog/')) pubImp[spec] = src;
+      else privImp[spec] = src;
+    }
+    for (const [spec, src] of Object.entries(privateImports ?? {})) privImp[spec] = src;
+    const pubTop = {};
+    const privTop = {};
+    for (const [name, seed] of Object.entries(resolvedTopics ?? {})) {
+      if (name.startsWith('$')) pubTop[name] = seed;
+      else privTop[name] = seed;
+    }
+    const pubPkg = {};
+    const privPkg = {};
+    for (const [spec, pkg] of Object.entries(packages ?? {})) {
+      if (spec.startsWith('chronolog/')) pubPkg[spec] = pkg;
+      else privPkg[spec] = pkg;
+    }
+    let privSeals = undefined;
+    if (seals) {
+      const pubRed = (seals.reducers ?? []).filter(t => t.startsWith('$'));
+      const privRed = (seals.reducers ?? []).filter(t => !t.startsWith('$'));
+      const pubPath = (seals.paths ?? []).filter(p => p.topic?.startsWith('$'));
+      const privPath = (seals.paths ?? []).filter(p => !p.topic?.startsWith('$'));
+      publicSeals = pubRed.length || pubPath.length ? { ...(pubRed.length ? { reducers: pubRed } : {}), ...(pubPath.length ? { paths: pubPath } : {}) } : undefined;
+      if (privRed.length || privPath.length) privSeals = { ...(privRed.length ? { reducers: privRed } : {}), ...(privPath.length ? { paths: privPath } : {}) };
+    }
+    publicImports = Object.keys(pubImp).length ? pubImp : undefined;
+    publicPrivateImports = undefined;
+    publicPackages = Object.keys(pubPkg).length ? pubPkg : undefined;
+    publicBundle = undefined;
+    publicTopics = Object.keys(pubTop).length ? pubTop : undefined;
+    if (Object.keys(privImp).length || Object.keys(privTop).length || Object.keys(privPkg).length || bundle !== undefined || privSeals !== undefined) {
+      privateReducerSeed = {
+        ...(Object.keys(privImp).length ? { imports: privImp } : {}),
+        ...(Object.keys(privTop).length ? { topics: privTop } : {}),
+        ...(Object.keys(privPkg).length ? { packages: privPkg } : {}),
+        ...(bundle !== undefined ? { bundle } : {}),
+        ...(privSeals !== undefined ? { seals: privSeals } : {}),
+      };
+    }
+  }
+  const customPerms = Boolean(publicTopics && Object.hasOwn(publicTopics, '$admission'));
   const hostAttested = admission !== null && !customPerms;
   if (hostAttested && !HEX.test(hostKey ?? '')) {
     throw failure('GENESIS_INPUT_INVALID');
@@ -345,15 +398,15 @@ export async function createPageGenesis({
       : {}),
     ...(signals === undefined || builtAuthority ? {} : { signalPolicy: signals }),
     ...(trust === undefined || builtAuthority ? {} : { snapshotTrust: trust }),
-    ...(imports === undefined ? {} : { imports }),
-    ...(privateImports === undefined ? {} : { privateImports }),
-    ...(packages === undefined ? {} : { packages }),
-    ...(bundle === undefined ? {} : { bundle }),
+    ...(publicImports === undefined ? {} : { imports: publicImports }),
+    ...(publicPrivateImports === undefined ? {} : { privateImports: publicPrivateImports }),
+    ...(publicPackages === undefined ? {} : { packages: publicPackages }),
+    ...(publicBundle === undefined ? {} : { bundle: publicBundle }),
     ...(enableMounts === undefined ? {} : { enableMounts }),
     ...(builders === undefined ? {} : { builders }),
-    ...(resolvedTopics === undefined ? {} : { topics: resolvedTopics }),
+    ...(publicTopics === undefined ? {} : { topics: publicTopics }),
     ...(admissionSchedule === undefined ? {} : { admissionSchedule }),
-    ...(seals === undefined ? {} : { seals }),
+    ...(publicSeals === undefined ? {} : { seals: publicSeals }),
     ...(keysPolicy === undefined ? {} : { keysPolicy }),
     ...(frozenReducers === undefined ? {} : { frozenReducers }),
     ...(salt === undefined ? {} : { salt }),
@@ -364,6 +417,7 @@ export async function createPageGenesis({
     genesisBytes: created.genesisBytes,
     casNodes: created.casNodes,
     epoch0Key: created.epoch0Key,
+    ...(privateReducerSeed ? { privateReducerSeed } : {}),
   };
 }
 
@@ -376,8 +430,8 @@ export async function createPageGenesis({
  */
 export async function openPageGenesis({
   store, identity, wrapKey, pqWrapKey, peers, applicationId, create = true, subject = 'device', ownerGrant, authority,
-  imports, privateImports, packages, bundle, enableMounts, builders, topics, privateLog, admissionSchedule, seals, keysPolicy,
-  signalPolicy, snapshotTrust, fuel, limits, paranoid, frozenReducers, salt, signal,
+  imports, privateImports, packages, bundle, enableMounts, builders, topics, privateLog, privateReducers = false,
+  admissionSchedule, seals, keysPolicy, signalPolicy, snapshotTrust, fuel, limits, paranoid, frozenReducers, salt, signal,
 }) {
   if (typeof applicationId !== 'string' || applicationId.length === 0) {
     throw failure('GENESIS_INPUT_INVALID', 'openPageGenesis requires the page applicationId.');
@@ -486,6 +540,7 @@ export async function openPageGenesis({
       builders,
       topics,
       privateLog,
+      privateReducers,
       admissionSchedule,
       seals,
       keysPolicy,
@@ -504,6 +559,7 @@ export async function openPageGenesis({
       genesisBytes: intent.genesisBytes,
       casNodes: sanitizeCas(intent.casNodes),
       ...(intent.epoch0Key instanceof Uint8Array ? { epoch0Key: intent.epoch0Key } : {}),
+      ...(intent.privateReducerSeed ? { privateReducerSeed: intent.privateReducerSeed } : {}),
     }));
   }
   try {
@@ -539,8 +595,57 @@ export async function openPageGenesis({
     publicOps: [],
     epoch0Key: intent.epoch0Key,
     created: true,
+    ...(intent.privateReducerSeed ? { privateReducerSeed: intent.privateReducerSeed } : {}),
     ...(metadata.seededVersion ? { seededVersion: metadata.seededVersion } : {}),
   };
+}
+
+/**
+ * Install encrypted application reducers (and optional private seals) into `chronolog.reducers.<group>`
+ * on a private page, keeping all app schemas, topic names, and reducer code out of public `$reducers`
+ * and `control_cas`. Safe to retry (idempotent via `operationId`).
+ */
+export async function installPrivateReducers(session, seed, { group = 'default', operationId = 'init-private-reducers', peers, signal } = {}) {
+  if (!seed || !session) return { installed: false };
+  const { planPrivateReducerSync } = await import('@chronolog/peer-session/kernel');
+  const topic = privateReducersTopic(group);
+  const current = await Promise.resolve(session.topic?.(topic));
+  const cleanTopics = {};
+  for (const [name, binding] of Object.entries(seed.topics ?? {})) {
+    const { initialState: _ignored, ...rest } = binding ?? {};
+    cleanTopics[name] = rest;
+  }
+  const plan = await planPrivateReducerSync({
+    current: current ?? null,
+    imports: seed.imports,
+    packages: seed.packages,
+    bundle: seed.bundle,
+    topics: cleanTopics,
+  });
+  let installed = false;
+  if (plan.input !== null) {
+    if (typeof session.currentEpoch === 'function' && (await Promise.resolve(session.currentEpoch(group))) < 0 && typeof session.rotateEpoch === 'function') {
+      await session.rotateEpoch();
+    }
+    const op = await session.submit({
+      operationId,
+      awaitMaterialized: true,
+      updates: [{ topic, input: plan.input }],
+    });
+    const outcome = await op.materialized();
+    if (outcome.outcome !== 'accepted' && outcome.rejectionCode !== 'operation_conflict') {
+      throw failure('PRIVATE_REDUCERS_INSTALL_FAILED', `Installing private reducers failed (${outcome.rejectionCode ?? outcome.outcome})`);
+    }
+    installed = true;
+  }
+  if (seed.seals && typeof session.seal === 'function') {
+    const sealOp = await session.seal({ ...seed.seals, operationId: `${operationId}:seals` });
+    await sealOp.materialized();
+  }
+  if (peers) {
+    await synchronizeHost({ session, peers, signal }).catch(() => {});
+  }
+  return { installed, changedImports: plan.changedImports, changedTopics: plan.changedTopics };
 }
 
 /** Whether this device store never opened the page `applicationId` (no initialized genesis cached). */

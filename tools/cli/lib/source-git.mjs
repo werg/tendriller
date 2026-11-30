@@ -5,9 +5,9 @@
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { lstat, mkdir, mkdtemp, readdir, readFile, readlink, rename, rm, writeFile } from 'node:fs/promises';
+import { chmod, lstat, mkdir, mkdtemp, readdir, readFile, readlink, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { deflateSync } from 'node:zlib';
 
 // Lazy-load core so standalone `bin/tendril.mjs` (used by `workspace upgrade` before workspace
@@ -47,7 +47,16 @@ function cleanGitEnv(extra = {}) {
   return env;
 }
 
-const git = (cwd, args, options = {}) => execFileSync('git', args, { cwd, stdio: ['pipe', 'pipe', 'pipe'], maxBuffer: 256 * 1024 * 1024, ...options });
+const git = (cwd, args, options = {}) => {
+  try {
+    return execFileSync('git', args, { cwd, stdio: ['pipe', 'pipe', 'pipe'], maxBuffer: 256 * 1024 * 1024, ...options });
+  } catch (error) {
+    if (error?.code === 'ENOENT') {
+      throw fail('git_missing', 'git is not installed on PATH. Use git-less source commands instead: tendril source export|push|publish|read|tree|log|diff.');
+    }
+    throw error;
+  }
+};
 const gitText = (cwd, args, options) => git(cwd, args, { encoding: 'utf8', ...options }).trim();
 
 /** Run git against a remote without letting a credential in its URL reach an error message. */
@@ -735,6 +744,47 @@ export async function collectDirectorySourceFiles(dir, { allowUnignored = false 
   };
   await walk(dir);
   return { files, fileModes };
+}
+
+/**
+ * Materialize the page repository's files into a plain directory without requiring the `git` binary.
+ * Reads every entry via `createSourceRepo` (works anywhere Node or the standalone SEA binary runs).
+ */
+export async function exportSourceToDirectory(session, targetDir, { branch = null, ref = null } = {}) {
+  const dir = resolve(targetDir);
+  await mkdir(dir, { recursive: true });
+  if ((await readdir(dir)).length > 0) {
+    throw fail('source_export_nonempty', 'Source export needs an empty directory.');
+  }
+  const { createSourceRepo, normalizeSourcePath } = await loadSourceCore();
+  const repo = createSourceRepo(session);
+  const summary = await repo.summary();
+  const resolvedRef = ref || (branch ? (branch.startsWith('refs/') ? branch : `refs/heads/${branch}`) : `refs/heads/${summary.defaultBranch ?? 'main'}`);
+  const commitSha = await repo.resolve(resolvedRef, { peel: true });
+  if (!commitSha) {
+    return { directory: dir, ref: resolvedRef, branch: branch || summary.defaultBranch || 'main', commitSha: null, fileCount: 0, git: false };
+  }
+  let cursor;
+  let fileCount = 0;
+  do {
+    const page = await repo.tree(commitSha, { ...(cursor ? { cursor } : {}), limit: 256 });
+    for (const entry of page.files ?? []) {
+      const rel = normalizeSourcePath(entry.path);
+      const outPath = resolve(dir, rel);
+      if (!outPath.startsWith(dir + '/') && !outPath.startsWith(dir + '\\')) {
+        throw fail('source_path_unsafe', `Refusing path escaping export directory: ${entry.path}`);
+      }
+      const file = await repo.read(commitSha, rel);
+      await mkdir(dirname(outPath), { recursive: true });
+      await writeFile(outPath, file.bytes);
+      if (entry.mode === '100755') {
+        try { await chmod(outPath, 0o755); } catch { /* Windows ignores POSIX mode bits */ }
+      }
+      fileCount += 1;
+    }
+    cursor = page.cursor ?? null;
+  } while (cursor);
+  return { directory: dir, ref: resolvedRef, branch: branch || summary.defaultBranch || 'main', commitSha, fileCount, git: false };
 }
 
 /** Commit a local directory to the page repository (`tendril source push`). */

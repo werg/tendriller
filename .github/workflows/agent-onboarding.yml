@@ -49,9 +49,9 @@ jobs:
           npm install --prefix "$RUNNER_TEMP/consumer" --ignore-scripts "$SESSION_ARCHIVE"
           sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list* /etc/apt/sources.list.d/microsoft-prod.sources*
           node node_modules/@playwright/test/cli.js install --with-deps chromium
-      - name: Qualify the exact browser SQL first-app kit (zero native build)
+      - name: Qualify the universal first-app kit (zero native build, lazy SQLite-CAS)
         working-directory: core
-        run: npm run test:first-app -- --first-app-archive "dist/tendriller-first-app-sql-$(node -p "require('./package.json').version").tgz"
+        run: npm run test:first-app -- --first-app-archive "dist/tendriller-first-app-$(node -p "require('./package.json').version").tgz"
       - name: Qualify actual signed SQL tutorial UI, enrollment, replication and reopen
         working-directory: core
         timeout-minutes: 6

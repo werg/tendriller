@@ -6,16 +6,15 @@ One maintenance agent, one account credential, one shared signer and shared X255
 
 ```
 tendriller.json                 service + agent identity + pages/<slug> registrations
-setup.mjs                      workspace page lifecycle
-shared/                        maintained browser/native composition and helpers
-templates/<name>/              template.json + page source (notes, inventory, knowledge, call, session)
+setup.mjs                      workspace page scaffolding helper (delegates init/build/deploy to tendril CLI)
+templates/<name>/              template.json + page source (notes, inventory, knowledge, call, session; shared helpers come from @tendriller/kit)
 templates/session-*/           manifest-only session variants (chat, monitor, review, brief)
 pages/<slug>/                  instance.json (thin template instance) or copied page source → dist/
 .tendriller/agent/             private shared signer, wrap keys, account credential and attach state
 .tendriller/pages/<page-id>/    private page record, signed publication/genesis intents, page data store and initialized.json
 ```
 
-Use Node 22.15+ (`npm ci --ignore-scripts`). Read the chosen origin's `/api/service`, discovery and `/api/readiness` before acquisition; require open creation readiness. Install the selected immutable `firstApp.release` kit's exact SDK/tools/authority/session archives once. Custom ES Module reducers over `chronolog:sqlite` (`notes`) and deterministic SQLite-CAS + RLS reducers (`inventory`, `knowledge`) run on `@chronolog/peer-session` (`quickjs-ng` + `sqlite-cas.wasm`) directly from `$reducers`.
+Run either the standalone **Node SEA binary** (`tendril-<os>-<arch>` — zero Node, `npm`, or `node_modules` required; includes `tendril`, `git-remote-tendril`, `@tendriller/kit`, `esbuild-wasm`, `quickjs-ng`, `sqlite-cas.wasm`, and pure-JS WebRTC) or Node 22.15+ (`npm ci --ignore-scripts`). Read the chosen origin's `/api/service`, discovery and `/api/readiness` before acquisition; require open creation readiness. Install the immutable universal `firstApp.release` kit's exact SDK/kit/tools/authority/session archives once. Custom ES Module reducers over `chronolog:sqlite` (`notes`) and deterministic SQLite-CAS + RLS reducers (`inventory`, `knowledge`) run on `@chronolog/peer-session` (`quickjs-ng` + `sqlite-cas.wasm`) directly from `$reducers`.
 
 ## Create → initialize → publish → owner sign-in
 

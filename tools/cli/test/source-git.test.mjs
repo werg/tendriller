@@ -8,7 +8,7 @@ import { PassThrough } from 'node:stream';
 import { createApplicationSession, createLogGenesis, MemoryBytesStore, openApplicationDevice } from '@chronolog/peer-session';
 import { publicationProvenance } from '@chronolog/peer-session/kernel';
 import { createSourceRepo } from '@tendriller/core/source';
-import { checkoutSourceToDirectory, commitDirectoryToSource, mirrorSourceWithGitRemote, runGitRemoteHelper } from '../lib/source-git.mjs';
+import { checkoutSourceToDirectory, commitDirectoryToSource, exportSourceToDirectory, mirrorSourceWithGitRemote, runGitRemoteHelper } from '../lib/source-git.mjs';
 import { listTools, serveStdioMcp } from '../lib/mcp-stdio.mjs';
 import { runSessionCommand } from '../lib/session.mjs';
 
@@ -422,5 +422,29 @@ test('the stdio MCP server lists the contract source tools and commits idempoten
     input.end();
     await running.catch(() => {});
     await session.close();
+  }
+});
+
+test('exportSourceToDirectory materializes files without requiring git', async () => {
+  const { session } = await openSourceLog();
+  const outDir = mkdtempSync(join(tmpdir(), 'tendril-source-export-'));
+  try {
+    const repo = createSourceRepo(session);
+    const committed = await repo.commit({
+      files: { 'index.html': '<!doctype html><title>No Git</title>\n', 'src/app.mjs': 'export const ok = 1;\n' },
+      message: 'Initial commit',
+      operationId: 'export-1',
+    });
+    const res = await exportSourceToDirectory(session, outDir);
+    assert.equal(res.git, false);
+    assert.equal(res.commitSha, committed.commitSha);
+    assert.equal(res.fileCount, 2);
+    assert.equal(readFileSync(join(outDir, 'index.html'), 'utf8'), '<!doctype html><title>No Git</title>\n');
+    assert.equal(readFileSync(join(outDir, 'src/app.mjs'), 'utf8'), 'export const ok = 1;\n');
+    assert.equal(statSync(join(outDir, '.git'), { throwIfNoEntry: false }), undefined);
+    await assert.rejects(exportSourceToDirectory(session, outDir), { code: 'source_export_nonempty' });
+  } finally {
+    await session.close();
+    rmSync(outDir, { recursive: true, force: true });
   }
 });

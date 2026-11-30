@@ -99,8 +99,29 @@ export function createAgentClient({ service, token }, { fetch: fetcher = globalT
       const headers = new Headers(init.headers); headers.set('Authorization', `Bearer ${token}`);
       return fetcher(target.href, { ...init, headers, redirect: 'error' });
     };
+    const blobs = Object.freeze({
+      async put(hash, bytes, { signal } = {}) {
+        if (typeof hash !== 'string' || !/^[0-9a-f]{64}$/u.test(hash)) throw new ApiError(400, { code: 'invalid_blob_hash', message: 'Expected 64-hex blob hash.' });
+        const resp = await pageFetch(`${base}/blobs/${hash}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/octet-stream' },
+          body: bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes),
+          signal,
+        });
+        const result = await parse(resp);
+        if (!resp.ok) throw new ApiError(resp.status, result?.error);
+        return result;
+      },
+      async get(hash, { signal } = {}) {
+        if (typeof hash !== 'string' || !/^[0-9a-f]{64}$/u.test(hash)) throw new ApiError(400, { code: 'invalid_blob_hash', message: 'Expected 64-hex blob hash.' });
+        const resp = await pageFetch(`${base}/blobs/${hash}`, { method: 'GET', signal });
+        if (resp.status === 404) return null;
+        if (!resp.ok) throw new ApiError(resp.status, (await parse(resp).catch(() => null))?.error);
+        return new Uint8Array(await resp.arrayBuffer());
+      },
+    });
     const value = Object.freeze({
-      id, base, fetch: pageFetch,
+      id, base, fetch: pageFetch, blobs,
       peers: createPeersClient({ base, applicationId, request: (path, options) => pageRequest('/' + path, options), fetch: pageFetch, protocols: [PEER_RENDEZVOUS_PROTOCOL], socket: peerSocket }),
       request: pageRequest,
       socket,

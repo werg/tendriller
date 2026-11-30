@@ -14,19 +14,46 @@ const expressibleByPackage = (specifier, topics) => Object.values(topics).every(
   Object.keys(binding).every(key => ['module', 'export', 'config'].includes(key)));
 
 /**
- * Publish reducer sources and/or one packed `chronolog-pkg/v1` and bind topics, as `$reducers` operations.
+ * Publish reducer sources and/or one packed `chronolog-pkg/v1` and bind topics.
  *
- * - `sources`: `{ specifier: ES Module source text }`, pinned in public CAS by the owner.
- * - `pkg`: `{ specifier, ref, casNodes }` for a package built by `@chronolog/pack`.
- * - `topics`: `{ topic: binding }`, merged into `$reducers.topics`.
- *
- * Returns the operation that carries `operationId` (the last when the package must be seeded
- * first because a binding needs `closedImports` or a module other than the package alias; the
- * seeding operation is then `<operationId>-package`, so a retry reuses both identities).
+ * On private logs (`privateLog: true`), application reducers default to the encrypted
+ * `chronolog.reducers.<group>` partition so topic names, schemas, and code stay off public
+ * `$reducers` and `control_cas`. Control topics (`$*`), standard `chronolog/*` overrides, topics
+ * already bound in public `$reducers`, or explicit `visibility: 'public'` use public `$reducers`.
  */
-export async function publishReducers(session, { sources = {}, pkg, topics = {}, operationId, authorTimestampMs } = {}) {
+export async function publishReducers(session, { sources = {}, pkg, topics = {}, group = 'default', visibility, operationId, authorTimestampMs } = {}) {
   const identity = (id = operationId) => ({ ...(id ? { operationId: id } : {}), ...(authorTimestampMs === undefined ? {} : { authorTimestampMs }) });
   const hasTopics = Object.keys(topics).length > 0;
+  const pubReducers = await Promise.resolve(session.topic?.('$reducers'));
+  const hasControlOrStd = Object.keys(topics).some(t => t.startsWith('$') || Boolean(pubReducers?.topics?.[t]))
+    || Object.keys(sources).some(s => s.startsWith('chronolog/'))
+    || Boolean(pkg?.specifier?.startsWith('chronolog/'));
+  const isPrivateLog = Boolean(session.genesis?.privateLog ?? (await Promise.resolve(session.topic?.('$keys')))?.groups?.default);
+  const usePrivate = visibility === 'private'
+    ? true
+    : visibility === 'public'
+      ? false
+      : (isPrivateLog && !hasControlOrStd && typeof session.updatePrivateReducers === 'function');
+
+  if (usePrivate) {
+    if (!pkg) {
+      return session.updatePrivateReducers({ group, imports: sources, ...(hasTopics ? { topics } : {}), ...identity() });
+    }
+    if (Object.keys(sources).length) throw Error('Publish ES Module sources and a packed package in separate calls.');
+    const { specifier, ref, casNodes } = pkg;
+    const encodedNodes = (casNodes ?? []).map(n => ({
+      hash: n.hash,
+      bytes: Buffer.from(n.bytes).toString('base64'),
+    }));
+    return session.updatePrivateReducers({
+      group,
+      imports: { [specifier]: ref },
+      ...(hasTopics ? { topics } : {}),
+      ...(encodedNodes.length ? { casNodes: encodedNodes } : {}),
+      ...identity(),
+    });
+  }
+
   if (!pkg) {
     return session.updateReducers({ imports: sources, ...(hasTopics ? { topics } : {}), ...identity() });
   }

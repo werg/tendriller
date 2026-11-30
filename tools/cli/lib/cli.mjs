@@ -13,7 +13,7 @@ import { attachPage, runAgent } from './agent.mjs';
 import { setAdmissionSetting } from './admission-settings.mjs';
 import { changePageLifecycle, listPages } from './page-lifecycle.mjs';
 import { sessionCommand } from './companion.mjs';
-import { createPageFromTemplate, describeTemplate, ejectInstance, listTemplates, rawParams, scaffoldTemplate, syncTemplateInstances, buildWorkspacePage, publishWorkspacePage, publishFromSource, publishFromCommit } from './templates.mjs';
+import { createPageFromTemplate, describeTemplate, ejectInstance, listTemplates, rawParams, scaffoldTemplate, syncTemplateInstances, initializeWorkspacePage, buildWorkspacePage, publishWorkspacePage, publishEncryptedWorkspacePage, inspectPageBuildPlan, publishFromSource, publishFromCommit } from './templates.mjs';
 import { connectProvider, listConnections, listProviders, pullAgentConnections, revokeConnection } from './connections.mjs';
 
 export const usage = `Usage: tendril <command> [options]
@@ -33,7 +33,7 @@ Workspace (one agent credential and signing key for many pages):
   workspace key --service URL --handle HANDLE [--bio BIO]                          Print register_agent arguments (account-linked MCP)
   workspace adopt --service URL --credential FILE                                  Retain the saved register_agent result
   workspace verify                                                                 Verify packages/, package-lock.json integrity & node_modules match composition.json
-  workspace upgrade [--kit ARCHIVE_OR_DIR] [--previous-kit ARCHIVE_OR_DIR] [--plan] [--keep-local | --force] [--check]
+  workspace upgrade [--kit ARCHIVE_OR_DIR] [--previous-kit ARCHIVE_OR_DIR] [--plan] [--keep-local | --force] [--no-install] [--check]
                                         Replace unmodified kit files, keep application files, stop on locally modified
                                         kit files with a plan; regenerate package-lock.json, npm ci --ignore-scripts, verify.
                                         An older CLI without this command: run the new kit's own tools archive
@@ -51,7 +51,7 @@ Workspace (one agent credential and signing key for many pages):
                                         --agent-session ID names the page after that agent session (slug and title)
   page sync-template [<slug>] [--template NAME] [--force] [--dry-run]  Rebuild and republish instances whose
                                         template changed, upgrading changed $reducers through tendril agent run
-  page build|publish <slug>             Build pages/<slug>/dist/ (instance or source page); publish builds and signs it
+  page init|build|publish <slug>        Initialize genesis (optional --authority/--paranoid/…), build dist/, or sign and publish
   page eject <slug>                     Copy an instance's template source into pages/<slug>/ so it can diverge
   source init <slug>                    Add the page's Git source repository (administrators; the first commit also adds it)
   source status|refs|tree|log|diff <slug> [--branch B] [--ref REF] [--base B --head H] [--cursor C] [--limit N]  Inspect the page's Git source (paginated); status reports the served release's source and drift
@@ -62,9 +62,10 @@ Workspace (one agent credential and signing key for many pages):
   source route <slug> <target> [branch | --clear]  Bind or clear a default branch route (account:<id>, pk:<64-hex>, invite:<32-hex>, or link:<id>)
   source delete-ref <slug> <ref>        Delete a non-default Git ref (e.g. a resolved refs/conflicts/... ref)
   source default-branch <slug> <branch> Set the default branch of the page's source (and $publications if present)
-  source checkout <slug> [dir] [--branch B]  Checkout self-hosted source into a Git repo with origin tracking, conflicts refspec, and upstream/fork remotes
+  source checkout <slug> [dir] [--branch B] [--no-git]  Checkout self-hosted source into a Git repo (or plain directory with --no-git)
+  source export <slug> [dir] [--branch B] [--ref REF]   Materialize self-hosted source into a plain directory without requiring git
   source push <slug> [dir] [--branch B] [--ref REF] [--message MSG] [--allow-unignored] [--snapshot]  Commit a non-Git folder into the Tendril's source topic
-  source publish <slug> [dir] [--branch B] [--ref REF] [--from-dir] [--message MSG]  Build and publish an already-pushed commit (or --from-dir snapshot) with a signed derivation
+  source publish <slug> [dir] [--branch B] [--ref REF] [--group G] [--publication auto|encrypted|public] [--skip-public-shell] [--from-dir] [--message MSG]  Build and publish an already-pushed commit (or --from-dir snapshot)
   source mirror <slug> [--remote URL | --github URL | --clear] [--direction push|pull|both] [--branch B] [--all]  Lossless two-way Git mirror (reuses saved mirror URL)
   source remotes <slug> [dir]           Configure origin, upstream (parent fork), $branches fork remotes, and tendril.workspace on a checkout
   git <git-args...>                     Run Git with this workspace's git-remote-tendril on PATH and TENDRIL_WORKSPACE set
@@ -178,7 +179,7 @@ const flagsByCommand = {
   guide: ['server'], probe: ['server', 'check-network', 'project'],
   handoff: ['project'], checkpoint: ['secret-env'],
   readiness: ['server'], service: ['server'], broadcasts: ['server', 'audience', 'all', 'ack'], changelog: ['server', 'since', 'since-core', 'category', 'limit'],
-  workspace: ['service', 'owner', 'handle', 'bio', 'code', 'kit', 'previous-kit', 'credential', 'check', 'plan', 'force', 'keep-local'], page: ['template', 'param', 'params', 'agent-session', 'no-publish', 'force', 'dry-run', 'follow-parent', 'keep-parent-writers', 'clean', 'announce', 'operations', 'operation', 'authority', 'open-read', 'open-write', 'signers', 'threshold', 'admission-schedule', 'seals', 'signal-policy', 'snapshot-trust', 'fuel', 'owner-grant', 'paranoid', 'no-paranoid', 'browser-first', 'name', 'icon', 'theme-color', 'subdomain', 'clear', 'reassign', 'swap', 'writer', 'admin', 'email', 'open', 'public', 'max', 'expires', 'role', 'add', 'remove', 'label', 'branch'], source: ['ref', 'base', 'head', 'prefix', 'cursor', 'limit', 'message', 'allow-unignored', 'github', 'remote', 'direction', 'branch', 'all', 'clear', 'from-dir', 'snapshot', 'kind', 'read', 'write', 'owner-account', 'owner-key', 'read-accounts', 'read-links', 'read-keys', 'read-groups', 'write-keys', 'write-scopes', 'hidden', 'label', 'description', 'operation'], agent: ['handle', 'bio'], connection: ['server', 'tier', 'custody', 'scopes', 'actions', 'page', 'label'], 'mcp-stdio': [], pages: ['archived', 'search', 'state', 'sort', 'limit', 'cursor'],
+  workspace: ['service', 'owner', 'handle', 'bio', 'code', 'kit', 'previous-kit', 'credential', 'check', 'plan', 'force', 'keep-local', 'no-install'], page: ['template', 'param', 'params', 'agent-session', 'no-publish', 'force', 'dry-run', 'follow-parent', 'keep-parent-writers', 'clean', 'announce', 'operations', 'operation', 'authority', 'open-read', 'open-write', 'signers', 'threshold', 'admission-schedule', 'seals', 'signal-policy', 'snapshot-trust', 'fuel', 'owner-grant', 'paranoid', 'no-paranoid', 'browser-first', 'name', 'icon', 'theme-color', 'subdomain', 'clear', 'reassign', 'swap', 'writer', 'admin', 'email', 'open', 'public', 'max', 'expires', 'role', 'add', 'remove', 'label', 'branch', 'group', 'publication', 'skip-public-shell'], source: ['ref', 'base', 'head', 'prefix', 'cursor', 'limit', 'message', 'allow-unignored', 'github', 'remote', 'direction', 'branch', 'all', 'clear', 'from-dir', 'snapshot', 'no-git', 'kind', 'read', 'write', 'owner-account', 'owner-key', 'read-accounts', 'read-links', 'read-keys', 'read-groups', 'write-keys', 'write-scopes', 'hidden', 'label', 'description', 'operation', 'group', 'publication', 'skip-public-shell'], agent: ['handle', 'bio'], connection: ['server', 'tier', 'custody', 'scopes', 'actions', 'page', 'label'], 'mcp-stdio': [], pages: ['archived', 'search', 'state', 'sort', 'limit', 'cursor'],
   template: ['from', 'extends', 'title', 'description'],
   session: ['page', 'agent-session', 'template', 'title', 'goal', 'param', 'params', 'host', 'status', 'phase', 'detail', 'progress', 'kind', 'id', 'url', 'note', 'unit', 'group', 'estimate', 'options', 'to', 'timeout', 'keep', 'summary', 'eager', 'cli', 'every'],
   info: ['show-url'], meta: [], release: [], link: [], notify: ['title', 'body', 'path', 'tag', 'badge'],
@@ -306,7 +307,7 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
     if (args[0] === 'upgrade') {
       const targetRoot = workspaceDir ?? findWorkspace() ?? process.cwd();
       return upgradeWorkspace(targetRoot, { kit: flags.kit, previousKit: flags['previous-kit'], checkOnly: Boolean(flags.check),
-        planOnly: Boolean(flags.plan), force: Boolean(flags.force), keepLocal: Boolean(flags['keep-local']) });
+        planOnly: Boolean(flags.plan), force: Boolean(flags.force), keepLocal: Boolean(flags['keep-local']), noInstall: Boolean(flags['no-install']) });
     }
     if (args[0] === 'reenroll') {
       const targetRoot = workspaceDir ?? findWorkspace() ?? process.cwd();
@@ -351,8 +352,40 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
     if (action === 'new' && flags.template !== undefined) return pageFromTemplate(workspace, slug, flags, signal);
     if (action === 'sync-template' && args.length <= 2) return syncTemplateInstances(workspace, { slug, template: flags.template, force: Boolean(flags.force), dryRun: Boolean(flags['dry-run']),
       attach: (ref, options) => attachPage(workspace, ref, options), signal });
+    if (action === 'init' && args.length === 2) {
+      const result = await initializeWorkspacePage(workspace, slug, { genesis: genesisFlags(flags), signal });
+      return {
+        slug,
+        ...result,
+        next: result.creator === 'agent'
+          ? `tendril page publish ${slug}, then give the owner the page URL. Keep tendril agent run running so this agent admits the owner's browsers; it already holds this page's keys and can import data now.`
+          : `tendril page publish ${slug}, then give the owner the page URL. Their first browser creates the page data; tendril agent run is admitted from its signed grant once a holder is online.`,
+      };
+    }
     if (action === 'build' && args.length === 2) { const { built } = await buildWorkspacePage(workspace, slug, { signal }); return { slug, built, next: `tendril page publish ${slug}` }; }
-    if (action === 'publish' && args.length === 2) { const built = await buildWorkspacePage(workspace, slug, { signal }); return { slug, ...await publishWorkspacePage(workspace, slug, { context: built.context, source: built.source, signal }) }; }
+    if (action === 'publish' && args.length === 2) {
+      const explicitMode = typeof flags.publication === 'string' && flags.publication.trim() ? flags.publication.trim() : null;
+      const explicitGroup = typeof flags.group === 'string' && flags.group.trim() ? flags.group.trim() : null;
+      const explicitBranch = typeof flags.branch === 'string' && flags.branch.trim() ? flags.branch.trim() : null;
+      const plan = await inspectPageBuildPlan(workspace, slug, { signal }).catch(() => null);
+      const wantsEncrypted = explicitMode === 'encrypted' || Boolean(explicitGroup) || (explicitMode !== 'public' && plan?.publication?.mode === 'encrypted');
+      if (wantsEncrypted) {
+        const result = await withSession(
+          options => attachPage(workspace, slug, options),
+          ({ session }) => publishEncryptedWorkspacePage(workspace, slug, {
+            session,
+            ...(explicitBranch ? { branch: explicitBranch } : {}),
+            ...(explicitGroup ? { group: explicitGroup } : {}),
+            ...(flags['skip-public-shell'] ? { skipPublicShell: true } : {}),
+            signal,
+          }),
+          { signal },
+        );
+        return { slug, ...result };
+      }
+      const built = await buildWorkspacePage(workspace, slug, { signal });
+      return { slug, ...await publishWorkspacePage(workspace, slug, { context: built.context, source: built.source, ...(explicitBranch ? { branch: explicitBranch } : {}), signal }) };
+    }
     if (action === 'eject' && args.length === 2) return ejectInstance(workspace.root, slug);
     if (action === 'new' && args.length === 2) {
       const icon = typeof flags.icon === 'string' && flags.icon.trim() ? flags.icon.trim() : undefined;
@@ -402,7 +435,7 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
     if (['devices', 'approve', 'remove-device', 'remove-account', 'paranoid', 'owner-grant', 'agent-grant', 'invite', 'revoke-invite', 'group', 'signals', 'snapshot-trust'].includes(action)) return pageAdmission(workspace, action, slug, id, flags, signal);
     if (action === 'passkey') return pagePasskey(workspace, slug, id, flags, signal);
     if (['archive', 'restore', 'pin', 'unpin'].includes(action) && args.length === 2) return changePageLifecycle(workspace, action, slug, { signal });
-    throw invalid('Use page new|fork|merge|subdomain|grant|list|archive|restore|pin|unpin|devices|approve|remove-device|remove-account|paranoid|owner-grant|agent-grant|invite|revoke-invite|group|signals|snapshot-trust|passkey; see --help');
+    throw invalid('Use page new|init|build|publish|eject|sync-template|fork|merge|subdomain|grant|list|archive|restore|pin|unpin|devices|approve|remove-device|remove-account|paranoid|owner-grant|agent-grant|invite|revoke-invite|group|signals|snapshot-trust|passkey; see --help');
   }
   if (command === 'source') {
     const [action, slug, maybeArg, extraArg] = args;
@@ -579,6 +612,13 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
         if (!maybeArg) throw invalid('Use source read <slug> <path> [--ref REF]');
         return runSourceTool('source_read', repo, { path: maybeArg, ...pick(['ref']) });
       }
+      if (action === 'export' || (action === 'checkout' && flags['no-git'])) {
+        const exportBranch = flags.branch ?? (flags.ref ? undefined : await agentDefaultBranch(session));
+        return sourceGit.exportSourceToDirectory(session, pageDir, {
+          ...(exportBranch ? { branch: exportBranch } : {}),
+          ...(flags.ref ? { ref: flags.ref } : {}),
+        });
+      }
       if (action === 'checkout' || action === 'remotes') {
         const upstreamUrl = await readUpstreamUrl();
         const forkRemotes = await resolveForkRemotes(session);
@@ -587,8 +627,12 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
         const nestedWarning = !maybeArg && existsSync(join(workspace.root, '.git'))
           ? 'Note: workspace root is already a Git repository; pass an explicit external directory (e.g. `tendril source checkout <slug> ./work/<slug>`) to avoid nested .git repos.'
           : undefined;
-        let gitHelperOnPath = true;
-        try { execFileSync('which', ['git-remote-tendril'], { stdio: 'ignore' }); } catch { gitHelperOnPath = false; }
+        const { delimiter } = await import('node:path');
+        const pathEntries = (process.env.PATH || '').split(delimiter).filter(Boolean);
+        const candidates = process.platform === 'win32'
+          ? ['git-remote-tendril.exe', 'git-remote-tendril.cmd', 'git-remote-tendril.bat', 'git-remote-tendril']
+          : ['git-remote-tendril'];
+        const gitHelperOnPath = pathEntries.some(dir => candidates.some(name => existsSync(join(dir, name))));
         const checkoutBranch = flags.branch ?? await agentDefaultBranch(session);
         const checked = await sourceGit.checkoutSourceToDirectory(session, pageDir, {
           originUrl, upstreamUrl, forkRemotes, workspaceRoot: workspace.root, ...(checkoutBranch ? { branch: checkoutBranch } : {}),
@@ -615,6 +659,11 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
       }
       if (action === 'publish') {
         const fromDir = Boolean(flags['from-dir']);
+        const pubOpts = {
+          ...(typeof flags.group === 'string' && flags.group.trim() ? { group: flags.group.trim() } : {}),
+          ...(typeof flags.publication === 'string' && flags.publication.trim() ? { publicationMode: flags.publication.trim() } : {}),
+          ...(flags['skip-public-shell'] ? { skipPublicShell: true } : {}),
+        };
         const hasGit = existsSync(join(pageDir, '.git'));
         // Default: publish an already-pushed commit directly from the source repo without synthesizing a junk commit.
         if (!fromDir && (!maybeArg || hasGit)) {
@@ -629,13 +678,13 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
             if (!remoteHead || (!flags.ref && remoteHead !== localHead)) {
               throw invalid(`Local HEAD (${localHead.slice(0, 10)}) is not pushed to ${targetRef ?? 'origin'}. Run \`git push\` (or \`git push -o publish\`) first.`);
             }
-            return publishFromCommit(workspace, slug, { session, repo, branch: targetBranch, ref: targetRef, commitSha: remoteHead, signal });
+            return publishFromCommit(workspace, slug, { session, repo, branch: targetBranch, ref: targetRef, commitSha: remoteHead, ...pubOpts, signal });
           }
           // If no explicit dir was passed and source already has commits, publish directly from the repo commit.
           const summary = await repo.summary();
           const defaultAgentBranch = flags.branch ?? (flags.ref ? undefined : await agentDefaultBranch(session));
           if (summary.commitCount > 0 || flags.ref || defaultAgentBranch) {
-            return publishFromCommit(workspace, slug, { session, repo, ...(defaultAgentBranch ? { branch: defaultAgentBranch } : {}), ...(flags.ref ? { ref: flags.ref } : {}), signal });
+            return publishFromCommit(workspace, slug, { session, repo, ...(defaultAgentBranch ? { branch: defaultAgentBranch } : {}), ...(flags.ref ? { ref: flags.ref } : {}), ...pubOpts, signal });
           }
         }
         // Directory snapshot path (`--from-dir` or initial publish of a non-Git pages/<slug>/ folder).
@@ -651,7 +700,7 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
         const commitFiles = new Map(Object.entries(files).filter(([path]) => fileModes[path] !== '120000'));
         return {
           slug, commitSha: pushed.commitSha, treeSha: pushed.treeSha, treeHash: pushed.treeHash, outcome: pushed.outcome,
-          ...await publishFromSource(workspace, slug, { session, repo, pageDir, commitSha: pushed.commitSha, commitFiles, ...(targetBranch ? { branch: targetBranch } : {}), signal }),
+          ...await publishFromSource(workspace, slug, { session, repo, pageDir, commitSha: pushed.commitSha, commitFiles, ...(targetBranch ? { branch: targetBranch } : {}), ...pubOpts, signal }),
         };
       }
       if (action === 'mirror') {
@@ -996,6 +1045,7 @@ export async function main(argv, { attach } = {}) {
     const { fileURLToPath } = await import('node:url');
     const ws = process.env.TENDRIL_WORKSPACE || findWorkspace({ cwd: process.cwd() });
     const binDirs = [
+      ...(process.env.TENDRIL_SEA_BIN_DIR ? [process.env.TENDRIL_SEA_BIN_DIR] : []),
       ...(ws ? [join(resolve(ws), 'node_modules', '.bin')] : []),
       resolve(dirname(fileURLToPath(import.meta.url)), '..', 'bin'),
     ];
@@ -1005,7 +1055,12 @@ export async function main(argv, { attach } = {}) {
       PATH: [...binDirs, process.env.PATH || ''].filter(Boolean).join(delimiter),
     };
     const res = spawnSync('git', argv.slice(1), { stdio: 'inherit', env });
-    if (res.error) throw res.error;
+    if (res.error) {
+      if (res.error.code === 'ENOENT') {
+        throw Object.assign(new Error('git is not installed on PATH. Use git-less commands instead: tendril source export|push|publish|read|tree|log|diff.'), { code: 'git_missing', exit: 1 });
+      }
+      throw res.error;
+    }
     if (res.status) process.exitCode = res.status;
     return;
   }

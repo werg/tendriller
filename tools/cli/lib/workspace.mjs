@@ -18,6 +18,7 @@ import { createWorkspacePage } from './page-creation.mjs';
 import { hasPageModule, pageSource } from './templates.mjs';
 import { agentCredential, createAgentClient, describeReadiness, describeService, evaluateBroadcastMatch, fetchBroadcastKeys, fetchBroadcasts, fetchChangelog, joinAgent, registerAgent, requireCreationReady, requireService, requireServiceOrigin, validateClientVersions, verifyBroadcastSignature } from '@tendriller/core';
 import { compareSemver } from '@tendriller/core/broadcasts';
+import { extractVerifiedTarGz } from '@tendriller/core/release-verify';
 
 const execFileAsync = promisify(execFile);
 const sha256Hex = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -996,14 +997,19 @@ async function kitOwnedFiles(kitDir, compositionId) {
   return files;
 }
 
-async function stageKit(dir, kit, exec, label) {
+async function stageKit(dir, kit, label) {
   const kitPath = resolve(dir, kit);
   const info = await stat(kitPath).catch(() => null);
   if (!info) throw failure('upgrade_kit_missing', `${label} not found: ${kitPath}`, 64);
   if (info.isDirectory()) return { dir: kitPath, cleanup: false };
   const staged = await mkdtemp(join(tmpdir(), 'tendril-upgrade-kit-'));
-  try { await exec('tar', ['-xzf', kitPath, '-C', staged], { timeout: 60_000, maxBuffer: 4 * 1024 * 1024 }); }
-  catch (error) { await rm(staged, { recursive: true, force: true }); throw error; }
+  try {
+    const bytes = await readFile(kitPath);
+    extractVerifiedTarGz(bytes, staged, { maxTotalBytes: 256 * 1024 * 1024 });
+  } catch (error) {
+    await rm(staged, { recursive: true, force: true });
+    throw error;
+  }
   return { dir: staged, cleanup: true };
 }
 
@@ -1063,6 +1069,7 @@ async function writeAtomically(source, target) {
  */
 export async function upgradeWorkspace(root, {
   kit, previousKit, checkOnly = false, planOnly = false, force = false, keepLocal = false,
+  noInstall = false,
   npmBin = process.platform === 'win32' ? 'npm.cmd' : 'npm', exec = execFileAsync,
 } = {}) {
   const dir = resolve(root);
@@ -1084,14 +1091,15 @@ export async function upgradeWorkspace(root, {
 
   const staged = [];
   try {
-    let plan = null, backup = null;
+    let plan = null, backup = null, kitPkg = null;
     if (kit) {
-      const nextStage = await stageKit(dir, kit, exec, 'Upgrade kit'); staged.push(nextStage);
+      const nextStage = await stageKit(dir, kit, 'Upgrade kit'); staged.push(nextStage);
+      kitPkg = await readJson(join(nextStage.dir, 'package.json'), true);
       const next = await verifiedKit(nextStage.dir, 'Upgrade kit');
       const installed = await readJson(join(dir, 'composition.json'), true);
       let baseline = null, baselineSource = null;
       if (previousKit) {
-        const previousStage = await stageKit(dir, previousKit, exec, 'Previous kit'); staged.push(previousStage);
+        const previousStage = await stageKit(dir, previousKit, 'Previous kit'); staged.push(previousStage);
         const previous = await verifiedKit(previousStage.dir, 'Previous kit');
         if (installed && previous.composition.id !== installed.id) {
           throw failure('upgrade_previous_kit_mismatch',
@@ -1173,6 +1181,9 @@ export async function upgradeWorkspace(root, {
     const selectedRoles = Array.isArray(profile?.packages) ? profile.packages : ['sdk', 'tools', 'authority', 'session'];
     const pkgPath = join(dir, 'package.json');
     const pkgJson = await readJson(pkgPath, true) ?? { name: 'tendriller-pages', private: true, type: 'module', dependencies: {} };
+    if (kitPkg?.engines?.node && (!pkgJson.engines?.node || pkgJson.engines.node === '>=24')) {
+      pkgJson.engines = { ...(pkgJson.engines ?? {}), node: kitPkg.engines.node };
+    }
     pkgJson.dependencies = { ...(pkgJson.dependencies ?? {}) };
     for (const role of selectedRoles) {
       const comp = (composition.components ?? []).find(item => item.role === role);
@@ -1181,26 +1192,36 @@ export async function upgradeWorkspace(root, {
     }
     await replaceJson(pkgPath, pkgJson);
 
-    const lockStage = await mkdtemp(join(tmpdir(), 'tendril-upgrade-lock-'));
-    try {
-      await cp(pkgPath, join(lockStage, 'package.json'));
-      await cp(join(dir, 'packages'), join(lockStage, 'packages'), { recursive: true });
-      await exec(npmBin, ['install', '--package-lock-only', '--ignore-scripts', '--no-audit', '--no-fund'], {
-        cwd: lockStage, timeout: 120_000, maxBuffer: 16 * 1024 * 1024,
-      });
-      const generatedLock = await readFile(join(lockStage, 'package-lock.json'), 'utf8');
-      const tmpLock = join(dir, `package-lock.${randomBytes(6).toString('hex')}.tmp`);
-      await writeFile(tmpLock, generatedLock, { flag: 'wx', mode: 0o644, flush: true });
-      await rename(tmpLock, join(dir, 'package-lock.json'));
-    } finally {
-      await rm(lockStage, { recursive: true, force: true });
+    const skipInstall = Boolean(noInstall) || (process.env.TENDRIL_SEA === '1' && !existsSync(join(dir, 'node_modules')));
+    if (!skipInstall) {
+      const runNpm = async (args, cwd, timeout) => {
+        try {
+          return await exec(npmBin, args, { cwd, timeout, maxBuffer: 16 * 1024 * 1024 });
+        } catch (error) {
+          if (error?.code === 'ENOENT') {
+            throw failure('npm_missing', `${npmBin} is not installed on PATH. Rerun with --no-install (or use the standalone tendril binary) to update kit files without npm.`, 1);
+          }
+          throw error;
+        }
+      };
+
+      const lockStage = await mkdtemp(join(tmpdir(), 'tendril-upgrade-lock-'));
+      try {
+        await cp(pkgPath, join(lockStage, 'package.json'));
+        await cp(join(dir, 'packages'), join(lockStage, 'packages'), { recursive: true });
+        await runNpm(['install', '--package-lock-only', '--ignore-scripts', '--no-audit', '--no-fund'], lockStage, 120_000);
+        const generatedLock = await readFile(join(lockStage, 'package-lock.json'), 'utf8');
+        const tmpLock = join(dir, `package-lock.${randomBytes(6).toString('hex')}.tmp`);
+        await writeFile(tmpLock, generatedLock, { flag: 'wx', mode: 0o644, flush: true });
+        await rename(tmpLock, join(dir, 'package-lock.json'));
+      } finally {
+        await rm(lockStage, { recursive: true, force: true });
+      }
+
+      await runNpm(['ci', '--ignore-scripts', '--no-audit', '--no-fund'], dir, 180_000);
     }
 
-    await exec(npmBin, ['ci', '--ignore-scripts', '--no-audit', '--no-fund'], {
-      cwd: dir, timeout: 180_000, maxBuffer: 16 * 1024 * 1024,
-    });
-
-    const postCheck = await verifyWorkspaceComposition(dir, { requireInstalled: true });
+    const postCheck = await verifyWorkspaceComposition(dir, { requireInstalled: !skipInstall });
     if (!postCheck.ok) {
       throw Object.assign(
         failure('workspace_upgrade_verification_failed', postCheck.issues.map(i => i.message).join(' '), 1),

@@ -13,8 +13,17 @@ npm ci
 npm run build
 npm --prefix tools ci
 npm run build:tools
+npm run build:sea      # optional: standalone single-executable binary (dist/sea/tendril-<os>-<arch>)
 npm run test:tools
 ```
+
+### Standalone Node SEA binary (`npm run build:sea`)
+
+`npm run build:sea` (`scripts/build-sea.mjs` + `tools/sea/launcher.cjs`) packages the built public artifacts (`@tendriller/tools`, `@tendriller/core`, `@tendriller/kit`, `@chronolog/peer-session`, `@chronolog/authority`, and `esbuild-wasm`) into a compressed bundle injected into an official SHA-256-verified Node 22.x SEA host binary (`dist/sea/tendril-<os>-<arch>` + `dist/sea/sea-manifest.json`). The resulting binary:
+
+- Requires **no Node, `npm`, `node_modules`, `tar`, or `which`** on the target machine.
+- Supports multi-call dispatch (`tendril` and symlinked `git-remote-tendril`) and provides embedded fallback resolution (`TENDRIL_SEA_RUNTIME_DIR`) for `tendril page init|build|publish`.
+- Automatically downloads and SHA-256-verifies an official `nodejs.org` binary into `.cache/node-sea/` when the build host's system `node` (e.g., Debian's dynamically linked `libnode.so`) lacks the `NODE_SEA_FUSE` sentinel.
 
 A consumer extracts the resulting `tendriller-tools-*.tgz` or installs the package
 and uses its declared bins/exports. It independently supplies a bootstrap module

@@ -5,7 +5,7 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { copyTemplateToPage, createPageFromTemplate, describeTemplate, ejectInstance, findSessionInstance, hasPageModule, listTemplates, loadTemplate, pageSource, rawParams, resolveParams, scaffoldTemplate, sessionIdentity, syncTemplateInstances } from '../lib/templates.mjs';
+import { copyTemplateToPage, createPageFromTemplate, describeTemplate, ejectInstance, findSessionInstance, hasPageModule, initializeWorkspacePage, listTemplates, loadTemplate, pageSource, rawParams, resolveParams, scaffoldTemplate, sessionIdentity, syncTemplateInstances } from '../lib/templates.mjs';
 import { parseArgs } from '../lib/args.mjs';
 
 const starter = fileURLToPath(new URL('../../../docs/tutorial/', import.meta.url));
@@ -205,4 +205,22 @@ test('manifests are validated', async () => {
   await mkdir(join(root, 'templates', 'broken2'));
   await writeFile(join(root, 'templates', 'broken2', 'template.json'), JSON.stringify({ format: 'tendriller-template/v1', name: 'broken2', version: '1.0.0', title: 'x', description: 'y', extends: 'broken' }));
   await assert.rejects(loadTemplate(root, 'broken'), /extends itself/);
+});
+
+test('initializeWorkspacePage supports declarative domain-only pages without setup.mjs', async () => {
+  const root = await workspaceFolder();
+  const { workspace } = stubWorkspace(root);
+  await workspace.createPage('decl', { name: 'Declarative' });
+  const dir = join(root, 'pages', 'decl');
+  await mkdir(dir, { recursive: true });
+  await writeFile(join(dir, 'tendril.json'), JSON.stringify({ format: 'tendriller-page/v1', name: 'decl', title: 'Declarative', entry: 'page.mjs', html: 'index.html' }));
+  await writeFile(join(dir, 'domain.mjs'), 'export const definition = { id: "decl" }; export const imports = { "app/x": "export default {};" }; export const topics = { x: { module: "app/x" } }; export const executionProfile = "chronolog-v2";\n');
+  // Stub @tendriller/kit helpers inside the workspace node_modules so the fallback path is exercised directly.
+  const kitDir = join(root, 'node_modules', '@tendriller', 'kit');
+  await mkdir(join(kitDir, 'helpers'), { recursive: true });
+  await writeFile(join(kitDir, 'package.json'), JSON.stringify({ name: '@tendriller/kit', type: 'module', exports: { './helpers/*': './helpers/*.mjs' } }));
+  await writeFile(join(kitDir, 'helpers', 'prepare-host.mjs'), 'export async function prepareHost(ctx, opts) { return { hostPrepared: opts.executionProfile, slug: ctx.page.slug }; }\n');
+  await writeFile(join(kitDir, 'helpers', 'page-data.mjs'), 'export async function initializePageData(ctx, opts) { return { creator: opts.browserFirst ? "browser" : "agent", topics: Object.keys(opts.topics) }; }\n');
+  const result = await initializeWorkspacePage(workspace, 'decl', { genesis: { browserFirst: false } });
+  assert.deepEqual(result, { hostPrepared: 'chronolog-v2', slug: 'decl', creator: 'agent', topics: ['x'] });
 });

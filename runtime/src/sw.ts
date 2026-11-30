@@ -45,6 +45,10 @@ let sequence: Promise<void> = Promise.resolve();
 // worker adds no Cache Storage entry (`forgetLocalData`).
 const saving = new AbortController();
 let forgotten = false;
+// In-memory decrypted virtual file mounts for two-layer encrypted private publications.
+// Never persisted to Cache Storage; cleared immediately on `forgetLocalData()`.
+const PRIVATE_MOUNT_RE = /\/_tendril\/private\/([a-f0-9]{64})\/(.+)$/;
+const privateMounts = new Map<string, Map<string, { bytes: Uint8Array; type: string }>>();
 const queued = (task: () => Promise<void>): Promise<void> => {
   const pending = sequence.then(task, task);
   sequence = pending.catch(() => {});
@@ -405,6 +409,7 @@ async function navigate(event: FetchEvent): Promise<Response> {
  * never waits behind a download and nothing a save had already started survives it.
  */
 function forgetLocalData(): Promise<void> {
+  privateMounts.clear();
   if (!forgotten) {
     forgotten = true;
     saving.abort();
@@ -616,6 +621,32 @@ sw.addEventListener("message", event => {
     if (client?.id) pendingRefreshClients.add(client.id);
     return;
   }
+  if (data?.t === "private_mount") {
+    const releaseId = typeof data.releaseId === "string" && /^[a-f0-9]{64}$/.test(data.releaseId) ? data.releaseId : null;
+    if (!forgotten && releaseId && Array.isArray(data.files)) {
+      const files = new Map<string, { bytes: Uint8Array; type: string }>();
+      for (const item of data.files) {
+        if (!item || typeof item.path !== "string" || !safePath(item.path)) continue;
+        const bytes = item.bytes instanceof Uint8Array ? item.bytes : item.bytes instanceof ArrayBuffer ? new Uint8Array(item.bytes) : null;
+        if (!bytes) continue;
+        files.set(item.path, { bytes, type: typeof item.type === "string" && item.type ? item.type : "application/octet-stream" });
+      }
+      if (privateMounts.size >= 4 && !privateMounts.has(releaseId)) {
+        const oldest = privateMounts.keys().next().value;
+        if (oldest) privateMounts.delete(oldest);
+      }
+      privateMounts.set(releaseId, files);
+      event.ports[0]?.postMessage({ t: "private_mount", releaseId, status: "ready", count: files.size });
+    } else {
+      event.ports[0]?.postMessage({ t: "private_mount", releaseId, status: "error" });
+    }
+    return;
+  }
+  if (data?.t === "private_unmount") {
+    if (typeof data.releaseId === "string") privateMounts.delete(data.releaseId);
+    else privateMounts.clear();
+    return;
+  }
   if (data?.t === "forget") {
     // This page's data was removed from the device (removal or "Sign out and remove"):
     // drop every saved release of this scope, the registry and the share inbox.
@@ -675,6 +706,47 @@ sw.addEventListener("fetch", event => {
     return;
   }
   if (request.method !== "GET" || request.headers.has("range")) return;
+  const privMatch = !url.search && !url.hash && url.href.startsWith(SCOPE) ? PRIVATE_MOUNT_RE.exec(url.pathname) : null;
+  if (privMatch) {
+    const releaseId = privMatch[1]!;
+    const relPath = safeDecode(privMatch[2]!);
+    const mount = privateMounts.get(releaseId);
+    const file = relPath !== undefined ? mount?.get(relPath) : undefined;
+    if (file) {
+      event.respondWith(new Response(file.bytes.slice().buffer, {
+        status: 200,
+        headers: {
+          "Content-Type": file.type,
+          "Cache-Control": "no-store",
+          "X-Content-Type-Options": "nosniff",
+          "Cross-Origin-Resource-Policy": "same-origin",
+        },
+      }));
+      return;
+    }
+    // Fall back to the active public shell publication for shared public assets
+    // (worker.mjs, kit.mjs, chunks/*, assets/*.wasm, explicitly allowlisted publicAssets).
+    if (mount && relPath && safePath(relPath)) {
+      event.respondWith((async () => {
+        const meta = await readRegistry();
+        const pubId = meta.clients[event.clientId] || meta.latest;
+        const pub = pubId ? meta.publications[pubId] : undefined;
+        if (pub) {
+          const fallbackUrl = absolute(encodePublicationPath(relPath), absolute(pub.base));
+          const fallbackEvent = {
+            ...event,
+            clientId: event.clientId,
+            request: new Request(fallbackUrl, { method: "GET", credentials: "same-origin" }),
+          } as FetchEvent;
+          return staticAsset(fallbackEvent);
+        }
+        return new Response("Not found", { status: 404, headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });
+      })());
+      return;
+    }
+    event.respondWith(new Response("Not found", { status: 404, headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } }));
+    return;
+  }
   if (request.mode === "navigate" && url.href.startsWith(SCOPE)) event.respondWith(navigate(event));
   else if (!url.search && !url.hash && (/\/_publications\/[A-Za-z0-9_-]+\//.test(url.pathname) || /\/_tendril\/(runtime|assets)\/[a-f0-9]{64}\//.test(url.pathname))) event.respondWith(staticAsset(event));
 });

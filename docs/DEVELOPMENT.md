@@ -6,7 +6,8 @@ Use Node 22.15 or newer and `npm ci`. Core builds independently of contrib. Ther
 | --- | --- |
 | `npm run build` | Build and package SDK, runtime and generic participant engine. Also writes the untracked `server/src/runtime-release.json`, so run it before `npm run typecheck` or the server tests in a fresh checkout |
 | `npm run build:tools` | Package the session CLI, authored-file packer and explicit preview against built public artifacts |
-| `npm run build:artifacts` | Build all four public archives |
+| `npm run build:sea` | Build the self-contained Node SEA binary (`dist/sea/tendril-<os>-<arch>`, multi-call `tendril` + `git-remote-tendril`, zero Node/`node_modules` required at runtime) |
+| `npm run build:artifacts` | Build all public archives |
 | `npm run dev` | Build assets and run the local account/page host |
 | `npm run dev:host -- --release FULL_SOURCE_SHA --open` | Run a verified release's packed host and assets with retained local storage and a synthetic owner; see [local release testing](LOCAL_HOST.md) |
 | `node scripts/test-dev-host.mjs --artifacts /absolute/release-assets` | After sealing a release: verify local-host startup, synthetic browser sign-in, owner claim, assets and retained state across restart |

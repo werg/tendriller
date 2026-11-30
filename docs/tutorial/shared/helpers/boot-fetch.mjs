@@ -114,5 +114,10 @@ export async function fetchBootJson(url, { signal, onRetry, notice = createBootN
 
 /** The page's public `configuration.json` (next to the page module unless `url` says otherwise), retried as above. */
 export function loadPublicConfiguration({ url = new URL('./configuration.json', globalThis.document?.baseURI ?? globalThis.location?.href), ...options } = {}) {
+  const privConfig = globalThis.__TENDRIL_PRIVATE__?.configuration;
+  const href = typeof url === 'string' ? url : url?.href ?? '';
+  if (privConfig && typeof privConfig === 'object' && (!href || /(?:^|\/)configuration\.json(?:[?#]|$)/u.test(href))) {
+    return Promise.resolve(structuredClone(privConfig));
+  }
   return fetchBootJson(url, options);
 }

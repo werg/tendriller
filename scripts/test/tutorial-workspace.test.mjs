@@ -18,17 +18,18 @@ const PAGE = 'abcdefghijkl', TOKEN = 'ta_' + 'b'.repeat(32), AGENT = 'ag_' + 'c'
 async function kit(t) {
   const directory = await mkdtemp(join(tmpdir(), 'kit-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
-  await cp(join(root, 'docs/tutorial'), directory, { recursive: true });
+  await cp(join(root, 'docs/tutorial'), directory, { recursive: true, filter: src => !/(?:^|[/\\])shared(?:[/\\]|$)/u.test(src.slice(join(root, 'docs/tutorial').length)) });
   for (const [scope, name, source] of [['@tendriller', 'core', 'dist/sdk'], ['@chronolog', 'peer-session', 'node_modules/@chronolog/peer-session'], ['@chronolog', 'authority', 'node_modules/@chronolog/authority'], ['@chronolog', 'pack', 'node_modules/@chronolog/pack'], ['@jitl', 'quickjs-ng-wasmfile-release-sync', 'node_modules/@jitl/quickjs-ng-wasmfile-release-sync']]) {
     await mkdir(join(directory, 'node_modules', scope), { recursive: true });
     await symlink(join(root, source), join(directory, 'node_modules', scope, name));
   }
-  // The tools package is copied so its runtime imports resolve inside this workspace's install.
+  // The tools and kit packages are copied so their runtime imports resolve inside this workspace's install.
+  await cp(join(root, 'dist/kit'), join(directory, 'node_modules/@tendriller/kit'), { recursive: true });
   await cp(join(root, 'dist/tools'), join(directory, 'node_modules/@tendriller/tools'), { recursive: true });
-  // `npm install` adds the tools' declared dependencies (the pinned esbuild-wasm), and the kit
-  // installs the native esbuild of the same version (docs/BUILD_AN_APP.md).
+  // `npm install` adds only the tools' declared dependency (the pinned esbuild-wasm);
+  // no separate native esbuild install is required for standard or custom page builds.
   const tools = JSON.parse(await readFile(join(root, 'dist/tools/package.json'), 'utf8'));
-  for (const name of [...Object.keys(tools.dependencies ?? {}), 'esbuild']) await symlink(join(root, 'node_modules', name), join(directory, 'node_modules', name));
+  for (const name of Object.keys(tools.dependencies ?? {})) await symlink(join(root, 'node_modules', name), join(directory, 'node_modules', name));
   await mkdir(join(directory, 'node_modules/.bin'), { recursive: true });
   await symlink(join(directory, 'node_modules/@tendriller/tools/bin/tendril.mjs'), join(directory, 'node_modules/.bin/tendril'));
   return directory;

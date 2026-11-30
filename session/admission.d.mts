@@ -48,12 +48,22 @@ export declare function inviteEmailDigest(secret: Uint8Array, email: string): Pr
 /** A device key as people compare it on two screens: the first 16 hex digits in groups of four. */
 export declare function deviceFingerprint(publicKey: string): string;
 
+export interface PrivateReducerSeed {
+  readonly imports?: CreateLogGenesisOptions['imports'];
+  readonly topics?: CreateLogGenesisOptions['topics'];
+  readonly packages?: CreateLogGenesisOptions['packages'];
+  readonly bundle?: CreateLogGenesisOptions['bundle'];
+  readonly seals?: CreateLogGenesisOptions['seals'];
+}
+
 export interface CreatedPageGenesis {
   readonly logId: string;
   readonly genesis: LogGenesis;
   readonly genesisBytes: Uint8Array;
   readonly casNodes: readonly SessionCasNode[];
   readonly epoch0Key?: Uint8Array;
+  /** Application reducers/seals kept out of public genesis when `privateReducers: true` on a private log. */
+  readonly privateReducerSeed?: PrivateReducerSeed;
 }
 
 export type PageAuthorityConfig =
@@ -73,6 +83,8 @@ type PageGenesisOptions = Pick<CreateLogGenesisOptions,
   readonly signalPolicy?: SignalPolicyPreset;
   /** Whose snapshot bundles a new device adopts without replay (default `administrators`). */
   readonly snapshotTrust?: SnapshotTrustMode;
+  /** Keep application topics, imports, and reducer seals out of public genesis (`chronolog.reducers.default`). */
+  readonly privateReducers?: boolean;
   /** Paranoid mode from genesis: std policy mode `paranoid`, snapshot trust `none`, metered fuel. */
   readonly paranoid?: boolean;
   /** Genesis limits (Chronolog `GenesisLimits`); omitted fields take Chronolog's defaults. */
@@ -107,6 +119,21 @@ export declare function openPageGenesis(options: PageGenesisOptions & {
   readonly created: boolean;
   readonly fromCache?: boolean;
   readonly seededVersion?: HostApplication['seededVersion'];
+}>;
+
+export declare function installPrivateReducers(
+  session: ApplicationSession,
+  seed: PrivateReducerSeed | null | undefined,
+  options?: {
+    readonly group?: string;
+    readonly operationId?: string;
+    readonly peers?: AuthorityClient;
+    readonly signal?: AbortSignal;
+  },
+): Promise<{
+  readonly installed: boolean;
+  readonly changedImports?: readonly string[];
+  readonly changedTopics?: readonly string[];
 }>;
 
 export type AdmissionPhase = 'admitted' | 'waiting-admission' | 'waiting-approval' | 'waiting-keys' | 'removed' | 'closed';

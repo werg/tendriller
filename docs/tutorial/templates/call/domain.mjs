@@ -1,7 +1,7 @@
 import { defineApplication } from '@chronolog/peer-session/browser';
-import { agentPipe } from '../../shared/helpers/agent-pipe.mjs';
-import { callCommands, callQueries, callTopics } from '../../shared/helpers/call-domain.mjs';
-import { RETAINED_FEED_REDUCER_SOURCE, retainedFeedQuery } from '../../shared/helpers/retained-feed.mjs';
+import { agentPipe } from '@tendriller/kit/helpers/agent-pipe';
+import { callCommands, callQueries, callTopics } from '@tendriller/kit/helpers/call-domain';
+import { RETAINED_FEED_REDUCER_SOURCE, retainedFeedQuery } from '@tendriller/kit/helpers/retained-feed';
 
 export const reducerSource = RETAINED_FEED_REDUCER_SOURCE;
 

@@ -313,23 +313,33 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
 
   // The binding is added on first write (`init`), so pages without source never load SQLite.
   // Direct sessions return topic state synchronously; attached WorkerApplicationSessions return a Promise.
+  const PRIVATE_REDUCERS_DEFAULT = 'chronolog.reducers.default';
   const syncBound = () => {
-    const res = session.topic?.('$reducers');
-    if (res && typeof res.then === 'function') return null;
-    return Boolean(res?.topics?.[topic]);
+    const pub = session.topic?.('$reducers');
+    if (pub && typeof pub.then === 'function') return null;
+    if (pub?.topics?.[topic]) return true;
+    const priv = session.topic?.(PRIVATE_REDUCERS_DEFAULT);
+    if (priv && typeof priv.then === 'function') return null;
+    return Boolean(priv?.topics?.[topic]);
   };
   const isBound = async () => {
     const sync = syncBound();
     if (sync !== null) return sync;
-    return Boolean((await topicState('$reducers'))?.topics?.[topic]);
+    const pub = await topicState('$reducers');
+    if (pub?.topics?.[topic]) return true;
+    const priv = await topicState(PRIVATE_REDUCERS_DEFAULT);
+    return Boolean(priv?.topics?.[topic]);
   };
   const EMPTY = { summary: { format: SOURCE_FORMAT, defaultBranch: 'main', head: null, refCount: 0, commitCount: 0, mirror: null },
     refs: { defaultBranch: 'main', refs: [], cursor: null }, log: { head: null, commits: [], cursor: null }, commits: { commits: [] }, tags: { tags: [] }, has: { present: [] } };
   const query = async input => (await isBound()) ? (await session.query(topic, input)).value : (EMPTY[input.kind] ?? null);
-  /** Bind the `source` topic (an administrator's `$reducers` update) unless it is bound already. */
+  /** Bind the `source` topic (encrypted `chronolog.reducers.default` on private pages, public `$reducers` on public pages). */
   async function init({ operationId = `source-init-${topic}` } = {}) {
     if (await isBound()) return { topic, bound: true, created: false };
-    const op = await session.submit({ operationId, visibility: 'public', updates: [{ topic: '$reducers', input: { topics: { [topic]: SOURCE_BINDING } } }] });
+    const isPriv = await isPrivateLog();
+    const op = isPriv
+      ? await session.submit({ operationId, updates: [{ topic: PRIVATE_REDUCERS_DEFAULT, input: { topics: { [topic]: SOURCE_BINDING } } }] })
+      : await session.submit({ operationId, visibility: 'public', updates: [{ topic: '$reducers', input: { topics: { [topic]: SOURCE_BINDING } } }] });
     const settled = await op.materialized();
     if (settled.outcome !== 'accepted' && !(await isBound())) {
       throw failure('source_uninitialized', `This page has no source repository yet and ${settled.rejectionCode ?? 'this device'} could not add it: an administrator runs \`tendril source init\` (or commits first).`);
@@ -1023,7 +1033,46 @@ export function createSourceOwnerExtensions(session) {
       return session.cas.has(hash, 'public');
     },
     async 'source.meta'() {
-      return { privateLog: Boolean(session.genesis?.privateLog) };
+      return {
+        privateLog: Boolean(session.genesis?.privateLog),
+        paranoid: Boolean(session.topic?.('$admission')?.paranoid),
+      };
+    },
+    async 'privatePub.prepare'(opts = {}) {
+      const { prepareEncryptedRelease } = await import('../contract/private-publication.mjs');
+      const group = typeof opts.group === 'string' && opts.group.trim() ? opts.group.trim() : 'default';
+      let epoch = session.currentEpoch(group);
+      if (epoch < 0 && group === 'default' && typeof session.rotateEpoch === 'function') {
+        await session.rotateEpoch();
+        epoch = session.currentEpoch(group);
+      }
+      const epochKey = epoch >= 0 ? session.epochKey(epoch, group) : null;
+      if (!(epochKey instanceof Uint8Array)) {
+        throw failure('private_pub_key_missing', `Missing epoch key for group ${group} epoch ${epoch}.`);
+      }
+      const toBytes = v => (v instanceof Uint8Array ? v : new Uint8Array(v));
+      const files = (opts.files ?? []).map(f => ({ path: f.path, bytes: toBytes(f.bytes), type: f.type }));
+      const externalBlobs = (opts.externalBlobs ?? []).map(b => ({ path: b.path, bytes: toBytes(b.bytes), type: b.type }));
+      const prepared = await prepareEncryptedRelease({
+        files,
+        externalBlobs,
+        entry: opts.entry ?? 'app.mjs',
+        css: opts.css ?? [],
+        params: opts.params,
+        logId: session.applicationId,
+        group,
+        epoch,
+        epochKey,
+        commitSha: opts.commitSha,
+        message: opts.message,
+      });
+      return {
+        release: prepared.release,
+        uploads: prepared.uploads,
+        plainRootHash: prepared.plainRootHash,
+        group,
+        epoch,
+      };
     },
     async 'source.derivation'(opts = {}) {
       return createSourceRepo(session, opts?.topic ? { topic: opts.topic } : {}).derivation(opts);

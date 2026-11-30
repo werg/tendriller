@@ -1,4 +1,4 @@
-import { servePageWorker } from '../../shared/helpers/page-worker.mjs';
+import { servePageWorker } from '@tendriller/kit/helpers/page-worker';
 import { definition, imports, topics } from './domain.mjs';
 
 servePageWorker({ definition, imports, topics, sqliteWasmUrl: sqliteCasWasmUrl });

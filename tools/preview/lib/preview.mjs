@@ -4,9 +4,26 @@ import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import { readFileSync, realpathSync, statSync, existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { join, resolve, sep, posix } from 'node:path';
+import { dirname, join, resolve, sep, posix } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { guessType, listFiles } from '../../cli/lib/pack.mjs';
 import { assets as runtimeAssets, manifest as runtimeManifest } from './preview-bundle.mjs';
+
+let runtimeDiskDir;
+function resolveRuntimeDiskAsset(requestPath) {
+  const prefix = `/_tendril/runtime/${runtimeManifest.id}/`;
+  if (!requestPath.startsWith(prefix)) return null;
+  const rel = requestPath.slice(prefix.length);
+  if (!runtimeManifest.assets.some(item => item.path === rel)) return null;
+  if (runtimeDiskDir === undefined) {
+    try { runtimeDiskDir = dirname(fileURLToPath(import.meta.resolve('@tendriller/runtime/manifest'))); }
+    catch { runtimeDiskDir = null; }
+  }
+  if (!runtimeDiskDir) return null;
+  const file = resolve(runtimeDiskDir, rel);
+  if (!file.startsWith(runtimeDiskDir + sep) || !existsSync(file)) return null;
+  return readFileSync(file);
+}
 
 export function loadPlaywright(cwd = process.cwd(), explicitPath) {
   const require = createRequire(join(cwd, 'preview-loader.cjs'));
@@ -100,7 +117,9 @@ export async function startServer(directory, options = {}) {
       if (path === '/favicon.ico') return send(204, 'image/x-icon', '');
       if (path.startsWith('/_tendril/')) {
         const content = assets[path];
-        return content ? send(200, guessType(path), Buffer.from(content, 'base64')) : json(404, { error: 'No preview host service exists at this path' });
+        if (content) return send(200, guessType(path), Buffer.from(content, 'base64'));
+        const diskBytes = options.assets ? null : resolveRuntimeDiskAsset(path);
+        return diskBytes ? send(200, guessType(path), diskBytes) : json(404, { error: 'No preview host service exists at this path' });
       }
       const immutable = /^\/_publications\/([a-f0-9]{64})\/(.*)$/u.exec(path);
       const selected = immutable ? publications.get(immutable[1]) : snapshot();

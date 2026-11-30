@@ -1,5 +1,5 @@
-import { openNativePage } from '../../shared/native-page.mjs';
-import { followCall } from '../../shared/media/call-agent.mjs';
+import { openNativePage } from '@tendriller/kit/native-page';
+import { followCall } from '@tendriller/kit/media/call-agent';
 import { definition, imports, topics } from './domain.mjs';
 
 /**

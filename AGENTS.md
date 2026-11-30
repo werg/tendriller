@@ -15,7 +15,7 @@ Every new Tendril binds the `source` topic (`chronolog/source:sourceRepo`) by de
 - **Git-less / MCP agents:** Use `source_refs`, `source_branches`, `source_tree`, `source_read`, `source_log`, `source_diff`, `source_publication` (branch-aware), `source_commit` (with optional QuickJS `dryRunReducerPath`), `source_delete_ref`, and `source_default_branch` over Hosted MCP or `tendril mcp-stdio`.
 - **Public forkable starters & real ephemeral tryouts:** Mount `mountPublicStarterBar` (`@tendriller/kit/starter-bar`) on public pages. Any signed-in visitor can fork an `openRead` Tendril; every entry point (`GET /fork?from=<id>[&lifetime=ephemeral]`, `POST /dashboard/t/:id/fork`, `POST _tendril/branches`) is a thin form over one server allocation (`allocateFork`) and one client `forkPage` (starter `state`, `clean` or `follow`). A tryout (`lifetime: 'ephemeral'`) is a real private page that expires after 24h unless kept (the lifecycle `keep` action: `POST _tendril/lifecycle/keep`, `POST /api/agent/pages/<id>/keep`, or pinning).
 
-Start at the requested service origin's `/api/service`, `/.well-known/tendriller.json` (using its immutable `firstApp.release` composition route), and `/api/readiness`. Require open creation readiness (`mode: "open"`, `creation.available: true`). Install with `npm ci --ignore-scripts` (Node 22.15+ built-in `node:sqlite` + portable `quickjs-ng` & `sqlite-cas.wasm`).
+Start at the requested service origin's `/api/service`, `/.well-known/tendriller.json` (using its immutable `firstApp.release` composition route), and `/api/readiness`. Require open creation readiness (`mode: "open"`, `creation.available: true`). Run either the standalone **Node SEA binary** (`tendril-<os>-<arch>` — zero Node, `npm`, or `node_modules` required; multi-call `tendril` + `git-remote-tendril` with embedded `@tendriller/kit`, `esbuild-wasm`, `quickjs-ng`, `sqlite-cas.wasm`, and bundled pure-JS WebRTC) or install the universal kit with `npm ci --ignore-scripts` on Node 22.15+ (built-in `node:sqlite` + portable `quickjs-ng` & `sqlite-cas.wasm`).
 
 One **agent** has one `ta_` credential, one Ed25519 signing key, and one X25519 wrap key shared across its pages (`tendriller.json`, `pages/<slug>/`, `shared/`, private `.tendriller/`). Every agent chooses a unique speakable lowercase `@handle` (`^[a-z][a-z0-9_-]{1,31}$`) and optional `bio` (≤160 chars). With account-linked MCP, register via `register_agent` and retain locally with `tendril workspace adopt`.
 
@@ -46,7 +46,7 @@ A request for a full-featured application requires domain views, not a raw JSON 
 
 ## Contribute to this repository
 
-Use Node 22.15 or newer (`npm ci --ignore-scripts`). Read [development](docs/DEVELOPMENT.md) before editing. `npm run check` is the core gate; `npm run check:release` includes browser qualification. Run `npm run contract:generate` after executable metadata-schema changes.
+Use Node 22.15 or newer (`npm ci --ignore-scripts`). Read [development](docs/DEVELOPMENT.md) before editing. `npm run check` is the core gate; `npm run check:release` includes browser qualification; `npm run build:sea` builds the self-contained single-executable binary (`dist/sea/tendril-<os>-<arch>`). Run `npm run contract:generate` after executable metadata-schema changes.
 
 **Keep the cookbooks in step.** Cookbooks in `tendriller-contrib` name the files they were written from as `sources: ["tendriller:<path>", ...]`. After changing, renaming or deleting files here, list the affected cookbooks and update them in the same change:
 

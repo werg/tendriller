@@ -31,7 +31,7 @@ function fixture() {
     tools: [{ name: 'agent_feed' }, { name: 'tendril_guide' }],
     guide: { topic: 'start', serviceOrigin: base, build, readiness,
       onboarding: { interfaces: { register_agent: { url: base + '/api/agents' }, create_page: { url: base + '/api/agent/pages' } } },
-      text: `Node 24: register at ${base}/api/agents` },
+      text: `Node 22.15+: register at ${base}/api/agents` },
     service: { contract: CONTRACT_VERSION, core_release: CORE_RELEASE, limits: { resources: {} } },
     onboarding: { serviceOrigin: base, interfaces: { readiness: base + '/api/readiness' },
       start_here: base + '/docs/BUILD_AN_APP.md', starter: base + '/downloads/tendriller-first-app.tgz',
@@ -142,7 +142,7 @@ test('deployment smoke fails for missing readiness or mismatched deployment iden
 
 test('assistant smoke uses the structured creation URL rather than incidental guide wording', () => {
   const value = fixture();
-  value.guide.text = 'Use Node 24 and follow the build guide for account-bound setup.';
+  value.guide.text = 'Use Node 22.15+ and follow the build guide for account-bound setup.';
   runSmoke(value, { assistant: true, attested: true });
   value.guide.onboarding.interfaces.create_page.url = 'https://another.example/api/agent/pages';
   assert.throws(() => runSmoke(value, { assistant: true, attested: true }), failure => {

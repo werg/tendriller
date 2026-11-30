@@ -165,7 +165,7 @@ for another attempt. A deliberate new Analyze action is a new request.
 Inside the connected page, compose it with the existing session:
 
 ```js
-import { createPeerInferenceClient } from '../../shared/media/inference-client.mjs';
+import { createPeerInferenceClient } from '@tendriller/kit/media/inference-client';
 
 const inference = createPeerInferenceClient({
   session,
@@ -213,7 +213,7 @@ After the operation resolves, **Start another observation** opens a fresh review
 capture, optional analysis, explicit editing and durable commit:
 
 ```js
-import { createReviewedInput } from '../../shared/helpers/reviewed-input.mjs';
+import { createReviewedInput } from '@tendriller/kit/helpers/reviewed-input';
 
 const review = createReviewedInput({
   analyze: input => inference.analyze(input),
@@ -292,7 +292,7 @@ element, extracts a frame with canvas, and releases its resources. The runtime's
 the page-wide Stop all boundary. It does not acquire or select a photo.
 
 ```js
-import { createCameraController } from '../../shared/media/camera.mjs';
+import { createCameraController } from '@tendriller/kit/media/camera';
 
 const camera = createCameraController({ runtime: tendril, video, onStatus });
 await camera.start(trustedClickEvent);
@@ -311,7 +311,7 @@ For simple on-device dictation into a `<textarea>`/`<input>` or transcribing an 
 For custom reviewed-draft flows with explicit preparation phases, `shared/media/voice.mjs` wraps the existing optional `createVoice` lifecycle. By default it uses `tendril.loadVoice()` (falling back to `import(tendril.assetUrl('voice.mjs'))`), preserving the selected runtime. A bundled app can supply `loadVoice: () => import('@tendriller/runtime/voice')`. `@tendriller/core/voice` supplies types, not this runtime constructor.
 
 ```js
-import { createVoiceController } from '../../shared/media/voice.mjs';
+import { createVoiceController } from '@tendriller/kit/media/voice';
 
 const voice = createVoiceController({
   runtime: tendril,

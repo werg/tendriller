@@ -120,11 +120,12 @@ try {
   if (values['first-app-archive']) {
     const archive = resolve(values['first-app-archive']);
     const release = await jsonFile(join(root, 'dist/manifest.json'));
-    const manifestKit = sqlBrowser ? release.first_apps?.sql : release.first_app;
-    const kitRole = sqlBrowser ? 'first-app-sql' : 'first-app';
+    const hasLegacySql = sqlBrowser && release.artifacts.some(item => item.role === 'first-app-sql');
+    const manifestKit = hasLegacySql ? release.first_apps?.sql : release.first_app;
+    const kitRole = hasLegacySql ? 'first-app-sql' : 'first-app';
     const record = release.artifacts.find(item => item.role === kitRole && item.file === manifestKit?.file);
     assert.ok(record, 'The release manifest must bind the selected first-app profile archive');
-    assert.equal(manifestKit.profile, selectedProfile); assert.deepEqual(manifestKit.packages, profileSpec.packages);
+    assert.ok([selectedProfile, 'universal'].includes(manifestKit.profile)); assert.deepEqual(manifestKit.packages, profileSpec.packages);
     assert.equal(sha256(await readFile(archive)), record.sha256, 'The selected first-app archive must match the release manifest');
     const composition = JSON.parse(await run('tar', ['-xOf', archive, 'composition.json']));
     assert.deepEqual(composition.profiles?.[selectedProfile], profileSpec);
@@ -210,10 +211,8 @@ try {
     assert.ok(sessionArchive, 'The first-app archive must carry its pinned session package.');
     report.composition = { id: composition.id, first_app_sha256: record.sha256 };
   } else await run('tar', ['-xzf', sourceArchive, '-C', app]);
-  const buildDependencies = [await packDependency('esbuild'),
-    await packDependency(`@esbuild/${process.platform}-${process.arch}`)];
   await run('npm', ['install', '--ignore-scripts', '--no-audit', '--no-fund',
-    '--cache', npmCache, archives.sdk, archives.kit, archives.tools, archives.authority, sessionArchive, ...buildDependencies]);
+    '--cache', npmCache, archives.sdk, archives.kit, archives.tools, archives.authority, sessionArchive]);
   const sessionProof = await jsonFile(join(app, 'node_modules/@chronolog/peer-session/provenance.json'));
   if (!values.diagnostic) assert.equal(sessionProof.dirty, false, 'Use a clean, explicitly selected public Chronolog archive.');
   const authorityProof = await jsonFile(join(app, 'node_modules/@chronolog/authority/provenance.json'));

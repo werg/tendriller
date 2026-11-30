@@ -28,7 +28,8 @@ export function onboardingDescriptor(base) {
     firstApp: { release: {
       manifest: `https://github.com/werg/tendriller/releases/download/source-${RELEASE_SOURCE}/manifest.json`,
       archive: `https://github.com/werg/tendriller/releases/download/source-${RELEASE_SOURCE}/tendriller-first-app-${CORE_RELEASE}.tgz`,
-      sqlArchive: `https://github.com/werg/tendriller/releases/download/source-${RELEASE_SOURCE}/tendriller-first-app-sql-${CORE_RELEASE}.tgz`,
+      // Alias kept for backwards compatibility: the single universal kit includes lazy-loaded sqlite-cas.wasm.
+      sqlArchive: `https://github.com/werg/tendriller/releases/download/source-${RELEASE_SOURCE}/tendriller-first-app-${CORE_RELEASE}.tgz`,
     } },
     capabilities: url('/.well-known/tendriller-capabilities.json'),
     documentation: {

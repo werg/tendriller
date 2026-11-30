@@ -58,8 +58,6 @@ function fixture(t) {
   writeFileSync(join(root, 'package.json'), JSON.stringify({ version: '1.2.3' }));
   writeFileSync(join(root, '.gitignore'), 'bin/\ndist/\nremote/\n');
   const chronolog = { repository: 'werg/chronolog', source: 'a'.repeat(40), sourceTree: 'b'.repeat(40), dirty: false };
-  const sql = browserSqlArchive(root,chronolog);
-  writeFileSync(join(root,'scripts/sql-browser-session.json'), JSON.stringify({archive:'sql-browser.tgz',sha256:sql.sha256}));
   execFileSync('git', ['init', '-q'], { cwd: root });
   execFileSync('git', ['add', '.'], { cwd: root });
   execFileSync('git', ['-c', 'user.name=Release test', '-c', 'user.email=release@example.test', 'commit', '-qm', 'Fixture source'], { cwd: root });
@@ -75,18 +73,18 @@ function fixture(t) {
   const identity = { repository: 'werg/tendriller', source, sourceTree, dirty: false };
   const components = ['sdk', 'runtime', 'engine', 'tools', 'kit', 'authority', 'session', 'starter'].map(role =>
     component(role, role === 'tools' ? 'tool.mjs' : role + '.tgz', `immutable ${role} bytes\n`));
-  components.push(component('session-sql-browser','sql-browser.tgz',sql.bytes));
   const compositionBody = { format: 'tendriller-release-composition-v1', version: '1.2.3', contract: 3,
-    core: identity, runtime: 'c'.repeat(64), chronolog: { session: chronolog, authority: chronolog, 'session-sql-browser':chronolog }, profiles:FIRST_APP_PROFILES, components };
+    core: identity, runtime: 'c'.repeat(64), chronolog: { session: chronolog, authority: chronolog }, profiles: FIRST_APP_PROFILES, components };
   const composition = { ...compositionBody, id: digest(JSON.stringify(compositionBody)) };
   const artifacts = [...components, component('plugin', 'tendriller-chatgpt-plugin.zip', 'plugin bytes'), component('composition', 'composition.json', composition),
-    component('first-app', 'tendriller-first-app-1.2.3.tgz', 'complete first-app bytes'), component('first-app-sql','tendriller-first-app-sql-1.2.3.tgz','SQL kit'),
+    component('first-app', 'tendriller-first-app-1.2.3.tgz', 'complete first-app bytes'),
     component('core-provenance', 'provenance.json', { ...identity, artifacts: components.filter(item => ['sdk', 'runtime', 'engine', 'kit'].includes(item.role)) }),
     component('tools-provenance', 'tools-manifest.json', { version: '1.2.3', contract: 3, runtime: composition.runtime,
       source_commit: source, source_tree: sourceTree, dirty: false, artifacts: components.filter(item => item.role === 'tools') })];
+  const firstApp = { file: 'tendriller-first-app-1.2.3.tgz', profile: 'universal', packages: FIRST_APP_PROFILES.events.packages, build_dependency: 'esbuild@0.28.2' };
   const manifest = { format: 'tendriller-core-release', version: '1.2.3', contract: 3, runtime: composition.runtime,
     source_commit: source, source_tree: sourceTree, composition: { id: composition.id, file: 'composition.json' },
-    first_app:{file:'tendriller-first-app-1.2.3.tgz',profile:'events',packages:FIRST_APP_PROFILES.events.packages,build_dependency:'esbuild@0.28.2'},first_apps:{sql:{file:'tendriller-first-app-sql-1.2.3.tgz',profile:'sql',packages:FIRST_APP_PROFILES.sql.packages,build_dependency:'esbuild@0.28.2'}}, artifacts };
+    first_app: firstApp, first_apps: { sql: firstApp }, artifacts };
   writeFileSync(join(root, 'dist/manifest.json'), JSON.stringify(manifest));
   const commands = () => existsSync(join(root, 'remote/commands.jsonl'))
     ? readFileSync(join(root, 'remote/commands.jsonl'), 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse) : [];

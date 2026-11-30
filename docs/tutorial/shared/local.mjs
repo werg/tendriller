@@ -4,9 +4,19 @@
 import { readdir } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { openWorkspace } from '@tendriller/tools/workspace';
+import { findWorkspace, openWorkspace } from '@tendriller/tools/workspace';
 
-export const workspaceRoot = fileURLToPath(new URL('../', import.meta.url));
+function resolveWorkspaceRoot() {
+  if (process.env.TENDRIL_WORKSPACE) return process.env.TENDRIL_WORKSPACE;
+  const moduleDir = dirname(fileURLToPath(import.meta.url));
+  if (basename(moduleDir) === 'shared') return dirname(moduleDir);
+  if (basename(moduleDir) === 'kit' && basename(dirname(moduleDir)) === '@tendriller' && basename(dirname(dirname(moduleDir))) === 'node_modules') {
+    return dirname(dirname(dirname(moduleDir)));
+  }
+  return findWorkspace({ cwd: process.cwd() }) ?? process.cwd();
+}
+
+export const workspaceRoot = resolveWorkspaceRoot();
 export const SLUG = /^[a-z0-9][a-z0-9-]{0,47}$/u;
 
 export function requireSlug(slug) {
