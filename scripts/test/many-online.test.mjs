@@ -94,7 +94,7 @@ test('admission ranking names exactly one first admitter per arrival, the same o
 const noFacts = {
   // Every participant writes this public log: all are peers (`readiness.role`), none a viewer.
   genesis: { privateLog: false }, isWriter: () => true, onFacts: () => () => {}, factIds: () => new FactIdSet(),
-  exportFactsById: () => ({ publicOps: [], encryptedEnvelopes: [], evidence: [] }), missingCasDependencies: () => [], async mergeFacts() {}, isBlockedAuthor: () => false, member: () => null, snapshotCoveredFactIds: () => new FactIdSet(), snapshotCoveredFactIds: () => [],
+  exportFactsById: () => ({ publicOps: [], encryptedEnvelopes: [], evidence: [] }), missingCasDependencies: () => [], async mergeFacts() {}, isBlockedAuthor: () => false, member: () => null, snapshotCoveredFactIds: () => new FactIdSet(), snapshotCoveredFactIds: () => [], coveredFactIds: () => new Set(),
 };
 const idle = signal => ({
   ready: Promise.resolve(), closed: Promise.resolve({ code: 1000, reason: '' }),

@@ -10,7 +10,7 @@ import { memorySyncEndpoint } from './helpers/sync-endpoint.mjs';
 const noFacts = {
   // Every participant writes this public log: all are peers (`readiness.role`), none a viewer.
   genesis: { privateLog: false }, isWriter: () => true, onFacts: () => () => {}, factIds: () => new FactIdSet(),
-  exportFactsById: () => ({ publicOps: [], encryptedEnvelopes: [], evidence: [] }), missingCasDependencies: () => [], async mergeFacts() {}, isBlockedAuthor: () => false, member: () => null, snapshotCoveredFactIds: () => new FactIdSet(), snapshotCoveredFactIds: () => [],
+  exportFactsById: () => ({ publicOps: [], encryptedEnvelopes: [], evidence: [] }), missingCasDependencies: () => [], async mergeFacts() {}, isBlockedAuthor: () => false, member: () => null, snapshotCoveredFactIds: () => new FactIdSet(), snapshotCoveredFactIds: () => [], coveredFactIds: () => new Set(),
 };
 
 function makeStubController({ stableLinkMs, dropAfterMs }) {
