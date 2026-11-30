@@ -26,6 +26,9 @@ test('the core tools archive serves public libraries and commands without a chec
   // Operational dependencies are bundled; only the pinned esbuild-wasm (a WASM binary the page
   // build hash-checks) installs beside the package.
   assert.deepEqual(Object.keys(pkg.dependencies), ['esbuild-wasm']);
+  // The same version natively is optional: `npm install` adds it where a binary exists, so a real install builds pages in
+  // seconds; without it the pinned wasm builds the same bytes.
+  assert.deepEqual(pkg.optionalDependencies, { esbuild: pkg.dependencies['esbuild-wasm'] });
   assert.doesNotMatch(readFileSync(join(installed, 'THIRD_PARTY_NOTICES.txt'), 'utf8'), /ws@|@modelcontextprotocol/);
   assert.deepEqual(Object.keys(pkg.bin).sort(), ['git-remote-tendril', 'tendril', 'tendril-preview']);
   const help = execFileSync(process.execPath, [join(installed, pkg.bin.tendril), '--help'], { cwd: root, encoding: 'utf8' });
@@ -86,7 +89,7 @@ test('a workspace with only the shipped packages installed builds a page with th
     readPrivate: async name => name === 'prepared.json' ? { applicationId, publisherKey: publicKey } : null };
   const { buildWorkspacePage } = await import(pathToFileURL(join(tools, 'lib/templates.mjs')).href);
   const built = await buildWorkspacePage({ root, pageContext: async () => context }, 'demo', { context });
-  assert.deepEqual(built.build, { mode: 'bundle', verifiable: true });
+  assert.deepEqual(built.build, { mode: 'bundle', verifiable: true, engine: 'esbuild-wasm' }, 'without the optional native esbuild the pinned wasm builds');
   for (const file of ['index.html', 'page.mjs', 'worker.mjs', 'configuration.json', 'tendriller-boot.json']) {
     assert.ok(readFileSync(join(page, 'dist', file)).length > 0, file);
   }

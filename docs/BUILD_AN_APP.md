@@ -127,7 +127,7 @@ npm install --ignore-scripts --save-exact \
   "./packages/$AUTHORITY_ARCHIVE" "./packages/$SESSION_ARCHIVE"
 ```
 
-`@tendriller/tools` already includes the pinned `esbuild-wasm@0.28.2` page bundler, so no separate native `esbuild` install or postinstall script is required (installing `npm install --save-dev --save-exact esbuild@0.28.2` is optional if you want faster local rebuilds).
+`@tendriller/tools` depends on the pinned `esbuild-wasm@0.28.2` page bundler and, optionally, on the native `esbuild@0.28.2`: `npm install` adds the native one wherever a binary exists (no postinstall script is needed), and the page build then takes seconds. Without it (the SEA binary, no npm, an unsupported platform) the pinned wasm builds byte-identical output, but a page of the starters' size takes a minute or more; `tendril page build` reports which one ran (`build.engine`: `native-esbuild` or `esbuild-wasm`).
 
 Retain composition, manifest, archive hashes and lockfile. The SDK/runtime/host/tools/kit/authority/session and served starter must belong to that composition; `@tendriller/kit` (the page helpers this guide imports) is the kit archive's exact release package, paired with the same `@tendriller/core`. The [source-only archive](/downloads/tendriller-first-app.tgz) is useful for inspection, not proof of a complete release. A missing release requires operator publication/qualification, not guessed pins. The single universal kit carries the exact qualified portable `@chronolog/peer-session` graph (`quickjs-ng` + lazy-loaded `sqlite-cas.wasm` + bundled pure-JS WebRTC) with zero native C/C++ builds. With the standalone SEA binary, pass `--no-install` to `tendril workspace upgrade` to update kit files without invoking `npm`.
 
