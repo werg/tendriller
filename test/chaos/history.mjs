@@ -321,9 +321,8 @@ HISTORY_EXECUTORS['history.bigState'] = async function bigState(world, runtime, 
 };
 HISTORY_EXECUTORS['release.recover'] = async function recover(world, runtime, params) {
   const history = await world.tendril(['--page', params.slug, 'publication-history'], { timeoutMs: 60_000 });
-  // Revision 1 is the fixture's setup deploy (made before the page had a session): nobody holds its
-  // files as CAS blobs, so it is not recoverable this way (reported separately); the run's own releases are.
-  const older = (history.releases ?? []).filter(release => release.revision !== history.currentRevision && release.revision > 1);
+  // Every retained release is recoverable, the fixture's setup deploy (revision 1) included.
+  const older = (history.releases ?? []).filter(release => release.revision !== history.currentRevision);
   if (!older.length) return { skipped: 'no older release', releases: history.releases?.length ?? 0 };
   const release = older[params.pick % older.length];
   const out = join(world.directory, `recovered-${params.slug}-${params.seq}`);
