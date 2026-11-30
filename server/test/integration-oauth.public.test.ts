@@ -18,7 +18,7 @@ import { sealHostedKeys } from '../src/mcp-crypto';
 import { PUBLICATION_WATCH_PROTOCOL } from '../src/publication-watch';
 import { createPremiumGrant } from '../src/billing/premium-grants';
 import { currentUsagePeriod } from '../src/billing/plans';
-import { create, inDO, ownerHeaders } from './helpers';
+import { advance, create, inDO, ownerHeaders } from './helpers';
 import { syncPullAll, syncRequest } from './sync-v3';
 import { clearIsolateCaches } from '../src/isolate-cache';
 
@@ -116,9 +116,9 @@ async function mcpCall(settings: Env, token: string, name: string, args: Record<
 }
 
 /**
- * Seed a private page whose owner device created it, then admit the hosted MCP identity the
+ * Seed a page whose owner device created it, then admit the hosted MCP identity the
  * way a real connect does: as an agent member whose wrap key is the OAuth grant's, so it reads
- * through an ordinary `$keys` lockbox. The host never receives page keys.
+ * through an ordinary `$keys` lockbox on a private log. The host never receives page keys.
  */
 async function seedPageGenesisV2(
   page: { id: string; page_url: string; application: { id: string } },
@@ -126,6 +126,7 @@ async function seedPageGenesisV2(
   hosted: { publicKey: string; wrapKey: string },
   imports: Record<string, string>,
   topics: Record<string, { module: string; initialState?: any }>,
+  publicUpdate?: { topic: string; input: number },
 ) {
   const hostKey = JSON.parse(env.HOST_ATTESTATION_KEY!).publicKey as string;
   const owner = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
@@ -138,8 +139,11 @@ async function seedPageGenesisV2(
       administrator: true,
       publisher: true,
     },
-    privateLog: true,
+    privateLog: publicUpdate === undefined,
     hostPublicKey: hostKey,
+    ...(publicUpdate === undefined ? {} : {
+      admissionSchedule: [{ effectiveAfterMs: 0, policy: { kind: 'signed-frontier' as const, signer: hostKey } }],
+    }),
     imports,
     topics,
   });
@@ -158,13 +162,17 @@ async function seedPageGenesisV2(
   page.application.id = logId;
   const session = await createApplicationSession({
     device: owner, genesis: genesisBytes, casNodes: created.casNodes,
-    epochKeys: new Map([[0, created.epoch0Key!]]), wasmModule: quickJsWasm, sqliteWasmModule: sqliteCasWasm,
+    ...(created.epoch0Key ? { epochKeys: new Map([[0, created.epoch0Key]]) } : {}), wasmModule: quickJsWasm, sqliteWasmModule: sqliteCasWasm,
   });
   try {
     await (await session.admitMember({
       publicKey: hosted.publicKey, wrapKey: hosted.wrapKey, subject: 'agent',
       reader: true, writer: true, administrator: false, publisher: false,
     })).materialized();
+    if (publicUpdate) {
+      const write = await session.submit({ updates: [publicUpdate] });
+      expect((await write.materialized()).outcome).toBe('accepted');
+    }
     const facts = await session.exportFacts();
     const pushed = await syncRequest((scope, body) => request(`${page.page_url}_tendril/sync/${scope}`, settings, {
       method: 'POST', headers: { ...ownerHeaders(page.page_url), 'Content-Type': 'application/vnd.chronolog.sync-v3+cbor' }, body,
@@ -603,6 +611,66 @@ it('meters hosted MCP calls in the execution month while preserving admission-ti
     await expect.poll(usage).toEqual([{ period: executionPeriod, calls: 4, complimentary: 3 }]);
   } finally {
     await inDO(f.page.id, t => { Reflect.deleteProperty(t, 'now'); Object.assign(t.env, restore); });
+  }
+});
+
+it('uses a verified public checkpoint for hosted MCP after mailbox eviction', async () => {
+  const f = await hostFixture(), issued = await tokens(f);
+  const restore = await inDO(f.page.id, t => ({ OAUTH_CONFIG_JSON: t.env.OAUTH_CONFIG_JSON, OAUTH_SIGNING_JWK: t.env.OAUTH_SIGNING_JWK }));
+  await inDO(f.page.id, t => Object.assign(t.env, {
+    OAUTH_CONFIG_JSON: f.settings.OAUTH_CONFIG_JSON, OAUTH_SIGNING_JWK: f.settings.OAUTH_SIGNING_JWK,
+  }));
+  try {
+    const pageOwner = ownerHeaders(f.page.page_url);
+    const grants = await (await request(f.page.page_url + '_tendril/mcp/grants', f.settings, { headers: pageOwner })).json() as {
+      grants: Array<{ id: string; wrap_public_key: string }>;
+    };
+    const wrap = grants.grants.find(g => g.id === issued.grantId)!.wrap_public_key;
+    const identity = await exportSigningIdentity(await createSigningIdentity());
+    await seedPageGenesisV2(f.page, f.settings, { publicKey: identity.publicKey, wrapKey: wrap }, {
+      'app/public-count': `export default {
+        reduce(state, tx) {
+          const amount = typeof tx.payload === 'number' ? tx.payload : tx.payload.input;
+          return { ok: true, state: state + amount, events: [{ topic: 'count', payload: { amount } }] };
+        },
+        query(state) { return state; },
+        describe() { return { queries: [{ name: 'count', input: { type: 'null' } }], commands: [{ name: 'add', input: { type: 'number' } }] }; },
+      };`,
+    }, { count: { module: 'app/public-count', initialState: 0 } }, { topic: 'count', input: 4 });
+    const applicationId = f.page.application.id;
+    const wrapped = await sealHostedKeys(wrap, {
+      signingSeedHex: identity.privateKey, signingPublicKey: identity.publicKey,
+    }, `${f.page.id}:${applicationId}:${issued.grantId}`);
+    const connected = await request(f.page.page_url + '_tendril/mcp/connect', f.settings, {
+      method: 'POST', headers: { ...pageOwner, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ grantId: issued.grantId, handle: 'notarized', publicKey: identity.publicKey, wrappedKeysBase64: base64url(wrapped) }),
+    });
+    expect(connected.status).toBe(201);
+    await connected.json();
+
+    await advance(f.page.id, 1);
+    const notarized = await request(f.page.page_url + '_tendril/peers/enrollment', f.settings, {
+      method: 'POST', headers: { ...pageOwner, 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'notary' }),
+    });
+    const checkpoint = await notarized.json() as { includedCount: number };
+    expect(notarized.status, JSON.stringify(checkpoint)).toBe(200);
+    expect(checkpoint.includedCount).toBe(2);
+    await inDO(f.page.id, t => t.db.run("UPDATE mailbox_ops SET raw = X''"));
+
+    const read = await mcpCall(f.settings, issued.access_token, 'query_application', { applicationId, query: 'count', input: null });
+    expect(read.value, JSON.stringify(read.result)).toMatchObject({ value: 4 });
+    const write = await mcpCall(f.settings, issued.access_token, 'call_application_command', {
+      applicationId, command: 'add', input: 3, operationId: 'public-count-after-checkpoint',
+    });
+    expect(write.value, JSON.stringify(write.result)).toMatchObject({ materialized: { outcome: 'accepted' } });
+    const updated = await mcpCall(f.settings, issued.access_token, 'query_application', { applicationId, query: 'count', input: null });
+    expect(updated.value, JSON.stringify(updated.result)).toMatchObject({ value: 7 });
+    const history = await mcpCall(f.settings, issued.access_token, 'read_application_events', { applicationId, topics: ['count'] });
+    expect(history.value, JSON.stringify(history.result)).toMatchObject({
+      value: { events: [{ payload: { amount: 4 } }, { payload: { amount: 3 } }] },
+    });
+  } finally {
+    await inDO(f.page.id, t => Object.assign(t.env, restore));
   }
 });
 

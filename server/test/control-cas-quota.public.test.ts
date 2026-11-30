@@ -49,8 +49,14 @@ const keysOf = (session: { topic(name: string): unknown }) =>
 describe('control CAS quota', () => {
   it('earns an allowance per lockbox recipient and per CAS grant, within a hard ceiling', () => {
     const base = { nodes: CONTROL_CAS_LIMITS.nodes, totalBytes: CONTROL_CAS_LIMITS.totalBytes };
-    const state = (keys: unknown) => ({ control: { topics: { $keys: keys } } }) as any;
+    const state = (keys: unknown, verifiedEvidence: unknown[] = []) => ({
+      control: { topics: { $keys: keys }, admission: { verifiedEvidence } },
+    }) as any;
     expect(controlCasQuota(state(null))).toEqual(base);
+    const compact = [{ payload: { coverage: 'chronolog-replay-output/v2' } }];
+    expect(controlCasQuota(state(null, compact))).toEqual({
+      nodes: base.nodes + 4096, totalBytes: base.totalBytes + 24 * 1024 * 1024,
+    });
     const pk = (n: number) => n.toString(16).padStart(64, '0');
     const set = { boxesRef: `cas:sha256-${'a'.repeat(64)}`, activeMembers: Array.from({ length: 1000 }, (_, i) => pk(i)), boxes: {} };
     const grants = { boxes: Object.fromEntries(Array.from({ length: 10 }, (_, i) => [pk(i), { ref: `cas:sha256-${pk(i + 1)}` }])) };

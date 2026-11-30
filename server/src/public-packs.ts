@@ -22,7 +22,6 @@ import { hostRevision } from './discovery';
 import { HttpError } from './http';
 import { sha256Hex } from './ids';
 import { etagMatches, immutableObject } from './immutable-cache';
-import { MAILBOX_LIMITS } from './mailbox';
 import type { Tendril } from './tendril';
 
 export const PUBLIC_PACK_FORMAT = 'tendril-public-pack/v1';
@@ -72,8 +71,8 @@ export function maybeRollupPublicPacks(
     let packedTotal = 0;
     for (let batches = 0; batches < 4; batches++) {
       const candidates = t.db.all<{ seq: number; op_id: string; raw: ArrayBuffer | Uint8Array }>(
-        'SELECT seq, op_id, raw FROM mailbox_ops WHERE LENGTH(raw) > 0 ORDER BY seq ASC LIMIT ?',
-        packSize,
+        'SELECT seq, op_id, raw FROM mailbox_ops WHERE log_id = ? AND LENGTH(raw) > 0 ORDER BY seq ASC LIMIT ?',
+        state.logId, packSize,
       );
       if (candidates.length < packSize) break;
       let bytes = 0;
@@ -125,7 +124,7 @@ export function maybeRollupPublicPacks(
 /** Schedule an asynchronous public pack rollup whenever live `mailbox_ops` reached `PUBLIC_PACK_OPS`. */
 export function schedulePublicPackRollup(t: Tendril, state: ControlState): void {
   if (state.genesis.privateLog || !t.env.FILES || rollups.has(t)) return;
-  const live = t.db.one<{ n: number }>('SELECT COUNT(*) AS n FROM mailbox_ops WHERE LENGTH(raw) > 0')?.n ?? 0;
+  const live = t.db.one<{ n: number }>('SELECT COUNT(*) AS n FROM mailbox_ops WHERE log_id = ? AND LENGTH(raw) > 0', state.logId)?.n ?? 0;
   if (live < PUBLIC_PACK_OPS) return;
   t.ctx.waitUntil(maybeRollupPublicPacks(t, state).catch(() => 0));
 }
@@ -144,22 +143,75 @@ export async function readPublicPackOps(t: Tendril, logId: string, pack: PublicP
   return new Map(decoded.ops.map(bytes => [bytesToHex(operationIdDigest(decodeSignedOperation(bytes).coreBytes)), bytes]));
 }
 
-/** Full public history for code paths that already replay the entire mailbox in memory. */
-export async function readPublicMailboxOps(t: Tendril, logId: string): Promise<Array<{ op_id: string; author: string; raw: Uint8Array }>> {
+/** Replay limits are separate from the amount of hot mailbox storage. */
+export const PUBLIC_REPLAY_LIMITS = Object.freeze({ bytes: 24 * 1024 * 1024, operations: 8192 });
+const PUBLIC_REPLAY_PAGE = 64;
+
+interface PublicReplayRow {
+  seq: number;
+  op_id: string;
+  author: string;
+  author_ts: number;
+  raw: ArrayBuffer | Uint8Array;
+}
+
+/**
+ * Read only the author-time interval the caller will replay. SQLite's arrival sequence is used
+ * solely to page safely and find packs. Missing selected bodies fail closed, even for tombstones.
+ */
+export async function readPublicMailboxOps(
+  t: Tendril,
+  logId: string,
+  options: { afterMs?: number; throughMs?: number } = {},
+): Promise<Array<Omit<PublicReplayRow, 'raw'> & { raw: Uint8Array }>> {
+  const args: Array<string | number> = [logId];
+  let range = 'log_id = ?';
+  if (options.afterMs !== undefined) { range += ' AND author_ts > ?'; args.push(options.afterMs); }
+  if (options.throughMs !== undefined) { range += ' AND author_ts <= ?'; args.push(options.throughMs); }
+  const shape = t.db.one<{ n: number; bytes: number; last: number }>(
+    `SELECT COUNT(*) AS n, COALESCE(SUM(LENGTH(raw)), 0) AS bytes, COALESCE(MAX(seq), 0) AS last FROM mailbox_ops WHERE ${range}`,
+    ...args,
+  );
+  const tooLarge = () => new HttpError(413, 'public_history_too_large',
+    'The requested public replay exceeds the hosted budget. Advance a notarized frontier or replay the history on a local peer.');
+  if (!shape || shape.n === 0) return [];
+  if (shape.n > PUBLIC_REPLAY_LIMITS.operations || shape.bytes > PUBLIC_REPLAY_LIMITS.bytes) throw tooLarge();
+
   const packs = listPublicPacks(t);
-  const rows = t.db.all<{ seq: number; op_id: string; author: string; raw: ArrayBuffer | Uint8Array }>(
-    'SELECT seq, op_id, author, raw FROM mailbox_ops ORDER BY seq');
-  // Hosted replay has the same memory budget as the live mailbox. Fail explicitly when the full
-  // history cannot fit so notarization never signs a partial history and MCP never writes on it.
-  if (packs.reduce((sum, pack) => sum + pack.bytes, 0) + rows.reduce((sum, row) => sum + row.raw.byteLength, 0) > MAILBOX_LIMITS.totalBytes) {
-    throw new HttpError(413, 'public_history_too_large');
+  const out: Array<Omit<PublicReplayRow, 'raw'> & { raw: Uint8Array }> = [];
+  let cursor = 0, packIndex = 0, bytes = 0;
+  let loaded: Map<string, Uint8Array> | undefined;
+  while (cursor < shape.last) {
+    const page = t.db.all<PublicReplayRow>(
+      `SELECT seq, op_id, author, author_ts, raw FROM mailbox_ops WHERE ${range} AND seq > ? AND seq <= ? ORDER BY seq LIMIT ?`,
+      ...args, cursor, shape.last, PUBLIC_REPLAY_PAGE,
+    );
+    if (page.length === 0) break;
+    for (const row of page) {
+      cursor = row.seq;
+      let raw: Uint8Array | undefined = asBytes(row.raw);
+      if (raw.byteLength === 0) {
+        while (packIndex < packs.length && packs[packIndex]!.lastSeq < row.seq) {
+          packIndex++;
+          loaded = undefined;
+        }
+        const pack = packs[packIndex];
+        if (pack && pack.firstSeq <= row.seq) {
+          loaded ??= await readPublicPackOps(t, logId, pack);
+          raw = loaded.get(row.op_id);
+        } else {
+          raw = undefined;
+        }
+      }
+      if (raw === undefined) throw new HttpError(409, 'public_history_incomplete',
+        'The host is missing a signed operation needed for this replay. Use a peer that retains the operation.');
+      bytes += raw.byteLength;
+      if (bytes > PUBLIC_REPLAY_LIMITS.bytes) throw tooLarge();
+      out.push({ ...row, raw });
+    }
   }
-  const archived = new Map<string, Uint8Array>();
-  for (const pack of packs) for (const [id, raw] of await readPublicPackOps(t, logId, pack)) archived.set(id, raw);
-  return rows.flatMap(row => {
-    const raw = row.raw.byteLength ? asBytes(row.raw) : archived.get(row.op_id);
-    return raw === undefined ? [] : [{ op_id: row.op_id, author: row.author, raw }];
-  });
+  if (out.length !== shape.n) throw new HttpError(409, 'public_history_changed', 'Public history changed during replay. Retry the request.');
+  return out;
 }
 
 /** Serve one immutable public fact pack (`GET _tendril/public/pack/<sha256>`). */
