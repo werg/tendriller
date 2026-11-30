@@ -93,6 +93,14 @@ export declare function decryptPrivateBlob(options: {
   readonly padded?: boolean;
 }): Promise<Uint8Array>;
 
+/** Verified plaintext of one external release asset (ciphertext hash, AEAD, plaintext hash and size). */
+export declare function openPrivateBlob(options: {
+  readonly ciphertext: Uint8Array | ArrayBuffer;
+  readonly epochKey: Uint8Array;
+  readonly logId: string;
+  readonly meta: EncryptedBlobMeta;
+}): Promise<Uint8Array>;
+
 export declare function prepareEncryptedRelease(options: {
   readonly files: readonly { readonly path: string; readonly bytes: Uint8Array | ArrayBuffer; readonly type?: string }[];
   readonly externalBlobs?: readonly { readonly path: string; readonly bytes: Uint8Array | ArrayBuffer; readonly type?: string }[];

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   MIN_PADDING_BUCKET,
   openEncryptedRelease,
+  openPrivateBlob,
   packEncryptedBundle,
   paddedBucketSize,
   prepareEncryptedRelease,
@@ -80,6 +81,15 @@ describe('private-publication (two-layer encrypted bundles & branch resolution)'
     assert.equal(dec.decode(opened.files.get('app.mjs').bytes), 'export const hello = 42;');
     const report = await opened.readBlob('reports/q4.json');
     assert.equal(dec.decode(report.bytes), JSON.stringify({ confidential: 'Project Helios Q4' }));
+
+    // The worker path (`privatePub.readBlob`) opens one asset from its signed metadata alone.
+    const meta = prepared.release.blobs['reports/q4.json'];
+    const ciphertext = blobStore.get(meta.cipherHash);
+    assert.equal(dec.decode(await openPrivateBlob({ ciphertext, epochKey, logId, meta })), JSON.stringify({ confidential: 'Project Helios Q4' }));
+    // ...and refuses a substituted ciphertext or metadata that names other plaintext.
+    const other = prepared.uploads.find(u => u.cipherHash !== meta.cipherHash).bytes;
+    await assert.rejects(() => openPrivateBlob({ ciphertext: other, epochKey, logId, meta }), { code: 'private_blob_cipher_mismatch' });
+    await assert.rejects(() => openPrivateBlob({ ciphertext, epochKey, logId, meta: { ...meta, plainSize: meta.plainSize + 1 } }), { code: 'private_blob_plain_mismatch' });
 
     // Wrong key fails AEAD authentication.
     const wrongKey = crypto.getRandomValues(new Uint8Array(32));

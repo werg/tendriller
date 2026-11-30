@@ -194,8 +194,30 @@ export async function decryptPrivateBlob({ ciphertext, epochKey, logId, group = 
     if (4 + len > plain.byteLength) throw fail('private_blob_invalid', 'Invalid padded private blob length.');
     plain = plain.slice(4, 4 + len);
   }
-  if (plainHash && !padded && (await sha256Hex(plain)) !== plainHash) {
-    // Note: for bundle blobs, `plainHash` is `plainRootHash` (header hash), verified inside unpackEncryptedBundle.
+  // A bundle's `plainHash` is its `plainRootHash` (the header hash), verified by
+  // `unpackEncryptedBundle`; an external asset is verified by `openPrivateBlob`.
+  return plain;
+}
+
+/**
+ * Fetched ciphertext of one external asset of a release (`release.blobs[path]`) to its verified
+ * plaintext: the ciphertext hash, the AEAD (bound to log, group, epoch and plaintext hash) and the
+ * plaintext hash and size the signed manifest names must all match.
+ */
+export async function openPrivateBlob({ ciphertext, epochKey, logId, meta }) {
+  const plain = await decryptPrivateBlob({
+    ciphertext,
+    epochKey,
+    logId,
+    group: meta.group,
+    epoch: meta.epoch,
+    plainHash: meta.plainHash,
+    cipherHash: meta.cipherHash,
+    nonce: meta.nonce,
+    padded: true,
+  });
+  if ((await sha256Hex(plain)) !== meta.plainHash || plain.byteLength !== meta.plainSize) {
+    throw fail('private_blob_plain_mismatch', `Decrypted asset ${meta.cipherHash} failed integrity check.`);
   }
   return plain;
 }
@@ -330,20 +352,7 @@ export async function openEncryptedRelease({ release, fetchBlob, logId, epochKey
     if (!meta) return null;
     const encBytes = await fetchBlob(meta.cipherHash);
     if (!encBytes) throw fail('private_blob_missing', `Encrypted asset ${path} (${meta.cipherHash}) is unavailable.`);
-    const plain = await decryptPrivateBlob({
-      ciphertext: encBytes,
-      epochKey,
-      logId,
-      group: meta.group,
-      epoch: meta.epoch,
-      plainHash: meta.plainHash,
-      cipherHash: meta.cipherHash,
-      nonce: meta.nonce,
-      padded: true,
-    });
-    if ((await sha256Hex(plain)) !== meta.plainHash || plain.byteLength !== meta.plainSize) {
-      throw fail('private_blob_plain_mismatch', `Decrypted asset ${path} failed integrity check.`);
-    }
+    const plain = await openPrivateBlob({ ciphertext: encBytes, epochKey, logId, meta });
     const entry = { bytes: plain, type: meta.type, sha256: meta.plainHash };
     blobCache.set(path, entry);
     return entry;
