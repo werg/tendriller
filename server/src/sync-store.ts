@@ -17,21 +17,22 @@
  * synchronization. Callers hold `withAuthorityMutation`.
  */
 import { snapshotSyncMeta } from './app-snapshot';
-import { bytesToHex, decodeRecord, evidenceDigest, verifyCapabilityAttestation, type AdmissionEvidence, type CapabilityAttestationPayload } from '@chronolog/authority';
+import { bytesToHex, decodeRecord, evidenceDigest, type AdmissionEvidence } from '@chronolog/authority';
 import { ContentAddressedStore, MemoryBytesStore, MissingDependencyError, decodeCasNode, decodeSignedOperation, encryptedEnvelopeDigest, isControlTopic, MAX_CONTROL_OP_BYTES,
   operationIdDigest, resolveHistoryInclusion, verifySignedOperation, type CasNode, type CasPartition } from '@chronolog/peer-session/kernel';
 import { FactIdSet, type BlindSyncStore, type HttpSyncFactItem, type HttpSyncScope, type MirrorCasNode } from '@chronolog/peer-session/mirror';
 import type { Principal } from './access';
 import { CONTROL_CAS_LIMITS, isAnonymousPrincipal, syncControlState, type CasRefusal } from './authority';
 import { asBytes, verifyCasNodes, type CasNodeInput } from './bytes';
-import { principalHasRole, storedKernelOp, type ControlState } from './control-state';
-import { readControlState } from './control-replay';
+import { canWrite, principalHasRole, storedKernelOp, type ControlState } from './control-state';
+import { canAct, readControlState } from './control-replay';
 import { hostRevision } from './discovery';
+import { passArrivalAllowed } from './host-attestation';
 import { HttpError } from './http';
 import {
   mailboxUsage, mailboxWriter, storeMailboxCas, storeMailboxEnvelopes, storeMailboxOps, type MailboxRefusalReason, type MailboxWriter, type VerifiedMailboxOp,
 } from './mailbox';
-import { listPublicPacks, readPublicPackOps, schedulePublicPackRollup, type PublicPackEntry } from './public-packs';
+import { beforeClosedFrontier, historyRevision, scheduleHistoryArchive } from './history-archive';
 import type { Tendril } from './tendril';
 
 /** A fact's id exactly as Chronolog's `httpSyncFactId` computes it (op id, evidence digest or envelope digest). */
@@ -59,7 +60,7 @@ export interface SyncWriter {
 /** Why the host did not store one pushed fact. */
 export interface FactRefusal {
   readonly id: string;
-  readonly reason: MailboxRefusalReason | 'kernel' | 'dependency';
+  readonly reason: MailboxRefusalReason | 'kernel' | 'dependency' | 'closed';
 }
 
 /**
@@ -176,23 +177,81 @@ function mailboxIdSet(t: Tendril): FactIdSet {
   return ids;
 }
 
-async function listScopeIds(t: Tendril, state: ControlState, principal: Principal | null, scope: HttpSyncScope): Promise<string[] | FactIdSet> {
+/**
+ * Public application ops the host lists but holds no bytes for (archived into a history segment,
+ * or evicted): a sorted base for the control scope's id set (`FactIdSet.setBase`), so a request
+ * neither enumerates nor hashes them again. Rebuilt only when that set changes (an archive pass,
+ * an eviction or a purge): `COUNT(*)` and `MAX(seq)` of the bytes-less rows (archived and evicted
+ * rows are never revived; a purge removes rows, which changes the count).
+ */
+/** Chronolog's `FactIdBase` (the argument of `FactIdSet.setBase`). */
+type FactIdBase = NonNullable<Parameters<FactIdSet['setBase']>[0]>;
+const archivedBases = new WeakMap<Tendril, { key: string; base: FactIdBase }>();
+function archivedBase(t: Tendril): FactIdBase {
+  const shape = t.db.one<{ n: number; s: number | null }>("SELECT COUNT(*) AS n, MAX(seq) AS s FROM mailbox_ops WHERE LENGTH(raw) = 0");
+  const key = `${shape?.n ?? 0}:${shape?.s ?? 0}`;
+  const cached = archivedBases.get(t);
+  if (cached?.key === key) return cached.base;
+  const sorted = t.db.all<{ op_id: string }>("SELECT op_id FROM mailbox_ops WHERE LENGTH(raw) = 0").map(row => row.op_id).sort();
+  const has = (id: string): boolean => {
+    let lo = 0, hi = sorted.length;
+    while (lo < hi) { const mid = (lo + hi) >>> 1; if (sorted[mid]! < id) lo = mid + 1; else hi = mid; }
+    return sorted[lo] === id;
+  };
+  const base: FactIdBase = { size: sorted.length, has, sorted: () => sorted };
+  archivedBases.set(t, { key, base });
+  return base;
+}
+
+/** Control ops whose bytes are archived (a trusted control bundle covers them), reused while their count is unchanged. */
+const archivedControl = new WeakMap<Tendril, { n: number; ids: ReadonlySet<string> }>();
+function archivedControlIds(t: Tendril): ReadonlySet<string> {
+  const n = t.db.one<{ n: number }>('SELECT COUNT(*) AS n FROM control_ops WHERE LENGTH(raw) = 0')?.n ?? 0;
+  const cached = archivedControl.get(t);
+  if (cached?.n === n) return cached.ids;
+  const ids = new Set(n ? t.db.all<{ op_id: string }>('SELECT op_id FROM control_ops WHERE LENGTH(raw) = 0').map(row => row.op_id) : []);
+  archivedControl.set(t, { n, ids });
+  return ids;
+}
+
+/**
+ * The control scope's reconcile id set (control ops, evidence and, for a public log's readers,
+ * every public application op the host lists: hot rows as own members, archived and evicted ones
+ * as the shared base), reused while none of its inputs changed. A blocked author's rows are
+ * purged from the store (`reconcileHostEffects`), so the lists hold none.
+ */
+const controlIds = new WeakMap<Tendril, Map<string, { key: string; evidence: Map<string, Uint8Array>; ids: FactIdSet }>>();
+async function controlIdSet(t: Tendril, state: ControlState, withAppOps: boolean): Promise<FactIdSet> {
+  const evidence = await storedEvidence(t);
+  const control = t.db.one<{ n: number }>('SELECT COUNT(*) AS n FROM control_ops')?.n ?? 0;
+  const live = withAppOps ? t.db.one<{ n: number; s: number | null }>('SELECT COUNT(*) AS n, MAX(seq) AS s FROM mailbox_ops WHERE LENGTH(raw) > 0') : null;
+  const base = withAppOps ? archivedBase(t) : null;
+  const key = `${state.logId}:${control}:${live?.n ?? -1}:${live?.s ?? 0}:${base?.size ?? -1}`;
+  const variants = controlIds.get(t) ?? new Map<string, { key: string; evidence: Map<string, Uint8Array>; ids: FactIdSet }>();
+  controlIds.set(t, variants);
+  const variant = withAppOps ? 'app' : 'control';
+  const cached = variants.get(variant);
+  if (cached?.key === key && cached.evidence === evidence) return cached.ids;
+  const ids = new FactIdSet();
+  for (const row of t.db.all<{ op_id: string }>('SELECT op_id FROM control_ops')) ids.add(row.op_id);
+  for (const id of evidence.keys()) ids.add(id);
+  if (withAppOps) {
+    for (const row of t.db.all<{ op_id: string }>('SELECT op_id FROM mailbox_ops WHERE LENGTH(raw) > 0')) ids.add(row.op_id);
+    ids.setBase(base);
+  }
+  variants.set(variant, { key, evidence, ids });
+  return ids;
+}
+
+async function listScopeIds(t: Tendril, state: ControlState, principal: Principal | null, scope: HttpSyncScope): Promise<FactIdSet> {
   if (scope === 'mailbox') {
-    if (!state.genesis.privateLog) return [];
+    if (!state.genesis.privateLog) return new FactIdSet();
     // Tombstones (envelopes evicted for space or covered by a stored checkpoint: id kept, bytes
     // gone) count as held, so full replicas never offer them again. Dropping them from the list
     // once fed an evict-and-reoffer livelock that starved control sync on large pages.
     return mailboxIdSet(t);
   }
-  const ids = t.db.all<{ op_id: string }>('SELECT op_id FROM control_ops').map(r => r.op_id);
-  ids.push(...(await storedEvidence(t)).keys());
-  if (publicAppOps(t, state, principal)) {
-    const blocked = new Set(state.control.roster.blockedAuthors);
-    for (const r of t.db.all<{ op_id: string; author: string; log_id: string }>('SELECT op_id, author, log_id FROM mailbox_ops')) {
-      if (!blocked.has(r.author) || r.log_id !== state.logId) ids.push(r.op_id);
-    }
-  }
-  return ids;
+  return controlIdSet(t, state, publicAppOps(t, state, principal));
 }
 
 /**
@@ -222,7 +281,14 @@ function mailboxServableSeq(t: Tendril): Map<string, number> {
  * scanning past them on every reply. Control ids are served as listed.
  */
 function orderOwed(t: Tendril, state: ControlState, scope: HttpSyncScope, ids: readonly string[]): readonly string[] {
-  if (scope !== 'mailbox') return ids;
+  // Archived public ops are listed but served from history segments (the client fetches them by
+  // hash): reported `unavailable` without a read.
+  if (scope !== 'mailbox') {
+    const archivedControl = archivedControlIds(t);
+    const archived = state.genesis.privateLog ? null : archivedBase(t);
+    if (!archivedControl.size && !archived?.size) return ids;
+    return ids.filter(id => !archivedControl.has(id) && !archived?.has(id));
+  }
   if (!state.genesis.privateLog) return [];
   const seq = mailboxServableSeq(t);
   return ids.filter(id => seq.has(id)).sort((a, b) => seq.get(a)! - seq.get(b)!);
@@ -243,29 +309,17 @@ async function readScopeFacts(t: Tendril, state: ControlState, principal: Princi
   const evidence = await storedEvidence(t);
   const appOps = publicAppOps(t, state, principal);
   const blocked = new Set(state.control.roster.blockedAuthors);
-  const packs = appOps ? listPublicPacks(t) : [];
-  const packedIds = new Map<PublicPackEntry, string[]>();
   for (const id of ids) {
-    const control = t.db.one<{ raw: ArrayBuffer | Uint8Array }>('SELECT raw FROM control_ops WHERE op_id = ?', id);
+    // An archived control op (covered by a trusted control bundle) lives in a history segment.
+    const control = t.db.one<{ raw: ArrayBuffer | Uint8Array }>('SELECT raw FROM control_ops WHERE op_id = ? AND LENGTH(raw) > 0', id);
     if (control) { out.push({ id, bytes: asBytes(control.raw) }); continue; }
     const cp = evidence.get(id);
     if (cp) { out.push({ id, bytes: cp }); continue; }
     if (!appOps) continue;
-    const app = t.db.one<{ seq: number; raw: ArrayBuffer | Uint8Array; author: string; log_id: string }>('SELECT seq, raw, author, log_id FROM mailbox_ops WHERE op_id = ?', id);
+    // Only hot rows: an archived op lives in a history segment the client fetches by hash.
+    const app = t.db.one<{ raw: ArrayBuffer | Uint8Array; author: string; log_id: string }>('SELECT raw, author, log_id FROM mailbox_ops WHERE op_id = ? AND LENGTH(raw) > 0', id);
     if (!app || (blocked.has(app.author) && app.log_id === state.logId)) continue;
-    if (app.raw.byteLength) { out.push({ id, bytes: asBytes(app.raw) }); continue; }
-    const pack = packs.find(p => p.firstSeq <= app.seq && app.seq <= p.lastSeq);
-    if (!pack) continue;
-    const wanted = packedIds.get(pack) ?? [];
-    wanted.push(id);
-    packedIds.set(pack, wanted);
-  }
-  for (const [pack, wanted] of packedIds) {
-    const archived = await readPublicPackOps(t, state.logId, pack);
-    for (const id of wanted) {
-      const bytes = archived.get(id);
-      if (bytes) out.push({ id, bytes });
-    }
+    out.push({ id, bytes: asBytes(app.raw) });
   }
   return out;
 }
@@ -347,6 +401,8 @@ function scopeMeta(t: Tendril, state: ControlState, scope: HttpSyncScope, extra:
     ...snapshotSyncMeta(t, state),
     // Usage and the count of envelopes eviction trimmed: devices report trimmed host history.
     ...(scope === 'mailbox' && state.genesis.privateLog ? mailboxMeta(t) : {}),
+    // The history manifest's revision: a client fetches the history head when it changes.
+    ...(scope === 'control' ? { historyRevision: historyRevision(t, state) } : {}),
     ...(casWant.length ? { casWant } : {}),
     ...extra,
   };
@@ -377,6 +433,8 @@ export async function storeSyncFacts(t: Tendril, scope: HttpSyncScope, items: re
     const current = state;
     let stored!: ReturnType<typeof storeMailboxEnvelopes>;
     t.transaction(() => { stored = storeMailboxEnvelopes(t, current, items, writer); });
+    // Envelopes eviction spilled go to the history archive.
+    if (stored.added.length) scheduleHistoryArchive(t, current);
     refusedFacts.push(...stored.refused);
     return result(stored.added.length);
   }
@@ -397,6 +455,7 @@ export async function storeSyncFacts(t: Tendril, scope: HttpSyncScope, items: re
   const availableCas = new Map(verifyCasNodes([...combinedCas.values()], CONTROL_CAS_LIMITS.nodeBytes, CONTROL_CAS_LIMITS.nodes + 256)
     .map(node => [node.hash, node] as const));
   let resolver: HistoryCas | undefined;
+  const passAccounts = new Map<string, Promise<boolean>>();
   for (const raw of candidates) {
     let signed;
     try { signed = decodeSignedOperation(raw); } catch { signed = null; }
@@ -447,29 +506,21 @@ export async function storeSyncFacts(t: Tendril, scope: HttpSyncScope, items: re
       if (foreignTarget && principal !== null && !principalHasRole(t, state, principal, 'write')) {
         refusedFacts.push({ id: opId, reason: 'auth' }); continue;
       }
+      // An op sorting before the closed frontier that the checkpoint does not include is excluded
+      // by history admission on every peer: not stored (`closed`); its author's client re-stamps it.
+      if (!foreignTarget && beforeClosedFrontier(state, opId, Number(verified.core.authorTimestampMs))) {
+        refusedFacts.push({ id: opId, reason: 'closed' }); continue;
+      }
       const authorHex = bytesToHex(verified.core.author);
       const authorTs = Number(verified.core.authorTimestampMs);
-      let attestedWrite = false;
-      if (!foreignTarget && verified.core.attestation !== undefined) {
-        const adm = state.control.topics.$admission as { readonly capabilityPolicy?: { readonly issuerKey?: string; readonly maxAgeMs?: number; readonly minIssuedAtMs?: number; readonly allowedCapabilities?: readonly string[] } } | null;
-        const pol = adm && typeof adm === 'object' ? adm.capabilityPolicy : undefined;
-        const blocked = state.control.roster.blockedAuthors.includes(authorHex);
-        if (!blocked && pol && typeof pol.issuerKey === 'string' && (!Array.isArray(pol.allowedCapabilities) || pol.allowedCapabilities.includes('writer'))) {
-          attestedWrite = await verifyCapabilityAttestation(
-            verified.core.attestation as { readonly payload: CapabilityAttestationPayload; readonly signature: string },
-            pol.issuerKey,
-            {
-              logId: state.logId,
-              actor: authorHex,
-              atMs: authorTs,
-              capability: 'writer',
-              ...(typeof pol.maxAgeMs === 'number' ? { maxAgeMs: pol.maxAgeMs } : {}),
-              ...(typeof pol.minIssuedAtMs === 'number' ? { minIssuedAtMs: pol.minIssuedAtMs } : {}),
-            },
-          ).catch(() => false);
-        }
-      }
-      appOps.push({ opId, author: authorHex, authorTs, raw, logId: bytesToHex(verified.core.logId), ...(attestedWrite ? { attestedWrite } : {}) });
+      // Writers by membership; anyone else only by a host pass the kernel accepts (canAct) and that
+      // is still live on arrival. Ops following from another log are judged by their replicas;
+      // ops already held are simply known.
+      const authorized = foreignTarget || canWrite(state, authorHex) || t.db.one('SELECT 1 AS x FROM mailbox_ops WHERE op_id = ?', opId) !== null || (verified.core.attestation !== undefined
+        && await canAct(t, { actor: authorHex, capability: 'writer', atMs: authorTs, attestation: verified.core.attestation })
+        && await passArrivalAllowed(t, authorHex, verified.core.attestation.payload as Record<string, unknown>, passAccounts));
+      if (!authorized) { refusedFacts.push({ id: opId, reason: 'auth' }); continue; }
+      appOps.push({ opId, author: authorHex, authorTs, raw, logId: bytesToHex(verified.core.logId) });
     } else {
       // An atomic operation cannot be projected partly onto control state.
       // This is the same boundary as an ordinary mixed control/app operation.
@@ -504,6 +555,8 @@ export async function storeSyncFacts(t: Tendril, scope: HttpSyncScope, items: re
       const synced = await syncControlState(t, principal, { publicOps: controlOps.map(op => op.raw), casNodes, checkpoints: evidence });
       state = synced.state;
       accepted += synced.addedOps + synced.addedCheckpoints;
+      // New ops may fill a segment; new admission evidence may close a frontier.
+      if (synced.addedOps > 0 || synced.addedCheckpoints > 0) scheduleHistoryArchive(t, state, { force: synced.addedCheckpoints > 0 });
       const stored = new Set(t.db.all<{ op_id: string }>('SELECT op_id FROM control_ops').map(r => r.op_id));
       // Remember refusals against the root they were judged at; any control change re-judges them.
       for (const { opId } of controlOps) {
@@ -533,7 +586,7 @@ export async function storeSyncFacts(t: Tendril, scope: HttpSyncScope, items: re
       const cas = storeMailboxCas(t, current, [...leftoverCas, ...overflowCas].filter(node => !t.db.one('SELECT 1 AS x FROM control_cas WHERE hash = ?', node.hash)), writer);
       for (const r of cas.refused) refusedCas.push({ hash: r.id, reason: r.reason === 'policy' ? 'unreferenced' : r.reason === 'quota' ? 'quota' : 'size' });
     });
-    if (addedPublicOps > 0) schedulePublicPackRollup(t, current);
+    if (addedPublicOps > 0) scheduleHistoryArchive(t, current);
   } else {
     for (const op of appOps) refusedFacts.push({ id: op.opId, reason: 'auth' });
     for (const node of leftoverCas) refusedCas.push({ hash: node.hash, reason: 'unreferenced' });

@@ -1,7 +1,7 @@
 // session/readiness.mjs: one readiness per session, derived only from Chronolog status/revision.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { atLeast, deriveReadiness, readinessEdges, readinessOf, reads } from '../../session/readiness.mjs';
+import { atLeast, deriveReadiness, readinessEdges, readinessOf, reads, roleFor, roleOf } from '../../session/readiness.mjs';
 
 /** A session double: status, revision and access queries the test controls, with both notices. */
 function fakeSession({ privateLog = true, status = {}, roles = {}, removed = [] } = {}) {
@@ -31,7 +31,7 @@ function fakeSession({ privateLog = true, status = {}, roles = {}, removed = [] 
 test('derivation: access, control, state, history, keys, settled', () => {
   const session = fakeSession({ status: { controlSnapshot: 'provisional', keyState: 'missing-lockbox' } });
   assert.deepEqual(deriveReadiness(session), {
-    access: 'awaiting', control: 'provisional', state: 'own', history: 'current', keys: 'missing-lockbox',
+    access: 'awaiting', role: 'peer', control: 'provisional', state: 'own', history: 'current', keys: 'missing-lockbox',
     canAuthor: true, fold: 'idle', basis: null, settled: false,
   });
   session.roles = { reader: true, writer: true };
@@ -53,6 +53,23 @@ test('access: removed only from the on-log removed list; a public log reads; a c
   assert.equal(deriveReadiness(fakeSession({ status: { phase: 'closed' }, roles: { reader: true } })).access, 'none');
   assert.ok(reads('writer') && !reads('awaiting') && !reads('removed'));
   assert.ok(atLeast('administrator', 'writer') && atLeast('writer', 'writer') && !atLeast('reader', 'writer') && !atLeast('removed', 'reader'));
+});
+
+test('role: a viewer reads a public log below writer; it follows membership and notifies', () => {
+  const session = fakeSession({ privateLog: false });
+  assert.equal(deriveReadiness(session).role, 'viewer');
+  assert.equal(deriveReadiness(fakeSession({ privateLog: true })).role, 'peer', 'awaiting admission on a private log is a peer');
+  assert.equal(deriveReadiness(fakeSession({ privateLog: true, roles: { reader: true } })).role, 'peer');
+  const readiness = readinessOf(session), seen = [];
+  const stop = readiness.subscribe(next => seen.push(next.role), { fields: ['role'] });
+  session.roles = { writer: true }; session.changed();
+  session.roles = { administrator: true }; session.changed();
+  session.roles = {}; session.changed();
+  stop();
+  assert.deepEqual(seen, ['peer', 'viewer'], 'promotion and demotion, nothing for writer -> administrator');
+  assert.equal(roleOf(session, 'x'.repeat(64)), 'viewer');
+  assert.equal(roleFor('administrator', false), 'peer');
+  assert.equal(roleFor('reader', true), 'peer');
 });
 
 test('basis: revision.basis when Chronolog reports it, null otherwise', () => {

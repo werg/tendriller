@@ -21,6 +21,8 @@ import { broadcastSummary, publicBroadcastKeys, recordPageVersion } from "./broa
 import { cachedAccountEntitlements } from "./billing/entitlements";
 import type { ServerTiming } from "./server-timing";
 import { DEFAULT_VERSION_RETENTION } from "./billing/plans";
+import { readControlState } from "./control-replay";
+import { versionFinalized } from "./control-state";
 
 function scanContent(body: ArrayBuffer): number {
   const text = new TextDecoder().decode(body.slice(0, 1024 * 1024));
@@ -149,6 +151,36 @@ export async function storeContent(
   options?: { pageLimit?: number | null },
 ): Promise<{ hash: string; size: number }> {
   const hash = await sha256Hex(body);
+  return storeObject(t, { hash, size: body.byteLength, type, riskScore: () => scanContent(body),
+    put: key => t.env.FILES.put(key, body, { httpMetadata: { contentType: type } }).then(() => undefined) }, options);
+}
+
+/**
+ * Store a file another page already holds under its content hash (a fork's publication
+ * copy): R2 streams the object to this page's key, so the bytes never pass through a
+ * base64 or JSON round trip and are never buffered whole. The source's screening score is
+ * carried over; the content hash and size were verified when the source stored it.
+ */
+export async function copyContent(
+  t: Tendril,
+  from: { key: string; hash: string; size: number; type: string; riskScore: number },
+  options?: { pageLimit?: number | null },
+): Promise<{ hash: string; size: number }> {
+  return storeObject(t, { hash: from.hash, size: from.size, type: from.type, riskScore: () => from.riskScore,
+    put: async key => {
+      const object = await t.env.FILES.get(from.key);
+      if (!object) throw new HttpError(409, 'fork_asset_missing', 'A source publication file is no longer retained; publish the source again or fork from a connected peer.');
+      if (object.size !== from.size) { await object.body.cancel(); throw new HttpError(500, 'fork_asset_corrupt', 'A source publication file has the wrong size'); }
+      await t.env.FILES.put(key, object.body, { httpMetadata: { contentType: from.type } });
+    } }, options);
+}
+
+async function storeObject(
+  t: Tendril,
+  file: { hash: string; size: number; type: string; riskScore: () => number; put: (key: string) => Promise<void> },
+  options?: { pageLimit?: number | null },
+): Promise<{ hash: string; size: number }> {
+  const { hash, size } = file;
   const pageLimit = options && 'pageLimit' in options
     ? options.pageLimit
     : await (() => {
@@ -162,19 +194,18 @@ export async function storeContent(
   for (;;) {
     try {
       await contentOperation(t, hash, async () => {
-        const riskScore = scanContent(body);
-        const reserved = t.reserveStoredFile(hash, body.byteLength, riskScore, resolvedPageLimit);
+        const reserved = t.reserveStoredFile(hash, size, file.riskScore(), resolvedPageLimit);
         let globalReserved = false;
         let uploaded = false;
         const key = fileKey(t, hash);
         try {
           if (reserved) {
-            await t.reserveGlobalBytes(body.byteLength);
+            await t.reserveGlobalBytes(size);
             globalReserved = true;
           }
           const head = await retryPublicationStorage(() => t.env.FILES.head(key));
           if (!head) {
-            await retryPublicationStorage(() => t.env.FILES.put(key, body, { httpMetadata: { contentType: type } }));
+            await retryPublicationStorage(() => file.put(key));
             uploaded = true;
           }
           t.db.run("UPDATE stored_files SET status='ready' WHERE hash=?", hash);
@@ -182,12 +213,12 @@ export async function storeContent(
           if (reserved) {
             t.db.run("DELETE FROM stored_files WHERE hash = ?", hash);
             if (uploaded) { try { await t.env.FILES.delete(key); } catch { /* orphan sweep can retry */ } }
-            if (globalReserved) await t.releaseGlobalBytes(body.byteLength);
+            if (globalReserved) await t.releaseGlobalBytes(size);
           }
           throw err;
         }
       });
-      return { hash, size: body.byteLength };
+      return { hash, size };
     } catch (err) {
       if (err instanceof HttpError && err.status === 413 && (err.code === "quota" || err.code === "quota_exceeded")) {
         const { prunedVersion } = await pruneOldestNonCurrentVersion(t);
@@ -370,14 +401,14 @@ export function withdrawnVersions(t: Tendril): readonly number[] { return t.db.g
  * A pinned `_publications/<n>/<path>` request resolved to its immutable file, or `document` when
  * the full page path must answer it (HTML injection, directory index, owner review, archived page).
  */
-export function pinnedPublicationFile(t: Tendril, version: number, path: string, role: string):
-  { file: VersionFile } | { document: true } | { missing: true } | { restricted: true } {
+export function pinnedPublicationFile(t: Tendril, version: number, path: string, role: string, finalized = false):
+  { file: VersionFile; finalized: boolean } | { document: true } | { missing: true } | { restricted: true } {
   const index = Number.isSafeInteger(version) && !withdrawnVersions(t).includes(version) ? publicationIndex(t, version) : null;
   if (!index) return { missing: true };
   if (index.riskScore >= 5) return role === "owner" ? { document: true } : { restricted: true };
   const file = path === "" || path.endsWith("/") ? null : index.files.get(path) ?? null;
   if (!file || isHtmlType(file.type)) return path === "" || path.endsWith("/") || file ? { document: true } : { missing: true };
-  return { file };
+  return { file, finalized };
 }
 
 /**
@@ -386,28 +417,28 @@ export function pinnedPublicationFile(t: Tendril, version: number, path: string,
  * `pinnedPublicationFile`) instead of one page-object check per file. `null` when the version
  * has too many files for one grant (each file is then checked on its own).
  */
-export type PinnedGrant = { missing: true } | { restricted: true } | { document: true } | { files: Record<string, VersionFile> };
+export type PinnedGrant = { missing: true } | { restricted: true } | { document: true } | { files: Record<string, VersionFile>; finalized: boolean };
 export const MAX_PINNED_GRANT_FILES = 4_000;
 
-export function pinnedPublicationGrant(t: Tendril, version: number, role: string): PinnedGrant | null {
+export function pinnedPublicationGrant(t: Tendril, version: number, role: string, finalized = false): PinnedGrant | null {
   const index = Number.isSafeInteger(version) && !withdrawnVersions(t).includes(version) ? publicationIndex(t, version) : null;
   if (!index) return { missing: true };
   if (index.riskScore >= 5) return role === "owner" ? { document: true } : { restricted: true };
   if (index.files.size > MAX_PINNED_GRANT_FILES) return null;
   const files: Record<string, VersionFile> = {};
   for (const [path, file] of index.files) files[path] = file;
-  return { files };
+  return { files, finalized };
 }
 
 /** One path under a `PinnedGrant`: `pinnedPublicationFile`'s answer for it. */
 export function resolvePinnedFile(grant: PinnedGrant, path: string):
-  { file: VersionFile } | { document: true } | { missing: true } | { restricted: true } {
+  { file: VersionFile; finalized: boolean } | { document: true } | { missing: true } | { restricted: true } {
   if (!("files" in grant)) return grant;
   if (path === "" || path.endsWith("/")) return { document: true };
   const file = Object.hasOwn(grant.files, path) ? grant.files[path]! : null;
   if (!file) return { missing: true };
   // An HTML file, like a directory, is answered by the full page path.
-  return isHtmlType(file.type) ? { document: true } : { file };
+  return isHtmlType(file.type) ? { document: true } : { file, finalized: grant.finalized };
 }
 
 export function listVersions(t: Tendril) {
@@ -485,7 +516,11 @@ export async function servePageFile(t: Tendril, req: Request, base: string, rest
     path = (rest === "" ? "" : rest) + "index.html";
     file = index.files.get(path) ?? null;
   }
-  const headers = new Headers({ "Cache-Control": pinned ? "private, max-age=31536000, immutable" : "private, no-cache", "X-Tendril-Version": String(version), "X-Tendril-Publication": String(version), "X-Content-Type-Options": "nosniff" });
+  // Only a finalized release is `immutable` (`pinnedAssetResponse`); an open-scope one can be rolled back.
+  const control = pinned ? await readControlState(t) : null;
+  const finalized = control !== null && versionFinalized(t, control, version);
+  const pinnedCache = finalized ? "private, max-age=31536000, immutable" : `private, max-age=${PROVISIONAL_ASSET_MAX_AGE_S}`;
+  const headers = new Headers({ "Cache-Control": pinned ? pinnedCache : "private, no-cache", "X-Tendril-Version": String(version), "X-Tendril-Publication": String(version), "X-Content-Type-Options": "nosniff" });
   const branding = () => ({ name: t.db.get("name", "Tendril"), shortName: t.db.get<string | null>("short_name", null),
     themeColor: t.db.get<string | null>("theme_color", null), icon: t.db.get<string | null>("icon", null) });
 
@@ -596,9 +631,11 @@ export async function servePageFile(t: Tendril, req: Request, base: string, rest
  * file from a retained, non-withdrawn version) can name it.
  */
 export async function pinnedAssetResponse(env: Env, req: Request, pageId: string, version: number, file: VersionFile,
-  context?: CacheContext, options?: { readonly isPublic?: boolean }): Promise<Response> {
+  context?: CacheContext, options?: { readonly isPublic?: boolean; readonly finalized?: boolean }): Promise<Response> {
+  // Only a finalized release is `immutable`: an open-scope release can still be rolled back (a
+  // late revocation withdraws it), and its pinned URLs must stop serving within minutes.
   const headers = new Headers({
-    "Cache-Control": options?.isPublic ? "public, max-age=31536000, immutable" : "private, max-age=31536000, immutable",
+    "Cache-Control": `${options?.isPublic ? "public" : "private"}, ${options?.finalized ? "max-age=31536000, immutable" : `max-age=${PROVISIONAL_ASSET_MAX_AGE_S}`}`,
     "X-Tendril-Version": String(version),
     "X-Tendril-Publication": String(version), "X-Content-Type-Options": "nosniff", "Content-Type": file.type, ETag: `"${file.hash}"`,
   });
@@ -610,6 +647,8 @@ export async function pinnedAssetResponse(env: Env, req: Request, pageId: string
   return assetResponse(req, new Response(obj.body, { headers }));
 }
 
+/** Browser and edge lifetime of a pinned file of a release that is not finalized. */
+const PROVISIONAL_ASSET_MAX_AGE_S = 300;
 const WARM_MAX_FILES = 256;
 const WARM_MAX_FILE_BYTES = 8 * 1024 * 1024;
 const WARM_MAX_BYTES = 64 * 1024 * 1024;

@@ -15,7 +15,10 @@ Following the parent is separate from the initial state copy. Both modes begin
 from the same exact checkpoint; covered parent operations are not applied twice.
 Later parent operations run under the branch’s rewritten state and rules. The
 UI and CLI do not install a background subscription between page URLs. Deliver
-later history explicitly with `session.followOperations`. The source checkpoint
+later history explicitly with `followParent(parent, child)`. It relays only
+operations whose author is a writer or administrator in the parent's *current*
+membership: an author the parent has removed since the fork is dropped, even when
+the fork copied them as a writer. The source checkpoint
 identifies exactly which history produced the initial state, rather than asserting
 that every possible parent operation has been discovered.
 
@@ -51,12 +54,23 @@ new explicit fork; the old recipient-encrypted package cannot be reassigned.
 
 On a private page, the signed-in owner can allocate a browser fork. On a public,
 unencrypted page with open read access, a signed-in visitor can create their own
-copy. A closed copy can encrypt future application writes. A following fork
-keeps the parent log's encryption mode so it can accept original signed
-operations. Temporary forks use closed mode and expire after 24 hours unless
-kept as resident pages. The service's `/fork` confirmation copies only the
-published app files. Use the browser fork flow to transfer state and source
-history. See [Self-hosted source](SELF_HOSTED_SOURCE.md).
+copy. Every fork chooses one starter: `state` (copy the current state, the
+default), `clean` (keep the source and reducer bindings, reset application state)
+or `follow` (copy state and admit later parent operations; exactly the open mode).
+A closed copy (`state` or `clean`) is an encrypted log. A following fork keeps the
+parent log's encryption mode so it can accept original signed operations.
+
+A fork's lifetime is `ad_hoc` (an ordinary page) or `ephemeral` (a 24-hour tryout,
+closed only). A tryout takes a free active-page slot; it never archives your
+other pages to make room, so a full plan refuses the tryout instead. The host
+deletes a tryout at its expiry, also when it is archived. **Keep** (the dashboard,
+the page's starter bar, `POST /api/agent/pages/<id>/keep`, or the `keep` bulk
+action) makes it resident in place, in the active slot it already holds; only the
+resident-page limit applies (409 `quota_exceeded`). Pinning a tryout keeps it.
+The service's `/fork?from=<id>[&lifetime=ephemeral]` confirmation and the
+dashboard's **Fork** copy only the published app files, by content hash. Use the
+browser fork flow to transfer state and source history. See
+[Self-hosted source](SELF_HOSTED_SOURCE.md).
 
 ## Fork from an agent workspace
 
@@ -75,8 +89,9 @@ child and can admit the owner's browser with the child's keys.
 | Option | Behavior |
 | --- | --- |
 | Default | A closed fork based on an exact state replay derivation. |
+| `--clean` | A closed copy that keeps the source and reducer bindings and resets application state. |
 | `--follow-parent` | Copy the same checkpointed state and also admit later parent operations under the child’s rules. |
-| `--keep-parent-writers` | With `--follow-parent`, explicitly grant current parent contributors writer-only roles. |
+| `--keep-parent-writers` | With `--follow-parent`, explicitly grant current parent contributors writer-only roles. Needs an administrator of the source. |
 | `--announce` | Submit a branch notice in the parent after the child initializes. |
 | `--no-publish` | Prepare the child and local source; publish later with `tendril page publish NEW-SLUG`. |
 
@@ -90,7 +105,9 @@ never chooses another page or regenerates a different signed branch.
 Tendriller gives the destination creator its own owner permissions. Parent-target
 admission does not grant source authors roles. To keep current source contributors
 as writers, explicitly select that checkbox in the browser or pass
-`--keep-parent-writers` alongside `--follow-parent`. This preserves scopes and
+`--keep-parent-writers` alongside `--follow-parent`. Only an administrator of the
+source (its owner) can make this choice; the host refuses it for a visitor's copy
+and `forkPage` refuses it for a non-administrator device. This preserves scopes and
 expiry, without granting child readership, administration, publication authority
 or wrap keys. Otherwise only explicitly configured destination members can write.
 New parent contributors need an explicit child role before their operations apply.
@@ -188,8 +205,9 @@ The preview verifies original signatures, lists stable ids, hashes, signers,
 author times and topics, transfers only the selected history's reachable CAS
 closure, and runs the destination's actual admission rules and reducers. It
 reports the before revision, accepted/rejected outcome and affected topics.
-Previewing authors no log operation. An unapproved selection can therefore
-correctly preview as rejected.
+Previewing authors no log operation and imports none of the source's history into
+the destination (`mergePages(source, target, { dryRun: true })`). An unapproved
+selection can therefore correctly preview as rejected.
 
 Approve and merge two exact original operations from an announced child:
 
@@ -242,7 +260,10 @@ parent is not registered as a descendant of its own child.
 
 | API | Purpose |
 | --- | --- |
-| `createPageFork(source, options)` | Create a signed descendant with target host controls, creator public/wrap keys, optional application `topics` subset, mode, label and explicit `keepParentWriters` policy. |
+| `forkPage(source, target, {mode, starter, keepParentWriters, label, topics, transport})` | The fork: one policy (starter `state`/`clean`/`follow`, closed copies encrypted, parent writers only by a source administrator) over the destination's public identity `{publicKey, wrapKey, pqWrapKey?, hostKey, accounts, paranoidRequired?, subject?}`. Returns the private prepared branch, or `transport.deliver(prepared)`. The browser handoff and the CLI are its transports. |
+| `followParent(parent, child, {opIds})` | Relay later parent operations to a following fork, dropping authors the parent no longer admits as writers. Returns `{followed, dropped}`. |
+| `mergePages(source, target, {opIds, dryRun, operationId, selection})` | One atomic merge of selected source operations; `dryRun` simulates and writes nothing to the target. `selection` reuses a retained `previewPageMerge` result. |
+| `createPageFork(source, options)` | The lower-level primitive under `forkPage`. |
 | `validatePageFork(prepared)` | Verify the exact signed lineage and retained keys. |
 | `encodePageFork` / `decodePageFork` | Canonical private transfer package; encrypt for a recipient before transmitting it. |
 | `initializePageFork({store, peers, applicationId, prepared, publicOps, casNodes})` | Retain exact target bytes and freshly authored key/publication CAS, initialize with bounded public records and cache the confirmed genesis. |
@@ -259,9 +280,14 @@ Host account access and Chronolog membership are separate authorities.
 `@tendriller/core/browser-branches` supplies the concrete browser provider,
 recipient Worker handoff and source Worker extensions. The authenticated host
 allocation endpoint is `POST /_tendril/branches`, with
-`{requestId, name, mode, announce, keepParentWriters}`. It accepts no private state. Same-request
-retries return the same allocated application identity; uncertain dispatch is
-reconciled by that identity before any further allocation.
+`{requestId, name, mode, announce, keepParentWriters, starter?, lifetime?}`. It
+accepts no private state. Same-request retries return the same allocated
+application identity; an uncertain dispatch is reconciled by that identity (an
+indexed lookup) before any further allocation. Intents expire after 24 hours; a
+page holds at most 256 open intents and 16 per account. The handoff's source
+origin is always the page origin the host routed the request through, never a
+caller-chosen header. The allocation runs outside the source page's authority
+lock and copies the publication by content hash.
 
 All starter templates mount this panel with the real provider:
 

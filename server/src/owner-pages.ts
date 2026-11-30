@@ -1,20 +1,26 @@
 /**
- * Owner-direct page allocation and one-click Remix / Fork.
+ * Owner-direct page allocation: forks (`allocateFork`) and blueprints.
  *
- * Keeps the Tendriller host 100% application-neutral: copies or seeds ONLY opaque
- * immutable public publication files + optional host configuration into a fresh
- * owner-claimed page DO. Strictly ZERO private envelopes, ZERO `control_ops`,
- * ZERO links, ZERO agent grants, and ZERO device keys are ever copied.
+ * Keeps the Tendriller host application-neutral: copies ONLY immutable public publication
+ * files (by content hash) + optional host configuration into a fresh owner-claimed page
+ * object. Never private envelopes, `control_ops`, links, agent grants or device keys.
  */
 import type { Env } from './env';
 import { HttpError } from './http';
-import { newTendrilId, sha256Hex } from './ids';
+import { newTendrilId } from './ids';
+import { EPHEMERAL_TTL } from './lifetime';
 import { quotaCheckOnCreate, reserveActiveSlot } from './page-lifecycle';
 
-export interface SeedFile {
-  path: string;
-  type: string;
-  bytesBase64: string;
+/** A source page's current publication, as its page object lists it for a copy. */
+interface CopySource {
+  id: string;
+  /** The requester owns the source page. */
+  owner: boolean;
+  name: string;
+  icon?: string | null;
+  theme_color?: string | null;
+  entry: string;
+  files: Array<{ path: string; hash: string; type: string; size: number; risk: number }>;
 }
 
 export interface AllocatedOwnerPage {
@@ -25,54 +31,73 @@ export interface AllocatedOwnerPage {
   open_url?: string;
   version: number;
   application: { id: string };
-  ephemeral_expires_at?: number | null;
+  lifetime: 'ephemeral' | 'ad_hoc';
+  /** An ephemeral page's deletion time; null otherwise. */
+  expires_at: number | null;
+}
+
+export type ForkLifetime = 'ephemeral' | 'ad_hoc';
+
+/** A fork form's `lifetime` field: `ephemeral` (a 24h tryout) or `ad_hoc` (default). */
+export function forkLifetime(value: unknown): ForkLifetime {
+  if (value === undefined || value === null || value === '' || value === 'ad_hoc') return 'ad_hoc';
+  if (value === 'ephemeral') return 'ephemeral';
+  throw new HttpError(400, 'invalid_lifetime', 'lifetime must be ephemeral or ad_hoc');
 }
 
 function pageStub(env: Env, id: string): DurableObjectStub {
   return env.TENDRIL.get(env.TENDRIL.idFromName(id));
 }
 
-function bytesToBase64(bytes: Uint8Array): string {
-  let bin = '';
-  const chunk = 0x8000;
-  for (let i = 0; i < bytes.length; i += chunk) {
-    bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
+/** Authorize and list the source's current publication: its owner, or anyone signed in on a public page. */
+async function copySource(env: Env, accountId: string, sourceId: string): Promise<CopySource> {
+  if (!/^[a-z2-7]{12}$/.test(sourceId)) throw new HttpError(400, 'invalid_fork_source', 'Expected a 12-character page id.');
+  const response = await pageStub(env, sourceId).fetch(new Request('https://tendril.internal/remix-source', {
+    method: 'GET', headers: { 'x-account-id': accountId },
+  }));
+  if (!response.ok) {
+    const body = await response.json().catch(() => null) as { error?: { code?: string; message?: string } } | null;
+    throw new HttpError(response.status, body?.error?.code ?? 'fork_unavailable', body?.error?.message ?? 'Page cannot be forked');
   }
-  return btoa(bin);
+  return await response.json() as CopySource;
 }
 
 /**
- * Allocate a fresh, owner-claimed page DO with zero local agent required,
- * optionally seeding immutable v1 public files (e.g. from Remix or a browser-first starter).
+ * Allocate a fresh, owner-claimed page object with zero local agent required, optionally
+ * copying another page's current publication by content hash (`copyFrom`). Keeps the host
+ * application-neutral: only immutable public publication files and host configuration are
+ * copied; never private envelopes, control ops, links, agent grants or device keys.
+ *
+ * An `ephemeral` page (a tryout) takes an active slot only when one is free: it never
+ * archives the account's other pages to make room.
  */
 export async function createOwnerPage(
   env: Env,
   accountId: string,
   options: {
-    /** Retained by the allocating client/flow before dispatch, for exact retry recovery. */
+    /** Retained by the allocating flow before dispatch, for exact retry recovery. */
     applicationId?: string;
     forkHandoff?: Record<string, unknown>;
     name?: string;
     icon?: string | null;
     theme_color?: string | null;
-    entry?: string;
-    files?: readonly SeedFile[];
-    rewriteConfigJson?: boolean;
+    copyFrom?: CopySource;
     authorityHint?: { mode: 'attested' | 'open'; openRead?: boolean; openWrite?: boolean } | null;
     blueprint?: Record<string, unknown> | null;
     activitySummary?: string;
-    ephemeral?: boolean;
-    ephemeralTtlMs?: number;
+    lifetime?: ForkLifetime;
   } = {},
 ): Promise<AllocatedOwnerPage> {
   if (!env.ACCOUNTS) throw new HttpError(503, 'unavailable', 'Accounts database is not configured');
   if (options.applicationId !== undefined && !/^[0-9a-f]{64}$/.test(options.applicationId)) throw new HttpError(400, 'application_id_invalid');
+  const ephemeral = options.lifetime === 'ephemeral';
 
   for (let attempt = 0; attempt < 3; attempt++) {
     const id = newTendrilId();
     const collidesSub = await env.ACCOUNTS.prepare('SELECT 1 FROM page_subdomains WHERE subdomain = ?').bind(id).first().catch(() => null);
     if (collidesSub) continue;
     const now = Date.now();
+    const expiresAt = ephemeral ? now + EPHEMERAL_TTL : null;
     const admission = env.ADMISSION.get(env.ADMISSION.idFromName('global'));
     const allowed = await admission.fetch(new Request('https://admission.internal/reserve', {
       method: 'POST',
@@ -102,10 +127,13 @@ export async function createOwnerPage(
 
     try {
       if (attempt === 0) await quotaCheckOnCreate(env, accountId);
-      // At the active-page limit the least recently active idle page is archived first.
+      // At the active-page limit the least recently active idle page is archived first,
+      // except for a tryout: it never displaces the account's real pages.
       await reserveActiveSlot(env, accountId, () => env.ACCOUNTS.prepare(
-        'INSERT INTO tendrils (id, owner_account, intended_owner, creator_ip, created_at, claimed_at, lifetime, name, last_active_at) VALUES (?, ?, NULL, NULL, ?, ?, ?, ?, ?)',
-      ).bind(id, accountId, now, now, 'ad_hoc', (options.name ?? 'New Page').slice(0, 100), now).run());
+        `INSERT INTO tendrils (id, owner_account, intended_owner, creator_ip, created_at, claimed_at, lifetime, name, last_active_at, application_id, expires_at)
+          VALUES (?, ?, NULL, NULL, ?, ?, 'ad_hoc', ?, ?, ?, ?)`,
+      ).bind(id, accountId, now, now, (options.name ?? 'New Page').slice(0, 100), now, options.applicationId ?? null, expiresAt).run(),
+      { makeRoom: !ephemeral });
       indexed = true;
 
       const res = await pageStub(env, id).fetch(new Request('https://tendril.internal/create-owned', {
@@ -121,20 +149,19 @@ export async function createOwnerPage(
           ...(options.forkHandoff ? { forkHandoff: options.forkHandoff } : {}),
           ...(options.icon ? { icon: options.icon } : {}),
           ...(options.theme_color ? { theme_color: options.theme_color } : {}),
-          entry: options.entry ?? 'index.html',
-          files: options.files ?? [],
-          rewriteConfigJson: options.rewriteConfigJson === true,
+          ...(options.copyFrom ? { copyFrom: { sourceId: options.copyFrom.id, entry: options.copyFrom.entry, files: options.copyFrom.files } } : {}),
           authorityHint: options.authorityHint ?? null,
           ...(options.blueprint ? { blueprint: options.blueprint } : {}),
-          ...(options.ephemeral === true ? { ephemeral: true, ...(options.ephemeralTtlMs ? { ephemeralTtlMs: options.ephemeralTtlMs } : {}) } : {}),
+          ...(ephemeral ? { lifetime: 'ephemeral', expiresAt } : {}),
           activitySummary: options.activitySummary ?? null,
         }),
       }));
 
       if (res.status === 409) {
-        await res.body?.cancel();
+        const body = await res.json().catch(() => null) as { error?: { code?: string; message?: string } } | null;
         await cancel();
-        continue;
+        if (body?.error?.code === 'exists') continue;
+        throw new HttpError(409, body?.error?.code ?? 'create_failed', body?.error?.message ?? 'Could not create page');
       }
       if (!res.ok) {
         const errBody = await res.json().catch(() => null) as { error?: { code?: string; message?: string } } | null;
@@ -156,66 +183,52 @@ export async function createOwnerPage(
   throw new HttpError(503, 'id_collision', 'Could not allocate a unique page ID; please try again.');
 }
 
+export interface ForkAllocation {
+  accountId: string;
+  /** `ephemeral`: a 24h tryout that never displaces the account's pages; `ad_hoc`: an ordinary page. */
+  lifetime: ForkLifetime;
+  name?: string;
+  /** Retained before dispatch so a retried allocation finds its page (`findAllocatedPage`). */
+  applicationId?: string;
+  /** Browser state transfer: the target opens with this handoff (page-branches.ts). */
+  handoff?: Record<string, unknown>;
+}
+
 /**
- * One-click Remix / Fork of an existing page:
- * Allowed when the requester owns `sourceId` OR `sourceId` is a public `open_readers` page.
- * Copies ONLY the source's current immutable public R2 publication files (rewriting
- * `configuration.json` to the brand-new `applicationId` and `page_url` so the remixed page
- * initializes its own isolated Chronolog v2 log) and ZERO private state.
+ * The one fork allocation. Dashboard Remix/Fork, `/fork` and the browser fork panel are
+ * thin forms over it. Allowed for the source's owner or anyone signed in on a public
+ * (`open_readers`) page. Copies only the source's current publication, by content hash, and
+ * rewrites `configuration.json` for the new page; state moves only device to device.
+ * Never call it under the source page's authority lock: it does account and R2 I/O.
  */
-export async function remixExistingPage(
-  env: Env,
-  accountId: string,
-  sourceId: string,
-  options: { name?: string; applicationId?: string; forkHandoff?: Record<string, unknown>; ephemeral?: boolean; ephemeralTtlMs?: number } = {},
-): Promise<AllocatedOwnerPage> {
-  const srcRes = await pageStub(env, sourceId).fetch(new Request('https://tendril.internal/remix-source', {
-    method: 'GET',
-    headers: { 'x-account-id': accountId },
-  }));
-  if (!srcRes.ok) {
-    const errBody = await srcRes.json().catch(() => null) as { error?: { code?: string; message?: string } } | null;
-    throw new HttpError(srcRes.status, errBody?.error?.code ?? 'remix_unavailable', errBody?.error?.message ?? 'Page cannot be remixed');
-  }
-  const source = await srcRes.json() as {
-    id: string;
-    name: string;
-    icon?: string | null;
-    theme_color?: string | null;
-    entry: string;
-    files: Array<{ path: string; hash: string; type: string; size: number }>;
-  };
-
-  const seedFiles: SeedFile[] = [];
-  for (const file of source.files) {
-    const obj = await env.FILES.get(`t/${source.id}/files/${file.hash}`);
-    if (!obj) {
-      throw new HttpError(409, 'remix_asset_missing', `Source asset ${file.path} is no longer in host cache; export a portable blueprint from a connected peer instead.`);
-    }
-    const bytes = new Uint8Array(await obj.arrayBuffer());
-    if (bytes.byteLength !== file.size || await sha256Hex(bytes) !== file.hash) {
-      throw new HttpError(500, 'remix_asset_corrupt', `Integrity check failed while copying ${file.path}`);
-    }
-    seedFiles.push({
-      path: file.path,
-      type: file.type,
-      bytesBase64: bytesToBase64(bytes),
-    });
-  }
-
-  const nextName = (options.name?.trim() || `${source.name} (Remix)`).slice(0, 80);
-  return createOwnerPage(env, accountId, {
-    name: nextName,
-    ...(options.applicationId ? { applicationId: options.applicationId } : {}),
-    ...(options.forkHandoff ? { forkHandoff: options.forkHandoff } : {}),
-    ...(options.ephemeral === true ? { ephemeral: true, ...(options.ephemeralTtlMs ? { ephemeralTtlMs: options.ephemeralTtlMs } : {}) } : {}),
+export async function allocateFork(env: Env, sourceId: string, request: ForkAllocation): Promise<AllocatedOwnerPage> {
+  const source = await copySource(env, request.accountId, sourceId);
+  return createOwnerPage(env, request.accountId, {
+    name: (request.name?.trim() || `${source.name} (Fork)`).slice(0, 80),
+    ...(request.applicationId ? { applicationId: request.applicationId } : {}),
+    ...(request.handoff ? { forkHandoff: request.handoff } : {}),
+    lifetime: request.lifetime,
     icon: source.icon ?? null,
     theme_color: source.theme_color ?? null,
-    entry: source.entry,
-    files: seedFiles,
-    rewriteConfigJson: true,
-    activitySummary: options.forkHandoff ? `Prepared a page fork from ${source.id}` : `Remixed from page ${source.id} (fresh isolated Chronolog log)`,
+    copyFrom: source,
+    activitySummary: request.handoff ? `Prepared a page fork from ${source.id}` : `Forked the app of page ${source.id} (fresh isolated log)`,
   });
+}
+
+/** The page an earlier allocation with this retained application id created, if any. */
+export async function findAllocatedPage(env: Env, accountId: string, applicationId: string): Promise<AllocatedOwnerPage | null> {
+  const rows = await env.ACCOUNTS.prepare('SELECT id FROM tendrils WHERE owner_account = ? AND application_id = ? LIMIT 2')
+    .bind(accountId, applicationId).all<{ id: string }>();
+  if (rows.results.length > 1) throw new HttpError(409, 'fork_allocation_ambiguous', 'More than one page has the retained application identity. No page was selected.');
+  const id = rows.results[0]?.id;
+  if (!id) return null;
+  const response = await pageStub(env, id).fetch(new Request('https://tendril.internal/account/summary', { headers: { 'x-account-id': accountId } }));
+  if (!response.ok) { await response.body?.cancel(); return null; }
+  const summary = await response.json() as Omit<AllocatedOwnerPage, 'id'> & { lifetime: string };
+  if (summary.application?.id !== applicationId) return null;
+  return { id, name: summary.name, page_url: summary.page_url, ...(summary.open_url ? { open_url: summary.open_url } : {}),
+    version: summary.version, application: summary.application,
+    lifetime: summary.lifetime === 'ephemeral' ? 'ephemeral' : 'ad_hoc', expires_at: summary.expires_at ?? null };
 }
 
 function visibilityAuthorityHint(vis: string): { mode: 'open'; openRead: boolean; openWrite: boolean } | null {
@@ -274,33 +287,7 @@ export async function createPageFromBlueprint(
     schemas,
   };
 
-  let entry = 'index.html';
-  let seedFiles: SeedFile[] = [];
-  if (options.sourcePageId && /^[a-z2-7]{12}$/.test(options.sourcePageId)) {
-    const srcRes = await pageStub(env, options.sourcePageId).fetch(new Request('https://tendril.internal/remix-source', {
-      method: 'GET',
-      headers: { 'x-account-id': accountId },
-    }));
-    if (!srcRes.ok) {
-      const errBody = await srcRes.json().catch(() => null) as { error?: { code?: string; message?: string } } | null;
-      throw new HttpError(srcRes.status, errBody?.error?.code ?? 'remix_unavailable', errBody?.error?.message ?? 'Source page UI cannot be copied');
-    }
-    const source = await srcRes.json() as {
-      id: string;
-      entry: string;
-      files: Array<{ path: string; hash: string; type: string; size: number }>;
-    };
-    entry = source.entry;
-    for (const file of source.files) {
-      const obj = await env.FILES.get(`t/${source.id}/files/${file.hash}`);
-      if (!obj) throw new HttpError(409, 'remix_asset_missing', `Source asset ${file.path} is no longer in host cache.`);
-      const bytes = new Uint8Array(await obj.arrayBuffer());
-      if (bytes.byteLength !== file.size || await sha256Hex(bytes) !== file.hash) {
-        throw new HttpError(500, 'remix_asset_corrupt', `Integrity check failed while copying ${file.path}`);
-      }
-      seedFiles.push({ path: file.path, type: file.type, bytesBase64: bytesToBase64(bytes) });
-    }
-  }
+  const source = options.sourcePageId ? await copySource(env, accountId, options.sourcePageId) : null;
 
   const vis = options.visibility ?? (bp.authority?.mode === 'open'
     ? (bp.authority.openWrite ? 'public-write' : 'public-read')
@@ -309,9 +296,7 @@ export async function createPageFromBlueprint(
   const pageName = (options.name?.trim() || cleanBlueprint.title || 'Blueprint Page').slice(0, 80);
   return createOwnerPage(env, accountId, {
     name: pageName,
-    entry,
-    files: seedFiles,
-    rewriteConfigJson: seedFiles.length > 0,
+    ...(source ? { copyFrom: source } : {}),
     authorityHint,
     blueprint: cleanBlueprint,
     activitySummary: `Created page from portable PageBlueprint "${cleanBlueprint.title}"`,

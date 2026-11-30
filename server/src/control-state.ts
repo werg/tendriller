@@ -110,9 +110,15 @@ export function activeLogId(t: Tendril): string {
   return genesisBytes ? bytesToHex(genesisLogId(genesisBytes)) : selectedApplication(t).id;
 }
 
-export function listControlOpRows(t: Tendril): Array<{ op_id: string; author: string; author_ts: number; raw: Uint8Array }> {
+/**
+ * Stored control ops whose bytes are hot (in this page object), in author-time order. Ops a stored
+ * control snapshot covers may be archived: their row stays (id, author, time: quotas, sync and
+ * coverage read it) with empty bytes, which live in a history segment. Every complete-history
+ * reader uses `loadControlOpRows` (history-archive.ts) instead.
+ */
+export function listHotControlOpRows(t: Tendril): Array<{ op_id: string; author: string; author_ts: number; raw: Uint8Array }> {
   return t.db.all<{ op_id: string; author: string; author_ts: number; raw: ArrayBuffer | Uint8Array }>(
-    'SELECT op_id, author, author_ts, raw FROM control_ops ORDER BY author_ts, author, op_id',
+    'SELECT op_id, author, author_ts, raw FROM control_ops WHERE LENGTH(raw) > 0 ORDER BY author_ts, author, op_id',
   ).map(row => ({ ...row, raw: asBytes(row.raw) }));
 }
 
@@ -281,6 +287,22 @@ export function servedRelease(state: ControlState): ControlRelease | null {
   if (open.timestampMs !== finalized.timestampMs) return open.timestampMs > finalized.timestampMs ? open : finalized;
   if (open.author !== finalized.author) return open.author > finalized.author ? open : finalized;
   return open.opId > finalized.opId ? open : finalized;
+}
+
+/**
+ * Whether publication `version` (a retained `pub_version:<opId>` mapping) is a release the
+ * admission frontier has closed over: it can no longer be rolled back, so its pinned files may be
+ * cached as immutable. Never under an open schedule (a late revocation can withdraw any release).
+ */
+export function versionFinalized(t: Tendril, state: ControlState, version: number): boolean {
+  const closed = state.control.admission.closedThroughMs;
+  if (!hasFinalizingPolicy(state) || closed === null || !Number.isSafeInteger(version) || version <= 0) return false;
+  const { current, history } = publications(state);
+  const finalized = finalizedPublications(state)?.current ?? null;
+  for (const release of [...history, ...(current ? [current] : []), ...(finalized ? [finalized] : [])]) {
+    if (t.db.get<number | null>(`pub_version:${release.opId}`, null) === version) return BigInt(release.timestampMs) <= closed;
+  }
+  return false;
 }
 
 export const closedThroughMs = (state: ControlState): string | null =>

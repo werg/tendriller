@@ -1,7 +1,7 @@
 // Cross-origin browser forks exchange public device keys and recipient-encrypted
 // packages. Source and target Workers retain all plaintext state and epoch keys.
 import { decodeRecord, encodeRecord, unsealRecipientBox } from '@chronolog/peer-session';
-import { createPageFork, decodePageFork, encodePageFork } from './branches.mjs';
+import { decodePageFork, encodePageFork, forkPage } from './branches.mjs';
 import { assertValid } from '../contract/index.mjs';
 
 const PROTOCOL = 'tendriller/page-fork/v1';
@@ -18,6 +18,7 @@ function handoffOf(configuration) {
   if (!value) return null;
   if (!requestId(value.requestId) || !HEX.test(value.parentLogId ?? '') || !['closed', 'open'].includes(value.mode) ||
       typeof value.label !== 'string' || value.label.length > 100 || typeof value.keepParentWriters !== 'boolean' ||
+      !['clean', 'state', 'follow'].includes(value.starter) || (value.starter === 'follow') !== (value.mode === 'open') ||
       (value.keepParentWriters && value.mode !== 'open') || new URL(value.sourceOrigin).origin !== value.sourceOrigin) throw failure('PAGE_FORK_HANDOFF_INVALID');
   return value;
 }
@@ -93,23 +94,20 @@ export function browserBranchExtensions({ session, opened }) {
     const exact = { requestId: request.requestId, applicationId: request.applicationId, publicKey: request.publicKey,
       wrapKey: request.wrapKey, pqWrapKey: request.pqWrapKey ?? null, hostKey: request.hostKey,
       accounts: request.accounts, mode: request.mode, name: request.name,
-      ...(request.starterMode ? { starterMode: request.starterMode } : {}),
-      ...(request.ephemeral ? { ephemeral: true } : {}) };
-    exact.keepParentWriters = request.keepParentWriters === true;
+      starter: request.starter ?? (request.mode === 'open' ? 'follow' : 'state'),
+      keepParentWriters: request.keepParentWriters === true };
     const key = sentKey(request.requestId), stored = await session.device.store.get(key);
     let record = stored ? decodeRecord(stored) : null;
     if (record && !same(record.request, exact)) throw failure('PAGE_FORK_INTENT_MISMATCH', 'This fork request already names another target device or policy. Reopen the original target page and retry.');
     if (!record) {
       const host = await opened.peers.application();
+      // A public page's visitor forks into their own account; any other fork stays with the
+      // source's accounts. Parent writers are refused to non-administrators by forkPage.
       const crossAccountPublicAllowed = session.genesis?.privateLog === false;
       if (host.hostAttestationKey !== request.hostKey || (!crossAccountPublicAllowed && !same([...(host.admissionAccounts ?? [])].sort(), [...request.accounts].sort()))) throw failure('PAGE_FORK_HOST_MISMATCH');
-
-      const prepared = await createPageFork(session, { creatorPublicKey: request.publicKey,
-        wrapKey: request.wrapKey, ...(request.pqWrapKey ? { pqWrapKey: request.pqWrapKey } : {}),
-        hostKey: request.hostKey, accounts: request.accounts, mode: request.mode, label: request.name, keepParentWriters: exact.keepParentWriters,
-        ...(request.mode === 'closed' ? { privateLog: true } : {}),
-        ...(request.starterMode === 'clean' ? { resetApplicationState: true } : {}),
-        ...(host.paranoidRequired ? { paranoid: true } : {}) });
+      const prepared = await forkPage(session, { publicKey: exact.publicKey, wrapKey: exact.wrapKey,
+        ...(exact.pqWrapKey ? { pqWrapKey: exact.pqWrapKey } : {}), hostKey: exact.hostKey, accounts: exact.accounts,
+        paranoidRequired: host.paranoidRequired === true }, { mode: exact.mode, starter: exact.starter, keepParentWriters: exact.keepParentWriters, label: exact.name });
       record = { request: exact, bytes: encodePageFork(prepared) };
       await session.device.store.put(key, encodeRecord(record), { durability: 'strict' });
     }

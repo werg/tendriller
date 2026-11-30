@@ -8,7 +8,8 @@ import { memorySyncEndpoint } from './helpers/sync-endpoint.mjs';
 
 // The `connectHttpSync` surface of a stub session that holds no facts.
 const noFacts = {
-  genesis: { privateLog: false }, onFacts: () => () => {}, factIds: () => new FactIdSet(),
+  // Every participant writes this public log: all are peers (`readiness.role`), none a viewer.
+  genesis: { privateLog: false }, isWriter: () => true, onFacts: () => () => {}, factIds: () => new FactIdSet(),
   exportFactsById: () => ({ publicOps: [], encryptedEnvelopes: [], evidence: [] }), missingCasDependencies: () => [], async mergeFacts() {}, isBlockedAuthor: () => false, member: () => null, snapshotCoveredFactIds: () => new FactIdSet(), snapshotCoveredFactIds: () => [],
 };
 

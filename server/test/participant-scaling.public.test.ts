@@ -7,7 +7,7 @@ import { MemoryBytesStore } from '@chronolog/peer-session/kernel';
 import { authorityRecord } from '../../contract/authority.mjs';
 import { PEER_DIRECTORY_LIMITS, PEER_RELAY_LIMITS, PEER_RELAY_PROTOCOL } from '../../contract/peers.mjs';
 import { createPageGenesis } from '../../session/admission.mjs';
-import { admittedDevices, budgetAllows, pageAllowance } from '../src/participant-budget';
+import { admittedDevices, ALLOWANCES, budgetCap, pagePool } from '../src/capacity';
 import { create, inDO, ownerHeaders, req, type Handle } from './helpers';
 
 const origin = (h: Handle) => new URL(h.page_url).origin;
@@ -79,7 +79,7 @@ it('an account holds discovery presence and relay sessions in proportion to its 
     expect(Number(refused.headers.get('Retry-After'))).toBeGreaterThan(0);
 
     // Relay: past the old flat 8 per account and 16 per page, bounded by fan-out per device and participant.
-    const pageCap = await inDO(h.id, t => pageAllowance(t, PEER_RELAY_LIMITS.sessions, PEER_RELAY_LIMITS.sessionsPerParticipant, PEER_RELAY_LIMITS.maxSessions));
+    const pageCap = await inDO(h.id, t => pagePool(t, 'relay'));
     expect(pageCap).toBe(PEER_RELAY_LIMITS.sessions + PEER_RELAY_LIMITS.sessionsPerParticipant * allowance);
     for (let i = 0; i < 24; i++) {
       const response = await relay(i);
@@ -93,15 +93,16 @@ it('unadmitted accounts and anonymous visitors stay at the base allowance howeve
   const { h } = await pageWithDevices(6);
   await inDO(h.id, async t => {
     const owner = `account:${t.db.get('owner_account', '')}`;
-    expect(await budgetAllows(t, owner, 8, 8, 1)).toBe(true);
-    expect(await budgetAllows(t, owner, 14, 8, 1)).toBe(false);
-    // Another account with no admitted devices, the page's anonymous visitors, an unknown agent.
-    for (const budget of ['account:stranger', `public:${t.tid}`, 'agent:unknown']) {
+    expect(await budgetCap(t, owner, 'presence')).toBe(ALLOWANCES.presence.perBudget + 6 * ALLOWANCES.presence.perDevice);
+    // Another account with no admitted devices, an unknown agent: the base allowance.
+    for (const budget of ['account:stranger', 'agent:unknown']) {
       expect(await admittedDevices(t, budget)).toBe(0);
-      expect(await budgetAllows(t, budget, 7, 8, 1)).toBe(true);
-      expect(await budgetAllows(t, budget, 8, 8, 1)).toBe(false);
+      expect(await budgetCap(t, budget, 'presence')).toBe(ALLOWANCES.presence.perBudget);
     }
-    // No participants online: page caps are their base.
-    expect(pageAllowance(t, 16, 4, 512)).toBe(16);
+    // The page's anonymous visitors: one public pool, never scaled by devices.
+    expect(await admittedDevices(t, `public:${t.tid}`)).toBe(0);
+    expect(await budgetCap(t, `public:${t.tid}`, 'sync')).toBe(ALLOWANCES.sync.publicPool);
+    // No participants online: page pools are their base.
+    expect(pagePool(t, 'relay')).toBe(ALLOWANCES.relay.page);
   });
 });

@@ -15,6 +15,7 @@ import { createPageFork, initializePageFork } from '../../session/branches.mjs';
 import type { AuthorityClient, HostApplication } from '../../contract/authority.mjs';
 import { createTestPage } from './public-fixture';
 import { syncPullAll, syncRequest } from './sync-v3';
+import { FORK_INTENT_TTL, FORK_INTENTS_PER_ACCOUNT, handlePageBranches } from '../src/page-branches';
 
 async function json<T>(response: Response): Promise<T> {
   const body = await response.json() as T & { error?: { code?: string; message?: string } };
@@ -198,4 +199,77 @@ it('retains one owner allocation across retries, copies public UI only and refus
     const rows = await env.ACCOUNTS.prepare('SELECT id FROM tendrils WHERE owner_account = ?').bind(handle.account).all();
     expect(rows.results).toHaveLength(2);
   } finally { await device.close(); }
+});
+
+it('bounds fork intents per account, expires them, and only names a routed page origin as the handoff source', async () => {
+  const handle = await create();
+  const endpoint = `${handle.page_url}_tendril/branches`;
+  const headers = { ...ownerHeaders(handle.page_url), 'Content-Type': 'application/json' };
+  const send = (body: object) => req(endpoint, { method: 'POST', headers, body: JSON.stringify(body) });
+  const metadata = await json<HostApplication>(await req(`${handle.page_url}_tendril/application`));
+  const device = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
+  try {
+    const genesis = await createPageGenesis({ identity: device.identity, wrapKey: device.wrapKey.publicKey,
+      hostKey: metadata.hostAttestationKey!, accounts: metadata.admissionAccounts });
+    await json(await req(`${handle.page_url}_tendril/peers/enrollment`, { method: 'POST', headers, body: JSON.stringify({
+      action: 'initialize', genesis: authorityRecord(genesis.genesisBytes),
+      casNodes: genesis.casNodes.filter(node => node.partition === 'public').map(node => ({ hash: node.hash, bytes: bytesToHex(node.bytes) })),
+    }) }));
+    const bytes = new TextEncoder().encode('<!doctype html><h1>Bounds</h1>');
+    await inDO(handle.id, async t => {
+      await storeContent(t, bytes.slice().buffer, 'text/html');
+      await createVersion(t, new Map([['index.html', { path: 'index.html', hash: await sha256Hex(bytes), type: 'text/html', size: bytes.length }]]),
+        null, 'test', { entry: 'index.html', beforeCommit: async () => {}, commit() {} });
+    });
+    const base = { name: 'Bounded fork', mode: 'closed', announce: false, keepParentWriters: false };
+    // Policy is one rule: following is `open`, a tryout is a closed copy.
+    expect((await send({ ...base, requestId: 'policy-follow-closed', starter: 'follow' })).status).toBe(400);
+    expect((await send({ ...base, requestId: 'policy-old-starter', starterMode: 'sample-data' })).status).toBe(400);
+    expect((await send({ ...base, requestId: 'policy-open-tryout', mode: 'open', starter: 'follow', lifetime: 'ephemeral' })).status).toBe(400);
+
+    // Sixteen retained intents of this account fill its share of the page.
+    const now = await inDO(handle.id, t => t.now());
+    await inDO(handle.id, t => {
+      for (let i = 0; i < FORK_INTENTS_PER_ACCOUNT; i++) t.db.set(`fork:held-request-${i}`, { accountId: handle.account, createdAt: now, request: {}, applicationId: '0'.repeat(64), handoff: {} });
+    });
+    const limited = await send({ ...base, requestId: 'one-more-request' });
+    expect(limited.status).toBe(429);
+    expect(((await limited.json()) as any).error.code).toBe('fork_intent_limit');
+    // Expired intents are purged, which frees the account's share again.
+    await inDO(handle.id, t => {
+      for (let i = 0; i < FORK_INTENTS_PER_ACCOUNT; i++) t.db.set(`fork:held-request-${i}`, { accountId: handle.account, createdAt: now - FORK_INTENT_TTL - 1, request: {}, applicationId: '0'.repeat(64), handoff: {} });
+    });
+    const allowed = await send({ ...base, requestId: 'one-more-request' });
+    expect(allowed.status).toBe(201);
+    expect(await inDO(handle.id, t => t.db.all("SELECT k FROM meta WHERE k >= 'fork:held' AND k < 'fork:helf'"))).toEqual([]);
+
+    // A request whose routed origin is not one of this page's origins is refused,
+    // even when its Origin header matches: the handoff origin is never caller-chosen.
+    const spoofed = await inDO(handle.id, async t => {
+      const principal = { kind: 'page' as const, name: 'owner', role: 'owner' as const, accountId: handle.account!, linkId: 'l_main', sessionHash: null };
+      try {
+        await handlePageBranches(t, new Request('https://tendril.internal/page', { method: 'POST',
+          headers: { 'x-tendril-origin': 'https://attacker.example', Origin: 'https://attacker.example', 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ...base, requestId: 'spoofed-origin-request' }) }), principal);
+        return null;
+      } catch (error) { return (error as { code?: string }).code; }
+    });
+    expect(spoofed).toBe('bad_origin');
+  } finally { await device.close(); }
+});
+
+it('lets only the owner carry parent writers into a fork', async () => {
+  const handle = await create();
+  const res = await inDO(handle.id, async t => {
+    t.db.set('open_readers', true);
+    const principal = { kind: 'page' as const, name: 'visitor', role: 'guest' as const, accountId: 'acct_some_visitor', linkId: 'l_main', sessionHash: null };
+    const origin = new URL(handle.page_url).origin;
+    try {
+      await handlePageBranches(t, new Request('https://tendril.internal/page', { method: 'POST',
+        headers: { 'x-tendril-origin': origin, Origin: origin, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ requestId: 'visitor-keeps-writers', name: 'Mine', mode: 'open', starter: 'follow', announce: false, keepParentWriters: true }) }), principal as any);
+      return null;
+    } catch (error) { return (error as { code?: string }).code; }
+  });
+  expect(res).toBe('owner_required');
 });

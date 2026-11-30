@@ -4,6 +4,7 @@ import { importSigningIdentity, signRecord, verifyRecord, type Signed, type Sign
 export { signRecord, verifyRecord, type Signed };
 import type { Env } from './env';
 import { HttpError } from './http';
+import type { Tendril } from './tendril';
 
 /**
  * The host's Ed25519 attestation key (Worker secret `HOST_ATTESTATION_KEY`,
@@ -56,4 +57,31 @@ export async function requireHostAttestationIdentity(env: Env): Promise<SigningI
   const identity = await loadHostAttestationIdentity(env);
   if (!identity) throw new HttpError(503, 'attestation_unconfigured', 'This host has no valid HOST_ATTESTATION_KEY. See docs/OPERATIONS.md.');
   return identity;
+}
+
+/** Clock skew the host tolerates between a pass's `expiresAtMs` and the time an op carrying it arrives. */
+export const PASS_ARRIVAL_SKEW_MS = 5 * 60 * 1000;
+
+/**
+ * Whether the host still relays an op that a host pass authorizes, judged at arrival. The kernel
+ * judges a pass only against the author-chosen `authorTimestampMs` (`canAct`), so an author could
+ * backdate ops forever with an old pass: the host refuses ops arriving after
+ * `expiresAtMs + PASS_ARRIVAL_SKEW_MS`, ops whose author holds no pass this host issued
+ * (`host_passes`), and ops whose pass was issued to an account that is now suspended or being
+ * deleted (its passes stop at once rather than at expiry). `accounts` memoizes lookups for one request.
+ */
+export function passArrivalAllowed(
+  t: Tendril, author: string, payload: { readonly expiresAtMs?: unknown }, accounts: Map<string, Promise<boolean>>,
+): Promise<boolean> {
+  const now = t.now();
+  if (typeof payload.expiresAtMs !== 'number' || now > payload.expiresAtMs + PASS_ARRIVAL_SKEW_MS) return Promise.resolve(false);
+  const issued = t.db.one<{ account_id: string }>('SELECT account_id FROM host_passes WHERE public_key = ?', author);
+  if (!issued) return Promise.resolve(false);
+  let active = accounts.get(issued.account_id);
+  if (!active) {
+    active = t.env.ACCOUNTS.prepare('SELECT 1 FROM accounts WHERE id = ? AND suspended_at IS NULL AND deleting_at IS NULL')
+      .bind(issued.account_id).first().then(row => !!row, () => false);
+    accounts.set(issued.account_id, active);
+  }
+  return active;
 }

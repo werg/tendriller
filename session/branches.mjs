@@ -39,6 +39,11 @@ export async function createPageFork(source, {
     if (keepParentWriters) sourceRoster = await view.query('$admission', { kind: 'roster' });
     expectedStateRoot = view.revision.stateRoot;
   } finally { await view.release(); }
+  // Granting parent contributors a role in the fork is an owner's decision: only a source
+  // administrator (the page's owner device or agent) can carry them over.
+  if (keepParentWriters && !rosterMember(sourceRoster, source.identity.publicKey)?.administrator) {
+    throw failure('PAGE_BRANCH_OWNER_REQUIRED', 'Only an administrator of the source page can keep its writers in a fork.');
+  }
   if (!reducers?.topics || !reducers.imports || !HEX.test(expectedStateRoot ?? '')) throw failure('PAGE_FORK_SOURCE_INVALID');
   if (topics !== undefined && (!Array.isArray(topics) || topics.some(topic => typeof topic !== 'string' || topic.startsWith('$') || !Object.hasOwn(reducers.topics, topic)))) throw failure('PAGE_FORK_TOPICS_INVALID');
   const selectedTopics = topics === undefined ? null : new Set(topics);
@@ -107,6 +112,89 @@ export async function createPageFork(source, {
     groupRecipients: Object.fromEntries(Object.keys(controls.$keys.groups).map(group => [group, [creatorPublicKey]])),
     resourceRoots: [...new Set(resourceRoots)].sort(),
     expectedStateRoot, casNodes: fresh.casNodes, ...(fresh.epoch0Key ? { epoch0Key: fresh.epoch0Key } : {}) });
+}
+
+const rosterMember = (roster, publicKey) => (roster?.members ?? []).find(member => member.publicKey === publicKey) ?? null;
+const STARTERS = ['clean', 'state', 'follow'];
+
+/**
+ * The one client page fork. `source` is the forking participant's session on the parent;
+ * `target` is the destination's public identity, gathered by a transport (the browser popup
+ * handoff or the CLI workspace): `{ publicKey, wrapKey, pqWrapKey?, hostKey, accounts,
+ * paranoidRequired?, subject? }`. One policy decides the branch:
+ *
+ * - `starter: 'state'` (default for `closed`): copy the current application state.
+ * - `starter: 'clean'`: keep the source and reducer bindings, reset application state.
+ * - `starter: 'follow'` (exactly `mode: 'open'`): copy state and admit later parent
+ *   operations; deliver them with `followParent`, which re-checks parent membership.
+ * - A closed copy is a private (encrypted) log; a following fork keeps the parent's mode.
+ * - `keepParentWriters` needs `follow` and an administrator of the source.
+ *
+ * Returns the private prepared branch, or `transport.deliver(prepared)` when a transport is
+ * given. Retain the prepared branch privately; it holds the child's epoch keys.
+ */
+export async function forkPage(source, target, { mode = 'closed', starter = mode === 'open' ? 'follow' : 'state', keepParentWriters = false,
+  label, topics, resourceRoots, transport, signal } = {}) {
+  if (!STARTERS.includes(starter) || (starter === 'follow') !== (mode === 'open')) throw failure('PAGE_BRANCH_POLICY_INVALID', 'Following the parent is exactly the open mode; choose starter state or clean for a closed copy.');
+  if (!target || !HEX.test(target.publicKey ?? '') || !HEX.test(target.wrapKey ?? '') || !HEX.test(target.hostKey ?? '')) throw failure('PAGE_FORK_IDENTITY_REQUIRED');
+  const prepared = await createPageFork(source, {
+    creatorPublicKey: target.publicKey, wrapKey: target.wrapKey, ...(target.pqWrapKey ? { pqWrapKey: target.pqWrapKey } : {}),
+    hostKey: target.hostKey, accounts: target.accounts ?? [], subject: target.subject ?? 'device',
+    mode, keepParentWriters, ...(label === undefined ? {} : { label }), ...(topics === undefined ? {} : { topics }),
+    ...(resourceRoots === undefined ? {} : { resourceRoots }),
+    ...(mode === 'closed' ? { privateLog: true } : {}),
+    ...(starter === 'clean' ? { resetApplicationState: true } : {}),
+    ...(target.paranoidRequired === true ? { paranoid: true } : {}), signal,
+  });
+  return transport ? transport.deliver(prepared) : prepared;
+}
+
+/**
+ * Deliver later parent operations to a following (`open`) fork. Only operations whose
+ * author is a writer or administrator in the parent's CURRENT membership are relayed: a
+ * contributor the parent has since removed (or whose role expired) is dropped, even if the
+ * fork copied them as a writer. The child's own admission and reducers still decide.
+ */
+export async function followParent(parent, child, { opIds, signal } = {}) {
+  signal?.throwIfAborted();
+  const [childInfo, parentInfo] = await Promise.all([child.branchInfo(), parent.branchInfo()]);
+  if (childInfo.parentLogId !== parentInfo.logId || childInfo.mode !== 'open') throw failure('PAGE_BRANCH_NOT_FOLLOWING', 'The target is not a following fork of this page.');
+  const view = await parent.readView();
+  let roster;
+  try { roster = await view.query('$admission', { kind: 'roster' }); } finally { await view.release(); }
+  const now = Date.now();
+  const current = new Set((roster?.members ?? []).filter(member => (member.writer || member.administrator) &&
+    (member.expiresAtMs === undefined || member.expiresAtMs === null || Number(member.expiresAtMs) > now)).map(member => member.publicKey));
+  const operations = await parent.exportBranchOperations(opIds === undefined ? {} : { opIds });
+  const followed = [], dropped = [];
+  for (const bytes of operations) {
+    const { core, opId } = await verifySignedOperation(decodeSignedOperation(bytes));
+    (current.has(bytesToHex(core.author)) ? followed : dropped).push({ bytes, opId: bytesToHex(opId), author: bytesToHex(core.author) });
+  }
+  signal?.throwIfAborted();
+  if (followed.length) await child.followOperations(followed.map(entry => entry.bytes));
+  return { followed: followed.map(({ opId }) => opId), dropped: dropped.map(({ opId, author }) => ({ opId, author })) };
+}
+
+/**
+ * Merge selected source operations into `target` as one atomic history inclusion. Pass a
+ * retained `selection` (from `previewPageMerge`) to reuse an exact earlier review instead of
+ * a live `source`. `dryRun` simulates against the target's current policy and reducers and
+ * writes nothing to the target.
+ */
+export async function mergePages(source, target, { opIds, dryRun = false, operationId, selection, signal } = {}) {
+  signal?.throwIfAborted();
+  if (!dryRun && (typeof operationId !== 'string' || !operationId)) throw failure('PAGE_MERGE_OPERATION_REQUIRED', 'A merge needs a stable operation identity.');
+  const chosen = selection ?? await previewPageMerge(source, { opIds });
+  const destination = await describePageBranches(target);
+  if (!chosen.rows.length) return { dryRun, source: chosen.source, destination, operations: [], result: [] };
+  if (dryRun) {
+    const preview = await target.previewBranchMerge({ operations: chosen.operations }, operationId ? { operationId } : {});
+    return { dryRun: true, source: chosen.source, destination, operations: chosen.rows, preview };
+  }
+  await target.mergeFacts({ casNodes: chosen.history.casNodes, publicOps: [], encryptedEnvelopes: [], retentions: [], evidence: [] });
+  const result = await target.mergeBranch({ operations: chosen.operations, ...(opIds ? { opIds } : {}) }, { operationId });
+  return { dryRun: false, source: chosen.source, destination, operations: chosen.rows, result };
 }
 
 /** Validate the exact package, without accepting an unrelated genesis as a fork. */

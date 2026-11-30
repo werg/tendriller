@@ -30,6 +30,7 @@ import {
 } from './control-state';
 import { HttpError, json, readBody } from './http';
 import { sha256Hex } from './ids';
+import { HISTORY_OBJECT_MAX_AGE_S, scheduleHistoryArchive } from './history-archive';
 import { etagMatches, immutableObject } from './immutable-cache';
 import type { Tendril } from './tendril';
 
@@ -113,6 +114,22 @@ export function servedSnapshotMeta(t: Tendril, state: ControlState): StoredSnaps
   if (trust === 'administrators' && !isAdministrator(state, meta.sealer)) return null;
   if (trust === 'verify' && !canWrite(state, meta.sealer)) return null;
   return meta;
+}
+
+/**
+ * The op ids the served bundle covers (its checked coverage), or null when no bundle is served.
+ * The history archive derives the manifest's `coversThroughSeq` from it, so a viewer that adopted
+ * the bundle skips every segment it covers.
+ */
+export function servedSnapshotCoveredOps(t: Tendril, state: ControlState): ReadonlySet<string> | null {
+  const meta = servedSnapshotMeta(t, state);
+  return meta ? new Set(readStoredCoverage(t, meta).ops) : null;
+}
+
+/** The envelope digests the served bundle covers (private logs), or null when no bundle is served. */
+export function servedSnapshotCoveredEnvelopes(t: Tendril, state: ControlState): ReadonlySet<string> | null {
+  const meta = servedSnapshotMeta(t, state);
+  return meta ? new Set(Object.keys(readStoredCoverage(t, meta).envelopes)) : null;
 }
 
 interface ColdVisits { hour: number; counts: number[] }
@@ -226,8 +243,10 @@ export async function handleSnapshot(t: Tendril, req: Request, principal: Princi
       return new Response(null, { status: 404, headers: { 'Cache-Control': 'no-store' } });
     }
     const isPublicRead = !state.genesis.privateLog && state.control.roster.openRead;
+    // Never `immutable`: the bytes at a hash never change, but whether the host still serves them
+    // does (a replaced bundle, a sealer who lost the right, a page that stopped being public).
     const cacheControl = requestedHash !== undefined
-      ? (isPublicRead ? 'public, max-age=31536000, immutable' : 'private, max-age=31536000, immutable')
+      ? `${isPublicRead ? 'public' : 'private'}, max-age=${HISTORY_OBJECT_MAX_AGE_S}`
       : (isPublicRead ? 'public, max-age=5, stale-while-revalidate=30' : 'private, no-cache');
     const etag = `"${meta.hash}"`;
     const headers = new Headers({
@@ -276,6 +295,12 @@ async function storeSnapshot(t: Tendril, rawBuf: ArrayBuffer, principal: Princip
   if (!header || header.scope !== 'state' || header.logId !== state.logId || (header.sealing === 'epoch') !== state.genesis.privateLog) {
     throw new HttpError(400, 'invalid_snapshot', 'Invalid snapshot bundle');
   }
+  // A public log's bundle is served in plaintext to every reader (and from the edge): it must not
+  // claim a private partition. (The body's CAS partitions are not readable through Chronolog's
+  // blind header API; Chronolog's encoder keeps private CAS out of a plaintext bundle.)
+  if (!state.genesis.privateLog && Object.entries(header.partitions).some(([name, roots]) => name !== 'public' && (roots.stateRoot !== null || roots.historyDigest !== null))) {
+    throw new HttpError(400, 'invalid_snapshot', 'A public log snapshot cannot carry a private partition');
+  }
   if (trust === 'administrators') {
     if (!isAdministrator(state, header.sealer) || isBlocked(state, header.sealer)) throw new HttpError(403, 'forbidden', 'Snapshot sealer is not an administrator');
   } else if (!canWrite(state, header.sealer) || state.control.roster.openWrite && !state.control.roster.writers.includes(header.sealer) && !isAdministrator(state, header.sealer)) {
@@ -316,11 +341,13 @@ async function storeSnapshot(t: Tendril, rawBuf: ArrayBuffer, principal: Princip
       opChunks, envChunks,
     };
     t.db.set(META_KEY, nextMeta);
-    // Keep verified identities as tombstones so a full replica never reoffers discarded bytes.
-    for (const digest of compact) t.db.run("UPDATE mailbox_envelopes SET raw = X'' WHERE digest = ?", digest);
+    // Covered envelopes leave the hot store for the history archive (spilled: the next archive pass
+    // writes them to a ciphertext segment); their identities stay, so no replica re-offers them.
+    for (const digest of compact) t.db.run("UPDATE mailbox_envelopes SET spill = 1 WHERE digest = ? AND LENGTH(raw) > 0", digest);
     // No push: existing peers already hold covered facts, and cold devices fetch the bundle.
     // Writers observe this frontier in their next ordinary round; storing a bundle starts none.
   });
   if (stored && stored.hash !== hash) t.ctx.waitUntil(t.env.FILES.delete(`t/${t.tid}/snapshots/${stored.hash}`).catch(() => {}));
+  if (compact.length) scheduleHistoryArchive(t, state, { force: true });
   return json({ stored: true, hash, opCount, size: raw.byteLength, compacted: compact.length }, 201);
 }

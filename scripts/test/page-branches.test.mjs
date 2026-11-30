@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createApplicationSession, decodeRecord, decodeSignedOperation, inspectBranch, openApplicationDevice, verifySignedOperation } from '@chronolog/peer-session';
 import { MemoryBytesStore, computeCasHash, replayBlindHostControl } from '@chronolog/peer-session/kernel';
 import { createPageGenesis, openPageGenesis } from '../../session/admission.mjs';
-import { createPageFork, initializePageFork, validatePageFork, previewPageMerge } from '../../session/branches.mjs';
+import { createPageFork, followParent, forkPage, initializePageFork, mergePages, validatePageFork, previewPageMerge } from '../../session/branches.mjs';
 import { authorityRecord, authorityRecordBytes } from '../../contract/authority.mjs';
 
 const app = 'ab'.repeat(32), hostKey = 'cd'.repeat(32);
@@ -219,4 +219,78 @@ test('fork initialization refuses a different host genesis and never overwrites 
     assert.equal(decodeRecord(await store.get(`tendriller/admission/genesis/${app}`)).initialized, false);
     await assert.rejects(initializePageFork({ store, peers, applicationId: app, prepared: other }), { code: 'PAGE_FORK_TARGET_OCCUPIED' });
   } finally { await f.source.close(); }
+});
+
+async function admittedWriter(f) {
+  const device = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
+  const admitted = await f.source.admitMember({ publicKey: device.identity.publicKey, wrapKey: device.wrapKey.publicKey,
+    reader: true, writer: true, administrator: false, publisher: false, operationId: `admit-${device.identity.publicKey.slice(0, 8)}` });
+  assert.equal((await admitted.materialized()).outcome, 'accepted');
+  const session = await createApplicationSession({ device, genesis: f.parent.genesisBytes, casNodes: f.parent.casNodes });
+  await session.mergeFacts(await f.source.exportFacts());
+  return { device, session };
+}
+const childTarget = device => ({ publicKey: device.identity.publicKey, wrapKey: device.wrapKey.publicKey, hostKey, accounts: ['child-owner'] });
+
+test('only a source administrator carries parent writers into a fork', async () => {
+  const f = await fixture({ privateLog: false });
+  const writer = await admittedWriter(f);
+  try {
+    await assert.rejects(forkPage(writer.session, childTarget(writer.device), { mode: 'open', keepParentWriters: true }), { code: 'PAGE_BRANCH_OWNER_REQUIRED' });
+    await assert.rejects(forkPage(f.source, childTarget(f.device), { mode: 'closed', starter: 'follow' }), { code: 'PAGE_BRANCH_POLICY_INVALID' });
+    const visitorCopy = await forkPage(writer.session, childTarget(writer.device), { mode: 'open' });
+    assert.deepEqual(Object.keys(visitorCopy.genesis.initialTopics.$admission.members), [writer.device.identity.publicKey]);
+    const owned = await forkPage(f.source, childTarget(f.device), { mode: 'open', keepParentWriters: true });
+    assert.equal(owned.genesis.initialTopics.$admission.members[writer.device.identity.publicKey].writer, true);
+    assert.equal(owned.genesis.initialTopics.$admission.members[writer.device.identity.publicKey].administrator, false);
+    const clean = await forkPage(f.source, childTarget(f.device), { starter: 'clean' });
+    assert.equal(clean.genesis.privateLog, true, 'a closed copy is encrypted');
+  } finally { await writer.session.close(); await f.source.close(); }
+});
+
+test('following the parent drops operations by authors the parent has since removed', async () => {
+  const f = await fixture({ privateLog: false });
+  const writer = await admittedWriter(f);
+  let child;
+  try {
+    const prepared = await forkPage(f.source, childTarget(f.device), { mode: 'open', keepParentWriters: true });
+    const target = await openApplicationDevice({ store: new MemoryBytesStore(), create: true,
+      managedSigner: f.device.identity, managedWrapKey: f.device.wrapKey, managedPqWrapKey: f.device.pqWrapKey });
+    child = await createApplicationSession({ device: target, genesis: prepared.genesisBytes, casNodes: prepared.casNodes });
+    const written = await writer.session.submit({ operationId: 'writer-later', updates: [{ topic: 'value', input: { value: 'BY_REMOVED_WRITER' } }], awaitMaterialized: true });
+    await f.source.mergeFacts(await writer.session.exportFacts());
+    assert.equal((await f.source.submit({ visibility: 'public', updates: [{ topic: '$admission', input: { action: 'removeMember', publicKey: writer.device.identity.publicKey } }],
+      operationId: 'remove-writer', awaitMaterialized: true }).then(op => op.materialized())).outcome, 'accepted');
+    await f.source.submit({ operationId: 'owner-later', updates: [{ topic: 'value', input: { value: 'BY_OWNER' } }], awaitMaterialized: true });
+    const outcome = await followParent(f.source, child);
+    assert.deepEqual(outcome.dropped.map(entry => entry.author), [writer.device.identity.publicKey]);
+    assert(outcome.dropped.some(entry => entry.opId === written.id));
+    assert(outcome.followed.length >= 1);
+    await assert.rejects(followParent(child, f.source), { code: 'PAGE_BRANCH_NOT_FOLLOWING' });
+  } finally { await child?.close(); await writer.session.close(); await f.source.close(); }
+});
+
+test('a dry-run merge leaves the target unchanged', async () => {
+  const f = await fixture({ privateLog: false });
+  let child;
+  try {
+    const prepared = await forkPage(f.source, childTarget(f.device), { mode: 'open' });
+    const target = await openApplicationDevice({ store: new MemoryBytesStore(), create: true,
+      managedSigner: f.device.identity, managedWrapKey: f.device.wrapKey, managedPqWrapKey: f.device.pqWrapKey });
+    child = await createApplicationSession({ device: target, genesis: prepared.genesisBytes, casNodes: prepared.casNodes });
+    await f.source.submit({ operationId: 'merge-candidate', updates: [{ topic: 'value', input: { value: 'MERGE_ME' } }], awaitMaterialized: true });
+    const before = { revision: child.revision().stateRoot, facts: await child.exportFacts(), value: child.topic('value') };
+    const reviewed = await mergePages(f.source, child, { dryRun: true });
+    assert.equal(reviewed.dryRun, true);
+    assert(reviewed.operations.length >= 1);
+    assert.ok(reviewed.preview.simulation);
+    const after = { revision: child.revision().stateRoot, facts: await child.exportFacts(), value: child.topic('value') };
+    assert.equal(after.revision, before.revision);
+    assert.deepEqual(after.value, before.value);
+    assert.equal(after.facts.publicOps.length, before.facts.publicOps.length);
+    assert.equal(after.facts.encryptedEnvelopes.length, before.facts.encryptedEnvelopes.length);
+    // Chronolog's previewBranchMerge itself stores the content-addressed replay history it
+    // simulates (unreferenced CAS, no state); mergePages imports no source history for a dry run.
+    await assert.rejects(mergePages(f.source, child, {}), { code: 'PAGE_MERGE_OPERATION_REQUIRED' });
+  } finally { await child?.close(); await f.source.close(); }
 });

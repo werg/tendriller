@@ -84,7 +84,7 @@ describe('pinned publication assets', () => {
         const { response, body } = await router.fetch(h.page_url + '_publications/1/app.js', { headers: ownerHeaders(h.page_url) });
         expect(response.status).toBe(200);
         expect(body).toBe('self.one = 1;');
-        expect(response.headers.get('Cache-Control')).toBe('private, max-age=31536000, immutable');
+        expect(response.headers.get('Cache-Control')).toBe('private, max-age=300');
         expect(response.headers.get('Content-Type')).toBe('text/javascript');
       }
       expect(budget.charged).toEqual({ page: 0, account: 0 });

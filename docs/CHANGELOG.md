@@ -26,6 +26,41 @@ If you open an app workspace that has not been touched recently (or whose instal
 
 ## Entries
 
+<a id="2026-11-30-source-repository"></a>
+
+### 2026-11-30 · [Breaking] Page source repositories: exact Git objects, bytes in content, no dropped pushes, one tool table
+
+Core `0.3.0-rc.17` · Slug `2026-11-30-source-repository` · Agent broadcast `upgrade/urgent`
+
+`chronolog/source` is now a SQL repository of exact Git commit objects whose trees and files live in `session.content`, so histories of thousands of commits stay small, signatures and mergetags round-trip, and a push that loses a concurrent race is kept under `refs/conflicts/<opId>` instead of vanishing. Every surface uses `createSourceRepo(session)` and one `SOURCE_TOOLS` table.
+
+Breaking for agents and MCP assistants:
+- `@tendriller/core/source` exports `createSourceRepo(session)` with `summary`, `refs`, `resolve`, `getCommit`, `log`, `tree`, `read`, `diff` (all paginated with `cursor`), `commit({ patch | files, operationId, expectedOldSha })`, `importGit`/`exportGit`, `push`, `deleteRef`, `setMirror`. Removed: `readSourceState`, `resolveSourceCommit`, `readSourceFileBytes`, `readAllSourceFiles`, `listSourceFiles`, `prepareSourceCommit`, `commitSourceFiles`, `pushSourceCommitBatch`, `stampSourcePublished`, `diffSourceTrees`, inline blobs and `source.published`.
+- MCP and CLI: one tool table (`SOURCE_TOOLS`, `@tendriller/core/source-tools`) drives hosted MCP, `tendril mcp-stdio` and `tendril source`: `source_refs`, `source_tree`, `source_read`, `source_log`, `source_diff`, `source_commit`. `source_commit` requires `operationId`; a retry returns the first outcome. `source_log` no longer reports `drifted`; `source_diff` defaults `base` to the first parent.
+- `git-remote-tendril` now uses the `fetch`/`push` capabilities and moves exact Git objects; `git push` reports a lost race as an error naming the `refs/conflicts/` ref that holds your commits.
+- Paths: one `sourcePathPolicy` (no `.git` in any case, `..`, empty segments, backslashes, control characters, `__proto__`). Mirror URLs are stored and printed without credentials.
+- Opt-in: `createPageGenesis` no longer binds `source` (and `includeSource` is gone). The first write (`repo.init()`, `tendril source init`, a commit or a `git push`) binds it with an administrator's `$reducers` update; from then on the page's replicas load `sqlite-cas.wasm`. Reads of an unbound page return an empty repository.
+- Pages created before this release keep their old source state; start a new page (or re-push its history) to use the repository.
+
+Reference: [/docs/SELF_HOSTED_SOURCE.md](https://tendriller.dev/docs/SELF_HOSTED_SOURCE.md)
+
+<a id="2026-11-30-history-archive-passes-capacity"></a>
+
+### 2026-11-30 · [Breaking] One history archive, one host-attestation primitive for passes, one capacity rule
+
+Core `0.3.0-rc.17` · Slug `2026-11-30-history-archive-passes-capacity` · Agent broadcast `upgrade/urgent`
+
+The host no longer compacts control history: older ops move to an immutable, edge-served history archive (manifest + segments + snapshots) that viewers fetch themselves, so every accepted op stays durable and peers never disagree. Capability passes are now host attestations with `grant: 'pass'` (writer only, never on private logs), issued by enrollment. Every peer-host resource is admitted by one capacity rule, and anonymous open-write authors share one bounded pool.
+
+Breaking for agents and MCP assistants:
+- History: the public feed (`GET _tendril/public/feed`, JSON/base64) and public packs (`_tendril/public/pack/<hash>`) are gone. Read `GET _tendril/history/head` (sync-v3 CBOR: manifest + control and op tail; edge-cached by path) and fetch `history/segment/<hash>` and `peers/snapshot/<hash>` only while the manifest lists them (`Cache-Control: max-age=60`, never immutable). Contract: `peers.fetchPublicFeed`/`fetchPublicPack` are replaced by `peers.fetchHistoryHead`/`fetchHistorySegment`. Sync reports archived ids as `unavailable`; clients pull segments (`session/host-sync.mjs` does this for you).
+- Control history is never deleted by the host (a page holds up to 16,384 control ops); a stored control snapshot moves the ops it covers to the archive, and cold boot ships the snapshot plus the uncovered tail. Blocking an author rewrites the archived segments that held their ops.
+- Passes: `$admission.capabilityPolicy`, `setCapabilityPolicy`, `allowAdministrator` and `POST _tendril/peers/capability` are removed. Create a public page with `authority: { mode: 'open', passes: { capabilities: ['writer'], maxAgeMs } }` (or `{ action: 'setPasses', passes }`), request a pass with `peers.requestPass(publicKey)` (enrollment action `pass`), and attach it as the op's `attestation`. A pass grants only writer, never admits a member, and is rejected on private logs; the host refuses pass ops arriving after expiry or from a suspended account.
+- Capacity: sync, discovery presence, invitation listeners, relay and rendezvous share one admission rule (`server/src/capacity.ts`); anonymous visitors use their own `public:<page>` pool and never charge the owner's account rate. On open-write pages anonymous authors share one bounded pool with per-author shares; when it is full new anonymous writes are refused (`quota`, retry later) rather than evicting accepted ops.
+- Pages created before this release keep their old storage; start a new page to use the archive.
+
+Reference: [/docs/PROTOCOL.md](https://tendriller.dev/docs/PROTOCOL.md)
+
 <a id="2026-11-30-bounded-reads-large-pages"></a>
 
 ### 2026-11-30 · [Breaking] Pages past 5,000 notes: paged notes query, full-table SQL reads that never run out of faults, browsers that open 400-member pages

@@ -850,9 +850,31 @@ describe('public-control sync, invites, and late-revocation host reconciliation'
     const pushed = await syncOps(page.ownerSync, [first], [], [{ hash: attachment, bytes: (await attachmentCas.getRaw(attachment, 'public'))! }]);
     expect(pushed.accepted).toBe(1);
     expect(pushed.rejected).toEqual([]);
+    // The op's bytes leave the hot store for a history segment: notarization streams it back.
+    const { id: pageId } = await body(await page.api('GET', ''));
+    const { archiveHistory } = await import('../src/history-archive');
+    const { readControlState } = await import('../src/control-replay');
+    expect(await inDO(pageId, async t => archiveHistory(t, (await readControlState(t))!, { segmentOps: 1, controlSegmentOps: 10_000 }))).toBe(1);
+    expect(await inDO(pageId, t => t.db.one<{ n: number }>('SELECT COUNT(*) AS n FROM mailbox_ops WHERE LENGTH(raw) > 0')!.n)).toBe(0);
     const firstEvidence = dec<AdmissionEvidence>((await body(await page.ownerApi('POST', 'peers/enrollment', { action: 'notary' }))).checkpoint);
     const firstPayload = firstEvidence.payload as AdmissionCheckpointPayload;
     expect(firstPayload.inclusions.map(entry => entry.opId)).toContain(first.opId);
+    // The agreed frontier now closes over the archived segment: its bytes are dropped, its op's
+    // identity stays, and the manifest counts it as covered without listing it.
+    const closed = await inDO(pageId, async t => {
+      const state = (await readControlState(t))!;
+      await archiveHistory(t, state, { segmentOps: 1, controlSegmentOps: 10_000 });
+      const { historyManifest } = await import('../src/history-archive');
+      const { manifest } = await historyManifest(t, (await readControlState(t))!);
+      return {
+        dropped: t.db.one<{ n: number }>('SELECT COUNT(*) AS n FROM history_segments WHERE dropped_at IS NOT NULL')!.n,
+        objects: (await t.env.FILES.list({ prefix: `t/${t.tid}/history/` })).objects.length,
+        rows: t.db.one<{ n: number }>('SELECT COUNT(*) AS n FROM mailbox_ops')!.n,
+        listed: manifest.segments.filter(segment => segment.kind === 'ops').length,
+        coverage: manifest.coverage.ops,
+      };
+    });
+    expect(closed).toMatchObject({ dropped: 1, objects: 0, rows: 1, listed: 0, coverage: { count: 1, dropped: 1, closedThroughMs: firstPayload.closedThroughMs.toString() } });
     const { id } = await body(await page.api('GET', ''));
     const { decodeDerivationNode, parseCasRef, readReplayCheckpoint, evaluateDerivation, QuickJsSandbox } = await import('@chronolog/peer-session/kernel');
     const retainedCas = async () => {
