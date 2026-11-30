@@ -134,8 +134,10 @@ snapshot reads, authors, admits and rotates with no history fetch at all.
    sorts before the frontier and is not in the checkpoint (`closed`): every peer's
    history admission excludes it too. Control and envelope segments are never
    closed (the blind control replay reads them; the host cannot date ciphertext).
-   The hosted MCP participant refuses a page with closed history
-   (`public_history_closed`): it replays complete history only.
+   The hosted MCP participant on a page with closed history boots from the page's
+   served state snapshot (the checkpoint), adopted under the page's snapshot trust
+   like any device's, and replays only the history the host still holds; it refuses
+   (`public_history_closed`) only while no snapshot is served.
 
 Sync never reads the archive: the control scope lists archived ids (a sorted base
 of the id set, rebuilt only when the archived set changes) but serves them as
