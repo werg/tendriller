@@ -818,18 +818,19 @@ describe('public-control sync, invites, and late-revocation host reconciliation'
     expect(cp.kind).toBe('checkpoint');
     expect((cp.data as { signatures: Array<{ signer: string }> }).signatures[0].signer).toBe(hostKey);
     const payload = cp.payload as AdmissionCheckpointPayload;
-    expect(payload.inclusions.some(inc => inc.opId === opId)).toBe(false);
     expect(payload.derivation.runtime).toBe('chronolog/replay/v1');
     const { id } = await body(await page.api('GET', ''));
     const retained = await inDO(id, t => t.db.all<{ hash: string; bytes: ArrayBuffer }>('SELECT hash, bytes FROM control_cas'));
     const cas = new ContentAddressedStore({ store: new MemoryBytesStore() });
     await cas.putManyVerified(retained.map(node => ({ hash: node.hash, bytes: new Uint8Array(node.bytes), partition: 'public' as const })));
+    const { readCoverageIds } = await import('@chronolog/peer-session/kernel');
+    expect(await readCoverageIds(cas, payload.coverageRef, 'public')).not.toContain(opId);
     const drv = decodeDerivationNode((await cas.get(parseCasRef(payload.derivation.drvRef), 'public'))!.bytes);
     expect(drv.profile).toBe('chronolog-replay-v1');
     expect(decodeRecord((await cas.get(parseCasRef(derivationInput(drv, 'context')!), 'public'))!.bytes)).toMatchObject({ scope: 'control' });
     await advance(id, 1_000);
     const next = await body(await page.ownerApi('POST', 'peers/enrollment', { action: 'notary' }));
-    expect((dec<AdmissionEvidence>(next.checkpoint).payload as AdmissionCheckpointPayload).inclusions).toEqual(payload.inclusions);
+    expect((dec<AdmissionEvidence>(next.checkpoint).payload as AdmissionCheckpointPayload).coverageRef).toBe(payload.coverageRef);
   });
 
   it('notarizes full public application state and retains finalized inputs across mailbox eviction', async () => {
@@ -858,7 +859,6 @@ describe('public-control sync, invites, and late-revocation host reconciliation'
     expect(await inDO(pageId, t => t.db.one<{ n: number }>('SELECT COUNT(*) AS n FROM mailbox_ops WHERE LENGTH(raw) > 0')!.n)).toBe(0);
     const firstEvidence = dec<AdmissionEvidence>((await body(await page.ownerApi('POST', 'peers/enrollment', { action: 'notary' }))).checkpoint);
     const firstPayload = firstEvidence.payload as AdmissionCheckpointPayload;
-    expect(firstPayload.inclusions.map(entry => entry.opId)).toContain(first.opId);
     // This frontier is host-signed (the optional notary), so history closing never acts on it: the
     // host never chooses what history to forget. The segment stays archived and listed.
     const closed = await inDO(pageId, async t => {
@@ -877,7 +877,7 @@ describe('public-control sync, invites, and late-revocation host reconciliation'
     expect(closed).toMatchObject({ closed: 0, rows: 1, listed: 1, coverage: { count: 1, dropped: 0, closedThroughMs: null } });
     expect(closed.objects).toBeGreaterThan(0);
     const { id } = await body(await page.api('GET', ''));
-    const { decodeDerivationNode, derivationInput, parseCasRef, readReplayCheckpoint, evaluateDerivation, QuickJsSandbox } = await import('@chronolog/peer-session/kernel');
+    const { decodeDerivationNode, derivationInput, parseCasRef, readCoverageIds, readReplayCheckpoint, evaluateDerivation, QuickJsSandbox } = await import('@chronolog/peer-session/kernel');
     const retainedCas = async () => {
       const nodes = await inDO(id, t => t.db.all<{ hash: string; bytes: ArrayBuffer }>('SELECT hash, bytes FROM control_cas'));
       const cas = new ContentAddressedStore({ store: new MemoryBytesStore() });
@@ -885,6 +885,7 @@ describe('public-control sync, invites, and late-revocation host reconciliation'
       return cas;
     };
     const firstCas = await retainedCas();
+    expect(await readCoverageIds(firstCas, firstPayload.coverageRef, 'public')).toContain(first.opId);
     const derivation = decodeDerivationNode((await firstCas.get(parseCasRef(firstPayload.derivation.drvRef), 'public'))!.bytes);
     expect(decodeRecord((await firstCas.get(parseCasRef(derivationInput(derivation, 'context')!), 'public'))!.bytes)).toMatchObject({ scope: 'state' });
     expect((await readReplayCheckpoint(firstCas, firstPayload.derivation.outputRef, 'public')).topics.counter)
@@ -909,14 +910,14 @@ describe('public-control sync, invites, and late-revocation host reconciliation'
     });
     expect((await syncOps(page.ownerSync, [second])).accepted).toBe(1);
     const secondPayload = dec<AdmissionEvidence>((await body(await page.ownerApi('POST', 'peers/enrollment', { action: 'notary' }))).checkpoint).payload as AdmissionCheckpointPayload;
-    expect(new Set(secondPayload.inclusions.map(entry => entry.opId))).toEqual(new Set([first.opId, second.opId]));
     const secondCas = await retainedCas();
+    expect(new Set(await readCoverageIds(secondCas, secondPayload.coverageRef, 'public'))).toEqual(new Set([first.opId, second.opId]));
     expect((await readReplayCheckpoint(secondCas, secondPayload.derivation.outputRef, 'public')).topics.counter)
       .toEqual({ value: 9, attachment: `cas:sha256-${attachment}` });
     expect(await secondCas.get(attachment, 'public')).not.toBeNull();
   });
 
-  it('keeps a checkpoint below the wire cap when inline coverage would exceed 256 KiB', async () => {
+  it('keeps a checkpoint record small when its coverage would exceed 256 KiB inline', async () => {
     const page = await createTestPage();
     const { root, fixture } = await ownerRooted(page, {
       privateLog: false,
@@ -927,7 +928,7 @@ describe('public-control sync, invites, and late-revocation host reconciliation'
     const { id } = await body(await page.api('GET', ''));
     const { storeMailboxOps } = await import('../src/mailbox');
     const { readControlState } = await import('../src/control-replay');
-    const { readReplayAdmissionCoverage, readReplayCheckpoint } = await import('@chronolog/peer-session/kernel');
+    const { readCheckpointCoverage, readReplayCheckpoint } = await import('@chronolog/peer-session/kernel');
     const count = 1_700;
     const ops = await Promise.all(Array.from({ length: count }, (_, index) => signControlOp(fixture.logIdBytes, root.identity,
       [{ topic: 'count', input: 1 }], { operationId: `count-${index}`, authorTimestampMs: BigInt(index + 1) })));
@@ -949,11 +950,11 @@ describe('public-control sync, invites, and late-revocation host reconciliation'
     expect(first.includedCount).toBe(count);
     expect(authorityRecordBytes(first.checkpoint).byteLength).toBeLessThan(2048);
     expect(evidence.payload).toMatchObject({ coverageRef: expect.stringMatching(/^cas:sha256-/) });
-    const payload = evidence.payload as import('@chronolog/authority').ReferencedAdmissionCheckpointPayload;
+    const payload = evidence.payload as AdmissionCheckpointPayload;
     const rows = await inDO(id, t => t.db.all<{ hash: string; bytes: ArrayBuffer }>('SELECT hash, bytes FROM control_cas'));
     const cas = new ContentAddressedStore({ store: new MemoryBytesStore() });
     await cas.putManyVerified(rows.map(node => ({ hash: node.hash, bytes: new Uint8Array(node.bytes), partition: 'public' as const })));
-    expect(await readReplayAdmissionCoverage(cas, payload, fixture.logId, false)).toEqual(ops.map(op => op.opId).sort());
+    expect(await readCheckpointCoverage(cas, payload, fixture.logId)).toEqual(ops.map(op => op.opId).sort());
     expect((await readReplayCheckpoint(cas, payload.derivation.outputRef, 'public')).topics.count).toBe(count);
 
     // Raw bytes are no longer necessary to notarize the sealed prefix.

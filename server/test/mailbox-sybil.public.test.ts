@@ -178,7 +178,7 @@ describe('history closing on open-write pages', () => {
         const next = await closeHistoryOnce(resumed, { now: timestamp + HOUR, lagMs: HOUR, cadenceMs: 1 });
         expect(next).toBe(BigInt(timestamp));
         expect(resumed.admission.status().includedOpIds.size).toBe(11);
-        const payload = resumed.admission.status().latestCheckpoint!.payload as import('@chronolog/authority').ReferencedAdmissionCheckpointPayload;
+        const payload = resumed.admission.status().latestCheckpoint!.payload as import('@chronolog/authority').AdmissionCheckpointPayload;
         expect(payload.coverageRef).toMatch(/^cas:sha256-/);
         const node = await resumed.cas.get(parseCasRef(payload.derivation.drvRef), 'public');
         const drv = decodeDerivationNode(node!.bytes);

@@ -48,15 +48,14 @@ control operations through the reported author time. On a private page it
 covers public control only. After the first checkpoint, the host loads the
 unfinalized suffix and uses the previously admitted computation for the prefix.
 
-Small checkpoints keep inline coverage. Above 300 inclusions, the current stock
-`chronolog/admission` reducer verifies a signed reference to the exact inclusion
-set in public CAS. The evidence record stays below the 256 KiB record limit.
-Logs pinned to the previous stock reducer continue to use signed replay-output
-coverage. Earlier and custom reducers need an upgrade to use compact evidence.
-Update replicas before emitting the new coverage format. Existing inline and
-replay-output signatures remain valid.
+Every checkpoint signs a public CAS reference (`coverageRef`) to the exact
+covered operation IDs in the shared coverage format (`putCoverage` /
+`readCoverageIds`), whatever the history size; there is no inline inclusion
+list. Replicas and this host resolve it and check it against
+`includedSetDigest` before the policy verifies the evidence. The evidence
+record stays a few hundred bytes.
 
-The signed history and replay output still need storage. A compact checkpoint
+The signed history and replay output still need storage. A verified checkpoint
 earns up to 4,096 additional control CAS nodes and 24 MiB above the ordinary
 quota, within the host-wide per-page control CAS ceiling. Restore missing
 unfinalized operations from a peer before advancing the frontier.
