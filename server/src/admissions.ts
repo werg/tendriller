@@ -12,7 +12,8 @@ import { requireHostAttestationIdentity } from './host-attestation';
 import { HttpError } from './http';
 import { notifyDiscoveryWatchers } from './discovery';
 import { withAuthorityMutation } from './authority';
-import { activeLogId, admissionPolicy, publicationsBranches, recordMemberAccount, rosterMembers, type ControlInvite, type ControlState } from './control-state';
+import { activeLogId, admissionPolicy, isParanoid, memberAccountIds, publicationsBranches, recordMemberAccount, rosterMembers, type ControlInvite, type ControlState } from './control-state';
+import { sendPushNotification, vapidConfig } from './push';
 import { readControlState } from './control-replay';
 import type { Tendril } from './tendril';
 
@@ -246,6 +247,14 @@ export async function attestDevice(
     recordMemberAccount(t, input.publicKey, input.accountId);
     retainAttestation(t, signed, state);
   });
+  // A paranoid page holds another device of a member account for one administrator approval: tell
+  // the owner's subscribed devices (Web Push, when the page has subscriptions) with the fingerprint.
+  if (state && isParanoid(state) && memberAccountIds(state).includes(input.accountId) && vapidConfig(t.env)) {
+    const fingerprint = (input.publicKey.slice(0, 16).match(/.{4}/g) ?? []).join(' ');
+    t.ctx.waitUntil(sendPushNotification(t, { title: 'A new device wants to join', tag: 'admission',
+      body: `A member's account is adding a new device (fingerprint ${fingerprint}). Approve or deny it in Devices and access.` },
+      fetch, { roles: ['owner'] }).then(() => undefined, () => undefined));
+  }
   return signed;
 }
 
