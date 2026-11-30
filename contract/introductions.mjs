@@ -1,12 +1,13 @@
 import { PEER_TRANSPORT_POLICY } from './transport-policy.mjs';
-import { validatePeerRoute, validatePeerAdvertisement } from './discovery.mjs';
+import { validatePeerRoute, validatePeerAdvertisement, validatePeerInstance } from './discovery.mjs';
 import { validatePeerDiscoveryNotification } from './discovery-watch.mjs';
 import { validatePeerInvitation } from './invitations.mjs';
 
 const identityKey = value => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);
 const invalid = message => { throw Object.assign(new Error(message), { name: 'PeerIntroductionError', code: 'invalid_introduction', retryable: false }); };
-const hint = (identity, route) => Object.freeze({ identity, route });
-const invitationRoute = identity => Object.freeze({ kind: 'invitation', peerId: identity });
+// A peer hint names one connection (`instance`) of a device (`identity`): see docs/MULTI_TAB.md.
+const hint = (identity, instance, route) => Object.freeze({ identity, instance, route });
+const invitationRoute = (identity, instance) => Object.freeze({ kind: 'invitation', peerId: identity, instance });
 
 function until(value, signal) {
   signal.throwIfAborted();
@@ -19,11 +20,12 @@ function until(value, signal) {
 }
 
 /** Host routing only. The owned Chronolog session supplies policy and authenticates every opened peer. */
-export function createPeerIntroductions({ peers, identity, openDirectConnection, openRelayConnection, directTimeoutMs = PEER_TRANSPORT_POLICY.directTimeoutMs, onTransport }) {
+export function createPeerIntroductions({ peers, identity, instance, openDirectConnection, openRelayConnection, directTimeoutMs = PEER_TRANSPORT_POLICY.directTimeoutMs, onTransport }) {
   if (onTransport !== undefined && typeof onTransport !== 'function' || !identityKey(identity) || typeof openDirectConnection !== 'function' || typeof openRelayConnection !== 'function' ||
       !Number.isSafeInteger(directTimeoutMs) || directTimeoutMs < 1 || directTimeoutMs > 30_000 ||
       !['watchDiscovery', 'discover', 'advertise', 'withdraw', 'listenInvitations', 'invite', 'rendezvous', 'relay'].every(key => typeof peers?.[key] === 'function'))
     invalid('Provide the session device identity, host peers client and direct/relay connection openers');
+  try { validatePeerInstance(instance); } catch { invalid('Provide this connection instance'); }
   const selected = (peerId, kind, reason) => {
     try { void Promise.resolve(onTransport?.(Object.freeze({ peerId, kind, ...(reason ? { reason } : {}) }))).catch(() => {}); }
     catch { /* Diagnostics cannot change connection selection or ownership. */ }
@@ -35,15 +37,15 @@ export function createPeerIntroductions({ peers, identity, openDirectConnection,
   async function open({ peer, invitation }, { signal }, directOnly) {
         signal.throwIfAborted();
         if (!identityKey(peer?.identity) || peer.identity === identity) invalid('An introduction must name a different signing identity');
-        let channel, invite = false;
+        let channel, invite;
         if (invitation !== undefined) {
           const token = validatePeerInvitation(invitation);
-          if (token.requesterPeerId !== peer.identity) invalid('Invitation sender does not match the expected peer');
+          if (token.requesterPeerId !== peer.identity || token.requesterInstance !== peer.instance) invalid('Invitation sender does not match the expected peer');
           channel = token.channel; directOnly ||= channel.startsWith('direct:');
         } else {
-          const route = directOnly ? invitationRoute(peer.identity) : validatePeerRoute(peer.route);
+          const route = directOnly ? invitationRoute(peer.identity, peer.instance) : validatePeerRoute(peer.route);
           if (route.kind === 'invitation' && route.peerId === peer.identity) {
-            channel = `${directOnly ? 'direct' : 'join'}:${crypto.randomUUID()}`; invite = true;
+            channel = `${directOnly ? 'direct' : 'join'}:${crypto.randomUUID()}`; invite = route.instance;
           } else if (route.kind === 'rendezvous') channel = route.channel;
           else invalid('This host adapter needs an invitation or rendezvous route');
         }
@@ -51,7 +53,7 @@ export function createPeerIntroductions({ peers, identity, openDirectConnection,
         const signaling = peers.rendezvous(channel, identity, { signal: directSignal });
         let timer, timedOut = false;
         try {
-          if (invite) await peers.invite(peer.identity, { channel, requesterPeerId: identity }, { signal });
+          if (invite) await peers.invite(peer.identity, { channel, requesterPeerId: identity, requesterInstance: instance }, { signal, instance: invite });
           timer = setTimeout(() => { timedOut = true; direct.abort(new Error('PEER_DIRECT_CONNECTION_TIMEOUT')); }, directTimeoutMs);
           const opening = until(signaling.ready, directSignal).then(async ({ role }) => {
             directSignal.throwIfAborted();
@@ -88,10 +90,11 @@ export function createPeerIntroductions({ peers, identity, openDirectConnection,
     signal.throwIfAborted();
     return Object.freeze({ revision: directory.revision ?? null, peers: Object.freeze(directory.peers.flatMap(({ advertisement }) => {
       const remote = advertisement.peerId;
+      // This device's other connections (its other tabs) share its store: none is a peer to link.
       if (!identityKey(remote) || remote === identity) return [];
-      const route = advertisement.routes.find(value => value.kind === 'invitation' && value.peerId === remote)
+      const route = advertisement.routes.find(value => value.kind === 'invitation' && value.peerId === remote && value.instance === advertisement.instance)
         ?? advertisement.routes.find(value => value.kind === 'rendezvous');
-      return route ? [hint(remote, validatePeerRoute(route))] : [];
+      return route ? [hint(remote, advertisement.instance, validatePeerRoute(route))] : [];
     })) });
   }
   return Object.freeze({
@@ -99,7 +102,7 @@ export function createPeerIntroductions({ peers, identity, openDirectConnection,
       async *notifications({ signal }) {
         signal.throwIfAborted();
         if (activeWatcher) invalid('The owned session has one discovery watcher');
-        const watcher = peers.watchDiscovery(identity, { signal });
+        const watcher = peers.watchDiscovery(identity, { signal, instance });
         invalidateAdvertisement(); activeWatcher = watcher; nextWatcher.resolve(watcher);
         try {
           for await (const value of watcher.notifications) {
@@ -118,7 +121,7 @@ export function createPeerIntroductions({ peers, identity, openDirectConnection,
       async advertise(value, { signal }) {
         signal.throwIfAborted();
         if (value.identity !== identity) invalid('An advertisement must identify this owned session');
-        const advertisement = validatePeerAdvertisement({ peerId: identity, storageId: value.storageId, routes: [invitationRoute(identity)] });
+        const advertisement = validatePeerAdvertisement({ peerId: identity, instance, storageId: value.storageId, routes: [invitationRoute(identity, instance)] });
         const key = JSON.stringify(advertisement);
         const watcher = await until(nextWatcher.promise, signal);
         await until(watcher.ready, signal);
@@ -146,12 +149,12 @@ export function createPeerIntroductions({ peers, identity, openDirectConnection,
       async withdraw({ signal }) {
         signal.throwIfAborted();
         invalidateAdvertisement();
-        await peers.withdraw(identity, { signal });
+        await peers.withdraw(identity, { signal, instance });
       },
       async *invitations({ signal, onReady }) {
         signal.throwIfAborted();
         if (activeListener) invalid('The owned session has one invitation listener');
-        const listener = peers.listenInvitations(identity, { signal });
+        const listener = peers.listenInvitations(identity, { signal, instance });
         invalidateAdvertisement(); activeListener = listener; nextListener.resolve(listener);
         try {
           await listener.ready;
@@ -160,7 +163,7 @@ export function createPeerIntroductions({ peers, identity, openDirectConnection,
             signal.throwIfAborted();
             const token = validatePeerInvitation(value);
             if (identityKey(token.requesterPeerId) && token.requesterPeerId !== identity)
-              yield Object.freeze({ peer: hint(token.requesterPeerId, invitationRoute(token.requesterPeerId)), token, ...(token.channel.startsWith('direct:') ? { upgrade: true } : {}) });
+              yield Object.freeze({ peer: hint(token.requesterPeerId, token.requesterInstance, invitationRoute(token.requesterPeerId, token.requesterInstance)), token, ...(token.channel.startsWith('direct:') ? { upgrade: true } : {}) });
           }
         } finally {
           if (activeListener === listener) { invalidateAdvertisement(); activeListener = undefined; nextListener = Promise.withResolvers(); }

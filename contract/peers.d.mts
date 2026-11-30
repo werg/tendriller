@@ -76,13 +76,14 @@ export interface PeersClient extends AuthorityClient {
   }>;
   /** Socket-bound availability hints. Peer authentication and authority are verified independently. */
   advertise(advertisement: PeerAdvertisement, options?: { readonly signal?: AbortSignal }): Promise<PeerAdvertisementPresence>;
-  withdraw(peerId: string, options?: { readonly signal?: AbortSignal }): Promise<void>;
+  withdraw(peerId: string, options: { readonly instance: string; readonly signal?: AbortSignal }): Promise<void>;
   /** Receive ready on each watch connection, then directory-change invalidations. No idle polling. */
-  watchDiscovery(peerId: string, options?: PeerDiscoveryWatchOptions): PeerDiscoveryWatcher;
+  watchDiscovery(peerId: string, options: PeerDiscoveryWatchOptions & { readonly instance: string }): PeerDiscoveryWatcher;
   /** Hibernatable connection invitations; no heartbeat or application traffic. */
-  listenInvitations(peerId: string, options?: PeerInvitationOptions): PeerInvitationListener;
+  listenInvitations(peerId: string, options: PeerInvitationOptions & { readonly instance: string }): PeerInvitationListener;
   /** On-demand late-join/reconnect hint. Peer authentication remains independent. */
-  invite(peerId: string, invitation: PeerInvitation, options?: { readonly signal?: AbortSignal }): Promise<void>;
+  /** Delivers `invitation` to the connection `options.instance` of `peerId` only. */
+  invite(peerId: string, invitation: PeerInvitation, options: { readonly instance: string; readonly signal?: AbortSignal }): Promise<void>;
   rendezvous(channel: string, peerId: string, options?: PeerRendezvousOptions): PeerRendezvous;
   /** Two isolated binary lanes through the authenticated opaque relay. */
   relay(channel: string, peerId: string, options: PeerRelayOptions): PeerRelay;

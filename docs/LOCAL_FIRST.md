@@ -67,11 +67,11 @@ The tab's `session.status.extensions.history` says whether this device holds the
 | Value | When |
 | --- | --- |
 | `awaiting-admission` | The admission phase is `waiting-admission` or `waiting-approval`. |
-| `unknown` | The latest host round failed and no peer is connected (also for a removed or closed device). Nothing can be said. A round that failed only because its holder closed the link (`HTTP_SYNC_CLOSED`, for example when another tab took the network role), or a failure that ends after a later round started, does not count. |
+| `unknown` | The latest host round failed and no peer is connected (also for a removed or closed device). Nothing can be said. A round that failed only because its holder closed the link (`HTTP_SYNC_CLOSED`, participation closing), or a failure that ends after a later round started, does not count. |
 | `catching-up` | The page keys are still missing, or no qualifying host round has converged yet. |
 | `current` | A host round that **started** after admission and key arrival completed with the control scope `converged: true` and, on a private log where this device is a reader, the mailbox scope `converged: true` and not held back for a snapshot. |
 
-`current` means exactly this: at that round, this device held everything the host held. It never claims more. When the device becomes ready, its owner requests one host round, and retries with backoff from 1 s to 30 s until a round converges. A later round that does not converge returns it to `catching-up`. A later round that fails turns a `current` device `unknown`, and the owner keeps retrying on the same backoff until the host answers again. These rounds are the owner's own (`history:host-sync` on the timeline), so a tab that is not the network leader, whose participation is paused while a sibling tab syncs, still reaches `current` by itself.
+`current` means exactly this: at that round, this device held everything the host held. It never claims more. When the device becomes ready, its owner requests one host round, and retries with backoff from 1 s to 30 s until a round converges. A later round that does not converge returns it to `catching-up`. A later round that fails turns a `current` device `unknown`, and the owner keeps retrying on the same backoff until the host answers again. These rounds are the owner's own (`history:host-sync` on the timeline). Every tab runs them for itself ([multi-tab](MULTI_TAB.md)).
 
 The owner Worker derives it (`trackHistory`, from the admission phase and the host sync-v3 rounds) and publishes it as the `history` status extension (`session.setStatusExtension('history', …)`, from `serveBrowserOwner` in `session/worker.mjs`); a change is an ordinary status notice.
 

@@ -23,7 +23,7 @@ export const INVARIANTS = Object.freeze({
   'no-page-errors': 'No uncaught page errors or unhandled rejections in any tab.',
   'draft-survives-reload': 'Typed draft text survives a reload of the same tab.',
   'converges': 'At a heal phase every saved note reaches the agent query and every open tab before the deadline.',
-  'not-stuck-connecting': 'At a heal phase every open tab is locally ready with a current snapshot, and each profile has a tab connected to a peer on every page it shows, before the deadline.',
+  'not-stuck-connecting': 'At a heal phase every open tab is locally ready with a current snapshot and connected to a peer, before the deadline (every tab networks for itself).',
   'persists-across-reload': 'At a heal phase every saved note is still shown after reloading each tab.',
   'live-update': 'At a heal phase every tab without a typed draft runs the latest confirmed UI publication.',
   'injected-fault': 'Test-only: a deliberately injected failure used to demonstrate shrinking.',

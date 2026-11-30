@@ -1,8 +1,8 @@
 # Multi-participant composition
 
 Same-profile browser tabs share one retained signer and IndexedDB journal. Each tab
-has a dedicated Worker and local attachment. A network leader runs host discovery
-and relay participation. Independent agents use separate admitted profiles when
+has a dedicated Worker and local attachment, and networks for itself (host sync,
+discovery and peer links) as its own connection ([multi-tab](MULTI_TAB.md)). Independent agents use separate admitted profiles when
 they need independent rights or revocation.
 
 The optional `@tendriller/core/collaboration` package supplies a hash-pinned

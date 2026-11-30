@@ -16,7 +16,7 @@ function fixture(t) {
   });
   t.after(() => { for (const watch of watches) watch.close(); client.close(); });
   function open(page = PAGE) {
-    const watch = client.page(page).peers.watchDiscovery(peerId);
+    const watch = client.page(page).peers.watchDiscovery(peerId, { instance: 'tab-aaaaaaaa' });
     watches.push(watch);
     if (wire.last.readyState === 0) wire.last.accept();
     const { s } = wire.last.frames('open').at(-1);
@@ -86,7 +86,7 @@ test('a native probe needs a genuine connection pong and retains the existing mi
 test('only an exact discovery ping is transport control and closed streams receive no pending pong', async t => {
   const wire = fakeHub(), hub = createAgentHub({ service: 'https://service.test', token: TOKEN, WebSocket: wire.WebSocket });
   t.after(() => hub.close());
-  const discovery = hub.socket(PAGE, `peers/discovery/watch?peerId=${peerId}`, [PEER_DISCOVERY_PROTOCOL]);
+  const discovery = hub.socket(PAGE, `peers/discovery/watch?peerId=${peerId}&instance=tab-aaaaaaaa`, [PEER_DISCOVERY_PROTOCOL]);
   wire.last.accept();
   wire.last.push({ t: 'opened', s: discovery.stream, protocol: PEER_DISCOVERY_PROTOCOL });
   const rendezvous = hub.socket(PAGE, 'peers/rendezvous?channel=test', ['tendriller.rendezvous.v2']);

@@ -5,8 +5,9 @@ export const PEER_RELAY_LIMITS = Object.freeze({ packetBytes: 64 * 1024, pending
   // Page sessions: `sessions`, plus `sessionsPerParticipant` per participant online (discovery
   // presence), at most `maxSessions`: a peer links at most 8 neighbours (session/overlay.mjs), so
   // N online need about 4N sessions, not N². An account holds `sessionsPerPrincipal` plus
-  // `sessionsPerDevice` per device admitted as a reader.
-  sessions: 16, sessionsPerParticipant: 4, maxSessions: 512, sessionsPerPrincipal: 8, sessionsPerDevice: 8,
+  // `sessionsPerDevice` per device admitted as a reader (its tabs each link for themselves,
+  // docs/MULTI_TAB.md; presences, and so the page pool, already count per tab).
+  sessions: 16, sessionsPerParticipant: 4, maxSessions: 512, sessionsPerPrincipal: 8, sessionsPerDevice: 16,
   pairingMs: 30_000, progressMs: 30_000, authorizationMs: 30_000, lifetimeMs: 3_600_000,
   reliablePacketsPerSecond: 2048, livePacketsPerSecond: 128 });
 const identity = value => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);

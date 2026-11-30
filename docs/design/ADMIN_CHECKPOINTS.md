@@ -76,7 +76,7 @@ The boot path already returns the bundle itself; its header gives the same numbe
 
 ## 5. The writer (`session/participation.mjs`)
 
-Replaces `maybeUploadSnapshot`. It runs only where participation runs: the native agent (`tendril agent run`, `session/native-rtc.mjs`) and the browser's single network-owner Worker (`session/browser.mjs`; follower tabs never own the network), so there is one writer per device.
+Replaces `maybeUploadSnapshot`. It runs only where participation runs: the native agent (`tendril agent run`, `session/native-rtc.mjs`) and every browser tab's Worker (`session/browser.mjs`; every tab networks for itself, [multi-tab](../MULTI_TAB.md)). Several tabs of one device may each write a checkpoint; the host keeps the newest and an equal one is a no-op.
 
 **Eligibility.** `trust === 'administrators'`: this device is an administrator. `verify`: it can author (today's rule). `none`/paranoid: never. Never while either `status.snapshot` or `status.controlSnapshot` is `provisional` or `trusted`, while `status.stuck` or a materialization is unsettled, before `status.extensions.history === 'current'`, or while a cold snapshot check is pending (`!snapshotChecked`).
 

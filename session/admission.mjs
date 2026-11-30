@@ -1138,6 +1138,22 @@ export function createAdmission(session, {
   // the time it admits them itself if they are still pending (`admissionRank`).
   const standbys = new Map();
   /** True while this member waits for a better-ranked online member to admit `publicKey`. */
+  /**
+   * Run a device duty that writes the log (admitting a pending device) in one tab of this device at
+   * a time. Every tab networks for itself under the shared device key (docs/MULTI_TAB.md), so its
+   * tabs rank the same and would all admit; under the lock each first reads what its siblings
+   * stored, and a device a sibling admitted is a member by then and skipped.
+   */
+  async function asDeviceDuty(work) {
+    const locks = globalThis.navigator?.locks;
+    const storageId = session.device?.storageId, logId = session.logId;
+    if (typeof locks?.request !== 'function' || typeof storageId !== 'string' || typeof logId !== 'string') return work();
+    return locks.request(`tendriller:duty:${storageId}:${logId}`, async () => {
+      try { await session.syncFromStore?.(); } catch {}
+      return work();
+    });
+  }
+
   async function standingBy(publicKey) {
     const t = now();
     for (const [key, until] of standbys) if (until < t - 300_000) standbys.delete(key);
@@ -1200,36 +1216,40 @@ export function createAdmission(session, {
     let changed = false;
     const policy = roster().admission ?? {};
     const grantDefault = onLogGrant(policy.grant);
-    for (const entry of classified.filter(e => e.via !== null)) {
-      if (session.isMember(entry.payload.publicKey)) { standbys.delete(entry.payload.publicKey); continue; }
-      // Several online members: the first-ranked admits, the others wait their turn.
-      if (await standingBy(entry.payload.publicKey)) continue;
-      const roleGrant = entry.via === 'group'
-        ? ROLE_GRANTS[entry.groupRule.role] ?? ROLE_GRANTS.reader
-        : entry.via === 'account' ? entry.accountGrant
-        : entry.via === 'invited'
-          ? inviteGrant(entry.invite)
-          : entry.payload.subject === 'agent' ? agentGrant(policy) : grantDefault;
-      // `requestedMs`: since the host attested the request (host clock), for attributing a slow admission.
-      await span('admission:admit-member', () => session.admitMember({
-        publicKey: entry.payload.publicKey,
-        wrapKey: entry.payload.wrapKey,
-        ...(entry.payload.pqWrapKey ? { pqWrapKey: entry.payload.pqWrapKey } : {}),
-        label: entry.payload.label,
-        subject: entry.payload.subject,
-        ...roleGrant,
-        attestation: entry.attestation,
-      }), { subject: entry.payload.subject,
-        ...(Number.isFinite(entry.payload.issuedAt) ? { requestedMs: Math.round(now() - entry.payload.issuedAt) } : {}) });
-      admittedMeta.set(entry.payload.publicKey, {
-        ...(typeof entry.payload.accountId === 'string' ? { accountId: entry.payload.accountId } : {}),
-        ...(typeof entry.payload.inviteId === 'string' ? { inviteId: entry.payload.inviteId } : {}),
-        via: entry.via,
-        activation: now(),
+    const admitting = classified.filter(e => e.via !== null && !session.isMember(e.payload.publicKey));
+    for (const entry of classified) if (entry.via !== null && session.isMember(entry.payload.publicKey)) standbys.delete(entry.payload.publicKey);
+    if (admitting.length) await asDeviceDuty(async () => {
+      for (const entry of admitting) {
+        if (session.isMember(entry.payload.publicKey)) { standbys.delete(entry.payload.publicKey); continue; }
+        // Several online members: the first-ranked admits, the others wait their turn.
+        if (await standingBy(entry.payload.publicKey)) continue;
+        const roleGrant = entry.via === 'group'
+          ? ROLE_GRANTS[entry.groupRule.role] ?? ROLE_GRANTS.reader
+          : entry.via === 'account' ? entry.accountGrant
+          : entry.via === 'invited'
+            ? inviteGrant(entry.invite)
+            : entry.payload.subject === 'agent' ? agentGrant(policy) : grantDefault;
+        // `requestedMs`: since the host attested the request (host clock), for attributing a slow admission.
+        await span('admission:admit-member', () => session.admitMember({
+          publicKey: entry.payload.publicKey,
+          wrapKey: entry.payload.wrapKey,
+          ...(entry.payload.pqWrapKey ? { pqWrapKey: entry.payload.pqWrapKey } : {}),
+          label: entry.payload.label,
+          subject: entry.payload.subject,
+          ...roleGrant,
+          attestation: entry.attestation,
+        }), { subject: entry.payload.subject,
+          ...(Number.isFinite(entry.payload.issuedAt) ? { requestedMs: Math.round(now() - entry.payload.issuedAt) } : {}) });
+        admittedMeta.set(entry.payload.publicKey, {
+          ...(typeof entry.payload.accountId === 'string' ? { accountId: entry.payload.accountId } : {}),
+          ...(typeof entry.payload.inviteId === 'string' ? { inviteId: entry.payload.inviteId } : {}),
+          via: entry.via,
+          activation: now(),
       });
       notice({ kind: 'new-device', publicKey: entry.payload.publicKey, label: entry.payload.label, subject: entry.payload.subject, via: entry.via });
       changed = true;
     }
+    });
     // Deliver these admissions now: the waiting devices need only this upload, not the org-group read below.
     const delivering = changed ? span('admission:deliver', syncWithHost) : null;
     delivering?.catch(() => {});
@@ -1241,9 +1261,10 @@ export function createAdmission(session, {
     // Paranoid mode admits nobody automatically, host-attested org groups included.
     if (session.isAdministrator(identity.publicKey) && typeof peers.groups === 'function' && !paranoidOf(roster().admission)) {
       const groupsData = await (reads.groups ?? peers.groups({ signal: lifetime.signal }).catch(() => null));
-      const permsNow = roster();
-      const hostKey = permsNow.admission?.hostKey;
-      if (hostKey) {
+      const hostKey = roster().admission?.hostKey;
+      // One tab of this device at a time; each reads what its siblings already stored first.
+      if (hostKey) await asDeviceDuty(async () => {
+        const permsNow = roster();
         for (const refresh of groupsData?.refreshes ?? []) {
           const rp = refresh?.payload;
           const member = rp ? permsNow.members.find(m => m.publicKey === rp.publicKey) : null;
@@ -1279,7 +1300,7 @@ export function createAdmission(session, {
           }
           await peers.ackDeparture?.(dp.publicKey, { signal: lifetime.signal }).catch(() => {});
         }
-      }
+      });
     }
     await Promise.all([delivering, changed ? syncWithHost() : undefined]);
   }

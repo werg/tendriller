@@ -1,4 +1,4 @@
-import { PEER_DIRECTORY_LIMITS as LIMITS, validatePeerAdvertisement, validatePeerId,
+import { PEER_DIRECTORY_LIMITS as LIMITS, validatePeerAdvertisement, validatePeerId, validatePeerInstance,
   type PeerAdvertisement } from '../../contract/discovery.mjs';
 import { PEER_DISCOVERY_PROTOCOL as PROTOCOL } from '../../contract/discovery-watch.mjs';
 import { accountActive, currentPrincipal, freshPrincipal, pageAccessAllowed, participantIdentity, type Principal } from './access';
@@ -13,7 +13,9 @@ import {
 import type { Tendril } from './tendril';
 
 const TAG = 'peer-discovery', key = 'peer_directory';
-export interface DiscoveryState { peerId: string; owner: string; connection: string; principal: Principal }
+// A listener is one connection of a device (`peerId` + `instance`): several tabs of one device are
+// several listeners and several advertisements; only the same address replaces (docs/MULTI_TAB.md).
+export interface DiscoveryState { peerId: string; instance: string; owner: string; connection: string; principal: Principal }
 interface Attachment extends DiscoveryState { kind: typeof TAG }
 interface StoredAdvertisement { advertisement: PeerAdvertisement; owner: string; principal: Principal; connection: string }
 type DiscoveryListener =
@@ -45,10 +47,13 @@ function listeners(t: Tendril): DiscoveryListener[] {
   for (const ws of t.ctx.getWebSockets(TAG)) {
     const value = attachment(ws);
     if (!value || ws.readyState !== WebSocket.READY_STATE_OPEN) continue;
+    // A socket from before per-connection instances: its client reconnects with one.
+    if (typeof value.instance !== 'string') { retireWs(ws, 1012, 'Discovery listener upgraded'); continue; }
     if (!currentPrincipal(t, value.principal)) { retireWs(ws, 4003, 'Peer host access revoked'); continue; }
     result.push({ kind: 'ws', ws, value });
   }
   for (const sub of listHubSubscribers<DiscoveryState>(t, TAG)) {
+    if (typeof sub.state.instance !== 'string') { closeHubSubscriber(t, sub, 1012, 'Discovery listener upgraded'); continue; }
     if (!currentPrincipal(t, sub.state.principal)) {
       closeHubSubscriber(t, sub, 4003, 'Peer host access revoked');
       continue;
@@ -59,7 +64,8 @@ function listeners(t: Tendril): DiscoveryListener[] {
 }
 function active(t: Tendril): StoredAdvertisement[] {
   const connected = new Set(listeners(t).map(l => l.value.connection));
-  return t.db.get<StoredAdvertisement[]>(key, []).filter(row => connected.has(row.connection) && currentPrincipal(t, row.principal));
+  return t.db.get<StoredAdvertisement[]>(key, []).filter(row => connected.has(row.connection) &&
+    typeof row.advertisement.instance === 'string' && currentPrincipal(t, row.principal));
 }
 const presence = (row: StoredAdvertisement) => ({ advertisement: row.advertisement });
 function removeDiscoveryConnection(t: Tendril, connection: string): void {
@@ -218,10 +224,11 @@ export async function handleDiscoveryWatch(t: Tendril, req: Request, url: URL, p
   if (req.method !== 'GET' || req.headers.get('Upgrade')?.toLowerCase() !== 'websocket') throw new HttpError(426, 'upgrade_required');
   if (!(req.headers.get('Sec-WebSocket-Protocol') ?? '').split(',').map(x => x.trim()).includes(PROTOCOL))
     throw new HttpError(400, 'bad_request', 'Peer discovery requires its versioned WebSocket protocol');
-  let peerId: string;
-  try { peerId = validatePeerId(url.searchParams.get('peerId')); } catch { throw new HttpError(400, 'bad_request'); }
+  let peerId: string, instance: string;
+  try { peerId = validatePeerId(url.searchParams.get('peerId')); instance = validatePeerInstance(url.searchParams.get('instance')); }
+  catch { throw new HttpError(400, 'bad_request'); }
   await fresh(t, principal);
-  const owner = identity(t, principal), all = listeners(t), previous = all.filter(l => l.value.peerId === peerId);
+  const owner = identity(t, principal), all = listeners(t), previous = all.filter(l => l.value.peerId === peerId && l.value.instance === instance);
   if (previous.some(l => l.value.owner !== owner)) throw new HttpError(409, 'peer_identity_conflict');
   if (!previous.length) await requireLease(t, principal, 'presence', all.map(l => l.value), 'peer_directory_full');
   const staleConnections = new Set(previous.map(l => l.value.connection));
@@ -229,7 +236,7 @@ export async function handleDiscoveryWatch(t: Tendril, req: Request, url: URL, p
   const [client, server] = Object.values(new WebSocketPair());
   t.ctx.acceptWebSocket(server, [TAG]);
   const connection = crypto.randomUUID();
-  server.serializeAttachment({ kind: TAG, peerId, owner, principal, connection } satisfies Attachment);
+  server.serializeAttachment({ kind: TAG, peerId, instance, owner, principal, connection } satisfies Attachment);
   server.send(readyFrame(t));
   // Replacing a presence withdraws its former hint synchronously until it re-advertises.
   if (staleConnections.size) {
@@ -253,16 +260,17 @@ export async function openDiscoveryHubStream(
 ): Promise<HubStreamOpenResult> {
   if (!protocols.includes(PROTOCOL))
     throw new HttpError(400, 'bad_request', 'Peer discovery requires its versioned WebSocket protocol');
-  let peerId: string;
-  try { peerId = validatePeerId(url.searchParams.get('peerId')); } catch { throw new HttpError(400, 'bad_request'); }
+  let peerId: string, instance: string;
+  try { peerId = validatePeerId(url.searchParams.get('peerId')); instance = validatePeerInstance(url.searchParams.get('instance')); }
+  catch { throw new HttpError(400, 'bad_request'); }
   await fresh(t, principal);
-  const owner = identity(t, principal), all = listeners(t), previous = all.filter(l => l.value.peerId === peerId);
+  const owner = identity(t, principal), all = listeners(t), previous = all.filter(l => l.value.peerId === peerId && l.value.instance === instance);
   if (previous.some(l => l.value.owner !== owner)) throw new HttpError(409, 'peer_identity_conflict');
   if (!previous.length) await requireLease(t, principal, 'presence', all.map(l => l.value), 'peer_directory_full');
   const staleConnections = new Set(previous.map(l => l.value.connection));
   for (const stale of previous) retireListener(t, stale, 4000, 'Discovery listener replaced');
   const connection = crypto.randomUUID();
-  putHubSubscriber<DiscoveryState>(t, { ...ref, kind: TAG, state: { peerId, owner, principal, connection }, createdAt: t.now() });
+  putHubSubscriber<DiscoveryState>(t, { ...ref, kind: TAG, state: { peerId, instance, owner, principal, connection }, createdAt: t.now() });
   if (staleConnections.size) {
     t.transaction(() => {
       const before = t.db.get<StoredAdvertisement[]>(key, []);
@@ -306,31 +314,32 @@ export async function exchangeDiscovery(t: Tendril, principal: Principal, action
     const peers = active(t).filter(row => permitted.get(row.owner)).map(presence);
     return { applicationId: selectedApplication(t).id, peers, revision };
   }
-  let advertisement: PeerAdvertisement | undefined, peerId: string;
+  let advertisement: PeerAdvertisement | undefined, peerId: string, instance: string;
   try {
     if (!input || typeof input !== 'object' || Array.isArray(input)) throw Error('Expected an advertisement request');
     if (action === 'advertise') {
       if (Object.keys(input).some(field => field !== 'advertisement')) throw Error('Unknown advertisement field');
-      advertisement = validatePeerAdvertisement(input.advertisement); peerId = advertisement.peerId;
+      advertisement = validatePeerAdvertisement(input.advertisement); peerId = advertisement.peerId; instance = advertisement.instance;
     } else {
-      if (Object.keys(input).some(field => field !== 'peerId')) throw Error('Unknown withdrawal field');
-      peerId = validatePeerId(input.peerId);
+      if (Object.keys(input).some(field => field !== 'peerId' && field !== 'instance')) throw Error('Unknown withdrawal field');
+      peerId = validatePeerId(input.peerId); instance = validatePeerInstance(input.instance);
     }
   } catch (error) { throw new HttpError(400, 'bad_request', error instanceof Error ? error.message : 'Invalid advertisement'); }
   const owner = identity(t, principal);
   return t.transaction(() => {
-    const all = listeners(t), match = all.filter(l => l.value.peerId === peerId).at(-1), bound = match?.value;
+    const at = (id: string, inst: string) => id === peerId && inst === instance;
+    const all = listeners(t), match = all.filter(l => at(l.value.peerId, l.value.instance)).at(-1), bound = match?.value;
     if (bound && bound.owner !== owner) throw new HttpError(409, 'peer_identity_conflict');
-    const retained = t.db.get<StoredAdvertisement[]>(key, []), rows = active(t), previous = rows.find(row => row.advertisement.peerId === peerId);
+    const retained = t.db.get<StoredAdvertisement[]>(key, []), rows = active(t), previous = rows.find(row => at(row.advertisement.peerId, row.advertisement.instance));
     if (previous && previous.owner !== owner) throw new HttpError(409, 'peer_identity_conflict');
     if (action === 'withdraw') {
-      if (previous || retained.length !== rows.length) { t.db.set(key, rows.filter(row => row.advertisement.peerId !== peerId)); if (previous) notify(t, 'd', bound?.connection); }
+      if (previous || retained.length !== rows.length) { t.db.set(key, rows.filter(row => !at(row.advertisement.peerId, row.advertisement.instance))); if (previous) notify(t, 'd', bound?.connection); }
       return { withdrawn: peerId };
     }
     if (!bound) throw new HttpError(409, 'peer_discovery_watch_required', 'Open this participant discovery subscription before advertising');
     if (previous && previous.connection === bound.connection && JSON.stringify(previous.advertisement) === JSON.stringify(advertisement)) return presence(previous);
     const row: StoredAdvertisement = { advertisement: advertisement!, owner, principal, connection: bound.connection };
-    t.db.set(key, [...rows.filter(row => row.advertisement.peerId !== peerId), row]); notify(t, 'd', bound.connection);
+    t.db.set(key, [...rows.filter(row => !at(row.advertisement.peerId, row.advertisement.instance)), row]); notify(t, 'd', bound.connection);
     return presence(row);
   });
 }

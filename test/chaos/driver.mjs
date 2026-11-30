@@ -662,6 +662,41 @@ Object.assign(EXECUTORS, {
     return {};
   },
 
+  // docs/MULTI_TAB.md: open several tabs at once, close some while they boot and some old ones,
+  // and leave some hidden. Each tab left open is checked at heal like any other.
+  async 'browser.tabChurn'(world, runtime, params) {
+    const handle = profileHandle(runtime, params.profile);
+    const early = new Map(params.closeEarly.map(item => [item.id, item.afterMs]));
+    const violations = [];
+    const opened = await Promise.all(params.open.map(async id => {
+      const page = await newTab(runtime, params.profile, id);
+      if (!early.has(id)) {
+        const result = await openSlug(world, runtime, page, params.profile, params.slug).catch(error => ({ error: error.message }));
+        if (result.violation) violations.push(result.violation);
+        return { id, ...(result.error ? { error: result.error.slice(0, 200) } : {}) };
+      }
+      void page.goto(entryUrl(world, runtime, params.profile, params.slug), { timeout: 60_000 }).catch(() => {});
+      await sleep(early.get(id));
+      await page.close({ runBeforeUnload: false }).catch(() => {});
+      handle.tabs.delete(id);
+      return { id, closedAfterMs: early.get(id) };
+    }));
+    for (const id of params.close) {
+      await handle.tabs.get(id)?.close({ runBeforeUnload: false }).catch(() => {});
+      handle.tabs.delete(id);
+    }
+    // A hidden tab (as a background tab reports it): every tab networks whether it is visible or not.
+    for (const id of params.hide) {
+      const page = handle.tabs.get(id);
+      await page?.evaluate(() => {
+        Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
+        Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
+        document.dispatchEvent(new Event('visibilitychange'));
+      }).catch(() => {});
+    }
+    return { opened, violations };
+  },
+
   async 'browser.navigate'(world, runtime, params) {
     const page = tabPage(runtime, params.profile, params.tab);
     const opened = await openSlug(world, runtime, page, params.profile, params.slug);

@@ -196,9 +196,8 @@ export async function runChaos({ world, config, planner, replay, injectFault, lo
         const rows = await readAgentRows(world, slug).catch(error => ({ error: String(error.stderr || error.message) }));
         state.agentMissing[slug] = rows.error ? [`query failed: ${rows.error.slice(0, 600)}`] : missingFrom({ rows }, required[slug]);
       }
-      // One tab per profile leads the network (Web Locks), so connected peers are required per
-      // profile and page; every tab must still be locally ready with a current snapshot.
-      const peered = new Map();
+      // Every tab networks for itself (docs/MULTI_TAB.md): each must be locally ready with a
+      // current snapshot and connected to a peer.
       for (const { profile, tab } of liveTabs(model)) {
         const page = runtime.profiles.get(profile.id)?.tabs.get(tab.id);
         const id = `${profile.id}/${tab.id}`;
@@ -207,13 +206,10 @@ export async function runChaos({ world, config, planner, replay, injectFault, lo
         const missing = missingFrom({ rows }, required[tab.slug]);
         if (missing.length) state.tabMissing[id] = missing;
         const view = await readTabState(page).catch(error => ({ error: error.message }));
-        if (!isLocallyReady(view)) state.notConnected[id] = { peer: view.peer, data: view.data, viewError: view.viewError, error: view.error };
-        const group = `${profile.id}/${tab.slug}`, entry = peered.get(group) ?? { connected: false, tabs: [] };
-        entry.connected ||= hasConnectedPeers(view); entry.tabs.push({ id, peer: view.peer ?? null }); peered.set(group, entry);
+        if (!isLocallyReady(view) || !hasConnectedPeers(view)) state.notConnected[id] = { peer: view.peer, data: view.data, viewError: view.viewError, error: view.error };
         const want = uiMarker(model.confirmedPublication[tab.slug]);
         if (!view.error && !view.draft && !(view.html ?? []).includes(want)) state.staleUi[id] = { want, have: view.html };
       }
-      for (const [group, entry] of peered) if (!entry.connected) state.notConnected[`${group} (no tab with a connected peer)`] = { tabs: entry.tabs };
       const now = Date.now() - t0;
       if (agentAt === null && Object.values(state.agentMissing).every(list => !list.length)) agentAt = now;
       if (tabsAt === null && !Object.keys(state.tabMissing).length) tabsAt = now;
@@ -239,9 +235,8 @@ export async function runChaos({ world, config, planner, replay, injectFault, lo
       const afterReload = {}, stuckTimeline = {};
       for (const { profile, tab } of liveTabs(model)) {
         const id = `${profile.id}/${tab.id}`, page = runtime.profiles.get(profile.id)?.tabs.get(tab.id);
-        // A tab is stuck when it is not locally ready itself, or when its profile has no tab with a
-        // connected peer on this page (that entry is keyed per profile and page, not per tab).
-        if (!(last.notConnected[id] || last.notConnected[`${profile.id}/${tab.slug} (no tab with a connected peer)`]) || !page || page.isClosed()) continue;
+        // A tab is stuck when it is not locally ready or has no connected peer.
+        if (!last.notConnected[id] || !page || page.isClosed()) continue;
         // The stuck tab's boot timeline (page + Worker) before the reload: which phase never finished,
         // plus its participation phase and last transport error (`window.tendril.transport`).
         stuckTimeline[id] = await page.evaluate(async () => {

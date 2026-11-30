@@ -251,13 +251,13 @@ it('multiplexes control streams over one hub connection onto real page socket en
   expect(JSON.parse(snapshot.text)).toEqual({ type: 'setup', version: 1, mcp: { connected: false, grants: [], updatedAt: 0 } });
 
   const peerId = 'ab'.repeat(32);
-  connection.send({ t: 'open', s: 2, page: h.id, path: `peers/discovery/watch?peerId=${peerId}`, protocols: [PEER_DISCOVERY_PROTOCOL] });
+  connection.send({ t: 'open', s: 2, page: h.id, path: `peers/discovery/watch?peerId=${peerId}&instance=tab-aaaaaaaa`, protocols: [PEER_DISCOVERY_PROTOCOL] });
   expect(await connection.until(frame => frame.s === 2 && frame.t === 'opened')).toEqual({ t: 'opened', s: 2, protocol: PEER_DISCOVERY_PROTOCOL });
   expect(JSON.parse((await connection.until(frame => frame.s === 2 && frame.t === 'data')).text)).toEqual({ type: 'ready', rev: expect.stringMatching(/^[0-9a-f]{12}(?:\.\d+){4}$/) });
   // Hub virtual streams use stateless DO-to-DO POSTs — zero outbound WebSockets held on Tendril.
   expect(await inDO(h.id, t => t.ctx.getWebSockets('peer-discovery').length)).toBe(0);
   const routed = await inDO(h.id, t => listHubSubscribers(t, 'peer-discovery').map(sub => sub.state));
-  expect(routed).toEqual([expect.objectContaining({ peerId, owner: `agent:${h.agent.id}`, principal: expect.objectContaining({ agentId: h.agent.id }) })]);
+  expect(routed).toEqual([expect.objectContaining({ peerId, instance: 'tab-aaaaaaaa', owner: `agent:${h.agent.id}`, principal: expect.objectContaining({ agentId: h.agent.id }) })]);
 
   // Receive-only endpoints keep their own protocol rules behind the stream.
   connection.send({ t: 'data', s: 1, text: '{}' });
@@ -266,7 +266,7 @@ it('multiplexes control streams over one hub connection onto real page socket en
   expect(await connection.until(frame => frame.s === 2)).toMatchObject({ t: 'closed', s: 2, code: 1000 });
 
   // Discovery liveness belongs to the physical hub, never the page data route.
-  connection.send({ t: 'open', s: 8, page: h.id, path: `peers/discovery/watch?peerId=${peerId}`, protocols: [PEER_DISCOVERY_PROTOCOL] });
+  connection.send({ t: 'open', s: 8, page: h.id, path: `peers/discovery/watch?peerId=${peerId}&instance=tab-aaaaaaaa`, protocols: [PEER_DISCOVERY_PROTOCOL] });
   expect(await connection.until(frame => frame.s === 8 && frame.t === 'opened')).toEqual({ t: 'opened', s: 8, protocol: PEER_DISCOVERY_PROTOCOL });
   await connection.until(frame => frame.s === 8 && frame.t === 'data');
   connection.send({ t: 'ping' });
@@ -354,14 +354,15 @@ it('runs discovery, invitations, and WebRTC rendezvous end-to-end over stateless
   const h = await create();
   const agentPeerId = '11'.repeat(32);
   const browserPeerId = '22'.repeat(32);
+  const agentInstance = 'tab-aaaaaaaa', browserInstance = 'tab-bbbbbbbb';
   const connection = await hub(h.token);
 
   // 1. Discovery: hub agent watches + advertises; browser direct WS observes changed & reads it.
-  connection.send({ t: 'open', s: 1, page: h.id, path: `peers/discovery/watch?peerId=${agentPeerId}`, protocols: [PEER_DISCOVERY_PROTOCOL] });
+  connection.send({ t: 'open', s: 1, page: h.id, path: `peers/discovery/watch?peerId=${agentPeerId}&instance=${agentInstance}`, protocols: [PEER_DISCOVERY_PROTOCOL] });
   expect(await connection.until(f => f.s === 1 && f.t === 'opened')).toEqual({ t: 'opened', s: 1, protocol: PEER_DISCOVERY_PROTOCOL });
   expect(JSON.parse((await connection.until(f => f.s === 1 && f.t === 'data')).text)).toEqual({ type: 'ready', rev: expect.stringMatching(/^[0-9a-f]{12}(?:\.\d+){4}$/) });
 
-  const browserDiscRes = await req(h.page_url + `_tendril/peers/discovery/watch?peerId=${browserPeerId}`, {
+  const browserDiscRes = await req(h.page_url + `_tendril/peers/discovery/watch?peerId=${browserPeerId}&instance=${browserInstance}`, {
     headers: { Upgrade: 'websocket', 'Sec-WebSocket-Protocol': PEER_DISCOVERY_PROTOCOL },
   });
   expect(browserDiscRes.status).toBe(101);
@@ -380,7 +381,7 @@ it('runs discovery, invitations, and WebRTC rendezvous end-to-end over stateless
   // Agent advertises via normal HTTP POST; browser WS gets 'changed' and reads the agent's ad.
   const advRes = await api(h, 'POST', 'peers/discovery', {
     action: 'advertise',
-    advertisement: { peerId: agentPeerId, storageId: 'agent-store-1', routes: [{ kind: 'invitation', peerId: agentPeerId }] },
+    advertisement: { peerId: agentPeerId, instance: agentInstance, storageId: 'agent-store-1', routes: [{ kind: 'invitation', peerId: agentPeerId, instance: agentInstance }] },
   });
   expect(advRes.status).toBe(200);
   expect(await nextBrowserDisc()).toEqual({ type: 'changed', rev: expect.stringMatching(/^[0-9a-f]{12}(?:\.\d+){4}$/) });
@@ -397,26 +398,26 @@ it('runs discovery, invitations, and WebRTC rendezvous end-to-end over stateless
   const browserAdvRes = await req(h.page_url + '_tendril/peers/discovery', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ action: 'advertise', advertisement: { peerId: browserPeerId, storageId: 'browser-store-1', routes: [{ kind: 'invitation', peerId: browserPeerId }] } }),
+    body: JSON.stringify({ action: 'advertise', advertisement: { peerId: browserPeerId, instance: browserInstance, storageId: 'browser-store-1', routes: [{ kind: 'invitation', peerId: browserPeerId, instance: browserInstance }] } }),
   });
   expect(browserAdvRes.status).toBe(200);
   expect(JSON.parse((await connection.until(f => f.s === 1 && f.t === 'data')).text)).toEqual({ type: 'changed', rev: expect.stringMatching(/^[0-9a-f]{12}(?:\.\d+){4}$/) });
 
   // 2. Invitations: hub agent listens, browser sends invite, hub receives + ACKs it.
-  connection.send({ t: 'open', s: 2, page: h.id, path: `peers/invitations?peerId=${agentPeerId}`, protocols: [PEER_INVITATION_PROTOCOL] });
+  connection.send({ t: 'open', s: 2, page: h.id, path: `peers/invitations?peerId=${agentPeerId}&instance=${agentInstance}`, protocols: [PEER_INVITATION_PROTOCOL] });
   expect(await connection.until(f => f.s === 2 && f.t === 'opened')).toEqual({ t: 'opened', s: 2, protocol: PEER_INVITATION_PROTOCOL });
-  expect(JSON.parse((await connection.until(f => f.s === 2 && f.t === 'data')).text)).toEqual({ t: 'ready', version: 1, peerId: agentPeerId });
+  expect(JSON.parse((await connection.until(f => f.s === 2 && f.t === 'data')).text)).toEqual({ t: 'ready', version: 1, peerId: agentPeerId, instance: agentInstance });
 
   const channel = `ch-${crypto.randomUUID()}`;
   const inviteRes = await req(h.page_url + '_tendril/peers/invite', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ peerId: agentPeerId, channel, requesterPeerId: browserPeerId }),
+    body: JSON.stringify({ peerId: agentPeerId, instance: agentInstance, channel, requesterPeerId: browserPeerId, requesterInstance: browserInstance }),
   });
   expect(inviteRes.status).toBe(200);
   const invFrame = JSON.parse((await connection.until(f => f.s === 2 && f.t === 'data')).text);
-  expect(invFrame).toEqual({ t: 'invitation', channel, requesterPeerId: browserPeerId });
-  connection.send({ t: 'data', s: 2, text: JSON.stringify({ t: 'received', channel, requesterPeerId: browserPeerId }) });
+  expect(invFrame).toEqual({ t: 'invitation', channel, requesterPeerId: browserPeerId, requesterInstance: browserInstance });
+  connection.send({ t: 'data', s: 2, text: JSON.stringify({ t: 'received', channel, requesterPeerId: browserPeerId, requesterInstance: browserInstance }) });
 
   // 3. Rendezvous: hub agent joins as offerer, direct browser WS joins as answerer; full SDP + ICE + complete handshake.
   connection.send({ t: 'open', s: 3, page: h.id, path: `peers/rendezvous?channel=${channel}&peerId=${agentPeerId}`, protocols: [PEER_RENDEZVOUS_PROTOCOL] });

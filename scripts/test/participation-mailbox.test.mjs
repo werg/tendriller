@@ -373,49 +373,41 @@ test('a private log whose control state has not arrived yet (epoch -1) waits for
   device.close(); await controller.close();
 });
 
-test('a follower tab (participation paused) hears the leader\'s host notifications, so its pending admissions update', async () => {
-  // Two tabs of one browser profile on one page: the leader holds the discovery socket, the
-  // follower's participation is paused. A newcomer's enrollment reaches the leader as a host
-  // notification; the follower's admission controller (`onNotification`) must hear it too.
+test('every tab of one device networks for itself: its own discovery watch (own instance) and host sync, so each hears host notifications', async () => {
+  // Two tabs of one browser profile on one page share the device key and store. There is no
+  // leader: each tab's participation opens its own discovery socket as its own connection
+  // instance (docs/MULTI_TAB.md), so a newcomer's enrollment reaches both directly.
   const logId = 'ab'.repeat(32);
   const enrollment = { type: 'changed', rev: `${NONCE}.0.0.1.0` };
-  const leaderHost = syncHost(), followerHost = syncHost();
+  const instances = [];
   let announce;
   const announced = new Promise(resolve => { announce = resolve; });
-  const leaderPeers = peersFor(leaderHost, {
-    watchDiscovery(_id, { signal }) {
-      return { ready: Promise.resolve(), closed: Promise.resolve({ code: 1000, reason: '' }), close() {},
-        notifications: { async *[Symbol.asyncIterator]() {
-          yield { type: 'ready' };
-          await announced;
-          yield enrollment;
-          await new Promise(r => signal.addEventListener('abort', r, { once: true }));
-        } } };
-    },
-  });
-  const leader = mockSession(), follower = mockSession();
-  leader.session.logId = logId; follower.session.logId = logId;
-  const heard = { leader: [], follower: [] };
-  const leaderControl = participateApplication(leader.session, { peers: leaderPeers, passiveDialDelayMs: 0, onNotification: n => heard.leader.push(n),
-    async openDirectConnection() { throw new Error('unused'); } });
-  const followerControl = participateApplication(follower.session, { peers: peersFor(followerHost), active: false, passiveDialDelayMs: 0,
-    onNotification: n => heard.follower.push(n), async openDirectConnection() { throw new Error('unused'); } });
+  const watch = (_id, { signal, instance }) => {
+    instances.push(instance);
+    return { ready: Promise.resolve(), closed: Promise.resolve({ code: 1000, reason: '' }), close() {},
+      notifications: { async *[Symbol.asyncIterator]() {
+        yield { type: 'ready' };
+        await announced;
+        yield enrollment;
+        await new Promise(r => signal.addEventListener('abort', r, { once: true }));
+      } } };
+  };
+  const hosts = [syncHost(), syncHost()];
+  const tabs = [mockSession(), mockSession()];
+  for (const tab of tabs) tab.session.logId = logId;
+  const heard = [[], []];
+  const controls = tabs.map((tab, i) => participateApplication(tab.session, { peers: peersFor(hosts[i], { watchDiscovery: watch }), passiveDialDelayMs: 0,
+    onNotification: n => heard[i].push(n), async openDirectConnection() { throw new Error('unused'); } }));
   try {
     await tick(200);
     announce();
-    for (let i = 0; i < 50 && !heard.follower.some(n => n.type === 'changed'); i++) await tick(20);
-    assert.ok(heard.leader.some(n => n.type === 'changed'), 'the leader heard the enrollment');
-    assert.deepEqual(heard.follower.find(n => n.type === 'changed'), enrollment, 'the follower heard it through the relay');
-    assert.equal(followerHost.requests.length, 0, 'the paused follower contacted the host itself for none of it');
-    // A promoted follower stops listening to the relay (it has its own socket now) and the old
-    // leader, now paused, hears the new one.
-    followerControl.setActive(true); leaderControl.setActive(false);
-    const before = heard.follower.length;
-    await tick(200);
-    assert.ok(heard.follower.length >= before, 'the promoted tab hears its own notifications');
-    assert.ok(heard.leader.filter(n => n.type === 'changed').length === 1, 'nothing echoes back');
+    for (let i = 0; i < 50 && !heard.every(list => list.some(n => n.type === 'changed')); i++) await tick(20);
+    assert.equal(tabs[0].session.identity.publicKey, tabs[1].session.identity.publicKey, 'one device key');
+    assert.equal(new Set(instances).size, 2, 'each tab watches as its own connection instance');
+    for (const [i, list] of heard.entries()) assert.deepEqual(list.find(n => n.type === 'changed'), enrollment, `tab ${i} heard the enrollment itself`);
+    assert.ok(hosts.every(host => host.requests.length > 0), 'each tab syncs with the host itself');
   } finally {
-    leader.close(); follower.close();
-    await leaderControl.close(); await followerControl.close();
+    for (const tab of tabs) tab.close();
+    for (const control of controls) await control.close();
   }
 });

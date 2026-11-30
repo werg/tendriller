@@ -25,8 +25,8 @@ The standard session package installs its native RTC dependency automatically.
 There is no separate native-RTC archive or manual capability-install step.
 Browser applications use the supplied `serveBrowserOwner` and
 `openBrowserOwner` composition. Each tab owns its RTC/media handles and its
-dedicated session Worker. Workers on the same profile share IndexedDB facts and
-elect one network leader. Both event and SQL starters use this route. Direct peer links also support in-band W3C Perfect
+dedicated session Worker. Workers on the same profile share IndexedDB facts, and
+each tab networks for itself as its own connection ([multi-tab](MULTI_TAB.md)). Both event and SQL starters use this route. Direct peer links also support in-band W3C Perfect
 Negotiation (`kind: 'rtc'`), mid-session RTP audio/video tracks, custom `app:*`
 binary DataChannels, and debounced ICE restart—see
 [WebRTC media, custom streams & calls](WEBRTC_MEDIA.md).

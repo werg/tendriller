@@ -30,6 +30,8 @@ export interface HostRevisionTracker {
 export declare function createHostRevisionTracker(): HostRevisionTracker;
 export interface PeerDiscoveryWatchOptions {
   readonly signal?: AbortSignal;
+  /** This connection's instance (required by `PeersClient.watchDiscovery`). */
+  readonly instance?: string;
   readonly timeoutMs?: number;
   readonly retryMs?: number;
   /** Random source for the 0-25% reconnect jitter (tests: `() => 0`). */

@@ -47,10 +47,10 @@ export async function createTestPage(options: { application?: { id: string }; li
   };
   const rendezvous = (base: string, headers: Record<string, string>) => (channel: string, peerId: string) => testPeerSocket(() => request(
     `${base}peers/rendezvous?${new URLSearchParams({ channel, peerId })}`, { headers: { ...headers, Upgrade: 'websocket', 'Sec-WebSocket-Protocol': PEER_RENDEZVOUS_PROTOCOL } }), traffic, 'rendezvous');
-  const invitations = (base: string, headers: Record<string, string>) => (peerId: string) => testPeerSocket(() => request(
-    `${base}peers/invitations?${new URLSearchParams({ peerId })}`, { headers: { ...headers, Upgrade: 'websocket', 'Sec-WebSocket-Protocol': PEER_INVITATION_PROTOCOL } }), traffic, 'invitation');
-  const discovery = (base: string, headers: Record<string, string>) => (peerId: string) => testPeerSocket(() => request(
-    `${base}peers/discovery/watch?${new URLSearchParams({ peerId })}`, { headers: { ...headers, Upgrade: 'websocket', 'Sec-WebSocket-Protocol': 'tendriller.discovery.v1' } }), traffic, 'discovery');
+  const invitations = (base: string, headers: Record<string, string>) => (peerId: string, instance = 'tab-aaaaaaaa') => testPeerSocket(() => request(
+    `${base}peers/invitations?${new URLSearchParams({ peerId, instance })}`, { headers: { ...headers, Upgrade: 'websocket', 'Sec-WebSocket-Protocol': PEER_INVITATION_PROTOCOL } }), traffic, 'invitation');
+  const discovery = (base: string, headers: Record<string, string>) => (peerId: string, instance = 'tab-aaaaaaaa') => testPeerSocket(() => request(
+    `${base}peers/discovery/watch?${new URLSearchParams({ peerId, instance })}`, { headers: { ...headers, Upgrade: 'websocket', 'Sec-WebSocket-Protocol': 'tendriller.discovery.v1' } }), traffic, 'discovery');
   const relay = (base: string, headers: Record<string, string>) => (channel: string, peerId: string, remotePeerId: string, lane: 'reliable' | 'live', extra: Record<string, string> = {}) => testPeerSocket(() => request(
     `${base}peers/relay?${new URLSearchParams({ channel, peerId, remotePeerId, lane, ...extra })}`, { headers: { ...headers, Upgrade: 'websocket', 'Sec-WebSocket-Protocol': PEER_RELAY_PROTOCOL } }), traffic, 'relay');
   return {

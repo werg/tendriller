@@ -184,7 +184,7 @@ test('role: a viewer made a writer becomes a peer (directory read, advertisement
     async discover() {
       calls.discover++;
       return { applicationId: 'app', revision: `d${calls.discover}`,
-        peers: [{ advertisement: { peerId: writerKey, storageId: 'writer-store', routes: [{ kind: 'invitation', peerId: writerKey }] }, expiresAt: Date.now() + 60_000 }] };
+        peers: [{ advertisement: { peerId: writerKey, instance: 'writer-tab', storageId: 'writer-store', routes: [{ kind: 'invitation', peerId: writerKey, instance: 'writer-tab' }] }, expiresAt: Date.now() + 60_000 }] };
     },
     async advertise() { calls.advertise++; return { peerId: viewerKey, expiresAt: Date.now() + 60_000 }; },
     async withdraw() {},

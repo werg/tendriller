@@ -51,7 +51,7 @@ fixture's page identities and would deliver their work into the next run's host.
 | `--replay REPORT.json` | Re-run exactly the action log of an earlier report |
 | `--shrink [--shrink-budget 40] [--shrink-attempts 1]` | After a failure, delta-debug the action log to a minimal sequence that still fails. For a timing-dependent failure, `--shrink-attempts N` counts a candidate as failing if any of N runs fails |
 | `--network` | Add packet-fault actions from the [Docker network lab](../test/e2e/network-qualification/faults.mjs). They are only available inside that lab's container; elsewhere the run prints that they are disabled and records the limit |
-| `--preset chaos\|membership\|network\|stress\|slow\|media\|features\|history\|keys\|open\|hosted\|forks` | Action weights. `chaos` (default) is the registry as defined; `membership` favours people joining, being approved and removed; `network` favours traffic shaping, dropped sockets and clock skew; `stress` is sustained concurrent load without kills, pauses or restarts; `slow` adds operations whose reducer call runs for seconds (see [Slow reducer preset](#slow-reducer-preset)); `media` and `features` add a call page (see [Media and feature presets](#media-and-feature-presets)); `history`, `keys`, `open`, `hosted` and `forks` exercise checkpoints, key rotation, open-write pages, hosted MCP and forks (see [History, open-write, hosted MCP and fork presets](#history-open-write-hosted-mcp-and-fork-presets)) |
+| `--preset chaos\|membership\|network\|stress\|tabs\|slow\|media\|features\|history\|keys\|open\|hosted\|forks` | Action weights. `chaos` (default) is the registry as defined; `membership` favours people joining, being approved and removed; `network` favours traffic shaping, dropped sockets and clock skew; `stress` is sustained concurrent load without kills, pauses or restarts; `tabs` opens and closes many tabs per profile (`tabChurn`); `slow` adds operations whose reducer call runs for seconds (see [Slow reducer preset](#slow-reducer-preset)); `media` and `features` add a call page (see [Media and feature presets](#media-and-feature-presets)); `history`, `keys`, `open`, `hosted` and `forks` exercise checkpoints, key rotation, open-write pages, hosted MCP and forks (see [History, open-write, hosted MCP and fork presets](#history-open-write-hosted-mcp-and-fork-presets)) |
 | `--no-accounts`, `--no-shaping`, `--no-skew` | Leave out the other-account actions, the front-Worker traffic shaping actions, or agent clock skew (all on by default) |
 | `--rate-limit N` | Raise the host's rate limits to at least N (stress runs with many participants) |
 | `--artifact-root DIR` | Take `dist/` and `package.json` from a clean artifact build (`npm run artifacts:snapshot`) |
@@ -73,7 +73,7 @@ against a model of the world. Its random choices are recorded as explicit parame
 
 | Area | Actions |
 | --- | --- |
-| Browsers | `browser.enroll` (a new persistent profile, enrolled by the running agent program), `addNote` (plain, unicode, emoji/ZWJ, markup, multiline, surrounding whitespace, exactly 2,000 UTF-16 units, over-length), `draftReload`, `reload`, `reopenTab`, `secondTab`, `closeTab`, `navigate` (to the workspace's other page, enrolling there first if needed), `offline`/`online` (`context.setOffline`), `closeProfile`/`reopenProfile` |
+| Browsers | `browser.enroll` (a new persistent profile, enrolled by the running agent program), `addNote` (plain, unicode, emoji/ZWJ, markup, multiline, surrounding whitespace, exactly 2,000 UTF-16 units, over-length), `draftReload`, `reload`, `reopenTab`, `secondTab`, `closeTab`, `tabChurn` (1-4 new tabs of one profile at once, some closed while booting, some existing tabs closed, some left hidden; `tabs` and `stress` presets), `navigate` (to the workspace's other page, enrolling there first if needed), `offline`/`online` (`context.setOffline`), `closeProfile`/`reopenProfile` |
 | Agent program | `agent.command` (native `addNote` through a separate attach CLI), `agent.kill` (SIGKILL), `agent.stop` (SIGTERM), `agent.start`, `agent.pause`/`agent.resume` (SIGSTOP/SIGCONT) |
 | Races | `race.saveKill`: Save in a browser, and 0–400 ms later SIGKILL the agent program while the apply is in flight |
 | Publication | `publish`: a new signed UI version, marked `<!-- chaos-ui-vN -->`, while tabs are open |
@@ -149,9 +149,8 @@ and no packet fault is active. Within `--heal-deadline`:
 - `not-stuck-connecting` (the violation's `recoversOnReload` reloads each stuck tab once and
   records whether it then recovers, telling "no automatic recovery" apart from "broken
   across reloads"): every tab shows `Local signing and storage ready` and a current
-  `local snapshot … · revisable` with no view error, and for each profile and page at least
-  one tab reports a connected peer (one tab per profile leads the network; the others show
-  0 connected peers).
+  `local snapshot … · revisable` with no view error and reports a connected peer. Every tab
+  networks for itself ([multi-tab](MULTI_TAB.md)), so every tab must be connected.
 - `live-update`: every tab with no typed draft shows the latest confirmed publication.
 - `persists-across-reload`: after every tab reloads, all saved notes are still shown.
 - `invite-admits` (checked by `guest.join`): a friend device presenting a valid on-log email

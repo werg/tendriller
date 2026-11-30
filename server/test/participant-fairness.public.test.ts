@@ -12,13 +12,14 @@ import { authorityRecord } from '../../contract/authority.mjs';
 async function agent(handle: Handle, name: string, scopes = ['host:read', 'participants:connect']): Promise<Handle> {
   return grantAgent(handle, await joinAccountAgent(handle, name), scopes);
 }
-const advertisement = (peerId: string) => ({ peerId, storageId: `store:${peerId}`, routes: [{ kind: 'rendezvous', channel: `join:${peerId}` }] });
+const INSTANCE = 'tab-aaaaaaaa'; // one connection per peer here: docs/MULTI_TAB.md
+const advertisement = (peerId: string) => ({ peerId, instance: INSTANCE, storageId: `store:${peerId}`, routes: [{ kind: 'rendezvous', channel: `join:${peerId}` }] });
 
 it('account agents and the human owner share discovery capacity while revocation stays narrow', async () => {
   const handle = await create(), one = await agent(handle, 'one'), two = await agent(handle, 'two'), three = await agent(handle, 'three');
   const headers = { Upgrade: 'websocket', 'Sec-WebSocket-Protocol': 'tendriller.discovery.v1' }, sockets: WebSocket[] = [];
   const watch = async (h: Handle, id: string) => {
-    const response = await api(h, 'GET', 'peers/discovery/watch?peerId=' + id, undefined, headers);
+    const response = await api(h, 'GET', 'peers/discovery/watch?peerId=' + id + '&instance=' + INSTANCE, undefined, headers);
     if (response.status === 101) { response.webSocket!.accept(); sockets.push(response.webSocket!); }
     return response;
   };
@@ -28,9 +29,9 @@ it('account agents and the human owner share discovery capacity while revocation
       expect((await peerApi(i % 2 ? one : two, 'discovery/advertise', { advertisement: advertisement(`shared-${i}`) })).status).toBe(200);
     }
     expect((await watch(three, 'additional-token')).status).toBe(429);
-    expect((await req(handle.page_url + '_tendril/peers/discovery/watch?peerId=same-human',
+    expect((await req(handle.page_url + '_tendril/peers/discovery/watch?peerId=same-human&instance=' + INSTANCE,
       { headers: { ...ownerHeaders(handle.page_url), ...headers } })).status).toBe(429);
-    expect((await peerApi(one, 'discovery/withdraw', { peerId: 'shared-0' })).status).toBe(409);
+    expect((await peerApi(one, 'discovery/withdraw', { peerId: 'shared-0', instance: INSTANCE })).status).toBe(409);
     expect((await revokeGrant(handle, one.agent.id)).ok).toBe(true);
     const remaining = (await peerApiJson(two, 'discovery/read')).peers;
     expect(remaining).toHaveLength(PEER_DIRECTORY_LIMITS.peersPerPrincipal / 2);
@@ -47,17 +48,17 @@ it('listener and relay quotas cannot be multiplied by additional account agents'
   const relay = (index: number) => `peers/relay?${new URLSearchParams({ channel: `fair-${index}`, peerId: 'ab'.repeat(32), remotePeerId: 'cd'.repeat(32), lane: 'reliable' })}`;
   try {
     for (let i = 0; i < PEER_INVITATION_LIMITS.listenersPerPrincipal; i++) {
-      const response = await api(i % 2 ? one : two, 'GET', `peers/invitations?peerId=listener-${i}`, undefined, invitationHeaders);
+      const response = await api(i % 2 ? one : two, 'GET', `peers/invitations?peerId=listener-${i}&instance=${INSTANCE}`, undefined, invitationHeaders);
       expect(response.status).toBe(101); response.webSocket!.accept(); sockets.push(response.webSocket!);
     }
-    expect((await api(three, 'GET', 'peers/invitations?peerId=listener-overflow', undefined, invitationHeaders)).status).toBe(429);
+    expect((await api(three, 'GET', `peers/invitations?peerId=listener-overflow&instance=${INSTANCE}`, undefined, invitationHeaders)).status).toBe(429);
     for (let i = 0; i < PEER_RELAY_LIMITS.sessionsPerPrincipal; i++) {
       const response = await api(i % 2 ? one : two, 'GET', relay(i), undefined, relayHeaders);
       expect(response.status).toBe(101); response.webSocket!.accept(); sockets.push(response.webSocket!);
     }
     expect((await api(three, 'GET', relay(99), undefined, relayHeaders)).status).toBe(429);
     expect((await revokeGrant(handle, one.agent.id)).ok).toBe(true);
-    const replacement = await api(three, 'GET', 'peers/invitations?peerId=after-revocation', undefined, invitationHeaders);
+    const replacement = await api(three, 'GET', `peers/invitations?peerId=after-revocation&instance=${INSTANCE}`, undefined, invitationHeaders);
     expect(replacement.status).toBe(101); replacement.webSocket!.accept(); sockets.push(replacement.webSocket!);
     const nextRelay = await api(three, 'GET', relay(100), undefined, relayHeaders);
     expect(nextRelay.status).toBe(101); nextRelay.webSocket!.accept(); sockets.push(nextRelay.webSocket!);
@@ -111,7 +112,7 @@ it('a saturated account holds only its per-principal share of sync slots; the re
 it('host metadata credentials cannot open discovery, invitation or relay participation', async () => {
   const handle = await create(), observer = await agent(handle, 'metadata-only', ['host:read']);
   expect((await peerApi(observer, 'discovery/read')).status).toBe(403);
-  expect((await api(observer, 'GET', 'peers/invitations?peerId=forbidden', undefined,
+  expect((await api(observer, 'GET', `peers/invitations?peerId=forbidden&instance=${INSTANCE}`, undefined,
     { Upgrade: 'websocket', 'Sec-WebSocket-Protocol': PEER_INVITATION_PROTOCOL })).status).toBe(403);
   expect((await api(observer, 'GET', 'peers/bootstrap')).status).toBe(403);
   expect((await api(observer, 'GET', '')).status).toBe(200);
