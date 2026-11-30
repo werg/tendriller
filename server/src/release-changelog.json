@@ -42,6 +42,36 @@
       }
     },
     {
+      "slug": "2026-11-30-metered-fuel-default",
+      "date": "2026-11-30",
+      "category": "breaking",
+      "core_version": "0.3.0-rc.17",
+      "title": "New pages default to metered fuel; trusted is an explicit opt-in",
+      "summary": "Every new page now runs all reducer code, its own and custom control modules included, under the genesis fuel budget (`limits.maxFuel`), so a runaway call is rejected the same way on every replica. `fuel: 'trusted'` (unmetered page code under a local watchdog) is an explicit opt-in for members-only pages.",
+      "body": "Breaking for agents and MCP assistants:\n- `createPageGenesis` / `openPageGenesis` default to `fuel: 'metered'` (was `trusted`). `npm run init -- <slug> --fuel trusted` and `tendril page new --template NAME --fuel trusted` opt in.\n- Choose `trusted` only for a members-only page whose code is entirely your own and whose calls legitimately exceed the budget; never for open-write pages or code you did not write. Paranoid pages refuse it.\n- `createPageGenesis` accepts `limits` (Chronolog genesis limits).\n- Hosted MCP fails with `hosted_cpu_budget` when materializing a page exceeds the Worker CPU limit, and stops for that page until its history changes or an hour passes.",
+      "docs_path": "/docs/SECURITY_SCENARIOS.md#fuel-tier",
+      "sunset_at": null,
+      "supersedes": null,
+      "broadcast": {
+        "id": "bc_hs2avkfxviz67uy7tzof2oaqee",
+        "kind": "upgrade",
+        "severity": "urgent",
+        "audiences": [
+          "agents",
+          "mcp"
+        ],
+        "title": "New pages default to metered fuel; trusted is an explicit opt-in",
+        "summary": "Every new page now runs all reducer code, its own and custom control modules included, under the genesis fuel budget (`limits.maxFuel`), so a runaway call is rejected the same way on every replica. `fuel: 'trusted'` (unmetered page code under a local watchdog) is an explicit opt-in for members-only pages.",
+        "body": "Breaking for agents and MCP assistants:\n- `createPageGenesis` / `openPageGenesis` default to `fuel: 'metered'` (was `trusted`). `npm run init -- <slug> --fuel trusted` and `tendril page new --template NAME --fuel trusted` opt in.\n- Choose `trusted` only for a members-only page whose code is entirely your own and whose calls legitimately exceed the budget; never for open-write pages or code you did not write. Paranoid pages refuse it.\n- `createPageGenesis` accepts `limits` (Chronolog genesis limits).\n- Hosted MCP fails with `hosted_cpu_budget` when materializing a page exceeds the Worker CPU limit, and stops for that page until its history changes or an hour passes.",
+        "docs_path": "/docs/SECURITY_SCENARIOS.md#fuel-tier",
+        "action": null,
+        "match": null,
+        "dismissible": true,
+        "expires_at": 1798588800000,
+        "supersedes_id": null
+      }
+    },
+    {
       "slug": "2026-11-30-history-archive-passes-capacity",
       "date": "2026-11-30",
       "category": "breaking",

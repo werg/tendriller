@@ -1464,14 +1464,21 @@ test('a stuck unmetered reducer surfaces as admission state.stuck; an administra
   } finally { await w.close(); }
 });
 
-test('open-write pages meter their own code; limits pass through to genesis', async () => {
+test('every page is metered by default (page code and control bindings); trusted is an explicit opt-in', async () => {
   const device = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
   const genesisOf = async (options) => decodeLogGenesis((await createPageGenesis({
     identity: device.identity, wrapKey: device.wrapKey.publicKey, hostKey: 'ab'.repeat(32), ...options,
   })).genesisBytes);
   const imports = { 'app/x': 'export default { reduce: (s) => ({ ok: true, state: s }) }' };
-  const open = await genesisOf({ privateLog: false, authority: { mode: 'open' }, imports });
-  assert.deepEqual(open.initialTopics.$reducers?.unmetered ?? [], [], 'an open-write page runs no pinned code unmetered');
+  const unmeteredBindings = (g) => Object.entries(g.initialTopics.$reducers?.topics ?? {}).filter(([, b]) => b?.fuel === 'unmetered').map(([t]) => t);
+  for (const options of [{ privateLog: true, imports, topics: { x: { module: 'app/x' } } }, { privateLog: false, authority: { mode: 'open' }, imports }]) {
+    const g = await genesisOf(options);
+    assert.deepEqual(g.initialTopics.$reducers?.unmetered ?? [], [], 'no pinned code runs unmetered');
+    assert.deepEqual(unmeteredBindings(g), [], 'no binding, control included, runs unmetered');
+  }
+  const trusted = await genesisOf({ privateLog: true, imports, topics: { x: { module: 'app/x' } }, fuel: 'trusted' });
+  assert.ok((trusted.initialTopics.$reducers?.unmetered ?? []).length > 0 || unmeteredBindings(trusted).length > 0, 'trusted opts in to unmetered code');
+  await assert.rejects(genesisOf({ privateLog: true, paranoid: true, fuel: 'trusted' }), /metered/);
   const tuned = await genesisOf({ privateLog: false, authority: { mode: 'open' }, limits: { maxFuel: 50_000 } });
   assert.equal(tuned.limits.maxFuel, 50_000);
   await device.close();
