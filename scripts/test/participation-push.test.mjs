@@ -47,7 +47,7 @@ function harness() {
     factIds: () => new FactIdSet(), exportFactsById: () => ({ publicOps: [], encryptedEnvelopes: [], evidence: [] }),
     missingCasDependencies: () => [], diagnostics: () => [],
     // Chronolog's sync link: refused facts are offered again when this device's standing changes.
-    isBlockedAuthor: () => false, member: () => null, snapshotCoveredFactIds: () => [],
+    isBlockedAuthor: () => false, member: () => null, snapshotCoveredFactIds: () => [], coveredFactIds: () => new Set(),
     async exportFacts() { return { encryptedEnvelopes: [], publicOps: [], casNodes: [] }; },
     async mergeFacts() {}, async connectPeer() { throw new Error('unused'); },
   };

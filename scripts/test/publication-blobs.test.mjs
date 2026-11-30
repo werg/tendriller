@@ -7,10 +7,22 @@ import {
   recoverPublicationAsset,
   recoverPublication,
 } from '../../session/publication-blobs.mjs';
+import { computeBlobDagHash, computeCasHash, encodeTreeNode } from '@chronolog/peer-session/kernel';
 
 const sha256Hex = bytes => createHash('sha256').update(bytes).digest('hex');
 
-function createMockBlobSession() {
+const dagHash = bytes => computeBlobDagHash(new Uint8Array(bytes));
+
+/** A content store keyed like Chronolog public blobs (`key`: blob-DAG hash by default). */
+/** A release `{ files, treeRoot }` whose tree node a mock session serves from its local CAS. */
+function withRelease(session, files, entries) {
+  const tree = encodeTreeNode({ format: 'chronolog-tree/v1', entries: Object.fromEntries(entries.map(([path, bytes]) => [path, `cas:sha256-${dagHash(bytes)}`])) });
+  const root = computeCasHash(tree.bytes, tree.links);
+  session.readCasPayload = async hash => hash === root ? { payload: tree.bytes } : null;
+  return { files, treeRoot: `cas:sha256-${root}` };
+}
+
+function createMockBlobSession({ key = dagHash } = {}) {
   const blobs = new Map();
   const pinned = new Set();
   return {
@@ -19,7 +31,7 @@ function createMockBlobSession() {
     content: {
       async put(bytes) {
         const copy = new Uint8Array(bytes);
-        const hash = sha256Hex(copy);
+        const hash = key(copy);
         blobs.set(hash, copy);
         return { hash, bytes: copy.byteLength };
       },
@@ -58,14 +70,14 @@ test('retainPublicationBlobs no-ops gracefully on sessions without content.put, 
     { hash: htmlHash, bytes: html }, // duplicate hash skipped cleanly
   ]);
   assert.deepEqual(retained, { supported: true, retained: 1, skipped: 1 });
-  assert.deepEqual(await session.content.get(htmlHash), html);
-  assert.equal(session.pinned.has(htmlHash), true);
+  assert.deepEqual(await session.content.get(dagHash(html)), html);
+  assert.equal(session.pinned.has(dagHash(html)), true);
 
   await assert.rejects(
     retainPublicationBlobs(session, [{ hash: '00'.repeat(32), bytes: html }]),
     /PUBLICATION_HASH_MISMATCH|hash mismatch/i,
   );
-  assert.equal(session.blobs.has(htmlHash), true);
+  assert.equal(session.blobs.has(dagHash(html)), true);
 });
 
 test('recoverPublication falls back to Chronolog P2P blobs when host prunes old versions (404)', async () => {
@@ -73,10 +85,9 @@ test('recoverPublication falls back to Chronolog P2P blobs when host prunes old 
   const sharedCss = new TextEncoder().encode('body { color: #222; }');
   const v1HtmlFile = { path: 'index.html', hash: sha256Hex(v1Html), size: v1Html.byteLength, type: 'text/html' };
   const sharedCssFile = { path: 'app.css', hash: sha256Hex(sharedCss), size: sharedCss.byteLength, type: 'text/css' };
-  const publication = { id: 'pub-v1', payload: { files: [v1HtmlFile, sharedCssFile] } };
-
   // Peer 1 retained v1's blobs locally when publishing; host later pruned v1's HTML (404), keeping only shared CSS.
   const peerSession = createMockBlobSession();
+  const publication = withRelease(peerSession, [v1HtmlFile, sharedCssFile], [['index.html', v1Html], ['app.css', sharedCss]]);
   await retainPublicationBlobs(peerSession, [{ hash: v1HtmlFile.hash, bytes: v1Html }]);
 
   const recovered = await recoverPublication(peerSession, publication, {
@@ -98,8 +109,8 @@ test('recoverPublication falls back to Chronolog P2P blobs when host prunes old 
   assert.equal(recovered.files.find(f => f.path === 'index.html')?.source, 'peer');
   assert.equal(recovered.files.find(f => f.path === 'app.css')?.source, 'host');
   // seedFromHost seeded & pinned the host-fetched CSS into the local peer blob store too
-  assert.equal(peerSession.blobs.has(sharedCssFile.hash), true);
-  assert.equal(peerSession.pinned.has(sharedCssFile.hash), true);
+  assert.equal(peerSession.blobs.has(dagHash(sharedCss)), true);
+  assert.equal(peerSession.pinned.has(dagHash(sharedCss)), true);
 });
 
 test('recoverPublicationAsset rejects tampered peer bytes and reports missing blobs cleanly', async () => {
@@ -120,14 +131,17 @@ test('recoverPublicationAsset rejects tampered peer bytes and reports missing bl
   };
   await assert.rejects(
     recoverPublicationAsset(corruptSession, file, {
+      blob: `cas:sha256-${dagHash(realBytes)}`,
       fetchHost: async () => new Response('not found', { status: 404 }),
     }),
   );
+  // Without the file's blob ref (from a release treeRoot) peers are never asked.
+  assert.equal(await recoverPublicationAsset(corruptSession, file, { fetchHost: async () => new Response('', { status: 404 }) }), null);
 
   // attachAgentContentPinner discovers and pins referenced content objects automatically
   const mediaBytes = new TextEncoder().encode('agent-pinned-photo');
   const mediaHash = sha256Hex(mediaBytes);
-  const agentMock = createMockBlobSession();
+  const agentMock = createMockBlobSession({ key: sha256Hex });
   await agentMock.content.put(mediaBytes);
   agentMock.topic = name => name === '$reducers'
     ? { topics: { gallery: {} } }
@@ -142,7 +156,7 @@ test('recoverPublicationAsset rejects tampered peer bytes and reports missing bl
 });
 
 test('content pinner rescans only changed topics, unpins dropped references and stays within its byte budget', async () => {
-  const session = createMockBlobSession();
+  const session = createMockBlobSession({ key: sha256Hex });
   const items = [];
   for (const label of ['a', 'b', 'c']) {
     const bytes = new TextEncoder().encode(`photo-${label}`.padEnd(100, '.'));
@@ -250,7 +264,12 @@ test('recoverPublication works end-to-end across real Chronolog peers over unifi
 
     // Peer B reads the historical $publications manifest and recovers pruned v1 assets (host returns 404) via Chronolog P2P!
     const rev1 = (await sessB.query('$publications', { revision: 1 })).value;
-    const recovered = await recoverPublication(sessB, { id: rev1.opId, payload: { files: rev1.files } }, {
+    // B addresses the files through rev1's treeRoot; the tree node comes from the host's CAS mirror
+    // (here served from A's public CAS), the bytes from A over the P2P blob pipe.
+    const mirror = { fetchNode: async hash => (await sessA.exportCasNodes([hash], false)).find(node => node.hash === hash) ?? null };
+    assert.equal(rev1.files.find(f => f.path === 'index.html').hash, sha256Hex(htmlV1), 'files are named by SHA-256');
+    const recovered = await recoverPublication(sessB, rev1, {
+      mirror,
       fetchHost: async () => new Response('pruned', { status: 404 }),
     });
     assert.equal(recovered.complete, true);

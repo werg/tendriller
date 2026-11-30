@@ -4,7 +4,7 @@ import { PEER_DISCOVERY_PROTOCOL as PROTOCOL } from '../../contract/discovery-wa
 import { accountActive, currentPrincipal, freshPrincipal, pageAccessAllowed, participantIdentity, type Principal } from './access';
 import { selectedApplication } from './application';
 import { principalKeys } from './control-state';
-import { budgetAllows, participantRetryHeaders } from './participant-budget';
+import { requireLease } from './capacity';
 import { HttpError } from './http';
 import {
   closeHubSubscriber, deliverHubData, listHubSubscribers, putHubSubscriber,
@@ -223,10 +223,7 @@ export async function handleDiscoveryWatch(t: Tendril, req: Request, url: URL, p
   await fresh(t, principal);
   const owner = identity(t, principal), all = listeners(t), previous = all.filter(l => l.value.peerId === peerId);
   if (previous.some(l => l.value.owner !== owner)) throw new HttpError(409, 'peer_identity_conflict');
-  const budget = participantIdentity(t, principal).budget;
-  if (!previous.length && (all.length >= LIMITS.peers ||
-      !await budgetAllows(t, budget, all.filter(l => participantIdentity(t, l.value.principal).budget === budget).length, LIMITS.peersPerPrincipal, LIMITS.peersPerDevice)))
-    throw new HttpError(429, 'peer_directory_full', undefined, undefined, participantRetryHeaders());
+  if (!previous.length) await requireLease(t, principal, 'presence', all.map(l => l.value), 'peer_directory_full');
   const staleConnections = new Set(previous.map(l => l.value.connection));
   for (const stale of previous) retireListener(t, stale, 4000, 'Discovery listener replaced');
   const [client, server] = Object.values(new WebSocketPair());
@@ -261,10 +258,7 @@ export async function openDiscoveryHubStream(
   await fresh(t, principal);
   const owner = identity(t, principal), all = listeners(t), previous = all.filter(l => l.value.peerId === peerId);
   if (previous.some(l => l.value.owner !== owner)) throw new HttpError(409, 'peer_identity_conflict');
-  const budget = participantIdentity(t, principal).budget;
-  if (!previous.length && (all.length >= LIMITS.peers ||
-      !await budgetAllows(t, budget, all.filter(l => participantIdentity(t, l.value.principal).budget === budget).length, LIMITS.peersPerPrincipal, LIMITS.peersPerDevice)))
-    throw new HttpError(429, 'peer_directory_full', undefined, undefined, participantRetryHeaders());
+  if (!previous.length) await requireLease(t, principal, 'presence', all.map(l => l.value), 'peer_directory_full');
   const staleConnections = new Set(previous.map(l => l.value.connection));
   for (const stale of previous) retireListener(t, stale, 4000, 'Discovery listener replaced');
   const connection = crypto.randomUUID();
@@ -309,23 +303,8 @@ export async function exchangeDiscovery(t: Tendril, principal: Principal, action
       } catch { return [owner, false] as const; }
     })));
     identity(t, principal);
-    const allPeers = active(t).filter(row => permitted.get(row.owner)).map(presence);
-    const rawSample = input && typeof input === 'object' ? (input as { sample?: unknown }).sample : undefined;
-    const sampleSize = typeof rawSample === 'number' && Number.isSafeInteger(rawSample) && rawSample >= 1
-      ? Math.min(rawSample, LIMITS.peers)
-      : null;
-    let selected = allPeers;
-    if (sampleSize !== null && allPeers.length > sampleSize) {
-      // Bounded Fisher-Yates sample so large groups spread connections across the directory
-      // rather than piling onto the oldest 16 entries.
-      const copy = allPeers.slice();
-      for (let i = copy.length - 1; i > 0; i--) {
-        const j = Math.floor(Math.random() * (i + 1));
-        [copy[i], copy[j]] = [copy[j]!, copy[i]!];
-      }
-      selected = copy.slice(0, sampleSize);
-    }
-    return { applicationId: selectedApplication(t).id, peers: selected, revision };
+    const peers = active(t).filter(row => permitted.get(row.owner)).map(presence);
+    return { applicationId: selectedApplication(t).id, peers, revision };
   }
   let advertisement: PeerAdvertisement | undefined, peerId: string;
   try {

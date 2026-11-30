@@ -18,14 +18,14 @@ import {
   createCasMirrorHandler,
   createHttpSyncHandler,
   type CasMirrorStore,
-  type MirrorAuditAttestation,
-  type MirrorBuildAttestation,
+  type MirrorAuditClaim,
+  type MirrorDerivationClaim,
 } from '@chronolog/peer-session/mirror';
 import { allows, currentPrincipal, hasAgentScope, participantIdentity, type Principal } from './access';
 import { authorityError, freshAuthorityAccess, isAnonymousPrincipal, isPageOrigin, withAuthorityMutation } from './authority';
 import { asBytes, blob } from './bytes';
 import { canPublish, principalHasRole, principalKeys, servedRelease, type ControlState } from './control-state';
-import { admittedDevices, pageAllowance } from './participant-budget';
+import { lease } from './capacity';
 import { readControlState } from './control-replay';
 import { fileKey } from './files';
 import { errorResponse, HttpError } from './http';
@@ -39,19 +39,6 @@ const MAX_MIRROR_CAS_NODES = 1024;
 const MAX_MIRROR_CAS_TOTAL_BYTES = 8 * 1024 * 1024;
 /** Mirror CAS uploads are bounded per request so one call cannot monopolize the object. */
 const MAX_SYNC_REQUEST_BYTES = 4 * 1024 * 1024;
-/**
- * Sync requests waiting on one page, in total and per principal budget: a guard against runaway
- * queues, not a throttle. Requests run one at a time inside `withAuthorityMutation`, so a queued
- * request costs only memory while it waits. Each session runs a control and a mailbox round at
- * once: a page holds `pending` plus `pendingPerParticipant` per participant online (at most
- * `maxPending`), and a principal budget `perPrincipal` plus `perDevice` per device of it admitted
- * as a reader (`participant-budget.ts`), so an unadmitted principal stays at 8.
- */
-export const SYNC_LIMITS = Object.freeze({ pending: 64, pendingPerParticipant: 2, maxPending: 512, perPrincipal: 8, perDevice: 2 });
-/** Seconds a refused sync round waits before retrying (`Retry-After`). */
-export const SYNC_BUSY_RETRY_AFTER_SECONDS = 1;
-const syncSlots = new WeakMap<Tendril, Map<string, number>>();
-
 export const CAS_MIRROR_ROUTE = /^(?:cas\/(?:batch|(?:sha256-)?[0-9a-f]{64})|(?:derivations|audits)\/(?:sha256-)?[0-9a-f]{64}|trees\/(?:sha256-)?[0-9a-f]{64}(?:\/.*)?|sync\/(?:control|mailbox))$/u;
 
 const SAFE_HEADERS: Readonly<Record<string, string>> = Object.freeze({
@@ -115,21 +102,23 @@ function createTendrilMirrorStore(t: Tendril, state: ControlState | null, princi
       t.db.run('INSERT OR IGNORE INTO control_cas(hash, bytes) VALUES(?, ?)', hash, blob(encodedNode));
     },
 
+    // Derivation claims (build, publication, state, control, checkpoint) by drv hash.
     async listAttestations(drvHash) {
-      return t.db.get<MirrorBuildAttestation[]>(`cas_drv:${drvHash}`, []);
+      return t.db.get<MirrorDerivationClaim[]>(`cas_drv:${drvHash}`, []);
     },
     async putAttestation(drvHash, attestation) {
       const key = `cas_drv:${drvHash}`;
-      const existing = t.db.get<MirrorBuildAttestation[]>(key, []);
+      const existing = t.db.get<MirrorDerivationClaim[]>(key, []);
       if (existing.some(a => a.signer === attestation.signer && a.payload.outputRef === attestation.payload.outputRef && a.payload.runtime === attestation.payload.runtime)) return;
       t.db.set(key, [...existing, attestation].slice(-MAX_ATTESTATIONS_PER_HASH));
     },
-    async listAudits(pkgHash) {
-      return t.db.get<MirrorAuditAttestation[]>(`cas_audit:${pkgHash}`, []);
+    // Audit claims by the audited output's hash.
+    async listAudits(outputHash) {
+      return t.db.get<MirrorAuditClaim[]>(`cas_audit:${outputHash}`, []);
     },
-    async putAudit(pkgHash, audit) {
-      const key = `cas_audit:${pkgHash}`;
-      const existing = t.db.get<MirrorAuditAttestation[]>(key, []);
+    async putAudit(outputHash, audit) {
+      const key = `cas_audit:${outputHash}`;
+      const existing = t.db.get<MirrorAuditClaim[]>(key, []);
       if (existing.some(a => a.signer === audit.signer && a.payload.verdict === audit.payload.verdict && (a.payload.notes ?? '') === (audit.payload.notes ?? ''))) return;
       t.db.set(key, [...existing, audit].slice(-MAX_ATTESTATIONS_PER_HASH));
     },
@@ -164,30 +153,14 @@ export async function handleCasMirror(t: Tendril, req: Request, sub: string, pri
     if (principal.kind === 'page' && req.headers.has('Origin') && !await isPageOrigin(t, req.headers.get('Origin'))) {
       throw new HttpError(403, 'sync_origin_forbidden');
     }
-    // Anonymous viewers share a per-page budget. Reserve the regular sync slots for participants.
-    const pid = participantIdentity(t, principal);
-    const budget = pid.budget;
-    const active = syncSlots.get(t) ?? new Map<string, number>();
-    syncSlots.set(t, active);
-    // Within the base allowance the slot is taken synchronously; past it, the page and principal
-    // allowances that scale with participants online and admitted devices decide.
-    const mine = active.get(budget) ?? 0;
-    const publicBudget = `public:${t.tid}`;
-    const publicPending = active.get(publicBudget) ?? 0;
-    const pageCap = () => pageAllowance(t, SYNC_LIMITS.pending, SYNC_LIMITS.pendingPerParticipant, SYNC_LIMITS.maxPending);
-    const deviceExtra = !pid.openPublic && mine >= SYNC_LIMITS.perPrincipal
-      ? await admittedDevices(t, budget) * SYNC_LIMITS.perDevice : 0;
-    const regularPending = [...active.values()].reduce((sum, n) => sum + n, 0) - (active.get(publicBudget) ?? 0);
-    const busy = pid.openPublic ? publicPending >= SYNC_LIMITS.pending
-      : (regularPending >= SYNC_LIMITS.pending && regularPending >= pageCap()) ||
-        (active.get(budget) ?? 0) >= SYNC_LIMITS.perPrincipal + deviceExtra;
-    if (busy) {
+    // One sync round in flight is one `sync` unit (capacity.ts): anonymous viewers share the
+    // `public:<page>` pool, so they never take the participants' slots.
+    const slot = await lease(t, principal, 'sync');
+    if (!slot.ok) {
       const response = errorResponse(429, 'sync_busy', 'This page is busy syncing; retry shortly.');
-      response.headers.set('Retry-After', String(SYNC_BUSY_RETRY_AFTER_SECONDS));
+      response.headers.set('Retry-After', String(slot.retryAfterSeconds));
       return hardened(response, 'private, no-store');
     }
-    active.set(budget, (active.get(budget) ?? 0) + 1);
-    const release = () => { const n = (active.get(budget) ?? 1) - 1; if (n) active.set(budget, n); else active.delete(budget); };
     // Authorize against the same control state used by reconciliation.
     return withAuthorityMutation(t, async () => {
       await freshAuthorityAccess(t, principal);
@@ -198,7 +171,7 @@ export async function handleCasMirror(t: Tendril, req: Request, sub: string, pri
       }
       const handler = createHttpSyncHandler({ store: createTendrilBlindSyncStore(t, current, principal), maxRequestBytes: MAX_SYNC_REQUEST_BYTES });
       return hardened(await handler(forwarded), 'private, no-store');
-    }).catch(authorityError).finally(release);
+    }).catch(authorityError).finally(slot.release);
   }
 
   const state = await readControlState(t);

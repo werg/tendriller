@@ -51,7 +51,7 @@ it('releases a definitively rejected resident quota reservation so a later revie
   const page = await create({ listener: false });
   await inDO(page.id, async t => {
     const restore = interceptAccountWrite(t, async () => { throw new Error('account_residents_full'); });
-    try { await expect(changeLifetime(t, 'resident')).rejects.toMatchObject({ status: 429, code: 'quota' }); }
+    try { await expect(changeLifetime(t, 'resident')).rejects.toMatchObject({ status: 409, code: 'quota_exceeded' }); }
     finally { restore(); }
     expect(lifetimeChangePending(t)).toBe(false);
     expect(t.db.get('lifetime', '')).toBe('ad_hoc');

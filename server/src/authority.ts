@@ -12,7 +12,7 @@ import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import sqliteCasWasm from '@chronolog/peer-session/sqlite-cas.wasm';
 import {
   bytesToHex, computeAdmissionScopeId, computeIncludedSetDigest, decodeRecord, encodeRecord, evidenceDigest, hasReplayCheckpointCoverage,
-  recordDigest, signAdmissionCheckpoint, signCapabilityAttestation, validateApplicationDescription, applicationDescriptionDigest, verifyRecord,
+  recordDigest, signAdmissionCheckpoint, signHostPass, validateApplicationDescription, applicationDescriptionDigest, verifyRecord,
   type AdmissionEvidence, type Signed, type SignedAdmissionCheckpointPayload,
 } from '@chronolog/authority';
 import {
@@ -31,11 +31,11 @@ import { selectedApplication } from './application';
 import { asBytes, blob, isHex32, parseCasNodesInput, verifyCasNodes, type CasNodeInput } from './bytes';
 import {
   GENESIS_KEY, admissionPolicy, admissionSchedule, canWrite, closedThroughMs, currentEpoch, isAdministrator,
-  isBlocked, isReader, listCheckpointRows, listControlCasRows, listControlOpRows, principalKeys, readStoredGenesisBytes, recordMemberAccount,
+  isBlocked, isReader, listCheckpointRows, listControlCasRows, listHotControlOpRows, principalKeys, readStoredGenesisBytes, recordMemberAccount,
   publications, requirePrincipalRole, rosterKeys, servedRelease, storedKernelOp, verifyPublicControlOp,
   type ControlState, type VerifiedControlOp,
 } from './control-state';
-import { commitControlState, compactStoredControlOps, readControlState, replayBlindHostControl, withControlCandidate } from './control-replay';
+import { commitControlState, readControlState, replayBlindHostControl, withControlCandidate } from './control-replay';
 import { bootstrapControlCas, bootstrapControlSnapshot, controlSnapshotReferencedCas } from './control-snapshot';
 import { closeDiscoveryHubStream, hostRevision, notifyDiscoveryWatchers, queueAdmissionPush, type DiscoveryState } from './discovery';
 import { closeHubSubscriber, listHubSubscribers, type HubSubscriber } from './hub-streams';
@@ -44,7 +44,7 @@ import { hostAttestationKey, loadHostAttestationIdentity } from './host-attestat
 import { isAllowedPageHost } from './hostnames';
 import { HttpError, json, readJson } from './http';
 import { listMailboxCasRows, MailboxInputError } from './mailbox';
-import { readPublicMailboxOps } from './public-packs';
+import { historyRowsRemoved, loadControlCasRows, loadControlOpRows, publicHistory, scheduleHistoryArchive } from './history-archive';
 import { accountRequiresParanoid, forbiddenDowngrades, requireParanoidFor } from './paranoid';
 import { recordColdVisit } from './app-snapshot';
 import { pageUrl, publicBase } from './urls';
@@ -52,10 +52,13 @@ import type { Tendril } from './tendril';
 
 const CONFIG = 'application_configuration';
 const ENROLLMENT_NONCES = 'enrollment_nonces';
-const MAX_PUBLIC_OPS = 2048;
-/** Control ops a non-administrator author may hold; administrators keep a reserve for revocations. */
-const MAX_CONTROL_OPS_PER_AUTHOR = 256;
-const ADMINISTRATOR_RESERVE = 256;
+/**
+ * Stored public control ops: `total` for the page, `perAuthor` for a non-administrator author, and
+ * the last `administratorReserve` slots kept for administrators' revocations. Stored ops are the
+ * page's complete control history (cold boot, snapshot coverage, notarization and sync's id sets
+ * all read it); nothing deletes them. Not frozen so tests can exercise the refusals.
+ */
+export const CONTROL_OP_LIMITS = { total: 16_384, perAuthor: 256, administratorReserve: 256 };
 /**
  * Public control CAS the host retains: referenced nodes only, each at most `nodeBytes`. Together
  * at most `nodes` / `totalBytes` (reducer code, packages, publication trees, TreeKEM nodes), plus
@@ -132,6 +135,7 @@ const MAX_CHECKPOINT_BYTES = 256 * 1024;
 // The legacy signature canonicalizes the full coverage under a 64 KiB JSON limit.
 const MAX_INLINE_NOTARY_INCLUSIONS = 300;
 const REPLAY_CHECKPOINT_CAS_NODES = 4096;
+const NOTARY_REPLAY_BYTES = 24 * 1024 * 1024;
 const REPLAY_CHECKPOINT_CAS_BYTES = 24 * 1024 * 1024;
 const ENROLLMENT_PROOF_WINDOW_MS = 300_000;
 
@@ -265,9 +269,14 @@ export function reconcileHostEffects(t: Tendril, state: ControlState): void {
 
   // A source operation's author role is judged in canonical replay, including
   // the parent's pre-origin history. A child block must not erase that history.
+  // Archived rows are purged too: the history segments that held them are rewritten without them.
+  let purged = false;
   for (const pk of roster.blockedAuthors) {
+    if (!t.db.one('SELECT 1 AS x FROM mailbox_ops WHERE author = ? AND log_id = ? LIMIT 1', pk, state.logId)) continue;
     t.db.run('DELETE FROM mailbox_ops WHERE author = ? AND log_id = ?', pk, state.logId);
+    purged = true;
   }
+  if (purged) historyRowsRemoved(t, state);
   if (revokedKeys.size > 0) {
     for (const ws of t.ctx.getWebSockets()) {
       const att = ws.deserializeAttachment() as { peerId?: string; remotePeerId?: string } | null;
@@ -328,7 +337,9 @@ export async function applicationMetadata(t: Tendril, options: { readonly includ
   }
   const genesisRec = t.db.get<AuthorityRecord | null>(GENESIS_KEY, null);
   const controlSnapshot = options.includeControl && genesisRec !== null && state ? await bootstrapControlSnapshot(t, state) : null;
-  const controlOps = options.includeControl && genesisRec !== null ? listControlOpRows(t) : [];
+  // With a served control bundle, only the ops it does not cover (a device that trusts it needs no
+  // history); without one, the complete control log, archived ops loaded back from their segments.
+  const controlOps = options.includeControl && genesisRec !== null ? (controlSnapshot ? listHotControlOpRows(t) : await loadControlOpRows(t)) : [];
   const controlCas = options.includeControl && state ? await bootstrapControlCas(t, state, controlOps, controlSnapshot?.executionState) : [];
   // Only a never-opened device reads the control bootstrap: count it (app-snapshot.ts).
   if (options.includeControl && genesisRec !== null) recordColdVisit(t);
@@ -419,8 +430,8 @@ const memberKey = (state: ControlState, key: string): boolean =>
  *   devices must observe their own admission); anonymous public visitors may only
  *   read unless the log is open-write.
  * - Ops the kernel rejects whose author is not a member are not stored.
- * - A non-administrator author may hold at most `MAX_CONTROL_OPS_PER_AUTHOR` ops,
- *   and the last `ADMINISTRATOR_RESERVE` slots are kept for administrators.
+ * - A non-administrator author may hold at most `CONTROL_OP_LIMITS.perAuthor` ops,
+ *   and the last `CONTROL_OP_LIMITS.administratorReserve` slots are kept for administrators.
  */
 export interface ControlSyncInput {
   /** Signed public `$*` control operations. */
@@ -518,24 +529,10 @@ export async function syncControlState(
   for (const [author, count] of perAuthor) {
     if (isAdministrator(current, author)) continue;
     const stored = t.db.one<{ n: number }>('SELECT COUNT(*) AS n FROM control_ops WHERE author = ?', author)?.n ?? 0;
-    if (stored + count > MAX_CONTROL_OPS_PER_AUTHOR) throw new HttpError(413, 'control_author_quota');
+    if (stored + count > CONTROL_OP_LIMITS.perAuthor) throw new HttpError(413, 'control_author_quota');
   }
-  const limit = nonAdministrator ? MAX_PUBLIC_OPS - ADMINISTRATOR_RESERVE : MAX_PUBLIC_OPS;
-  if (storedOpIds.size + newOps.length > limit) {
-    // Compact folded control ops behind a verified frontier checkpoint or control snapshot
-    // before failing with `public_ops_limit`, so long-lived pages scale past 2,048 lifetime ops.
-    if (current.control.admission.closedThroughMs !== null || t.db.get('latest_control_snapshot', null) !== null) {
-      const compacted = await compactStoredControlOps(t);
-      if (compacted > 0) {
-        const remaining = t.db.one<{ n: number }>('SELECT COUNT(*) AS n FROM control_ops')?.n ?? 0;
-        if (remaining + newOps.length > limit) throw new HttpError(413, 'public_ops_limit');
-      } else {
-        throw new HttpError(413, 'public_ops_limit');
-      }
-    } else {
-      throw new HttpError(413, 'public_ops_limit');
-    }
-  }
+  const limit = CONTROL_OP_LIMITS.total - (nonAdministrator ? CONTROL_OP_LIMITS.administratorReserve : 0);
+  if (storedOpIds.size + newOps.length > limit) throw new HttpError(413, 'public_ops_limit');
 
   const candidate = {
     publicOps: newOps, publicCas: newCas,
@@ -594,7 +591,8 @@ export async function syncControlState(
     await fresh();
     t.transaction(() => {
       if (principal) authorityAccount(t, principal);
-      for (const hash of staleCas) t.db.run('DELETE FROM control_cas WHERE hash = ?', hash);
+      // Unreferenced control CAS is not deleted here: the history archive moves it to cold `cas`
+      // segments (a replay from genesis may need it again; `archiveControlCas`).
       for (const node of acceptedNewCas) t.db.run('INSERT OR IGNORE INTO control_cas(hash, bytes) VALUES(?, ?)', node.hash, blob(node.bytes));
       for (const op of acceptedOps) {
         t.db.run('INSERT OR IGNORE INTO control_ops(op_id, author, author_ts, raw) VALUES(?, ?, ?, ?)', op.opId, op.author, Number(op.authorTimestampMs), blob(op.raw));
@@ -619,7 +617,7 @@ export async function syncControlState(
   });
 }
 
-const ENROLLMENT_FIELDS = ['action', 'proof', 'invite', 'genesis', 'casNodes', 'publicOps', 'request'];
+const ENROLLMENT_FIELDS = ['action', 'proof', 'invite', 'genesis', 'casNodes', 'publicOps', 'request', 'publicKey'];
 const JOIN_REQUEST_DOMAIN = 'tendriller-join-request-v1';
 const JOIN_REQUESTS_KEY = 'join_requests';
 const JOIN_REQUEST_TTL_MS = 24 * 60 * 60 * 1000;
@@ -720,6 +718,11 @@ export async function handleEnrollment(t: Tendril, req: Request, principal: Prin
           },
         });
         return json({ ...await applicationMetadata(t), attestation: authorityRecord(encodeRecord(attestation)) });
+      }
+
+      if (input.action === 'pass') {
+        browserOnly(); fields('publicKey');
+        return json(await issueHostPass(t, principal as Principal & { kind: 'page'; accountId: string }, input.publicKey), 200, { 'Cache-Control': 'private, no-store' });
       }
 
       if (input.action === 'enroll-agent') {
@@ -904,18 +907,23 @@ export async function notarizeBlindFrontier(
   if (closedThrough <= priorClosed) throw new HttpError(409, 'notary_frontier_not_advanced');
   const publicPage = !state.genesis.privateLog;
   const previous = decision.latestCheckpoint?.payload as SignedAdmissionCheckpointPayload | undefined;
-  const hasBase = previous?.derivation !== undefined;
-  const afterMs = hasBase ? Number(previous.closedThroughMs) : undefined;
-  const rows = [
-    ...listControlOpRows(t).filter(row => afterMs === undefined || row.author_ts > afterMs),
-    ...(publicPage ? await readPublicMailboxOps(t, state.logId, {
-      ...(afterMs === undefined ? {} : { afterMs }), throughMs: now,
-    }) : []),
-  ].filter(row => row.author_ts <= now && (BigInt(row.author_ts) > priorClosed || decision.includedOpIds.has(row.op_id)));
+  const afterMs = previous?.derivation === undefined ? undefined : Number(previous.closedThroughMs);
+  const inWindow = (row: { op_id: string; author_ts: number }) =>
+    row.author_ts <= now && (afterMs === undefined || row.author_ts > afterMs) &&
+    (BigInt(row.author_ts) > priorClosed || decision.includedOpIds.has(row.op_id));
+  const rows: Array<{ op_id: string; raw: Uint8Array }> = (await loadControlOpRows(t, afterMs)).filter(inWindow);
+  let bytes = rows.reduce((sum, row) => sum + row.raw.byteLength, 0);
+  if (publicPage) for await (const row of publicHistory(t, state.logId, { ...(afterMs === undefined ? {} : { afterMs }), throughMs: now })) {
+    if (!inWindow(row)) continue;
+    bytes += row.raw.byteLength;
+    if (bytes > NOTARY_REPLAY_BYTES) throw new HttpError(413, 'public_history_too_large',
+      'The unfinalized public history exceeds the hosted notarization budget.');
+    rows.push(row);
+  }
   const signed = new Map(rows.map(row => [row.op_id, decodeSignedOperation(row.raw)]));
   const cas = new ContentAddressedStore({ store: new MemoryBytesStore() });
   const existingCas = listControlCasRows(t);
-  const readableCas = [...existingCas, ...(publicPage ? listMailboxCasRows(t) : [])];
+  const readableCas = [...await loadControlCasRows(t), ...(publicPage ? listMailboxCasRows(t) : [])];
   await cas.putManyVerified(readableCas.map(node => ({ ...node, partition: 'public' as const })));
   const derived = await createReplayCheckpoint({ genesis: state.genesisBytes, cas,
     inputs: rows.map(storedKernelOp), signedOperation: async opId => signed.get(opId) ?? null,
@@ -974,11 +982,14 @@ export async function notarizeBlindFrontier(
     await freshAuthorityAccess(t, principal);
     t.transaction(() => {
       authorityAccount(t, principal);
-      for (const hash of stale) t.db.run('DELETE FROM control_cas WHERE hash = ?', hash);
+      // Unreferenced control CAS is not deleted here: the history archive moves it to cold `cas`
+      // segments (a replay from genesis may need it again; `archiveControlCas`).
       for (const node of publicCas) t.db.run('INSERT OR IGNORE INTO control_cas(hash, bytes) VALUES(?, ?)', node.hash, blob(node.bytes));
       t.db.run('DELETE FROM checkpoints WHERE scope_id = ? AND closed_through < ?', scopeId, Number(closedThrough));
       t.db.run('INSERT OR REPLACE INTO checkpoints(scope_id, closed_through, raw) VALUES(?, ?, ?)', scopeId, Number(closedThrough), blob(rawCp));
       reconcileHostEffects(t, verified);
+      // The frontier closed: history archive segments wholly behind it may drop their bytes.
+      t.afterCommit(() => scheduleHistoryArchive(t, verified, { force: true }));
       notifyDiscoveryWatchers(t, 'c');
       commit({ droppedCas: stale });
     });
@@ -986,77 +997,31 @@ export async function notarizeBlindFrontier(
   return { checkpoint: authorityRecord(rawCp), closedThroughMs: closedThrough.toString(), includedCount: derived.inclusions.length };
 }
 
-const CAPABILITY_PASS_TTL_MS = 60 * 60 * 1000;
+/** Longest pass the host issues, whatever the page's `passes.maxAgeMs`. */
+const HOST_PASS_TTL_MS = 60 * 60 * 1000;
 
 /**
- * Mint a stateless `chronolog/capability-attestation/v1` pass for an authenticated Tendriller
- * user on a page whose `$admission.capabilityPolicy.issuerKey` pins this host's attestation key.
- * Lets signed-in users write on authenticated-public pages without growing `$admission.members`.
+ * A host pass (`chronolog/host-attestation/v2` with `grant: 'pass'`, Chronolog `signHostPass`) for a
+ * signed-in account's device key on a public page whose `$admission.admission.passes` allows it and
+ * whose `hostKey` is this host's key. It grants `writer` only; the kernel refuses passes on private
+ * logs and never lets one grant administrator. The issuing account is kept host-side
+ * (`host_passes`), never in the public pass, so suspension stops the pass on arrival.
  */
-export async function handleCapabilityAttestation(t: Tendril, req: Request, principal: Principal): Promise<Response> {
-  if (req.method !== 'POST') throw new HttpError(405, 'method_not_allowed');
-  if (principal.kind !== 'page' || !principal.accountId) {
-    throw new HttpError(403, 'account_sign_in_required', 'A signed-in account is required to request a capability pass');
-  }
-  if (!await pageAccessAllowed(t) || !await accountActive(t, principal.accountId)) {
-    throw new HttpError(403, 'forbidden', 'Account or page access is unavailable');
-  }
+async function issueHostPass(t: Tendril, principal: Principal & { kind: 'page'; accountId: string }, publicKey: unknown) {
+  if (!await pageAccessAllowed(t) || !await accountActive(t, principal.accountId)) throw new HttpError(403, 'forbidden', 'Account or page access is unavailable');
+  if (!isHex32(publicKey)) throw new HttpError(400, 'invalid_public_key', 'A 64-hex Ed25519 publicKey is required');
   const state = await readControlState(t);
   if (!state) throw new HttpError(409, 'application_uninitialized');
-  if (state.genesis.privateLog || !currentPrincipal(t, principal)) throw new HttpError(403, 'capability_policy_disabled');
-  const admissionTopic = state.control.topics.$admission as { readonly capabilityPolicy?: unknown } | null;
-  const policy = admissionTopic && typeof admissionTopic === 'object' && !Array.isArray(admissionTopic)
-    ? admissionTopic.capabilityPolicy as {
-        readonly issuerKey?: unknown;
-        readonly allowedCapabilities?: readonly string[];
-        readonly maxAgeMs?: number;
-        readonly allowAdministrator?: boolean;
-      } | null | undefined
-    : null;
+  const admission = (state.control.topics.$admission as { admission?: { hostKey?: unknown; passes?: { maxAgeMs?: unknown; capabilities?: unknown } | null } } | null)?.admission;
   const hostIdentity = await loadHostAttestationIdentity(t.env);
-  if (!hostIdentity || !policy || typeof policy !== 'object' || policy.issuerKey !== hostIdentity.publicKey) {
-    throw new HttpError(403, 'capability_policy_disabled', 'This page does not authorize host-issued capability passes');
+  if (state.genesis.privateLog || !hostIdentity || !admission?.passes || admission.hostKey !== hostIdentity.publicKey) {
+    throw new HttpError(403, 'passes_disabled', 'This page does not accept host passes');
   }
-  const input = await readJson(req, 8 * 1024) as { publicKey?: unknown; capabilities?: unknown };
-  if (!input || typeof input !== 'object' || !isHex32(input.publicKey)) {
-    throw new HttpError(400, 'invalid_public_key', 'A 64-hex Ed25519 publicKey is required');
-  }
-  if (isBlocked(state, input.publicKey)) {
-    throw new HttpError(403, 'author_blocked', 'This author is blocked on this page');
-  }
-  const allowed = Array.isArray(policy.allowedCapabilities) && policy.allowedCapabilities.length > 0
-    ? policy.allowedCapabilities.filter(c => typeof c === 'string' && (c !== 'administrator' || policy.allowAdministrator === true))
-    : ['writer'];
-  let capabilities: string[];
-  if (input.capabilities === undefined) {
-    capabilities = allowed;
-  } else {
-    if (!Array.isArray(input.capabilities) || input.capabilities.length === 0 || input.capabilities.length > 32) {
-      throw new HttpError(400, 'invalid_capabilities');
-    }
-    capabilities = [];
-    for (const c of input.capabilities) {
-      if (typeof c !== 'string' || !allowed.includes(c)) {
-        throw new HttpError(403, 'capability_not_allowed', `Capability "${String(c)}" is not allowed by this page's policy`);
-      }
-      if (!capabilities.includes(c)) capabilities.push(c);
-    }
-  }
+  if (isBlocked(state, publicKey)) throw new HttpError(403, 'author_blocked', 'This author is blocked on this page');
   const now = t.now();
-  const maxAge = typeof policy.maxAgeMs === 'number' && Number.isSafeInteger(policy.maxAgeMs) && policy.maxAgeMs > 0
-    ? Math.min(policy.maxAgeMs, CAPABILITY_PASS_TTL_MS)
-    : CAPABILITY_PASS_TTL_MS;
-  const attestation = await signCapabilityAttestation({
-    logId: state.logId,
-    publicKey: input.publicKey,
-    capabilities,
-    issuedAt: now,
-    expiresAtMs: now + maxAge,
-    accountId: principal.accountId,
-  }, hostIdentity);
-  return json({
-    attestation,
-    capabilities,
-    expiresAtMs: now + maxAge,
-  }, 200, { 'Cache-Control': 'private, no-store' });
+  const maxAge = typeof admission.passes.maxAgeMs === 'number' && admission.passes.maxAgeMs > 0 ? Math.min(admission.passes.maxAgeMs, HOST_PASS_TTL_MS) : HOST_PASS_TTL_MS;
+  const attestation = await signHostPass({ logId: state.logId, publicKey, issuedAt: now, expiresAtMs: now + maxAge, capabilities: ['writer'] }, hostIdentity);
+  t.db.run('INSERT INTO host_passes(public_key, account_id, expires_at) VALUES(?, ?, ?) ON CONFLICT(public_key) DO UPDATE SET account_id = excluded.account_id, expires_at = excluded.expires_at',
+    publicKey, principal.accountId, now + maxAge);
+  return { attestation, capabilities: ['writer'], expiresAtMs: now + maxAge };
 }

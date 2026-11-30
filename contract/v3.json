@@ -211,13 +211,16 @@
         "keepParentWriters": {
           "type": "boolean"
         },
-        "ephemeral": {
-          "type": "boolean"
+        "lifetime": {
+          "enum": [
+            "ephemeral",
+            "ad_hoc"
+          ]
         },
-        "starterMode": {
+        "starter": {
           "enum": [
             "clean",
-            "sample-data",
+            "state",
             "follow"
           ]
         }
@@ -258,13 +261,16 @@
         "keepParentWriters": {
           "type": "boolean"
         },
-        "ephemeral": {
-          "type": "boolean"
+        "lifetime": {
+          "enum": [
+            "ephemeral",
+            "ad_hoc"
+          ]
         },
-        "starterMode": {
+        "starter": {
           "enum": [
             "clean",
-            "sample-data",
+            "state",
             "follow"
           ]
         }
@@ -275,7 +281,9 @@
         "parentLogId",
         "mode",
         "label",
-        "keepParentWriters"
+        "keepParentWriters",
+        "lifetime",
+        "starter"
       ],
       "additionalProperties": false
     },
@@ -307,6 +315,22 @@
             "id"
           ],
           "additionalProperties": false
+        },
+        "lifetime": {
+          "enum": [
+            "ephemeral",
+            "ad_hoc"
+          ]
+        },
+        "expires_at": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "forkHandoff": {
           "$ref": "#/$defs/pageForkHandoff"

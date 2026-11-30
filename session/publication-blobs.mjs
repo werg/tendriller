@@ -5,18 +5,6 @@
 
 const HEX_SHA256 = /^[0-9a-f]{64}$/u;
 
-let cachedBlobDagHash;
-async function getBlobDagHashFn() {
-  if (cachedBlobDagHash !== undefined) return cachedBlobDagHash;
-  try {
-    const mod = await import('@chronolog/peer-session');
-    cachedBlobDagHash = typeof mod.computeBlobDagHash === 'function' ? mod.computeBlobDagHash : null;
-  } catch {
-    cachedBlobDagHash = null;
-  }
-  return cachedBlobDagHash;
-}
-
 async function sha256Hex(bytes) {
   const digest = new Uint8Array(await globalThis.crypto.subtle.digest('SHA-256', bytes));
   let hex = '';
@@ -24,10 +12,32 @@ async function sha256Hex(bytes) {
   return hex;
 }
 
-async function matchesHash(bytes, expectedHash) {
-  if (await sha256Hex(bytes) === expectedHash) return true;
-  const dagHash = await getBlobDagHashFn();
-  return dagHash !== null && dagHash(bytes) === expectedHash;
+// A file's `hash` is the SHA-256 of its bytes (`@tendriller/core/publication`).
+const matchesHash = async (bytes, expectedHash) => (await sha256Hex(bytes)) === expectedHash;
+
+const CAS_REF = /^cas:sha256-([0-9a-f]{64})$/u;
+
+/**
+ * Each path's CAS blob ref in a release (`$publications` record `{ files, treeRoot }`): what
+ * peers address its bytes by. The tree node comes from the local CAS, else from `mirror` (a
+ * `@chronolog/peer-session/mirror` client of the host's CAS mirror). Empty when unknown.
+ */
+export async function releaseBlobRefs(session, release, { mirror } = {}) {
+  const root = CAS_REF.exec(release?.treeRoot ?? '')?.[1];
+  if (!root) return new Map();
+  const { ContentAddressedStore, MemoryBytesStore, decodeTreeNode } = await import('@chronolog/peer-session/kernel');
+  let payload = (await session?.readCasPayload?.(root, 'public').catch(() => null))?.payload ?? null;
+  if (!payload && typeof mirror?.fetchNode === 'function') {
+    const node = await mirror.fetchNode(root).catch(() => null);
+    if (node) {
+      const cas = new ContentAddressedStore({ store: new MemoryBytesStore() });
+      await cas.putRaw(root, node.bytes, 'public'); // verified against `root`
+      payload = (await cas.get(root, 'public'))?.bytes ?? null;
+    }
+  }
+  if (!payload) return new Map();
+  try { return new Map(Object.entries(decodeTreeNode(payload).entries).filter(([, ref]) => CAS_REF.test(ref))); }
+  catch { return new Map(); }
 }
 
 async function verifyAsset(file, bytes) {
@@ -87,10 +97,6 @@ export async function retainPublicationBlobs(session, assets, { pin = true, sign
       ...(typeof asset.type === 'string' && asset.type.length > 0 ? { mediaType: asset.type } : {}),
       ...(signal === undefined ? {} : { signal }),
     });
-    const dagHash = await getBlobDagHashFn();
-    if (info.hash !== asset.hash && (dagHash === null || info.hash !== dagHash(bytes))) {
-      throw Object.assign(new Error(`Publication asset hash mismatch for ${asset.hash}`), { code: 'PUBLICATION_HASH_MISMATCH' });
-    }
     if (pin && typeof session.content.pin === 'function') {
       await session.content.pin(info).catch(() => {});
     }
@@ -117,13 +123,14 @@ async function resolveHostBytes(fetchHost, file, signal) {
 }
 
 /**
- * Fetch one verified publication asset: try the host first (when `fetchHost` is
- * supplied), and on 404/miss fall back to connected Chronolog peers by SHA-256 hash.
- * Every byte returned is cryptographically verified against the signed manifest entry.
+ * Fetch one verified publication asset: try the host first (when `fetchHost` is supplied), and
+ * on 404/miss fall back to connected Chronolog peers by the file's CAS blob ref (`blob`, from
+ * the release's treeRoot: `releaseBlobRefs`). Every byte returned is verified against the
+ * file's SHA-256 `hash`.
  */
 export async function recoverPublicationAsset(session, file, options = {}) {
   checkFile(file);
-  const { fetchHost, signal, cache = true, seedFromHost = false } = options;
+  const { fetchHost, signal, cache = true, seedFromHost = false, blob } = options;
   signal?.throwIfAborted();
 
   const hostBytes = await resolveHostBytes(fetchHost, file, signal);
@@ -144,8 +151,9 @@ export async function recoverPublicationAsset(session, file, options = {}) {
     return { source: 'host', bytes: hostBytes };
   }
 
-  if (typeof session?.content?.get !== 'function') return null;
-  const peerBytes = await session.content.get(file.hash, {
+  const blobHash = CAS_REF.exec(blob ?? '')?.[1];
+  if (!blobHash || typeof session?.content?.get !== 'function') return null;
+  const peerBytes = await session.content.get(blobHash, {
     expectedBytes: file.size,
     cache,
     ...(signal === undefined ? {} : { signal }),
@@ -156,15 +164,16 @@ export async function recoverPublicationAsset(session, file, options = {}) {
 }
 
 /**
- * Recover all unique asset blobs referenced by a SignedPublication manifest,
- * trying the host first and transparently falling back to Chronolog P2P peers
- * for any assets the host has pruned.
+ * Recover every file of a release (a `$publications` record `{ files, treeRoot }`), trying the
+ * host first and falling back to connected Chronolog peers (addressed through `treeRoot`; pass
+ * the host's CAS `mirror` when the tree node is not local) for files the host has pruned.
  */
-export async function recoverPublication(session, publication, options = {}) {
-  const manifestFiles = publication?.payload?.files;
+export async function recoverPublication(session, release, options = {}) {
+  const manifestFiles = release?.files;
   if (!Array.isArray(manifestFiles)) {
-    throw Object.assign(new Error('Expected a SignedPublication with payload.files'), { code: 'PUBLICATION_INVALID' });
+    throw Object.assign(new Error('Expected a $publications release with files'), { code: 'PUBLICATION_INVALID' });
   }
+  const blobs = await releaseBlobRefs(session, release, options);
   const uniqueByHash = new Map();
   for (const file of manifestFiles) {
     checkFile(file);
@@ -177,7 +186,7 @@ export async function recoverPublication(session, publication, options = {}) {
 
   for (const [hash, file] of uniqueByHash) {
     options.signal?.throwIfAborted();
-    const found = await recoverPublicationAsset(session, file, options);
+    const found = await recoverPublicationAsset(session, file, { ...options, blob: blobs.get(file.path) });
     if (found === null) {
       missing.push(file);
       continue;

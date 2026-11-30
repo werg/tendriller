@@ -26,15 +26,16 @@
  * or, if the memo is gone, finds the persisted fingerprint stale and rederives.
  */
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
-import { bytesToHex, decodeRecord, hexToBytes, type AdmissionEvidence, type PinnedFrontier } from '@chronolog/authority';
+import { bytesToHex, decodeRecord, hexToBytes, type AdmissionEvidence } from '@chronolog/authority';
 import {
   decodeLogGenesis, genesisLogId, openBlindHostControl, replayBlindHostControl as chronologReplayBlindHostControl, setVmImageBudget,
   type BlindHostControl, type BlindHostControlResult, type ControlAdmissionSummary, type KernelOperationInput, type KernelOperationOutcome,
 } from '@chronolog/peer-session/kernel';
 import {
-  GENESIS_KEY, isParanoid, listCheckpointRows, listControlCasRows, listControlOpRows, readStoredGenesisBytes, storedKernelOp,
+  GENESIS_KEY, isParanoid, listCheckpointRows, listControlCasRows, listHotControlOpRows, readStoredGenesisBytes, storedKernelOp,
   type ControlState, type VerifiedControlOp,
 } from './control-state';
+import { loadControlCasRows, loadControlOpRows } from './history-archive';
 import { sha256Hex } from './ids';
 import runtimeRelease from './runtime-release.json';
 import type { Tendril } from './tendril';
@@ -64,46 +65,14 @@ const CONTROL_CACHE_FORMAT = 'control-cache/3';
 const MEMO = 'control-state';
 /** Cached-read key whose presence means the kept replica holds exactly the stored inputs. */
 const REPLICA_TOKEN = 'control-replica';
+/**
+ * The kept replica's replay base (`BlindHostControlOptions.base`): a `chronolog-replay-state/v1`
+ * ref built from the served control bundle (`bundle`, its hash), set by the history archive.
+ */
+export const REPLAY_BASE_KEY = 'control_replay_base';
+export interface ReplayBase { readonly bundle: string; readonly ref: string }
 /** Every input of the materialized control state. */
-const CONTROL_STATE_DEPS = ['control_ops', 'control_cas', 'checkpoints', `meta:${GENESIS_KEY}`, 'meta:control_checkpoint'] as const;
-
-/** Compacted blind-host control checkpoint (`BlindHostControl.compactToCheckpoint()`). */
-export const CONTROL_CHECKPOINT_KEY = 'control_checkpoint';
-const CONTROL_CHECKPOINT_FORMAT = 'control-checkpoint/1';
-
-interface PersistedControlCheckpoint {
-  readonly format: typeof CONTROL_CHECKPOINT_FORMAT;
-  readonly kernel: string;
-  readonly logId: string;
-  readonly hash: string;
-  readonly frontierOpIds: readonly string[];
-  readonly frontierMaxTimestampMs: string;
-  readonly stateRoot: string;
-  readonly historyDigest: string;
-  readonly state: string;
-}
-
-function readControlCheckpoint(t: Tendril, logId: string): {
-  readonly hash: string;
-  readonly state: Uint8Array;
-  readonly pinnedFrontier: PinnedFrontier;
-} | null {
-  const saved = t.db.get<PersistedControlCheckpoint | null>(CONTROL_CHECKPOINT_KEY, null);
-  if (!saved || saved.format !== CONTROL_CHECKPOINT_FORMAT || saved.kernel !== runtimeRelease.chronologSession ||
-    saved.logId !== logId || typeof saved.state !== 'string' || !Array.isArray(saved.frontierOpIds)) return null;
-  try {
-    return {
-      hash: saved.hash,
-      state: base64ToBytes(saved.state),
-      pinnedFrontier: {
-        closedThroughMs: BigInt(saved.frontierMaxTimestampMs),
-        stateRoot: saved.stateRoot,
-        historyDigest: saved.historyDigest,
-        includedOpIds: saved.frontierOpIds,
-      },
-    };
-  } catch { return null; }
-}
+const CONTROL_STATE_DEPS = ['control_ops', 'control_cas', 'checkpoints', `meta:${GENESIS_KEY}`, `meta:${REPLAY_BASE_KEY}`] as const;
 
 type CasInput = { readonly hash: string; readonly bytes: Uint8Array };
 
@@ -116,8 +85,6 @@ export async function replayBlindHostControl(input: {
   publicCas: readonly CasInput[];
   publicOps: readonly KernelOperationInput[];
   checkpoints: readonly AdmissionEvidence[];
-  checkpointState?: Uint8Array;
-  pinnedFrontier?: PinnedFrontier | null;
 }): Promise<ControlState> {
   const genesis = decodeLogGenesis(input.genesisBytes);
   const control = await chronologReplayBlindHostControl({
@@ -125,8 +92,6 @@ export async function replayBlindHostControl(input: {
     publicOps: input.publicOps,
     publicCasNodes: input.publicCas,
     evidence: input.checkpoints,
-    ...(input.checkpointState === undefined ? {} : { checkpointState: input.checkpointState }),
-    ...(input.pinnedFrontier === undefined ? {} : { pinnedFrontier: input.pinnedFrontier }),
     wasmModule: quickJsWasm,
   });
   return { logId: bytesToHex(genesisLogId(input.genesisBytes)), genesis, genesisBytes: input.genesisBytes, control };
@@ -139,16 +104,16 @@ export async function replayStoredControl(t: Tendril, genesisBytes: Uint8Array, 
   checkpoints?: readonly AdmissionEvidence[];
   includedOpIds?: ReadonlySet<string>;
 } = {}): Promise<ControlState> {
-  const cas = new Map(listControlCasRows(t).map(row => [row.hash, row.bytes]));
+  // A one-shot replay starts from genesis: cold CAS (pruned lockbox sets) comes back too.
+  const cas = new Map((await loadControlCasRows(t)).map(row => [row.hash, row.bytes]));
   for (const node of extra.publicCas ?? []) cas.set(node.hash, node.bytes);
-  const rows = listControlOpRows(t).filter(row => extra.includedOpIds === undefined || extra.includedOpIds.has(row.op_id));
-  const cp = extra.includedOpIds === undefined ? readControlCheckpoint(t, bytesToHex(genesisLogId(genesisBytes))) : null;
+  // Archived ops (a trusted control bundle covers them) come back from their history segments.
+  const rows = (await loadControlOpRows(t)).filter(row => extra.includedOpIds === undefined || extra.includedOpIds.has(row.op_id));
   return replayBlindHostControl({
     genesisBytes,
     publicCas: [...cas].map(([hash, bytes]) => ({ hash, bytes })),
     publicOps: [...rows.map(storedKernelOp), ...(extra.publicOps ?? [])],
     checkpoints: [...listCheckpointRows(t).map(row => decodeRecord<AdmissionEvidence>(row.raw)), ...(extra.checkpoints ?? [])],
-    ...(cp ? { checkpointState: cp.state, pinnedFrontier: cp.pinnedFrontier } : {}),
   });
 }
 
@@ -235,19 +200,34 @@ async function currentReplica(t: Tendril, genesisBytes: Uint8Array): Promise<Rep
     const started = Date.now();
     const genesis = decodeLogGenesis(genesisBytes);
     const logId = bytesToHex(genesisLogId(genesisBytes));
-    const cas = listControlCasRows(t), ops = listControlOpRows(t).map(storedKernelOp), evidence = storedEvidence(t);
-    const cp = readControlCheckpoint(t, logId);
-    const saved = cp ? null : readReplicaState(t, logId);
+    const evidence = storedEvidence(t);
+    const saved = readReplicaState(t, logId);
+    // From the replay base (the served control bundle's state), only the hot control ops and hot
+    // CAS: the ops it covers and the CAS only they named are cold. A late op before the base
+    // parks (`history/<opId>`), so the replica falls back to a full replay from genesis.
+    const stored = t.db.get<ReplayBase | null>(REPLAY_BASE_KEY, null);
+    // A base this isolate saw park a late earlier op is not used again: that op needs history.
+    const base = stored && baseRefused.get(t) !== stored.ref ? stored : null;
+    if (base) {
+      const hotCas = listControlCasRows(t), hotOps = listHotControlOpRows(t).map(storedKernelOp);
+      const opened = await openReplicaOnBase(genesis, hotCas, hotOps, evidence, base.ref);
+      if (opened) {
+        noteReplicaBuild(t, { ops: hotOps.length, loadMs: Date.now() - started, openMs: 0, foldMs: 0 });
+        if (t.db.peek(REPLICA_TOKEN) === token) {
+          const replica: Replica = { control: opened, evidence, token };
+          replicas.set(t, replica);
+          noteReplicaFolds(t, hotOps.length);
+          return replica;
+        }
+        opened.dispose();
+        continue;
+      }
+    }
+    // From genesis: every op and every CAS node, cold ones included.
+    const cas = await loadControlCasRows(t), ops = (await loadControlOpRows(t)).map(storedKernelOp);
     const loaded = Date.now();
     let control: BlindHostControl, build: ReplicaBuild;
-    if (cp) {
-      control = await withRebuildVmImages(() => openBlindHostControl({
-        genesis, publicCasNodes: cas, wasmModule: quickJsWasm,
-        checkpoint: { state: cp.state, publicOps: ops, evidence: evidence.map(item => item.evidence), pinnedFrontier: cp.pinnedFrontier },
-      }));
-      const restore = control.restored ?? { resumed: false, replayed: ops.length };
-      build = { ops: ops.length, loadMs: loaded - started, openMs: Date.now() - loaded, foldMs: 0, restore };
-    } else if (saved) {
+    if (saved && !stored) {
       control = await withRebuildVmImages(() => openBlindHostControl({
         genesis, publicCasNodes: cas, wasmModule: quickJsWasm,
         restore: { state: saved, publicOps: ops, evidence: evidence.map(item => item.evidence) },
@@ -273,6 +253,28 @@ async function currentReplica(t: Tendril, genesisBytes: Uint8Array): Promise<Rep
       return replica;
     }
     control.dispose();
+  }
+}
+
+/** Replay bases a late earlier op parked on, per page object: the replica replays from genesis instead. */
+const baseRefused = new WeakMap<Tendril, string>();
+
+/** A replica on the replay base, or null when it cannot stand on it (invalid base, a parked late op). */
+async function openReplicaOnBase(genesis: ReturnType<typeof decodeLogGenesis>, cas: readonly CasInput[], ops: readonly KernelOperationInput[],
+  evidence: readonly ScopedEvidence[], ref: string): Promise<BlindHostControl | null> {
+  let control: BlindHostControl;
+  try {
+    control = await openBlindHostControl({ genesis, publicCasNodes: cas, wasmModule: quickJsWasm, base: ref });
+  } catch {
+    return null;
+  }
+  try {
+    const applied = await withRebuildVmImages(() => control.apply({ publicOps: ops, evidence: evidence.map(item => item.evidence) }));
+    if (applied.pendingDependencies.some(dep => dep.startsWith('history/'))) { control.dispose(); return null; }
+    return control;
+  } catch {
+    control.dispose();
+    return null;
   }
 }
 
@@ -366,43 +368,15 @@ export function persistControlReplica(t: Tendril): Promise<void> {
 }
 
 /**
- * Compact folded `control_ops` behind a self-contained blind-host frontier checkpoint
- * (`BlindHostControl.compactToCheckpoint()`), freeing DO SQLite rows so long-lived pages
- * never stall at `MAX_PUBLIC_OPS`. Returns the number of compacted `control_ops` rows.
+ * The kernel's own answer to whether `actor` holds `capability` at `atMs`, optionally by a host
+ * pass (`BlindHostControl.canAct`: the log's `$admission` query, exactly what reducers see via
+ * `ctx.can`). Passes never grant administrator and are inert on private logs.
  */
-export function compactStoredControlOps(t: Tendril): Promise<number> {
+export function canAct(t: Tendril, input: { readonly actor: string; readonly capability: string; readonly atMs: number; readonly attestation?: unknown }): Promise<boolean> {
   return withReplicaLock(t, async () => {
-    const genesisBytes = readStoredGenesisBytes(t);
-    if (!genesisBytes) return 0;
-    const logId = bytesToHex(genesisLogId(genesisBytes));
-    const replica = await currentReplica(t, genesisBytes);
-    const compacted = await replica.control.compactToCheckpoint({ dropOps: true });
-    if (compacted.frontierOpIds.length === 0) return 0;
-    const hash = await sha256Hex(compacted.state);
-    const persisted: PersistedControlCheckpoint = {
-      format: CONTROL_CHECKPOINT_FORMAT,
-      kernel: runtimeRelease.chronologSession,
-      logId,
-      hash,
-      frontierOpIds: compacted.frontierOpIds,
-      frontierMaxTimestampMs: compacted.frontierMaxTimestampMs.toString(),
-      stateRoot: compacted.stateRoot,
-      historyDigest: compacted.historyDigest,
-      state: bytesToBase64(compacted.state),
-    };
-    let removed = 0;
-    t.transaction(() => {
-      t.db.set(CONTROL_CHECKPOINT_KEY, persisted);
-      t.db.del(REPLICA_STATE_KEY);
-      for (const opId of compacted.frontierOpIds) {
-        if (t.db.one('SELECT 1 AS x FROM control_ops WHERE op_id = ?', opId)) {
-          t.db.run('DELETE FROM control_ops WHERE op_id = ?', opId);
-          removed++;
-        }
-      }
-      t.db.remember(REPLICA_TOKEN, replica.token = {}, CONTROL_STATE_DEPS);
-    });
-    return removed;
+    const genesis = readStoredGenesisBytes(t);
+    if (!genesis) return false;
+    return (await currentReplica(t, genesis)).control.canAct(input as Parameters<BlindHostControl['canAct']>[0]);
   });
 }
 
@@ -461,16 +435,24 @@ export function withControlCandidate<T>(
 ): Promise<T> {
   candidatesPending.set(t, (candidatesPending.get(t) ?? 0) + 1);
   return withReplicaLock(t, async () => {
-    const replica = await currentReplica(t, genesisBytes);
+    let replica = await currentReplica(t, genesisBytes);
     const before = replica.evidence;
     const evidence = candidate.checkpoints.length ? mergeEvidence(before, candidate.checkpoints) : before;
     const ids = candidate.publicOps.map(op => op.opId);
     let committed = false;
-    const applied = await replica.control.apply({
+    const apply = (on: Replica) => on.control.apply({
       publicOps: candidate.publicOps.map(op => op.kernelInput),
       publicCasNodes: candidate.publicCas,
       ...(evidence !== before ? { evidence: evidence.map(item => item.evidence) } : {}),
     }).catch(error => { dropReplica(t); throw error; });
+    let applied = await apply(replica);
+    if (replica.control.base !== null && applied.pendingDependencies.some(dep => dep.startsWith('history/'))) {
+      // A candidate stamped before the replay base: judge it on a replica replayed from genesis.
+      baseRefused.set(t, replica.control.base);
+      dropReplica(t);
+      replica = await currentReplica(t, genesisBytes);
+      applied = await apply(replica);
+    }
     try {
       const outcomes = new Map(ids.flatMap(id => {
         const outcome = applied.outcomes.get(id) ?? replica.control.outcome(id);
@@ -523,8 +505,8 @@ async function controlInputDigest(t: Tendril, logId: string): Promise<string> {
   const ops = t.db.all<{ op_id: string }>('SELECT op_id FROM control_ops ORDER BY op_id').map(row => row.op_id);
   const cas = t.db.all<{ hash: string }>('SELECT hash FROM control_cas ORDER BY hash').map(row => row.hash);
   const checkpoints = await Promise.all(listCheckpointRows(t).map(async row => `${row.scope_id}:${row.closed_through}:${await sha256Hex(row.raw)}`));
-  const cpHash = t.db.get<PersistedControlCheckpoint | null>(CONTROL_CHECKPOINT_KEY, null)?.hash ?? '';
-  return sha256Hex(JSON.stringify([CONTROL_CACHE_FORMAT, runtimeRelease.chronologSession, logId, ops, cas, checkpoints, cpHash]));
+  const base = t.db.get<ReplayBase | null>(REPLAY_BASE_KEY, null)?.ref ?? null;
+  return sha256Hex(JSON.stringify([CONTROL_CACHE_FORMAT, runtimeRelease.chronologSession, logId, ops, cas, checkpoints, base]));
 }
 
 const TAG = '\u0000chronolog-cache';
@@ -632,14 +614,45 @@ function mirrorParanoid(t: Tendril, state: ControlState): void {
     .then(() => undefined, () => { t.db.del(PARANOID_MIRROR_KEY); }));
 }
 
-/** Mirror `open_readers` and `private_log` into D1 `tendrils` so the Worker can edge-serve immutable public reads without waking the DO. */
+/**
+ * Mirror `open_readers` and `private_log` into D1 `tendrils` so the Worker can edge-serve public
+ * history without waking the DO. The wanted value is recorded first and confirmed only after D1
+ * took it: a failed update is retried from the page alarm (`syncPublicReadMirror`) until D1
+ * matches, so a page that stopped being public never stays edge-served on a lost write.
+ */
+const PUBLIC_READ_WANT_KEY = 'public_read_mirror_want';
+const PUBLIC_READ_RETRY_KEY = 'public_read_mirror_retry_at';
+const PUBLIC_READ_RETRY_MS = 30_000;
 function mirrorPublicRead(t: Tendril, state: ControlState): void {
-  const openReaders = state.control.roster.openRead ? 1 : 0;
-  const privateLog = state.genesis.privateLog ? 1 : 0;
-  const key = `${openReaders}:${privateLog}`;
-  if (t.db.get<string | null>(PUBLIC_READ_MIRROR_KEY, null) === key || !t.env.ACCOUNTS) return;
-  t.db.set(PUBLIC_READ_MIRROR_KEY, key);
-  t.ctx.waitUntil(t.env.ACCOUNTS.prepare('UPDATE tendrils SET open_readers = ?, private_log = ? WHERE id = ?')
-    .bind(openReaders, privateLog, t.tid).run()
-    .then(() => undefined, () => { t.db.del(PUBLIC_READ_MIRROR_KEY); }));
+  const key = `${state.control.roster.openRead ? 1 : 0}:${state.genesis.privateLog ? 1 : 0}`;
+  if (!t.env.ACCOUNTS) return;
+  if (t.db.get<string | null>(PUBLIC_READ_WANT_KEY, null) === null && t.db.get<string | null>(PUBLIC_READ_MIRROR_KEY, null) === key) return;
+  if (t.db.get<string | null>(PUBLIC_READ_WANT_KEY, null) === key) return;
+  t.db.set(PUBLIC_READ_WANT_KEY, key);
+  t.ctx.waitUntil(syncPublicReadMirror(t));
+}
+
+/** Push the wanted public-read mirror to D1; on failure, schedule a retry from the page alarm. */
+export async function syncPublicReadMirror(t: Tendril): Promise<void> {
+  const want = t.db.get<string | null>(PUBLIC_READ_WANT_KEY, null);
+  if (want === null || !t.env.ACCOUNTS) return;
+  const [openReaders, privateLog] = want.split(':').map(Number);
+  try {
+    await t.env.ACCOUNTS.prepare('UPDATE tendrils SET open_readers = ?, private_log = ? WHERE id = ?').bind(openReaders, privateLog, t.tid).run();
+    // A newer want recorded meanwhile keeps its own push.
+    if (t.db.get<string | null>(PUBLIC_READ_WANT_KEY, null) !== want) return;
+    t.db.set(PUBLIC_READ_MIRROR_KEY, want);
+    t.db.del(PUBLIC_READ_WANT_KEY);
+    t.db.del(PUBLIC_READ_RETRY_KEY);
+  } catch (error) {
+    console.error('Public-read mirror update failed; retrying from the page alarm', error);
+    t.db.set(PUBLIC_READ_RETRY_KEY, t.now() + PUBLIC_READ_RETRY_MS);
+    t.scheduleAlarm();
+  }
+}
+
+/** When the page alarm should retry the public-read mirror, or null when D1 matches. */
+export function publicReadMirrorDeadline(t: Tendril): number | null {
+  if (t.db.get<string | null>(PUBLIC_READ_WANT_KEY, null) === null) return null;
+  return t.db.get<number | null>(PUBLIC_READ_RETRY_KEY, null) ?? t.now() + PUBLIC_READ_RETRY_MS;
 }

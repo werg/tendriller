@@ -1,0 +1,13 @@
+/** The media type a publication serves `path` with. */
+export declare function publicationType(path: string): string;
+/** SHA-256 of `bytes` as lowercase hex: a publication file's `hash`. */
+export declare function publicationFileHash(bytes: Uint8Array): Promise<string>;
+export type PublicationFile = { readonly path: string; readonly hash: string; readonly size: number; readonly type: string };
+/** A release's files: `hash` is the SHA-256 of the bytes; `treeRoot` the chronolog-tree/v1 of their CAS blobs. */
+export declare function preparePublication(entries: readonly { readonly path: string; readonly bytes: Uint8Array; readonly type?: string }[]): Promise<{
+  readonly files: PublicationFile[];
+  readonly assets: { readonly hash: string; readonly bytes: string }[];
+  readonly tree: { readonly bytes: Uint8Array; readonly links: readonly string[] };
+  readonly blobs: Uint8Array[];
+  readonly treeRoot: string;
+}>;

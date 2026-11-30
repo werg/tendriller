@@ -157,7 +157,7 @@ for (const viewport of [{ width: 1100, height: 900 }, { width: 320, height: 760 
         const input = await body(request); allocations.push(input);
         targetConfiguration = { applicationId: targetId, page_url: targetHost.origin + '/', sourceAuthor: source.identity.publicKey,
           forkHandoff: { requestId: input.requestId, sourceOrigin: sourceHost.origin, parentLogId: source.logId,
-            mode: input.mode, label: input.name, keepParentWriters: input.keepParentWriters } };
+            mode: input.mode, label: input.name, keepParentWriters: input.keepParentWriters, lifetime: 'ad_hoc', starter: input.mode === 'open' ? 'follow' : 'state' } };
         return sendJson(response, { id: 'abcdefghijkl', name: input.name, page_url: targetConfiguration.page_url,
           application: { id: targetId }, forkHandoff: targetConfiguration.forkHandoff });
       }

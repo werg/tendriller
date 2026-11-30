@@ -2,7 +2,7 @@ import { PEER_RENDEZVOUS_LIMITS as LIMITS, PEER_RENDEZVOUS_PROTOCOL, validatePee
 import { participantIdentity, requireAgentScope, pageAccessAllowed, accountActive, freshPrincipal } from './access';
 import type { Principal } from './access';
 import { HttpError, json, readJson } from './http';
-import { budgetAllows, pageAllowance, participantRetryHeaders } from './participant-budget';
+import { requireLease } from './capacity';
 import {
   closeHubSubscriber, deleteHubSubscriber, deliverHubData, getHubSubscriber, listHubSubscribers, putHubSubscriber,
   type HubStreamDataResult, type HubStreamOpenResult, type HubStreamRef, type HubSubscriber,
@@ -11,7 +11,7 @@ import type { Tendril } from './tendril';
 import { handleDiscoveryWatch, exchangeDiscovery } from './discovery';
 import { handleInvitations, sendPeerInvitation } from './peer-invitations';
 import { handleRelay } from './peer-relay';
-import { handleCapabilityAttestation, handleEnrollment } from './authority';
+import { handleEnrollment } from './authority';
 import { handleSnapshot } from './app-snapshot';
 import { handleControlSnapshot } from './control-snapshot';
 import { exchangePeerPublication } from './peer-publications';
@@ -115,7 +115,6 @@ export async function handlePeers(t: Tendril, req: Request, url: URL, path: stri
   if (!authorized(t, principal) || !await freshPrincipal(t, principal)) throw new HttpError(403, 'forbidden', 'Rendezvous requires an authorized page or agent identity');
   if (path === 'peers/discovery/watch') return handleDiscoveryWatch(t, req, url, principal);
   if (path === 'peers/enrollment') return handleEnrollment(t, req, principal);
-  if (path === 'peers/capability') return handleCapabilityAttestation(t, req, principal);
   if (path === 'peers/snapshot') return handleSnapshot(t, req, principal);
   if (path.startsWith('peers/snapshot/')) return handleSnapshot(t, req, principal, path.slice('peers/snapshot/'.length));
   if (path === 'peers/control-snapshot') return handleControlSnapshot(t, req, principal);
@@ -161,10 +160,8 @@ export async function handlePeers(t: Tendril, req: Request, url: URL, path: stri
   const existing = peers(t, channel);
   if (existing.length >= 2 || existing.some(p => p.value.ready || p.value.peerId === peerId))
     throw new HttpError(409, 'peer_channel_full', 'A rendezvous has exactly two distinct endpoints');
-  const pendingPeers = peers(t), budget = participantIdentity(t, principal).budget;
-  if (pendingPeers.length >= pageAllowance(t, LIMITS.pageSessions, LIMITS.pageSessionsPerParticipant, LIMITS.maxPageSessions) ||
-      !await budgetAllows(t, budget, pendingPeers.filter(p => participantIdentity(t, p.value.principal).budget === budget).length, LIMITS.sessions, LIMITS.sessionsPerDevice))
-    throw new HttpError(429, 'peer_quota', 'Too many pending rendezvous for this account or application', undefined, participantRetryHeaders());
+  const pendingPeers = peers(t);
+  await requireLease(t, principal, 'rendezvous', pendingPeers.map(p => p.value), 'peer_quota', 'Too many pending rendezvous for this account or application');
   const [client, server] = Object.values(new WebSocketPair());
   const first = existing.length ? existing[0] : null;
   const value: PeerAttachment = {
@@ -205,10 +202,8 @@ export async function openRendezvousHubStream(
   const existing = peers(t, channel);
   if (existing.length >= 2 || existing.some(p => p.value.ready || p.value.peerId === peerId))
     throw new HttpError(409, 'peer_channel_full', 'A rendezvous has exactly two distinct endpoints');
-  const pendingPeers = peers(t), budget = participantIdentity(t, principal).budget;
-  if (pendingPeers.length >= pageAllowance(t, LIMITS.pageSessions, LIMITS.pageSessionsPerParticipant, LIMITS.maxPageSessions) ||
-      !await budgetAllows(t, budget, pendingPeers.filter(p => participantIdentity(t, p.value.principal).budget === budget).length, LIMITS.sessions, LIMITS.sessionsPerDevice))
-    throw new HttpError(429, 'peer_quota', 'Too many pending rendezvous for this account or application', undefined, participantRetryHeaders());
+  const pendingPeers = peers(t);
+  await requireLease(t, principal, 'rendezvous', pendingPeers.map(p => p.value), 'peer_quota', 'Too many pending rendezvous for this account or application');
   const first = existing.length ? existing[0] : null;
   let state: PeerState = {
     channel, session: first?.value.session ?? crypto.randomUUID(), peerId, principal,

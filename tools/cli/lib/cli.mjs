@@ -13,7 +13,7 @@ import { attachPage, runAgent } from './agent.mjs';
 import { setAdmissionSetting } from './admission-settings.mjs';
 import { changePageLifecycle, listPages } from './page-lifecycle.mjs';
 import { sessionCommand } from './companion.mjs';
-import { createPageFromTemplate, describeTemplate, ejectInstance, listTemplates, rawParams, scaffoldTemplate, syncTemplateInstances, buildWorkspacePage, publishWorkspacePage } from './templates.mjs';
+import { createPageFromTemplate, describeTemplate, ejectInstance, listTemplates, rawParams, scaffoldTemplate, syncTemplateInstances, buildWorkspacePage, publishWorkspacePage, publishFromSource } from './templates.mjs';
 import { connectProvider, listConnections, listProviders, pullAgentConnections, revokeConnection } from './connections.mjs';
 
 export const usage = `Usage: tendril <command> [options]
@@ -40,7 +40,7 @@ Workspace (one agent credential and signing key for many pages):
                                         (node <tools>/bin/tendril.mjs workspace upgrade --workspace DIR --kit KIT)
   workspace reenroll [--service URL] (--owner EMAIL | --code CODE | --credential FILE) [--handle H] [--bio B]  Re-enroll an existing workspace agent preserving signing/wrap keys and local data
   page new <slug> [--name TITLE] [--icon EMOJI|URL] [--theme-color COLOR] [--subdomain NAME]  Create a page (granted to this agent) and its pages/<slug>/ folder
-  page fork <source> <new-slug> [--name TITLE] [--follow-parent] [--keep-parent-writers] [--announce] [--no-publish]
+  page fork <source> <new-slug> [--name TITLE] [--clean | --follow-parent [--keep-parent-writers]] [--announce] [--no-publish]
       Fork current state and app code into a new page with its own keys and owner policy
   page merge <source> <target> [--operations HASH,HASH] [--dry-run] --operation ID
       Review or import a bounded set of original signed application operations
@@ -53,10 +53,12 @@ Workspace (one agent credential and signing key for many pages):
                                         template changed, upgrading changed $reducers through tendril agent run
   page build|publish <slug>             Build pages/<slug>/dist/ (instance or source page); publish builds and signs it
   page eject <slug>                     Copy an instance's template source into pages/<slug>/ so it can diverge
-  source status|log|diff <slug> [--ref REF] [--limit N]  Inspect the self-hosted Git-compatible source topic
+  source init <slug>                    Add the page's Git source repository (administrators; the first commit also adds it)
+  source status|refs|tree|log|diff <slug> [--ref REF] [--base B --head H] [--cursor C] [--limit N]  Inspect the page's Git source (paginated); status reports the served release's source and drift
+  source read <slug> <path> [--ref REF] Read one verified file of the page's Git source
   source checkout <slug> [dir]          Checkout self-hosted source into a Git repo with origin=tendril://... and upstream/fork remotes
   source push <slug> [dir] [--message MSG] [--ref REF] [--allow-unignored]  Commit a folder into the Tendril's source topic
-  source publish <slug> [dir] [--message MSG]  Push source, build, publish $publications, and stamp source provenance
+  source publish <slug> [dir] [--message MSG]  Commit the folder, then build and publish it with a signed derivation from that commit
   source mirror <slug> --github URL [--direction push|pull|both] [--branch B]  Lossless two-way GitHub mirror (bit-identical SHAs)
   source remotes <slug> [dir]           Configure origin, upstream (parent fork), and $branches fork remotes on a checkout
   template list | show <name>           Templates in templates/ (with when to choose each) and their instances
@@ -122,7 +124,7 @@ Page application session (attaches to tendril agent run; --page <slug|id>):
   signal <topic> <json> [--ttl MILLISECONDS]
   topic <name> | sql <query|exec|migrate|migrate-file|rls|schema|tables|audit|conflicts|resolve-conflict|history> [json|file.sql|opId] [--topic sql] [--table T] [--limit N] [--all] [--op ID|--at MS] [--resolution TEXT] [--policies file.json] [--operation ID]
   reducers [inspect|set <json>|publish <spec> <file.mjs|.ts> [--pack] [--skip-dry-run] [--bind topic=spec[:export]]] [--operation ID]
-  mount [inspect|set <alias> <json>|remove <alias>] [--operation ID] | builders [inspect|add <pk> [json]|remove <pk>|set-policy <json>] [--operation ID]
+  mount [inspect|set <alias> <json>|remove <alias>] [--operation ID] | builders [inspect|sanctions|add <pk> [json]|remove <pk>|set-policy <json>|pardon <pk>|challenge <json>|attest <json>|prove <json>|reopen <json>|fault <json>] [--operation ID]
   derive <drv-ref|drv-json> [--wasi] | registry init [out.json] [--name TEXT]
   admission [status] | admission op <opId> | admission notarize | admission close --through MS | admission submit <record>
   admission schedule --kind open|signed-frontier|threshold-quorum|member-quorum [--signer PK] [--validators PK,PK] [--threshold N] [--effective-after MS] --operation ID
@@ -167,7 +169,7 @@ const flagsByCommand = {
   guide: ['server'], probe: ['server', 'check-network', 'project'],
   handoff: ['project'], checkpoint: ['secret-env'],
   readiness: ['server'], service: ['server'], broadcasts: ['server', 'audience', 'all', 'ack'], changelog: ['server', 'since', 'since-core', 'category', 'limit'],
-  workspace: ['service', 'owner', 'handle', 'bio', 'code', 'kit', 'previous-kit', 'credential', 'check', 'plan', 'force', 'keep-local'], page: ['template', 'param', 'params', 'agent-session', 'no-publish', 'force', 'dry-run', 'follow-parent', 'keep-parent-writers', 'announce', 'operations', 'operation', 'authority', 'open-read', 'open-write', 'signers', 'threshold', 'admission-schedule', 'seals', 'signal-policy', 'snapshot-trust', 'fuel', 'owner-grant', 'paranoid', 'no-paranoid', 'browser-first', 'name', 'icon', 'theme-color', 'subdomain', 'clear', 'reassign', 'swap', 'writer', 'admin', 'email', 'open', 'public', 'max', 'expires', 'role', 'add', 'remove', 'label'], agent: ['handle', 'bio'], connection: ['server', 'tier', 'custody', 'scopes', 'actions', 'page', 'label'], 'mcp-stdio': [], pages: ['archived', 'search', 'state', 'sort', 'limit', 'cursor'],
+  workspace: ['service', 'owner', 'handle', 'bio', 'code', 'kit', 'previous-kit', 'credential', 'check', 'plan', 'force', 'keep-local'], page: ['template', 'param', 'params', 'agent-session', 'no-publish', 'force', 'dry-run', 'follow-parent', 'keep-parent-writers', 'clean', 'announce', 'operations', 'operation', 'authority', 'open-read', 'open-write', 'signers', 'threshold', 'admission-schedule', 'seals', 'signal-policy', 'snapshot-trust', 'fuel', 'owner-grant', 'paranoid', 'no-paranoid', 'browser-first', 'name', 'icon', 'theme-color', 'subdomain', 'clear', 'reassign', 'swap', 'writer', 'admin', 'email', 'open', 'public', 'max', 'expires', 'role', 'add', 'remove', 'label'], source: ['ref', 'base', 'head', 'prefix', 'cursor', 'limit', 'message', 'allow-unignored', 'github', 'direction', 'branch'], agent: ['handle', 'bio'], connection: ['server', 'tier', 'custody', 'scopes', 'actions', 'page', 'label'], 'mcp-stdio': [], pages: ['archived', 'search', 'state', 'sort', 'limit', 'cursor'],
   template: ['from', 'extends', 'title', 'description'],
   session: ['page', 'agent-session', 'template', 'title', 'goal', 'param', 'params', 'host', 'status', 'phase', 'detail', 'progress', 'kind', 'id', 'url', 'note', 'unit', 'group', 'estimate', 'options', 'to', 'timeout', 'keep', 'summary', 'eager', 'cli', 'every'],
   info: ['show-url'], meta: [], release: [], link: [], notify: ['title', 'body', 'path', 'tag', 'badge'],
@@ -179,7 +181,7 @@ const arity = { self: [0, 0], endpoints: [0, 0], doctor: [0, 0], describe: [0, 0
   blueprint: [1, 2], branches: [0, 2], content: [2, 3], definition: [0, 0], publication: [0, 0], 'publication-history': [0, 0],
   'publication-operation': [1, 1], 'publication-recover': [1, 2], 'publication-rollback': [1, 1],
   publish: [1, 1], guide: [0, 0], probe: [0, 0], handoff: [2, 2], checkpoint: [2, 2],
-  readiness: [0, 0], service: [0, 0], broadcasts: [0, 0], changelog: [0, 0], workspace: [1, 1], page: [1, 3], pages: [0, 0], template: [1, 2], session: [1, 64], agent: [1, 1], connection: [1, 2], 'mcp-stdio': [0, 0],
+  readiness: [0, 0], service: [0, 0], broadcasts: [0, 0], changelog: [0, 0], workspace: [1, 1], page: [1, 3], source: [2, 3], pages: [0, 0], template: [1, 2], session: [1, 64], agent: [1, 1], connection: [1, 2], 'mcp-stdio': [0, 0],
   info: [0, 0], meta: [1, 1], release: [0, 0], link: [1, 2], notify: [0, 0], activity: [0, 0], remove: [0, 0] };
 const workspaceFree = new Set(['guide', 'probe', 'handoff', 'readiness', 'service', 'broadcasts', 'changelog', 'registry']);
 const invalid = message => Object.assign(Error(message), { exit: 64 });
@@ -329,7 +331,8 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
     const [action, slug, id] = args;
     if (action === 'list' && args.length === 1) return describeWorkspace(workspace, { signal });
     if (action === 'fork' && args.length === 3) return (await import('./page-branches.mjs')).forkWorkspacePage(workspace, slug, id, {
-      name: flags.name, mode: flags['follow-parent'] ? 'open' : 'closed', announce: Boolean(flags.announce), keepParentWriters: Boolean(flags['keep-parent-writers']),
+      name: flags.name, mode: flags['follow-parent'] ? 'open' : 'closed', ...(flags.clean ? { starter: 'clean' } : {}),
+      announce: Boolean(flags.announce), keepParentWriters: Boolean(flags['keep-parent-writers']),
       publish: !flags['no-publish'], attach: (ref, options) => attachPage(workspace, ref, options), signal,
     });
     if (action === 'merge' && args.length === 3) return (await import('./page-branches.mjs')).mergeWorkspacePages(workspace, slug, id, {
@@ -393,30 +396,32 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
     throw invalid('Use page new|fork|merge|subdomain|grant|list|archive|restore|pin|unpin|devices|approve|remove-device|paranoid|owner-grant|agent-grant|invite|revoke-invite|group|signals|snapshot-trust|passkey; see --help');
   }
   if (command === 'source') {
-    const [action, slug, maybeDir] = args;
-    if (!slug) throw invalid('Use source status|log|diff|checkout|push|publish|mirror|remotes <slug> [dir]');
-    const sourceGit = await import('./source-git.mjs');
-    const sourceCore = await import('@tendriller/core/source');
+    const [action, slug, maybeArg] = args;
+    const usage = 'Use source init|status|refs|tree|read|log|diff|checkout|push|publish|mirror|remotes <slug> [dir|path]';
+    if (!slug) throw invalid(usage);
+    const [sourceGit, { createSourceRepo }, { runSourceTool }] = await Promise.all([
+      import('./source-git.mjs'), import('@tendriller/core/source'), import('@tendriller/core/source-tools')]);
     const { join } = await import('node:path');
     const { readFile } = await import('node:fs/promises');
-    const pageDir = maybeDir || join(workspace.root, 'pages', slug);
+    const pageDir = maybeArg || join(workspace.root, 'pages', slug);
     const readForkParentUrl = async () => {
       try {
         const forkMeta = JSON.parse(await readFile(join(workspace.root, 'pages', slug, 'fork.json'), 'utf8'));
         return forkMeta?.sourcePageUrl ?? forkMeta?.parentUrl ?? null;
       } catch { return null; }
     };
+    const pick = keys => Object.fromEntries(keys.filter(key => flags[key] !== undefined).map(key => [key, key === 'limit' ? intFlag(flags.limit, '--limit', 1, 10_000) : flags[key]]));
     return withSession(options => attachPage(workspace, slug, options), async ({ session }) => {
-      if (action === 'status') {
-        const summary = (await session.query('source', { kind: 'summary' }))?.value ?? null;
-        return { slug, ...(summary ?? { initialized: false }) };
-      }
-      if (action === 'log') {
-        const limit = flags.limit !== undefined ? intFlag(flags.limit, '--limit', 1, 256) : 20;
-        return (await session.query('source', { kind: 'log', ...(flags.ref ? { ref: flags.ref } : {}), limit }))?.value ?? null;
-      }
-      if (action === 'diff') {
-        return (await session.query('source', { kind: 'diff', ...(flags.base ? { base: flags.base } : {}), ...(flags.head ? { head: flags.head } : {}) }))?.value ?? null;
+      const repo = createSourceRepo(session);
+      if (action === 'status') return { slug, ...await repo.summary(), publication: await repo.publication(pick(['ref'])) };
+      if (action === 'init') return { slug, ...await repo.init() };
+      if (action === 'refs') return runSourceTool('source_refs', repo, pick(['prefix', 'cursor', 'limit']));
+      if (action === 'tree') return runSourceTool('source_tree', repo, pick(['ref', 'cursor', 'limit']));
+      if (action === 'log') return runSourceTool('source_log', repo, pick(['ref', 'cursor', 'limit']));
+      if (action === 'diff') return runSourceTool('source_diff', repo, pick(['base', 'head', 'cursor', 'limit']));
+      if (action === 'read') {
+        if (!maybeArg) throw invalid('Use source read <slug> <path> [--ref REF]');
+        return runSourceTool('source_read', repo, { path: maybeArg, ...pick(['ref']) });
       }
       if (action === 'checkout' || action === 'remotes') {
         const upstreamUrl = await readForkParentUrl();
@@ -424,32 +429,21 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
         if (action === 'remotes') return sourceGit.configureSourceRemotes(pageDir, { originUrl, upstreamUrl });
         return sourceGit.checkoutSourceToDirectory(session, pageDir, { originUrl, upstreamUrl });
       }
-      if (action === 'push') {
-        const message = typeof flags.message === 'string' && flags.message.trim() ? flags.message : 'Update Tendril source\n';
-        const res = await sourceGit.commitDirectoryToSource(session, pageDir, {
-          message,
-          ...(flags.ref ? { ref: flags.ref } : {}),
-          allowUnignored: Boolean(flags['allow-unignored']),
-        });
-        return { slug, commitSha: res.commit.gitSha, treeRef: res.commit.treeRef, outcome: res.receipt?.outcome, rejectionCode: res.receipt?.rejectionCode };
-      }
-      if (action === 'publish') {
-        const message = typeof flags.message === 'string' && flags.message.trim() ? flags.message : 'Publish Tendril\n';
+      if (action === 'push' || action === 'publish') {
+        const message = typeof flags.message === 'string' && flags.message.trim() ? flags.message : action === 'publish' ? 'Publish Tendril\n' : 'Update Tendril source\n';
         const pushed = await sourceGit.commitDirectoryToSource(session, pageDir, {
-          message,
-          ...(flags.ref ? { ref: flags.ref } : {}),
-          allowUnignored: Boolean(flags['allow-unignored']),
+          message, ...(flags.ref ? { ref: flags.ref } : {}), allowUnignored: Boolean(flags['allow-unignored']),
         });
-        if (pushed.receipt?.outcome !== 'accepted') {
-          throw Object.assign(Error(`Source push rejected: ${pushed.receipt?.rejectionCode ?? 'rejected'}`), { code: pushed.receipt?.rejectionCode ?? 'source_push_rejected' });
+        if (pushed.outcome === 'conflict') {
+          throw Object.assign(Error(`The branch moved concurrently; this commit is kept as ${pushed.conflictRef}. Merge it and push again.`), { code: 'source_conflict' });
         }
-        const built = await buildWorkspacePage(workspace, slug, { signal });
-        const published = await publishWorkspacePage(workspace, slug, { context: built.context, source: built.source, signal });
-        await sourceCore.stampSourcePublished(session, {
-          commitSha: pushed.commit.gitSha,
-          ...(Number.isSafeInteger(published?.revision) ? { publicationRevision: published.revision } : {}),
-        });
-        return { slug, commitSha: pushed.commit.gitSha, ...published };
+        const result = { slug, commitSha: pushed.commitSha, treeSha: pushed.treeSha, treeHash: pushed.treeHash, outcome: pushed.outcome };
+        if (action === 'push') return result;
+        // The release names its derivation (this commit's tree -> the published tree) and carries
+        // this agent's signed publication claim; a standard build is pinned and re-derivable.
+        const { files, fileModes } = await sourceGit.collectDirectorySourceFiles(pageDir, { allowUnignored: Boolean(flags['allow-unignored']) });
+        const commitFiles = new Map(Object.entries(files).filter(([path]) => fileModes[path] !== '120000'));
+        return { ...result, ...await publishFromSource(workspace, slug, { session, repo, pageDir, commitSha: pushed.commitSha, commitFiles, signal }) };
       }
       if (action === 'mirror') {
         const github = flags.github;
@@ -460,7 +454,7 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
           ...(typeof flags.branch === 'string' ? { branch: flags.branch } : {}),
         });
       }
-      throw invalid('Use source status|log|diff|checkout|push|publish|mirror|remotes <slug> [dir]');
+      throw invalid(usage);
     }, { signal });
   }
   if (command === 'agent') {

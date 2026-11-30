@@ -3,7 +3,8 @@ import { agentPrincipal, api, create, grantAgent, inDO, joinAccountAgent, req, r
 import { peerApi, peerApiJson, peerOwnerApi } from './peer-exchange';
 import { PEER_DIRECTORY_LIMITS, PEER_INVITATION_LIMITS, PEER_INVITATION_PROTOCOL, PEER_RELAY_LIMITS, PEER_RELAY_PROTOCOL } from '../../contract/peers.mjs';
 import { type PagePrincipal } from '../src/access';
-import { SYNC_BUSY_RETRY_AFTER_SECONDS, SYNC_LIMITS, handleCasMirror } from '../src/cas-mirror';
+import { handleCasMirror } from '../src/cas-mirror';
+import { ALLOWANCES, RETRY_AFTER } from '../src/capacity';
 import { bytesToHex, createLogGenesis, createSigningIdentity } from '@chronolog/peer-session';
 import { encodeHttpSyncPayload } from '@chronolog/peer-session/mirror';
 import { authorityRecord } from '../../contract/authority.mjs';
@@ -87,11 +88,11 @@ it('a saturated account holds only its per-principal share of sync slots; the re
     } }) });
     const now = () => new Request('https://sync.invalid/', { method: 'POST', body: empty.slice() });
     // Two agents of one account fill that account's share of the slots between them.
-    const pending = Array.from({ length: SYNC_LIMITS.perPrincipal }, (_, i) => handleCasMirror(t, held(), 'sync/control', i % 2 ? a : b));
+    const pending = Array.from({ length: ALLOWANCES.sync.perBudget }, (_, i) => handleCasMirror(t, held(), 'sync/control', i % 2 ? a : b));
     try {
       const busy = await handleCasMirror(t, now(), 'sync/control', c);
       expect(busy.status).toBe(429);
-      expect(busy.headers.get('Retry-After')).toBe(String(SYNC_BUSY_RETRY_AFTER_SECONDS));
+      expect(busy.headers.get('Retry-After')).toBe(String(RETRY_AFTER.sync));
       expect(((await busy.json()) as { error: { code: string } }).error.code).toBe('sync_busy');
       const account = crypto.randomUUID(), sessionHash = crypto.randomUUID(), link = await t.createLink('guest', 'independent account', null);
       await t.env.ACCOUNTS.prepare('INSERT INTO accounts(id,created_at,email) VALUES(?,?,?)').bind(account, Date.now(), account + '@example.test').run();

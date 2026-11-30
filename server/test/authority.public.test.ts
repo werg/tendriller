@@ -807,7 +807,7 @@ describe('public-control sync, invites, and late-revocation host reconciliation'
     expect((await page.ownerApi('POST', 'peers/enrollment', {
       action: 'notary', extraInclusions: [{ opId, authorTimestampMs: 100, author: root.identity.publicKey }],
     })).status).toBe(400);
-    const { encodeEncryptedEnvelope, decodeDerivationNode, parseCasRef } = await import('@chronolog/peer-session/kernel');
+    const { encodeEncryptedEnvelope, decodeDerivationNode, derivationInput, parseCasRef } = await import('@chronolog/peer-session/kernel');
     const stored = await syncRequest(page.ownerSync, 'mailbox', [encodeEncryptedEnvelope({
       version: 1, logId: fixture.logIdBytes, opId: hexToBytes(opId), author: hexToBytes(root.identity.publicKey),
       epoch: 0, nonce: new Uint8Array(24), ciphertext: new Uint8Array(32).fill(1),
@@ -826,7 +826,7 @@ describe('public-control sync, invites, and late-revocation host reconciliation'
     await cas.putManyVerified(retained.map(node => ({ hash: node.hash, bytes: new Uint8Array(node.bytes), partition: 'public' as const })));
     const drv = decodeDerivationNode((await cas.get(parseCasRef(payload.derivation.drvRef), 'public'))!.bytes);
     expect(drv.profile).toBe('chronolog-replay-v1');
-    expect(decodeRecord((await cas.get(parseCasRef(drv.inputs.context!), 'public'))!.bytes)).toMatchObject({ scope: 'control' });
+    expect(decodeRecord((await cas.get(parseCasRef(derivationInput(drv, 'context')!), 'public'))!.bytes)).toMatchObject({ scope: 'control' });
     await advance(id, 1_000);
     const next = await body(await page.ownerApi('POST', 'peers/enrollment', { action: 'notary' }));
     expect((dec<AdmissionEvidence>(next.checkpoint).payload as AdmissionCheckpointPayload).inclusions).toEqual(payload.inclusions);
@@ -850,11 +850,34 @@ describe('public-control sync, invites, and late-revocation host reconciliation'
     const pushed = await syncOps(page.ownerSync, [first], [], [{ hash: attachment, bytes: (await attachmentCas.getRaw(attachment, 'public'))! }]);
     expect(pushed.accepted).toBe(1);
     expect(pushed.rejected).toEqual([]);
+    // The op's bytes leave the hot store for a history segment: notarization streams it back.
+    const { id: pageId } = await body(await page.api('GET', ''));
+    const { archiveHistory } = await import('../src/history-archive');
+    const { readControlState } = await import('../src/control-replay');
+    expect(await inDO(pageId, async t => archiveHistory(t, (await readControlState(t))!, { segmentOps: 1, controlSegmentOps: 10_000 }))).toBe(1);
+    expect(await inDO(pageId, t => t.db.one<{ n: number }>('SELECT COUNT(*) AS n FROM mailbox_ops WHERE LENGTH(raw) > 0')!.n)).toBe(0);
     const firstEvidence = dec<AdmissionEvidence>((await body(await page.ownerApi('POST', 'peers/enrollment', { action: 'notary' }))).checkpoint);
     const firstPayload = firstEvidence.payload as AdmissionCheckpointPayload;
     expect(firstPayload.inclusions.map(entry => entry.opId)).toContain(first.opId);
+    // This frontier is host-signed (the optional notary), so history closing never acts on it: the
+    // host never chooses what history to forget. The segment stays archived and listed.
+    const closed = await inDO(pageId, async t => {
+      const state = (await readControlState(t))!;
+      await archiveHistory(t, state, { segmentOps: 1, controlSegmentOps: 10_000 });
+      const { historyManifest } = await import('../src/history-archive');
+      const { manifest } = await historyManifest(t, (await readControlState(t))!);
+      return {
+        closed: t.db.one<{ n: number }>('SELECT COUNT(*) AS n FROM mailbox_ops WHERE spill = -1')!.n,
+        objects: (await t.env.FILES.list({ prefix: `t/${t.tid}/history/` })).objects.length,
+        rows: t.db.one<{ n: number }>('SELECT COUNT(*) AS n FROM mailbox_ops')!.n,
+        listed: manifest.segments.filter(segment => segment.kind === 'ops').length,
+        coverage: manifest.coverage.ops,
+      };
+    });
+    expect(closed).toMatchObject({ closed: 0, rows: 1, listed: 1, coverage: { count: 1, dropped: 0, closedThroughMs: null } });
+    expect(closed.objects).toBeGreaterThan(0);
     const { id } = await body(await page.api('GET', ''));
-    const { decodeDerivationNode, parseCasRef, readReplayCheckpoint, evaluateDerivation, QuickJsSandbox } = await import('@chronolog/peer-session/kernel');
+    const { decodeDerivationNode, derivationInput, parseCasRef, readReplayCheckpoint, evaluateDerivation, QuickJsSandbox } = await import('@chronolog/peer-session/kernel');
     const retainedCas = async () => {
       const nodes = await inDO(id, t => t.db.all<{ hash: string; bytes: ArrayBuffer }>('SELECT hash, bytes FROM control_cas'));
       const cas = new ContentAddressedStore({ store: new MemoryBytesStore() });
@@ -863,7 +886,7 @@ describe('public-control sync, invites, and late-revocation host reconciliation'
     };
     const firstCas = await retainedCas();
     const derivation = decodeDerivationNode((await firstCas.get(parseCasRef(firstPayload.derivation.drvRef), 'public'))!.bytes);
-    expect(decodeRecord((await firstCas.get(parseCasRef(derivation.inputs.context!), 'public'))!.bytes)).toMatchObject({ scope: 'state' });
+    expect(decodeRecord((await firstCas.get(parseCasRef(derivationInput(derivation, 'context')!), 'public'))!.bytes)).toMatchObject({ scope: 'state' });
     expect((await readReplayCheckpoint(firstCas, firstPayload.derivation.outputRef, 'public')).topics.counter)
       .toEqual({ value: 7, attachment: `cas:sha256-${attachment}` });
     expect(await firstCas.get(attachment, 'public')).not.toBeNull();

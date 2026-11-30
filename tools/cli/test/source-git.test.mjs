@@ -1,300 +1,377 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { execFileSync } from 'node:child_process';
-import { chmodSync, mkdtempSync, mkdirSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { createApplicationSession, createLogGenesis, MemoryBytesStore, openApplicationDevice } from '@chronolog/peer-session';
-import {
-  applyFastExportToSession,
-  checkoutSourceToDirectory,
-  commitDirectoryToSource,
-  mirrorSourceWithGitRemote,
-  runGitRemoteHelper,
-} from '../lib/source-git.mjs';
+import { publicationProvenance } from '@chronolog/peer-session/kernel';
+import { createSourceRepo } from '@tendriller/core/source';
+import { checkoutSourceToDirectory, commitDirectoryToSource, mirrorSourceWithGitRemote, runGitRemoteHelper } from '../lib/source-git.mjs';
+import { listTools, serveStdioMcp } from '../lib/mcp-stdio.mjs';
+import { runSessionCommand } from '../lib/session.mjs';
 
-function git(cwd, args, env = {}) {
-  return execFileSync('git', args, {
-    cwd,
-    encoding: 'utf8',
-    env: {
-      ...process.env,
-      GIT_AUTHOR_NAME: 'Alice Dev',
-      GIT_AUTHOR_EMAIL: 'alice@example.com',
-      GIT_COMMITTER_NAME: 'Alice Dev',
-      GIT_COMMITTER_EMAIL: 'alice@example.com',
-      ...env,
-    },
-  }).trim();
-}
+const env = { GIT_AUTHOR_NAME: 'Alice Dev', GIT_AUTHOR_EMAIL: 'alice@example.com', GIT_COMMITTER_NAME: 'Alice Dev', GIT_COMMITTER_EMAIL: 'alice@example.com', GIT_CONFIG_NOSYSTEM: '1', HOME: tmpdir() };
+const git = (cwd, args, extra = {}, input) => execFileSync('git', args, { cwd, encoding: 'utf8', input, maxBuffer: 256 * 1024 * 1024, env: { ...process.env, ...env, ...extra } }).trim();
+const at = seconds => ({ GIT_AUTHOR_DATE: `${seconds} +0100`, GIT_COMMITTER_DATE: `${seconds} +0100` });
 
-async function openPublicSourceSession() {
+async function openSourceLog({ privateLog = false, bound = true, builders } = {}) {
   const device = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
   const created = await createLogGenesis({
-    creator: {
-      publicKey: device.identity.publicKey,
-      wrapKey: device.wrapKey.publicKey,
-      reader: true,
-      writer: true,
-      administrator: true,
-      publisher: true,
-    },
-    privateLog: false,
-    topics: {
-      source: { module: 'chronolog/source', export: 'sourceRepo' },
-    },
+    creator: { publicKey: device.identity.publicKey, wrapKey: device.wrapKey.publicKey, reader: true, writer: true, administrator: true, publisher: true },
+    privateLog,
+    ...(bound ? { topics: { source: { module: 'chronolog/source', export: 'sourceRepo' } } } : {}),
+    ...(builders ? { builders } : {}),
   });
-  const session = await createApplicationSession({
-    device,
-    genesis: created.genesisBytes,
-    casNodes: created.casNodes,
-  });
-  return { session, created, device };
+  const open = async (dev = device) => createApplicationSession({ device: dev, genesis: created.genesisBytes, casNodes: created.casNodes,
+    ...(created.epoch0Key ? { epochKeys: new Map([[0, created.epoch0Key]]) } : {}) });
+  return { session: await open(), open, created, device };
 }
 
-test('lossless two-way Git round-trip through chronolog/source preserves bit-identical commit SHAs, file modes, symlinks, merges, and GitHub mirror', async () => {
+/** Drive the remote helper in-process, as git would through `git-remote-tendril`. */
+async function helper(session, cwd, lines) {
+  const stdin = new PassThrough(), stdout = new PassThrough(), stderr = new PassThrough();
+  let out = '', err = '';
+  stdout.on('data', chunk => { out += chunk; });
+  stderr.on('data', chunk => { err += chunk; });
+  const done = runGitRemoteHelper({ remoteName: 'origin', remoteUrl: 'tendril://page/notes', stdin, stdout, stderr, cwd, withTargetSession: (_target, fn) => fn(session) });
+  stdin.end(lines.join('\n') + '\n\n');
+  await done;
+  return { out, err };
+}
+
+/** A repository with merges, a symlink, an executable, and a signed commit carrying a mergetag. */
+function sampleRepo(root) {
+  const dir = join(root, 'a');
+  mkdirSync(join(dir, 'bin'), { recursive: true });
+  git(dir, ['init', '-q', '-b', 'main']);
+  writeFileSync(join(dir, 'tendril.json'), '{"format":"tendriller-page/v1","name":"notes"}\n');
+  writeFileSync(join(dir, 'page.mjs'), 'export const version = 1;\n');
+  writeFileSync(join(dir, 'bin/check.sh'), '#!/bin/sh\necho ok\n');
+  chmodSync(join(dir, 'bin/check.sh'), 0o755);
+  symlinkSync('page.mjs', join(dir, 'entry-link.mjs'));
+  git(dir, ['add', '-A']); git(dir, ['commit', '-q', '-m', 'Initial commit'], at(1_700_000_000));
+  git(dir, ['checkout', '-q', '-b', 'feat']);
+  writeFileSync(join(dir, 'extra.mjs'), 'export const extra = true;\n');
+  git(dir, ['add', '-A']); git(dir, ['commit', '-q', '-m', 'Add extra'], at(1_700_000_060));
+  git(dir, ['checkout', '-q', 'main']);
+  writeFileSync(join(dir, 'page.mjs'), 'export const version = 2;\n');
+  git(dir, ['add', '-A']); git(dir, ['commit', '-q', '-m', 'Bump'], at(1_700_000_120));
+  git(dir, ['merge', '-q', '--no-ff', 'feat', '-m', 'Merge feat'], at(1_700_000_180));
+  // A signed commit with a mergetag: written verbatim, its id must survive every hop.
+  const head = git(dir, ['rev-parse', 'HEAD']), tree = git(dir, ['rev-parse', 'HEAD^{tree}']);
+  const raw = `tree ${tree}\nparent ${head}\nauthor Alice Dev <alice@example.com> 1700000240 +0100\ncommitter Alice Dev <alice@example.com> 1700000240 +0100\n` +
+    `mergetag object ${head}\n type commit\n tag v1\n tagger Alice Dev <alice@example.com> 1700000200 +0100\n \n v1\n` +
+    'gpgsig -----BEGIN PGP SIGNATURE-----\n \n iQEzBAABCAAdFiEEexample\n =abcd\n -----END PGP SIGNATURE-----\n\nSigned release\n';
+  const signed = git(dir, ['hash-object', '-t', 'commit', '-w', '--stdin'], {}, raw);
+  git(dir, ['update-ref', 'refs/heads/main', signed]);
+  git(dir, ['tag', 'v1', signed]);
+  return { dir, signed };
+}
+
+test('git push and fetch through git-remote-tendril keep every commit id, signature, mergetag, mode and symlink', async () => {
   const root = mkdtempSync(join(tmpdir(), 'tendril-source-git-'));
-  const repoA = join(root, 'repo-a');
-  const repoB = join(root, 'repo-b');
-  const bareMirror = join(root, 'github-mirror.git');
-  const { session } = await openPublicSourceSession();
-
+  const { session } = await openSourceLog();
   try {
-    mkdirSync(repoA, { recursive: true });
-    git(repoA, ['init', '-b', 'main']);
-    writeFileSync(join(repoA, 'tendril.json'), JSON.stringify({ format: 'tendriller-page/v1', name: 'notes' }, null, 2) + '\n');
-    writeFileSync(join(repoA, 'page.mjs'), 'export const version = 1;\n');
-    mkdirSync(join(repoA, 'bin'), { recursive: true });
-    writeFileSync(join(repoA, 'bin/check.sh'), '#!/bin/sh\necho ok\n');
-    chmodSync(join(repoA, 'bin/check.sh'), 0o755);
-    symlinkSync('page.mjs', join(repoA, 'entry-link.mjs'));
-    git(repoA, ['add', '-A']);
-    git(repoA, ['commit', '-m', 'Initial commit'], {
-      GIT_AUTHOR_DATE: '1700000000 +0100',
-      GIT_COMMITTER_DATE: '1700000000 +0100',
-    });
+    const { dir, signed } = sampleRepo(root);
+    const expected = git(dir, ['rev-list', 'main']).split('\n');
+    const pushed = await helper(session, dir, ['list for-push', 'push refs/heads/main:refs/heads/main', 'push refs/tags/v1:refs/tags/v1']);
+    assert.match(pushed.out, /ok refs\/heads\/main\nok refs\/tags\/v1\n/u, pushed.err);
+    const repo = createSourceRepo(session);
+    assert.equal(await repo.resolve('main'), signed);
+    const head = await repo.getCommit('main');
+    assert.equal(head.signed, true);
+    assert.equal(head.message, 'Signed release\n');
+    assert.match(head.treeHash, /^cas:sha256-[0-9a-f]{64}$/u);
+    // A retried push is a no-op.
+    assert.match((await helper(session, dir, ['list for-push', 'push refs/heads/main:refs/heads/main'])).out, /ok refs\/heads\/main/u);
+    assert.equal((await repo.summary()).commitCount, expected.length);
 
-    // Feature branch + merge commit to verify multi-parent DAG SHA fidelity
-    git(repoA, ['checkout', '-b', 'feat']);
-    writeFileSync(join(repoA, 'extra.mjs'), 'export const extra = true;\n');
-    git(repoA, ['add', '-A']);
-    git(repoA, ['commit', '-m', 'Add extra feature'], {
-      GIT_AUTHOR_DATE: '1700000060 -0500',
-      GIT_COMMITTER_DATE: '1700000060 -0500',
-    });
+    const clone = join(root, 'b');
+    git(root, ['init', '-q', '-b', 'main', clone]);
+    const listed = await helper(session, clone, ['list']);
+    assert.match(listed.out, new RegExp(`${signed} refs/heads/main\\n`, 'u'));
+    assert.match(listed.out, /@refs\/heads\/main HEAD/u);
+    const fetched = await helper(session, clone, [`fetch ${signed} refs/heads/main`]);
+    assert.equal(fetched.err, '');
+    git(clone, ['update-ref', 'refs/heads/main', signed]);
+    git(clone, ['fsck', '--strict', '--no-dangling']);
+    assert.deepEqual(git(clone, ['rev-list', 'main']).split('\n'), expected);
+    assert.equal(git(clone, ['cat-file', 'commit', signed]), git(dir, ['cat-file', 'commit', signed]));
+    git(clone, ['checkout', '-q', 'main']);
+    assert.equal(readlinkSync(join(clone, 'entry-link.mjs')), 'page.mjs');
+    assert.notEqual(statSync(join(clone, 'bin/check.sh')).mode & 0o111, 0);
 
-    git(repoA, ['checkout', 'main']);
-    writeFileSync(join(repoA, 'page.mjs'), 'export const version = 2;\n');
-    git(repoA, ['add', '-A']);
-    git(repoA, ['commit', '-m', 'Bump version'], {
-      GIT_AUTHOR_DATE: '1700000120 +0200',
-      GIT_COMMITTER_DATE: '1700000120 +0200',
-    });
+    // A fast-forward from the clone and an incremental fetch back.
+    writeFileSync(join(clone, 'page.mjs'), 'export const version = 3;\n');
+    git(clone, ['commit', '-q', '-am', 'From clone'], at(1_700_000_300));
+    const next = git(clone, ['rev-parse', 'HEAD']);
+    assert.match((await helper(session, clone, ['list for-push', 'push refs/heads/main:refs/heads/main'])).out, /ok refs\/heads\/main/u);
+    await helper(session, dir, [`fetch ${next} refs/heads/main`]);
+    assert.equal(git(dir, ['cat-file', '-t', next]), 'commit');
 
-    git(repoA, ['merge', '--no-ff', 'feat', '-m', 'Merge feat into main'], {
-      GIT_AUTHOR_DATE: '1700000180 +0000',
-      GIT_COMMITTER_DATE: '1700000180 +0000',
-    });
+    // A stale push that is not a fast-forward is refused without force.
+    writeFileSync(join(dir, 'page.mjs'), 'export const version = 99;\n');
+    git(dir, ['commit', '-q', '-am', 'Stale'], at(1_700_000_400));
+    const stale = await helper(session, dir, ['list for-push', 'push refs/heads/main:refs/heads/main']);
+    assert.match(stale.out, /error refs\/heads\/main non_fast_forward/u);
+    assert.equal(await repo.resolve('main'), next);
 
-    const expectedRevList = git(repoA, ['rev-list', 'main']).split('\n');
-    assert.equal(expectedRevList.length, 4);
-
-    // Push all 4 commits in ONE atomic Chronolog operation via fast-export
-    const exported = execFileSync('git', ['fast-export', '--show-original-ids', 'main'], { cwd: repoA });
-    const pushResults = await applyFastExportToSession(session, new Uint8Array(exported));
-    assert.equal(pushResults.length, 1);
-    assert.equal(pushResults[0].ok, true);
-    assert.equal(pushResults[0].newSha, expectedRevList[0]);
-
-    // Checkout from Chronolog into fresh directory repoB with origin + upstream remotes
-    const checked = await checkoutSourceToDirectory(session, repoB, {
-      originUrl: 'tendril://page/notes',
-      upstreamUrl: 'https://starters.tendriller.dev/notes',
-    });
-    assert.equal(checked.headSha, expectedRevList[0]);
-    assert.deepEqual(git(repoB, ['rev-list', 'main']).split('\n'), expectedRevList);
-    assert.equal(git(repoB, ['remote', 'get-url', 'origin']), 'tendril://page/notes');
-    assert.equal(git(repoB, ['remote', 'get-url', 'upstream']), 'tendril://https/starters.tendriller.dev/notes');
-    assert.equal(readlinkSync(join(repoB, 'entry-link.mjs')), 'page.mjs');
-    assert.notEqual(statSync(join(repoB, 'bin/check.sh')).mode & 0o111, 0);
-
-    // Two-way lossless GitHub bare-repo mirror test
-    mkdirSync(bareMirror, { recursive: true });
-    git(bareMirror, ['init', '--bare']);
-    const pushedMirror = await mirrorSourceWithGitRemote(session, bareMirror, { direction: 'push' });
-    assert.equal(pushedMirror.pushedSha, expectedRevList[0]);
-    assert.deepEqual(git(bareMirror, ['rev-list', 'main']).split('\n'), expectedRevList);
-
-    // Commit directly to GitHub mirror (via repoB) and pull back into Chronolog with exact SHA
-    git(repoB, ['remote', 'add', 'github', bareMirror]);
-    writeFileSync(join(repoB, 'page.mjs'), 'export const version = 3;\n');
-    git(repoB, ['add', '-A']);
-    git(repoB, ['commit', '-m', 'Update from GitHub'], {
-      GIT_AUTHOR_DATE: '1700000300 +0000',
-      GIT_COMMITTER_DATE: '1700000300 +0000',
-    });
-    const githubTip = git(repoB, ['rev-parse', 'HEAD']);
-    git(repoB, ['push', 'github', 'main']);
-
-    const pulledMirror = await mirrorSourceWithGitRemote(session, bareMirror, { direction: 'pull' });
-    assert.equal(pulledMirror.pulledSha, githubTip);
-    const summary = (await session.query('source', { kind: 'summary' })).value;
-    assert.equal(summary.headSha, githubTip);
-    assert.equal(summary.commitCount, 5);
-
-    // Exercise gitremote-helpers(7) capabilities + list + import directly over stdio streams
-    const stdin = new PassThrough();
-    const stdout = new PassThrough();
-    const stderr = new PassThrough();
-    let outBuf = Buffer.alloc(0);
-    stdout.on('data', chunk => { outBuf = Buffer.concat([outBuf, chunk]); });
-
-    const helperDone = runGitRemoteHelper({
-      remoteName: 'origin',
-      remoteUrl: 'tendril://page/notes',
-      stdin,
-      stdout,
-      stderr,
-      withTargetSession: (_target, fn) => fn(session),
-    });
-    stdin.write('capabilities\nlist\n\n');
-    stdin.end();
-    await helperDone;
-    const output = outBuf.toString('utf8');
-    assert.match(output, /import\nexport\n/);
-    assert.match(output, new RegExp(`${githubTip} refs/heads/main`));
-
-    // Verify full `import refs/heads/main` stream emitted by runGitRemoteHelper imports cleanly into a fresh Git repo with bit-identical SHAs
-    const importIn = new PassThrough();
-    const importOut = new PassThrough();
-    const importErr = new PassThrough();
-    let importBuf = Buffer.alloc(0);
-    importOut.on('data', chunk => { importBuf = Buffer.concat([importBuf, chunk]); });
-    const importDone = runGitRemoteHelper({
-      remoteName: 'origin',
-      remoteUrl: 'tendril://page/notes',
-      stdin: importIn,
-      stdout: importOut,
-      stderr: importErr,
-      withTargetSession: (_target, fn) => fn(session),
-    });
-    importIn.write('import refs/heads/main\n\n');
-    importIn.end();
-    await importDone;
-    const importedRepo = join(root, 'imported-via-helper');
-    mkdirSync(importedRepo, { recursive: true });
-    git(importedRepo, ['init', '--bare']);
-    execFileSync('git', ['fast-import', '--quiet'], { cwd: importedRepo, input: importBuf });
-    assert.equal(git(importedRepo, ['rev-parse', 'refs/tendril/origin/heads/main']), githubTip);
+    // Checkout and a two-way fast-forward mirror.
+    const checkout = join(root, 'c');
+    const checked = await checkoutSourceToDirectory(session, checkout, { originUrl: 'tendril://page/notes', upstreamUrl: 'https://starters.example/notes' });
+    assert.equal(checked.headSha, next);
+    assert.equal(git(checkout, ['remote', 'get-url', 'upstream']), 'tendril://https/starters.example/notes');
+    assert.equal(readFileSync(join(checkout, 'page.mjs'), 'utf8'), 'export const version = 3;\n');
+    const bare = join(root, 'mirror.git');
+    git(root, ['init', '-q', '--bare', bare]);
+    assert.equal((await mirrorSourceWithGitRemote(session, bare, { direction: 'push' })).pushedSha, next);
+    git(checkout, ['remote', 'add', 'github', bare]);
+    writeFileSync(join(checkout, 'page.mjs'), 'export const version = 4;\n');
+    git(checkout, ['commit', '-q', '-am', 'From GitHub'], at(1_700_000_500));
+    git(checkout, ['push', '-q', 'github', 'main']);
+    const pulled = await mirrorSourceWithGitRemote(session, bare, { direction: 'pull' });
+    assert.equal(pulled.pulledSha, git(checkout, ['rev-parse', 'HEAD']));
+    assert.equal((await repo.summary()).mirror.url, bare);
   } finally {
     await session.close();
     rmSync(root, { recursive: true, force: true });
   }
 });
 
-test('local stdio MCP exposes source_tree, source_read, source_log, source_diff, and source_commit for git-less agents', async () => {
-  const { serveStdioMcp } = await import('../lib/mcp-stdio.mjs');
-  const { session } = await openPublicSourceSession();
-  const input = new PassThrough();
-  const output = new PassThrough();
+test('the recorded mirror URL never keeps credentials', async () => {
+  const { session } = await openSourceLog();
+  try {
+    const repo = createSourceRepo(session);
+    await repo.setMirror({ url: 'https://x-access-token:secret-token@github.com/o/r.git?token=abc#frag' });
+    assert.deepEqual((await repo.summary()).mirror, { url: 'https://github.com/o/r.git' });
+  } finally { await session.close(); }
+});
+
+test('a page binds its source repository on first write, so pages without source never need SQLite', async () => {
+  const { session } = await openSourceLog({ bound: false });
+  try {
+    const repo = createSourceRepo(session);
+    assert.equal(repo.initialized(), false);
+    assert.deepEqual(await repo.summary(), { format: 'chronolog-source/v2', defaultBranch: 'main', head: null, refCount: 0, commitCount: 0, mirror: null, initialized: false });
+    assert.deepEqual((await repo.tree()).files, []);
+    assert.deepEqual((await repo.log()).commits, []);
+    const first = await repo.commit({ files: { 'a.txt': 'a\n' }, message: 'First', operationId: 'first' });
+    assert.equal(first.outcome, 'updated');
+    assert.equal(repo.initialized(), true);
+    assert.deepEqual(session.topic('$reducers').topics.source, { module: 'chronolog/source', export: 'sourceRepo' });
+    assert.equal((await repo.init()).created, false);
+  } finally { await session.close(); }
+});
+
+for (const privateLog of [false, true]) {
+  test(`a release built from source names its derivation, and drift follows HEAD's tree (${privateLog ? 'private, salted' : 'public'})`, async () => {
+    const { session, device } = await openSourceLog({ privateLog });
+    try {
+      const repo = createSourceRepo(session);
+      assert.deepEqual(await repo.publication(), { published: null, head: null, source: null, drift: false });
+      const first = await repo.commit({ files: { 'index.html': '<p>v1</p>\n' }, message: 'v1', operationId: 'v1' });
+      const { derivation, treeHash } = await repo.derivation();
+      assert.equal(treeHash, first.treeHash);
+      const node = await session.cas.get(derivation.slice('cas:sha256-'.length), 'public');
+      const text = new TextDecoder().decode(node.bytes);
+      assert.equal(text.includes(treeHash.slice('cas:sha256-'.length)), !privateLog, 'a private source tree is only named salted');
+      const treeRoot = `cas:sha256-${'ab'.repeat(32)}`;
+      const provenance = await publicationProvenance({ derivation, treeRoot, runtime: 'test' }, device.identity);
+      const op = await session.submit({ operationId: 'publish-1', visibility: 'public', updates: [{ topic: '$publications', input: {
+        action: 'publish', entry: 'index.html', files: [{ path: 'index.html', hash: 'cd'.repeat(32), size: 10, type: 'text/html' }], ...provenance } }] });
+      assert.equal((await op.materialized()).outcome, 'accepted');
+      const clean = await repo.publication();
+      assert.equal(clean.drift, false);
+      assert.equal(clean.source, first.treeHash);
+      assert.equal(clean.published.derivation, derivation);
+      assert.equal(clean.published.signer, device.identity.publicKey);
+      await repo.commit({ files: { 'index.html': '<p>v2</p>\n' }, message: 'v2', operationId: 'v2' });
+      const drifted = await repo.publication();
+      assert.equal(drifted.drift, true);
+      assert.equal(drifted.source, first.treeHash);
+      assert.equal((await repo.publication({ ref: first.commitSha })).drift, false);
+    } finally { await session.close(); }
+  });
+}
+
+test('tendril builders drives every $builders action through one table', async () => {
+  const { session } = await openSourceLog({ builders: { builders: [], threshold: 1 } });
+  try {
+    let n = 0;
+    const run = (...args) => runSessionCommand({ session }, 'builders', args, { wait: 'materialized', operation: `builders-${n++}` });
+    const key = 'ef'.repeat(32);
+    await run('add', key);
+    assert.deepEqual(session.topic('$builders').builders, [key]);
+    await run('remove', key);
+    assert.deepEqual(session.topic('$builders').builders, []);
+    await run('set-policy', '{"quorum":3}');
+    assert.equal(session.topic('$builders').quorum, 3);
+    const pardon = await run('pardon', key);
+    assert.equal(JSON.stringify(pardon).includes('not_distrusted'), true, JSON.stringify(pardon));
+    assert.deepEqual((await run('sanctions')).sanctions, []);
+    // `prove` reaches the reducer's one-step proof check: a claim that is not a signed claim is refused there.
+    const proof = await run('prove', JSON.stringify({ claim: { payload: {} }, verify: { kind: 'replay-step', proof: {}, derivation: {} } }));
+    assert.ok(JSON.stringify(proof).includes('invalid_claim'), JSON.stringify(proof));
+    await assert.rejects(run('nope'), /builders inspect\|sanctions/u);
+  } finally { await session.close(); }
+});
+
+test('a concurrent push with an earlier timestamp keeps both commits and the refs converge', async () => {
+  const { session: a, open } = await openSourceLog();
+  const otherDevice = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
+  try {
+    await (await a.admitMember({ publicKey: otherDevice.identity.publicKey, wrapKey: otherDevice.wrapKey.publicKey, reader: true, writer: true, publisher: true })).materialized();
+    const repoA = createSourceRepo(a);
+    const base = await repoA.commit({ files: { 'a.txt': 'base\n' }, message: 'Base', operationId: 'base' });
+    const b = await open(otherDevice);
+    await b.mergeFacts(await a.exportFacts());
+    const repoB = createSourceRepo(b);
+    // B's clock runs behind: its later push orders first on every replica.
+    const mine = await repoA.commit({ patch: { 'a.txt': 'mine\n' }, message: 'Mine', operationId: 'mine', expectedOldSha: base.commitSha });
+    const theirs = await repoB.commit({ patch: { 'b.txt': 'theirs\n' }, message: 'Theirs', operationId: 'theirs', expectedOldSha: base.commitSha,
+      author: { name: 'Bob', email: 'bob@example.com', timestampSec: 1, tzOffset: '+0000' } });
+    assert.equal(mine.outcome, 'updated');
+    assert.equal(theirs.outcome, 'updated');
+    await a.mergeFacts(await b.exportFacts());
+    await b.mergeFacts(await a.exportFacts());
+    const heads = await Promise.all([repoA, repoB].map(r => r.resolve('main')));
+    assert.equal(heads[0], heads[1]);
+    const conflicts = await Promise.all([repoA, repoB].map(async r => (await r.refs({ prefix: 'refs/conflicts/' })).refs));
+    assert.deepEqual(conflicts[0], conflicts[1]);
+    assert.equal(conflicts[0].length, 1);
+    assert.deepEqual(new Set([heads[0], conflicts[0][0].sha]), new Set([mine.commitSha, theirs.commitSha]));
+    assert.deepEqual(await repoA.has([mine.commitSha, theirs.commitSha]), [mine.commitSha, theirs.commitSha]);
+    await b.close();
+  } finally { await a.close(); }
+});
+
+test('a retried commit with the same operationId yields one commit', async () => {
+  const { session } = await openSourceLog();
+  try {
+    const repo = createSourceRepo(session);
+    const first = await repo.commit({ files: { 'a.txt': 'one\n' }, message: 'One', operationId: 'same',
+      author: { name: 'A', email: 'a@example.com', timestampSec: 100, tzOffset: '+0000' } });
+    const retry = await repo.commit({ files: { 'a.txt': 'one\n' }, message: 'One', operationId: 'same',
+      author: { name: 'A', email: 'a@example.com', timestampSec: 200, tzOffset: '+0000' } });
+    assert.equal(retry.replayed, true);
+    assert.equal(retry.sha, first.commitSha);
+    assert.equal((await repo.summary()).commitCount, 1);
+  } finally { await session.close(); }
+});
+
+test('paths outside the source path policy and secrets on public pages are refused', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tendril-source-secret-'));
+  const { session } = await openSourceLog();
+  try {
+    const repo = createSourceRepo(session);
+    for (const path of ['.git/config', 'a/../b', 'a//b', '__proto__', 'x\\y', '.GIT/hooks/pre-commit', 'a\nb']) {
+      await assert.rejects(repo.commit({ files: { [path]: 'x' }, message: 'bad', operationId: `bad-${path}` }), { code: 'source_path_invalid' }, path);
+    }
+    await assert.rejects(repo.commit({ files: { 'keys/server.pem': 'x' }, message: 'secret', operationId: 'secret' }), { code: 'source_secret_blocked' });
+    writeFileSync(join(dir, 'page.mjs'), 'export const ok = true;\n');
+    writeFileSync(join(dir, '.env'), 'API_SECRET=do-not-leak\n');
+    const res = await commitDirectoryToSource(session, dir, { message: 'Clean commit' });
+    assert.equal(res.outcome, 'updated');
+    assert.deepEqual((await repo.tree()).files.map(f => f.path), ['page.mjs']);
+  } finally {
+    await session.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a 10 MB private repository round-trips through encrypted content', async () => {
+  const { session } = await openSourceLog({ privateLog: true });
+  try {
+    const repo = createSourceRepo(session);
+    const files = {};
+    for (let i = 0; i < 10; i++) files[`assets/blob-${i}.bin`] = Uint8Array.from({ length: 1024 * 1024 }, (_, j) => (i * 31 + j * 7) & 255);
+    const committed = await repo.commit({ files, message: 'Large private', operationId: 'large' });
+    assert.equal(committed.outcome, 'updated');
+    const head = await repo.getCommit('main');
+    assert.equal(head.treeRef.profile, 'authored-content-v1');
+    assert.equal(head.bytes, 10 * 1024 * 1024);
+    const read = await repo.read('main', 'assets/blob-7.bin');
+    assert.deepEqual(read.bytes, files['assets/blob-7.bin']);
+    const patched = await repo.commit({ patch: { 'assets/blob-0.bin': 'small now' }, message: 'Shrink', operationId: 'shrink' });
+    const diff = await repo.diff(undefined, patched.commitSha);
+    assert.deepEqual(diff.changes.map(c => [c.path, c.status]), [['assets/blob-0.bin', 'modified']]);
+  } finally { await session.close(); }
+});
+
+test('1,000 commits of 100 files push in chunks, page through log and tree, and stay readable', { timeout: 600_000 }, async () => {
+  const root = mkdtempSync(join(tmpdir(), 'tendril-source-scale-'));
+  const { session } = await openSourceLog();
+  try {
+    const dir = join(root, 'big');
+    git(root, ['init', '-q', '-b', 'main', dir]);
+    // fast-import builds the history quickly: 100 files, each commit rewrites one of them.
+    let stream = '';
+    for (let c = 0; c < 1000; c++) {
+      stream += `commit refs/heads/main\ncommitter Dev <dev@example.com> ${1_700_000_000 + c} +0000\ndata ${`c${c}\n`.length}\nc${c}\n`;
+      const files = c === 0 ? Array.from({ length: 100 }, (_, i) => i) : [c % 100];
+      for (const i of files) { const body = `file ${i} rev ${c}\n`; stream += `M 100644 inline src/d${i % 10}/f${i}.txt\ndata ${body.length}\n${body}`; }
+      stream += '\n';
+    }
+    git(dir, ['fast-import', '--quiet'], {}, stream);
+    const tip = git(dir, ['rev-parse', 'main']);
+    const pushed = await helper(session, dir, ['list for-push', 'push refs/heads/main:refs/heads/main']);
+    assert.match(pushed.out, /ok refs\/heads\/main/u, pushed.err);
+    const repo = createSourceRepo(session);
+    assert.equal((await repo.summary()).commitCount, 1000);
+    let count = 0, cursor;
+    do { const page = await repo.log({ limit: 256, cursor }); count += page.commits.length; cursor = page.cursor; } while (cursor);
+    assert.equal(count, 1000);
+    const first = await repo.tree('main', { limit: 60 });
+    const rest = await repo.tree('main', { cursor: first.cursor, limit: 60 });
+    assert.equal(first.files.length + rest.files.length, 100);
+    assert.equal(rest.cursor, null);
+    assert.equal(new TextDecoder().decode((await repo.read(tip, 'src/d9/f99.txt')).bytes), 'file 99 rev 999\n');
+  } finally {
+    await session.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('the stdio MCP server lists the contract source tools and commits idempotently', async () => {
+  const { sourceToolDescriptors } = await import('@tendriller/core/source-tools');
+  const page = { type: 'string', minLength: 1, maxLength: 64, description: 'Workspace page slug or page id (see pages_list).' };
+  const listed = (await listTools()).filter(tool => tool.name.startsWith('source_'));
+  assert.deepEqual(listed, sourceToolDescriptors({ page }));
+
+  const { session } = await openSourceLog();
+  const input = new PassThrough(), output = new PassThrough();
   const responses = [];
   let buf = '';
   output.on('data', chunk => {
-    buf += chunk.toString('utf8');
-    let nl;
-    while ((nl = buf.indexOf('\n')) >= 0) {
-      const line = buf.slice(0, nl).trim();
-      buf = buf.slice(nl + 1);
-      if (line) responses.push(JSON.parse(line));
-    }
+    buf += chunk;
+    for (let nl; (nl = buf.indexOf('\n')) >= 0; buf = buf.slice(nl + 1)) if (buf.slice(0, nl).trim()) responses.push(JSON.parse(buf.slice(0, nl)));
   });
   const ac = new AbortController();
-  const pages = {
-    list: async () => [{ slug: 'notes', id: 'aaaaaaaaaaaa', name: 'Notes', running: true }],
-    open: async () => ({ session, notify: async () => ({}), close: async () => {} }),
-  };
-  const running = serveStdioMcp(pages, { input, output, signal: ac.signal });
-  const rpc = async (id, method, params) => {
+  const running = serveStdioMcp({ list: async () => [{ slug: 'notes', id: 'aaaaaaaaaaaa' }], open: async () => ({ session }) }, { input, output, signal: ac.signal });
+  let id = 0;
+  const call = async (name, args) => {
     const before = responses.length;
-    input.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
+    input.write(JSON.stringify({ jsonrpc: '2.0', id: ++id, method: 'tools/call', params: { name, arguments: { page: 'notes', ...args } } }) + '\n');
     while (responses.length === before) await new Promise(r => setTimeout(r, 10));
-    return responses[before];
+    return responses[before].result.structuredContent;
   };
   try {
-    const list = await rpc(1, 'tools/list', {});
-    const toolNames = list.result.tools.map(t => t.name);
-    for (const expected of ['source_tree', 'source_read', 'source_log', 'source_diff', 'source_commit']) {
-      assert.ok(toolNames.includes(expected), `Missing MCP tool ${expected}`);
-    }
-    const committed = await rpc(2, 'tools/call', {
-      name: 'source_commit',
-      arguments: {
-        page: 'notes',
-        patch: { 'tendril.json': '{"format":"tendriller-page/v1","name":"notes"}\n', 'page.mjs': 'export const hi = "mcp";\n' },
-        message: 'Commit via git-less MCP\n',
-      },
-    });
-    const commitData = JSON.parse(committed.result.content[0].text);
-    assert.match(commitData.commitSha, /^[0-9a-f]{40}$/u);
-    assert.equal(commitData.receipt.outcome, 'accepted');
-
-    const tree = JSON.parse((await rpc(3, 'tools/call', { name: 'source_tree', arguments: { page: 'notes' } })).result.content[0].text);
-    assert.deepEqual(tree.files.map(f => f.path), ['page.mjs', 'tendril.json']);
-
-    const read = JSON.parse((await rpc(4, 'tools/call', { name: 'source_read', arguments: { page: 'notes', path: 'page.mjs' } })).result.content[0].text);
-    assert.equal(read.content, 'export const hi = "mcp";\n');
-
-    const log = JSON.parse((await rpc(5, 'tools/call', { name: 'source_log', arguments: { page: 'notes' } })).result.content[0].text);
-    assert.equal(log.commits.length, 1);
-    assert.equal(log.drifted, true);
+    const commit = { patch: { 'page.mjs': 'export const hi = "mcp";\n' }, message: 'Via MCP', operationId: 'mcp-1' };
+    const first = await call('source_commit', commit);
+    assert.match(first.commitSha, /^[0-9a-f]{40}$/u);
+    const retried = await call('source_commit', commit);
+    assert.equal(retried.replayed, true);
+    assert.equal(retried.sha, first.commitSha);
+    assert.deepEqual((await call('source_tree', {})).files.map(f => f.path), ['page.mjs']);
+    assert.equal((await call('source_read', { path: 'page.mjs' })).content, 'export const hi = "mcp";\n');
+    assert.equal((await call('source_log', {})).commits.length, 1);
+    assert.equal((await call('source_read', { path: '../etc/passwd' })).code, 'source_path_invalid');
   } finally {
     ac.abort();
     input.end();
     await running.catch(() => {});
     await session.close();
-  }
-});
-
-test('declarative tendril.json page with @tendriller/kit bare imports and zero worker/build shims bundles cleanly', async () => {
-  const { build } = await import('esbuild');
-  const { bundlePage } = await import('../../../docs/tutorial/shared/page-build.mjs');
-  const { pathToFileURL } = await import('node:url');
-  const root = mkdtempSync(join(tmpdir(), 'tendril-kit-decl-'));
-  const out = join(root, 'dist');
-  try {
-    writeFileSync(join(root, 'tendril.json'), JSON.stringify({ format: 'tendriller-page/v1', name: 'mini' }, null, 2) + '\n');
-    writeFileSync(join(root, 'index.html'), '<!doctype html><html><head><meta charset="utf-8"><title>Mini</title></head><body><script type="module" src="./page.mjs"></script></body></html>');
-    writeFileSync(join(root, 'domain.mjs'), 'export const definition = { id: "mini", commands: {}, queries: {} };\n');
-    writeFileSync(join(root, 'page.mjs'), 'import { browserProfileId } from "@tendriller/kit";\nconsole.log(typeof browserProfileId);\n');
-    mkdirSync(out, { recursive: true });
-    writeFileSync(join(out, 'index.html'), readFileSync(join(root, 'index.html'), 'utf8'));
-    await bundlePage(build, {
-      root: pathToFileURL(root + '/'),
-      output: pathToFileURL(out + '/'),
-      nodePaths: [join(import.meta.dirname, '../../node_modules'), join(import.meta.dirname, '../../../node_modules')],
-      extra: { logLevel: 'silent' },
-    });
-    assert.ok(statSync(join(out, 'page.mjs')).size > 0);
-    assert.ok(statSync(join(out, 'worker.mjs')).size > 0);
-    assert.match(readFileSync(join(out, 'index.html'), 'utf8'), /modulepreload.*page\.mjs/);
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
-test('public source commit strips/blocks .env secrets by default', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'tendril-source-secret-'));
-  const { session } = await openPublicSourceSession();
-  try {
-    writeFileSync(join(dir, 'page.mjs'), 'export const ok = true;\n');
-    writeFileSync(join(dir, '.env'), 'API_SECRET=do-not-leak\n');
-    const res = await commitDirectoryToSource(session, dir, { message: 'Clean commit' });
-    assert.equal(res.receipt.outcome, 'accepted');
-    assert.equal(Object.hasOwn(res.commit.files, '.env'), false);
-    assert.equal(Object.hasOwn(res.commit.files, 'page.mjs'), true);
-  } finally {
-    await session.close();
-    rmSync(dir, { recursive: true, force: true });
   }
 });

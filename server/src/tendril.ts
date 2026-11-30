@@ -2,11 +2,12 @@ import { isDiscoverySocket, closeDiscoverySocket, openDiscoveryHubStream, closeD
 import { isSetupWatch, notifySetupChanged, openSetupHubStream } from './setup-watch';
 import { applicationPrepared, withAuthorityMutation } from './authority';
 import { accountEmails, attestGrantedAgent, checkInvite, issueAgentAttestation, ownerAdmissionEmail, recordInviteRedemption } from './admissions';
-import { persistControlReplica, readControlState, takeReplicaBuilds } from './control-replay';
-import { isParanoid } from './control-state';
+import { persistControlReplica, publicReadMirrorDeadline, readControlState, syncPublicReadMirror, takeReplicaBuilds } from './control-replay';
+import { historyDeadline, historyMaintenance } from './history-archive';
+import { isParanoid, versionFinalized } from './control-state';
 import { requireParanoidFor } from './paranoid';
 import { isPublicationWatch, notifyPublicationWatchers } from "./publication-watch";
-import { changeLifetime, lifetimeChangePending, recoverLifetimeChange } from './lifetime';
+import { EXPIRES as LIFETIME_EXPIRES, ephemeralExpiry, lifetimeChangePending, recoverLifetimeChange } from './lifetime';
 import { isPeerSocket, handlePeerMessage, closePeer, nextPeerDeadline, expirePeers, openRendezvousHubStream, handlePeerHubData, closePeerHubStream, type PeerState } from './peers';
 import { isRelaySocket, handleRelayMessage, closeRelay, nextRelayDeadline, expireRelays } from './peer-relay';
 import { closeInvitationSocket, isInvitationSocket, handleInvitationMessage, openInvitationHubStream, handleInvitationHubData, type InvitationState } from './peer-invitations';
@@ -27,7 +28,7 @@ import { DeadlineAlarm } from './alarm';
 import { admitPageTraffic, assetLaneOf, controlLaneOf } from './traffic-budget';
 import { requestTiming, withServerTiming } from './server-timing';
 import { Transactions, type CommitEffect } from './transactions';
-import { createVersion, deleteUnreferencedContent, pinnedPublicationFile, pinnedPublicationGrant, servedVersion, storeContent, versionFiles, type VersionFile } from './files';
+import { copyContent, createVersion, deleteUnreferencedContent, pinnedPublicationFile, pinnedPublicationGrant, servedVersion, storeContent, versionFiles, type VersionFile } from './files';
 import { HttpError, json, readJson, toErrorResponse } from './http';
 import { parseShareExpiry } from './sharing';
 import { AGENT_PQ_WRAP_KEY_RE, AGENT_PUBLIC_KEY_RE, AGENT_WRAP_KEY_RE, handleAgentGrants, mirroredAgents, notifyAgentHub, notifyGrantedAgents, validAgentBio, validAgentHandle, writeLocalGrant } from './agent-grants';
@@ -197,11 +198,6 @@ export class Tendril extends DurableObject<Env> {
       }
       if (kind === "lifecycle") return await handleLifecycle(this, req, url);
       if (kind === "remix-source" && req.method === "GET") return this.remixSource(req);
-      if (kind === "account" && url.pathname === "/account/keep" && req.method === "POST") {
-        const account = req.headers.get("x-account-id") ?? "";
-        if (!account || account !== this.db.get<string | null>("owner_account", null)) throw new HttpError(403, "owner_required");
-        return json(await this.keepEphemeralPage(`owner:${account}`), 200, { "Cache-Control": "no-store" });
-      }
       if (kind === "icon-blob" && (req.method === "GET" || req.method === "HEAD")) {
         if (this.db.get<boolean>("disabled", false)) return new Response("Not found", { status: 404, headers: { "Cache-Control": "no-store" } });
         const parts = url.pathname.split("/");
@@ -297,7 +293,8 @@ export class Tendril extends DurableObject<Env> {
             guests_waiting: this.db.one<{ n: number }>("SELECT COUNT(*) AS n FROM guest_accounts WHERE approved = 0")?.n ?? 0,
             open_readers: this.db.get<boolean>("open_readers", false),
             open_writers: this.db.get<boolean>("open_writers", false),
-            ephemeral_expires_at: this.db.get<number | null>("ephemeral_expires_at", null),
+            lifetime: this.db.get<string>("lifetime", "ad_hoc"),
+            expires_at: ephemeralExpiry(this),
             last_activity: this.db.one<{ ts: number; summary: string }>("SELECT ts, summary FROM activity ORDER BY seq DESC LIMIT 1"),
             ...lifecycleSummary(this),
           });
@@ -568,9 +565,6 @@ export class Tendril extends DurableObject<Env> {
     const label = account ? await this.env.ACCOUNTS.prepare("SELECT login FROM identities WHERE account_id = ? ORDER BY created_at LIMIT 1")
       .bind(account).first<{ login: string }>() : null;
     const now = this.now();
-    const isEphemeral = body.ephemeral === true;
-    const rawTtl = typeof body.ephemeralTtlMs === "number" && Number.isFinite(body.ephemeralTtlMs) ? Math.floor(body.ephemeralTtlMs) : DAY;
-    const ephemeralExpiresAt = isEphemeral ? now + Math.min(7 * DAY, Math.max(5 * 60 * 1000, rawTtl)) : null;
     const key = newPageKey(), keyHash = await sha256Hex(key);
     const grant = this.transaction(() => {
       this.db.set("id", id);
@@ -587,7 +581,6 @@ export class Tendril extends DurableObject<Env> {
       this.db.set("application", applicationSelection(body.application ?? { id: Array.from(crypto.getRandomValues(new Uint8Array(32)), byte => byte.toString(16).padStart(2, "0")).join("") }));
       if (body.application !== undefined) this.db.set("application_pinned", true);
       this.db.set("created_at", now);
-      if (ephemeralExpiresAt !== null) this.db.set("ephemeral_expires_at", ephemeralExpiresAt);
       this.db.set("next_cleanup", now + DAY);
       this.db.run(
         "INSERT INTO links (id, key, key_hash, role, label, created_at, expires_at) VALUES ('l_main', ?, ?, 'owner', 'main', ?, NULL)",
@@ -604,31 +597,36 @@ export class Tendril extends DurableObject<Env> {
   }
 
   /**
-   * Owner-direct page creation with zero agent required (used by Remix and browser-first starter launch).
-   * Optionally seeds immutable public v1 files into R2 and rewrites `configuration.json` to bind
-   * the brand-new `applicationId`, `page_url`, and optional `authority` hint.
+   * Owner-direct page creation with zero agent required (`allocatePage` in owner-pages.ts:
+   * forks, remixes, blueprints). `copyFrom` names another page's current publication files;
+   * they are copied by content hash (R2 to R2) and `configuration.json` is rewritten to bind
+   * the new `applicationId`, `page_url`, optional authority hint, blueprint and fork handoff.
    */
   private async createOwned(req: Request): Promise<Response> {
     if (this.exists()) throw new HttpError(409, "exists");
     const id = req.headers.get("x-tendril-id") ?? "";
     const account = req.headers.get("x-account-id") ?? "";
     if (!id || !account) throw new HttpError(400, "bad_request", "Missing page ID or owner account");
-    const body = await readJson(req, 8 * 1024 * 1024);
+    const body = await readJson(req, 512 * 1024);
     const name = body.name === undefined ? "New Page" : validName(body.name);
-    const entry = typeof body.entry === "string" && body.entry.trim() ? body.entry.trim() : "index.html";
-    const rawFiles = Array.isArray(body.files) ? body.files : [];
-    const rewriteConfigJson = body.rewriteConfigJson === true;
     const authorityHint = body.authorityHint && typeof body.authorityHint === "object" ? body.authorityHint : null;
     const activitySummary = typeof body.activitySummary === "string" && body.activitySummary.trim()
       ? body.activitySummary.trim().slice(0, 200)
       : `Page "${name}" created from dashboard`;
+    const copyFrom = body.copyFrom as { sourceId?: unknown; entry?: unknown; files?: unknown } | undefined;
+    const files = copyFrom ? copyFrom.files : [];
+    if (copyFrom !== undefined && (typeof copyFrom.sourceId !== "string" || !/^[a-z2-7]{12}$/.test(copyFrom.sourceId) || !Array.isArray(files) ||
+        (files as Array<Record<string, unknown>>).some(f => !f || typeof f.path !== "string" || typeof f.type !== "string" ||
+          typeof f.hash !== "string" || !/^[0-9a-f]{64}$/.test(f.hash) || typeof f.size !== "number" || typeof f.risk !== "number")))
+      throw new HttpError(400, "invalid_copy_source");
+    const entry = typeof copyFrom?.entry === "string" && copyFrom.entry ? copyFrom.entry : "index.html";
+    const now = this.now();
+    if (body.lifetime !== undefined && body.lifetime !== "ad_hoc" && body.lifetime !== "ephemeral") throw new HttpError(400, "bad_request", "lifetime must be ad_hoc or ephemeral");
+    const expiresAt = body.lifetime === "ephemeral" ? body.expiresAt : null;
+    if (expiresAt !== null && (typeof expiresAt !== "number" || !Number.isFinite(expiresAt) || expiresAt <= now)) throw new HttpError(400, "bad_request", "An ephemeral page needs a future expiresAt");
 
     const label = await this.env.ACCOUNTS.prepare("SELECT login FROM identities WHERE account_id = ? ORDER BY created_at LIMIT 1")
       .bind(account).first<{ login: string }>();
-    const now = this.now();
-    const isEphemeral = body.ephemeral === true;
-    const rawTtl = typeof body.ephemeralTtlMs === "number" && Number.isFinite(body.ephemeralTtlMs) ? Math.floor(body.ephemeralTtlMs) : DAY;
-    const ephemeralExpiresAt = isEphemeral ? now + Math.min(7 * DAY, Math.max(5 * 60 * 1000, rawTtl)) : null;
     const key = newPageKey(), keyHash = await sha256Hex(key);
     if (body.applicationId !== undefined && (typeof body.applicationId !== 'string' || !/^[0-9a-f]{64}$/.test(body.applicationId))) throw new HttpError(400, 'application_id_invalid');
     const appId = typeof body.applicationId === 'string' ? body.applicationId : Array.from(crypto.getRandomValues(new Uint8Array(32)), byte => byte.toString(16).padStart(2, "0")).join("");
@@ -646,10 +644,10 @@ export class Tendril extends DurableObject<Env> {
       this.db.set("owner_account", account);
       this.db.set("claimed_at", now);
       if (label) this.db.set("owner_label", label.login.slice(0, 80));
-      this.db.set("lifetime", "ad_hoc");
+      this.db.set("lifetime", expiresAt !== null ? "ephemeral" : "ad_hoc");
+      if (expiresAt !== null) this.db.set(LIFETIME_EXPIRES, expiresAt);
       this.db.set("application", applicationSelection({ id: appId }));
       this.db.set("created_at", now);
-      if (ephemeralExpiresAt !== null) this.db.set("ephemeral_expires_at", ephemeralExpiresAt);
       this.db.set("next_cleanup", now + DAY);
       this.db.run(
         "INSERT INTO links (id, key, key_hash, role, label, created_at, expires_at) VALUES ('l_main', ?, ?, 'owner', 'main', ?, NULL)",
@@ -660,81 +658,76 @@ export class Tendril extends DurableObject<Env> {
 
     const pageUrlValue = this.mainPageUrl();
     let version = 0;
-    if (rawFiles.length > 0) {
+    const copied = (files ?? []) as Array<{ path: string; hash: string; type: string; size: number; risk: number }>;
+    if (copyFrom && copied.length > 0) {
       const ent = await getAccountEntitlements(this.env, account, now).catch(() => null);
       const pageLimit = ent?.quotas.pageStorageBytes;
       const versionMap = new Map<string, VersionFile>();
-      for (const item of rawFiles as Array<{ path?: unknown; type?: unknown; bytesBase64?: unknown }>) {
-        if (!item || typeof item.path !== "string" || typeof item.type !== "string" || typeof item.bytesBase64 !== "string") {
-          throw new HttpError(400, "invalid_seed_file");
+      for (const file of copied) {
+        const sourceKey = `t/${copyFrom.sourceId}/files/${file.hash}`;
+        if (file.path !== "configuration.json") {
+          await copyContent(this, { key: sourceKey, hash: file.hash, size: file.size, type: file.type, riskScore: file.risk }, { pageLimit });
+          versionMap.set(file.path, { path: file.path, hash: file.hash, type: file.type, size: file.size });
+          continue;
         }
-        let bytes: Uint8Array;
-        if (rewriteConfigJson && item.path === "configuration.json") {
-          let appConfig: Record<string, unknown> = {};
-          if (body.forkHandoff) {
-            try {
-              const decoded = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(item.bytesBase64), c => c.charCodeAt(0)))) as Record<string, unknown>;
-              if (!decoded || typeof decoded !== 'object' || Array.isArray(decoded)) throw Error();
-              const { applicationId: _applicationId, page_url: _pageUrl, authority: _authority, blueprint: _blueprint, forkHandoff: _previousHandoff, ...rest } = decoded;
-              appConfig = rest;
-            } catch { throw new HttpError(400, 'fork_configuration_invalid', 'The published configuration cannot be used for a page fork.'); }
-          }
-          const nextConfig: Record<string, unknown> = {
-            ...appConfig,
-            applicationId: appId,
-            page_url: pageUrlValue,
-            ...(ephemeralExpiresAt !== null ? { ephemeralExpiresAt } : {}),
-            ...(authorityHint ? { authority: authorityHint } : {}),
-            ...(body.blueprint && typeof body.blueprint === "object" ? { blueprint: body.blueprint } : {}),
-            ...(body.forkHandoff ? { forkHandoff: body.forkHandoff } : {}),
-          };
-          bytes = new TextEncoder().encode(JSON.stringify(nextConfig, null, 2) + "\n");
-        } else {
-          const bin = atob(item.bytesBase64);
-          bytes = new Uint8Array(bin.length);
-          for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-        }
-        const hash = await sha256Hex(bytes);
-        await storeContent(this, bytes.slice().buffer, item.type, { pageLimit });
-        versionMap.set(item.path, { path: item.path, hash, type: item.type, size: bytes.byteLength });
+        // The source's app configuration stays; its page identity is replaced by the new page's.
+        const object = file.size <= 256 * 1024 ? await this.env.FILES.get(sourceKey) : null;
+        let appConfig: Record<string, unknown>;
+        try {
+          const decoded = JSON.parse(await object!.text()) as Record<string, unknown>;
+          if (!decoded || typeof decoded !== 'object' || Array.isArray(decoded)) throw Error();
+          const { applicationId: _a, page_url: _p, pageId: _i, authority: _au, blueprint: _b, forkHandoff: _f, expiresAt: _e, ...rest } = decoded;
+          appConfig = rest;
+        } catch { throw new HttpError(409, 'fork_configuration_invalid', 'The published configuration cannot be copied into a new page.'); }
+        const bytes = new TextEncoder().encode(JSON.stringify({
+          ...appConfig,
+          applicationId: appId,
+          page_url: pageUrlValue,
+          ...(expiresAt !== null ? { expiresAt } : {}),
+          ...(authorityHint ? { authority: authorityHint } : {}),
+          ...(body.blueprint && typeof body.blueprint === "object" ? { blueprint: body.blueprint } : {}),
+          ...(body.forkHandoff ? { forkHandoff: body.forkHandoff } : {}),
+        }, null, 2) + "\n");
+        const stored = await storeContent(this, bytes.slice().buffer, file.type, { pageLimit });
+        versionMap.set(file.path, { path: file.path, hash: stored.hash, type: file.type, size: stored.size });
       }
-      if (!versionMap.has(entry)) throw new HttpError(400, "entry_missing", `Entry file ${entry} missing from seeded files`);
+      if (!versionMap.has(entry)) throw new HttpError(400, "entry_missing", `Entry file ${entry} missing from copied files`);
       await createVersion(this, versionMap, null, `owner:${account}`, {
         entry,
         beforeCommit: async () => {},
         commit(v) { version = v; },
       });
-    }
-
-    if (rawFiles.length === 0) {
+    } else {
       if (body.blueprint && typeof body.blueprint === "object") this.db.set("pending_blueprint", body.blueprint);
       if (authorityHint) this.db.set("pending_authority_hint", authorityHint);
     }
     this.recordAccess();
     this.scheduleAlarm();
-    return json({ id, name, page_url: pageUrlValue, open_url: this.mainOpenUrl(), version, application: { id: appId }, ...(ephemeralExpiresAt !== null ? { ephemeral_expires_at: ephemeralExpiresAt } : {}) }, 201);
+    return json({ id, name, page_url: pageUrlValue, open_url: this.mainOpenUrl(), version, application: { id: appId },
+      lifetime: expiresAt !== null ? "ephemeral" : "ad_hoc", expires_at: expiresAt }, 201);
   }
 
-  /** Return ONLY public publication metadata for Remix (never private ops, keys, or envelopes). */
+  /** Public publication metadata for a copy (never private ops, keys, or envelopes). */
   private remixSource(req: Request): Response {
     const requester = req.headers.get("x-account-id") ?? "";
     const owner = this.db.get<string | null>("owner_account", null);
     const openReaders = this.db.get<boolean>("open_readers", false);
     if (this.db.get<boolean>("disabled", false)) throw new HttpError(403, "disabled", "This page is unavailable");
     if (!requester || (requester !== owner && !openReaders)) {
-      throw new HttpError(403, "forbidden", "Only the owner (or any signed-in user on a public page) can remix this page.");
+      throw new HttpError(403, "forbidden", "Only the owner (or any signed-in user on a public page) can copy this page.");
     }
     const v = servedVersion(this);
-    if (v <= 0) throw new HttpError(409, "not_published", "Publish a version before remixing this page.");
+    if (v <= 0) throw new HttpError(409, "not_published", "Publish a version before copying this page.");
     const ver = this.db.one<{ entry: string | null }>("SELECT entry FROM versions WHERE version = ?", v);
-    const files = versionFiles(this, v);
     return json({
       id: this.tid,
+      owner: requester === owner,
       name: this.db.get("name", "Tendril"),
       icon: this.db.get<string | null>("icon", null),
       theme_color: this.db.get<string | null>("theme_color", null),
       entry: ver?.entry || "index.html",
-      files,
+      files: this.db.all(`SELECT f.path, f.hash, f.type, f.size, COALESCE(s.risk_score, 0) AS risk FROM version_files f
+        LEFT JOIN stored_files s ON s.hash = f.hash WHERE f.version = ? ORDER BY f.path`, v),
     });
   }
 
@@ -940,11 +933,11 @@ export class Tendril extends DurableObject<Env> {
       // other files); one asset-lane charge, like one file. `grant: null`: check files one by one.
       // Paranoid mode (docs/design/PARANOID_MODE.md): no grant the Worker could keep, so every file
       // of a visit is authorized on its own and a revocation applies at once.
-      if (pinnedGrant) {
-        const control = await readControlState(this);
-        return json({ grant: control && isParanoid(control) ? null : pinnedPublicationGrant(this, version, principal.role) });
-      }
-      return json(pinnedPublicationFile(this, version, url.searchParams.get("path") ?? "", principal.role));
+      const control = await readControlState(this);
+      // Only a finalized release's files may be cached as immutable (files.ts `pinnedAssetResponse`).
+      const finalized = control !== null && versionFinalized(this, control, version);
+      if (pinnedGrant) return json({ grant: control && isParanoid(control) ? null : pinnedPublicationGrant(this, version, principal.role, finalized) });
+      return json(pinnedPublicationFile(this, version, url.searchParams.get("path") ?? "", principal.role, finalized));
     }
     if (url.pathname === "/claim/session" && req.method === "POST") {
       const b = await readJson(req, 4096);
@@ -1098,27 +1091,15 @@ export class Tendril extends DurableObject<Env> {
     return pageUrl(this.env, this.tid, key, this.activeSubdomain());
   }
 
-  /** Promote a temporary (24h ephemeral) fork to a permanent resident page in place. */
-  async keepEphemeralPage(by: string): Promise<{ ok: true; id: string; permanent: true; wasEphemeral: boolean }> {
-    const expires = this.db.get<number | null>("ephemeral_expires_at", null);
-    if (expires !== null) {
-      if (expires <= this.now() && !lifetimeChangePending(this)) throw new HttpError(410, "fork_expired", "This temporary fork has expired");
-      await changeLifetime(this, "resident");
-      addActivity(this, { kind: "updated", summary: "Kept temporary fork permanently", by });
-    } else if (this.db.get<string>("lifetime", "ad_hoc") !== "resident") {
-      throw new HttpError(409, "not_ephemeral", "This page is not a temporary fork");
-    }
-    return { ok: true, id: this.tid, permanent: true, wasEphemeral: expires !== null };
-  }
-
   expiresAt(): number | null {
     if (this.db.get<boolean>("disabled", false)) {
       return (this.db.get<number | null>("disabled_at", null) ?? this.db.get<number>("created_at", this.now())) + 90 * DAY;
     }
-    // Archived pages keep their tombstone until the owner deletes them.
+    // An ephemeral page is deleted at its expiry, archived or not (lifetime.ts).
+    const ephemeral = ephemeralExpiry(this);
+    if (ephemeral !== null) return ephemeral;
+    // Other archived pages keep their tombstone until the owner deletes them.
     if (isArchived(this)) return null;
-    const ephemeralExpires = this.db.get<number | null>("ephemeral_expires_at", null);
-    if (ephemeralExpires !== null) return ephemeralExpires;
     if (!this.db.get<string | null>("owner_account", null)) {
       return this.db.get<number>("unclaimed_since", this.db.get<number>("created_at", 0)) + DAY;
     }
@@ -1350,6 +1331,8 @@ export class Tendril extends DurableObject<Env> {
     if (peerDue !== null) times.push(peerDue);
     const relayDue = nextRelayDeadline(this);
     if (relayDue !== null) times.push(relayDue);
+    // Retries of the history archive and of the edge's public-read mirror (history-archive.ts).
+    for (const due of [historyDeadline(this), publicReadMirrorDeadline(this)]) if (due !== null) times.push(due);
     if (lifetimeChangePending(this)) times.push(now + 5000);
     else if (expires !== null) times.push(expires);
     return this.alarms.ensure(Math.max(Math.min(...times) - this.skew, Date.now() + 1));
@@ -1370,6 +1353,8 @@ export class Tendril extends DurableObject<Env> {
       await expireRelays(this);
       try { await persistControlReplica(this); }
       catch (error) { console.error('Control replica persistence failed', error); }
+      if ((publicReadMirrorDeadline(this) ?? Infinity) <= this.now()) await syncPublicReadMirror(this);
+      await historyMaintenance(this);
       if (this.db.get<number>('next_cleanup', 0) <= this.now()) await this.cleanup();
       const expires = this.expiresAt();
       if (expires !== null && expires <= this.now() && !lifetimeChangePending(this)) await this.destroy();

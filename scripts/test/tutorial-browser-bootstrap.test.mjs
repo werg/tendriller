@@ -169,7 +169,7 @@ async function prepareBrowserFork(device, metadata) {
 function forkConfiguration(configuration, prepared) {
   return { ...configuration, forkHandoff: {
     requestId: 'retained-browser-fork', sourceOrigin: 'https://source.pages.example',
-    parentLogId: prepared.parentLogId, mode: prepared.mode, label: 'Retained fork', keepParentWriters: false,
+    parentLogId: prepared.parentLogId, mode: prepared.mode, label: 'Retained fork', keepParentWriters: false, lifetime: 'ad_hoc', starter: 'state',
   } };
 }
 

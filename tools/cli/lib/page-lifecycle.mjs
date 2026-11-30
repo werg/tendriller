@@ -103,7 +103,7 @@ export async function reseedPublication({ session, control }, { output, signal, 
   if (!current || !Array.isArray(current.files) || !current.files.length) return { republished: false, reason: 'no_publication' };
   const local = await outputAssets(output, current.files);
   const rest = current.files.filter(file => !local.has(file.hash));
-  const recovered = rest.length ? await recoverPublication(session, { id: current.opId, payload: { files: rest } }, { signal }) : { complete: true, files: [], missing: [] };
+  const recovered = rest.length ? await recoverPublication(session, { ...current, files: rest }, { signal }) : { complete: true, files: [], missing: [] };
   if (!recovered.complete) throw fail('reseed_assets_missing', 'Some published files are not in this workspace or on connected peers; publish the page source again.', { missing: recovered.missing.map(f => f.path) });
   const files = current.files.map(file => ({ path: file.path, type: file.type, size: file.size, hash: file.hash }));
   const assets = [...new Map([...local, ...recovered.files.map(file => [file.hash, file.bytes])]

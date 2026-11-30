@@ -1,8 +1,8 @@
 // Operational commands use the application's public session composition. This module
 // has no transport, signer, delivery queue, event checkpoint or data store.
 import { createHash } from 'node:crypto';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve, sep } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import { pack } from './pack.mjs';
 import { diagnoseApplicationSession } from '@tendriller/core/diagnostics';
 import { retainPublicationBlobs, recoverPublication } from '@tendriller/core/publication-blobs';
@@ -472,7 +472,10 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
       let hash, casUri, casNodes, packedMeta;
       if (usePack) {
         const { packReducers } = await import('@chronolog/pack');
-        const packed = await packReducers({ entries: { [specifier]: filePath } });
+        // The packer takes entries relative to a root it may read (no absolute paths): the
+        // reducer's nearest package root, so its imports and lockfile stay in scope.
+        const { cwd, entry: packEntry } = packRoot(resolve(filePath));
+        const packed = await packReducers({ cwd, entries: { [specifier]: packEntry } });
         const entry = packed.entries[specifier];
         hash = entry.pkgHash;
         casUri = entry.pkgRef;
@@ -567,37 +570,33 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
     throw Error('Use mount inspect, mount set <alias> <json> --operation ID, or mount remove <alias> --operation ID');
   }
   if (command === 'builders') {
+    // `$builders` (chronolog/builders, docs/DERIVATIONS.md): one sub-command per reducer action.
     const sub = args[0] ?? 'inspect';
     if (sub === 'inspect') return session.topic('$builders');
-    if (sub === 'add') {
-      const publicKey = required(args[1], 'a 64-hex builder Ed25519 public key');
-      const extra = args[2] ? jsonInput(args[2], 'builder metadata JSON ({ label?, runtimes? })') : {};
-      const op = await session.submit({
-        visibility: 'public',
-        ...identity(options),
-        updates: [{ topic: '$builders', input: { action: 'addBuilder', publicKey, ...extra } }],
-      });
-      return observe(op, options, signal);
-    }
-    if (sub === 'remove') {
-      const publicKey = required(args[1], 'a 64-hex builder Ed25519 public key');
-      const op = await session.submit({
-        visibility: 'public',
-        ...identity(options),
-        updates: [{ topic: '$builders', input: { action: 'removeBuilder', publicKey } }],
-      });
-      return observe(op, options, signal);
-    }
-    if (sub === 'set-policy') {
-      const policy = jsonInput(args[1], 'builders policy JSON ({ threshold?, runtimes? })');
-      const op = await session.submit({
-        visibility: 'public',
-        ...identity(options),
-        updates: [{ topic: '$builders', input: { action: 'setPolicy', ...policy } }],
-      });
-      return observe(op, options, signal);
-    }
-    throw Error('Use builders inspect, builders add <pk> [json] --operation ID, builders remove <pk> --operation ID, or builders set-policy <json> --operation ID');
+    if (sub === 'sanctions') return { sanctions: session.derivations.sanctions(), faults: session.derivations.faults?.() ?? {}, locallyDistrusted: Object.fromEntries(session.derivations.locallyDistrusted) };
+    const key = () => ({ publicKey: required(args[1], 'a 64-hex Ed25519 public key') });
+    const json = what => () => jsonInput(required(args[1], what), what);
+    const actions = {
+      add: ['addBuilder', () => ({ ...key(), ...(args[2] ? jsonInput(args[2], 'builder metadata JSON ({ label?, runtimes? })') : {}) })],
+      remove: ['removeBuilder', key],
+      'set-policy': ['setPolicy', json('builders policy JSON ({ threshold?, quorum?, verifiers?, auditors?, sanctions?, requireVerifiable? })')],
+      pardon: ['pardon', () => ({ signer: required(args[1], 'the distrusted 64-hex signer') })],
+      challenge: ['challenge', json('challenge JSON ({ drvRef, claimedOutput, recomputedOutput, challenger, claim })')],
+      attest: ['attest', json('attestation JSON ({ challenge, claims: [SignedClaim, …] })')],
+      // A one-step replay proof refuting (or upholding) a replay claim; build `verify.proof` with
+      // replayStepProof / findFirstDivergence from @chronolog/peer-session/kernel.
+      prove: ['prove', json('proof JSON ({ claim, verify: { kind: "replay-step", proof, derivation: { drvRef, outputRef, runtime } } })')],
+      reopen: ['reopen', json('reopen JSON ({ challenge, … })')],
+      fault: ['fault', json('fault JSON ({ fn, challenges, notes? })')],
+    };
+    const entry = actions[sub];
+    if (!entry) throw Error(`Use builders inspect|sanctions, or builders ${Object.keys(actions).join('|')} <pk|json> --operation ID`);
+    const op = await session.submit({
+      visibility: 'public',
+      ...identity(options),
+      updates: [{ topic: '$builders', input: { action: entry[0], ...entry[1]() } }],
+    });
+    return observe(op, options, signal);
   }
   if (command === 'derive') {
     const rawTarget = required(args[0], 'a derivation cas:sha256-... reference or derivation JSON');
@@ -605,11 +604,13 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
       throw Error('Derivation evaluation is unavailable on this session.');
     }
     const target = rawTarget.trim().startsWith('{') ? jsonInput(rawTarget, 'derivation JSON') : rawTarget.trim();
-    const { createWasiCasRunner } = await import('@chronolog/peer-session/kernel');
-    const result = await session.evaluateDerivation(target, {
-      wasiRunners: { '*': createWasiCasRunner() },
+    // Pinned builders by fn: page releases (tendriller-page-build) and reducer packages (esbuild-wasm).
+    const [{ createWasiCasRunner }, { ESBUILD_BUILDER_REF, createPinnedBuildRunner }, { loadPageBuilder, createPageBuildRunner }] = await Promise.all([
+      import('@chronolog/peer-session/kernel'), import('@chronolog/pack'), import('./page-derivation.mjs')]);
+    const page = await loadPageBuilder();
+    return session.evaluateDerivation(target, {
+      wasiRunners: { [page.ref]: createPageBuildRunner({ esbuild: page.esbuild }), [ESBUILD_BUILDER_REF]: createPinnedBuildRunner(), '*': createWasiCasRunner() },
     });
-    return result;
   }
   if (command === 'admission') {
     const sub = args[0] ?? 'status';
@@ -792,7 +793,9 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
     if (!found || !Array.isArray(found.files)) {
       throw Object.assign(Error(`Historical publication ${target} was not found in $publications`), { code: 'publication_not_found' });
     }
-    const result = await recoverPublication(session, { id: found.opId, payload: { files: found.files } }, { signal });
+    // Peers address the files through the release treeRoot; the host's CAS mirror serves that tree node.
+    const mirror = owned.page?.page_url ? (await import('@chronolog/peer-session/mirror')).createCasMirrorClient(new URL('_tendril/', owned.page.page_url).href) : undefined;
+    const result = await recoverPublication(session, found, { signal, ...(mirror ? { mirror } : {}) });
     if (args[1] && result.complete) {
       const outRoot = resolve(args[1]);
       for (const file of result.files) {
@@ -972,4 +975,14 @@ export async function watchPages(pages, emit, { signal, events = false, cursor =
     throw failure;
   }
   return { ...progress(), reason: signal?.reason?.code === 'invocation_timeout' ? 'timeout' : 'interrupted' };
+}
+
+/** The nearest ancestor of `file` holding a package.json (else its directory), and `file` relative to it. */
+export function packRoot(file) {
+  let dir = dirname(file);
+  for (let at = dir; ; at = dirname(at)) {
+    if (existsSync(join(at, 'package.json'))) { dir = at; break; }
+    if (dirname(at) === at) break;
+  }
+  return { cwd: dir, entry: relative(dir, file).split(sep).join('/') };
 }
