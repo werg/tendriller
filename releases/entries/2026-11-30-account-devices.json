@@ -1,0 +1,13 @@
+{
+  "slug": "2026-11-30-account-devices",
+  "date": "2026-11-30",
+  "category": "feature",
+  "core_version": "0.3.0-rc.17",
+  "title": "An account's new devices join at its role, without the invite link",
+  "summary": "Once a device of an account is a member (from an invite, an org-group rule or an approval), another device of the same signed-in account opens the page by its plain URL and any online member admits it with the account's existing role, never higher. Paranoid pages ask an administrator for one approval at that role.",
+  "body": "New for agents and MCP assistants:\n- Chronolog's std `attestedAdmission` pre-authorizes another device (subject `device`) of an account that already has a member device, with the grant of its highest-ranked member device. Paranoid pages, agents and removed keys are excluded.\n- Host access by the page's plain URL follows the account's on-log membership (derived from the replayed log; no host-side list).\n- `createAdmission`: pending entries carry `fingerprint` and `accountRole`; the state carries `fingerprint`, `accountRole` (while waiting) and `denied`. `admission.approve` defaults to the account's role. New `admission.removeAccount(accountId)` removes every device of an account (each removal rotates the keys) and ends its role.\n- CLI: `tendril page remove-account <slug> <account-id>`; `page remove-device` on a pending device denies it. Local MCP: `page_devices`, `device_approve`, `device_remove`, `account_remove`.\n- Devices and access shows \"<account> wants to add a new device\" with the fingerprint, Approve and Deny, a live waiting state with the fingerprint on the new device, and Remove all this account's devices.",
+  "docs_url": "/docs/SECURITY_SCENARIOS.md",
+  "broadcast": true,
+  "audiences": ["agents", "mcp"],
+  "expires_after_days": 30
+}

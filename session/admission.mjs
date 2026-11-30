@@ -605,6 +605,34 @@ function attestedAccountAuthorized(admission, payload) {
   return false;
 }
 
+/**
+ * The role an account already holds through its admitted devices (Chronolog's std admission
+ * pre-authorizes exactly this for another device of the account), or null: the grant of its
+ * highest-ranked member device (administrator > writer > reader, then publisher, then public key).
+ * Only devices whose recorded host attestation names the account count; an account whose devices
+ * were all removed holds none.
+ */
+const grantRoleName = grant => grant.administrator ? 'admin' : grant.writer ? 'writer' : 'reader';
+/** A device key as people compare it on two screens: the first 16 hex digits in groups of four. */
+export const deviceFingerprint = publicKey => (publicKey.slice(0, 16).match(/.{4}/g) ?? []).join(' ');
+
+function accountDeviceGrant(members, accountId) {
+  if (typeof accountId !== 'string' || !accountId) return null;
+  const rank = m => (m.administrator ? 3 : m.writer ? 2 : m.reader ? 1 : 0);
+  let best = null;
+  for (const m of members ?? []) {
+    const rec = m?.attested;
+    if (!m.reader || rec?.accountId !== accountId || rec.subject !== 'device' || (m.subject || 'device') !== 'device' ||
+        rec.attestation?.payload?.publicKey !== m.publicKey) continue;
+    if (!best || rank(m) > rank(best) || (rank(m) === rank(best) &&
+        (Boolean(m.publisher) > Boolean(best.publisher) || (Boolean(m.publisher) === Boolean(best.publisher) && m.publicKey < best.publicKey)))) best = m;
+  }
+  return best ? {
+    reader: true, writer: Boolean(best.writer), administrator: Boolean(best.administrator), publisher: Boolean(best.publisher),
+    ...(Array.isArray(best.scopes) && best.scopes.length ? { scopes: [...best.scopes].sort() } : {}),
+  } : null;
+}
+
 const GROUP_RULE_RANK = Object.freeze({ reader: 1, writer: 2, admin: 3 });
 
 /**
@@ -812,9 +840,18 @@ export function createAdmission(session, {
     // waiting device may self-admit through one: an attested private page outside paranoid mode.
     const keyrings = Object.freeze(members.filter(isKeyringMember).map(m => Object.freeze({ publicKey: m.publicKey, scope: keyringScopeOf(m) })));
     const keyringPolicy = isPrivate && authorityMode === 'attested' && Boolean(admission.hostKey) && !paranoidOf(admission);
+    // A waiting device of an account that is already a member joins at that account's role: by
+    // any online member, or (paranoid) by one administrator approval.
+    const ownAccountGrant = me === null ? accountDeviceGrant(rawMembers, attestation?.payload?.accountId) : null;
     return Object.freeze({
       phase,
       logId: applicationId,
+      /** This device's key as people compare it before approving (groups of four hex digits). */
+      fingerprint: deviceFingerprint(identity.publicKey),
+      /** While waiting: the role this device's account already holds here (`reader`/`writer`/`admin`), or null. */
+      accountRole: ownAccountGrant ? grantRoleName(ownAccountGrant) : null,
+      /** An administrator declined (removed) this device before it was ever admitted. */
+      denied: me === null && !wasMember && removedOnLog(),
       keyrings,
       /** A passkey this page knows (a keyring member) could let this waiting device in now. */
       keyringUnlock: keyringPolicy && keyrings.length > 0 && phase === 'waiting-admission',
@@ -1052,20 +1089,23 @@ export function createAdmission(session, {
     let via = null, reason = null;
     const invites = perms.admission?.invites ?? [];
     const matchedInvite = payload.inviteId ? invites.find(i => i.inviteId === payload.inviteId) : null;
-    if (matchedInvite) {
+    // The kernel's pre-authorization order: owner account, then an account that is already a
+    // member (another device of it, at that account's role), then an invite.
+    const accountGrant = subj === 'device' ? accountDeviceGrant(perms.members, payload.accountId) : null;
+    if (attestedAccountAuthorized(perms.admission, payload)) {
+      via = 'attested';
+    } else if (accountGrant) {
+      via = 'account';
+    } else if (matchedInvite) {
       // The kernel counts each member admitted by an invite (`uses`) and refuses a non-administrator
-      // admission past `maxUses`. An administrator may still admit another device of an account
-      // that already redeemed it.
+      // admission past `maxUses`.
       const exhausted = Number.isSafeInteger(matchedInvite.maxUses) && (matchedInvite.uses ?? 0) >= matchedInvite.maxUses;
-      const again = inviteRedemptions(matchedInvite.inviteId).has(payload.accountId) && session.isAdministrator(identity.publicKey);
       if (matchedInvite.revoked) reason = 'invite_revoked';
       // The kernel also rejects a non-administrator admission authored at or after `expiresAtMs`.
       else if (now() >= matchedInvite.expiresAtMs) reason = 'invite_expired';
-      else if (exhausted && !again) reason = 'invite_exhausted';
+      else if (exhausted) reason = 'invite_exhausted';
       else if (matchedInvite.binding?.kind === 'email' && payload.email !== matchedInvite.binding.email) reason = 'invite_email_mismatch';
       else via = 'invited';
-    } else if (attestedAccountAuthorized(perms.admission, payload)) {
-      via = 'attested';
     }
     // Org-group admission: the host attested the account's verified groups in this same record;
     // an administrator admits it with the role of the best on-log `groupPolicy` rule it matches.
@@ -1074,8 +1114,10 @@ export function createAdmission(session, {
       if (session.isAdministrator(identity.publicKey)) via = 'group';
       else reason = 'group_admin_required';
     } else if (via === null && !matchedInvite) reason = 'account_not_authorized';
+    // Paranoid mode admits nobody by policy: an administrator approves each device (the account's
+    // known role is still offered as the approval's role).
     if (paranoidOf(perms.admission) && via !== null) { reason = 'paranoid_mode'; via = null; }
-    return { attestation: value, payload, via, reason, invite: matchedInvite, groupRule };
+    return { attestation: value, payload, via, reason, invite: matchedInvite, groupRule, accountGrant };
   }
 
   /**
@@ -1138,6 +1180,9 @@ export function createAdmission(session, {
     }
     pending = classified.filter(e => e.via === null).map(e => Object.freeze({
       publicKey: e.payload.publicKey,
+      fingerprint: deviceFingerprint(e.payload.publicKey),
+      /** Another device of an account that is already a member: approving admits it at this role. */
+      accountRole: e.accountGrant ? grantRoleName(e.accountGrant) : null,
       subject: e.payload.subject,
       label: e.payload.label,
       accountId: e.payload.accountId,
@@ -1161,7 +1206,8 @@ export function createAdmission(session, {
       if (await standingBy(entry.payload.publicKey)) continue;
       const roleGrant = entry.via === 'group'
         ? ROLE_GRANTS[entry.groupRule.role] ?? ROLE_GRANTS.reader
-        : entry.invite
+        : entry.via === 'account' ? entry.accountGrant
+        : entry.via === 'invited'
           ? inviteGrant(entry.invite)
           : entry.payload.subject === 'agent' ? agentGrant(policy) : grantDefault;
       // `requestedMs`: since the host attested the request (host clock), for attributing a slow admission.
@@ -1588,9 +1634,11 @@ export function createAdmission(session, {
         for (const item of list ?? []) {
           const entry = await classify(item).catch(() => null);
           if (entry?.payload.publicKey !== publicKey) continue;
-          const defaultGrant = attestedAccountAuthorized(perms.admission, entry.payload)
+          // Another device of an account that is already a member keeps that account's role
+          // (one approval on a paranoid page); an owner account its grant; anyone else writer.
+          const defaultGrant = entry.accountGrant ?? (attestedAccountAuthorized(perms.admission, entry.payload)
             ? onLogGrant(perms.admission?.grant)
-            : ROLE_GRANTS.writer;
+            : ROLE_GRANTS.writer);
           const administrator = flags.administrator ?? defaultGrant.administrator;
           await session.admitMember({
             publicKey,
@@ -1619,6 +1667,27 @@ export function createAdmission(session, {
           try { await onEpochRotated({ epoch, reason: 'removed', publicKey }); } catch {}
         }
         return { removed: publicKey, epoch };
+      });
+    },
+    /**
+     * Remove every device of one account (members whose recorded host attestation names it, agents
+     * excluded). An account's role lasts while any of its devices is a member, so this is how an
+     * administrator ends it: a new device of the account is then no longer pre-authorized. On a
+     * private page each removal rotates the keys in its own op (the kernel requires it).
+     */
+    async 'admission.removeAccount'(accountId) {
+      if (typeof accountId !== 'string' || !accountId) throw failure('ACCOUNT_INVALID', 'Name the account whose devices to remove.');
+      return administer(async () => {
+        const devices = (roster().members ?? []).filter(m => m?.attested?.accountId === accountId && m.attested.subject === 'device' &&
+          (m.subject || 'device') === 'device').map(m => m.publicKey);
+        if (devices.includes(identity.publicKey)) throw failure('ADMISSION_SELF_REMOVAL', 'Remove your own account\'s devices from another administrator\'s device.');
+        if (!devices.length) throw failure('ACCOUNT_UNKNOWN', 'No device of that account is a member of this page.');
+        for (const publicKey of devices) await session.removeMember(publicKey, { rotateEpoch: session.genesis.privateLog });
+        const epoch = session.currentEpoch();
+        if (typeof onEpochRotated === 'function') {
+          try { await onEpochRotated({ epoch, reason: 'removed', publicKey: devices.at(-1) }); } catch {}
+        }
+        return { accountId, removed: devices, epoch };
       });
     },
     /**

@@ -80,7 +80,8 @@ Workspace (one agent credential and signing key for many pages):
                                         Every account page this agent can see, with active-page and storage usage
   page devices <slug>                   Admitted devices/agents, pending sign-ins, invites and paranoid mode
   page approve <slug> <public-key> [--writer] [--admin]   Admit a pending device (paranoid mode, guests)
-  page remove-device <slug> <public-key>  Remove a device or agent and rotate the page key
+  page remove-device <slug> <public-key>  Remove a device or agent (or deny a pending one) and rotate the page key
+  page remove-account <slug> <account-id>  Remove every device of an account (its role ends) and rotate the page key
   page paranoid <slug> [on|off]         Paranoid mode: approve every device, trust no snapshot, meter all code; no value prints it
   page owner-grant <slug> admin|writer|reader   Rights owner-account devices get on admission (default admin)
   page agent-grant <slug> admin|writer|reader   Rights the owner's attested agents get on admission (default writer)
@@ -398,10 +399,10 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
       const page = await workspace.registerPage(slug, granted);
       return { slug, id: page.id, name: page.name, source: page.source };
     }
-    if (['devices', 'approve', 'remove-device', 'paranoid', 'owner-grant', 'agent-grant', 'invite', 'revoke-invite', 'group', 'signals', 'snapshot-trust'].includes(action)) return pageAdmission(workspace, action, slug, id, flags, signal);
+    if (['devices', 'approve', 'remove-device', 'remove-account', 'paranoid', 'owner-grant', 'agent-grant', 'invite', 'revoke-invite', 'group', 'signals', 'snapshot-trust'].includes(action)) return pageAdmission(workspace, action, slug, id, flags, signal);
     if (action === 'passkey') return pagePasskey(workspace, slug, id, flags, signal);
     if (['archive', 'restore', 'pin', 'unpin'].includes(action) && args.length === 2) return changePageLifecycle(workspace, action, slug, { signal });
-    throw invalid('Use page new|fork|merge|subdomain|grant|list|archive|restore|pin|unpin|devices|approve|remove-device|paranoid|owner-grant|agent-grant|invite|revoke-invite|group|signals|snapshot-trust|passkey; see --help');
+    throw invalid('Use page new|fork|merge|subdomain|grant|list|archive|restore|pin|unpin|devices|approve|remove-device|remove-account|paranoid|owner-grant|agent-grant|invite|revoke-invite|group|signals|snapshot-trust|passkey; see --help');
   }
   if (command === 'source') {
     const [action, slug, maybeArg, extraArg] = args;
@@ -891,6 +892,10 @@ async function pageAdmission(workspace, action, slug, value, flags, signal) {
     if (!KEY_RE.test(value ?? '')) throw invalid(`page ${action} requires the device's 64-hex public key (see page devices)`);
     return action === 'approve' ? call('admission.approve', value, { ...(flags.writer ? { writer: true } : {}), ...(flags.admin ? { writer: true, administrator: true } : {}) })
       : call('admission.remove', value);
+  }
+  if (action === 'remove-account') {
+    if (typeof value !== 'string' || !value.trim() || value.length > 256) throw invalid('page remove-account requires the account id (see page devices)');
+    return call('admission.removeAccount', value);
   }
   if (action === 'paranoid') {
     if (value !== undefined && !['on', 'off'].includes(value)) throw invalid('page paranoid takes on or off');

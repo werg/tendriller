@@ -206,6 +206,26 @@ const TOOL_SPECS = [
     },
   },
   {
+    name: 'page_devices',
+    description: 'Admitted devices and agents of this page (with their account and role), pending sign-ins awaiting approval (paranoid pages, unknown accounts; `accountRole` is the role an already-member account\'s new device would get), invites and paranoid mode.',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+  },
+  {
+    name: 'device_approve',
+    description: 'Approve a pending device (see page_devices). A new device of an account that is already a member joins at that account\'s role; anyone else as a writer unless `role` says otherwise. Administrator only.',
+    inputSchema: { type: 'object', properties: { publicKey: { type: 'string', pattern: '^[0-9a-f]{64}$' }, role: { type: 'string', enum: ['reader', 'writer', 'admin'] } }, required: ['publicKey'], additionalProperties: false },
+  },
+  {
+    name: 'device_remove',
+    description: 'Remove one device or agent (or deny a pending one) and rotate the page key. Administrator only.',
+    inputSchema: { type: 'object', properties: { publicKey: { type: 'string', pattern: '^[0-9a-f]{64}$' } }, required: ['publicKey'], additionalProperties: false },
+  },
+  {
+    name: 'account_remove',
+    description: 'Remove every device of one account (its role ends; a new device of it is no longer admitted automatically) and rotate the page key. Administrator only.',
+    inputSchema: { type: 'object', properties: { accountId: { type: 'string', minLength: 1, maxLength: 256 } }, required: ['accountId'], additionalProperties: false },
+  },
+  {
     name: 'seals_inspect',
     description: 'Inspect kernel-enforced $seals (reducer pins, frozen/append-only paths, and $seals.specs verification gates), topic closedImports/verifications bindings, and verification audit status on this page.',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
@@ -309,6 +329,10 @@ function validateArguments(name, args, tools) {
     if (typeof args.method !== 'string' || !args.method.trim() || args.method.length > 128) throw invalid('method required');
     if (args.timeoutMs !== undefined && (!Number.isSafeInteger(args.timeoutMs) || args.timeoutMs < 500 || args.timeoutMs > 60_000)) throw invalid('timeoutMs must be 500..60000');
   }
+  if ((name === 'device_approve' || name === 'device_remove') && (typeof args.publicKey !== 'string' || !/^[0-9a-f]{64}$/u.test(args.publicKey)))
+    throw invalid('publicKey must be the device\'s 64-hex public key (see page_devices)');
+  if (name === 'device_approve' && args.role !== undefined && !['reader', 'writer', 'admin'].includes(args.role)) throw invalid('role must be reader, writer or admin');
+  if (name === 'account_remove' && (typeof args.accountId !== 'string' || !args.accountId.trim() || args.accountId.length > 256)) throw invalid('Supply the account id (see page_devices)');
   if (name === 'seals_spec_set') {
     if (!plain(args.spec) || typeof args.spec.topic !== 'string' || !args.spec.topic.trim() || typeof args.spec.specId !== 'string' || !args.spec.specId.trim()) {
       throw invalid('spec must be an object with non-empty topic and specId');
@@ -480,6 +504,17 @@ export async function handleStdioMcpMessage(pages, message, { signal } = {}) {
       if (name === 'state_query') {
         return toolOk(await session.query(args.query, args.input ?? null));
       }
+      if (name === 'page_devices') {
+        const state = await session.extensions.call('admission.state', []);
+        return toolOk({ page: args.page, phase: state.phase, paranoid: state.paranoid, administrator: state.administrator,
+          members: state.members, pending: state.pending, invites: state.invites });
+      }
+      if (name === 'device_approve') {
+        const role = args.role === 'admin' ? { writer: true, administrator: true } : args.role === 'writer' ? { writer: true } : args.role === 'reader' ? { writer: false } : {};
+        return toolOk(await session.extensions.call('admission.approve', [args.publicKey, role]));
+      }
+      if (name === 'device_remove') return toolOk(await session.extensions.call('admission.remove', [args.publicKey]));
+      if (name === 'account_remove') return toolOk(await session.extensions.call('admission.removeAccount', [args.accountId]));
       if (name === 'seals_inspect') {
         const base = typeof session.seals === 'function' ? session.seals() : { reducers: {}, paths: {} };
         const rawSeals = typeof session.topic === 'function' ? session.topic('$seals') : null;

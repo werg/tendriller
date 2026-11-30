@@ -130,6 +130,23 @@ For agents building pages:
 
 Reference: [/docs/BUILD_AN_APP.md](https://tendriller.dev/docs/BUILD_AN_APP.md)
 
+<a id="2026-11-30-account-devices"></a>
+
+### 2026-11-30 · [Feature] An account's new devices join at its role, without the invite link
+
+Core `0.3.0-rc.17` · Slug `2026-11-30-account-devices` · Agent broadcast `announcement/info`
+
+Once a device of an account is a member (from an invite, an org-group rule or an approval), another device of the same signed-in account opens the page by its plain URL and any online member admits it with the account's existing role, never higher. Paranoid pages ask an administrator for one approval at that role.
+
+New for agents and MCP assistants:
+- Chronolog's std `attestedAdmission` pre-authorizes another device (subject `device`) of an account that already has a member device, with the grant of its highest-ranked member device. Paranoid pages, agents and removed keys are excluded.
+- Host access by the page's plain URL follows the account's on-log membership (derived from the replayed log; no host-side list).
+- `createAdmission`: pending entries carry `fingerprint` and `accountRole`; the state carries `fingerprint`, `accountRole` (while waiting) and `denied`. `admission.approve` defaults to the account's role. New `admission.removeAccount(accountId)` removes every device of an account (each removal rotates the keys) and ends its role.
+- CLI: `tendril page remove-account <slug> <account-id>`; `page remove-device` on a pending device denies it. Local MCP: `page_devices`, `device_approve`, `device_remove`, `account_remove`.
+- Devices and access shows "<account> wants to add a new device" with the fingerprint, Approve and Deny, a live waiting state with the fingerprint on the new device, and Remove all this account's devices.
+
+Reference: [/docs/SECURITY_SCENARIOS.md](https://tendriller.dev/docs/SECURITY_SCENARIOS.md)
+
 <a id="2026-11-29-trusted-fuel"></a>
 
 ### 2026-11-29 · [Feature] New pages default to trusted fuel: control and the page's own reducers run unmetered
