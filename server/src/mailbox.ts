@@ -303,11 +303,6 @@ export function listMailboxEnvelopeRows(t: Tendril): Array<{ digest: string; epo
     .map(r => ({ digest: r.digest, epoch: r.epoch, author: r.author, raw: asBytes(r.raw) }));
 }
 
-export function listMailboxOpRows(t: Tendril): Array<{ op_id: string; author: string; raw: Uint8Array }> {
-  return t.db.all<{ op_id: string; author: string; raw: ArrayBuffer }>('SELECT op_id, author, raw FROM mailbox_ops WHERE LENGTH(raw) > 0 ORDER BY author_ts, op_id')
-    .map(r => ({ op_id: r.op_id, author: r.author, raw: asBytes(r.raw) }));
-}
-
 export function listMailboxCasRows(t: Tendril): Array<{ hash: string; bytes: Uint8Array }> {
   return t.db.all<{ hash: string; bytes: ArrayBuffer }>('SELECT hash, bytes FROM mailbox_cas ORDER BY seq')
     .map(r => ({ hash: r.hash, bytes: asBytes(r.bytes) }));

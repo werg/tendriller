@@ -24,9 +24,38 @@
 //   cache the Worker's fetches then hit: its whole first wave downloads beside page.mjs
 //   instead of after worker.mjs (measured: Worker ready 1.42 -> 0.75 s at 300 ms per request).
 //   index.html carries no Worker hints: only the host's `Link` headers do.
+import { existsSync } from 'node:fs';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
-import { relative, resolve, sep } from 'node:path';
+import { dirname, join, relative, resolve, sep } from 'node:path';
+
+const SHARED_ROOT = dirname(fileURLToPath(import.meta.url));
+
+/**
+ * Resolves bare `@tendriller/kit` and `@tendriller/kit/*` imports to the workspace's
+ * installed `@tendriller/kit` package or directly to the bundled `shared/` helpers,
+ * eliminating relative `../../shared/*` coupling in self-hosted Tendril repos.
+ */
+export function createKitResolvePlugin(sharedDir = SHARED_ROOT) {
+  return {
+    name: 'tendriller-kit-resolve',
+    setup(build) {
+      build.onResolve({ filter: /^@tendriller\/kit(?:\/.*)?$/ }, args => {
+        const subpath = args.path === '@tendriller/kit' ? 'index.mjs' : args.path.slice('@tendriller/kit/'.length);
+        const candidates = [
+          join(sharedDir, subpath),
+          join(sharedDir, `${subpath}.mjs`),
+          join(sharedDir, subpath, 'index.mjs'),
+          ...(subpath === 'starter-bar' ? [join(sharedDir, 'ui/public-starter-bar.mjs')] : []),
+        ];
+        for (const candidate of candidates) {
+          if (existsSync(candidate)) return { path: candidate };
+        }
+        return null;
+      });
+    },
+  };
+}
 
 const common = {
   bundle: true,
@@ -151,10 +180,33 @@ export function sessionChunks(metafile, workdir, outdir, entryName) {
  * `output/index.html` (copied there beforehand). `bundle` is esbuild's `build`.
  * `extra` overrides esbuild options for both builds (for example `logLevel`).
  */
-export async function bundlePage(bundle, { root, output, extra = {} }) {
+export async function bundlePage(bundle, { root, output, extra = {}, entry = 'page.mjs', workerEntry = 'worker.mjs', htmlFile = 'index.html', nodePaths = undefined }) {
   const absWorkingDir = fileURLToPath(root), outdir = fileURLToPath(output);
-  const page = await bundle({ ...common, ...extra, absWorkingDir, outdir, entryPoints: { page: 'page.mjs' }, splitting: true });
-  const worker = await bundle({ ...common, ...extra, absWorkingDir, outdir, entryPoints: { worker: 'worker.mjs' }, splitting: true });
+  const kitPlugin = createKitResolvePlugin();
+  const mergedPlugins = [kitPlugin, ...(extra.plugins ?? [])];
+  const buildOpts = { ...common, ...extra, ...(nodePaths ? { nodePaths } : {}), plugins: mergedPlugins, absWorkingDir, outdir };
+  const page = await bundle({ ...buildOpts, entryPoints: { page: entry }, splitting: true });
+  const hasAuthoredWorker = workerEntry && existsSync(join(absWorkingDir, workerEntry));
+  let worker;
+  if (hasAuthoredWorker) {
+    worker = await bundle({ ...buildOpts, entryPoints: { worker: workerEntry }, splitting: true });
+  } else {
+    // Declarative tendril.json pages can omit boilerplate worker.mjs; generate the 1-line default.
+    const workerHelperSpec = ['@tendriller', 'kit', 'helpers', 'page-worker'].join('/');
+    const domainSpec = ['.', 'domain.mjs'].join('/');
+    worker = await bundle({
+      ...buildOpts,
+      stdin: {
+        contents: `import { servePageWorker } from '${workerHelperSpec}';\nimport { definition } from '${domainSpec}';\nservePageWorker({ definition });\n`,
+        resolveDir: absWorkingDir,
+        sourcefile: 'worker.mjs',
+        loader: 'js',
+      },
+      outfile: join(outdir, 'worker.mjs'),
+      splitting: false,
+      outdir: undefined,
+    });
+  }
   // Side-effect-only imports of library modules: they evaluate before worker.mjs's own body and
   // are the very modules the later `import()` calls resolve to.
   const eager = sessionChunks(worker?.metafile, absWorkingDir, outdir, 'worker');
@@ -204,7 +256,7 @@ export function fillTemplateHtml(text, params = {}, { pageName = '' } = {}) {
  * `output` the page's own dist/ folder. `configuration` adds public fields; `after` copies
  * extra assets (facets, slots). Fails closed: no partial dist/ remains.
  */
-export async function buildTemplatePage(context, { root, output = new URL('./dist/', root), bundle, params = {}, template, configuration = {}, after, label = 'Page' }) {
+export async function buildTemplatePage(context, { root, output = new URL('./dist/', root), bundle, params = {}, template, configuration = {}, after, label = 'Page', nodePaths = undefined }) {
   await rm(output, { recursive: true, force: true });
   try {
     const prepared = await context.readPrivate('prepared.json');
@@ -229,7 +281,7 @@ export async function buildTemplatePage(context, { root, output = new URL('./dis
       ...(Object.keys(params).length ? { params } : {}),
     }, null, 2) + '\n');
     await writeFile(new URL('index.html', output), fillTemplateHtml(await readFile(new URL('index.html', root), 'utf8'), params, { pageName: context.page.name ?? '' }));
-    await bundlePage(bundle, { root, output, extra: { logLevel: 'warning' } });
+    await bundlePage(bundle, { root, output, extra: { logLevel: 'warning' }, ...(nodePaths ? { nodePaths } : {}) });
     if (after) await after({ root, output });
     return fileURLToPath(output);
   } catch (cause) {

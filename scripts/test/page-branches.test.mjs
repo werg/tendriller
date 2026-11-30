@@ -54,6 +54,18 @@ test('page fork preserves state and Merkle ancestry while resetting target contr
   } finally { await child?.close(); await f.source.close(); }
 });
 
+test('closed forks of a public page can keep their new application writes encrypted', async () => {
+  const f = await fixture({ privateLog: false });
+  try {
+    const fork = await f.create({ privateLog: true });
+    assert.equal(fork.genesis.privateLog, true);
+    assert.ok(fork.epoch0Key);
+    assert.equal(Object.hasOwn(fork.genesis.initialTopics, 'value'), false);
+    const clean = await f.create({ privateLog: true, resetApplicationState: true });
+    assert.ok(clean.genesis.initialTopics.$reducers.topics.value);
+  } finally { await f.source.close(); }
+});
+
 test('open page branches grant only parent application topics and preview retains original signed identity', async () => {
   const f = await fixture({ privateLog: false });
   try {

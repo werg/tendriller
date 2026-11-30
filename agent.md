@@ -21,6 +21,15 @@ Use the exact service origin supplied by the person or account-linked connector,
 7. **Further devices, invites, and removal.** Owner-account devices join with the policy grant (`admin` by default; narrow with `tendril page owner-grant <slug> writer`); paranoid mode (`tendril page paranoid <slug> on`) holds devices for approval and turns off every optimization that trades security for speed; `session.removeMember(pk)` (`tendril admission remove-member <pk>`) removes a device and rotates every key group it holds in one atomic op.
 8. **Verify local authoring, offline reload, replication and signatures.**
 
+## Self-hosted source, Git remote DX & git-less MCP parity
+
+Every new Tendril binds `source` (`chronolog/source:sourceRepo`) by default, keeping its editable source inside the Chronolog (encrypted on private pages; secret-filtered on public pages). Full guide: [Self-hosted source & Git DX](docs/SELF_HOSTED_SOURCE.md).
+
+- **Minimal self-hosted repo:** Use declarative `tendril.json` (`format: "tendriller-page/v1"`) and bare `@tendriller/kit` imports instead of `../../shared/*` or boilerplate `build.mjs` / `publish.mjs` / `agent.mjs` shims.
+- **Local agents with Git:** Check out any page with `tendril source checkout <slug>` or `git clone tendril://page/<slug>` (`git-remote-tendril`), commit and `git push` (one atomic Chronolog op per push with bit-identical Git SHA-1 fidelity), pull parent updates from `upstream` (forks map to Git remotes), publish with `tendril source publish <slug>`, and optionally mirror two-way with GitHub (`tendril source mirror <slug> --github owner/repo --direction both`).
+- **Agents without local Git (Hosted MCP / `tendril mcp-stdio`):** Use `source_tree`, `source_read`, `source_log`, `source_diff`, and `source_commit` (with optional `dryRunReducerPath` QuickJS verification) to inspect and commit directly to `source`.
+- **Public forkable starters:** On `openRead` pages, mount `mountPublicStarterBar` (`@tendriller/kit/starter-bar`). Visitors can try locally before signing in, launch a real 24h private agent-ready ephemeral fork (`GET /fork?from=<id>&ephemeral=1`), promote it in place via `POST _tendril/page/keep`, or fork permanently (`clean`, `sample-data`, or `follow`).
+
 ## Chronolog reducer recipes (copy-paste patterns)
 
 ### Pattern A: First-class declarative SQL (`chronolog/sql`) — zero custom JS reducer!

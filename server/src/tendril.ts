@@ -6,7 +6,7 @@ import { persistControlReplica, readControlState, takeReplicaBuilds } from './co
 import { isParanoid } from './control-state';
 import { requireParanoidFor } from './paranoid';
 import { isPublicationWatch, notifyPublicationWatchers } from "./publication-watch";
-import { lifetimeChangePending, recoverLifetimeChange } from './lifetime';
+import { changeLifetime, lifetimeChangePending, recoverLifetimeChange } from './lifetime';
 import { isPeerSocket, handlePeerMessage, closePeer, nextPeerDeadline, expirePeers, openRendezvousHubStream, handlePeerHubData, closePeerHubStream, type PeerState } from './peers';
 import { isRelaySocket, handleRelayMessage, closeRelay, nextRelayDeadline, expireRelays } from './peer-relay';
 import { closeInvitationSocket, isInvitationSocket, handleInvitationMessage, openInvitationHubStream, handleInvitationHubData, type InvitationState } from './peer-invitations';
@@ -197,6 +197,11 @@ export class Tendril extends DurableObject<Env> {
       }
       if (kind === "lifecycle") return await handleLifecycle(this, req, url);
       if (kind === "remix-source" && req.method === "GET") return this.remixSource(req);
+      if (kind === "account" && url.pathname === "/account/keep" && req.method === "POST") {
+        const account = req.headers.get("x-account-id") ?? "";
+        if (!account || account !== this.db.get<string | null>("owner_account", null)) throw new HttpError(403, "owner_required");
+        return json(await this.keepEphemeralPage(`owner:${account}`), 200, { "Cache-Control": "no-store" });
+      }
       if (kind === "icon-blob" && (req.method === "GET" || req.method === "HEAD")) {
         if (this.db.get<boolean>("disabled", false)) return new Response("Not found", { status: 404, headers: { "Cache-Control": "no-store" } });
         const parts = url.pathname.split("/");
@@ -292,6 +297,7 @@ export class Tendril extends DurableObject<Env> {
             guests_waiting: this.db.one<{ n: number }>("SELECT COUNT(*) AS n FROM guest_accounts WHERE approved = 0")?.n ?? 0,
             open_readers: this.db.get<boolean>("open_readers", false),
             open_writers: this.db.get<boolean>("open_writers", false),
+            ephemeral_expires_at: this.db.get<number | null>("ephemeral_expires_at", null),
             last_activity: this.db.one<{ ts: number; summary: string }>("SELECT ts, summary FROM activity ORDER BY seq DESC LIMIT 1"),
             ...lifecycleSummary(this),
           });
@@ -562,6 +568,9 @@ export class Tendril extends DurableObject<Env> {
     const label = account ? await this.env.ACCOUNTS.prepare("SELECT login FROM identities WHERE account_id = ? ORDER BY created_at LIMIT 1")
       .bind(account).first<{ login: string }>() : null;
     const now = this.now();
+    const isEphemeral = body.ephemeral === true;
+    const rawTtl = typeof body.ephemeralTtlMs === "number" && Number.isFinite(body.ephemeralTtlMs) ? Math.floor(body.ephemeralTtlMs) : DAY;
+    const ephemeralExpiresAt = isEphemeral ? now + Math.min(7 * DAY, Math.max(5 * 60 * 1000, rawTtl)) : null;
     const key = newPageKey(), keyHash = await sha256Hex(key);
     const grant = this.transaction(() => {
       this.db.set("id", id);
@@ -578,6 +587,7 @@ export class Tendril extends DurableObject<Env> {
       this.db.set("application", applicationSelection(body.application ?? { id: Array.from(crypto.getRandomValues(new Uint8Array(32)), byte => byte.toString(16).padStart(2, "0")).join("") }));
       if (body.application !== undefined) this.db.set("application_pinned", true);
       this.db.set("created_at", now);
+      if (ephemeralExpiresAt !== null) this.db.set("ephemeral_expires_at", ephemeralExpiresAt);
       this.db.set("next_cleanup", now + DAY);
       this.db.run(
         "INSERT INTO links (id, key, key_hash, role, label, created_at, expires_at) VALUES ('l_main', ?, ?, 'owner', 'main', ?, NULL)",
@@ -616,6 +626,9 @@ export class Tendril extends DurableObject<Env> {
     const label = await this.env.ACCOUNTS.prepare("SELECT login FROM identities WHERE account_id = ? ORDER BY created_at LIMIT 1")
       .bind(account).first<{ login: string }>();
     const now = this.now();
+    const isEphemeral = body.ephemeral === true;
+    const rawTtl = typeof body.ephemeralTtlMs === "number" && Number.isFinite(body.ephemeralTtlMs) ? Math.floor(body.ephemeralTtlMs) : DAY;
+    const ephemeralExpiresAt = isEphemeral ? now + Math.min(7 * DAY, Math.max(5 * 60 * 1000, rawTtl)) : null;
     const key = newPageKey(), keyHash = await sha256Hex(key);
     if (body.applicationId !== undefined && (typeof body.applicationId !== 'string' || !/^[0-9a-f]{64}$/.test(body.applicationId))) throw new HttpError(400, 'application_id_invalid');
     const appId = typeof body.applicationId === 'string' ? body.applicationId : Array.from(crypto.getRandomValues(new Uint8Array(32)), byte => byte.toString(16).padStart(2, "0")).join("");
@@ -636,6 +649,7 @@ export class Tendril extends DurableObject<Env> {
       this.db.set("lifetime", "ad_hoc");
       this.db.set("application", applicationSelection({ id: appId }));
       this.db.set("created_at", now);
+      if (ephemeralExpiresAt !== null) this.db.set("ephemeral_expires_at", ephemeralExpiresAt);
       this.db.set("next_cleanup", now + DAY);
       this.db.run(
         "INSERT INTO links (id, key, key_hash, role, label, created_at, expires_at) VALUES ('l_main', ?, ?, 'owner', 'main', ?, NULL)",
@@ -669,6 +683,7 @@ export class Tendril extends DurableObject<Env> {
             ...appConfig,
             applicationId: appId,
             page_url: pageUrlValue,
+            ...(ephemeralExpiresAt !== null ? { ephemeralExpiresAt } : {}),
             ...(authorityHint ? { authority: authorityHint } : {}),
             ...(body.blueprint && typeof body.blueprint === "object" ? { blueprint: body.blueprint } : {}),
             ...(body.forkHandoff ? { forkHandoff: body.forkHandoff } : {}),
@@ -697,7 +712,7 @@ export class Tendril extends DurableObject<Env> {
     }
     this.recordAccess();
     this.scheduleAlarm();
-    return json({ id, name, page_url: pageUrlValue, open_url: this.mainOpenUrl(), version, application: { id: appId } }, 201);
+    return json({ id, name, page_url: pageUrlValue, open_url: this.mainOpenUrl(), version, application: { id: appId }, ...(ephemeralExpiresAt !== null ? { ephemeral_expires_at: ephemeralExpiresAt } : {}) }, 201);
   }
 
   /** Return ONLY public publication metadata for Remix (never private ops, keys, or envelopes). */
@@ -934,12 +949,13 @@ export class Tendril extends DurableObject<Env> {
     if (url.pathname === "/claim/session" && req.method === "POST") {
       const b = await readJson(req, 4096);
       if (typeof b.account_id !== "string" || typeof b.hash !== "string" || !/^[a-f0-9]{64}$/.test(b.hash)) throw new HttpError(403, "forbidden");
-      if (bare && b.role !== "owner") throw new HttpError(403, "forbidden");
+      const publicGuest = bare && b.role === "guest" && this.db.get<boolean>("open_readers", false);
+      if (bare && b.role !== "owner" && !publicGuest) throw new HttpError(403, "forbidden");
       if (b.role === "owner" && (link.role !== "owner" || b.account_id !== this.db.get<string | null>("owner_account", null))) throw new HttpError(403, "forbidden");
       if (b.role === "guest") {
         const orgApproved = link.role === "owner" && this.db.one("SELECT 1 AS x FROM guest_accounts WHERE account_id = ? AND link_id = '__org__' AND approved = 1", b.account_id);
         const linkApproved = link.role === "guest" && this.db.one("SELECT 1 AS x FROM guest_accounts WHERE account_id = ? AND link_id = ? AND approved = 1", b.account_id, link.id);
-        if (!orgApproved && !linkApproved) throw new HttpError(403, "forbidden");
+        if (!publicGuest && !orgApproved && !linkApproved) throw new HttpError(403, "forbidden");
       }
       if (b.role !== "owner" && b.role !== "guest") throw new HttpError(403, "forbidden");
       this.db.run("INSERT INTO page_sessions (hash, account_id, role, expires_at) VALUES (?, ?, ?, ?)", b.hash, b.account_id, b.role, this.now() + 30 * DAY);
@@ -1082,12 +1098,27 @@ export class Tendril extends DurableObject<Env> {
     return pageUrl(this.env, this.tid, key, this.activeSubdomain());
   }
 
+  /** Promote a temporary (24h ephemeral) fork to a permanent resident page in place. */
+  async keepEphemeralPage(by: string): Promise<{ ok: true; id: string; permanent: true; wasEphemeral: boolean }> {
+    const expires = this.db.get<number | null>("ephemeral_expires_at", null);
+    if (expires !== null) {
+      if (expires <= this.now() && !lifetimeChangePending(this)) throw new HttpError(410, "fork_expired", "This temporary fork has expired");
+      await changeLifetime(this, "resident");
+      addActivity(this, { kind: "updated", summary: "Kept temporary fork permanently", by });
+    } else if (this.db.get<string>("lifetime", "ad_hoc") !== "resident") {
+      throw new HttpError(409, "not_ephemeral", "This page is not a temporary fork");
+    }
+    return { ok: true, id: this.tid, permanent: true, wasEphemeral: expires !== null };
+  }
+
   expiresAt(): number | null {
     if (this.db.get<boolean>("disabled", false)) {
       return (this.db.get<number | null>("disabled_at", null) ?? this.db.get<number>("created_at", this.now())) + 90 * DAY;
     }
     // Archived pages keep their tombstone until the owner deletes them.
     if (isArchived(this)) return null;
+    const ephemeralExpires = this.db.get<number | null>("ephemeral_expires_at", null);
+    if (ephemeralExpires !== null) return ephemeralExpires;
     if (!this.db.get<string | null>("owner_account", null)) {
       return this.db.get<number>("unclaimed_since", this.db.get<number>("created_at", 0)) + DAY;
     }

@@ -210,6 +210,16 @@
         },
         "keepParentWriters": {
           "type": "boolean"
+        },
+        "ephemeral": {
+          "type": "boolean"
+        },
+        "starterMode": {
+          "enum": [
+            "clean",
+            "sample-data",
+            "follow"
+          ]
         }
       },
       "required": [
@@ -247,6 +257,16 @@
         },
         "keepParentWriters": {
           "type": "boolean"
+        },
+        "ephemeral": {
+          "type": "boolean"
+        },
+        "starterMode": {
+          "enum": [
+            "clean",
+            "sample-data",
+            "follow"
+          ]
         }
       },
       "required": [

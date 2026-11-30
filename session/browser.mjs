@@ -64,6 +64,7 @@ const TRANSIENT_CODES = new Set(['host_unreachable', 'host_timeout', 'host_unava
   'BOOT_TIMEOUT', 'CONNECT_TIMEOUT', 'OWNER_UNREACHABLE', 'OWNER_BUSY', 'ENDPOINT_STALE', 'WORKER_LOAD_FAILED', 'TimeoutError']);
 const errorCode = error => String(error?.code ?? error?.name ?? '');
 const errorText = error => String(error?.message ?? error ?? '');
+const endpointClosed = error => [error, error?.cause].some(value => value?.code === 'ENDPOINT_CLOSED' || value?.message === 'ENDPOINT_CLOSED');
 
 /** Whether a failed open may succeed by itself later (network, timeout, 408/429/5xx). */
 export function transientOpenError(error) {
@@ -141,7 +142,12 @@ async function openOwnerOnce(options) {
   // Idempotent: a page's own teardown and the removal wipe may both detach.
   const detach = () => {
     detached = true;
-    return closing ??= Promise.resolve().then(() => attachment.close());
+    // An endpoint the Worker side already closed (its owner ended or retired first) is detached:
+    // its close steps reject with ENDPOINT_CLOSED, which is the state detach wants, not a failure.
+    return closing ??= Promise.resolve().then(() => attachment.close()).catch(error => {
+      if (endpointClosed(error)) return;
+      throw error;
+    });
   };
   // Detach this tab's owner first so its Worker releases the profile's databases. Sibling
   // tabs detach on their own runtime's forget; retry while one still holds a database.

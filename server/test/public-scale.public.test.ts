@@ -13,6 +13,7 @@ import { validatePeerDirectory } from '../../contract/discovery.mjs';
 import { createPageGenesis } from '../../session/admission.mjs';
 import { participantIdentity, type PagePrincipal } from '../src/access';
 import { handleCasMirror, SYNC_LIMITS } from '../src/cas-mirror';
+import { sha256Hex } from '../src/ids';
 import { compactStoredControlOps, readControlState, replayStoredControl } from '../src/control-replay';
 import { listPublicPacks, maybeRollupPublicPacks, PUBLIC_PACK_FORMAT } from '../src/public-packs';
 import { admitPageTraffic } from '../src/traffic-budget';
@@ -113,7 +114,7 @@ describe('public tendril & large-group scaling', () => {
         };
         expect(participantIdentity(t, pubPrincipal)).toEqual({
           route: `public:${ownerLink.id}`,
-          budget: `public:${ownerLink.id}`,
+          budget: `public:${t.tid}`,
           openPublic: true,
         });
         expect(participantIdentity(t, ownerPrincipal).budget).toBe(`account:${ownerAccount}`);
@@ -150,7 +151,7 @@ describe('public tendril & large-group scaling', () => {
   });
 
   it('serves immutable public snapshots, rolls up R2 public fact packs, and serves short-TTL public feed', async () => {
-    const { h, admin } = await createPublicPage({ openRead: true, openWrite: false });
+    const { h, admin, created } = await createPublicPage({ openRead: true, openWrite: false });
     try {
       // D1 mirrors open_readers=1 and private_log=0 so the edge Worker can bypass the DO for immutable objects.
       const row = await env.ACCOUNTS.prepare('SELECT open_readers, private_log FROM tendrils WHERE id = ?')
@@ -217,6 +218,17 @@ describe('public tendril & large-group scaling', () => {
       expect(decodedPack.format).toBe(PUBLIC_PACK_FORMAT);
       expect(decodedPack.ops).toHaveLength(4);
 
+      // A new active peer uses ordinary sync, including bytes whose hot rows were packed.
+      const freshDevice = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
+      const fresh = await createApplicationSession({
+        device: freshDevice, genesis: created.genesisBytes, casNodes: created.casNodes,
+        wasmModule: quickJsWasm, sqliteWasmModule: sqliteCasWasm,
+      });
+      try {
+        expect((await syncWithHost(h, fresh)).control?.converged).toBe(true);
+        expect(fresh.topic('notes')).toEqual(admin.topic('notes'));
+      } finally { await fresh.close(); }
+
       const feedRes = await req(`${h.page_url}_tendril/public/feed`, { headers: { Origin: origin(h) } });
       expect(feedRes.status).toBe(200);
       expect(feedRes.headers.get('Cache-Control')).toContain('public, max-age=2');
@@ -252,10 +264,24 @@ describe('public tendril & large-group scaling', () => {
       sqliteWasmModule: sqliteCasWasm,
     });
     try {
-      // Signed-in owner requests a stateless capability pass for visitorDev's publicKey.
-      const capRes = await req(`${h.page_url}_tendril/peers/capability`, {
+      const visitorAccount = crypto.randomUUID(), token = crypto.randomUUID(), now = Date.now();
+      await env.ACCOUNTS.batch([
+        env.ACCOUNTS.prepare('INSERT INTO accounts (id, email, created_at) VALUES (?, ?, ?)').bind(visitorAccount, 'public@example.test', now),
+        env.ACCOUNTS.prepare('INSERT INTO sessions (hash, account_id, created_at, expires_at) VALUES (?, ?, ?, ?)')
+          .bind(await sha256Hex(token), visitorAccount, now, now + 60_000),
+      ]);
+      const signIn = await req(`/auth/page?tendril=${h.id}&bare=1`, {
+        headers: { Cookie: `__Host-tendriller=${token}` }, anonymous: true, redirect: 'manual',
+      });
+      expect(signIn.status).toBe(303);
+      const redeemed = await req(signIn.headers.get('Location')!, { anonymous: true, redirect: 'manual' });
+      expect(redeemed.status).toBe(303);
+      const barePage = { ...h, page_url: redeemed.headers.get('Location')! };
+      const cookie = redeemed.headers.get('Set-Cookie')!.split(';')[0]!;
+      const capRes = await req(`${barePage.page_url}_tendril/peers/capability`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', Origin: origin(h), ...ownerHeaders(h.page_url) },
+        anonymous: true,
+        headers: { 'Content-Type': 'application/json', Origin: origin(barePage), Cookie: cookie },
         body: JSON.stringify({ publicKey: visitorDev.identity.publicKey, capabilities: ['writer'] }),
       });
       expect(capRes.status).toBe(200);
@@ -276,7 +302,7 @@ describe('public tendril & large-group scaling', () => {
       });
       expect((await sub.materialized()).outcome).toBe('accepted');
 
-      await syncWithHost(h, visitor);
+      await syncWithHost(barePage, visitor, { Cookie: cookie });
       await syncWithHost(h, admin);
       expect((admin.topic('notes') as any)?.['guest-msg']).toBe('hello-stateless');
       // $admission.members stays empty (no visitor bloat!).

@@ -21,7 +21,16 @@ import {
   bytesToHex, decodeRecord, importSigningIdentity,
   type AdmissionEvidence, type ApplicationSession,
 } from '@chronolog/peer-session';
-import { runEphemeralHostedSession } from '@chronolog/peer-session/kernel';
+import {
+  computeGitCommitSha1,
+  ContentAddressedStore,
+  dryRunReducerUpgrade,
+  MemoryBytesStore,
+  putSourceTreeToCas,
+  runEphemeralHostedSession,
+  type SourceCommitRecord,
+  type SourceTopicState,
+} from '@chronolog/peer-session/kernel';
 import { activeGrant } from './accounts/oauth-data';
 import { allows, type PagePrincipal } from './access';
 import { addActivity } from './activity';
@@ -32,7 +41,9 @@ import { storeSyncFacts, type SyncWriter } from './sync-store';
 import { asBytes } from './bytes';
 import { isParanoid, listCheckpointRows, listControlCasRows, listControlOpRows, readStoredGenesisBytes, rosterMembers } from './control-state';
 import { readControlState } from './control-replay';
-import { listMailboxCasRows, listMailboxEnvelopeRows, listMailboxOpRows } from './mailbox';
+import { listMailboxCasRows, listMailboxEnvelopeRows } from './mailbox';
+import { readPublicMailboxOps } from './public-packs';
+import { readSourceFileBytes } from '../../session/source.mjs';
 import { HttpError, isPlainObject, json, readJson } from './http';
 import {
   hexToBytes as parseHex, normalizeEd25519Pkcs8Hex, sealHostedRequests, unbase64url, x25519Pkcs8,
@@ -403,7 +414,8 @@ async function withHostedSession<T>(
   const sealedPrivateCas = listSealedPrivCasRows(t, row.grant_id);
 
   const controlPublicOpRows = listControlOpRows(t);
-  const mailboxPublicOpRows = listMailboxOpRows(t);
+  const control = await readControlState(t);
+  const mailboxPublicOpRows = control && !control.genesis.privateLog ? await readPublicMailboxOps(t, control.logId) : [];
   const publicOps = [...controlPublicOpRows.map(r => r.raw), ...mailboxPublicOpRows.map(r => r.raw)];
   const envelopeRows = listMailboxEnvelopeRows(t);
   const evidence = listCheckpointRows(t).map(r => decodeRecord<AdmissionEvidence>(r.raw));
@@ -662,7 +674,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
           else if (sqlTopics.includes('sql')) targetTopic = 'sql';
           else if (sqlTopics.length === 0) {
             // Fall back to a single non-control custom SQL topic (e.g. `@app/memory`)
-            const appTopics = Object.keys(redTopics).filter(name => !name.startsWith('$') && !name.startsWith('agent/'));
+            const appTopics = Object.keys(redTopics).filter(name => !name.startsWith('$') && !name.startsWith('agent/') && (redTopics[name] as any)?.module !== 'chronolog/source');
             if (appTopics.length === 1) targetTopic = appTopics[0];
           }
         }
@@ -821,6 +833,181 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
       });
     }
 
+    if (method === 'source_tree' || method === 'source_read' || method === 'source_log' || method === 'source_diff') {
+      await checkGrant('applications:read');
+      if (!caps.read) throw new HttpError(403, 'read_not_permitted');
+      meterCall();
+      return withHostedSession(t, conn, principal.wrapPublicKey, principal.wrapPrivateKey!, async ({ session }) => {
+        const state = session.topic('source') as SourceTopicState | null;
+        if (!state || state.format !== 'chronolog-source/v1') {
+          throw new HttpError(404, 'source_not_initialized', 'This Tendril does not have a self-hosted `source` topic initialized yet.');
+        }
+        const resolveCommit = (ref?: unknown): SourceCommitRecord | null => {
+          const r = typeof ref === 'string' && ref.trim() ? ref.trim() : `refs/heads/${state.defaultBranch || 'main'}`;
+          const sha = state.refs[r] ?? state.refs[`refs/heads/${r}`] ?? state.refs[`refs/tags/${r}`] ?? (state.commits[r] ? r : null);
+          return sha ? (state.commits[sha] ?? null) : null;
+        };
+        if (method === 'source_log') {
+          const limit = typeof params.limit === 'number' && Number.isSafeInteger(params.limit) ? Math.min(Math.max(params.limit, 1), 64) : 20;
+          const res = await session.query('source', { kind: 'log', ...(typeof params.ref === 'string' ? { ref: params.ref } : {}), limit });
+          const pub = await session.query('source', { kind: 'published' });
+          return json({ value: { ...(res.value as Record<string, unknown>), ...(pub.value as Record<string, unknown>) } });
+        }
+        if (method === 'source_diff') {
+          const res = await session.query('source', {
+            kind: 'diff',
+            ...(typeof params.base === 'string' ? { base: params.base } : {}),
+            ...(typeof params.head === 'string' ? { head: params.head } : {}),
+          });
+          return json({ value: res.value });
+        }
+        const commit = resolveCommit(params.ref);
+        if (!commit) return json({ value: { initialized: true, commitSha: null, files: [] } });
+        if (method === 'source_tree') {
+          const files = Object.entries(commit.files ?? {})
+            .sort(([a], [b]) => a.localeCompare(b))
+            .map(([path, meta]) => ({ path, bytes: meta.bytes, mode: meta.mode ?? '100644', casRef: meta.casRef }));
+          return json({ value: { commitSha: commit.gitSha, treeSha: commit.treeSha, treeRef: commit.treeRef, published: state.published ?? null, files } });
+        }
+        // source_read
+        const filePath = string(params.path, 512).replace(/^\/+/u, '');
+        const entry = commit.files?.[filePath];
+        if (!entry) throw new HttpError(404, 'source_file_not_found', `File ${filePath} not found at ${commit.gitSha.slice(0, 10)}`);
+        const bytes = await readSourceFileBytes(session, commit, filePath, { state });
+        if (!bytes) throw new HttpError(404, 'source_blob_unavailable', `Source bytes for ${filePath} are not synced to hosted MCP yet.`);
+        return json({ value: { path: filePath, commitSha: commit.gitSha, bytes: bytes.byteLength, content: new TextDecoder().decode(bytes) } });
+      });
+    }
+
+    if (method === 'source_commit') {
+      await checkGrant('applications:write');
+      if (!caps.write) throw new HttpError(403, 'write_not_permitted');
+      meterCall();
+      const rawPatch = params.patch;
+      if (!isPlainObject(rawPatch) || Object.keys(rawPatch).length === 0 || Object.keys(rawPatch).length > 64) {
+        throw new HttpError(400, 'invalid_patch', 'Provide 1..64 file entries in patch.');
+      }
+      const message = string(params.message, 4096);
+      const operationId = string(params.operationId, 512);
+      const targetRefOverride = typeof params.ref === 'string' && params.ref.trim() ? params.ref.trim() : undefined;
+      const dryRunPath = typeof params.dryRunReducerPath === 'string' && params.dryRunReducerPath.trim() ? params.dryRunReducerPath.trim().replace(/^\/+/u, '') : undefined;
+
+      return withHostedSession(t, conn, principal.wrapPublicKey, principal.wrapPrivateKey!, async ({ session }) => {
+        const state = session.topic('source') as SourceTopicState | null;
+        const privateLog = Boolean(session.genesis?.privateLog);
+        const partition = privateLog ? 'private' : 'public';
+        const defaultBranch = state?.defaultBranch || 'main';
+        const targetRef = targetRefOverride ?? `refs/heads/${defaultBranch}`;
+        const currentSha = state?.refs?.[targetRef] ?? null;
+        const currentCommit = currentSha ? (state?.commits?.[currentSha] ?? null) : null;
+
+        const nextFiles: Record<string, Uint8Array> = {};
+        const nextModes: Record<string, '100755' | '120000'> = currentCommit?.fileModes ? { ...currentCommit.fileModes } : {};
+        if (currentCommit && state) {
+          for (const path of Object.keys(currentCommit.files ?? {})) {
+            const bytes = await readSourceFileBytes(session, currentCommit, path, { state });
+            if (!bytes) throw new HttpError(409, 'source_incomplete', `Existing file ${path} bytes unavailable for commit.`);
+            nextFiles[path] = bytes;
+          }
+        }
+        const enc = new TextEncoder();
+        for (const [rawPath, content] of Object.entries(rawPatch)) {
+          const cleanPath = rawPath.replace(/^\/+/u, '');
+          if (!cleanPath || cleanPath.includes('..') || cleanPath.includes('\\')) throw new HttpError(400, 'invalid_path', `Invalid source path: ${rawPath}`);
+          if (!privateLog && /(?:^|\/)(?:\.env(?:\..+)?|\.tendriller|wrap-key\.json|node_modules)|\.(?:pem|key|p12)$/iu.test(cleanPath)) {
+            throw new HttpError(400, 'source_secret_blocked', `Refusing sensitive path on public source: ${cleanPath}`);
+          }
+          if (content === null) {
+            delete nextFiles[cleanPath];
+            delete nextModes[cleanPath];
+          } else if (typeof content === 'string') {
+            nextFiles[cleanPath] = enc.encode(content);
+          } else {
+            throw new HttpError(400, 'invalid_patch', `Patch value for ${cleanPath} must be string or null.`);
+          }
+        }
+
+        if (dryRunPath) {
+          const candidate = nextFiles[dryRunPath];
+          if (!candidate) throw new HttpError(400, 'dry_run_missing', `dryRunReducerPath ${dryRunPath} does not exist in patched tree.`);
+          const dry = await dryRunReducerUpgrade({
+            specifier: `@app/${dryRunPath}`,
+            source: new TextDecoder().decode(candidate),
+            wasmModule: quickJsWasm,
+          });
+          if (!dry.ok) throw new HttpError(400, 'reducer_dry_run_failed', `Reducer dry-run failed for ${dryRunPath}: ${dry.error ?? 'invalid module'}`);
+        }
+
+        const scratchCas = new ContentAddressedStore({ store: new MemoryBytesStore() });
+        const stored = await putSourceTreeToCas(scratchCas, nextFiles, partition, Object.keys(nextModes).length ? nextModes : undefined);
+        const nowSec = Math.floor(Date.now() / 1000);
+        const identity = { name: conn.handle || 'Tendriller MCP', email: `${conn.handle || 'mcp'}@tendriller.local`, timestampSec: nowSec, tzOffset: '+0000' };
+        const finalMessage = message.endsWith('\n') ? message : `${message}\n`;
+        const gitSha = computeGitCommitSha1({
+          treeSha: stored.treeSha,
+          parents: currentSha ? [currentSha] : [],
+          author: identity,
+          committer: identity,
+          message: finalMessage,
+        });
+        const commit: SourceCommitRecord = {
+          gitSha,
+          treeSha: stored.treeSha,
+          treeRef: stored.treeRef,
+          ...(Object.keys(nextModes).length ? { fileModes: nextModes } : {}),
+          files: stored.fileEntries,
+          parents: currentSha ? [currentSha] : [],
+          author: identity,
+          committer: identity,
+          message: finalMessage,
+        };
+        const casNodes: { hash: string; bytes: Uint8Array; partition: 'public' | 'private' }[] = [];
+        for (const hash of await scratchCas.reachable([stored.treeHash])) {
+          const raw = await scratchCas.getRaw(hash, partition);
+          if (raw) casNodes.push({ hash, bytes: raw, partition });
+        }
+        const inlineBlobs: Record<string, string> = {};
+        if (privateLog) {
+          for (const [p, bytes] of Object.entries(stored.normalizedFiles)) {
+            const refKey = stored.fileEntries[p]!.casRef;
+            if (bytes.byteLength <= 192 * 1024 && !state?.inlineBlobs?.[refKey]) {
+              let bin = '';
+              for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+              inlineBlobs[refKey] = btoa(bin);
+            }
+          }
+        }
+        await session.mergeFacts({ publicOps: [], encryptedEnvelopes: [], casNodes, retentions: [], evidence: [] });
+        const op = await session.submit({
+          operationId,
+          updates: [{
+            topic: 'source',
+            input: {
+              action: 'push',
+              ref: targetRef,
+              expectedOldSha: currentSha,
+              newSha: gitSha,
+              commits: [commit],
+              ...(Object.keys(inlineBlobs).length ? { inlineBlobs } : {}),
+            } as any,
+          }],
+        });
+        const materialized = await op.materialized();
+        return json({
+          value: {
+            operationId,
+            opId: op.id,
+            ref: targetRef,
+            commitSha: gitSha,
+            treeSha: stored.treeSha,
+            treeRef: stored.treeRef,
+            dryRunVerified: Boolean(dryRunPath),
+            materialized,
+          },
+        });
+      });
+    }
+
     if (method === 'query_application' || method === 'agent_feed') {
       await checkGrant('applications:read');
       if (!caps.read) throw new HttpError(403, 'read_not_permitted');
@@ -959,8 +1146,9 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
             throw new HttpError(403, 'operation_not_approved');
           }
           const described = await session.describe().catch(() => null);
-          const appTopics = Object.keys((session.topic('$reducers') as any)?.topics ?? {})
-            .filter(name => !name.startsWith('$') && !name.startsWith('agent/'));
+          const redTopicsMap = ((session.topic('$reducers') as any)?.topics ?? {}) as Record<string, any>;
+          const appTopics = Object.keys(redTopicsMap)
+            .filter(name => !name.startsWith('$') && !name.startsWith('agent/') && redTopicsMap[name]?.module !== 'chronolog/source');
           const colonIdx = commandName.indexOf(':');
           const cmdSpec = described?.commands.find(c => c.name === commandName)
             ?? (colonIdx > 0 && appTopics.length === 1 && commandName.slice(0, colonIdx) === appTopics[0]

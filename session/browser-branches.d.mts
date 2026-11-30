@@ -8,11 +8,14 @@ export interface BrowserForkRequest {
   readonly mode: 'closed' | 'open';
   readonly announce: boolean;
   readonly keepParentWriters: boolean;
+  readonly ephemeral?: boolean;
+  readonly starterMode?: 'clean' | 'sample-data' | 'follow';
 }
 export interface BrowserForkConfiguration {
   readonly applicationId: string;
   readonly page_url: string;
-  readonly forkHandoff?: { readonly requestId: string; readonly sourceOrigin: string; readonly parentLogId: string; readonly mode: 'closed' | 'open'; readonly label: string; readonly keepParentWriters: boolean };
+  readonly ephemeralExpiresAt?: number | null;
+  readonly forkHandoff?: { readonly requestId: string; readonly sourceOrigin: string; readonly parentLogId: string; readonly mode: 'closed' | 'open'; readonly label: string; readonly keepParentWriters: boolean; readonly ephemeral?: boolean; readonly starterMode?: 'clean' | 'sample-data' | 'follow' };
   readonly forkReceiverPresent?: boolean;
 }
 export declare function createBrowserPageForkProvider(options: {

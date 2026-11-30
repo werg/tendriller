@@ -28,7 +28,13 @@ export interface HostSyncHandle {
 export declare function acquireHostSync(
   session: ApplicationSession,
   peers: Pick<PeersClient, 'syncEndpoint'>,
-  options?: { readonly holdMailbox?: () => boolean },
+  options?: {
+    readonly holdMailbox?: () => boolean;
+    readonly publicFeed?: {
+      enabled(): boolean;
+      pull(): Promise<{ control: { converged: boolean; pulled: number }; mailbox: null } | null>;
+    };
+  },
 ): HostSyncHandle;
 /** One synchronization through the session's shared link (opened just for it when nothing holds one). */
 export declare function synchronizeHost(session: ApplicationSession, peers: Pick<PeersClient, 'syncEndpoint'>): Promise<HttpSyncLinkResult>;

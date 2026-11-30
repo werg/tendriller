@@ -5,7 +5,14 @@
 Read [the agent entry point](agent.md), then follow [Build an app](docs/BUILD_AN_APP.md) and [State models](docs/STATE_MODELS.md).
 Deliver the [running application](docs/AGENT_DELIVERY.md): start provisioning early, prepare and publish before claim, give the human the ready page URL without asking for a claimed reply, and verify browser operation and peer convergence.
 
-The agent program (`tendril agent run`) admits new devices and runs native features; never make its reachability a prerequisite for an admitted browser's reads or durable writes. Use the [capability map](docs/CAPABILITIES.md) and import/adapt the starter helper modules (`docs/tutorial/shared/`) before implementing custom plumbing.
+The agent program (`tendril agent run`) admits new devices and runs native features; never make its reachability a prerequisite for an admitted browser's reads or durable writes. Use the [capability map](docs/CAPABILITIES.md), import starter helpers from `@tendriller/kit` (or `docs/tutorial/shared/`), and use declarative `tendril.json` + the self-hosted `source` topic (`chronolog/source`) before implementing custom plumbing.
+
+### Self-hosted Tendrils, Git DX & forkable public starters
+
+Every new Tendril binds the `source` topic (`chronolog/source:sourceRepo`) by default (encrypted on private pages, public with secret-hygiene blocking on public pages). Full guide: [Self-hosted source & Git DX](docs/SELF_HOSTED_SOURCE.md).
+- **Local coding agents (Git DX):** Use `git clone tendril://page/<slug>` (`git-remote-tendril`), `tendril source checkout|push|publish|mirror|remotes`, and `@tendriller/kit` bare imports with declarative `tendril.json` (no boilerplate `build.mjs`/`publish.mjs`/`agent.mjs` required). Chronolog forks map to Git remotes (`origin` / `upstream`); Git branches map to refs inside `source`; `tendril source mirror --github` preserves bit-identical Git SHAs two-way.
+- **Git-less / MCP agents:** Use `source_tree`, `source_read`, `source_log`, `source_diff`, and `source_commit` (with optional QuickJS `dryRunReducerPath`) over Hosted MCP or `tendril mcp-stdio`.
+- **Public forkable starters & real ephemeral tryouts:** Mount `mountPublicStarterBar` (`@tendriller/kit/starter-bar`) on public pages. Any visitor can fork an `openRead` Tendril (`GET /fork?from=<id>`, `POST /dashboard/t/:id/fork`, or `POST _tendril/branches`) permanently or into a real 24h private ephemeral fork (agent-ready immediately, promotable in place via `POST _tendril/page/keep`).
 
 Start at the requested service origin's `/api/service`, `/.well-known/tendriller.json` (using its immutable `firstApp.release` composition route), and `/api/readiness`. Require open creation readiness (`mode: "open"`, `creation.available: true`). Install with `npm ci --ignore-scripts` (Node 22.15+ built-in `node:sqlite` + portable `quickjs-ng` & `sqlite-cas.wasm`).
 

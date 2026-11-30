@@ -92,17 +92,23 @@ export function browserBranchExtensions({ session, opened }) {
         typeof request.name !== 'string' || request.name.length > 100 || !Array.isArray(request.accounts) || request.accounts.some(account => typeof account !== 'string')) throw failure('PAGE_FORK_HANDOFF_INVALID');
     const exact = { requestId: request.requestId, applicationId: request.applicationId, publicKey: request.publicKey,
       wrapKey: request.wrapKey, pqWrapKey: request.pqWrapKey ?? null, hostKey: request.hostKey,
-      accounts: request.accounts, mode: request.mode, name: request.name };
+      accounts: request.accounts, mode: request.mode, name: request.name,
+      ...(request.starterMode ? { starterMode: request.starterMode } : {}),
+      ...(request.ephemeral ? { ephemeral: true } : {}) };
     exact.keepParentWriters = request.keepParentWriters === true;
     const key = sentKey(request.requestId), stored = await session.device.store.get(key);
     let record = stored ? decodeRecord(stored) : null;
     if (record && !same(record.request, exact)) throw failure('PAGE_FORK_INTENT_MISMATCH', 'This fork request already names another target device or policy. Reopen the original target page and retry.');
     if (!record) {
       const host = await opened.peers.application();
-      if (host.hostAttestationKey !== request.hostKey || !same([...(host.admissionAccounts ?? [])].sort(), [...request.accounts].sort())) throw failure('PAGE_FORK_HOST_MISMATCH');
+      const crossAccountPublicAllowed = session.genesis?.privateLog === false;
+      if (host.hostAttestationKey !== request.hostKey || (!crossAccountPublicAllowed && !same([...(host.admissionAccounts ?? [])].sort(), [...request.accounts].sort()))) throw failure('PAGE_FORK_HOST_MISMATCH');
+
       const prepared = await createPageFork(session, { creatorPublicKey: request.publicKey,
         wrapKey: request.wrapKey, ...(request.pqWrapKey ? { pqWrapKey: request.pqWrapKey } : {}),
         hostKey: request.hostKey, accounts: request.accounts, mode: request.mode, label: request.name, keepParentWriters: exact.keepParentWriters,
+        ...(request.mode === 'closed' ? { privateLog: true } : {}),
+        ...(request.starterMode === 'clean' ? { resetApplicationState: true } : {}),
         ...(host.paranoidRequired ? { paranoid: true } : {}) });
       record = { request: exact, bytes: encodePageFork(prepared) };
       await session.device.store.put(key, encodeRecord(record), { durability: 'strict' });
@@ -150,13 +156,19 @@ export function createBrowserPageForkProvider({ session, configuration, fetch: f
     assertValid('pageForkRequest', request);
     const popup = openWindow('about:blank', `tendriller-fork-${request.requestId}`);
     if (!popup) throw failure('PAGE_FORK_POPUP_BLOCKED', 'Allow this page to open the new fork in another tab, then retry.');
-    const response = await fetcher(new URL('branches', base), { method: 'POST', credentials: 'same-origin',
-      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(request) });
-    const allocated = await response.json();
-    if (!response.ok) { popup.close(); throw failure(allocated.error?.code ?? 'PAGE_FORK_ALLOCATION_FAILED', allocated.error?.message ?? 'The host could not allocate the fork.'); }
-    assertValid('pageForkAllocation', allocated);
+    let allocated;
+    try {
+      const response = await fetcher(new URL('branches', base), { method: 'POST', credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(request) });
+      allocated = await response.json();
+      if (!response.ok) throw failure(allocated.error?.code ?? 'PAGE_FORK_ALLOCATION_FAILED', allocated.error?.message ?? 'The host could not allocate the fork.');
+      assertValid('pageForkAllocation', allocated);
+      if (allocated.forkHandoff?.requestId !== request.requestId || !HEX.test(allocated.application?.id ?? '')) throw failure('PAGE_FORK_HANDOFF_INVALID');
+    } catch (error) {
+      popup.close();
+      throw error;
+    }
     const targetOrigin = new URL(allocated.page_url).origin;
-    if (allocated.forkHandoff?.requestId !== request.requestId || !HEX.test(allocated.application?.id ?? '')) throw failure('PAGE_FORK_HANDOFF_INVALID');
     const expected = { protocol: PROTOCOL, requestId: request.requestId, applicationId: allocated.application.id };
     let prepared = pending.get(request.requestId), preparing;
     return new Promise((resolve, reject) => {

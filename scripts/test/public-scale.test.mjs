@@ -1,14 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  bytesToHex, createApplicationSession, createLogGenesis, encodeRecord, openApplicationDevice, operationIdDigest,
+  bytesToHex, createApplicationSession, createLogGenesis, decodeSignedOperation, encodeRecord, openApplicationDevice, operationIdDigest,
 } from '@chronolog/peer-session';
 import { MemoryBytesStore } from '@chronolog/peer-session/kernel';
 import { createHttpSyncHandler } from '@chronolog/peer-session/mirror';
 import { participateApplication } from '../../session/participation.mjs';
 import { acquireHostSync } from '../../session/host-sync.mjs';
-
-const hexId = n => n.toString(16).padStart(64, '0');
+import { trackHistory } from '../../session/history.mjs';
 
 function bytesToBase64(bytes) {
   let binary = '';
@@ -56,16 +55,16 @@ test('participateApplication passive viewer on public read-only log skips discov
 
     const packBytes = encodeRecord({
       format: 'tendril-public-pack/v1',
-      logId: bytesToHex(writer.logId ? new Uint8Array(0) : new Uint8Array(0)),
+      logId: writer.logId,
       firstSeq: 1,
       lastSeq: 1,
       ops: [facts.publicOps[0]],
     });
-    const packHash = hexId(42);
+    const packHash = bytesToHex(new Uint8Array(await crypto.subtle.digest('SHA-256', packBytes)));
 
-    const calls = { advertise: 0, discover: 0, listenInvitations: 0, directOpen: 0, feed: 0, pack: 0 };
+    const calls = { advertise: 0, discover: 0, listenInvitations: 0, directOpen: 0, feed: 0, pack: 0, sync: 0 };
     const peers = {
-      syncEndpoint: { baseUrl: 'https://public.invalid/_tendril', fetch: async () => new Response(null, { status: 404 }) },
+      syncEndpoint: { baseUrl: 'https://public.invalid/_tendril', fetch: async () => { calls.sync++; return new Response(null, { status: 404 }); } },
       watchDiscovery(_peerId, { signal } = {}) {
         let stop;
         const done = new Promise(resolve => { stop = resolve; });
@@ -113,6 +112,7 @@ test('participateApplication passive viewer on public read-only log skips discov
       openDirectConnection: async () => { calls.directOpen++; throw new Error('unexpected direct dial'); },
     });
 
+    const history = trackHistory(viewer, { peers });
     try {
       // Wait for passive viewer to pull the public feed + pack and materialize both keys.
       const deadline = Date.now() + 5_000;
@@ -125,12 +125,15 @@ test('participateApplication passive viewer on public read-only log skips discov
       assert.equal(notes?.a, 'from-pack', 'viewer should materialize packed op');
       assert.equal(notes?.b, 'from-tail', 'viewer should materialize live tail op');
       assert.ok(calls.feed >= 1, 'viewer should pull public feed');
+      assert.equal(history.value, 'current');
+      assert.equal(calls.sync, 0, 'the initial history check shares the feed read');
       assert.equal(calls.pack, 1, 'viewer should fetch each immutable pack once');
       assert.equal(calls.advertise, 0, 'passive public viewer must not advertise in discovery');
       assert.equal(calls.discover, 0, 'passive public viewer must not read discovery directory');
       assert.equal(calls.listenInvitations, 0, 'passive public viewer must not open invitation listener');
       assert.equal(calls.directOpen, 0, 'passive public viewer must not dial WebRTC peers');
     } finally {
+      history.close();
       await participation.close();
     }
   } finally {
@@ -172,7 +175,7 @@ test('acquireHostSync coverControl prevents re-downloading public ops already co
     const snapBytes = await writer.exportMaterializedSnapshot();
     assert.ok(snapBytes instanceof Uint8Array);
     const coveredFacts = await writer.exportFacts();
-    const coveredIds = coveredFacts.publicOps.map(bytes => bytesToHex(operationIdDigest(bytes)));
+    const coveredIds = coveredFacts.publicOps.map(bytes => bytesToHex(operationIdDigest(decodeSignedOperation(bytes).coreBytes)));
     assert.equal(coveredIds.length, 2);
 
     // Author one more op AFTER the snapshot.
@@ -180,15 +183,15 @@ test('acquireHostSync coverControl prevents re-downloading public ops already co
     const allFacts = await writer.exportFacts();
     assert.equal(allFacts.publicOps.length, 3);
 
-    const factsById = new Map(allFacts.publicOps.map(bytes => [bytesToHex(operationIdDigest(bytes)), { id: bytesToHex(operationIdDigest(bytes)), kind: 'public-op', bytes }]));
-    const requestedIds = [];
+    const factsById = new Map(allFacts.publicOps.map(bytes => [bytesToHex(operationIdDigest(decodeSignedOperation(bytes).coreBytes)), { id: bytesToHex(operationIdDigest(decodeSignedOperation(bytes).coreBytes)), kind: 'public-op', bytes }]));
+    const requests = [];
     const handler = createHttpSyncHandler({
       basePath: '/_tendril',
       store: {
         async listIds(scope) { return scope === 'control' ? [...factsById.keys()] : []; },
         async getFacts(scope, ids) {
           if (scope !== 'control') return [];
-          requestedIds.push(...ids);
+          requests.push([...ids]);
           return ids.filter(id => factsById.has(id)).map(id => factsById.get(id));
         },
         async putFacts(_scope, items) { return { accepted: items.length }; },
@@ -208,8 +211,8 @@ test('acquireHostSync coverControl prevents re-downloading public ops already co
       assert.equal(notes?.k2, 'v2');
       assert.equal(notes?.k3, 'v3');
       // Only the 1 uncovered op (k3) should have been fetched during the initial round.
-      assert.equal(requestedIds.length, 1, `expected only 1 uncovered op requested, got ${requestedIds.length}`);
-      assert.ok(!coveredIds.includes(requestedIds[0]), 'covered op must not be re-downloaded');
+      assert.equal(requests[0]?.length, 1, 'the initial round only requests the uncovered op');
+      assert.ok(!coveredIds.includes(requests[0][0]), 'covered ops are fetched only for the background audit');
     } finally {
       link.release();
     }
