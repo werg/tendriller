@@ -19,12 +19,27 @@ const digest = value => createHash('sha256').update(value).digest('hex');
 // while a browser tab boots against it, the cold-agent bench) tripled that tab's boot; calls before
 // then run in process.
 const REDUCER_WORKERS_AFTER_OPEN_MS = 1_500;
-let reducerHost, reducerStart;
-const sharedReducerHost = () => reducerHost ??= createNodeReducerHost({ deferStart: true });
+let reducerHost, reducerStart, openPages = 0;
+function acquireReducerHost() {
+  openPages += 1;
+  return reducerHost ??= createNodeReducerHost({ deferStart: true });
+}
 function startReducerWorkersSoon() {
-  if (reducerStart || !reducerHost) return;
-  reducerStart = setTimeout(() => { reducerHost.start?.(); }, REDUCER_WORKERS_AFTER_OPEN_MS);
+  if (reducerStart || !reducerHost || openPages <= 0) return;
+  reducerStart = setTimeout(() => {
+    reducerStart = undefined;
+    if (openPages > 0) reducerHost?.start?.();
+  }, REDUCER_WORKERS_AFTER_OPEN_MS);
   reducerStart.unref?.();
+}
+async function releaseReducerHost() {
+  openPages = Math.max(0, openPages - 1);
+  if (openPages > 0) return;
+  clearTimeout(reducerStart);
+  reducerStart = undefined;
+  const host = reducerHost;
+  reducerHost = undefined;
+  await host?.close?.();
 }
 
 export function publicationControl(context, definition) {
@@ -90,7 +105,7 @@ export async function openNativePage(context, { definition, imports, topics, ass
     throw Object.assign(Error(`Run npm run init -- ${context.page.slug} first; browser reads and Save never require the agent`), { code: 'native_page_init_required' });
   }
   const device = await context.openDevice({ create: true });
-  let session, participation, lifecycle, admission;
+  let session, participation, lifecycle, admission, acquiredHost = false;
   try {
     const opened = await openPageGenesis({
       store: device.store,
@@ -109,6 +124,8 @@ export async function openNativePage(context, { definition, imports, topics, ass
     const mirrorUrl = pageUrl
       ? new URL('_tendril', pageUrl).href.replace(/\/+$/u, '')
       : null;
+    const hostForSession = acquireReducerHost();
+    acquiredHost = true;
     session = await createApplicationSession({
       device,
       applicationId: context.page.applicationId,
@@ -117,7 +134,7 @@ export async function openNativePage(context, { definition, imports, topics, ass
       ...(mirrorUrl ? { casMirrors: [mirrorUrl] } : {}),
       ...(epochKeys ? { epochKeys } : {}),
       definition,
-      reducerHost: sharedReducerHost(),
+      reducerHost: hostForSession,
     });
     // A never-opened agent store starts from the host's member-sealed control bundle (judged under
     // the page's snapshotTrust); the merge below then folds only the control ops newer than it.
@@ -163,7 +180,7 @@ export async function openNativePage(context, { definition, imports, topics, ass
       admission,
       close: () => closing ??= (async () => {
         const errors = [];
-        for (const finish of [() => admission.close(), () => lifecycle.close(), () => participation.close(), close]) {
+        for (const finish of [() => admission.close(), () => lifecycle.close(), () => participation.close(), close, () => acquiredHost ? releaseReducerHost() : undefined]) {
           try { await finish(); } catch (error) { errors.push(error); }
         }
         if (errors.length) throw new AggregateError(errors, 'Native page cleanup failed', { cause: errors[0] });
@@ -171,7 +188,7 @@ export async function openNativePage(context, { definition, imports, topics, ass
     });
   } catch (error) {
     const errors = [error];
-    for (const finish of [() => admission?.close(), () => lifecycle?.close(), () => participation?.close(), () => session ? session.close() : device.close()]) {
+    for (const finish of [() => admission?.close(), () => lifecycle?.close(), () => participation?.close(), () => session ? session.close() : device.close(), () => acquiredHost ? releaseReducerHost() : undefined]) {
       try { await finish(); } catch (cleanup) { errors.push(cleanup); }
     }
     if (errors.length > 1) throw new AggregateError(errors, 'Native page opening and cleanup failed', { cause: error });
