@@ -122,7 +122,7 @@ async function setupMultiBranchPage() {
     return exchange;
   }
 
-  async function createGuestWithLink(options: { email?: string; branch?: string } = {}) {
+  async function createGuestWithLink(options: { email?: string } = {}) {
     const account = crypto.randomUUID();
     const secret = crypto.randomUUID();
     const email = options.email ?? `${account}@example.test`;
@@ -131,9 +131,8 @@ async function setupMultiBranchPage() {
       role: 'guest',
       label: `guest-${account.slice(0, 6)}`,
       ...(options.email ? { email } : {}),
-      ...(options.branch ? { branch: options.branch } : {}),
     }));
-    // Redeem the guest link through the real `/claim/guest` endpoint so `guest_accounts.default_branch` is populated.
+    // Redeem the guest link through the real `/claim/guest` endpoint.
     const linkKey = new URL(createdLink.url).pathname.split('/')[2]!;
     await inDO(pageId, async t => {
       const claimRes = await t.fetch(new Request('https://tendril.internal/claim/guest', {
@@ -175,11 +174,11 @@ describe('published branch views, participant routing, and branch ACLs', () => {
     const mainReceipt = await body(mainPub.response);
     expect(mainReceipt.branch).toBe('main');
 
-    // 2. Create three participants:
+    //    - supervisor: its link is routed to `supervisor` by a signed `setRoute link:<id>` below (Prepare & Invite!)
     //    - supervisor: invited with `branch: 'supervisor'` (Prepare & Invite!)
     //    - alice: will own a hidden personal branch `alice` + have writer/personal-branch publish rights
     //    - bob: ordinary guest with no special branch access
-    const supervisor = await createGuestWithLink({ email: 'boss@example.test', branch: 'supervisor' });
+    const supervisor = await createGuestWithLink({ email: 'boss@example.test' });
     const alice = await createGuestWithLink({ email: 'alice@example.test' });
     const bob = await createGuestWithLink({ email: 'bob@example.test' });
     const aliceSigner = await createSigningIdentity();
