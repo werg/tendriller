@@ -149,7 +149,23 @@ function missingPageTransition(req: Request, id: string): Response | null {
   return html(renderMissingPageBody(id), 404);
 }
 
+/**
+ * Page sign-in. `silent=1` is the open-read page's first-visit check (router): it never prompts.
+ * A browser signed in to an account with access gets its page session as usual; any other outcome
+ * (no service session, no access, a missing page) returns to the page marked as checked.
+ */
 export async function routePageAuth(req: Request, env: Env, url: URL): Promise<Response> {
+  if (url.searchParams.get("silent") !== "1" || req.method !== "GET") return routePageAuthStep(req, env, url);
+  const id = url.searchParams.get("tendril") ?? "", key = url.searchParams.get("key") ?? "", bare = url.searchParams.get("bare") === "1";
+  if (!TENDRIL_ID_RE.test(id) || (!bare && !PAGE_KEY_RE.test(key))) return errorResponse(400, "bad_request", "Invalid page link");
+  const answered = env.ACCOUNTS && await serviceSession(req, env) ? await routePageAuthStep(req, env, url) : null;
+  if (answered && (answered.status === 302 || answered.status === 303) && /\/_tendril\/auth\/session\?code=/.test(answered.headers.get("Location") ?? "")) return answered;
+  await answered?.body?.cancel();
+  const verifiedHost = await resolveVerifiedPageHost(env, url.searchParams.get("host"), id);
+  return redirect(`${resolvedPageBase(env, id, key, verifiedHost, bare)}_tendril/auth/anonymous`);
+}
+
+async function routePageAuthStep(req: Request, env: Env, url: URL): Promise<Response> {
   if (!env.ACCOUNTS) return errorResponse(503, "unavailable", "Accounts database is not configured");
   const id = url.searchParams.get("tendril") ?? "";
   const bare = url.searchParams.get("bare") === "1";

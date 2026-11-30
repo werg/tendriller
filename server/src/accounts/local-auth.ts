@@ -101,6 +101,21 @@ export function clearPageSessionCookieHeader(env: Env): string {
   return "__Host-tendril=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0";
 }
 
+/**
+ * A page origin already asked the service whether this browser is signed in (the silent page
+ * sign-in check of an open-read page): set for 12 hours either way, so an anonymous visitor is
+ * redirected through the service at most once in that time.
+ */
+export function pageSignInCheckedCookieHeader(env: Env): string {
+  if (usesPlainHttpLoopback(env)) return "tendril_local_checked=1; Path=/; HttpOnly; SameSite=Lax; Max-Age=43200";
+  return "__Host-tendril-checked=1; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=43200";
+}
+
+export function pageSignInChecked(req: Request, env: Env): boolean {
+  const header = req.headers.get("Cookie") ?? "";
+  return /(?:^|;\s*)__Host-tendril-checked=1/.test(header) || (usesPlainHttpLoopback(env) && /(?:^|;\s*)tendril_local_checked=1/.test(header));
+}
+
 export function readPageSessionCookie(req: Request, env: Env): string | null {
   const header = req.headers.get("Cookie") ?? "";
   const secure = /(?:^|;\s*)__Host-tendril=([^;]+)/.exec(header)?.[1];
