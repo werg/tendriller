@@ -326,9 +326,15 @@ async function importFromLocal(repo, objects, cwd, {
   });
 }
 
-/** A stable id for one ref update scoped to the prior ref opId, so retries replay while A->B->A->B still applies. */
+/**
+ * A stable id for one ref update scoped to the prior ref opId, so retries replay while A->B->A->B
+ * still applies. An absent ref has no prior op: creating it is scoped to this helper process, so
+ * a branch deleted and created again gets a fresh id (a retry in a new process is still safe: the
+ * repository answers `unchanged` when the ref already holds the target).
+ */
+const HELPER_RUN = crypto.randomUUID();
 const pushOperationId = (ref, oldSha, oldOpId, newSha) =>
-  `git-push-${createHash('sha256').update(`${ref}\0${oldSha ?? ''}\0${oldOpId ?? ''}\0${newSha}`).digest('hex').slice(0, 40)}`;
+  `git-push-${createHash('sha256').update(`${ref}\0${oldSha ?? ''}\0${oldOpId ?? HELPER_RUN}\0${newSha}`).digest('hex').slice(0, 40)}`;
 
 /**
  * `gitremote-helpers(7)` loop with `fetch`, `push` and `option` capabilities: objects move verbatim
