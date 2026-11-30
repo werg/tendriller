@@ -15,7 +15,7 @@ import { participantIdentity, type PagePrincipal } from '../src/access';
 import { handleCasMirror, SYNC_LIMITS } from '../src/cas-mirror';
 import { sha256Hex } from '../src/ids';
 import { compactStoredControlOps, readControlState, replayStoredControl } from '../src/control-replay';
-import { listPublicPacks, maybeRollupPublicPacks, PUBLIC_PACK_FORMAT } from '../src/public-packs';
+import { listPublicPacks, maybeRollupPublicPacks, PUBLIC_PACK_FORMAT, readPublicMailboxOps } from '../src/public-packs';
 import { admitPageTraffic } from '../src/traffic-budget';
 import { agentPrincipal, api, create, grantAgent, inDO, joinAccountAgent, ownerHeaders, req, type Handle } from './helpers';
 import { peerApi, peerApiJson } from './peer-exchange';
@@ -158,12 +158,15 @@ describe('public tendril & large-group scaling', () => {
         .bind(h.id).first<{ open_readers: number; private_log: number }>();
       expect(row).toEqual({ open_readers: 1, private_log: 0 });
 
+      const firstAuthorTime = Date.now() - 1_000;
       for (let i = 0; i < 6; i++) {
         const sub = await admin.submit({
           visibility: 'public',
+          authorTimestampMs: BigInt(firstAuthorTime + i),
           updates: [{ topic: 'notes', input: { key: `k${i}`, value: `v${i}` } }],
         });
         expect((await sub.materialized()).outcome).toBe('accepted');
+        if (i === 3) await syncWithHost(h, admin);
       }
       await syncWithHost(h, admin);
 
@@ -237,6 +240,18 @@ describe('public tendril & large-group scaling', () => {
       expect(feed.packs).toHaveLength(1);
       expect(feed.packs[0].hash).toBe(packHash);
       expect(feed.tailOps).toHaveLength(2);
+
+      // A suffix read skips an unavailable pack of older operations, while a cold replay
+      // must report the gap. Arrival sequence is solely the pack lookup cursor.
+      await inDO(h.id, async t => {
+        const state = (await readControlState(t))!;
+        const firstPackThrough = t.db.one<{ ts: number }>('SELECT MAX(author_ts) AS ts FROM mailbox_ops WHERE seq <= ?', rolled.packs[0]!.lastSeq)!.ts;
+        await t.env.FILES!.delete(`t/${t.tid}/public-packs/${packHash}`);
+        const suffix = await readPublicMailboxOps(t, state.logId, { afterMs: firstPackThrough });
+        expect(suffix.every(row => row.author_ts > firstPackThrough)).toBe(true);
+        expect(suffix).toHaveLength(2);
+        await expect(readPublicMailboxOps(t, state.logId)).rejects.toMatchObject({ code: 'public_pack_unavailable' });
+      });
 
       // Conditional ETag 304 on feed.
       const etag = feedRes.headers.get('ETag')!;
@@ -317,9 +332,11 @@ describe('public tendril & large-group scaling', () => {
     const { h, admin, created } = await createPublicPage({ openRead: true, openWrite: false });
     try {
       // Author several control ops on $admission (e.g. setting antiSpam config or adding/removing moderators).
+      const firstAuthorTime = Date.now() - 1_000;
       for (let i = 0; i < 6; i++) {
         const sub = await admin.submit({
           visibility: 'public',
+          authorTimestampMs: BigInt(firstAuthorTime + i),
           updates: [{ topic: '$admission', input: { action: 'setAntiSpam', antiSpam: { minIntervalMs: 100 + i, maxPayloadBytes: 4096 } } }],
         });
         expect((await sub.materialized()).outcome).toBe('accepted');

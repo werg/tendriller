@@ -9,6 +9,7 @@ const application = /(?:^|[/\\])(?:tendriller-contrib|chronolog(?:-db)?|componen
 const tooling = /(?:^|[/\\])tools(?:[/\\]|$)|(?:node_modules[/\\])(?:ws|@modelcontextprotocol|playwright|@playwright)(?:[/\\]|$)/;
 // The host admits portable v2 public-control replay (`@chronolog/authority` +
 // `@chronolog/peer-session/kernel` in `blindHostMode: true`).
+// Public notarization replays the public application using pinned SQLite WASM.
 // Opt-in hosted MCP participants (`server/src/mcp-participant.ts`) use portable
 // `@chronolog/peer-session` + deterministic `sqlite-cas.wasm` + QuickJS-NG WASM
 // without storing plaintext keys or plaintext application data at rest.
@@ -41,6 +42,7 @@ for (const directory of ['server/src', 'runtime/src', 'contract']) for (const pa
   for (const match of readFileSync(path, 'utf8').matchAll(/(?:from\s*|import\s*\(|require\s*\()\s*["']([^"']+)/g)) {
     const allowedChronolog =
       (authorityImports.has(rel) && portableAuthority.has(match[1])) ||
+      (rel === 'server/src/authority.ts' && match[1] === '@chronolog/peer-session/sqlite-cas.wasm') ||
       (hostedMcpImports.has(rel) && portablePeerSession.has(match[1]));
     assert.ok((allowedChronolog || !application.test(match[1])) && !tooling.test(match[1]), `${rel} imports application/tool implementation ${match[1]}`);
   }

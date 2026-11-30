@@ -18,8 +18,8 @@
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import sqliteCasWasm from '@chronolog/peer-session/sqlite-cas.wasm';
 import {
-  bytesToHex, decodeRecord, importSigningIdentity,
-  type AdmissionEvidence, type ApplicationSession,
+  bytesToHex, computeIncludedSetDigest, decodeRecord, importSigningIdentity,
+  type AdmissionEvidence, type ApplicationSession, type SignedAdmissionCheckpointPayload,
 } from '@chronolog/peer-session';
 import {
   computeGitCommitSha1,
@@ -41,8 +41,9 @@ import { storeSyncFacts, type SyncWriter } from './sync-store';
 import { asBytes } from './bytes';
 import { isParanoid, listCheckpointRows, listControlCasRows, listControlOpRows, readStoredGenesisBytes, rosterMembers } from './control-state';
 import { readControlState } from './control-replay';
+import { hostRevision } from './discovery';
 import { listMailboxCasRows, listMailboxEnvelopeRows } from './mailbox';
-import { readPublicMailboxOps } from './public-packs';
+import { PUBLIC_REPLAY_LIMITS, readPublicMailboxOps } from './public-packs';
 import { readSourceFileBytes } from '../../session/source.mjs';
 import { HttpError, isPlainObject, json, readJson } from './http';
 import {
@@ -327,11 +328,12 @@ async function requireMcpStoreRoom(t: Tendril, addedBytes: number): Promise<void
  * propagate so a call never reports success for writes the host dropped.
  */
 async function exportHostedDelta(t: Tendril, grantId: string, delta: Awaited<ReturnType<typeof runEphemeralHostedSession>>['delta'],
-  sealed: { requests?: Uint8Array; requestsKey: string; snapshotKey: string }): Promise<void> {
+  sealed: { requests?: Uint8Array; requestsKey: string; snapshotKey: string }, ensureCurrent: () => void): Promise<void> {
   const publicCas = ((delta as { newPublicCasNodes?: readonly { hash: string; bytes: Uint8Array }[] }).newPublicCasNodes ?? [])
     .map(node => ({ hash: node.hash, bytes: node.bytes }));
   const writer: SyncWriter = { principal: null, writer: { uploader: `mcp:${grantId}`, owner: true } };
   await withAuthorityMutation(t, async () => {
+    ensureCurrent();
     await requireMcpStoreRoom(t, delta.newEnvelopes.reduce((sum, env) => sum + env.raw.byteLength, 0) +
       delta.newSealedPrivateCas.reduce((sum, item) => sum + item.sealed.byteLength, 0));
     // The same sync-v3 store every replica writes through.
@@ -402,28 +404,67 @@ async function withHostedSession<T>(
     publicKey: material.signingPublicKey,
     privateKey: normalizeEd25519Pkcs8Hex(material.signingSeedHex),
   });
+  const controlRevision = hostRevision(t, 'c');
+  const mailboxRevision = hostRevision(t, 'm');
+  const ensureCurrent = () => {
+    const current = t.db.one<Pick<McpConnectionRow, 'public_key' | 'capabilities' | 'updated_at'>>(
+      'SELECT public_key, capabilities, updated_at FROM mcp_connections WHERE grant_id = ?', row.grant_id);
+    if (!current || current.public_key !== row.public_key || current.capabilities !== row.capabilities || current.updated_at !== row.updated_at) {
+      throw new HttpError(403, 'authorization_revoked');
+    }
+    if (hostRevision(t, 'c') !== controlRevision || hostRevision(t, 'm') !== mailboxRevision) {
+      throw new HttpError(409, 'mcp_replay_changed', 'The page changed during hosted replay. Retry the request.');
+    }
+  };
   await requireHostedMember(t, row.public_key);
 
-  const publicCasMap = new Map<string, { hash: string; bytes: Uint8Array }>();
-  for (const r of listControlCasRows(t)) publicCasMap.set(r.hash, { hash: r.hash, bytes: r.bytes });
-  for (const r of listMailboxCasRows(t)) {
-    if (!publicCasMap.has(r.hash)) publicCasMap.set(r.hash, { hash: r.hash, bytes: r.bytes });
-  }
-  const publicCasNodes = [...publicCasMap.values()];
   const casContext = `${t.tid}:${applicationId}:${row.grant_id}:${row.public_key}:cas`;
   const sealedPrivateCas = listSealedPrivCasRows(t, row.grant_id);
 
-  const controlPublicOpRows = listControlOpRows(t);
   const control = await readControlState(t);
-  const mailboxPublicOpRows = control && !control.genesis.privateLog ? await readPublicMailboxOps(t, control.logId) : [];
-  const publicOps = [...controlPublicOpRows.map(r => r.raw), ...mailboxPublicOpRows.map(r => r.raw)];
-  const envelopeRows = listMailboxEnvelopeRows(t);
+  const publicLog = control !== null && !control.genesis.privateLog;
+  const publicCasMap = new Map<string, { hash: string; bytes: Uint8Array }>();
+  if (!publicLog) {
+    for (const r of listControlCasRows(t)) publicCasMap.set(r.hash, r);
+    for (const r of listMailboxCasRows(t)) if (!publicCasMap.has(r.hash)) publicCasMap.set(r.hash, r);
+  }
+  const loadPublicCas = (hash: string) => {
+    const stored = t.db.one<{ bytes: ArrayBuffer | Uint8Array }>('SELECT bytes FROM control_cas WHERE hash = ?', hash)
+      ?? t.db.one<{ bytes: ArrayBuffer | Uint8Array }>('SELECT bytes FROM mailbox_cas WHERE hash = ?', hash);
+    return Promise.resolve(stored === null ? null : asBytes(stored.bytes));
+  };
+  const admission = control?.control.admission;
   const evidence = listCheckpointRows(t).map(r => decodeRecord<AdmissionEvidence>(r.raw));
+  const latest = publicLog && admission?.equivocations.length === 0 ? admission.latestCheckpoint : null;
+  const checkpoint = latest?.payload as SignedAdmissionCheckpointPayload | undefined;
+  // A signed replay checkpoint can stand in for the prefix only when it covers the active frontier.
+  const checkpointTime = Number(checkpoint?.closedThroughMs);
+  const afterMs = checkpoint?.derivation?.runtime === 'chronolog/replay/v1' && Number.isSafeInteger(checkpointTime) &&
+    admission?.closedThroughMs === BigInt(checkpointTime) &&
+    checkpoint.includedSetDigest === computeIncludedSetDigest([...admission.includedOpIds])
+    ? checkpointTime
+    : undefined;
+  const controlPublicOpRows = listControlOpRows(t).filter(r => afterMs === undefined || r.author_ts > afterMs);
+  const mailboxPublicOpRows = publicLog
+    ? await readPublicMailboxOps(t, control.logId, afterMs === undefined ? {} : { afterMs })
+    : [];
+  const publicOps = [...controlPublicOpRows.map(r => r.raw), ...mailboxPublicOpRows.map(r => r.raw)];
+  const publicBytes = publicOps.reduce((sum, raw) => sum + raw.byteLength, 0);
+  if (publicLog && (publicBytes > PUBLIC_REPLAY_LIMITS.bytes || publicOps.length > PUBLIC_REPLAY_LIMITS.operations)) {
+    throw new HttpError(413, 'public_history_too_large', 'The requested public replay exceeds the hosted budget. Use a local peer.');
+  }
+  const envelopeRows = publicLog ? [] : listMailboxEnvelopeRows(t);
+  const admittedCheckpoint = afterMs !== undefined && latest !== null ? {
+    evidence: latest,
+    ...(options.needsEventHistory ? { replayCovered: {
+      bytes: PUBLIC_REPLAY_LIMITS.bytes - publicBytes,
+      operations: PUBLIC_REPLAY_LIMITS.operations - publicOps.length,
+    } } : {}),
+  } : undefined;
+  ensureCurrent();
 
-  // Load cached epoch-AEAD-encrypted materialized snapshot for O(1) / suffix-only cold start
-  // (skipped for event/operation-history readers that require full kernel outcomes).
   const snapshotKey = `${SNAPSHOT_PREFIX}${row.grant_id}`;
-  const savedSnapRow = options.needsEventHistory
+  const savedSnapRow = options.needsEventHistory || admittedCheckpoint !== undefined
     ? null
     : t.db.one<{ v: ArrayBuffer | Uint8Array }>('SELECT v FROM mcp_store WHERE k=?', snapshotKey);
   const materializedSnapshot = savedSnapRow ? asBytes(savedSnapRow.v) : undefined;
@@ -450,10 +491,12 @@ async function withHostedSession<T>(
         wrapKey,
         publicOps,
         encryptedEnvelopes: envelopeRows.map(r => r.raw),
-        publicCasNodes,
+        publicCasNodes: [...publicCasMap.values()],
+        ...(publicLog ? { loadPublicCas } : {}),
         sealedPrivateCas,
         evidence,
         ...(materializedSnapshot ? { materializedSnapshot } : {}),
+        ...(admittedCheckpoint === undefined ? {} : { admittedCheckpoint, maxSnapshotBytes: 0 }),
         wasmModule: quickJsWasm,
         sqliteWasmModule: sqliteCasWasm,
         unsealPrivateCas: (hash, sealed) => unsealHostedRequests(material.signingSeedHex, `${casContext}:${hash}`, sealed),
@@ -464,8 +507,18 @@ async function withHostedSession<T>(
     const sealedRequests = requestsDirty
       ? await sealHostedRequests(material.signingSeedHex, requestsContext, new TextEncoder().encode(JSON.stringify(requests)))
       : undefined;
-    await exportHostedDelta(t, row.grant_id, delta, { requests: sealedRequests, requestsKey, snapshotKey });
+    await exportHostedDelta(t, row.grant_id, delta, { requests: sealedRequests, requestsKey, snapshotKey }, ensureCurrent);
     return value;
+  } catch (error) {
+    if (error instanceof Error && error.message === 'REPLAY_HISTORY_READ_LIMIT') {
+      throw new HttpError(413, 'public_history_too_large', 'The requested event history exceeds the hosted replay budget. Replay it on a local peer.');
+    }
+    if (error instanceof Error && (error.message.startsWith('CHECKPOINT_') || error.message.startsWith('HOSTED_CHECKPOINT_') ||
+        error.message.startsWith('REPLAY_COVERAGE_') || error.message === 'HOSTED_PUBLIC_REPLAY_INCOMPLETE' ||
+        error.message.startsWith('MISSING_DEPENDENCY:') || error.message.startsWith('CAS_BLOB_MISSING_NODE:'))) {
+      throw new HttpError(409, 'mcp_replay_incomplete', 'Hosted MCP could not reconstruct the required public state. Verify the checkpoint and its dependencies or use a local peer.');
+    }
+    throw error;
   } finally {
     wrapKey.privateKey.fill(0);
   }
@@ -691,7 +744,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
           }
           throw new HttpError(400, 'sql_query_failed', msg);
         }
-      });
+      }, { needsEventHistory: /\bchronolog_history\b/iu.test(sql) });
     }
 
     if (method === 'query_as_of') {
@@ -715,7 +768,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
         } catch (err) {
           throw new HttpError(400, 'time_travel_query_failed', err instanceof Error ? err.message : String(err));
         }
-      });
+      }, { needsEventHistory: true });
     }
 
     if (method === 'list_conflicts') {

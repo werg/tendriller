@@ -892,6 +892,57 @@ describe('public-control sync, invites, and late-revocation host reconciliation'
       .toEqual({ value: 9, attachment: `cas:sha256-${attachment}` });
     expect(await secondCas.get(attachment, 'public')).not.toBeNull();
   });
+
+  it('keeps a checkpoint below the wire cap when inline coverage would exceed 256 KiB', async () => {
+    const page = await createTestPage();
+    const { root, fixture } = await ownerRooted(page, {
+      privateLog: false,
+      admissionSchedule: [{ effectiveAfterMs: 0, policy: { kind: 'signed-frontier', signer: hostKey } }],
+      imports: { count: 'export default { reduce(state, tx) { return { ok: true, state: state + tx.payload }; } };' },
+      topics: { count: { module: 'count', initialState: 0 } },
+    });
+    const { id } = await body(await page.api('GET', ''));
+    const { storeMailboxOps } = await import('../src/mailbox');
+    const { readControlState } = await import('../src/control-replay');
+    const { readReplayAdmissionCoverage, readReplayCheckpoint } = await import('@chronolog/peer-session/kernel');
+    const count = 1_700;
+    const ops = await Promise.all(Array.from({ length: count }, (_, index) => signControlOp(fixture.logIdBytes, root.identity,
+      [{ topic: 'count', input: 1 }], { operationId: `count-${index}`, authorTimestampMs: BigInt(index + 1) })));
+    const inclusions = ops.map((op, index) => ({ opId: op.opId, author: root.identity.publicKey, authorTimestampMs: BigInt(index + 1) }));
+    expect(encodeRecord(inclusions).byteLength).toBeGreaterThan(256 * 1024);
+    await inDO(id, async t => {
+      const state = (await readControlState(t))!;
+      t.transaction(() => {
+        const stored = storeMailboxOps(t, state, ops.map((op, index) => ({
+          opId: op.opId, author: root.identity.publicKey, authorTs: index + 1, raw: op.raw, logId: fixture.logId,
+        })), { owner: true, uploader: 'test' });
+        expect(stored.rejected).toBe(0);
+        expect(stored.added).toHaveLength(count);
+      });
+    });
+
+    const first = await body(await page.ownerApi('POST', 'peers/enrollment', { action: 'notary' }));
+    const evidence = dec<AdmissionEvidence>(first.checkpoint);
+    expect(first.includedCount).toBe(count);
+    expect(authorityRecordBytes(first.checkpoint).byteLength).toBeLessThan(1024);
+    expect(evidence.payload).toMatchObject({ coverage: 'chronolog-replay-output/v2' });
+    const payload = evidence.payload as import('@chronolog/authority').ReplayAdmissionCheckpointPayload;
+    const rows = await inDO(id, t => t.db.all<{ hash: string; bytes: ArrayBuffer }>('SELECT hash, bytes FROM control_cas'));
+    const cas = new ContentAddressedStore({ store: new MemoryBytesStore() });
+    await cas.putManyVerified(rows.map(node => ({ hash: node.hash, bytes: new Uint8Array(node.bytes), partition: 'public' as const })));
+    expect(await readReplayAdmissionCoverage(cas, payload, fixture.logId, false)).toEqual(ops.map(op => op.opId));
+    expect((await readReplayCheckpoint(cas, payload.derivation.outputRef, 'public')).topics.count).toBe(count);
+
+    // Raw bytes are no longer necessary to notarize the sealed prefix.
+    await inDO(id, t => t.db.run("UPDATE mailbox_ops SET raw = X''"));
+    await advance(id, 1_000);
+    const next = await body(await page.ownerApi('POST', 'peers/enrollment', { action: 'notary' }));
+    expect(next.includedCount).toBe(count);
+    expect(dec<AdmissionEvidence>(next.checkpoint).payload).toMatchObject({
+      includedSetDigest: payload.includedSetDigest, stateRoot: payload.stateRoot,
+    });
+  }, 90_000);
+
 });
 
 describe('stored control operation decoding', () => {
