@@ -242,13 +242,44 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
   }
   if (command === 'seals') {
     const sub = args[0] ?? 'inspect';
-    if (sub === 'inspect') return session.seals();
+    if (sub === 'inspect') {
+      const raw = session.topic?.('$seals');
+      const specs = raw && typeof raw === 'object' && raw.specs && typeof raw.specs === 'object' ? raw.specs : {};
+      return {
+        ...session.seals(),
+        specs,
+        audit: {
+          mismatches: session.verificationAuditMismatches ?? [],
+          skipped: session.verificationAuditSkipped ?? [],
+        },
+      };
+    }
     if (sub === 'seal') {
       const payload = jsonInput(args[1], 'seal JSON ({ reducers?, paths? })');
       const op = await session.seal({ ...payload, ...(options.operation ? { operationId: options.operation } : {}) });
       return observe(op, options, signal);
     }
-    throw Error('Use seals inspect or seals seal <json> [--operation ID]');
+    if (sub === 'spec') {
+      const payload = jsonInput(args[1], 'spec seal JSON ({ topic, specId, kind, specRef, engineRef, obligations, ... })');
+      const op = await session.submit({
+        visibility: 'public',
+        ...identity(options),
+        updates: [{ topic: '$seals', input: { action: 'sealSpec', ...payload } }],
+      });
+      return observe(op, options, signal);
+    }
+    if (sub === 'audit') {
+      if (typeof session.auditTopicVerifications !== 'function') {
+        throw Error('Verification auditing is unavailable on this session.');
+      }
+      const mismatches = await session.auditTopicVerifications({ respectMode: false, onlyUnseen: false });
+      return {
+        ok: mismatches.length === 0,
+        mismatches,
+        skipped: session.verificationAuditSkipped ?? [],
+      };
+    }
+    throw Error('Use seals inspect, seals audit, seals seal <json> [--operation ID], or seals spec <json> --operation ID');
   }
   if (command === 'simulate') {
     const target = required(args[0], 'a command name or JSON updates array');
@@ -467,20 +498,40 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
     if (sub === 'publish') {
       const specifier = required(args[1], 'a module specifier (e.g. @app/custom)');
       const filePath = required(args[2], 'an ES Module or TypeScript reducer file path');
-      const usePack = Boolean(options.pack) || /\.(?:ts|tsx|mts)$/u.test(filePath);
+      const verify = Boolean(options.verify);
+      const closedImports = Boolean(options['closed-imports']);
+      const usePack = Boolean(options.pack) || verify || /\.(?:ts|tsx|mts)$/u.test(filePath);
       const { computeCasHash, dryRunReducerUpgrade } = await import('@chronolog/peer-session/kernel');
-      let hash, casUri, casNodes, packedMeta;
+      let hash, casUri, casNodes, packedMeta, verificationMeta;
       if (usePack) {
         const { packReducers } = await import('@chronolog/pack');
         // The packer takes entries relative to a root it may read (no absolute paths): the
         // reducer's nearest package root, so its imports and lockfile stay in scope.
         const { cwd, entry: packEntry } = packRoot(resolve(filePath));
-        const packed = await packReducers({ cwd, entries: { [specifier]: packEntry } });
+        const packed = await packReducers({ cwd, entries: { [specifier]: packEntry }, ...(verify ? { verify: true } : {}) });
         const entry = packed.entries[specifier];
         hash = entry.pkgHash;
         casUri = entry.pkgRef;
         casNodes = packed.casNodes.map(n => ({ hash: n.hash, bytes: n.bytes, partition: 'public' }));
-        packedMeta = { drvRef: entry.drvRef ?? null, builtins: entry.manifest.builtins ?? [], diagnostics: packed.diagnostics };
+        if (verify) {
+          const verdict = entry.verifyResult?.verdict ?? null;
+          if (verdict !== 'passed-bounded' && verdict !== 'proved') {
+            throw Error(`Packed reducer verification failed for ${specifier}: verdict=${String(verdict)}`);
+          }
+          verificationMeta = {
+            drvRef: entry.verifyDrvRef ?? null,
+            outputRef: entry.verifyResultRef ?? null,
+            verdict,
+            engineRef: entry.verifyResult?.engineRef ?? null,
+            obligations: entry.verifyResult?.obligations ?? [],
+          };
+        }
+        packedMeta = {
+          drvRef: entry.drvRef ?? null,
+          builtins: entry.manifest.builtins ?? [],
+          diagnostics: packed.diagnostics,
+          ...(verificationMeta ? { verification: verificationMeta } : {}),
+        };
         if (!options['skip-dry-run']) {
           const dry = await dryRunReducerUpgrade({
             specifier,
@@ -517,9 +568,11 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
           const [tName, target] = entry.split('=');
           if (!tName) throw Error(`Invalid --bind entry "${entry}"; expected topic=specifier[:export]`);
           const [modSpec, expName] = (target || specifier).split(':');
+          const resolvedSpec = (modSpec || specifier).trim();
           topicBindings[tName.trim()] = {
-            module: (modSpec || specifier).trim(),
+            module: closedImports && resolvedSpec === specifier ? casUri : resolvedSpec,
             ...(expName ? { export: expName.trim() } : {}),
+            ...(closedImports ? { closedImports: true } : {}),
           };
         }
       }
@@ -541,9 +594,18 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
           },
         }],
       });
-      return { specifier, hash, casUri, packed: usePack, ...(packedMeta ? { package: packedMeta } : {}), topics: topicBindings, operation: await observe(op, options, signal) };
+      return {
+        specifier,
+        hash,
+        casUri,
+        packed: usePack,
+        ...(packedMeta ? { package: packedMeta } : {}),
+        ...(verificationMeta ? { verification: verificationMeta } : {}),
+        topics: topicBindings,
+        operation: await observe(op, options, signal),
+      };
     }
-    throw Error('Use reducers inspect, reducers set <json> --operation ID, or reducers publish <specifier> <file.mjs|.ts> [--pack] [--skip-dry-run] [--bind topic=spec[:export]] --operation ID');
+    throw Error('Use reducers inspect, reducers set <json> --operation ID, or reducers publish <specifier> <file.mjs|.ts> [--pack] [--verify] [--closed-imports] [--skip-dry-run] [--bind topic=spec[:export]] --operation ID');
   }
   if (command === 'mount') {
     const sub = args[0] ?? 'inspect';
