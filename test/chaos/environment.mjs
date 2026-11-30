@@ -188,7 +188,7 @@ export async function prepareGolden({ root, firstAppArchive, directory, port, pa
     for (let attempt = 1; ; attempt++) {
       try {
         await run('npm', ['install', '--ignore-scripts', '--no-audit', '--no-fund', '--cache', npmCache,
-          archives.sdk, archives.tools, archives.authority, archives[profileSpec.session], ...buildDependencies], { cwd: app });
+          archives.sdk, ...(profileSpec.packages.includes('kit') ? [archives.kit] : []), archives.tools, archives.authority, archives[profileSpec.session], ...buildDependencies], { cwd: app });
         break;
       } catch (error) {
         if (attempt >= 3 || !/ETIMEDOUT|ECONNRESET|EAI_AGAIN|network/i.test(String(error.stderr ?? error.message))) throw error;
