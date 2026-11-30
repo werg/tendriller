@@ -447,6 +447,16 @@ export function canReadBranch(
     if (read.links?.includes(current.linkId)) return { allowed: true, hidden };
   }
   if (keys.some(k => policy.owner?.publicKey === k || read.keys?.includes(k))) return { allowed: true, hidden };
+  if (read.groups?.length) {
+    const allowedGroups = new Set(read.groups.map(g => g.toLowerCase()));
+    const members = state.control.roster.members as ReadonlyArray<{ publicKey: string; attested?: { accountId?: string; groups?: readonly string[] } }>;
+    for (const m of members) {
+      const matchesPrincipal = keys.includes(m.publicKey) || (current.kind === 'page' && current.accountId !== null && m.attested?.accountId === current.accountId);
+      if (matchesPrincipal && Array.isArray(m.attested?.groups) && m.attested.groups.some(g => allowedGroups.has(String(g).toLowerCase()))) {
+        return { allowed: true, hidden };
+      }
+    }
+  }
   return { allowed: false, hidden };
 }
 
@@ -473,7 +483,7 @@ export function resolveParticipantBranch(t: Tendril, state: ControlState | null,
       const byAccount = tryBranch(routes[`account:${current.accountId}`]);
       if (byAccount) return { branch: byAccount, defaultBranch, personalized: byAccount !== defaultBranch };
       const guestRow = t.db.one<{ default_branch: string | null }>(
-        'SELECT default_branch FROM guest_accounts WHERE account_id = ? AND default_branch IS NOT NULL ORDER BY created_at DESC LIMIT 1',
+        'SELECT default_branch FROM guest_accounts WHERE account_id = ? AND approved = 1 AND default_branch IS NOT NULL ORDER BY created_at DESC LIMIT 1',
         current.accountId,
       );
       const byGuest = tryBranch(guestRow?.default_branch);

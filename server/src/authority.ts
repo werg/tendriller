@@ -47,6 +47,7 @@ import { listMailboxCasRows, MailboxInputError } from './mailbox';
 import { historyRowsRemoved, loadControlCasRows, loadControlOpRows, publicHistory, scheduleHistoryArchive } from './history-archive';
 import { accountRequiresParanoid, forbiddenDowngrades, requireParanoidFor } from './paranoid';
 import { recordColdVisit } from './app-snapshot';
+import { notifyPublicationWatchers } from './publication-watch';
 import { pageUrl, publicBase } from './urls';
 import type { Tendril } from './tendril';
 
@@ -304,19 +305,25 @@ export function reconcileHostEffects(t: Tendril, state: ControlState): void {
   const { defaultBranch } = publicationsBranches(state);
   if (t.db.get<string>('default_branch', 'main') !== defaultBranch) t.db.set('default_branch', defaultBranch);
   const byBranch = servedReleasesByBranch(state);
-  const existingBranches = new Set(t.db.all<{ branch: string }>('SELECT branch FROM branch_versions').map(r => r.branch));
+  const priorBranchRows = new Map(
+    t.db.all<{ branch: string; version: number; op_id: string }>('SELECT branch, version, op_id FROM branch_versions').map(r => [r.branch, r]),
+  );
+  let branchVersionsChanged = false;
   for (const [branch, { release, finalized }] of byBranch) {
     const mapped = t.db.get<number | null>(`pub_version:${release.opId}`, null);
     if (mapped !== null) {
+      const prev = priorBranchRows.get(branch);
+      if (!prev || prev.version !== mapped || prev.op_id !== release.opId) branchVersionsChanged = true;
       t.db.run(
         `INSERT INTO branch_versions(branch, version, op_id, finalized) VALUES(?, ?, ?, ?)
          ON CONFLICT(branch) DO UPDATE SET version = excluded.version, op_id = excluded.op_id, finalized = excluded.finalized`,
         branch, mapped, release.opId, finalized ? 1 : 0,
       );
-      existingBranches.delete(branch);
+      priorBranchRows.delete(branch);
     }
   }
-  for (const stale of existingBranches) {
+  for (const stale of priorBranchRows.keys()) {
+    branchVersionsChanged = true;
     t.db.run('DELETE FROM branch_versions WHERE branch = ?', stale);
   }
   const effectiveRelease = servedRelease(state, defaultBranch);
@@ -327,6 +334,7 @@ export function reconcileHostEffects(t: Tendril, state: ControlState): void {
     const mapped = t.db.get<number | null>(`pub_version:${effectiveRelease.opId}`, null);
     if (mapped !== null && mapped !== currentVersion) t.db.set('current', mapped);
   }
+  if (branchVersionsChanged || t.ctx.getWebSockets('publication-watch').length > 0) notifyPublicationWatchers(t);
   reconcileWithdrawnVersions(t, state);
 
   const groupPolicy = admissionPolicy(state)?.groupPolicy;

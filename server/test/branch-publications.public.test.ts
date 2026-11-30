@@ -409,13 +409,41 @@ describe('published branch views, participant routing, and branch ACLs', () => {
     expect(bobTreeRes.headers.get('Content-Type')).toBe('application/octet-stream');
     expect(bobTreeRes.headers.get('Content-Disposition')).toMatch(/^attachment/u);
 
-    // e) `_tendril/manage` displays the Branches & Views panel with all published branches.
+    // e) `peers/publication` read & `HEAD _tendril/publication-ready?branch=` also enforce branch ACLs!
+    expect((await bob.api('POST', 'peers/publication', { action: 'read', branch: 'supervisor' })).status).toBe(403);
+    expect((await bob.api('POST', 'peers/publication', { action: 'read', branch: 'alice' })).status).toBe(404);
+    expect((await bob.api('POST', 'peers/publication', { action: 'read', id: supReceipt.opId })).status).toBe(403);
+    expect((await bob.api('POST', 'peers/publication', { action: 'read', id: aliceReceipt.opId })).status).toBe(404);
+    expect((await supervisor.api('POST', 'peers/publication', { action: 'read', branch: 'supervisor' })).status).toBe(200);
+    expect((await alice.api('POST', 'peers/publication', { action: 'read', branch: 'alice' })).status).toBe(200);
+
+    expect((await bob.api('HEAD', 'publication-ready?branch=supervisor')).status).toBe(403);
+    expect((await bob.api('HEAD', 'publication-ready?branch=alice')).status).toBe(404);
+    const supHead = await supervisor.api('HEAD', 'publication-ready?branch=supervisor');
+    expect(supHead.status).toBe(204);
+    expect(supHead.headers.get('Tendril-Publication-Version')).toBe(String(supReceipt.version));
+
+    // f) `_tendril/manage` displays the Branches & Views panel with all published branches.
     const manageRes = await page.ownerApi('GET', 'manage');
     expect(manageRes.status).toBe(200);
     const manageHtml = await manageRes.text();
     expect(manageHtml).toContain('Branches &amp; Views');
     expect(manageHtml).toContain('~supervisor/');
     expect(manageHtml).toContain('~alice/');
+
+    // g) `agent_grants.allowed_branches` restricts an agent to its granted branches even if its key is a publisher on-log.
+    await inDO(pageId, t => {
+      t.db.run('UPDATE agent_grants SET allowed_branches = ?', JSON.stringify(['supervisor']));
+    });
+    const scopedMainAttempt = await publishBranch('main', '<!doctype html><title>Blocked Main</title>', [], undefined, page.api);
+    expect(scopedMainAttempt.response.status).toBe(403);
+    const scopedSupPub = await publishBranch('supervisor', '<!doctype html><title>Supervisor v2</title>', [], undefined, page.api);
+    expect(scopedSupPub.response.status).toBe(200);
+    const supHeadV2 = await supervisor.api('HEAD', 'publication-ready?branch=supervisor');
+    expect(supHeadV2.headers.get('Tendril-Publication-Version')).toBe(String((await body(scopedSupPub.response)).version));
+    await inDO(pageId, t => {
+      t.db.run('UPDATE agent_grants SET allowed_branches = NULL');
+    });
   });
 
   it('preserves all live branch heads during version GC while pruning superseded versions', async () => {

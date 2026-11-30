@@ -63,7 +63,7 @@ Workspace (one agent credential and signing key for many pages):
   source delete-ref <slug> <ref>        Delete a non-default Git ref (e.g. a resolved refs/conflicts/... ref)
   source default-branch <slug> <branch> Set the default branch of the page's source (and $publications if present)
   source checkout <slug> [dir] [--branch B]  Checkout self-hosted source into a Git repo with origin tracking, conflicts refspec, and upstream/fork remotes
-  source push <slug> [dir] [--message MSG] [--ref REF] [--allow-unignored] [--snapshot]  Commit a non-Git folder into the Tendril's source topic
+  source push <slug> [dir] [--branch B] [--ref REF] [--message MSG] [--allow-unignored] [--snapshot]  Commit a non-Git folder into the Tendril's source topic
   source publish <slug> [dir] [--branch B] [--ref REF] [--from-dir] [--message MSG]  Build and publish an already-pushed commit (or --from-dir snapshot) with a signed derivation
   source mirror <slug> [--remote URL | --github URL | --clear] [--direction push|pull|both] [--branch B] [--all]  Lossless two-way Git mirror (reuses saved mirror URL)
   source remotes <slug> [dir]           Configure origin, upstream (parent fork), $branches fork remotes, and tendril.workspace on a checkout

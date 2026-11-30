@@ -450,7 +450,19 @@ export async function runGitRemoteHelper({
             const expectedOldSha = hasCas ? state.cas.get(dst) : prev.sha;
             try {
               if (!src) {
-                if (state.dryRun) { out(`ok ${dst}\n`); continue; }
+                if (state.dryRun) {
+                  const current = await repo.resolve(dst);
+                  if (hasCas && current !== (expectedOldSha ?? null)) {
+                    out(`error ${dst} non_fast_forward\n`);
+                    continue;
+                  }
+                  if (!current) {
+                    out(`error ${dst} ref_not_found\n`);
+                    continue;
+                  }
+                  out(`ok ${dst}\n`);
+                  continue;
+                }
                 await repo.deleteRef({ ref: dst, ...(expectedOldSha ? { expectedOldSha } : {}), operationId: pushOperationId(dst, prev.sha, prev.opId, 'delete') });
                 remoteRefs.delete(dst);
                 out(`ok ${dst}\n`);
@@ -486,10 +498,11 @@ export async function runGitRemoteHelper({
                     if (typeof onPublish !== 'function') throw fail('publish_unavailable', 'Publishing via -o publish is unavailable on this remote.');
                     const pub = await onPublish({ session, repo, branch, commitSha: sha });
                     note(`Published branch '${branch}' (rev ${pub?.revision ?? pub?.version ?? '?'})${pub?.url ? ` -> ${pub.url}` : ''}`);
-                  } else if (branch === defaultBranch) {
+                  } else {
                     const pubStatus = await repo.publication({ branch }).catch(() => null);
-                    if (pubStatus?.drift === true) {
-                      note(`Branch '${branch}' is ahead of the live release; publish with \`tendril source publish ${meta.slug ?? '<slug>'}\` or \`git push -o publish\`.`);
+                    if (pubStatus?.drift === true && (branch === defaultBranch || pubStatus.published !== null)) {
+                      const branchFlag = branch === defaultBranch ? '' : ` --branch ${branch}`;
+                      note(`Branch '${branch}' is ahead of the live release; publish with \`tendril source publish ${meta.slug ?? '<slug>'}${branchFlag}\` or \`git push -o publish\`.`);
                     }
                   }
                 }

@@ -1244,7 +1244,10 @@ export class Tendril extends DurableObject<Env> {
     const linkId = link.id;
     this.transaction(() => {
       recordInviteRedemption(this, invite, accountId, null);
-      this.db.run("INSERT OR REPLACE INTO guest_accounts (account_id, link_id, approved, created_at) VALUES (?, ?, 1, ?)", accountId, linkId, this.now());
+      this.db.run(
+        "INSERT INTO guest_accounts (account_id, link_id, approved, created_at) VALUES (?, ?, 1, ?) ON CONFLICT(account_id, link_id) DO UPDATE SET approved = 1",
+        accountId, linkId, this.now(),
+      );
     });
     await this.recordVisitorSignal("guest", accountId);
     addActivity(this, { kind: "invite", summary: `Invitation ${inviteId.slice(0, 8)} redeemed`, by: `account:${accountId}` });

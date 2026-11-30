@@ -11,10 +11,10 @@ import { sha256Hex } from './ids';
 import { authorityRecordBytes } from '../../contract/authority.mjs';
 import { assertFilePath } from '../../contract/index.mjs';
 import { RESOURCE_LIMITS } from '../../contract/limits.mjs';
-import { requireAgentScope, type Principal } from './access';
+import { localAgentGrant, requireAgentScope, type Principal } from './access';
 import { authorityAccount, authorityError, freshAuthorityAccess, reconcileHostEffects, withAuthorityMutation } from './authority';
 import {
-  activeLogId, canPublishBranch, finalizedPublications, hasFinalizingPolicy, principalKeys, publicationsBranches, readStoredGenesisBytes,
+  activeLogId, canPublishBranch, canReadBranch, finalizedPublications, hasFinalizingPolicy, principalKeys, publicationsBranches, readStoredGenesisBytes,
   servedRelease, verifyPublicControlOp, type ControlRelease,
 } from './control-state';
 import { readControlState, withControlCandidate } from './control-replay';
@@ -113,13 +113,25 @@ export async function exchangePeerPublication(
         throw new HttpError(400, 'peer_publication_branch_invalid');
       }
       if (query.id !== undefined) {
-        return structuredClone(t.db.get<PeerPublicationReceipt | null>(`pub_receipt:${query.id}`, null));
+        const receipt = t.db.get<PeerPublicationReceipt | null>(`pub_receipt:${query.id}`, null);
+        if (receipt && state) {
+          const receiptBranch = receipt.branch ?? publicationsBranches(state).defaultBranch;
+          const access = canReadBranch(t, state, principal, receiptBranch);
+          if (!access.allowed) {
+            throw new HttpError(access.hidden ? 404 : 403, access.hidden ? 'not_found' : 'branch_forbidden');
+          }
+        }
+        return structuredClone(receipt);
       }
       if (!state) {
         return structuredClone(t.db.get<PeerPublicationReceipt | null>('bootstrap_pub_receipt', null));
       }
       const { defaultBranch } = publicationsBranches(state);
       const targetBranch = (query.branch as string | undefined) ?? defaultBranch;
+      const access = canReadBranch(t, state, principal, targetBranch);
+      if (!access.allowed) {
+        throw new HttpError(access.hidden ? 404 : 403, access.hidden ? 'not_found' : 'branch_forbidden');
+      }
       const effective = servedRelease(state, targetBranch);
       if (!effective) return targetBranch === defaultBranch ? structuredClone(t.db.get<PeerPublicationReceipt | null>('bootstrap_pub_receipt', null)) : null;
       const version = t.db.get<number | null>(`pub_version:${effective.opId}`, null) ?? 0;
@@ -167,6 +179,12 @@ export async function exchangePeerPublication(
     const targetBranch = typeof payload.branch === 'string'
       ? payload.branch
       : (state ? publicationsBranches(state).defaultBranch : 'main');
+    if (principal.kind === 'agent') {
+      const grant = localAgentGrant(t, principal.agentId);
+      if (grant?.allowed_branches && !grant.allowed_branches.includes(targetBranch)) {
+        throw new HttpError(403, 'branch_write_forbidden', `Agent is not granted publish access to branch '${targetBranch}'`);
+      }
+    }
 
     const files = new Map<string, VersionFile>();
     const required = new Map<string, { path: string; hash: string; size: number; type: string }>();
