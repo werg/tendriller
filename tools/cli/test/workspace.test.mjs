@@ -407,3 +407,36 @@ test('account-linked MCP route: workspace key prints register_agent arguments an
   assert.equal(JSON.parse(await read(joinPath(dir, 'tendriller.json'), 'utf8')).agent.handle, 'assistant');
   assert(seen.some(([url, auth]) => url === '/api/agent' && auth === 'Bearer ' + token), 'the token was verified before retention');
 });
+
+// A crashed agent program must not leave a lock that keeps the next one out (chaos `agent-restarts`), while a genuinely
+// live second instance is still refused.
+test('a second live agent program is refused, and a kill -9 leaves nothing that blocks the next one', { timeout: 120_000 }, async t => {
+  const fake = await host(t), directory = await workspaceDir(t);
+  await tendril(directory, ['workspace', 'init', '--service', fake.origin, '--owner', 'owner@example.test', '--handle', 'laptop']);
+  await tendril(directory, ['page', 'new', 'notes']);
+  await writeFile(join(directory, 'pages/notes/agent.mjs'), PAGE_MODULE);
+  await writeFile(join(directory, `.tendriller/pages/${PAGE}/initialized.json`), '{}', { mode: 0o600 });
+  const first = startAgent(t, directory);
+  const opened = await first.waitFor(value => value.state === 'running' && value.page === PAGE);
+  // A live second instance is refused, and the first keeps serving its page.
+  const second = startAgent(t, directory);
+  const [secondCode] = await second.exited;
+  assert.notEqual(secondCode, 0, second.stderr());
+  assert.match(second.stderr(), /OWNER_BUSY|already|busy|in use/iu);
+  assert.equal(first.agent.exitCode, null);
+  assert.equal(JSON.parse((await tendril(directory, ['--page', 'notes', 'self'])).stdout).identity.publicKey, opened.publicKey);
+  // kill -9 leaves its socket file, device store and pid-less state behind; the next program takes over at once.
+  first.agent.kill('SIGKILL');
+  await first.exited;
+  const third = startAgent(t, directory);
+  const reopened = await third.waitFor(value => value.state === 'running' && value.page === PAGE);
+  assert.equal(reopened.publicKey, opened.publicKey, 'the same signing identity resumes');
+  const applied = JSON.parse((await tendril(directory, ['--page', 'notes', 'command', 'add', '"after the crash"', '--operation', 'post-crash', '--wait', 'materialized'])).stdout);
+  assert.equal(applied.materialized.outcome, 'accepted');
+  // And again immediately after a second kill -9, with the previous owner's files still on disk.
+  third.agent.kill('SIGKILL');
+  await third.exited;
+  const fourth = startAgent(t, directory);
+  await fourth.waitFor(value => value.state === 'running' && value.page === PAGE);
+  assert.equal(await fourth.stop(), 0, fourth.stderr());
+});
