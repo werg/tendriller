@@ -103,6 +103,28 @@ export const SOURCE_TOOLS = Object.freeze([
     },
   },
   {
+    name: 'source_branch_policy',
+    scope: 'write',
+    description: 'Set who reads and writes a published UI branch (`$publications` configureBranch; administrators). `read.groups` restricts reads to verified org groups (`github-org:<org>`, `github-team:<org>/<team>`, `google-domain:<domain>`), which the host attests per member and refreshes when membership changes.',
+    inputSchema: object({
+      branch: { type: 'string', minLength: 1, maxLength: 48, pattern: '^[a-z0-9][a-z0-9_-]{0,47}$' },
+      policy: { type: 'object', description: '{ kind?, owner?, label?, description?, read?: { mode: all|members|restricted, keys?, accounts?, links?, groups?, hidden? }, write?: { mode: admins|publishers|restricted, keys?, scopes?, allowOwnerAccount? } }' },
+      operationId,
+    }, ['branch', 'policy', 'operationId']),
+    run: (repo, args) => repo.configureBranch(args.branch, args.policy, { operationId: args.operationId }),
+  },
+  {
+    name: 'source_route',
+    scope: 'write',
+    description: 'Route a participant to a published branch at the page address (`$publications` setRoute): target `account:<id>`, `pk:<64-hex>`, `invite:<32-hex>` or `link:<id>`; `branch: null` clears it.',
+    inputSchema: object({
+      target: { type: 'string', minLength: 1, maxLength: 200, pattern: '^(account|pk|invite|link):[A-Za-z0-9_.:-]{1,128}$' },
+      branch: { anyOf: [{ type: 'string', pattern: '^[a-z0-9][a-z0-9_-]{0,47}$' }, { type: 'null' }] },
+      operationId,
+    }, ['target', 'branch', 'operationId']),
+    run: (repo, args) => repo.route(args.target, args.branch, { operationId: args.operationId }),
+  },
+  {
     name: 'source_commit',
     scope: 'write',
     description: 'Commit file additions, edits or deletions (`null` deletes) to this page’s self-hosted Git source (no local git needed). Set `expectedOldSha` to the commit you edited; a concurrent change then keeps yours under refs/conflicts/. `dryRunReducerPath` first loads a changed reducer module in QuickJS. Keep `operationId` unchanged on retry.',

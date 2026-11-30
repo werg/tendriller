@@ -14,6 +14,7 @@ import {
   type JsonValue,
   type SigningIdentity,
 } from '@chronolog/peer-session';
+import { decodeRecord } from '@chronolog/authority';
 import { generateWrapKeyPair } from '../src/mcp-crypto';
 import { authorityRecord, authorityRecordBytes } from '../../contract/authority.mjs';
 import { syncRequest } from './sync-v3';
@@ -195,7 +196,7 @@ it('admin-signed group policy admits verified org members seamlessly on the page
   const aliceHtml = await (await req(h.page_url, { anonymous: true, headers: { Cookie: alicePageCookie } })).text();
   expect(aliceHtml).toContain('"viewerRole":"guest"');
 
-  // Alice enrolls her device -> host signs companion tendriller-group-attestation-v1
+  // Alice enrolls her device -> her host attestation carries the page-named verified group
   const aliceDev = await createSigningIdentity();
   const aliceWrap = await generateWrapKeyPair();
   const proof = await signRecord(ENROLLMENT_REQUEST_DOMAIN, {
@@ -209,11 +210,14 @@ it('admin-signed group policy admits verified org members seamlessly on the page
   });
   expect(enrollRes.status).toBe(200);
 
-  // Check _tendril/groups exposes the companion signed group attestation for Alice's device
-  const grpState = await (await req(`${h.page_url}_tendril/groups`)).json() as {
-    group_attestations: Array<{ payload: { publicKey: string; group: string; ruleId: string } }>;
-  };
-  expect(grpState.group_attestations.some(a => a.payload.publicKey === aliceDev.publicKey && a.payload.group === 'github-team:acme/eng')).toBe(true);
+  // Her pending admission is the ordinary host attestation, naming the group the page's rule names
+  // (the one group record an administrator admits her by: `groups`, not a companion attestation).
+  const pending = await (await req(`${h.page_url}_tendril/peers/enrollment`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'admissions' }),
+  })).json() as { pending: { record: string }[] };
+  const payloads = pending.pending.map(r => (decodeRecord(authorityRecordBytes(r)) as { payload: { publicKey: string; groups?: string[] } }).payload);
+  expect(payloads.find(p => p.publicKey === aliceDev.publicKey)?.groups).toEqual(['github-team:acme/eng']);
+  expect(Object.keys(await (await req(`${h.page_url}_tendril/groups`)).json() as object).sort()).toEqual(['departures', 'refreshes', 'rules']);
 
   // Now Alice is removed from Acme/eng via GitHub webhook -> instant host gate!
   (env as any).GITHUB_ORG_WEBHOOK_SECRET = 'gh-org-webhook-test-secret';
