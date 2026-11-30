@@ -1,4 +1,4 @@
-import { serveTabWorkerOwner } from '@chronolog/peer-session/worker';
+import { isReducerWorkerScope, serveTabWorkerOwner } from '@chronolog/peer-session/worker';
 import { createWorkerRtcOpener } from './browser-rtc.mjs';
 import { mark, onTimeline, span, timeline } from './timeline.mjs';
 
@@ -20,9 +20,14 @@ const NAMESPACE = 'tendriller';
  *   change is a status notice.
  * - whether the application state rests on an adopted snapshot bundle is Chronolog's own
  *   `status.snapshot` (`'provisional'` while a background replay verifies it, `'trusted'`).
+ * - started as a reducer worker (a nested Worker from this script, Chronolog's
+ *   `createBrowserReducerHost`), it serves reducer calls instead of an owner.
  */
 export function serveBrowserOwner(options) {
   const scope = options.scope ?? globalThis;
+  // A reducer worker the session started from this same script (`createBrowserReducerHost`):
+  // Chronolog serves reducer calls there, with no owner, timeline or services.
+  if (isReducerWorkerScope(scope)) return serveTabWorkerOwner({ scope });
   const post = value => { try { scope.postMessage(value); } catch { /* Tab closed. */ } };
 
   // Entries recorded before serving (module evaluation) go with the first batch. Only this

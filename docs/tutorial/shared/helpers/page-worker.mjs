@@ -5,7 +5,7 @@
 // and stealable network leadership so sibling tabs never bounce host sockets.
 import quickJsWasmUrl from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import { createApplicationSession } from '@chronolog/peer-session';
-import { openBrowserDevice } from '@chronolog/peer-session/worker';
+import { createBrowserReducerHost, isReducerWorkerScope, openBrowserDevice } from '@chronolog/peer-session/worker';
 import { createCasMirrorClient } from '@chronolog/peer-session/mirror';
 import { serveBrowserOwner } from '@tendriller/core/worker-owner';
 import { participateApplication } from '@tendriller/core/participation';
@@ -64,7 +64,13 @@ const compileWasm = async url => {
   return downloadWasm(href);
 };
 
-const quickJsWasmPromise = span('worker:quickjs-compile', () => compileWasm(quickJsWasmUrl));
+// This same script also runs as the session's reducer workers (nested Workers that run reducer
+// calls, so a long call never stalls sync, storage or signing). Those get the compiled modules
+// from the session and compile nothing themselves.
+const REDUCER_WORKER = isReducerWorkerScope(self);
+const quickJsWasmPromise = REDUCER_WORKER ? null : span('worker:quickjs-compile', () => compileWasm(quickJsWasmUrl));
+// Nested dedicated Workers exist in every current browser; without them reducers run in this Worker.
+const nestedWorkers = typeof Worker === 'function';
 
 /**
  * Chronolog's boot work so far (`perfCounters()`: QuickJS calls, SQLite, CBOR, hashing, with
@@ -98,7 +104,7 @@ export function servePageWorker({
     : undefined;
   // A page that passes the SQLite module uses it while its session opens (reducers open their
   // database during the first replay). Fetch and compile it alongside genesis instead of then.
-  sqliteWasmLoader?.().catch(() => { sqliteWasmPromise = null; });
+  if (!REDUCER_WORKER) sqliteWasmLoader?.().catch(() => { sqliteWasmPromise = null; });
 
   return serveBrowserOwner({
     async load({ signal, configuration: inlineConfig }) {
@@ -117,6 +123,9 @@ export function servePageWorker({
         },
         async openSession({ signal: openSignal, openDirectConnection, initialNetworkActive = true }) {
           const device = await span('worker:device-open', () => openBrowserDevice({ name: profileId, create: true }));
+          // Reducer calls run on nested Workers (started now, so their module load overlaps genesis).
+          const reducerHost = nestedWorkers ? createBrowserReducerHost() : null;
+          reducerHost?.prestart();
           let session, participation, admission, history;
           try {
             const [opened, wasmModule] = await Promise.all([
@@ -135,9 +144,11 @@ export function servePageWorker({
               casMirrors: [mirrorBase],
               wasmModule,
               ...(sqliteWasmLoader ? { sqliteWasmLoader } : {}),
+              ...(reducerHost ? { reducerHost } : {}),
               ...(epochKeys ? { epochKeys } : {}),
               ...(definition ? { definition } : {}),
             }));
+            if (reducerHost) session.signal.addEventListener('abort', () => { void reducerHost.close(); }, { once: true });
             mark('worker:materialized-cache', { hits: session.materializedCacheHits ?? null });
             if (opened.forkPending) {
               await session.initializeBranchKeys(opened.groupEpochKeys, { operationId: `fork-key-${opened.originHash}` });
@@ -237,6 +248,7 @@ export function servePageWorker({
             history?.close();
             admission?.close();
             if (session) await session.close(); else await device.close();
+            void reducerHost?.close();
             throw error;
           }
         },
