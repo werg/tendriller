@@ -164,7 +164,10 @@ head and segments are served by the page object to readers only (never at the ed
 
 A blocked author's ops are purged from the store, archived ones included; each
 segment that held one is left out of the manifest at once and rewritten under a new
-hash without them, and the old object is deleted. Notarization and the hosted MCP
+hash without them, and the old object is deleted. The edge may keep serving the old
+segment for a bounded window of about 4 s: the 2 s edge-cached head plus the 2 s
+per-isolate listing memo. No purge is sent (a Cache API purge is best-effort per colo
+anyway); after the window every colo refuses the unlisted hash. Notarization and the hosted MCP
 participant read the full public history segment by segment (`publicHistory`):
 notarization keeps only the ops its checkpoint replays; hosted MCP replays at most
 64 MiB in memory. Failed archive passes and failed D1 mirrors of a page's
