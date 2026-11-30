@@ -228,15 +228,29 @@ export function servePageWorker({
               },
             });
             const fetchOpaqueBlob = async (cipherHash, baseOverride) => {
+              const storeKey = `tendriller/private-blobs/${cipherHash}`;
+              try {
+                const cached = await device.store.get(storeKey);
+                if (cached instanceof Uint8Array && cached.byteLength > 0) return cached;
+              } catch { /* proceed to network */ }
               const rootHref = typeof baseOverride === 'string' && baseOverride ? baseOverride : pageApiBase(configuration);
               try {
                 const resp = await fetch(new URL(`_tendril/blobs/${cipherHash}`, rootHref), { credentials: 'same-origin' });
-                if (resp.ok) return new Uint8Array(await resp.arrayBuffer());
+                if (resp.ok) {
+                  const bytes = new Uint8Array(await resp.arrayBuffer());
+                  // Cache opaque ciphertext in profile IndexedDB for 0ms repeat loads & offline reloads
+                  // (zero plaintext at rest; wiped automatically on device removal / forget).
+                  await device.store.put(storeKey, bytes).catch(() => {});
+                  return bytes;
+                }
               } catch { /* fall back to P2P content */ }
               try {
                 const data = await session.content.get(cipherHash);
-                if (data instanceof Uint8Array) return data;
-                if (data?.bytes instanceof Uint8Array) return data.bytes;
+                const bytes = data instanceof Uint8Array ? data : data?.bytes instanceof Uint8Array ? data.bytes : null;
+                if (bytes && bytes.byteLength > 0) {
+                  await device.store.put(storeKey, bytes).catch(() => {});
+                  return bytes;
+                }
               } catch { /* ignore */ }
               return null;
             };
