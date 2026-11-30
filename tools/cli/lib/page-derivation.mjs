@@ -389,6 +389,11 @@ export async function pageConfiguration(context, { configuration = {}, template,
 }
 
 let natives;
+const nativeBuilders = new WeakSet();
+/** Which builder runs: the workspace's native esbuild (`native-esbuild`, seconds) or the pinned wasm (`esbuild-wasm`, minutes on a large page). */
+export async function pageBuilderEngine(workspaceRoot) {
+  return nativeBuilders.has(await localEsbuild(resolve(workspaceRoot))) ? 'native-esbuild' : 'esbuild-wasm';
+}
 /**
  * The workspace's native esbuild when it is the pinned version, else the pinned esbuild-wasm:
  * it collects inputs (resolution only) and runs `fast` builds. The wasm loads only when needed.
@@ -400,7 +405,9 @@ async function localEsbuild(workspaceRoot) {
       try {
         const [{ createRequire }, { pathToFileURL }, { ESBUILD_WASM_VERSION }] = await Promise.all([import('node:module'), import('node:url'), import('@chronolog/pack')]);
         const native = await import(pathToFileURL(createRequire(join(workspaceRoot, 'package.json')).resolve('esbuild')).href);
-        return native.version === ESBUILD_WASM_VERSION ? native : null;
+        if (native.version !== ESBUILD_WASM_VERSION) return null;
+        nativeBuilders.add(native);
+        return native;
       } catch { return null; }
     })());
   }
@@ -911,7 +918,7 @@ export async function buildPageDirectory({ workspaceRoot, pageDir, rootDir = pag
       collect: { workspaceRoot, pageDir, rootDir, entry: params.entry ?? 'page.mjs', workerEntry: params.workerEntry ?? null, sharedDir } });
     const built = await runPreparedBuild(prepared, { engine, workspaceRoot });
     await writePageOutput(output, built);
-    return { output, files: built, params: prepared.params };
+    return { output, files: built, params: prepared.params, engine: engine === 'fast' ? await pageBuilderEngine(workspaceRoot) : 'esbuild-wasm' };
   } catch (cause) {
     const { rm } = await import('node:fs/promises');
     await rm(output, { recursive: true, force: true });

@@ -26,10 +26,11 @@ async function kit(t) {
   // The tools and kit packages are copied so their runtime imports resolve inside this workspace's install.
   await cp(join(root, 'dist/kit'), join(directory, 'node_modules/@tendriller/kit'), { recursive: true });
   await cp(join(root, 'dist/tools'), join(directory, 'node_modules/@tendriller/tools'), { recursive: true });
-  // `npm install` adds only the tools' declared dependency (the pinned esbuild-wasm);
-  // no separate native esbuild install is required for standard or custom page builds.
+  // `npm install` of the tools package adds its declared dependency (the pinned esbuild-wasm) and its optional one: the
+  // native esbuild of the same version with the platform binary package npm picks for this machine.
   const tools = JSON.parse(await readFile(join(root, 'dist/tools/package.json'), 'utf8'));
-  for (const name of Object.keys(tools.dependencies ?? {})) await symlink(join(root, 'node_modules', name), join(directory, 'node_modules', name));
+  assert.deepEqual(Object.keys(tools.optionalDependencies ?? {}), ['esbuild'], 'the tools package installs the native esbuild when the platform has one');
+  for (const name of [...Object.keys(tools.dependencies ?? {}), ...Object.keys(tools.optionalDependencies ?? {}), '@esbuild']) await symlink(join(root, 'node_modules', name), join(directory, 'node_modules', name));
   await mkdir(join(directory, 'node_modules/.bin'), { recursive: true });
   await symlink(join(directory, 'node_modules/@tendriller/tools/bin/tendril.mjs'), join(directory, 'node_modules/.bin/tendril'));
   return directory;
@@ -151,7 +152,9 @@ export const definition = defineApplication({
   // The one pinned page build, as `npm run build` / `tendril page build` run it.
   const { buildWorkspacePage } = await import(pathToFileURL(join(directory, 'node_modules/@tendriller/tools/lib/templates.mjs')).href);
   const workspace = { root: directory, pageContext: async () => context };
-  await buildWorkspacePage(workspace, slug, { context });
+  const built = await buildWorkspacePage(workspace, slug, { context });
+  // A real install builds with the native esbuild in seconds; the pinned wasm fallback needs minutes on a page this size.
+  assert.equal(built.build.engine, 'native-esbuild', 'the page build uses the installed native esbuild, not the slow wasm fallback');
   const publicConfiguration = JSON.parse(await readFile(join(page, 'dist/configuration.json'), 'utf8'));
   assert.equal(publicConfiguration.pageId, PAGE);
   assert.equal(publicConfiguration.serviceOrigin, 'https://service.test');

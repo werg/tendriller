@@ -408,8 +408,8 @@ export async function buildWorkspacePage(workspace, slug, { context, signal } = 
     return { built: String(await plan.buildPage(page, options)), source: plan.source, context: page, build: { mode: 'external', reason: plan.reason } };
   }
   const { buildPageDirectory } = await import('./page-derivation.mjs');
-  await buildPageDirectory({ ...(plan.collect ?? { workspaceRoot: workspace.root, pageDir: plan.pageDir }), output: plan.source.output, mode: plan.mode, params: plan.params, label: plan.label });
-  return { built: plan.source.output, source: plan.source, context: page, build: { mode: plan.mode, verifiable: true } };
+  const { engine } = await buildPageDirectory({ ...(plan.collect ?? { workspaceRoot: workspace.root, pageDir: plan.pageDir }), output: plan.source.output, mode: plan.mode, params: plan.params, label: plan.label });
+  return { built: plan.source.output, source: plan.source, context: page, build: { mode: plan.mode, verifiable: true, engine } };
 }
 
 /**

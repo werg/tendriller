@@ -87,6 +87,9 @@ writeJson(join(out, 'package.json'), { name: '@tendriller/tools', version: pkg.v
   exports: { './preview': './lib/preview.mjs', './session': './lib/session.mjs', './pack': './lib/pack.mjs', './workspace': './lib/workspace.mjs', './templates': './lib/templates.mjs', './source-git': './lib/source-git.mjs' },
   // The pinned esbuild-wasm every page build and verifier runs (the exact version @chronolog/pack pins).
   dependencies: { 'esbuild-wasm': packManifest.dependencies['esbuild-wasm'] },
+  // The same version natively, when the platform has a binary: `npm install` adds it (no install script is needed), and page builds
+  // then take seconds instead of minutes. Without it (no npm, an unsupported platform, the SEA binary) the pinned wasm builds, byte-identically.
+  optionalDependencies: { esbuild: packManifest.dependencies['esbuild-wasm'] },
   peerDependencies: { '@chronolog/peer-session': '*', '@tendriller/core': pkg.version },
   peerDependenciesMeta: { '@chronolog/peer-session': { optional: true }, '@tendriller/core': { optional: true } },
   tendriller: { contract: runtimeManifest.contract, runtime: runtimeManifest.id, sourceCommit },
