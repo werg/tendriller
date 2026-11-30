@@ -51,7 +51,7 @@ fixture's page identities and would deliver their work into the next run's host.
 | `--replay REPORT.json` | Re-run exactly the action log of an earlier report |
 | `--shrink [--shrink-budget 40] [--shrink-attempts 1]` | After a failure, delta-debug the action log to a minimal sequence that still fails. For a timing-dependent failure, `--shrink-attempts N` counts a candidate as failing if any of N runs fails |
 | `--network` | Add packet-fault actions from the [Docker network lab](../test/e2e/network-qualification/faults.mjs). They are only available inside that lab's container; elsewhere the run prints that they are disabled and records the limit |
-| `--preset chaos\|membership\|network\|stress\|slow\|media\|features` | Action weights. `chaos` (default) is the registry as defined; `membership` favours people joining, being approved and removed; `network` favours traffic shaping, dropped sockets and clock skew; `stress` is sustained concurrent load without kills, pauses or restarts; `slow` adds operations whose reducer call runs for seconds (see [Slow reducer preset](#slow-reducer-preset)); `media` and `features` add a call page (see [Media and feature presets](#media-and-feature-presets)) |
+| `--preset chaos\|membership\|network\|stress\|slow\|media\|features\|history\|keys\|open\|hosted\|forks` | Action weights. `chaos` (default) is the registry as defined; `membership` favours people joining, being approved and removed; `network` favours traffic shaping, dropped sockets and clock skew; `stress` is sustained concurrent load without kills, pauses or restarts; `slow` adds operations whose reducer call runs for seconds (see [Slow reducer preset](#slow-reducer-preset)); `media` and `features` add a call page (see [Media and feature presets](#media-and-feature-presets)); `history`, `keys`, `open`, `hosted` and `forks` exercise checkpoints, key rotation, open-write pages, hosted MCP and forks (see [History, open-write, hosted MCP and fork presets](#history-open-write-hosted-mcp-and-fork-presets)) |
 | `--no-accounts`, `--no-shaping`, `--no-skew` | Leave out the other-account actions, the front-Worker traffic shaping actions, or agent clock skew (all on by default) |
 | `--rate-limit N` | Raise the host's rate limits to at least N (stress runs with many participants) |
 | `--artifact-root DIR` | Take `dist/` and `package.json` from a clean artifact build (`npm run artifacts:snapshot`) |
@@ -211,10 +211,11 @@ comparison, separate run modes.
 
 ## Slow reducer preset
 
-`--preset slow` exercises long reducer calls. On first use per page, `reducer.slow` has the agent
-program publish a `slow` topic (`@chaos/slow`, `reducers publish` then `reducers set` with its own
-metered budget of 12,000 fuel ticks); then a tab saves an operation on it whose single call burns
-60-90% of that budget, roughly ten seconds of QuickJS on every device that replays it (each tab's
+`--preset slow` exercises long reducer calls. On first use per page, `reducer.slow` installs a
+`slow` topic: the agent program places the module bytes (`reducers publish @chaos/slow`; it is only
+a writer, so its own `$reducers` op is refused), then an administrator tab binds the topic with its
+own metered budget of 40,000 fuel ticks. Then a tab saves an operation on it whose single call burns
+60-90% of that budget, 6-10 seconds of QuickJS on every device that replays it (each tab's
 reducer worker and the agent program's). While the devices replay it the action probes every open
 tab twice a second (a `readView`, a save of a spin-0 call on the slow page's tabs, the connection
 status) and the agent program every 1.5 s (its attach CLI `status`), and reports
@@ -247,6 +248,60 @@ when the page refuses, submits through the page's application backend like a mod
 through the CLI, and the agent program is only a writer on the page. In the page itself, an
 administrator tab invites, approves and removes devices in the call page's *Devices and access*
 panel (the shared devices view).
+
+## History, open-write, hosted MCP and fork presets
+
+These presets weigh actions that are 0 everywhere else, so the other presets plan what they planned
+before. Their pure parts (actions, invariant checks) are in `test/chaos/*-actions.mjs`, their
+executors and heal checks in `history.mjs`, `open.mjs`, `hosted.mjs` and `forks.mjs`, with unit tests
+in `features.test.mjs`. Nothing forces sealing or archiving: the actions write enough history for the
+product's own triggers and observe the host's history head (`_tendril/history/head`, decoded from
+sync-v3 CBOR by `readHistoryManifest`).
+
+- `--preset history` (pass `--browsers 6`): `history.fill` (the agent saves 16-40 notes in one
+  `command-batch`, enough for an administrator tab's checkpoint writer to seal a snapshot), `history.seal`
+  (waits until the head names a newer snapshot and records the archived segments; every 12 s the agent saves a
+  small note, because a writer whose random delay ran out in a quiet spell writes after the next completed sync),
+  `history.join` (a
+  brand-new owner browser joins, preferably after a snapshot exists, with every page request recorded),
+  `history.lateOp` (an agent note stamped 20 s-10 min in the past, never before the fixture admitted the
+  agent) and `history.bigState` (a `big` JSON topic whose operations append 256 KiB-3 MiB to its state,
+  toward and past the 16 MiB topic state cap, so snapshots grow too; an administrator tab binds the topic,
+  as for `reducer.slow`) and `release.recover` (`publication-recover` of an older UI release, pruned by the
+  host or not, beside the more frequent `publish`). Invariants:
+  `checkpoint-boot-converges`, `checkpoint-boot-no-covered-download` (a device that adopted a trusted
+  snapshot never fetches a covered history segment), `checkpoint-boot-survives-reload`,
+  `late-earlier-op-converges`, `large-state-converges` and `pruned-release-recovers`. A seal needs an
+  administrator device whose own replay holds state and control (a device that adopted the host's control
+  bundle never seals), so `history.seal` records the tab's checkpoint spans when nothing is sealed.
+- `--preset keys` (pass `--browsers 6`): the membership actions (each removal rotates the page key) mixed
+  with `history.fill`, `history.seal` and `history.join`, so devices join after rotations and boot from a
+  snapshot, and the host moves pruned lockbox sets into cold `cas` segments (recorded per seal). The
+  readers' side is `converges` and the joins' invariants; the removed side is `revoked-cannot-read`,
+  `revoked-writes-refused` and `removal-wipes-device`. Pages are created with the default `visible` key
+  history: Tendriller has no switch for `from-join`, so "a joiner cannot read pre-join content" is not tested.
+- `--preset open`: the fixture gets an agent-created open-write page (`square`: `--authority open`, a
+  public log, with a `signed-frontier` history schedule signed by the agent). `open.visit` opens it in a
+  browser profile without an account cookie (anonymous visitor), `open.anonWrite` saves there online or
+  offline, `open.memberWrite` saves as the agent, `open.close` closes the history (`admission close`
+  then `admission submit`, through a moment 0-20 s ago). An anonymous note stamped at or before the
+  frontier that the agent had not applied is *closed*; one it applied between its two reads around the
+  close is uncertain. Invariants: `closed-anon-excluded` (a closed note's original operation ID is never
+  applied; a restamped copy may be), and at heal `open-member-writes-kept`, `open-peers-agree` and
+  `open-readiness-settles` (each visitor tab's waiting-history and excluded dependency counts are
+  recorded).
+- `--preset hosted`: the open page plus hosted MCP. `mcp.connect` mints an OAuth grant and token in the
+  isolated host (the synthetic client is configured with `applications:read applications:write`; the
+  grant's X25519 wrap key travels sealed in the token's `wk` claim, as the token endpoint does), seals a
+  fresh hosted identity to it and calls `_tendril/mcp/connect` from an owner tab. `mcp.write` (sometimes at
+  the same moment as a visitor's Save), `mcp.read` (sometimes with event history) and `open.fill` (64 agent
+  notes, toward the host's 256-op archive segments). Invariants: `mcp-reads-consistent`,
+  `hosted-cpu-budget-clean` and, at heal, `mcp-converges`. The harness cannot force a mailbox eviction or
+  the CPU-budget marker in the packed host; host restarts and archive segments are what it can drive.
+- `--preset forks`: `fork.create` (`branches enable` once, `page fork --announce --no-publish` of the open
+  page, `branches include` of the child), `fork.edit` (agent notes on a fork, beside parent edits) and
+  `fork.merge` (`page merge --dry-run`, then the merge). Invariants: `fork-bootstrap`,
+  `merge-matches-model` and, at heal, `fork-converges`.
 
 ## Read a report
 
