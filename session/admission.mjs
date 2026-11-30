@@ -605,6 +605,23 @@ function attestedAccountAuthorized(admission, payload) {
   return false;
 }
 
+const GROUP_RULE_RANK = Object.freeze({ reader: 1, writer: 2, admin: 3 });
+
+/**
+ * The best on-log `groupPolicy` rule an attestation's host-attested `groups` match (highest role),
+ * or null. Groups come only from the signed attestation, never from the newcomer.
+ */
+function attestedGroupRule(admission, payload) {
+  const rules = Array.isArray(admission?.groupPolicy?.rules) ? admission.groupPolicy.rules : [];
+  const held = new Set(Array.isArray(payload?.groups) ? payload.groups.filter(g => typeof g === 'string') : []);
+  let best = null;
+  for (const rule of rules) {
+    if (!rule || typeof rule.group !== 'string' || !held.has(rule.group.toLowerCase()) || !GROUP_RULE_RANK[rule.role]) continue;
+    if (!best || GROUP_RULE_RANK[rule.role] > GROUP_RULE_RANK[best.role]) best = rule;
+  }
+  return best;
+}
+
 /** How long each admitter ranked below the first waits, per rank, before admitting an arrival itself. */
 export const ADMISSION_STANDBY_MS = 400;
 
@@ -1049,11 +1066,16 @@ export function createAdmission(session, {
       else via = 'invited';
     } else if (attestedAccountAuthorized(perms.admission, payload)) {
       via = 'attested';
-    } else {
-      reason = 'account_not_authorized';
     }
+    // Org-group admission: the host attested the account's verified groups in this same record;
+    // an administrator admits it with the role of the best on-log `groupPolicy` rule it matches.
+    const groupRule = via === null && !matchedInvite ? attestedGroupRule(perms.admission, payload) : null;
+    if (groupRule) {
+      if (session.isAdministrator(identity.publicKey)) via = 'group';
+      else reason = 'group_admin_required';
+    } else if (via === null && !matchedInvite) reason = 'account_not_authorized';
     if (paranoidOf(perms.admission) && via !== null) { reason = 'paranoid_mode'; via = null; }
-    return { attestation: value, payload, via, reason, invite: matchedInvite };
+    return { attestation: value, payload, via, reason, invite: matchedInvite, groupRule };
   }
 
   /**
@@ -1137,9 +1159,11 @@ export function createAdmission(session, {
       if (session.isMember(entry.payload.publicKey)) { standbys.delete(entry.payload.publicKey); continue; }
       // Several online members: the first-ranked admits, the others wait their turn.
       if (await standingBy(entry.payload.publicKey)) continue;
-      const roleGrant = entry.invite
-        ? inviteGrant(entry.invite)
-        : entry.payload.subject === 'agent' ? agentGrant(policy) : grantDefault;
+      const roleGrant = entry.via === 'group'
+        ? ROLE_GRANTS[entry.groupRule.role] ?? ROLE_GRANTS.reader
+        : entry.invite
+          ? inviteGrant(entry.invite)
+          : entry.payload.subject === 'agent' ? agentGrant(policy) : grantDefault;
       // `requestedMs`: since the host attested the request (host clock), for attributing a slow admission.
       await span('admission:admit-member', () => session.admitMember({
         publicKey: entry.payload.publicKey,
@@ -1165,39 +1189,26 @@ export function createAdmission(session, {
     delivering?.catch(() => {});
     changed = false;
 
-    // Org-group admission and departure automation (administrators only).
-    // Rules live on-log in `$admission.admission.groupPolicy.rules`; the host supplies its
-    // signed group attestations and departures.
+    // Org-group freshness and departure automation (administrators only). Group admission itself
+    // is the pending-admission path above (`via: 'group'`). The host supplies newer attestations
+    // for members whose verified groups changed (`refreshes`) and signed departures.
     // Paranoid mode admits nobody automatically, host-attested org groups included.
     if (session.isAdministrator(identity.publicKey) && typeof peers.groups === 'function' && !paranoidOf(roster().admission)) {
       const groupsData = await (reads.groups ?? peers.groups({ signal: lifetime.signal }).catch(() => null));
       const permsNow = roster();
       const hostKey = permsNow.admission?.hostKey;
-      const onLogRules = permsNow.admission?.groupPolicy?.rules;
-      const verifiedRules = Array.isArray(onLogRules) ? onLogRules : [];
-      if (hostKey && verifiedRules.length > 0) {
-        const removedSet = new Set(permsNow.admission?.removed ?? []);
-        for (const ga of groupsData?.group_attestations ?? []) {
-          try {
-            await verifyRecord('tendriller-group-attestation-v1', ga, hostKey);
-          } catch { continue; }
-          const gp = ga.payload;
-          if (!gp || gp.applicationId !== applicationId || now() >= gp.expiresAt) continue;
-          if (session.isMember(gp.publicKey) || removedSet.has(gp.publicKey)) continue;
-          const rule = verifiedRules.find(r => r.ruleId === gp.ruleId && r.group === gp.group);
-          if (!rule) continue;
-          const roleGrant = ROLE_GRANTS[rule.role] ?? ROLE_GRANTS.writer;
-          await session.admitMember({
-            publicKey: gp.publicKey,
-            wrapKey: gp.wrapKey,
-            ...(typeof gp.pqWrapKey === 'string' && gp.pqWrapKey.length === 2432 ? { pqWrapKey: gp.pqWrapKey } : {}),
-            ...roleGrant,
-          });
-          notice({ kind: 'org-admitted', publicKey: gp.publicKey, group: gp.group, role: rule.role });
+      if (hostKey) {
+        for (const refresh of groupsData?.refreshes ?? []) {
+          const rp = refresh?.payload;
+          const member = rp ? permsNow.members.find(m => m.publicKey === rp.publicKey) : null;
+          const recorded = member?.attested?.attestation?.payload;
+          // Only a strictly newer attestation for the same account changes anything on-log.
+          if (!member || !recorded || recorded.accountId !== rp.accountId || !(rp.issuedAt > recorded.issuedAt)) continue;
+          if (!await verifyHostAttestationV2(refresh, hostKey, { logId: applicationId, atMs: now() })) continue;
+          await session.submit({ visibility: 'public', updates: [{ topic: '$admission', input: { action: 'refreshAttestation', attestation: refresh } }] });
+          notice({ kind: 'groups-refreshed', publicKey: rp.publicKey, groups: Array.isArray(rp.groups) ? rp.groups : [] });
           changed = true;
         }
-      }
-      if (hostKey) {
         for (const dep of groupsData?.departures ?? []) {
           try {
             await verifyRecord('tendriller-org-departure-v1', dep, hostKey);
@@ -1759,7 +1770,7 @@ export function createAdmission(session, {
       });
     },
     async 'admission.groups'() {
-      if (typeof peers.groups !== 'function') return { policy: null, group_attestations: [], departures: [] };
+      if (typeof peers.groups !== 'function') return { rules: [], refreshes: [], departures: [] };
       return peers.groups({ signal: lifetime.signal });
     },
     async 'admission.setOpen'({ openRead, openWrite } = {}) {

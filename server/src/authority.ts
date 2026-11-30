@@ -24,7 +24,7 @@ import {
 } from '../../contract/authority.mjs';
 import { currentPrincipal, freshPrincipal, pageAccessAllowed, accountActive, localAgentGrant, requireAgentScope, type Principal } from './access';
 import {
-  admissionAccounts, agentKeyHex, attestDevice, issueAgentAttestation, pendingAdmissions,
+  admissionAccounts, agentKeyHex, attestDevice, issueAgentAttestation, pageReferencedGroups, pendingAdmissions,
   prunePendingAdmissions, type InviteRedemption,
 } from './admissions';
 import { selectedApplication } from './application';
@@ -345,11 +345,21 @@ export function reconcileHostEffects(t: Tendril, state: ControlState): void {
     : null;
   if (JSON.stringify(t.db.get('onlog_group_rules', null)) !== JSON.stringify(rules)) {
     if (rules) t.db.set('onlog_group_rules', rules); else t.db.del('onlog_group_rules');
+  }
+  // The webhook index of every group this page's signed policies name: admission rules, and
+  // branch `read.groups` (as `read:<group>` reader rows), so a group change reaches this page.
+  const ruleGroups = new Set((rules ?? []).map(rule => rule.group));
+  const index = [
+    ...(rules ?? []).map(rule => ({ ruleId: rule.ruleId, group: rule.group, role: rule.role })),
+    ...[...pageReferencedGroups(state)].filter(g => !ruleGroups.has(g)).sort().map(group => ({ ruleId: `read:${group}`, group, role: 'reader' as const })),
+  ];
+  if (JSON.stringify(t.db.get('onlog_group_index', [])) !== JSON.stringify(index)) {
+    t.db.set('onlog_group_index', index);
     if (t.env.ACCOUNTS) {
       const nowMs = t.now();
       t.afterCommit(() => t.env.ACCOUNTS.batch([
         t.env.ACCOUNTS.prepare('DELETE FROM page_group_rules WHERE page_id = ?').bind(t.tid),
-        ...(rules ?? []).map(rule => t.env.ACCOUNTS.prepare('INSERT INTO page_group_rules (page_id, rule_id, group_id, role, created_at) VALUES (?, ?, ?, ?, ?)')
+        ...index.map(rule => t.env.ACCOUNTS.prepare('INSERT INTO page_group_rules (page_id, rule_id, group_id, role, created_at) VALUES (?, ?, ?, ?, ?)')
           .bind(t.tid, rule.ruleId, rule.group, rule.role, nowMs)),
       ]).then(() => undefined, () => undefined));
     }

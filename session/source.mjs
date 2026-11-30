@@ -553,6 +553,16 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
     return op;
   }
 
+  /** One signed `$publications` update (branch policies and routes live there, never host-side). */
+  async function publications(operationId, input) {
+    const op = await session.submit({ ...(operationId ? { operationId } : {}), visibility: 'public', updates: [{ topic: '$publications', input }] });
+    const settled = await op.materialized();
+    if (settled.outcome !== 'accepted') {
+      throw failure(settled.rejectionCode ?? 'publications_rejected', `Branch update rejected: ${settled.rejectionCode ?? 'rejected'}`, { opId: op.id });
+    }
+    return { opId: op.id, accepted: true };
+  }
+
   /**
    * Store `commits` (topologically ordered `{ raw, treeRef, treeHash, files, bytes }`) and `tags`
    * (`{ raw }`) and move `ref` to `newSha`. Chunks of 256 store first; the last chunk moves the ref.
@@ -950,6 +960,18 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
       return { ref, deleted: true };
     },
     async setDefaultBranch(branch, { operationId } = {}) { await submit(operationId, { action: 'setDefaultBranch', branch }); },
+    /**
+     * Set a published branch's `$publications` policy (who reads and writes it, e.g.
+     * `{ read: { mode: 'restricted', groups: ['github-team:acme/eng'] } }`). The reducer decides
+     * who may: administrators for anything, a branch writer for its label and description only.
+     */
+    async configureBranch(branch, policy, { operationId } = {}) {
+      return publications(operationId, { action: 'configureBranch', branch, policy });
+    },
+    /** Route `target` (`account:<id>`, `pk:<hex>`, `invite:<id>`, `link:<id>`) to `branch` at the page address, or clear it (`branch: null`). */
+    async route(target, branch, { operationId } = {}) {
+      return publications(operationId, branch === null ? { action: 'deleteRoute', target } : { action: 'setRoute', target, branch });
+    },
     /** Record the mirror remote (credentials, query and fragment are stripped first). */
     async setMirror({ url, lastSha, operationId } = {}) {
       await submit(operationId, { action: 'setMirror', url: url === null ? null : redactGitRemoteUrl(url), ...(lastSha ? { lastSha } : {}) });
