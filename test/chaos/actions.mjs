@@ -128,7 +128,7 @@ export const ACTIONS = ({
     },
   },
   'browser.tabChurn': {
-    // Only in the presets that list it (`tabs`, `stress`): other presets' seeds keep their sequences.
+    // Only in the `tabs` preset: other presets' pinned seeds keep their sequences.
     weight: 0,
     description: 'Open and close several tabs of one profile at once (docs/MULTI_TAB.md): new tabs, some closed while still booting, some existing tabs closed, some left hidden. Every tab networks for itself, so each tab left open must stay connected and converge.',
     pre: model => openProfiles(model).some(profile => profile.online && profile.enrolled.length),
@@ -632,7 +632,7 @@ export const PRESETS = Object.freeze({
     'agent.kill': 0.5, 'race.saveKill': 0.5, 'host.restart': 0.25 }),
   network: Object.freeze({ 'net.shape': 5, 'net.clear': 1.5, 'net.dropSockets': 3, 'agent.skew': 2, 'browser.enroll': 3, 'browser.burst': 3,
     'agent.kill': 0.5, 'agent.pause': 0.5, 'host.restart': 0.5, 'browser.closeProfile': 0.5 }),
-  stress: Object.freeze({ 'browser.tabChurn': 1, 'browser.enroll': 4, 'guest.join': 1.5, 'guest.approve': 4, 'guest.remove': 0.3, 'browser.addNote': 8, 'browser.burst': 10,
+  stress: Object.freeze({ 'browser.enroll': 4, 'guest.join': 1.5, 'guest.approve': 4, 'guest.remove': 0.3, 'browser.addNote': 8, 'browser.burst': 10,
     'agent.command': 6, 'browser.secondTab': 2, 'browser.draftReload': 1, 'browser.reload': 1, 'browser.reopenTab': 0.5, 'browser.navigate': 1,
     'browser.offline': 0.5, 'browser.online': 2, 'browser.closeTab': 0.3, 'browser.closeProfile': 0, 'browser.reopenProfile': 2,
     'race.saveKill': 0, 'agent.kill': 0, 'agent.stop': 0, 'agent.pause': 0, 'agent.skew': 0, 'host.restart': 0,
