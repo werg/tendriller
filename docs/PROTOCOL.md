@@ -27,7 +27,14 @@ backoff (`rejected` after its retries), remembers permanent ones (`refused`: a
 read-only member's write is `auth`) and leaves them out of later comparisons, and
 counts ids the host lists but cannot serve (`unavailable`: mailbox tombstones;
 the host serves owed envelopes oldest first, `orderOwed`) as held; neither fails
-`converged`, and a change of the device's access asks again. Requests are bounded
+`converged`, and a change of the device's access asks again. Public CAS travels
+beside the facts that name it, both ways: a request that pushes control ops carries
+the subgraphs they name, and the client asks (`casWant`) for the CAS named by the
+control ops the host sent before it merges them; the host answers each wanted hash
+with the subgraph it holds (up to 256 nodes / 3 MiB), so a rotation's lockbox set
+or an admission's grant node never leaves a replay pending one node per round trip.
+Own envelopes the host stored settle on the device (`settleDelivered`): a later key
+rotation does not rewrap and re-push them. Requests are bounded
 by `SYNC_LIMITS`, `MAX_CONTROL_OP_BYTES` (256 KiB per control op) and the control
 CAS quota (`CONTROL_CAS_LIMITS`, [operations](OPERATIONS.md)); a busy
 host answers 429 `sync_busy`. The CAS mirror resolves an already-known hash to
