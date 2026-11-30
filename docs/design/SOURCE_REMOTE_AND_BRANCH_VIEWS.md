@@ -349,7 +349,6 @@ Queries:
    - New table `branch_versions (branch TEXT PRIMARY KEY, version INTEGER NOT NULL, op_id TEXT NOT NULL, finalized INTEGER NOT NULL DEFAULT 0)`.
    - `links`: add `default_branch TEXT`.
    - `guest_accounts`: add `default_branch TEXT`.
-   - `agent_grants`: add `default_branch TEXT` and `allowed_branches TEXT` (JSON array or NULL for unrestricted).
 2. **Control reconciliation (`server/src/authority.ts`, `server/src/control-state.ts`, `server/src/peer-publications.ts`):**
    - `exchangePeerPublication` reads `payload.branch` (defaulting to `defaultBranch`), validates against `$publications` v2, and records `versions.branch` + updates `branch_versions` via `reconcileHostEffects`.
    - Under a finalizing `$admission` schedule, each branch tracks its own finalized release independently.
@@ -366,7 +365,7 @@ Queries:
 5. **Invites, Page Management UI, and Multi-Agent Routing (`server/src/management.ts`, `server/src/agent-grants.ts`, `server/src/page.ts`):**
    - Invite creation (`POST _tendril/links`, `tendril page invite`) accepts `--branch <name>` → stored in `links.default_branch` and copied to `guest_accounts.default_branch` upon acceptance/approval.
    - Management UI (`_tendril/manage`) shows a **Branches & Views** panel: list published branches, copy `~<branch>/` link, assign default branch per guest/invite, configure branch read/write ACLs, and set global default branch.
-   - Agent grants accept `--branch <name>` (sets `agent_grants.default_branch` and optional `allowed_branches`) so a participant’s agent automatically knows which branch it owns and edits.
+   - An agent's branch is its participant route (`$publications.routes['pk:<agent key>']`, `tendril source route <slug> pk:<key> <branch>`); what it may write is the branch's on-log `policy.write` (name its key in `write.keys`). Agent grants carry no branch fields: the host keeps no second branch ACL.
 
 #### C. CLI, SDK, Kit, and MCP Surfaces
 
