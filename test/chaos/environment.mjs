@@ -7,7 +7,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { createRequire } from 'node:module';
+import { existsSync } from 'node:fs';
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile, appendFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
@@ -23,7 +23,6 @@ import { frontWorkerSource, hostControl } from '../../scripts/harness/front-work
 import { benchConfigRoot } from '../../scripts/bench/host.mjs';
 import { startH2Front } from '../../scripts/harness/h2-front.mjs';
 
-const require = createRequire(import.meta.url);
 const execute = promisify(execFile);
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 const jsonFile = async path => JSON.parse(await readFile(path, 'utf8'));
@@ -132,14 +131,19 @@ export async function prepareGolden({ root, firstAppArchive, directory, port, pa
   for (const artifact of [...proof.artifacts, ...toolsProof.artifacts])
     assert.equal(sha256(await readFile(join(root, 'dist', artifact.file))), artifact.sha256, `Archive changed: ${artifact.file}`);
   const archive = resolve(firstAppArchive);
+  // One universal kit serves both app profiles (notes over events, inventory over SQL); a legacy
+  // split release ships a kit per profile.
   const kitProfile = JSON.parse(await run('tar', ['-xOf', archive, 'first-app-profile.json']));
-  assert.deepEqual(kitProfile, { profile, ...profileSpec }, `The chaos harness needs the ${profile} first-app kit.`);
+  assert.ok(['universal', profile].includes(kitProfile.profile), `The chaos harness needs the universal or ${profile} first-app kit, not ${kitProfile.profile}.`);
+  assert.deepEqual({ session: kitProfile.session, packages: kitProfile.packages }, { session: profileSpec.session, packages: profileSpec.packages },
+    `The ${kitProfile.profile} first-app kit must select the ${profile} profile's packages.`);
   const release = await jsonFile(join(root, 'dist/manifest.json'));
-  const kitManifest = isSql ? release.first_apps?.sql : release.first_app;
-  const role = isSql ? 'first-app-sql' : 'first-app';
+  const legacySql = isSql && release.artifacts.some(item => item.role === 'first-app-sql');
+  const kitManifest = legacySql ? release.first_apps?.sql : release.first_app;
+  const role = legacySql ? 'first-app-sql' : 'first-app';
   const record = release.artifacts.find(item => item.role === role && item.file === kitManifest?.file);
   assert.ok(record, `The release manifest must bind the ${profile} first-app archive.`);
-  assert.equal(kitManifest.profile, profile); assert.deepEqual(kitManifest.packages, profileSpec.packages);
+  assert.ok(['universal', profile].includes(kitManifest.profile)); assert.deepEqual(kitManifest.packages, profileSpec.packages);
   assert.equal(sha256(await readFile(archive)), record.sha256, 'The first-app archive must match the release manifest (rebuild artifacts).');
   const composition = JSON.parse(await run('tar', ['-xOf', archive, 'composition.json']));
   assert.deepEqual(composition.profiles?.[profile], profileSpec);
@@ -176,25 +180,22 @@ export async function prepareGolden({ root, firstAppArchive, directory, port, pa
       assert.equal(sha256(await readFile(path)), item.sha256, `First-app package changed: ${item.role}`);
       archives[item.role] = path;
     }
-    const packDependency = async name => {
-      const path = dirname(require.resolve(`${name}/package.json`));
-      const result = JSON.parse(await run('npm', ['pack', '--ignore-scripts', '--offline', '--json',
-        '--cache', npmCache, '--pack-destination', directory, path], { cwd: app }));
-      return join(directory, result[0].filename);
-    };
-    const buildDependencies = [await packDependency('esbuild'), await packDependency(`@esbuild/${process.platform}-${process.arch}`)];
     // The kit's packages resolve their own dependencies from the registry; retry a
     // transient network failure once rather than failing the whole run in setup.
     for (let attempt = 1; ; attempt++) {
       try {
         await run('npm', ['install', '--ignore-scripts', '--no-audit', '--no-fund', '--cache', npmCache,
-          archives.sdk, ...(profileSpec.packages.includes('kit') ? [archives.kit] : []), archives.tools, archives.authority, archives[profileSpec.session], ...buildDependencies], { cwd: app });
+          archives.sdk, ...(profileSpec.packages.includes('kit') ? [archives.kit] : []), archives.tools, archives.authority, archives[profileSpec.session]], { cwd: app });
         break;
       } catch (error) {
         if (attempt >= 3 || !/ETIMEDOUT|ECONNRESET|EAI_AGAIN|network/i.test(String(error.stderr ?? error.message))) throw error;
         log(`chaos setup: npm install failed (${attempt}), retrying`);
       }
     }
+    // Exactly what a person's `npm install` of the kit brings: no extra build tools, so page builds
+    // run (and are timed) on the real path. Record which esbuild that is.
+    const nativeEsbuild = existsSync(join(app, 'node_modules/esbuild/package.json'));
+    log(`chaos setup: kit install brings ${nativeEsbuild ? 'native esbuild' : 'no native esbuild (page builds use esbuild-wasm)'}`);
     const sessionProof = await jsonFile(join(app, 'node_modules/@chronolog/peer-session/provenance.json'));
     const authorityProof = await jsonFile(join(app, 'node_modules/@chronolog/authority/provenance.json'));
     assert.equal(authorityProof.source, sessionProof.source, 'Authority and session must share a source checkpoint');
@@ -217,7 +218,9 @@ export async function prepareGolden({ root, firstAppArchive, directory, port, pa
       const prepared = await jsonFile(join(app, '.tendriller/pages', created.id, 'prepared.json'));
       // The build copies the page's index.html; mark it so v1 is an observable version.
       await markUiVersion(join(app, 'pages', slug), 1);
+      const deployStarted = Date.now();
       const published = await setup(['deploy', slug]);
+      log(`chaos setup: page ${slug} built and deployed in ${Date.now() - deployStarted} ms`);
       assert.match(published.publicationId ?? '', /^[a-f0-9]{64}$/, 'Publication must return a receipt.');
       pages[slug] = { slug, id: created.id, page_url: created.page_url, nativeDeviceId: prepared.publisherKey,
         built: join('pages', slug, 'dist') };
@@ -233,7 +236,9 @@ export async function prepareGolden({ root, firstAppArchive, directory, port, pa
       const prepared = await jsonFile(join(app, '.tendriller/pages', created.id, 'prepared.json'));
       assert.equal(prepared.publisherKey, signer, 'The open page must use the shared workspace signer.');
       await markUiVersion(join(app, 'pages', slug), 1);
+      const deployStarted = Date.now();
       const published = await setup(['deploy', slug]);
+      log(`chaos setup: page ${slug} built and deployed in ${Date.now() - deployStarted} ms`);
       assert.match(published.publicationId ?? '', /^[a-f0-9]{64}$/, 'Publication must return a receipt.');
       open[slug] = { slug, id: created.id, page_url: created.page_url, nativeDeviceId: prepared.publisherKey, built: join('pages', slug, 'dist'), authority: 'open' };
     }
@@ -245,7 +250,9 @@ export async function prepareGolden({ root, firstAppArchive, directory, port, pa
       await setup(['init', slug, '--browser-first']);
       const prepared = await jsonFile(join(app, '.tendriller/pages', created.id, 'prepared.json'));
       await markUiVersion(join(app, 'pages', slug), 1);
+      const deployStarted = Date.now();
       const published = await setup(['deploy', slug]);
+      log(`chaos setup: page ${slug} built and deployed in ${Date.now() - deployStarted} ms`);
       assert.match(published.publicationId ?? '', /^[a-f0-9]{64}$/, 'Publication must return a receipt.');
       media[slug] = { slug, id: created.id, page_url: created.page_url, nativeDeviceId: prepared.publisherKey, built: join('pages', slug, 'dist'), template: 'call' };
     }
