@@ -315,19 +315,8 @@ export async function prepareGolden({ root, firstAppArchive, directory, port, pa
     }
     for (const page of Object.values(open)) {
       await agent.waitFor(value => value.page === page.id && value.state === 'running', `open page ${page.slug} running`, 90_000);
-      // An agent-created page publishes through the agent program's session (`$publications`): the
-      // setup deploy above ran before it, so the host would keep showing "waiting for publication".
-      const published = await tendril(['--page', page.slug, 'publish', join(app, page.built), '--operation', `chaos-${page.slug}-publication-1`]);
-      assert.ok(published.opId ?? published.receipt?.publicationId ?? published.publicationId, `Open page ${page.slug} publication: ${JSON.stringify(published).slice(0, 300)}`);
-      // Under the signed-frontier schedule the release stays provisional until the frontier signer
-      // closes history over it; a fresh host (every run copies the fixture) then serves it.
-      // `admission close` yields no checkpoint while nothing new is behind the frontier yet: retry briefly.
-      const closed = await waitFor(() => tendril(['--page', page.slug, 'admission', 'close', '--through', String(Date.now())]), value => Boolean(value?.checkpoint),
-        60_000, `open page ${page.slug} history close`);
-      // `admission submit` may print a bare `undefined` (no JSON) when it has nothing to report.
-      await tendril(['--page', page.slug, 'admission', 'submit', JSON.stringify(closed.checkpoint)])
-        .catch(error => { if (!/is not valid JSON/.test(String(error.message))) throw error; });
-      // An anonymous visitor (no account cookie) on the bare origin can then write.
+      // The setup deploy is the open page's first release: a signed-frontier page serves it to an
+      // anonymous visitor (no account cookie) on the bare origin, who can then write.
       const visitor = await launchProfile(setupWorld, `anonymous-${page.slug}`, { account: 'anonymous' });
       try {
         const tab = visitor.pages()[0] ?? await visitor.newPage();
