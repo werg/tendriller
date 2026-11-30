@@ -19,8 +19,16 @@
  * fetches the covered envelopes (for the snapshot's verifying replay) after the rounds queued at
  * that time, so neither first data nor `history` waits for history the snapshot already holds.
  * The coverage is one state machine (`coverageTransition`): none → covered → backfilling → held.
+ *
+ * Every reconcile outside the link (a round's covered mailbox, the backfill, a control pass)
+ * stages what it pulls and merges once when it ends (`stageHttpSyncFacts`), as the link does, so
+ * a catch-up materializes once instead of once per reply page; and counts the envelopes an
+ * adopted, unsettled snapshot covers as held (`settled`: `session.snapshotCoveredFactIds`).
+ * Facts the host refuses for good (`refused`: a read-only member's write) and ids it lists but
+ * cannot serve (`unavailable`: tombstones) leave later comparisons on every client; a change of
+ * this device's access (`readiness.access`) offers and asks for them again.
  */
-import { connectHttpSync, decodeRecord, decodeSignedOperation, encodeRecord, HTTP_SYNC_SOURCE } from '@chronolog/peer-session';
+import { connectHttpSync, encodeRecord, HTTP_SYNC_SOURCE, stageHttpSyncFacts } from '@chronolog/peer-session';
 import { createHttpSyncClient, decodeHttpSyncPayload, encodeHttpSyncPayload, FactIdSet } from '@chronolog/peer-session/mirror';
 import { measure, now as timelineNow } from './timeline.mjs';
 import { readinessOf, reads } from './readiness.mjs';
@@ -56,23 +64,45 @@ function reportRound(session, round) {
 
 /**
  * The host's mailbox storage as the last mailbox reply described it, published as the session's
- * `hostStorage` status extension: `{ state: 'trimmed', trimmed, bytes, maxBytes, items, maxItems }`
- * once the host evicted envelopes for space (it keeps only recent history; older history comes
- * from a checkpoint or peers), absent otherwise. Set only when the trimmed count changes, so an
- * idle page publishes nothing.
+ * `hostStorage` status extension: `{ state: 'trimmed', trimmed, bytes, maxBytes, items, maxItems,
+ * unavailable }` once the host evicted envelopes for space (it keeps only recent history; older
+ * history comes from a checkpoint or peers), `{ state: 'unavailable', unavailable, ... }` when it
+ * evicted none but lists envelopes this device lacks and it cannot serve (`unavailable`: covered
+ * by a checkpoint), absent otherwise. Set only when a count changes, so an idle page publishes
+ * nothing.
  */
 const hostStorageSeen = new WeakMap();
-function observeHostStorage(session, meta) {
+function observeHostStorage(session, meta, unavailable = 0) {
   if (!meta || typeof meta !== 'object' || typeof session.setStatusExtension !== 'function') return;
   const field = key => Number((meta instanceof Map ? meta.get(key) : meta[key]) ?? NaN);
   const trimmed = field('mailboxTrimmed');
-  if (!Number.isFinite(trimmed) || hostStorageSeen.get(session) === trimmed) return;
-  hostStorageSeen.set(session, trimmed);
-  const value = trimmed > 0
-    ? { state: 'trimmed', trimmed, bytes: field('mailboxBytes') || 0, maxBytes: field('mailboxMaxBytes') || 0,
-      items: field('mailboxItems') || 0, maxItems: field('mailboxMaxItems') || 0 }
-    : undefined;
+  if (!Number.isFinite(trimmed)) return;
+  const key = `${trimmed}:${unavailable}`;
+  if (hostStorageSeen.get(session) === key) return;
+  hostStorageSeen.set(session, key);
+  const usage = { trimmed, bytes: field('mailboxBytes') || 0, maxBytes: field('mailboxMaxBytes') || 0,
+    items: field('mailboxItems') || 0, maxItems: field('mailboxMaxItems') || 0, unavailable };
+  const value = trimmed > 0 ? { state: 'trimmed', ...usage } : unavailable > 0 ? { state: 'unavailable', ...usage } : undefined;
   try { session.setStatusExtension('hostStorage', value); } catch {}
+}
+
+/**
+ * Facts this device holds that the host refused for good, published as the session's
+ * `hostRefused` status extension: `{ facts, control, mailbox, codes: { [code]: count } }` (a
+ * read-only member's write is `auth`), absent when there are none. They never fail a round's
+ * convergence (Chronolog's `refused`); a change of this device's access offers them again.
+ */
+const hostRefusedSeen = new WeakMap();
+function observeHostRefusals(session, result) {
+  if (typeof session.setStatusExtension !== 'function') return;
+  const control = result?.control?.refused ?? [], mailbox = result?.mailbox?.refused ?? [];
+  const codes = {};
+  for (const item of [...control, ...mailbox]) { const code = String(item?.code ?? 'refused'); codes[code] = (codes[code] ?? 0) + 1; }
+  const value = control.length + mailbox.length > 0 ? { facts: control.length + mailbox.length, control: control.length, mailbox: mailbox.length, codes } : undefined;
+  const key = JSON.stringify(value ?? null);
+  if (hostRefusedSeen.get(session) === key) return;
+  hostRefusedSeen.set(session, key);
+  try { session.setStatusExtension('hostRefused', value); } catch {}
 }
 
 /** Host rounds started for `session` so far (round `seq` values are 1-based and increasing). */
@@ -89,8 +119,9 @@ export function lastHostRound(session) { return roundsOf(session).last; }
  * plus `closed: true` on a failed round whose link its holder closed meanwhile (the failure is
  * that close, not the host). Rounds report when they end, so a long round can report after a
  * later one (compare `seq`).
- * `control` / `mailbox` are `{ converged, pulled }` (mailbox null when the round ran no
- * mailbox scope); `mailboxHeld` is true when the mailbox scope was deferred during the round;
+ * `control` / `mailbox` are `{ converged, pulled, refused, unavailable }` (mailbox null when the
+ * round ran no mailbox scope; `refused`: facts held here the host refused for good, `unavailable`:
+ * ids it lists but cannot serve, neither failing `converged`); `mailboxHeld` is true when the mailbox scope was deferred during the round;
  * `requests` is `{ control, mailbox }`, the `hostRequestsSent` index of each scope's last
  * request in the round (null when it sent none). Converged roots compare against the host as
  * of that request, so a round that started earlier still proves what its later requests saw.
@@ -329,11 +360,21 @@ function createEntry(session, endpoint) {
     maxPushBytesPerRequest: 2 * 1024 * 1024,
   });
   entry.roundMailboxClient = mailboxClient(true);
-  entry.coverage = createCoverage(entry, entry.roundMailboxClient, mailboxClient(false));
+  const backfillClient = mailboxClient(false);
+  entry.coverage = createCoverage(entry, entry.roundMailboxClient, backfillClient);
   entry.controlClient = createHttpSyncClient(endpoint.baseUrl, {
     fetch: (url, init) => fetchWithCas(url, init, false),
     maxPushBytesPerRequest: 2 * 1024 * 1024,
   });
+  // A change of this device's access (reader, writer, administrator, admitted or removed) may
+  // make a fact the host refused (`auth`) acceptable, or an id it could not serve servable to it:
+  // every client offers and asks for them again (the link does the same for its own client).
+  const clients = [entry.roundMailboxClient, backfillClient, entry.controlClient];
+  entry.resetRefusals = () => {
+    for (const client of clients) { client.resetRefused(); client.resetUnavailable(); }
+    entry.link.resetRefused?.(); entry.link.resetUnavailable?.();
+  };
+  entry.stopAccess = readinessOf(session).subscribe(() => entry.resetRefusals(), { fields: ['access'] });
   // A disproved snapshot (`status.snapshotRejections`, scope `state`) ends its coverage.
   const rejectionKey = item => `${item?.sealer}:${item?.frontier?.stateRoot}:${item?.frontier?.historyDigest}`;
   const rejected = new Set((session.status?.snapshotRejections ?? []).map(rejectionKey));
@@ -357,7 +398,19 @@ function createEntry(session, endpoint) {
 // The mailbox scope serves readers of a private log (`readiness.access`).
 const isReader = session => session.genesis?.privateLog === true && reads(readinessOf(session).value.access);
 
-/** Reconcile the mailbox scope from `ids` (a private copy); received envelopes merge like the link's. */
+/**
+ * The reconcile options every client outside the link shares: pulled facts are staged and merged
+ * once when the reconcile ends (`stageHttpSyncFacts`: per bounded chunk, public ops in author-time
+ * order), and the envelopes an adopted, unsettled snapshot covers count as held (`settled`; asked
+ * for once by id, never offered).
+ */
+function stagedReconcile(session, scope) {
+  const { onReceive, flush } = stageHttpSyncFacts(session, scope);
+  const settled = session.snapshotCoveredFactIds?.(scope) ?? [];
+  return { onReceive, flush, ...(settled.length ? { settled } : {}) };
+}
+
+/** Reconcile the mailbox scope from `ids` (a private copy); received envelopes merge once when it ends. */
 function reconcileMailbox(entry, client, ids) {
   const { session } = entry;
   return client.reconcile('mailbox', {
@@ -373,46 +426,8 @@ function reconcileMailbox(entry, client, ids) {
       }
       return out;
     },
-    onReceive: async (items, casNodes) => {
-      try {
-        await session.mergeFacts({
-          publicOps: [], evidence: [], retentions: [], encryptedEnvelopes: items.map(item => item.bytes),
-          casNodes: casNodes.map(node => ({ hash: node.hash, bytes: node.bytes, partition: 'public' })),
-        }, { source: HTTP_SYNC_SOURCE });
-      } catch { /* reported below by what the session now holds */ }
-      const held = session.factIds('private');
-      return items.filter(item => held.has(item.id)).map(item => item.id);
-    },
+    ...stagedReconcile(session, 'private'),
   });
-}
-
-/**
- * A round's mailbox scope that failed to converge only because the host refused envelopes this
- * session holds (for good: a read-only member's write is `auth`, the host never stores it) is
- * reconciled once more without them. Its convergence then answers what `history` asks (does this
- * session hold everything the host holds?) instead of staying false for as long as the refused
- * envelope is held: every reader holding it (its author, and readers it reached over peer links)
- * stayed `catching-up` for good, across reloads. The envelope is kept and later rounds offer it
- * again (a role change may make it acceptable); the refusal stays in `rejected`.
- */
-async function settleRefusedMailbox(entry, mailbox) {
-  const refused = new Set((mailbox?.rejected ?? []).map(item => item?.id).filter(id => typeof id === 'string'));
-  if (mailbox?.converged !== false || !refused.size || entry.link.signal.aborted || entry.holdMailbox?.() || !isReader(entry.session)) return mailbox;
-  const ids = new FactIdSet();
-  for (const id of entry.session.factIds('private').ids('')) if (!refused.has(id)) ids.add(id);
-  // A round reconciling under a snapshot's coverage counts the covered envelopes as held.
-  if (entry.coverage.covers()) for (const id of entry.coverage.state.ids) if (!refused.has(id)) ids.add(id);
-  const startedAt = timelineNow();
-  const settled = await reconcileMailbox(entry, entry.roundMailboxClient, ids);
-  measure('host-sync:mailbox-refused', startedAt, { refused: refused.size, pulled: settled.pulled, converged: settled.converged });
-  return {
-    ...settled,
-    rounds: (mailbox.rounds ?? 0) + (settled.rounds ?? 0),
-    pushed: (mailbox.pushed ?? 0) + (settled.pushed ?? 0),
-    pulled: (mailbox.pulled ?? 0) + (settled.pulled ?? 0),
-    meta: settled.meta ?? mailbox.meta,
-    rejected: [...mailbox.rejected, ...(settled.rejected ?? []).filter(item => !refused.has(item?.id))],
-  };
 }
 
 /** The public control scope reconciled outside the link (`controlPass`): signed ops and admission evidence. */
@@ -432,19 +447,7 @@ async function reconcileControl(entry, casWant) {
       }
       return out;
     },
-    onReceive: async (items, casNodes) => {
-      const publicOps = [], evidence = [];
-      for (const item of items) {
-        try { decodeSignedOperation(item.bytes); publicOps.push(item.bytes); continue; } catch {}
-        try { evidence.push(decodeRecord(item.bytes)); } catch {}
-      }
-      try {
-        await session.mergeFacts({ publicOps, evidence, encryptedEnvelopes: [], retentions: [],
-          casNodes: casNodes.map(node => ({ hash: node.hash, bytes: node.bytes, partition: 'public' })) }, { source: HTTP_SYNC_SOURCE });
-      } catch { /* reported below by what the session now holds */ }
-      const held = session.factIds('public');
-      return items.filter(item => held.has(item.id)).map(item => item.id);
-    },
+    ...stagedReconcile(session, 'public'),
     ...(casWant ? { casWant } : {}),
   });
 }
@@ -488,7 +491,10 @@ function startRound(entry) {
   entry.mailboxHeld = false;
   entry.refusal = null;
   entry.requests = { control: null, mailbox: null };
-  const summary = scope => scope ? { converged: scope.converged === true, pulled: scope.pulled ?? 0 } : null;
+  // `refused`: facts this device holds that the host refused for good; `unavailable`: ids it
+  // lists but cannot serve. Neither fails `converged`.
+  const summary = scope => scope ? { converged: scope.converged === true, pulled: scope.pulled ?? 0,
+    refused: scope.refused?.length ?? 0, unavailable: scope.unavailable?.length ?? 0 } : null;
   const requests = () => Object.freeze({ ...entry.requests });
   // Runs beside the link's control scope; a coverage that arrives mid-round starts when its
   // holder synchronizes (`synchronize`), or after the link's scopes at the latest.
@@ -498,11 +504,11 @@ function startRound(entry) {
     for (let i = 0; i < 3 && entry.pendingCas() && !entry.link.signal.aborted; i++) result = await entry.link.synchronize();
     const mailbox = await entry.coverage.roundResult();
     if (mailbox) { entry.mailboxHeld = false; result = { ...result, mailbox }; }
-    if (result?.mailbox) result = { ...result, mailbox: await settleRefusedMailbox(entry, result.mailbox) };
     // Whether this round deferred the mailbox scope (`holdMailbox`): its holder may need another.
     return { ...result, mailboxHeld: entry.mailboxHeld };
   })().then(result => {
-    observeHostStorage(entry.session, result?.mailbox?.meta);
+    observeHostStorage(entry.session, result?.mailbox?.meta, result?.mailbox?.unavailable?.length ?? 0);
+    observeHostRefusals(entry.session, result);
     reportRound(entry.session, Object.freeze({ seq, ok: true, control: summary(result?.control), mailbox: summary(result?.mailbox), mailboxHeld: entry.mailboxHeld, requests: requests(), error: null }));
     // The covered envelopes (and the replay they start) follow the rounds already queued.
     entry.coverage.roundOk(Boolean(entry.next));
@@ -582,6 +588,7 @@ export function acquireHostSync(session, peers, { holdMailbox } = {}) {
       if (--current.refs > 0) return;
       current.stopStatus?.();
       current.stopFacts?.();
+      current.stopAccess?.();
       current.link.close();
       if (links.get(session) === current) links.delete(session);
     },

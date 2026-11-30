@@ -32,6 +32,11 @@ const REDISCOVER_EVERY_MS = 60_000;
 // transceivers. At most once per peer in RESEND_EVERY_MS, on either side.
 const RESEND_AFTER_MS = 6_000;
 const RESEND_EVERY_MS = 20_000;
+// A renegotiation that made no progress for Chronolog's RENEGOTIATION_STALL_MS (10 s) is rolled
+// back by Chronolog and reported (`media.onNegotiationFailed`); the browser then renegotiates the
+// pending tracks. From this many stalls on one link, this side also sends its tracks again on
+// fresh transceivers (as `call/media.resend` does, at most once per RESEND_EVERY_MS).
+const RESEND_AFTER_STALLS = 2;
 
 /** Whether this browser can open direct WebRTC connections at all (strict networks may not). */
 function probeDirect() {
@@ -56,6 +61,9 @@ export function createMediaRoom({
   agentAudio = 'ask', // 'ask' | 'allow' | 'deny'
   allowSyntheticGesture = false,
   resendAfterMs = RESEND_AFTER_MS,
+  // Above ~9 online devices each links only its overlay neighbours, so a call asks the session to
+  // also link the other joined members directly (full-mesh media); `[]` clears it on Leave.
+  preferPeers = ids => session?.extensions?.call?.('participation.preferPeers', [ids]),
   loadVoice = () => (typeof runtime?.loadVoice === 'function' ? runtime.loadVoice() : import(runtime.assetUrl('voice.mjs'))),
   onChange,
   onUtterance,
@@ -209,15 +217,20 @@ export function createMediaRoom({
 
   const lastResendRequest = new Map(); // peerId -> ms
   const lastResend = new Map(); // peerId -> ms
+  /** Ask `peer` to send its tracks again on fresh transceivers (at most once per RESEND_EVERY_MS). */
+  const requestResend = peer => {
+    if (lifetime.aborted || !joined) return;
+    if (transport?.getPeer(peer.peerId) !== peer || !inCall(roster.get(peer.peerId))) return;
+    const now = Date.now();
+    if (now - (lastResendRequest.get(peer.peerId) ?? -Infinity) < RESEND_EVERY_MS) return;
+    lastResendRequest.set(peer.peerId, now);
+    void session.signals?.send(callSignalTopics.mediaResend, { callId, to: peer.peerId, atMs: now }, { ttlMs: 10_000, signal: lifetime }).catch(() => {});
+  };
   const watchTrackStart = (peer, track) => {
     const timer = setTimeout(() => {
       track.removeEventListener?.('unmute', started);
-      if (lifetime.aborted || !joined || !track.muted || track.readyState === 'ended') return;
-      if (transport?.getPeer(peer.peerId) !== peer || !inCall(roster.get(peer.peerId))) return;
-      const now = Date.now();
-      if (now - (lastResendRequest.get(peer.peerId) ?? -Infinity) < RESEND_EVERY_MS) return;
-      lastResendRequest.set(peer.peerId, now);
-      void session.signals?.send(callSignalTopics.mediaResend, { callId, to: peer.peerId, atMs: now }, { ttlMs: 10_000, signal: lifetime }).catch(() => {});
+      if (!track.muted || track.readyState === 'ended') return;
+      requestResend(peer);
     }, resendAfterMs);
     const started = () => clearTimeout(timer);
     track.addEventListener?.('unmute', started, { once: true });
@@ -238,10 +251,19 @@ export function createMediaRoom({
     syncTracksToPeer(peer);
   };
 
+  const negotiationFailures = new Map(); // peerId -> { peer, failures }
   const attachedPeers = new WeakSet();
   const attachIncomingPeer = peer => {
     if (!peer || attachedPeers.has(peer)) return;
     attachedPeers.add(peer);
+    if (peer.media?.available && typeof peer.media.onNegotiationFailed === 'function') {
+      peer.media.onNegotiationFailed(({ failures }) => {
+        if (lifetime.aborted || transport?.getPeer(peer.peerId) !== peer) return;
+        negotiationFailures.set(peer.peerId, { peer, failures });
+        if (joined && failures >= RESEND_AFTER_STALLS) resendTo(peer.peerId);
+        emitChange();
+      });
+    }
     if (peer.media?.available) {
       peer.media.onTrack(({ track, streams }) => {
         if (!track) return;
@@ -259,7 +281,7 @@ export function createMediaRoom({
           track.addEventListener?.('ended', refresh, { once: true });
           track.addEventListener?.('mute', refresh);
           track.addEventListener?.('unmute', refresh);
-        }
+        } else if (track.muted) watchTrackStart(peer, track);
         rebuildRemoteStream(peer.peerId);
         emitChange();
       });
@@ -348,9 +370,37 @@ export function createMediaRoom({
   // connections; asked from the lower-keyed side only) every 30 s, and once a minute anyway so
   // peers it stopped dialing are found again.
   let lastUpgradeAt = 0, lastRediscoverAt = 0;
+  // The call members this device asked the session to link directly (`preferPeers`), as a key.
+  let preferredKey = '';
+  const syncPreferredPeers = () => {
+    if (transport?.kind === 'cloudflare-sfu') return;
+    const ids = joined && !lifetime.aborted ? roster.current().filter(inCall).map(info => info.authorId).filter(id => id !== myKey).sort() : [];
+    const key = ids.join(',');
+    if (key === preferredKey) return;
+    preferredKey = key;
+    try { void Promise.resolve(preferPeers?.(ids)).catch(() => {}); } catch {}
+  };
+  // A participant whose presence says its camera is on but whose video has not played here for
+  // resendAfterMs (a renegotiated or re-added transceiver whose receiver stays muted, which fires
+  // no new track event) is asked to send again, like a track that never started.
+  const videoMissingSince = new Map(); // peerId -> ms
+  const checkMissingVideo = () => {
+    const now = Date.now();
+    for (const info of joined ? roster.current() : []) {
+      const peer = transport?.getPeer?.(info.authorId);
+      const live = [...(remoteMedia.get(info.authorId)?.tracks.keys() ?? [])].some(track => track.kind === 'video' && !track.muted && track.readyState !== 'ended');
+      if (!inCall(info) || !info.cameraOn || info.mode === 'audio' || !peer?.media?.available || live) { videoMissingSince.delete(info.authorId); continue; }
+      const since = videoMissingSince.get(info.authorId);
+      if (since === undefined) { videoMissingSince.set(info.authorId, now); continue; }
+      if (now - since >= resendAfterMs) { videoMissingSince.set(info.authorId, now); requestResend(peer); }
+    }
+    if (!joined) videoMissingSince.clear();
+  };
   const tick = () => {
     if (lifetime.aborted) return;
     if (roster.membershipKey() !== shownMembership) emitChange();
+    syncPreferredPeers();
+    checkMissingVideo();
     if (!joined || typeof transport?.reconsider !== 'function') return;
     const now = Date.now();
     const direct = directPeerIds();
@@ -488,6 +538,7 @@ export function createMediaRoom({
   const leave = async () => {
     if (!joined) return;
     joined = false;
+    syncPreferredPeers();
     if (presenceTimer) { clearInterval(presenceTimer); presenceTimer = null; }
     await stopHardware();
     await publishPresence({ joined: false, mode: 'left', muted: true, cameraOn: false, screenSharing: false });
@@ -547,6 +598,7 @@ export function createMediaRoom({
         void session.command('callProfileSet', { displayName }, { operationId: `profile:${myKey}:${displayName}` }).catch(() => {});
       }
       syncAllPeers();
+      syncPreferredPeers();
       await publishPresence();
       presenceTimer = setInterval(() => { void publishPresence(); }, PRESENCE_EVERY_MS);
 
@@ -735,6 +787,8 @@ export function createMediaRoom({
         speaking: Boolean(info.speaking),
         transportKind: hasMedia ? (isSfu ? 'sfu' : 'direct') : 'relay',
         mediaAvailable: hasMedia,
+        // Renegotiations of the current link Chronolog gave up on (rolled back and retried).
+        negotiationFailures: (() => { const f = negotiationFailures.get(peerId); return f && f.peer === transport?.getPeer(peerId) ? f.failures : 0; })(),
         stream: remoteMedia.get(peerId)?.stream ?? null,
         audioApproved: info.kind === 'agent' ? (agentAudio === 'allow' || approvedAudioAgents.has(peerId)) : true,
       });

@@ -102,6 +102,36 @@
       }
     },
     {
+      "slug": "2026-11-29-large-key-groups",
+      "date": "2026-11-29",
+      "category": "feature",
+      "core_version": "0.3.0-rc.17",
+      "title": "Large pages: key groups past 1,000 post-quantum members, faster catch-up, host refusals that never stall sync",
+      "summary": "Rotations of large key groups keep their lockboxes in public CAS (a removal from a 1,000-member X-Wing group is one small op), the host's control CAS quota grows with them, catch-up merges once per reconcile, and facts the host refuses for good or cannot serve no longer keep a device catching up. The starter's `shared/media/negotiation.mjs` watchdog is gone: Chronolog recovers stalled renegotiations itself.",
+      "body": "New for agents and MCP assistants:\n- `$keys` epochs of large groups may name a CAS lockbox set (`boxesRef` + `activeMembers`) and grants may be `{ ref }`: read boxes with `resolveGrantedBox` / `readLockboxFromSet` from `@chronolog/peer-session`, never `epoch.boxes[pk]` alone.\n- One control op is at most 256 KiB (`MAX_CONTROL_OP_BYTES`); a session refuses a larger one (`CONTROL_OP_TOO_LARGE`).\n- Sync results report permanent refusals as `refused` (`rejected` is now retryable refusals only) and host tombstones as `unavailable`; sessions publish `status.extensions.hostRefused`, and `tendril status` shows `host_refused:<code>` / `host_history_unavailable`.\n- Removed: `createNegotiationWatchdog` (`shared/media/negotiation.mjs`). Chronolog rolls a renegotiation back after 10 s without progress and reports it through `peer.media.onNegotiationFailed(listener)`; drop the import and the `createPeerConnection` option. See docs/MEMBERSHIP.md, docs/OPERATIONS.md and docs/WEBRTC_MEDIA.md.",
+      "docs_path": "/docs/MEMBERSHIP.md",
+      "sunset_at": null,
+      "supersedes": null,
+      "broadcast": {
+        "id": "bc_w524cqsfcaowva3cpyicex4e6n",
+        "kind": "announcement",
+        "severity": "info",
+        "audiences": [
+          "agents",
+          "mcp"
+        ],
+        "title": "Large pages: key groups past 1,000 post-quantum members, faster catch-up, host refusals that never stall sync",
+        "summary": "Rotations of large key groups keep their lockboxes in public CAS (a removal from a 1,000-member X-Wing group is one small op), the host's control CAS quota grows with them, catch-up merges once per reconcile, and facts the host refuses for good or cannot serve no longer keep a device catching up. The starter's `shared/media/negotiation.mjs` watchdog is gone: Chronolog recovers stalled renegotiations itself.",
+        "body": "New for agents and MCP assistants:\n- `$keys` epochs of large groups may name a CAS lockbox set (`boxesRef` + `activeMembers`) and grants may be `{ ref }`: read boxes with `resolveGrantedBox` / `readLockboxFromSet` from `@chronolog/peer-session`, never `epoch.boxes[pk]` alone.\n- One control op is at most 256 KiB (`MAX_CONTROL_OP_BYTES`); a session refuses a larger one (`CONTROL_OP_TOO_LARGE`).\n- Sync results report permanent refusals as `refused` (`rejected` is now retryable refusals only) and host tombstones as `unavailable`; sessions publish `status.extensions.hostRefused`, and `tendril status` shows `host_refused:<code>` / `host_history_unavailable`.\n- Removed: `createNegotiationWatchdog` (`shared/media/negotiation.mjs`). Chronolog rolls a renegotiation back after 10 s without progress and reports it through `peer.media.onNegotiationFailed(listener)`; drop the import and the `createPeerConnection` option. See docs/MEMBERSHIP.md, docs/OPERATIONS.md and docs/WEBRTC_MEDIA.md.",
+        "docs_path": "/docs/MEMBERSHIP.md",
+        "action": null,
+        "match": null,
+        "dismissible": true,
+        "expires_at": 1798502400000,
+        "supersedes_id": null
+      }
+    },
+    {
       "slug": "2026-11-29-hosted-mcp-limits",
       "date": "2026-11-29",
       "category": "feature",

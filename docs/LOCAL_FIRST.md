@@ -52,7 +52,11 @@ The host then holds only recent history. What a device without the older envelop
 - `verify`: it adopts the checkpoint provisionally; its verifying replay needs the covered envelopes, which only peers can send. Until one does, the state stays `provisional` (Syncing…), never wrong.
 - `none` / paranoid: there is no checkpoint, so a new device needs every operation, and evicted ones only peers can send. Its history stays incomplete (not `current`) until a peer that holds them is online.
 
-Every mailbox reply carries `mailboxTrimmed` (envelopes evicted so far), `mailboxBytes` and `mailboxMaxBytes`. Once anything was trimmed the session publishes `status.extensions.hostStorage = { state: 'trimmed', trimmed, bytes, maxBytes, items, maxItems }`, and `tendril status` reports the page as `host_history_trimmed`. Admin checkpoints keep a large page below the limit.
+Every mailbox reply carries `mailboxTrimmed` (envelopes evicted so far), `mailboxBytes` and `mailboxMaxBytes`. Once anything was trimmed the session publishes `status.extensions.hostStorage = { state: 'trimmed', trimmed, bytes, maxBytes, items, maxItems, unavailable }`, and `tendril status` reports the page as `host_history_trimmed`. Admin checkpoints keep a large page below the limit.
+
+The host serves owed envelopes oldest first and reports a tombstone this device asks for as `unavailable` (the sync client then counts it as held and never asks again), so a catch-up converges past evicted or checkpoint-covered history instead of re-asking for it each round; `hostStorage.unavailable` counts them (`state: 'unavailable'` when nothing was evicted, `host_history_unavailable` in `tendril status`). An envelope this device holds that the host refuses for good (a read-only member's write, `auth`) is `refused`: it stays local, is not offered again until this device's access changes, never keeps `history` at `catching-up`, and is published as `status.extensions.hostRefused = { facts, control, mailbox, codes }` (`host_refused:auth` in `tendril status`).
+
+A catch-up merges and materializes once per reconcile, not once per reply page. Every session collects its CAS garbage on its own (Chronolog `autoGc`, on by default: after 32 MiB of CAS writes, right after persisting its cache), and a state checkpoint carries the current state only, not the rollback states a long-lived device keeps.
 
 ### `session.status.extensions.history`
 

@@ -80,7 +80,6 @@ export const TUTORIAL_FILES = Object.freeze([
   'shared/media/inference-protocol.mjs',
   'shared/media/inference-service.mjs',
   'shared/media/native-audio.mjs',
-  'shared/media/negotiation.mjs',
   'shared/media/panel.mjs',
   'shared/media/provider-openai.mjs',
   'shared/media/sfu-transport.mjs',

@@ -2,7 +2,6 @@ import { openBrowserOwner } from '@tendriller/core/browser-owner';
 import { createApplicationBackend } from '@chronolog/peer-session/browser';
 import { browserProfileId } from '../../shared/helpers/browser-profile.mjs';
 import { mountCallRoom } from '../../shared/ui/call-room.mjs';
-import { createNegotiationWatchdog } from '../../shared/media/negotiation.mjs';
 import { mountDevices } from '../../shared/helpers/devices-view.mjs';
 import { openPageStorage } from '../../shared/helpers/page-storage.mjs';
 import { loadPublicConfiguration } from '../../shared/helpers/boot-fetch.mjs';
@@ -14,8 +13,6 @@ const configuration = await loadPublicConfiguration({ url: new URL('./configurat
 await untilLocalOpen();
 const profileId = browserProfileId(configuration.applicationId);
 const { storage } = openPageStorage({ profileId });
-// Recovers a renegotiation offer the other side never answered (no media on a connected link).
-const negotiation = createNegotiationWatchdog();
 
 let attachment, callUi, devices;
 
@@ -26,7 +23,6 @@ async function connect() {
       profileId,
       applicationId: configuration.applicationId,
       configuration,
-      createPeerConnection: negotiation.createPeerConnection,
     });
     const session = attachment.session;
     window.tendril.application.install(createApplicationBackend(session));
@@ -59,7 +55,6 @@ function shutdown() {
   if (shutDown) return;
   shutDown = true;
   devices?.close();
-  negotiation.close();
   void callUi?.dispose();
   void attachment?.detach().catch(() => {});
 }
