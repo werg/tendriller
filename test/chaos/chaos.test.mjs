@@ -362,6 +362,39 @@ test('presets reweight planning only and reject unknown actions', () => {
   for (const name of ['guest.join', 'guest.approve']) assert.ok(kinds.has(name), name);
 });
 
+test('the slow preset plans slow reducer calls only from online tabs, with valid parameters', () => {
+  assert.equal(ACTIONS['reducer.slow'].weight, 0, 'Other presets never plan it.');
+  assert.ok(INVARIANTS['responsive-during-long-reducer']);
+  const model = createModel({ pages: ['notes', 'journal'], browsers: 3 });
+  assert.equal(ACTIONS['reducer.slow'].pre(model), false, 'No tab yet.');
+  applyEntry(model, { name: 'browser.enroll', params: { profile: 'b0', tab: 't0', slug: 'notes' } });
+  assert.equal(ACTIONS['reducer.slow'].pre(model), true);
+  const entry = { name: 'reducer.slow', params: { profile: 'b0', tab: 't0', slug: 'notes', burn: 0.75, seq: 0 } };
+  assert.equal(paramsStillValid(model, entry), true);
+  assert.equal(paramsStillValid(model, { ...entry, params: { ...entry.params, slug: 'journal' } }), false);
+  applyEntry(model, entry);
+  assert.equal(model.counters.slow, 1);
+  applyEntry(model, { name: 'browser.offline', params: { profile: 'b0' } });
+  assert.equal(ACTIONS['reducer.slow'].pre(model), false, 'Only online tabs submit and probe.');
+  const plan = seed => {
+    const planned = createModel({ pages: ['notes', 'journal'], browsers: 4 });
+    const planner = createPlanner({ seed, runId: runIdForSeed(seed), healEvery: 15, registry: registryFor('slow') });
+    const out = [];
+    while (planner.actions < 120) {
+      const next = planner.next(planned);
+      if (next.name !== 'heal') assert.ok(paramsStillValid(planned, next), `${next.name} planned with stale parameters`);
+      applyEntry(planned, next, next.name === 'browser.addNote' ? { operationId: `op-${out.length}`, saved: true, retained: next.params.text.trim() } : undefined);
+      out.push(next);
+    }
+    return out;
+  };
+  const a = plan(31);
+  assert.deepEqual(a, plan(31));
+  const slow = a.filter(item => item.name === 'reducer.slow');
+  assert.ok(slow.length >= 5, `${slow.length} slow calls in 120 actions`);
+  assert.deepEqual(slow.map(item => item.params.seq), slow.map((_, i) => i));
+});
+
 test('removal, membership and snapshot invariants', () => {
   const removals = [{ profile: 'b1', slug: 'notes', device: 'f'.repeat(64), at: 1_000, marginMs: 10_000, step: 3 }];
   const notes = new Map([

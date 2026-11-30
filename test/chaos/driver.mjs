@@ -2,12 +2,47 @@
 // opened world (environment.mjs). Executors return a JSON-serializable result
 // that feeds the action's model effect, and may return `violations` they observe
 // directly (for example a draft lost across reload).
+import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expectedRetainedText } from './text.mjs';
 import { ACCOUNTS, launchProfile, markUiVersion, uiMarker, OWNER_PROFILE } from './environment.mjs';
 import { HISTORY_BY_EMPTY_STATE, leftoverLocalData } from './invariants.mjs';
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+// `reducer.slow`: the agent program installs this topic on a page on first use. One call spins
+// `payload.spin` iterations (5,000 per fuel tick: deterministic) under the binding's own budget,
+// ~10 s of QuickJS at SLOW_FUEL on a laptop core.
+const SLOW_FUEL = 12_000, SLOW_SPIN_PER_FUEL = 5_000;
+const SLOW_SOURCE = `export default {
+  reduce(state, tx) {
+    const spin = Math.max(0, Math.min(1e9, Number(tx.payload && tx.payload.spin) || 0));
+    let s = 0;
+    for (let i = 0; i < spin; i++) s = (s + i) % 9973;
+    return { ok: true, state: { n: ((state && state.n) || 0) + 1, last: s } };
+  },
+};
+`;
+// Responsiveness limits while devices replay a slow call (`responsive-during-long-reducer`).
+const SLOW_TAB_MS = 5_000, SLOW_AGENT_MS = 10_000;
+
+async function installSlowReducer(world, slug) {
+  world.slowReducers ??= new Set();
+  if (world.slowReducers.has(slug)) return;
+  const file = join(world.directory, 'chaos-slow-reducer.mjs');
+  await writeFile(file, SLOW_SOURCE);
+  await world.tendril(['--page', slug, 'reducers', 'publish', '@chaos/slow', file, '--operation', `chaos-${slug}-slow-module`, '--wait', 'materialized'], { timeoutMs: 120_000 });
+  await world.tendril(['--page', slug, 'reducers', 'set', JSON.stringify({ topics: { slow: { module: '@chaos/slow', fuel: { mode: 'metered', max: SLOW_FUEL } } } }),
+    '--operation', `chaos-${slug}-slow-topic`, '--wait', 'materialized'], { timeoutMs: 120_000 });
+  world.slowReducers.add(slug);
+}
+
+/** Time `work` (ms), or `limit` when it did not finish by then (it keeps running). */
+async function timed(work, limit) {
+  const started = Date.now();
+  const outcome = await Promise.race([work().then(value => ({ value }), error => ({ error: String(error?.message ?? error).slice(0, 300) })), sleep(limit).then(() => ({ timeout: true }))]);
+  return { ms: Date.now() - started, ...outcome };
+}
 // Notes template (authored-time CRDT kit): #connection-status reports
 // `Local signing and storage ready · N connected peers · database X`, and #count
 // reports the rendered live materialized snapshot (`… · local snapshot <digest> · revisable`,
@@ -392,6 +427,73 @@ export const EXECUTORS = {
     ]);
     sample(runtime, 'burst', Date.now() - started);
     return { items: items.map(({ violations: _v, ...rest }) => rest), native, violations: items.flatMap(item => item.violations ?? []) };
+  },
+
+  async 'reducer.slow'(world, runtime, params, model) {
+    const page = runtime.profiles.get(params.profile)?.tabs.get(params.tab);
+    if (!page || page.isClosed()) return { skipped: 'tab-closed' };
+    try { await installSlowReducer(world, params.slug); }
+    catch (error) { return { installed: false, error: String(error.stderr || error.message).slice(-800) }; }
+    const spin = Math.round(params.burn * SLOW_FUEL * SLOW_SPIN_PER_FUEL);
+    const operationId = `chaos-slow-${params.slug}-${params.seq}`;
+    // Every open, online tab (of any page: all share their hosts' and the agent program's load) and the agent.
+    const tabs = model.profiles.filter(profile => profile.open && profile.online).flatMap(profile => profile.tabs
+      .filter(tab => tab.slug && profile.enrolled.includes(tab.slug)).map(tab => ({ label: `${profile.id}/${tab.id}`, slug: tab.slug, page: runtime.profiles.get(profile.id)?.tabs.get(tab.id) })))
+      .filter(tab => tab.page && !tab.page.isClosed());
+    const connectedAtStart = new Set();
+    for (const tab of tabs) if (hasConnectedPeers(await readTabState(tab.page).catch(() => null))) connectedAtStart.add(tab.label);
+    const started = Date.now();
+    const submitted = await page.evaluate(async ({ spin, operationId }) => {
+      const operation = await window.tendril.application.backend.submit({ operationId, updates: [{ topic: 'slow', input: { spin } }] });
+      return { id: operation.id };
+    }, { spin, operationId }).catch(error => ({ error: String(error.message).slice(0, 300) }));
+    if (submitted.error) return { installed: true, submitted: false, error: submitted.error };
+    const done = page.evaluate(async ({ id }) => {
+      const operation = await window.tendril.application.backend.operations.get(id);
+      const outcome = await operation?.materialized();
+      return outcome?.outcome ?? null;
+    }, { id: submitted.id }).then(outcome => ({ outcome, ms: Date.now() - started }), error => ({ error: String(error.message).slice(0, 300), ms: Date.now() - started }));
+    let finished = null;
+    void done.then(value => { finished = value; });
+
+    // While the devices replay the call: reads, saves (spin 0: no fuel) and connection, per tab; the agent's attach CLI.
+    const worst = {}, drops = {}, violations = [];
+    const note = (label, kind, result) => {
+      const key = `${label} ${kind}`;
+      if (!worst[key] || result.ms > worst[key].ms) worst[key] = { ms: result.ms, ...(result.error ? { error: result.error } : {}), ...(result.timeout ? { timeout: true } : {}) };
+    };
+    let round = 0;
+    const deadline = started + 120_000;
+    while (!finished && Date.now() < deadline) {
+      round++;
+      await Promise.all(tabs.map(async tab => {
+        if (tab.page.isClosed()) return;
+        note(tab.label, 'read', await timed(() => tab.page.evaluate(async () => {
+          const view = await window.tendril.application.backend.readView();
+          await view.release();
+        }), SLOW_TAB_MS * 3));
+        // Saves only where the slow topic exists (the probe is a cheap spin-0 call on it).
+        if (round % 3 === 1 && tab.slug === params.slug) note(tab.label, 'save', await timed(() => tab.page.evaluate(async operationId => {
+          await window.tendril.application.backend.submit({ operationId, updates: [{ topic: 'slow', input: { spin: 0 } }] });
+        }, `${operationId}-probe-${tab.label.replace('/', '-')}-${round}`), SLOW_TAB_MS * 3));
+        const state = await readTabState(tab.page).catch(() => null);
+        if (connectedAtStart.has(tab.label)) drops[tab.label] = hasConnectedPeers(state) ? 0 : (drops[tab.label] ?? 0) + 1;
+        if ((drops[tab.label] ?? 0) >= 3) violations.push({ invariant: 'responsive-during-long-reducer', tab: tab.label, detail: 'lost its peer connection', peer: state?.peer ?? null });
+      }));
+      if (round % 3 === 1 && world.agentAlive) note('agent', 'status', await timed(() => world.tendril(['--page', params.slug, 'status'], { timeoutMs: SLOW_AGENT_MS * 3 }), SLOW_AGENT_MS * 3));
+      await sleep(500);
+    }
+    const replay = finished ?? await Promise.race([done, sleep(60_000).then(() => ({ timeout: true, ms: Date.now() - started }))]);
+    for (const [key, result] of Object.entries(worst)) {
+      const limit = key.startsWith('agent ') ? SLOW_AGENT_MS : SLOW_TAB_MS;
+      if (result.ms > limit || result.error || result.timeout) violations.push({ invariant: 'responsive-during-long-reducer', probe: key, limitMs: limit, ...result, replayMs: replay.ms ?? null });
+    }
+    sample(runtime, 'slow.replay', replay.ms);
+    for (const [key, result] of Object.entries(worst)) sample(runtime, `slow.${key.split(' ')[1]}`, result.ms);
+    // One violation per probe and tab is enough.
+    const seen = new Set();
+    return { installed: true, submitted: true, spin, replay, rounds: round, worst,
+      violations: violations.filter(item => { const key = `${item.tab ?? item.probe}:${item.detail ?? ''}`; if (seen.has(key)) return false; seen.add(key); return true; }) };
   },
 
   async 'net.shape'(world, runtime, params) {

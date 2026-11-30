@@ -379,6 +379,17 @@ export const ACTIONS = ({
       if (params.native) ACTIONS['agent.command'].effect(model, params.native, result?.native ?? null);
     },
   },
+  'reducer.slow': {
+    // Only in presets that ask for it: every device replays the call for seconds.
+    weight: 0,
+    description: 'Save an operation on a page\'s slow reducer topic (installed by the agent program on first use) whose single reducer call burns most of its fuel, seconds on every device; meanwhile every open tab and the agent program must keep answering reads, saving and staying connected.',
+    pre: model => agentRunning(model) && model.host === 'running' && model.shaping === null && !model.network && onlineTabs(model).length > 0,
+    plan(rng, model) {
+      // `burn`: the share of the topic's fuel budget the call uses.
+      return { ...pickLive(rng, model, { online: true }), burn: rng.pick([0.6, 0.75, 0.9]), seq: model.counters.slow ?? 0 };
+    },
+    effect(model, params) { model.counters.slow = Math.max(model.counters.slow ?? 0, params.seq + 1); },
+  },
   'net.shape': {
     weight: 1.5,
     description: 'Shape host traffic at the front Worker: latency and jitter, failed requests, truncated bodies.',
@@ -589,6 +600,11 @@ export const PRESETS = Object.freeze({
     'browser.offline': 0.5, 'browser.online': 2, 'browser.closeTab': 0.3, 'browser.closeProfile': 0, 'browser.reopenProfile': 2,
     'race.saveKill': 0, 'agent.kill': 0, 'agent.stop': 0, 'agent.pause': 0, 'agent.skew': 0, 'host.restart': 0,
     'publish': 0.3, 'net.shape': 0.5, 'net.clear': 1, 'net.dropSockets': 0.3, 'wait': 0.5 }),
+  // Long reducer calls (seconds on every device) among ordinary saves, enrollments, reloads and
+  // dropped sockets: devices must stay responsive, connected and convergent while they replay.
+  slow: Object.freeze({ 'reducer.slow': 6, 'browser.addNote': 6, 'browser.enroll': 3, 'agent.command': 3, 'browser.burst': 1.5,
+    'browser.secondTab': 1, 'browser.reload': 1, 'browser.navigate': 0.5, 'browser.offline': 0.5, 'browser.online': 1.5,
+    'net.dropSockets': 1, 'agent.kill': 0.3, 'host.restart': 0.2, 'wait': 0.5 }),
   // A call page beside the notes pages: participants join and leave, toggle camera, mic and screen,
   // reload and close the call; under dropped sockets, offline
   // spells, traffic shaping, agent kills and host restarts. Needs a fixture with a media page.
@@ -685,7 +701,7 @@ export function paramsStillValid(model, { name, params }) {
     const profile = profileById(model, params.profile), tab = tabById(model, params.profile, params.tab);
     return Boolean(profile?.open && profile.online && tab?.slug && tab.slug !== params.slug && (model.agent === 'running' || profile.enrolled.includes(params.slug)));
   }
-  if (['browser.addNote', 'race.saveKill', 'browser.draftReload', 'browser.reload', 'browser.reopenTab'].includes(name)) {
+  if (['browser.addNote', 'race.saveKill', 'browser.draftReload', 'browser.reload', 'browser.reopenTab', 'reducer.slow'].includes(name)) {
     const profile = profileById(model, params.profile), tab = tabById(model, params.profile, params.tab);
     return Boolean(profile?.open && (name === 'browser.addNote' || name === 'race.saveKill' || profile.online) && tab?.slug
       && profile.enrolled.includes(tab.slug) && tab.slug === (params.slug ?? tab.slug));
