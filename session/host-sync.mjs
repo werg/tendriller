@@ -857,10 +857,13 @@ export function acquireHostSync(session, peers, { holdMailbox } = {}) {
     get controlCoverage() { return current.coverage.control.state.phase; },
     /**
      * Audit the adopted snapshot (`session.auditSnapshot()`): first fetch the facts it covers,
-     * which rounds otherwise leave on the host while the snapshot is trusted.
+     * which rounds otherwise leave on the host while the snapshot is trusted, including every
+     * archived history segment (covered ones too), so the audit replays complete history even
+     * when no cover is pending (a trusted control bundle whose ops the host archived).
      */
     async audit() {
       await Promise.all([current.coverage.mailbox.audit(), current.coverage.control.audit()]);
+      await pullArchive(current, null, { skipCovered: false }).catch(() => {});
       return current.session.auditSnapshot();
     },
     /** A round including every fact authored before the call; `{ critical: true }`: see `synchronize`. */
