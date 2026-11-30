@@ -23,6 +23,7 @@ import { polarWebhookRoute, pricingPage, routeBillingDashboard, selfHostPage } f
 import { resolveCustomDomainRequest, routeCustomDomains } from "./custom-domains";
 import { resolveSubdomainRequest } from "./subdomains";
 import { redeemPageCode, redeemPageSession, routeInvite, routePageAuth } from "./accounts/page";
+import { pageSignInChecked, pageSignInCheckedCookieHeader, readPageSessionCookie } from "./accounts/local-auth";
 import { passkeyBroker } from "./passkey-broker";
 import { CORS_HEADERS, errorResponse, json, readJson, toErrorResponse, withCors } from "./http";
 import { escapeHtml, landingPage } from "./inject";
@@ -392,6 +393,11 @@ async function routeInner(
         : null;
       return inline ?? sessionRedirect(redeemed.target, redeemed.cookie);
     }
+    // The silent sign-in check found no signed-in account here (or one with no page access):
+    // remember the check, then show the page as to any visitor.
+    if (page.rest === "_tendril/auth/anonymous" && req.method === "GET") {
+      return sessionRedirect(new URL(page.base, url).toString(), pageSignInCheckedCookieHeader(env));
+    }
     const rest = page.rest;
     // These platform bytes are already public on the service origin. Fetching
     // them on a valid page origin must not wake that page or query its account.
@@ -482,6 +488,17 @@ async function routeInner(
         if (resolved.restricted) return errorResponse(403, "publication_restricted", "This publication requires owner review", undefined, { "Cache-Control": "no-store" });
       }
       // Otherwise (owner review, archived page, an HTML file) the full page path answers.
+    }
+    // An open-read page answers anyone, so a signed-in owner or member arriving without a page
+    // session would be served as an anonymous visitor. Its first document navigation asks the
+    // service once (silently: no prompt) whether this browser is signed in; the service issues
+    // the account's page session, or sends it back marked as checked.
+    if (rest === "" && req.method === "GET" && isDocumentNavigation(req) && !readPageSessionCookie(req, env)
+      && !pageSignInChecked(req, env) && env.ACCOUNTS && await isPublicReadablePage(env, page.id)) {
+      const hostParam = customHost ? `&host=${encodeURIComponent(customHost)}` : "";
+      const query = page.bare ? `tendril=${page.id}&bare=1${hostParam}` : `tendril=${page.id}&key=${page.key}${hostParam}`;
+      return new Response(null, { status: 302, headers: { Location: `${publicBase(env)}/auth/page?${query}&silent=1`,
+        "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" } });
     }
     const response = await timing.time("do", () => forward(env, page.id, "page", req, url, {
       "x-tendril-key": page.key,
