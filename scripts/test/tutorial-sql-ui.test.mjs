@@ -91,10 +91,13 @@ test('local signing/storage readiness permits Save without peers, SQL readiness 
 test('SQL schema, preconditions, and RLS policies use first-class chronolog/sql with zero custom reducer boilerplate', async () => {
   const { definition, deriveInventory, topics, imports } = await import('../../docs/tutorial/templates/inventory/domain.mjs');
   assert.equal(Object.hasOwn(definition, 'schema'), false);
-  assert.deepEqual(imports, {});
+  // The inventory itself needs no reducer of its own; the only pinned module is the shared agent request pipe's feed (#171).
+  assert.deepEqual(Object.keys(imports), ['app/agent-pipe']);
   assert.deepEqual(topics, {
     inventory: { module: 'chronolog/sql' },
     proposals: { module: 'chronolog/workflow', export: 'stateMachine' },
+    'agent/message': { module: 'app/agent-pipe', config: { eventTopic: 'agent/message' } },
+    'agent/receipt': { module: 'app/agent-pipe', config: { eventTopic: 'agent/receipt' } },
   });
   const initial = definition.commands.initialize.prepare(null);
   assert.equal(initial[0].topic, 'inventory');
