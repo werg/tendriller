@@ -146,4 +146,10 @@ it('serves a group-restricted branch to attested group members only, and follows
   await submitRefreshes();
   expect(await alice.readsTeam()).toBe(404);
   expect(await refreshes()).toEqual([]);
+
+  // A policy that names a group later (Alice still holds `github-org:unrelated`) refreshes the
+  // members who hold it, with no membership change at all.
+  await control([{ topic: '$publications', input: { action: 'configureBranch', branch: 'partners',
+    policy: { kind: 'shared', write: { mode: 'publishers' }, read: { mode: 'restricted', groups: ['github-org:unrelated'] } } } }]);
+  expect((await refreshes()).map(r => [r.payload.publicKey, r.payload.groups])).toEqual([[alice.device.publicKey, ['github-org:unrelated']]]);
 });
