@@ -105,3 +105,20 @@ export function attachAgentContentPinner(
   session: BlobCapableSession | null | undefined,
   options?: { readonly maxBytes?: number; readonly maxRefsPerScan?: number; readonly signal?: AbortSignal },
 ): Readonly<{ scanNow(): Promise<{ readonly pinned: number; readonly unpinned: number }>; close(): void }>;
+
+/** Where a workspace keeps the files it published without a live session, by SHA-256. */
+export interface ReleaseBlobSpool {
+  read(sha256: string): Promise<Uint8Array | null>;
+  remove?(sha256: string): Promise<void>;
+}
+
+/**
+ * Keep every release `$publications` retains (each branch's current and history) recoverable
+ * from this peer: its files as pinned public CAS blobs and its `treeRoot` tree node in the local
+ * CAS. Bytes come from local content, else `spool`; a release is retained only when they rebuild
+ * its signed `treeRoot`.
+ */
+export function attachReleaseRetainer(
+  session: BlobCapableSession | null | undefined,
+  options?: { readonly spool?: ReleaseBlobSpool; readonly signal?: AbortSignal; readonly fileTimeoutMs?: number },
+): Readonly<{ retainNow(): Promise<{ readonly retained: number; readonly pending: number }>; close(): void }>;

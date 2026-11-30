@@ -407,6 +407,13 @@ export async function publishWorkspacePage(workspace, slug, { context, source, s
     ? await import(pathToFileURL(publishScript).href)
     : await importSharedKitModule(workspace.root, 'publish.mjs');
   const published = await publishPage(page, options);
+  // Without a live session nothing holds the release as CAS blobs yet: keep a copy the agent
+  // program's release retainer moves into its CAS, so the release stays recoverable after the
+  // host prunes it.
+  if (!session && typeof page.page?.directory === 'string') {
+    const { releaseSpoolDirectory, spoolReleaseFiles } = await import('./release-spool.mjs');
+    await spoolReleaseFiles(releaseSpoolDirectory(page.page.directory), resolved.output);
+  }
   if (derivation && published?.derivation !== derivation) {
     throw failure('publish_provenance_unsupported', `pages/${slug}'s publish.mjs predates source provenance; run tendril workspace upgrade and publish again.`);
   }
