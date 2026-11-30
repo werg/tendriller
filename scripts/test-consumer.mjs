@@ -13,13 +13,15 @@ const directory = mkdtempSync(join(tmpdir(), 'tendriller-consumer-'));
 const run = (command, args) => execFileSync(command, args, {cwd: directory, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 120000});
 try {
   writeFileSync(join(directory, 'package.json'), JSON.stringify({private: true, type: 'module'}));
-  // Include the engine's declared type dependency as an exact local archive so
-  // this check needs no registry access, even with an empty npm cache.
+  // Pack the public artifacts' declared dependencies so an empty cache works offline.
   const workersTypes = JSON.parse(readFileSync(join(root, 'node_modules/@cloudflare/workers-types/package.json')));
-  const [typesArchive] = JSON.parse(run('npm', ['pack', '--ignore-scripts', '--offline', '--json',
-    '--cache', join(directory, 'npm-cache'), '--pack-destination', directory, join(root, 'node_modules/@cloudflare/workers-types')]));
+  const dependencyArchives = ['@cloudflare/workers-types', 'esbuild-wasm'].map(name => {
+    const [archive] = JSON.parse(run('npm', ['pack', '--ignore-scripts', '--offline', '--json',
+      '--cache', join(directory, 'npm-cache'), '--pack-destination', directory, join(root, 'node_modules', name)]));
+    return join(directory, archive.filename);
+  });
   run('npm', ['install', '--ignore-scripts', '--offline', '--omit=dev', '--no-audit', '--no-fund',
-    '--cache', join(directory, 'npm-cache'), join(directory, typesArchive.filename),
+    '--cache', join(directory, 'npm-cache'), ...dependencyArchives,
     ...['sdk', 'runtime', 'engine', 'tools'].map(name => join(root, 'dist', `tendriller-${name}-${CORE_RELEASE}.tgz`))]);
   const core = JSON.parse(readFileSync(join(directory, 'node_modules/@tendriller/core/package.json')));
   const runtime = JSON.parse(readFileSync(join(directory, 'node_modules/@tendriller/runtime/package.json')));

@@ -322,7 +322,10 @@ async function pageBuildPlan(workspace, slug, context, pageDir = join(workspace.
     template, params,
   });
   const shared = join(workspace.root, 'shared');
-  const sharedDir = existsSync(shared) ? shared : dirname(createRequire(join(workspace.root, 'package.json')).resolve('@tendriller/kit/page-build'));
+  // The kit `@tendriller/kit/*` imports resolve to: the workspace's shared/ folder, else an installed
+  // @tendriller/kit, else none (a page without kit imports).
+  let sharedDir = existsSync(shared) ? shared : null;
+  if (!sharedDir) { try { sharedDir = dirname(createRequire(join(workspace.root, 'package.json')).resolve('@tendriller/kit/page-build')); } catch { /* no kit installed */ } }
   const workerEntry = existsSync(join(source.directory, 'worker.mjs')) ? 'worker.mjs' : null;
   // Standalone modules: every *.mjs / *.js directly in each declared folder, in name order.
   const modules = [];

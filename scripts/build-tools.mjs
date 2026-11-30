@@ -53,7 +53,10 @@ async function bundle(source, target, plugins = []) {
   const result = await build({ absWorkingDir: root, entryPoints: [join(root, source)], outfile: join(out, target),
     bundle: true, platform: 'node', format: 'esm', target: 'node22', logLevel: 'warning', metafile: true,
     // Native ownership loads the application's own Chronolog and core packages at run time.
-    external: ['bufferutil', 'utf-8-validate', '@chronolog/*', '@tendriller/core/native-owner', '@tendriller/core/ipc', '@tendriller/core/blueprint', '@tendriller/core/branches', '@tendriller/core/source', '@tendriller/core/source-tools', '@tendriller/kit', '@tendriller/kit/*'], plugins: [embeddedRuntime, ...plugins],
+    // @chronolog/pack (the pinned page and reducer builds) is bundled: it is tooling, not part of
+    // the application's session, and it loads its pinned esbuild-wasm from this package's own
+    // dependencies (see `dependencies` below).
+    external: ['bufferutil', 'utf-8-validate', '@chronolog/peer-session', '@chronolog/peer-session/*', '@chronolog/authority', '@chronolog/authority/*', 'esbuild-wasm', 'esbuild', '@tendriller/core/native-owner', '@tendriller/core/ipc', '@tendriller/core/blueprint', '@tendriller/core/branches', '@tendriller/core/source', '@tendriller/core/source-tools', '@tendriller/kit', '@tendriller/kit/*'], plugins: [embeddedRuntime, ...plugins],
     banner: { js: "import {createRequire as bundleRequire} from 'node:module'; const require=bundleRequire(import.meta.url);" },
   });
   for (const input of Object.keys(result.metafile.inputs)) inputs.add(input);
@@ -73,6 +76,8 @@ mkdirSync(join(out, 'docs'), { recursive: true });
 for (const name of readdirSync(join(root, 'docs/tools')).filter(name => name.endsWith('.md')))
   copyFileSync(join(root, 'docs/tools', name), join(out, 'docs', name));
 writeFileSync(join(out, 'THIRD_PARTY_NOTICES.txt'), [...notices].sort(([a], [b]) => a.localeCompare(b)).map(([, text]) => text).join('\n\n') + '\n');
+const packManifest = JSON.parse(readFileSync(join(root, 'node_modules/@chronolog/pack/package.json'), 'utf8'));
+if (!/^\d+\.\d+\.\d+$/u.test(packManifest.dependencies?.['esbuild-wasm'] ?? '')) throw new Error('@chronolog/pack must pin an exact esbuild-wasm version.');
 const sourceCommit = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim();
 const sourceTree = execFileSync('git', ['rev-parse', 'HEAD^{tree}'], { cwd: root, encoding: 'utf8' }).trim();
 const dirty = execFileSync('git', ['status', '--porcelain', '--untracked-files=normal'], { cwd: root, encoding: 'utf8' }).trim().length !== 0;
@@ -80,6 +85,8 @@ writeJson(join(out, 'package.json'), { name: '@tendriller/tools', version: pkg.v
   description: 'Application session, signed publication and browser preview tools for Tendriller', engines: pkg.engines,
   bin: Object.fromEntries(Object.keys(entries).map(name => [name, `bin/${name}.mjs`])),
   exports: { './preview': './lib/preview.mjs', './session': './lib/session.mjs', './pack': './lib/pack.mjs', './workspace': './lib/workspace.mjs', './templates': './lib/templates.mjs', './source-git': './lib/source-git.mjs' },
+  // The pinned esbuild-wasm every page build and verifier runs (the exact version @chronolog/pack pins).
+  dependencies: { 'esbuild-wasm': packManifest.dependencies['esbuild-wasm'] },
   peerDependencies: { '@chronolog/peer-session': '*', '@tendriller/core': pkg.version },
   peerDependenciesMeta: { '@chronolog/peer-session': { optional: true }, '@tendriller/core': { optional: true } },
   tendriller: { contract: runtimeManifest.contract, runtime: runtimeManifest.id, sourceCommit },
