@@ -5,7 +5,7 @@ import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, 
 import { dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import test from 'node:test';
-import { prepareRelease, REQUIRED_SDK_EXPORTS, sourceIdentity, verifyReleaseArtifacts } from '../release-composition.mjs';
+import { prepareRelease, REQUIRED_KIT_EXPORTS, REQUIRED_SDK_EXPORTS, sourceIdentity, verifyReleaseArtifacts } from '../release-composition.mjs';
 import { runtimeManifest } from '../runtime-manifest.mjs';
 import { TUTORIAL_FILES, tutorialSource, copyTutorialSources } from '../onboarding.mjs';
 import { REVIEW_FIXTURE_FILES } from '../review/fixture.mjs';
@@ -83,6 +83,8 @@ function fixture(t, { sessionDirty = false, sqlEngines = [], nativeRtc = true, w
       'authority-provenance.json': authorityProof, 'authority-inputs.json': authorityInputs },
     tools: { 'package.json': { ...metadata('@tendriller/tools'), tendriller: { contract, runtime: runtime.id },
       exports: { './pack': './index.mjs', './session': './index.mjs', './preview': './index.mjs' } }, 'index.mjs': 'export const tools = true;' },
+    kit: { 'package.json': { ...metadata('@tendriller/kit'), peerDependencies: { '@tendriller/core': version },
+      exports: Object.fromEntries(REQUIRED_KIT_EXPORTS.map(key => [key, './index.mjs'])) }, 'index.mjs': 'export const kit = true;' },
   };
   const artifact = role => {
     const file = `tendriller-${role}-${version}.tgz`, bytes = readFileSync(join(root, 'dist', file));
@@ -90,7 +92,7 @@ function fixture(t, { sessionDirty = false, sqlEngines = [], nativeRtc = true, w
   };
   const packAll = () => {
     for (const [role, content] of Object.entries(files)) pack(role, content, join(root, 'dist', `tendriller-${role}-${version}.tgz`));
-    writeJson(join(root, 'dist/provenance.json'), { ...identity, artifacts: ['sdk', 'runtime', 'engine'].map(artifact) });
+    writeJson(join(root, 'dist/provenance.json'), { ...identity, artifacts: ['sdk', 'runtime', 'engine', 'kit'].map(artifact) });
     writeJson(join(root, 'dist/tools-manifest.json'), { version, contract, runtime: runtime.id,
       source_commit: identity.source, source_tree: identity.sourceTree, dirty: false, artifacts: [artifact('tools')] });
   };
@@ -106,7 +108,7 @@ function fixture(t, { sessionDirty = false, sqlEngines = [], nativeRtc = true, w
 test('browser SQL kit selects only its portable exact graph', t => {
   const f = fixture(t), manifest = f.prepare();
   const composition = readJson(join(f.root, 'dist/composition.json'));
-  assert.deepEqual(composition.profiles.sql, { session: 'session-sql-browser', packages: ['sdk', 'tools', 'authority', 'session-sql-browser'] });
+  assert.deepEqual(composition.profiles.sql, { session: 'session-sql-browser', packages: ['sdk', 'kit', 'tools', 'authority', 'session-sql-browser'] });
   const archive = join(f.root, 'dist', manifest.first_apps.sql.file);
   const entries = execFileSync('tar', ['-tzf', archive], { encoding: 'utf8' }).trim().split('\n');
   assert.deepEqual(JSON.parse(execFileSync('tar', ['-xOf', archive, 'first-app-profile.json'])), { profile: 'sql', ...composition.profiles.sql });
@@ -147,13 +149,13 @@ test('release identity binds actual package bytes, starter, companion and comple
   const { id, ...body } = composition;
   assert.equal(id, digest(JSON.stringify(body)));
   assert.equal(manifest.composition.id, id);
-  assert.deepEqual(composition.components.map(item => item.role), ['sdk', 'runtime', 'engine', 'tools', 'authority', 'session', 'session-sql-browser', 'starter']);
+  assert.deepEqual(composition.components.map(item => item.role), ['sdk', 'runtime', 'engine', 'tools', 'kit', 'authority', 'session', 'session-sql-browser', 'starter']);
   assert.equal(composition.core.source, f.identity.source);
   assert.equal(composition.chronolog.session.source, 'a'.repeat(40));
   const archive = join(f.root, 'dist', manifest.first_app.file);
   for (const file of TUTORIAL_FILES)
     assert.equal(execFileSync('tar', ['-xOf', archive, file]).toString(), readFileSync(tutorialSource(f.root, file), 'utf8'));
-  for (const component of composition.components.filter(item => ['sdk', 'tools', 'authority', 'session'].includes(item.role)))
+  for (const component of composition.components.filter(item => ['sdk', 'kit', 'tools', 'authority', 'session'].includes(item.role)))
     assert.equal(digest(execFileSync('tar', ['-xOf', archive, `packages/${component.file}`])), component.sha256);
   const bytes = digest(readFileSync(archive));
   assert.deepEqual(f.prepare(), manifest);

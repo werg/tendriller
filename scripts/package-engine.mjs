@@ -68,7 +68,7 @@ writeFileSync(join(engine, 'provenance.json'), JSON.stringify({ ...identity, sto
 const packed = JSON.parse(execFileSync('npm', ['pack', '--json', '--pack-destination', dist], { cwd: engine, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }))[0];
 const target = join(dist, `tendriller-engine-${CORE_RELEASE}.tgz`), original = join(dist, packed.filename);
 if (original !== target) { copyFileSync(original, target); rmSync(original); }
-const artifacts = [['@tendriller/core', 'sdk'], ['@tendriller/runtime', 'runtime'], ['@tendriller/engine', 'engine']].map(([name, kind]) => {
+const artifacts = [['@tendriller/core', 'sdk'], ['@tendriller/runtime', 'runtime'], ['@tendriller/engine', 'engine'], ['@tendriller/kit', 'kit']].map(([name, kind]) => {
   const file = `tendriller-${kind}-${CORE_RELEASE}.tgz`;
   return { name, version: CORE_RELEASE, file, sha256: sha256(join(dist, file)) };
 });

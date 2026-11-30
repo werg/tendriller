@@ -24,7 +24,7 @@ try {
   const esbuildWasmArchive = localArchive('esbuild-wasm');
   run('npm', ['install', '--ignore-scripts', '--offline', '--omit=dev', '--no-audit', '--no-fund',
     '--cache', join(directory, 'npm-cache'), join(directory, typesArchive), join(directory, esbuildWasmArchive),
-    ...['sdk', 'runtime', 'engine', 'tools'].map(name => join(root, 'dist', `tendriller-${name}-${CORE_RELEASE}.tgz`))]);
+    ...['sdk', 'runtime', 'engine', 'tools', 'kit'].map(name => join(root, 'dist', `tendriller-${name}-${CORE_RELEASE}.tgz`))]);
   const core = JSON.parse(readFileSync(join(directory, 'node_modules/@tendriller/core/package.json')));
   const runtime = JSON.parse(readFileSync(join(directory, 'node_modules/@tendriller/runtime/package.json')));
   const engine = JSON.parse(readFileSync(join(directory, 'node_modules/@tendriller/engine/package.json')));
@@ -44,7 +44,12 @@ try {
   const testBindings = JSON.parse(readFileSync(join(directory, 'node_modules/@tendriller/engine/testing-ratelimits.json'))).ratelimits;
   assert.deepEqual(testBindings.filter(binding => ['PAGE_RATE', 'ACCOUNT_RATE'].includes(binding.name)).map(binding => binding.name),
     ['PAGE_RATE', 'ACCOUNT_RATE']);
-  assert.deepEqual(packagesProof.artifacts.map(item => item.name), ['@tendriller/core', '@tendriller/runtime', '@tendriller/engine']);
+  assert.deepEqual(packagesProof.artifacts.map(item => item.name), ['@tendriller/core', '@tendriller/runtime', '@tendriller/engine', '@tendriller/kit']);
+  // The kit the docs tell agents to import is a release artifact paired with this exact core.
+  const kit = JSON.parse(readFileSync(join(directory, 'node_modules/@tendriller/kit/package.json')));
+  assert.equal(kit.version, CORE_RELEASE);
+  assert.deepEqual(kit.peerDependencies?.['@tendriller/core'], CORE_RELEASE);
+  assert.equal(kit.dependencies, undefined);
   for (const artifact of packagesProof.artifacts)
     assert.equal(createHash('sha256').update(readFileSync(join(root, 'dist', artifact.file))).digest('hex'), artifact.sha256);
   const peerProof = JSON.parse(readFileSync(join(directory, 'node_modules/@tendriller/engine/authority-provenance.json')));

@@ -36,7 +36,7 @@ export async function verifyFirstAppComposition({ release, composition, coreProo
     assert.equal(source.source, release.source_commit, 'First-app package sources disagree.');
     assert.equal(source.sourceTree, release.source_tree, 'First-app package source trees disagree.');
   }
-  for (const role of ['sdk', 'runtime', 'engine', 'tools']) {
+  for (const role of ['sdk', 'runtime', 'engine', 'tools', 'kit']) {
     const component = one(composition.components, item => item.role === role, `${role} component`);
     const record = one(release.artifacts, item => item.role === role, `${role} release artifact`);
     const file = basename(archives[role]);
