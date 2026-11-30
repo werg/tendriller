@@ -469,7 +469,7 @@ export function watchPublicationUpdates(cfg: TendrilConfig, options: {
       if (closed) return;
       switching = true;
       try { navigator.serviceWorker?.controller?.postMessage({ t: "publication_refresh" }); } catch {}
-      if (options.pinned) location.assign(documentUrl(cfg, new URL(latestUrl())).href);
+      if (options.pinned) location.assign(documentUrl(cfg, new URL(cfg.branch?.base ?? latestUrl(), location.href)).href);
       else reload();
     },
     close() {

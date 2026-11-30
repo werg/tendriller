@@ -71,11 +71,20 @@ export function notifyPublicationWatchers(t: Tendril): void {
   t.afterCommit(async () => {
     const policies = new Map<string | null, ReturnType<typeof pagePolicy>>();
     const watchers = t.ctx.getWebSockets(tag).filter(socket => socket.readyState === WebSocket.READY_STATE_OPEN);
+    if (!watchers.length) return;
+    let controlPromise: ReturnType<typeof readControlState> | null = null;
     await Promise.all(watchers.map(async socket => {
       const value = attachment(socket);
       if (!value) { socket.close(4003, 'Publication watch expired'); return; }
       try {
         if (!currentPrincipal(t, value.principal, value.key)) { socket.close(4003, 'Page access ended'); return; }
+        if (value.branch) {
+          const control = await (controlPromise ??= readControlState(t));
+          if (!canReadBranch(t, control, value.principal, value.branch).allowed) {
+            socket.close(4003, 'Branch access ended');
+            return;
+          }
+        }
         if (value.current === selected(t, value.branch)) return;
         const visitor = value.principal.role === 'guest' ? value.principal.accountId : null;
         let policy = policies.get(visitor);

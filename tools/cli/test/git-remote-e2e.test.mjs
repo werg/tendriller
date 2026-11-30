@@ -430,9 +430,11 @@ test('real git clone, push --dry-run, --force-with-lease, annotated tags, A->B->
     assert.equal(git(cloneC, ['cat-file', '-t', annotTagSha], gitEnv), 'tag');
     assert.match(git(cloneC, ['cat-file', 'tag', annotTagSha], gitEnv), /Annotated release v1/u);
 
-    // 6. Delete -> recreate -> delete branch cycle (must not be silently skipped on second delete!).
+    // 6. Delete -> recreate -> delete branch cycle (plus --dry-run --delete checks!).
     git(cloneB, ['checkout', '-q', '-b', 'temp-branch'], gitEnv);
     git(cloneB, ['push', '-q', 'origin', 'temp-branch'], gitEnv);
+    assert.ok(git(cloneB, ['ls-remote', 'origin', 'refs/heads/temp-branch'], gitEnv).includes(shaC));
+    git(cloneB, ['push', '-q', 'origin', '--dry-run', '--delete', 'temp-branch'], gitEnv);
     assert.ok(git(cloneB, ['ls-remote', 'origin', 'refs/heads/temp-branch'], gitEnv).includes(shaC));
     git(cloneB, ['push', '-q', 'origin', '--delete', 'temp-branch'], gitEnv);
     assert.equal(git(cloneB, ['ls-remote', 'origin', 'refs/heads/temp-branch'], gitEnv), '');
