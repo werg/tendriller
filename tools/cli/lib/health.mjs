@@ -33,6 +33,17 @@ export function classifyAgentReport(obj) {
     return { kind: 'fault', severity: 'critical', code: 'host_history_trimmed', page,
       message: `The host's encrypted mailbox for this page reached its limit (${mb(obj.hostStorage.maxBytes)} MiB) and dropped its ${Number(obj.hostStorage.trimmed) || 0} oldest updates: new devices get older history from an administrator's checkpoint or from a peer that holds it. New updates still reach the host.` };
   }
+  if (obj.hostStorage && typeof obj.hostStorage === 'object' && obj.hostStorage.state === 'unavailable') {
+    const n = Number(obj.hostStorage.unavailable) || 0;
+    return { kind: 'fault', severity: 'warn', code: 'host_history_unavailable', page,
+      message: `The host lists ${n} older update${n === 1 ? '' : 's'} of this page it no longer serves (covered by a checkpoint): this device reads them from the checkpoint or from a peer that holds them.` };
+  }
+  if (obj.hostRefused && typeof obj.hostRefused === 'object' && Number(obj.hostRefused.facts) > 0) {
+    const codes = Object.entries(obj.hostRefused.codes ?? {}).map(([code, n]) => `${code}: ${n}`).join(', ');
+    const code = Object.keys(obj.hostRefused.codes ?? {}).sort().join('+') || 'refused';
+    return { kind: 'fault', severity: 'warn', code: `host_refused:${code}`, page,
+      message: `The host refused ${Number(obj.hostRefused.facts)} update${Number(obj.hostRefused.facts) === 1 ? '' : 's'} this agent holds for good (${codes}); \`auth\` means it wrote without the role. They stay local, are not offered again, and are offered again when its role changes.` };
+  }
   if (obj.state === 'agent_revoked') {
     return { kind: 'fault', severity: 'critical', code: 'agent_revoked', page, message: obj.next || 'Agent token revoked or host namespace cut over' };
   }

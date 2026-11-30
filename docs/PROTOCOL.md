@@ -21,9 +21,15 @@ These two routes are the only fact path between a session and the host: one
 `server/src/sync-store.ts`). Sync compares compact fingerprints of fact ID
 ranges to discover records missing on either side; the server continues long
 exchanges with `more`. Replies report `accepted`, `rejected` and `casRejected`
-facts with retryable flags (the client re-sends retryable refusals with backoff
-and surfaces permanent ones) and carry `controlRevision`, `mailboxRevision` and
-`casWant`. Requests are bounded by `SYNC_LIMITS` and `CONTROL_CAS_LIMITS`; a busy
+facts with retryable flags and `unavailable` ids, and carry `controlRevision`,
+`mailboxRevision` and `casWant`. The client re-sends retryable refusals with
+backoff (`rejected` after its retries), remembers permanent ones (`refused`: a
+read-only member's write is `auth`) and leaves them out of later comparisons, and
+counts ids the host lists but cannot serve (`unavailable`: mailbox tombstones;
+the host serves owed envelopes oldest first, `orderOwed`) as held; neither fails
+`converged`, and a change of the device's access asks again. Requests are bounded
+by `SYNC_LIMITS`, `MAX_CONTROL_OP_BYTES` (256 KiB per control op) and the control
+CAS quota (`CONTROL_CAS_LIMITS`, [operations](OPERATIONS.md)); a busy
 host answers 429 `sync_busy`. The CAS mirror resolves an already-known hash to
 its bytes. Control sync also carries the public CAS nodes its records name.
 Epoch keys and private-group contents stay with the readers of the relevant

@@ -6,15 +6,14 @@ let origin: string;
 
 // Two real RTCPeerConnections joined by Chronolog's in-band Perfect Negotiation, where the
 // impolite side's first renegotiation offer is lost (as when the other side drops it while it
-// still verifies this device). Then the polite side adds its own track: without recovery both
-// sides wait in have-local-offer forever and no media flows on the connected link.
+// still verifies this device). Then the polite side adds its own track: both sides wait in
+// have-local-offer until Chronolog's stall watchdog (RENEGOTIATION_STALL_MS without progress)
+// rolls the stuck offers back, reports media.onNegotiationFailed, and the browser renegotiates.
 const GLARE_PAGE = `<!doctype html><meta charset="utf-8"><title>Glare</title><body><script type="module">
-  import { createNegotiationWatchdog, openWebRtcConnection } from '/call-bundle.js';
+  import { openWebRtcConnection } from '/call-bundle.js';
   const params = new URLSearchParams(location.search);
-  const watchdog = params.get('watchdog') === '1' ? createNegotiationWatchdog({ stallMs: 1500 }) : null;
-  const createPeerConnection = config => watchdog ? watchdog.createPeerConnection(config) : new RTCPeerConnection(config);
   const pcs = [];
-  const tracked = config => { const pc = createPeerConnection(config); pcs.push(pc); return pc; };
+  const tracked = config => { const pc = new RTCPeerConnection(config); pcs.push(pc); return pc; };
   function queue() {
     const items = []; let wake = null;
     return { push(v) { items.push(v); wake?.(); wake = null; },
@@ -37,6 +36,9 @@ const GLARE_PAGE = `<!doctype html><meta charset="utf-8"><title>Glare</title><bo
       const c = structuredClone(msg); queueMicrotask(() => { void inBand.a.receive(c); });
     } });
   window.received = { a: 0, b: 0 };
+  window.failures = [];
+  rtcA.session.media.onNegotiationFailed(event => { window.failures.push({ side: 'a', ...event }); });
+  rtcB.session.media.onNegotiationFailed(event => { window.failures.push({ side: 'b', ...event }); });
   rtcA.session.media.onTrack(() => { window.received.a++; });
   rtcB.session.media.onTrack(() => { window.received.b++; });
   const media = await navigator.mediaDevices.getUserMedia({ audio: true, video: true });
@@ -67,7 +69,6 @@ test.beforeAll(async () => {
     stdin: {
       contents: `
         export { mountCallRoom, renderTabTakeoverBanner } from './docs/tutorial/shared/ui/call-room.mjs';
-        export { createNegotiationWatchdog } from './docs/tutorial/shared/media/negotiation.mjs';
         export { openWebRtcConnection } from '@chronolog/peer-session/webrtc';
       `,
       resolveDir: new URL("../..", import.meta.url).pathname,
@@ -317,28 +318,28 @@ test("mountCallRoom negotiates real WebRTC media tracks, custom binary data stre
   expect(await page.evaluate(() => (window as any).activeSensorsCount())).toBe(0);
 });
 
-for (const watchdog of [false, true]) {
-  test(`a lost renegotiation offer ${watchdog ? "is recovered by the negotiation watchdog" : "leaves both sides in have-local-offer"}`, async ({ page }) => {
-    await page.goto(`${origin}/glare?watchdog=${watchdog ? 1 : 0}`);
-    await page.waitForFunction(() => (window as any).glareReady === true, { timeout: 15_000 });
-    if (!watchdog) {
-      // The failure the call template hit: both ends stuck, nothing received.
-      await page.waitForTimeout(4_000);
-      expect(await page.evaluate(() => (window as any).states())).toEqual(["have-local-offer", "have-local-offer"]);
-      expect(await page.evaluate(() => (window as any).received)).toEqual({ a: 0, b: 0 });
-      return;
-    }
-    await page.waitForFunction(() => (window as any).received.a >= 1 && (window as any).received.b >= 1, { timeout: 15_000 });
-    await expect.poll(() => page.evaluate(() => (window as any).states()), { timeout: 10_000 }).toEqual(["stable", "stable"]);
-  });
-}
+test("a lost renegotiation offer is rolled back by Chronolog's stall watchdog, reported, and renegotiated", async ({ page }) => {
+  test.setTimeout(60_000);
+  await page.goto(`${origin}/glare`);
+  await page.waitForFunction(() => (window as any).glareReady === true, { timeout: 15_000 });
+  // The failure the call template hit: both ends stuck, nothing received (until the stall window).
+  await page.waitForTimeout(4_000);
+  expect(await page.evaluate(() => (window as any).states())).toEqual(["have-local-offer", "have-local-offer"]);
+  expect(await page.evaluate(() => (window as any).received)).toEqual({ a: 0, b: 0 });
+  // RENEGOTIATION_STALL_MS (10 s) without progress: rolled back, reported, renegotiated.
+  await page.waitForFunction(() => (window as any).received.a >= 1 && (window as any).received.b >= 1, { timeout: 30_000 });
+  await expect.poll(() => page.evaluate(() => (window as any).states()), { timeout: 10_000 }).toEqual(["stable", "stable"]);
+  const failures = await page.evaluate(() => (window as any).failures);
+  expect(failures.length).toBeGreaterThanOrEqual(1);
+  expect(failures.every((f: any) => f.reason === "stalled" && f.signalingState === "have-local-offer")).toBe(true);
+});
 
 // Chromium: after the polite side rolls back its own offer to take the other side's (ordinary
 // Perfect Negotiation glare), its receivers for the other side's tracks stay muted although RTP
 // arrives, so the call showed no picture or sound. The call room recovers by asking the sender to
 // send its tracks again on fresh transceivers (call/media.resend), as this test does by hand.
 test("crossing renegotiation offers leave the polite side's receivers muted until the sender resends", async ({ page }) => {
-  await page.goto(`${origin}/glare?mode=glare&watchdog=0`);
+  await page.goto(`${origin}/glare?mode=glare`);
   await page.waitForFunction(() => (window as any).glareReady === true, { timeout: 15_000 });
   await expect.poll(() => page.evaluate(() => (window as any).states()), { timeout: 10_000 }).toEqual(["stable", "stable"]);
   await page.waitForTimeout(3_000);

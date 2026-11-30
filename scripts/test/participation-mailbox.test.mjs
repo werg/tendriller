@@ -70,6 +70,8 @@ function mockSession(local = [], { wantsSnapshot = false, keyMissing = false } =
     onFacts(listener) { factListeners.add(listener); return () => factListeners.delete(listener); },
     onChange(listener) { changeListeners.add(listener); return () => changeListeners.delete(listener); },
     missingCasDependencies: () => [], diagnostics: () => [],
+    // Chronolog's sync link re-offers refused facts when this device's standing changes.
+    isBlockedAuthor: () => false, member: () => null, snapshotCoveredFactIds: () => [],
     async exportFacts() { return { encryptedEnvelopes: [...envelopes.values()], publicOps: [], casNodes: [] }; },
     async connectPeer() { throw new Error('unused'); },
     wantsSnapshotBootstrap: () => wantsSnapshot && envelopes.size === 0,

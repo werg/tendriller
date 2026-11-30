@@ -53,9 +53,9 @@
     "bench:compare": "node scripts/bench/compare.mjs"
   },
   "devDependencies": {
-    "@chronolog/authority": "file:test/artifacts/chronolog-authority-6b484587.tgz",
-    "@chronolog/pack": "file:test/artifacts/chronolog-pack-6b484587.tgz",
-    "@chronolog/peer-session": "file:test/artifacts/chronolog-peer-session-6b484587.tgz",
+    "@chronolog/authority": "file:test/artifacts/chronolog-authority-af924a5d.tgz",
+    "@chronolog/pack": "file:test/artifacts/chronolog-pack-af924a5d.tgz",
+    "@chronolog/peer-session": "file:test/artifacts/chronolog-peer-session-af924a5d.tgz",
     "@cloudflare/vitest-plugin": "^1.8.1",
     "@cloudflare/workers-types": "^5.20261113.1",
     "@playwright/test": "^1.65.0",

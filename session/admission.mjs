@@ -16,7 +16,7 @@ import { synchronizeHost, syncRevisions } from './host-sync.mjs';
 import { readinessOf, reads } from './readiness.mjs';
 import { awaitingFallbackDelay, schedulerOf } from './sync-scheduler.mjs';
 import { onlinePeersOf } from './overlay.mjs';
-import { deriveKeyringKeys, isKeyringMember, keyringMemberRecord, keyringScope, keyringScopeOf, signKeyringAdmission } from './keyring.mjs';
+import { deriveKeyringKeys, isKeyringMember, keyringMemberRecord, keyringScope, keyringScopeOf, sessionCasReader, signKeyringAdmission } from './keyring.mjs';
 export { deriveHistory, HISTORY_STATES, roundConverged, trackHistory } from './history.mjs';
 export {
   deriveKeyringKeys, isKeyringMember, KEYRING_LABEL, KEYRING_SCOPES, KEYRING_SUBJECT, keyringMemberRecord, keyringPrfSalt, keyringScopeOf,
@@ -1437,6 +1437,8 @@ export function createAdmission(session, {
       }
       const built = await span('admission:keyring-sign', () => signKeyringAdmission({
         logId: applicationId, keys, keysState: session.topic?.('$keys') ?? {}, attestation,
+        // Large groups keep lockboxes in public CAS (lockbox sets, grant nodes).
+        getCas: sessionCasReader(session),
         device: { publicKey: identity.publicKey, wrapKey: payload.wrapKey, pqWrapKey: payload.pqWrapKey, label: payload.label, subject: payload.subject },
         grant: onLogGrant(policy.grant), now: now(),
       }));
