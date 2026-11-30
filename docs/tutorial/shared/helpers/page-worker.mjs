@@ -2,7 +2,7 @@
 // Uses WebAssembly.compileStreaming (or the modules the document compiled for a Worker it
 // started early), eager QuickJS and SQLite compiles at Worker start, inline boot configuration
 // (zero configuration.json round-trip when provided), lock-free multi-tab IndexedDB,
-// and stealable network leadership so sibling tabs never bounce host sockets.
+// and per-tab networking: every tab is its own connection (docs/MULTI_TAB.md).
 import quickJsWasmUrl from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import { createApplicationSession } from '@chronolog/peer-session';
 import { createBrowserReducerHost, isReducerWorkerScope, openBrowserDevice } from '@chronolog/peer-session/worker';
@@ -123,7 +123,7 @@ export function servePageWorker({
           const device = await openBrowserDevice({ name: profileId, create: true });
           try { return device.identity.publicKey; } finally { await device.close(); }
         },
-        async openSession({ signal: openSignal, openDirectConnection, initialNetworkActive = true }) {
+        async openSession({ signal: openSignal, openDirectConnection }) {
           const device = await span('worker:device-open', () => openBrowserDevice({ name: profileId, create: true }));
           // Reducer calls run on nested Workers once those listen; until then (and while booting)
           // in this Worker. They start after the session is open, so their module loads never
@@ -193,7 +193,6 @@ export function servePageWorker({
             participation = participateApplication(session, {
               peers: opened.peers,
               openDirectConnection,
-              active: initialNetworkActive,
               onNotification: notification => admission.notify(notification),
               snapshotPrefetch: opened.snapshotPrefetch,
               // What the host's control bundle covers, when this boot read the host's bootstrap.
@@ -243,13 +242,6 @@ export function servePageWorker({
               extensions: composeOwnerExtensions(...extList),
               history,
               onWake() { void admission?.refresh(); },
-              // A tab that gains the network role after following re-reads admissions: while it
-              // followed, only relayed host notifications reached it.
-              setNetworkActive(active) {
-                const promoted = active && participation?.active === false;
-                participation?.setActive?.(active);
-                if (promoted) void admission?.refresh();
-              },
               async close() { history.close(); admission.close(); await participation.close(); },
             };
           } catch (error) {

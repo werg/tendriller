@@ -1,6 +1,6 @@
 import { clientCloseCode, createPeerDiscoveryWatcher, validatePeerDiscoveryWatchOptions, PeerDiscoveryWatchError, PEER_DISCOVERY_PROTOCOL } from './discovery-watch.mjs';
 export * from './discovery-watch.mjs';
-import { validatePeerAdvertisement, validatePeerAdvertisementPresence, validatePeerDirectory, validatePeerId } from './discovery.mjs';
+import { validatePeerAdvertisement, validatePeerAdvertisementPresence, validatePeerDirectory, validatePeerId, validatePeerInstance } from './discovery.mjs';
 export * from './discovery.mjs';
 import { createAuthorityClient } from './authority.mjs';
 export * from './authority.mjs';
@@ -45,7 +45,8 @@ export const PEER_RENDEZVOUS_LIMITS = Object.freeze({
   // `sessionsPerDevice` per device admitted as a reader; a page `pageSessions` plus
   // `pageSessionsPerParticipant` per participant online, at most `maxPageSessions`.
   sessions: 32,
-  sessionsPerDevice: 4,
+  // Doubled for a device's tabs dialing at once (docs/MULTI_TAB.md).
+  sessionsPerDevice: 8,
   pageSessions: 64,
   pageSessionsPerParticipant: 4,
   maxPageSessions: 1024,
@@ -320,8 +321,8 @@ export function createPeersClient({ base, request: dispatch, fetch: syncFetch, a
       return validatePeerAdvertisementPresence(await discovery('advertise', { advertisement: validatePeerAdvertisement(value) }, options));
     },
     async withdraw(peerId, options = {}) {
-      peerId = validatePeerId(peerId);
-      const result = await discovery('withdraw', { peerId }, options);
+      peerId = validatePeerId(peerId); const instance = validatePeerInstance(options.instance);
+      const result = await discovery('withdraw', { peerId, instance }, options);
       if (!result || result.withdrawn !== peerId) fail('invalid_response', 'Invalid withdrawal response');
     },
     watchDiscovery(peerId, options = {}) {
@@ -332,6 +333,8 @@ export function createPeersClient({ base, request: dispatch, fetch: syncFetch, a
       try { url = socketUrl('peers/discovery/watch', 'invalid_discovery_watch'); }
       catch { fail('invalid_discovery_watch', 'Discovery requires a secure service URL without credentials'); }
       url.searchParams.set('peerId', peerId);
+      try { url.searchParams.set('instance', validatePeerInstance(options.instance)); }
+      catch { fail('invalid_discovery_watch', 'Discovery requires this connection instance'); }
       const watchProtocols = [PEER_DISCOVERY_PROTOCOL, ...protocols.filter(value =>
         ![PEER_DISCOVERY_PROTOCOL, PEER_RENDEZVOUS_PROTOCOL, PEER_INVITATION_PROTOCOL, PEER_RELAY_PROTOCOL].includes(value))];
       return createPeerDiscoveryWatcher(() => (options.socket || socket)(url.href, watchProtocols), { ...options,
@@ -343,13 +346,14 @@ export function createPeersClient({ base, request: dispatch, fetch: syncFetch, a
       if (options.timeoutMs !== undefined && (!Number.isSafeInteger(options.timeoutMs) || options.timeoutMs < 1 || options.timeoutMs > 60_000))
         fail('invalid_invitation', 'Invalid invitation listener open timeout');
       if (options.signal?.aborted) throw options.signal.reason || new DOMException('Aborted', 'AbortError');
-      const url = socketUrl('peers/invitations', 'invalid_invitation'); url.searchParams.set('peerId', peerId);
+      const instance = validatePeerInstance(options.instance);
+      const url = socketUrl('peers/invitations', 'invalid_invitation'); url.searchParams.set('peerId', peerId); url.searchParams.set('instance', instance);
       const invitationProtocols = [PEER_INVITATION_PROTOCOL, ...protocols.filter(value => value !== PEER_RENDEZVOUS_PROTOCOL && value !== PEER_INVITATION_PROTOCOL)];
-      return createPeerInvitationListener((options.socket || socket)(url.href, invitationProtocols), peerId, options);
+      return createPeerInvitationListener((options.socket || socket)(url.href, invitationProtocols), peerId, instance, options);
     },
     async invite(peerId, input, options = {}) {
-      peerId = validatePeerId(peerId); const invitation = validatePeerInvitation(input);
-      const result = await request('peers/invite', { method: 'POST', body: { peerId, ...invitation }, signal: options.signal });
+      peerId = validatePeerId(peerId); const instance = validatePeerInstance(options.instance), invitation = validatePeerInvitation(input);
+      const result = await request('peers/invite', { method: 'POST', body: { peerId, instance, ...invitation }, signal: options.signal });
       if (!result || result.invited !== peerId || result.channel !== invitation.channel) fail('invalid_response', 'Invalid invitation response');
     },
     rendezvous(channel, peerId, options = {}) {

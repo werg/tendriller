@@ -8,7 +8,7 @@ const NAMESPACE = 'tendriller';
 /**
  * Serves one dedicated Worker owned by a browser tab: Chronolog's `serveTabWorkerOwner`
  * (direct transferred MessagePort, `tendriller:sync:<profileId>` BroadcastChannel store
- * sync, stealable `network-role`) plus Tendriller's Worker services:
+ * sync; every tab networks for itself, docs/MULTI_TAB.md) plus Tendriller's Worker services:
  * - `services`: the WebRTC opener relaying to the tab's in-tab RTC host; tab network
  *   changes wake the Worker.
  * - wake: resync from the shared store, then the session's own `onWake` and

@@ -167,21 +167,23 @@ test('owner claim, reconnect for pushed first publication and live invitations',
   expect(checks).toBe(1);
   expect(await peers.publication()).toEqual(release);
 
-  const listener = peers.listenInvitations('agent-staging-validation');
+  // Each connection of a device has its own instance (docs/MULTI_TAB.md).
+  const agentInstance = 'tab-agentaaaa', browserInstance = 'tab-browserbb';
+  const listener = peers.listenInvitations('agent-staging-validation', { instance: agentInstance });
   try {
     await listener.ready;
-    await page.evaluate(async () => {
+    await page.evaluate(async ({ agentInstance, browserInstance }) => {
       const peers = (window as any).tendril.host.peers;
-      const browserListener = peers.listenInvitations('browser-staging-validation');
+      const browserListener = peers.listenInvitations('browser-staging-validation', { instance: browserInstance });
       (window as any).browserInvitation = browserListener.invitations[Symbol.asyncIterator]().next();
       await browserListener.ready;
-      await peers.invite('agent-staging-validation', { channel: 'from-browser', requesterPeerId: 'browser-staging-validation' });
-    });
+      await peers.invite('agent-staging-validation', { channel: 'from-browser', requesterPeerId: 'browser-staging-validation', requesterInstance: browserInstance }, { instance: agentInstance });
+    }, { agentInstance, browserInstance });
     const incoming = await listener.invitations[Symbol.asyncIterator]().next();
-    expect(incoming.value).toMatchObject({ channel: 'from-browser', requesterPeerId: 'browser-staging-validation' });
-    await peers.invite('browser-staging-validation', { channel: 'from-agent', requesterPeerId: 'agent-staging-validation' });
+    expect(incoming.value).toMatchObject({ channel: 'from-browser', requesterPeerId: 'browser-staging-validation', requesterInstance: browserInstance });
+    await peers.invite('browser-staging-validation', { channel: 'from-agent', requesterPeerId: 'agent-staging-validation', requesterInstance: agentInstance }, { instance: browserInstance });
     expect(await page.evaluate(async () => (await (window as any).browserInvitation).value))
-      .toMatchObject({ channel: 'from-agent', requesterPeerId: 'agent-staging-validation' });
+      .toMatchObject({ channel: 'from-agent', requesterPeerId: 'agent-staging-validation', requesterInstance: agentInstance });
   } finally {
     listener.close();
   }

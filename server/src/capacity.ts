@@ -1,4 +1,4 @@
-import { PEER_DIRECTORY_LIMITS } from '../../contract/discovery.mjs';
+import { CONNECTIONS_PER_DEVICE, PEER_DIRECTORY_LIMITS } from '../../contract/discovery.mjs';
 import { PEER_INVITATION_LIMITS } from '../../contract/invitations.mjs';
 import { PEER_RENDEZVOUS_LIMITS } from '../../contract/peers.mjs';
 import { PEER_RELAY_LIMITS } from '../../contract/relay.mjs';
@@ -42,7 +42,8 @@ export interface Allowance {
 
 /** Every resource's allowance. Not frozen so tests can exercise refusals with small numbers. */
 export const ALLOWANCES: Record<Resource, Allowance> = {
-  sync: { perBudget: 8, perDevice: 2, publicPool: 64, page: 64, pagePerParticipant: 2, pageMax: 512 },
+  // Every tab holds its own sync link: `perDevice` covers CONNECTIONS_PER_DEVICE tabs of a device.
+  sync: { perBudget: 8, perDevice: CONNECTIONS_PER_DEVICE, publicPool: 64, page: 64, pagePerParticipant: 2, pageMax: 512 },
   presence: {
     perBudget: PEER_DIRECTORY_LIMITS.peersPerPrincipal, perDevice: PEER_DIRECTORY_LIMITS.peersPerDevice,
     publicPool: PEER_DIRECTORY_LIMITS.peersPerPrincipal, page: PEER_DIRECTORY_LIMITS.peers, pagePerParticipant: 0, pageMax: PEER_DIRECTORY_LIMITS.peers,

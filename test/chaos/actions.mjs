@@ -127,6 +127,38 @@ export const ACTIONS = ({
       if (profile) profile.tabs = profile.tabs.filter(tab => tab.id !== params.tab);
     },
   },
+  'browser.tabChurn': {
+    // Only in the presets that list it (`tabs`, `stress`): other presets' seeds keep their sequences.
+    weight: 0,
+    description: 'Open and close several tabs of one profile at once (docs/MULTI_TAB.md): new tabs, some closed while still booting, some existing tabs closed, some left hidden. Every tab networks for itself, so each tab left open must stay connected and converge.',
+    pre: model => openProfiles(model).some(profile => profile.online && profile.enrolled.length),
+    plan(rng, model) {
+      const profile = rng.pick(openProfiles(model).filter(item => item.online && item.enrolled.length));
+      const slug = rng.pick(profile.enrolled);
+      const open = [];
+      for (let i = 0, n = rng.int(1, 4); i < n; i++) open.push(`t${model.counters.tab + i}`);
+      // Closed during boot, after 0-3 s: closing a tab at any time must not hurt its siblings.
+      const closeEarly = open.filter(() => rng.chance(0.4)).map(id => ({ id, afterMs: rng.int(0, 3_000) }));
+      const early = new Set(closeEarly.map(item => item.id));
+      const kept = open.filter(id => !early.has(id));
+      // Then close existing tabs until the profile is back within its tab limit (at least one stays).
+      const existing = profile.tabs.map(tab => tab.id);
+      const close = [];
+      const total = () => existing.length - close.length + kept.length;
+      for (const id of existing) if (total() > 1 && (total() > model.config.maxTabsPerProfile || rng.chance(0.25))) close.push(id);
+      const remaining = [...existing.filter(id => !close.includes(id)), ...kept];
+      const hide = remaining.filter(() => rng.chance(0.4));
+      return { profile: profile.id, slug, open, closeEarly, close, hide };
+    },
+    effect(model, params) {
+      const profile = profileById(model, params.profile);
+      if (!profile) return;
+      for (const id of params.open) bump(model, 'tab', id);
+      const early = new Set(params.closeEarly.map(item => item.id));
+      profile.tabs = profile.tabs.filter(tab => !params.close.includes(tab.id));
+      for (const id of params.open) if (!early.has(id)) profile.tabs.push({ id, slug: params.slug, draft: '' });
+    },
+  },
   'browser.navigate': {
     weight: 2,
     description: 'Navigate a tab to the other page of the workspace (enrolling there first if needed).',
@@ -600,13 +632,18 @@ export const PRESETS = Object.freeze({
     'agent.kill': 0.5, 'race.saveKill': 0.5, 'host.restart': 0.25 }),
   network: Object.freeze({ 'net.shape': 5, 'net.clear': 1.5, 'net.dropSockets': 3, 'agent.skew': 2, 'browser.enroll': 3, 'browser.burst': 3,
     'agent.kill': 0.5, 'agent.pause': 0.5, 'host.restart': 0.5, 'browser.closeProfile': 0.5 }),
-  stress: Object.freeze({ 'browser.enroll': 4, 'guest.join': 1.5, 'guest.approve': 4, 'guest.remove': 0.3, 'browser.addNote': 8, 'browser.burst': 10,
+  stress: Object.freeze({ 'browser.tabChurn': 1, 'browser.enroll': 4, 'guest.join': 1.5, 'guest.approve': 4, 'guest.remove': 0.3, 'browser.addNote': 8, 'browser.burst': 10,
     'agent.command': 6, 'browser.secondTab': 2, 'browser.draftReload': 1, 'browser.reload': 1, 'browser.reopenTab': 0.5, 'browser.navigate': 1,
     'browser.offline': 0.5, 'browser.online': 2, 'browser.closeTab': 0.3, 'browser.closeProfile': 0, 'browser.reopenProfile': 2,
     'race.saveKill': 0, 'agent.kill': 0, 'agent.stop': 0, 'agent.pause': 0, 'agent.skew': 0, 'host.restart': 0,
     'publish': 0.3, 'net.shape': 0.5, 'net.clear': 1, 'net.dropSockets': 0.3, 'wait': 0.5 }),
   // Long reducer calls (seconds on every device) among ordinary saves, enrollments, reloads and
   // dropped sockets: devices must stay responsive, connected and convergent while they replay.
+  // Many tabs per profile, opened and closed at any time, some hidden (docs/MULTI_TAB.md): every
+  // tab networks for itself, so each must stay connected and converge.
+  tabs: Object.freeze({ 'browser.tabChurn': 6, 'browser.addNote': 5, 'browser.enroll': 2, 'browser.burst': 1.5, 'agent.command': 1,
+    'browser.reload': 1, 'browser.closeTab': 1, 'browser.offline': 0.5, 'browser.online': 1.5, 'net.dropSockets': 1, 'agent.kill': 0.3,
+    'host.restart': 0.2 }),
   slow: Object.freeze({ 'reducer.slow': 6, 'browser.addNote': 6, 'browser.enroll': 3, 'agent.command': 3, 'browser.burst': 1.5,
     'browser.secondTab': 1, 'browser.reload': 1, 'browser.navigate': 0.5, 'browser.offline': 0.5, 'browser.online': 1.5,
     'net.dropSockets': 1, 'agent.kill': 0.3, 'host.restart': 0.2, 'wait': 0.5 }),
@@ -738,6 +775,15 @@ export function paramsStillValid(model, { name, params }) {
   if (name === 'browser.secondTab') {
     const profile = profileById(model, params.profile);
     return Boolean(profile?.open && profile.online && profile.enrolled.includes(params.slug) && profile.tabs.length < model.config.maxTabsPerProfile);
+  }
+  if (name === 'browser.tabChurn') {
+    const profile = profileById(model, params.profile);
+    if (!profile?.open || !profile.online || !profile.enrolled.includes(params.slug)) return false;
+    const early = new Set(params.closeEarly.map(item => item.id));
+    const existing = new Set(profile.tabs.map(tab => tab.id));
+    // New ids must still be unused; closed tabs must exist; at least one tab stays open.
+    return params.open.every(id => !existing.has(id)) && params.close.every(id => existing.has(id))
+      && profile.tabs.length - params.close.length + params.open.filter(id => !early.has(id)).length > 0;
   }
   if (name === 'browser.navigate') {
     const profile = profileById(model, params.profile), tab = tabById(model, params.profile, params.tab);

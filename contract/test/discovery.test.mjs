@@ -1,14 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createPeersClient, validatePeerAdvertisement, PEER_DIRECTORY_LIMITS, validatePeerAdvertisementPresence, validatePeerDirectory } from '../peers.mjs';
-const advertisement = () => ({ peerId: 'peer-a', storageId: 'device-a',
+const advertisement = () => ({ peerId: 'peer-a', instance: 'tab-aaaaaaaa', storageId: 'device-a',
   routes: [{ kind: 'rendezvous', channel: 'introductions-a' }] });
 
 test('discovery hints are bounded, copied, immutable, and contain no credential or application data', () => {
   const input = advertisement(), value = validatePeerAdvertisement(input);
   input.routes[0].channel = 'changed';
   assert.equal(value.routes[0].channel, 'introductions-a');
-  assert.throws(() => value.routes.push({ kind: 'invitation', peerId: 'another' }), TypeError);
+  assert.throws(() => value.routes.push({ kind: 'invitation', peerId: 'another', instance: 'tab-bbbbbbbb' }), TypeError);
   for (const patch of [{ command: 'sql' }, { writerEligible: true }, { storageId: '' },
     { executionProfiles: ['unknown'] }, { applicationState: { revision: 'ab'.repeat(32) } }, { routes: [{ kind: 'https', url: 'https://x.test/?secret=key' }] },
     { routes: [{ kind: 'https', url: 'http://x.test/' }] }, { routes: [{ kind: 'https', url: 'https://user:pass@x.test/' }] }])
@@ -27,7 +27,7 @@ test('directory SDK performs only explicit requests and validates server hints',
   assert.deepEqual(await client.advertise(ad), presence);
   assert.deepEqual(calls[0].options.body, { action: 'advertise', advertisement: ad });
   assert.deepEqual((await client.discover()).peers, [presence]);
-  await client.withdraw('peer-a');
+  await client.withdraw('peer-a', { instance: 'tab-aaaaaaaa' });
   assert.deepEqual(calls.map(call => [call.path, call.options.body.action]), [
     ['peers/discovery', 'advertise'], ['peers/discovery', 'read'], ['peers/discovery', 'withdraw'],
   ]);

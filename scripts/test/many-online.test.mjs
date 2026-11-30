@@ -5,7 +5,7 @@ import test from 'node:test';
 import { createHash } from 'node:crypto';
 import { FactIdSet } from '@chronolog/peer-session/mirror';
 import { jitteredBackoff, SYNC_BACKOFF } from '../../session/sync-scheduler.mjs';
-import { OVERLAY_LIMITS, overlayDiameter, overlayDistances, wantedNeighbours, onlinePeersOf, setOnlinePeers } from '../../session/overlay.mjs';
+import { OVERLAY_LIMITS, overlayDiameter, overlayDistances, wantedNeighbours, onlineConnectionsOf, onlinePeersOf, setOnlinePeers } from '../../session/overlay.mjs';
 import { ADMISSION_STANDBY_MS, admissionRank } from '../../session/admission.mjs';
 import { participateApplication } from '../../session/participation.mjs';
 import { schedulerOf } from '../../session/sync-scheduler.mjs';
@@ -62,11 +62,12 @@ test('the overlay is a full mesh while small, then a connected bounded-degree ri
   assert.deepEqual([...wantedNeighbours(self, ids.filter(id => id !== self).reverse())].sort(), [...wantedNeighbours(self, ids)].sort());
 });
 
-test('presence records the last directory per session', () => {
+test('presence records the last directory per session: connections, and identities counted once', () => {
   const session = {};
   assert.equal(onlinePeersOf(session), null);
-  setOnlinePeers(session, ['a', 'b', 'a']);
+  setOnlinePeers(session, [{ identity: 'a', instance: 'tab-1' }, { identity: 'b', instance: 'tab-1' }, { identity: 'a', instance: 'tab-2' }]);
   assert.deepEqual(onlinePeersOf(session), ['a', 'b']);
+  assert.equal(onlineConnectionsOf(session).length, 3);
 });
 
 test('admission ranking names exactly one first admitter per arrival, the same on every member', async () => {
@@ -109,7 +110,7 @@ function stubPage({ remotes, invite, clock, onDiscover }) {
     syncEndpoint: memorySyncEndpoint().endpoint,
     async discover() {
       onDiscover?.();
-      return { peers: remotes.map(peerId => ({ advertisement: { version: 1, peerId, storageId: `store-${peerId.slice(0, 8)}`, routes: [{ kind: 'invitation', peerId }] } })) };
+      return { peers: remotes.map(peerId => ({ advertisement: { version: 1, peerId, instance: `tab-${peerId.slice(0, 8)}`, storageId: `store-${peerId.slice(0, 8)}`, routes: [{ kind: 'invitation', peerId, instance: `tab-${peerId.slice(0, 8)}` }] } })) };
     },
     async advertise() { return { ok: true }; },
     async withdraw() { return { ok: true }; },

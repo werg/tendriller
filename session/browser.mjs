@@ -15,13 +15,11 @@ export { persistentStorageState, requestPersistentStorage, wipeBrowserProfile };
 // A sibling tab closing at the same moment releases its databases within milliseconds, and
 // a blocked delete completes once it does: retry soon (25 ms, doubling, about 3 s in all).
 const WIPE_ATTEMPTS = 8, WIPE_RETRY_MS = 25;
-const NAMESPACE = 'tendriller';
-
 /**
  * Lock-free multi-tab browser session owner over Chronolog's `connectTabWorkerOwner`:
  * a 1:1 dedicated Worker per tab (multi-tab IndexedDB + BroadcastChannel sync), a direct
- * transferred MessagePort to `createApplicationOwner`, a stealable network leader
- * (`tendriller` namespace), and `pagehide: 'retire'`. Tendriller adds the in-tab WebRTC
+ * transferred MessagePort to `createApplicationOwner`, and `pagehide: 'retire'`. Every tab's
+ * Worker networks for itself as its own connection (docs/MULTI_TAB.md). Tendriller adds the in-tab WebRTC
  * host the Worker relays to (`attachment.rtc`) and replays the Worker's timeline.
  *
  * The first open uses the Worker the page runtime prestarted during boot, handed over
@@ -109,10 +107,8 @@ async function openOwnerOnce(options) {
     context: options.context ?? {},
     ...(options.configuration !== undefined ? { configuration: options.configuration } : {}),
     protocol: TAB_OWNER_PROTOCOL,
-    namespace: NAMESPACE,
     workerName: `tendriller-tab-${tabId}`,
     ...(worker ? { worker } : {}),
-    tabId,
     ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
     ...(options.signal ? { signal: options.signal } : {}),
     pagehide: 'retire',
@@ -162,8 +158,8 @@ async function openOwnerOnce(options) {
     }
   })();
   const unregister = typeof runtime?.local?.registerWipe === 'function' ? runtime.local.registerWipe(wipe) : () => {};
-  // A tab shown again wakes its Worker (store resync, admission re-read, reconnect): a follower
-  // tab holds no discovery socket of its own, so what it missed while hidden is read now.
+  // A tab shown again wakes its Worker (store resync, admission re-read, reconnect): a browser
+  // may have throttled or frozen its sockets while it was hidden.
   const doc = globalThis.document;
   const onVisible = () => { if (!detached && doc?.visibilityState === 'visible') { try { attachment.wake(); } catch {} } };
   doc?.addEventListener?.('visibilitychange', onVisible);

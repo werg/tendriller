@@ -165,14 +165,14 @@ test('page sockets route control streams over the hub and keep relay lanes direc
   t.after(() => client.close());
   const one = client.page(PAGE, { applicationId: application.id });
   const peerId = 'cd'.repeat(32);
-  const watch = one.peers.watchDiscovery(peerId);
+  const watch = one.peers.watchDiscovery(peerId, { instance: 'tab-aaaaaaaa' });
   const connection = hub.last; connection.accept();
   assert.deepEqual(connection.frames('open')[0], { t: 'open', s: 1, page: PAGE,
-    path: `peers/discovery/watch?peerId=${peerId}`, protocols: [PEER_DISCOVERY_PROTOCOL] });
+    path: `peers/discovery/watch?peerId=${peerId}&instance=tab-aaaaaaaa`, protocols: [PEER_DISCOVERY_PROTOCOL] });
   connection.push({ t: 'opened', s: 1, protocol: PEER_DISCOVERY_PROTOCOL });
   connection.push({ t: 'data', s: 1, text: '{"type":"ready"}' });
   await watch.ready; watch.close();
-  const listener = one.peers.listenInvitations(peerId);
+  const listener = one.peers.listenInvitations(peerId, { instance: 'tab-aaaaaaaa' });
   assert.deepEqual(connection.frames('open')[1].protocols, [PEER_INVITATION_PROTOCOL]);
   listener.close();
   const relay = one.peers.relay('direct:room', peerId, { remotePeerId: 'ef'.repeat(32) });

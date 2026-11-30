@@ -97,7 +97,7 @@ export function trackHistory(session, {
     if (closed || kicking || !synchronize || readyAfter === null || (verdict === 'current' && hostReachable !== false)) return;
     kicking = true;
     const before = hostRoundsStarted(session);
-    // `history:host-sync` on the timeline: the tracker's own rounds (a follower tab runs only these).
+    // `history:host-sync` on the timeline: the tracker's own rounds.
     Promise.resolve().then(() => span('history:host-sync', synchronize)).catch(() => {
       // A failure before any round started (no sync endpoint, link setup) is unreachability too.
       if (hostRoundsStarted(session) === before) { hostReachable = false; emit(); scheduleRetry(); }
@@ -122,8 +122,8 @@ export function trackHistory(session, {
     if (closed) return;
     const stale = round.seq < latestSeq;
     latestSeq = Math.max(latestSeq, round.seq ?? 0);
-    // A round ended by closing its link (another tab took the network role, or participation
-    // paused) says nothing about the host, and a failure that ends after a later round started
+    // A round ended by closing its link (participation closing or replacing it) says nothing
+    // about the host, and a failure that ends after a later round started
     // is not the latest word on reachability. Neither may leave the device "unknown" without a
     // round of its own: retry until one converges.
     if (!round.ok && (round.closed === true || stale)) {

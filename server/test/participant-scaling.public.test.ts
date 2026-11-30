@@ -61,7 +61,7 @@ it('an account holds discovery presence and relay sessions in proportion to its 
   const devices = 12;
   const { h } = await pageWithDevices(devices);
   const sockets: WebSocket[] = [];
-  const watch = (peerId: string) => req(`${h.page_url}_tendril/peers/discovery/watch?peerId=${peerId}`,
+  const watch = (peerId: string) => req(`${h.page_url}_tendril/peers/discovery/watch?peerId=${peerId}&instance=tab-aaaaaaaa`,
     { headers: { ...ownerHeaders(h.page_url), Upgrade: 'websocket', 'Sec-WebSocket-Protocol': 'tendriller.discovery.v1' } });
   const relay = (index: number) => req(`${h.page_url}_tendril/peers/relay?${new URLSearchParams({ channel: `scale-${index}`, peerId: 'ab'.repeat(32), remotePeerId: 'cd'.repeat(32), lane: 'reliable' })}`,
     { headers: { ...ownerHeaders(h.page_url), Upgrade: 'websocket', 'Sec-WebSocket-Protocol': PEER_RELAY_PROTOCOL } });

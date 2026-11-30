@@ -3,8 +3,12 @@ import assert from 'node:assert/strict';
 import { createPeerIntroductions, createPeersClient } from '../peers.mjs';
 
 const local = 'ab'.repeat(32), remote = 'cd'.repeat(32), other = 'ef'.repeat(32);
+// Each connection (tab) of a device has its own instance: docs/MULTI_TAB.md.
+const tab = 'tab-aaaaaaaa', remoteTab = 'tab-bbbbbbbb', otherTab = 'tab-cccccccc';
+const instances = { [local]: tab, [remote]: remoteTab, [other]: otherTab };
+const instanceOf = identity => instances[identity] ?? 'tab-zzzzzzzz';
 const options = () => ({ signal: new AbortController().signal });
-const route = identity => ({ kind: 'invitation', peerId: identity });
+const route = identity => ({ kind: 'invitation', peerId: identity, instance: instanceOf(identity) });
 function fixture(overrides = {}, opener, options = {}) {
   const calls = [], openings = [], relayOpenings = [], channels = [];
   const peers = {
@@ -39,22 +43,23 @@ function fixture(overrides = {}, opener, options = {}) {
     ...overrides,
   };
   const connection = { async close() { calls.push(['closeConnection']); } };
-  const ports = createPeerIntroductions({ peers, identity: local, openDirectConnection: opener ?? (async input => { openings.push(input); return connection; }),
+  const ports = createPeerIntroductions({ peers, identity: local, instance: tab, openDirectConnection: opener ?? (async input => { openings.push(input); return connection; }),
     openRelayConnection: async input => { relayOpenings.push(input); return connection; }, ...options });
   return { ...ports, calls, openings, relayOpenings, channels, connection };
 }
 
 test('construction is inert and discovery pins only valid remote identities with supported routes', async () => {
-  const advertisement = (peerId, routes) => ({ advertisement: { peerId, storageId: 'disk', routes } });
+  const advertisement = (peerId, routes) => ({ advertisement: { peerId, instance: instanceOf(peerId), storageId: 'disk', routes } });
   const f = fixture({ async discover() { return { peers: [
-    advertisement(local, [route(local)]), advertisement('untrusted-alias', [route('untrusted-alias')]),
+    advertisement(local, [route(local)]), { advertisement: { peerId: local, instance: 'tab-dddddddd', storageId: 'disk', routes: [{ ...route(local), instance: 'tab-dddddddd' }] } },
+    advertisement('untrusted-alias', [route('untrusted-alias')]),
     advertisement(remote, [{ kind: 'https', url: 'https://peer.test/' }, route(other), route(remote)]),
     advertisement(other, [{ kind: 'rendezvous', channel: 'join:other' }]),
     advertisement('01'.repeat(32), [{ kind: 'https', url: 'https://peer.test/' }]),
   ] }; } });
   assert.deepEqual(f.calls, []);
   const found = await f.discovery.read(options());
-  assert.deepEqual(found, [{ identity: remote, route: route(remote) }, { identity: other, route: { kind: 'rendezvous', channel: 'join:other' } }]);
+  assert.deepEqual(found, [{ identity: remote, instance: remoteTab, route: route(remote) }, { identity: other, instance: otherTab, route: { kind: 'rendezvous', channel: 'join:other' } }]);
   assert.throws(() => { found[0].route.peerId = other; }, TypeError);
   assert.deepEqual(f.calls, []);
 });
@@ -66,9 +71,9 @@ test('availability carries identity and routes only, forwards cancellation, and 
   const reading = f.discovery.invitations(selected)[Symbol.asyncIterator]().next();
   await Promise.resolve(); f.calls.length = 0;
   await f.discovery.advertise({ identity: local, storageId: 'owned-disk', generation: 'never-published', point: { sequence: 9 } }, { ...selected });
-  assert.deepEqual(f.calls, [['advertise', { peerId: local, storageId: 'owned-disk', routes: [route(local)] }, { ...selected }]]);
+  assert.deepEqual(f.calls, [['advertise', { peerId: local, instance: tab, storageId: 'owned-disk', routes: [route(local)] }, { ...selected }]]);
   await f.discovery.withdraw(selected);
-  assert.deepEqual(f.calls[1], ['withdraw', local, selected]);
+  assert.deepEqual(f.calls[1], ['withdraw', local, { ...selected, instance: tab }]);
   await assert.rejects(f.discovery.advertise({ identity: remote, storageId: 'disk' }, { ...selected }), { code: 'invalid_introduction' });
   const stopped = new AbortController(); stopped.abort(Error('session closed'));
   for (const action of [() => f.discovery.read({ signal: stopped.signal }),
@@ -80,11 +85,11 @@ test('availability carries identity and routes only, forwards cancellation, and 
 });
 
 test('outbound introduction uses a fresh channel, the paired role and closes host signaling after raw connection', async () => {
-  const f = fixture(), selected = options(), peer = { identity: remote, route: route(remote) };
+  const f = fixture(), selected = options(), peer = { identity: remote, instance: remoteTab, route: route(remote) };
   assert.equal(await f.transport.open({ peer }, selected), f.connection);
   const [opened, invitation, closed] = f.calls;
   assert.equal(opened[0], 'rendezvous'); assert.equal(opened[2], local); assert.equal(opened[3].signal.aborted, false);
-  assert.deepEqual(invitation, ['invite', remote, { channel: opened[1], requesterPeerId: local }, selected]);
+  assert.deepEqual(invitation, ['invite', remote, { channel: opened[1], requesterPeerId: local, requesterInstance: tab }, { ...selected, instance: remoteTab }]);
   assert.deepEqual(closed, ['closeSignaling', opened[1]]);
   assert.deepEqual(f.openings, [{ role: 'answerer', signaling: f.channels[0], signal: opened[3].signal }]);
   await f.transport.open({ peer }, selected);
@@ -96,39 +101,41 @@ test('invitations translate to expected signing identities and close their liste
   const f = fixture({ listenInvitations(identity, opts) {
     listening = { identity, opts };
     return { ready: Promise.resolve(), invitations: { async *[Symbol.asyncIterator]() {
-      yield { channel: 'join:invalid', requesterPeerId: 'alias' };
-      yield { channel: 'join:self', requesterPeerId: local };
-      yield { channel: 'join:valid', requesterPeerId: remote };
-      yield { channel: 'join:other', requesterPeerId: other };
+      yield { channel: 'join:invalid', requesterPeerId: 'alias', requesterInstance: 'tab-zzzzzzzz' };
+      yield { channel: 'join:self', requesterPeerId: local, requesterInstance: 'tab-dddddddd' };
+      yield { channel: 'join:valid', requesterPeerId: remote, requesterInstance: remoteTab };
+      yield { channel: 'join:other', requesterPeerId: other, requesterInstance: otherTab };
     } }, close() { closed++; } };
   } });
   const selected = options(), received = [];
   for await (const invitation of f.discovery.invitations(selected)) { received.push(invitation); break; }
-  assert.deepEqual(listening, { identity: local, opts: selected });
-  assert.deepEqual(received, [{ peer: { identity: remote, route: route(remote) }, token: { channel: 'join:valid', requesterPeerId: remote } }]);
+  assert.deepEqual(listening, { identity: local, opts: { ...selected, instance: tab } });
+  assert.deepEqual(received, [{ peer: { identity: remote, instance: remoteTab, route: route(remote) }, token: { channel: 'join:valid', requesterPeerId: remote, requesterInstance: remoteTab } }]);
   assert.equal(closed, 1);
 });
 
 test('incoming and pre-opened rendezvous routes open once without sending another invitation', async () => {
   const f = fixture(), selected = options();
-  await f.transport.open({ peer: { identity: remote, route: route(remote) }, invitation: { channel: 'join:received', requesterPeerId: remote } }, selected);
-  await f.transport.open({ peer: { identity: remote, route: { kind: 'rendezvous', channel: 'join:ready' } } }, selected);
+  await f.transport.open({ peer: { identity: remote, instance: remoteTab, route: route(remote) }, invitation: { channel: 'join:received', requesterPeerId: remote, requesterInstance: remoteTab } }, selected);
+  await f.transport.open({ peer: { identity: remote, instance: remoteTab, route: { kind: 'rendezvous', channel: 'join:ready' } } }, selected);
   assert.deepEqual(f.calls.map(call => [call[0], call[1]]), [
     ['rendezvous', 'join:received'], ['closeSignaling', 'join:received'], ['rendezvous', 'join:ready'], ['closeSignaling', 'join:ready'],
   ]);
-  await assert.rejects(f.transport.open({ peer: { identity: remote, route: route(remote) },
-    invitation: { channel: 'join:forged', requesterPeerId: other } }, selected), { code: 'invalid_introduction' });
-  await assert.rejects(f.transport.open({ peer: { identity: remote, route: route(other) } }, selected), { code: 'invalid_introduction' });
+  await assert.rejects(f.transport.open({ peer: { identity: remote, instance: remoteTab, route: route(remote) },
+    invitation: { channel: 'join:forged', requesterPeerId: other, requesterInstance: otherTab } }, selected), { code: 'invalid_introduction' });
+  await assert.rejects(f.transport.open({ peer: { identity: remote, instance: remoteTab, route: route(remote) },
+    invitation: { channel: 'join:forged', requesterPeerId: remote, requesterInstance: otherTab } }, selected), { code: 'invalid_introduction' });
+  await assert.rejects(f.transport.open({ peer: { identity: remote, instance: remoteTab, route: route(other) } }, selected), { code: 'invalid_introduction' });
   assert.equal(f.calls.length, 4);
 });
 
 test('failed invitations close signaling and cancellation closes a late connection without retries', async () => {
   const failing = fixture({ async invite() { throw Error('host unavailable'); } });
-  await assert.rejects(failing.transport.open({ peer: { identity: remote, route: route(remote) } }, options()), /host unavailable/);
+  await assert.rejects(failing.transport.open({ peer: { identity: remote, instance: remoteTab, route: route(remote) } }, options()), /host unavailable/);
   assert.deepEqual(failing.calls.map(call => call[0]), ['rendezvous', 'closeSignaling']);
   const controller = new AbortController(); let lateClosed = 0;
   const cancelled = fixture({}, async () => { controller.abort(Error('session ended')); return { async close() { lateClosed++; } }; });
-  await assert.rejects(cancelled.transport.open({ peer: { identity: remote, route: route(remote) } }, { signal: controller.signal }), /session ended/);
+  await assert.rejects(cancelled.transport.open({ peer: { identity: remote, instance: remoteTab, route: route(remote) } }, { signal: controller.signal }), /session ended/);
   assert.equal(lateClosed, 1);
   assert.deepEqual(cancelled.calls.map(call => call[0]), ['rendezvous', 'invite', 'closeSignaling']);
 });
@@ -138,9 +145,9 @@ test('the actual host SDK suppresses cancelled discovery and invitation exchange
   const peers = createPeersClient({ base: 'https://host.test/api', applicationId: '01'.repeat(32), request: async () => { requests++; } });
   const controller = new AbortController(); controller.abort(Error('cancelled'));
   const options = { signal: controller.signal };
-  for (const action of [() => peers.discover(options), () => peers.withdraw(local, options),
-    () => peers.advertise({ peerId: local, storageId: 'disk', routes: [route(local)] }, options),
-    () => peers.invite(remote, { channel: 'join:cancelled', requesterPeerId: local }, options)])
+  for (const action of [() => peers.discover(options), () => peers.withdraw(local, { ...options, instance: tab }),
+    () => peers.advertise({ peerId: local, instance: tab, storageId: 'disk', routes: [route(local)] }, options),
+    () => peers.invite(remote, { channel: 'join:cancelled', requesterPeerId: local, requesterInstance: tab }, { ...options, instance: remoteTab })])
     await assert.rejects(action(), /cancelled/);
   assert.equal(requests, 0);
 });
@@ -172,7 +179,7 @@ test('advertising waits for the owned invitation listener acknowledgement and re
 
 test('one failed direct attempt falls back through the same channel and expected peer', async () => {
   const f = fixture({}, async () => { throw Error('ICE unavailable'); }), selected = options();
-  assert.equal(await f.transport.open({ peer: { identity: remote, route: route(remote) } }, selected), f.connection);
+  assert.equal(await f.transport.open({ peer: { identity: remote, instance: remoteTab, route: route(remote) } }, selected), f.connection);
   assert.deepEqual(f.calls.map(call => call[0]), ['rendezvous', 'invite', 'closeSignaling', 'relay']);
   const opened = f.calls[0], relayed = f.calls[3];
   assert.equal(relayed[1], opened[1]); assert.equal(relayed[2], local);
@@ -184,7 +191,7 @@ test('an interrupted SDP exchange can use the relay without replacing the invita
   const calls = [], f = fixture({ rendezvous(channel) {
     calls.push(channel); return { ready: Promise.reject(Error('SDP service ended')), close() { calls.push('closed'); } };
   } });
-  await f.transport.open({ peer: { identity: remote, route: route(remote) }, invitation: { channel: 'join:accepted', requesterPeerId: remote } }, options());
+  await f.transport.open({ peer: { identity: remote, instance: remoteTab, route: route(remote) }, invitation: { channel: 'join:accepted', requesterPeerId: remote, requesterInstance: remoteTab } }, options());
   assert.deepEqual(calls, ['join:accepted', 'closed']);
   assert.deepEqual(f.calls.map(call => call[0]), ['relay']); assert.equal(f.calls[0][1], 'join:accepted');
   assert.equal(f.openings.length, 0); assert.equal(f.relayOpenings.length, 1);
@@ -195,7 +202,7 @@ test('the direct deadline cancels the platform opener before the relay opens', a
   const f = fixture({}, async ({ signal }) => new Promise((resolve, reject) => {
     signal.addEventListener('abort', () => { stopped = true; reject(signal.reason); }, { once: true });
   }), { directTimeoutMs: 1 });
-  await f.transport.open({ peer: { identity: remote, route: route(remote) } }, options());
+  await f.transport.open({ peer: { identity: remote, instance: remoteTab, route: route(remote) } }, options());
   assert.equal(stopped, true); assert.equal(f.relayOpenings.length, 1);
 });
 
@@ -208,7 +215,7 @@ test('an uncooperative direct opener stays owned until its late connection is cl
     signal.addEventListener('abort', () => deadline.resolve(signal.reason), { once: true });
     started.resolve(); return pending.promise;
   }, { directTimeoutMs: 1 });
-  const opening = f.transport.open({ peer: { identity: remote, route: route(remote) } }, options());
+  const opening = f.transport.open({ peer: { identity: remote, instance: remoteTab, route: route(remote) } }, options());
   await started.promise; // the deadline timer is armed before the opener runs
   t.mock.timers.tick(1);
   assert.equal((await deadline.promise).message, 'PEER_DIRECT_CONNECTION_TIMEOUT');
@@ -221,10 +228,10 @@ test('an uncooperative direct opener stays owned until its late connection is cl
 test('owner cancellation never opens a relay and failed relay framing closes both sockets', async () => {
   const controller = new AbortController();
   const f = fixture({}, async () => { controller.abort(Error('owner ended')); throw controller.signal.reason; });
-  await assert.rejects(f.transport.open({ peer: { identity: remote, route: route(remote) } }, { signal: controller.signal }), /owner ended/);
+  await assert.rejects(f.transport.open({ peer: { identity: remote, instance: remoteTab, route: route(remote) } }, { signal: controller.signal }), /owner ended/);
   assert.equal(f.relayOpenings.length, 0);
   const failed = fixture({}, async () => { throw Error('direct failed'); }, { openRelayConnection: async () => { throw Error('relay framing failed'); } });
-  await assert.rejects(failed.transport.open({ peer: { identity: remote, route: route(remote) } }, options()), /relay framing failed/);
+  await assert.rejects(failed.transport.open({ peer: { identity: remote, instance: remoteTab, route: route(remote) } }, options()), /relay framing failed/);
   assert.deepEqual(failed.calls.map(call => call[0]), ['rendezvous', 'invite', 'closeSignaling', 'relay', 'closeRelay']);
 });
 
@@ -243,7 +250,7 @@ test('discovery notifications are required, initial watch readiness gates advert
   const advertising = f.discovery.advertise({identity:local,storageId:'disk'},selected);
   const events = f.discovery.notifications(selected)[Symbol.asyncIterator]();
   const initial = events.next(); await Promise.resolve(); await Promise.resolve(); assert.deepEqual(f.calls,[]);
-  assert.deepEqual(watchOptions,{identity:local,options:selected});
+  assert.deepEqual(watchOptions,{identity:local,options:{...selected,instance:tab}});
   gate.resolve(); assert.deepEqual(await initial,{value:{type:'ready'},done:false}); await advertising;
   assert.equal(f.calls[0][0],'advertise');
   assert.deepEqual(await events.next(),{value:{type:'changed'},done:false});
@@ -349,7 +356,7 @@ test('an aborted acknowledgment or a failed changed payload cannot confirm any p
 });
 
 test('transport selection reports bounded metadata once, and observers cannot cause a relay', async () => {
-  const events = [], peer = {identity:remote,route:route(remote)};
+  const events = [], peer = {identity:remote,instance:remoteTab,route:route(remote)};
   const direct = fixture({}, undefined, {onTransport:value=>{events.push(value);throw Error('observer failed');}});
   await direct.transport.open({peer}, options());
   assert.deepEqual(events,[{peerId:remote,kind:'direct'}]);
@@ -364,7 +371,7 @@ test('transport selection reports bounded metadata once, and observers cannot ca
 
 test('rejecting asynchronous transport diagnostics cannot become an unhandled rejection', async () => {
   const direct = fixture({}, undefined, { onTransport: async () => { throw Error('asynchronous observer failed'); } });
-  const connection = await direct.transport.open({peer:{identity:remote,route:route(remote)}},options());
+  const connection = await direct.transport.open({peer:{identity:remote,instance:remoteTab,route:route(remote)}},options());
   await new Promise(resolve=>setImmediate(resolve));
   assert.equal(direct.relayOpenings.length,0);
   await connection.close();
@@ -372,7 +379,7 @@ test('rejecting asynchronous transport diagnostics cannot become an unhandled re
 
 test('direct-only upgrades invite the existing peer without scanning or opening another relay', async () => {
   const f = fixture();
-  const connection = await f.transport.upgrade({peer:{identity:remote,route:null}},options());
+  const connection = await f.transport.upgrade({peer:{identity:remote,instance:remoteTab,route:null}},options());
   assert.equal(connection,f.connection);
   assert.deepEqual(f.transport.describe(connection),{kind:'direct'});
   assert.match(f.calls.find(call=>call[0]==='invite')[2].channel,/^direct:/);
@@ -385,7 +392,7 @@ test('failed and timed-out upgrades never open a relay', async () => {
       if (!timeout) throw Error('UDP_BLOCKED');
       await new Promise((resolve,reject)=>signal.addEventListener('abort',()=>reject(signal.reason),{once:true}));
     }, {directTimeoutMs:5});
-    await assert.rejects(f.transport.upgrade({peer:{identity:remote,route:null}},options()));
+    await assert.rejects(f.transport.upgrade({peer:{identity:remote,instance:remoteTab,route:null}},options()));
     assert.equal(f.relayOpenings.length,0);
     assert.equal(f.calls.some(call=>call[0]==='closeSignaling'),true);
   }
@@ -393,14 +400,14 @@ test('failed and timed-out upgrades never open a relay', async () => {
 
 test('an incoming direct replacement cannot accidentally fall back to relay', async () => {
   const f = fixture({},async()=>{throw Error('UDP_BLOCKED');});
-  await assert.rejects(f.transport.open({peer:{identity:remote,route:route(remote)},invitation:{channel:'direct:replacement',requesterPeerId:remote}},options()),/UDP_BLOCKED/);
+  await assert.rejects(f.transport.open({peer:{identity:remote,instance:remoteTab,route:route(remote)},invitation:{channel:'direct:replacement',requesterPeerId:remote,requesterInstance:remoteTab}},options()),/UDP_BLOCKED/);
   assert.equal(f.relayOpenings.length,0);
 });
 
 test('diagnostics distinguish relay selection and never describe an unselected connection as direct', async () => {
   const f = fixture({},async()=>{throw Error('UDP_BLOCKED');});
   assert.deepEqual(f.transport.describe({}),{kind:'unknown'});
-  const connection = await f.transport.open({peer:{identity:remote,route:route(remote)}},options());
+  const connection = await f.transport.open({peer:{identity:remote,instance:remoteTab,route:route(remote)}},options());
   assert.deepEqual(f.transport.describe(connection),{kind:'relay',reason:'direct_failed'});
   assert.equal(Object.isFrozen(f.transport.describe(connection)),true);
 });

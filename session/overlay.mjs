@@ -96,25 +96,49 @@ export function overlayMembers(session, identities) {
   return [...new Set(identities)].filter(id => session.isReader?.(id) !== false && roleOf(session, id) === 'peer').sort();
 }
 
+/** The key participation and the overlay know one connection by: device identity plus instance. */
+export const connectionKey = (identity, instance) => `${identity}/${instance}`;
+
 /**
- * The neighbours `session`'s device links among the online `identities` (default: the last
- * directory read), plus `preferred` online members (a call's): none for a viewer.
+ * The connections this tab links among the online `peers` (`{ identity, instance }`, default: the
+ * last directory read), plus every online connection of a `preferred` identity (a call's): none
+ * for a viewer. Several tabs of one device are several connections (docs/MULTI_TAB.md). The ring
+ * orders connections by instance (random), so one device's tabs are spread around it, and a tab
+ * never links a connection of its own device: its sibling tabs are linked through the shared
+ * store. Returns connection keys (`connectionKey`).
  */
-export function neighboursOf(session, identities = onlinePeersOf(session) ?? [], { preferred = [] } = {}) {
+export function neighboursOf(session, peers = onlineConnectionsOf(session) ?? [], { instance, preferred = [] } = {}) {
   if (readinessOf(session).value.role !== 'peer') return new Set();
-  const online = overlayMembers(session, identities);
-  const wanted = wantedNeighbours(session.identity.publicKey, online);
-  for (const id of preferred) if (online.includes(id)) wanted.add(id);
-  wanted.delete(session.identity.publicKey);
+  const self = session.identity.publicKey;
+  const members = new Set(overlayMembers(session, peers.map(peer => peer.identity)));
+  const online = peers.filter(peer => peer.identity !== self && members.has(peer.identity));
+  const ring = new Map(online.map(peer => [`${peer.instance}/${peer.identity}`, peer]));
+  const selfRing = `${instance}/${self}`;
+  const wanted = new Set();
+  for (const id of wantedNeighbours(selfRing, [...ring.keys()])) {
+    const peer = ring.get(id);
+    if (peer) wanted.add(connectionKey(peer.identity, peer.instance));
+  }
+  const prefer = new Set(preferred);
+  for (const peer of online) if (prefer.has(peer.identity)) wanted.add(connectionKey(peer.identity, peer.instance));
   return wanted;
 }
 
 const presence = new WeakMap();
-/** Record the signing identities online on this page (participation's latest directory read). */
-export function setOnlinePeers(session, identities) {
-  if (session && typeof session === 'object') presence.set(session, Object.freeze([...new Set(identities)]));
+/**
+ * Record the connections online on this page (`{ identity, instance }`, participation's latest
+ * directory read). A device with several tabs open is several connections and one identity.
+ */
+export function setOnlinePeers(session, connections) {
+  if (!session || typeof session !== 'object') return;
+  const list = Object.freeze(connections.map(({ identity, instance }) => Object.freeze({ identity, instance })));
+  presence.set(session, Object.freeze({ connections: list, identities: Object.freeze([...new Set(list.map(peer => peer.identity))]) }));
 }
 /** The identities online on this page as participation last read them, or null when unknown. */
 export function onlinePeersOf(session) {
-  return (session && typeof session === 'object' && presence.get(session)) || null;
+  return (session && typeof session === 'object' && presence.get(session)?.identities) || null;
+}
+/** The connections online on this page as participation last read them, or null when unknown. */
+export function onlineConnectionsOf(session) {
+  return (session && typeof session === 'object' && presence.get(session)?.connections) || null;
 }

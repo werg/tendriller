@@ -1,22 +1,26 @@
-import { validatePeerId } from './discovery.mjs';
+import { CONNECTIONS_PER_DEVICE, validatePeerId, validatePeerInstance } from './discovery.mjs';
 
 export const PEER_INVITATION_PROTOCOL = 'tendriller.invitations.v1';
 // Like the directory: `listeners` per page; an account holds `listenersPerPrincipal` plus
 // `listenersPerDevice` per device admitted as a reader.
-export const PEER_INVITATION_LIMITS = Object.freeze({ listeners: 256, listenersPerPrincipal: 8, listenersPerDevice: 1,
+export const PEER_INVITATION_LIMITS = Object.freeze({ listeners: 256, listenersPerPrincipal: 8, listenersPerDevice: CONNECTIONS_PER_DEVICE,
   pending: 8, invitationsPerMinute: 32, messageBytes: 1024, openTimeoutMs: 15_000 });
 const bytes = value => new TextEncoder().encode(value).byteLength;
 const failure = (code, message) => Object.assign(new Error(message), { code });
+/** A connection hint from `requesterPeerId`'s connection `requesterInstance`, on a fresh channel. */
 export function validatePeerInvitation(value) {
-  if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).length !== 2 ||
+  if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).length !== 3 ||
       typeof value.channel !== 'string' || !/^[A-Za-z0-9_.:-]{1,160}$/.test(value.channel))
     throw failure('invalid_invitation', 'Expected a bounded connection invitation');
-  return Object.freeze({ channel: value.channel, requesterPeerId: validatePeerId(value.requesterPeerId) });
+  let requesterInstance;
+  try { requesterInstance = validatePeerInstance(value.requesterInstance); }
+  catch { throw failure('invalid_invitation', 'Expected the requesting connection instance'); }
+  return Object.freeze({ channel: value.channel, requesterPeerId: validatePeerId(value.requesterPeerId), requesterInstance });
 }
 
 /** Receive-only connection hints with zero-wake edge ping/pong liveness detection and consumption ACKs. */
-export function createPeerInvitationListener(socket, peerId, { signal, timeoutMs = PEER_INVITATION_LIMITS.openTimeoutMs, pingIntervalMs = 0, pongTimeoutMs = 5_000 } = {}) {
-  peerId = validatePeerId(peerId);
+export function createPeerInvitationListener(socket, peerId, instance, { signal, timeoutMs = PEER_INVITATION_LIMITS.openTimeoutMs, pingIntervalMs = 0, pongTimeoutMs = 5_000 } = {}) {
+  peerId = validatePeerId(peerId); instance = validatePeerInstance(instance);
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 60_000)
     throw failure('invalid_invitation', 'Invalid invitation listener open timeout');
   let ended = false, opened = false, error, reading = false, waiting, receivedBytes = 0, sentBytes = 0, receivedInvitations = 0;
@@ -74,14 +78,14 @@ export function createPeerInvitationListener(socket, peerId, { signal, timeoutMs
         schedulePing();
         return;
       }
-      if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).length !== 3)
+      if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).length !== 4)
         throw failure('invalid_invitation', 'Invalid invitation frame');
-      if (value.t === 'ready' && !opened && value.version === 1 && value.peerId === peerId) {
+      if (value.t === 'ready' && !opened && value.version === 1 && value.peerId === peerId && value.instance === instance) {
         opened = true; clearTimeout(timer); schedulePing(); resolveReady(); return;
       }
       if (!opened || value.t !== 'invitation') throw failure('invalid_invitation', 'Unexpected invitation frame');
       if (queue.length >= PEER_INVITATION_LIMITS.pending) throw failure('invitation_backpressure', 'Invitation consumer is not keeping up');
-      queue.push(validatePeerInvitation({ channel: value.channel, requesterPeerId: value.requesterPeerId }));
+      queue.push(validatePeerInvitation({ channel: value.channel, requesterPeerId: value.requesterPeerId, requesterInstance: value.requesterInstance }));
       receivedInvitations++; waiting?.(); waiting = undefined;
     } catch (cause) { close(cause, 1008, 'Invalid invitation frame'); }
   };
