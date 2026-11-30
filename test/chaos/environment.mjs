@@ -321,7 +321,9 @@ export async function prepareGolden({ root, firstAppArchive, directory, port, pa
       assert.ok(published.opId ?? published.receipt?.publicationId ?? published.publicationId, `Open page ${page.slug} publication: ${JSON.stringify(published).slice(0, 300)}`);
       // Under the signed-frontier schedule the release stays provisional until the frontier signer
       // closes history over it; a fresh host (every run copies the fixture) then serves it.
-      const closed = await tendril(['--page', page.slug, 'admission', 'close', '--through', String(Date.now())]);
+      // `admission close` yields no checkpoint while nothing new is behind the frontier yet: retry briefly.
+      const closed = await waitFor(() => tendril(['--page', page.slug, 'admission', 'close', '--through', String(Date.now())]), value => Boolean(value?.checkpoint),
+        60_000, `open page ${page.slug} history close`);
       await tendril(['--page', page.slug, 'admission', 'submit', JSON.stringify(closed.checkpoint)]);
       // An anonymous visitor (no account cookie) on the bare origin can then write.
       const visitor = await launchProfile(setupWorld, `anonymous-${page.slug}`, { account: 'anonymous' });
