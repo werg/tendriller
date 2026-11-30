@@ -5,12 +5,12 @@ import sqliteCasWasm from '@chronolog/peer-session/sqlite-cas.wasm';
 import {
   bytesToHex, connectHttpSync, createApplicationSession, decodeRecord, decodeSignedOperation, genesisLogId, openApplicationDevice, type ApplicationSession,
 } from '@chronolog/peer-session';
-import { decodeOperationCore, MemoryBytesStore, readSnapshotBundleHeader } from '@chronolog/peer-session/kernel';
+import { decodeOperationCore, MemoryBytesStore, readSnapshotBundleHeader, verifyClaim } from '@chronolog/peer-session/kernel';
 import { decodeHttpSyncPayload } from '@chronolog/peer-session/mirror';
 import { authorityRecord } from '../../contract/authority.mjs';
 import { createPageGenesis } from '../../session/admission.mjs';
 import { readControlState, replayStoredControl } from '../src/control-replay';
-import { archiveHistory, loadControlOpRows, publicHistory, replayRefs, type HistoryManifest } from '../src/history-archive';
+import { archiveHistory, loadControlOpRows, publicHistory, replayRefs, verifiedSealClaim, type HistoryManifest } from '../src/history-archive';
 import { MAILBOX_LIMITS } from '../src/mailbox';
 import { storeSyncFacts } from '../src/sync-store';
 import type { Tendril } from '../src/tendril';
@@ -329,7 +329,13 @@ describe('history archive: control tier', () => {
       expect(await pushed(h, alice)).toBe(0);
       // The manifest names the bundle and marks its segments covered.
       const listed = await head(h);
-      expect(listed.manifest!.controlSnapshot?.claim.opCount).toBe(before.held);
+      expect(listed.manifest!.controlSnapshot?.bundle.opCount).toBe(before.held);
+      // The sealer's signed control claim, when the bundle claims a derivation, rides along verified.
+      const sealClaim = listed.manifest!.controlSnapshot!.claim;
+      if (sealClaim) {
+        expect(verifyClaim(sealClaim, 'control')).toBe(true);
+        expect(sealClaim.payload.drvRef).toBe(listed.manifest!.controlSnapshot!.drvRef);
+      }
       const control = listed.manifest!.segments.filter(s => s.kind === 'control');
       expect(control.reduce((sum, s) => sum + s.count, 0)).toBe(before.held);
       expect(control.every(s => s.covered === true)).toBe(true);
@@ -371,4 +377,22 @@ describe('history archive: control tier', () => {
     expect(refs.none).toEqual({ operations: null, history: null });
     expect(refs.bad).toEqual({ operations: null, history: null });
   });
+
+  it('accepts a seal claim only when it verifies, is the sealer\'s, and states the header\'s derivation', async () => {
+    const { createSigningIdentity } = await import('@chronolog/peer-session');
+    const { signClaim } = await import('@chronolog/peer-session/kernel');
+    const sealer = await createSigningIdentity(), other = await createSigningIdentity();
+    const derivation = { drvRef: `cas:sha256-${'aa'.repeat(32)}`, outputRef: `cas:sha256-${'bb'.repeat(32)}`, runtime: 'chronolog/replay/v1' };
+    const claim = await signClaim({ kind: 'control', ...derivation }, sealer.publicKey, sealer.privateKey);
+    const header = { scope: 'control' as const, sealer: sealer.publicKey, derivation, claim };
+    expect(verifiedSealClaim(header)).toEqual(claim);
+    expect(verifiedSealClaim({ ...header, derivation: null, claim: null })).toBeNull();
+    const refused = (h: Parameters<typeof verifiedSealClaim>[0]) => { try { verifiedSealClaim(h); return null; } catch (e) { return (e as { code?: string }).code; } };
+    expect(refused({ ...header, scope: 'state' })).toBe('invalid_snapshot');
+    expect(refused({ ...header, claim: { ...claim, signature: '00'.repeat(64) } })).toBe('invalid_snapshot');
+    expect(refused({ ...header, claim: await signClaim({ kind: 'control', ...derivation }, other.publicKey, other.privateKey) })).toBe('invalid_snapshot');
+    expect(refused({ ...header, derivation: { ...derivation, drvRef: `cas:sha256-${'cc'.repeat(32)}` } })).toBe('invalid_snapshot');
+    expect(refused({ ...header, claim: null })).toBe('invalid_snapshot');
+  });
 });
+

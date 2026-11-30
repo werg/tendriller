@@ -22,7 +22,10 @@
  * which travels in sync-v3 meta (`historyRevision`) and in the history head.
  */
 import { bytesToHex, decodeRecord, encodeRecord } from '@chronolog/authority';
-import { decodeCasNode, decodeDerivationNode, decodeSignedOperation, derivationInput, encryptedEnvelopeDigest, operationIdDigest, parseCasRef } from '@chronolog/peer-session/kernel';
+import {
+  decodeCasNode, decodeDerivationNode, decodeSignedOperation, derivationInput, encryptedEnvelopeDigest, operationIdDigest, parseCasRef, verifyClaim,
+  type SignedClaim, type SnapshotBundleHeader,
+} from '@chronolog/peer-session/kernel';
 import { decodeHttpSyncPayload, encodeHttpSyncPayload, HTTP_SYNC_V3_MEDIA_TYPE } from '@chronolog/peer-session/mirror';
 import type { Principal } from './access';
 import { servedSnapshotCoveredEnvelopes, servedSnapshotCoveredOps, servedSnapshotMeta } from './app-snapshot';
@@ -76,16 +79,35 @@ export interface HistorySegmentEntry {
   readonly covered?: true;
 }
 
+/** A sealed snapshot's derivation claim: the sealer's signed `state` / `control` claim. */
+export type SealClaim = SignedClaim<'state' | 'control'>;
+
 /**
- * A snapshot as a reference, shaped after Chronolog's derivation results (`{ drvRef, outputRef }`
- * plus a claim): `drvRef` is the replay derivation the bundle header claims (null for an unproven
- * cache), the output is the sealed bundle by hash, and the claim is what its blind header states.
+ * The seal claim of a bundle header, checked: null for an unproven cache (no derivation); throws
+ * `invalid_snapshot` when the claim does not verify (`verifyClaim`, kind = the bundle scope), was
+ * not signed by the sealer, or does not state the header's derivation.
+ */
+export function verifiedSealClaim(header: Pick<SnapshotBundleHeader, 'scope' | 'sealer' | 'derivation' | 'claim'>): SealClaim | null {
+  const { claim, derivation } = header;
+  if (claim === null && derivation === null) return null;
+  if (claim === null || derivation === null || !verifyClaim(claim, header.scope) || claim.signer !== header.sealer ||
+      claim.payload.drvRef !== derivation.drvRef || claim.payload.outputRef !== derivation.outputRef || claim.payload.runtime !== derivation.runtime) {
+    throw new HttpError(400, 'invalid_snapshot', 'The snapshot\'s derivation claim does not verify');
+  }
+  return claim as SealClaim;
+}
+
+/**
+ * A snapshot as a reference, shaped after Chronolog's derivation results: `drvRef` and `claim` are
+ * the replay derivation the bundle header claims and the sealer's signed `state` / `control` claim
+ * of it (both null for an unproven cache), `outputRef` names the sealed bundle by hash, and
+ * `bundle` is what its blind header states.
  */
 export interface HistorySnapshotRef {
   readonly drvRef: string | null;
   readonly outputRef: string;
-  readonly claim: {
-    readonly kind: 'sealed-bundle';
+  readonly claim: SealClaim | null;
+  readonly bundle: {
     readonly sealer: string;
     readonly epoch: number;
     readonly stateRoot: string;
@@ -233,17 +255,19 @@ export async function historyManifest(t: Tendril, state: ControlState): Promise<
       coversThroughSeq = row.seq;
     }
     stateSnapshot = {
-      drvRef: snap.drvRef ?? null,
+      drvRef: snap.claim?.payload.drvRef ?? null,
       outputRef: outputRef(snap.hash),
-      claim: { kind: 'sealed-bundle', sealer: snap.sealer, epoch: snap.epoch, stateRoot: snap.stateRoot, historyDigest: snap.historyDigest, opCount: snap.opCount, size: snap.size },
+      claim: snap.claim ?? null,
+      bundle: { sealer: snap.sealer, epoch: snap.epoch, stateRoot: snap.stateRoot, historyDigest: snap.historyDigest, opCount: snap.opCount, size: snap.size },
       coversThroughSeq,
     };
   }
   const control = servedControlSnapshotMeta(t, state);
   const controlSnapshot: HistorySnapshotRef | null = control ? {
-    drvRef: control.drvRef ?? null,
+    drvRef: control.claim?.payload.drvRef ?? null,
     outputRef: outputRef(control.hash),
-    claim: { kind: 'sealed-bundle', sealer: control.sealer, epoch: -1, stateRoot: control.stateRoot, historyDigest: control.historyDigest, opCount: control.opCount, size: control.size },
+    claim: control.claim ?? null,
+    bundle: { sealer: control.sealer, epoch: -1, stateRoot: control.stateRoot, historyDigest: control.historyDigest, opCount: control.opCount, size: control.size },
     coversThroughSeq: 0,
   } : null;
   const manifest: HistoryManifest = {
