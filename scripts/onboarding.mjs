@@ -32,6 +32,7 @@ export const TUTORIAL_FILES = Object.freeze([
   'shared/connection.mjs',
   'shared/helpers/admission-view.mjs',
   'shared/helpers/agent-consumer.mjs',
+  'shared/helpers/agent-pipe.mjs',
   'shared/helpers/agent-requests.mjs',
   'shared/helpers/allowances.mjs',
   'shared/helpers/boot-fetch.mjs',

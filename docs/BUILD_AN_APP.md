@@ -235,6 +235,35 @@ A topic's state crosses the QuickJS VM boundary whole and is re-hashed on every 
 
 For the selected SQL kit, run the same commands from its workspace (`npm run page:new -- inventory --template inventory`). Its manifest is computed from the kit's verified package-public WASM graph without supplemental acquisition, a native addon or native data process. Tables are created later by an ordinary browser transaction. See [state models](STATE_MODELS.md).
 
+### The built-in Assistant needs the agent request pipe
+
+Every page has an Assistant (Page options -> Assistant, `@<agent-handle>`). It can take a message only when the page has all three parts of the agent request pipe:
+
+1. the `agentMessage` (and `agentReceipt`) commands, from `agentRequestCommands`;
+2. the `agentFeed` query, from `agentRequestQueries`;
+3. `$reducers` bindings for the `agent/message` and `agent/receipt` topics. Genesis pins only the app's own topics, so a page created without them has no reducer for those topics.
+
+The `inventory`, `notes`, `session` and `call` starters already include all three through one helper, `agentPipe()` from `shared/helpers/agent-pipe.mjs` (`@tendriller/kit`): spread `pipe.imports` and `pipe.topics` into the domain's `imports` and `topics`, and `pipe.commands` and `pipe.queries` into its definition. A page you write from scratch does the same:
+
+```js
+import { agentPipe } from '../../shared/helpers/agent-pipe.mjs';
+const pipe = agentPipe();                       // or agentPipe({ module: 'app/call' }) to share a reducer you already bind
+export const imports = { ...yourImports, ...pipe.imports };
+export const topics = { ...yourTopics, ...pipe.topics };
+// defineApplication({ commands: { ...yours, ...pipe.commands }, queries: { ...yours, ...pipe.queries } })
+```
+
+The browser checks this before the person types. A page missing the command or query, or (for the standard pipe) the two topic bindings, shows the Assistant disabled with a short notice (the page's author sees what is missing and how to add it; everyone else sees that it is unavailable), and the dock microphone is off. The check reruns on every change, so a live `$reducers` binding enables the composer without a reload. A page that maps the chat onto its own topics declares only `agentMessage` and `agentFeed`, and is judged by its definition alone.
+
+To add the pipe to a page that is already live, publish the reducer (the source of `RETAINED_FEED_REDUCER_SOURCE` from `shared/helpers/retained-feed.mjs`, or `pipe.imports['app/agent-pipe']`) and the bindings together, through the running agent program:
+
+```sh
+npx tendril --page kitchen reducers publish app/agent-pipe pages/kitchen/agent-pipe.reducer.mjs \
+  --bind agent/message=app/agent-pipe,agent/receipt=app/agent-pipe --operation bind-1
+```
+
+(or `tendril page sync-template` for a template instance). Both seed the reducer bytes and submit `$reducers` in one `commands` call, so they work through `tendril agent run` whatever the terminal binding's capabilities; the new definition still reaches browsers with a normal `npm run deploy`.
+
 ### Live stage updates & dedicated per-participant UIs (facets)
 
 Pages that keep long-lived browser state (such as `templates/call/` with active WebRTC video/audio) or expose different dedicated views for different people, roles, or devices over the same Chronolog data can use `tendril.publication.mountFacets` / `mountSlot`:

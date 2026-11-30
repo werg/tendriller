@@ -1,5 +1,6 @@
 import { defineApplication, defineCommand, defineQuery } from '@chronolog/peer-session/browser';
-import { contentResourceRoots, forkResourcesInput } from '../../shared/helpers/retained-feed.mjs';
+import { agentPipe } from '../../shared/helpers/agent-pipe.mjs';
+import { contentResourceRoots } from '../../shared/helpers/retained-feed.mjs';
 
 const reference = {
   type: 'object',
@@ -112,8 +113,12 @@ export default {
 };
 `.trimStart();
 
-export const imports = Object.freeze({ 'app/notes': NOTES_REDUCER_SOURCE });
-export const topics = Object.freeze({ notes: Object.freeze({ module: 'app/notes' }) });
+// The agent request pipe (`agentMessage`, `agentFeed`, `agent/message`, `agent/receipt`) is what the built-in
+// Assistant (Page options -> Assistant) needs; a page without it cannot take a message. Its fork resources
+// join the notes' own photos.
+const pipe = agentPipe({ forkRoots: async (view, input) => input.topics.includes('notes') ? contentResourceRoots((await deriveNotes(view)).map(note => note.source?.reference)) : [] });
+export const imports = Object.freeze({ 'app/notes': NOTES_REDUCER_SOURCE, ...pipe.imports });
+export const topics = Object.freeze({ notes: Object.freeze({ module: 'app/notes' }), ...pipe.topics });
 
 /** Notes per query page (the reducer caps a page at 500). */
 export const NOTES_PAGE = 200;
@@ -143,6 +148,7 @@ export const definition = defineApplication({
   id: 'shared-notes',
   version: '5',
   commands: {
+    ...pipe.commands,
     putNote: defineCommand({
       description: 'Create or edit a shared note; the current author-time projection is revisable.',
       input: { type: 'object', properties: { noteId, text: { type: 'string', minLength: 1, maxLength: 2000 } }, required: ['noteId', 'text'], additionalProperties: false },
@@ -165,11 +171,7 @@ export const definition = defineApplication({
     }),
   },
   queries: {
-    forkResources: defineQuery({
-      description: 'References of photos retained by the selected current notes.',
-      input: forkResourcesInput,
-      read: async (view, input) => input.topics.includes('notes') ? contentResourceRoots((await deriveNotes(view)).map(note => note.source?.reference)) : [],
-    }),
+    ...pipe.queries,
     notes: defineQuery({
       description: 'Derive the newest notes (null: one page; { limit }: up to limit), or their count ({ count: true }), from one coherent materialized snapshot.',
       input: { anyOf: [{ type: 'null' }, { type: 'object', properties: { limit: { type: 'integer', minimum: 1, maximum: 100000 }, count: { type: 'boolean' } }, additionalProperties: false }] },
