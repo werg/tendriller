@@ -53,6 +53,40 @@ function openNotificationRelay(session, receive) {
   });
 }
 
+/**
+ * One read of a page by a viewer that keeps nothing between runs (a Git clone of a public page, a
+ * one-shot CLI read): adopt the host's state snapshot when the session can (the same import a
+ * viewer's participation does), then one host round through the session's host link, which fetches
+ * only what that state does not cover: newer ops by sync-v3, archived ones from the history
+ * segments the host manifest lists. A trusted snapshot's covered history is never downloaded.
+ * Resolves `{ snapshot, round }`; a failed round rejects.
+ */
+export async function readPublicPage(session, peers, { signal } = {}) {
+  let adopted = false, covered = [];
+  if (typeof peers?.fetchSnapshot === 'function' && session.wantsSnapshotBootstrap?.()) {
+    const fetched = await peers.fetchSnapshot({ signal }).catch(() => null);
+    if (fetched?.bytes?.byteLength && await session.importMaterializedSnapshot(fetched.bytes).catch(() => false)) {
+      adopted = true;
+      covered = (await readSnapshotBundleHeader(fetched.bytes, session.logId).catch(() => null))?.ops?.ids ?? [];
+    }
+  }
+  const handle = acquireHostSync(session, peers);
+  let round;
+  try {
+    if (covered.length) handle.coverControl(covered);
+    round = await handle.synchronize();
+  } finally { handle.release(); }
+  // Ops the host lists but serves only from history segments must have arrived from them (or be
+  // covered by the adopted state): a partial read must not pass for the page.
+  const owed = (round?.control?.unavailable ?? []).filter(id => !covered.includes(id));
+  if (owed.length) {
+    const held = session.factIds('public');
+    const missing = owed.filter(id => !held.has(id));
+    if (missing.length) throw Object.assign(new Error(`${missing.length} archived operation(s) could not be read from the host's history segments.`), { code: 'HISTORY_INCOMPLETE', missing });
+  }
+  return { snapshot: adopted, round };
+}
+
 /** Optional background introductions. Local authoring and opening never wait for this controller. */
 export function participateApplication(session, {
   peers, openDirectConnection,
