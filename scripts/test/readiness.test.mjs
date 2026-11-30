@@ -32,7 +32,7 @@ test('derivation: access, control, state, history, keys, settled', () => {
   const session = fakeSession({ status: { controlSnapshot: 'provisional', keyState: 'missing-lockbox' } });
   assert.deepEqual(deriveReadiness(session), {
     access: 'awaiting', role: 'peer', control: 'provisional', state: 'own', history: 'current', keys: 'missing-lockbox',
-    canAuthor: true, fold: 'idle', basis: null, settled: false,
+    canAuthor: true, fold: 'idle', basis: null, settled: false, waitingHistory: 0, excluded: 0,
   });
   session.roles = { reader: true, writer: true };
   session.status = { ...session.status, controlSnapshot: undefined, snapshot: 'trusted', extensions: { history: 'catching-up' } };
@@ -44,6 +44,18 @@ test('derivation: access, control, state, history, keys, settled', () => {
   assert.equal(deriveReadiness(session).settled, true, 'a trusted snapshot is settled');
   session.roles.administrator = true;
   assert.equal(deriveReadiness(session).access, 'administrator');
+});
+
+test('a late op waiting for history or an excluded op never makes the fold pending; real dependencies do', () => {
+  const dep = n => n.toString(16).padStart(64, '0');
+  const parked = fakeSession({ status: { pendingDependencies: [`history/${dep(1)}`, `history/${dep(2)}`, `excluded/${dep(3)}`] } });
+  const value = deriveReadiness(parked);
+  assert.equal(value.fold, 'idle', 'a session booted from a snapshot stays usable');
+  assert.equal(value.waitingHistory, 2);
+  assert.equal(value.excluded, 1);
+  for (const real of [`cas/${dep(4)}`, `module/${dep(5)}`, `op/${dep(6)}`]) {
+    assert.equal(deriveReadiness(fakeSession({ status: { pendingDependencies: [`history/${dep(1)}`, real] } })).fold, 'pending', real);
+  }
 });
 
 test('access: removed only from the on-log removed list; a public log reads; a closed session is none', () => {

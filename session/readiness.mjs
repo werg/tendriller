@@ -29,7 +29,7 @@
  * `peer`. It follows membership: a viewer made a writer becomes a peer, and back.
  */
 
-export const READINESS_FIELDS = Object.freeze(['access', 'role', 'control', 'state', 'history', 'keys', 'canAuthor', 'fold', 'basis', 'settled']);
+export const READINESS_FIELDS = Object.freeze(['access', 'role', 'control', 'state', 'history', 'keys', 'canAuthor', 'fold', 'basis', 'settled', 'waitingHistory', 'excluded']);
 export const READINESS_EDGES = Object.freeze(['became-reader', 'control-settled', 'state-settled', 'removed']);
 const READS = new Set(['reader', 'writer', 'administrator']);
 const RANK = Object.freeze({ none: 0, awaiting: 0, removed: 0, reader: 1, writer: 2, administrator: 3 });
@@ -72,11 +72,21 @@ export function roleOf(session, identity) {
   return roleFor(has('isAdministrator') ? 'administrator' : has('isWriter') ? 'writer' : 'reader', session.genesis?.privateLog);
 }
 
+/**
+ * Pending dependencies that never block the fold: `history/<opId>` (a late op parked before an
+ * adopted frontier until history or a newer checkpoint arrives) and `excluded/<opId>` (an op the
+ * closed history frontier excluded). A session booted from a snapshot stays usable; they are
+ * counted in `waitingHistory` / `excluded` instead.
+ */
+const NON_BLOCKING = /^(?:history|excluded)\//u;
+const countDeps = (status, prefix) => (status?.pendingDependencies ?? []).filter(dep => typeof dep === 'string' && dep.startsWith(prefix)).length;
+
 function deriveFold(status) {
   if (status?.stuck) return 'stuck';
   if (status?.materializationError) return 'failed';
   if ((status?.phase ?? 'ready') !== 'ready' || (status?.database ?? 'ready') !== 'ready') return 'opening';
-  if ((status?.pendingOperations ?? 0) > 0 || (status?.pendingDependencies?.length ?? 0) > 0) return 'pending';
+  const blocking = (status?.pendingDependencies ?? []).filter(dep => typeof dep !== 'string' || !NON_BLOCKING.test(dep)).length;
+  if ((status?.pendingOperations ?? 0) > 0 || blocking > 0) return 'pending';
   return 'idle';
 }
 
@@ -99,6 +109,8 @@ export function deriveReadiness(session) {
     fold: deriveFold(status),
     basis: revision?.basis ?? null,
     settled: control !== 'provisional' && state !== 'provisional' && history === 'current',
+    waitingHistory: countDeps(status, 'history/'),
+    excluded: countDeps(status, 'excluded/'),
   });
 }
 
