@@ -222,7 +222,7 @@ describe('history archive', () => {
       expect(streamed.bytes).toBeGreaterThan(OLD_SINGLE_READ_BYTES);
       expect(streamed.live).toBeLessThan(streamed.bytes);
     } finally { await admin.close(); }
-  });
+  }, 120_000); // Writes past 16 MiB through the archive: ~14 s alone, longer under a loaded gate.
 
   it('serves the snapshot by hash only while the manifest names it, never as immutable', async () => {
     const { h, admin } = await openPage();
