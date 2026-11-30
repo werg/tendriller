@@ -396,14 +396,14 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
     const label = rawLabel || null;
     const email = validOptionalEmail(b.email);
     const view = typeof b.view === "string" ? b.view.trim() || null : null;
-    const branch = typeof b.branch === "string" ? b.branch.trim() || null : null;
+    if (b.branch !== undefined && b.branch !== null) throw new HttpError(400, "branch_route_on_log", "A link's branch is a signed $publications route: create the link, then setRoute link:<id> (tendril source route <slug> link:<id> <branch>)");
     if (email !== null && b.role !== "guest") throw new HttpError(400, "bad_request", "Email restriction is only supported on guest invite links");
     const link = await t.createLink(b.role, label, expiresIn, false, () => {
       if (!currentPrincipal(t, principal, effectiveKey)) throw new HttpError(401, "unauthorized");
       const total = t.db.one<{ n: number }>("SELECT COUNT(*) AS n FROM links")?.n ?? 0;
       if (total >= 50) throw new HttpError(429, "link_limit", "At most 50 links are allowed per page");
-    }, email, view, branch);
-    addActivity(t, { kind: "link", summary: `Created ${b.role} link${label ? ` (${label})` : ""}${branch ? ` [~${branch}]` : ""}${view ? ` → ${view}` : ""}${email ? ` for ${email}` : ""}`, by: `owner:${principal.accountId ?? "unknown"}` });
+    }, email, view);
+    addActivity(t, { kind: "link", summary: `Created ${b.role} link${label ? ` (${label})` : ""}${view ? ` → ${view}` : ""}${email ? ` for ${email}` : ""}`, by: `owner:${principal.accountId ?? "unknown"}` });
     return json(t.renderLink(link), 201);
   }
   const deleteLink = /^links\/([A-Za-z0-9_-]{1,64})$/.exec(sub);

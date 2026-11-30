@@ -189,6 +189,7 @@ A single Tendril page can publish **multiple built UIs from different Git branch
 - **Branch-level access controls (single source of truth in `$publications`):**
   - **Write/publish ACL (enforced on-log by `$publications` and `chronolog/source` via Chronolog's shared `branchWriteAllowed`):** `admins`, `publishers`, or `restricted` (by explicit `keys`, `$admission` capability `scopes`, or host-attested `owner.accountId`; always requires active `writer` status so removed/demoted keys grant nothing). A participant or personal agent who is only a `writer` (not a global `publisher`) can still push and publish to their own personal branch while being denied writes to `main`.
   - **Read ACL (defined and queried in `$publications` via `canRead` / `evaluateBranchRead`; enforced by the blind host on `P~<branch>/`, `_publications/<v>/`, `_tendril/info`, `_tendril/publication-ready`, `peers/publication`, `_tendril/cas/*`, and `_tendril/trees/*`):** `all`, `members`, or `restricted` (`accounts`, `links` — including pre-redemption `invite:<inviteId>` tokens — `keys`, `groups`), with optional `hidden: true` (returns `404` instead of `403` to hide branch existence from unauthorized viewers). Administrators and the page owner can always read every branch.
+  - **Org-group reads (`read.groups`, e.g. `github-team:acme/eng`, `github-org:acme`, `google-domain:acme.com`):** a viewer's groups come only from the host attestation recorded on its `$admission` member (`attested.attestation.payload.groups`), which the host signs from the account's verified org memberships (GitHub org/team sync and webhooks, Google Workspace `hd`), limited to the groups this page's signed policies name, so no other membership reaches the public log. Nothing a viewer, a query or an op says counts as a group. When membership changes, or a policy starts or stops naming a group (a new `read.groups` covers existing members without re-admission), the host signs a newer attestation and an online administrator (browser or `tendril agent run`) submits it as `$admission` `refreshAttestation`; the read follows on that op. **Staleness window:** a GitHub webhook or Google sign-in takes effect as soon as an administrator is online (seconds); a change seen only by the next GitHub org sync (sign-in or **Sync GitHub Orgs & Teams**, cached 30 minutes) waits for that sync. Until the refresh lands, the member keeps the groups of its recorded attestation, so restrict data, not only UI code, with key groups when a departure must be immediate.
   - **Branch retention & offline SW:** Version GC preserves every active branch head (never evicting another branch's live version), live branch updates notify only tabs watching that branch, and the Service Worker caches visited branches per branch (`latestByBranch`) for full offline reloads.
 
 ### When to use Published Branch Views vs. Facets vs. Page Forks
@@ -206,6 +207,7 @@ Manage branches and policies from the CLI:
 tendril source branches <slug>
 tendril source branch-policy <slug> supervisor --kind shared --read restricted --read-links invite:<inviteId> --hidden
 tendril source branch-policy <slug> alice --kind personal --owner-account <accountId> --read restricted --write restricted
+tendril source branch-policy <slug> eng --read restricted --read-groups github-team:acme/eng,google-domain:acme.com --hidden
 tendril source route <slug> account:<accountId> supervisor
 tendril source publish <slug> --ref supervisor --branch supervisor
 tendril source default-branch <slug> main
@@ -230,6 +232,8 @@ surface:
 | `source_commit` | Apply a `{ [path]: content \| null }` patch with a stable `operationId`; `expectedOldSha` names the commit you edited; `dryRunReducerPath` loads a changed reducer in QuickJS first |
 | `source_delete_ref` | Delete a branch, tag, or resolved conflict ref |
 | `source_default_branch` | Read or change the repository's default branch |
+| `source_branch_policy` | Set a published branch's read/write policy (`$publications` `configureBranch`), including `read.groups` |
+| `source_route` | Route `account:` / `pk:` / `invite:` / `link:` targets to a branch at the page address, or clear the route |
 
 On private pages the trees and files are encrypted content held by the page's devices. Use the
 local tools there (`tendril mcp-stdio`, `tendril source`, `git-remote-tendril`); hosted MCP answers

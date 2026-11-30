@@ -36,7 +36,7 @@ export interface PageManagementView {
   lifetime: string;
   tab: 'device' | 'person' | 'agent';
   message?: string;
-  createdLink?: { url: string; role: string; email: string | null; branch?: string | null } | null;
+  createdLink?: { url: string; role: string; email: string | null } | null;
   pendingGuests: number;
   primaryAgentId: string | null;
   rosterAgents: Array<{ id: string; handle: string; bio: string | null; kind: 'workspace' | 'hosted-mcp'; is_primary: boolean; origin: string }>;
@@ -112,11 +112,8 @@ export function renderPageManagementHtml(view: PageManagementView): string {
     return `<li class="list-item"><div class="list-item-main"><div class="list-item-title">${icon(link.role === 'guest' ? 'user-plus' : 'link')} ${text(link.label || roleLabel)} <span class="badge ${roleClass}">${roleLabel}</span>${branchBadge}${emailBadge}</div><p class="list-item-sub"><code>${text(link.url)}</code><br>${text(expiry)}</p>${qrHtml}</div><form class="inline-form" action="${actionURL}" method="post"><input type="hidden" name="action" value="revoke-link"><input type="hidden" name="link_id" value="${text(link.id)}"><button class="sm danger">Revoke</button></form></li>`;
   }).join('');
   const branchList = view.branches ?? [];
-  const branchOptions = branchList.length > 1
-    ? `<div class="field"><label class="field-label" for="link-branch">Default view branch (optional)</label><select id="link-branch" name="branch"><option value="">Page default</option>${branchList.map(b => `<option value="${text(b.name)}">~${text(b.name)}${b.isDefault ? ' (default)' : ''}</option>`).join('')}</select></div>`
-    : '';
   const branchesCard = branchList.length > 0
-    ? `<section class="card" id="branches" aria-labelledby="branches-title"><div class="card-head"><div><h2 id="branches-title">Branches &amp; Views</h2><p>Published UI views served over the same Chronolog state. Open any branch explicitly at <code>~&lt;branch&gt;/</code>, or bind a guest invite to route them automatically.</p></div><span class="badge">${branchList.length} ${branchList.length === 1 ? 'branch' : 'branches'}</span></div><ul class="list">${branchList.map(b => {
+    ? `<section class="card" id="branches" aria-labelledby="branches-title"><div class="card-head"><div><h2 id="branches-title">Branches &amp; Views</h2><p>Published UI views served over the same Chronolog state. Open any branch explicitly at <code>~&lt;branch&gt;/</code>. Who lands on which branch at the page address is a signed route: <code>tendril source route &lt;slug&gt; link:&lt;id&gt;|invite:&lt;id&gt;|account:&lt;id&gt; &lt;branch&gt;</code>.</p></div><span class="badge">${branchList.length} ${branchList.length === 1 ? 'branch' : 'branches'}</span></div><ul class="list">${branchList.map(b => {
       const badges = [
         b.isDefault ? '<span class="badge ok">Default</span>' : '',
         b.kind === 'personal' ? '<span class="badge">Personal</span>' : '',
@@ -145,7 +142,6 @@ export function renderPageManagementHtml(view: PageManagementView): string {
               <input type="hidden" name="action" value="create-link">
               <div class="field-row"><div class="field"><label class="field-label" for="link-email">Their email (optional)</label><input id="link-email" name="email" type="email" maxlength="254" placeholder="Anyone with the link"></div><div class="field"><label class="field-label" for="link-label">Label (optional)</label><input id="link-label" name="label" maxlength="100" placeholder="e.g. Alex or Living room tablet"></div></div>
               <div class="field-row"><div class="field"><label class="field-label" for="link-role">Access</label><select id="link-role" name="role"><option value="guest">Guest — signs in and joins</option><option value="display">Page-only — page files, no sign-in</option></select></div><div class="field"><label class="field-label" for="link-expiry">Expires</label><select id="link-expiry" name="expires_in"><option value="604800">In 7 days</option><option value="86400">In 24 hours</option><option value="2592000">In 30 days</option><option value="">Never</option></select></div></div>
-              ${branchOptions}
               <div class="actions"><button>${icon('link')} Create share link</button></div>
             </form>${linkResult}</div>
           <div class="tab-panel" id="panel-agent"><h3${c('pageManage.add.agentTitle', pm.add.agentTitle)}>${txt(pm.add.agentTitle)}</h3><p class="muted" style="font-size:.9rem"${c('pageManage.add.agentLead', pm.add.agentLead)}>${txt(pm.add.agentLead)}</p>
@@ -254,7 +250,7 @@ export async function handleManagement(t: Tendril, req: Request, base: string, p
   const owner = principal.role === 'owner' && !!principal.accountId;
   let message = '';
   let tab: 'device' | 'person' | 'agent' = 'device';
-  let createdLink: { url: string; role: string; email: string | null; branch?: string | null } | null = null;
+  let createdLink: { url: string; role: string; email: string | null } | null = null;
   const accountAgents: AccountAgent[] = owner ? await listAccountAgents(t.env, principal.accountId!) : [];
   if (req.method === 'POST') {
     if (!owner) throw new HttpError(403, 'forbidden', 'Only the signed-in owner can manage this page');
@@ -315,7 +311,6 @@ export async function handleManagement(t: Tendril, req: Request, base: string, p
       if (role !== 'guest' && role !== 'display') throw new HttpError(400, 'bad_request', 'Choose a guest invite or page-only link');
       const label = (form.get('label') ?? '').trim().slice(0, 100) || null;
       const email = validOptionalEmail(form.get('email'));
-      const branch = (form.get('branch') ?? '').trim() || null;
       if (email !== null && role !== 'guest') throw new HttpError(400, 'bad_request', 'Email restriction is only supported on guest invite links');
       const rawExpiry = form.get('expires_in')?.trim() ?? '';
       const expiresIn = rawExpiry ? Number(rawExpiry) : null;
@@ -328,11 +323,11 @@ export async function handleManagement(t: Tendril, req: Request, base: string, p
           throw new HttpError(401, 'unauthorized', 'The owner session changed. Sign in and review this action again.');
         const total = t.db.one<{ n: number }>('SELECT COUNT(*) AS n FROM links')?.n ?? 0;
         if (total >= 50) throw new HttpError(429, 'link_limit', 'At most 50 links are allowed per page');
-      }, email, null, branch);
+      }, email);
       const createdUrl = t.renderLink(created).url;
-      addActivity(t, { kind: 'link', summary: `Created ${role} link${label ? ` (${label})` : ''}${branch ? ` [~${branch}]` : ''}${email ? ` for ${email}` : ''}`, by: `owner:${principal.accountId}` });
-      message = `${role === 'guest' ? 'Guest invite' : 'Page-only'} link created${branch ? ` (~${branch})` : ''}${email ? ` for ${email}` : ''}: ${createdUrl}`;
-      createdLink = { url: createdUrl, role, email, branch };
+      addActivity(t, { kind: 'link', summary: `Created ${role} link${label ? ` (${label})` : ''}${email ? ` for ${email}` : ''}`, by: `owner:${principal.accountId}` });
+      message = `${role === 'guest' ? 'Guest invite' : 'Page-only'} link created${email ? ` for ${email}` : ''}: ${createdUrl}`;
+      createdLink = { url: createdUrl, role, email };
       tab = 'person';
     } else if (action === 'revoke-link') {
       const id = form.get('link_id') ?? '';
@@ -391,8 +386,11 @@ export async function handleManagement(t: Tendril, req: Request, base: string, p
       origin,
     };
   });
-  const shareLinks = owner ? t.listLinks().filter(link => link.role !== 'owner') : [];
   const control = owner ? await readControlState(t) : null;
+  // A link's branch is its signed `$publications` route (`link:<id>`), shown here, set on-log.
+  const linkRoutes = control ? publicationsBranches(control).routes : {};
+  const shareLinks = owner ? t.listLinks().filter(link => link.role !== 'owner')
+    .map(link => ({ ...link, branch: linkRoutes[`link:${link.id}`] ?? null })) : [];
   const defBranch = control ? publicationsBranches(control).defaultBranch : defaultBranch(t);
   const branches = owner && control
     ? Object.entries(publicationsBranches(control).branches).map(([name, entry]) => ({
