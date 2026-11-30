@@ -282,6 +282,36 @@ test('paths outside the source path policy and secrets on public pages are refus
   }
 });
 
+test('a session that cannot tell whether its log is private never stores source as public content', async () => {
+  const { session } = await openSourceLog({ privateLog: true });
+  try {
+    // An attached session: no genesis, no owner extensions, topic reads are async.
+    const puts = [];
+    let keysFail = true;
+    const attached = new Proxy(session, {
+      get(target, prop) {
+        if (prop === 'genesis' || prop === 'extensions') return undefined;
+        if (prop === 'topic') return async name => {
+          if (name === '$keys' && keysFail) throw new Error('worker restarting');
+          return target.topic(name);
+        };
+        if (prop === 'content') return { ...target.content, put: (bytes, options) => { puts.push(options.visibility); return target.content.put(bytes, options); } };
+        const value = Reflect.get(target, prop, target);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+    const repo = createSourceRepo(attached);
+    await assert.rejects(repo.commit({ files: { 'page.mjs': 'export const secret = 1;\n' }, message: 'x', operationId: 'unknown-visibility' }), { code: 'source_visibility_unknown' });
+    assert.deepEqual(puts, []);
+    keysFail = false;
+    const res = await repo.commit({ files: { 'page.mjs': 'export const secret = 1;\n' }, message: 'x', operationId: 'known-visibility' });
+    assert.equal(res.outcome, 'updated');
+    assert.ok(puts.length > 0 && puts.every(v => v === 'private'), String(puts));
+  } finally {
+    await session.close();
+  }
+});
+
 test('a 10 MB private repository round-trips through encrypted content', async () => {
   const { session } = await openSourceLog({ privateLog: true });
   try {

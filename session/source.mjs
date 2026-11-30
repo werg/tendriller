@@ -298,7 +298,11 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
         if (typeof meta?.privateLog === 'boolean') return (cachedPrivateLog = meta.privateLog);
       } catch { /* fall through */ }
     }
-    const keys = await topicState('$keys').catch(() => null);
+    // A private log's genesis always defines the default key group. Unknown is never public:
+    // a failed read must not turn private source into public CAS blobs.
+    let keys;
+    try { keys = await topicState('$keys'); }
+    catch (error) { throw failure('source_visibility_unknown', `Cannot tell whether this page's source is private (${error?.message ?? error}); refusing to store it.`); }
     return (cachedPrivateLog = Boolean(keys?.groups?.default));
   };
   const publicCas = session.cas ?? (typeof session.extensions?.call === 'function' ? {
