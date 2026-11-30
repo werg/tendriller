@@ -95,7 +95,11 @@ export const HOSTED_EXECUTORS = {
     try {
       const tab = owner.pages()[0] ?? await owner.newPage();
       watchPage(runtime, tab, `${OWNER_PROFILE}/${params.slug}`);
-      await tab.goto(page.page_url, { timeout: 60_000 });
+      // An open-read page serves its base to anyone, so the owner signs in through the service's page
+      // sign-in step (the page's open_url), which leaves an owner page session on the page origin.
+      const key = /\/s\/([^/]+)\//.exec(new URL(page.page_url).pathname)?.[1];
+      await tab.goto(key ? `${world.host.service}/auth/page?tendril=${page.id}&key=${key}` : page.page_url, { timeout: 60_000 });
+      await poll(() => tab.url(), url => url.startsWith(new URL(page.page_url).origin), { timeoutMs: 30_000, intervalMs: 500 });
       // The page's application ID, from the agent program's own session of it.
       const doctor = await world.tendril(['--page', params.slug, 'doctor'], { timeoutMs: 60_000 });
       const applicationId = { value: doctor.identity?.applicationId ?? doctor.scope?.applicationId ?? null };
