@@ -315,8 +315,8 @@ export function storeMailboxOps(t: Tendril, state: ControlState, ops: readonly V
     const quota = ledgerFor(effectiveUploader);
     if (!quota.makeRoom(op.raw.byteLength)) { refused.push({ id: op.opId, reason: 'quota' }); continue; }
     quota.add(op.raw.byteLength);
-    t.db.run('INSERT INTO mailbox_ops(seq, op_id, log_id, author, author_ts, uploader, raw, stored_at, size) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)',
-      nextSeq(t), op.opId, op.logId, op.author, op.authorTs, effectiveUploader, blob(op.raw), now, op.raw.byteLength);
+    t.db.run('INSERT INTO mailbox_ops(seq, op_id, log_id, author, author_ts, uploader, raw, stored_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?)',
+      nextSeq(t), op.opId, op.logId, op.author, op.authorTs, effectiveUploader, blob(op.raw), now);
     added.push(op.opId);
   }
   for (const quota of ledgers.values()) quota.finish();

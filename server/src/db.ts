@@ -31,7 +31,7 @@ CREATE INDEX IF NOT EXISTS mailbox_envelopes_uploader ON mailbox_envelopes (uplo
 CREATE INDEX IF NOT EXISTS mailbox_envelopes_segment ON mailbox_envelopes (segment);
 CREATE INDEX IF NOT EXISTS mailbox_envelopes_op ON mailbox_envelopes (op_id);
 CREATE TABLE IF NOT EXISTS mailbox_ops (seq INTEGER PRIMARY KEY, op_id TEXT NOT NULL UNIQUE, log_id TEXT NOT NULL, author TEXT NOT NULL, author_ts INTEGER NOT NULL,
-  uploader TEXT NOT NULL, raw BLOB NOT NULL, stored_at INTEGER NOT NULL, segment TEXT, spill INTEGER NOT NULL DEFAULT 0, size INTEGER NOT NULL);
+  uploader TEXT NOT NULL, raw BLOB NOT NULL, stored_at INTEGER NOT NULL, segment TEXT, spill INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS mailbox_ops_uploader ON mailbox_ops (uploader, seq);
 CREATE INDEX IF NOT EXISTS mailbox_ops_segment ON mailbox_ops (segment);
 CREATE TABLE IF NOT EXISTS history_segments (hash TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK(kind IN ('ops','control','envelopes')),
