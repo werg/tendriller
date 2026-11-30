@@ -394,6 +394,12 @@ export async function openWorld({ golden, goldenDirectory, directory, transport 
   lifetime('host-start', { port: golden.port });
   const events = [];
   let agent, agentGeneration = 0;
+  /** The agent program has connected to the hub and every fixture page reports running. */
+  const awaitAgentReady = async program => {
+    await program.waitFor(value => value.hub === 'connected', 'a hub connection', 90_000);
+    for (const page of [...Object.values(golden.pages), ...Object.values(golden.media ?? {}), ...Object.values(golden.open ?? {})])
+      await program.waitFor(value => value.page === page.id && value.state === 'running', `page ${page.slug} running`, 90_000);
+  };
   const world = {
     golden, directory, app, preload, cli, host, events, logs,
     control: hostControl(host.service),
@@ -410,7 +416,15 @@ export async function openWorld({ golden, goldenDirectory, directory, transport 
       return JSON.parse(result.stdout);
     },
     async startAgent({ wait = true } = {}) {
-      if (agent && agent.child.exitCode === null && agent.child.signalCode === null) throw Error('Agent program already running');
+      // The model can call an agent stopped while its process is still alive (a start whose readiness wait failed,
+      // a kill that has not fired yet, a frozen process). Starting means "an agent program is serving"; a second
+      // instance would only be refused by the single-instance fence, so adopt the live one and wait for readiness.
+      if (world.agentAlive) {
+        lifetime('agent-start-adopted', { generation: agent.generation, pid: agent.child.pid });
+        agent.child.kill('SIGCONT');
+        if (wait) await awaitAgentReady(agent);
+        return agent;
+      }
       const generation = ++agentGeneration;
       const out = join(logs, `agent-${generation}.stdout.log`), err = join(logs, `agent-${generation}.stderr.log`);
       agent = startAgentProgram({ cwd: app, preload: agentPreload, cli, events, maxEvents: 20_000, stderrLimit: 20_000,
@@ -426,11 +440,7 @@ export async function openWorld({ golden, goldenDirectory, directory, transport 
         if (!program.requestedExit) world.unexpectedExits.push({ generation, pid, code, signal, at: new Date().toISOString(), stderr: program.stderr().slice(-3_000) });
       }, () => {});
       agent.child.stderr.on('data', bytes => { void appendFile(err, bytes).catch(() => {}); });
-      if (wait) {
-        await agent.waitFor(value => value.hub === 'connected', 'a hub connection', 90_000);
-        for (const page of [...Object.values(golden.pages), ...Object.values(golden.media ?? {}), ...Object.values(golden.open ?? {})])
-          await agent.waitFor(value => value.page === page.id && value.state === 'running', `page ${page.slug} running`, 90_000);
-      }
+      if (wait) await awaitAgentReady(agent);
       return agent;
     },
     async killAgent(signal = 'SIGKILL') {
