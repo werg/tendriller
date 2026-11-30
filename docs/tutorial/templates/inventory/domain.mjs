@@ -1,4 +1,5 @@
 import { defineApplication, defineCommand, defineQuery } from '@chronolog/peer-session/browser';
+import { agentPipe } from '../../shared/helpers/agent-pipe.mjs';
 
 const id = { type: 'string', minLength: 1, maxLength: 128 };
 const quantity = { type: 'integer', minimum: 0, maximum: 1_000_000 };
@@ -12,10 +13,14 @@ const quantity = { type: 'integer', minimum: 0, maximum: 1_000_000 };
  * - `runUserDdl` lets any writer create/alter/drop their own personal SQLite tables safely
  * - Portable WebAssembly runtime, identical in browser, Node 22+, and hosted MCP Workers
  */
-export const imports = Object.freeze({});
+// The agent request pipe (`agentMessage`, `agentFeed`, `agent/message`, `agent/receipt`) is what the built-in
+// Assistant (Page options -> Assistant) needs; a page without it cannot take a message.
+const pipe = agentPipe();
+export const imports = pipe.imports;
 export const topics = Object.freeze({
   inventory: Object.freeze({ module: 'chronolog/sql' }),
   proposals: Object.freeze({ module: 'chronolog/workflow', export: 'stateMachine' }),
+  ...pipe.topics,
 });
 
 export async function deriveInventory(view) {
@@ -55,6 +60,7 @@ export const definition = defineApplication({
   id: 'shared-inventory',
   version: '3',
   commands: {
+    ...pipe.commands,
     initialize: defineCommand({
       description: 'Create inventory tables, RLS triggers, and initial rows as an atomic SQLite-CAS migration.',
       input: { type: 'null' },
@@ -231,6 +237,7 @@ export const definition = defineApplication({
     }),
   },
   queries: {
+    ...pipe.queries,
     inventory: defineQuery({
       description: 'Derive rows, balances, details and schema from one coherent current local snapshot.',
       input: { type: 'null' },
