@@ -94,12 +94,18 @@ snapshot reads, authors, admits and rotates with no history fetch at all.
      segments: [{ hash, kind: 'control' | 'ops' | 'envelopes', firstSeq, lastSeq, count, bytes, covered? }],
      stateSnapshot: { drvRef, outputRef: 'cas:sha256-<bundle>', claim, coversThroughSeq } | null,
      controlSnapshot: { drvRef, outputRef, claim, coversThroughSeq: 0 } | null,
-     coverage: { ops: { throughSeq, count, dropped, closedThroughMs }, control: { count } } }
+     coverage: { ops: { throughSeq, count, dropped, closedThroughMs, operations, history },
+                 control: { count, operations, history } } }
    ```
 
-   The snapshot entry has the shape of a Chronolog derivation result: today a sealed
-   bundle has no derivation node (`drvRef: null`), `outputRef` names the bundle and
-   `claim` is what its blind header states (sealer, epoch, roots, op count, size).
+   The snapshot entry has the shape of a Chronolog derivation result: `drvRef` is the
+   replay derivation the bundle header claims (null for an unproven cache),
+   `outputRef` names the bundle and `claim` is what its blind header states (sealer,
+   epoch, roots, op count, size). Coverage carries that derivation's content-addressed
+   `operations` (the step's `chronolog-history/v3` delta) and cumulative `history`
+   refs next to the host-local `throughSeq` / `count`: they are what the snapshot's
+   drv inputs and "settled" mean for peers. They are null until the host holds the
+   drv node (peers push it to the control or mailbox CAS).
    `coversThroughSeq` is the highest sequence through which every public op is
    covered by that snapshot; `covered: true` marks a control or envelope segment
    whose every fact the manifest's snapshot covers (control: the control bundle on

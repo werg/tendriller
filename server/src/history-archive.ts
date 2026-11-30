@@ -22,7 +22,7 @@
  * which travels in sync-v3 meta (`historyRevision`) and in the history head.
  */
 import { bytesToHex, decodeRecord, encodeRecord } from '@chronolog/authority';
-import { decodeSignedOperation, encryptedEnvelopeDigest, operationIdDigest } from '@chronolog/peer-session/kernel';
+import { decodeCasNode, decodeDerivationNode, decodeSignedOperation, derivationInput, encryptedEnvelopeDigest, operationIdDigest, parseCasRef } from '@chronolog/peer-session/kernel';
 import { decodeHttpSyncPayload, encodeHttpSyncPayload, HTTP_SYNC_V3_MEDIA_TYPE } from '@chronolog/peer-session/mirror';
 import type { Principal } from './access';
 import { servedSnapshotCoveredEnvelopes, servedSnapshotCoveredOps, servedSnapshotMeta } from './app-snapshot';
@@ -78,8 +78,8 @@ export interface HistorySegmentEntry {
 
 /**
  * A snapshot as a reference, shaped after Chronolog's derivation results (`{ drvRef, outputRef }`
- * plus a claim): today's bundles have no derivation node (`drvRef: null`), the output is the
- * sealed bundle by hash, and the claim is what its blind header states.
+ * plus a claim): `drvRef` is the replay derivation the bundle header claims (null for an unproven
+ * cache), the output is the sealed bundle by hash, and the claim is what its blind header states.
  */
 export interface HistorySnapshotRef {
   readonly drvRef: string | null;
@@ -113,9 +113,37 @@ export interface HistoryManifest {
    * content-addressed `operations` / `history` refs of the replay derivation can join it.
    */
   readonly coverage: {
-    readonly ops: { readonly throughSeq: number; readonly count: number; readonly dropped: number; readonly closedThroughMs: string | null };
-    readonly control: { readonly count: number };
+    readonly ops: { readonly throughSeq: number; readonly count: number; readonly dropped: number; readonly closedThroughMs: string | null } & ReplayRefs;
+    readonly control: { readonly count: number } & ReplayRefs;
   };
+}
+
+/**
+ * The content-addressed history a snapshot's replay derivation consumed (Chronolog derivations):
+ * `operations` (the step's delta, `chronolog-history/v3`) and the cumulative `history`. They are
+ * what the snapshot's drv inputs and "settled" mean for peers, next to the host-local
+ * `throughSeq` / `count`. Null when the snapshot claims no derivation or the host does not hold
+ * its drv node (peers push it to the control or mailbox CAS).
+ */
+export interface ReplayRefs {
+  readonly operations: string | null;
+  readonly history: string | null;
+}
+
+const NO_REFS: ReplayRefs = { operations: null, history: null };
+
+export function replayRefs(t: Tendril, drvRef: string | null | undefined): ReplayRefs {
+  if (!drvRef) return NO_REFS;
+  try {
+    const hash = parseCasRef(drvRef);
+    const row = t.db.one<{ bytes: ArrayBuffer | Uint8Array }>('SELECT bytes FROM control_cas WHERE hash = ?', hash)
+      ?? t.db.one<{ bytes: ArrayBuffer | Uint8Array }>('SELECT bytes FROM mailbox_cas WHERE hash = ?', hash);
+    if (!row) return NO_REFS;
+    const node = decodeDerivationNode(decodeCasNode(asBytes(row.bytes)).bytes);
+    return { operations: derivationInput(node, 'operations') ?? null, history: derivationInput(node, 'history') ?? null };
+  } catch {
+    return NO_REFS;
+  }
 }
 
 const segmentKey = (t: Tendril, hash: string): string => `t/${t.tid}/history/${hash}`;
@@ -205,7 +233,7 @@ export async function historyManifest(t: Tendril, state: ControlState): Promise<
       coversThroughSeq = row.seq;
     }
     stateSnapshot = {
-      drvRef: null,
+      drvRef: snap.drvRef ?? null,
       outputRef: outputRef(snap.hash),
       claim: { kind: 'sealed-bundle', sealer: snap.sealer, epoch: snap.epoch, stateRoot: snap.stateRoot, historyDigest: snap.historyDigest, opCount: snap.opCount, size: snap.size },
       coversThroughSeq,
@@ -213,7 +241,7 @@ export async function historyManifest(t: Tendril, state: ControlState): Promise<
   }
   const control = servedControlSnapshotMeta(t, state);
   const controlSnapshot: HistorySnapshotRef | null = control ? {
-    drvRef: null,
+    drvRef: control.drvRef ?? null,
     outputRef: outputRef(control.hash),
     claim: { kind: 'sealed-bundle', sealer: control.sealer, epoch: -1, stateRoot: control.stateRoot, historyDigest: control.historyDigest, opCount: control.opCount, size: control.size },
     coversThroughSeq: 0,
@@ -231,8 +259,9 @@ export async function historyManifest(t: Tendril, state: ControlState): Promise<
         count: opsSegments.reduce((sum, s) => sum + s.count, 0),
         dropped: t.db.one<{ n: number }>('SELECT COUNT(*) AS n FROM mailbox_ops WHERE spill = -1')?.n ?? 0,
         closedThroughMs: closedFrontier(t, state)?.toString() ?? null,
+        ...replayRefs(t, stateSnapshot?.drvRef),
       },
-      control: { count: segments.filter(s => s.kind === 'control').reduce((sum, s) => sum + s.count, 0) },
+      control: { count: segments.filter(s => s.kind === 'control').reduce((sum, s) => sum + s.count, 0), ...replayRefs(t, controlSnapshot?.drvRef) },
     },
   };
   const entry = { key, manifest, bytes: encodeRecord(manifest) };

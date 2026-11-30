@@ -62,6 +62,8 @@ interface StoredSnapshotMeta {
   uploadedAt: number;
   /** The sealer was an administrator when the host stored it. */
   admin: boolean;
+  /** The replay derivation the header claims (`header.derivation.drvRef`), null for an unproven cache. */
+  drvRef?: string | null;
   /** Chunk counts for `latest_snapshot_ops:*` / `latest_snapshot_envs:*` (replaces inline `coverage` for large pages). */
   opChunks?: number;
   envChunks?: number;
@@ -338,7 +340,7 @@ async function storeSnapshot(t: Tendril, rawBuf: ArrayBuffer, principal: Princip
     const nextMeta: StoredSnapshotMeta = {
       hash, sealer: header.sealer, epoch, stateRoot: header.stateRoot, historyDigest: header.historyDigest,
       opCount, size: raw.byteLength, uploadedAt: t.now(), admin: isAdministrator(state, header.sealer),
-      opChunks, envChunks,
+      drvRef: header.derivation?.drvRef ?? null, opChunks, envChunks,
     };
     t.db.set(META_KEY, nextMeta);
     // Covered envelopes leave the hot store for the history archive (spilled: the next archive pass

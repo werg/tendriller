@@ -48,6 +48,8 @@ export interface StoredControlSnapshotMeta {
   readonly executionState: Readonly<Record<string, string>>;
   readonly size: number;
   readonly uploadedAt: number;
+  /** The replay derivation the header claims (`header.derivation.drvRef`), null for an unproven cache. */
+  readonly drvRef?: string | null;
 }
 
 const objectKey = (t: Tendril, hash: string): string => `t/${t.tid}/control-snapshots/${hash}`;
@@ -110,7 +112,7 @@ async function storeControlSnapshot(t: Tendril, rawBuf: ArrayBuffer, principal: 
   const next: StoredControlSnapshotMeta = {
     hash, sealer: header.sealer, opCount: header.ops.count,
     stateRoot: header.stateRoot, historyDigest: header.historyDigest, size: raw.byteLength, uploadedAt: t.now(),
-    executionState: state.control.executionState,
+    executionState: state.control.executionState, drvRef: header.derivation?.drvRef ?? null,
   };
   await withControlCandidate(t, state.genesisBytes, { publicOps: [], publicCas: addedCas, checkpoints: [] }, () => false, async ({ commit }) => {
     await freshAuthorityAccess(t, principal);

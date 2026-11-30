@@ -10,7 +10,7 @@ import { decodeHttpSyncPayload } from '@chronolog/peer-session/mirror';
 import { authorityRecord } from '../../contract/authority.mjs';
 import { createPageGenesis } from '../../session/admission.mjs';
 import { readControlState, replayStoredControl } from '../src/control-replay';
-import { archiveHistory, loadControlOpRows, publicHistory, type HistoryManifest } from '../src/history-archive';
+import { archiveHistory, loadControlOpRows, publicHistory, replayRefs, type HistoryManifest } from '../src/history-archive';
 import { MAILBOX_LIMITS } from '../src/mailbox';
 import { storeSyncFacts } from '../src/sync-store';
 import type { Tendril } from '../src/tendril';
@@ -348,4 +348,27 @@ describe('history archive: control tier', () => {
       expect(late.kept).not.toBe(before.root);
     } finally { await alice.close(); }
   }, 120_000);
+
+  it('coverage names the replay derivation\'s operations and history refs when the host holds its drv node', async () => {
+    const h = await create();
+    const { ContentAddressedStore, putDerivationNode } = await import('@chronolog/peer-session/kernel');
+    const cas = new ContentAddressedStore({ store: new MemoryBytesStore() });
+    const put = async (text: string) => `cas:sha256-${await cas.put(new TextEncoder().encode(text), [], 'public')}`;
+    const [fn, operations, history] = [await put('replay fn'), await put('delta ops'), await put('cumulative history')];
+    const { hash, ref } = await putDerivationNode(cas, {
+      format: 'chronolog-drv/v2', profile: 'chronolog-replay-v1', fn,
+      inputs: [{ name: 'history', ref: history }, { name: 'operations', ref: operations }],
+      params: {}, limits: { maxMemoryBytes: 1 << 20, maxFuel: 1_000 }, verifiable: true,
+    });
+    const encoded = (await cas.getRaw(hash, 'public'))!;
+    const refs = await inDO(h.id, t => {
+      const before = replayRefs(t, ref);
+      t.db.run('INSERT INTO control_cas(hash, bytes) VALUES(?, ?)', hash, encoded.slice().buffer);
+      return { before, after: replayRefs(t, ref), none: replayRefs(t, null), bad: replayRefs(t, 'cas:sha256-zz') };
+    });
+    expect(refs.before).toEqual({ operations: null, history: null });
+    expect(refs.after).toEqual({ operations, history });
+    expect(refs.none).toEqual({ operations: null, history: null });
+    expect(refs.bad).toEqual({ operations: null, history: null });
+  });
 });
