@@ -69,7 +69,10 @@ const compileWasm = async url => {
 // calls, so a long call never stalls sync, storage or signing). Those get the compiled modules
 // from the session and compile nothing themselves.
 const REDUCER_WORKER = isReducerWorkerScope(self);
-const quickJsWasmPromise = REDUCER_WORKER ? null : span('worker:quickjs-compile', () => compileWasm(quickJsWasmUrl));
+// Only eager-compile QuickJS WASM inside a Worker scope (never when `@tendriller/kit`
+// re-exports `servePageWorker` on the main Window thread).
+const IN_WORKER_SCOPE = typeof self !== 'undefined' && typeof document === 'undefined';
+let quickJsWasmPromise = (REDUCER_WORKER || !IN_WORKER_SCOPE) ? null : span('worker:quickjs-compile', () => compileWasm(quickJsWasmUrl));
 // Nested dedicated Workers exist in every current browser; without them reducers run in this Worker.
 const nestedWorkers = typeof Worker === 'function';
 /** How long after its session opens the page Worker starts its reducer workers (past the first render). */
@@ -134,7 +137,7 @@ export function servePageWorker({
           try {
             const [opened, wasmModule] = await Promise.all([
               span('worker:genesis', () => bootstrapBrowser({ configuration, device, imports, topics, signal: openSignal })),
-              quickJsWasmPromise,
+              (quickJsWasmPromise ??= span('worker:quickjs-compile', () => compileWasm(quickJsWasmUrl))),
             ]);
             mark('worker:genesis-opened', { from: opened.created ? 'created' : opened.fromCache ? 'cache' : 'host',
               ops: opened.publicOps.length, cas: opened.casNodes.length, controlRevision: Boolean(opened.controlRevision) });

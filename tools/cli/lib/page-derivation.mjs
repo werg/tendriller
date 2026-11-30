@@ -554,7 +554,7 @@ ${themeTag}${iconTag}${appleIconTag}${preloadTags}${mapTag}
 
 const PRIVATE_GENERIC_WORKER_SOURCE = `import sqliteCasWasmUrl from '@chronolog/peer-session/sqlite-cas.wasm';
 import { servePageWorker } from '@tendriller/kit/helpers/page-worker';
-servePageWorker({ sqliteWasmUrl });
+servePageWorker({ sqliteWasmUrl: sqliteCasWasmUrl });
 `;
 
 const PRIVATE_SHELL_SOURCE = `import * as kit from '@tendriller/kit';
@@ -647,6 +647,7 @@ export async function buildTwoLayerPrivatePage({
   esbuild: providedEsbuild,
 } = {}) {
   const esbuild = providedEsbuild ?? await localEsbuild(resolve(workspaceRoot));
+  const resolvedSharedDir = sharedDir ? resolve(sharedDir) : null;
   const publicBranding = paranoid ? false : (publication.publicBranding ?? false);
   const publicDeps = paranoid ? false : (publication.publicDependencies !== false);
   const publicAssets = Array.isArray(publication.publicAssets) ? publication.publicAssets : [];
@@ -672,16 +673,16 @@ export async function buildTwoLayerPrivatePage({
     name: 'tendriller-kit-resolve',
     setup(build) {
       build.onResolve({ filter: /^@tendriller\/kit(?:\/|$)/ }, args => {
-        if (!sharedDir) return undefined;
+        if (!resolvedSharedDir) return undefined;
         const sub = args.path === '@tendriller/kit' ? 'index.mjs' : args.path.slice('@tendriller/kit/'.length);
         const candidates = [
-          join(sharedDir, sub),
-          join(sharedDir, `${sub}.mjs`),
-          join(sharedDir, sub, 'index.mjs'),
-          ...(sub === 'starter-bar' ? [join(sharedDir, 'ui/public-starter-bar.mjs')] : []),
+          join(resolvedSharedDir, sub),
+          join(resolvedSharedDir, `${sub}.mjs`),
+          join(resolvedSharedDir, sub, 'index.mjs'),
+          ...(sub === 'starter-bar' ? [join(resolvedSharedDir, 'ui/public-starter-bar.mjs')] : []),
         ];
         const hit = candidates.find(c => existsSync(c));
-        return hit ? { path: hit } : { errors: [{ text: `Cannot resolve ${args.path} in ${sharedDir}` }] };
+        return hit ? { path: hit } : { errors: [{ text: `Cannot resolve ${args.path} in ${resolvedSharedDir}` }] };
       });
     },
   };
@@ -691,7 +692,6 @@ export async function buildTwoLayerPrivatePage({
   const nodePaths = [join(resolve(workspaceRoot), 'node_modules'), ...seaNodeModules];
   const publicEntryPoints = {
     shell: 'virtual:tendril-shell',
-    worker: 'virtual:tendril-generic-worker',
     kit: '@tendriller/kit',
     'chronolog-browser': '@chronolog/peer-session/browser',
     'browser-owner': '@tendriller/core/browser-owner',
@@ -714,38 +714,56 @@ export async function buildTwoLayerPrivatePage({
     sharedExternalSpecs.push(spec);
   }
 
-  const publicBuild = await esbuild.build({
-    ...BUNDLER,
-    loader: { '.wasm': 'file' },
-    splitting: true,
-    outdir: '/dist',
-    absWorkingDir: resolve(rootDir),
-    nodePaths,
-    plugins: [
-      kitResolvePlugin,
-      {
-        name: 'tendriller-virtual-shell',
-        setup(build) {
-          build.onResolve({ filter: /^virtual:tendril-(?:shell|generic-worker)$/ }, args => ({ path: args.path, namespace: 'virt' }));
-          build.onLoad({ filter: /^virtual:tendril-shell$/, namespace: 'virt' }, () => ({ contents: PRIVATE_SHELL_SOURCE, loader: 'js', resolveDir: resolve(rootDir) }));
-          build.onLoad({ filter: /^virtual:tendril-generic-worker$/, namespace: 'virt' }, () => ({ contents: PRIVATE_GENERIC_WORKER_SOURCE, loader: 'js', resolveDir: resolve(rootDir) }));
-        },
+  const publicPlugins = [
+    kitResolvePlugin,
+    {
+      name: 'tendriller-virtual-shell',
+      setup(build) {
+        build.onResolve({ filter: /^virtual:tendril-(?:shell|generic-worker)$/ }, args => ({ path: args.path, namespace: 'virt' }));
+        build.onLoad({ filter: /^virtual:tendril-shell$/, namespace: 'virt' }, () => ({ contents: PRIVATE_SHELL_SOURCE, loader: 'js', resolveDir: resolve(rootDir) }));
+        build.onLoad({ filter: /^virtual:tendril-generic-worker$/, namespace: 'virt' }, () => ({ contents: PRIVATE_GENERIC_WORKER_SOURCE, loader: 'js', resolveDir: resolve(rootDir) }));
       },
-    ],
-    entryPoints: publicEntryPoints,
-  });
-  for (const file of publicBuild.outputFiles) {
-    publicFiles.set(outPath(file.path), file.contents);
+    },
+  ];
+  // Build shell+shared chunks and worker separately (matching `runPageBuild`) so `page-worker.mjs`
+  // stays inside `worker.mjs` and its `./assets/*.wasm` imports resolve relative to `worker.mjs`.
+  const pubOutDir = join(resolve(rootDir), 'dist');
+  const [publicBuild, workerBuild] = await Promise.all([
+    esbuild.build({
+      ...BUNDLER,
+      loader: { '.wasm': 'file' },
+      splitting: true,
+      outdir: pubOutDir,
+      absWorkingDir: resolve(rootDir),
+      nodePaths,
+      plugins: publicPlugins,
+      entryPoints: publicEntryPoints,
+    }),
+    esbuild.build({
+      ...BUNDLER,
+      loader: { '.wasm': 'file' },
+      splitting: true,
+      outdir: pubOutDir,
+      absWorkingDir: resolve(rootDir),
+      nodePaths,
+      plugins: publicPlugins,
+      entryPoints: { worker: 'virtual:tendril-generic-worker' },
+    }),
+  ]);
+  for (const file of [...publicBuild.outputFiles, ...workerBuild.outputFiles]) {
+    const rel = relative(pubOutDir, file.path).split(sep).join('/');
+    publicFiles.set(rel, file.contents);
   }
   const pubOutputs = outputsOf(publicBuild.metafile);
-  const eager = sessionChunks(pubOutputs, 'worker.mjs');
+  const workerOutputs = outputsOf(workerBuild.metafile);
+  const eager = sessionChunks(workerOutputs, 'worker.mjs');
   if (eager.length) {
     publicFiles.set('worker.mjs', encoder.encode(eager.map(p => `import"./${p}";`).join('') + decoder.decode(publicFiles.get('worker.mjs'))));
   }
   const shellModules = firstLevelImports(pubOutputs, 'shell.mjs');
   const preloadedShared = Object.values(importMap).map(p => p.replace(/^\.\//u, ''));
   const allPreloads = [...new Set([...shellModules, ...preloadedShared])];
-  const graph = staticGraph(pubOutputs, 'worker.mjs', eager);
+  const graph = staticGraph(workerOutputs, 'worker.mjs', eager);
   publicFiles.set(BOOT_HINTS_FILE, encoder.encode(JSON.stringify({
     format: 'tendriller-boot/v1',
     document: 'index.html',

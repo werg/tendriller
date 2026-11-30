@@ -192,16 +192,49 @@ A single Tendril page can publish **multiple built UIs from different Git branch
   - **Org-group reads (`read.groups`, e.g. `github-team:acme/eng`, `github-org:acme`, `google-domain:acme.com`):** a viewer's groups come only from the host attestation recorded on its `$admission` member (`attested.attestation.payload.groups`), which the host signs from the account's verified org memberships (GitHub org/team sync and webhooks, Google Workspace `hd`), limited to the groups this page's signed policies name, so no other membership reaches the public log. Nothing a viewer, a query or an op says counts as a group. When membership changes, or a policy starts or stops naming a group (a new `read.groups` covers existing members without re-admission), the host signs a newer attestation and an online administrator (browser or `tendril agent run`) submits it as `$admission` `refreshAttestation`; the read follows on that op. **Staleness window:** a GitHub webhook or Google sign-in takes effect as soon as an administrator is online (seconds); a change seen only by the next GitHub org sync (sign-in or **Sync GitHub Orgs & Teams**, cached 30 minutes) waits for that sync. Until the refresh lands, the member keeps the groups of its recorded attestation, so restrict data, not only UI code, with key groups when a departure must be immediate.
   - **Branch retention & offline SW:** Version GC preserves every active branch head (never evicting another branch's live version), live branch updates notify only tabs watching that branch, and the Service Worker caches visited branches per branch (`latestByBranch`) for full offline reloads.
 
-### When to use Published Branch Views vs. Facets vs. Page Forks
+### When to use Published Branch Views vs. Confidential Encrypted Branches vs. Facets vs. Page Forks
 
 | Situation | Recommended pattern |
 | --- | --- |
 | Small role-specific tabs inside one shared codebase | **Single branch + Facets** (`facets.json` / `?view=`) |
-| Distinct UIs over the **same** Chronolog state (e.g., worker vs. supervisor dashboard, or participants evolving their own personal UIs via their own agents) | **Published Branch Views** (`P~<branch>/` + participant routing + branch ACLs) |
-| Distinct UIs **and** subsets of the underlying data must be hidden from other participants | **Published Branch Views + Chronolog Key Groups / `privateGroups` / SQL RLS** (remember: branch read ACLs gate UI code, not encrypted log data!) |
+| Distinct UIs over the **same** Chronolog state where server-evaluated read ACLs (`P~<branch>/`) suffice | **Published Branch Views** (`P~<branch>/` + participant routing + `$publications` branch ACLs) |
+| Private page where the **app HTML/JS/CSS, reducers, schemas, private params, or branch names/UIs themselves must stay hidden from the blind host** | **Two-layer Encrypted Publications + Confidential Branches** (`chronolog.reducers.<group>` + `chronolog.publications.<group>` + `/_tendril/blobs/<cipherHash>`, client-side `#~<branch>`) |
+| Distinct UIs **and** subsets of the underlying data must be hidden from other participants | **Confidential Encrypted Branches bound to Chronolog Key Groups** (`tendril source publish --group <groupId> --branch <name>`) + `privateGroups` / SQL RLS |
 | Participants need independent, diverging application state (sandboxes, personal copies of a starter) | **Page Forks** (`tendril page fork` / `mountPublicStarterBar`) |
 
-Manage branches and policies from the CLI:
+### Two-layer Encrypted Private Publications & Confidential Branches
+
+On private pages (`privateLog: true`), application reducers, schemas, and `source` bindings live in encrypted per-group `chronolog.reducers.<group>` (never in public `$reducers`), and you can publish a **two-layer encrypted UI**:
+
+- **Public layer (`$publications`):** Generic preloaded boot shell (`index.html`, `shell.mjs`), generic Worker (`worker.mjs` + QuickJS/SQLite WASM with **zero** `domain.mjs` / schemas), and preloaded shared runtime chunks (`@tendriller/kit`, `@chronolog/peer-session/browser`, `@tendriller/core/browser-owner`, plus optional `sharedDependencies`). Optionally add opt-in `publicBranding` (`{ title, icon, themeColor }`) and `publicAssets` (such as PWA icons/manifests); in **Paranoid Mode**, `publicBranding` and `publicDependencies` are forced off automatically.
+- **Encrypted layer (`chronolog.publications.<group>` + opaque `/_tendril/blobs/<cipherHash>`):** Decrypted inside the browser Worker (epoch keys never touch the main thread!), carrying `app.html`, compact `app.mjs` (externalizing shared chunks via `<script type="importmap">` and auto-registering `domain.definition`), private CSS, private template `params`, `encryptedAssets`, and on-demand `encryptedBlobs`.
+- **Cryptographic branch confidentiality:** Publish a branch to a restricted Chronolog Key Group (`--group <groupId>`) without leaking the branch name or assets into public `$publications`:
+
+```js
+// build.mjs
+import { defineStandardBuild } from '@tendriller/kit/page-build';
+
+export const pageBuild = defineStandardBuild({
+  label: 'Private App',
+  copy: ['ui/app.css'],
+  publication: {
+    mode: 'encrypted',
+    publicBranding: false, // or { title: 'My App', icon: './icon.svg', themeColor: '#123456' }
+    publicAssets: ['icon.svg'],
+    encryptedAssets: ['briefing.md'],
+    encryptedBlobs: { handbook: 'assets/handbook.pdf' },
+    branchGroups: { main: 'default', ops: '<owner-group-id>' },
+  },
+});
+```
+
+```sh
+tendril page publish <slug> --publication encrypted
+tendril source publish <slug> --branch ops --group <owner-group-id> --publication encrypted
+# Switch confidential branches locally via fragment (never sent to the host): https://<page>/#~ops
+```
+
+Manage public `$publications` branches and policies from the CLI:
 
 ```sh
 tendril source branches <slug>

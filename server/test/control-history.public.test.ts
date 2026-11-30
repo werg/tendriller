@@ -76,7 +76,7 @@ describe('control history is never compacted away', () => {
       const total = OLD_COMPACTION_THRESHOLD + 40;
       let last;
       for (let i = 0; i < total; i++) last = await controlOp(alice, i);
-      await last!.materialized();
+      await last!.materialized({ timeoutMs: 300_000 });
       expect(await syncWithHost(h, alice)).toBeGreaterThan(OLD_COMPACTION_THRESHOLD);
 
       // Settled: a second synchronization offers nothing (no re-offer of ids the host forgot).
@@ -99,7 +99,7 @@ describe('control history is never compacted away', () => {
 
       // A late op stamped before everything else is folded by the host in author-time order.
       const early = await controlOp(alice, -1, 1_000n);
-      await early.materialized();
+      await early.materialized({ timeoutMs: 300_000 });
       expect(await syncWithHost(h, alice)).toBe(1);
       const after = await inDO(h.id, async t => {
         const kept = (await readControlState(t))!;

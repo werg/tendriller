@@ -392,7 +392,7 @@ export async function bootPrivateApp({
 
   if (typeof window !== 'undefined') {
     window.__TENDRIL_PRIVATE__ = api;
-    if (window.tendril && typeof window.tendril === 'object') {
+    if (window.tendril && typeof window.tendril === 'object' && Object.isExtensible(window.tendril)) {
       window.tendril.privateApp = api;
     }
     window.addEventListener('hashchange', () => {
