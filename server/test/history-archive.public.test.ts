@@ -5,14 +5,15 @@ import sqliteCasWasm from '@chronolog/peer-session/sqlite-cas.wasm';
 import {
   bytesToHex, connectHttpSync, createApplicationSession, decodeRecord, decodeSignedOperation, genesisLogId, openApplicationDevice, type ApplicationSession,
 } from '@chronolog/peer-session';
-import { decodeOperationCore, MemoryBytesStore, readSnapshotBundleHeader, verifyClaim } from '@chronolog/peer-session/kernel';
+import { decodeOperationCore, MemoryBytesStore, parseCasRef, readSnapshotBundleHeader, verifyClaim } from '@chronolog/peer-session/kernel';
 import { decodeHttpSyncPayload } from '@chronolog/peer-session/mirror';
 import { authorityRecord } from '../../contract/authority.mjs';
 import { createPageGenesis } from '../../session/admission.mjs';
+import { acquireHostSync } from '../../session/host-sync.mjs';
 import { readControlState, replayStoredControl } from '../src/control-replay';
-import { archiveHistory, loadControlOpRows, publicHistory, replayRefs, verifiedSealClaim, type HistoryManifest } from '../src/history-archive';
+import { archiveHistory, loadControlCasRows, loadControlOpRows, publicHistory, replayRefs, verifiedSealClaim, type HistoryManifest } from '../src/history-archive';
 import { MAILBOX_LIMITS } from '../src/mailbox';
-import { storeSyncFacts } from '../src/sync-store';
+import { missingControlCas, storeSyncFacts } from '../src/sync-store';
 import type { Tendril } from '../src/tendril';
 import { create, inDO, req, sleep, type Handle } from './helpers';
 
@@ -393,6 +394,122 @@ describe('history archive: control tier', () => {
     expect(refused({ ...header, claim: await signClaim({ kind: 'control', ...derivation }, other.publicKey, other.privateKey) })).toBe('invalid_snapshot');
     expect(refused({ ...header, derivation: { ...derivation, drvRef: `cas:sha256-${'cc'.repeat(32)}` } })).toBe('invalid_snapshot');
     expect(refused({ ...header, claim: null })).toBe('invalid_snapshot');
+  });
+
+  it('a pruned lockbox set goes cold: it leaves the hot control CAS for a `cas` segment, and a replay from genesis still matches', async () => {
+    const h = await create();
+    const aliceDev = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
+    const metadata = await (await req(`${h.page_url}_tendril/application`, { headers: { Origin: origin(h) } })).json() as { admissionAccounts: string[] };
+    const created = await createPageGenesis({
+      identity: aliceDev.identity, wrapKey: aliceDev.wrapKey.publicKey, pqWrapKey: aliceDev.pqWrapKey!.publicKey,
+      hostKey: JSON.parse(env.HOST_ATTESTATION_KEY!).publicKey, accounts: metadata.admissionAccounts,
+      privateLog: true, snapshotTrust: 'administrators', topics: {},
+    } as any);
+    const init = await req(`${h.page_url}_tendril/peers/enrollment`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Origin: origin(h) },
+      body: JSON.stringify({ action: 'initialize', genesis: authorityRecord(created.genesisBytes),
+        casNodes: created.casNodes.map(n => ({ hash: n.hash, bytes: bytesToHex(n.bytes) })) }),
+    });
+    expect(init.status).toBe(200);
+    const alice = await createApplicationSession({ device: aliceDev, genesis: created.genesisBytes, casNodes: created.casNodes,
+      epochKeys: new Map([[0, created.epoch0Key!]]), wasmModule: quickJsWasm, sqliteWasmModule: sqliteCasWasm });
+    const member = async () => {
+      const m = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
+      const op = await alice.admitMember({ publicKey: m.identity.publicKey, wrapKey: m.wrapKey.publicKey, pqWrapKey: m.pqWrapKey!.publicKey, reader: true, writer: false });
+      await m.close();
+      return op.materialized();
+    };
+    // As a page's device syncs: host-sync also answers the host's `casWant` (control CAS it lacks).
+    const hostSync = async () => {
+      const link = acquireHostSync(alice, { syncEndpoint: { baseUrl: `${h.page_url}_tendril`, fetch: ((url: string, init: RequestInit) => req(String(url), {
+        ...init, headers: { ...Object.fromEntries(new Headers(init?.headers)), Origin: origin(h) },
+      })) as typeof fetch } });
+      try { await link.synchronize(); await link.synchronize(); } finally { link.release(); }
+    };
+    const epochs = () => (alice.topic('$keys') as { groups: { default: { epochs: Record<string, { boxesRef?: string }> } } }).groups.default.epochs;
+    try {
+      // Enough PQ members that each rotation writes a CAS lockbox set; the second rotation prunes the first.
+      for (let i = 0; i < 16; i++) expect((await member()).outcome).toBe('accepted');
+      await (await alice.rotateEpoch()).operation.materialized();
+      const oldSet = parseCasRef(epochs()['1']!.boxesRef!);
+      await (await alice.rotateEpoch()).operation.materialized();
+      expect(epochs()['1']!.boxesRef).toBeUndefined();
+      const currentSet = parseCasRef(epochs()['2']!.boxesRef!);
+      await hostSync();
+      const hotBefore = await inDO(h.id, t => ({
+        old: t.db.one('SELECT 1 AS x FROM control_cas WHERE hash = ?', oldSet) !== null,
+        rows: t.db.all<{ hash: string; n: number }>('SELECT hash, LENGTH(bytes) AS n FROM control_cas'),
+      }));
+      expect(hotBefore.old).toBe(true);
+
+      // The administrator's control bundle is served; it becomes the kept replica's replay base.
+      const bundle = (await alice.exportControlSnapshot({ includeReachableCas: false }))!;
+      const uploaded = await req(`${h.page_url}_tendril/peers/control-snapshot`, {
+        method: 'POST', headers: { 'Content-Type': 'application/octet-stream', Origin: origin(h) }, body: bundle,
+      });
+      expect(uploaded.status, await uploaded.clone().text()).toBeLessThan(300);
+      const cold = await inDO(h.id, async t => {
+        await archiveHistory(t, (await readControlState(t))!, { controlSegmentOps: 10_000 });
+        const segment = t.db.one<{ segment: string }>('SELECT segment FROM history_cas WHERE hash = ?', oldSet);
+        return {
+          base: t.db.get<{ ref: string } | null>('control_replay_base', null),
+          hotOld: t.db.one('SELECT 1 AS x FROM control_cas WHERE hash = ?', oldSet) !== null,
+          hotCurrent: t.db.one('SELECT 1 AS x FROM control_cas WHERE hash = ?', currentSet) !== null,
+          segment: segment ? t.db.one<{ kind: string }>('SELECT kind FROM history_segments WHERE hash = ?', segment.segment)?.kind : null,
+          object: segment ? (await t.env.FILES.head(`t/${t.tid}/history/${segment.segment}`)) !== null : false,
+          hot: new Set(t.db.all<{ hash: string }>('SELECT hash FROM control_cas').map(row => row.hash)),
+          loaded: (await loadControlCasRows(t)).some(row => row.hash === oldSet),
+        };
+      });
+      expect(cold.base?.ref).toMatch(/^cas:sha256-/);
+      expect(cold).toMatchObject({ hotOld: false, hotCurrent: true, segment: 'cas', object: true, loaded: true });
+      // The hot quota frees: what went cold (the pruned set among it) no longer counts.
+      const freed = hotBefore.rows.filter(row => !cold.hot.has(row.hash));
+      expect(freed.map(row => row.hash)).toContain(oldSet);
+      expect(freed.reduce((sum, row) => sum + row.n, 0)).toBeGreaterThan(0);
+
+      // A replay from genesis fetches the cold set back and matches the kept replica.
+      const roots = await inDO(h.id, async t => {
+        const kept = (await readControlState(t))!;
+        const full = await replayStoredControl(t, kept.genesisBytes);
+        return { kept: kept.control.publicPartition, full: full.control.publicPartition, pending: full.control.pendingDependencies };
+      });
+      expect(roots.pending).toEqual([]);
+      expect(roots.full).toEqual(roots.kept);
+      expect(roots.kept.stateRoot).toBe(alice.partitionRoots().public?.stateRoot);
+
+      // A late earlier op (stamped before the base) is judged from genesis and accepted: a
+      // writer-only admission (no lockboxes, valid at any time).
+      const writer = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
+      const lateOp = await (await alice.admitMember({ publicKey: writer.identity.publicKey, reader: false, writer: true, authorTimestampMs: 1n })).materialized();
+      await writer.close();
+      expect(lateOp.outcome).toBe('accepted');
+      await hostSync();
+      const late = await inDO(h.id, async t => {
+        const kept = (await readControlState(t))!;
+        const full = await replayStoredControl(t, kept.genesisBytes);
+        return { ops: t.db.one<{ n: number }>('SELECT COUNT(*) AS n FROM control_ops')!.n, kept: kept.control.publicPartition, full: full.control.publicPartition };
+      });
+      expect(late.full).toEqual(late.kept);
+      expect(late.kept.stateRoot).toBe(alice.partitionRoots().public?.stateRoot);
+    } finally {
+      await alice.close();
+    }
+  }, 300_000);
+
+  it('asks clients only for control CAS the replay reports missing and the host holds neither hot nor cold', async () => {
+    const h = await create();
+    const hash = (n: number) => n.toString(16).padStart(64, '0');
+    const state = { control: { pendingDependencies: [
+      `cas/${hash(1)}`, `module/${hash(2)}`, `sqlite/${hash(3)}`, `history/${hash(4)}`, `op/${hash(5)}`, `stuck/op:${hash(6)}`,
+      `cas/${hash(7)}`, `cas/${hash(8)}`, `cas:sha256-${hash(9)}`,
+    ] } } as unknown as Parameters<typeof missingControlCas>[1];
+    const wanted = await inDO(h.id, t => {
+      t.db.run('INSERT INTO control_cas(hash, bytes) VALUES(?, ?)', hash(7), new Uint8Array([1]).buffer);
+      t.db.run('INSERT INTO history_cas(hash, segment) VALUES(?, ?)', hash(8), hash(99));
+      return missingControlCas(t, state);
+    });
+    expect(wanted).toEqual([hash(1), hash(2), hash(3)]);
   });
 });
 

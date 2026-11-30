@@ -34,10 +34,12 @@ CREATE TABLE IF NOT EXISTS mailbox_ops (seq INTEGER PRIMARY KEY, op_id TEXT NOT 
   uploader TEXT NOT NULL, raw BLOB NOT NULL, stored_at INTEGER NOT NULL, segment TEXT, spill INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS mailbox_ops_uploader ON mailbox_ops (uploader, seq);
 CREATE INDEX IF NOT EXISTS mailbox_ops_segment ON mailbox_ops (segment);
-CREATE TABLE IF NOT EXISTS history_segments (hash TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK(kind IN ('ops','control','envelopes')),
+CREATE TABLE IF NOT EXISTS history_segments (hash TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK(kind IN ('ops','control','envelopes','cas')),
   first_seq INTEGER NOT NULL, last_seq INTEGER NOT NULL, count INTEGER NOT NULL, bytes INTEGER NOT NULL, created_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS history_control (op_id TEXT PRIMARY KEY, segment TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS history_control_segment ON history_control (segment);
+CREATE TABLE IF NOT EXISTS history_cas (hash TEXT PRIMARY KEY, segment TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS history_cas_segment ON history_cas (segment);
 CREATE TABLE IF NOT EXISTS host_passes (public_key TEXT PRIMARY KEY, account_id TEXT NOT NULL, expires_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS mailbox_cas (seq INTEGER PRIMARY KEY, hash TEXT NOT NULL UNIQUE, uploader TEXT NOT NULL, bytes BLOB NOT NULL, stored_at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS mailbox_cas_uploader ON mailbox_cas (uploader, seq);
