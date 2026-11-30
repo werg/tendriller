@@ -1,40 +1,32 @@
 import { readdir, readFile } from 'node:fs/promises';
-import { bytesToHex, computeBlobDagHash, computeCasHash, decodeSignedOperation, encodeSignedOperation, genesisLogId, hexToBytes, operationIdDigest } from '@chronolog/peer-session';
+import { bytesToHex, computeCasHash, decodeSignedOperation, encodeSignedOperation, genesisLogId, hexToBytes, operationIdDigest } from '@chronolog/peer-session';
 import { authorityRecord, authorityRecordBytes } from '@tendriller/core/authority';
-
-const types = { html: 'text/html; charset=utf-8', mjs: 'text/javascript', js: 'text/javascript', json: 'application/json', wasm: 'application/wasm', css: 'text/css', png: 'image/png', webp: 'image/webp', svg: 'image/svg+xml' };
+import { preparePublication } from '@tendriller/core/publication';
 
 /**
  * Signed Chronolog code publication.
  * Signs a public-control `$publications` operation (`chronolog/publications`) naming the
- * release's files and their `chronolog-tree/v1` `treeRoot`, and uploads only referenced asset
- * bytes not yet stored on the host. A release built from source passes its `derivation`
- * (`createSourceRepo(session).derivation()`): the op then carries this agent's signed
- * `publication` claim binding derivation -> treeRoot, which anyone may re-derive and challenge.
- * With a live `session` the op, files and tree travel through it, so its peers and the host
- * mirror receive every CAS node the release names.
+ * release's files (`hash`: SHA-256 of the bytes, what the host stores and readers verify) and
+ * their `chronolog-tree/v1` `treeRoot` (`@tendriller/core/publication`), and uploads only
+ * referenced asset bytes not yet stored on the host. A release built from source passes its
+ * `derivation` (`createSourceRepo(session).derivation()`): the op then carries this agent's
+ * signed `publication` claim binding derivation -> treeRoot, which anyone may re-derive and
+ * challenge. With a live `session` the op, files and tree travel through it, so its peers and
+ * the host mirror receive every CAS node the release names.
  */
 export async function publishPage(context, { root, session, derivation, runtime = 'external' } = {}) {
-  const { encodeTreeNode, publicationProvenance } = await import('@chronolog/peer-session/kernel');
-  const files = [], assets = new Map(), blobs = [];
+  const { publicationProvenance } = await import('@chronolog/peer-session/kernel');
+  const entries = [];
   async function visit(base, prefix = '') {
     for (const item of await readdir(base, { withFileTypes: true })) {
       const path = prefix + item.name;
       if (item.isSymbolicLink()) throw Error('Authored output may not contain symbolic links');
       if (item.isDirectory()) await visit(new URL(item.name + '/', base), path + '/');
-      else if (item.isFile()) {
-        const bytes = await readFile(new URL(item.name, base));
-        const digest = computeBlobDagHash(bytes);
-        files.push({ path, hash: digest, size: bytes.length, type: types[path.split('.').at(-1)] ?? 'application/octet-stream' });
-        assets.set(digest, { hash: digest, bytes: bytes.toString('base64') });
-        blobs.push(bytes);
-      }
+      else if (item.isFile()) entries.push({ path, bytes: new Uint8Array(await readFile(new URL(item.name, base))) });
     }
   }
   await visit(root);
-  files.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
-  const tree = encodeTreeNode({ format: 'chronolog-tree/v1', entries: Object.fromEntries(files.map(f => [f.path, `cas:sha256-${f.hash}`])) });
-  const treeRoot = `cas:sha256-${computeCasHash(tree.bytes, tree.links)}`;
+  const { files, assets, tree, blobs, treeRoot } = await preparePublication(entries);
   const provenance = derivation ? await publicationProvenance({ derivation, treeRoot, runtime }, context.signer) : null;
   const graph = computeCasHash(new TextEncoder().encode(JSON.stringify({ treeRoot, derivation: derivation ?? null })), []);
   const previous = await context.host.peers.publication().catch(() => null);
@@ -76,7 +68,7 @@ export async function publishPage(context, { root, session, derivation, runtime 
     }
     await context.savePrivate(name, opHex);
   }
-  const receipt = await context.host.peers.publish(opHex, [...assets.values()]);
+  const receipt = await context.host.peers.publish(opHex, assets);
   return {
     page_url: context.page.pageUrl,
     publicationId: receipt.opId,
