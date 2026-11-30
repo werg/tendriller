@@ -31,9 +31,13 @@ async function installSlowReducer(world, slug) {
   if (world.slowReducers.has(slug)) return;
   const file = join(world.directory, 'chaos-slow-reducer.mjs');
   await writeFile(file, SLOW_SOURCE);
-  await world.tendril(['--page', slug, 'reducers', 'publish', '@chaos/slow', file, '--operation', `chaos-${slug}-slow-module`, '--wait', 'materialized'], { timeoutMs: 120_000 });
-  await world.tendril(['--page', slug, 'reducers', 'set', JSON.stringify({ topics: { slow: { module: '@chaos/slow', fuel: { mode: 'metered', max: SLOW_FUEL } } } }),
-    '--operation', `chaos-${slug}-slow-topic`, '--wait', 'materialized'], { timeoutMs: 120_000 });
+  const accepted = (step, inspection) => {
+    const outcome = inspection?.materialized;
+    if (outcome?.outcome !== 'accepted') throw Error(`${step} on ${slug} was not accepted: ${JSON.stringify(outcome ?? inspection).slice(0, 400)}`);
+  };
+  accepted('reducers publish', (await world.tendril(['--page', slug, 'reducers', 'publish', '@chaos/slow', file, '--operation', `chaos-${slug}-slow-module`, '--wait', 'materialized'], { timeoutMs: 120_000 })).operation);
+  accepted('reducers set', await world.tendril(['--page', slug, 'reducers', 'set', JSON.stringify({ topics: { slow: { module: '@chaos/slow', fuel: { mode: 'metered', max: SLOW_FUEL } } } }),
+    '--operation', `chaos-${slug}-slow-topic`, '--wait', 'materialized'], { timeoutMs: 120_000 }));
   world.slowReducers.add(slug);
 }
 
@@ -433,13 +437,16 @@ export const EXECUTORS = {
     const page = runtime.profiles.get(params.profile)?.tabs.get(params.tab);
     if (!page || page.isClosed()) return { skipped: 'tab-closed' };
     try { await installSlowReducer(world, params.slug); }
-    catch (error) { return { installed: false, error: String(error.stderr || error.message).slice(-800) }; }
+    catch (error) { throw Error(`Slow reducer not installed: ${String(error.stderr || error.message).slice(-800)}`); }
     const spin = Math.round(params.burn * SLOW_FUEL * SLOW_SPIN_PER_FUEL);
     const operationId = `chaos-slow-${params.slug}-${params.seq}`;
     // Every open, online tab (of any page: all share their hosts' and the agent program's load) and the agent.
     const tabs = model.profiles.filter(profile => profile.open && profile.online).flatMap(profile => profile.tabs
       .filter(tab => tab.slug && profile.enrolled.includes(tab.slug)).map(tab => ({ label: `${profile.id}/${tab.id}`, slug: tab.slug, page: runtime.profiles.get(profile.id)?.tabs.get(tab.id) })))
       .filter(tab => tab.page && !tab.page.isClosed());
+    // Only tabs that are open and serving their application when the call starts are probed.
+    const ready = await Promise.all(tabs.map(tab => tab.page.evaluate(() => { try { return Boolean(window.tendril.application.backend); } catch { return false; } }).catch(() => false)));
+    tabs.splice(0, tabs.length, ...tabs.filter((_, i) => ready[i]));
     const connectedAtStart = new Set();
     for (const tab of tabs) if (hasConnectedPeers(await readTabState(tab.page).catch(() => null))) connectedAtStart.add(tab.label);
     const started = Date.now();
@@ -451,8 +458,8 @@ export const EXECUTORS = {
     const done = page.evaluate(async ({ id }) => {
       const operation = await window.tendril.application.backend.operations.get(id);
       const outcome = await operation?.materialized();
-      return outcome?.outcome ?? null;
-    }, { id: submitted.id }).then(outcome => ({ outcome, ms: Date.now() - started }), error => ({ error: String(error.message).slice(0, 300), ms: Date.now() - started }));
+      return { outcome: outcome?.outcome ?? null, rejectionCode: outcome?.rejectionCode ?? null };
+    }, { id: submitted.id }).then(outcome => ({ ...outcome, ms: Date.now() - started }), error => ({ error: String(error.message).slice(0, 300), ms: Date.now() - started }));
     let finished = null;
     void done.then(value => { finished = value; });
 
@@ -488,11 +495,13 @@ export const EXECUTORS = {
       const limit = key.startsWith('agent ') ? SLOW_AGENT_MS : SLOW_TAB_MS;
       if (result.ms > limit || result.error || result.timeout) violations.push({ invariant: 'responsive-during-long-reducer', probe: key, limitMs: limit, ...result, replayMs: replay.ms ?? null });
     }
+    // A call that did not run its spin (rejected, fuel exhausted) exercised nothing: an action error.
+    if (replay.outcome !== 'accepted') throw Error(`The slow operation was not accepted: ${JSON.stringify(replay)}`);
     sample(runtime, 'slow.replay', replay.ms);
     for (const [key, result] of Object.entries(worst)) sample(runtime, `slow.${key.split(' ')[1]}`, result.ms);
     // One violation per probe and tab is enough.
     const seen = new Set();
-    return { installed: true, submitted: true, spin, replay, rounds: round, worst,
+    return { installed: true, submitted: true, spin, replay, rounds: round, probed: tabs.map(tab => tab.label), worst,
       violations: violations.filter(item => { const key = `${item.tab ?? item.probe}:${item.detail ?? ''}`; if (seen.has(key)) return false; seen.add(key); return true; }) };
   },
 
