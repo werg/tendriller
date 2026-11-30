@@ -69,7 +69,7 @@ async function worker(net, stores = new Map(), clients = new Map(), { beforePut,
     const pending = []; let response;
     listeners.get(type)({ ...properties, waitUntil(promise) { pending.push(promise); background.push(promise); }, respondWith(promise) { response = promise; } });
     const result = response === undefined && type === "fetch" ? await net.fetch(properties.request) : await response;
-    await Promise.all(pending);
+    while (pending.length) await Promise.all(pending.splice(0));
     return result;
   }
   return { stores, clients, sent, caches,
