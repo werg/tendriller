@@ -230,6 +230,7 @@ export async function initializePageFork({ store, peers, applicationId, prepared
     throw failure('PAGE_FORK_STORAGE_REQUIRED', 'Use the target page device store and its exact application id.');
   }
   const branch = validatePageFork(prepared);
+  let deferredControlOps = [];
   const retained = await store.get(cacheKey(applicationId));
   const cached = retained ? decodeRecord(retained) : null;
   if (cached && !sameBytes(cached.genesisBytes, branch.genesisBytes)) throw failure('PAGE_FORK_TARGET_OCCUPIED', 'The target device already holds another page genesis.');
@@ -269,6 +270,7 @@ export async function initializePageFork({ store, peers, applicationId, prepared
       initial.push({ bytes, core, opId, defaultKey });
     }
     const bootstrap = await forkBootstrap(branch.genesis, record.casNodes, initial.sort((a, b) => Number(b.defaultKey) - Number(a.defaultKey)), wasmModule);
+    deferredControlOps = bootstrap.deferred;
     signal?.throwIfAborted();
     try {
       metadata = await peers.initialize({
@@ -288,6 +290,23 @@ export async function initializePageFork({ store, peers, applicationId, prepared
   await store.put(cacheKey(applicationId), encodeRecord(record), { durability: 'strict' });
   if (applicationId !== branch.logId) await store.put(cacheKey(branch.logId), encodeRecord(record), { durability: 'strict' });
   return { ...branch, publicOps, created: cached?.initialized !== true };
+}
+
+/**
+ * Split a control replica's `pendingDependencies` into the CAS hashes it needs (`cas/`,
+ * `module/`, `sqlite/<hash>`) and what no CAS node can satisfy (`history/<opId>`: an op waiting
+ * for history behind an adopted frontier; `excluded/<opId>`: a frontier op a newer checkpoint
+ * excludes). An unknown kind or malformed entry fails closed.
+ */
+export function controlDependencies(pending) {
+  const hashes = [], waiting = [];
+  for (const dependency of pending) {
+    const at = dependency.indexOf('/'), kind = dependency.slice(0, at), id = dependency.slice(at + 1);
+    if (at > 0 && ['cas', 'module', 'sqlite'].includes(kind) && HEX.test(id)) hashes.push(id);
+    else if (at > 0 && (kind === 'history' || kind === 'excluded') && HEX.test(id)) waiting.push({ kind, opId: id });
+    else throw failure('PAGE_FORK_CONTROL_DEPENDENCY_UNKNOWN', `The control replica needs ${dependency}, which page initialization cannot provide.`);
+  }
+  return { hashes, waiting };
 }
 
 // Loading the execution package is deferred to the participant's initialization
@@ -317,7 +336,7 @@ async function forkBootstrap(genesis, nodes, operations, wasmModule) {
   }
   bytes = seed.bytes;
   const probe = await openBlindHostControl({ genesis, publicCasNodes: [...selected.values()], ...(wasmModule ? { wasmModule } : {}) });
-  const publicOps = [];
+  const publicOps = [], deferred = [];
   // Follow the kernel's missing paths, never expand the complete inherited
   // execution graph just to initialize a page. Each attempt adds at least one
   // bounded node, or defers the operation to ordinary paged sync.
@@ -330,8 +349,11 @@ async function forkBootstrap(genesis, nodes, operations, wasmModule) {
         pending = [`${error.kind}/${error.hash}`];
       }
       if (!pending.length) return true;
-      const hashes = pending.map(dependency => dependency.slice(dependency.indexOf('/') + 1));
-      if (hashes.some(hash => !HEX.test(hash) || stage.nodes.has(hash))) return false;
+      const { hashes, waiting } = controlDependencies(pending);
+      // An op waiting for history (or excluded by a newer checkpoint) cannot be completed from
+      // CAS here; it is deferred to ordinary paged sync, which fetches the archived history.
+      if (waiting.length) { deferred.push(...waiting); return false; }
+      if (hashes.some(hash => stage.nodes.has(hash))) return false;
       if (!add(stage, hashes)) return false;
       await probe.addCasNodes(hashes.map(hash => stage.nodes.get(hash)));
     }
@@ -353,7 +375,7 @@ async function forkBootstrap(genesis, nodes, operations, wasmModule) {
         await probe.dropCasNodes([...stage.nodes.keys()].filter(hash => !selected.has(hash)));
       }
     }
-    return { casNodes: [...selected.values()], publicOps };
+    return { casNodes: [...selected.values()], publicOps, deferred };
   } finally { probe.dispose(); }
 }
 

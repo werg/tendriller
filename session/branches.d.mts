@@ -93,7 +93,11 @@ export declare function initializePageFork(options: {
   /** Reuse the compiled QuickJS module on browser/Worker runtimes. */
   readonly wasmModule?: WebAssembly.Module;
   readonly signal?: AbortSignal;
-}): Promise<CreatedLogBranch & { readonly publicOps: readonly Uint8Array[]; readonly created: boolean }>;
+}): Promise<CreatedLogBranch & { readonly publicOps: readonly Uint8Array[]; readonly created: boolean;
+  /** Control ops left out of initialization because they wait for history (or a checkpoint excludes them); ordinary sync delivers them. */
+  readonly deferredControlOps?: readonly { readonly kind: 'history' | 'excluded'; readonly opId: string }[] }>;
+/** Split control `pendingDependencies` into needed CAS hashes and ops waiting on history or excluded by a checkpoint; an unknown kind throws. */
+export declare function controlDependencies(pending: readonly string[]): { readonly hashes: string[]; readonly waiting: { readonly kind: 'history' | 'excluded'; readonly opId: string }[] };
 export declare function describePageBranches(session: ApplicationSession | WorkerApplicationSession): Promise<{
   readonly logId: string;
   readonly rootLogId: string;
