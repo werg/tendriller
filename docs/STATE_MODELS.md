@@ -184,12 +184,19 @@ export default {
     });
     return { ok: true, state: { dbRoot }, events: [{ topic: 'note.put', payload: input }] };
   },
-  query(state) {
+  // One page, newest first by a keyset cursor (author time, then id): never the whole table.
+  query(state, input) {
     if (!state?.dbRoot) return [];
-    return withDb(state.dbRoot, db => db.query('SELECT id, text, author, author_ts FROM notes ORDER BY author_ts, id', []).rows);
+    const limit = Math.min(Number.isSafeInteger(input?.limit) ? input.limit : 200, 500);
+    const before = input?.before;
+    const where = before ? ' WHERE author_ts < ? OR (author_ts = ? AND id < ?)' : '';
+    const params = before ? [Number(before.authorTimestampMs), Number(before.authorTimestampMs), before.id] : [];
+    return withDb(state.dbRoot, db => db.query('SELECT id, text, author, author_ts FROM notes' + where + ' ORDER BY author_ts DESC, id DESC LIMIT ' + limit, params).rows.reverse());
   },
 };
 ```
+
+Bound reads too. A query result crosses the VM boundary as one value of at most 16,384 JSON nodes, so a query that returns the whole collection fails once it grows past a few thousand rows (the full notes list broke at about 2,340 notes). Return a page with a keyset cursor (index the order columns: `CREATE INDEX IF NOT EXISTS notes_by_time ON notes (author_ts, id)`) and a separate count. The notes template's `readNotes(view, { limit })` reads the newest `limit` notes page by page from one coherent view, and its list grows with "Show older notes".
 
 A page using it sets `executionProfile: 'chronolog-v2-sqlite'` in its setup and passes `sqliteWasmUrl` (from `@chronolog/peer-session/sqlite-cas.wasm`) to `servePageWorker`; see `templates/notes/`.
 

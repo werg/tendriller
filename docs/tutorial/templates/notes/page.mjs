@@ -30,7 +30,11 @@ const viewKey = liveViewKey('notes');
 const read = (key, fallback) => { try { return local.readDraft(key) ?? fallback; } catch { persistence = false; return fallback; } };
 const save = (key, value) => { try { local.writeDraft(value, key); } catch { persistence = false; const help = $('#draft-help'); if (help) help.textContent = 'This browser could not persist the draft. Keep this page open or copy unsent text before leaving.'; } };
 let editor = read('editor', { id: crypto.randomUUID(), isNew: true }), drafts = read('drafts', {}), intents = read('intents', {});
-let attachment, session, live, devices, pageBranches, historyAdmission, stopAdmission, notes = [], stale = false, hasSnapshot = false, inspectToken = 0;
+let attachment, session, live, devices, pageBranches, historyAdmission, stopAdmission, notes = [], more = false, stale = false, hasSnapshot = false, inspectToken = 0;
+// How many of the newest notes the list shows; "Show older notes" grows it a page at a time.
+// The view asks for one more than it shows, so it knows whether older notes exist.
+const NOTES_PAGE = 200;
+let shown = NOTES_PAGE;
 // `session.status.extensions.history`: only `current` may show the empty state (awaiting-admission, catching-up, unknown say why the list is empty).
 let history = null;
 // The latest session status: `syncState(status)` marks a first-visit snapshot "Syncing…" until the device is current.
@@ -61,7 +65,7 @@ function renderDetail() {
 }
 function renderNotes(snapshot) {
   const focus = document.activeElement, x = scrollX, y = scrollY;
-  notes = snapshot.value; hasSnapshot = true; stale = snapshot.stale === true; lastSnapshot = snapshot; if (!stale) $('#view-error').hidden = true;
+  more = snapshot.value.length > shown; notes = more ? snapshot.value.slice(-shown) : snapshot.value; hasSnapshot = true; stale = snapshot.stale === true; lastSnapshot = snapshot; if (!stale) $('#view-error').hidden = true;
   const wanted = new Set(notes.map(note => note.id));
   for (const [id, node] of nodes) if (!wanted.has(id)) { node.item.remove(); nodes.delete(id); }
   for (const note of notes) {
@@ -79,7 +83,9 @@ function renderNotes(snapshot) {
 function renderCount() {
   if (!lastSnapshot) return;
   const sync = syncState(syncStatus, { stale });
-  $('#count').textContent = `${notes.length} ${notes.length === 1 ? 'note' : 'notes'} · local snapshot ${lastSnapshot.revision.digest.slice(0, 12)} · ${sync.text || 'revisable'}`;
+  const counted = more ? `newest ${notes.length} notes` : `${notes.length} ${notes.length === 1 ? 'note' : 'notes'}`;
+  $('#older').hidden = !more;
+  $('#count').textContent = `${counted} · local snapshot ${lastSnapshot.revision.digest.slice(0, 12)} · ${sync.text || 'revisable'}`;
   $('#count').dataset.sync = sync.kind;
 }
 function renderEmpty() {
@@ -87,6 +93,7 @@ function renderEmpty() {
   $('#empty').hidden = !hasSnapshot || notes.length !== 0; $('#empty').textContent = zero.text; $('#empty').dataset.state = zero.kind;
 }
 window.addEventListener('hashchange', renderDetail);
+$('#older').addEventListener('click', () => { shown += NOTES_PAGE; void live?.refresh().catch(viewError); });
 $('#new').addEventListener('click', () => { retainEditor(); editor = { id: crypto.randomUUID(), isNew: true }; save('editor', editor); $('#note').value = ''; $('#editor-heading').textContent = 'New note'; $('#note').focus(); });
 $('#edit').addEventListener('click', () => { const note = notes.find(item => item.id === selectedId()); if (!note) return; retainEditor(); editor = { id: note.id, isNew: false }; save('editor', editor); $('#note').value = Object.hasOwn(drafts, note.id) ? drafts[note.id] : note.text; $('#editor-heading').textContent = 'Edit note'; retainEditor(); $('#note').focus(); });
 function showFacts(inspection) {
@@ -195,7 +202,7 @@ async function connect() {
     pageBranches = mountPageBranches({ root: $('#branches'), session, configuration });
     historyAdmission = mountHistoryAdmission({ root: $('#history-admission'), session });
     // Every current snapshot is persisted for the next launch's first paint.
-    live = createLiveView(adoptedSnapshotReads(session), deriveNotes, { onError: viewError, persistKey: viewKey, storage: liveViewStorage(profileId) });
+    live = createLiveView(adoptedSnapshotReads(session), view => deriveNotes(view, { limit: shown + 1 }), { onError: viewError, persistKey: viewKey, storage: liveViewStorage(profileId) });
     live.subscribe(renderNotes);
     media=mountReviewedMedia({container:$('#media-panel'),session,runtime:window.tendril,inferenceParticipantKey:configuration.optionalAnalysisPeer,
       getContext:()=>live.snapshot?{revision:live.snapshot.revision,collection:'shared-notes'}:{viewCurrent:false},

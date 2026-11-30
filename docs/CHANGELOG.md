@@ -26,6 +26,22 @@ If you open an app workspace that has not been touched recently (or whose instal
 
 ## Entries
 
+<a id="2026-11-30-bounded-reads-large-pages"></a>
+
+### 2026-11-30 · [Breaking] Pages past 5,000 notes: paged notes query, full-table SQL reads that never run out of faults, browsers that open 400-member pages
+
+Core `0.3.0-rc.17` · Slug `2026-11-30-bounded-reads-large-pages` · Agent broadcast `upgrade/urgent`
+
+The starter notes template's `notes` query now returns one page (the newest 200 by default, at most 500) instead of every note, so a page stays readable past the ~2,340 notes where a whole-collection query result exceeded the reducer VM's 16,384-node limit. Large private pages also catch up without dependency stalls, stop re-sending their own envelopes on every key rotation, and open in a fresh browser at 400 members.
+
+New for agents and MCP assistants:
+- Notes template (`templates/notes/domain.mjs`): `query('notes', null)` returns the newest 200 notes in author-time order; pass `{ limit }` for more (read page by page with a keyset cursor), or `{ count: true }` for the total. The reducer-level query takes `{ limit, before: { authorTimestampMs, id } }`. `deriveNotes(view, { limit })` and `readNotes(view, { limit })` read across pages; the page lists the newest 200 with "Show older notes". Code that counted `query('notes', null).value.length` as the total must use `{ count: true }`.
+- Pattern for any growing collection (docs/STATE_MODELS.md): never return a whole table from a query; return a page with a keyset cursor over indexed order columns, and a separate count.
+- Chronolog ad145b9: a full-table SQLite query over pages the device holds no longer fails with `MISSING_DEPENDENCY:sqlite`; own envelopes the host stored settle (`session.settleDelivered`), so key rotations stop rewrapping and re-pushing them; native stores delete in batched transactions (`NativeBytesStore.deleteMany`), so garbage collection no longer stalls an agent's writes.
+- Host sync pulls the public CAS nodes that control ops name (lockbox sets, grant nodes) with the ops, and the host answers a `casWant` with the held subgraph; the browser's genesis cache no longer copies the control bundle. See docs/PROTOCOL.md.
+
+Reference: [/docs/STATE_MODELS.md](https://tendriller.dev/docs/STATE_MODELS.md)
+
 <a id="2026-11-29-trusted-fuel"></a>
 
 ### 2026-11-29 · [Feature] New pages default to trusted fuel: control and the page's own reducers run unmetered

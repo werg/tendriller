@@ -30,6 +30,10 @@ const noteId = { type: 'string', minLength: 1, maxLength: 128 };
  * Notes live in a SQLite table, not in a JSON object in topic state: the topic state is only
  * `{ dbRoot }`, so each operation touches the pages it changes instead of copying, passing
  * and re-hashing every note (a JSON collection costs O(notes) per op; see docs/STATE_MODELS.md).
+ *
+ * Reads are bounded the same way: a query result is a VM value (at most 16,384 JSON nodes), so
+ * `notes` returns one page of at most 500 notes, newest first by a keyset cursor
+ * (`{ limit, before: { authorTimestampMs, id } }`), and `{ count: true }` returns the total.
  */
 export const NOTES_REDUCER_SOURCE = `
 import { withDb } from 'chronolog/sqlite-helpers';
@@ -38,6 +42,9 @@ const SCHEMA = 'CREATE TABLE IF NOT EXISTS notes (' +
   'id TEXT PRIMARY KEY NOT NULL, text TEXT NOT NULL, author TEXT NOT NULL, op_id TEXT NOT NULL, ' +
   'operation_id TEXT NOT NULL, author_ts INTEGER NOT NULL, source_json TEXT, captured_revision TEXT)';
 const COLUMNS = 'id, text, author, op_id, operation_id, author_ts, source_json, captured_revision';
+// The keyset cursor's order (author time, then id), so a page reads only its own rows.
+const INDEX = 'CREATE INDEX IF NOT EXISTS notes_by_time ON notes (author_ts, id)';
+const PAGE = 200, MAX_PAGE = 500;
 
 function noteOf(row) {
   const note = { id: String(row[0]), text: String(row[1]), author: String(row[2]), opId: String(row[3]), operationId: String(row[4]), authorTimestampMs: String(row[5]) };
@@ -54,6 +61,7 @@ export default {
     if (typeof input.noteId !== 'string' || !input.noteId) return { ok: false, code: 'invalid_note' };
     const write = statements => withDb(cur.dbRoot ?? null, db => {
       if (!cur.dbRoot) db.exec(SCHEMA, [], { mode: 'admin' });
+      db.exec(INDEX, [], { mode: 'admin' });
       for (const [sql, params] of statements) db.exec(sql, params, { mode: 'admin' });
       return db.commit();
     });
@@ -73,10 +81,19 @@ export default {
     return { ok: false, code: 'unknown_action' };
   },
 
-  query(state) {
+  // null or { limit?, before?: { authorTimestampMs, id } }: the newest \`limit\` notes before the
+  // cursor, in author-time order; { count: true }: how many notes there are.
+  query(state, input) {
     const dbRoot = state && typeof state === 'object' ? state.dbRoot : null;
+    const options = input && typeof input === 'object' ? input : {};
+    if (options.count === true) return dbRoot ? withDb(dbRoot, db => Number(db.query('SELECT count(*) FROM notes', []).rows[0][0])) : 0;
     if (!dbRoot) return [];
-    return withDb(dbRoot, db => db.query('SELECT ' + COLUMNS + ' FROM notes ORDER BY author_ts, id', []).rows.map(noteOf));
+    const limit = Number.isSafeInteger(options.limit) && options.limit > 0 ? Math.min(options.limit, MAX_PAGE) : PAGE;
+    const before = options.before && typeof options.before === 'object' ? options.before : null;
+    const where = before ? ' WHERE author_ts < ? OR (author_ts = ? AND id < ?)' : '';
+    const params = before ? [Number(before.authorTimestampMs), Number(before.authorTimestampMs), String(before.id)] : [];
+    const rows = withDb(dbRoot, db => db.query('SELECT ' + COLUMNS + ' FROM notes' + where + ' ORDER BY author_ts DESC, id DESC LIMIT ' + limit, params).rows);
+    return rows.reverse().map(noteOf);
   },
 
   describe() {
@@ -88,7 +105,7 @@ export default {
         { name: 'deleteNote', description: 'Remove a shared note', input: { type: 'object', properties: { noteId: { type: 'string', minLength: 1, maxLength: 128 } }, required: ['noteId'], additionalProperties: false } },
       ],
       queries: [
-        { name: 'notes', description: 'Read all shared notes from a coherent snapshot', input: { type: 'null' } },
+        { name: 'notes', description: 'Read one page of shared notes (newest first by a keyset cursor), or their count, from a coherent snapshot', input: { anyOf: [{ type: 'null' }, { type: 'object', properties: { limit: { type: 'integer', minimum: 1, maximum: 500 }, before: { type: 'object', properties: { authorTimestampMs: { type: 'string' }, id: { type: 'string' } }, required: ['authorTimestampMs', 'id'], additionalProperties: false }, count: { type: 'boolean' } }, additionalProperties: false }] } },
       ],
     };
   },
@@ -98,8 +115,28 @@ export default {
 export const imports = Object.freeze({ 'app/notes': NOTES_REDUCER_SOURCE });
 export const topics = Object.freeze({ notes: Object.freeze({ module: 'app/notes' }) });
 
-export async function deriveNotes(view) {
-  return view.query('notes', null);
+/** Notes per query page (the reducer caps a page at 500). */
+export const NOTES_PAGE = 200;
+
+/**
+ * The newest `limit` notes (in author-time order) and the total, read page by page from one
+ * coherent view: no single query result grows with the collection.
+ */
+export async function readNotes(view, { limit = NOTES_PAGE } = {}) {
+  let notes = [], before = null;
+  while (notes.length < limit) {
+    const size = Math.min(NOTES_PAGE, limit - notes.length);
+    const page = await view.query('notes', before ? { limit: size, before } : { limit: size });
+    notes = page.concat(notes);
+    if (page.length < size) break;
+    before = { authorTimestampMs: page[0].authorTimestampMs, id: page[0].id };
+  }
+  return { notes, total: await view.query('notes', { count: true }) };
+}
+
+/** The newest `limit` notes (default one page), in author-time order: the starter page's list. */
+export async function deriveNotes(view, options) {
+  return (await readNotes(view, { limit: options?.limit ?? NOTES_PAGE })).notes;
 }
 
 export const definition = defineApplication({
@@ -134,9 +171,9 @@ export const definition = defineApplication({
       read: async (view, input) => input.topics.includes('notes') ? contentResourceRoots((await deriveNotes(view)).map(note => note.source?.reference)) : [],
     }),
     notes: defineQuery({
-      description: 'Derive the complete notes domain from one coherent materialized snapshot.',
-      input: { type: 'null' },
-      read: deriveNotes,
+      description: 'Derive the newest notes (null: one page; { limit }: up to limit), or their count ({ count: true }), from one coherent materialized snapshot.',
+      input: { anyOf: [{ type: 'null' }, { type: 'object', properties: { limit: { type: 'integer', minimum: 1, maximum: 100000 }, count: { type: 'boolean' } }, additionalProperties: false }] },
+      read: (view, input) => input?.count === true ? view.query('notes', { count: true }) : deriveNotes(view, input),
     }),
   },
 });

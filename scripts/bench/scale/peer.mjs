@@ -169,6 +169,9 @@ async function pushOwn() {
     const reply = mirror.decodeHttpSyncPayload(new Uint8Array(await response.arrayBuffer()));
     refused += reply.rejected?.length ?? 0;
     for (const id of chunk) pushedOwn.add(id);
+    // What the host stored is delivered: a later rotation does not rewrap it (as `connectHttpSync` settles).
+    const rejected = new Set((reply.rejected ?? []).map(item => item.id));
+    await session.settleDelivered(push.map(item => item.id).filter(id => !rejected.has(id)));
     sent += push.length;
   }
   return { sent, refused };
@@ -202,7 +205,7 @@ const handlers = {
       const done = await Promise.all(pending.map(operation => operation.materialized().catch(error => {
         const status = session.status ?? {};
         stuck.push({ error: String(error?.message ?? error).slice(0, 120), op: inspect(operation).slice(0, 600),
-          epoch: session.currentEpoch(), hasKey: session.hasEpochKey?.(session.currentEpoch()) ?? null, keyState: status.keyState ?? null, stuckStatus: Boolean(status.stuck) });
+          epoch: session.currentEpoch(), hasKey: session.hasEpochKey?.(session.currentEpoch()) ?? null, keyState: status.keyState ?? null, stuckStatus: Boolean(status.stuck), pendingDependencies: (status.pendingDependencies ?? []).slice(0, 4) });
         return { outcome: 'timeout' };
       })));
       waitMs += performance.now() - w;
@@ -281,8 +284,9 @@ const handlers = {
     const started = performance.now(), deadline = Date.now() + timeoutMs;
     let seen = null;
     for (;;) {
-      const result = await session.query('notes', null).catch(() => null);
-      seen = Array.isArray(result?.value) ? result.value.length : null;
+      // The notes query is paged (newest 200 by default); `{ count: true }` is the total.
+      const result = await session.query('notes', { count: true }).catch(() => null);
+      seen = typeof result?.value === 'number' ? result.value : null;
       if (seen === count) break;
       if (Date.now() > deadline) throw Error(`timeout: ${label} shows ${seen}/${count} notes`);
       await new Promise(resolve => setTimeout(resolve, 200));
@@ -337,7 +341,11 @@ const handlers = {
   },
   stats: async () => stats(),
   perf: async () => timeline.timeline(),
-  async notes() { const result = await session.query('notes', null).catch(() => null); const value = result?.value; return { count: Array.isArray(value) ? value.length : null }; },
+  async notes() {
+    let error = null;
+    const [count, page] = await Promise.all([{ count: true }, null].map(input => session.query('notes', input).catch(cause => { error ??= String(cause?.message ?? cause).slice(0, 300); return null; })));
+    return { count: typeof count?.value === 'number' ? count.value : null, page: Array.isArray(page?.value) ? page.value.length : null, ...(error ? { error } : {}) };
+  },
   async close() { await admission?.close().catch(() => {}); await participation?.close().catch(() => {}); link?.release(); await session?.close().catch(() => {}); await device.close?.(); setTimeout(() => process.exit(0), 50); return true; },
 };
 
