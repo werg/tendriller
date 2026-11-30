@@ -983,7 +983,8 @@ async function pageAdmission(workspace, action, slug, value, flags, signal) {
 /** JSON output for every command. Chronolog author times and admission records carry BigInt values,
  * which JSON cannot represent; emit them as decimal strings, as the wire contracts do. */
 export function jsonText(value, pretty) {
-  return JSON.stringify(value, (_key, item) => typeof item === 'bigint' ? item.toString() : item, pretty ? 2 : undefined);
+  // Every result is JSON on stdout: a command that answers nothing prints `null`, never `undefined`.
+  return JSON.stringify(value ?? null, (_key, item) => typeof item === 'bigint' ? item.toString() : item, pretty ? 2 : undefined);
 }
 
 /** Parse, validate and run one invocation. `attach` replaces the agent attachment in tests only. */

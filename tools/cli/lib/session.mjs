@@ -199,7 +199,11 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
     if (args[0] === 'submit') {
       const [{ decodeRecord }, { authorityRecordBytes }] = await Promise.all([import('@chronolog/peer-session'), import('@tendriller/core/authority')]);
       const parsed = decodeRecord(authorityRecordBytes(jsonInput(args[1], 'canonical hex admission evidence record')));
-      return session.admission.submitEvidence(Array.isArray(parsed) ? parsed : [parsed]);
+      const evidence = Array.isArray(parsed) ? parsed : [parsed];
+      const result = await session.admission.submitEvidence(evidence);
+      // Say what was submitted (and the frontier it closes) even when the session answers nothing.
+      const closedThroughMs = evidence.map(item => item?.payload?.closedThroughMs).filter(value => value !== undefined).map(String).at(-1) ?? null;
+      return { submitted: evidence.length, closedThroughMs, ...(result && typeof result === 'object' && !Array.isArray(result) ? result : result !== undefined ? { result } : {}) };
     }
     if (args[0] === 'schedule') {
       const kind = required(options.kind, '--kind open|signed-frontier|threshold-quorum|member-quorum');
