@@ -111,15 +111,20 @@ snapshot reads, authors, admits and rotates with no history fetch at all.
    the hosted MCP participant (64 MiB replay budget) and a cold boot without a
    trusted control bundle. With one, `application?bootstrap=1` carries the bundle and
    only the control ops it does not cover.
-3. **Closed frontier.** Once the page's history admission (`$admission.schedule`, a
-   finalizing policy) closed a frontier through admission evidence the host holds
-   and its replay verified (`closedThroughMs`), every `ops` segment whose ops are all
-   stamped at or before it drops its bytes: the R2 object is deleted, the rows stay,
-   and the manifest counts it (`coverage.ops.dropped`) without listing it. History
-   before the frontier comes from the checkpoint the evidence carries. Control
-   segments are never dropped (the blind control replay reads them), nor envelope
-   segments (the host cannot date ciphertext, and a public checkpoint attests no
-   private history). The hosted MCP participant refuses a page with dropped history
+3. **Closed frontier (history closing).** Open-write pages close history behind a
+   checkpoint ([History closing on open-write pages](LOCAL_FIRST.md#history-closing-on-open-write-pages)).
+   Once admission evidence the host holds and its replay verified closes a frontier
+   (`closedThroughMs`) under a `signed-frontier` policy whose signer is a member
+   device or the agent program, every anonymous public op stamped at or before it
+   loses its bytes: hot or spilled rows are emptied (`spill = -1`, the id stays),
+   and each segment holding one is rewritten without it and the old object deleted.
+   Member ops stay archived unless `$admission.historyClosing.evictMembers` is true.
+   The manifest counts closed ops (`coverage.ops.dropped`). A frontier the host
+   signs itself (the optional notary) closes nothing. Sync refuses a pushed op that
+   sorts before the frontier and is not in the checkpoint (`closed`): every peer's
+   history admission excludes it too. Control and envelope segments are never
+   closed (the blind control replay reads them; the host cannot date ciphertext).
+   The hosted MCP participant refuses a page with closed history
    (`public_history_closed`): it replays complete history only.
 
 Sync never reads the archive: the control scope lists archived ids (a sorted base

@@ -859,22 +859,23 @@ describe('public-control sync, invites, and late-revocation host reconciliation'
     const firstEvidence = dec<AdmissionEvidence>((await body(await page.ownerApi('POST', 'peers/enrollment', { action: 'notary' }))).checkpoint);
     const firstPayload = firstEvidence.payload as AdmissionCheckpointPayload;
     expect(firstPayload.inclusions.map(entry => entry.opId)).toContain(first.opId);
-    // The agreed frontier now closes over the archived segment: its bytes are dropped, its op's
-    // identity stays, and the manifest counts it as covered without listing it.
+    // This frontier is host-signed (the optional notary), so history closing never acts on it: the
+    // host never chooses what history to forget. The segment stays archived and listed.
     const closed = await inDO(pageId, async t => {
       const state = (await readControlState(t))!;
       await archiveHistory(t, state, { segmentOps: 1, controlSegmentOps: 10_000 });
       const { historyManifest } = await import('../src/history-archive');
       const { manifest } = await historyManifest(t, (await readControlState(t))!);
       return {
-        dropped: t.db.one<{ n: number }>('SELECT COUNT(*) AS n FROM history_segments WHERE dropped_at IS NOT NULL')!.n,
+        closed: t.db.one<{ n: number }>('SELECT COUNT(*) AS n FROM mailbox_ops WHERE spill = -1')!.n,
         objects: (await t.env.FILES.list({ prefix: `t/${t.tid}/history/` })).objects.length,
         rows: t.db.one<{ n: number }>('SELECT COUNT(*) AS n FROM mailbox_ops')!.n,
         listed: manifest.segments.filter(segment => segment.kind === 'ops').length,
         coverage: manifest.coverage.ops,
       };
     });
-    expect(closed).toMatchObject({ dropped: 1, objects: 0, rows: 1, listed: 0, coverage: { count: 1, dropped: 1, closedThroughMs: firstPayload.closedThroughMs.toString() } });
+    expect(closed).toMatchObject({ closed: 0, rows: 1, listed: 1, coverage: { count: 1, dropped: 0, closedThroughMs: null } });
+    expect(closed.objects).toBeGreaterThan(0);
     const { id } = await body(await page.api('GET', ''));
     const { decodeDerivationNode, derivationInput, parseCasRef, readReplayCheckpoint, evaluateDerivation, QuickJsSandbox } = await import('@chronolog/peer-session/kernel');
     const retainedCas = async () => {
