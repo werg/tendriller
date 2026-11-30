@@ -154,7 +154,7 @@ export function servePageWorker({
               await session.initializeBranchKeys(opened.groupEpochKeys, { operationId: `fork-key-${opened.originHash}` });
               // Both the exact origin and private data are durable locally
               // before the target host receives only public bootstrap records.
-              if (opened.seededVersion?.files?.length && !session.topic('$publications')?.current) {
+              if (opened.seededVersion?.files?.length && !Object.values(session.topic('$publications')?.branches ?? {}).some(branch => branch?.current)) {
                 const publication = await session.publishRelease({ entry: opened.seededVersion.entry || 'index.html',
                   files: opened.seededVersion.files, operationId: `fork-publication-${opened.originHash}` });
                 const outcome = await publication.materialized();
@@ -208,8 +208,9 @@ export function servePageWorker({
                 // a retained manifest; a path alone never selects peer-supplied bytes.
                 const sha256 = typeof req?.sha256 === 'string' && /^[0-9a-f]{64}$/u.test(req.sha256) ? req.sha256 : null;
                 if (!sha256) return null;
-                const pubState = session.topic?.('$publications');
-                const versions = [pubState?.current, ...(Array.isArray(pubState?.history) ? pubState.history : [])].filter(Boolean);
+                // Every branch's retained releases (`$publications` stores each release under its branch).
+                const versions = Object.values(session.topic?.('$publications')?.branches ?? {})
+                  .flatMap(branch => [branch?.current, ...(Array.isArray(branch?.history) ? branch.history : [])]).filter(Boolean);
                 // Peers address a file by its CAS blob ref in the release treeRoot (the host's
                 // CAS mirror serves the tree node), never by the SHA-256 alone.
                 const release = versions.find(ver => (ver.files ?? []).some(f => f.hash === sha256));

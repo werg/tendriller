@@ -180,7 +180,7 @@ export async function finalizeFirstBrowserGenesis({ session, opened }) {
   try {
     if (opened.seededVersion?.files?.length && typeof session.publishRelease === 'function') {
       const pubState = session.topic?.('$publications');
-      if (!pubState || (pubState.revision ?? 0) === 0) {
+      if (!Object.values(pubState?.branches ?? {}).some(branch => (branch?.revision ?? 0) > 0)) {
         await session.publishRelease({
           entry: opened.seededVersion.entry || 'index.html',
           files: opened.seededVersion.files,
