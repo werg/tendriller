@@ -239,12 +239,23 @@ export async function runChaos({ world, config, planner, replay, injectFault, lo
       const afterReload = {}, stuckTimeline = {};
       for (const { profile, tab } of liveTabs(model)) {
         const id = `${profile.id}/${tab.id}`, page = runtime.profiles.get(profile.id)?.tabs.get(tab.id);
-        if (!last.notConnected[id] || !page || page.isClosed()) continue;
-        // The stuck tab's boot timeline (page + Worker) before the reload: which phase never finished.
-        stuckTimeline[id] = await page.evaluate(() => {
+        // A tab is stuck when it is not locally ready itself, or when its profile has no tab with a
+        // connected peer on this page (that entry is keyed per profile and page, not per tab).
+        if (!(last.notConnected[id] || last.notConnected[`${profile.id}/${tab.slug} (no tab with a connected peer)`]) || !page || page.isClosed()) continue;
+        // The stuck tab's boot timeline (page + Worker) before the reload: which phase never finished,
+        // plus its participation phase and last transport error (`window.tendril.transport`).
+        stuckTimeline[id] = await page.evaluate(async () => {
           const perf = window.tendril?.perf?.();
-          if (!perf) return { perf: null, loaded: Boolean(window.tendril), url: location.href };
-          return { entries: perf.entries.slice(-60).map(e => ({ t: Math.round(e.t), name: e.name, ...(e.ms !== undefined ? { ms: Math.round(e.ms) } : {}), ...(e.detail?.error ? { error: e.detail.error } : {}) })) };
+          let transport = null;
+          try {
+            const api = window.tendril?.transport;
+            const report = api ? await Promise.race([Promise.resolve(api.refresh?.() ?? api.status?.()), new Promise(done => setTimeout(() => done(api.status?.() ?? null), 5_000))]) : null;
+            transport = report ? { state: report.state ?? null, phase: report.phase ?? null, error: report.error ?? null, connectionRevision: report.connectionRevision ?? null,
+              authenticatedPeers: report.authenticatedPeers ?? null, connections: (report.connections ?? []).map(link => ({ kind: link.kind ?? null, reason: link.reason ?? null, role: link.peer?.role ?? null })) } : { available: false };
+          } catch (error) { transport = { error: String(error?.message ?? error).slice(0, 200) }; }
+          const lastError = perf?.entries?.slice().reverse().find(e => e.detail?.error)?.detail?.error ?? null;
+          if (!perf) return { perf: null, loaded: Boolean(window.tendril), url: location.href, transport };
+          return { transport, lastError, entries: perf.entries.slice(-60).map(e => ({ t: Math.round(e.t), name: e.name, ...(e.ms !== undefined ? { ms: Math.round(e.ms) } : {}), ...(e.detail?.error ? { error: e.detail.error } : {}) })) };
         }).catch(error => ({ error: String(error?.message ?? error).slice(0, 200) }));
         await page.reload({ timeout: 60_000 }).catch(() => {});
         const recovered = await poll(() => readTabState(page), isLocallyReady, { timeoutMs: 60_000, intervalMs: 1_000 });
