@@ -1012,7 +1012,8 @@ export function createSourceOwnerExtensions(session) {
     async 'publication.publicOp'(opId) {
       if (typeof opId !== 'string' || !/^[0-9a-f]{64}$/u.test(opId)) throw failure('PUBLICATION_OP_ID_INVALID', 'Expected a 64-hex publication operation id.');
       const { bytesToHex, decodeSignedOperation, operationIdDigest } = await import('@chronolog/peer-session');
-      const facts = await session.exportFacts();
+      // One fact by id, never the whole log: publishing stays O(1) however long the history is.
+      const facts = typeof session.exportFactsById === 'function' ? await session.exportFactsById('public', [opId]) : await session.exportFacts();
       return facts.publicOps.find(raw => bytesToHex(operationIdDigest(decodeSignedOperation(raw).coreBytes)) === opId) ?? null;
     },
   };

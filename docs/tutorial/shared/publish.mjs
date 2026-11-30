@@ -52,7 +52,7 @@ export async function publishPage(context, { root, session, derivation, branch, 
       const op = await session.submit({ operationId: `publish-${graph}${branchTag}-r${prevRev}`, visibility: 'public', awaitMaterialized: true, updates: [{ topic: '$publications', input }] });
       const rawOp = typeof session.extensions?.call === 'function'
         ? await session.extensions.call('publication.publicOp', [op.id])
-        : (await session.exportFacts()).publicOps.find(raw => bytesToHex(operationIdDigest(decodeSignedOperation(raw).coreBytes)) === op.id);
+        : (await (typeof session.exportFactsById === 'function' ? session.exportFactsById('public', [op.id]) : session.exportFacts())).publicOps.find(raw => bytesToHex(operationIdDigest(decodeSignedOperation(raw).coreBytes)) === op.id);
       if (!rawOp) throw Error(`Signed publication op ${op.id} was not found in exported publicOps`);
       opHex = authorityRecord(rawOp);
     } else {
