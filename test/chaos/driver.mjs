@@ -104,6 +104,24 @@ export function createRuntime() {
 /** Record a latency sample under `name` (metrics, comparable with bench:compare). */
 export function sample(runtime, name, ms) { if (Number.isFinite(ms)) (runtime.samples[name] ??= []).push(Math.round(ms)); }
 
+/**
+ * A top-level navigation as a person does it: a document that answers 5xx (or a navigation that
+ * fails outright) is loaded again, up to `attempts` more times with jittered backoff (1 s doubling),
+ * before the caller judges the page. A first visit has no service worker and runs no page code, so
+ * nothing in the page can recover an injected 5xx on the document itself; every entry navigation of
+ * the harness goes through this. Returns the last response (null when the navigation failed).
+ */
+export async function gotoLikeAPerson(runtime, page, url, { timeout = 60_000, attempts = 4 } = {}) {
+  for (let retry = 0; ; retry++) {
+    let response = null, error = null;
+    try { response = await page.goto(url, { timeout }); } catch (caught) { error = caught; }
+    const failed = error !== null || (response !== null && response.status() >= 500);
+    if (!failed || retry >= attempts) { if (error && retry >= attempts) throw error; return response; }
+    runtime.navigationRetries = (runtime.navigationRetries ?? 0) + 1;
+    await sleep(Math.round(1_000 * 2 ** retry * (0.5 + Math.random() * 0.5)));
+  }
+}
+
 const pageUrl = (world, slug) => world.golden.pages[slug].page_url;
 
 export function watchPage(runtime, page, label) {
@@ -175,7 +193,7 @@ async function admitFromOnlineMember(world, runtime, page, slug) {
 
 /** Navigate a page to a slug; a browser not yet admitted there is admitted automatically by an online member. */
 async function openSlug(world, runtime, page, profileId, slug, { enrollMs = 90_000, readyMs = 60_000 } = {}) {
-  await page.goto(entryUrl(world, runtime, profileId, slug), { timeout: 60_000 });
+  await gotoLikeAPerson(runtime, page, entryUrl(world, runtime, profileId, slug));
   const known = runtime.deviceOf.has(`${profileId}/${slug}`);
   if (!known) {
     const key = await poll(() => page.locator('#public-key').inputValue({ timeout: 2_000 }), value => /^[a-f0-9]{64}$/.test(value ?? ''), { timeoutMs: 30_000 });
@@ -225,7 +243,7 @@ const entryUrl = (world, runtime, profileId, slug) => runtime.entryUrl.get(`${pr
  * device key it shows and do not wait for admission. Returns the key ('' if none).
  */
 async function openPending(world, runtime, page, profileId, slug, url = entryUrl(world, runtime, profileId, slug)) {
-  await page.goto(url, { timeout: 60_000 });
+  await gotoLikeAPerson(runtime, page, url);
   const key = await poll(() => page.locator('#public-key').inputValue({ timeout: 2_000 }), value => /^[a-f0-9]{64}$/.test(value ?? ''), { timeoutMs: 30_000 });
   if (!key.ok) return '';
   const id = `${profileId}/${slug}`;

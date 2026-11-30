@@ -1,6 +1,6 @@
 // Executors and heal checks of the open-write actions (open-actions.mjs): anonymous visitors on the
 // fixture's open page, agent (member) writes there, and the agent closing its history.
-import { EXECUTORS, poll, readAgentRows, readTabRows, readTabState, isLocallyReady, sample, watchPage } from './driver.mjs';
+import { EXECUTORS, gotoLikeAPerson, poll, readAgentRows, readTabRows, readTabState, isLocallyReady, sample, watchPage } from './driver.mjs';
 import { launchProfile } from './environment.mjs';
 import { checkClosedExcluded, closedOpenNotes, compareTokenSets, openState, requiredOpenNotes } from './open-actions.mjs';
 import { tokenOf } from './text.mjs';
@@ -19,7 +19,7 @@ async function openVisitor(world, runtime, { profile, tab, slug }) {
   watchPage(runtime, page, `${profile}/${tab}`);
   handle.tabs.set(tab, page);
   const started = Date.now();
-  const response = await page.goto(openUrl(world, slug), { timeout: 60_000 });
+  const response = await gotoLikeAPerson(runtime, page, openUrl(world, slug));
   const ready = await poll(() => page.locator('#submit').isEnabled({ timeout: 2_000 }), value => value === true, { timeoutMs: 90_000 });
   if (!ready.ok) {
     const body = (await page.locator('body').innerText({ timeout: 5_000 }).catch(() => '')).replace(/\s+/g, ' ').slice(0, 300);

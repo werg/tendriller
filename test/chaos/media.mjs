@@ -9,7 +9,7 @@
 // (requestVideoFrameCallback on a probe element fed the tile's own MediaStream),
 // with the picture's brightness telling a live camera from a disabled one.
 import { ACCOUNTS, launchProfile } from './environment.mjs';
-import { EXECUTORS, createInvite, poll, sample, watchPage, withAdminTab } from './driver.mjs';
+import { EXECUTORS, createInvite, gotoLikeAPerson, poll, sample, watchPage, withAdminTab } from './driver.mjs';
 import { isOwnerProfile } from './model.mjs';
 import { participantName } from './model.mjs';
 
@@ -55,7 +55,7 @@ async function openCallTab(world, runtime, params, url = runtime.callEntry.get(`
   if (params.rtc === 'blocked') await page.addInitScript(BLOCK_RTC);
   handle.call = page; handle.callTab = params.tab;
   const started = Date.now();
-  await page.goto(url, { timeout: 60_000 });
+  await gotoLikeAPerson(runtime, page, url);
   await waitLobby(page);
   sample(runtime, 'media.lobby', Date.now() - started);
   const device = await recordCallDevice(runtime, page, params.profile, params.slug);
@@ -201,7 +201,7 @@ export const MEDIA_EXECUTORS = {
     const id = `${params.profile}/${params.slug}`;
     runtime.entryUrl.set(id, invite.link);
     const started = Date.now();
-    await page.goto(invite.link, { timeout: 60_000 });
+    await gotoLikeAPerson(runtime, page, invite.link);
     const key = await poll(() => page.locator('#public-key').inputValue({ timeout: 2_000 }), value => /^[a-f0-9]{64}$/.test(value ?? ''), { timeoutMs: 30_000 });
     // Admitted as a reader: in the member list, and the tab renders the page's live snapshot.
     const member = key.ok ? await poll(() => world.tendril(['page', 'devices', params.slug], { timeoutMs: 30_000 }),
