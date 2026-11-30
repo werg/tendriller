@@ -32,3 +32,8 @@ test('introduction routing never triggers a hidden application-scope lookup', as
   await peers.discover(); assert.deepEqual(calls[0], { path: 'peers/discovery', options: { method: 'POST', body: { action: 'read' }, signal: undefined } });
   assert.equal(calls.some(call => call.path === 'application'), false);
 });
+test('a publication read names its branch, so a branch publish reads its own revision', async () => {
+  const calls = [], peers = createPeersClient({ base: 'https://host.test', request: async (path, options) => { calls.push({ path, body: options.body }); return null; } });
+  await peers.publication(undefined, { branch: 'supervisor' }); await peers.publication();
+  assert.deepEqual(calls.map(call => call.body), [{ action: 'read', branch: 'supervisor' }, { action: 'read' }]);
+});

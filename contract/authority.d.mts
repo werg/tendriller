@@ -86,7 +86,7 @@ export interface AuthorityClient {
   submitJoinRequest?(request: AuthorityRecord, options?: AuthorityRequestOptions): Promise<{ readonly accepted: boolean; readonly count: number }>;
   joinRequests?(options?: AuthorityRequestOptions): Promise<{ readonly requests: readonly HostJoinRequestEntry[] }>;
   admissions(options?: AuthorityRequestOptions): Promise<HostAdmissions>;
-  publication(id?: string): Promise<{ readonly opId: string; readonly revision: number; readonly version: number; readonly release: unknown; readonly finalized: boolean } | null>;
+  publication(id?: string, options?: { readonly branch?: string }): Promise<{ readonly opId: string; readonly branch?: string; readonly revision: number; readonly version: number; readonly release: unknown; readonly finalized: boolean } | null>;
   /** Publishes a release; assets beyond one request are staged in pages first (action `stage`). */
   publish(op: AuthorityRecord, assets: readonly { readonly hash: string; readonly bytes: string }[]): Promise<unknown>;
   /** On-log `$admission` group rules as the host mirrors them, plus companion attestations and pending departures. */

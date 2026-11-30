@@ -31,7 +31,7 @@ export async function publishPage(context, { root, session, derivation, branch, 
   const graph = computeCasHash(new TextEncoder().encode(JSON.stringify({ treeRoot, derivation: derivation ?? null, branch: branch ?? null })), []);
   const previous = session
     ? ((await session.query('$publications', branch ? { branch } : {}))?.value ?? null)
-    : await context.host.peers.publication().catch(() => null);
+    : await context.host.peers.publication(undefined, branch ? { branch } : {}).catch(() => null);
   const prevRev = previous?.revision ?? 0;
   const branchTag = branch ? `-b-${branch}` : '';
   const name = `publication-v3-${graph}${branchTag}-r${prevRev}.json`;

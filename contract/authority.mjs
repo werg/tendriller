@@ -60,7 +60,7 @@ export function createAuthorityClient(dispatch, { applicationId } = {}) {
     admissions: options => request('peers/enrollment', { method: 'POST', body: { action: 'admissions' }, ...options }),
     submitJoinRequest: (reqRecord, options) => request('peers/enrollment', { method: 'POST', body: { action: 'join_request', request: reqRecord }, ...options }),
     joinRequests: options => request('peers/enrollment', { method: 'POST', body: { action: 'join_requests' }, ...options }),
-    publication: id => request('peers/publication', { method: 'POST', body: { action: 'read', ...(id === undefined ? {} : { id }) } }),
+    publication: (id, { branch } = {}) => request('peers/publication', { method: 'POST', body: { action: 'read', ...(id === undefined ? {} : { id }), ...(branch === undefined ? {} : { branch }) } }),
     // A release whose assets exceed one request stages them in pages first (each page at most
     // PUBLICATION_PAGE_BASE64 base64 characters); the publish then names already-stored content.
     async publish(op, assets) {
