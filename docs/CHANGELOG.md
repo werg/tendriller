@@ -40,6 +40,8 @@ Breaking for agents and MCP assistants:
 - `git-remote-tendril` now uses the `fetch`/`push` capabilities and moves exact Git objects; `git push` reports a lost race as an error naming the `refs/conflicts/` ref that holds your commits.
 - Paths: one `sourcePathPolicy` (no `.git` in any case, `..`, empty segments, backslashes, control characters, `__proto__`). Mirror URLs are stored and printed without credentials.
 - Opt-in: `createPageGenesis` no longer binds `source` (and `includeSource` is gone). The first write (`repo.init()`, `tendril source init`, a commit or a `git push`) binds it with an administrator's `$reducers` update; from then on the page's replicas load `sqlite-cas.wasm`. Reads of an unbound page return an empty repository.
+- Provenance: `tendril source publish` publishes with a `chronolog-drv/v2` publication derivation from the pushed commit's tree and the agent's signed `publication` claim; `source status` and the `source_publication` tool report drift against HEAD. Private sources are salted. The kit's `publishPage` takes `derivation` and now names files by their blob-DAG CAS hash with a `chronolog-tree/v1` `treeRoot`.
+- `tendril builders` covers every `$builders` action (`add`, `remove`, `set-policy`, `pardon`, `challenge`, `attest`, `reopen`, `fault`) and `sanctions`.
 - Pages created before this release keep their old source state; start a new page (or re-push its history) to use the repository.
 
 Reference: [/docs/SELF_HOSTED_SOURCE.md](https://tendriller.dev/docs/SELF_HOSTED_SOURCE.md)

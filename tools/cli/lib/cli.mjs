@@ -54,11 +54,11 @@ Workspace (one agent credential and signing key for many pages):
   page build|publish <slug>             Build pages/<slug>/dist/ (instance or source page); publish builds and signs it
   page eject <slug>                     Copy an instance's template source into pages/<slug>/ so it can diverge
   source init <slug>                    Add the page's Git source repository (administrators; the first commit also adds it)
-  source status|refs|tree|log|diff <slug> [--ref REF] [--base B --head H] [--cursor C] [--limit N]  Inspect the page's Git source (paginated)
+  source status|refs|tree|log|diff <slug> [--ref REF] [--base B --head H] [--cursor C] [--limit N]  Inspect the page's Git source (paginated); status reports the served release's source and drift
   source read <slug> <path> [--ref REF] Read one verified file of the page's Git source
   source checkout <slug> [dir]          Checkout self-hosted source into a Git repo with origin=tendril://... and upstream/fork remotes
   source push <slug> [dir] [--message MSG] [--ref REF] [--allow-unignored]  Commit a folder into the Tendril's source topic
-  source publish <slug> [dir] [--message MSG]  Commit the folder, then build and publish it
+  source publish <slug> [dir] [--message MSG]  Commit the folder, then build and publish it with a signed derivation from that commit
   source mirror <slug> --github URL [--direction push|pull|both] [--branch B]  Lossless two-way GitHub mirror (bit-identical SHAs)
   source remotes <slug> [dir]           Configure origin, upstream (parent fork), and $branches fork remotes on a checkout
   template list | show <name>           Templates in templates/ (with when to choose each) and their instances
@@ -124,7 +124,7 @@ Page application session (attaches to tendril agent run; --page <slug|id>):
   signal <topic> <json> [--ttl MILLISECONDS]
   topic <name> | sql <query|exec|migrate|migrate-file|rls|schema|tables|audit|conflicts|resolve-conflict|history> [json|file.sql|opId] [--topic sql] [--table T] [--limit N] [--all] [--op ID|--at MS] [--resolution TEXT] [--policies file.json] [--operation ID]
   reducers [inspect|set <json>|publish <spec> <file.mjs|.ts> [--pack] [--skip-dry-run] [--bind topic=spec[:export]]] [--operation ID]
-  mount [inspect|set <alias> <json>|remove <alias>] [--operation ID] | builders [inspect|add <pk> [json]|remove <pk>|set-policy <json>] [--operation ID]
+  mount [inspect|set <alias> <json>|remove <alias>] [--operation ID] | builders [inspect|sanctions|add <pk> [json]|remove <pk>|set-policy <json>|pardon <pk>|challenge <json>|attest <json>|reopen <json>|fault <json>] [--operation ID]
   derive <drv-ref|drv-json> [--wasi] | registry init [out.json] [--name TEXT]
   admission [status] | admission op <opId> | admission notarize | admission close --through MS | admission submit <record>
   admission schedule --kind open|signed-frontier|threshold-quorum|member-quorum [--signer PK] [--validators PK,PK] [--threshold N] [--effective-after MS] --operation ID
@@ -413,7 +413,7 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
     const pick = keys => Object.fromEntries(keys.filter(key => flags[key] !== undefined).map(key => [key, key === 'limit' ? intFlag(flags.limit, '--limit', 1, 10_000) : flags[key]]));
     return withSession(options => attachPage(workspace, slug, options), async ({ session }) => {
       const repo = createSourceRepo(session);
-      if (action === 'status') return { slug, ...await repo.summary() };
+      if (action === 'status') return { slug, ...await repo.summary(), publication: await repo.publication(pick(['ref'])) };
       if (action === 'init') return { slug, ...await repo.init() };
       if (action === 'refs') return runSourceTool('source_refs', repo, pick(['prefix', 'cursor', 'limit']));
       if (action === 'tree') return runSourceTool('source_tree', repo, pick(['ref', 'cursor', 'limit']));
@@ -439,8 +439,11 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
         }
         const result = { slug, commitSha: pushed.commitSha, treeSha: pushed.treeSha, treeHash: pushed.treeHash, outcome: pushed.outcome };
         if (action === 'push') return result;
+        // The release names its derivation (this commit's tree -> the published tree) and carries
+        // this agent's signed publication claim, so `source status` can report drift.
+        const { derivation } = await repo.derivation({ ref: pushed.commitSha });
         const built = await buildWorkspacePage(workspace, slug, { signal });
-        return { ...result, ...await publishWorkspacePage(workspace, slug, { context: built.context, source: built.source, signal }) };
+        return { ...result, ...await publishWorkspacePage(workspace, slug, { context: built.context, source: built.source, session, derivation, runtime: `tendril-cli/node-${process.versions.node}`, signal }) };
       }
       if (action === 'mirror') {
         const github = flags.github;

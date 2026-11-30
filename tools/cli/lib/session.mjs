@@ -567,37 +567,30 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
     throw Error('Use mount inspect, mount set <alias> <json> --operation ID, or mount remove <alias> --operation ID');
   }
   if (command === 'builders') {
+    // `$builders` (chronolog/builders, docs/DERIVATIONS.md): one sub-command per reducer action.
     const sub = args[0] ?? 'inspect';
     if (sub === 'inspect') return session.topic('$builders');
-    if (sub === 'add') {
-      const publicKey = required(args[1], 'a 64-hex builder Ed25519 public key');
-      const extra = args[2] ? jsonInput(args[2], 'builder metadata JSON ({ label?, runtimes? })') : {};
-      const op = await session.submit({
-        visibility: 'public',
-        ...identity(options),
-        updates: [{ topic: '$builders', input: { action: 'addBuilder', publicKey, ...extra } }],
-      });
-      return observe(op, options, signal);
-    }
-    if (sub === 'remove') {
-      const publicKey = required(args[1], 'a 64-hex builder Ed25519 public key');
-      const op = await session.submit({
-        visibility: 'public',
-        ...identity(options),
-        updates: [{ topic: '$builders', input: { action: 'removeBuilder', publicKey } }],
-      });
-      return observe(op, options, signal);
-    }
-    if (sub === 'set-policy') {
-      const policy = jsonInput(args[1], 'builders policy JSON ({ threshold?, runtimes? })');
-      const op = await session.submit({
-        visibility: 'public',
-        ...identity(options),
-        updates: [{ topic: '$builders', input: { action: 'setPolicy', ...policy } }],
-      });
-      return observe(op, options, signal);
-    }
-    throw Error('Use builders inspect, builders add <pk> [json] --operation ID, builders remove <pk> --operation ID, or builders set-policy <json> --operation ID');
+    if (sub === 'sanctions') return { sanctions: session.derivations.sanctions(), faults: session.derivations.faults?.() ?? {}, locallyDistrusted: Object.fromEntries(session.derivations.locallyDistrusted) };
+    const key = () => ({ publicKey: required(args[1], 'a 64-hex Ed25519 public key') });
+    const json = what => () => jsonInput(required(args[1], what), what);
+    const actions = {
+      add: ['addBuilder', () => ({ ...key(), ...(args[2] ? jsonInput(args[2], 'builder metadata JSON ({ label?, runtimes? })') : {}) })],
+      remove: ['removeBuilder', key],
+      'set-policy': ['setPolicy', json('builders policy JSON ({ threshold?, quorum?, verifiers?, auditors?, sanctions?, requireVerifiable? })')],
+      pardon: ['pardon', () => ({ signer: required(args[1], 'the distrusted 64-hex signer') })],
+      challenge: ['challenge', json('challenge JSON ({ drvRef, claimedOutput, recomputedOutput, challenger, claim })')],
+      attest: ['attest', json('attestation JSON ({ challenge, claims: [SignedClaim, …] })')],
+      reopen: ['reopen', json('reopen JSON ({ challenge, … })')],
+      fault: ['fault', json('fault JSON ({ fn, challenges, notes? })')],
+    };
+    const entry = actions[sub];
+    if (!entry) throw Error(`Use builders inspect|sanctions, or builders ${Object.keys(actions).join('|')} <pk|json> --operation ID`);
+    const op = await session.submit({
+      visibility: 'public',
+      ...identity(options),
+      updates: [{ topic: '$builders', input: { action: entry[0], ...entry[1]() } }],
+    });
+    return observe(op, options, signal);
   }
   if (command === 'derive') {
     const rawTarget = required(args[0], 'a derivation cas:sha256-... reference or derivation JSON');

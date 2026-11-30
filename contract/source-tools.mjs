@@ -61,6 +61,13 @@ export const SOURCE_TOOLS = Object.freeze([
     run: (repo, args) => repo.diff(args.base, args.head, args),
   },
   {
+    name: 'source_publication',
+    scope: 'read',
+    description: 'Provenance of the served release against `ref` (default HEAD): the source commit tree its signed derivation names, and `drift: true` when that is not `ref`’s tree (publish again to serve it).',
+    inputSchema: object({ ref }),
+    run: (repo, args) => repo.publication(args),
+  },
+  {
     name: 'source_commit',
     scope: 'write',
     description: 'Commit file additions, edits or deletions (`null` deletes) to this page’s self-hosted Git source (no local git needed). Set `expectedOldSha` to the commit you edited; a concurrent change then keeps yours under refs/conflicts/. `dryRunReducerPath` first loads a changed reducer module in QuickJS. Keep `operationId` unchanged on retry.',

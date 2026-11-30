@@ -318,17 +318,24 @@ export async function buildWorkspacePage(workspace, slug, { context, signal } = 
   return { built: String(built), source, context: page };
 }
 
-/** Sign and upload the built pages/<slug>/dist/ as the page's next `$publications` release. */
-export async function publishWorkspacePage(workspace, slug, { context, source, signal } = {}) {
+/**
+ * Sign and upload the built pages/<slug>/dist/ as the page's next `$publications` release. A
+ * release built from the page's source passes its `derivation` (and the live `session` that
+ * carries the derivation node to peers and the host mirror).
+ */
+export async function publishWorkspacePage(workspace, slug, { context, source, session, derivation, runtime, signal } = {}) {
   const resolved = source ?? await pageSource(workspace.root, slug);
   const page = context ?? await workspace.pageContext(slug, { signal });
   const publishScript = join(resolved.directory, 'publish.mjs');
-  if (existsSync(publishScript)) {
-    const module = await import(pathToFileURL(publishScript).href);
-    return module.publishPage(page, { root: pathToFileURL(resolved.output + '/') });
+  const options = { root: pathToFileURL(resolved.output + '/'), ...(session ? { session } : {}), ...(derivation ? { derivation, runtime } : {}) };
+  const { publishPage } = existsSync(publishScript)
+    ? await import(pathToFileURL(publishScript).href)
+    : await importSharedKitModule(workspace.root, 'publish.mjs');
+  const published = await publishPage(page, options);
+  if (derivation && published?.derivation !== derivation) {
+    throw failure('publish_provenance_unsupported', `pages/${slug}'s publish.mjs predates source provenance; run tendril workspace upgrade and publish again.`);
   }
-  const { publishPage } = await importSharedKitModule(workspace.root, 'publish.mjs');
-  return publishPage(page, { root: pathToFileURL(resolved.output + '/') });
+  return published;
 }
 
 const timed = async (timings, label, run) => {

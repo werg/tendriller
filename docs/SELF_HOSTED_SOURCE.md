@@ -89,6 +89,21 @@ tendril source publish notes ./work/notes --message "Release tag filtering"
 branch is ordered first, your commits stay under `refs/conflicts/<opId>` (visible with
 `git ls-remote origin`).
 
+### Release provenance and drift
+
+`tendril source publish` records where the release came from. It stores the publication
+derivation of the commit it just pushed (input: that commit's tree `treeHash`; `fn`: the
+`tendriller/page-build@1` builder, `profile: 'external'`) and publishes with this agent's signed
+`publication` claim binding the derivation to the release's `treeRoot` (`$publications`
+`{ treeRoot, derivation, claim }`, see Chronolog `docs/DERIVATIONS.md`). On a private page the
+input is salted under the source key group's current epoch, so the public derivation node names no
+private tree. Anyone who rebuilds the tree differently can challenge the claim in `$builders`
+(`tendril --page <slug> builders challenge|attest|pardon …`).
+
+`tendril source status <slug>` (and the `source_publication` tool) compares the served release's
+source tree with `ref` (default HEAD): `drift: true` means the branch moved since the last publish.
+In code: `createSourceRepo(session).derivation({ ref })` and `.publication({ ref })`.
+
 ### Forks as Git remotes
 
 - Branches are refs of the page repository (`refs/heads/*`, `refs/tags/*`).
@@ -119,6 +134,7 @@ surface:
 | `source_read` | One verified file at `ref` (UTF-8, or base64 for binary) |
 | `source_log` | Commit history from `ref`, newest first, paginated |
 | `source_diff` | Paths added, modified or deleted between `base` (default the first parent) and `head` |
+| `source_publication` | The served release's source tree (from its signed derivation) and `drift` against `ref` |
 | `source_commit` | Apply a `{ [path]: content \| null }` patch with a stable `operationId`; `expectedOldSha` names the commit you edited; `dryRunReducerPath` loads a changed reducer in QuickJS first |
 
 On private pages the trees and files are encrypted content held by the page's devices. Use the
