@@ -40,7 +40,14 @@ export const APP_SNAPSHOT_STEP = 16;
 export const APP_SNAPSHOT_MIN_INTERVAL_MS = 300_000;
 /** A bundle this many ops ahead of the stored one is accepted inside the rate window. */
 export const APP_SNAPSHOT_BACKSTOP_OPS = 2000;
-const MAX_SNAPSHOT_BYTES = 16 * 1024 * 1024;
+/**
+ * Largest snapshot bundle the host accepts. An upload is held once (`readBody` fills one buffer
+ * of its Content-Length) and the header read copies the body once more, so a bundle costs about
+ * twice its size in the page object's ~128 MB isolate, next to the control replica. Larger states
+ * need a chunked bundle (body as a CAS blob DAG streamed to R2), which the bundle format does not
+ * have yet.
+ */
+const MAX_SNAPSHOT_BYTES = 32 * 1024 * 1024;
 const META_KEY = 'latest_snapshot';
 const COV_OPS_PREFIX = 'latest_snapshot_ops:';
 const COV_ENVS_PREFIX = 'latest_snapshot_envs:';

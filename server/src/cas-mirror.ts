@@ -22,7 +22,7 @@ import {
   type MirrorDerivationClaim,
 } from '@chronolog/peer-session/mirror';
 import { allows, currentPrincipal, hasAgentScope, participantIdentity, type Principal } from './access';
-import { authorityError, freshAuthorityAccess, isAnonymousPrincipal, isPageOrigin, withAuthorityMutation } from './authority';
+import { authorityError, CONTROL_CAS_LIMITS, freshAuthorityAccess, isAnonymousPrincipal, isPageOrigin, withAuthorityMutation } from './authority';
 import { asBytes, blob } from './bytes';
 import { canPublish, principalHasRole, principalKeys, servedRelease, type ControlState } from './control-state';
 import { lease } from './capacity';
@@ -35,10 +35,17 @@ import { createTendrilBlindSyncStore } from './sync-store';
 import type { Tendril } from './tendril';
 
 const MAX_ATTESTATIONS_PER_HASH = 32;
-const MAX_MIRROR_CAS_NODES = 1024;
-const MAX_MIRROR_CAS_TOTAL_BYTES = 8 * 1024 * 1024;
-/** Mirror CAS uploads are bounded per request so one call cannot monopolize the object. */
-const MAX_SYNC_REQUEST_BYTES = 4 * 1024 * 1024;
+/**
+ * Mirror CAS uploads land in the page's public control CAS, which the blind host replays with
+ * every retained node in memory: so they share its absolute ceiling (`CONTROL_CAS_LIMITS.max*`),
+ * and nodes no control state references are collected (archived) on the next control sync.
+ * Site-sized content (tens of MB, thousands of files) is published through `peers/publication`,
+ * whose bytes live in R2, not here.
+ */
+const MAX_MIRROR_CAS_NODES = CONTROL_CAS_LIMITS.maxNodes;
+const MAX_MIRROR_CAS_TOTAL_BYTES = CONTROL_CAS_LIMITS.maxTotalBytes;
+/** One sync-v3 request body (Chronolog's handler default): bounded so one call cannot monopolize the object. */
+const MAX_SYNC_REQUEST_BYTES = 8 * 1024 * 1024;
 export const CAS_MIRROR_ROUTE = /^(?:cas\/(?:batch|(?:sha256-)?[0-9a-f]{64})|(?:derivations|audits)\/(?:sha256-)?[0-9a-f]{64}|trees\/(?:sha256-)?[0-9a-f]{64}(?:\/.*)?|sync\/(?:control|mailbox))$/u;
 
 const SAFE_HEADERS: Readonly<Record<string, string>> = Object.freeze({

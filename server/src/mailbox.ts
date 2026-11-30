@@ -43,12 +43,18 @@ import { notifyDiscoveryWatchers } from './discovery';
 import { notifyMcpSyncWatchers } from './publication-watch';
 import type { Tendril } from './tendril';
 
+/**
+ * The page object's HOT mailbox (DO SQLite rows; older or evicted history spills to the archive's
+ * R2 segments, history-archive.ts). Generous: hot rows cost only object storage, and the quota
+ * ledger reads usage with indexed aggregates, never by loading rows. `itemBytes` admits large
+ * multi-update operations (a sync request carries at most 8 MiB).
+ */
 export const MAILBOX_LIMITS = Object.freeze({
-  items: 4096,
-  itemBytes: 256 * 1024,
-  totalBytes: 16 * 1024 * 1024,
-  casItems: 2048,
-  casBytes: 16 * 1024 * 1024,
+  items: 16_384,
+  itemBytes: 1024 * 1024,
+  totalBytes: 64 * 1024 * 1024,
+  casItems: 8192,
+  casBytes: 64 * 1024 * 1024,
 });
 
 const SEQ_KEY = 'mailbox_seq';

@@ -19,7 +19,8 @@ import type { Tendril } from './tendril';
 
 /** Attestations are short-lived evidence; online members admit within minutes. */
 export const ATTESTATION_TTL_MS = 10 * 60_000;
-const PENDING_LIMIT = 64;
+/** Pending host attestations kept per page (newest first): enough for a class or an event joining at once. */
+const PENDING_LIMIT = 1024;
 
 export type HostAttestationV2Payload = HostAttestationPayload & {
   readonly subject: 'device' | 'agent';

@@ -25,8 +25,15 @@ import { cachedAccountEntitlements } from './billing/entitlements';
 import { HttpError } from './http';
 import type { Tendril } from './tendril';
 
-const CONTENT_LIMIT = 8 * 1024 * 1024;
-const MAX_PUBLICATION_FILES = 256;
+/**
+ * Asset bytes one publish or stage request may carry (base64 in JSON, so the request is buffered;
+ * this keeps one request well inside an isolate). A larger site stages its assets over several
+ * requests (`stage`), each bounded by this, and the publish then names already-stored content.
+ * The site total is bounded by `RESOURCE_LIMITS.page_bytes` and the account's storage.
+ */
+export const PUBLICATION_REQUEST_CONTENT_BYTES = 8 * 1024 * 1024;
+const CONTENT_LIMIT = PUBLICATION_REQUEST_CONTENT_BYTES;
+const MAX_PUBLICATION_FILES = RESOURCE_LIMITS.files_per_publication;
 const ASSET_UPLOAD_CONCURRENCY = 4;
 
 async function storeSuppliedAssets(
@@ -81,7 +88,7 @@ function assetBytes(value: unknown): Uint8Array {
 export async function exchangePeerPublication(
   t: Tendril,
   principal: Principal,
-  action: 'read' | 'publish',
+  action: 'read' | 'publish' | 'stage',
   input: unknown,
 ): Promise<unknown> {
   // A receipt read observes committed state only, so it need not wait behind
@@ -124,6 +131,7 @@ export async function exchangePeerPublication(
     if (principal.kind === 'agent') requireAgentScope(principal, 'publication:write');
 
     const value = record(input, ['op', 'assets']);
+    const staging = action === 'stage';
     const rawOp = authorityRecordBytes(value.op, 512 * 1024);
     const logId = activeLogId(t);
     const parsed = await verifyPublicControlOp(rawOp, logId);
@@ -189,9 +197,20 @@ export async function exchangePeerPublication(
       }
       supplied.set(asset.hash, bytes);
     }
-    for (const [hash, file] of required) {
+    const storedReady = (hash: string, size: number) => {
       const stored = t.db.one<{ size: number; status: string }>('SELECT size,status FROM stored_files WHERE hash=?', hash);
-      if (stored?.status === 'ready' && stored.size === file.size) continue;
+      return stored?.status === 'ready' && stored.size === size;
+    };
+    // Staging: one page of a large release's assets, stored ahead of its publish. Only content the
+    // signed release references reaches the host, and only for an author who may publish it.
+    if (staging) {
+      const mayPublish = genesisBytes && state ? canPublish(state, parsed.author) : Boolean(config?.publisherKeys?.includes(parsed.author));
+      if (!mayPublish) throw new HttpError(403, 'publisher_required', 'Author is not an authorized publisher or administrator');
+      await storeSuppliedAssets(t, principal, supplied, required);
+      return { staged: supplied.size, missing: [...required].filter(([hash, file]) => !storedReady(hash, file.size)).map(([hash]) => hash) };
+    }
+    for (const [hash, file] of required) {
+      if (storedReady(hash, file.size)) continue;
       if (!supplied.has(hash)) {
         throw new HttpError(409, 'peer_publication_content_missing', 'A code publication requires every referenced asset');
       }

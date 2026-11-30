@@ -1,3 +1,5 @@
+/** Base64 characters of asset bytes one publication request carries. */
+export declare const PUBLICATION_PAGE_BASE64: number;
 export interface AuthorityRecord { readonly record: string }
 export interface PublicCasNodePayload { readonly hash: string; readonly bytes: string }
 
@@ -85,6 +87,7 @@ export interface AuthorityClient {
   joinRequests?(options?: AuthorityRequestOptions): Promise<{ readonly requests: readonly HostJoinRequestEntry[] }>;
   admissions(options?: AuthorityRequestOptions): Promise<HostAdmissions>;
   publication(id?: string): Promise<{ readonly opId: string; readonly revision: number; readonly version: number; readonly release: unknown; readonly finalized: boolean } | null>;
+  /** Publishes a release; assets beyond one request are staged in pages first (action `stage`). */
   publish(op: AuthorityRecord, assets: readonly { readonly hash: string; readonly bytes: string }[]): Promise<unknown>;
   /** On-log `$admission` group rules as the host mirrors them, plus companion attestations and pending departures. */
   groups?(options?: AuthorityRequestOptions): Promise<{ readonly rules: readonly unknown[]; readonly group_attestations: readonly unknown[]; readonly departures: readonly unknown[] }>;
