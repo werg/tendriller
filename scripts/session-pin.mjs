@@ -6,19 +6,27 @@ import {pathToFileURL} from 'node:url';
 import {gunzipSync} from 'node:zlib';
 import {createHash} from 'node:crypto';
 
-// Explicit supplemental pin, never an inferred sibling archive. This reader is
-// built-ins-only so CI can verify its bytes before installing dependencies.
-export function readBrowserSqlPin(root=resolve(import.meta.dirname,'..')) {
- const config=JSON.parse(readFileSync(resolve(root,'scripts/sql-browser-session.json'),'utf8'));
- assert(typeof config.archive==='string'&&/^[A-Za-z0-9.][A-Za-z0-9._/-]*\.tgz$/.test(config.archive),'SQL_BROWSER_ARCHIVE_PIN_REQUIRED');
- assert.match(config.sha256??'',/^[a-f0-9]{64}$/,'SQL_BROWSER_ARCHIVE_HASH_REQUIRED');
- const archive=resolve(root,config.archive),within=relative(root,archive);
- assert(within&&!within.startsWith('..')&&!isAbsolute(within),'SQL_BROWSER_ARCHIVE_MUST_BE_IN_CHECKOUT');
+// The one Chronolog pin: package.json's local @chronolog/peer-session tarball.
+// Both readers derive from it, so there is no second pin to drift. Built-ins
+// only, so CI can verify the bytes before installing dependencies.
+function sessionArchive(root){
+ const pkg=JSON.parse(readFileSync(resolve(root,'package.json'),'utf8')),pin=pkg.devDependencies?.['@chronolog/peer-session'];
+ assert(typeof pin==='string'&&pin.startsWith('file:')&&pin.endsWith('.tgz'),'LOCAL_SESSION_ARCHIVE_PIN_REQUIRED');
+ const archive=resolve(root,pin.slice(5)),within=relative(root,archive);
+ assert(within&&!within.startsWith('..')&&!isAbsolute(within),'SESSION_ARCHIVE_MUST_BE_IN_CHECKOUT');
  const actualWithin=relative(realpathSync(root),realpathSync(archive));
- assert(actualWithin&&!actualWithin.startsWith('..')&&!isAbsolute(actualWithin),'SQL_BROWSER_ARCHIVE_MUST_BE_IN_CHECKOUT');
- const bytes=readFileSync(archive);
- assert.equal(createHash('sha256').update(bytes).digest('hex'),config.sha256,'SQL_BROWSER_ARCHIVE_HASH_MISMATCH');
- return Object.freeze({archive,sha256:config.sha256});
+ assert(actualWithin&&!actualWithin.startsWith('..')&&!isAbsolute(actualWithin),'SESSION_ARCHIVE_MUST_BE_IN_CHECKOUT');
+ return {pin,archive,bytes:readFileSync(archive)};
+}
+
+// The browser SQL session is the pinned peer-session archive itself. Its bytes
+// must still match what package-lock.json recorded for that pin.
+export function readBrowserSqlPin(root=resolve(import.meta.dirname,'..')) {
+ const {pin,archive,bytes}=sessionArchive(root);
+ const lock=JSON.parse(readFileSync(resolve(root,'package-lock.json'),'utf8')).packages?.['node_modules/@chronolog/peer-session'];
+ assert(lock?.resolved===pin&&typeof lock.integrity==='string','SESSION_ARCHIVE_LOCK_REQUIRED');
+ assert.equal('sha512-'+createHash('sha512').update(bytes).digest('base64'),lock.integrity,'SESSION_ARCHIVE_HASH_MISMATCH');
+ return Object.freeze({archive,sha256:createHash('sha256').update(bytes).digest('hex')});
 }
 
 function archiveFiles(bytes){
@@ -47,11 +55,7 @@ export function validateSessionProvenance(proof){
  return Object.freeze({source:proof.source});
 }
 export function readSessionPin(root=resolve(import.meta.dirname,'..')){
- const pkg=JSON.parse(readFileSync(resolve(root,'package.json'),'utf8')),pin=pkg.devDependencies?.['@chronolog/peer-session'];
- assert(typeof pin==='string'&&pin.startsWith('file:')&&pin.endsWith('.tgz'),'LOCAL_SESSION_ARCHIVE_PIN_REQUIRED');
- const archive=resolve(root,pin.slice(5)),within=relative(root,archive);
- assert(within&&!within.startsWith('..')&&!isAbsolute(within),'SESSION_ARCHIVE_MUST_BE_IN_CHECKOUT');
- const files=archiveFiles(readFileSync(archive));
+ const files=archiveFiles(sessionArchive(root).bytes);
  const json=name=>{assert(files.has('package/'+name),'SESSION_ARCHIVE_METADATA_MISSING');return JSON.parse(files.get('package/'+name).toString('utf8'));};
  const metadata=json('package.json'),proof=json('provenance.json'),result=validateSessionProvenance(proof);
  assert.equal(metadata.name,'@chronolog/peer-session','INVALID_SESSION_PACKAGE');
@@ -60,10 +64,8 @@ export function readSessionPin(root=resolve(import.meta.dirname,'..')){
  return result;
 }
 if(process.argv[1]&&pathToFileURL(resolve(process.argv[1])).href===import.meta.url){
- const args=process.argv.slice(2);
- assert(args.length===0||(args.length===1&&args[0]==='--sql-browser'),'Use session-pin.mjs [--sql-browser]');
- const pin=args.length ? readBrowserSqlPin() : readSessionPin();
- const output=args.length ? `archive=${pin.archive}\nsha256=${pin.sha256}\n` : `source=${pin.source}\n`;
+ assert.equal(process.argv.length,2,'Use session-pin.mjs');
+ const output=`source=${readSessionPin().source}\n`;
  if(process.env.GITHUB_OUTPUT)appendFileSync(process.env.GITHUB_OUTPUT,output);
  else process.stdout.write(output);
 }
