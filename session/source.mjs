@@ -559,15 +559,12 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
    */
   async function push({ ref, newSha, commits = [], tags = [], expectedOldSha = null, force = false, cas = false, operationId = `source-push-${crypto.randomUUID()}` }) {
     if (ref !== undefined && !SHA1_RE.test(newSha ?? '')) throw failure('source_sha_invalid', `Invalid target SHA: ${newSha}`);
-    let effectiveOpId = operationId;
+    // A retry returns the first outcome, whatever the ref did since: re-pushing would act on a
+    // newer ref state the caller never saw. Callers scope ids to the ref state they read (the Git
+    // remote helper names the ref's last opId), so a later A -> B -> A -> B gets a fresh id.
+    const effectiveOpId = operationId;
     const recorded = await request(operationId);
-    if (recorded && recorded.outcome !== 'rejected') {
-      if (ref === undefined || recorded.outcome === 'conflict') return { ...recorded, replayed: true };
-      const currentSha = (await query({ kind: 'resolve', ref }))?.sha ?? null;
-      if (currentSha === newSha) return { ...recorded, replayed: true };
-      // Ref moved away and back (e.g. A -> B -> A -> B): use a fresh operationId so the update applies.
-      effectiveOpId = `${operationId.slice(0, 480)}#${crypto.randomUUID().slice(0, 8)}`;
-    }
+    if (recorded && recorded.outcome !== 'rejected') return { ...recorded, replayed: true };
     // Only send commits and tags the repository does not hold yet.
     const missing = [];
     for (let i = 0; i < commits.length; i += 1024) {
@@ -949,16 +946,7 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
     push,
     request,
     async deleteRef({ ref, expectedOldSha, operationId }) {
-      let effectiveOpId = operationId;
-      if (operationId) {
-        const recorded = await request(operationId);
-        if (recorded && recorded.outcome === 'deleted') {
-          const currentSha = (await query({ kind: 'resolve', ref }))?.sha ?? null;
-          if (currentSha === null) return { ref, deleted: true, replayed: true };
-          effectiveOpId = `${operationId.slice(0, 480)}#${crypto.randomUUID().slice(0, 8)}`;
-        }
-      }
-      await submit(effectiveOpId, { action: 'deleteRef', ref, ...(expectedOldSha ? { expectedOldSha } : {}) });
+      await submit(operationId, { action: 'deleteRef', ref, ...(expectedOldSha ? { expectedOldSha } : {}) });
       return { ref, deleted: true };
     },
     async setDefaultBranch(branch, { operationId } = {}) { await submit(operationId, { action: 'setDefaultBranch', branch }); },
