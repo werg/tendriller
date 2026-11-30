@@ -1,0 +1,129 @@
+// The page source tools, defined once. Hosted MCP (`server/src/mcp-gateway.ts`), the local stdio
+// MCP server (`tendril mcp`) and the CLI (`tendril source`) dispatch through this table to a
+// `createSourceRepo(session)` repository (`@tendriller/core/source`); each surface adds only its
+// page selector (`applicationId` or `page`).
+import { validateSchema } from './index.mjs';
+
+const ref = { type: 'string', minLength: 1, maxLength: 256, description: 'Branch, tag, full ref or commit SHA (default HEAD).' };
+const cursor = { type: 'string', minLength: 1, maxLength: 4096, description: 'The `cursor` of the previous page.' };
+const limit = max => ({ type: 'integer', minimum: 1, maximum: max });
+const operationId = { type: 'string', minLength: 1, maxLength: 512, pattern: '^[^\\u0000-\\u001f\\u007f]+$', description: 'Stable id; a retry with the same id returns the first outcome.' };
+const object = (properties, required = []) => ({ type: 'object', properties, ...(required.length ? { required } : {}), additionalProperties: false });
+const fail = (code, message) => Object.assign(new Error(message), { code });
+const decoder = new TextDecoder('utf-8', { fatal: true });
+
+const commitView = c => ({ sha: c.sha, parents: c.parents, treeSha: c.treeSha, treeHash: c.treeHash, files: c.files, bytes: c.bytes,
+  author: c.author, committer: c.committer, message: c.message, signed: c.signed });
+
+/** `{ name, scope: 'read' | 'write', description, inputSchema, run(repo, args, context) }` */
+export const SOURCE_TOOLS = Object.freeze([
+  {
+    name: 'source_refs',
+    scope: 'read',
+    description: 'List the branches, tags and conflict refs (`refs/conflicts/<opId>` keeps a concurrent push that lost the race) of this page’s self-hosted Git source, 256 per page.',
+    inputSchema: object({ prefix: { type: 'string', maxLength: 256 }, cursor, limit: limit(256) }),
+    run: (repo, args) => repo.refs(args),
+  },
+  {
+    name: 'source_tree',
+    scope: 'read',
+    description: 'List files (path, mode, Git blob SHA, size) of this page’s self-hosted Git source at `ref` (default HEAD), paginated. Works without local git.',
+    inputSchema: object({ ref, cursor, limit: limit(10_000) }),
+    run: (repo, args) => repo.tree(args.ref, args),
+  },
+  {
+    name: 'source_read',
+    scope: 'read',
+    description: 'Read one file of this page’s self-hosted Git source at `ref` (default HEAD), verified against its Git SHA. Text comes back as UTF-8; other bytes as base64.',
+    inputSchema: object({ path: { type: 'string', minLength: 1, maxLength: 4096 }, ref }, ['path']),
+    async run(repo, args) {
+      const file = await repo.read(args.ref, args.path);
+      const { bytes, ...meta } = file;
+      try { return { ...meta, size: bytes.byteLength, encoding: 'utf-8', content: decoder.decode(bytes) }; }
+      catch { return { ...meta, size: bytes.byteLength, encoding: 'base64', content: base64(bytes) }; }
+    },
+  },
+  {
+    name: 'source_log',
+    scope: 'read',
+    description: 'The Git commit log of this page’s self-hosted source from `ref` (default HEAD), newest first, paginated.',
+    inputSchema: object({ ref, cursor, limit: limit(256) }),
+    async run(repo, args) {
+      const page = await repo.log({ ...args, limit: args.limit ?? 20 });
+      return { head: page.head, commits: page.commits.map(commitView), cursor: page.cursor };
+    },
+  },
+  {
+    name: 'source_diff',
+    scope: 'read',
+    description: 'Paths added, modified or deleted between `base` (default the first parent of `head`) and `head` (default HEAD), paginated.',
+    inputSchema: object({ base: ref, head: ref, cursor, limit: limit(10_000) }),
+    run: (repo, args) => repo.diff(args.base, args.head, args),
+  },
+  {
+    name: 'source_commit',
+    scope: 'write',
+    description: 'Commit file additions, edits or deletions (`null` deletes) to this page’s self-hosted Git source (no local git needed). Set `expectedOldSha` to the commit you edited; a concurrent change then keeps yours under refs/conflicts/. `dryRunReducerPath` first loads a changed reducer module in QuickJS. Keep `operationId` unchanged on retry.',
+    inputSchema: object({
+      patch: { type: 'object', maxProperties: 256, additionalProperties: { anyOf: [{ type: 'string', maxLength: 4 * 1024 * 1024 }, { type: 'null' }] } },
+      message: { type: 'string', minLength: 1, maxLength: 4096 },
+      ref,
+      expectedOldSha: { type: 'string', pattern: '^[0-9a-f]{40}$' },
+      dryRunReducerPath: { type: 'string', minLength: 1, maxLength: 4096 },
+      operationId,
+    }, ['patch', 'message', 'operationId']),
+    async run(repo, args, { author, dryRunReducer } = {}) {
+      if (!Object.keys(args.patch).length) throw fail('invalid_arguments', 'patch needs at least one path.');
+      if (args.dryRunReducerPath) {
+        if (typeof dryRunReducer !== 'function') throw fail('dry_run_unavailable', 'Reducer dry runs are not available here.');
+        const path = args.dryRunReducerPath.replace(/^\/+/u, '');
+        const source = typeof args.patch[path] === 'string' ? args.patch[path]
+          : args.patch[path] === null ? null : new TextDecoder().decode((await repo.read(args.expectedOldSha ?? args.ref, path)).bytes);
+        if (source === null) throw fail('dry_run_missing', `${path} is deleted by this patch.`);
+        await dryRunReducer(path, source);
+      }
+      return repo.commit({
+        patch: args.patch, message: args.message, operationId: args.operationId,
+        ...(args.ref ? { ref: args.ref.startsWith('refs/') ? args.ref : `refs/heads/${args.ref}` } : {}),
+        ...(args.expectedOldSha ? { expectedOldSha: args.expectedOldSha } : {}),
+        ...(author ? { author } : {}),
+      });
+    },
+  },
+]);
+
+export const SOURCE_TOOL_NAMES = Object.freeze(SOURCE_TOOLS.map(tool => tool.name));
+
+/** The tool named `name`, or null. */
+export function sourceTool(name) {
+  return SOURCE_TOOLS.find(tool => tool.name === name) ?? null;
+}
+
+/**
+ * MCP tool descriptors with a surface's page selector merged in (`{ applicationId }` for hosted
+ * MCP, `{ page }` for stdio).
+ */
+export function sourceToolDescriptors(selector, required = Object.keys(selector)) {
+  return SOURCE_TOOLS.map(({ name, description, inputSchema }) => ({
+    name, description,
+    inputSchema: { ...inputSchema, properties: { ...selector, ...inputSchema.properties }, required: [...required, ...(inputSchema.required ?? [])] },
+  }));
+}
+
+/**
+ * Validate `args` (without the surface's page selector) and run the tool against `repo`.
+ * `context`: `{ author?: GitIdentity, dryRunReducer?(path, source) }`.
+ */
+export async function runSourceTool(name, repo, args, context = {}) {
+  const tool = sourceTool(name);
+  if (!tool) throw fail('unknown_tool', `Unknown source tool: ${name}`);
+  const issues = validateSchema(tool.inputSchema, args ?? {});
+  if (issues.length) throw fail('invalid_arguments', `${issues[0].path} ${issues[0].message}`);
+  return tool.run(repo, args ?? {}, context);
+}
+
+function base64(bytes) {
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(bin);
+}

@@ -12,6 +12,27 @@ if (!remoteUrl) {
   process.exit(2);
 }
 
+const clean = url => String(url ?? '').replace(/[?#].*$/su, '').replace(/\/+$/u, '');
+
+/**
+ * The workspace page a remote names: a slug or id, or a page URL of this workspace, or a page of
+ * another account that was granted to this agent (registered on first use under its id).
+ */
+async function resolvePage(workspace, target) {
+  if (target.kind === 'workspace-page') return target.slug;
+  for (const { slug } of await workspace.pages()) {
+    const page = await workspace.page(slug).catch(() => null);
+    if (page && clean(page.page_url) === clean(target.url)) return slug;
+  }
+  const client = await workspace.client();
+  for await (const page of client.pages.all()) {
+    if (clean(page.page_url) !== clean(target.url)) continue;
+    await workspace.page(page.id).catch(error => error.code === 'page_unknown' ? workspace.registerPage(page.id, page) : Promise.reject(error));
+    return page.id;
+  }
+  throw Object.assign(new Error(`${clean(target.url)} is not a page of this workspace or granted to this agent. Fork it (tendril page fork) or ask its owner to grant this agent, then retry.`), { code: 'page_not_granted' });
+}
+
 await runGitRemoteHelper({
   remoteName,
   remoteUrl,
@@ -19,20 +40,8 @@ await runGitRemoteHelper({
   stdout: process.stdout,
   stderr: process.stderr,
   async withTargetSession(target, fn) {
-    const workspaceRoot = process.env.TENDRIL_WORKSPACE || process.cwd();
-    const workspace = await openWorkspace({ cwd: workspaceRoot });
-    let slug = target.kind === 'workspace-page' ? target.slug : null;
-    if (target.kind === 'url') {
-      const desc = await workspace.describe?.().catch(() => null);
-      const list = desc?.pages ?? [];
-      const clean = u => String(u ?? '').replace(/\/+$/u, '');
-      const matched = list.find(p => clean(p.page_url) === clean(target.url));
-      if (!matched) {
-        throw new Error(`No local workspace page matches ${target.url}. Run from the workspace owning that page or fork it first.`);
-      }
-      slug = matched.slug;
-    }
-    if (!slug) throw new Error(`Unsupported tendril remote target: ${remoteUrl}`);
+    const workspace = await openWorkspace({ root: process.env.TENDRIL_WORKSPACE || undefined });
+    const slug = await resolvePage(workspace, target);
     return withSession(options => attachPage(workspace, slug, options), ({ session }) => fn(session));
   },
 });

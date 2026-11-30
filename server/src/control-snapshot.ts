@@ -23,7 +23,8 @@ import { authorityRecord } from '../../contract/authority.mjs';
 import type { Principal } from './access';
 import { CONTROL_CAS_LIMITS, freshAuthorityAccess, withAuthorityMutation } from './authority';
 import { readComputedControlCas, readControlState, withControlCandidate } from './control-replay';
-import { isBlocked, isReader, listControlCasRows, listControlOpRows, requirePrincipalRole, snapshotTrust, storedKernelOp, type ControlState } from './control-state';
+import { isBlocked, isReader, listControlCasRows, requirePrincipalRole, snapshotTrust, storedKernelOp, type ControlState } from './control-state';
+import { scheduleHistoryArchive } from './history-archive';
 import { blob } from './bytes';
 import { HttpError, json, readBody } from './http';
 import { sha256Hex } from './ids';
@@ -37,7 +38,7 @@ export const CONTROL_SNAPSHOT_STEP = 16;
 const MAX_BYTES = 8 * 1024 * 1024;
 const META_KEY = 'latest_control_snapshot';
 
-interface StoredControlSnapshotMeta {
+export interface StoredControlSnapshotMeta {
   readonly hash: string;
   readonly sealer: string;
   readonly opCount: number;
@@ -71,7 +72,8 @@ async function storeControlSnapshot(t: Tendril, rawBuf: ArrayBuffer, principal: 
   if (!isReader(state, header.sealer) || isBlocked(state, header.sealer)) throw new HttpError(403, 'forbidden', 'Snapshot sealer is not an admitted member');
 
   const prev = t.db.get<StoredControlSnapshotMeta | null>(META_KEY, null);
-  const held = listControlOpRows(t).map(row => row.op_id).sort();
+  // Archived ops (bytes in history segments) are held too: the row is the op's identity.
+  const held = t.db.all<{ op_id: string }>('SELECT op_id FROM control_ops').map(row => row.op_id).sort();
   if (header.ops.count < CONTROL_SNAPSHOT_MIN_OPS) return json({ stored: false, reason: 'too_small', minOps: CONTROL_SNAPSHOT_MIN_OPS });
   if (prev && header.ops.count < prev.opCount + CONTROL_SNAPSHOT_STEP) return json({ stored: false, reason: 'stale', opCount: prev.opCount });
   // Exactly the host's control ops, with the host's own replay roots.
@@ -121,7 +123,36 @@ async function storeControlSnapshot(t: Tendril, rawBuf: ArrayBuffer, principal: 
     });
   });
   if (prev && prev.hash !== hash) t.ctx.waitUntil(t.env.FILES.delete(objectKey(t, prev.hash)).catch(() => {}));
+  // The ops it covers leave the page object for history segments (history-archive.ts).
+  scheduleHistoryArchive(t, state, { force: true });
   return json({ stored: true, hash, opCount: next.opCount, size: next.size }, 201);
+}
+
+/** The stored control bundle the host serves now, or null (none, trust `none`, or its sealer is no longer a reader). */
+export function servedControlSnapshotMeta(t: Tendril, state: ControlState): StoredControlSnapshotMeta | null {
+  const meta = t.db.get<StoredControlSnapshotMeta | null>(META_KEY, null);
+  if (!meta || snapshotTrust(state) === 'none' || !isReader(state, meta.sealer)) return null;
+  return meta;
+}
+
+const coveredIdsByBundle = new WeakMap<Tendril, { hash: string; ids: ReadonlySet<string> }>();
+/**
+ * The control op ids the served control bundle covers (read from its sealed header, once per
+ * bundle and isolate), or null. The history archive moves exactly these ops' bytes out of the
+ * page object: a device that trusts the bundle needs none of them.
+ */
+export async function controlSnapshotCoveredIds(t: Tendril, state: ControlState): Promise<ReadonlySet<string> | null> {
+  const meta = servedControlSnapshotMeta(t, state);
+  if (!meta || !t.env.FILES) return null;
+  const cached = coveredIdsByBundle.get(t);
+  if (cached?.hash === meta.hash) return cached.ids;
+  const object = await immutableObject(t.env, objectKey(t, meta.hash), { sha256: meta.hash, expectedBytes: meta.size, context: t.ctx });
+  if (!object) return null;
+  const header = await readSnapshotBundleHeader(new Uint8Array(await object.arrayBuffer()), state.logId).catch(() => null);
+  if (!header || header.scope !== 'control') return null;
+  const ids = new Set(header.ops.ids);
+  coveredIdsByBundle.set(t, { hash: meta.hash, ids });
+  return ids;
 }
 
 /**

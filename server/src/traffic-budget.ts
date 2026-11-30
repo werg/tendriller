@@ -91,9 +91,10 @@ const limited = (code: string, message: string, retryAfterSeconds = TRAFFIC_RETR
 export async function admitPageTraffic(
   env: Pick<Env, 'PAGE_RATE' | 'ACCOUNT_RATE'>,
   pageId: string,
-  ownerAccount: string | null,
+  /** The account whose request rate this traffic charges: the page owner's, unless the traffic's
+   * budget key is the page's anonymous visitors' (`chargesOwner`, capacity.ts). */
+  chargedAccount: string | null,
   control?: ControlClaim,
-  options?: { readonly chargeAccount?: boolean },
 ): Promise<void> {
   const refused = (code: string, message: string) => {
     if (!control) throw limited(code, message);
@@ -102,6 +103,6 @@ export async function admitPageTraffic(
   };
   if (!(await env.PAGE_RATE.limit({ key: pageId })).success)
     return refused('page_rate_limited', 'This page is receiving too many requests. Try again shortly.');
-  if (ownerAccount && options?.chargeAccount !== false && !(await env.ACCOUNT_RATE.limit({ key: ownerAccount })).success)
+  if (chargedAccount && !(await env.ACCOUNT_RATE.limit({ key: chargedAccount })).success)
     return refused('account_rate_limited', 'This account is receiving too many page requests. Try again shortly.');
 }

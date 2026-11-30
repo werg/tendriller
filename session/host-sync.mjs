@@ -28,7 +28,7 @@
  * cannot serve (`unavailable`: tombstones) leave later comparisons on every client; a change of
  * this device's access (`readiness.access`) offers and asks for them again.
  */
-import { connectHttpSync, encodeRecord, HTTP_SYNC_SOURCE, stageHttpSyncFacts } from '@chronolog/peer-session';
+import { bytesToHex, connectHttpSync, decodeRecord, encodeRecord, HTTP_SYNC_SOURCE, stageHttpSyncFacts } from '@chronolog/peer-session';
 import { createHttpSyncClient, decodeHttpSyncPayload, encodeHttpSyncPayload, FactIdSet } from '@chronolog/peer-session/mirror';
 import { measure, now as timelineNow } from './timeline.mjs';
 import { readinessOf, reads } from './readiness.mjs';
@@ -157,37 +157,47 @@ function namedHashes(bytes) {
   return out;
 }
 
-// --- Snapshot coverage (`coverMailbox`) ---
+// --- Snapshot coverage (`coverMailbox`, `coverControl`) ---
 /**
- * The coverage states: `none` (nothing covered), `covered` (rounds reconcile the mailbox as if
- * holding `ids`), `backfilling` (one background reconcile without the cover fetches the covered
- * envelopes; rounds still use the cover) and `held` (cover cleared). `ids` is the covered set
- * (its identity names one coverage).
+ * One coverage per sync scope: the facts an adopted snapshot covers that this session does not
+ * hold (`mailbox`: a private snapshot's envelope digests; `control`: a public snapshot's op ids).
+ * The states: `none` (nothing covered), `covered` (rounds reconcile the scope as if holding `ids`,
+ * so the host sends only what the snapshot does not cover), `backfilling` (one background
+ * reconcile without the cover fetches the covered facts; rounds still use the cover) and `held`
+ * (cover cleared). `ids` is the covered set (its identity names one coverage).
+ *
+ * The covered facts are fetched only when something replays them: the verifying replay of a
+ * provisional snapshot (`readiness.state === 'provisional'`, `snapshotTrust: 'verify'`), or an
+ * explicit audit (`audit()`). A trusted snapshot (`snapshotTrust: 'administrators'`) stays
+ * covered: its history is never downloaded or merged.
  */
 export const COVERAGE_NONE = Object.freeze({ phase: 'none' });
 export const COVERAGE_HELD = Object.freeze({ phase: 'held' });
 /**
  * The pure coverage transition: `(state, event) => { state, effects }`. Events:
  * - `{ type: 'cover', ids }`: an adopted snapshot's covered ids not held yet (empty: `none`).
- * - `{ type: 'round-ok', reader, queued }`: a round completed; a reader with no round queued
- *   after it starts the backfill (effect `backfill`).
+ * - `{ type: 'round-ok', reader, queued, verifying }`: a round completed; a reader with no round
+ *   queued after it whose snapshot is being verified starts the backfill (effect `backfill`).
+ * - `{ type: 'audit', reader }`: an explicit audit needs the covered facts: a reader backfills now.
  * - `{ type: 'backfill-done', ids, ok, reader, complete }`: the backfill of coverage `ids` ended;
  *   only a successful one by a reader after which every covered id is held (`complete`: the
  *   fast path's after-the-fact check, by count) clears the cover (`held`); anything else keeps it
  *   (`covered`) for a later round's backfill.
  * - `{ type: 'rejected' }`: the adopted snapshot was disproved; its cover goes (`none`) and a
- *   mailbox round fetches the history (effect `round`).
+ *   round fetches the history (effect `round`).
  * The cover is never dropped on a failure or while the device does not read.
  */
 export function coverageTransition(state, event) {
   const stay = { state, effects: [] };
   const covering = state.phase === 'covered' || state.phase === 'backfilling';
+  const backfill = { state: Object.freeze({ phase: 'backfilling', ids: state.ids }), effects: ['backfill'] };
   switch (event?.type) {
     case 'cover':
       return { state: event.ids?.size ? Object.freeze({ phase: 'covered', ids: event.ids }) : COVERAGE_NONE, effects: [] };
     case 'round-ok':
-      if (state.phase !== 'covered' || event.queued || !event.reader) return stay;
-      return { state: Object.freeze({ phase: 'backfilling', ids: state.ids }), effects: ['backfill'] };
+      return state.phase === 'covered' && !event.queued && event.reader && event.verifying ? backfill : stay;
+    case 'audit':
+      return state.phase === 'covered' && event.reader ? backfill : stay;
     case 'backfill-done':
       if (state.phase !== 'backfilling' || state.ids !== event.ids) return stay;
       return { state: event.ok && event.reader && event.complete !== false ? COVERAGE_HELD : Object.freeze({ phase: 'covered', ids: state.ids }), effects: [] };
@@ -199,54 +209,61 @@ export function coverageTransition(state, event) {
 }
 
 /**
- * The coverage of one link: the state, the running round's covered mailbox reconcile, and the
- * two mailbox clients (a round's, counted as round requests, and the background backfill's).
+ * The coverage of one scope of a link: the state, the running round's covered reconcile, and the
+ * two clients (a round's, counted as round requests, and the background backfill's).
+ * `reconcile(client, ids)` reconciles the scope from `ids`; `reads()` says whether this session
+ * reads the scope; `held()` defers it (the mailbox while a snapshot waits for its key).
  */
-function createCoverage(entry, roundClient, backfillClient) {
-  let state = COVERAGE_NONE, round = null, incomplete = 0;
+function createCoverage(entry, { scope, roundClient, backfillClient, reconcile, reads, held = () => false }) {
+  const facts = scope === 'mailbox' ? 'private' : 'public';
+  let state = COVERAGE_NONE, round = null, incomplete = 0, backfilling = null;
   const covers = () => state.phase === 'covered' || state.phase === 'backfilling';
   function dispatch(event) {
     const next = coverageTransition(state, event);
     state = next.state;
     for (const effect of next.effects) {
-      if (effect === 'backfill') backfill(state.ids);
-      else if (effect === 'round') void synchronize(entry).catch(() => {});
+      if (effect === 'backfill') backfilling = backfill(state.ids);
+      else if (effect === 'round') void synchronize(entry, { critical: scope === 'control' }).catch(() => {});
     }
   }
-  /** One ordinary mailbox reconcile (without the cover) fetching the covered envelopes. */
+  const heldIds = () => {
+    const ids = new FactIdSet();
+    for (const id of entry.session.factIds(facts).ids('')) ids.add(id);
+    return ids;
+  };
+  /** One ordinary reconcile (without the cover) fetching the covered facts. */
   function backfill(ids) {
-    void (async () => {
+    return (async () => {
       if (entry.link.signal.aborted) return false;
-      const held = new FactIdSet();
-      for (const id of entry.session.factIds('private').ids('')) held.add(id);
       const startedAt = timelineNow();
-      const result = await reconcileMailbox(entry, backfillClient, held);
-      measure('host-sync:mailbox-backfill', startedAt, { pulled: result.pulled, converged: result.converged });
+      const result = await reconcile(backfillClient, heldIds());
+      // Covered facts the host archived come from history segments, not from sync.
+      await pullArchive(entry, null, { skipCovered: false });
+      measure(`host-sync:${scope}-backfill`, startedAt, { pulled: result.pulled, converged: result.converged });
       return true;
     })().catch(() => false).then(ok => {
-      // Every covered envelope is held now, or the cover stays for a later round's backfill. A
-      // host that no longer holds some (trimmed for space: they come from peers or a checkpoint)
-      // cannot complete it; after two incomplete backfills the cover goes anyway.
-      const held = entry.session.factIds('private');
+      // Every covered fact is held now, or the cover stays for a later backfill. A host that no
+      // longer holds some (trimmed for space: they come from peers or a checkpoint) cannot
+      // complete it; after two incomplete backfills the cover goes anyway.
+      const now = entry.session.factIds(facts);
       let missing = 0;
-      for (const id of ids) if (!held.has(id)) missing++;
-      if (ok && missing) { incomplete++; measure('host-sync:mailbox-backfill-incomplete', timelineNow(), { missing, covered: ids.size, attempt: incomplete }); }
-      dispatch({ type: 'backfill-done', ids, ok, reader: isReader(entry.session), complete: missing === 0 || incomplete >= 2 });
-    });
+      for (const id of ids) if (!now.has(id)) missing++;
+      if (ok && missing) { incomplete++; measure(`host-sync:${scope}-backfill-incomplete`, timelineNow(), { missing, covered: ids.size, attempt: incomplete }); }
+      dispatch({ type: 'backfill-done', ids, ok, reader: reads(), complete: missing === 0 || incomplete >= 2 });
+    }).finally(() => { backfilling = null; });
   }
   /**
-   * The mailbox scope of a round while the cover stands: reconciled from the held envelopes plus
-   * the covered ones, so the host sends only what the snapshot does not cover. Null when nothing
-   * is covered, the session reads no mailbox, or the scope is held.
+   * The scope of a round while the cover stands: reconciled from the held facts plus the covered
+   * ones, so the host sends only what the snapshot does not cover. Null when nothing is covered,
+   * the session does not read the scope, or the scope is held.
    */
-  function roundMailbox() {
-    if (!covers() || entry.holdMailbox?.() || !isReader(entry.session)) return null;
-    const ids = new FactIdSet();
-    for (const id of entry.session.factIds('private').ids('')) ids.add(id);
+  function roundReconcile() {
+    if (!covers() || held() || !reads()) return null;
+    const ids = heldIds();
     for (const id of state.ids) ids.add(id);
     const startedAt = timelineNow();
-    const pass = reconcileMailbox(entry, roundClient, ids).then(result => {
-      measure('host-sync:mailbox-covered', startedAt, { pulled: result.pulled, converged: result.converged });
+    const pass = reconcile(roundClient, ids).then(result => {
+      measure(`host-sync:${scope}-covered`, startedAt, { pulled: result.pulled, converged: result.converged });
       return result;
     });
     pass.catch(() => {});
@@ -255,13 +272,21 @@ function createCoverage(entry, roundClient, backfillClient) {
   return {
     get state() { return state; },
     covers,
-    cover(ids) { incomplete = 0; dispatch({ type: 'cover', ids }); },
+    /** The covered ids while the cover stands, else null. */
+    get ids() { return covers() ? state.ids : null; },
+    cover(ids) {
+      const now = entry.session.factIds(facts), cover = new Set();
+      for (const id of ids) if (typeof id === 'string' && !now.has(id)) cover.add(id);
+      incomplete = 0; dispatch({ type: 'cover', ids: cover });
+    },
     /** Start the round's covered reconcile unless it already runs (a round, or a join mid-round). */
-    startRound() { round ??= roundMailbox(); },
+    startRound() { round ??= roundReconcile(); },
     /** The round's covered reconcile result (started now if the cover arrived mid-round), or null. */
-    roundResult() { return round ??= roundMailbox(); },
+    roundResult() { return round ??= roundReconcile(); },
     endRound() { round = null; },
-    roundOk(queued) { dispatch({ type: 'round-ok', reader: isReader(entry.session), queued }); },
+    roundOk(queued) { dispatch({ type: 'round-ok', reader: reads(), queued, verifying: readinessOf(entry.session).value.state === 'provisional' }); },
+    /** Fetch the covered facts for an audit; resolves when they are held (or the backfill ended). */
+    async audit() { dispatch({ type: 'audit', reader: reads() }); await backfilling; },
     rejected() { dispatch({ type: 'rejected' }); },
   };
 }
@@ -271,7 +296,8 @@ const emptyReply = () => new Response(encodeHttpSyncPayload({ format: 'chronolog
   status: 200, headers: { 'Content-Type': 'application/vnd.chronolog.sync-v3+cbor' },
 });
 
-function createEntry(session, endpoint, publicFeed) {
+function createEntry(session, peers) {
+  const endpoint = peers?.syncEndpoint;
   if (typeof endpoint?.baseUrl !== 'string' || !endpoint.baseUrl) throw TypeError('The host peers client has no sync endpoint');
   const transport = endpoint.fetch ?? ((url, init) => globalThis.fetch(url, init));
   const offered = new Set(), wanted = new Set();
@@ -279,8 +305,12 @@ function createEntry(session, endpoint, publicFeed) {
     refs: 0, holdMailbox: null, link: null, running: null, next: null, refusedCas: new Map(), session, mailboxHeld: false, refusal: null,
     // Per round: the request index of each scope's last request (`hostRequestsSent`).
     requests: { control: null, mailbox: null },
-    // Snapshot coverage (`coverMailbox`, `coverControl`, `createCoverage`).
-    coverage: null, controlCovered: null, stopStatus: null, publicFeed, feedRound: null,
+    // Snapshot coverage per scope (`coverMailbox`, `coverControl`, `createCoverage`).
+    coverage: null, stopStatus: null,
+    // A viewer's host reads (`readViewerFeed`) and archived history (`pullArchive`): the peers
+    // client that serves them, the head's ETag, the segments merged, the manifest revision whose
+    // segments are all held, a snapshot's covered sequence, and the running read.
+    peers, feed: { etag: null, segments: new Set(), history: null, trust: null, skip: null, meta: null }, feedRound: null,
   };
   const counter = roundsOf(session);
   const sent = scope => { counter.requests++; if (scope) entry.requests[scope] = counter.requests; };
@@ -313,24 +343,31 @@ function createEntry(session, endpoint, publicFeed) {
     return response;
   }
 
-  // `inRound`: a request of the link's round (counted in its `requests`, refusals noted); false
-  // for a critical control pass beside a running round (`controlPass`).
-  async function fetchWithCas(url, init = {}, inRound = true) {
+  /**
+   * The link's own requests (counted as round requests, refusals noted). A held mailbox, a scope
+   * a snapshot covers (its round reconciles it with the cover instead: `createCoverage`) and a
+   * viewer's background control sync (its reads are `readViewerFeed`'s) cost no request.
+   */
+  async function linkFetch(url, init = {}) {
     const scope = /\/sync\/(control|mailbox)$/u.exec(String(url))?.[1];
     if (scope === 'mailbox' && entry.holdMailbox?.()) { entry.mailboxHeld = true; return emptyReply(); }
-    // A snapshot covers envelopes (private) or public ops (public) this session does not hold yet:
-    // the round reconciles that scope with coverage instead of re-downloading covered history.
-    if (scope === 'mailbox' && entry.coverage.covers()) return emptyReply();
-    if (scope === 'control' && inRound && (entry.controlCovered?.size ||
-        (!entry.running && entry.publicFeed?.enabled()))) return emptyReply();
-    sent(inRound ? scope : null);
-    const refusal = response => inRound ? noteRefusal(scope, response) : response;
-    if (scope !== 'control' || !(init.body instanceof Uint8Array)) return refusal(await transport(url, init));
+    if (scope && entry.coverage[scope].covers()) return emptyReply();
+    if (scope === 'control' && !entry.running && viewerReads(entry)) return emptyReply();
+    sent(scope);
+    return noteRefusal(scope, await (scope === 'control' ? sendControl(url, init) : transport(url, init)));
+  }
+
+  /**
+   * One control request carrying the public CAS its pushed operations name and the host still
+   * wants, and pulling the CAS the host's operations name (`fetchNamedCas`).
+   */
+  async function sendControl(url, init = {}) {
+    if (!(init.body instanceof Uint8Array)) return transport(url, init);
     const request = decodeHttpSyncPayload(init.body);
     const cas = await casFor(request.push, init.body.byteLength);
     const body = cas.length ? encodeHttpSyncPayload({ ...request, casPush: [...(request.casPush ?? []), ...cas] }).slice() : init.body;
     const response = await transport(url, { ...init, body });
-    if (!response.ok) return refusal(response);
+    if (!response.ok) return response;
     const bytes = new Uint8Array(await response.arrayBuffer());
     for (const node of cas) { offered.add(node.hash); wanted.delete(node.hash); }
     try {
@@ -381,7 +418,7 @@ function createEntry(session, endpoint, publicFeed) {
 
   entry.link = connectHttpSync(session, {
     baseUrl: endpoint.baseUrl,
-    fetch: fetchWithCas,
+    fetch: linkFetch,
     mode: 'always',
     intervalMs: 0,
     pushDelayMs: 250,
@@ -389,24 +426,28 @@ function createEntry(session, endpoint, publicFeed) {
     maxPushBytesPerRequest: 2 * 1024 * 1024,
   });
   entry.pendingCas = () => wanted.size > 0;
-  // The mailbox reconciles that know a snapshot's coverage: a round's and the background
-  // backfill outside rounds.
-  const mailboxClient = inRound => createHttpSyncClient(endpoint.baseUrl, {
-    fetch: async (url, init) => { sent(inRound ? 'mailbox' : null); return noteRefusal('mailbox', await transport(url, init)); },
-    maxPushBytesPerRequest: 2 * 1024 * 1024,
-  });
-  entry.roundMailboxClient = mailboxClient(true);
-  const backfillClient = mailboxClient(false);
-  entry.coverage = createCoverage(entry, entry.roundMailboxClient, backfillClient);
-  entry.controlClient = createHttpSyncClient(endpoint.baseUrl, {
-    fetch: (url, init) => fetchWithCas(url, init, false),
-    maxPushBytesPerRequest: 2 * 1024 * 1024,
+  // The reconciles that know a snapshot's coverage, per scope: a round's (counted as round
+  // requests) and the background backfill outside rounds. The control clients carry CAS
+  // (`sendControl`); the cover is in the ids they reconcile from, not a skipped request.
+  const client = fetch => createHttpSyncClient(endpoint.baseUrl, { fetch, maxPushBytesPerRequest: 2 * 1024 * 1024 });
+  const mailboxClient = inRound => client(async (url, init) => { sent(inRound ? 'mailbox' : null); return noteRefusal('mailbox', await transport(url, init)); });
+  const controlClient = inRound => client(async (url, init) => { sent(inRound ? 'control' : null); return (inRound ? r => noteRefusal('control', r) : r => r)(await sendControl(url, init)); });
+  const clients = [mailboxClient(true), mailboxClient(false), controlClient(true), controlClient(false), controlClient(false)];
+  const [roundMailbox, backfillMailbox, roundControl, backfillControl] = clients;
+  // A critical control pass beside a running round (`controlPass`): not a round request.
+  entry.controlClient = clients[4];
+  entry.coverage = Object.freeze({
+    mailbox: createCoverage(entry, { scope: 'mailbox', roundClient: roundMailbox, backfillClient: backfillMailbox,
+      reconcile: (c, ids) => reconcileMailbox(entry, c, ids), reads: () => isReader(session), held: () => Boolean(entry.holdMailbox?.()) }),
+    control: createCoverage(entry, { scope: 'control', roundClient: roundControl, backfillClient: backfillControl,
+      reconcile: (c, ids) => reconcileControl(entry, c, ids), reads: () => true }),
   });
   // A change of this device's access (reader, writer, administrator, admitted or removed) may
   // make a fact the host refused (`auth`) acceptable, or an id it could not serve servable to it:
   // every client offers and asks for them again (the link does the same for its own client).
-  const clients = [entry.roundMailboxClient, backfillClient, entry.controlClient];
   entry.resetRefusals = () => {
+    // Archived history this device may now read (a reader's envelope segments) is pulled again.
+    entry.feed.history = null;
     for (const client of clients) { client.resetRefused(); client.resetUnavailable(); }
     entry.link.resetRefused?.(); entry.link.resetUnavailable?.();
   };
@@ -421,13 +462,7 @@ function createEntry(session, endpoint, publicFeed) {
       if (item?.scope === 'control' || rejected.has(key)) continue;
       rejected.add(key); fresh = true;
     }
-    if (fresh) {
-      entry.coverage.rejected();
-      if (entry.controlCovered?.size) {
-        entry.controlCovered = null;
-        void synchronize(entry, { critical: true }).catch(() => {});
-      }
-    }
+    if (fresh) { entry.coverage.mailbox.rejected(); entry.coverage.control.rejected(); }
   }) ?? null;
   // Local facts authored so far (a control pass started since the last one is joined).
   entry.localFacts = 0;
@@ -478,13 +513,10 @@ async function reconcileMailbox(entry, client, ids) {
   return result;
 }
 
-/** The public control scope reconciled outside the link (`controlPass` or covered public snapshot round). */
-async function reconcileControl(entry, casWant, coveredIds = entry.controlCovered) {
+/** Reconcile the public control scope from `ids` outside the link (`controlPass`, a covered round, a backfill). */
+async function reconcileControl(entry, client, ids, casWant) {
   const { session } = entry;
-  const ids = new FactIdSet();
-  for (const id of session.factIds('public').ids('')) ids.add(id);
-  if (coveredIds) for (const id of coveredIds) ids.add(id);
-  return entry.controlClient.reconcile('control', {
+  return client.reconcile('control', {
     ids,
     signal: entry.link.signal,
     getFacts: async wanted => {
@@ -517,15 +549,22 @@ function controlPass(entry) {
   pass.promise = (async () => {
     await previous?.catch(() => {});
     const startedAt = timelineNow();
-    let result = await reconcileControl(entry);
+    // As held: what this session holds plus what an adopted snapshot covers.
+    const reconcile = casWant => {
+      const ids = new FactIdSet();
+      for (const id of entry.session.factIds('public').ids('')) ids.add(id);
+      for (const id of entry.coverage.control.ids ?? []) ids.add(id);
+      return reconcileControl(entry, entry.controlClient, ids, casWant);
+    };
+    let result = await reconcile();
     const requested = new Set();
     for (let attempt = 0; attempt < 8 && !entry.link.signal.aborted; attempt++) {
       const missing = (entry.session.missingCasDependencies?.() ?? []).filter(hash => !requested.has(hash)).slice(0, 256);
       if (!missing.length) break;
       for (const hash of missing) requested.add(hash);
-      result = await reconcileControl(entry, missing);
+      result = await reconcile(missing);
     }
-    for (let i = 0; i < 3 && entry.pendingCas() && !entry.link.signal.aborted; i++) result = await reconcileControl(entry);
+    for (let i = 0; i < 3 && entry.pendingCas() && !entry.link.signal.aborted; i++) result = await reconcile();
     measure('host-sync:control-pass', startedAt, { pulled: result.pulled, converged: result.converged });
     return Object.freeze({ control: result });
   })().finally(() => { if (entry.control === pass) entry.control = null; });
@@ -546,28 +585,22 @@ function startRound(entry) {
   const summary = scope => scope ? { converged: scope.converged === true, pulled: scope.pulled ?? 0,
     refused: scope.refused?.length ?? 0, unavailable: scope.unavailable?.length ?? 0 } : null;
   const requests = () => Object.freeze({ ...entry.requests });
-  // Runs beside the link's control scope; a coverage that arrives mid-round starts when its
-  // holder synchronizes (`synchronize`), or after the link's scopes at the latest.
-  entry.coverage.startRound();
+  // Covered scopes reconcile beside the link (which skips them); a coverage that arrives
+  // mid-round starts when its holder synchronizes (`synchronize`), or after the link's scopes at
+  // the latest.
+  const { mailbox: mailboxCoverage, control: controlCoverage } = entry.coverage;
+  mailboxCoverage.startRound(); controlCoverage.startRound();
   const round = (async () => {
-    // Publish the round before sending, so it can use sync when the public feed falls back.
+    // Publish the round before sending (`entry.running`): its control scope then never reads
+    // as a viewer's background sync.
     await Promise.resolve();
     let result = await entry.link.synchronize();
     for (let i = 0; i < 3 && entry.pendingCas() && !entry.link.signal.aborted; i++) result = await entry.link.synchronize();
-    if (entry.controlCovered?.size) {
-      const control = await reconcileControl(entry, undefined, entry.controlCovered);
-      result = { ...result, control };
-      // If the snapshot is provisional (verify mode), backfill covered public ops in the background
-      // after serving the delta so background settlement can verify them; trusted snapshots stay covered.
-      if (!entry.controlBackfilling) {
-        entry.controlBackfilling = true;
-        const covered = entry.controlCovered;
-        void reconcileControl(entry, undefined, null).then(() => {
-          if (entry.controlCovered === covered) entry.controlCovered = null;
-        }, () => {}).finally(() => { entry.controlBackfilling = false; });
-      }
-    }
-    const mailbox = await entry.coverage.roundResult();
+    const control = await controlCoverage.roundResult();
+    if (control) result = { ...result, control };
+    // Archived public history the host serves from segments, not by sync (`pullArchive`).
+    await pullArchive(entry, result?.control?.meta).catch(() => {});
+    const mailbox = await mailboxCoverage.roundResult();
     if (mailbox) { entry.mailboxHeld = false; result = { ...result, mailbox }; }
     // Whether this round deferred the mailbox scope (`holdMailbox`): its holder may need another.
     return { ...result, mailboxHeld: entry.mailboxHeld };
@@ -575,8 +608,8 @@ function startRound(entry) {
     observeHostStorage(entry.session, result?.mailbox?.meta, result?.mailbox?.unavailable?.length ?? 0);
     observeHostRefusals(entry.session, result);
     reportRound(entry.session, Object.freeze({ seq, ok: true, control: summary(result?.control), mailbox: summary(result?.mailbox), mailboxHeld: entry.mailboxHeld, requests: requests(), error: null }));
-    // The covered envelopes (and the replay they start) follow the rounds already queued.
-    entry.coverage.roundOk(Boolean(entry.next));
+    // The covered facts (and the verifying replay they start) follow the rounds already queued.
+    mailboxCoverage.roundOk(Boolean(entry.next)); controlCoverage.roundOk(Boolean(entry.next));
     return result;
   }, error => {
     // A refused request names its scope and the host's code (`hostRefusal`), for callers
@@ -589,7 +622,7 @@ function startRound(entry) {
     // nothing about the host: `closed` marks it.
     reportRound(entry.session, Object.freeze({ seq, ok: false, closed: entry.link.signal.aborted, control: null, mailbox: null, mailboxHeld: entry.mailboxHeld, requests: requests(), error: String(error?.code ?? error?.name ?? error?.message ?? error) }));
     throw error;
-  }).finally(() => { if (entry.running === round) { entry.running = null; entry.coverage.endRound(); } });
+  }).finally(() => { if (entry.running === round) { entry.running = null; mailboxCoverage.endRound(); controlCoverage.endRound(); } });
   entry.running = round;
   return round;
 }
@@ -606,44 +639,200 @@ function synchronizeLink(entry, { critical = false } = {}) {
   if (critical) return controlPass(entry);
   // A coverage set since the running round started: its mailbox reconcile need not wait for the
   // round's control scope (`coverMailbox` is followed by a synchronize once the hold lifts).
-  entry.coverage.startRound();
+  entry.coverage.mailbox.startRound(); entry.coverage.control.startRound();
   entry.next ??= entry.running.catch(() => {}).then(() => { entry.next = null; return startRound(entry); });
   return entry.next;
 }
 
-/** A passive feed is a control read for every controller sharing this host link. */
+// --- Viewer reads and archived history ---
+/**
+ * Whether this session reads its host as a viewer (`readiness.role`: a public log's reader that
+ * does not write it) through the edge-cached history head instead of sync rounds. A fact it
+ * authored that the host has not received yet (`hostPendingDelivery`) takes a sync round.
+ */
+function viewerReads(entry) {
+  return typeof entry.peers?.fetchHistoryHead === 'function' && readinessOf(entry.session).value.role === 'viewer' &&
+    hostPendingDelivery(entry.session) === 0;
+}
+
+const SEGMENT_FORMAT = 'tendril-history-segment/v1';
+const MANIFEST_FORMAT = 'tendril-history-manifest/v1';
+const metaField = (meta, key) => meta instanceof Map ? meta.get(key) : meta?.[key];
+
+/** A history head (sync-v3 CBOR) for this session's log: `{ payload, meta, manifest }`, or null. */
+function decodeHead(session, bytes) {
+  const payload = decodeHttpSyncPayload(bytes);
+  const meta = payload.meta ?? {};
+  const manifestBytes = metaField(meta, 'manifest');
+  if (!(manifestBytes instanceof Uint8Array) || metaField(meta, 'logId') !== session.logId) return null;
+  const manifest = decodeRecord(manifestBytes);
+  if (manifest?.format !== MANIFEST_FORMAT || manifest.logId !== session.logId || !Array.isArray(manifest.segments)) return null;
+  return { payload, meta, manifest };
+}
+
+async function mergePublic(session, publicOps) {
+  if (!publicOps.length) return;
+  await session.mergeFacts({ publicOps, encryptedEnvelopes: [], casNodes: [], retentions: [], evidence: [] }, { source: HTTP_SYNC_SOURCE });
+}
+
+/** Merge one segment's items: public ops, or a private log's ciphertext envelopes. */
+async function mergeSegment(session, kind, items) {
+  if (kind !== 'envelopes') return mergePublic(session, items);
+  if (!items.length) return;
+  await session.mergeFacts({ publicOps: [], encryptedEnvelopes: items, casNodes: [], retentions: [], evidence: [] }, { source: HTTP_SYNC_SOURCE });
+}
+
+/**
+ * The highest op sequence an adopted snapshot covers (segments through it are skipped). Decided
+ * once per snapshot: when this session adopted the manifest's snapshot (`coverControl` was given
+ * exactly the snapshot's covered op count), the manifest's `coversThroughSeq` applies, and stays
+ * applied after the cover settles.
+ */
+function coveredThrough(entry, manifest) {
+  const cursor = entry.feed, snap = manifest.stateSnapshot, cover = entry.coverage?.control?.ids;
+  if (snap && typeof snap.outputRef === 'string' && Number.isSafeInteger(snap.coversThroughSeq) && cursor.skip?.ref !== snap.outputRef &&
+      cover && cover.size === snap.claim?.opCount) cursor.skip = { ref: snap.outputRef, through: snap.coversThroughSeq };
+  return cursor.skip?.through ?? 0;
+}
+
+/**
+ * Merge the manifest's segments of `kind` this session has not merged (each fetched once and
+ * verified by hash and record), oldest first; `ops` segments an adopted snapshot covers are
+ * skipped when `skipCovered`. The number of ops merged, or null when one could not be read.
+ */
+async function pullSegments(entry, manifest, kind, { skipCovered, signal }) {
+  const { session, peers, feed: cursor } = entry;
+  const through = skipCovered && kind === 'ops' ? coveredThrough(entry, manifest) : 0;
+  // Control segments a trusted bundle covers (`covered`) hold history this session never replays:
+  // its control state rests on that bundle (`status.controlSnapshot`, or `status.snapshot` on a
+  // public log). A provisional bundle's verifying replay, or a bundle a late earlier op displaced,
+  // needs them.
+  // Envelope segments a trusted state bundle covers are skipped the same way.
+  const trusted = skipCovered && (kind === 'envelopes' ? session.status?.snapshot === 'trusted' : kind === 'control' &&
+    (session.genesis?.privateLog ? session.status?.controlSnapshot === 'trusted' : session.status?.snapshot === 'trusted'));
+  let pulled = 0;
+  for (const segment of manifest.segments) {
+    if (segment?.kind !== kind || cursor.segments.has(segment.hash)) continue;
+    if (kind === 'ops' && segment.lastSeq <= through) continue;
+    if (trusted && segment.covered === true) continue;
+    const raw = await peers.fetchHistorySegment?.(segment.hash, { signal });
+    if (!raw || raw.byteLength !== segment.bytes) return null;
+    if (bytesToHex(new Uint8Array(await crypto.subtle.digest('SHA-256', raw))) !== segment.hash) return null;
+    const decoded = decodeRecord(raw);
+    if (decoded?.format !== SEGMENT_FORMAT || decoded.logId !== session.logId || decoded.kind !== kind ||
+        !Array.isArray(decoded.ops) || decoded.ops.length !== segment.count || decoded.ops.some(op => !(op instanceof Uint8Array))) return null;
+    await mergeSegment(session, kind, decoded.ops);
+    cursor.segments.add(segment.hash);
+    pulled += decoded.ops.length;
+  }
+  return pulled;
+}
+
+/**
+ * Archived history for a sync participant: the host lists archived public ops but serves them as
+ * `unavailable` (they live in history segments), so when a round's meta names a manifest revision
+ * this session has not pulled, it fetches the head and merges the segments it lacks. A snapshot's
+ * covered segments are skipped unless the caller needs them (`skipCovered: false`: the verifying
+ * backfill of a provisional snapshot).
+ */
+async function pullArchive(entry, meta, { skipCovered = true } = {}) {
+  const { session, peers, feed: cursor } = entry;
+  const revision = metaField(meta, 'historyRevision');
+  if (typeof peers?.fetchHistoryHead !== 'function') return;
+  // A bundle this session trusted may stop carrying its state (a late earlier op displaced it):
+  // the covered control history is then needed although the manifest did not change.
+  const trust = (session.genesis?.privateLog ? session.status?.controlSnapshot : session.status?.snapshot) ?? null;
+  if (skipCovered && (typeof revision !== 'string' || (revision === cursor.history && trust === cursor.trust))) return;
+  const signal = entry.link.signal;
+  const head = await peers.fetchHistoryHead({ signal });
+  const decoded = head?.bytes ? decodeHead(session, head.bytes) : null;
+  if (!decoded) return;
+  const control = await pullSegments(entry, decoded.manifest, 'control', { skipCovered, signal });
+  // A private log's application history is ciphertext envelopes: only its readers fetch them, and
+  // only once the mailbox is no longer held for a snapshot (else the next pull fetches them).
+  const privateLog = session.genesis?.privateLog === true;
+  const ops = control === null ? null : privateLog
+    ? (!isReader(session) ? 0 : entry.holdMailbox?.() ? null : await pullSegments(entry, decoded.manifest, 'envelopes', { skipCovered, signal }))
+    : await pullSegments(entry, decoded.manifest, 'ops', { skipCovered, signal });
+  if (ops !== null && skipCovered) { cursor.history = decoded.manifest.revision; cursor.trust = trust; }
+}
+
+/**
+ * A viewer's host read: the history head (manifest + tail, one edge-cached request), then the
+ * segments it lists that this session has not merged (control first; op segments an adopted
+ * snapshot covers are skipped) and the tail. The round result (`{ control: { converged, pulled,
+ * meta }, mailbox: null }`), or null when the head cannot answer (the caller then runs an
+ * ordinary sync round; a head whose tail did not fit says `more`). The one place a viewer's read
+ * path lives: the wire format can change behind it.
+ */
+async function readViewerFeed(entry, counter) {
+  const { session, peers, feed: cursor } = entry, signal = entry.link.signal;
+  counter.requests++;
+  const head = await peers.fetchHistoryHead({ ...(cursor.etag ? { ifNoneMatch: cursor.etag } : {}), signal });
+  if (!head) return null;
+  if (head.notModified) {
+    if (head.etag) cursor.etag = head.etag;
+    if (session.missingCasDependencies?.().length) return null;
+    return { control: { converged: true, pulled: 0, ...(cursor.meta ? { meta: cursor.meta } : {}) }, mailbox: null };
+  }
+  const decoded = decodeHead(session, head.bytes);
+  if (!decoded) return null;
+  const { payload, meta, manifest } = decoded;
+  const push = payload.push ?? [];
+  const controlTail = Math.max(0, Math.min(push.length, Number(metaField(meta, 'controlTail')) || 0));
+  let pulled = 0;
+  const control = await pullSegments(entry, manifest, 'control', { skipCovered: true, signal });
+  if (control === null) return null;
+  await mergePublic(session, push.slice(0, controlTail).map(item => item.bytes));
+  const ops = await pullSegments(entry, manifest, 'ops', { skipCovered: true, signal });
+  if (ops === null) return null;
+  await mergePublic(session, push.slice(controlTail).map(item => item.bytes));
+  pulled += control + ops + push.length;
+  cursor.history = manifest.revision;
+  cursor.meta = { controlRevision: metaField(meta, 'controlRevision'), mailboxRevision: metaField(meta, 'mailboxRevision'), historyRevision: manifest.revision };
+  // A tail that did not fit: an ordinary sync round reads the rest.
+  if (payload.more) { cursor.etag = null; return null; }
+  cursor.etag = head.etag ?? null;
+  if (session.missingCasDependencies?.().length) return null;
+  return { control: { converged: true, pulled, meta: cursor.meta }, mailbox: null };
+}
+
+/**
+ * A round for every holder of this link: a viewer's feed read (`readViewerFeed`, falling back to
+ * a sync round when the feed cannot answer), else a sync round (`synchronizeLink`).
+ */
 function synchronize(entry, options) {
-  const feed = entry.publicFeed;
-  if (!feed?.enabled()) return synchronizeLink(entry, options);
+  if (!viewerReads(entry)) return synchronizeLink(entry, options);
   if (entry.feedRound) return entry.feedRound;
   const counter = roundsOf(entry.session);
   const seq = ++counter.started;
-  const requests = Object.freeze({ control: ++counter.requests, mailbox: null });
   entry.feedRound = (async () => {
-    const result = await feed.pull().catch(() => null);
+    const result = await readViewerFeed(entry, counter).catch(() => null);
     if (!result) return synchronizeLink(entry, options);
     reportRound(entry.session, Object.freeze({ seq, ok: true,
       control: { converged: result.control.converged, pulled: result.control.pulled, refused: 0, unavailable: 0 },
-      mailbox: null, mailboxHeld: false, requests, error: null }));
+      mailbox: null, mailboxHeld: false, requests: Object.freeze({ control: counter.requests, mailbox: null }), error: null }));
     return result;
   })().finally(() => { entry.feedRound = null; });
   return entry.feedRound;
 }
+// --- end viewer reads and archived history ---
 
 /**
  * Acquire this session's host sync link. `release()` closes it when the last
  * holder lets go. `holdMailbox`, when given, defers the encrypted mailbox scope
  * while it returns true (for example while a fetched snapshot waits for its key).
  */
-export function acquireHostSync(session, peers, { holdMailbox, publicFeed } = {}) {
+export function acquireHostSync(session, peers, { holdMailbox } = {}) {
   let entry = links.get(session);
   if (!entry || entry.link.signal.aborted) {
-    entry = createEntry(session, peers?.syncEndpoint, publicFeed);
+    entry = createEntry(session, peers);
     links.set(session, entry);
   }
   entry.refs++;
   if (holdMailbox) entry.holdMailbox = holdMailbox;
-  if (publicFeed) entry.publicFeed = publicFeed;
+  // Any holder's client can serve a viewer's reads (the session has one host).
+  if (typeof peers?.fetchHistoryHead === 'function') entry.peers = peers;
   let released = false;
   const current = entry;
   return Object.freeze({
@@ -656,31 +845,30 @@ export function acquireHostSync(session, peers, { holdMailbox, publicFeed } = {}
      * session holds them, rounds fetch only the envelopes the snapshot does not cover; one
      * background reconcile then fetches the covered ones.
      */
-    coverMailbox(ids) {
-      const held = current.session.factIds('private');
-      const cover = new Set();
-      for (const id of ids) if (typeof id === 'string' && !held.has(id)) cover.add(id);
-      current.coverage.cover(cover);
-    },
+    coverMailbox(ids) { current.coverage.mailbox.cover(ids); },
     /**
      * Public op IDs an adopted public-log snapshot covers (its header's `ops.ids`). Rounds fetch
      * only public ops newer than the snapshot instead of re-downloading covered history.
      */
-    coverControl(ids) {
-      const held = current.session.factIds('public');
-      const cover = new Set();
-      for (const id of ids) if (typeof id === 'string' && !held.has(id)) cover.add(id);
-      current.controlCovered = cover.size ? cover : null;
+    coverControl(ids) { current.coverage.control.cover(ids); },
+    /** The mailbox coverage state (`none`, `covered`, `backfilling`, `held`); diagnostics and tests. */
+    get coverage() { return current.coverage.mailbox.state.phase; },
+    /** The control coverage state; diagnostics and tests. */
+    get controlCoverage() { return current.coverage.control.state.phase; },
+    /**
+     * Audit the adopted snapshot (`session.auditSnapshot()`): first fetch the facts it covers,
+     * which rounds otherwise leave on the host while the snapshot is trusted.
+     */
+    async audit() {
+      await Promise.all([current.coverage.mailbox.audit(), current.coverage.control.audit()]);
+      return current.session.auditSnapshot();
     },
-    /** The coverage state (`none`, `covered`, `backfilling`, `held`); diagnostics and tests. */
-    get coverage() { return current.coverage.state.phase; },
     /** A round including every fact authored before the call; `{ critical: true }`: see `synchronize`. */
     synchronize: options => synchronize(current, options),
     release() {
       if (released) return;
       released = true;
       if (holdMailbox && current.holdMailbox === holdMailbox) current.holdMailbox = null;
-      if (publicFeed && current.publicFeed === publicFeed) current.publicFeed = null;
       if (--current.refs > 0) return;
       current.stopStatus?.();
       current.stopFacts?.();

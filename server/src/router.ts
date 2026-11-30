@@ -11,7 +11,7 @@ import { handleOutboundCallback, routeOutboundOAuthApi } from "./oauth-outbound/
 import { routeGroupsApi } from "./groups/org-groups";
 import { dashboard } from "./accounts/keys";
 import { routeAccountPagesApi } from "./accounts/pages-api";
-import { remixExistingPage } from "./owner-pages";
+import { allocateFork, forkLifetime, type ForkLifetime } from "./owner-pages";
 import { requireWritesOpen } from "./service-state";
 import { accountData } from "./accounts/data";
 import { reportPage } from "./abuse/report";
@@ -43,6 +43,7 @@ import { verifyIconToken } from "./page-icon";
 import type { CacheContext } from "./immutable-cache";
 import { ServerTiming, withServerTiming } from "./server-timing";
 import { TtlCache } from "./isolate-cache";
+import { headListing, historySegmentKey, HISTORY_OBJECT_MAX_AGE_S } from "./history-archive";
 
 function stub(env: Env, id: string): DurableObjectStub {
   return env.TENDRIL.get(env.TENDRIL.idFromName(id));
@@ -142,18 +143,17 @@ async function isPublicReadablePage(env: Env, id: string): Promise<boolean> {
   }, env.ACCOUNTS).catch(() => false));
 }
 
-async function edgeImmutablePublicObject(
-  env: Env,
-  req: Request,
-  r2Key: string,
-  hash: string,
-  context: CacheContext | undefined,
-): Promise<Response | null> {
+/**
+ * A segment or snapshot the current manifest lists, from R2 through the immutable byte cache.
+ * Short-lived (`HISTORY_OBJECT_MAX_AGE_S`), never `immutable`: membership can change (a block
+ * rewrites a segment, a replaced snapshot, a page that stops being public).
+ */
+async function edgeHistoryObject(env: Env, req: Request, r2Key: string, hash: string, context: CacheContext | undefined): Promise<Response | null> {
   if (!env.FILES) return null;
   const etag = `"${hash}"`;
   const headers = new Headers({
     "Content-Type": "application/octet-stream",
-    "Cache-Control": "public, max-age=31536000, immutable",
+    "Cache-Control": `public, max-age=${HISTORY_OBJECT_MAX_AGE_S}`,
     "ETag": etag,
     "X-Content-Type-Options": "nosniff",
   });
@@ -166,6 +166,51 @@ async function edgeImmutablePublicObject(
   const len = obj.headers.get("Content-Length");
   if (len) headers.set("Content-Length", len);
   return new Response(req.method === "HEAD" ? null : obj.body, { status: 200, headers });
+}
+
+/** The edge cache key of a page's history head: its path alone (no query, no cursor). */
+function historyHeadKey(url: URL, page: PageRoute): Request {
+  return new Request(`${url.origin}${page.base}_tendril/history/head`, { method: "GET" });
+}
+
+/**
+ * The page's history head for a public-read page: the edge-cached copy (2 s), or the page
+ * object's answer, cached when it says `public`. Null without a Cache API.
+ */
+async function edgeHistoryHead(env: Env, req: Request, url: URL, page: PageRoute, headers: Record<string, string>,
+  context: CacheContext | undefined, timing: ServerTiming): Promise<Response | null> {
+  const cache = (globalThis as { caches?: { default?: Cache } }).caches?.default;
+  if (!cache) return null;
+  const key = historyHeadKey(url, page);
+  const cached = await cache.match(key).catch(() => undefined);
+  if (cached) {
+    const etag = cached.headers.get("ETag");
+    if (etag && etagMatches(req.headers.get("If-None-Match"), etag)) { await cached.body?.cancel(); return new Response(null, { status: 304, headers: cached.headers }); }
+    return cached;
+  }
+  const head = new Request(key.url, { method: "GET", headers: req.headers });
+  const fresh = await timing.time("do", () => forward(env, page.id, "page", head, new URL(key.url), { ...headers, "x-tendril-rest": encodeURIComponent("_tendril/history/head") }));
+  if (fresh.status === 200 && (fresh.headers.get("Cache-Control") ?? "").startsWith("public")) {
+    const put = cache.put(key, fresh.clone()).catch(() => undefined);
+    if (context?.waitUntil) context.waitUntil(put); else await put;
+  }
+  if (fresh.status === 200 && etagMatches(req.headers.get("If-None-Match"), fresh.headers.get("ETag") ?? "")) {
+    await fresh.body?.cancel();
+    return new Response(null, { status: 304, headers: fresh.headers });
+  }
+  return fresh;
+}
+
+/** Segment and snapshot hashes the current head lists, memoized per head ETag in this isolate. */
+const headListings = new TtlCache<{ readonly segments: ReadonlySet<string>; readonly snapshot: string | null } | null>(2_000, 2_000, 1024);
+async function edgeHistoryListing(env: Env, req: Request, url: URL, page: PageRoute, headers: Record<string, string>,
+  context: CacheContext | undefined, timing: ServerTiming) {
+  const conditionless = new Request(req.url, { method: "GET", headers: new Headers([...req.headers].filter(([name]) => name.toLowerCase() !== "if-none-match")) });
+  return headListings.get(historyHeadKey(url, page).url, async () => {
+    const head = await edgeHistoryHead(env, conditionless, url, page, headers, context, timing);
+    if (!head || head.status !== 200 || !(head.headers.get("Cache-Control") ?? "").startsWith("public")) { await head?.body?.cancel(); return null; }
+    return headListing(new Uint8Array(await head.arrayBuffer()));
+  }).catch(() => null);
 }
 
 /**
@@ -355,41 +400,29 @@ async function routeInner(
     if ((req.method === "GET" || req.method === "HEAD") && req.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
       if (runtime && !runtime[2].split("/").includes("..")) return runtimeAsset(env, req, runtime[1], runtime[2], context);
       if (brand) return asset(env, url, `/${rest}`, undefined, req);
-      // Edge-served immutable public artifacts (zero Durable Object hops for public-read pages).
-      const pubSnap = /^_tendril\/peers\/snapshot\/([0-9a-f]{64})$/.exec(rest);
-      const pubPack = /^_tendril\/public\/pack\/([0-9a-f]{64})$/.exec(rest);
-      if ((pubSnap || pubPack) && await isPublicReadablePage(env, page.id)) {
-        const hash = (pubSnap ?? pubPack)![1]!;
-        const r2Key = pubSnap ? `t/${page.id}/snapshots/${hash}` : `t/${page.id}/public-packs/${hash}`;
-        const hit = await edgeImmutablePublicObject(env, req, r2Key, hash, context);
-        if (hit) return hit;
+      // History archive at the edge (docs/PROTOCOL.md "History archive"): the head (manifest +
+      // tail) is cached by path alone for 2 s, so thousands of passive viewers coalesce onto one
+      // page-object read; a segment or the snapshot is served from R2 only while the current
+      // head's manifest lists it. Anything else falls through to the page object, which checks
+      // the same membership and the reader's access itself.
+      const pageHeaders = {
+        "x-tendril-key": page.key,
+        ...(page.bare ? { "x-tendril-bare": "1" } : {}),
+        "x-tendril-origin": url.origin,
+        "x-tendril-base": page.base,
+        "x-visitor-ip": req.headers.get("CF-Connecting-IP") ?? "",
+      };
+      if (rest === "_tendril/history/head" && req.method === "GET" && await isPublicReadablePage(env, page.id)) {
+        const head = await edgeHistoryHead(env, req, url, page, pageHeaders, context, timing);
+        if (head) return head;
       }
-      // Short-TTL edge-cached public feed: coalesces thousands of passive viewers onto 1 DO read / 2s.
-      if (rest === "_tendril/public/feed" && req.method === "GET" && await isPublicReadablePage(env, page.id)) {
-        const defaultCache = (globalThis as { caches?: { default?: Cache } }).caches?.default;
-        if (defaultCache) {
-          const cacheKey = new Request(url.toString(), { method: "GET" });
-          const cached = await defaultCache.match(cacheKey).catch(() => undefined);
-          if (cached) {
-            const cachedEtag = cached.headers.get("ETag");
-            if (cachedEtag && etagMatches(req.headers.get("If-None-Match"), cachedEtag)) {
-              return new Response(null, { status: 304, headers: cached.headers });
-            }
-            return cached;
-          }
-          const fresh = await timing.time("do", () => forward(env, page.id, "page", req, url, {
-            "x-tendril-key": page.key,
-            ...(page.bare ? { "x-tendril-bare": "1" } : {}),
-            "x-tendril-origin": url.origin,
-            "x-tendril-base": page.base,
-            "x-tendril-rest": encodeURIComponent(rest),
-            "x-visitor-ip": req.headers.get("CF-Connecting-IP") ?? "",
-          }));
-          if (fresh.status === 200 && (fresh.headers.get("Cache-Control") ?? "").includes("public")) {
-            const put = defaultCache.put(cacheKey, fresh.clone()).catch(() => undefined);
-            if (context?.waitUntil) context.waitUntil(put); else await put;
-          }
-          return fresh;
+      const historyObject = /^_tendril\/(?:history\/segment|peers\/snapshot)\/([0-9a-f]{64})$/.exec(rest);
+      if (historyObject && await isPublicReadablePage(env, page.id)) {
+        const hash = historyObject[1]!, snapshot = rest.startsWith("_tendril/peers/");
+        const listing = await edgeHistoryListing(env, req, url, page, pageHeaders, context, timing);
+        if (listing && (snapshot ? listing.snapshot === hash : listing.segments.has(hash))) {
+          const hit = await edgeHistoryObject(env, req, snapshot ? `t/${page.id}/snapshots/${hash}` : historySegmentKey(page.id, hash), hash, context);
+          if (hit) return hit;
         }
       }
     }
@@ -431,7 +464,7 @@ async function routeInner(
       }
       if (granted?.grant) {
         const resolved = resolvePinnedFile(granted.grant, pinned[2]);
-        if ("file" in resolved) return pinnedAssetResponse(env, req, page.id, version, resolved.file, context, { isPublic: await isPublicReadablePage(env, page.id) });
+        if ("file" in resolved) return pinnedAssetResponse(env, req, page.id, version, resolved.file, context, { isPublic: await isPublicReadablePage(env, page.id), finalized: resolved.finalized });
         if ("missing" in resolved) return errorResponse(404, "publication_not_found", "The publication is no longer retained", undefined, { "Cache-Control": "no-store" });
         if ("restricted" in resolved) return errorResponse(403, "publication_restricted", "This publication requires owner review", undefined, { "Cache-Control": "no-store" });
       }
@@ -441,8 +474,8 @@ async function routeInner(
         const check = await timing.time("do", () => stub(env, page.id).fetch(new Request(`https://tendril.internal/claim/publication-file?${query}`, { headers: claimHeaders })));
         if (!check.ok && ![401, 403, 404].includes(check.status)) return check;
         if (!check.ok) { await check.body?.cancel(); return pageAdmissionFailure(req, env, page, check.status === 403, customHost); }
-        const resolved = await check.json<{ file?: { path: string; hash: string; type: string; size: number }; missing?: true; restricted?: true }>();
-        if (resolved.file) return pinnedAssetResponse(env, req, page.id, version, resolved.file, context, { isPublic: await isPublicReadablePage(env, page.id) });
+        const resolved = await check.json<{ file?: { path: string; hash: string; type: string; size: number }; finalized?: boolean; missing?: true; restricted?: true }>();
+        if (resolved.file) return pinnedAssetResponse(env, req, page.id, version, resolved.file, context, { isPublic: await isPublicReadablePage(env, page.id), finalized: resolved.finalized === true });
         if (resolved.missing) return errorResponse(404, "publication_not_found", "The publication is no longer retained", undefined, { "Cache-Control": "no-store" });
         if (resolved.restricted) return errorResponse(403, "publication_restricted", "This publication requires owner review", undefined, { "Cache-Control": "no-store" });
       }
@@ -480,7 +513,9 @@ async function routeInner(
     }
     if (session.suspendedAt) return errorResponse(403, "suspended", "Account access is limited to notices and appeals");
     const name = url.searchParams.get("name")?.trim() || undefined;
-    const ephemeral = url.searchParams.get("ephemeral") === "1" || url.searchParams.get("ephemeral") === "true";
+    let lifetime: ForkLifetime;
+    try { lifetime = forkLifetime(url.searchParams.get("lifetime")); } catch (error) { return toErrorResponse(error); }
+    const ephemeral = lifetime === "ephemeral";
     if (req.method === "GET") {
       const action = escapeHtml('/fork' + url.search);
       const heading = ephemeral ? 'Start a 24-hour Tendril' : 'Create a Tendril copy';
@@ -490,7 +525,7 @@ async function routeInner(
     }
     try {
       await requireWritesOpen(env);
-      const created = await remixExistingPage(env, session.accountId, fromId, { name, ...(ephemeral ? { ephemeral: true } : {}) });
+      const created = await allocateFork(env, fromId, { accountId: session.accountId, name, lifetime });
       return new Response(null, { status: 303, headers: { Location: created.open_url ?? created.page_url, "Cache-Control": "no-store" } });
     } catch (error) {
       return toErrorResponse(error);

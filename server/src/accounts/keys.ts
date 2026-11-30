@@ -13,7 +13,7 @@ import { copyAttrs, renderCopyText, SITE_COPY } from "../site-copy";
 import { brandBase, brandMark } from "../brand";
 import { cleanupPageCustomDomain } from "../custom-domains";
 import { checkSubdomainAvailability, setPageSubdomain, subdomainPlanAllowed } from "../subdomains";
-import { createPageFromBlueprint, remixExistingPage } from "../owner-pages";
+import { allocateFork, createPageFromBlueprint, forkLifetime } from "../owner-pages";
 import { accountGrants, createJoinCode, listAccountAgents, revokeAgent, setAgentGrant, setPagePrimaryAgent } from "../agents";
 import { listActiveBroadcasts } from "../broadcasts";
 import { dashboardPagesForm } from "./pages-api";
@@ -39,7 +39,6 @@ export interface DashboardPageSummary {
   guests_waiting: number;
   open_readers?: boolean;
   open_writers?: boolean;
-  ephemeral_expires_at?: number | null;
   last_activity: { ts: number; summary: string } | null;
 }
 
@@ -238,7 +237,7 @@ export function renderDashboardContent(view: DashboardViewData): { body: string;
     const last = t.last_active_at ?? t.created_at;
     const chip = deleted ? '<span class="badge warn" title="The host freed this page’s storage; restoring needs a device or agent that has it">Host copy deleted</span>' : '<span class="badge">Archived</span>';
     const pin = (cls: string) => lifecycleForm(t.id, t.pinned ? "unpin" : "pin", t.pinned ? "Unpin" : "Pin", cls, "Pinned pages are never archived or deleted automatically");
-    return `<tr data-lifecycle="${life}"><td class="tomb-select">${selectBox(t, name)}</td><th scope="row" class="tomb-name"><div><span class="tomb-initial" aria-hidden="true">${escape((name.trim()[0] ?? "?").toUpperCase())}</span><span class="tomb-title">${escape(name)}${t.slug ? `<small>${escape(t.slug)}</small>` : ""}</span></div></th><td class="tomb-state">${chip}${t.pinned ? ' <span class="badge">Pinned</span>' : ""}</td><td class="tomb-time"><span class="tomb-label">Active </span><time datetime="${escape(new Date(last).toISOString())}" title="Last active ${escape(new Date(last).toISOString().slice(0, 16).replace("T", " "))} UTC${t.archived_at ? ` · archived ${escape(new Date(t.archived_at).toISOString().slice(0, 10))}` : ""}">${relative(last)}</time></td><td class="tomb-size">${deleted ? `<span title="Was ${bytesLabel(t.archived_bytes ?? 0)} before the host copy was deleted">0 MB</span>` : bytesLabel(t.bytes ?? 0)}</td><td class="tomb-actions">${lifecycleForm(t.id, "restore", "Restore", "secondary sm", deleted ? "Marks the page active again; a device or your agent then re-seeds it" : "Make this page active again").replace('type="submit"', `type="submit" aria-label="Restore ${escape(name)}"`)}<span class="tomb-pin">${pin("ghost sm").replace('type="submit"', `type="submit" aria-label="${t.pinned ? "Unpin" : "Pin"} ${escape(name)}"`)}</span><details class="row-more"><summary class="button ghost sm icon-button" aria-label="More actions for ${escape(name)}">⋯</summary><div class="row-menu">${pin("ghost sm menu-pin")}${deleted ? "" : lifecycleForm(t.id, "delete_host_data", "Free host copy", "ghost sm", "Delete the host copy now; devices keep their data")}<a class="button ghost sm" href="/dashboard/t/${escape(t.id)}">Activity</a><button class="ghost sm" type="button" data-delete="${escape(t.id)}" data-name="${escape(name)}" data-resident="">Delete…</button></div></details></td></tr>`;
+    return `<tr data-lifecycle="${life}"><td class="tomb-select">${selectBox(t, name)}</td><th scope="row" class="tomb-name"><div><span class="tomb-initial" aria-hidden="true">${escape((name.trim()[0] ?? "?").toUpperCase())}</span><span class="tomb-title">${escape(name)}${t.slug ? `<small>${escape(t.slug)}</small>` : ""}</span></div></th><td class="tomb-state">${chip}${t.pinned ? ' <span class="badge">Pinned</span>' : ""}</td><td class="tomb-time"><span class="tomb-label">Active </span><time datetime="${escape(new Date(last).toISOString())}" title="Last active ${escape(new Date(last).toISOString().slice(0, 16).replace("T", " "))} UTC${t.archived_at ? ` · archived ${escape(new Date(t.archived_at).toISOString().slice(0, 10))}` : ""}">${relative(last)}</time></td><td class="tomb-size">${deleted ? `<span title="Was ${bytesLabel(t.archived_bytes ?? 0)} before the host copy was deleted">0 MB</span>` : bytesLabel(t.bytes ?? 0)}</td><td class="tomb-actions">${t.lifetime === "ephemeral" ? lifecycleForm(t.id, "keep", "Keep", "secondary sm", "Keep this temporary page; otherwise it is deleted when its tryout ends") : ""}${lifecycleForm(t.id, "restore", "Restore", "secondary sm", deleted ? "Marks the page active again; a device or your agent then re-seeds it" : "Make this page active again").replace('type="submit"', `type="submit" aria-label="Restore ${escape(name)}"`)}<span class="tomb-pin">${pin("ghost sm").replace('type="submit"', `type="submit" aria-label="${t.pinned ? "Unpin" : "Pin"} ${escape(name)}"`)}</span><details class="row-more"><summary class="button ghost sm icon-button" aria-label="More actions for ${escape(name)}">⋯</summary><div class="row-menu">${pin("ghost sm menu-pin")}${deleted ? "" : lifecycleForm(t.id, "delete_host_data", "Free host copy", "ghost sm", "Delete the host copy now; devices keep their data")}<a class="button ghost sm" href="/dashboard/t/${escape(t.id)}">Activity</a><button class="ghost sm" type="button" data-delete="${escape(t.id)}" data-name="${escape(name)}" data-resident="">Delete…</button></div></details></td></tr>`;
   };
   const cards = view.tendrils.map((t, index) => {
     const life = lifecycleOf(t);
@@ -261,12 +260,11 @@ export function renderDashboardContent(view: DashboardViewData): { body: string;
           ? `<code>${escape(info!.subdomain!)}.${escape(pageDomain)}</code> <span class="badge warn">Paused</span>`
           : `<a href="${escape(activeBareUrl)}"><code>${escape(info!.subdomain!)}.${escape(pageDomain)}</code></a>`}</p>`
       : "";
-    const meta = info ? `<span>${icon("layers")} ${info.version ? `v${info.version}` : "Not published"}</span><span>${icon("bot")} ${info.agents} ${info.agents === 1 ? "agent" : "agents"}</span><span>${icon("database")} ${(info.bytes / 1048576).toFixed(1)} MB</span><span>${icon("clock")} ${t.lifetime === "resident" ? "Resident" : "Temporary"}</span>${t.pinned ? `<span>${icon("check")} Pinned</span>` : ""}` : `<span>Details unavailable right now</span>`;
+    const meta = info ? `<span>${icon("layers")} ${info.version ? `v${info.version}` : "Not published"}</span><span>${icon("bot")} ${info.agents} ${info.agents === 1 ? "agent" : "agents"}</span><span>${icon("database")} ${(info.bytes / 1048576).toFixed(1)} MB</span><span>${icon("clock")} ${t.lifetime === "resident" ? "Resident" : t.lifetime === "ephemeral" && t.expires_at ? `Tryout · deleted ${escape(new Date(t.expires_at).toISOString().slice(0, 16).replace("T", " "))} UTC` : "Temporary"}</span>${t.pinned ? `<span>${icon("check")} Pinned</span>` : ""}` : `<span>Details unavailable right now</span>`;
     const openable = Boolean(activeUrl) && !info?.held;
-    const keep = info?.ephemeral_expires_at && life === "active"
-      ? `<form class="inline-form" method="post" action="/dashboard/t/${escape(t.id)}/keep"><button class="secondary sm" type="submit">Keep this Tendril</button></form>` : "";
+    const keep = t.lifetime === "ephemeral" ? lifecycleForm(t.id, "keep", "Keep this Tendril", "secondary sm", "Keep this temporary page: it becomes resident and is no longer deleted") : "";
     const lifecycleActions = life === "held" ? "" : `${lifecycleForm(t.id, "archive", "Archive", "ghost sm", "Frees an active slot; nothing is deleted and devices keep their data")}${lifecycleForm(t.id, t.pinned ? "unpin" : "pin", t.pinned ? "Unpin" : "Pin", "ghost sm", "Pinned pages are never archived or deleted automatically")}`;
-    return `<article class="card interactive page-card" data-lifecycle="${life}"><div class="page-card-top">${favicon(info, name, t.id)}<div><h3>${escape(name)}</h3>${subLine}<div class="page-meta">${meta}</div></div><div class="cluster">${visibilityBadge}${notParanoidBadge(t)}${stateBadge}</div></div>${info?.last_activity ? `<p class="activity">${escape(info.last_activity.summary)} · <span title="${escape(new Date(info.last_activity.ts).toISOString())}">${relative(info.last_activity.ts)}</span></p>` : ""}${info?.guests_waiting ? `<p class="notice warn" style="margin:0">${icon("users")}<span>${info.guests_waiting} guest ${info.guests_waiting === 1 ? "request" : "requests"} waiting · <a href="${escape(activeUrl)}_tendril/manage">Review</a></span></p>` : ""}<div class="actions">${selectBox(t, name)}${openable ? `<a class="button sm" href="${escape(openUrl)}">${icon("external")} Open</a><button class="secondary sm" type="button" data-add="${escape(t.id)}" data-name="${escape(name)}" data-url="${escape(activeUrl)}" data-agents="${escape([...view.grants.get(t.id) ?? []].sort().join(" "))}">${icon("user-plus")} Add people &amp; devices</button><button class="ghost sm icon-button" data-subdomain="${escape(t.id)}" data-name="${escape(name)}" data-current-sub="${escape(info?.subdomain ?? "")}" type="button" title="${hasSub ? "Edit named subdomain" : "Set named subdomain"}" aria-label="Named subdomain for ${escape(name)}">${icon("link")}</button><button class="ghost sm icon-button" data-copy="${escape(activeBareUrl)}" type="button" title="Copy page link" aria-label="Copy link to ${escape(name)}">${icon("copy")}</button>${info?.version ? `<form class="inline-form" method="post" action="/dashboard/t/${escape(t.id)}/remix"><button class="ghost sm" type="submit" title="Fork app code into a fresh encrypted page (no private data copied)">Remix</button></form>` : ""}<a class="button ghost sm icon-button" href="${escape(activeUrl)}_tendril/manage" title="Page settings" aria-label="Settings for ${escape(name)}">${icon("settings")}</a>` : ""}<a class="button ghost sm icon-button" href="/dashboard/t/${escape(t.id)}" title="Activity" aria-label="Activity for ${escape(name)}">${icon("activity")}</a>${life === "held" ? `<a class="button sm danger" href="/appeal?tendril=${escape(t.id)}">Appeal hold</a>` : ""}${keep}${lifecycleActions}<button class="ghost sm icon-button" type="button" data-delete="${escape(t.id)}" data-name="${escape(name)}" data-resident="${t.lifetime === "resident" ? "1" : ""}" title="Delete page" aria-label="Delete ${escape(name)}">${icon("trash")}</button></div></article>`;
+    return `<article class="card interactive page-card" data-lifecycle="${life}"><div class="page-card-top">${favicon(info, name, t.id)}<div><h3>${escape(name)}</h3>${subLine}<div class="page-meta">${meta}</div></div><div class="cluster">${visibilityBadge}${notParanoidBadge(t)}${stateBadge}</div></div>${info?.last_activity ? `<p class="activity">${escape(info.last_activity.summary)} · <span title="${escape(new Date(info.last_activity.ts).toISOString())}">${relative(info.last_activity.ts)}</span></p>` : ""}${info?.guests_waiting ? `<p class="notice warn" style="margin:0">${icon("users")}<span>${info.guests_waiting} guest ${info.guests_waiting === 1 ? "request" : "requests"} waiting · <a href="${escape(activeUrl)}_tendril/manage">Review</a></span></p>` : ""}<div class="actions">${selectBox(t, name)}${openable ? `<a class="button sm" href="${escape(openUrl)}">${icon("external")} Open</a><button class="secondary sm" type="button" data-add="${escape(t.id)}" data-name="${escape(name)}" data-url="${escape(activeUrl)}" data-agents="${escape([...view.grants.get(t.id) ?? []].sort().join(" "))}">${icon("user-plus")} Add people &amp; devices</button><button class="ghost sm icon-button" data-subdomain="${escape(t.id)}" data-name="${escape(name)}" data-current-sub="${escape(info?.subdomain ?? "")}" type="button" title="${hasSub ? "Edit named subdomain" : "Set named subdomain"}" aria-label="Named subdomain for ${escape(name)}">${icon("link")}</button><button class="ghost sm icon-button" data-copy="${escape(activeBareUrl)}" type="button" title="Copy page link" aria-label="Copy link to ${escape(name)}">${icon("copy")}</button>${info?.version ? `<form class="inline-form" method="post" action="/dashboard/t/${escape(t.id)}/fork"><button class="ghost sm" type="submit" title="Fork the published app into a fresh page (no private data copied)">Fork</button></form>` : ""}<a class="button ghost sm icon-button" href="${escape(activeUrl)}_tendril/manage" title="Page settings" aria-label="Settings for ${escape(name)}">${icon("settings")}</a>` : ""}<a class="button ghost sm icon-button" href="/dashboard/t/${escape(t.id)}" title="Activity" aria-label="Activity for ${escape(name)}">${icon("activity")}</a>${life === "held" ? `<a class="button sm danger" href="/appeal?tendril=${escape(t.id)}">Appeal hold</a>` : ""}${keep}${lifecycleActions}<button class="ghost sm icon-button" type="button" data-delete="${escape(t.id)}" data-name="${escape(name)}" data-resident="${t.lifetime === "resident" ? "1" : ""}" title="Delete page" aria-label="Delete ${escape(name)}">${icon("trash")}</button></div></article>`;
   });
   const residents = view.tendrils.filter(t => t.lifetime === "resident" && lifecycleOf(t) === "active").length;
   const activeUsed = view.usage?.activePages.used ?? view.tendrils.filter(t => lifecycleOf(t) === "active" || lifecycleOf(t) === "restoring").length;
@@ -574,43 +572,21 @@ export async function dashboard(req: Request, env: Env, url: URL): Promise<Respo
       return new Response(null, { status: 303, headers: { Location: `/dashboard/t/${created.id}`, "Cache-Control": "no-store" } });
     } catch (error) { return toErrorResponse(error); }
   }
-  const remixMatch = /^\/dashboard\/t\/([a-z2-7]{12})\/(remix|fork)$/.exec(url.pathname);
-  if (remixMatch && req.method === "POST") {
+  // The dashboard form of `allocateFork` (owner-pages.ts): { name?, lifetime? } as JSON or a form.
+  const forkMatch = /^\/dashboard\/t\/([a-z2-7]{12})\/fork$/.exec(url.pathname);
+  if (forkMatch && req.method === "POST") {
     try {
       if (req.headers.get("Origin") !== new URL(publicBase(env)).origin) throw new HttpError(403, "bad_origin", "Invalid dashboard origin");
       await requireWritesOpen(env);
       const isJson = (req.headers.get("Content-Type") ?? "").startsWith("application/json");
-      let name: string | undefined;
-      let ephemeral = false;
-      if (isJson) {
-        const body = JSON.parse(new TextDecoder().decode(await readBody(req, 4096)) || "{}") as { name?: unknown; ephemeral?: unknown };
-        if (typeof body?.name === "string" && body.name.trim()) name = body.name.trim();
-        ephemeral = body?.ephemeral === true;
-      } else {
-        const form = new URLSearchParams(new TextDecoder().decode(await readBody(req, 4096)));
-        const raw = form.get("name")?.trim();
-        if (raw) name = raw;
-        ephemeral = form.get("ephemeral") === "1" || form.get("ephemeral") === "true";
-      }
-      const created = await remixExistingPage(env, session.accountId, remixMatch[1], { name, ...(ephemeral ? { ephemeral: true } : {}) });
+      const text = new TextDecoder().decode(await readBody(req, 4096));
+      const input: Record<string, unknown> = isJson ? JSON.parse(text || "{}") : Object.fromEntries(new URLSearchParams(text));
+      const name = typeof input.name === "string" && input.name.trim() ? input.name.trim() : undefined;
+      const created = await allocateFork(env, forkMatch[1], { accountId: session.accountId, name, lifetime: forkLifetime(input.lifetime) });
       if (isJson || req.headers.get("Accept")?.includes("application/json")) {
         return json(created, 201, { "Cache-Control": "no-store" });
       }
       return new Response(null, { status: 303, headers: { Location: created.open_url ?? created.page_url, "Cache-Control": "no-store" } });
-    } catch (error) { return toErrorResponse(error); }
-  }
-  const keepMatch = /^\/dashboard\/t\/([a-z2-7]{12})\/keep$/.exec(url.pathname);
-  if (keepMatch && req.method === "POST") {
-    try {
-      if (req.headers.get("Origin") !== new URL(publicBase(env)).origin) throw new HttpError(403, "bad_origin", "Invalid dashboard origin");
-      await requireWritesOpen(env);
-      const res = await env.TENDRIL.get(env.TENDRIL.idFromName(keepMatch[1])).fetch(new Request("https://tendril.internal/account/keep", {
-        method: "POST", headers: { "x-account-id": session.accountId },
-      }));
-      if (!res.ok) return res;
-      const data = await res.json();
-      if ((req.headers.get("Accept") ?? "").includes("application/json")) return json(data, 200, { "Cache-Control": "no-store" });
-      return new Response(null, { status: 303, headers: { Location: `/dashboard/t/${keepMatch[1]}`, "Cache-Control": "no-store" } });
     } catch (error) { return toErrorResponse(error); }
   }
   const sameOrigin = () => { if (req.headers.get("Origin") !== new URL(publicBase(env)).origin) throw new HttpError(403, "bad_origin", "Invalid dashboard origin"); };

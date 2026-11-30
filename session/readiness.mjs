@@ -6,6 +6,7 @@
  * ```js
  * readiness = {
  *   access:  'none' | 'awaiting' | 'reader' | 'writer' | 'administrator' | 'removed',
+ *   role:    'peer' | 'viewer',                 // roleOf(access, log): see below
  *   control: 'own' | 'provisional' | 'trusted',  // status.controlSnapshot (absent: own)
  *   state:   'own' | 'provisional' | 'trusted',  // status.snapshot (absent: own)
  *   history: 'current' | 'catching-up' | ...,    // status.extensions.history (absent: current)
@@ -21,9 +22,14 @@
  * once (while anything subscribes) and notifies only when a field changed. Transition edges are
  * named (`became-reader`, `control-settled`, `state-settled`, `removed`), so "do X once when Y"
  * is one subscription. `value` always derives afresh (cheap), so a read between notices is current.
+ *
+ * `role` is this device's place in the page's topology. A `viewer` reads a public log without
+ * writing it (not a writer, not an administrator): it joins no peer overlay (no discovery,
+ * invitations or links) and reads from the host alone (`host-sync.mjs`). Everyone else is a
+ * `peer`. It follows membership: a viewer made a writer becomes a peer, and back.
  */
 
-export const READINESS_FIELDS = Object.freeze(['access', 'control', 'state', 'history', 'keys', 'canAuthor', 'fold', 'basis', 'settled']);
+export const READINESS_FIELDS = Object.freeze(['access', 'role', 'control', 'state', 'history', 'keys', 'canAuthor', 'fold', 'basis', 'settled']);
 export const READINESS_EDGES = Object.freeze(['became-reader', 'control-settled', 'state-settled', 'removed']);
 const READS = new Set(['reader', 'writer', 'administrator']);
 const RANK = Object.freeze({ none: 0, awaiting: 0, removed: 0, reader: 1, writer: 2, administrator: 3 });
@@ -32,6 +38,12 @@ const RANK = Object.freeze({ none: 0, awaiting: 0, removed: 0, reader: 1, writer
 export const reads = access => READS.has(access);
 /** True when `access` is at least `role` (`reader` < `writer` < `administrator`). */
 export const atLeast = (access, role) => (RANK[access] ?? 0) >= (RANK[role] ?? Infinity) && READS.has(access);
+
+/**
+ * The topology role of a participant with `access` on a log: `viewer` on a public log below
+ * `writer`, else `peer`. The one rule for this device (`readiness.role`) and for others (`roleOf`).
+ */
+export const roleFor = (access, privateLog) => privateLog === false && !atLeast(access, 'writer') ? 'viewer' : 'peer';
 
 const call = (fn, fallback) => { try { return fn(); } catch { return fallback; } };
 
@@ -54,6 +66,12 @@ function deriveAccess(session, status) {
   return 'reader';
 }
 
+/** The topology role of `identity` on `session`'s log, from its verified control state. */
+export function roleOf(session, identity) {
+  const has = name => typeof session[name] === 'function' && call(() => session[name](identity) === true, false);
+  return roleFor(has('isAdministrator') ? 'administrator' : has('isWriter') ? 'writer' : 'reader', session.genesis?.privateLog);
+}
+
 function deriveFold(status) {
   if (status?.stuck) return 'stuck';
   if (status?.materializationError) return 'failed';
@@ -69,8 +87,10 @@ export function deriveReadiness(session) {
   const control = status.controlSnapshot ?? 'own';
   const state = status.snapshot ?? 'own';
   const history = status.extensions?.history ?? 'current';
+  const access = deriveAccess(session, status);
   return Object.freeze({
-    access: deriveAccess(session, status),
+    access,
+    role: roleFor(access, session.genesis?.privateLog),
     control,
     state,
     history,

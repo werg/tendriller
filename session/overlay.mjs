@@ -24,7 +24,13 @@
  * Presence (`setOnlinePeers` / `onlinePeersOf`) is the last directory participation read: the
  * signing identities online on this page. The admission controller ranks online administrators
  * with it (`session/admission.mjs`, `admissionRank`).
+ *
+ * Only `peer`s take part (`readiness.role`, `roleOf`): a `viewer` (a public log's reader that
+ * does not write it) links nobody and nobody links it; it reads from the host alone. Every
+ * participant judges the others by the same verified control state, so the ring stays the same
+ * set on every side even while a demoted writer's advertisement lingers in the directory.
  */
+import { readinessOf, roleOf } from './readiness.mjs';
 
 export const OVERLAY_LIMITS = Object.freeze({
   /** Distances each participant picks; it links at most twice as many neighbours. */
@@ -83,6 +89,24 @@ export function overlayDiameter(identities, options) {
     worst = Math.max(worst, ...seen.values());
   }
   return worst;
+}
+
+/** The identities among `identities` that take part in `session`'s overlay: readers whose role is `peer`. */
+export function overlayMembers(session, identities) {
+  return [...new Set(identities)].filter(id => session.isReader?.(id) !== false && roleOf(session, id) === 'peer').sort();
+}
+
+/**
+ * The neighbours `session`'s device links among the online `identities` (default: the last
+ * directory read), plus `preferred` online members (a call's): none for a viewer.
+ */
+export function neighboursOf(session, identities = onlinePeersOf(session) ?? [], { preferred = [] } = {}) {
+  if (readinessOf(session).value.role !== 'peer') return new Set();
+  const online = overlayMembers(session, identities);
+  const wanted = wantedNeighbours(session.identity.publicKey, online);
+  for (const id of preferred) if (online.includes(id)) wanted.add(id);
+  wanted.delete(session.identity.publicKey);
+  return wanted;
 }
 
 const presence = new WeakMap();

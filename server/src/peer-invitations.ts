@@ -3,7 +3,7 @@ import { PEER_INVITATION_LIMITS as LIMITS, PEER_INVITATION_PROTOCOL, validatePee
 import { validatePeerId } from '../../contract/discovery.mjs';
 import { accountActive, currentPrincipal, freshPrincipal, pageAccessAllowed, participantIdentity, type Principal } from './access';
 import { HttpError } from './http';
-import { budgetAllows, participantRetryHeaders } from './participant-budget';
+import { PARTICIPANT_RETRY_AFTER_SECONDS, requireLease } from './capacity';
 import {
   closeHubSubscriber, deleteHubSubscriber, deliverHubData, getHubSubscriber, listHubSubscribers, putHubSubscriber,
   type HubStreamDataResult, type HubStreamOpenResult, type HubStreamRef, type HubSubscriber,
@@ -78,10 +78,7 @@ export async function handleInvitations(t: Tendril, req: Request, url: URL, prin
     await fresh(t, principal);
     const listeners = active(t), previous = listeners.filter(l => l.value.peerId === peerId);
     if (previous.some(l => l.value.owner !== owner)) throw new HttpError(409, 'peer_identity_conflict');
-    const budget = participantIdentity(t, principal).budget;
-    if (!previous.length && (listeners.length >= LIMITS.listeners ||
-        !await budgetAllows(t, budget, listeners.filter(l => participantIdentity(t, l.value.principal).budget === budget).length, LIMITS.listenersPerPrincipal, LIMITS.listenersPerDevice)))
-      throw new HttpError(429, 'peer_listener_full', 'The bounded invitation directory is full', undefined, participantRetryHeaders());
+    if (!previous.length) await requireLease(t, principal, 'listener', listeners.map(l => l.value), 'peer_listener_full', 'The bounded invitation directory is full');
     for (const stale of previous) retireListener(t, stale, 1000, 'Invitation listener replaced');
     const [client, server] = Object.values(new WebSocketPair());
     t.ctx.acceptWebSocket(server, ['peer-invitations']);
@@ -109,10 +106,7 @@ export async function openInvitationHubStream(
   await fresh(t, principal);
   const listeners = active(t), previous = listeners.filter(l => l.value.peerId === peerId);
   if (previous.some(l => l.value.owner !== owner)) throw new HttpError(409, 'peer_identity_conflict');
-  const budget = participantIdentity(t, principal).budget;
-  if (!previous.length && (listeners.length >= LIMITS.listeners ||
-      !await budgetAllows(t, budget, listeners.filter(l => participantIdentity(t, l.value.principal).budget === budget).length, LIMITS.listenersPerPrincipal, LIMITS.listenersPerDevice)))
-    throw new HttpError(429, 'peer_listener_full', 'The bounded invitation directory is full', undefined, participantRetryHeaders());
+  if (!previous.length) await requireLease(t, principal, 'listener', listeners.map(l => l.value), 'peer_listener_full', 'The bounded invitation directory is full');
   for (const stale of previous) retireListener(t, stale, 1000, 'Invitation listener replaced');
   putHubSubscriber<InvitationState>(t, {
     ...ref,
@@ -170,7 +164,7 @@ export async function sendPeerInvitation(t: Tendril, principal: Principal, input
   if (seen.some(item => item.channel === invitation.channel) || current.pending.some(item => item.channel === invitation.channel))
     throw new HttpError(409, 'peer_invitation_channel_reused', 'Use a fresh channel for a different invitation');
   if (seen.length >= LIMITS.invitationsPerMinute || current.pending.length >= LIMITS.pending)
-    throw new HttpError(429, 'peer_invitation_busy', 'The peer has bounded pending invitation work', undefined, participantRetryHeaders());
+    throw new HttpError(429, 'peer_invitation_busy', 'The peer has bounded pending invitation work', undefined, { 'Retry-After': String(PARTICIPANT_RETRY_AFTER_SECONDS) });
   const pending = { ...invitation, fingerprint };
   const nextState: InvitationState = {
     ...current,

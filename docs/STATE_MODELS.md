@@ -200,6 +200,8 @@ Bound reads too. A query result crosses the VM boundary as one value of at most 
 
 A page using it sets `executionProfile: 'chronolog-v2-sqlite'` in its setup and passes `sqliteWasmUrl` (from `@chronolog/peer-session/sqlite-cas.wasm`) to `servePageWorker`; see `templates/notes/`.
 
+A page needs SQLite only when one of its topics binds a SQLite reducer. Genesis binds none by default: the page's Git source repository (`chronolog/source`, itself SQL-backed) is bound by its first write (`createSourceRepo(session).init()`, `tendril source init`). From then on every replica of that page loads `sqlite-cas.wasm`, so a page that keeps source passes `sqliteWasmUrl` like any other SQL page.
+
 Custom SQL reducers can also import `{ openDb } from 'chronolog:sqlite'` and `{ applyRls, groupBoxPolicy, sealRecipientsPolicy, getOwnedTables, recordTableOwners } from 'chronolog/rls'` directly (or use `defineSqlReducer` from `chronolog/sqlite-helpers`), and verify signatures inside reducers via `chronolog:crypto` (`crypto@2`: SHA-256, HMAC-SHA256, Ed25519, and P-256 `verifyP256(pub, msg, sig, 'der' | 'compact')` for WebAuthn). Pack reducers and npm dependencies deterministically into `chronolog-pkg/v1` packages with `@chronolog/pack` (`tendril reducers publish <spec> <file> --pack`).
 
 ## Model 3: Unified `$admission`, kernel-enforced `$seals`, & `session.simulate()`

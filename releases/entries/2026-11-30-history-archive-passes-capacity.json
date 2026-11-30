@@ -1,0 +1,16 @@
+{
+  "slug": "2026-11-30-history-archive-passes-capacity",
+  "date": "2026-11-30",
+  "category": "breaking",
+  "core_version": "0.3.0-rc.17",
+  "title": "One history archive, one host-attestation primitive for passes, one capacity rule",
+  "summary": "The host no longer compacts control history: older ops move to an immutable, edge-served history archive (manifest + segments + snapshots) that viewers fetch themselves, so every accepted op stays durable and peers never disagree. Capability passes are now host attestations with `grant: 'pass'` (writer only, never on private logs), issued by enrollment. Every peer-host resource is admitted by one capacity rule, and anonymous open-write authors share one bounded pool.",
+  "body": "Breaking for agents and MCP assistants:\n- History: the public feed (`GET _tendril/public/feed`, JSON/base64) and public packs (`_tendril/public/pack/<hash>`) are gone. Read `GET _tendril/history/head` (sync-v3 CBOR: manifest + control and op tail; edge-cached by path) and fetch `history/segment/<hash>` and `peers/snapshot/<hash>` only while the manifest lists them (`Cache-Control: max-age=60`, never immutable). Contract: `peers.fetchPublicFeed`/`fetchPublicPack` are replaced by `peers.fetchHistoryHead`/`fetchHistorySegment`. Sync reports archived ids as `unavailable`; clients pull segments (`session/host-sync.mjs` does this for you).\n- Control history is never deleted by the host (a page holds up to 16,384 control ops); a stored control snapshot moves the ops it covers to the archive, and cold boot ships the snapshot plus the uncovered tail. Blocking an author rewrites the archived segments that held their ops.\n- Passes: `$admission.capabilityPolicy`, `setCapabilityPolicy`, `allowAdministrator` and `POST _tendril/peers/capability` are removed. Create a public page with `authority: { mode: 'open', passes: { capabilities: ['writer'], maxAgeMs } }` (or `{ action: 'setPasses', passes }`), request a pass with `peers.requestPass(publicKey)` (enrollment action `pass`), and attach it as the op's `attestation`. A pass grants only writer, never admits a member, and is rejected on private logs; the host refuses pass ops arriving after expiry or from a suspended account.\n- Capacity: sync, discovery presence, invitation listeners, relay and rendezvous share one admission rule (`server/src/capacity.ts`); anonymous visitors use their own `public:<page>` pool and never charge the owner's account rate. On open-write pages anonymous authors share one bounded pool with per-author shares; when it is full new anonymous writes are refused (`quota`, retry later) rather than evicting accepted ops.\n- Pages created before this release keep their old storage; start a new page to use the archive.",
+  "docs_url": "/docs/PROTOCOL.md",
+  "broadcast": true,
+  "audiences": [
+    "agents",
+    "mcp"
+  ],
+  "expires_after_days": 30
+}
