@@ -53,10 +53,13 @@ describe('control CAS quota', () => {
       control: { topics: { $keys: keys }, admission: { verifiedEvidence } },
     }) as any;
     expect(controlCasQuota(state(null))).toEqual(base);
-    const compact = [{ payload: { coverage: 'chronolog-replay-output/v2' } }];
+    const compact = [{ payload: { coverageRef: `cas:sha256-${'c'.repeat(64)}` } }];
+    // A verified checkpoint earns room for its derivation and coverage graph, within the ceiling.
     expect(controlCasQuota(state(null, compact))).toEqual({
-      nodes: base.nodes + 4096, totalBytes: base.totalBytes + 24 * 1024 * 1024,
+      nodes: Math.min(base.nodes + 4096, CONTROL_CAS_LIMITS.maxNodes),
+      totalBytes: Math.min(base.totalBytes + 24 * 1024 * 1024, CONTROL_CAS_LIMITS.maxTotalBytes),
     });
+    expect(controlCasQuota(state(null, [{ payload: { coverageRef: 'not-a-ref' } }]))).toEqual(base);
     const pk = (n: number) => n.toString(16).padStart(64, '0');
     const set = { boxesRef: `cas:sha256-${'a'.repeat(64)}`, activeMembers: Array.from({ length: 1000 }, (_, i) => pk(i)), boxes: {} };
     const grants = { boxes: Object.fromEntries(Array.from({ length: 10 }, (_, i) => [pk(i), { ref: `cas:sha256-${pk(i + 1)}` }])) };

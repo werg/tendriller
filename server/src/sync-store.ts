@@ -17,7 +17,7 @@
  * synchronization. Callers hold `withAuthorityMutation`.
  */
 import { snapshotSyncMeta } from './app-snapshot';
-import { bytesToHex, decodeRecord, evidenceDigest, hasReferencedCheckpointCoverage, type AdmissionEvidence } from '@chronolog/authority';
+import { bytesToHex, decodeRecord, evidenceDigest, hasCheckpointCoverage, type AdmissionEvidence } from '@chronolog/authority';
 import { ContentAddressedStore, MemoryBytesStore, MissingDependencyError, decodeCasNode, decodeSignedOperation, encryptedEnvelopeDigest, isControlTopic, MAX_CONTROL_OP_BYTES,
   operationIdDigest, parseCasRef, readCoverageIds, resolveHistoryInclusion, verifySignedOperation, type CasNode, type CasPartition } from '@chronolog/peer-session/kernel';
 import { FactIdSet, type BlindSyncStore, type HttpSyncFactItem, type HttpSyncScope, type MirrorCasNode } from '@chronolog/peer-session/mirror';
@@ -484,7 +484,7 @@ export async function storeSyncFacts(t: Tendril, scope: HttpSyncScope, items: re
     try { signed = decodeSignedOperation(raw); } catch { signed = null; }
     if (!signed) {
       const cp = (() => { try { return decodeRecord<AdmissionEvidence>(raw); } catch { return null; } })();
-      if (cp !== null && hasReferencedCheckpointCoverage(cp.payload) && cp.payload.logId === state.logId) {
+      if (cp !== null && hasCheckpointCoverage(cp.payload) && cp.payload.logId === state.logId) {
         const key = bytesToHex(operationIdDigest(raw));
         const id = await evidenceDigest(cp);
         if (evidence.length >= MAX_EVIDENCE_PER_PUT) {

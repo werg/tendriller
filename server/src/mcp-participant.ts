@@ -18,8 +18,8 @@
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import sqliteCasWasm from '@chronolog/peer-session/sqlite-cas.wasm';
 import {
-  bytesToHex, computeIncludedSetDigest, decodeRecord, hasReferencedCheckpointCoverage, importSigningIdentity,
-  type AdmissionEvidence, type ApplicationSession, type SignedAdmissionCheckpointPayload,
+  bytesToHex, computeIncludedSetDigest, decodeRecord, hasCheckpointCoverage, importSigningIdentity,
+  type AdmissionEvidence, type ApplicationSession,
 } from '@chronolog/peer-session';
 import { dryRunReducerUpgrade, parseCasRef, runEphemeralHostedSession } from '@chronolog/peer-session/kernel';
 import { activeGrant } from './accounts/oauth-data';
@@ -432,13 +432,13 @@ async function withHostedSession<T>(
   const admission = control?.control.admission;
   const evidence = listCheckpointRows(t).map(r => decodeRecord<AdmissionEvidence>(r.raw));
   const latest = publicLog && admission?.equivocations.length === 0 ? admission.latestCheckpoint : null;
-  const checkpoint = latest?.payload as SignedAdmissionCheckpointPayload | undefined;
+  const checkpoint = hasCheckpointCoverage(latest?.payload) ? latest.payload : undefined;
   // A signed replay checkpoint can stand in for the prefix only when it covers the active frontier.
   const checkpointTime = Number(checkpoint?.closedThroughMs);
   const afterMs = checkpoint?.derivation?.runtime === 'chronolog/replay/v1' && Number.isSafeInteger(checkpointTime) &&
     admission?.closedThroughMs === BigInt(checkpointTime) &&
     checkpoint.includedSetDigest === computeIncludedSetDigest([...admission.includedOpIds]) &&
-    (!hasReferencedCheckpointCoverage(checkpoint) || await loadPublicCas(parseCasRef(checkpoint.derivation.outputRef)) !== null)
+    await loadPublicCas(parseCasRef(checkpoint.derivation.outputRef)) !== null
     ? checkpointTime
     : undefined;
   const publicOps: Uint8Array[] = [];
