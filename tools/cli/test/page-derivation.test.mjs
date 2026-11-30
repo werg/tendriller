@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createApplicationSession, createLogGenesis, MemoryBytesStore, openApplicationDevice } from '@chronolog/peer-session';
 import { ContentAddressedStore, decodeDerivationNode, parseCasRef } from '@chronolog/peer-session/kernel';
 import { createSourceRepo } from '@tendriller/core/source';
-import { createPageBuildRunner, loadPageBuilder, pinnedPageBuild } from '../lib/page-derivation.mjs';
+import { buildPageDirectory, createPageBuildRunner, loadPageBuilder, pinnedPageBuild, preparePageBuild, runPreparedBuild } from '../lib/page-derivation.mjs';
 
 // The pinned esbuild-wasm ships with @chronolog/pack.
 const builder = await loadPageBuilder();
@@ -135,3 +137,45 @@ test('a page build that reads an uncommitted page file is refused', async () => 
   } finally { await session.close(); rmSync(root, { recursive: true, force: true }); }
 });
 
+
+test('tendril page build (native esbuild) writes the bytes the pinned esbuild-wasm derives', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'tendril-build-n-'));
+  try {
+    const page = workspace(root);
+    // The workspace installs the pinned esbuild version natively, as `npm ci` does.
+    symlinkSync(dirname(createRequire(import.meta.url).resolve('esbuild/package.json')), join(root, 'node_modules', 'esbuild'));
+    const pageFiles = new Map(PAGE_FILES.map(path => [path, new Uint8Array(readFileSync(join(page, path)))]));
+    const collect = { workspaceRoot: root, pageDir: page, rootDir: page, entry: 'page.mjs', workerEntry: 'worker.mjs', sharedDir: join(root, 'shared') };
+    const prepared = await preparePageBuild({ pageFiles, mode: 'bundle', params, collect });
+    const pinned = await runPreparedBuild(prepared);
+    const fast = await runPreparedBuild(prepared, { engine: 'fast', workspaceRoot: root });
+    assert.deepEqual([...fast.keys()], [...pinned.keys()]);
+    for (const [path, bytes] of pinned) assert.equal(Buffer.compare(Buffer.from(fast.get(path)), Buffer.from(bytes)), 0, path);
+    const out = join(root, 'dist');
+    await buildPageDirectory({ workspaceRoot: root, pageDir: page, output: out, params, sharedDir: join(root, 'shared') });
+    for (const [path, bytes] of pinned) assert.equal(Buffer.compare(readFileSync(join(out, path)), Buffer.from(bytes)), 0, `dist/${path}`);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('declared standalone modules and copied files (the call template\'s facets) are part of the pinned build and re-derive', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'tendril-build-m-'));
+  const session = await openPublicLog();
+  try {
+    const page = workspace(root);
+    mkdirSync(join(page, 'facets'));
+    writeFileSync(join(page, 'facets', 'stage.mjs'), "import { label } from '../lib/label.mjs';\nexport default () => label;\n");
+    writeFileSync(join(page, 'facets.json'), '{"facets":["stage"]}\n');
+    const paths = [...PAGE_FILES, 'facets/stage.mjs', 'facets.json'];
+    const commitFiles = new Map(paths.map(path => [path, new Uint8Array(readFileSync(join(page, path)))]));
+    const repo = createSourceRepo(session);
+    const commit = await repo.commit({ files: Object.fromEntries(commitFiles), message: 'Facets', operationId: 'facets' });
+    const build = await pinnedPageBuild({ cas: session.cas, commitFiles, mode: 'bundle', params: { ...params, modules: ['facets/stage.mjs'], copy: ['facets.json'] },
+      collect: { workspaceRoot: root, pageDir: page, rootDir: page, entry: 'page.mjs', workerEntry: 'worker.mjs', sharedDir: join(root, 'shared') } });
+    assert.match(new TextDecoder().decode(build.files.get('facets/stage.mjs')), /demo/);
+    assert.equal(new TextDecoder().decode(build.files.get('facets.json')), '{"facets":["stage"]}\n');
+    const { derivation } = await repo.derivation({ ref: commit.commitSha, fn: build.fn, params: build.params, inputs: build.inputs });
+    const { cas, drv } = await verifierCas(session.cas, derivation);
+    const inputs = Object.fromEntries(drv.inputs.map(input => [input.name, input.ref]));
+    assert.equal(await createPageBuildRunner({ esbuild: builder.esbuild })(drv, inputs, cas, 'public'), build.treeRoot);
+  } finally { await session.close(); rmSync(root, { recursive: true, force: true }); }
+});

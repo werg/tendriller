@@ -2,9 +2,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { mkdtemp, mkdir, readFile, writeFile, access, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { pathToFileURL } from 'node:url';
 import { transferIntent, retryIntent, checkIntentSession } from '../../docs/tutorial/templates/inventory/ui-state.mjs';
-import { buildPage } from '../../docs/tutorial/templates/inventory/build.mjs';
+import { pageBuild } from '../../docs/tutorial/templates/inventory/build.mjs';
+import { buildPageDirectory, pageConfiguration } from '../../tools/cli/lib/page-derivation.mjs';
 import { registerLifecycleFlush } from '../../docs/tutorial/shared/helpers/diagnostics-panel.mjs';
 
 const snapshot = () => ({ revision: { digest: 'reviewed', view: 'local', stateRoot: 'engine', historyDigest: 'none' }, value: { stock: [{ id: 'source', units: 10 }, { id: 'destination', units: 0 }] } });
@@ -29,40 +29,41 @@ test('uncertain pre-storage retry retains original inputs/ID, while stored retry
   const wrong = session(); wrong.identity.publicKey = 'other'; assert.throws(() => checkIntentSession(wrong, pending), /another application or signer/); assert.deepEqual(wrong.calls, []);
 });
 
-test('Chronolog SQL page build requires preparation, emits zero legacy engine files, and cleans up on failure', async t => {
-  const directory = await mkdtemp(tmpdir() + '/sql-ui-build-'), root = pathToFileURL(directory + '/');
+test('Chronolog SQL page build is the standard pinned build, requires preparation, publishes only public configuration, and cleans up on failure', async t => {
+  assert.equal(pageBuild.format, 'tendriller-standard-build/v1');
+  assert.equal(pageBuild.label, 'SQL page');
+  const directory = await mkdtemp(tmpdir() + '/sql-ui-build-');
   t.after(() => rm(directory, { recursive: true, force: true }));
-  const output = new URL('dist/', root);
-  await writeFile(new URL('index.html', root), '<html>SQL</html>');
+  const page = directory + '/page', output = directory + '/dist';
+  await mkdir(page);
+  await writeFile(page + '/index.html', '<html>SQL</html>');
+  await writeFile(page + '/page.mjs', 'document.title = "SQL";\n');
+  await writeFile(page + '/worker.mjs', 'self.ready = true;\n');
   const records = {
     'handle.json': { application: { id: 'app' }, page_url: 'https://page.example/', privateCredential: 'never publish' },
     'prepared.json': { applicationId: 'app', publisherKey: 'independent-publisher' },
   };
-  const build = options => buildPage({
-    readPrivate: options.readPrivate,
-    signer: { publicKey: 'independent-publisher' },
-    page: { applicationId: 'app', pageUrl: 'https://page.example/', slug: 'stock' },
-  }, options);
-  const opts = { root, readPrivate: async name => records[name], bundle: async () => {} };
+  const context = readPrivate => ({ readPrivate, signer: { publicKey: 'independent-publisher' }, page: { applicationId: 'app', pageUrl: 'https://page.example/', slug: 'stock' } });
+  const build = async readPrivate => buildPageDirectory({ workspaceRoot: directory, pageDir: page, output, label: pageBuild.label,
+    params: { entry: 'page.mjs', workerEntry: 'worker.mjs', configuration: await pageConfiguration(context(readPrivate)) } });
   const retainedRecords = structuredClone(records);
-  await build(opts);
+  await build(async name => records[name]);
   assert.deepEqual(records, retainedRecords, 'a build never rewrites retained preparation');
-  const config = JSON.parse(await readFile(new URL('configuration.json', output), 'utf8'));
+  const config = JSON.parse(await readFile(output + '/configuration.json', 'utf8'));
   assert.deepEqual(Object.keys(config).sort(), ['applicationId', 'page_url']);
   // Zero legacy DoltLite / sqlite3.wasm files are copied into dist/
-  await assert.rejects(access(new URL('engine/sqlite3.wasm', output)), { code: 'ENOENT' });
-  assert.equal(Object.hasOwn(records, 'initialized.json'), false);
+  await assert.rejects(access(output + '/engine/sqlite3.wasm'), { code: 'ENOENT' });
 
-  for (const failure of [
-    { readPrivate: async () => { throw Error('missing setup'); } },
-    { readPrivate: async name => name === 'prepared.json' ? { ...records[name], applicationId: 'other' } : records[name] },
-    { readPrivate: async name => name === 'prepared.json' ? { ...records[name], publisherKey: 'another-signer' } : records[name] },
-    { bundle: async () => { throw Error('bundle failed'); } },
-  ]) {
-    await mkdir(output, { recursive: true }); await writeFile(new URL('stale', output), 'stale');
-    await assert.rejects(build({ ...opts, ...failure }), /no publishable dist/);
-    await assert.rejects(access(output), { code: 'ENOENT' });
-  }
+  for (const readPrivate of [
+    async () => { throw Error('missing setup'); },
+    async name => name === 'prepared.json' ? { ...records[name], applicationId: 'other' } : records[name],
+    async name => name === 'prepared.json' ? { ...records[name], publisherKey: 'another-signer' } : records[name],
+  ]) await assert.rejects(build(readPrivate));
+  // A failed bundle leaves no dist/.
+  await mkdir(output, { recursive: true }); await writeFile(output + '/stale', 'stale');
+  await writeFile(page + '/page.mjs', 'import "./missing.mjs";\n');
+  await assert.rejects(build(async name => records[name]), /no publishable dist/);
+  await assert.rejects(access(output), { code: 'ENOENT' });
 });
 
 test('lifecycle notifications contain async flush and error-reporter rejections, and unregister', async t => {

@@ -8,7 +8,6 @@ import { mkdtemp, mkdir, cp, symlink, writeFile, readFile, readdir, access, rm }
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { build } from 'esbuild';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const run = promisify(execFile);
@@ -20,7 +19,7 @@ async function kit(t) {
   const directory = await mkdtemp(join(tmpdir(), 'kit-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   await cp(join(root, 'docs/tutorial'), directory, { recursive: true });
-  for (const [scope, name, source] of [['@tendriller', 'core', 'dist/sdk'], ['@chronolog', 'peer-session', 'node_modules/@chronolog/peer-session'], ['@chronolog', 'authority', 'node_modules/@chronolog/authority'], ['@jitl', 'quickjs-ng-wasmfile-release-sync', 'node_modules/@jitl/quickjs-ng-wasmfile-release-sync']]) {
+  for (const [scope, name, source] of [['@tendriller', 'core', 'dist/sdk'], ['@chronolog', 'peer-session', 'node_modules/@chronolog/peer-session'], ['@chronolog', 'authority', 'node_modules/@chronolog/authority'], ['@chronolog', 'pack', 'node_modules/@chronolog/pack'], ['@jitl', 'quickjs-ng-wasmfile-release-sync', 'node_modules/@jitl/quickjs-ng-wasmfile-release-sync']]) {
     await mkdir(join(directory, 'node_modules', scope), { recursive: true });
     await symlink(join(root, source), join(directory, 'node_modules', scope, name));
   }
@@ -144,8 +143,10 @@ export const definition = defineApplication({
   await assert.rejects(setup.initializePage(context, { admissionSchedule: [{ effectiveAfterMs: 0, policy: { kind: 'member-quorum', threshold: 1 } }] }), /Retained preparation differs/);
   assert.deepEqual(await context.readPrivate('host-configuration.json'), configuration);
 
-  const { buildPage } = await module('build.mjs');
-  await buildPage(context, { bundle: build });
+  // The one pinned page build, as `npm run build` / `tendril page build` run it.
+  const { buildWorkspacePage } = await import(pathToFileURL(join(directory, 'node_modules/@tendriller/tools/lib/templates.mjs')).href);
+  const workspace = { root: directory, pageContext: async () => context };
+  await buildWorkspacePage(workspace, slug, { context });
   const publicConfiguration = JSON.parse(await readFile(join(page, 'dist/configuration.json'), 'utf8'));
   assert.equal(publicConfiguration.pageId, PAGE);
   assert.equal(publicConfiguration.serviceOrigin, 'https://service.test');
@@ -155,7 +156,7 @@ export const definition = defineApplication({
   // Private records are immutable through the API, so tamper with the file itself to prove the build re-verifies it.
   const preparedPath = context.privatePath('prepared.json'), original = await readFile(preparedPath, 'utf8');
   await writeFile(preparedPath, JSON.stringify({ ...JSON.parse(original), publisherKey: 'f'.repeat(64) }), { mode: 0o600 });
-  await assert.rejects(buildPage(context, { bundle: build }), /no publishable dist/);
+  await assert.rejects(buildWorkspacePage(workspace, slug, { context }), /no publishable dist/);
   await assert.rejects(access(join(page, 'dist')), { code: 'ENOENT' });
   await writeFile(preparedPath, original, { mode: 0o600 });
 

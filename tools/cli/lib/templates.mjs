@@ -276,7 +276,7 @@ async function importEsbuild(root) {
   const require = createRequire(join(root, 'package.json'));
   let path;
   try { path = require.resolve('esbuild'); }
-  catch { throw failure('esbuild_missing', 'Building a page needs esbuild in this workspace (npm install --save-dev --save-exact esbuild).', 1); }
+  catch { throw failure('esbuild_missing', 'A custom build.mjs needs esbuild in this workspace (npm install --save-dev --save-exact esbuild).', 1); }
   return import(pathToFileURL(path).href);
 }
 
@@ -288,34 +288,80 @@ async function importSharedKitModule(root, subpath) {
   return import(pathToFileURL(resolved).href);
 }
 
-/** Build one page (instance, declarative tendril.json, or legacy source page) into pages/<slug>/dist/. */
-export async function buildWorkspacePage(workspace, slug, { context, signal } = {}) {
-  const source = await pageSource(workspace.root, slug);
-  const page = context ?? await workspace.pageContext(slug, { signal });
-  const { build } = await importEsbuild(workspace.root);
-  const options = { bundle: build, root: pathToFileURL(source.directory + '/'), output: pathToFileURL(source.output + '/') };
-  if (source.instance) Object.assign(options, { params: source.instance.params ?? {}, template: { name: source.template.name, version: source.template.version, digest: source.template.digest } });
-  else if (source.params) Object.assign(options, { params: source.params, template: source.origin });
+/**
+ * How pages/<slug> builds. `bundle`: the one pinned page build (page-derivation.mjs) for a
+ * declarative tendril.json page or a build.mjs exporting `pageBuild = defineStandardBuild(...)`;
+ * `copy`: no build step (the page's files, with index.html at the root); `external`: a custom
+ * build.mjs `buildPage` (trust-only when published). `pageDir` is the folder the commit holds.
+ */
+async function pageBuildPlan(workspace, slug, context, pageDir = join(workspace.root, 'pages', slug)) {
+  let source = await pageSource(workspace.root, slug);
+  if (!source.instance) source = { ...source, directory: pageDir };
   const buildScript = join(source.directory, 'build.mjs');
-  let built;
+  let declaration = null;
   if (existsSync(buildScript)) {
     const module = await import(pathToFileURL(buildScript).href);
-    built = await module.buildPage(page, options);
-  } else if (source.manifest) {
-    const { buildTemplatePage } = await importSharedKitModule(workspace.root, 'page-build.mjs');
-    built = await buildTemplatePage(page, {
-      ...options,
-      nodePaths: [join(workspace.root, 'node_modules')],
-      label: source.manifest.title ?? source.manifest.name ?? slug,
-      configuration: {
-        ...(source.manifest.starter ? { starter: source.manifest.starter } : {}),
-        ...(source.manifest.upstreamUrl ? { upstreamUrl: source.manifest.upstreamUrl } : {}),
-      },
-    });
-  } else {
-    throw failure('page_build_missing', `pages/${slug} needs either tendril.json or build.mjs.`);
+    declaration = module.pageBuild ?? null;
+    if (declaration?.format !== 'tendriller-standard-build/v1') {
+      if (typeof module.buildPage !== 'function') throw failure('page_build_missing', `${buildScript} exports neither pageBuild (defineStandardBuild) nor buildPage.`);
+      return { mode: 'external', reason: 'custom_build', source, buildPage: module.buildPage };
+    }
+  } else if (!source.manifest) {
+    if (existsSync(join(pageDir, 'index.html'))) return { mode: 'copy', label: slug, params: { root: 'page' }, source, pageDir };
+    throw failure('page_build_missing', `pages/${slug} needs tendril.json, build.mjs, or an index.html.`);
   }
-  return { built: String(built), source, context: page };
+  const params = (source.instance ? source.instance.params : source.params) ?? {};
+  const template = source.instance ? { name: source.template.name, version: source.template.version } : source.origin;
+  const { pageConfiguration } = await import('./page-derivation.mjs');
+  const configuration = await pageConfiguration(context, {
+    configuration: {
+      ...(source.manifest?.starter ? { starter: source.manifest.starter } : {}),
+      ...(source.manifest?.upstreamUrl ? { upstreamUrl: source.manifest.upstreamUrl } : {}),
+      ...(declaration?.configuration ? declaration.configuration(context) : {}),
+    },
+    template, params,
+  });
+  const shared = join(workspace.root, 'shared');
+  const sharedDir = existsSync(shared) ? shared : dirname(createRequire(join(workspace.root, 'package.json')).resolve('@tendriller/kit/page-build'));
+  const workerEntry = existsSync(join(source.directory, 'worker.mjs')) ? 'worker.mjs' : null;
+  // Standalone modules: every *.mjs / *.js directly in each declared folder, in name order.
+  const modules = [];
+  for (const folder of declaration?.modules ?? []) {
+    const entries = await readdir(join(source.directory, folder), { withFileTypes: true }).catch(() => []);
+    modules.push(...entries.filter(item => item.isFile() && /\.(?:mjs|js)$/u.test(item.name)).map(item => `${folder}/${item.name}`).sort());
+  }
+  const copy = (declaration?.copy ?? []).filter(file => existsSync(join(source.directory, file)));
+  return {
+    mode: 'bundle', source, pageDir, label: declaration?.label ?? source.manifest?.title ?? source.manifest?.name ?? slug,
+    params: { entry: 'page.mjs', workerEntry, configuration, html: { params, pageName: context.page.name ?? '' }, ...(modules.length ? { modules } : {}), ...(copy.length ? { copy } : {}) },
+    collect: { workspaceRoot: workspace.root, pageDir, rootDir: source.directory, entry: 'page.mjs', workerEntry, sharedDir },
+  };
+}
+
+/**
+ * Build pages/<slug> into its dist/. A standard or static page runs the one pinned page build
+ * over the files a commit of the page folder would hold, so dist/ is byte-identical to what
+ * `tendril source publish` derives; a custom build.mjs runs as written.
+ */
+export async function buildWorkspacePage(workspace, slug, { context, signal } = {}) {
+  const page = context ?? await workspace.pageContext(slug, { signal });
+  let plan;
+  try { plan = await pageBuildPlan(workspace, slug, page); }
+  catch (cause) {
+    // Fails closed like the build itself: an unprepared page leaves no publishable dist/.
+    await rm((await pageSource(workspace.root, slug)).output, { recursive: true, force: true });
+    throw Object.assign(new Error(`pages/${slug} build failed; no publishable dist/ remains. ${cause.message}`, { cause }), { code: cause.code ?? 'page_build_failed' });
+  }
+  if (plan.mode === 'external') {
+    const { build } = await importEsbuild(workspace.root);
+    const options = { bundle: build, root: pathToFileURL(plan.source.directory + '/'), output: pathToFileURL(plan.source.output + '/') };
+    if (plan.source.instance) Object.assign(options, { params: plan.source.instance.params ?? {}, template: { name: plan.source.template.name, version: plan.source.template.version, digest: plan.source.template.digest } });
+    else if (plan.source.params) Object.assign(options, { params: plan.source.params, template: plan.source.origin });
+    return { built: String(await plan.buildPage(page, options)), source: plan.source, context: page, build: { mode: 'external', reason: plan.reason } };
+  }
+  const { buildPageDirectory } = await import('./page-derivation.mjs');
+  await buildPageDirectory({ ...(plan.collect ?? { workspaceRoot: workspace.root, pageDir: plan.pageDir }), output: plan.source.output, mode: plan.mode, params: plan.params, label: plan.label });
+  return { built: plan.source.output, source: plan.source, context: page, build: { mode: plan.mode, verifiable: true } };
 }
 
 /**
@@ -339,83 +385,29 @@ export async function publishWorkspacePage(workspace, slug, { context, source, s
 }
 
 /**
- * How `source publish` builds pages/<slug>: `bundle` (the standard kit build: a declarative
- * tendril.json page or a `defineStandardBuild` build.mjs), `copy` (no build step: the committed
- * files, with index.html at the root), or `external` (a custom build.mjs, trust-only).
- */
-async function sourceBuildPlan(workspace, slug, context, commitFiles, pageDir = join(workspace.root, 'pages', slug)) {
-  let source = await pageSource(workspace.root, slug);
-  // The committed folder (a checkout, or pages/<slug>) is what a non-instance page builds from.
-  if (!source.instance) source = { ...source, directory: pageDir };
-  const buildScript = join(source.directory, 'build.mjs');
-  let standard = null;
-  if (existsSync(buildScript)) {
-    standard = (await import(pathToFileURL(buildScript).href)).buildPage?.standard ?? null;
-    if (!standard) return { mode: 'external', reason: 'custom_build', source };
-  } else if (!source.manifest) {
-    if (commitFiles.has('index.html')) return { mode: 'copy', params: { root: 'page' }, source };
-    throw failure('page_build_missing', `pages/${slug} needs tendril.json, build.mjs, or a committed index.html.`);
-  }
-  const params = (source.instance ? source.instance.params : source.params) ?? {};
-  const template = source.instance ? { name: source.template.name, version: source.template.version } : source.origin;
-  const { pageConfiguration } = await import('./page-derivation.mjs');
-  const configuration = await pageConfiguration(context, {
-    configuration: {
-      ...(source.manifest?.starter ? { starter: source.manifest.starter } : {}),
-      ...(source.manifest?.upstreamUrl ? { upstreamUrl: source.manifest.upstreamUrl } : {}),
-      ...(standard?.configuration ? standard.configuration(context) : {}),
-    },
-    template, params,
-  });
-  const shared = join(workspace.root, 'shared');
-  const sharedDir = existsSync(shared) ? shared : dirname(createRequire(join(workspace.root, 'package.json')).resolve('@tendriller/kit/page-build'));
-  const workerEntry = existsSync(join(source.directory, 'worker.mjs')) ? 'worker.mjs' : null;
-  return {
-    mode: 'bundle', source,
-    params: { entry: 'page.mjs', workerEntry, configuration, html: { params, pageName: context.page.name ?? '' } },
-    collect: { workspaceRoot: workspace.root, pageDir, rootDir: source.directory, entry: 'page.mjs', workerEntry, sharedDir },
-  };
-}
-
-/**
  * Build pages/<slug> from the commit just pushed (`commitFiles`: its regular files) and publish it
  * naming that build's derivation. A standard or copy build is pinned and re-derivable
- * (`verifiable: true`): the release's `treeRoot` is the derivation's output. A custom build.mjs,
- * or a machine without the pinned esbuild-wasm, publishes an `external` (trust-only) build and
- * says why in `build.reason`.
+ * (`verifiable: true`): the release's `treeRoot` is the derivation's output. A custom build.mjs
+ * publishes an `external` (trust-only) build and says why in `build.reason`.
  */
 export async function publishFromSource(workspace, slug, { session, repo, pageDir, commitSha, commitFiles, signal } = {}) {
   const context = await workspace.pageContext(slug, { signal });
-  const plan = await sourceBuildPlan(workspace, slug, context, commitFiles, pageDir);
-  let reason = plan.reason;
+  const plan = await pageBuildPlan(workspace, slug, context, pageDir);
   if (plan.mode !== 'external') {
-    const { pinnedPageBuild, PAGE_BUILD_PROTOCOL } = await import('./page-derivation.mjs');
-    let build = null;
-    try {
-      build = await pinnedPageBuild({ cas: session.cas, commitFiles, mode: plan.mode, collect: plan.collect, params: plan.params });
-    } catch (error) {
-      if (error.code !== 'page_builder_unavailable') throw error;
-      reason = 'pinned_builder_unavailable';
+    const { pinnedPageBuild, writePageOutput, PAGE_BUILD_PROTOCOL } = await import('./page-derivation.mjs');
+    const build = await pinnedPageBuild({ cas: session.cas, commitFiles, mode: plan.mode, collect: plan.collect ?? { workspaceRoot: workspace.root, pageDir: plan.pageDir }, params: plan.params });
+    const { derivation } = await repo.derivation({ ref: commitSha, fn: build.fn, params: build.params, inputs: build.inputs });
+    await writePageOutput(plan.source.output, build.files);
+    const published = await publishWorkspacePage(workspace, slug, { context, source: plan.source, session, derivation, runtime: PAGE_BUILD_PROTOCOL, signal });
+    if (published.treeRoot !== build.treeRoot) {
+      throw failure('publish_tree_mismatch', `The published tree ${published.treeRoot} is not the pinned build's ${build.treeRoot}.`);
     }
-    if (build) {
-      const { derivation } = await repo.derivation({ ref: commitSha, fn: build.fn, params: build.params, inputs: build.inputs });
-      const output = plan.source.output;
-      await rm(output, { recursive: true, force: true });
-      for (const [path, bytes] of build.files) {
-        await mkdir(dirname(join(output, path)), { recursive: true });
-        await writeFile(join(output, path), bytes);
-      }
-      const published = await publishWorkspacePage(workspace, slug, { context, source: plan.source, session, derivation, runtime: PAGE_BUILD_PROTOCOL, signal });
-      if (published.treeRoot !== build.treeRoot) {
-        throw failure('publish_tree_mismatch', `The published tree ${published.treeRoot} is not the pinned build's ${build.treeRoot}.`);
-      }
-      return { ...published, build: { mode: plan.mode, verifiable: true, fn: build.fn } };
-    }
+    return { ...published, build: { mode: plan.mode, verifiable: true, fn: build.fn } };
   }
   const { derivation } = await repo.derivation({ ref: commitSha });
   const built = await buildWorkspacePage(workspace, slug, { context, signal });
   const published = await publishWorkspacePage(workspace, slug, { context, source: built.source, session, derivation, runtime: `tendril-cli/node-${process.versions.node}`, signal });
-  return { ...published, build: { mode: 'external', verifiable: false, reason } };
+  return { ...published, build: { mode: 'external', verifiable: false, reason: plan.reason } };
 }
 
 const timed = async (timings, label, run) => {
