@@ -211,6 +211,9 @@ test('tendril builders drives every $builders action through one table', async (
     const pardon = await run('pardon', key);
     assert.equal(JSON.stringify(pardon).includes('not_distrusted'), true, JSON.stringify(pardon));
     assert.deepEqual((await run('sanctions')).sanctions, []);
+    // `prove` reaches the reducer's one-step proof check: a claim that is not a signed claim is refused there.
+    const proof = await run('prove', JSON.stringify({ claim: { payload: {} }, verify: { kind: 'replay-step', proof: {}, derivation: {} } }));
+    assert.ok(JSON.stringify(proof).includes('invalid_claim'), JSON.stringify(proof));
     await assert.rejects(run('nope'), /builders inspect\|sanctions/u);
   } finally { await session.close(); }
 });

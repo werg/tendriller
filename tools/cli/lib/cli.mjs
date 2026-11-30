@@ -124,7 +124,7 @@ Page application session (attaches to tendril agent run; --page <slug|id>):
   signal <topic> <json> [--ttl MILLISECONDS]
   topic <name> | sql <query|exec|migrate|migrate-file|rls|schema|tables|audit|conflicts|resolve-conflict|history> [json|file.sql|opId] [--topic sql] [--table T] [--limit N] [--all] [--op ID|--at MS] [--resolution TEXT] [--policies file.json] [--operation ID]
   reducers [inspect|set <json>|publish <spec> <file.mjs|.ts> [--pack] [--skip-dry-run] [--bind topic=spec[:export]]] [--operation ID]
-  mount [inspect|set <alias> <json>|remove <alias>] [--operation ID] | builders [inspect|sanctions|add <pk> [json]|remove <pk>|set-policy <json>|pardon <pk>|challenge <json>|attest <json>|reopen <json>|fault <json>] [--operation ID]
+  mount [inspect|set <alias> <json>|remove <alias>] [--operation ID] | builders [inspect|sanctions|add <pk> [json]|remove <pk>|set-policy <json>|pardon <pk>|challenge <json>|attest <json>|prove <json>|reopen <json>|fault <json>] [--operation ID]
   derive <drv-ref|drv-json> [--wasi] | registry init [out.json] [--name TEXT]
   admission [status] | admission op <opId> | admission notarize | admission close --through MS | admission submit <record>
   admission schedule --kind open|signed-frontier|threshold-quorum|member-quorum [--signer PK] [--validators PK,PK] [--threshold N] [--effective-after MS] --operation ID

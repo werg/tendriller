@@ -583,6 +583,9 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
       pardon: ['pardon', () => ({ signer: required(args[1], 'the distrusted 64-hex signer') })],
       challenge: ['challenge', json('challenge JSON ({ drvRef, claimedOutput, recomputedOutput, challenger, claim })')],
       attest: ['attest', json('attestation JSON ({ challenge, claims: [SignedClaim, …] })')],
+      // A one-step replay proof refuting (or upholding) a replay claim; build `verify.proof` with
+      // replayStepProof / findFirstDivergence from @chronolog/peer-session/kernel.
+      prove: ['prove', json('proof JSON ({ claim, verify: { kind: "replay-step", proof, derivation: { drvRef, outputRef, runtime } } })')],
       reopen: ['reopen', json('reopen JSON ({ challenge, … })')],
       fault: ['fault', json('fault JSON ({ fn, challenges, notes? })')],
     };
