@@ -140,7 +140,7 @@ Findings and fixes:
 Agent `pending-unseal` root cause: (1) at 5c7268ea the server dropped agents' X-Wing wrap keys (no
 `pq_wrap_key` in grants or attestations), so admitters sealed classical boxes; (2) Chronolog's `$keys` reducer
 labels a box without `suite` with the epoch's suite, so a classical box in an X-Wing epoch can never be opened.
-The agent program reports `keyDiagnosis` for such a lockbox; `scripts/test/admission.test.mjs` covers it.
+The agent program reports `keyDiagnosis` for such a lockbox; `scripts/test/admission-policy.test.mjs` covers it.
 
 Open (owner in parentheses): `$keys` box relabeling and PQ admission on the revendored Chronolog (Chronolog
 key-group refactor); agent snapshot 401 and mailbox re-uploads (sync-v3 collapse); the admission hops: pending
