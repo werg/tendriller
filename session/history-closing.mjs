@@ -17,6 +17,10 @@
 //   content is submitted again as a new op after the frontier: same updates and visibility, a new
 //   timestamp and a derived operation id (`<original>~r<n>`). The excluded original stays
 //   inspectable (`operations.get`), as every excluded op does.
+// - `evictClosedHistory(session)`: behind the closed frontier, drop this device's stored bytes of
+//   anonymous ops (authors that are not members; every op under `historyClosing.evictMembers`)
+//   that its settled, persisted state frontier covers (`session.evictClosedOps`). The state keeps
+//   their effect and sync keeps counting them as held.
 import { bytesToHex, decodeSignedOperation, operationIdDigest } from '@chronolog/peer-session';
 import { decodeOperationCore } from '@chronolog/peer-session/kernel';
 
@@ -92,4 +96,16 @@ export async function restampExcluded(session) {
     }));
   }
   return out;
+}
+
+/**
+ * Peers' share of history closing: drop held anonymous ops behind the closed frontier that the
+ * settled adopted frontier covers (members' ops too under `historyClosing.evictMembers`). Returns
+ * how many were dropped (0 when Chronolog has no `evictClosedOps`, or nothing is closed).
+ */
+export async function evictClosedHistory(session) {
+  if (typeof session.evictClosedOps !== 'function' || session.genesis?.privateLog !== false) return 0;
+  const { evictMembers } = historyClosingPolicy(session);
+  // Anonymous: no roster record (on an open page `isMember` is true for everyone).
+  return session.evictClosedOps(op => evictMembers || !session.member?.(op.author));
 }
