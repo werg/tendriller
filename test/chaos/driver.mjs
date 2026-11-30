@@ -778,7 +778,9 @@ export async function readTabRows(page) {
         cursor = batch.cursor;
       }
     } finally { await view.release(); }
-    return { isSql: false, dom, notes: [...notes.values()] };
+    // The list shows the newest page; "Show older notes" (#older) reveals the rest on demand.
+    const older = document.getElementById('older');
+    return { isSql: false, dom, notes: [...notes.values()], capped: Boolean(older && !older.hidden) };
   });
   if (result.isSql) {
     const rendered = new Set(result.dom);
@@ -787,9 +789,15 @@ export async function readTabRows(page) {
   const labels = new Map();
   for (const label of result.dom) labels.set(label, (labels.get(label) ?? 0) + 1);
   const rows = [];
-  for (const note of result.notes) {
+  // A capped list renders only the newest notes: an unrendered note then counts as shown when the
+  // event log holds it and a newer note is rendered (it sits behind "Show older notes").
+  const lastRendered = result.capped ? result.notes.findLastIndex(note => labels.has(note.text.length > 180 ? note.text.slice(0, 180) + '…' : note.text)) : -1;
+  for (const [index, note] of result.notes.entries()) {
     const label = note.text.length > 180 ? note.text.slice(0, 180) + '…' : note.text;
-    if (!labels.get(label)) continue;
+    if (!labels.get(label)) {
+      if (index < lastRendered) rows.push({ text: note.text, author: note.author ?? null, operationId: note.operationId ?? null });
+      continue;
+    }
     labels.set(label, labels.get(label) - 1);
     rows.push({ text: note.text, author: note.author ?? null, operationId: note.operationId ?? null });
   }
