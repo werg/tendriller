@@ -938,5 +938,11 @@ export async function derivationRunners() {
 
 /** Evaluate `target` (a `cas:sha256-…` reference or derivation JSON) on a session that holds the derivation. */
 export async function evaluatePageDerivation(session, target) {
-  return session.evaluateDerivation(target, { wasiRunners: await derivationRunners() });
+  const wasiRunners = await derivationRunners();
+  try {
+    return await session.evaluateDerivation(target, { wasiRunners });
+  } catch (error) {
+    if (error?.code !== 'MISSING_DEPENDENCY' && !/^MISSING_DEPENDENCY:/u.test(String(error?.message ?? ''))) throw error;
+    return session.evaluateDerivation(target, { partition: 'private', wasiRunners });
+  }
 }

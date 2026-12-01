@@ -262,8 +262,9 @@ async function supervise({ directory: path, profileId, openOwner, bindings = [],
             'This native binding needs explicit publish capability. The owner can create a scoped publication binding; retained bindings are never silently elevated.');
           const { owner, profile } = client.entry;
           const control = owner.control;
-          if (!control) throw failure('CONTROL_PARTICIPANT_UNAVAILABLE', 'This running owner did not expose a control participant for attached publishing.');
           const { method, args = [] } = frame;
+          if (!control || (method !== 'evaluateDerivation' && typeof control.publish !== 'function'))
+            throw failure('CONTROL_PARTICIPANT_UNAVAILABLE', 'This running owner did not expose a control participant for attached publishing.');
           const operation = value => binding.policy.preserveOperationId === true ? value :
             scopedOperationId(profile.applicationId, binding.id, value, true);
           const checkedPublication = async publication => {

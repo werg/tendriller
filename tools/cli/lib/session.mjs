@@ -522,18 +522,25 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
       const verify = Boolean(options.verify);
       const closedImports = Boolean(options['closed-imports']);
       const usePack = Boolean(options.pack) || verify || /\.(?:ts|tsx|mts)$/u.test(filePath);
-      const { computeCasHash, dryRunReducerUpgrade } = await import('@chronolog/peer-session/kernel');
+      const { computeCasHash, dryRunReducerUpgrade, ContentAddressedStore, MemoryBytesStore } = await import('@chronolog/peer-session/kernel');
       let hash, casUri, casNodes, source, packedMeta, verificationMeta;
       if (usePack) {
         const { packReducers } = await import('@chronolog/pack');
         // The packer takes entries relative to a root it may read (no absolute paths): the
         // reducer's nearest package root, so its imports and lockfile stay in scope.
         const { cwd, entry: packEntry } = packRoot(resolve(filePath));
-        const packed = await packReducers({ cwd, entries: { [specifier]: packEntry }, ...(verify ? { verify: true } : {}) });
+        const packCas = new ContentAddressedStore({ store: new MemoryBytesStore() });
+        const packed = await packReducers({ cas: packCas, cwd, entries: { [specifier]: packEntry }, ...(verify ? { verify: true } : {}) });
         const entry = packed.entries[specifier];
         hash = entry.pkgHash;
         casUri = entry.pkgRef;
-        casNodes = packed.casNodes.map(n => ({ hash: n.hash, bytes: n.bytes, partition: 'public' }));
+        const byHash = new Map(packed.casNodes.map(n => [n.hash, { hash: n.hash, bytes: n.bytes, partition: 'public' }]));
+        if (entry.drvHash) {
+          for (const n of await packCas.collectSubgraph([entry.drvHash], { allowedPartition: 'public', maxNodes: 4096, maxBytes: 32 * 1024 * 1024 })) {
+            if (!byHash.has(n.hash)) byHash.set(n.hash, { hash: n.hash, bytes: n.bytes, partition: 'public' });
+          }
+        }
+        casNodes = [...byHash.values()];
         if (verify) {
           const verdict = entry.verifyResult?.verdict ?? null;
           if (verdict !== 'passed-bounded' && verdict !== 'proved') {
