@@ -8,7 +8,8 @@
 //     package-lock.json;
 //   - the official Node binary of the version pinned in scripts/sea-node.json, accepted only when it hashes to the pinned SHA-256
 //     (the pin itself was taken from Node's signed SHASUMS256.txt, see scripts/pin-sea-node.mjs).
-// The executable is not stripped or modified beyond the SEA injection; the release asset is a gzip tarball of it.
+// The executable is not stripped or modified beyond the SEA injection (and, for darwin, the ad-hoc re-signature macOS requires, made by a
+// pinned signing tool and verified page by page); the release asset is a gzip tarball of it.
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -18,6 +19,7 @@ import { tmpdir } from 'node:os';
 import { packTarGz, unpackTarGz } from '../contract/archive.mjs';
 import { extractVerifiedTarGz } from '../contract/release-verify.mjs';
 import { SEA_PLATFORMS, fetchPinnedNode, readSeaNodePin, sha256Hex } from './sea-node-pin.mjs';
+import { adhocSignMacho } from './sea-codesign.mjs';
 
 export const SEA_SENTINEL = 'NODE_SEA_FUSE_fce680ab2cc467b6e072b8b5df1996b2';
 /** The release components the executable is built from, and the package each one installs as. */
@@ -139,7 +141,9 @@ export async function buildSeaAsset({ root, dist, output = dist, version, platfo
     if (targetPlatform === 'darwin' && process.platform === 'darwin') execFileSync('codesign', ['--remove-signature', binary], { stdio: 'inherit' });
     const postject = createRequire(import.meta.url).resolve('postject/dist/cli.js');
     execFileSync(process.execPath, [postject, binary, 'NODE_SEA_BLOB', blob, '--sentinel-fuse', SEA_SENTINEL, ...(targetPlatform === 'darwin' ? ['--macho-segment-name', 'NODE_SEA'] : [])], { stdio: 'inherit' });
-    if (targetPlatform === 'darwin' && process.platform === 'darwin') execFileSync('codesign', ['--sign', '-', binary], { stdio: 'inherit' });
+    // Injection invalidates Node's signature and macOS will not run an unsigned arm64 binary: re-sign ad hoc (system codesign on macOS, the
+    // pinned rcodesign elsewhere) and verify that the signature covers every page before the executable is accepted.
+    if (targetPlatform === 'darwin') await adhocSignMacho(binary, { arch: targetArch, cacheDirectory, fetcher });
     const notices = join(runtimeDirectory, 'node_modules/@tendriller/tools/THIRD_PARTY_NOTICES.txt');
     const asset = packTarGz([
       { path: spec.executable, bytes: readFileSync(binary), mode: 0o755 },

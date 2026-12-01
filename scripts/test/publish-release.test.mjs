@@ -9,6 +9,7 @@ import { FIRST_APP_PROFILES } from '../release-composition.mjs';
 import { packTarGz } from '../../contract/archive.mjs';
 import { SEA_PLATFORMS, readSeaNodePin } from '../sea-node-pin.mjs';
 import { SEA_SENTINEL, seaFile, seaRole } from '../sea.mjs';
+import { adhocMachO } from './helpers/macho.mjs';
 import { browserSqlArchive } from './helpers/browser-sql-archive.mjs';
 
 const fakeGh = `#!/usr/bin/env node
@@ -50,7 +51,7 @@ function fixture(t) {
   const root = mkdtempSync(join(scratch, 'release-test-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   for (const dir of ['bin', 'dist', 'publisher', 'remote/assets']) mkdirSync(join(root, dir), { recursive: true });
-  for (const file of ['publish-release.mjs', 'release-composition.mjs', 'onboarding.mjs', 'runtime-manifest.mjs', 'archive-metadata.mjs', 'session-pin.mjs', 'sea.mjs', 'sea-node-pin.mjs', 'sea-node.json'])
+  for (const file of ['publish-release.mjs', 'release-composition.mjs', 'onboarding.mjs', 'runtime-manifest.mjs', 'archive-metadata.mjs', 'session-pin.mjs', 'sea.mjs', 'sea-node-pin.mjs', 'sea-node.json', 'sea-codesign.mjs', 'sea-codesign.json', 'macho-signature.mjs'])
     copyFileSync(new URL('../' + file, import.meta.url), join(root, 'publisher', file));
   mkdirSync(join(root, 'contract'), { recursive: true });
   for (const file of ['release-verify.mjs', 'archive.mjs']) copyFileSync(new URL('../../contract/' + file, import.meta.url), join(root, 'contract', file));
@@ -88,7 +89,8 @@ function fixture(t) {
       source_commit: source, source_tree: sourceTree, dirty: false, artifacts: components.filter(item => item.role === 'tools') })];
   // The single-file executables, shaped like the real ones: the executable with the SEA fuse and blob, and notices.
   const sea = readSeaNodePin(), seaArtifacts = Object.entries(SEA_PLATFORMS).map(([platform, spec]) => {
-    const asset = Buffer.from(packTarGz([{ path: spec.executable, bytes: `${SEA_SENTINEL} NODE_SEA_BLOB ${platform}`, mode: 0o755 }, { path: 'THIRD_PARTY_NOTICES.txt', bytes: 'notices' }]));
+    const text = `${SEA_SENTINEL} NODE_SEA_BLOB ${platform}`;
+    const asset = Buffer.from(packTarGz([{ path: spec.executable, bytes: platform.startsWith('darwin-') ? adhocMachO({ cpu: platform.endsWith('arm64') ? 'arm64' : 'x64', text }) : text, mode: 0o755 }, { path: 'THIRD_PARTY_NOTICES.txt', bytes: 'notices' }]));
     return { ...component(seaRole(platform), seaFile('1.2.3', platform), asset), type: 'application/gzip' };
   });
   artifacts.push(...seaArtifacts);

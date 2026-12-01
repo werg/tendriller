@@ -13,6 +13,7 @@ import { packTarGz } from '../../contract/archive.mjs';
 import { addSeaArtifacts } from '../release-sea.mjs';
 import { SEA_PLATFORMS, readSeaNodePin } from '../sea-node-pin.mjs';
 import { SEA_SENTINEL, seaFile, seaRole } from '../sea.mjs';
+import { adhocMachO } from './helpers/macho.mjs';
 
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 const writeJson = (path, value) => writeFileSync(path, JSON.stringify(value, null, 2) + '\n');
@@ -343,11 +344,13 @@ test('release rejects a stale deployment launcher in the served starter before s
 });
 
 /** Stands in for the real executable build: one asset per pinned platform, shaped like the real ones (executable with the SEA fuse and blob, notices). */
-const fakeSea = ({ blob = true, extra = {}, only } = {}) => async ({ dist, version }) => {
+const fakeSea = ({ blob = true, extra = {}, only, darwin } = {}) => async ({ dist, version }) => {
   const pin = readSeaNodePin(), platforms = [];
   for (const [platform, spec] of Object.entries(SEA_PLATFORMS)) {
     if (only && !only.includes(platform)) continue;
-    const executable = Buffer.from(`${SEA_SENTINEL} ${blob ? 'NODE_SEA_BLOB' : ''} ${platform}`);
+    const text = `${SEA_SENTINEL} ${blob ? 'NODE_SEA_BLOB' : ''} ${platform}`;
+    // A darwin executable carries the ad-hoc signature macOS requires (here built from the format, as the verifier checks it).
+    const executable = platform.startsWith('darwin-') ? adhocMachO({ cpu: platform.endsWith('arm64') ? 'arm64' : 'x64', text, ...(darwin ?? {}) }) : Buffer.from(text);
     const asset = Buffer.from(packTarGz([{ path: spec.executable, bytes: executable, mode: 0o755 }, { path: 'THIRD_PARTY_NOTICES.txt', bytes: 'notices' }, ...Object.entries(extra).map(([path, bytes]) => ({ path, bytes }))]));
     const file = seaFile(version, platform);
     writeFileSync(join(dist, file), asset);
@@ -388,6 +391,16 @@ test('an executable asset must hold the executable with the SEA fuse and blob an
   for (const [name, build, expected] of [['without the injected blob', fakeSea({ blob: false }), /not a Node single-executable/], ['with an extra file', fakeSea({ extra: { 'evil.sh': 'x' } }), /must hold exactly/]]) {
     const f = fixture(t); f.prepare();
     const manifest = await addSeaArtifacts(f.root, { build });
+    assert.throws(() => verifyReleaseArtifacts(f.root, manifest, { requireSea: true }), expected, name);
+  }
+});
+
+test('every darwin executable must carry a valid ad-hoc code signature that covers its pages', async t => {
+  for (const [name, darwin, expected] of [['unsigned after injection', { mutate: { body: body => body.writeUInt32LE(0x1b, 32 + 72 + 72) } }, /no valid ad-hoc code signature.*exactly one/],
+    ['a page changed after signing', { mutate: { directory: directory => { directory[directory.readUInt32BE(16)] ^= 1; } } }, /does not match its signed hash/],
+    ['not ad hoc', { flags: 0 }, /not ad hoc/]]) {
+    const f = fixture(t); f.prepare();
+    const manifest = await addSeaArtifacts(f.root, { build: fakeSea({ darwin }) });
     assert.throws(() => verifyReleaseArtifacts(f.root, manifest, { requireSea: true }), expected, name);
   }
 });
