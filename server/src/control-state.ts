@@ -454,8 +454,20 @@ export function canReadBranch(
   const current = currentPrincipal(t, principal);
   if (!current) return { allowed: false, hidden: false };
   if (!state) return { allowed: true, hidden: false };
+  const pub = publicationsBranches(state);
+  // Pre-genesis bootstrap publication: genesis was initialized before any on-log `$publications`
+  // release was published. While `!publications_managed`, the default branch still serves the
+  // pre-genesis bootstrap version (`current > 0`), so allow already-admitted principals to read it.
+  if (
+    !Object.hasOwn(pub.branches, branch)
+    && branch === pub.defaultBranch
+    && !t.db.get<boolean>('publications_managed', false)
+    && (t.db.get<unknown>('bootstrap_pub_receipt', null) !== null || t.db.get<number>('current', 0) > 0)
+  ) {
+    return { allowed: true, hidden: false };
+  }
   const members = state.control.roster.members as unknown as readonly BranchAdmissionMemberLike[];
-  return evaluateBranchRead(publicationsBranches(state), branch, branchPrincipalOf(t, current), members);
+  return evaluateBranchRead(pub, branch, branchPrincipalOf(t, current), members);
 }
 
 /**

@@ -584,4 +584,63 @@ describe('published branch views, participant routing, and branch ACLs', () => {
     expect(bossCfg.branch.id).toBe('supervisor');
     expect(bossCfg.branch.readable).toEqual(expect.arrayContaining(['main', 'supervisor']));
   });
+
+  it('keeps pre-genesis bootstrap publication assets readable after initialize before $publications takes over', async () => {
+    const page = await createTestPage();
+    const publisher = await createSigningIdentity();
+    const owner = await createSigningIdentity();
+    const prepared = await body(await page.ownerApi('POST', 'application', {
+      executionProfile: 'chronolog-v2',
+      publisherKeys: [publisher.publicKey],
+    }));
+    const assetBytes = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]);
+    const release = await preparePublication([
+      { path: 'index.html', bytes: encoder.encode('<!doctype html><h1>Bootstrap</h1>') },
+      { path: 'assets/engine.wasm', bytes: assetBytes },
+    ]);
+    const preOp = await signControlOp(hexToBytes(prepared.selection.id), publisher, `pre-${crypto.randomUUID()}`, [{
+      topic: '$publications',
+      input: { action: 'publish', entry: 'index.html', files: release.files },
+    }]);
+    await body(await page.ownerApi('POST', 'peers/publication', {
+      action: 'publish',
+      op: authorityRecord(preOp),
+      assets: release.assets,
+    }));
+
+    // Initialize genesis (browser-first): $publications.branches is empty until an on-log release is published.
+    const metadata = await body(await page.ownerApi('GET', 'application'));
+    const created = await createLogGenesis({
+      creator: { publicKey: owner.publicKey, wrapKey: testWrapKey(), reader: true, writer: true, administrator: true, publisher: true },
+      privateLog: true,
+      hostPublicKey: hostKey,
+    });
+    const genesis = structuredClone(created.genesis);
+    (genesis.initialTopics.$admission as any).admission = {
+      mode: 'attested',
+      hostKey,
+      accounts: [...metadata.admissionAccounts],
+      grant: { reader: true, writer: true, administrator: true },
+      invites: [],
+    };
+    const genesisBytes = encodeLogGenesis(genesis);
+    await body(await page.ownerApi('POST', 'peers/enrollment', {
+      action: 'initialize',
+      genesis: authorityRecord(genesisBytes),
+      casNodes: created.casNodes.map(n => ({ hash: n.hash, bytes: bytesToHex(n.bytes) })),
+    }));
+
+    // Pinned bootstrap assets must remain readable via _publications/1/ even after initialize.
+    const assetRes = await req(new URL('_publications/1/assets/engine.wasm', page.pageUrl).href, {
+      headers: ownerHeaders(page.pageUrl),
+    });
+    expect(assetRes.status).toBe(200);
+    expect(new Uint8Array(await assetRes.arrayBuffer())).toEqual(assetBytes);
+
+    // Unknown non-default branch still returns 404.
+    const missingBranch = await req(new URL('~nonexistent/', page.pageUrl).href, {
+      headers: ownerHeaders(page.pageUrl),
+    });
+    expect(missingBranch.status).toBe(404);
+  });
 });
