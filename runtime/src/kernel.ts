@@ -138,12 +138,14 @@ export function startRuntime(cfg: TendrilConfig, options: RuntimeOptions = {}): 
   });
   // Auto-register the scoped Service Worker so repeat visits serve the saved release
   // (stale-while-revalidate HTML, immutable assets) without requiring a manual "Save
-  // offline" click. Registering installs the worker, which saves the whole release; that
-  // must not compete with boot, so it waits until the page reports ready (its first
-  // live data) or BOOT_GRACE_MS, then for an idle period. Honors `__TENDRIL_NO_SW__`
-  // for tests/isolation.
+  // offline" click. Registering installs the worker, which saves the whole release (every
+  // chunk, also the ones boot never loads); that must not compete with boot, so it waits
+  // until the page reports ready or BOOT_GRACE_MS, then AFTER_READY_MS more (ready is the
+  // session; the page still renders its first data and links its peers after it, all
+  // through the same host), then for an idle period. Honors `__TENDRIL_NO_SW__` for
+  // tests/isolation.
   if (options.watchPublication === true && cfg.publication && typeof navigator !== "undefined" && "serviceWorker" in navigator && !(window as any).__TENDRIL_NO_SW__) {
-    const BOOT_GRACE_MS = 10_000;
+    const BOOT_GRACE_MS = 10_000, AFTER_READY_MS = 3_000;
     // A failed registration (a 5xx or a dropped connection for sw.js) retries later in this
     // session: 5 s doubling to 5 min, at most 8 times, and at once when the device comes online.
     const SW_RETRY_MS = 5_000, SW_RETRY_MAX_MS = 300_000, SW_RETRIES = 8;
@@ -164,7 +166,7 @@ export function startRuntime(cfg: TendrilConfig, options: RuntimeOptions = {}): 
       else setTimeout(autoWarmSw, 500);
     };
     let grace: ReturnType<typeof setTimeout> | undefined;
-    const offReady = core.bus.on("ready", () => { clearTimeout(grace); offReady(); whenIdle(); });
+    const offReady = core.bus.on("ready", () => { clearTimeout(grace); offReady(); grace = setTimeout(whenIdle, AFTER_READY_MS); });
     grace = setTimeout(() => { offReady(); whenIdle(); }, BOOT_GRACE_MS);
     window.addEventListener("appinstalled", autoWarmSw, { once: true });
   }
