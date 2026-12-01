@@ -530,7 +530,7 @@ export const EXECUTORS = {
     if (submitted.error) return { installed: true, submitted: false, error: submitted.error };
     const done = page.evaluate(async ({ id }) => {
       const operation = await window.tendril.application.backend.operations.get(id);
-      const outcome = await operation?.materialized();
+      const outcome = await operation?.materialized({ timeoutMs: 120_000 });
       return { outcome: outcome?.outcome ?? null, rejectionCode: outcome?.rejectionCode ?? null };
     }, { id: submitted.id }).then(outcome => ({ ...outcome, ms: Date.now() - started }), error => ({ error: String(error.message).slice(0, 300), ms: Date.now() - started }));
     let finished = null;

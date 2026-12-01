@@ -309,7 +309,7 @@ HISTORY_EXECUTORS['history.bigState'] = async function bigState(world, runtime, 
   const outcome = await page.evaluate(async ({ repeat, operationId }) => {
     const backend = window.tendril.application.backend;
     const operation = await backend.submit({ operationId, updates: [{ topic: 'big', input: { seed: 'chaos-big-chunk.', repeat } }] });
-    const materialized = await operation.materialized();
+    const materialized = await operation.materialized({ timeoutMs: 90_000 });
     return { outcome: materialized?.outcome ?? null, rejectionCode: materialized?.rejectionCode ?? null };
   }, { repeat: params.kib * 64, operationId: `chaos-big-${params.slug}-${params.seq}` }).catch(error => ({ error: String(error?.message ?? error).slice(0, 300) }));
   sample(runtime, 'history.bigState', Date.now() - started);
