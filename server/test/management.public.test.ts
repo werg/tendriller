@@ -103,7 +103,9 @@ it('lets the owner create, list and revoke guest and display share links via pag
     body: 'action=create-link&role=guest&label=Sam&expires_in=604800',
   });
   expect(formCreate.status).toBe(200);
-  expect(await formCreate.text()).toContain('Guest invite link created:');
+  const createdHtml = await formCreate.text();
+  expect(createdHtml).toContain('Guest invite link created.');
+  expect(createdHtml).toContain('Copy or share it below.');
 
   expect((await req(`${linksUrl}/${guestLink.id}`, { method: 'DELETE' })).status).toBe(204);
   const after = await (await req(linksUrl)).json() as { links: { id: string }[] };

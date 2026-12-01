@@ -258,11 +258,11 @@ export interface CustomDomainsView {
   fallbackTarget: string;
   pageBaseDomain: string;
   domains: CustomDomainRow[];
-  availablePages: Array<{ id: string }>;
+  availablePages: Array<{ id: string; name?: string | null; slug?: string | null }>;
   subdomains?: PageSubdomainRow[];
   subdomainAllowed?: boolean;
   subdomainLimit?: number | null;
-  allPages?: Array<{ id: string; subdomain?: string | null }>;
+  allPages?: Array<{ id: string; name?: string | null; slug?: string | null; subdomain?: string | null }>;
   flash?: string | null;
   errMsg?: string | null;
   editable?: boolean;
@@ -289,7 +289,10 @@ export function renderCustomDomainsBody(view: CustomDomainsView): string {
   const subdomains = view.subdomains ?? [];
   const subAllowed = Boolean(view.subdomainAllowed);
   const subLimit = view.subdomainLimit ?? null;
-  const subPages: Array<{ id: string; subdomain?: string | null }> = view.allPages ?? view.availablePages;
+  const subPages: Array<{ id: string; name?: string | null; slug?: string | null; subdomain?: string | null }> = view.allPages ?? view.availablePages;
+  const pageLabel = (p: { id: string; name?: string | null; slug?: string | null }) =>
+    p.name?.trim() ? `${p.name.trim()} (${p.slug?.trim() || p.id})` : (p.slug?.trim() ? `${p.slug.trim()} (${p.id})` : p.id);
+  const pageLabelById = new Map(subPages.map((p) => [p.id, pageLabel(p)]));
   const subQuotaLabel = subLimit === null ? `${subdomains.length} used · Unlimited` : `${subdomains.length} / ${subLimit}`;
   const subRows = subdomains.map((s) => {
     const fullHost = `${s.subdomain}.${view.pageBaseDomain}`;
@@ -304,14 +307,14 @@ export function renderCustomDomainsBody(view: CustomDomainsView): string {
           <input type="hidden" name="reassign" value="1">
           <input type="hidden" name="swap" value="1">
           <label class="sr-only" for="move-${escape(s.subdomain)}">Move ${escape(s.subdomain)} to another page</label>
-          <select id="move-${escape(s.subdomain)}" name="tendril_id" style="width:auto;min-height:2rem;padding:.25rem .55rem;font-size:.82rem">${otherPages.map((p) => `<option value="${escape(p.id)}">${escape(p.id)}${p.subdomain ? ` (swap with ${escape(p.subdomain)})` : ""}</option>`).join("")}</select>
+          <select id="move-${escape(s.subdomain)}" name="tendril_id" style="width:auto;min-height:2rem;padding:.25rem .55rem;font-size:.82rem">${otherPages.map((p) => `<option value="${escape(p.id)}">${escape(pageLabel(p))}${p.subdomain ? ` (swap with ${escape(p.subdomain)})` : ""}</option>`).join("")}</select>
           <button class="secondary sm" type="submit">Move / swap page</button>
         </form>`
       : "";
     return `<li class="list-item" style="align-items:flex-start">
       <div class="list-item-main">
         <div class="list-item-title">${icon("link")} <a href="${escape(href)}" target="_blank" rel="noopener"><code>${escape(fullHost)}</code></a> ${badge}</div>
-        <p class="list-item-sub">Bound to page <code>${escape(s.tendril_id)}</code> · Fallback <code>${escape(s.tendril_id)}.${escape(view.pageBaseDomain)}</code> still works.</p>
+        <p class="list-item-sub">Bound to <strong>${escape(pageLabelById.get(s.tendril_id) ?? s.tendril_id)}</strong> · Fallback <code>${escape(s.tendril_id)}.${escape(view.pageBaseDomain)}</code> still works.</p>
         ${reassignForm}
       </div>
       <div class="actions tight">
@@ -326,7 +329,7 @@ export function renderCustomDomainsBody(view: CustomDomainsView): string {
         ${subPages.length > 0
           ? `<form method="post" action="/dashboard/domains/subdomains" class="stack-sm">
               <div class="field-row">
-                <div class="field"><label class="field-label" for="sub-page">Page</label><select id="sub-page" name="tendril_id" required>${subPages.map((p) => `<option value="${escape(p.id)}">${escape(p.id)}${p.subdomain ? ` (${escape(p.subdomain)})` : ""}</option>`).join("")}</select></div>
+                <div class="field"><label class="field-label" for="sub-page">Page</label><select id="sub-page" name="tendril_id" required>${subPages.map((p) => `<option value="${escape(p.id)}">${escape(pageLabel(p))}${p.subdomain ? ` (${escape(p.subdomain)})` : ""}</option>`).join("")}</select></div>
                 <div class="field"><label class="field-label" for="sub-name">Unique subdomain name</label><input id="sub-name" name="subdomain" type="text" required minlength="3" maxlength="45" pattern="[a-z0-9](?:[a-z0-9-]{1,43}[a-z0-9])" placeholder="my-app" autocomplete="off"><span class="field-hint">Becomes <code>&lt;name&gt;.${escape(view.pageBaseDomain)}</code> (3–45 lowercase letters, numbers, or single hyphens).</span></div>
               </div>
               <div class="actions tight"><button type="submit" class="sm">${icon("plus")} Save named subdomain</button></div>
@@ -352,11 +355,11 @@ export function renderCustomDomainsBody(view: CustomDomainsView): string {
           ${d.verification_txt_name && d.verification_txt_value ? `<div><strong>2. TXT record:</strong> <code>${escape(d.verification_txt_name)}</code> = <code>${escape(d.verification_txt_value)}</code></div>` : ""}
           ${d.last_error ? `<div style="color:var(--danger)">Last check: ${escape(d.last_error)}</div>` : ""}
         </div>`
-      : `<p class="list-item-sub">Routes <code>https://${escape(d.hostname)}/s/&lt;key&gt;/</code> to page <code>${escape(d.tendril_id)}</code>${d.ssl_status ? ` · TLS ${escape(d.ssl_status)}` : ""}.</p>`;
+      : `<p class="list-item-sub">Routes <code>https://${escape(d.hostname)}/</code> (and share links) to <strong>${escape(pageLabelById.get(d.tendril_id) ?? d.tendril_id)}</strong>${d.ssl_status ? ` · TLS ${escape(d.ssl_status)}` : ""}.</p>`;
     return `<li class="list-item" style="align-items:flex-start">
       <div class="list-item-main">
         <div class="list-item-title">${icon("link")} <span>${escape(d.hostname)}</span> ${badge}</div>
-        ${d.status === "active" ? dnsHelp : `<p class="list-item-sub">Bound to page <code>${escape(d.tendril_id)}</code></p>${dnsHelp}`}
+        ${d.status === "active" ? dnsHelp : `<p class="list-item-sub">Bound to <strong>${escape(pageLabelById.get(d.tendril_id) ?? d.tendril_id)}</strong></p>${dnsHelp}`}
       </div>
       <div class="actions tight">
         ${d.status !== "active" ? `<form class="inline-form" method="post" action="/dashboard/domains/verify"><input type="hidden" name="hostname" value="${escape(d.hostname)}"><button class="secondary sm" type="submit">Verify DNS</button></form>` : ""}
@@ -371,7 +374,7 @@ export function renderCustomDomainsBody(view: CustomDomainsView): string {
         ${view.availablePages.length > 0
           ? `<form method="post" action="/dashboard/domains" class="stack-sm">
               <div class="field-row">
-                <div class="field"><label class="field-label" for="domain-page">Page</label><select id="domain-page" name="tendril_id" required>${view.availablePages.map((p) => `<option value="${escape(p.id)}">${escape(p.id)}</option>`).join("")}</select></div>
+                <div class="field"><label class="field-label" for="domain-page">Page</label><select id="domain-page" name="tendril_id" required>${view.availablePages.map((p) => `<option value="${escape(p.id)}">${escape(pageLabel(p))}</option>`).join("")}</select></div>
                 <div class="field"><label class="field-label" for="domain-host">Custom hostname</label><input id="domain-host" name="hostname" type="text" required maxlength="253" placeholder="tracker.yourteam.com" autocomplete="off"></div>
               </div>
               <p class="fine"${c("domains.add.dnsHint", dCopy.add.dnsHint)}>${txt(dCopy.add.dnsHint)}</p>
@@ -412,8 +415,8 @@ async function renderDomainsPage(env: Env, url: URL, accountId: string): Promise
     ).bind(accountId).all<CustomDomainRow>(),
     listAccountSubdomains(env, accountId),
     env.ACCOUNTS.prepare(
-      "SELECT id, created_at FROM tendrils WHERE owner_account = ? AND state = 'active' ORDER BY created_at DESC",
-    ).bind(accountId).all<{ id: string; created_at: number }>(),
+      "SELECT id, name, slug, created_at FROM tendrils WHERE owner_account = ? AND state = 'active' ORDER BY created_at DESC",
+    ).bind(accountId).all<{ id: string; name: string | null; slug: string | null; created_at: number }>(),
   ]);
 
   const boundPageIds = new Set(domainsRes.results.map((d) => d.tendril_id));
@@ -427,7 +430,7 @@ async function renderDomainsPage(env: Env, url: URL, accountId: string): Promise
     subdomains,
     subdomainAllowed: subdomainPlanAllowed(ent),
     subdomainLimit: ent.unlimitedHost ? null : ent.quotas.customSubdomains,
-    allPages: pagesRes.results.map((p) => ({ id: p.id, subdomain: subByPage.get(p.id) ?? null })),
+    allPages: pagesRes.results.map((p) => ({ id: p.id, name: p.name, slug: p.slug, subdomain: subByPage.get(p.id) ?? null })),
     flash: url.searchParams.get("status"),
     errMsg: url.searchParams.get("error"),
   });

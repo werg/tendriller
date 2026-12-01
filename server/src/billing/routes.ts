@@ -670,7 +670,7 @@ export function renderBillingDashboardContent(view: BillingDashboardView): { bod
           <form method="post" action="/dashboard/billing/payg" class="stack-sm">
             <label class="check-item"><input type="checkbox" name="payg_enabled" value="1"${ent.paygEnabled ? " checked" : ""}><span class="check-copy"><span class="check-title"${c("billing.payg.checkboxTitle", b.payg.checkboxTitle)}>${txt(b.payg.checkboxTitle)}</span><span class="check-desc"${c("billing.payg.checkboxDesc", b.payg.checkboxDesc)}>${txt(b.payg.checkboxDesc)}</span></span></label>
             <div class="field-row">
-              <div class="field"><label class="field-label" for="spend-cap-usd">Monthly safety spend cap (USD)</label><input id="spend-cap-usd" name="spend_cap_usd" type="number" min="1" max="10000" step="1" value="${escape(spendCapDollars || String(DEFAULT_PAYG_SPEND_CAP_CENTS / 100))}" placeholder="25"${ent.paygSpendCapCents === null ? " disabled" : ""}></div>
+              <div class="field"><label class="field-label" for="spend-cap-usd">Monthly safety spend cap (USD)</label><input id="spend-cap-usd" name="spend_cap_usd" type="number" min="1" max="10000" step="1" value="${escape(spendCapDollars || String(DEFAULT_PAYG_SPEND_CAP_CENTS / 100))}" placeholder="25"></div>
               <div class="field" style="justify-content:flex-end"><label class="check-item" style="margin-top:1.35rem"><input type="checkbox" id="uncapped-payg" name="uncapped" value="1"${ent.paygSpendCapCents === null ? " checked" : ""}><span class="check-copy"><span class="check-title"${c("billing.payg.uncappedTitle", b.payg.uncappedTitle)}>${txt(b.payg.uncappedTitle)}</span><span class="check-desc"${c("billing.payg.uncappedDesc", b.payg.uncappedDesc)}>${txt(b.payg.uncappedDesc)}</span></span></label></div>
             </div>
             <p class="fine">Estimated accrued overage this month: <strong>${fmtDollars(ent.overage.totalCents)}</strong>${ent.paygSpendCapCents !== null ? ` · current cap ${fmtDollars(ent.paygSpendCapCents)}/mo` : " · uncapped"}.</p>
@@ -710,8 +710,8 @@ export function renderBillingDashboardContent(view: BillingDashboardView): { bod
 
   const subAllowed = ent.unlimitedHost || ent.quotas.customSubdomains === null || ent.quotas.customSubdomains > 0;
   const capabilityBadges = [
-    `<span class="badge ${ent.quotas.sfuEnabled ? "ok" : ""}">${ent.quotas.sfuEnabled ? `SFU up to ${ent.quotas.sfuMaxPeers} peers (${ent.quotas.sfuMaxHeight}p)` : "TURN trial (no SFU)"}</span>`,
-    `<span class="badge ${ent.quotas.hostBrokeredOAuth ? "ok" : ""}">${ent.quotas.hostBrokeredOAuth ? "Host-brokered personal OAuth" : "Personal OAuth (Pro+)"}</span>`,
+    `<span class="badge ${ent.quotas.sfuEnabled ? "ok" : ""}">${ent.quotas.sfuEnabled ? `Group video · SFU up to ${ent.quotas.sfuMaxPeers} peers (${ent.quotas.sfuMaxHeight}p)` : "1-to-1 call relay trial"}</span>`,
+    `<span class="badge ${ent.quotas.hostBrokeredOAuth ? "ok" : ""}">${ent.quotas.hostBrokeredOAuth ? "Cloud-connected personal accounts · Host-brokered personal OAuth" : "Personal OAuth (Pro+)"}</span>`,
     `<span class="badge ${ent.quotas.teamOrgOAuth ? "ok" : ""}">${ent.quotas.teamOrgOAuth ? "Team OAuth tie-ins" : "Team OAuth tie-ins (Team)"}</span>`,
     `<a class="badge ${subAllowed ? "ok" : ""}" href="/dashboard/domains#subdomains" style="text-decoration:none">${subAllowed ? "Named subdomains · Manage" : "Named subdomains (Pro+)"}</a>`,
     `<a class="badge ${ent.quotas.customDomain ? "ok" : ""}" href="/dashboard/domains" style="text-decoration:none">${ent.quotas.customDomain ? "Custom page domains · Manage" : "Custom domains (Team)"}</a>`,
@@ -728,7 +728,7 @@ export function renderBillingDashboardContent(view: BillingDashboardView): { bod
 
   const script = `<script>(()=>{
     const uncapped=document.getElementById('uncapped-payg'), cap=document.getElementById('spend-cap-usd');
-    if(uncapped && cap){ uncapped.addEventListener('change',()=>{ cap.disabled=uncapped.checked; }); }
+    if(uncapped && cap){ const sync=()=>{ cap.disabled=uncapped.checked; }; sync(); uncapped.addEventListener('change',sync); }
   })()</script>`;
 
   return { body, script };

@@ -89,7 +89,7 @@ Workspace (one agent credential and signing key for many pages):
   page paranoid <slug> [on|off]         Paranoid mode: approve every device, trust no snapshot, meter all code; no value prints it
   page owner-grant <slug> admin|writer|reader   Rights owner-account devices get on admission (default admin)
   page agent-grant <slug> admin|writer|reader   Rights the owner's attested agents get on admission (default writer)
-  page invite <slug> --email ADDRESS | --open | --public [--max N] [--expires DAYS] [--role reader|writer|admin] [--branch NAME]
+  page invite <slug> --email ADDRESS | --open | --public [--max N] [--expires DAYS] [--role reader|writer|admin] [--branch NAME] [--restricted] [--hidden]
                                         Prints the dedicated invite link (service /invite/<page>/<invite>#invite=…); an online member admits the invitee automatically and --branch routes them straight to a prepared UI branch
   page revoke-invite <slug> <invite-id> Stop an invite (signed in page state; the host stops redemptions)
   page signals <slug> [writers|readers|open]  Who may publish presence/live signals (default writers); no value prints it
@@ -999,19 +999,34 @@ async function pageAdmission(workspace, action, slug, value, flags, signal) {
   // The dedicated invite route on the service, never the owner page link: the invitee signs in
   // there, the host checks the signed invite, and the page opens with the fragment carried on.
   const page = await workspace.page(slug);
+  const readLinkToken = `invite:${created.inviteId}`;
+  const restrictBranch = Boolean(flags.restricted || flags.hidden);
+  if (restrictBranch && !branch) throw invalid('--restricted and --hidden require --branch <name>');
   if (branch) {
-    // Store the invite -> branch route directly on-log in `$publications` (no host-side routing state).
+    // Store the invite -> branch route (and optional restricted/hidden read ACL) atomically in `$publications`.
     const owned = await attachPage(workspace, slug, { signal });
     try {
       const pub = (await owned.session.query('$publications', { kind: 'branches' }))?.value;
+      const existingBranch = pub?.branches?.find(b => b.name === branch);
       const updates = [];
-      if (!pub?.branches?.some(b => b.name === branch)) {
+      if (!existingBranch || restrictBranch) {
+        const prevPolicy = existingBranch?.policy ?? { kind: 'shared', write: { mode: 'publishers' }, read: { mode: 'all' } };
+        let readPolicy = prevPolicy.read ?? { mode: 'all' };
+        if (restrictBranch) {
+          const prevLinks = Array.isArray(readPolicy.links) ? readPolicy.links : [];
+          readPolicy = {
+            ...readPolicy,
+            mode: 'restricted',
+            links: [...new Set([...prevLinks, readLinkToken])],
+            ...(flags.hidden ? { hidden: true } : {}),
+          };
+        }
         updates.push({
           topic: '$publications',
-          input: { action: 'configureBranch', branch, policy: { kind: 'shared', write: { mode: 'publishers' }, read: { mode: 'all' } } },
+          input: { action: 'configureBranch', branch, policy: { ...prevPolicy, read: readPolicy } },
         });
       }
-      updates.push({ topic: '$publications', input: { action: 'setRoute', target: `invite:${created.inviteId}`, branch } });
+      updates.push({ topic: '$publications', input: { action: 'setRoute', target: readLinkToken, branch } });
       const op = await owned.session.submit({ visibility: 'public', updates });
       const settled = await op.materialized({ signal });
       if (settled.outcome !== 'accepted') {
@@ -1022,16 +1037,17 @@ async function pageAdmission(workspace, action, slug, value, flags, signal) {
     }
   }
   const link = created.link ?? `${new URL(`/invite/${page.id}/${created.inviteId}`, workspace.config.service).href}#${created.fragment}`;
-  const readLinkToken = `invite:${created.inviteId}`;
   return {
     inviteId: created.inviteId,
     role: created.role,
     binding: created.binding,
-    ...(branch ? { branch, readLinkToken } : {}),
+    ...(branch ? { branch, readLinkToken, ...(restrictBranch ? { restricted: true, hidden: Boolean(flags.hidden) } : {}) } : {}),
     expiresAtMs: String(created.expiresAtMs),
     link,
     note: branch
-      ? `The link fragment carries the invite secret; share it only with the invitee. On sign-in they are auto-admitted and routed to branch '${branch}'. For a restricted/hidden branch, include --read-links ${readLinkToken} in \`tendril source branch-policy\`. Revoke with page revoke-invite.`
+      ? restrictBranch
+        ? `The link fragment carries the invite secret; share it only with the invitee. Branch '${branch}' is restricted${flags.hidden ? ' and hidden' : ''} to this invite and auto-routed on sign-in. Revoke with page revoke-invite.`
+        : `The link fragment carries the invite secret; share it only with the invitee. On sign-in they are auto-admitted and routed to branch '${branch}'. Pass --restricted [--hidden] (or run \`tendril source branch-policy\`) to restrict branch reads. Revoke with page revoke-invite.`
       : 'The link fragment carries the invite secret; share it only with the invitee. Revoke with page revoke-invite.',
   };
 }

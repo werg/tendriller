@@ -838,7 +838,7 @@ export function landingPage(publicBase: string, options?: { editable?: boolean; 
       '',
       'Steps (standalone SEA binary \`tendril-<os>-<arch>\` with zero Node/npm, or Node 22.15+ in a fresh folder — or reuse an existing workspace after \`tendril status\`):',
       '1. Preflight: GET '+b+'/api/readiness, '+b+'/api/service, and '+b+'/.well-known/tendriller.json. Require mode === "open" and creation.available === true; stop and report if not.',
-      '2. Install verified universal kit (or run the release\'s standalone SEA \`tendril-<os>-<arch>\` binary with zero Node/node_modules): download firstApp.release.archive (events + SQL/FTS5/vec + WebRTC + @tendriller/kit) + manifest.json + SHA256SUMS from tendriller.json, verify sha256sum, extract, check packages/SHA256SUMS, and run:',
+      '2. Install verified universal kit (or run the release\\\'s standalone SEA \`tendril-<os>-<arch>\` binary with zero Node/node_modules): download firstApp.release.archive (events + SQL/FTS5/vec + WebRTC + @tendriller/kit) + manifest.json + SHA256SUMS from tendriller.json, verify sha256sum, extract, check packages/SHA256SUMS, and run:',
       '   npm install --ignore-scripts --save-exact ./packages/*.tgz',
       '3. Register agent once (keep .tendriller/ private; never publish it):',
       '   - Direct: npx tendril workspace init --service '+b+' --owner '+ownerArg+' --handle <handle>',

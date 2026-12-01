@@ -80,5 +80,11 @@ export async function reportPage(req: Request, env: Env, url: URL): Promise<Resp
   const record = await stub.fetch(new Request("https://tendril.internal/abuse/report", { method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ source: "external", account_id: session?.accountId ?? null, reason }) }));
   if (!record.ok) return record;
-  return new Response("Report received. Thank you.", { headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });
+  const html = renderShell({
+    title: "Report received",
+    referrer: "no-referrer",
+    body: `<section class="card"><span class="eyebrow">Report</span><h1>Report received. Thank you.</h1><p class="lead">Your report has been recorded for review.</p><div class="actions"><a class="button" href="/dashboard">Go to dashboard</a><a class="button secondary" href="/?home=1">Home</a></div></section>`,
+  });
+  return new Response(html, { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store",
+    "Referrer-Policy": "no-referrer", "Content-Security-Policy": "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; base-uri 'none'" } });
 }

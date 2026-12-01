@@ -25,9 +25,15 @@ export function mountBranchSwitcher(container, {
   className = 'tendril-branch-switcher',
 } = {}) {
   const info = sessionBranch(runtime);
-  if (!container || !info) return { unmount() {} };
-  const readable = Array.isArray(info.readable) ? info.readable : [info.id];
-  if (onlyIfMultiple && readable.length <= 1) return { unmount() {} };
+  const priv = runtime?.privateApp ?? null;
+  const privBranches = Array.isArray(priv?.available) ? priv.available : [];
+  if (!container || (!info && privBranches.length === 0)) return { unmount() {} };
+  const pubReadable = info ? (Array.isArray(info.readable) ? info.readable : [info.id]) : [];
+  const entries = [
+    ...pubReadable.map(name => ({ kind: 'public', name })),
+    ...privBranches.filter(b => !pubReadable.includes(b.branch)).map(b => ({ kind: 'private', name: b.branch })),
+  ];
+  if (onlyIfMultiple && entries.length <= 1) return { unmount() {} };
 
   const nav = document.createElement('nav');
   nav.className = className;
@@ -42,20 +48,29 @@ export function mountBranchSwitcher(container, {
 
   const select = document.createElement('select');
   select.id = selectId;
-  select.style.cssText = 'font:inherit;padding:3px 8px;border-radius:6px;border:1px solid currentColor;background:transparent;color:inherit;cursor:pointer';
-  for (const name of readable) {
+  select.style.cssText = 'font:inherit;padding:3px 8px;border-radius:6px;border:1px solid currentColor;background:Canvas;color:CanvasText;color-scheme:light dark;cursor:pointer';
+  const activePrivate = priv?.branch ?? null;
+  for (const entry of entries) {
     const opt = document.createElement('option');
-    opt.value = name;
+    opt.value = `${entry.kind}:${entry.name}`;
     const tags = [];
-    if (name === info.defaultBranch) tags.push('default');
-    if (name === info.id && info.isPersonal) tags.push('personal');
-    opt.textContent = tags.length ? `${name} (${tags.join(', ')})` : name;
-    opt.selected = name === info.id;
+    if (entry.kind === 'public' && info && entry.name === info.defaultBranch) tags.push('default');
+    if (entry.kind === 'public' && info && entry.name === info.id && info.isPersonal) tags.push('personal');
+    if (entry.kind === 'private') tags.push('confidential');
+    opt.textContent = tags.length ? `${entry.name} (${tags.join(', ')})` : entry.name;
+    opt.selected = activePrivate ? (entry.kind === 'private' && entry.name === activePrivate) : (entry.kind === 'public' && info && entry.name === info.id);
     select.appendChild(opt);
   }
   select.addEventListener('change', () => {
-    const target = select.value;
-    if (!target || target === info.id) return;
+    const [kind, ...rest] = select.value.split(':');
+    const target = rest.join(':');
+    if (!target) return;
+    if (kind === 'private') {
+      location.hash = `~${encodeURIComponent(target)}`;
+      location.reload();
+      return;
+    }
+    if (info && target === info.id && !activePrivate) return;
     location.assign(branchUrl(target, { runtime, explicit: true }));
   });
 

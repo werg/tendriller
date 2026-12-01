@@ -19,7 +19,13 @@ const SESSION_ID = /^[A-Za-z0-9._:-]{1,200}$/u;
 const sha = text => createHash('sha256').update(text).digest('hex');
 const op = name => `${name}-${randomBytes(12).toString('hex')}`;
 /** The workspace's own copy of a starter helper (its kit), so page and CLI share one domain. */
-const kitModule = (workspace, path) => pathToFileURL(join(workspace.root, path)).href;
+const kitModule = (workspace, path) => {
+  const local = join(workspace.root, path);
+  if (existsSync(local)) return pathToFileURL(local).href;
+  const pkgPath = join(workspace.root, 'node_modules', '@tendriller', 'kit', path.replace(/^shared\//, ''));
+  if (existsSync(pkgPath)) return pathToFileURL(pkgPath).href;
+  return `@tendriller/kit/${path.replace(/^shared\//, '').replace(/\.mjs$/, '')}`;
+};
 const sessionFile = (workspace, id) => join(workspace.paths.secret, 'sessions', `${sha(id).slice(0, 32)}.json`);
 
 /** The session id: --agent-session, then the host's own variable, then TENDRIL_SESSION. */
@@ -354,9 +360,12 @@ export async function claudeHook(workspace, event, flags, { signal, input: given
 
 /** The `.claude/settings.json` hooks block for this workspace (absolute paths). */
 export function claudeHooksConfig(workspace, flags = {}) {
-  const cli = flags.cli ?? join(workspace.root, 'node_modules', '@tendriller', 'tools', 'bin', 'tendril.mjs');
+  const defaultMjs = join(workspace.root, 'node_modules', '@tendriller', 'tools', 'bin', 'tendril.mjs');
+  const isSea = process.env.TENDRILLER_SEA === '1' || /[/\\]tendril(?:-[^/\\]+)?(?:\.exe)?$/i.test(process.execPath);
+  const cli = flags.cli ?? (existsSync(defaultMjs) ? defaultMjs : (isSea ? process.execPath : defaultMjs));
   if (!flags.cli && !existsSync(cli)) throw fail('tendril_cli_missing', `${cli} is missing; run npm ci --ignore-scripts in the workspace, or pass --cli PATH.`, 1);
-  const command = event => `node ${JSON.stringify(cli)} --workspace ${JSON.stringify(workspace.root)} session hook ${event}${event === 'session-start' && flags.eager ? ' --eager' : ''}`;
+  const runner = /\.[mc]?js$/i.test(cli) ? `node ${JSON.stringify(cli)}` : JSON.stringify(cli);
+  const command = event => `${runner} --workspace ${JSON.stringify(workspace.root)} session hook ${event}${event === 'session-start' && flags.eager ? ' --eager' : ''}`;
   const entry = (event, timeout, matcher) => [{ ...(matcher ? { matcher } : {}), hooks: [{ type: 'command', command: command(event), timeout }] }];
   return {
     hooks: {

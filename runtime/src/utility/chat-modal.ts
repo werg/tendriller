@@ -57,6 +57,7 @@ export interface TalkDockState {
   presenceStatus: "online" | "busy" | "offline" | "stopped" | "unknown";
   statusChip: string;
   errorMessage: string;
+  errorKind?: "voice" | "chat";
   talkBackAndWake: boolean;
   /** The page cannot take a chat message (no `agentMessage` command or chat topic binding); dictation is disabled. */
   assistantUnavailable: boolean;
@@ -69,6 +70,7 @@ export interface ChatModalController {
   readonly body: HTMLElement;
   onOpen(): void;
   onClose(): void;
+  closeSubpanel(): boolean;
   startHoldVoice(): void;
   finishHoldVoice(): void;
   cancelHoldVoice(): void;
@@ -186,6 +188,8 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
   let wakeState = "off";
   let voiceDetail = "";
   let voiceError = "";
+  let errorKind: "voice" | "chat" = "voice";
+  const setChatError = (msg: string) => { voiceError = msg; errorKind = "chat"; };
   let outputState: "idle" | "loading" | "ready" | "error" | "speaking" = "idle";
   let outputDetail = "";
   let speaking = false;
@@ -357,6 +361,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
       presenceStatus: pres,
       statusChip,
       errorMessage: voiceError,
+      errorKind: captureState === "error" ? "voice" : errorKind,
       talkBackAndWake: Boolean(autoSpeak && (keepWakeAfterSpeech || pendingWakeArm || wakeActive)),
       assistantUnavailable: assistantBlocked(),
     };
@@ -764,6 +769,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
           if (disposed || !trimmed) return;
           holdRecordingActive = false;
           voiceError = "";
+    errorKind = "voice";
           const canSendNow = Boolean(api.chat?.hasProvider || api.application?.available);
           if (autoSendVoice && canSendNow && !sending) {
             void sendMessage(trimmed, "voice");
@@ -844,6 +850,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
     if (assistantBlocked()) { voiceError = assistantSummary(); renderControls(); emitDockState(); return; }
     clearHandsFree();
     voiceError = "";
+    errorKind = "voice";
     holdRecordingActive = true;
     captureState = "working";
     voiceDetail = "Preparing microphone…";
@@ -895,6 +902,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
 
   const dismissVoiceError = () => {
     voiceError = "";
+    errorKind = "voice";
     if (captureState === "error") captureState = "idle";
     if (outputState === "error") { outputState = "idle"; outputDetail = ""; }
     renderControls();
@@ -927,6 +935,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
     wakeModeSelect.value = "model";
     keepWakeAfterSpeech = true;
     voiceError = "";
+    errorKind = "voice";
     saveVoicePrefs();
 
     const currentlyCapturing = captureState === "recording" || captureState === "working";
@@ -982,6 +991,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
     if (assistantBlocked() && captureState !== "recording" && captureState !== "working") { voiceError = assistantSummary(); renderControls(); emitDockState(); return; }
     clearHandsFree();
     voiceError = "";
+    errorKind = "voice";
     if (voice?.speaking) voice.stop();
     if (captureState === "recording") {
       holdRecordingActive = false;
@@ -1177,7 +1187,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
           const unsent = await feedFor().reconcile();
           if (unsent) {
             restoreDraftWithoutOverwrite(String(unsent.payload.text ?? ""));
-            if (!voiceError) voiceError = "Previous message was not confirmed before reload — kept in the box to review or retry.";
+            if (!voiceError) setChatError("Previous message was not confirmed before reload — kept in the box to review or retry.");
             renderControls();
           }
         }
@@ -1291,7 +1301,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
       });
       added++;
     }
-    if (rejectedReason) voiceError = rejectedReason;
+    if (rejectedReason) setChatError(rejectedReason);
     else if (added > 0 && voiceError) voiceError = "";
     renderPendingAttachments();
     renderControls();
@@ -1348,6 +1358,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
     closeMentionMenu();
     sending = true;
     voiceError = "";
+    errorKind = "voice";
     const messageText = trimmed || (staged.length === 1 ? "Sent an image" : `Sent ${staged.length} images`);
     const target = currentTarget();
     const to = parseAddressing(messageText);
@@ -1448,7 +1459,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
       optimistic.delete(operationId);
       if (!disposed) {
         // feed.send already confirmed any operation that was stored despite the error.
-        voiceError = formatSendError(err);
+        setChatError(formatSendError(err));
         if (trimmed) restoreDraftWithoutOverwrite(trimmed);
         if (staged.length > 0) {
           pendingImages = [...staged, ...pendingImages].slice(0, MAX_PENDING_IMAGES);
@@ -1633,7 +1644,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
           priBtn.addEventListener("click", async () => {
             priBtn.disabled = true;
             try { await api.agents?.setPrimary?.(agent.id); setTarget(null); }
-            catch (err) { voiceError = err instanceof Error ? err.message : "Could not update primary."; renderControls(); }
+            catch (err) { setChatError(err instanceof Error ? err.message : "Could not update primary."); renderControls(); }
             finally { if (!disposed) priBtn.disabled = false; }
           });
           right.append(priBtn);
@@ -1932,11 +1943,12 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
   handleSaveBtn.addEventListener("click", () => {
     const cleaned = handleInput.value.trim().replace(/^@+/, "").toLowerCase().replace(/[^a-z0-9_-]+/g, "_").replace(/^[^a-z]+/, "").slice(0, 32);
     if (cleaned.length < 2) {
-      voiceError = "Handle must be at least 2 characters (a-z, 0-9, _, -).";
+      setChatError("Handle must be at least 2 characters (a-z, 0-9, _, -).");
       renderControls();
       return;
     }
     voiceError = "";
+    errorKind = "voice";
     localUserHandle = cleaned;
     api.chat?.setUserHandle?.(cleaned);
     renderRoster();
@@ -2064,6 +2076,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
         if (m.role === "agent") spokenIds.add(m.id);
       }
       voiceError = "";
+    errorKind = "voice";
       outputState = voiceOutputEngine === "neural" ? "loading" : "ready";
       outputDetail = voiceOutputEngine === "neural" ? "Loading neural voice (~65 MB)…" : "";
       renderControls();
@@ -2108,6 +2121,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
     wakeMode = (wakeModeSelect.value === "local" || wakeModeSelect.value === "browser") ? wakeModeSelect.value : "model";
     saveVoicePrefs();
     voiceError = "";
+    errorKind = "voice";
     try {
       const v = await ensureVoice();
       v.language(speechLang);
@@ -2129,6 +2143,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
   const toggleMic = () => {
     clearHandsFree();
     voiceError = "";
+    errorKind = "voice";
     if (voice?.speaking) voice.stop();
     if (captureState === "recording") { voice?.finishCapture(); return; }
     if (captureState === "working") { cancelHoldVoice(); return; }
@@ -2279,6 +2294,17 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
       renderRoster();
       renderControls();
       emitDockState();
+    },
+    closeSubpanel() {
+      if (!mentionMenu.hidden) { closeMentionMenu(); return true; }
+      if (rosterOpen || configOpen) {
+        rosterOpen = false;
+        configOpen = false;
+        renderRoster();
+        renderControls();
+        return true;
+      }
+      return false;
     },
     startHoldVoice,
     finishHoldVoice,
