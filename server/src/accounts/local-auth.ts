@@ -44,11 +44,9 @@ export function authFormAction(env: Env, customOrigin?: string | null): string {
   const extra = customOrigin ? ` ${customOrigin}` : "";
   const domain = (env.PAGE_BASE_DOMAIN ?? "").trim().toLowerCase();
   if (!domain || /[^a-z0-9.-]/.test(domain)) return `'self'${extra}`;
-  if (usesPlainHttpLoopback(env)) {
-    const port = new URL(publicBase(env)).port;
-    return `'self' http://*.${domain}${port ? `:${port}` : ""}${extra}`;
-  }
-  return `'self' https://*.${domain}${extra}`;
+  const port = new URL(publicBase(env)).port;
+  const scheme = usesPlainHttpLoopback(env) ? "http" : "https";
+  return `'self' ${scheme}://*.${domain}${port ? `:${port}` : ""}${extra}`;
 }
 
 /**

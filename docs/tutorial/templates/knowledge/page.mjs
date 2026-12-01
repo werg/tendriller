@@ -67,6 +67,12 @@ function setWriteEnabled(enabled) {
   for (const btn of document.querySelectorAll('[data-write]')) btn.disabled = !allowHere;
 }
 
+async function refreshAdmission() {
+  if (!session) return;
+  const adm = await session.extensions.call('admission.state', []).catch(() => null);
+  setWriteEnabled(adm ? adm.canWrite !== false : true);
+}
+
 async function refreshScopeAccess() {
   if (!session?.groups?.visibility) { canReadPersonal = false; return; }
   const vis = await session.groups.visibility('personal').catch(() => ({ canRead: false }));
@@ -293,6 +299,7 @@ try {
   session.onStatus?.(status => {
     const changed = syncState(status).kind !== syncState(syncStatus).kind || (status.extensions?.history ?? null) !== (syncStatus?.extensions?.history ?? null);
     syncStatus = status;
+    void refreshAdmission();
     if (changed && lastSnapshot) renderResults(lastSnapshot);
   });
   // The first result renders as soon as the session can read it; nothing here waits for admission.
@@ -309,14 +316,13 @@ try {
     if (activeTopic === 'memory') renderResults(snapshot);
     else void refreshSearch();
   });
-  const adm = await session.extensions.call('admission.state', []).catch(() => null);
+  await refreshAdmission();
   await refreshScopeAccess();
   mountScopeVisibility();
-  setWriteEnabled(adm ? adm.canWrite !== false : true);
   $('#session-status').textContent = 'Local encrypted database ready (offline-capable).';
   await refreshGroups();
   // Keys for groups this device was added to arrive with replication.
-  offChange = session.onChange?.(() => { opened.forEach((value, key) => { if (value === null) opened.delete(key); }); void refreshGroups(); void refreshScopeAccess(); });
+  offChange = session.onChange?.(() => { opened.forEach((value, key) => { if (value === null) opened.delete(key); }); void refreshAdmission(); void refreshGroups(); void refreshScopeAccess(); });
 } catch (err) {
   $('#session-status').textContent = `Could not open local session: ${err.message ?? String(err)}`;
 }

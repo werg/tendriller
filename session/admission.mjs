@@ -4,7 +4,7 @@
 // Ed25519 attestation (`signHostAttestationV2`), and an online administrator admits it
 // atomically via `session.admitMember(...)` (which updates `$admission` AND seals
 // HPKE lockboxes into `$keys` in one public-control operation).
-import { declareLabeledGroup, groupDuties, groupStatus, normalizeGroupDeclaration, removeMemberRotating } from './groups.mjs';
+import { declareLabeledGroup, groupDuties, groupRequests, groupStatus, normalizeGroupDeclaration, removeMemberRotating } from './groups.mjs';
 import {
   bytesToHex, createLogGenesis, decodeLogGenesis, decodeRecord,
   decodeSignedOperation, encodeRecord, genesisLogId, hexToBytes, operationIdDigest,
@@ -1450,14 +1450,6 @@ export function createAdmission(session, {
       if (!me) {
         if (!wasMember && hasHostAdmission && !attesting) await attest();
       } else {
-        // Any admitted key holder proactively heals missing HPKE lockboxes for members
-        // (e.g. after multisig admission, delayed wrap keys, or concurrent epoch rotation).
-        if (scopes.has('control') && hasCurrentKey && session.genesis.privateLog && typeof session.backfillMissingEpochBoxes === 'function') {
-          const sealed = await session.backfillMissingEpochBoxes().catch(() => 0);
-          // Declared key groups: heal and rotate held groups to their policies, act on group requests.
-          const grouped = await groupDuties(session).catch(() => 0);
-          if (sealed > 0 || grouped > 0) await syncWithHost().catch(() => {});
-        }
         const capable = hasHostAdmission && hasCurrentKey && (session.isAdministrator(identity.publicKey) || session.isReader(identity.publicKey));
         // Pending requests are re-read when the host says they changed, or when this
         // device has just become able to act on them.
@@ -1466,6 +1458,17 @@ export function createAdmission(session, {
           adminReadCapable = true;
         }
         if (!capable) adminReadCapable = false;
+        // Any admitted key holder proactively heals missing HPKE lockboxes for members
+        // (e.g. after multisig admission, delayed wrap keys, or concurrent epoch rotation)
+        // and runs declared key-group duties (reconcile policies, re-seal or materialize
+        // pending `agents: false` group requests after admissions land).
+        if (hasCurrentKey && session.genesis.privateLog) {
+          const sealed = scopes.has('control') && typeof session.backfillMissingEpochBoxes === 'function'
+            ? await session.backfillMissingEpochBoxes().catch(() => 0)
+            : 0;
+          const grouped = await groupDuties(session).catch(() => 0);
+          if (sealed > 0 || grouped > 0) await syncWithHost().catch(() => {});
+        }
       }
       lastError = null;
       lastReportedError = null;
@@ -2137,7 +2140,16 @@ export function createAdmission(session, {
     },
   };
 
-  const stopChanges = session.onChange(() => { observeMembership(); emit(); confirmRemovalSoon(); settleFallbacks(); });
+  let lastGroupRequests = '';
+  const maybeScheduleGroupRequests = () => {
+    if (closed || !session.genesis?.privateLog || !session.isAdministrator(identity.publicKey)) return;
+    const reqs = groupRequests(session);
+    const sig = Object.keys(reqs).length ? JSON.stringify(reqs) : '';
+    if (sig === lastGroupRequests) return;
+    lastGroupRequests = sig;
+    if (sig) scheduler.dirty('control', { at: Date.now(), reason: 'group-requests' });
+  };
+  const stopChanges = session.onChange(() => { observeMembership(); emit(); confirmRemovalSoon(); settleFallbacks(); maybeScheduleGroupRequests(); });
   // A provisional control bundle (`readiness.control`, adopted at boot) answers reads only:
   // membership and keys come from this replica's own control replay, and its completion is a
   // status notice, not a change. Re-judge membership then, or an admission that arrived (pushed
