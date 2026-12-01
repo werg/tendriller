@@ -92,8 +92,10 @@ export async function openHeal({ world, runtime, model, deadlineMs, count }) {
         views.push({ id, rows: await readTabRows(page).catch(() => []) });
         const view = await readTabState(page).catch(error => ({ error: error.message }));
         const pending = await page.evaluate(() => {
-          const list = window.tendril?.application?.backend?.status?.pendingDependencies ?? [];
-          return { pending: list.length, waitingHistory: list.filter(item => String(item).startsWith('history/')).length, excluded: list.filter(item => String(item).startsWith('excluded/')).length };
+          const status = window.tendril?.application?.backend?.status;
+          const list = status?.pendingDependencies ?? [];
+          // Why a tab is not ready: its catch-up state (`extensions.history`) and snapshot trust.
+          return { history: status?.extensions?.history ?? null, snapshot: status?.snapshot ?? null, pending: list.length, waitingHistory: list.filter(item => String(item).startsWith('history/')).length, excluded: list.filter(item => String(item).startsWith('excluded/')).length };
         }).catch(() => null);
         readiness[id] = { ready: isLocallyReady(view), peer: view.peer ?? null, data: view.data ?? null, ...(pending ?? {}) };
       }
