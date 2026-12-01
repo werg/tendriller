@@ -7,7 +7,19 @@ installLocalWorkerDns();
 
 export default defineConfig({
   testDir: ".",
-  testMatch: ["local.spec.ts", "dashboard-pages.spec.ts", "page-restore.spec.ts", "speech.spec.ts", "real-speech.spec.ts", "tts-integration.spec.ts"],
+  testMatch: [
+    "local.spec.ts",
+    "dashboard-pages.spec.ts",
+    "public-and-account.spec.ts",
+    "multi-user-sharing.spec.ts",
+    "runtime-shell-ux.spec.ts",
+    "oauth-mcp.spec.ts",
+    "agentic-and-multiuser-live.spec.ts",
+    "page-restore.spec.ts",
+    "speech.spec.ts",
+    "real-speech.spec.ts",
+    "tts-integration.spec.ts",
+  ],
   timeout: 45_000,
   workers: 1,
   reporter: [["list"]],
