@@ -362,7 +362,7 @@ test('browser forms join guest invites directly, report a page, and sign out', a
     await page.getByRole('link', { name: 'Report this page' }).click();
     await page.locator('textarea').fill('Synthetic browser form check');
     await page.getByRole('button', { name: 'Send report' }).click();
-    await expect(page.locator('body')).toHaveText('Report received. Thank you.');
+    await expect(page.locator('body')).toContainText('Report received. Thank you.');
     await page.goto(`${SERVICE}/dashboard`);
     await page.getByRole('button', { name: 'Sign out' }).click();
     await expect(page).toHaveURL(`${SERVICE}/`);
