@@ -15,20 +15,22 @@ export async function prepareSignalQualification(app) {
 
 // Serialized into the private test application; contains no module references.
 function installWorkerClock() {
+  // Reducer workers boot from the same worker.mjs URL (`chronolog-reducer:<lane>`); only the owner worker signs signals.
+  if (typeof globalThis.name === 'string' && globalThis.name.startsWith('chronolog-reducer:')) return;
   const originalNow = Date.now;
   let frozen = null, highWater = 0;
   const channel = new BroadcastChannel('tendriller.first-app.signal-clock.v1');
   channel.onmessage = ({ data }) => {
-    if (data?.protocol !== 'first-app-signal-clock' || typeof data.id !== 'string') return;
+    if (data?.protocol !== 'first-app-signal-clock' || data?.kind !== 'request' || typeof data.id !== 'string') return;
     try {
       if (data.time !== null && (!Number.isSafeInteger(data.time) || data.time < highWater || data.time > originalNow() + 20_000))
         throw Error('INVALID_FIXTURE_CLOCK');
       frozen = data.time;
       if (frozen !== null) highWater = Math.max(highWater, frozen);
       Date.now = frozen === null ? originalNow : () => frozen;
-      channel.postMessage({ protocol: data.protocol, id: data.id, time: frozen, highWater });
+      channel.postMessage({ protocol: data.protocol, kind: 'response', id: data.id, time: frozen, highWater });
       if (data.close) { Date.now = originalNow; channel.close(); }
-    } catch { channel.postMessage({ protocol: data.protocol, id: data.id, error: 'INVALID_FIXTURE_CLOCK' }); }
+    } catch { channel.postMessage({ protocol: data.protocol, kind: 'response', id: data.id, error: 'INVALID_FIXTURE_CLOCK' }); }
   };
 }
 
@@ -86,10 +88,10 @@ async function browserClock(page, time, close = false) {
     const finish = (error, value) => { clearTimeout(timer); channel.close(); error ? reject(error) : resolve(value); };
     const timer = setTimeout(() => finish(Error('SIGNAL_QUALIFICATION_WORKER_CLOCK_TIMEOUT')), 5000);
     channel.onmessage = ({ data }) => {
-      if (data?.protocol !== 'first-app-signal-clock' || data.id !== id) return;
+      if (data?.protocol !== 'first-app-signal-clock' || data?.kind !== 'response' || data.id !== id) return;
       if (data.error) finish(Error(data.error)); else finish(null, data);
     };
-    channel.postMessage({ protocol: 'first-app-signal-clock', id, time, close });
+    channel.postMessage({ protocol: 'first-app-signal-clock', kind: 'request', id, time, close });
   }), { name: CLOCK_CHANNEL, time, close });
 }
 
