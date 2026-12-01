@@ -180,7 +180,7 @@ describe("page lifecycle", () => {
     const hash = bytesToHex(new Uint8Array(await crypto.subtle.digest("SHA-256", html)));
     const signed = await signOperationCore({ version: 1, logId: genesisLogId(genesisBytes), author: hexToBytes(author.publicKey), operationId: "pub-1",
       authorTimestampMs: BigInt(Date.now()), nonce: crypto.getRandomValues(new Uint8Array(16)), visibility: "public",
-      updates: [{ topic: "$publications", input: { action: "publish", entry: "index.html", files: [{ path: "index.html", type: "text/html", hash, size: html.length }] } }] }, author.privateKey);
+      updates: [{ topic: "$publications", input: { action: "publish", entry: "index.html", files: [{ path: "index.html", type: "text/html", hash, size: html.length }], treeRoot: `cas:sha256-${"7".repeat(64)}` } }] }, author.privateKey);
     const publication = { op: authorityRecord(encodeSignedOperation(signed)), assets: [{ hash, bytes: btoa(String.fromCharCode(...html)) }] };
     expect((await peerApiJson(owner, "publication/publish", publication)).version).toBe(1);
     const served = await req(owner.page_url);

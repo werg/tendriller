@@ -11,7 +11,7 @@ import { installReviewFixtureSources } from '../review/fixture.mjs';
 const root = resolve(import.meta.dirname, '../..');
 const core = { 'browser-owner': 'session/browser.mjs', 'worker-owner': 'session/worker.mjs', participation: 'session/participation.mjs',
   authority: 'contract/authority.mjs', peers: 'contract/peers.mjs', admission: 'session/admission.mjs', setup: 'contract/setup.mjs',
-  branches: 'session/branches.mjs', 'browser-branches': 'session/browser-branches.mjs', '': 'contract/index.mjs' };
+  branches: 'session/branches.mjs', 'browser-branches': 'session/browser-branches.mjs', publication: 'session/publication.mjs', '': 'contract/index.mjs' };
 test('the review page and Worker bundle from copied fixture sources using only current public imports', async t => {
   const project = mkdtempSync(join(tmpdir(), 'review-bundle-')); t.after(() => rmSync(project, { recursive: true, force: true }));
   installReviewFixtureSources(root, project);
