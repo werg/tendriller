@@ -13,17 +13,29 @@ npm ci
 npm run build
 npm --prefix tools ci
 npm run build:tools
-npm run build:sea      # optional: standalone single-executable binary (dist/sea/tendril-<os>-<arch>)
+npm run build:sea      # optional: standalone single-executable for this platform (dist/sea/)
 npm run test:tools
 ```
 
-### Standalone Node SEA binary (`npm run build:sea`)
+### Standalone Node SEA binary (release role `sea-<os>-<arch>`)
 
-`npm run build:sea` (`scripts/build-sea.mjs` + `tools/sea/launcher.cjs`) packages the built public artifacts (`@tendriller/tools`, `@tendriller/core`, `@tendriller/kit`, `@chronolog/peer-session`, `@chronolog/authority`, and `esbuild-wasm`) into a compressed bundle injected into an official SHA-256-verified Node 22.x SEA host binary (`dist/sea/tendril-<os>-<arch>` + `dist/sea/sea-manifest.json`). The resulting binary:
+The single-file executable is a release artifact like the SDK, kit and tools archives: one `tendriller-sea-<os>-<arch>-<version>.tgz` per platform in the release manifest (`manifest.sea` names the platforms and the Node version), in `SHA256SUMS`, and checked by the release verifiers. There is no separate manifest or checksum file. Each asset is a gzip tarball of the `tendril-<os>-<arch>` executable and its third-party notices; the executable is not stripped beyond the Node SEA injection.
+
+It is built (`scripts/sea.mjs`, run by `npm run release:artifacts` through `scripts/release-sea.mjs`) only from verified inputs:
+
+- the release's own sdk, kit, tools, authority and session archives, each hashed against the release record and extracted with `extractVerifiedTarGz` (nothing is copied from `dist/` trees or `node_modules`);
+- the third-party packages those archives declare (quickjs, `esbuild-wasm`), downloaded at the exact version and SRI integrity in `package-lock.json`;
+- the official Node binary of the version pinned in `scripts/sea-node.json`, accepted only when it hashes to the pinned SHA-256 for that platform. The pin was taken from Node's `SHASUMS256.txt` after its detached OpenPGP signature verified against Node's release keys, whose fingerprints are committed in the same file; `node scripts/pin-sea-node.mjs <version>` re-pins (or bumps) it, and the build trusts only the committed file.
+
+`npm run build:sea [-- --target <os>-<arch>]` runs the same build for one platform from your `build:artifacts` output (SDK, kit and tools hashed against the build's own provenance, authority and session from the `file:` pins in `package.json`) and leaves the asset and the unpacked executable in `dist/sea/`.
+
+Size: the executable is the official Node (about 125 MB) plus a 7 MB gzipped runtime, and the asset (gzipped) is about 46 MiB, within the ordinary 64 MiB per-file release bound. Because a release carries five of them, the downloader bounds executables separately (`executableBytes` per file and `executablesTotalBytes` in aggregate in `RELEASE_DOWNLOAD_LIMITS`, matching `isExecutableAsset`) and counts them outside the aggregate bound of the packages, kit and proofs; no other asset kind has a role-specific limit.
+
+The binary:
 
 - Requires **no Node, `npm`, `node_modules`, `tar`, or `which`** on the target machine.
 - Supports multi-call dispatch (`tendril` and symlinked `git-remote-tendril`) and provides embedded fallback resolution (`TENDRIL_SEA_RUNTIME_DIR`) for `tendril page init|build|publish`.
-- Automatically downloads and SHA-256-verifies an official `nodejs.org` binary into `.cache/node-sea/` when the build host's system `node` (e.g., Debian's dynamically linked `libnode.so`) lacks the `NODE_SEA_FUSE` sentinel.
+- Hydrates its runtime into a private (0700) cache and refuses a cache it did not write (content-tree hash check); page builds use the embedded `esbuild-wasm` (a workspace with a native `esbuild` of the same version builds faster).
 
 A consumer extracts the resulting `tendriller-tools-*.tgz` or installs the package
 and uses its declared bins/exports. It independently supplies a bootstrap module

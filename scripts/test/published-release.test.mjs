@@ -262,3 +262,27 @@ test('numeric browser/Node timeout codes retain a scoped release download error'
       error => error.code === 'release_download_failed' && !error.message.includes('private transport diagnostic'));
   }
 });
+
+// The single-file executables are release roles of their own with their own size bounds (and not part of the ordinary aggregate bound).
+test('a published release can require its single-file executables, downloads them under their own bounds and refuses a gap', async () => {
+  const { SEA_PLATFORMS, readSeaNodePin } = await import('../sea-node-pin.mjs');
+  const { seaFile, seaRole } = await import('../sea.mjs');
+  const f = fixture(), version = f.expected.coreRelease;
+  const big = Buffer.alloc(40 * 1024 * 1024, 7);   // each ~40 MB: five together are past the ordinary 256 MiB aggregate once the rest is added
+  const addSea = () => {
+    for (const platform of Object.keys(SEA_PLATFORMS)) {
+      const file = seaFile(version, platform); f.bytes.set(file, big);
+      f.manifest.artifacts.push({ role: seaRole(platform), file, url: `${f.base}/${file}`, sha256: hash(big), size: big.length, type: 'application/gzip' });
+    }
+    f.manifest.sea = { node: readSeaNodePin().version, platforms: Object.keys(SEA_PLATFORMS) };
+    f.saveManifest();
+  };
+  await assert.rejects(f.check({ requireSea: true }), { code: 'release_metadata_invalid' }, 'required executables are missing');
+  assert.equal((await f.check()).artifacts, 13, 'an older release without them still verifies when they are not required');
+  addSea();
+  const limits = { ...RELEASE_DOWNLOAD_LIMITS, totalBytes: 10 * 1024 * 1024 };   // the ordinary aggregate bound is far below the executables' bytes
+  const result = await f.check({ requireSea: true, limits });
+  assert.equal(result.artifacts, 18);
+  f.manifest.artifacts = f.manifest.artifacts.filter(item => item.role !== seaRole('darwin-arm64')); f.saveManifest();
+  await assert.rejects(f.check({ requireSea: true }), { code: 'release_metadata_invalid' }, 'a platform is missing');
+});

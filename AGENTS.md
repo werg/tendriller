@@ -47,7 +47,7 @@ A request for a full-featured application requires domain views, not a raw JSON 
 
 ## Contribute to this repository
 
-Use Node 22.15 or newer (`npm ci --ignore-scripts`). Read [development](docs/DEVELOPMENT.md) before editing. `npm run check` is the core gate; `npm run check:release` includes browser qualification; `npm run build:sea` builds the self-contained single-executable binary (`dist/sea/tendril-<os>-<arch>`). Run `npm run contract:generate` after executable metadata-schema changes.
+Use Node 22.15 or newer (`npm ci --ignore-scripts`). Read [development](docs/DEVELOPMENT.md) before editing. `npm run check` is the core gate; `npm run check:release` includes browser qualification; `npm run build:sea` builds the self-contained single-file executable for this platform from the verified build artifacts on the pinned Node (`scripts/sea-node.json`); releases carry one per platform as the `sea-<os>-<arch>` role, verified like every other release asset ([tools artifacts](docs/tools/ARTIFACTS.md)). Run `npm run contract:generate` after executable metadata-schema changes.
 
 **Keep the cookbooks in step.** Cookbooks in `tendriller-contrib` name the files they were written from as `sources: ["tendriller:<path>", ...]`. After changing, renaming or deleting files here, list the affected cookbooks and update them in the same change:
 
