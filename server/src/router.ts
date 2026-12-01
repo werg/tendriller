@@ -512,9 +512,6 @@ async function routeInner(
     const denied = response.headers.get(PAGE_ACCESS_HEADER);
     if (denied === "signin" || denied === "unavailable") {
       await response.body?.cancel();
-      if (rest.startsWith("_tendril/blobs/")) {
-        return errorResponse(denied === "unavailable" ? 403 : 401, denied === "unavailable" ? "unavailable" : "unauthorized", "Page sign-in required");
-      }
       return pageAdmissionFailure(req, env, page, denied === "unavailable", customHost);
     }
     return response;

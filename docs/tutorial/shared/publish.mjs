@@ -1,7 +1,7 @@
 import { readdir, readFile } from 'node:fs/promises';
-import { bytesToHex, computeCasHash, decodeSignedOperation, encodeSignedOperation, genesisLogId, hexToBytes, operationIdDigest, privatePublicationsTopic } from '@chronolog/peer-session';
+import { bytesToHex, computeCasHash, decodeSignedOperation, encodeSignedOperation, genesisLogId, hexToBytes, operationIdDigest } from '@chronolog/peer-session';
 import { authorityRecord, authorityRecordBytes } from '@tendriller/core/authority';
-import { prepareEncryptedRelease } from '@tendriller/core/private-publication';
+import { publishPrivateRelease } from '@tendriller/core/private-publication';
 import { preparePublication } from '@tendriller/core/publication';
 
 /**
@@ -99,11 +99,13 @@ export async function publishPage(context, { root, session, derivation, branch, 
 
 /**
  * Two-layer private publication:
- * 1. Publishes the generic public shell & preloaded shared dependencies (`publicRoot`) via `$publications` (when provided).
- * 2. Encrypts the bespoke app files, CSS, private params, and external encrypted content blobs under
- *    the target Chronolog key group (`default` or a restricted branch group), uploads opaque ciphertext
- *    blobs to `/_tendril/blobs/<cipherHash>` (and mirrors them in `session.content` for P2P recovery),
- *    and submits the signed encrypted release manifest to `chronolog.publications.<group>`.
+ * 1. Publishes the generic public shell and preloaded shared dependencies (`publicRoot`) through
+ *    `$publications` (when given).
+ * 2. Publishes the bespoke app (files, CSS, private params, on-demand `externalBlobs`) as a private
+ *    release of the target key group (`default` or a restricted branch group): its files are that
+ *    group's private content, its record goes to `chronolog.publications.<group>`, and the host
+ *    keeps the opaque ciphertext for the page's readers because public `$publications` retains it
+ *    (`@tendriller/core/private-publication`).
  */
 export async function publishEncryptedPage(context, {
   session,
@@ -115,8 +117,6 @@ export async function publishEncryptedPage(context, {
   params,
   group = 'default',
   branch = 'main',
-  commitSha,
-  message,
   derivation,
   runtime = 'external',
 } = {}) {
@@ -125,78 +125,19 @@ export async function publishEncryptedPage(context, {
   if (publicRoot) {
     publicResult = await publishPage(context, { root: publicRoot, session, derivation, runtime });
   }
-  let prepared;
-  if (typeof session.currentEpoch === 'function' && typeof session.epochKey === 'function') {
-    let epoch = await Promise.resolve(session.currentEpoch(group));
-    if (epoch < 0 && group === 'default' && typeof session.rotateEpoch === 'function') {
-      await session.rotateEpoch();
-      epoch = await Promise.resolve(session.currentEpoch(group));
-    }
-    const epochKey = epoch >= 0 ? await Promise.resolve(session.epochKey(epoch, group)) : null;
-    if (!(epochKey instanceof Uint8Array)) {
-      throw Object.assign(Error(`Missing epoch key for group ${group} epoch ${epoch}.`), { code: 'private_pub_key_missing' });
-    }
-    const logId = session.logId || session.applicationId || context.page.applicationId;
-    prepared = await prepareEncryptedRelease({
-      files: encryptedFiles,
-      externalBlobs,
-      entry,
-      css,
-      params,
-      logId,
-      group,
-      epoch,
-      epochKey,
-      commitSha,
-      message,
-    });
-  } else if (typeof session.extensions?.call === 'function') {
-    prepared = await session.extensions.call('privatePub.prepare', [{
-      files: encryptedFiles,
-      externalBlobs,
-      entry,
-      css,
-      params,
-      group,
-      commitSha,
-      message,
-    }]);
-    for (const u of prepared.uploads ?? []) {
-      if (!(u.bytes instanceof Uint8Array)) u.bytes = new Uint8Array(u.bytes);
-    }
-  } else {
-    throw Object.assign(Error(`Cannot seal encrypted release for group ${group}: session exposes neither epochKey() nor privatePub.prepare extension.`), { code: 'private_pub_key_missing' });
-  }
-
-  for (const upload of prepared.uploads) {
-    if (context.host?.blobs?.put) {
-      await context.host.blobs.put(upload.cipherHash, upload.bytes);
-    }
-    if (session.content?.put) {
-      await session.content.put(upload.bytes, { visibility: 'public', mediaType: 'application/octet-stream' }).catch(() => {});
-    }
-  }
-
-  const pubTopic = privatePublicationsTopic(group);
-  const previous = (await session.query(pubTopic, { branch }))?.value ?? null;
-  const prevRev = previous?.revision ?? 0;
-  const op = await session.submit({
-    operationId: `priv-pub-${group.slice(0, 12)}-${branch}-${prepared.plainRootHash.slice(0, 16)}-r${prevRev}`,
-    awaitMaterialized: true,
-    updates: [{
-      topic: pubTopic,
-      input: {
-        action: 'publish',
-        branch,
-        release: prepared.release,
-        ...(prevRev > 0 ? { expectedRevision: prevRev } : {}),
-      },
-    }],
+  const { createCasMirrorClient } = await import('@chronolog/peer-session/mirror');
+  const mirror = context.host?.base && context.host?.fetch
+    ? createCasMirrorClient(context.host.base, { fetch: context.host.fetch })
+    : null;
+  const published = await publishPrivateRelease(session, {
+    files: [...encryptedFiles, ...externalBlobs],
+    entry,
+    css,
+    params: params ?? {},
+    group,
+    branch,
+    ...(mirror ? { mirror } : {}),
   });
-  const outcome = await op.materialized();
-  if (outcome.outcome !== 'accepted') {
-    throw Object.assign(Error(`Encrypted publication rejected (${outcome.rejectionCode ?? outcome.outcome})`), { code: outcome.rejectionCode ?? 'private_publication_rejected' });
-  }
   const pageUrl = context.page.pageUrl;
   const branchUrl = branch && branch !== 'main' && pageUrl ? `${pageUrl.replace(/\/+$/u, '')}/#~${branch}` : pageUrl;
   return {
@@ -205,10 +146,10 @@ export async function publishEncryptedPage(context, {
     encrypted: true,
     group,
     branch,
-    opId: op.id,
-    revision: prevRev + 1,
-    plainRootHash: prepared.plainRootHash,
-    bundleCipherHash: prepared.release.bundle.cipherHash,
+    opId: published.opId,
+    revision: published.revision,
+    treeRoot: published.treeRoot,
+    retainOpId: published.retainOpId,
     ...(publicResult ? { publicVersion: publicResult.version, publicPublicationId: publicResult.publicationId } : {}),
   };
 }

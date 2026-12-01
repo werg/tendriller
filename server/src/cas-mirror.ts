@@ -31,7 +31,7 @@ import { fileKey } from './files';
 import { errorResponse, HttpError } from './http';
 import { immutableObject } from './immutable-cache';
 import { guessType } from './mime';
-import { handlePrivateBlob, PRIVATE_BLOB_ROUTE } from './private-blobs';
+import { getRetainedNode, hasRetainedNode, putRetainedNode } from './retained-cas';
 import { createTendrilBlindSyncStore } from './sync-store';
 import type { Tendril } from './tendril';
 
@@ -47,7 +47,7 @@ const MAX_MIRROR_CAS_NODES = CONTROL_CAS_LIMITS.maxNodes;
 const MAX_MIRROR_CAS_TOTAL_BYTES = CONTROL_CAS_LIMITS.maxTotalBytes;
 /** One sync-v3 request body (Chronolog's handler default): bounded so one call cannot monopolize the object. */
 const MAX_SYNC_REQUEST_BYTES = 8 * 1024 * 1024;
-export const CAS_MIRROR_ROUTE = /^(?:cas\/(?:batch|(?:sha256-)?[0-9a-f]{64})|(?:derivations|audits)\/(?:sha256-)?[0-9a-f]{64}|trees\/(?:sha256-)?[0-9a-f]{64}(?:\/.*)?|sync\/(?:control|mailbox)|blobs\/[0-9a-f]{64})$/u;
+export const CAS_MIRROR_ROUTE = /^(?:cas\/(?:batch|(?:sha256-)?[0-9a-f]{64})|(?:derivations|audits)\/(?:sha256-)?[0-9a-f]{64}|trees\/(?:sha256-)?[0-9a-f]{64}(?:\/.*)?|sync\/(?:control|mailbox))$/u;
 
 const SAFE_HEADERS: Readonly<Record<string, string>> = Object.freeze({
   'X-Content-Type-Options': 'nosniff',
@@ -96,9 +96,15 @@ function casNodePublic(t: Tendril, state: ControlState | null, hash: string): bo
 
 function createTendrilMirrorStore(t: Tendril, state: ControlState | null, principal: Principal): CasMirrorStore {
   const mailboxCas = state !== null && !state.genesis.privateLog && principalHasRole(t, state, principal, 'read');
+  // Retained opaque nodes (a group's private release ciphertext, `retained-cas.ts`): readers only.
+  const retainedReadable = state !== null && principalHasRole(t, state, principal, 'read');
   const lookup = async (hash: string): Promise<Uint8Array | null> => {
     const control = t.db.one<{ bytes: ArrayBuffer | Uint8Array }>('SELECT bytes FROM control_cas WHERE hash = ?', hash);
     if (control) return asBytes(control.bytes);
+    if (retainedReadable) {
+      const retained = await getRetainedNode(t, hash);
+      if (retained) return retained;
+    }
     if (mailboxCas) {
       const row = t.db.one<{ bytes: ArrayBuffer | Uint8Array }>('SELECT bytes FROM mailbox_cas WHERE hash = ?', hash);
       if (row) return asBytes(row.bytes);
@@ -113,11 +119,14 @@ function createTendrilMirrorStore(t: Tendril, state: ControlState | null, princi
     async hasNode(hash) {
       if (t.db.one('SELECT 1 AS x FROM control_cas WHERE hash = ?', hash)) return true;
       if (mailboxCas && t.db.one('SELECT 1 AS x FROM mailbox_cas WHERE hash = ?', hash)) return true;
+      if (retainedReadable && hasRetainedNode(t, hash)) return true;
       return publishedFileReadable(t, state, principal, hash);
     },
     getNode: lookup,
 
     async putNode(hash, encodedNode) {
+      // A node the retained sets reach goes to R2, never into the replayed control CAS.
+      if (await putRetainedNode(t, state, hash, encodedNode)) return;
       if (t.db.one('SELECT 1 AS x FROM control_cas WHERE hash = ?', hash)) return;
       const stats = t.db.one<{ n: number; total: number }>('SELECT COUNT(*) AS n, COALESCE(SUM(LENGTH(bytes)), 0) AS total FROM control_cas');
       if ((stats?.n ?? 0) >= MAX_MIRROR_CAS_NODES || (stats?.total ?? 0) + encodedNode.byteLength > MAX_MIRROR_CAS_TOTAL_BYTES) {
@@ -173,12 +182,8 @@ function readableServedTreeHashes(t: Tendril, state: ControlState | null, princi
   return out;
 }
 
-/** Handle `/_tendril/{cas,derivations,audits,trees,sync,blobs}/*` inside a Tendril Durable Object. */
+/** Handle `/_tendril/{cas,derivations,audits,trees,sync}/*` inside a Tendril Durable Object. */
 export async function handleCasMirror(t: Tendril, req: Request, sub: string, principal: Principal): Promise<Response> {
-  const blobMatch = PRIVATE_BLOB_ROUTE.exec(sub);
-  if (blobMatch) {
-    return handlePrivateBlob(t, req, blobMatch[1]!, principal);
-  }
   const orig = new URL(req.url);
   const forwarded = new Request(new URL(`/${sub}${orig.search}`, orig.origin).toString(), {
     method: req.method,

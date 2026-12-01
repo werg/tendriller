@@ -6,7 +6,7 @@ import { createApplicationSession, openApplicationDevice, privatePublicationsTop
 import { MemoryBytesStore } from '@chronolog/peer-session/kernel';
 import { createPageGenesis, installPrivateReducers } from '../../session/admission.mjs';
 import { buildTwoLayerPrivatePage, generatePrivateShellHtml } from '../../tools/cli/lib/page-derivation.mjs';
-import { openEncryptedRelease, prepareEncryptedRelease } from '../../contract/private-publication.mjs';
+import { openPrivateRelease, publishPrivateRelease } from '../../session/private-publication.mjs';
 
 const REPO_ROOT = fileURLToPath(new URL('../../', import.meta.url));
 
@@ -24,7 +24,7 @@ export default {
 };
 `;
 
-describe('Tendriller private reducers + two-layer encrypted publications', () => {
+describe('Tendriller private reducers + private releases', () => {
   it('keeps app reducers off public genesis and publishes encrypted UI + confidential branch views', async () => {
     const admin = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
     const hostKey = 'f'.repeat(64);
@@ -65,11 +65,11 @@ describe('Tendriller private reducers + two-layer encrypted publications', () =>
       assert.equal((await addOp.materialized()).outcome, 'accepted');
       assert.deepEqual((await session.query('journal')).value, ['encrypted entry']);
 
-      // Simulate opaque host blob store and publish an encrypted two-layer release.
-      const r2Blobs = new Map();
-      const epoch = session.currentEpoch('default');
-      const epochKey = session.epochKey(epoch, 'default');
-      const prepared = await prepareEncryptedRelease({
+      // Publish the private release; the host (a mirror stand-in) receives only ciphertext nodes.
+      const hostNodes = new Map();
+      const mirror = { async pushSubgraph(_root, nodes) { for (const n of nodes) hostNodes.set(n.hash, n.bytes); return true; } };
+      await session.rotateEpoch();
+      await publishPrivateRelease(session, {
         files: [
           { path: 'app.mjs', bytes: new TextEncoder().encode('export function mount(root){ root.textContent = "Private App"; }'), type: 'text/javascript; charset=utf-8' },
           { path: 'app.css', bytes: new TextEncoder().encode('body{background:#111}'), type: 'text/css; charset=utf-8' },
@@ -77,31 +77,18 @@ describe('Tendriller private reducers + two-layer encrypted publications', () =>
         entry: 'app.mjs',
         css: ['app.css'],
         params: { title: 'My Private Journal' },
-        logId: session.logId,
-        group: 'default',
-        epoch,
-        epochKey,
+        mirror,
       });
-      for (const u of prepared.uploads) r2Blobs.set(u.cipherHash, u.bytes);
-      const pubOp = await session.submit({
-        awaitMaterialized: true,
-        updates: [{ topic: privatePublicationsTopic('default'), input: { action: 'publish', branch: 'main', release: prepared.release } }],
-      });
-      assert.equal((await pubOp.materialized()).outcome, 'accepted');
-      assert.equal(r2Blobs.size, 1);
-      // Host R2 blob never contains plaintext title or code.
-      const rawCipher = new TextDecoder().decode(r2Blobs.get(prepared.release.bundle.cipherHash));
-      assert.equal(rawCipher.includes('Private App'), false);
-      assert.equal(rawCipher.includes('My Private Journal'), false);
+      assert.ok(hostNodes.size >= 3);
+      for (const bytes of hostNodes.values()) {
+        const raw = new TextDecoder().decode(bytes);
+        assert.equal(raw.includes('Private App'), false);
+        assert.equal(raw.includes('My Private Journal'), false);
+      }
 
-      // Reader decrypts from `chronolog.publications.default` + opaque R2 blob cleanly.
+      // A reader opens it from `chronolog.publications.default`.
       const pubState = (await session.query(privatePublicationsTopic('default'), { branch: 'main' })).value;
-      const opened = await openEncryptedRelease({
-        release: pubState.current.release,
-        fetchBlob: async hash => r2Blobs.get(hash) ?? null,
-        logId: session.logId,
-        epochKey: session.epochKey(pubState.current.release.bundle.epoch, 'default'),
-      });
+      const opened = await openPrivateRelease(session, pubState.current);
       assert.equal(opened.params.title, 'My Private Journal');
       assert.ok(new TextDecoder().decode(opened.files.get('app.mjs').bytes).includes('Private App'));
 
