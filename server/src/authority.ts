@@ -17,9 +17,8 @@ import {
 } from '@chronolog/authority';
 import {
   ContentAddressedStore, MemoryBytesStore, collectControlReferencedCasHashes, createReplayCheckpoint, createReplaySqliteDriver, decodeSignedOperation, parseCasRef, putCoverage, readReplayCheckpoint,
-  decodeLogGenesis, genesisLogId, MAX_CONTROL_OP_BYTES, type ControlAdmissionSummary,
+  decodeLogGenesis, genesisLogId, keyedMapEntries, MAX_CONTROL_OP_BYTES, type ControlAdmissionSummary, type KeyedMap,
 } from '@chronolog/peer-session/kernel';
-import { keyedMapEntries, type KeyedMap } from '@chronolog/peer-session';
 import {
   authorityRecord, authorityRecordBytes, type AuthorityRecord, type HostAppConfig, type HostApplication,
 } from '../../contract/authority.mjs';
