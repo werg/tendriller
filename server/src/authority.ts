@@ -367,7 +367,9 @@ export async function applicationMetadata(t: Tendril, options: { readonly includ
     const vRow = t.db.one<{ entry: string }>('SELECT entry FROM versions WHERE version = ?', currentVersion);
     if (vRow) {
       const files = t.db.all<{ path: string; hash: string; size: number; type: string }>('SELECT path, hash, size, type FROM version_files WHERE version = ? ORDER BY path', currentVersion);
-      if (files.length > 0) seededVersion = { version: currentVersion, entry: vRow.entry, files };
+      const bootstrap = t.db.get<{ version?: number; release?: { treeRoot?: string } } | null>('bootstrap_pub_receipt', null);
+      const treeRoot = bootstrap?.version === currentVersion ? bootstrap.release?.treeRoot : undefined;
+      if (files.length > 0) seededVersion = { version: currentVersion, entry: vRow.entry, files, ...(treeRoot ? { treeRoot } : {}) };
     }
   }
   const genesisRec = t.db.get<AuthorityRecord | null>(GENESIS_KEY, null);

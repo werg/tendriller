@@ -357,9 +357,14 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
       })).digest('hex').slice(0, 16);
       return `pub-${currentRevision + 1}-${digest}`;
     })();
-    let publication;
+    let publication, treeNode = null;
     try {
-      publication = await control.preparePublication({ operationId, entry: source.entry, files: manifestFiles });
+      // The files' chronolog-tree/v1: peers (the agent's release retainer, publication-recover)
+      // address and retain the release's files through it once the host prunes this version.
+      const { preparePublication } = await import('@tendriller/core/publication');
+      const prepared = await preparePublication(source.files.map(file => ({ path: file.path, bytes: new Uint8Array(file.bytes), type: file.type })));
+      treeNode = prepared.tree;
+      publication = await control.preparePublication({ operationId, entry: source.entry, files: manifestFiles, treeRoot: prepared.treeRoot });
       const uniqueFiles = [...new Map(source.files.map(file => [file.sha256, file])).values()];
       const deltaAssets = uniqueFiles
         .filter(file => !knownHashes.has(`${file.sha256}:${file.size}`))
@@ -382,6 +387,10 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
           uniqueFiles.map(file => ({ hash: file.sha256, bytes: file.bytes })),
           { signal },
         );
+        if (treeNode) {
+          if (typeof session.cas?.put === 'function') await session.cas.put(treeNode.bytes, treeNode.links, 'public');
+          else if (typeof session.extensions?.call === 'function') await session.extensions.call('cas.put', [treeNode.bytes, treeNode.links, 'public']);
+        }
       } catch { /* Never fail a committed publish if blob retention is unavailable. */ }
       return receipt;
     } catch (error) {

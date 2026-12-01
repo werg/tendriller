@@ -195,7 +195,7 @@ export async function exchangePeerPublication(
     const existingReceipt = t.db.get<PeerPublicationReceipt | null>(`pub_receipt:${parsed.opId}`, null);
     if (existingReceipt) return structuredClone(existingReceipt);
 
-    const payload = pubUpdate.input as { action?: unknown; branch?: unknown; entry?: unknown; files?: unknown };
+    const payload = pubUpdate.input as { action?: unknown; branch?: unknown; entry?: unknown; files?: unknown; treeRoot?: unknown };
     if (payload.action !== 'publish' || typeof payload.entry !== 'string' || !Array.isArray(payload.files) || !payload.files.length || payload.files.length > MAX_PUBLICATION_FILES) {
       throw new HttpError(400, 'peer_publication_invalid', 'Invalid $publications payload');
     }
@@ -294,6 +294,9 @@ export async function exchangePeerPublication(
         timestampMs: Number(parsed.authorTimestampMs),
         entry: payload.entry,
         files: [...files.values()],
+        // The signed chronolog-tree/v1 of the files: the browser that creates genesis republishes
+        // the release with it, so peers can address and retain its files (publication-blobs.mjs).
+        ...(typeof payload.treeRoot === 'string' && /^cas:sha256-[0-9a-f]{64}$/u.test(payload.treeRoot) ? { treeRoot: payload.treeRoot } : {}),
       };
       let receipt: PeerPublicationReceipt | null = null;
       await createVersion(t, files, null, parsed.author, {

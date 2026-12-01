@@ -55,7 +55,7 @@ export function publicationControl(context, definition) {
         receipt: await context.host.peers.publication(saved.opId),
       } : null;
     },
-    async preparePublication({ operationId, entry = 'index.html', files }) {
+    async preparePublication({ operationId, entry = 'index.html', files, treeRoot }) {
       const name = `pub-v2-${digest(operationId)}.json`;
       const saved = await context.readPrivate(name, true);
       if (saved) {
@@ -84,6 +84,9 @@ export function publicationControl(context, definition) {
             action: 'publish',
             entry,
             files,
+            // The files' chronolog-tree/v1 (`@tendriller/core/publication`): how peers address,
+            // retain and recover them once the host prunes this version.
+            ...(typeof treeRoot === 'string' ? { treeRoot } : {}),
             ...(previous ? { previous: previous.opId, expectedRevision: previous.revision } : {}),
           },
         }],
