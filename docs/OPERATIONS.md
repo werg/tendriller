@@ -11,7 +11,7 @@ snapshots and 90-day analytics retention.
 
 ## Fresh storage baseline
 
-Check the current Durable Object schema revision with `node scripts/storage-schema.mjs`: **revision 17** (consolidated page metadata; Chronolog public control ops `control_ops`/`control_cas`; `checkpoints`; the sync-v3 encrypted mailbox `mailbox_ops`/`mailbox_envelopes`/`mailbox_cas`; the history archive index `history_segments`/`history_control` and `mailbox_ops.segment`; host admission attestations, invite redemptions, device pairings, publication versions, agent grants and hosted MCP participant tables). Table names and `meta` keys carry no version prefix. A mismatched existing schema is rejected before mutation, so provision a fresh Durable Object namespace.
+Check the current Durable Object schema revision with `node scripts/storage-schema.mjs`: **revision 18** (consolidated page metadata; Chronolog public control ops `control_ops`/`control_cas`; `checkpoints`; the sync-v3 encrypted mailbox `mailbox_ops`/`mailbox_envelopes`/`mailbox_cas` with `log_id` retention on evicted tombstones; the history archive index `history_segments`/`history_control` and `mailbox_ops.segment`; host admission attestations, invite redemptions, device pairings, branch-aware publication versions `versions`/`branch_versions`, encrypted publication blobs, agent grants and hosted MCP participant tables). Table names and `meta` keys carry no version prefix. A mismatched existing schema is rejected before mutation, so provision a fresh Durable Object namespace.
 
 This pre-release target uses fresh matching storage only — there are no legacy migration paths or compatibility readers:
 1. Initialize fresh D1 `ACCOUNTS` using Wrangler `d1 migrations apply ACCOUNTS --remote --config <selected-config>` and all ordered migrations in `server/migrations/`: `0001_accounts.sql` through `0008_custom_subdomains.sql` establish accounts, agents, broadcasts, limits, billing, OAuth/groups, and domain routing; `0009_premium_grants.sql` adds complimentary grants, mandatory audit triggers, billing exemptions and effective quota guards; `0010_operational_analytics.sql` adds aggregate usage and inventory. The engine exports `@tendriller/engine/{accounts,agents,broadcasts,limits,billing,oauth-groups,custom-domains,custom-subdomains,premium-grants,analytics}-schema`. Verify `d1_migrations` records all ten; applying raw SQL alone leaves the journal empty and makes the next CI apply attempt duplicate table creation. This baseline does not convert legacy storage. An existing current-baseline D1 with migrations 0001–0008 can apply 0009–0010 normally; no reset or new Durable Object namespace is needed for these two additions.
@@ -24,30 +24,15 @@ This pre-release target uses fresh matching storage only — there are no legacy
 
 `scripts/provision.mjs` plans and provisions fresh named Worker, D1, R2, and domain resources and writes a complete Wrangler config. Review resource names and page-domain isolation before deploying.
 
-## Required revision 17 cutover
+## Recorded revision 18 deployment in the existing s11 Workers
 
-The current source requires **revision 17**. Public mailbox rows retain the exact
-signed `log_id` alongside the operation identity even after quota eviction removes
-the payload. This keeps source-following and destination revocation correct for
-tombstones. The schema-content guard rejects an older namespace before mutation;
-there is no conversion or fallback reader.
-
-The checked-in staging/production configs still describe the actually provisioned
-revision-16 resources below. They are deployment records, not ready revision-17
-bindings. A future cutover requires fresh D1 and Durable Object resources:
-
-1. Provision fresh `tendriller-<env>-s17-accounts` and record its real returned
-   database name and ID in the chosen environment config.
-2. Apply the ordered D1 migrations. Add a new `storage-17` migration for
-   `TendrilS17`, `AdmissionS17` and `AgentHubS17`, then bind those fresh classes.
-   Keep earlier migration records and exported class names required by Cloudflare.
-3. Set `<ENV>_STORAGE_SCHEMA` to `17` only after those resources are ready and
-   review the resulting config. The normal workflow compares that value with
-   `node scripts/storage-schema.mjs` and refuses a mismatch.
-4. Follow the normal deployment/readiness checks before enabling new page
-   creation. Old pages and agent registrations do not transfer to these resources.
-
-No new resource IDs or readiness variables are supplied by this source change.
+Revision 18 keeps the `tendriller-{staging,production}-s11` Worker scripts, their
+secrets, public routes and `FILES` buckets (content-addressed runtime and opaque encrypted
+publication files). It binds fresh storage: fresh D1 databases
+`tendriller-staging-s18-accounts` and `tendriller-production-s18-accounts` and the Durable
+Object classes `TendrilS18`, `AdmissionS18` and `AgentHubS18` (migration tag `storage-18` in
+`server/wrangler.<env>.jsonc`). Earlier classes (`S13`–`S17`) stay exported so previously
+applied Cloudflare migrations remain inert without dropping classes.
 
 ## Recorded revision 16 deployment in the existing s11 Workers
 
