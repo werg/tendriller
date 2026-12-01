@@ -138,9 +138,15 @@ async function installBigTopic(world, runtime, params) {
   const slug = params.slug;
   world.bigTopics ??= new Set();
   if (world.bigTopics.has(slug)) return;
-  const input = { imports: { '@chaos/big': BIG_SOURCE }, topics: { big: { module: '@chaos/big', fuel: { mode: 'metered', max: 1_000_000 } } } };
+  const { computeCasHash } = await import('@chronolog/peer-session/kernel');
+  const casUri = `cas:sha256-${computeCasHash(new TextEncoder().encode(BIG_SOURCE), [])}`;
+  const input = {
+    imports: { '@chaos/big': casUri },
+    topics: { big: { module: '@chaos/big', fuel: { mode: 'metered', max: 1_000_000 } } },
+    modules: { [casUri]: BIG_SOURCE },
+  };
   const bind = page => page.evaluate(async ({ input, operationId }) => {
-    const operation = await window.tendril.application.backend.updatePrivateReducers({ ...input, operationId });
+    const operation = await window.tendril.application.backend.submit({ operationId, updates: [{ topic: 'chronolog.reducers.default', input }] });
     const outcome = await operation.materialized();
     return { outcome: outcome?.outcome ?? null, rejectionCode: outcome?.rejectionCode ?? null };
   }, { input, operationId: `chaos-${slug}-big-topic-${Date.now()}` });

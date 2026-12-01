@@ -35,10 +35,16 @@ async function installSlowReducer(world, runtime, model, params) {
   const slug = params.slug;
   world.slowReducers ??= new Set();
   if (world.slowReducers.has(slug)) return;
-  const input = { imports: { '@chaos/slow': SLOW_SOURCE }, topics: { slow: { module: '@chaos/slow', fuel: { mode: 'metered', max: SLOW_FUEL } } } };
+  const { computeCasHash } = await import('@chronolog/peer-session/kernel');
+  const casUri = `cas:sha256-${computeCasHash(new TextEncoder().encode(SLOW_SOURCE), [])}`;
+  const input = {
+    imports: { '@chaos/slow': casUri },
+    topics: { slow: { module: '@chaos/slow', fuel: { mode: 'metered', max: SLOW_FUEL } } },
+    modules: { [casUri]: SLOW_SOURCE },
+  };
   const bind = page => page.evaluate(async ({ input, operationId }) => {
     const backend = window.tendril.application.backend;
-    const operation = await backend.updatePrivateReducers({ ...input, operationId });
+    const operation = await backend.submit({ operationId, updates: [{ topic: 'chronolog.reducers.default', input }] });
     const outcome = await operation.materialized();
     return { outcome: outcome?.outcome ?? null, rejectionCode: outcome?.rejectionCode ?? null };
   }, { input, operationId: `chaos-${slug}-slow-topic-${Date.now()}` });
