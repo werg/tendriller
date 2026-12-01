@@ -315,12 +315,14 @@ export async function runAgent(workspace, { signal, report: rawReport = () => {}
       });
       entry.contentPinner = attachAgentContentPinner(owner.session, { signal: pageSignal });
       // Every release $publications retains stays recoverable from this peer after the host prunes it.
-      entry.releaseRetainer = attachReleaseRetainer(owner.session, {
-        ...(typeof context.page?.directory === 'string' ? { spool: fileReleaseSpool(releaseSpoolDirectory(context.page.directory)) } : {}), signal: pageSignal });
-      // Private releases: pinned here, and republished under a rotated epoch (a removed member cannot open the next one).
       const { createCasMirrorClient } = await import('@chronolog/peer-session/mirror');
+      const hostMirror = context.host?.base && context.host?.fetch ? createCasMirrorClient(context.host.base, { fetch: context.host.fetch }) : null;
+      entry.releaseRetainer = attachReleaseRetainer(owner.session, {
+        ...(typeof context.page?.directory === 'string' ? { spool: fileReleaseSpool(releaseSpoolDirectory(context.page.directory)) } : {}),
+        ...(hostMirror ? { mirror: hostMirror } : {}), signal: pageSignal });
+      // Private releases: pinned here, and republished under a rotated epoch (a removed member cannot open the next one).
       entry.privateReleaseKeeper = attachPrivateReleaseKeeper(owner.session, {
-        ...(context.host?.base && context.host?.fetch ? { mirror: createCasMirrorClient(context.host.base, { fetch: context.host.fetch }) } : {}),
+        ...(hostMirror ? { mirror: hostMirror } : {}),
         signal: pageSignal, report: value => report({ page: id, slug: entry.slug, ...value }) });
       // As the page's signed-frontier signer, close history over each published release so the host serves it.
       entry.frontierCloser = attachFrontierCloser(owner.session, { signal: pageSignal, report: value => report({ page: id, slug: entry.slug, ...value }) });

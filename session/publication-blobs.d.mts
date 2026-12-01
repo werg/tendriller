@@ -120,5 +120,5 @@ export interface ReleaseBlobSpool {
  */
 export function attachReleaseRetainer(
   session: BlobCapableSession | null | undefined,
-  options?: { readonly spool?: ReleaseBlobSpool; readonly signal?: AbortSignal; readonly fileTimeoutMs?: number },
+  options?: { readonly spool?: ReleaseBlobSpool; readonly mirror?: { fetchNode(hash: string): Promise<{ hash: string; bytes: Uint8Array } | null> }; readonly signal?: AbortSignal; readonly fileTimeoutMs?: number },
 ): Readonly<{ retainNow(): Promise<{ readonly retained: number; readonly pending: number }>; close(): void }>;

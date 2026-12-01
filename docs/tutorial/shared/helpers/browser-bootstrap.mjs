@@ -178,13 +178,21 @@ export async function bootstrapBrowser({ configuration, device, imports, topics,
 export async function finalizeFirstBrowserGenesis({ session, opened }) {
   if (!opened?.created) return;
   try {
-    if (opened.seededVersion?.files?.length && typeof session.publishRelease === 'function') {
+    if (opened.seededVersion?.files?.length && typeof session.submit === 'function') {
       const pubState = session.topic?.('$publications');
       if (!Object.values(pubState?.branches ?? {}).some(branch => (branch?.revision ?? 0) > 0)) {
-        await session.publishRelease({
-          entry: opened.seededVersion.entry || 'index.html',
-          files: opened.seededVersion.files,
-          operationId: `browser-first-v${opened.seededVersion.version}`,
+        const { version, entry, files, treeRoot } = opened.seededVersion;
+        // The seeded release keeps the deploy's signed treeRoot: peers address, retain and
+        // recover its files through it (`@tendriller/core/publication-blobs`).
+        await session.submit({
+          operationId: `browser-first-v${version}`,
+          visibility: 'public',
+          updates: [{ topic: '$publications', input: {
+            action: 'publish',
+            entry: entry || 'index.html',
+            files: files.map(({ path, hash, size, type }) => ({ path, hash, size, type })),
+            ...(typeof treeRoot === 'string' ? { treeRoot } : {}),
+          } }],
         });
         // The session's host sync-v3 link pushes the signed release with its next facts.
       }

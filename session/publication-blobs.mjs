@@ -253,7 +253,7 @@ async function retainedReleases(session) {
  * retained only when the files rebuild its signed `treeRoot` exactly; one still missing bytes
  * is retried on the next change or peer link.
  */
-export function attachReleaseRetainer(session, { spool, signal, fileTimeoutMs = 15_000 } = {}) {
+export function attachReleaseRetainer(session, { spool, mirror, signal, fileTimeoutMs = 15_000 } = {}) {
   if (!session || typeof session.content?.put !== 'function' || typeof session.query !== 'function' || !session.cas?.put) {
     return Object.freeze({ retainNow: async () => ({ retained: 0, pending: 0 }), close() {} });
   }
@@ -272,7 +272,8 @@ export function attachReleaseRetainer(session, { spool, signal, fileTimeoutMs = 
     return fetched && await matchesHash(fetched, file.hash) ? fetched : null;
   };
   const retainOne = async release => {
-    const refs = await releaseBlobRefs(session, release);
+    // The tree node from this peer, else the host's CAS mirror (it serves the served releases' trees).
+    const refs = await releaseBlobRefs(session, release, mirror ? { mirror } : {});
     const entries = [];
     for (const file of release.files) {
       checkFile(file);

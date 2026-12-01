@@ -643,4 +643,20 @@ describe('published branch views, participant routing, and branch ACLs', () => {
     });
     expect(missingBranch.status).toBe(404);
   });
+
+  it('hands the bootstrap publication\'s signed treeRoot to the browser that creates genesis', async () => {
+    const page = await createTestPage();
+    const publisher = await createSigningIdentity();
+    const prepared = await body(await page.ownerApi('POST', 'application', { executionProfile: 'chronolog-v2', publisherKeys: [publisher.publicKey] }));
+    const release = await preparePublication([{ path: 'index.html', bytes: encoder.encode('<!doctype html><h1>Seeded</h1>') }]);
+    const preOp = await signControlOp(hexToBytes(prepared.selection.id), publisher, `pre-${crypto.randomUUID()}`, [{
+      topic: '$publications',
+      input: { action: 'publish', entry: 'index.html', files: release.files, treeRoot: release.treeRoot },
+    }]);
+    await body(await page.ownerApi('POST', 'peers/publication', { action: 'publish', op: authorityRecord(preOp), assets: release.assets }));
+    // Without it the seeded on-log release names no tree, and no peer can retain or recover its files.
+    const metadata = await body(await page.ownerApi('GET', 'application'));
+    expect(metadata.seededVersion?.treeRoot).toBe(release.treeRoot);
+    expect(metadata.seededVersion?.files.map((f: { path: string }) => f.path)).toEqual(['index.html']);
+  });
 });

@@ -33,6 +33,8 @@ export interface HostApplication {
     readonly version: number;
     readonly entry: string;
     readonly files: readonly { readonly path: string; readonly hash: string; readonly size: number; readonly type: string }[];
+    /** The bootstrap publication's signed `chronolog-tree/v1` of the files. */
+    readonly treeRoot?: string;
   } | null;
   /**
    * With `application({ bootstrap: true })` after genesis: every stored control record, for a

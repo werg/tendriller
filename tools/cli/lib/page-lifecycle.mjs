@@ -111,7 +111,7 @@ export async function reseedPublication({ session, control }, { output, signal, 
   let lastError;
   for (let attempt = 0; attempt < attempts; attempt++) {
     try {
-      const publication = await control.preparePublication({ operationId: `reseed-${String(current.opId).slice(0, 16)}`, entry: current.entry, files });
+      const publication = await control.preparePublication({ operationId: `reseed-${String(current.opId).slice(0, 16)}`, entry: current.entry, files, ...(current.treeRoot ? { treeRoot: current.treeRoot } : {}) });
       const receipt = await control.publish(publication, assets);
       report({ reseed: 'published', version: receipt?.version ?? null });
       return { republished: true, receipt };
