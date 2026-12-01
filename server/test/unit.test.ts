@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { emojiIconSvg, injectRuntime } from "../src/inject";
-import { buildAgentPrompt } from "../src/landing";
+import { buildAgentPrompt, landingPage } from "../src/landing";
 import { resolveType } from "../src/mime";
 import { isEmojiIcon } from "../src/pwa";
 import { normalizeFilePath } from "../src/urls";
@@ -223,6 +223,7 @@ describe("helpers", () => {
     expect(bare).toContain("https://staging.tendriller.dev/api/readiness");
     expect(bare).toContain("https://staging.tendriller.dev/.well-known/tendriller.json");
     expect(bare).toContain("https://staging.tendriller.dev/docs/BUILD_AN_APP.md");
+    expect(bare).toContain("https://staging.tendriller.dev/docs/SESSION_PAGES.md");
     expect(bare).toContain('--owner "$OWNER_EMAIL"');
     expect(bare).toContain("Do not open the HTML homepage in a browser");
     expect(bare).not.toMatch(/[^\s@]+@[a-zA-Z][^\s@]*\.[a-zA-Z]{2,}/);
@@ -244,6 +245,20 @@ describe("helpers", () => {
     const invalid = buildAgentPrompt("https://tendriller.dev", { email: "not-an-email" });
     expect(invalid).toContain('--owner "$OWNER_EMAIL"');
     expect(invalid).not.toContain("not-an-email");
+  });
+
+  it("landingPage documents per-repo session remote control with easy get-started commands", () => {
+    const html = landingPage("https://tendriller.dev");
+    expect(html).toContain('id="session-remote"');
+    expect(html).toContain("Session remote");
+    expect(html).toContain("tendril workspace default ~/agent");
+    expect(html).toContain("tendril session install --harness all --portable");
+    expect(html).toContain('href="https://tendriller.dev/docs/SESSION_PAGES.md"');
+    expect(html).toContain(".claude/settings.json");
+    expect(html).toContain(".codex/hooks.json");
+    expect(html).toContain(".agents/hooks.json");
+    expect(html).toContain('id="copy-session-cmds"');
+    expect(html).toContain('id="load-session-prompt"');
   });
 
 });

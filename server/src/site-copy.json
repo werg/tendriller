@@ -31,6 +31,10 @@
       "promptHint": "Includes setup commands and Markdown doc links — ready to paste directly into your agent.",
       "prompts": [
         {
+          "label": "Session remote",
+          "text": "Set up per-repo Tendriller session companion pages in this repository using {base}/docs/SESSION_PAGES.md — install portable fail-open hooks for Claude Code (.claude/settings.json), Codex (.codex/hooks.json), and Antigravity (.agents/hooks.json), set my default workspace, and add concise AGENTS.md rules so long coding sessions open a live phone-friendly remote control with status, task burn-down, approvals, and chat/voice steering, and shut down the shared on-demand client when sessions end."
+        },
+        {
           "label": "Kitchen",
           "text": "A kitchen companion with a shared shopping database I can invite my partner to, fridge camera snapshots, and hands-free spoken recipe steps."
         },
@@ -163,6 +167,23 @@
       "title": "The many fabulous faces of an agent",
       "lead": "",
       "cta": "Explore cookbooks",
+      "featured": {
+        "eyebrow": "Featured workflow · Coding agents",
+        "title": "Per-repo remote control for every coding session",
+        "body": "Commit portable, fail-open hooks once to any Git repo and give every long **Claude Code**, **Codex**, or **Antigravity** session its own live companion page — follow status, task burn-down, metrics, and approvals from your phone, steer back via chat or voice, and let the shared `--on-demand` client shut down automatically when all sessions end.",
+        "note": "One-off questions start nothing. Contributors without Tendriller see zero errors (hooks fail open silently).",
+        "harnesses": [
+          { "name": "Claude Code", "file": ".claude/settings.json" },
+          { "name": "Codex CLI", "file": ".codex/hooks.json" },
+          { "name": "Antigravity", "file": ".agents/hooks.json" }
+        ],
+        "stepsTitle": "Get started in 2 commands",
+        "commands": "# 1. Once on your machine (point at your Tendriller workspace)\ntendril workspace default ~/agent\n\n# 2. Once per Git repo (portable & fail-open — safe to commit)\ntendril session install --harness all --portable",
+        "copyLabel": "Copy commands",
+        "promptCta": "Paste into prompt builder",
+        "guideLabel": "Session pages guide (.md)",
+        "promptText": "Set up per-repo Tendriller session companion pages in this repository using {base}/docs/SESSION_PAGES.md — install portable fail-open hooks for Claude Code (.claude/settings.json), Codex (.codex/hooks.json), and Antigravity (.agents/hooks.json), set my default workspace, and add concise AGENTS.md rules so long coding sessions open a live phone-friendly remote control with status, task burn-down, approvals, and chat/voice steering, and shut down the shared on-demand client when sessions end."
+      },
       "items": [
         {
           "icon": "utensils",

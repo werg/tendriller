@@ -51,6 +51,7 @@ export function buildAgentPrompt(
     `Markdown docs (fetch over HTTP only if needed):`,
     `- Build walkthrough & install script: ${base}/docs/BUILD_AN_APP.md`,
     `- Capabilities (UI, SQL, camera, voice, sensors): ${base}/docs/CAPABILITIES.md`,
+    `- Per-repo coding-session remote control (Claude Code, Codex, Antigravity): ${base}/docs/SESSION_PAGES.md`,
     `- State models & delivery checklist: ${base}/docs/STATE_MODELS.md | ${base}/docs/AGENT_DELIVERY.md`,
     `- Doc index: ${base}/llms.txt`,
   ].join("\n");
@@ -336,6 +337,59 @@ section[id]{scroll-margin-top:4.5rem}
 .piece-link svg{width:1.2rem;height:1.2rem;display:block}
 
 /* Things you can build */
+.idea-featured{
+  display:grid;grid-template-columns:minmax(0,1.08fr) minmax(0,.92fr);gap:1.35rem 1.65rem;align-items:stretch;
+  margin-bottom:1.15rem;padding:1.45rem 1.5rem;border-radius:var(--radius);
+  background:linear-gradient(135deg,color-mix(in srgb,var(--green-soft) 52%,var(--surface)) 0%,var(--surface) 62%);
+  border:1px solid color-mix(in srgb,var(--green) 36%,var(--line));
+  box-shadow:var(--shadow);
+  scroll-margin-top:4.5rem;
+}
+.idea-featured-copy{display:flex;flex-direction:column;gap:.65rem;min-width:0}
+.idea-featured-eyebrow{
+  display:inline-flex;align-items:center;gap:.45rem;align-self:flex-start;
+  padding:.22rem .66rem;border-radius:999px;
+  background:var(--green-soft);border:1px solid color-mix(in srgb,var(--green) 32%,var(--line));
+  color:var(--green);font-size:.73rem;font-weight:760;letter-spacing:.05em;text-transform:uppercase;
+}
+.idea-featured-eyebrow .icon{width:.92rem;height:.92rem}
+.idea-featured h3{font-size:clamp(1.2rem,2vw,1.42rem);line-height:1.18;margin:0}
+.idea-featured-body{font-size:.96rem;color:var(--muted);line-height:1.54;margin:0;text-wrap:pretty}
+.idea-featured-body strong{color:var(--ink);font-weight:690}
+.idea-featured-body code{font-size:.86em}
+.idea-featured-note{font-size:.84rem;color:var(--faint);line-height:1.46;margin:0}
+.harness-pills{display:flex;flex-wrap:wrap;gap:.45rem;margin-top:auto;padding-top:.25rem}
+.harness-pill{
+  display:inline-flex;align-items:center;gap:.38rem;
+  padding:.28rem .64rem;border-radius:999px;
+  background:var(--surface);border:1px solid var(--line);
+  font-size:.77rem;font-weight:650;color:var(--ink);
+}
+.harness-pill code{font:500 .74rem/1.1 var(--mono);color:var(--muted);background:none;border:0;padding:0}
+.idea-featured-setup{
+  display:flex;flex-direction:column;gap:.75rem;min-width:0;
+  padding:1.05rem 1.15rem;border-radius:var(--radius-sm);
+  background:var(--surface);border:1px solid var(--line-strong);box-shadow:var(--shadow-sm);
+}
+.idea-featured-setup-head{display:flex;align-items:center;justify-content:space-between;gap:.6rem;flex-wrap:wrap}
+.idea-featured-setup-title{font-size:.74rem;font-weight:760;letter-spacing:.07em;text-transform:uppercase;color:var(--faint)}
+.idea-featured-code{
+  margin:0;padding:.85rem .95rem;border-radius:var(--radius-xs);
+  background:var(--paper);border:1px solid var(--line);
+  font:500 .79rem/1.54 var(--mono);color:var(--ink);
+  white-space:pre-wrap;overflow-wrap:anywhere;
+}
+.idea-featured-actions{display:flex;align-items:center;flex-wrap:wrap;gap:.55rem .7rem;margin-top:auto}
+.idea-featured-actions .copy-btn{min-height:2.2rem;padding:.4rem .88rem;font-size:.83rem}
+.idea-secondary-btn{
+  appearance:none;display:inline-flex;align-items:center;gap:.38rem;
+  min-height:2.2rem;padding:.4rem .85rem;border-radius:10px;
+  border:1px solid var(--line-strong);background:var(--surface-2);color:var(--ink);
+  font-family:inherit;font-size:.83rem;font-weight:660;line-height:1;
+  cursor:pointer;transition:background .15s,border-color .15s,color .15s;
+}
+.idea-secondary-btn:hover{border-color:var(--green);background:var(--green-soft);color:var(--green)}
+.idea-featured-status{font-size:.78rem;color:var(--muted)}
 .ideas{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:1rem;list-style:none;margin:0;padding:0}
 .idea{
   display:flex;flex-direction:column;gap:.55rem;
@@ -486,7 +540,7 @@ section[id]{scroll-margin-top:4.5rem}
 @media(max-width:960px){
   .hero-grid{grid-template-columns:1fr;text-align:left}
   .hero .brand-art{max-width:26rem}
-  .pillars{grid-template-columns:1fr}
+  .pillars,.idea-featured{grid-template-columns:1fr}
   .ideas,.trust-grid,.agent-links{grid-template-columns:repeat(2,minmax(0,1fr))}
   .pricing-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
 }
@@ -510,6 +564,8 @@ section[id]{scroll-margin-top:4.5rem}
   .prompt-quote{max-height:20rem;overflow:auto}
   .reply-strip{grid-template-columns:1fr;gap:.65rem}
   .ideas,.trust-grid,.agent-links,.pricing-grid{grid-template-columns:1fr}
+  .idea-featured{padding:1.15rem 1.05rem}
+  .idea-featured-setup{padding:.9rem}
   .namesake{padding:1.1rem 1.15rem}
 }
 ${darkCss(`
@@ -711,6 +767,29 @@ export function landingPage(publicBase: string, options?: { editable?: boolean; 
       </div>
       <a class="cookbook-cta" href="https://cookbooks.tendriller.dev/"><span${c("home.ideas.cta", h.ideas.cta)}>${txt(h.ideas.cta)}</span> ${icon("arrow")}</a>
     </div>
+    <article id="session-remote" class="idea-featured" aria-labelledby="session-remote-title">
+      <div class="idea-featured-copy">
+        <span class="idea-featured-eyebrow">${icon("terminal")}<span${c("home.ideas.featured.eyebrow", h.ideas.featured.eyebrow)}>${txt(h.ideas.featured.eyebrow)}</span></span>
+        <h3 id="session-remote-title"${c("home.ideas.featured.title", h.ideas.featured.title)}>${txt(h.ideas.featured.title)}</h3>
+        <p class="idea-featured-body"${c("home.ideas.featured.body", h.ideas.featured.body)}>${txt(h.ideas.featured.body)}</p>
+        <p class="idea-featured-note"${c("home.ideas.featured.note", h.ideas.featured.note)}>${txt(h.ideas.featured.note)}</p>
+        <div class="harness-pills" aria-label="Supported coding harnesses">
+          ${h.ideas.featured.harnesses.map((item, i) => `<span class="harness-pill"><span${c(`home.ideas.featured.harnesses.${i}.name`, item.name)}>${txt(item.name)}</span><code${c(`home.ideas.featured.harnesses.${i}.file`, item.file)}>${escapeHtml(item.file)}</code></span>`).join("")}
+        </div>
+      </div>
+      <div class="idea-featured-setup">
+        <div class="idea-featured-setup-head">
+          <span class="idea-featured-setup-title"${c("home.ideas.featured.stepsTitle", h.ideas.featured.stepsTitle)}>${txt(h.ideas.featured.stepsTitle)}</span>
+          <a class="prompt-doc-link" href="${base}/docs/SESSION_PAGES.md"><span${c("home.ideas.featured.guideLabel", h.ideas.featured.guideLabel)}>${txt(h.ideas.featured.guideLabel)}</span></a>
+        </div>
+        <pre id="session-remote-cmds" class="idea-featured-code" tabindex="0"${c("home.ideas.featured.commands", h.ideas.featured.commands)}>${escapeHtml(h.ideas.featured.commands)}</pre>
+        <div class="idea-featured-actions">
+          <button type="button" id="copy-session-cmds" class="copy-btn">${icon("copy")}<span${c("home.ideas.featured.copyLabel", h.ideas.featured.copyLabel)}>${txt(h.ideas.featured.copyLabel)}</span></button>
+          <button type="button" id="load-session-prompt" class="idea-secondary-btn" data-idea="${escapeHtml(renderCopyPlain(h.ideas.featured.promptText, vars))}"><span${c("home.ideas.featured.promptCta", h.ideas.featured.promptCta)}>${txt(h.ideas.featured.promptCta)}</span> ${icon("arrow")}</button>
+          <span id="session-cmds-status" class="idea-featured-status" role="status" aria-live="polite"></span>
+        </div>
+      </div>
+    </article>
     <ul class="ideas">
       ${h.ideas.items.map((item, i) => `<li class="idea">
         <div class="idea-top"><span class="idea-ico">${icon(item.icon)}</span><span class="idea-cat"${c(`home.ideas.items.${i}.cat`, item.cat)}>${txt(item.cat)}</span></div>
@@ -853,6 +932,7 @@ export function landingPage(publicBase: string, options?: { editable?: boolean; 
       'Markdown docs (fetch over HTTP only if needed):',
       '- Build walkthrough & install script: '+b+'/docs/BUILD_AN_APP.md',
       '- Capabilities (UI, SQL, camera, voice, sensors): '+b+'/docs/CAPABILITIES.md',
+      '- Per-repo coding-session remote control (Claude Code, Codex, Antigravity): '+b+'/docs/SESSION_PAGES.md',
       '- State models & delivery checklist: '+b+'/docs/STATE_MODELS.md | '+b+'/docs/AGENT_DELIVERY.md',
       '- Doc index: '+b+'/llms.txt',
     ].join('\\n');
@@ -905,6 +985,40 @@ export function landingPage(publicBase: string, options?: { editable?: boolean; 
       const r=document.createRange();r.selectNodeContents(text);
       const s=window.getSelection();s?.removeAllRanges();s?.addRange(r);
       if(status)status.textContent='Prompt selected — press Ctrl/Cmd+C to copy.';
+    }
+  });
+  const cmdsEl=document.getElementById('session-remote-cmds');
+  const copyCmdsBtn=document.getElementById('copy-session-cmds');
+  const cmdsStatus=document.getElementById('session-cmds-status');
+  const loadSessionBtn=document.getElementById('load-session-prompt');
+  let cmdsTimer;
+  copyCmdsBtn?.addEventListener('click',async()=>{
+    const val=(cmdsEl?.textContent||'').trim();
+    if(!val)return;
+    const label=copyCmdsBtn.querySelector('span');
+    const orig=label?.textContent||'Copy commands';
+    try{
+      await navigator.clipboard.writeText(val);
+      if(label)label.textContent='Copied!';
+      if(cmdsStatus)cmdsStatus.textContent='Copied setup commands.';
+      clearTimeout(cmdsTimer);
+      cmdsTimer=setTimeout(()=>{if(label)label.textContent=orig;},2200);
+    }catch{
+      if(cmdsEl){
+        const r=document.createRange();r.selectNodeContents(cmdsEl);
+        const s=window.getSelection();s?.removeAllRanges();s?.addRange(r);
+      }
+      if(cmdsStatus)cmdsStatus.textContent='Commands selected — press Ctrl/Cmd+C.';
+    }
+  });
+  loadSessionBtn?.addEventListener('click',()=>{
+    const next=loadSessionBtn.dataset.idea||'';
+    if(ideaEl&&next){
+      ideaEl.value=next;
+      render();
+      if(status)status.textContent='Loaded session remote-control prompt — copy and paste into your coding agent.';
+      document.getElementById('start')?.scrollIntoView({behavior:'smooth',block:'start'});
+      ideaEl.focus({preventScroll:true});
     }
   });
 })();
