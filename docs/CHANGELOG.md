@@ -38,6 +38,7 @@ For agents and people installing without Node or npm:
 - Download `tendriller-sea-<os>-<arch>-<version>.tgz` from the release (hash-checked against `manifest.json` / `SHA256SUMS` like every other asset), extract the `tendril-<os>-<arch>` executable and run it. There is no separate sea manifest or checksum file any more.
 - It is built from the release's sdk, kit, tools, authority and session archives (each verified against its release record), the third-party packages pinned by `package-lock.json` integrity, and the official Node of the version committed in `scripts/sea-node.json`, accepted only at the pinned SHA-256 (taken from Node's OpenPGP-signed SHASUMS256.txt).
 - Size: about 46 MiB gzipped each, within the ordinary per-file bound; the release downloader gives executables their own aggregate budget (`executablesTotalBytes`) so five of them do not count against the bound for packages and proofs.
+- The darwin executables are re-signed ad hoc after the SEA injection (macOS will not run an unsigned arm64 binary) with a pinned, hash-verified `rcodesign` on Linux or `codesign` on macOS, and every release verifier checks that each darwin executable's signature covers its pages.
 - `npm run build:sea` builds the same artifact for your platform from `build:artifacts` output.
 
 Reference: [/docs/tools/ARTIFACTS.md](https://tendriller.dev/docs/tools/ARTIFACTS.md)

@@ -126,3 +126,27 @@ test('executable assets have their own bounds, and only they do', async () => {
   await assert.rejects(ordinaryDownloader.download(ordinary, hash, 300), { code: 'release_size_limit' }, 'an ordinary artifact keeps the ordinary bound');
   assert.ok(RELEASE_DOWNLOAD_LIMITS.executableBytes <= RELEASE_DOWNLOAD_LIMITS.artifactBytes, 'a gzipped executable fits the ordinary per-file bound; only the aggregate is separate');
 });
+
+test('the pinned ad-hoc signing tool is accepted only at its pinned SHA-256', async t => {
+  const { readCodesignPin, fetchPinnedCodesign } = await import('../sea-codesign.mjs');
+  const pin = readCodesignPin();
+  assert.ok(pin.hosts['linux-x64'] && pin.hosts['linux-arm64']);
+  const tool = Buffer.from('#!/bin/sh\necho rcodesign\n'), member = pin.hosts['linux-x64'].member;
+  // `packTarGz` already gzips.
+  const tgz = Buffer.from(packTarGz([{ path: member, bytes: tool, mode: 0o755 }]));
+  const synthetic = { ...pin, hosts: { 'linux-x64': { ...pin.hosts['linux-x64'], sha256: sha256Hex(tgz) } } };
+  const cacheDirectory = scratch(t);
+  let calls = 0;
+  const serve = body => async () => { calls++; return new Response(body, { status: 200 }); };
+  await assert.rejects(fetchPinnedCodesign(synthetic, { host: 'linux-x64', cacheDirectory, fetcher: serve(Buffer.from('a different download')) }), { code: 'sea_codesign_mismatch' });
+  assert.deepEqual(readdirSync(cacheDirectory), [], 'nothing unverified is kept');
+  const path = await fetchPinnedCodesign(synthetic, { host: 'linux-x64', cacheDirectory, fetcher: serve(tgz) });
+  assert.equal(readFileSync(path, 'utf8'), tool.toString());
+  const before = calls;
+  assert.equal(await fetchPinnedCodesign(synthetic, { host: 'linux-x64', cacheDirectory, fetcher: serve(tgz) }), path);
+  assert.equal(calls, before, 'a verified cached tool is reused');
+  await assert.rejects(fetchPinnedCodesign(synthetic, { host: 'freebsd-x64', cacheDirectory, fetcher: serve(tgz) }), { code: 'sea_codesign_unavailable' });
+  const file = join(scratch(t), 'pin.json');
+  writeFileSync(file, JSON.stringify({ ...pin, hosts: { 'linux-x64': { ...pin.hosts['linux-x64'], sha256: 'nope' } } }));
+  assert.throws(() => readCodesignPin(file), { code: 'sea_codesign_pin_invalid' });
+});

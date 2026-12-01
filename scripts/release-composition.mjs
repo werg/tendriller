@@ -13,6 +13,8 @@ import { RELEASE_DOWNLOAD_LIMITS } from '../contract/release-verify.mjs';
 import { unpackTarGz } from '../contract/archive.mjs';
 import { SEA_PLATFORMS, readSeaNodePin } from './sea-node-pin.mjs';
 import { SEA_SENTINEL, seaFile, seaRole } from './sea.mjs';
+import { verifyAdhocMachoSignature } from './macho-signature.mjs';
+import { macCpu } from './sea-codesign.mjs';
 
 const UNIVERSAL_PACKAGES = Object.freeze(['sdk', 'kit', 'tools', 'authority', 'session']);
 export const FIRST_APP_PROFILES = Object.freeze({
@@ -217,6 +219,11 @@ function verifySeaAsset(dist, item, platform) {
   const binary = Buffer.from(files.get(spec.executable));
   if (!binary.includes(Buffer.from(SEA_SENTINEL, 'ascii')) || !binary.includes(Buffer.from('NODE_SEA_BLOB', 'ascii')))
     fail(`${spec.executable} is not a Node single-executable application (no SEA fuse or injected blob).`);
+  // macOS runs no binary whose signature does not cover its pages: a darwin executable must carry a valid ad-hoc signature.
+  if (platform.startsWith('darwin-')) {
+    try { verifyAdhocMachoSignature(binary, { cpu: macCpu(platform.slice('darwin-'.length)) }); }
+    catch (error) { fail(`${spec.executable} has no valid ad-hoc code signature: ${error.message}`); }
+  }
 }
 
 export function verifyReleaseArtifacts(root, manifest, { requireSea = false } = {}) {

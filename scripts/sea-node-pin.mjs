@@ -38,7 +38,7 @@ export function readSeaNodePin(file = SEA_NODE_PIN_FILE) {
 }
 
 /** One regular file of an (uncompressed) tar, by exact path; Node's archives hold symlinks that a strict extractor refuses, so only the member is read. */
-function tarMember(tar, member) {
+export function tarMember(tar, member) {
   const text = (header, start, end) => header.subarray(start, end).toString('utf8').replace(/\0.*$/su, '');
   for (let offset = 0, longName = null; offset + 512 <= tar.length;) {
     const header = tar.subarray(offset, offset + 512);
