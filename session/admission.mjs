@@ -7,7 +7,7 @@
 import { declareLabeledGroup, groupDuties, groupRequests, groupStatus, normalizeGroupDeclaration, removeMemberRotating } from './groups.mjs';
 import {
   bytesToHex, createLogGenesis, decodeLogGenesis, decodeRecord,
-  decodeSignedOperation, encodeRecord, genesisLogId, hexToBytes, operationIdDigest,
+  decodeSignedOperation, encodeRecord, genesisLogId, hexToBytes, isValidSemver, operationIdDigest,
   privateReducersTopic, signRecord, verifyHostAttestationV2, verifyRecord, verifySignedOperation,
 } from '@chronolog/peer-session';
 import { authorityRecord, authorityRecordBytes } from '../contract/authority.mjs';
@@ -199,6 +199,17 @@ export function snapshotTrustOf(admission) {
   return SNAPSHOT_TRUST_MODES.includes(admission?.snapshotTrust) ? admission.snapshotTrust : 'verify';
 }
 
+/** Advisory minimum Chronolog outer-shell SemVer declared on `$admission.minClientVersion`, or null. */
+export function minClientVersionOf(admission) {
+  return isValidSemver(admission?.minClientVersion) ? admission.minClientVersion : null;
+}
+
+function validateMinClientVersion(value) {
+  if (value === null || value === '' || value === 'clear') return null;
+  if (!isValidSemver(value)) throw failure('MIN_CLIENT_VERSION_INVALID', 'Provide a SemVer 2.0.0 version (e.g. 0.1.0) or clear.');
+  return value;
+}
+
 // ---- email digests -------------------------------------------------------------------------
 // Public `$admission` never holds a plaintext email. The host attests owner accounts with a
 // salted digest only it can compute (`email:h1:<hex>` in `accounts`, `h1:<hex>` in the
@@ -286,7 +297,7 @@ function buildAuthorityTopic(authority, identity, wrapKey, pqWrapKey, hostKey) {
 export async function createPageGenesis({
   identity, wrapKey, pqWrapKey, hostKey, accounts = [], paranoid = false, ownerGrant = DEFAULT_OWNER_GRANT,
   subject = 'device', authority = undefined, admission = undefined, privateLog = undefined, privateReducers = false,
-  signalPolicy = 'writers', snapshotTrust = undefined,
+  signalPolicy = 'writers', snapshotTrust = undefined, minClientVersion = undefined,
   fuel = undefined, limits = undefined, imports, privateImports, packages, bundle, enableMounts, enableBranches = true, builders, topics, admissionSchedule, seals, keysPolicy, frozenReducers, salt,
 }) {
   if (!HEX.test(identity?.publicKey ?? '') || !HEX.test(wrapKey ?? '')) {
@@ -308,12 +319,13 @@ export async function createPageGenesis({
   // New pages trust administrators' checkpoints by default (docs/design/ADMIN_CHECKPOINTS.md);
   // a custom `$admission` reducer keeps its own (Chronolog's `verify` when it says nothing).
   const trust = paranoid ? 'none' : snapshotTrust !== undefined ? snapshotTrustMode(snapshotTrust) : callerAdmission ? undefined : 'administrators';
+  const minClient = minClientVersion === undefined ? undefined : validateMinClientVersion(minClientVersion);
   const signals = authority?.mode === 'multisig' || callerAdmission ? undefined : { rules: signalRules(signalPolicy) };
   // The built `$admission` state replaces Chronolog's seed, so it carries the history-admission
   // schedule itself (a signed-frontier closing policy on open-write pages, LOCAL_FIRST.md).
   const schedule = admissionSchedule?.map(entry => ({ effectiveAfterMs: Number(entry.effectiveAfterMs), policy: entry.policy }));
   const authorityState = builtAuthority?.topic.initialState
-    ? { ...builtAuthority.topic.initialState, ...(signals ? { signals } : {}), ...(trust ? { snapshotTrust: trust } : {}), ...(schedule ? { schedule } : {}) }
+    ? { ...builtAuthority.topic.initialState, ...(signals ? { signals } : {}), ...(trust ? { snapshotTrust: trust } : {}), ...(minClient ? { minClientVersion: minClient } : {}), ...(schedule ? { schedule } : {}) }
     : undefined;
   // The SQL-backed `source` repository is bound on first use (`createSourceRepo().init()`), so a
   // page that never stores source never needs SQLite to open.
@@ -400,6 +412,7 @@ export async function createPageGenesis({
       : {}),
     ...(signals === undefined || builtAuthority ? {} : { signalPolicy: signals }),
     ...(trust === undefined || builtAuthority ? {} : { snapshotTrust: trust }),
+    ...(minClient === undefined || minClient === null || builtAuthority ? {} : { minClientVersion: minClient }),
     ...(publicImports === undefined ? {} : { imports: publicImports }),
     ...(publicPrivateImports === undefined ? {} : { privateImports: publicPrivateImports }),
     ...(publicPackages === undefined ? {} : { packages: publicPackages }),
@@ -433,7 +446,7 @@ export async function createPageGenesis({
 export async function openPageGenesis({
   store, identity, wrapKey, pqWrapKey, peers, applicationId, create = true, subject = 'device', ownerGrant, authority,
   imports, privateImports, packages, bundle, enableMounts, builders, topics, privateLog, privateReducers = false,
-  admissionSchedule, seals, keysPolicy, signalPolicy, snapshotTrust, fuel, limits, paranoid, frozenReducers, salt, signal,
+  admissionSchedule, seals, keysPolicy, signalPolicy, snapshotTrust, minClientVersion, fuel, limits, paranoid, frozenReducers, salt, signal,
 }) {
   if (typeof applicationId !== 'string' || applicationId.length === 0) {
     throw failure('GENESIS_INPUT_INVALID', 'openPageGenesis requires the page applicationId.');
@@ -548,6 +561,7 @@ export async function openPageGenesis({
       keysPolicy,
       ...(signalPolicy === undefined ? {} : { signalPolicy }),
       ...(snapshotTrust === undefined ? {} : { snapshotTrust }),
+      ...(minClientVersion === undefined ? {} : { minClientVersion }),
       ...(fuel === undefined ? {} : { fuel }),
       ...(limits === undefined ? {} : { limits }),
       // Unset: the owner account's default for new pages, which the host also enforces.
@@ -983,6 +997,8 @@ export function createAdmission(session, {
       agentGrant: Object.freeze(onLogGrant(admission.agentGrant, KERNEL_AGENT_DEFAULT)),
       signalPolicy: signalPolicyPreset(session.topic?.('$admission')?.signals),
       snapshotTrust: snapshotTrustOf(session.topic?.('$admission')),
+      minClientVersion: minClientVersionOf(session.topic?.('$admission')),
+      clientUpgradeRecommended: session.status?.clientUpgradeRecommended ?? null,
       /**
        * The op this replica's materialization halted at (an unmetered reducer ran past the local
        * watchdog; later ops wait), or null. An administrator skips it with `admission.quarantine`.
@@ -2019,6 +2035,22 @@ export function createAdmission(session, {
       return administer(async () => {
         await session.submit({ visibility: 'public', awaitMaterialized: true, updates: [{ topic: '$admission', input: { action: 'setSnapshotTrust', mode: next } }] });
         return { snapshotTrust: snapshotTrustOf(session.topic?.('$admission')) };
+      });
+    },
+    async 'admission.minClientVersion'(version) {
+      if (version === undefined || version === null) {
+        return {
+          minClientVersion: minClientVersionOf(session.topic?.('$admission')),
+          clientUpgradeRecommended: session.status?.clientUpgradeRecommended ?? null,
+        };
+      }
+      const next = validateMinClientVersion(version);
+      return administer(async () => {
+        await session.submit({ visibility: 'public', awaitMaterialized: true, updates: [{ topic: '$admission', input: { action: 'setMinClientVersion', version: next } }] });
+        return {
+          minClientVersion: minClientVersionOf(session.topic?.('$admission')),
+          clientUpgradeRecommended: session.status?.clientUpgradeRecommended ?? null,
+        };
       });
     },
     /**

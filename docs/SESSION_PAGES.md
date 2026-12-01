@@ -220,18 +220,21 @@ tendril template new board --from notes                 # copy a template's sour
 tendril page new standup --template session-brief --param title="Daily standup"
 tendril page new --template session --agent-session "$CLAUDE_CODE_SESSION_ID"   # slug and title from the session
 tendril page sync-template --dry-run                    # which instances are behind their template
-tendril page sync-template                              # rebuild, republish, upgrade changed $reducers
+tendril page sync-template [--std-modules]              # rebuild, republish, upgrade changed $reducers (and optionally chronolog/* std modules)
 ```
 
 `page new --template` creates the host page, writes the instance, creates the genesis (this
 agent holds the page keys), builds and publishes in one call and reports per-step
 `timings`. It accepts the genesis options of `npm run init` (`--authority`,
-`--admission-schedule`, `--seals`, `--signal-policy`, `--snapshot-trust`, `--owner-grant`).
+`--admission-schedule`, `--seals`, `--signal-policy`, `--snapshot-trust`,
+`--min-client-version`, `--owner-grant`).
 A retry resumes the same page. `sync-template` compares each instance's recorded template
 digest with the template's current files; it republishes the UI and, through the running
-agent program, publishes any `$reducers` import whose CAS hash changed (after a QuickJS
-dry run). Reducer changes must stay compatible with the data already in the page: add
-columns and actions, never reinterpret existing rows.
+agent program, publishes any unsealed `$reducers` import whose CAS hash changed (after a
+QuickJS dry run), skipping topics and pinned imports locked by `$seals` (`blockedBySeals`).
+Pass `--std-modules` to also diff and upgrade pinned `chronolog/*` standard modules to the
+installed Chronolog version. Reducer changes must stay compatible with the data already in
+the page: add columns and actions, never reinterpret existing rows.
 
 Measured on the local release host (Node 22, laptop), `tendril session start` reports
 `timings`: create about 0.4–0.5 s, genesis and initialization 0.7–1 s, build about 0.2 s and

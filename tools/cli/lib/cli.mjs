@@ -136,7 +136,7 @@ Page application session (attaches to tendril agent run; --page <slug|id>):
   signal <topic> <json> [--ttl MILLISECONDS]
   topic <name> | sql <query|exec|migrate|migrate-file|rls|schema|tables|audit|conflicts|resolve-conflict|history> [json|file.sql|opId] [--topic sql] [--table T] [--limit N] [--all] [--op ID|--at MS] [--resolution TEXT] [--policies file.json] [--operation ID]
   reducers [inspect|set <json>|publish <spec> <file.mjs|.ts> [--pack] [--verify] [--closed-imports] [--skip-dry-run] [--bind topic=spec[:export]]] [--operation ID]
-  mount [inspect|set <alias> <json>|remove <alias>] [--operation ID] | builders [inspect|sanctions|add <pk> [json]|remove <pk>|set-policy <json>|pardon <pk>|challenge <json>|attest <json>|prove <json>|reopen <json>|fault <json>] [--operation ID]
+  mount [inspect|set <alias> <json>|remove <alias>] [--operation ID] | builders [inspect|sanctions|add <pk> [json]|remove <pk>|set-policy <json>|set-topic-policy <topic> <json>|remove-topic-policy <topic>|pardon <pk>|challenge <json>|attest <json>|prove <json>|reopen <json>|fault <json>] [--operation ID]
   derive <drv-ref|drv-json> [--wasi] | registry init [out.json] [--name TEXT]
   admission [status] | admission op <opId> | admission notarize | admission close --through MS | admission submit <record>
   admission schedule --kind open|signed-frontier|threshold-quorum|member-quorum [--signer PK] [--validators PK,PK] [--threshold N] [--effective-after MS] --operation ID
@@ -184,7 +184,7 @@ const flagsByCommand = {
   guide: ['server'], probe: ['server', 'check-network', 'project'],
   handoff: ['project'], checkpoint: ['secret-env'],
   readiness: ['server'], service: ['server'], broadcasts: ['server', 'audience', 'all', 'ack'], changelog: ['server', 'since', 'since-core', 'category', 'limit'],
-  workspace: ['service', 'owner', 'handle', 'bio', 'code', 'kit', 'previous-kit', 'credential', 'check', 'plan', 'force', 'keep-local', 'no-install'], page: ['template', 'param', 'params', 'agent-session', 'no-publish', 'force', 'dry-run', 'follow-parent', 'keep-parent-writers', 'clean', 'announce', 'operations', 'operation', 'authority', 'open-read', 'open-write', 'signers', 'threshold', 'admission-schedule', 'seals', 'signal-policy', 'snapshot-trust', 'fuel', 'owner-grant', 'paranoid', 'no-paranoid', 'browser-first', 'name', 'icon', 'theme-color', 'subdomain', 'clear', 'reassign', 'swap', 'writer', 'admin', 'email', 'open', 'public', 'max', 'expires', 'role', 'add', 'remove', 'label', 'branch', 'group', 'publication', 'skip-public-shell', 'apply', 'restricted', 'hidden'], source: ['ref', 'base', 'head', 'prefix', 'cursor', 'limit', 'message', 'allow-unignored', 'github', 'remote', 'direction', 'branch', 'all', 'clear', 'from-dir', 'snapshot', 'no-git', 'kind', 'read', 'write', 'owner-account', 'owner-key', 'read-accounts', 'read-links', 'read-keys', 'read-groups', 'write-keys', 'write-scopes', 'hidden', 'label', 'description', 'operation', 'group', 'publication', 'skip-public-shell'], agent: ['handle', 'bio'], connection: ['server', 'tier', 'custody', 'scopes', 'actions', 'page', 'label'], 'mcp-stdio': [], pages: ['archived', 'search', 'state', 'sort', 'limit', 'cursor'],
+  workspace: ['service', 'owner', 'handle', 'bio', 'code', 'kit', 'previous-kit', 'credential', 'check', 'plan', 'force', 'keep-local', 'no-install'], page: ['template', 'param', 'params', 'agent-session', 'no-publish', 'force', 'dry-run', 'std-modules', 'follow-parent', 'keep-parent-writers', 'clean', 'announce', 'operations', 'operation', 'authority', 'open-read', 'open-write', 'signers', 'threshold', 'admission-schedule', 'seals', 'signal-policy', 'snapshot-trust', 'min-client-version', 'fuel', 'owner-grant', 'paranoid', 'no-paranoid', 'browser-first', 'name', 'icon', 'theme-color', 'subdomain', 'clear', 'reassign', 'swap', 'writer', 'admin', 'email', 'open', 'public', 'max', 'expires', 'role', 'add', 'remove', 'label', 'branch', 'group', 'publication', 'skip-public-shell', 'apply', 'restricted', 'hidden'], source: ['ref', 'base', 'head', 'prefix', 'cursor', 'limit', 'message', 'allow-unignored', 'github', 'remote', 'direction', 'branch', 'all', 'clear', 'from-dir', 'snapshot', 'no-git', 'kind', 'read', 'write', 'owner-account', 'owner-key', 'read-accounts', 'read-links', 'read-keys', 'read-groups', 'write-keys', 'write-scopes', 'hidden', 'label', 'description', 'operation', 'group', 'publication', 'skip-public-shell'], agent: ['handle', 'bio'], connection: ['server', 'tier', 'custody', 'scopes', 'actions', 'page', 'label'], 'mcp-stdio': [], pages: ['archived', 'search', 'state', 'sort', 'limit', 'cursor'],
   template: ['from', 'extends', 'title', 'description'],
   session: ['page', 'agent-session', 'template', 'title', 'goal', 'param', 'params', 'host', 'status', 'phase', 'detail', 'progress', 'kind', 'id', 'url', 'note', 'unit', 'group', 'estimate', 'options', 'to', 'timeout', 'keep', 'summary', 'eager', 'cli', 'every'],
   info: ['show-url'], meta: [], release: [], link: [], notify: ['title', 'body', 'path', 'tag', 'badge'],
@@ -357,7 +357,7 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
     if (action === 'new' && flags.template !== undefined) return pageFromTemplate(workspace, slug, flags, signal);
     if (action === 'groups' && args.length === 2) return (await import('./page-groups.mjs')).pageGroupsCommand(workspace, slug, {
       apply: Boolean(flags.apply), attach: (ref, options) => attachPage(workspace, ref, options), signal });
-    if (action === 'sync-template' && args.length <= 2) return syncTemplateInstances(workspace, { slug, template: flags.template, force: Boolean(flags.force), dryRun: Boolean(flags['dry-run']),
+    if (action === 'sync-template' && args.length <= 2) return syncTemplateInstances(workspace, { slug, template: flags.template, force: Boolean(flags.force), dryRun: Boolean(flags['dry-run']), stdModules: Boolean(flags['std-modules']),
       attach: (ref, options) => attachPage(workspace, ref, options), signal });
     if (action === 'init' && args.length === 2) {
       const result = await initializeWorkspacePage(workspace, slug, { genesis: genesisFlags(flags), signal });
@@ -439,10 +439,10 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
       const page = await workspace.registerPage(slug, granted);
       return { slug, id: page.id, name: page.name, source: page.source };
     }
-    if (['devices', 'approve', 'remove-device', 'remove-account', 'paranoid', 'owner-grant', 'agent-grant', 'invite', 'revoke-invite', 'group', 'signals', 'snapshot-trust'].includes(action)) return pageAdmission(workspace, action, slug, id, flags, signal);
+    if (['devices', 'approve', 'remove-device', 'remove-account', 'paranoid', 'owner-grant', 'agent-grant', 'invite', 'revoke-invite', 'group', 'signals', 'snapshot-trust', 'min-client-version'].includes(action)) return pageAdmission(workspace, action, slug, id, flags, signal);
     if (action === 'passkey') return pagePasskey(workspace, slug, id, flags, signal);
     if (['archive', 'restore', 'pin', 'unpin'].includes(action) && args.length === 2) return changePageLifecycle(workspace, action, slug, { signal });
-    throw invalid('Use page new|init|build|publish|eject|sync-template|groups|fork|merge|subdomain|grant|list|archive|restore|pin|unpin|devices|approve|remove-device|remove-account|paranoid|owner-grant|agent-grant|invite|revoke-invite|group|signals|snapshot-trust|passkey; see --help');
+    throw invalid('Use page new|init|build|publish|eject|sync-template|groups|fork|merge|subdomain|grant|list|archive|restore|pin|unpin|devices|approve|remove-device|remove-account|paranoid|owner-grant|agent-grant|invite|revoke-invite|group|signals|snapshot-trust|min-client-version|passkey; see --help');
   }
   if (command === 'source') {
     const [action, slug, maybeArg, extraArg] = args;
@@ -859,6 +859,7 @@ function genesisFlags(flags) {
   if (flags.seals !== undefined) out.seals = json('seals');
   if (flags['signal-policy'] !== undefined) out.signalPolicy = flags['signal-policy'];
   if (flags['snapshot-trust'] !== undefined) out.snapshotTrust = flags['snapshot-trust'];
+  if (flags['min-client-version'] !== undefined) out.minClientVersion = flags['min-client-version'];
   if (flags.fuel !== undefined) {
     if (!['trusted', 'metered'].includes(flags.fuel)) throw invalid('--fuel takes trusted or metered');
     out.fuel = flags.fuel;
@@ -942,7 +943,7 @@ async function pageAdmission(workspace, action, slug, value, flags, signal) {
   };
   if (action === 'devices') {
     const state = await call('admission.state');
-    return { page: slug, phase: state.phase, paranoid: state.paranoid, ownerGrant: state.ownerGrant, agentGrant: state.agentGrant, signalPolicy: state.signalPolicy, snapshotTrust: state.snapshotTrust, administrator: state.administrator, members: state.members, keyrings: state.keyrings, pending: state.pending, invites: state.invites };
+    return { page: slug, phase: state.phase, paranoid: state.paranoid, ownerGrant: state.ownerGrant, agentGrant: state.agentGrant, signalPolicy: state.signalPolicy, snapshotTrust: state.snapshotTrust, minClientVersion: state.minClientVersion ?? null, ...(state.clientUpgradeRecommended ? { clientUpgradeRecommended: state.clientUpgradeRecommended } : {}), administrator: state.administrator, members: state.members, keyrings: state.keyrings, pending: state.pending, invites: state.invites };
   }
   if (action === 'approve' || action === 'remove-device') {
     if (!KEY_RE.test(value ?? '')) throw invalid(`page ${action} requires the device's 64-hex public key (see page devices)`);
@@ -966,6 +967,10 @@ async function pageAdmission(workspace, action, slug, value, flags, signal) {
   if (action === 'snapshot-trust') {
     if (value !== undefined && !['verify', 'administrators', 'none'].includes(value)) throw invalid('page snapshot-trust takes verify, administrators or none');
     return value === undefined ? { page: slug, ...await call('admission.snapshotTrust', null) } : confirmedSetting('snapshot-trust', value);
+  }
+  if (action === 'min-client-version') {
+    const next = flags.clear ? 'clear' : value;
+    return next === undefined ? { page: slug, ...await call('admission.minClientVersion', null) } : confirmedSetting('min-client-version', next);
   }
   if (action === 'revoke-invite') { if (!/^[0-9a-f]{32}$/u.test(value ?? '')) throw invalid('page revoke-invite requires the invite id'); return call('admission.revokeInvite', value); }
   if (action === 'group') {

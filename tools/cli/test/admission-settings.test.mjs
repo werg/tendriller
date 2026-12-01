@@ -7,14 +7,20 @@ const owner = ({ initial, mode }) => {
   const state = { ...initial }, calls = [];
   const call = async (name, ...input) => {
     calls.push([name, ...input]);
-    const field = { 'admission.snapshotTrust': 'snapshotTrust', 'admission.signalPolicy': 'signalPolicy', 'admission.paranoid': 'paranoid' }[name];
+    const field = {
+      'admission.snapshotTrust': 'snapshotTrust',
+      'admission.signalPolicy': 'signalPolicy',
+      'admission.paranoid': 'paranoid',
+      'admission.minClientVersion': 'minClientVersion',
+    }[name];
     const [value] = input;
     if (value !== null && value !== undefined) {
       if (mode === 'rejects') throw Object.assign(Error('refused'), { code: 'ADMISSION_POLICY_REJECTED', rejectionCode: 'unknown_action' });
       if (mode === 'other-rejection') throw Object.assign(Error('refused'), { code: 'ADMISSION_POLICY_REJECTED', rejectionCode: 'paranoid_downgrade_forbidden' });
+      const normalized = name === 'admission.minClientVersion' && value === 'clear' ? null : value;
       // `ignores`: the extension answers the requested value but the log never changed.
-      if (mode === 'ignores') return { [field]: value };
-      state[field] = value;
+      if (mode === 'ignores') return { [field]: normalized };
+      state[field] = normalized;
     }
     return { [field]: state[field] };
   };
@@ -58,4 +64,20 @@ test('signals and paranoid are confirmed the same way', async () => {
 test('any other rejection keeps its own error', async () => {
   const { call } = owner({ initial: { paranoid: true }, mode: 'other-rejection' });
   await assert.rejects(setAdmissionSetting({ ...common, setting: 'paranoid', value: 'off', call }), { code: 'ADMISSION_POLICY_REJECTED', rejectionCode: 'paranoid_downgrade_forbidden' });
+});
+
+test('min-client-version confirms SemVer sets, clear, and older-module rejections', async () => {
+  const ok = owner({ initial: { minClientVersion: null } });
+  assert.deepEqual(await setAdmissionSetting({ ...common, setting: 'min-client-version', value: '0.2.0', call: ok.call }), {
+    page: 'notes', minClientVersion: '0.2.0', confirmed: true,
+  });
+  assert.equal(ok.state.minClientVersion, '0.2.0');
+  assert.deepEqual(await setAdmissionSetting({ ...common, setting: 'min-client-version', value: 'clear', call: ok.call }), {
+    page: 'notes', minClientVersion: null, confirmed: true,
+  });
+  assert.equal(ok.state.minClientVersion, null);
+  const old = owner({ initial: { minClientVersion: null }, mode: 'rejects' });
+  await assert.rejects(setAdmissionSetting({ ...common, setting: 'min-client-version', value: '0.2.0', call: old.call }), {
+    code: 'min_client_version_unsupported',
+  });
 });
