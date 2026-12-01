@@ -3,7 +3,10 @@ import { createHash } from 'node:crypto';
 import { test } from 'node:test';
 import { createApplicationSession, createLogGenesis, openApplicationDevice } from '@chronolog/peer-session';
 import { MemoryBytesStore } from '@chronolog/peer-session/kernel';
+import { createApplicationOwner } from '@chronolog/peer-session/worker';
+import { connectApplicationOwner } from '@chronolog/peer-session/browser';
 import { attachReleaseRetainer, recoverPublication } from '../../session/publication-blobs.mjs';
+import { createSourceOwnerExtensions } from '../../session/source.mjs';
 import { preparePublication } from '../../session/publication.mjs';
 
 const encoder = new TextEncoder();
@@ -68,4 +71,43 @@ test('a release whose spooled bytes do not rebuild its signed treeRoot is never 
     assert.deepEqual(await retainer.retainNow(), { retained: 0, pending: 1 });
     retainer.close();
   } finally { await session.close(); }
+});
+
+test('chaos flow: deploy before any session, agent starts, three newer releases prune it, the CLI recovers it through the agent', async t => {
+  const agent = await page();
+  // The CLI attaches to the running agent program; it has no CAS of its own.
+  const owner = createApplicationOwner(agent, { extensions: createSourceOwnerExtensions(agent) });
+  const channel = new MessageChannel();
+  owner.attach(channel.port1);
+  const cli = await connectApplicationOwner(channel.port2, { applicationId: agent.applicationId });
+  t.after(async () => {
+    await cli.detach().catch(() => {});
+    await owner.close();
+    channel.port1.close();
+    channel.port2.close();
+    await agent.close();
+  });
+  const v1 = [
+    { path: 'index.html', bytes: encoder.encode('<!doctype html><title>v1</title>') },
+    { path: 'chunks/runtime.mjs', bytes: encoder.encode('export const runtime = 1;') },
+    { path: 'wasm/sqlite-cas.wasm', bytes: new Uint8Array(200_000).map((_, i) => (i * 17) % 253) },
+  ];
+  // 1. The setup deploy: signed without a session, files only in the workspace spool.
+  const spool = memorySpool(v1);
+  const release1 = await deployOnly(agent, v1);
+  // 2. The agent program starts and runs its retainer (no peer holds the files as blobs).
+  const retainer = attachReleaseRetainer(agent, { spool, fileTimeoutMs: 60_000 });
+  const started = Date.now();
+  assert.deepEqual(await retainer.retainNow(), { retained: 1, pending: 0 });
+  assert.ok(Date.now() - started < 10_000, 'spooled files are retained without waiting on peers for blobs nobody holds');
+  // 3. Three newer releases: the host keeps three, so revision 1 is pruned there.
+  for (const n of [2, 3, 4]) await deployOnly(agent, [{ path: 'index.html', bytes: encoder.encode(`<!doctype html><title>v${n}</title>`) }]);
+  retainer.close();
+  // 4. `publication-recover 1` from the attached CLI session, with no host copy.
+  const found = (await cli.query('$publications', { revision: 1 })).value;
+  assert.equal(found.opId, release1.opId);
+  const recovered = await recoverPublication(cli, found);
+  assert.equal(recovered.complete, true, `missing: ${recovered.missing.map(f => f.path).join(', ')}`);
+  assert.equal(recovered.fromPeers, v1.length);
+  assert.deepEqual(recovered.files.map(f => [f.path, sha256(f.bytes)]).sort(), v1.map(e => [e.path, sha256(e.bytes)]).sort());
 });
