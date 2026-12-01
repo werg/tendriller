@@ -15,6 +15,8 @@ export default defineConfig({
     "runtime-shell-ux.spec.ts",
     "oauth-mcp.spec.ts",
     "agentic-and-multiuser-live.spec.ts",
+    "declared-groups-and-privacy.spec.ts",
+    "offline-branches-and-removal.spec.ts",
     "page-restore.spec.ts",
     "speech.spec.ts",
     "real-speech.spec.ts",
