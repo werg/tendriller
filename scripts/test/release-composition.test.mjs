@@ -234,7 +234,7 @@ test('deployment sealing restores all qualified bytes and rejects tampering and 
   const { sealDeployment, restoreDeployment, verifyRestoredDeployment } = await import('../deployment-bundle.mjs');
   const f = fixture(t);
   f.prepare();
-  for (const path of ['dist/engine', 'dist/runtime', 'dist/sdk', 'dist/tools']) {
+  for (const path of ['dist/engine', 'dist/runtime', 'dist/sdk', 'dist/kit', 'dist/tools']) {
     mkdirSync(join(f.root, path), { recursive: true });
     writeFileSync(join(f.root, path, 'qualified.mjs'), `exact ${path} bytes`);
   }
@@ -305,7 +305,7 @@ test('plugin ZIP identity is independent of checkout file permissions', async t 
 test('sealing omits development runtime residue while restored-graph checks reject any extra bytes', async t => {
   const { sealDeployment, restoreDeployment, verifyRestoredDeployment } = await import('../deployment-bundle.mjs');
   const f=fixture(t);f.prepare();
-  for(const path of ['dist/engine','dist/runtime','dist/sdk','dist/tools']) {mkdirSync(join(f.root,path),{recursive:true});writeFileSync(join(f.root,path,'bytes.mjs'),'qualified');}
+  for(const path of ['dist/engine','dist/runtime','dist/sdk','dist/kit','dist/tools']) {mkdirSync(join(f.root,path),{recursive:true});writeFileSync(join(f.root,path,'bytes.mjs'),'qualified');}
   mkdirSync(join(f.root,'server/src'),{recursive:true});writeFileSync(join(f.root,'server/src/runtime-release.json'),'{}');
   const old='f'.repeat(64), oldPath=join(f.root,'server/public/_tendril/runtime',old);
   mkdirSync(oldPath,{recursive:true});writeFileSync(join(oldPath,'stale.mjs'),'previous immutable runtime');
