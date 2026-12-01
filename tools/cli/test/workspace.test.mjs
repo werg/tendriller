@@ -57,7 +57,10 @@ async function host(t, { mode = 'open' } = {}) {
     }
     json(404, { error: { code: 'not_found', message: 'No route' } });
   });
-  server.on('upgrade', (_request, socket) => socket.end('HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n'));
+  // A client that resets its connection (an agent killed with SIGKILL, a websocket that is refused and retried, the teardown below)
+  // makes the server's socket emit ECONNRESET; an unhandled 'error' there fails whichever test is running. Upgraded sockets are ours.
+  server.on('connection', socket => socket.on('error', () => {}));
+  server.on('upgrade', (_request, socket) => { socket.on('error', () => {}); socket.end('HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n'); });
   server.listen(0, '127.0.0.1'); await once(server, 'listening');
   const origin = `http://127.0.0.1:${server.address().port}`;
   t.after(() => new Promise(resolve => { server.closeAllConnections(); server.close(resolve); }));
@@ -421,8 +424,9 @@ test('a second live agent program is refused, and a kill -9 leaves nothing that 
   // A live second instance is refused, and the first keeps serving its page.
   const second = startAgent(t, directory);
   const [secondCode] = await second.exited;
-  assert.notEqual(secondCode, 0, second.stderr());
-  assert.match(second.stderr(), /OWNER_BUSY|already|busy|in use/iu);
+  assert.equal(secondCode, 1, second.stderr());
+  // The refusal is structured: the first line of stderr is the JSON error naming the busy profile fence, before any socket is touched.
+  assert.equal(JSON.parse(second.stderr().split('\n')[0]).error.code, 'OWNER_BUSY', second.stderr());
   assert.equal(first.agent.exitCode, null);
   assert.equal(JSON.parse((await tendril(directory, ['--page', 'notes', 'self'])).stdout).identity.publicKey, opened.publicKey);
   // kill -9 leaves its socket file, device store and pid-less state behind; the next program takes over at once.
