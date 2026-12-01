@@ -23,7 +23,7 @@ import { cachedAccountEntitlements } from "./billing/entitlements";
 import type { ServerTiming } from "./server-timing";
 import { DEFAULT_VERSION_RETENTION } from "./billing/plans";
 import { readControlState } from "./control-replay";
-import { canReadBranch, publicationsBranches, resolveParticipantBranch, versionFinalized, type ControlState } from "./control-state";
+import { canReadBranch, publicationsBranches, resolveBranchDelivery, versionFinalized, type ControlState } from "./control-state";
 
 function scanContent(body: ArrayBuffer): number {
   const text = new TextDecoder().decode(body.slice(0, 1024 * 1024));
@@ -577,12 +577,9 @@ export async function servePageFile(t: Tendril, req: Request, base: string, rest
   if (explicitBranch) {
     activeBranch = explicitBranch[1]!;
     rest = explicitBranch[2]!;
-    if (principal) {
-      const access = canReadBranch(t, control, principal, activeBranch);
-      if (!access.allowed) {
-        throw new HttpError(access.hidden ? 404 : 403, access.hidden ? "not_found" : "branch_forbidden",
-          access.hidden ? "Not found" : "You do not have access to this branch");
-      }
+    const decision = resolveBranchDelivery(t, control, principal ?? null, activeBranch);
+    if (!decision.allowed) {
+      throw new HttpError(decision.status, decision.code, decision.message);
     }
     version = servedVersion(t, activeBranch);
     if (version === 0 && control && !publicationsBranches(control).branches[activeBranch] && activeBranch !== defaultBranch(t)) {
@@ -590,25 +587,23 @@ export async function servePageFile(t: Tendril, req: Request, base: string, rest
     }
   } else if (pinned) {
     version = Number(pinned[1]);
-  } else if (principal) {
-    const resolved = resolveParticipantBranch(t, control, principal);
-    activeBranch = resolved.branch;
-    personalized = resolved.personalized;
-    version = servedVersion(t, activeBranch);
   } else {
-    version = servedVersion(t);
+    const decision = resolveBranchDelivery(t, control, principal ?? null, null);
+    if (!decision.allowed) {
+      throw new HttpError(decision.status, decision.code, decision.message);
+    }
+    activeBranch = decision.branch;
+    personalized = decision.personalized;
+    version = servedVersion(t, activeBranch);
   }
 
   const index = Number.isSafeInteger(version) && !(pinned && withdrawnVersions(t).includes(version)) ? publicationIndex(t, version) : null;
   if (pinned) {
     if (!index) throw new HttpError(404, "publication_not_found", "The publication is no longer retained");
     activeBranch = index.branch;
-    if (principal) {
-      const access = canReadBranch(t, control, principal, activeBranch);
-      if (!access.allowed) {
-        throw new HttpError(access.hidden ? 404 : 403, access.hidden ? "not_found" : "branch_forbidden",
-          access.hidden ? "Not found" : "You do not have access to this branch");
-      }
+    const decision = resolveBranchDelivery(t, control, principal ?? null, activeBranch);
+    if (!decision.allowed) {
+      throw new HttpError(decision.status, decision.code, decision.message);
     }
     rest = pinned[2]!;
   }

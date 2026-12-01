@@ -5,7 +5,7 @@ import { applicationPrepared, withAuthorityMutation } from './authority';
 import { accountEmails, attestGrantedAgent, checkInvite, issueAgentAttestation, ownerAdmissionEmail, recordInviteRedemption } from './admissions';
 import { persistControlReplica, publicReadMirrorDeadline, readControlState, syncPublicReadMirror, takeReplicaBuilds } from './control-replay';
 import { historyDeadline, historyMaintenance } from './history-archive';
-import { isParanoid, publicationsBranches, versionFinalized } from './control-state';
+import { isParanoid, publicationsBranches, resolveBranchDeliveryForAccount, versionFinalized } from './control-state';
 import { requireParanoidFor } from './paranoid';
 import { isPublicationWatch, notifyPublicationWatchers } from "./publication-watch";
 import { EXPIRES as LIFETIME_EXPIRES, ephemeralExpiry, lifetimeChangePending, recoverLifetimeChange } from './lifetime';
@@ -198,7 +198,7 @@ export class Tendril extends DurableObject<Env> {
         throw new HttpError(404, "not_found", "No such tendril");
       }
       if (kind === "lifecycle") return await handleLifecycle(this, req, url);
-      if (kind === "remix-source" && req.method === "GET") return this.remixSource(req);
+      if (kind === "remix-source" && req.method === "GET") return await this.remixSource(req);
       if (kind === "icon-blob" && (req.method === "GET" || req.method === "HEAD")) {
         if (this.db.get<boolean>("disabled", false)) return new Response("Not found", { status: 404, headers: { "Cache-Control": "no-store" } });
         const parts = url.pathname.split("/");
@@ -288,6 +288,7 @@ export class Tendril extends DurableObject<Env> {
             icon_url: iconUrl,
             theme_color: this.db.get<string | null>("theme_color", null) ?? this.db.get<string | null>("authored_theme_color", null),
             version: this.db.get("current", 0), held: this.db.get("disabled", false),
+            encrypted_release: Boolean(this.db.get("current", 0) > 0 && this.db.one("SELECT 1 AS x FROM version_files WHERE version = ? AND path = 'shell.mjs'", this.db.get("current", 0))),
             bytes: this.storageUsed(),
             agents: (this.db.one<{ n: number }>("SELECT COUNT(*) AS n FROM agent_grants")?.n ?? 0)
               + (this.db.one<{ n: number }>("SELECT COUNT(*) AS n FROM mcp_connections")?.n ?? 0),
@@ -717,16 +718,27 @@ export class Tendril extends DurableObject<Env> {
   }
 
   /** Public publication metadata for a copy (never private ops, keys, or envelopes). */
-  private remixSource(req: Request): Response {
+  private async remixSource(req: Request): Promise<Response> {
     const requester = req.headers.get("x-account-id") ?? "";
+    const hasHandoff = req.headers.get("x-fork-handoff") === "1";
     const owner = this.db.get<string | null>("owner_account", null);
     const openReaders = this.db.get<boolean>("open_readers", false);
     if (this.db.get<boolean>("disabled", false)) throw new HttpError(403, "disabled", "This page is unavailable");
     if (!requester || (requester !== owner && !openReaders)) {
       throw new HttpError(403, "forbidden", "Only the owner (or any signed-in user on a public page) can copy this page.");
     }
-    const v = servedVersion(this);
+    const control = await readControlState(this);
+    const delivery = resolveBranchDeliveryForAccount(this, control, requester, null);
+    if (!delivery.allowed) {
+      throw new HttpError(delivery.status, delivery.code, delivery.message);
+    }
+    const v = servedVersion(this, delivery.branch);
     if (v <= 0) throw new HttpError(409, "not_published", "Publish a version before copying this page.");
+    const files = this.db.all<{ path: string; hash: string; type: string; size: number; risk: number }>(`SELECT f.path, f.hash, f.type, f.size, COALESCE(s.risk_score, 0) AS risk FROM version_files f
+      LEFT JOIN stored_files s ON s.hash = f.hash WHERE f.version = ? ORDER BY f.path`, v);
+    if (!hasHandoff && files.some(f => f.path === "shell.mjs")) {
+      throw new HttpError(409, "encrypted_remix_requires_page", "This page uses an encrypted app release and cannot be copied from the dashboard. Open the page to make a copy.");
+    }
     const ver = this.db.one<{ entry: string | null }>("SELECT entry FROM versions WHERE version = ?", v);
     return json({
       id: this.tid,
@@ -735,8 +747,7 @@ export class Tendril extends DurableObject<Env> {
       icon: this.db.get<string | null>("icon", null),
       theme_color: this.db.get<string | null>("theme_color", null),
       entry: ver?.entry || "index.html",
-      files: this.db.all(`SELECT f.path, f.hash, f.type, f.size, COALESCE(s.risk_score, 0) AS risk FROM version_files f
-        LEFT JOIN stored_files s ON s.hash = f.hash WHERE f.version = ? ORDER BY f.path`, v),
+      files,
     });
   }
 

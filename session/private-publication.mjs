@@ -32,7 +32,11 @@ export async function sha256Hex(bytes) {
   return hex;
 }
 
-const groupOf = group => (typeof group === 'string' && HEX32.test(group) ? group : 'default');
+const groupOf = group => {
+  if (group === undefined || group === null || group === '' || group === 'default') return 'default';
+  if (typeof group === 'string' && HEX32.test(group)) return group;
+  throw fail('private_release_group_invalid', `Private release group "${group}" must be "default" or a 64-hex key group id.`);
+};
 const contentGroupOf = content => (content && typeof content.group === 'string' ? content.group : 'default');
 
 /** `chronolog-tree/v1` root of a private release's files (path -> its content manifest). */
@@ -63,11 +67,12 @@ function typeOf(path) {
  * return the `chronolog.publications.<group>` publish input plus the host retention request.
  * `retainKey` keeps the branch's retention slot across releases (a fresh random one otherwise).
  */
-export async function preparePrivateRelease(session, { files, entry, css = [], params = {}, group = 'default', branch, retainKey, expectedRevision, signal } = {}) {
+export async function preparePrivateRelease(session, { files, entry, css = [], params = {}, group = 'default', branch, derivation, runtime, signer, retainKey, expectedRevision, signal } = {}) {
+  const resolvedGroup = groupOf(group);
   if (typeof session?.content?.put !== 'function') throw fail('private_release_session_required', 'Sealing a private release needs a session that holds the group key.');
   if (!Array.isArray(files) || files.length === 0) throw fail('private_release_invalid', 'A private release needs files.');
   // A private log created without an epoch-0 key starts the default group's chain here.
-  if (groupOf(group) === 'default' && typeof session.rotateEpoch === 'function' && await Promise.resolve(session.currentEpoch?.('default')) < 0) await session.rotateEpoch();
+  if (resolvedGroup === 'default' && typeof session.rotateEpoch === 'function' && await Promise.resolve(session.currentEpoch?.('default')) < 0) await session.rotateEpoch();
   const key = typeof retainKey === 'string' && HEX32.test(retainKey) ? retainKey : await sha256Hex(crypto.getRandomValues(new Uint8Array(32)));
   const meta = { format: PRIVATE_RELEASE_META_FORMAT, css: css.filter(c => typeof c === 'string'), params: params ?? {}, retainKey: key };
   const all = [...files.filter(f => f.path !== PRIVATE_RELEASE_META), { path: PRIVATE_RELEASE_META, bytes: new TextEncoder().encode(JSON.stringify(meta)), type: 'application/json' }];
@@ -76,15 +81,23 @@ export async function preparePrivateRelease(session, { files, entry, css = [], p
     signal?.throwIfAborted();
     const bytes = file.bytes instanceof Uint8Array ? file.bytes : new Uint8Array(file.bytes);
     const type = file.type ?? typeOf(file.path);
-    const content = await session.content.put(bytes, { visibility: 'private', deduplicate: true, mediaType: type, ...(groupOf(group) === 'default' ? {} : { group }) });
+    const content = await session.content.put(bytes, { visibility: 'private', deduplicate: true, mediaType: type, ...(resolvedGroup === 'default' ? {} : { group: resolvedGroup }) });
     out.push({ path: file.path, hash: await sha256Hex(bytes), size: bytes.byteLength, type, content });
+  }
+  const treeRoot = await privateReleaseTreeRoot(out);
+  let provenance = null;
+  if (derivation) {
+    const claimSigner = signer ?? session.device?.identity;
+    if (!claimSigner?.privateKey) throw fail('private_release_signer_required', 'Signing private release derivation provenance requires a signing identity.');
+    const { publicationProvenance } = await import('@chronolog/peer-session/kernel');
+    provenance = await publicationProvenance({ derivation, treeRoot, runtime: runtime ?? 'external' }, claimSigner);
   }
   const input = {
     action: 'publish',
     ...(branch ? { branch } : {}),
     entry,
     files: out,
-    treeRoot: await privateReleaseTreeRoot(out),
+    ...(provenance ?? { treeRoot }),
     ...(Number.isSafeInteger(expectedRevision) && expectedRevision > 0 ? { expectedRevision } : {}),
   };
   return { input, retain: { key, roots: privateReleaseRoots(input) } };
@@ -147,23 +160,17 @@ async function previousRetainKey(session, release) {
  * under the branch's opaque key, kept across releases) and upload that ciphertext to `mirror`
  * (a CAS mirror client of the page; omit it to keep the release peer-only).
  */
-export async function publishPrivateRelease(session, { files, entry, css = [], params = {}, group = 'default', branch = 'main', mirror, operationId } = {}) {
+export async function publishPrivateRelease(session, { files, entry, css = [], params = {}, group = 'default', branch = 'main', derivation, runtime, signer, mirror, operationId } = {}) {
+  const resolvedGroup = groupOf(group);
   const { privatePublicationsTopic } = await import('@chronolog/peer-session');
-  const topic = privatePublicationsTopic(group);
+  const topic = privatePublicationsTopic(resolvedGroup);
   const previous = (await session.query(topic, { branch }))?.value ?? null;
   const prevRev = previous?.revision ?? 0;
   const retainKey = await previousRetainKey(session, previous?.current);
-  const { input, retain } = await preparePrivateRelease(session, { files, entry, css, params, group, branch, retainKey, expectedRevision: prevRev });
+  const { input, retain } = await preparePrivateRelease(session, { files, entry, css, params, group: resolvedGroup, branch, derivation, runtime, signer, retainKey, expectedRevision: prevRev });
   const rootTag = input.treeRoot.slice(-16);
-  const op = await session.submit({
-    operationId: operationId ?? `private-release-${rootTag}-r${prevRev}`,
-    awaitMaterialized: true,
-    updates: [{ topic, input }],
-  });
-  const outcome = await op.materialized();
-  if (outcome.outcome !== 'accepted') {
-    throw Object.assign(Error(`Private release rejected (${outcome.rejectionCode ?? outcome.outcome})`), { code: outcome.rejectionCode ?? 'private_publication_rejected' });
-  }
+  // 1. Retain ciphertext roots on public `$publications` FIRST so the mirror accepts them into R2
+  //    without yet changing the selected release in `chronolog.publications.<group>`.
   const retained = await session.submit({
     operationId: `retain-${retain.key.slice(0, 16)}-${rootTag}`,
     visibility: 'public',
@@ -174,8 +181,24 @@ export async function publishPrivateRelease(session, { files, entry, css = [], p
   if (retainOutcome.outcome !== 'accepted') {
     throw Object.assign(Error(`Retention rejected (${retainOutcome.rejectionCode ?? retainOutcome.outcome})`), { code: retainOutcome.rejectionCode ?? 'private_retain_rejected' });
   }
+  // 2. Upload every encrypted node to the mirror BEFORE activating the release, so a rejected or
+  //    interrupted upload never leaves a broken release selected as current.
   if (mirror) await uploadPrivateReleaseNodes(mirror, await privateReleaseNodes(session, retain.roots));
-  return { opId: op.id, retainOpId: retained.id, revision: prevRev + 1, treeRoot: input.treeRoot, retainKey: retain.key, roots: retain.roots, group, branch };
+  // Idempotent retry: if this exact release tree & entry are already selected, do not bump revision.
+  if (previous?.current?.treeRoot === input.treeRoot && previous.current.entry === input.entry && (previous.current.derivation ?? undefined) === (input.derivation ?? undefined)) {
+    return { opId: previous.current.opId, retainOpId: retained.id, revision: prevRev, treeRoot: input.treeRoot, retainKey: retain.key, roots: retain.roots, group: resolvedGroup, branch };
+  }
+  // 3. Activate the release on `chronolog.publications.<group>` only once all bytes are durable.
+  const op = await session.submit({
+    operationId: operationId ?? `private-release-${rootTag}-r${prevRev}`,
+    awaitMaterialized: true,
+    updates: [{ topic, input }],
+  });
+  const outcome = await op.materialized();
+  if (outcome.outcome !== 'accepted') {
+    throw Object.assign(Error(`Private release rejected (${outcome.rejectionCode ?? outcome.outcome})`), { code: outcome.rejectionCode ?? 'private_publication_rejected' });
+  }
+  return { opId: op.id, retainOpId: retained.id, revision: prevRev + 1, treeRoot: input.treeRoot, retainKey: retain.key, roots: retain.roots, group: resolvedGroup, branch };
 }
 
 /**
@@ -300,11 +323,12 @@ export function attachPrivateReleaseKeeper(session, { mirror, signal, report } =
   if (!session || typeof session.content?.get !== 'function' || typeof session.query !== 'function') {
     return Object.freeze({ keepNow: async () => ({ pinned: 0, republished: 0 }), close() {} });
   }
-  const pinned = new Set();
+  const pinned = new Map();
   let closed = false, running = null, again = false;
   const pass = async () => {
     const { privatePublicationsTopic } = await import('@chronolog/peer-session');
-    let pinnedCount = 0, republished = 0;
+    let pinnedCount = 0, unpinnedCount = 0, republished = 0;
+    const wanted = new Set();
     for (const group of heldGroups(session)) {
       if (closed || signal?.aborted) break;
       const state = (await session.query(privatePublicationsTopic(group), {}).catch(() => null))?.value ?? null;
@@ -316,11 +340,13 @@ export function attachPrivateReleaseKeeper(session, { mirror, signal, report } =
         for (const release of [entry?.current, ...(Array.isArray(entry?.history) ? entry.history : [])]) {
           for (const file of release?.files ?? []) {
             const ref = file?.content;
-            if (!ref || pinned.has(ref.id)) continue;
+            if (!ref?.id) continue;
+            wanted.add(ref.id);
+            if (pinned.has(ref.id)) continue;
             const bytes = await session.content.get(ref, { cache: true, expectedBytes: file.size, ...(signal ? { signal } : {}) }).catch(() => null);
             if (!(bytes instanceof Uint8Array)) continue;
             if (typeof session.content.pin === 'function') await session.content.pin(ref).catch(() => {});
-            pinned.add(ref.id); pinnedCount++;
+            pinned.set(ref.id, ref); pinnedCount++;
           }
         }
       }
@@ -334,7 +360,15 @@ export function attachPrivateReleaseKeeper(session, { mirror, signal, report } =
         }
       }
     }
-    return { pinned: pinnedCount, republished };
+    if (!closed && !signal?.aborted) {
+      for (const [id, ref] of [...pinned.entries()]) {
+        if (wanted.has(id)) continue;
+        if (typeof session.content.unpin === 'function') await session.content.unpin(ref).catch(() => {});
+        pinned.delete(id);
+        unpinnedCount++;
+      }
+    }
+    return { pinned: pinnedCount, unpinned: unpinnedCount, republished };
   };
   const keepNow = () => {
     if (closed || signal?.aborted) return Promise.resolve({ pinned: 0, republished: 0 });

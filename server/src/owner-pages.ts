@@ -50,10 +50,10 @@ function pageStub(env: Env, id: string): DurableObjectStub {
 }
 
 /** Authorize and list the source's current publication: its owner, or anyone signed in on a public page. */
-async function copySource(env: Env, accountId: string, sourceId: string): Promise<CopySource> {
+async function copySource(env: Env, accountId: string, sourceId: string, { hasHandoff = false } = {}): Promise<CopySource> {
   if (!/^[a-z2-7]{12}$/.test(sourceId)) throw new HttpError(400, 'invalid_fork_source', 'Expected a 12-character page id.');
   const response = await pageStub(env, sourceId).fetch(new Request('https://tendril.internal/remix-source', {
-    method: 'GET', headers: { 'x-account-id': accountId },
+    method: 'GET', headers: { 'x-account-id': accountId, ...(hasHandoff ? { 'x-fork-handoff': '1' } : {}) },
   }));
   if (!response.ok) {
     const body = await response.json().catch(() => null) as { error?: { code?: string; message?: string } } | null;
@@ -202,7 +202,7 @@ export interface ForkAllocation {
  * Never call it under the source page's authority lock: it does account and R2 I/O.
  */
 export async function allocateFork(env: Env, sourceId: string, request: ForkAllocation): Promise<AllocatedOwnerPage> {
-  const source = await copySource(env, request.accountId, sourceId);
+  const source = await copySource(env, request.accountId, sourceId, { hasHandoff: Boolean(request.handoff) });
   return createOwnerPage(env, request.accountId, {
     name: (request.name?.trim() || `${source.name} (Fork)`).slice(0, 80),
     ...(request.applicationId ? { applicationId: request.applicationId } : {}),

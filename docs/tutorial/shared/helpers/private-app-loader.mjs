@@ -354,9 +354,11 @@ export async function bootPrivateApp({
     if (window.tendril && typeof window.tendril === 'object' && Object.isExtensible(window.tendril)) {
       window.tendril.privateApp = api;
     }
+    const defaultBranchTarget = resolveEncryptedBranch({ publicationsByGroup, selfPublicKey })?.branch ?? null;
     window.addEventListener('hashchange', () => {
       const next = parseFragmentBranch();
-      if (next && next !== branch && available.some(b => b.branch === next)) {
+      const target = next ? (available.some(b => b.branch === next) ? next : null) : defaultBranchTarget;
+      if (target && target !== branch) {
         location.reload();
       }
     });

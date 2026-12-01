@@ -444,15 +444,15 @@ function branchPrincipalOf(t: Tendril, current: Principal): BranchReadPrincipal 
   return { accountId, keys, linkId, inviteIds, isOwner, isAnonymous };
 }
 
-/** Whether `principal` may read/load published branch `branch` (evaluated solely by the `$publications` reducer policy). */
+/** Whether `principal` (or an anonymous visitor when `principal === null`) may read/load published branch `branch`. */
 export function canReadBranch(
   t: Tendril,
   state: ControlState | null,
-  principal: Principal,
+  principal: Principal | null,
   branch: string,
 ): { allowed: boolean; hidden: boolean } {
-  const current = currentPrincipal(t, principal);
-  if (!current) return { allowed: false, hidden: false };
+  const current = principal ? currentPrincipal(t, principal) : null;
+  if (principal && !current) return { allowed: false, hidden: false };
   if (!state) return { allowed: true, hidden: false };
   const pub = publicationsBranches(state);
   // Pre-genesis bootstrap publication: genesis was initialized before any on-log `$publications`
@@ -467,23 +467,117 @@ export function canReadBranch(
     return { allowed: true, hidden: false };
   }
   const members = state.control.roster.members as unknown as readonly BranchAdmissionMemberLike[];
-  return evaluateBranchRead(pub, branch, branchPrincipalOf(t, current), members);
+  const bp: BranchReadPrincipal = current ? branchPrincipalOf(t, current) : { isAnonymous: true };
+  return evaluateBranchRead(pub, branch, bp, members);
 }
 
 /**
  * Resolve which published branch root `P` serves for `principal`, evaluated solely by the
  * `$publications` reducer (`account:<id>` -> `pk:<hex>` -> `invite:<inviteId>` -> `link:<linkId>`
- * -> personal branch owned by `accountId` -> global `defaultBranch`).
+ * -> personal branch owned by `accountId` -> global `defaultBranch`, or `null` when denied).
  */
-export function resolveParticipantBranch(t: Tendril, state: ControlState | null, principal: Principal): { branch: string; defaultBranch: string; personalized: boolean } {
+export function resolveParticipantBranch(t: Tendril, state: ControlState | null, principal: Principal | null): { branch: string | null; defaultBranch: string; personalized: boolean } {
   if (!state) return { branch: t.db.get<string>('default_branch', 'main'), defaultBranch: t.db.get<string>('default_branch', 'main'), personalized: false };
-  const current = currentPrincipal(t, principal);
+  const current = principal ? currentPrincipal(t, principal) : null;
   const pub = publicationsBranches(state);
-  if (!current) return { branch: pub.defaultBranch, defaultBranch: pub.defaultBranch, personalized: false };
+  if (principal && !current) return { branch: null, defaultBranch: pub.defaultBranch, personalized: false };
   const availableBranches = new Set(t.db.all<{ branch: string }>('SELECT branch FROM branch_versions').map(r => r.branch));
   const members = state.control.roster.members as unknown as readonly BranchAdmissionMemberLike[];
-  const resolved = resolveBranchForPrincipal(pub, branchPrincipalOf(t, current), { members, availableBranches });
+  const bp: BranchReadPrincipal = current ? branchPrincipalOf(t, current) : { isAnonymous: true };
+  const resolved = resolveBranchForPrincipal(pub, bp, { members, availableBranches });
   return { branch: resolved.branch, defaultBranch: resolved.defaultBranch, personalized: resolved.personalized };
+}
+
+export type BranchDeliveryDecision =
+  | { readonly allowed: true; readonly branch: string; readonly defaultBranch: string; readonly personalized: boolean }
+  | { readonly allowed: false; readonly branch: string | null; readonly defaultBranch: string; readonly hidden: boolean; readonly status: 403 | 404; readonly code: 'not_found' | 'branch_forbidden'; readonly message: string };
+
+function evaluateBranchDeliveryForPrincipal(
+  t: Tendril,
+  state: ControlState | null,
+  bp: BranchReadPrincipal,
+  requestedBranch?: string | null,
+): BranchDeliveryDecision {
+  const defBranch = state ? publicationsBranches(state).defaultBranch : t.db.get<string>('default_branch', 'main');
+  const deny = (branch: string | null, hidden: boolean): BranchDeliveryDecision => ({
+    allowed: false,
+    branch,
+    defaultBranch: defBranch,
+    hidden,
+    status: hidden ? 404 : 403,
+    code: hidden ? 'not_found' : 'branch_forbidden',
+    message: hidden ? 'Not found' : 'You do not have access to this branch',
+  });
+  if (!state) {
+    const branch = requestedBranch || defBranch;
+    return { allowed: true, branch, defaultBranch: defBranch, personalized: branch !== defBranch };
+  }
+  const pub = publicationsBranches(state);
+  const members = state.control.roster.members as unknown as readonly BranchAdmissionMemberLike[];
+  const readAllowed = (branch: string): { allowed: boolean; hidden: boolean } => {
+    if (
+      !Object.hasOwn(pub.branches, branch)
+      && branch === pub.defaultBranch
+      && !t.db.get<boolean>('publications_managed', false)
+      && (t.db.get<unknown>('bootstrap_pub_receipt', null) !== null || t.db.get<number>('current', 0) > 0)
+    ) {
+      return { allowed: true, hidden: false };
+    }
+    return evaluateBranchRead(pub, branch, bp, members);
+  };
+  if (requestedBranch) {
+    const access = readAllowed(requestedBranch);
+    if (!access.allowed) return deny(requestedBranch, access.hidden);
+    return { allowed: true, branch: requestedBranch, defaultBranch: defBranch, personalized: requestedBranch !== defBranch };
+  }
+  const availableBranches = new Set(t.db.all<{ branch: string }>('SELECT branch FROM branch_versions').map(r => r.branch));
+  const resolved = resolveBranchForPrincipal(pub, bp, { members, availableBranches });
+  if (resolved.branch === null) {
+    const defAccess = readAllowed(resolved.defaultBranch);
+    return deny(null, defAccess.hidden);
+  }
+  if (Object.hasOwn(pub.branches, resolved.branch)) {
+    const access = readAllowed(resolved.branch);
+    if (!access.allowed) return deny(resolved.branch, access.hidden);
+  }
+  return { allowed: true, branch: resolved.branch, defaultBranch: resolved.defaultBranch, personalized: resolved.personalized };
+}
+
+/**
+ * Single branch-delivery authorization decision shared by root navigation, explicit `/~<branch>/`,
+ * pinned versions, `_tendril/info`, `_tendril/publication-ready`, and fork/copy source reads.
+ */
+export function resolveBranchDelivery(
+  t: Tendril,
+  state: ControlState | null,
+  principal: Principal | null,
+  requestedBranch?: string | null,
+): BranchDeliveryDecision {
+  const current = principal ? currentPrincipal(t, principal) : null;
+  if (principal && !current) {
+    const defBranch = state ? publicationsBranches(state).defaultBranch : t.db.get<string>('default_branch', 'main');
+    return { allowed: false, branch: requestedBranch ?? null, defaultBranch: defBranch, hidden: false, status: 403, code: 'branch_forbidden', message: 'You do not have access to this branch' };
+  }
+  const bp: BranchReadPrincipal = current ? branchPrincipalOf(t, current) : { isAnonymous: true };
+  return evaluateBranchDeliveryForPrincipal(t, state, bp, requestedBranch);
+}
+
+/** Branch-delivery decision for an authenticated account RPC (such as `/remix-source`). */
+export function resolveBranchDeliveryForAccount(
+  t: Tendril,
+  state: ControlState | null,
+  accountId: string,
+  requestedBranch?: string | null,
+): BranchDeliveryDecision {
+  const ownerAccount = t.db.get<string | null>('owner_account', null);
+  const isOwner = Boolean(accountId && accountId === ownerAccount);
+  const keys = accountId
+    ? t.db.all<{ public_key: string }>('SELECT public_key FROM member_accounts WHERE account_id = ?', accountId).map(r => r.public_key)
+    : [];
+  const inviteIds = accountId
+    ? t.db.all<{ invite_id: string }>('SELECT invite_id FROM invite_redemptions WHERE account_id = ?', accountId).map(r => r.invite_id)
+    : [];
+  return evaluateBranchDeliveryForPrincipal(t, state, { accountId, keys, linkId: null, inviteIds, isOwner, isAnonymous: false }, requestedBranch);
 }
 
 /**

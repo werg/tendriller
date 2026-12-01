@@ -665,4 +665,46 @@ describe('published branch views, participant routing, and branch ACLs', () => {
     expect(metadata.seededVersion?.treeRoot).toBe(release.treeRoot);
     expect(metadata.seededVersion?.files.map((f: { path: string }) => f.path)).toEqual(['index.html']);
   });
+
+  it('denies a restricted hidden default branch at root, _tendril/info, _tendril/publication-ready, and remix-source', async () => {
+    const { page, pageId, publishBranch, syncControlOp, createGuestWithLink } = await setupMultiBranchPage();
+    await body((await publishBranch('main', '<!doctype html><title>Restricted Main</title><body>Owner Only</body>')).response);
+    const ownerAccount = await inDO(pageId, t => t.db.get<string>('owner_account', ''));
+    await syncControlOp([
+      {
+        topic: '$publications',
+        input: {
+          action: 'configureBranch',
+          branch: 'main',
+          policy: {
+            kind: 'shared',
+            write: { mode: 'admins' },
+            read: { mode: 'restricted', accounts: [ownerAccount], hidden: true },
+          },
+        },
+      },
+    ]);
+
+    const guest = await createGuestWithLink({ email: 'denied-guest@example.com' });
+    // Root navigation must NOT serve the restricted default branch.
+    const rootRes = await guest.get('');
+    expect(rootRes.status).toBe(404);
+    // Metadata endpoints must use the same decision.
+    const infoRes = await guest.get('_tendril/info');
+    expect(infoRes.status).toBe(404);
+    const readyRes = await req(`${guest.url}_tendril/publication-ready`, { method: 'HEAD', headers: guest.headers });
+    expect(readyRes.status).toBe(404);
+    // Remix-source must deny the same viewer even if open_readers is flipped on.
+    await inDO(pageId, t => { t.db.set('open_readers', true); });
+    const remixRes = await inDO(pageId, t => t.fetch(new Request('https://tendril.internal/remix-source', {
+      method: 'GET',
+      headers: { 'x-account-id': guest.account },
+    })));
+    expect(remixRes.status).toBe(404);
+
+    // Owner still reads root & _tendril/info normally.
+    const ownerRoot = await page.asset('');
+    expect(ownerRoot.status).toBe(200);
+    expect(await ownerRoot.text()).toContain('Owner Only');
+  });
 });
