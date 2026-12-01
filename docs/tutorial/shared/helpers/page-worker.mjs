@@ -14,6 +14,7 @@ import { initializePageFork } from '@tendriller/core/branches';
 import { browserBranchExtensions } from '@tendriller/core/browser-branches';
 import { openPrivateRelease } from '@tendriller/core/private-publication';
 import { recoverPublicationAsset, releaseBlobRefs } from '@tendriller/core/publication-blobs';
+import { publishSeededRelease } from '@tendriller/core/publication';
 import { mark, span } from '@tendriller/core/timeline';
 import { browserProfileId } from './browser-profile.mjs';
 import { admitBrowserSession, bootstrapBrowser, finalizeFirstBrowserGenesis, pageApiBase } from './browser-bootstrap.mjs';
@@ -162,8 +163,8 @@ export function servePageWorker({
               // Both the exact origin and private data are durable locally
               // before the target host receives only public bootstrap records.
               if (opened.seededVersion?.files?.length && !Object.values(session.topic('$publications')?.branches ?? {}).some(branch => branch?.current)) {
-                const publication = await session.publishRelease({ entry: opened.seededVersion.entry || 'index.html',
-                  files: opened.seededVersion.files, operationId: `fork-publication-${opened.originHash}` });
+                const publication = await publishSeededRelease(session, opened.seededVersion,
+                  { operationId: `fork-publication-${opened.originHash}` });
                 const outcome = await publication.materialized();
                 if (outcome.outcome !== 'accepted') throw Object.assign(Error('The fork’s copied page publication was rejected.'), { code: outcome.rejectionCode ?? 'PAGE_FORK_PUBLICATION_REJECTED' });
               }

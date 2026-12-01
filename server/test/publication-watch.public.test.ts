@@ -122,6 +122,7 @@ async function publisher(h: Handle) {
           action: 'publish',
           entry: 'index.html',
           files: [{ path: 'index.html', type: 'text/html', hash, size: data.length }],
+          treeRoot: `cas:sha256-${'7'.repeat(64)}`,
         },
       }],
     }, author.privateKey);

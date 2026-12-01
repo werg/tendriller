@@ -52,3 +52,19 @@ export async function preparePublication(entries) {
     treeRoot: `cas:sha256-${computeCasHash(node.bytes, node.links)}`,
   };
 }
+
+/**
+ * Sign a host-seeded version (a browser-first page's deploy, a fork's copied app) on-log as a
+ * `$publications` release. Every release names its treeRoot; the host keeps a seeded version's
+ * (the deploy's signed one, or the tree it computed over a copy). `seeded` is
+ * `{ version, entry, files, treeRoot }`.
+ */
+export async function publishSeededRelease(session, seeded, { operationId } = {}) {
+  if (typeof seeded?.treeRoot !== 'string') throw Object.assign(Error('The seeded version names no treeRoot.'), { code: 'PUBLICATION_TREE_ROOT_REQUIRED' });
+  return session.publishRelease({
+    entry: seeded.entry || 'index.html',
+    files: seeded.files.map(({ path, hash, size, type }) => ({ path, hash, size, type })),
+    treeRoot: seeded.treeRoot,
+    ...(operationId ? { operationId } : {}),
+  });
+}

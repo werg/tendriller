@@ -410,7 +410,7 @@ async function publicationHarness(f, { grant = true } = {}) {
         authorTimestampMs: BigInt(Date.now()),
         nonce: crypto.getRandomValues(new Uint8Array(16)),
         visibility: 'public',
-        updates: [{ topic: '$publications', input: { action: 'publish', entry, files } }],
+        updates: [{ topic: '$publications', input: { action: 'publish', entry, files, treeRoot: `cas:sha256-${'7'.repeat(64)}` } }],
       }, signer.privateKey);
       const id = p.bytesToHex(p.operationIdDigest(signedOp.coreBytes));
       const publication = {

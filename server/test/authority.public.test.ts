@@ -526,7 +526,7 @@ describe('public-control sync, invites, and late-revocation host reconciliation'
         input: {
           action: 'publish',
           entry: 'index.html',
-          files: [{ path: 'index.html', hash, size: bytes.length, type: 'text/html' }],
+          files: [{ path: 'index.html', hash, size: bytes.length, type: 'text/html' }], treeRoot: `cas:sha256-${'7'.repeat(64)}`,
         },
       }], { authorTimestampMs: tsMs });
       return body(await page.ownerApi('POST', 'peers/publication', {
@@ -597,7 +597,7 @@ describe('public-control sync, invites, and late-revocation host reconciliation'
       const html = new TextEncoder().encode(`<!doctype html><title>${title}</title>`);
       const hash = await sha256Hex(html);
       const op = await signControlOp(fixture.logIdBytes, root.identity, [{
-        topic: '$publications', input: { action: 'publish', entry: 'index.html', files: [{ path: 'index.html', hash, size: html.length, type: 'text/html' }] },
+        topic: '$publications', input: { action: 'publish', entry: 'index.html', files: [{ path: 'index.html', hash, size: html.length, type: 'text/html' }], treeRoot: `cas:sha256-${'7'.repeat(64)}` },
       }], { authorTimestampMs: BigInt(at) });
       await body(await page.ownerApi('POST', 'peers/publication', { action: 'publish', op: op.record, assets: [{ hash, bytes: btoa(String.fromCharCode(...html)) }] }));
       return op.opId;
@@ -633,7 +633,7 @@ describe('public-control sync, invites, and late-revocation host reconciliation'
     const pubTs = BigInt(Date.now());
     const pubOp = await signControlOp(fixture.logIdBytes, root.identity, [{
       topic: '$publications',
-      input: { action: 'publish', entry: 'index.html', files: [{ path: 'index.html', hash, size: html.length, type: 'text/html' }] },
+      input: { action: 'publish', entry: 'index.html', files: [{ path: 'index.html', hash, size: html.length, type: 'text/html' }], treeRoot: `cas:sha256-${'7'.repeat(64)}` },
     }], { authorTimestampMs: pubTs });
     const receipt = await body(await page.ownerApi('POST', 'peers/publication', {
       action: 'publish',

@@ -207,7 +207,7 @@ async function publisher(h: Handle, send: (payload: { op: unknown; assets: unkno
       version: 1, logId: genesisLogId(genesisBytes), author: hexToBytes(author.publicKey), operationId: text,
       authorTimestampMs: BigInt(Date.now()), nonce: crypto.getRandomValues(new Uint8Array(16)), visibility: 'public',
       updates: [{ topic: '$publications', input: { action: 'publish', entry: 'index.html',
-        files: encoded.map(f => ({ path: f.path, type: f.type, hash: f.hash, size: f.data.length })) } }],
+        files: encoded.map(f => ({ path: f.path, type: f.type, hash: f.hash, size: f.data.length })), treeRoot: `cas:sha256-${'7'.repeat(64)}` } }],
     }, author.privateKey);
     return send({
       op: authorityRecord(encodeSignedOperation(signed)),

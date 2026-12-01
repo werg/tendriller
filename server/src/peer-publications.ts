@@ -7,6 +7,7 @@
  * `TopicKernel({ blindHostMode: true })` so publisher/admin rights, revision guards,
  * and late-revocation reconciliation obey the exact same CRDT semantics as every replica.
  */
+import { setVersionTreeRoot } from './release-tree';
 import { sha256Hex } from './ids';
 import { authorityRecordBytes } from '../../contract/authority.mjs';
 import { assertFilePath } from '../../contract/index.mjs';
@@ -286,6 +287,11 @@ export async function exchangePeerPublication(
       if (!config?.publisherKeys?.includes(parsed.author)) {
         throw new HttpError(403, 'publisher_required', 'Author is not in prepared publisherKeys');
       }
+      // Every release names its treeRoot (the publications reducer refuses one without): the
+      // browser that creates genesis signs this one on-log with it.
+      if (typeof payload.treeRoot !== 'string' || !/^cas:sha256-[0-9a-f]{64}$/u.test(payload.treeRoot)) {
+        throw new HttpError(400, 'publication_tree_root_required', 'A publication names its files\' chronolog-tree/v1 treeRoot');
+      }
       await storeSuppliedAssets(t, principal, supplied, required);
       const release: ControlRelease = {
         revision: 0,
@@ -296,7 +302,7 @@ export async function exchangePeerPublication(
         files: [...files.values()],
         // The signed chronolog-tree/v1 of the files: the browser that creates genesis republishes
         // the release with it, so peers can address and retain its files (publication-blobs.mjs).
-        ...(typeof payload.treeRoot === 'string' && /^cas:sha256-[0-9a-f]{64}$/u.test(payload.treeRoot) ? { treeRoot: payload.treeRoot } : {}),
+        treeRoot: payload.treeRoot,
       };
       let receipt: PeerPublicationReceipt | null = null;
       await createVersion(t, files, null, parsed.author, {
@@ -304,6 +310,7 @@ export async function exchangePeerPublication(
         beforeCommit: () => freshAuthorityAccess(t, principal),
         commit(version) {
           t.db.set(`pub_version:${parsed.opId}`, version);
+          setVersionTreeRoot(t, version, payload.treeRoot as string);
           receipt = { opId: parsed.opId, revision: 0, version, release, finalized: false, served: true };
           t.db.set(`pub_receipt:${parsed.opId}`, receipt);
           t.db.set('bootstrap_pub_receipt', receipt);

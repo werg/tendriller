@@ -3,6 +3,7 @@ import { createAdmission, enrollEarly, isFirstVisit, openPageGenesis } from '@te
 import { receiveBrowserPageFork } from '@tendriller/core/browser-branches';
 import { decodePageFork } from '@tendriller/core/branches';
 import { authorityRecordBytes } from '@tendriller/core/authority';
+import { publishSeededRelease } from '@tendriller/core/publication';
 import { decodeRecord } from '@chronolog/peer-session';
 
 const sameBytes = (a, b) => a instanceof Uint8Array && b instanceof Uint8Array && a.length === b.length && a.every((value, index) => value === b[index]);
@@ -178,22 +179,12 @@ export async function bootstrapBrowser({ configuration, device, imports, topics,
 export async function finalizeFirstBrowserGenesis({ session, opened }) {
   if (!opened?.created) return;
   try {
-    if (opened.seededVersion?.files?.length && typeof session.submit === 'function') {
+    if (opened.seededVersion?.files?.length && typeof session.publishRelease === 'function') {
       const pubState = session.topic?.('$publications');
       if (!Object.values(pubState?.branches ?? {}).some(branch => (branch?.revision ?? 0) > 0)) {
-        const { version, entry, files, treeRoot } = opened.seededVersion;
-        // The seeded release keeps the deploy's signed treeRoot: peers address, retain and
-        // recover its files through it (`@tendriller/core/publication-blobs`).
-        await session.submit({
-          operationId: `browser-first-v${version}`,
-          visibility: 'public',
-          updates: [{ topic: '$publications', input: {
-            action: 'publish',
-            entry: entry || 'index.html',
-            files: files.map(({ path, hash, size, type }) => ({ path, hash, size, type })),
-            ...(typeof treeRoot === 'string' ? { treeRoot } : {}),
-          } }],
-        });
+        // Signed with the deploy's treeRoot: peers address, retain and recover its files through
+        // it (`@tendriller/core/publication-blobs`).
+        await publishSeededRelease(session, opened.seededVersion, { operationId: `browser-first-v${opened.seededVersion.version}` });
         // The session's host sync-v3 link pushes the signed release with its next facts.
       }
     }

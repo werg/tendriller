@@ -600,7 +600,7 @@ describe('published branch views, participant routing, and branch ACLs', () => {
     ]);
     const preOp = await signControlOp(hexToBytes(prepared.selection.id), publisher, `pre-${crypto.randomUUID()}`, [{
       topic: '$publications',
-      input: { action: 'publish', entry: 'index.html', files: release.files },
+      input: { action: 'publish', entry: 'index.html', files: release.files, treeRoot: release.treeRoot },
     }]);
     await body(await page.ownerApi('POST', 'peers/publication', {
       action: 'publish',
@@ -655,6 +655,12 @@ describe('published branch views, participant routing, and branch ACLs', () => {
     }]);
     await body(await page.ownerApi('POST', 'peers/publication', { action: 'publish', op: authorityRecord(preOp), assets: release.assets }));
     // Without it the seeded on-log release names no tree, and no peer can retain or recover its files.
+    const bare = await signControlOp(hexToBytes(prepared.selection.id), publisher, `pre-${crypto.randomUUID()}`, [{
+      topic: '$publications', input: { action: 'publish', entry: 'index.html', files: release.files },
+    }]);
+    const refused = await page.ownerApi('POST', 'peers/publication', { action: 'publish', op: authorityRecord(bare), assets: release.assets });
+    expect(refused.status).toBe(400);
+    expect((await refused.json() as { error: { code: string } }).error.code).toBe('publication_tree_root_required');
     const metadata = await body(await page.ownerApi('GET', 'application'));
     expect(metadata.seededVersion?.treeRoot).toBe(release.treeRoot);
     expect(metadata.seededVersion?.files.map((f: { path: string }) => f.path)).toEqual(['index.html']);

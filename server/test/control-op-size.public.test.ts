@@ -44,7 +44,7 @@ describe('control sync', () => {
       const signed = await signOperationCore({
         version: 1, logId: genesisLogId(created.genesisBytes), author: hexToBytes(device.identity.publicKey), operationId: 'oversize',
         authorTimestampMs: BigInt(Date.now()), nonce: crypto.getRandomValues(new Uint8Array(16)), visibility: 'public',
-        updates: [{ topic: '$publications', input: { action: 'publish', entry: 'index.html', files: [], note: 'x'.repeat(300 * 1024) } }],
+        updates: [{ topic: '$publications', input: { action: 'publish', entry: 'index.html', files: [], treeRoot: `cas:sha256-${'7'.repeat(64)}`, note: 'x'.repeat(300 * 1024) } }],
       } as any, device.identity.privateKey);
       const big = encodeSignedOperation(signed);
       expect(big.byteLength).toBeGreaterThan(256 * 1024);
