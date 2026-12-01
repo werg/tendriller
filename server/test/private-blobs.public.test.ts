@@ -52,4 +52,29 @@ describe('opaque encrypted private blobs (/_tendril/blobs/<sha256>)', () => {
     const unauth = await req(`${h.page_url}_tendril/blobs/${hash}`, { anonymous: true, redirect: 'manual' });
     expect(unauth.status).toBe(401);
   });
+  it('bounds a PUT body without Content-Length as it arrives', async () => {
+    const h = await create();
+    const origin = new URL(h.page_url).origin;
+    const CHUNK = 512 * 1024;
+    const TOTAL_CHUNKS = 256; // 128 MiB, far past the 8 MiB limit
+    let pulled = 0;
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (pulled >= TOTAL_CHUNKS) { controller.close(); return; }
+        pulled++;
+        controller.enqueue(new Uint8Array(CHUNK));
+      },
+    }, { highWaterMark: 0 });
+    const res = await req(`${h.page_url}_tendril/blobs/${'1'.repeat(64)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/octet-stream', Origin: origin },
+      body,
+      // @ts-expect-error duplex is required by Request with ReadableStream body
+      duplex: 'half',
+    });
+    expect(res.status).toBe(413);
+    expect(await res.text()).toContain('blob_too_large');
+    // The host stopped reading near the limit instead of buffering the whole body.
+    expect(pulled).toBeLessThan(TOTAL_CHUNKS / 2);
+  });
 });
