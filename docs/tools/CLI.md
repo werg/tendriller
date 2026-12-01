@@ -245,6 +245,14 @@ normally while surfacing `status.clientUpgradeRecommended`. Set it at creation w
 For per-topic trusted-authority reducer upgrades (enforced even against administrators), use
 `tendril --page <slug> builders set-topic-policy <topic|*> '<json>' --operation ID` (and
 `remove-topic-policy <topic|*>`), paired with `$seals` pins on `$reducers` and `$builders.topicPolicies`.
+
+The Chronolog runtime manifest is separate from the advisory minimum. The
+`quickjs-ng@0.32.0-chronolog.1` runtime refuses pages with the earlier unqualified
+`quickjs-ng@0.32.0` manifest because that identifier was used by builds with differing replay
+semantics. Before upgrading the Chronolog packages in a deployment, move legacy pages' trusted
+state into new logs and coordinate switching the host, agents, and browser builds. Template sync
+updates reducer modules within the page's pinned runtime.
+
 `passkey` sets how the page offers passkey unlock to the owner's new devices: `account` (the
 default, one passkey for all pages through the service broker), `page` (a passkey for this page
 only) or `off`; it rebuilds and republishes the page unless `--no-publish`. `off` and `remove`
