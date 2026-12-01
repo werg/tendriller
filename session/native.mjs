@@ -101,9 +101,18 @@ function scopedOperationId(applicationId, bindingId, value, publication = false)
   if (value.startsWith('native_') || value.startsWith('nativepub_')) throw failure('OPERATION_BINDING_MISMATCH');
   return prefix + digest(value);
 }
-const branchOperationOptions = new Map([
+// Every forwarded method that authors an operation (Chronolog's `raw` owner methods), by the index
+// of its options argument. The supervisor scopes their operation IDs exactly as it scopes command
+// and submit: an attached client chooses plain IDs, the owner stores the binding-scoped one, and
+// `operation.*` (wait, inspect, retry) through the same binding finds it. A method missing here
+// authored an unscoped ID that its own client could then never wait on (OPERATION_BINDING_MISMATCH).
+const operationOptions = new Map([
   ['enableBranches', 0], ['setLogTargets', 1], ['registerBranch', 1], ['setBranchStatus', 1],
   ['initializeBranchKeys', 1], ['cherryPick', 1], ['mergeBranch', 1], ['includeHistory', 1],
+  ['updateReducers', 0], ['updatePrivateReducers', 0], ['publishRelease', 0], ['installPackage', 1], ['mountLog', 2],
+  ['seal', 0], ['setKeysPolicy', 1], ['quarantine', 1], ['rotateEpoch', 0], ['rotateTreeEpoch', 0], ['rotateWrapKey', 0],
+  ['setupSocialRecovery', 0], ['requestSocialRecovery', 0], ['approveSocialRecovery', 1],
+  ['admitMember', 0], ['removeMember', 1],
 ]);
 async function scopedOperations(frame, applicationId, bindingId, ownerSession, policy) {
   if (!frame || frame.protocol !== OWNER_PROTOCOL || !Number.isSafeInteger(frame.id) || frame.id < 1) throw failure('SUPERVISOR_PROTOCOL_INVALID');
@@ -114,8 +123,8 @@ async function scopedOperations(frame, applicationId, bindingId, ownerSession, p
   const args = [...frame.args];
   if (frame.method === 'command') args[2] = { ...args[2], operationId: operation(args[2]?.operationId) };
   else if (frame.method === 'submit') args[0] = { ...args[0], operationId: operation(args[0]?.operationId) };
-  else if (branchOperationOptions.has(frame.method)) {
-    const index = branchOperationOptions.get(frame.method);
+  else if (operationOptions.has(frame.method)) {
+    const index = operationOptions.get(frame.method);
     args[index] = { ...args[index], operationId: operation(args[index]?.operationId) };
   }
   else if (frame.method.startsWith('operation.')) {
