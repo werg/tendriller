@@ -20,11 +20,11 @@ Then pick the admission preset, key policy, groups, seals, history schedule, sig
 
 | App type | Admission preset | Key policy | Groups | Seals | History schedule | Signal policy | Recovery |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Personal journal | `attested`, `--owner-grant admin`, paranoid mode if devices are shared | `minSuite: 'xwing'` (post-quantum floor), `hideEnvelopeAuthor: true`, bucket padding | none | optional: seal the reducer once stable | `open` | `writers` | Trusted contacts (M-of-N) |
-| Team board | `attested`, `--owner-grant writer`; invite teammates as `writer`, leads as `admin` | defaults; `rotateOnRemove` stays on | one key group per sub-team (topic-bound) | seal reducers after review | `open` | `writers` | Two admins hold recovery |
+| Personal journal | `attested`, `--owner-grant admin`, paranoid mode if devices are shared | `minSuite: 'xwing'` (post-quantum floor), `hideEnvelopeAuthor: true`, bucket padding | `"journal": {"members":["owner"],"agents":false}` when even the agent must not read it | optional: seal the reducer once stable | `open` | `writers` | Trusted contacts (M-of-N) |
+| Team board | `attested`, `--owner-grant writer`; invite teammates as `writer`, leads as `admin` | defaults; `rotateOnRemove` stays on | one declared group per sub-team (`account:` members) | seal reducers after review | `open` | `writers` | Two admins hold recovery |
 | Public guestbook | `open` (`--authority open`); read-only pages use `openWrite: false` | none (log is public, not encrypted) | none | seal the moderation reducer and `$admission` paths | `open` | `open` | Not applicable (no private keys) |
 | Booking / payments | `attested` or `multisig` for membership changes | `minSuite: 'xwing'` | optional finance group | `--seals` on reducers; `append-only` ledger paths | `member-quorum` (`threshold: 2`, `scope: 'admission:attest'`) | `writers` | Trusted contacts and 2 admins |
-| Family photos | `attested`; invite relatives by email as `reader`, parents as `writer` | defaults with padding | one key group per child or album | none needed | `open` | `readers` | Social recovery with relatives |
+| Family photos | `attested`; invite relatives by email as `reader`, parents as `writer` | defaults with padding | one key group per child or album (`account:` members) | none needed | `open` | `readers` | Social recovery with relatives |
 | Shared house or family list | `attested`; `page invite --email` for each person, `--role writer` | defaults | none | none | `open` | `writers` | Any second admin device |
 
 Pick the narrowest row that fits and adjust. Signal policy controls only ephemeral presence and live frames; it never grants durable read or write.
@@ -72,7 +72,20 @@ In code: `openPageGenesis({ authority, ownerGrant, admissionSchedule, seals, key
 
 `tendril page snapshot-trust <slug> [verify|administrators|none]` changes snapshot trust later (an administrator action); with no value it prints the current mode. After a change the command reads the mode back and prints `confirmed: true`; when the page did not take it (a page created with an older kit pins a `chronolog/admission` module that rejects `setSnapshotTrust` as `unknown_action` or ignores it) it exits non-zero with `error.code: "snapshot_trust_unsupported"`, the pinned and current module refs, and a `hint` for re-pinning the standard module (`tendril --page <slug> reducers set '{"imports":{"chronolog/admission":"cas:sha256-…"}}'`; earlier ops keep their outcome). `page signals` and `page paranoid` confirm the same way (`signal_policy_unsupported`, `paranoid_unsupported`). In the page owner, `admission.snapshotTrust` does the same. `session.auditSnapshot()` waits for (or runs) the background replay of the history a trusted bundle covers and compares (`confirmed`, `rejected`, `incomplete` or `none`); `session.status.snapshotTrusted` is true until that replay settles.
 
-Key policy (`minSuite`, `paddingBucketBytes`, `hideEnvelopeAuthor`, `rotateOnRemove`, `distribution`) and initial key groups: configure via genesis options today (`keysPolicy` and `session.groups.create`); dedicated setup flag coming. Existing groups are managed with `tendril groups list|create|rotate|add-member|remove-member`.
+Key policy of the default group (`minSuite`, `paddingBucketBytes`, `hideEnvelopeAuthor`, `rotateOnRemove`, `distribution`): genesis option `keysPolicy`. Key groups: declare them in the page's `tendril.json` `"groups"` by label, with members by person and role, and `tendril page init` / `sync-template` / `tendril page groups <slug> [--apply]` reconcile them ([Declared key groups](MEMBERSHIP.md#declared-key-groups-by-person-and-role)). A group's `policy` field sets its own key policy. `tendril --page <slug> groups status|get <label>|add-member <label> <member>|remove-member <label> <member>` manage them afterwards.
+
+### Key groups: who reads what
+
+For each subset-private part of the page (question 3), declare a group and say it plainly to the person:
+
+| Need | Declaration | Say |
+| --- | --- | --- |
+| A journal only the person reads, not even their agent | `{"members":["owner"],"agents":false,"topics":["journal"]}` | "Only you can read your journal, on any of your devices. Your assistant cannot; the journal is set up the next time you open the page." |
+| Stats shared with one other person | `{"members":["owner","account:<id>"],"topics":["stats"]}` | "You, your assistant and Bob can read the stats." |
+| Admin-only notes | `{"members":["role:admin"],"topics":["admin-notes"]}` | "Only administrators can read these notes." |
+| One sub-team's board | `{"members":["account:<a>","account:<b>"],"topics":["team-a"]}` | "Only Ana and Ben (and their assistants) can read team A's board." |
+
+Things to know and tell: every device of a selected account gets the key when it joins, with no extra step; removing a person (or narrowing the group) rotates the key, so they cannot read anything written afterwards, but they keep what they already had. With `"agents": false` the agent never holds the key: it cannot read, back up or repair that data, and changes to the group take effect on the owner's next visit. Any holder can pass the key on, so a group protects against people outside it, not against a member who shares. A topic that already exists for everyone cannot become private; use a new topic for the private data.
 
 ### Signal policy
 

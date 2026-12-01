@@ -4,9 +4,10 @@
 // reducers, schemas, and topic names are installed in the encrypted `chronolog.reducers.default`
 // partition by default so the blind host never sees them.
 import { createApplicationSession } from '@chronolog/peer-session';
-import { installPrivateReducers, openPageGenesis } from '@tendriller/core/admission';
+import { installPrivateReducers, openPageGenesis, synchronizeHost } from '@tendriller/core/admission';
+import { declareLabeledGroup } from '@tendriller/core/groups';
 
-export async function initializePageData(context, { imports, topics, browserFirst = false, ownerGrant, authority, privateLog, privateReducers = true, admissionSchedule, seals, signalPolicy, snapshotTrust, fuel, paranoid } = {}) {
+export async function initializePageData(context, { imports, topics, groups = null, browserFirst = false, ownerGrant, authority, privateLog, privateReducers = true, admissionSchedule, seals, signalPolicy, snapshotTrust, fuel, paranoid } = {}) {
   const marker = { applicationId: context.page.applicationId, publicKey: context.signer.publicKey, creator: browserFirst ? 'browser' : 'agent' };
   const existing = await context.readPrivate('initialized.json', true);
   if (existing && JSON.stringify({ ...existing, creator: marker.creator }) !== JSON.stringify(marker)) {
@@ -51,6 +52,16 @@ export async function initializePageData(context, { imports, topics, browserFirs
         });
         try {
           await installPrivateReducers(session, opened.privateReducerSeed, { peers: context.host.peers, signal: context.signal });
+          // Declared key groups (`tendril.json` "groups", `groups.declarations`): created now when
+          // this agent is one of their members, otherwise left as a sealed request the owner's
+          // browser materializes on its first visit.
+          if (groups && Object.keys(groups.declarations ?? {}).length) {
+            for (const decl of Object.values(groups.declarations)) {
+              const bindings = Object.fromEntries(decl.topics.map(t => [t, groups.bindings[t]]));
+              await declareLabeledGroup(session, device.store, decl, { bindings, imports: groups.imports ?? {} });
+            }
+            await synchronizeHost({ session, peers: context.host.peers, signal: context.signal }).catch(() => {});
+          }
         } finally {
           await session.close();
         }

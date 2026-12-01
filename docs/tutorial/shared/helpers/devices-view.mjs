@@ -113,7 +113,8 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
   const seen = new Set((() => { try { return JSON.parse(storage?.getItem('admission:seen') ?? '[]'); } catch { return []; } })());
   const call = async (name, ...args) => {
     status.textContent = 'Working…';
-    try { const result = await session.extensions.call(name, args); status.textContent = ''; return result; }
+    // A removal that needs a key group this device does not hold finishes on a holder's next visit.
+    try { const result = await session.extensions.call(name, args); status.textContent = typeof result?.note === 'string' ? result.note : ''; return result; }
     catch (error) { status.textContent = `Could not complete that: ${error.message ?? error}`; throw error; }
   };
   /** Keyed list rendering: nodes keep identity (and focus) by stable public key. */

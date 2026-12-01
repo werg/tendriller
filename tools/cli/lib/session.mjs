@@ -783,10 +783,44 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
         return { id, epoch: state?.currentEpoch ?? -1, distribution: state?.distribution ?? 'flat', hasKey: await groups.hasKey(id, undefined, registry) };
       }));
     }
-    if (sub === 'get') return groups.get(groupId(), registry);
-    if (sub === 'of') return { topic: required(args[1], 'a topic name'), group: await groups.groupOf(args[1]) };
+    // Labeled groups (declared by person and role) go through the page owner's `groups.*` calls.
+    const isId = value => /^(?:default|[0-9a-f]{32}|[0-9a-f]{64})$/u.test(value ?? '');
+    const ownerCall = (name, ...callArgs) => {
+      if (typeof session.extensions?.call !== 'function') throw Error('Labeled key groups need the page owner (tendril agent run).');
+      return session.extensions.call(name, callArgs);
+    };
+    const labeled = async label => {
+      const entry = (await ownerCall('groups.status')).find(item => item.label === label);
+      if (!entry) throw Object.assign(Error(`No key group labeled ${label} on this device; see groups status.`), { code: 'group_label_unknown' });
+      return entry;
+    };
+    const editMembers = async (label, change) => {
+      const entry = await labeled(label);
+      if (!entry.policy) throw Object.assign(Error(`This agent does not hold groups.${label} (agents: false), so it cannot read or change its members here. Edit "groups" in the page's tendril.json and run tendril page groups <slug>; the owner's browser applies it on its next visit.`), { code: 'group_not_held' });
+      const members = change(entry.policy.members);
+      return ownerCall('groups.declare', { label, members, ...(entry.policy.agents === false ? { agents: false } : {}), topics: [] }, { apply: Boolean(options.apply) });
+    };
+    if (sub === 'status') return ownerCall('groups.status');
+    if (sub === 'get') return registry.registry || isId(args[1]) ? groups.get(groupId(), registry) : labeled(required(args[1], 'a group label or id'));
+    if (sub === 'of') {
+      const topic = required(args[1], 'a topic name');
+      const group = await groups.groupOf(topic);
+      return { topic, group, ...(typeof groups.visibility === 'function' ? { visibility: await groups.visibility(topic) } : {}) };
+    }
+    if (sub === 'create' && !registry.registry && typeof jsonInput(args[1], 'group JSON').label === 'string') {
+      const { label, members, agents, topics = {}, imports = {}, policy } = jsonInput(args[1], 'group JSON');
+      const bindings = Array.isArray(topics) ? {} : topics;
+      return ownerCall('groups.declare', { label, members, ...(agents === false ? { agents: false } : {}), topics: Array.isArray(topics) ? topics : Object.keys(topics), ...(policy ? { policy } : {}) },
+        { bindings, imports, apply: Boolean(options.apply) });
+    }
+    if ((sub === 'add-member' || sub === 'remove-member') && !registry.registry && !isId(args[1])) {
+      const label = required(args[1], 'a group label');
+      const member = required(args[2], 'a member (owner, agents, role:reader, account:<id> or a public key)');
+      const selector = /^[0-9a-f]{64}$/u.test(member) ? `pk:${member}` : member;
+      return editMembers(label, current => sub === 'add-member' ? [...new Set([...current, selector])] : current.filter(item => item !== selector));
+    }
     if (sub === 'create') {
-      const payload = jsonInput(args[1], 'group JSON ({ members, admins?, topics?, distribution?, policy?, id? })');
+      const payload = jsonInput(args[1], 'group JSON ({ label, members, agents?, topics } or { members, admins?, topics?, distribution?, policy?, id? })');
       if (!Array.isArray(payload.members)) throw Error('Supply a members array (public keys or { publicKey, wrapKey, pqWrapKey }) in the group JSON.');
       const res = await groups.create({ ...payload, ...registry, ...opFields() });
       return { groupId: res.groupId, epoch: res.epoch, operation: await observe(res.operation, options, signal) };
@@ -810,7 +844,7 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
       const res = await groups.removeMember(id, member, { ...registry, ...opFields() });
       return { groupId: id, member, epoch: res.epoch, operation: await observe(res.operation, options, signal) };
     }
-    throw Error('Use groups list|get <id>|of <topic>|create <json>|rotate <id> [json]|add-member <id> <pk> [--admin]|remove-member <id> <pk> [--registry TOPIC] [--operation ID]');
+    throw Error('Use groups list|status|get <label|id>|of <topic>|create <json>|rotate <id> [json]|add-member <label|id> <member> [--admin]|remove-member <label|id> <member> [--apply] [--registry TOPIC] [--operation ID]');
   }
   if (command === 'publication-history') {
     const res = await session.query('$publications', { history: true });

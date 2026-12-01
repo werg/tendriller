@@ -54,6 +54,19 @@ npm run init -- stock --seals '{"reducers":["inventory"]}'
 
 The inventory template dry-runs its destructive delete with `session.simulate({ updates })` before signing; use the same pattern (or `npx tendril --page <slug> simulate <topic> <json>`) before any irreversible command.
 
+### Topics only some people read
+
+A page that holds something private to a subset declares a key group beside its domain, in `tendril.json` (or a template's `template.json`), by label and by person or role:
+
+```json
+"groups": {
+  "journal": { "members": ["owner"], "agents": false, "topics": ["journal"] },
+  "stats":   { "members": ["owner", "role:reader"], "topics": ["stats"] }
+}
+```
+
+`init` binds those topics inside their groups instead of the shared partition; the page code keeps calling them `journal` and `stats`. `mountVisibilityLabel(el, session, 'journal')` from `@tendriller/kit/helpers/visibility` shows who can read one ("Only you", "You and Bob"). With `"agents": false` the agent never holds that key, so the group is created on the owner's first visit. `tendril page groups <slug> [--apply]` reconciles later changes; see [Declared key groups](../MEMBERSHIP.md#declared-key-groups-by-person-and-role).
+
 ## Adapt the starter
 
 Notes and Inventory include an optional history-admission panel backed by the
