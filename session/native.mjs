@@ -101,19 +101,25 @@ function scopedOperationId(applicationId, bindingId, value, publication = false)
   if (value.startsWith('native_') || value.startsWith('nativepub_')) throw failure('OPERATION_BINDING_MISMATCH');
   return prefix + digest(value);
 }
-// Every forwarded method that authors an operation (Chronolog's `raw` owner methods), by the index
-// of its options argument. The supervisor scopes their operation IDs exactly as it scopes command
-// and submit: an attached client chooses plain IDs, the owner stores the binding-scoped one, and
-// `operation.*` (wait, inspect, retry) through the same binding finds it. A method missing here
-// authored an unscoped ID that its own client could then never wait on (OPERATION_BINDING_MISMATCH).
-const operationOptions = new Map([
-  ['enableBranches', 0], ['setLogTargets', 1], ['registerBranch', 1], ['setBranchStatus', 1],
-  ['initializeBranchKeys', 1], ['cherryPick', 1], ['mergeBranch', 1], ['includeHistory', 1],
-  ['updateReducers', 0], ['updatePrivateReducers', 0], ['publishRelease', 0], ['installPackage', 1], ['mountLog', 2],
-  ['seal', 0], ['setKeysPolicy', 1], ['quarantine', 1], ['rotateEpoch', 0], ['rotateTreeEpoch', 0], ['rotateWrapKey', 0],
-  ['setupSocialRecovery', 0], ['requestSocialRecovery', 0], ['approveSocialRecovery', 1],
-  ['admitMember', 0], ['removeMember', 1],
-]);
+// Every forwarded owner method that authors an operation (Chronolog's `raw` OWNER_FORWARDED_METHODS),
+// by the index of its options argument (null: it takes no options, so the owner picks the ID). The
+// supervisor scopes their operation IDs exactly as it scopes command and submit: an attached client
+// chooses plain IDs, the owner stores the binding-scoped one, and `operation.*` (wait, inspect,
+// retry) through the same binding finds it. A method left unscoped authored an ID its own client
+// could never wait on (OPERATION_BINDING_MISMATCH). collaboration/test/native.test.mjs fails when
+// Chronolog adds an authoring method missing here; any other method's `operationId` option is
+// scoped too (by default, wherever it appears).
+export const OWNER_OPERATION_OPTIONS = Object.freeze({
+  enableBranches: 0, setLogTargets: 1, registerBranch: 1, setBranchStatus: 1,
+  initializeBranchKeys: 1, cherryPick: 1, mergeBranch: 1, includeHistory: 1,
+  updateReducers: 0, updatePrivateReducers: 0, publishRelease: 0, installPackage: 1, mountLog: 2,
+  seal: 0, setKeysPolicy: 1, quarantine: 1, rotateEpoch: 0, rotateTreeEpoch: 0, rotateWrapKey: 0,
+  setupSocialRecovery: 0, requestSocialRecovery: 0, approveSocialRecovery: 1,
+  admitMember: 0, removeMember: 1,
+  'groups.create': 0, 'groups.rotate': 1, 'groups.addMember': 2, 'groups.removeMember': 2, 'groups.setPolicy': 2, 'groups.reconcile': 0,
+  'admission.schedulePolicy': 0, 'admission.pinCheckpoint': 0,
+  backfillMissingEpochBoxes: null, completeSocialRecovery: null,
+});
 async function scopedOperations(frame, applicationId, bindingId, ownerSession, policy) {
   if (!frame || frame.protocol !== OWNER_PROTOCOL || !Number.isSafeInteger(frame.id) || frame.id < 1) throw failure('SUPERVISOR_PROTOCOL_INVALID');
   if (frame.kind === 'cancel') return frame;
@@ -123,8 +129,8 @@ async function scopedOperations(frame, applicationId, bindingId, ownerSession, p
   const args = [...frame.args];
   if (frame.method === 'command') args[2] = { ...args[2], operationId: operation(args[2]?.operationId) };
   else if (frame.method === 'submit') args[0] = { ...args[0], operationId: operation(args[0]?.operationId) };
-  else if (operationOptions.has(frame.method)) {
-    const index = operationOptions.get(frame.method);
+  else if (Number.isSafeInteger(OWNER_OPERATION_OPTIONS[frame.method])) {
+    const index = OWNER_OPERATION_OPTIONS[frame.method];
     args[index] = { ...args[index], operationId: operation(args[index]?.operationId) };
   }
   else if (frame.method.startsWith('operation.')) {
@@ -134,6 +140,10 @@ async function scopedOperations(frame, applicationId, bindingId, ownerSession, p
       if (!retained || operation(retained.operationId) !== retained.operationId) throw failure('OPERATION_BINDING_MISMATCH');
     } else args[0] = operation(args[0]);
   }
+  // Default: an operationId any other method is given is scoped the same way.
+  else for (const [index, arg] of args.entries())
+    if (arg && typeof arg === 'object' && !Array.isArray(arg) && Object.hasOwn(arg, 'operationId') && typeof arg.operationId === 'string')
+      args[index] = { ...arg, operationId: operation(arg.operationId) };
   return { ...frame, args };
 }
 

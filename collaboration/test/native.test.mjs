@@ -10,7 +10,7 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { createHash } from 'node:crypto';
 import { RESOURCE_LIMITS } from '../../contract/limits.mjs';
-import { attachNativeSession, createNativeAttachmentKey, createNativeSessionSupervisor, createNativeWorkspaceSupervisor } from '../../session/native.mjs';
+import { attachNativeSession, createNativeAttachmentKey, createNativeSessionSupervisor, createNativeWorkspaceSupervisor, OWNER_OPERATION_OPTIONS } from '../../session/native.mjs';
 import { createCollaborationClient } from '../client.mjs';
 import { createNativeFrames } from '../../session/native-transport.mjs';
 import { diagnosticFinding, transportCauseSummary } from '../../session/diagnostics.mjs';
@@ -768,4 +768,22 @@ test('an attached $reducers change keeps a binding-scoped operation ID that its 
   assert.equal((await again.inspect()).opId, inspected.opId);
   const other = await f.attach(otherKey); t.after(() => other.detach());
   assert.notEqual(other.session.scopeOperationId('counter-module'), inspected.operationId);
+});
+
+test('every authoring owner method Chronolog forwards has its operation ID scoped by the supervisor', async () => {
+  // OWNER_FORWARDED_METHODS is internal to @chronolog/peer-session: find the chunk that defines it.
+  const { readdir } = await import('node:fs/promises');
+  const { pathToFileURL } = await import('node:url');
+  const root = join(fileURLToPath(import.meta.resolve('@chronolog/peer-session')), '..', 'chunks');
+  let table = null;
+  for (const name of (await readdir(root)).filter(file => file.endsWith('.mjs'))) {
+    if (!(await readFile(join(root, name), 'utf8')).includes('var OWNER_FORWARDED_METHODS =')) continue;
+    table = (await import(pathToFileURL(join(root, name)).href)).OWNER_FORWARDED_METHODS;
+  }
+  assert.ok(table && Object.keys(table).length > 40, 'found the forwarded owner method table');
+  const authoring = Object.entries(table).filter(([, spec]) => spec.raw === true).map(([name]) => name);
+  assert.ok(authoring.includes('updatePrivateReducers'));
+  assert.deepEqual(authoring.filter(name => !Object.hasOwn(OWNER_OPERATION_OPTIONS, name)), [],
+    'add each new authoring method to OWNER_OPERATION_OPTIONS in session/native.mjs with the index of its options argument');
+  for (const [name, index] of Object.entries(OWNER_OPERATION_OPTIONS)) assert.ok(index === null || (Number.isSafeInteger(index) && index >= 0 && index < 4), name);
 });
