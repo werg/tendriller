@@ -24,11 +24,12 @@ second request after the answering turn ends. Plain `codex queue` waits for
 the current turn to finish; the receiver needs the verified steering route
 for active delivery. A running page owner or printed event establishes neither.
 
-For a Claude Code session, use the hooks from `tendril session hooks-config`
-and the background `tendril session wait` route in
-[Session pages](SESSION_PAGES.md#claude-code); it was rehearsed against a real
-headless Claude Code session (a message before the turn and one during a
-running tool were both delivered and answered).
+For **Claude Code**, **Codex (0.172+)**, and **Antigravity (1.5+)** sessions, install portable
+fail-open repo hooks with `tendril session install --harness all --portable` (after setting
+`tendril workspace default <dir>` once on the machine) and use the background `tendril session wait`
+route in [Session pages](SESSION_PAGES.md#harness-integration--pushing-page-messages-into-the-session);
+all three harnesses were smoke-tested live, and `tendril session start` auto-starts a shared
+ref-counted `tendril agent run --on-demand` client that exits once all session leases end.
 
 ## The route and its checkpoints
 

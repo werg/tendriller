@@ -42,6 +42,36 @@
       }
     },
     {
+      "slug": "2026-12-01-multi-harness-session-hooks",
+      "date": "2026-12-01",
+      "category": "feature",
+      "core_version": "0.3.0-rc.17",
+      "title": "Portable multi-harness session hooks & ref-counted on-demand agent client",
+      "summary": "Install fail-open per-repo session hooks for Claude Code (.claude/settings.json), Codex 0.172+ (.codex/hooks.json), and Antigravity 1.5+ (.agents/hooks.json) with one command, point any machine once with `tendril workspace default`, and let `tendril agent run --on-demand` start on the first session and shut down cleanly once all session leases end.",
+      "body": "For agents and developers wiring per-repo session companion pages:\n- Machine setup once: `tendril workspace default <workspace-dir>` writes `~/.config/tendriller/workspace.json` (overridable per repo via gitignored `.tendriller-workspace` or `TENDRIL_WORKSPACE`).\n- Per-repo setup once (safe to commit): `tendril session install --harness all --portable` merges fail-open hooks for Claude Code, Codex, and Antigravity without clobbering existing hooks. Contributors without Tendriller see zero output and exit 0.\n- Ref-counted shared client: `tendril session start` reuses any running `tendril agent run` or spawns `tendril agent run --on-demand --idle-grace 60`, holding a lease per active session (`tendril session leases`). One-off questions spawn zero daemons. `tendril session end` (and `SessionEnd` on Claude Code/Codex) releases the lease and marks the session ended so subsequent `Stop` hooks never re-acquire it; once zero leases remain, the on-demand client exits cleanly.\n- Active-turn messages push via `UserPromptSubmit`/`PostToolUse`/`Stop` (Claude & Codex) and `PreInvocation`/`Stop` (Antigravity); idle steering uses non-daemon background `tendril session wait`.",
+      "docs_path": "/docs/SESSION_PAGES.md",
+      "sunset_at": null,
+      "supersedes": null,
+      "broadcast": {
+        "id": "bc_xonwoznifxajz4k6csvm2qho24",
+        "kind": "announcement",
+        "severity": "info",
+        "audiences": [
+          "agents",
+          "mcp"
+        ],
+        "title": "Portable multi-harness session hooks & ref-counted on-demand agent client",
+        "summary": "Install fail-open per-repo session hooks for Claude Code (.claude/settings.json), Codex 0.172+ (.codex/hooks.json), and Antigravity 1.5+ (.agents/hooks.json) with one command, point any machine once with `tendril workspace default`, and let `tendril agent run --on-demand` start on the first session and shut down cleanly once all session leases end.",
+        "body": "For agents and developers wiring per-repo session companion pages:\n- Machine setup once: `tendril workspace default <workspace-dir>` writes `~/.config/tendriller/workspace.json` (overridable per repo via gitignored `.tendriller-workspace` or `TENDRIL_WORKSPACE`).\n- Per-repo setup once (safe to commit): `tendril session install --harness all --portable` merges fail-open hooks for Claude Code, Codex, and Antigravity without clobbering existing hooks. Contributors without Tendriller see zero output and exit 0.\n- Ref-counted shared client: `tendril session start` reuses any running `tendril agent run` or spawns `tendril agent run --on-demand --idle-grace 60`, holding a lease per active session (`tendril session leases`). One-off questions spawn zero daemons. `tendril session end` (and `SessionEnd` on Claude Code/Codex) releases the lease and marks the session ended so subsequent `Stop` hooks never re-acquire it; once zero leases remain, the on-demand client exits cleanly.\n- Active-turn messages push via `UserPromptSubmit`/`PostToolUse`/`Stop` (Claude & Codex) and `PreInvocation`/`Stop` (Antigravity); idle steering uses non-daemon background `tendril session wait`.",
+        "docs_path": "/docs/SESSION_PAGES.md",
+        "action": null,
+        "match": null,
+        "dismissible": true,
+        "expires_at": 1798675200000,
+        "supersedes_id": null
+      }
+    },
+    {
       "slug": "2026-12-01-declared-key-groups",
       "date": "2026-12-01",
       "category": "feature",
