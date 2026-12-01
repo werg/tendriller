@@ -1,0 +1,100 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { mkdtemp } from 'node:fs/promises';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { runAgent } from '../lib/agent.mjs';
+import {
+  acquireLease, readDaemonState, releaseLease, sweepLeases, touchLease,
+} from '../lib/session-leases.mjs';
+
+async function fakeWorkspace() {
+  const root = await mkdtemp(join(tmpdir(), 'leases-'));
+  const secret = join(root, '.tendriller');
+  const agent = join(secret, 'agent');
+  const owner = join(agent, 'owner');
+  return {
+    root,
+    config: { agent: { id: 'ag_test1234', handle: 'tester', bio: '' }, service: 'https://service.test' },
+    paths: { root, secret, agent, owner, attach: join(agent, 'attach.json'), broadcasts: join(agent, 'broadcasts.json'), pages: join(secret, 'pages') },
+    async client() {
+      return {
+        hub: { events: () => () => {}, broadcasts: () => () => {}, onStatus: () => () => {}, connect() {}, close() {} },
+        pages: { async *all() {} },
+      };
+    },
+    async attachBinding() { return { id: 'local-terminal', token: 'tok' }; },
+    async pages() { return []; },
+  };
+}
+
+test('sweepLeases evicts dead PIDs, prior-boot leases, and expired TTLs while keeping active leases', async () => {
+  const ws = await fakeWorkspace();
+  const now = 1_000_000;
+  await acquireLease(ws, { sessionId: 'alive-1', host: 'claude-code', pid: 4242, bootId: 'boot-A', ttlMs: 60_000, now });
+  await acquireLease(ws, { sessionId: 'dead-pid', host: 'codex', pid: 9999, bootId: 'boot-A', ttlMs: 60_000, now });
+  await acquireLease(ws, { sessionId: 'old-boot', host: 'antigravity', bootId: 'boot-OLD', ttlMs: 60_000, now });
+  await acquireLease(ws, { sessionId: 'expired-ttl', host: 'antigravity', bootId: 'boot-A', ttlMs: 1000, now: now - 5000 });
+
+  const swept = await sweepLeases(ws, { now, bootId: 'boot-A', isPidAlive: pid => pid === 4242 });
+  assert.deepEqual(swept.active.map(l => l.sessionId), ['alive-1']);
+  const reasons = Object.fromEntries(swept.evicted.map(e => [e.sessionId, e.reason]));
+  assert.equal(reasons['dead-pid'], 'pid_dead');
+  assert.equal(reasons['old-boot'], 'reboot');
+  assert.equal(reasons['expired-ttl'], 'ttl_expired');
+
+  await touchLease(ws, 'alive-1', { slug: 'session-abc', now: now + 500 });
+  const afterTouch = await sweepLeases(ws, { now: now + 500, bootId: 'boot-A', isPidAlive: () => true });
+  assert.equal(afterTouch.active[0].slug, 'session-abc');
+
+  assert.equal(await releaseLease(ws, 'alive-1'), true);
+  assert.equal(await releaseLease(ws, 'alive-1'), false);
+  assert.equal((await sweepLeases(ws, { now: now + 500, bootId: 'boot-A' })).active.length, 0);
+});
+
+test('runAgent --on-demand stays alive across concurrent sessions, cancels countdown on new session, and exits cleanly once all leases release', async () => {
+  const ws = await fakeWorkspace();
+  await acquireLease(ws, { sessionId: 'sess-1', host: 'claude-code' });
+  await acquireLease(ws, { sessionId: 'sess-2', host: 'codex' });
+
+  const events = [];
+  const supervisor = {
+    socketPath: join(ws.paths.owner, 'owner.sock'),
+    async addPage() { return {}; },
+    async removePage() { return false; },
+    async close() {},
+  };
+  const running = runAgent(ws, {
+    onDemand: true,
+    idleGraceMs: 300,
+    leaseSweepMs: 100,
+    openOwnerSupervisor: async () => supervisor,
+    report: value => events.push(value),
+  });
+
+  // Wait for running report & verify daemon.json is present.
+  while (!events.some(e => e.running === true)) await new Promise(r => setTimeout(r, 20));
+  const state = await readDaemonState(ws);
+  assert.equal(state?.mode, 'on-demand');
+  assert.equal(state?.alive, true);
+
+  // Release first session: daemon MUST stay running (sess-2 still active).
+  await releaseLease(ws, 'sess-1');
+  await new Promise(r => setTimeout(r, 450));
+  assert.equal(events.some(e => e.state === 'idle_shutdown'), false, 'must stay alive while sess-2 holds a lease');
+
+  // Release second session -> triggers idle_countdown -> acquire sess-3 during grace -> cancels countdown!
+  await releaseLease(ws, 'sess-2');
+  while (!events.some(e => e.state === 'idle_countdown')) await new Promise(r => setTimeout(r, 20));
+  await acquireLease(ws, { sessionId: 'sess-3', host: 'antigravity' });
+  while (!events.some(e => e.state === 'idle_cancelled')) await new Promise(r => setTimeout(r, 20));
+  await new Promise(r => setTimeout(r, 400));
+  assert.equal(events.some(e => e.state === 'idle_shutdown'), false, 'new session cancelled idle shutdown');
+
+  // Release last session (sess-3) -> daemon shuts down cleanly and clears daemon.json!
+  await releaseLease(ws, 'sess-3');
+  await running;
+  assert.ok(events.some(e => e.state === 'idle_shutdown' && e.reason === 'no_active_sessions'));
+  assert.equal(events.at(-1).running, false);
+  assert.equal(await readDaemonState(ws), null, 'daemon.json removed on clean shutdown');
+});

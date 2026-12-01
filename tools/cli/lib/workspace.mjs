@@ -5,11 +5,11 @@
 //   .tendriller/agent/       identity.sqlite (shared signer), wrap-key.json (shared X25519 + X-Wing key-wrap keys), credential.json, attach.json, owner/ (attach socket)
 //   .tendriller/pages/<id>/  page.json, device.sqlite, descriptor and setup records
 //   .tendriller/checkpoint-retired.json  present once `tendril checkpoint export` moved this workspace away
-import { existsSync } from 'node:fs';
-import { copyFile, cp, lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { existsSync, readFileSync } from 'node:fs';
+import { copyFile, cp, lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, unlink, writeFile } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
 import { createHash, createPrivateKey, createPublicKey, randomBytes } from 'node:crypto';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { promisify } from 'node:util';
 import { assertValid } from '@tendriller/core/contract';
 import { dirname, join, resolve } from 'node:path';
@@ -62,6 +62,69 @@ export function findWorkspace({ cwd = process.cwd(), env = process.env } = {}) {
     if (existsSync(join(current, WORKSPACE_FILE))) return current;
     if (dirname(current) === current) return null;
   }
+}
+
+/** User-level pointer storing the default workspace for per-repo `tendril session …` commands. */
+export function defaultWorkspaceConfigPath(env = process.env) {
+  const base = env.XDG_CONFIG_HOME ? resolve(env.XDG_CONFIG_HOME) : join(env.HOME || homedir(), '.config');
+  return join(base, 'tendriller', 'workspace.json');
+}
+
+export function readDefaultWorkspace({ env = process.env } = {}) {
+  const path = defaultWorkspaceConfigPath(env);
+  try {
+    const parsed = JSON.parse(readFileSync(path, 'utf8'));
+    if (typeof parsed?.workspace === 'string' && parsed.workspace.trim()) {
+      const candidate = resolve(parsed.workspace.trim());
+      if (existsSync(join(candidate, WORKSPACE_FILE))) return candidate;
+    }
+  } catch { /* unset or unreadable */ }
+  return null;
+}
+
+export async function writeDefaultWorkspace(root, { env = process.env } = {}) {
+  const candidate = resolve(root);
+  if (!existsSync(join(candidate, WORKSPACE_FILE))) {
+    throw failure('workspace_missing', `No ${WORKSPACE_FILE} in ${candidate}. Initialize or point to an existing Tendriller workspace.`, 64);
+  }
+  const path = defaultWorkspaceConfigPath(env);
+  await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+  const tmp = `${path}.${randomBytes(6).toString('hex')}.tmp`;
+  await writeFile(tmp, JSON.stringify({ schemaVersion: 1, workspace: candidate, updatedAt: new Date().toISOString() }, null, 2) + '\n', { mode: 0o600 });
+  await rename(tmp, path);
+  return { workspace: candidate, configPath: path };
+}
+
+export async function clearDefaultWorkspace({ env = process.env } = {}) {
+  const path = defaultWorkspaceConfigPath(env);
+  await unlink(path).catch(error => { if (error?.code !== 'ENOENT') throw error; });
+  return { cleared: true, configPath: path };
+}
+
+/**
+ * Resolve the workspace for `tendril session …` commands run from any git repository:
+ * 1. `TENDRIL_WORKSPACE` env var
+ * 2. Nearest `tendriller.json` walking up from `cwd`
+ * 3. Nearest gitignored `.tendriller-workspace` file walking up from `cwd`
+ * 4. User default `~/.config/tendriller/workspace.json` (`tendril workspace default DIR`)
+ */
+export function findSessionWorkspace({ cwd = process.cwd(), env = process.env } = {}) {
+  const direct = findWorkspace({ cwd, env });
+  if (direct) return direct;
+  for (let current = resolve(cwd); ; current = dirname(current)) {
+    const pointer = join(current, '.tendriller-workspace');
+    if (existsSync(pointer)) {
+      try {
+        const raw = readFileSync(pointer, 'utf8').trim();
+        if (raw) {
+          const candidate = resolve(current, raw);
+          if (existsSync(join(candidate, WORKSPACE_FILE))) return candidate;
+        }
+      } catch { /* ignore unreadable pointer */ }
+    }
+    if (dirname(current) === current) break;
+  }
+  return readDefaultWorkspace({ env });
 }
 
 export function workspacePaths(root) {
