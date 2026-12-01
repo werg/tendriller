@@ -18,7 +18,7 @@ const KEY = /^td_n_[a-f0-9]{64}$/u;
 const PUBLICATION_SLICE = 512 * 1024;
 // A whole release staged in the owner process (the contract's publish then pages it to the host).
 const PUBLICATION_STAGE_BYTES = RESOURCE_LIMITS.page_bytes;
-const CONTROL_TIMEOUT_MS = 30_000;
+const CONTROL_TIMEOUT_MS = 30_000, DERIVATION_TIMEOUT_MS = 15 * 60_000;
 const publicationAsset = (hash, bytes) => typeof hash === 'string' && /^[a-f0-9]{64}$/u.test(hash) &&
   typeof bytes === 'string' && bytes.length % 4 === 0 && /^[A-Za-z0-9+/]*={0,2}$/u.test(bytes);
 const failure = (code, message = code) => Object.assign(new Error(message), { code });
@@ -285,7 +285,12 @@ async function supervise({ directory: path, profileId, openOwner, bindings = [],
           if (method === 'definition') value = await control.definition();
           else if (method === 'publication') value = await control.publication();
           else if (method === 'publicationOperation') value = typeof control.publicationOperation === 'function' ? await control.publicationOperation(operation(args[0])) : (() => { throw failure('publication_inspection_unsupported', 'The installed Chronolog package cannot inspect retained publication receipts.'); })();
-          else if (method === 'preparePublication') value = await control.preparePublication({ ...args[0], operationId: operation(args[0]?.operationId) });
+          else if (method === 'evaluateDerivation') {
+            const target = args[0];
+            if (!(typeof target === 'string' && target.length <= 256) && !(target && typeof target === 'object' && !Array.isArray(target) && serialize(target).length <= 65_536)) throw failure('SUPERVISOR_PROTOCOL_INVALID');
+            if (typeof control.evaluateDerivation !== 'function') throw failure('SUPERVISOR_CONTROL_METHOD_UNKNOWN', 'This owner has no derivation builders. Start the page with the current tendril agent run.');
+            value = await control.evaluateDerivation(target);
+          } else if (method === 'preparePublication') value = await control.preparePublication({ ...args[0], operationId: operation(args[0]?.operationId) });
           else if (method === 'publish') {
             const publication = await checkedPublication(args[0]), assets = args[1];
             if (!Array.isArray(assets) || assets.length > MAX_PUBLICATION_FILES ||
@@ -485,14 +490,14 @@ export async function attachNativeSession({ directory: path, token, connect, app
     if (frame?.type !== 'frame' || !endpoint) throw failure('SUPERVISOR_PROTOCOL_INVALID');
     endpoint.dispatchEvent(new MessageEvent('message', { data: frame.value }));
   }, end);
-  const callControl = (method, args = []) => new Promise((resolve, reject) => {
+  const callControl = (method, args = [], timeoutMs = CONTROL_TIMEOUT_MS) => new Promise((resolve, reject) => {
     if (closed) { reject(failure('OWNER_UNREACHABLE')); return; }
     if (controlWaiters.size >= 64) { reject(failure('APPLICATION_ATTACHMENT_REQUEST_LIMIT')); return; }
     const id = ++controlSeq;
     const timer = setTimeout(() => {
       controlWaiters.delete(id);
       reject(failure('CONTROL_REQUEST_TIMEOUT', 'The control reply deadline elapsed. Preserve the publication operation and inspect its receipt before retrying.'));
-    }, CONTROL_TIMEOUT_MS);
+    }, timeoutMs);
     controlWaiters.set(id, { resolve, reject, timer });
     try { transport.send({ type: 'control', id, method, args }); }
     catch (error) { clearTimeout(timer); controlWaiters.delete(id); reject(error); }
@@ -502,6 +507,8 @@ export async function attachNativeSession({ directory: path, token, connect, app
     publication: () => callControl('publication'),
     publicationOperation: operationId => callControl('publicationOperation', [operationId]),
     preparePublication: input => callControl('preparePublication', [input]),
+    // Re-derive a build with the agent program's pinned builders (the functions that run a derivation cannot cross this connection).
+    evaluateDerivation: target => callControl('evaluateDerivation', [target], DERIVATION_TIMEOUT_MS),
     async publish(publication, assets) {
       if (!Array.isArray(assets) || assets.length > MAX_PUBLICATION_FILES ||
           assets.some(asset => !publicationAsset(asset?.hash, asset?.bytes))) throw failure('SUPERVISOR_PROTOCOL_INVALID');

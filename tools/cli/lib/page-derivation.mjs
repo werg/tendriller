@@ -925,3 +925,18 @@ export async function buildPageDirectory({ workspaceRoot, pageDir, rootDir = pag
     throw Object.assign(new Error(`${label} build failed; no publishable dist/ remains. ${cause.message}`, { cause }), { code: cause.code ?? 'page_build_failed' });
   }
 }
+
+/**
+ * The builders `tendril derive` and the running agent program evaluate a derivation with, keyed by the derivation's `fn`:
+ * page releases (tendriller-page-build), reducer packages (the pinned esbuild-wasm) and plain WASI derivations.
+ */
+export async function derivationRunners() {
+  const [{ createWasiCasRunner }, { ESBUILD_BUILDER_REF, createPinnedBuildRunner }] = await Promise.all([import('@chronolog/peer-session/kernel'), import('@chronolog/pack')]);
+  const page = await loadPageBuilder();
+  return { [page.ref]: createPageBuildRunner({ esbuild: page.esbuild }), [ESBUILD_BUILDER_REF]: createPinnedBuildRunner(), '*': createWasiCasRunner() };
+}
+
+/** Evaluate `target` (a `cas:sha256-…` reference or derivation JSON) on a session that holds the derivation. */
+export async function evaluatePageDerivation(session, target) {
+  return session.evaluateDerivation(target, { wasiRunners: await derivationRunners() });
+}

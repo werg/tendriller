@@ -280,6 +280,9 @@ export async function runAgent(workspace, { signal, report: rawReport = () => {}
       const owner = await module.openPage(context);
       if (pages.get(id) !== entry || stopping) { await owner?.close?.(); return; }
       entry.owner = owner;
+      // `tendril derive` through the attach connection re-derives here, with this program's pinned builders.
+      if (owner.control && typeof owner.session?.evaluateDerivation === 'function' && !owner.control.evaluateDerivation)
+        owner.control = Object.freeze({ ...owner.control, evaluateDerivation: async target => (await import('./page-derivation.mjs')).evaluatePageDerivation(owner.session, target) });
       const profile = await supervisor.addPage(id, owner);
       entry.state = 'running'; entry.failures = 0;
       // The host copy was deleted and the page restored: the session's sync pushes the log;

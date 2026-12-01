@@ -168,7 +168,7 @@ The example copies the whole collection (`{ ...state.notes }`) on every op. That
 
 ### Growing collections belong in `chronolog:sqlite`
 
-A topic's state crosses the QuickJS VM boundary whole on every operation and is re-hashed per op. A JSON reducer that copies a collection therefore costs O(collection) per op, and so does replay on a new device: the old JSON notes template went from 33 ms to 74 ms per op between 100 and 1,000 notes. Keep a growing collection in a SQLite table instead. The topic state is then only `{ dbRoot }`, a hash of the 4 KiB Merkle-paged database, and each op touches only the pages it changes. The notes template does this and stays at about 35–40 ms per op:
+A topic's state crosses the QuickJS VM boundary whole on every operation and is re-hashed per op. A JSON reducer that copies a collection therefore costs O(collection) per op, and so does replay on a new device: the old JSON notes template went from 33 ms to 74 ms per op between 100 and 1,000 notes. An operation ordered before ones already applied (a peer's older timestamp, an offline device syncing, a skewed clock) replays every later operation, so with megabytes of JSON state each late operation costs that many full-state passes: measured natively, a 12 MB state took 0.1 s per in-order append but 0.4 s to 6 s per out-of-order one (8 appends, each earlier than the last), and a browser is slower still. Keep a growing collection in a SQLite table instead. The topic state is then only `{ dbRoot }`, a hash of the 4 KiB Merkle-paged database, and each op touches only the pages it changes. The notes template does this and stays at about 35–40 ms per op:
 
 ```js
 import { withDb } from 'chronolog/sqlite-helpers';
