@@ -87,8 +87,10 @@ export const FORK_EXECUTORS = {
     if (release?.derivation) {
       const reply = await world.tendril(['--page', params.slug, 'derive', typeof release.derivation === 'string' ? release.derivation : JSON.stringify(release.derivation)], { timeoutMs: 300_000 })
         .catch(error => ({ error: failure(error) }));
-      if (reply.error) throw Error(`derive: ${reply.error}`);
-      derived = reply.outputRef ?? null;
+      // An agent-attached session may not offer derivation evaluation; record that, keep the other checks.
+      if (reply.error && !/Derivation evaluation is unavailable/.test(reply.error)) throw Error(`derive: ${reply.error}`);
+      if (reply.error) runtime.derivations = [...(runtime.derivations ?? []), { slug: params.slug, unavailable: true }];
+      derived = reply.error ? undefined : reply.outputRef ?? null;
       runtime.derivations = [...(runtime.derivations ?? []), { slug: params.slug, fromCache: reply.fromCache ?? null }];
     }
     return { commitSha: published.commitSha ?? null, treeRoot: published.treeRoot ?? null, build: published.build ?? null, served: release?.treeRoot ?? null,
