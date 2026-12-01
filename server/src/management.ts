@@ -38,6 +38,7 @@ export interface PageManagementView {
   message?: string;
   createdLink?: { url: string; role: string; email: string | null } | null;
   pendingGuests: number;
+  pendingGuestList?: Array<{ account_id: string; link_id: string; email: string | null; link_label: string | null; created_at: number }>;
   primaryAgentId: string | null;
   rosterAgents: Array<{ id: string; handle: string; bio: string | null; kind: 'workspace' | 'hosted-mcp'; is_primary: boolean; origin: string }>;
   accountAgents: Array<{ id: string; handle: string; bio: string | null; grants: number; checked: boolean }>;
@@ -197,6 +198,13 @@ export function renderPageManagementHtml(view: PageManagementView): string {
     </section>`
     : '';
 
+  const pendingList = view.pendingGuestList ?? [];
+  const pendingGuestsSection = view.pendingGuests > 0
+    ? `<div id="pending-guests" style="margin-bottom:.85rem">
+        <p class="notice warn">${view.pendingGuests} guest ${view.pendingGuests === 1 ? 'request is' : 'requests are'} waiting for your approval.</p>
+        ${pendingList.length ? `<ul class="list" style="margin-top:.55rem">${pendingList.map(g => `<li class="list-item"><div class="list-item-main"><div class="list-item-title">${icon('user-plus')} ${text(g.email || g.account_id)}</div><p class="list-item-sub">${g.link_label ? `Via ${text(g.link_label)} · ` : ''}Requested ${text(new Date(g.created_at).toISOString().slice(0, 16).replace('T', ' '))} UTC</p></div><div class="actions tight"><form class="inline-form" action="${actionURL}" method="post"><input type="hidden" name="action" value="approve-guest"><input type="hidden" name="account" value="${text(g.account_id)}"><input type="hidden" name="link" value="${text(g.link_id)}"><button class="sm" type="submit">Approve</button></form><form class="inline-form" action="${actionURL}" method="post"><input type="hidden" name="action" value="decline-guest"><input type="hidden" name="account" value="${text(g.account_id)}"><input type="hidden" name="link" value="${text(g.link_id)}"><button class="danger sm" type="submit">Decline</button></form></div></li>`).join('')}</ul>` : ''}
+      </div>`
+    : '';
   const ownerSections = `<div class="stack">
     ${publicAccessCard}
     ${addressCard}
@@ -204,7 +212,7 @@ export function renderPageManagementHtml(view: PageManagementView): string {
     ${branchesCard}
     <section class="card">
       <div class="card-head"><div><h2${c('pageManage.share.title', pm.share.title)}>${txt(pm.share.title)}</h2><p${c('pageManage.share.lead', pm.share.lead)}>${txt(pm.share.lead)}</p></div>${view.shareLinks.length ? `<span class="badge">${view.shareLinks.length} retained</span>` : ''}</div>
-      ${view.pendingGuests ? `<p class="notice warn">${view.pendingGuests} guest ${view.pendingGuests === 1 ? 'request is' : 'requests are'} waiting for your approval.</p>` : ''}
+      ${pendingGuestsSection}
       ${shareRows ? `<ul class="list">${shareRows}</ul>` : `<p class="empty"${c('pageManage.share.empty', pm.share.empty)}>${txt(pm.share.empty)}</p>`}
     </section>
     <section class="card">
@@ -296,7 +304,7 @@ export async function handleManagement(t: Tendril, req: Request, base: string, p
       const agentId = form.get('agent') ?? '';
       await commit(() => { if (!localAgentGrant(t, agentId)) throw new HttpError(404, 'not_found', 'This agent has no access to this page'); });
       await deleteAgentGrant(t, agentId, `owner:${principal.accountId}`);
-      message = 'Agent access removed. Its open connections to this page were closed.';
+      message = 'Agent host access removed and open connections closed. To also rotate the page encryption key, remove the agent in Devices & access inside the page.';
     } else if (action === 'delete-page') {
       if ((form.get('confirm') ?? '').trim() !== 'DELETE') throw new HttpError(400, 'confirmation_required', 'Type DELETE to confirm deleting this page.');
       await commit(() => {});
@@ -326,7 +334,7 @@ export async function handleManagement(t: Tendril, req: Request, base: string, p
       }, email);
       const createdUrl = t.renderLink(created).url;
       addActivity(t, { kind: 'link', summary: `Created ${role} link${label ? ` (${label})` : ''}${email ? ` for ${email}` : ''}`, by: `owner:${principal.accountId}` });
-      message = `${role === 'guest' ? 'Guest invite' : 'Page-only'} link created${email ? ` for ${email}` : ''}: ${createdUrl}`;
+      message = `${role === 'guest' ? 'Guest invite' : 'Page-only'} link created${email ? ` for ${email}` : ''}. Copy or share it below.`;
       createdLink = { url: createdUrl, role, email };
       tab = 'person';
     } else if (action === 'revoke-link') {
@@ -405,7 +413,29 @@ export async function handleManagement(t: Tendril, req: Request, base: string, p
       }))
     : [];
   const versions = owner ? listVersions(t).map(v => ({ version: Number(v.version), message: v.message == null ? null : String(v.message) })) : [];
-  const pendingGuests = owner ? t.db.one<{ n: number }>('SELECT COUNT(*) AS n FROM guest_accounts WHERE approved = 0')?.n ?? 0 : 0;
+  const pendingRows = owner
+    ? t.db.all<{ account_id: string; link_id: string; created_at: number }>(
+        'SELECT account_id, link_id, created_at FROM guest_accounts WHERE approved = 0 ORDER BY created_at ASC LIMIT 50',
+      )
+    : [];
+  const linkLabelById = new Map(shareLinks.map(l => [l.id, l.label]));
+  const pendingGuestList = await Promise.all(pendingRows.map(async row => {
+    let email: string | null = null;
+    if (t.env.ACCOUNTS) {
+      try {
+        const acct = await t.env.ACCOUNTS.prepare('SELECT email FROM accounts WHERE id = ?').bind(row.account_id).first<{ email: string | null }>();
+        email = acct?.email ?? null;
+      } catch { email = null; }
+    }
+    return {
+      account_id: row.account_id,
+      link_id: row.link_id,
+      email,
+      link_label: linkLabelById.get(row.link_id) ?? null,
+      created_at: row.created_at,
+    };
+  }));
+  const pendingGuests = pendingRows.length;
   const ownerUrl = owner ? t.mainPageUrl() : '';
   const [ent, subRow, subCountRow] = owner && principal.accountId
     ? await Promise.all([
@@ -436,6 +466,7 @@ export async function handleManagement(t: Tendril, req: Request, base: string, p
     message,
     createdLink,
     pendingGuests,
+    pendingGuestList,
     primaryAgentId: roster.primary_agent_id,
     rosterAgents,
     accountAgents: accountAgents.map(a => ({

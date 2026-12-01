@@ -129,7 +129,7 @@ export async function describeGovernance(session, { hostedMcpCount = 0 } = {}) {
       tone: 'info',
       badge: `Hosted MCP active (${hostedMcpCount})`,
       title: 'Private E2EE page with Hosted MCP assistant enabled',
-      securityNote: 'Data stays encrypted at rest, and your opted-in Hosted MCP assistant unseals keys strictly in RAM during OAuth /mcp requests. Revoke anytime in Page settings → Connections.',
+      securityNote: 'Data stays encrypted at rest, and your opted-in Hosted MCP assistant unseals keys strictly in RAM during OAuth /mcp requests. Revoke anytime in Page options → Agents & MCP → Hosted MCP.',
     });
   }
 

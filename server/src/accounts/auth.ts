@@ -65,7 +65,7 @@ export async function routeAuth(req: Request, env: Env, url: URL): Promise<Respo
   const path = url.pathname;
   if (path === '/auth/test') return routeTestAccess(req, env);
   if (path === "/auth" && req.method === "GET") {
-    const returnTo = safeReturn(url.searchParams.get("return_to"));
+    const returnTo = safeReturn(url.searchParams.get("return_to") ?? url.searchParams.get("next"));
     if (!url.searchParams.get("error")) {
       const existing = await serviceSession(req, env, true);
       if (existing) return redirect(existing.suspendedAt ? "/dashboard" : returnTo);

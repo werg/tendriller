@@ -253,7 +253,10 @@ export function mountUtility(api: RuntimeApi): () => void {
     item.addEventListener("click", onClick);
     return { item, sub, badge };
   };
-  const shareItem = makeMenuItem("share", "Share & invite", "My device, invite people & links", () => openModal("share", optionsBtn));
+  const shareItem = makeMenuItem("share", "Share & invite", "My device, invite people & links", () => {
+    const pendingCount = shared.pendingGuests.length || (api.agents?.snapshot?.().pending_guests ?? 0);
+    openModal("share", optionsBtn, pendingCount > 0 ? "links" : undefined);
+  });
   const agentsItem = makeMenuItem("agents", "Agents & MCP", "Add agents, primary & ChatGPT MCP", () => openModal("agents", optionsBtn));
   const voiceItem = makeMenuItem("voice", "Voice & audio", "Mic, wake word & spoken replies", () => openModal("voice", optionsBtn));
   const syncItem = makeMenuItem("sync", "Sync & connections", "Peer links & local session status", () => openModal("sync", optionsBtn));
@@ -385,9 +388,12 @@ export function mountUtility(api: RuntimeApi): () => void {
     shareItem.badge.className = "pill warn";
 
     const errCount = api.errors?.list?.().length ?? 0;
-    diagItem.badge.hidden = errCount === 0;
-    diagItem.badge.textContent = String(errCount);
-    diagItem.badge.className = "pill danger";
+    const broadcasts = api.broadcasts?.active?.() ?? [];
+    const diagCount = errCount + broadcasts.length;
+    const urgentBroadcast = broadcasts.some(b => b.severity === "critical" || b.severity === "urgent");
+    diagItem.badge.hidden = diagCount === 0;
+    diagItem.badge.textContent = String(diagCount);
+    diagItem.badge.className = errCount > 0 || urgentBroadcast ? "pill danger" : "pill warn";
 
     const tr = api.transport?.status?.();
     const peers = tr?.authenticatedPeers;
@@ -410,16 +416,24 @@ export function mountUtility(api: RuntimeApi): () => void {
       ? "Installed · offline files & alerts"
       : "Install app, offline cache & alerts";
 
-    const broadcasts = api.broadcasts?.active?.() ?? [];
     const hasAlert = Boolean(updatePending || pendingCount > 0 || errCount > 0 || broadcasts.length > 0);
     optionsDot.hidden = !hasAlert;
-    setData(optionsDot, "tone", errCount > 0 || broadcasts.some(b => b.severity === "critical" || b.severity === "urgent") ? "danger"
+    setData(optionsDot, "tone", errCount > 0 || urgentBroadcast ? "danger"
       : pendingCount > 0 || broadcasts.length > 0 ? "busy" : "update");
     // The dot is visual; the accessible name says why it is there.
-    optionsBtn.setAttribute("aria-label", updatePending ? "Page options, new version available" : "Page options");
+    optionsBtn.setAttribute("aria-label", updatePending
+      ? "Page options, new version available"
+      : pendingCount > 0
+        ? "Page options, guest requests waiting"
+        : errCount > 0
+          ? "Page options, diagnostics need attention"
+          : broadcasts.length > 0
+            ? "Page options, system notice"
+            : "Page options");
   };
 
   let lastVoiceRecording = false;
+  let lastDockErrorKind: "voice" | "chat" = "voice";
   const applyTalkDockState = (st: TalkDockState) => {
     setData(talkPill, "glow", String(st.glowing));
     setData(talkPill, "recording", String(st.recording));
@@ -464,6 +478,9 @@ export function mountUtility(api: RuntimeApi): () => void {
     const showDockError = Boolean(st.errorMessage) && activeModal !== "chat" && !st.recording && !st.working;
     voiceErrorCard.hidden = !showDockError;
     if (showDockError) {
+      lastDockErrorKind = st.errorKind === "chat" ? "chat" : "voice";
+      voiceErrorTitle.textContent = lastDockErrorKind === "chat" ? "Message error" : "Voice recognition error";
+      voiceErrorRetry.textContent = lastDockErrorKind === "chat" ? "Open chat" : "Try again";
       voiceErrorMsg.textContent = st.errorMessage;
     }
     voiceItem.sub.textContent = st.wakeActive ? "Wake word listening" : st.speaking ? "Speaking reply…" : st.errorMessage ? "Needs attention" : "Mic, wake word & spoken replies";
@@ -531,10 +548,11 @@ export function mountUtility(api: RuntimeApi): () => void {
 
   const closeModal = (restoreFocus = true) => {
     if (!activeModal) return;
-    if (activeModal === "chat") chatModal.onClose();
+    const closing = activeModal;
     activeModal = null;
     modalBackdrop.hidden = true;
     nav.classList?.remove("behind-modal");
+    if (closing === "chat") chatModal.onClose();
     clearChildren(modalContentSlot);
     clearChildren(modalExtraSlot);
     const target = modalOpener;
@@ -756,7 +774,10 @@ export function mountUtility(api: RuntimeApi): () => void {
   modalStopSensors.addEventListener("click", () => { api.sensors.stopAll(); });
   recUpgrade.addEventListener("click", () => chatModal.upgradeToTalkBackAndWake());
   recCancel.addEventListener("click", () => chatModal.cancelHoldVoice());
-  voiceErrorRetry.addEventListener("click", () => chatModal.toggleDockVoice());
+  voiceErrorRetry.addEventListener("click", () => {
+    if (lastDockErrorKind === "chat") openModal("chat", talkBtn);
+    else chatModal.toggleDockVoice();
+  });
   voiceErrorDismiss.addEventListener("click", () => { chatModal.dismissVoiceError(); voiceBtn.focus(); });
 
   // ── Corner Positioning & Drag-to-Snap + Hold-to-Talk Coexistence ──────
@@ -967,8 +988,25 @@ export function mountUtility(api: RuntimeApi): () => void {
   };
   const floatingCards = () => [broadcastCard, signInCard, storageCard, updateCard, voiceErrorCard, suggestion];
   const keydown = (event: KeyboardEvent) => {
+    if (event.key === "Tab" && activeModal !== null && typeof modalBox.querySelectorAll === "function") {
+      const focusable = [...modalBox.querySelectorAll<HTMLElement>(
+        'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+      )].filter(node => !node.hidden && node.offsetParent !== null);
+      if (focusable.length > 0) {
+        const first = focusable[0]!, last = focusable[focusable.length - 1]!;
+        const current = root.activeElement as HTMLElement | null;
+        if (event.shiftKey) {
+          if (!current || current === first || !modalBox.contains(current)) { last.focus(); event.preventDefault(); return; }
+        } else {
+          if (current === last || !modalBox.contains(current)) { first.focus(); event.preventDefault(); return; }
+        }
+      }
+    }
     if (event.key === "Escape") {
-      if (activeModal !== null) { closeModal(true); event.preventDefault(); return; }
+      if (activeModal !== null) {
+        if (activeModal === "chat" && chatModal.closeSubpanel()) { event.preventDefault(); return; }
+        closeModal(true); event.preventDefault(); return;
+      }
       if (!panel.hidden) { closeMenu(true); event.preventDefault(); return; }
       if (!event.defaultPrevented) {
         const visible = floatingCards().filter(card => !card.hidden);

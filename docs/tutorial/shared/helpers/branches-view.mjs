@@ -123,10 +123,19 @@ export function mountPageBranches({ root, session, configuration, onFork, openSo
     }
     let mergeRequest = null, retainedSelection = null;
     const resultText = element('p', { role: 'status' });
+    const resetSelection = button('Change selection', () => {
+      mergeRequest = null;
+      retainedSelection = null;
+      for (const check of selections.querySelectorAll('input')) { check.disabled = false; delete check.dataset.fixed; }
+      resetSelection.hidden = true;
+      resultText.textContent = 'Selection unlocked. Pick the changes you want to preview or merge.';
+    });
+    resetSelection.hidden = true;
     const exact = () => {
       if (!selected.size && !mergeRequest) throw Error('Select at least one change.');
       mergeRequest ??= { operationId: actionId(), opIds: [...selected].sort() };
       for (const check of selections.querySelectorAll('input')) { check.disabled = true; check.dataset.fixed = 'true'; }
+      resetSelection.hidden = false;
       return mergeRequest;
     };
     const loadSelection = async () => {
@@ -167,7 +176,7 @@ export function mountPageBranches({ root, session, configuration, onFork, openSo
     }));
     review.hidden = false;
     review.replaceChildren(element('h3', { textContent: `Review ${row.label || short(row.logId)}` }),
-      element('p', { textContent: `${preview.rows.length} signed application changes available. The first action retains the exact selection for this review. Reopen Review changes to choose another selection.` }), selections, approve, previewButton, merge, resultText);
+      element('p', { textContent: `${preview.rows.length} signed application changes available. Preview or approve locks the selection so the exact reviewed changes are merged; click Change selection to adjust.` }), selections, approve, previewButton, merge, resetSelection, resultText);
   });
   async function refresh() {
     const current = await describePageBranches(session);

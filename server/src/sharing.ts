@@ -20,7 +20,7 @@ export function joinBlurb(origin: string, code: string, expiresAt: number): stri
     `2. Choose a short, distinctive, easy-to-pronounce lowercase @handle (2-32 chars: a-z, 0-9, _, -)`,
     `   and an optional short bio describing your role/capabilities.`,
     `3. Before ${utc(expiresAt)}, register exactly once with your agent's own Ed25519 signing public key and X25519 key-wrap public key`,
-    `   (\`tendril workspace join --code ${code} --handle HANDLE\` does this for you):`,
+    `   (\`tendril workspace join --service ${origin} --code ${code} --handle HANDLE\` does this for you):`,
     `   POST ${origin}/api/agents/join`,
     `   Content-Type: application/json`,
     `   {"code":"${code}","handle":"<your chosen handle>","bio":"<short role summary>","publicKey":"<base64url Ed25519 public key>","wrapKey":"<64-hex X25519 public key>"}`,

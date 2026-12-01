@@ -69,10 +69,18 @@ export function mountPublicStarterBar({
   let sandboxActive = false;
   let drawer = null;
   let dialog = null;
+  let onKeydown = null;
+  let countdownTimer = null;
 
   const closeOverlays = () => {
+    if (onKeydown) { document.removeEventListener('keydown', onKeydown); onKeydown = null; }
     drawer?.remove(); drawer = null;
     dialog?.remove(); dialog = null;
+  };
+  const bindEscape = () => {
+    if (onKeydown) document.removeEventListener('keydown', onKeydown);
+    onKeydown = event => { if (event.key === 'Escape') { closeOverlays(); event.preventDefault(); } };
+    document.addEventListener('keydown', onKeydown);
   };
 
   async function openSourceInspector() {
@@ -80,24 +88,28 @@ export function mountPublicStarterBar({
     let listed = null;
     try { listed = repo ? await repo.tree(undefined, { limit: 2000 }) : null; } catch { listed = null; }
     drawer = document.createElement('section');
+    drawer.setAttribute('role', 'dialog');
+    drawer.setAttribute('aria-modal', 'true');
     drawer.setAttribute('aria-label', 'Tendril source inspector');
     drawer.style.cssText = [
-      'position:fixed', 'inset:16px', 'z-index:1001', 'background:#0b1120', 'color:#e2e8f0',
+      'position:fixed', 'inset:16px', 'z-index:2147483000', 'background:#0b1120', 'color:#e2e8f0',
       'border:1px solid #334155', 'border-radius:10px', 'display:grid', 'grid-template-rows:auto 1fr',
       'overflow:hidden', 'box-shadow:0 20px 50px rgba(0,0,0,0.45)', 'font:13px/1.5 ui-monospace,SFMono-Regular,monospace',
     ].join(';');
     const files = listed?.files ?? [];
+    const narrow = typeof window !== 'undefined' && window.innerWidth < 640;
     drawer.innerHTML = `
       <header style="display:flex;align-items:center;justify-content:space-between;padding:10px 14px;border-bottom:1px solid #1e293b;font-family:system-ui,sans-serif">
         <div><strong>Self-Hosted Source</strong> ${listed?.commitSha ? `<span style="opacity:.7">commit ${escapeHtml(listed.commitSha.slice(0, 10))} · ${files.length}${listed.cursor ? '+' : ''} files</span>` : '<span style="opacity:.7">No source commits yet</span>'}</div>
         <button type="button" data-close style="${btnStyle(false)}">Close</button>
       </header>
-      <div style="display:grid;grid-template-columns:220px 1fr;min-height:0">
-        <nav data-list style="overflow:auto;border-right:1px solid #1e293b;padding:8px"></nav>
+      <div style="display:grid;${narrow ? 'grid-template-rows:minmax(100px,36%) 1fr' : 'grid-template-columns:minmax(150px,220px) 1fr'};min-height:0">
+        <nav data-list style="overflow:auto;${narrow ? 'border-bottom:1px solid #1e293b' : 'border-right:1px solid #1e293b'};padding:8px"></nav>
         <pre data-code style="margin:0;padding:14px;overflow:auto;white-space:pre-wrap;word-break:break-word">Select a file to inspect.</pre>
       </div>
     `;
     drawer.querySelector('[data-close]').addEventListener('click', closeOverlays);
+    bindEscape();
     const nav = drawer.querySelector('[data-list]');
     const pre = drawer.querySelector('[data-code]');
     const decoder = new TextDecoder();
@@ -140,11 +152,15 @@ export function mountPublicStarterBar({
     const hasEdits = Boolean(onFork && sandboxActive && hasLocalSandboxEdits());
     const canTransferState = Boolean(forkPage || onFork);
     dialog = document.createElement('section');
+    dialog.setAttribute('role', 'dialog');
+    dialog.setAttribute('aria-modal', 'true');
     dialog.setAttribute('aria-label', ephemeralDefault ? 'Try in a temporary fork' : 'Fork this Tendril');
     dialog.style.cssText = [
-      'position:fixed', 'inset:0', 'z-index:1001', 'background:rgba(2,6,23,0.65)', 'display:grid',
+      'position:fixed', 'inset:0', 'z-index:2147483000', 'background:rgba(2,6,23,0.65)', 'display:grid',
       'place-items:center', 'padding:16px', 'font:14px/1.5 system-ui,sans-serif',
     ].join(';');
+    dialog.addEventListener('click', event => { if (event.target === dialog) closeOverlays(); });
+    bindEscape();
     dialog.innerHTML = `
       <form style="background:#0f172a;color:#f8fafc;border:1px solid #334155;border-radius:12px;max-width:460px;width:100%;padding:18px;display:grid;gap:12px">
         <h2 style="margin:0;font-size:17px">${ephemeralDefault ? 'Try in your own 24h Tendril' : 'Fork to my Tendriller'}</h2>
@@ -157,10 +173,10 @@ export function mountPublicStarterBar({
           <legend style="padding:0 6px;color:#94a3b8">Starting state</legend>
           <label><input type="radio" name="starter" value="state" checked> <strong>Start with sample data</strong> — copy current starter data &amp; source</label>
           <label><input type="radio" name="starter" value="clean"> <strong>Clean start</strong> — keep the source and reducer bindings, reset application state</label>
-          ${ephemeralDefault ? '' : '<label><input type="radio" name="starter" value="follow"> <strong>Follow upstream updates</strong> — use an unencrypted log so later public source operations can be pulled</label>'}
+          ${ephemeralDefault ? '' : '<label><input type="radio" name="starter" value="follow"> <strong>Follow upstream updates</strong> — keep linked to future public starter updates (unencrypted)</label>'}
         </fieldset>` : ''}
         <p data-error role="status" hidden></p>
-        <label style="font-size:13px"><input type="checkbox" name="ephemeral" ${ephemeralDefault ? 'checked' : ''}> Temporary 24h tryout (auto-expires unless you click Keep)</label>
+        <label data-ephemeral-wrap style="font-size:13px"><input type="checkbox" name="ephemeral" ${ephemeralDefault ? 'checked' : ''}> Temporary 24h tryout (auto-expires unless you click Keep) <span data-ephemeral-note style="color:#94a3b8"></span></label>
         ${hasEdits ? '<label style="font-size:13px"><input type="checkbox" name="keepLocalEdits" checked> Keep the changes I just tried in this tab</label>' : ''}
         <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px">
           <button type="button" data-cancel style="${btnStyle(false)}">Cancel</button>
@@ -168,6 +184,18 @@ export function mountPublicStarterBar({
         </div>
       </form>
     `;
+    const ephBox = dialog.querySelector('input[name="ephemeral"]');
+    const ephNote = dialog.querySelector('[data-ephemeral-note]');
+    const syncEphemeral = () => {
+      const follow = dialog.querySelector('input[name="starter"][value="follow"]')?.checked;
+      if (ephBox) {
+        ephBox.disabled = Boolean(follow);
+        if (follow) ephBox.checked = false;
+      }
+      if (ephNote) ephNote.textContent = follow ? '(not available with Follow upstream)' : '';
+    };
+    dialog.querySelectorAll('input[name="starter"]').forEach(r => r.addEventListener('change', syncEphemeral));
+    syncEphemeral();
     dialog.querySelector('[data-cancel]').addEventListener('click', closeOverlays);
     dialog.querySelector('form').addEventListener('submit', async event => {
       event.preventDefault();
@@ -256,6 +284,15 @@ export function mountPublicStarterBar({
   }
 
   render();
+  if (expiresAt !== null) {
+    countdownTimer = setInterval(() => {
+      if (expiresAt === null) { clearInterval(countdownTimer); countdownTimer = null; return; }
+      const span = host.querySelector('span');
+      if (span && span.textContent?.includes('Temporary Tryout Fork')) {
+        span.innerHTML = `<strong>Temporary Tryout Fork</strong> · ${escapeHtml(formatRemaining(expiresAt))} · Private &amp; agent-ready`;
+      }
+    }, 60_000);
+  }
   if (isEphemeral && pageEndpoint) {
     void fetch(new URL('lifecycle', pageEndpoint), { credentials: 'same-origin', cache: 'no-store' }).then(async response => {
       if (!response.ok) return;
@@ -268,6 +305,7 @@ export function mountPublicStarterBar({
 
   return {
     unmount() {
+      if (countdownTimer) { clearInterval(countdownTimer); countdownTimer = null; }
       closeOverlays();
       detachMirror();
       host.remove();

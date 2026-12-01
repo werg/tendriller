@@ -84,9 +84,13 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
   // `status.stuck`: a reducer hung on this device and later updates wait; an administrator skips it.
   const stuckCard = element('div', { className: 'admission-stuck', role: 'alert', hidden: true });
   let stuckShown = null;
-  // The full key lets an administrator approve this device from another device or the CLI.
+  // The full key lets an administrator approve this device from another device or the CLI;
+  // keep it collapsed by default so ordinary users aren't greeted by a 64-char hex string.
   const selfKey = element('input', { id: 'public-key', readOnly: true, spellcheck: false });
   const selfKeyLabel = element('label', { htmlFor: 'public-key', textContent: 'This device’s key' });
+  const selfKeyDetails = element('details', { className: 'device-key-details' },
+    element('summary', { textContent: 'This device’s technical key' }),
+    selfKeyLabel, selfKey);
   const members = element('ul', { className: 'admission-members' }), pending = element('ul', { className: 'admission-pending' });
   const pendingSection = element('div', {}, element('h3', { textContent: 'Waiting to join' }), pending);
   const mode = element('input', { type: 'checkbox', id: ids.mode });
@@ -104,11 +108,18 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
   const max = element('input', { type: 'number', min: '1', max: '100000', placeholder: 'No limit', ariaLabel: 'Maximum people for a public link' });
   const days = element('input', { type: 'number', min: '1', max: '90', value: '7', ariaLabel: 'Invite expires after days' });
   const created = element('p', { role: 'status' }), invites = element('ul', { className: 'admission-invites' });
+  const maxLabel = element('label', { textContent: 'Public link limit' });
+  const syncInviteFields = () => {
+    email.hidden = kind.value !== 'email';
+    maxLabel.hidden = max.hidden = kind.value !== 'public';
+  };
+  kind.addEventListener('change', syncInviteFields);
+  syncInviteFields();
   inviteForm.append(element('label', { htmlFor: ids.kind, textContent: 'Invite someone' }), kind, email, element('label', { textContent: 'Role' }), role,
-    element('label', { textContent: 'Public link limit' }), max, element('label', { textContent: 'Expires after (days)' }), days, element('button', { type: 'submit', textContent: 'Create invite' }), created);
+    maxLabel, max, element('label', { textContent: 'Expires after (days)' }), days, element('button', { type: 'submit', textContent: 'Create invite' }), created);
   const adminTools = element('div', {}, element('h3', { textContent: 'Access settings' }), modeLabel, ownerGrantRow, inviteForm, element('h3', { textContent: 'Invites' }), invites);
-  root.replaceChildren(element('h2', { id: `${root.id || 'devices'}-heading`, textContent: 'Devices and access' }), banner, stuckCard, passkeyCard, linkCard, notices, selfKeyLabel, selfKey,
-    element('h3', { textContent: 'Devices and agents with access' }), summary, members, pendingSection, adminTools, status);
+  root.replaceChildren(element('h2', { id: `${root.id || 'devices'}-heading`, textContent: 'Devices and access' }), banner, stuckCard, passkeyCard, linkCard, notices,
+    element('h3', { textContent: 'Devices and agents with access' }), summary, members, pendingSection, adminTools, selfKeyDetails, status);
   let state, closed = false;
   const seen = new Set((() => { try { return JSON.parse(storage?.getItem('admission:seen') ?? '[]'); } catch { return []; } })());
   const call = async (name, ...args) => {

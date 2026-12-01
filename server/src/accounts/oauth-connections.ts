@@ -28,7 +28,7 @@ export function renderOAuthConnectionsBody(options: {
     <div class="stack">${options.grants.length ? options.grants.map(grant =>
       `<section class="card"><div class="card-head"><div><h2>${escapeHtml(grant.clientName)}</h2><p>Expires ${escapeHtml(grant.expiresAtIso)}</p></div><span class="badge${grant.active ? ' ok' : ''}">${grant.active ? 'Active' : 'Revoked or expired'}</span></div>
         <dl class="meta-grid"><dt>Resource</dt><dd><code>${escapeHtml(grant.resource)}</code></dd><dt>Permissions</dt><dd>${escapeHtml(grant.scope || 'Account identity only')}</dd></dl>
-        ${grant.active ? `<form method="post"><input type="hidden" name="intent" value="${csrf}"><input type="hidden" name="grant_id" value="${escapeHtml(grant.id)}"><div class="actions"><button class="danger sm" type="submit">Revoke authorization</button></div></form>` : ''}</section>`
+        ${grant.active ? `<form method="post"><input type="hidden" name="intent" value="${csrf}"><input type="hidden" name="grant_id" value="${escapeHtml(grant.id)}"><div class="actions"><button class="danger sm" type="submit">Revoke authorization</button></div><p class="fine" style="margin-top:.45rem">Revoking stops future host requests immediately. To also rotate a page’s encryption key, disconnect Hosted MCP inside that page’s <strong>Page options → Agents &amp; MCP</strong>.</p></form>` : ''}</section>`
     ).join('') : `<p class="empty"${c('oauthClients.empty', oc.empty)}>${renderCopyText(oc.empty)}</p>`}</div>`;
 }
 

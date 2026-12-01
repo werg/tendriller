@@ -240,7 +240,7 @@ export function renderTendrillerMcpAppHtml(serviceOrigin: string): string {
     };
     try {
       await postRpc('ui/message', params);
-      setStatus(targetNew ? 'Started a new Antigravity conversation for this request.' : 'Sent to the current Antigravity conversation.');
+      setStatus(targetNew ? 'Started a new conversation for this request.' : 'Sent to the current conversation.');
     } catch (err) {
       setStatus('Could not post follow-up message from this surface (' + err.message + ').', true);
     }
@@ -251,7 +251,7 @@ export function renderTendrillerMcpAppHtml(serviceOrigin: string): string {
     if (!apps.length) {
       const p = document.createElement('p');
       p.className = 'empty';
-      p.textContent = 'No Tendriller pages are opted into hosted MCP yet. Connect a page at /connections or ask Antigravity to build one.';
+      p.textContent = 'No Tendriller pages are opted into hosted MCP yet. Connect a page via Page options → Agents & MCP → Hosted MCP, or ask your assistant to build one.';
       appsEl.appendChild(p);
       feedCard.style.display = 'none';
       reportSize();
@@ -279,6 +279,19 @@ export function renderTendrillerMcpAppHtml(serviceOrigin: string): string {
     feedCard.style.display = 'block';
     feedEl.innerHTML = '';
     const messages = Array.isArray(feed?.messages) ? feed.messages : [];
+    const receipts = Array.isArray(feed?.receipts) ? feed.receipts : [];
+    const answered = new Set();
+    for (const m of messages) {
+      if (m?.inReplyTo?.author && m?.inReplyTo?.operationId) {
+        answered.add(m.inReplyTo.author + ':' + m.inReplyTo.operationId);
+      }
+    }
+    const receiptByKey = new Map();
+    for (const r of receipts) {
+      if (r?.messageAuthor && r?.messageOperationId) {
+        receiptByKey.set(r.messageAuthor + ':' + r.messageOperationId, r.status || 'seen');
+      }
+    }
     const recent = messages.slice(-12).reverse();
     if (!recent.length) {
       const p = document.createElement('p');
@@ -295,7 +308,10 @@ export function renderTendrillerMcpAppHtml(serviceOrigin: string): string {
       const head = document.createElement('div');
       head.className = 'msg-head';
       const who = document.createElement('span');
-      who.textContent = (m.author || '').slice(0, 12) + ' · ' + (m.operationId || '').slice(0, 20);
+      const authorLabel = m.authorHandle ? '@' + m.authorHandle : (m.author || '').slice(0, 12);
+      const key = (m.author || '') + ':' + (m.operationId || '');
+      const statusLabel = answered.has(key) ? ' · Answered' : receiptByKey.has(key) ? ' · ' + receiptByKey.get(key) : '';
+      who.textContent = authorLabel + statusLabel;
       const when = document.createElement('span');
       when.textContent = m.atMs ? new Date(m.atMs).toLocaleTimeString() : '';
       head.append(who, when);

@@ -245,7 +245,7 @@ export async function handlePageMcp(t: Tendril, req: Request, sub: string, princ
             limit: ent.quotas.mcpPages,
             resetsAt: null,
             message: `Your ${ent.plan} plan supports hosted MCP on up to ${ent.quotas.mcpPages} ${ent.quotas.mcpPages === 1 ? 'page' : 'pages'}. Disconnect another page, upgrade, or run tendril agent run locally.`,
-            localAlternative: 'Run `npm run agent` locally to connect unlimited pages without hosted MCP page limits.',
+            localAlternative: 'Run `tendril agent run` locally to connect unlimited pages without hosted MCP page limits.',
           });
         }
       }
@@ -313,7 +313,7 @@ async function requireMcpStoreRoom(t: Tendril, addedBytes: number): Promise<void
     limit: storeCap,
     resetsAt: null,
     message: `Hosted MCP encrypted sync storage limit reached for this page (${Math.round(storeCap / (1024 * 1024))} MB on ${ent?.plan ?? 'free'}).`,
-    localAlternative: 'Your local browser and native Chronolog storage are unaffected; run `npm run agent` locally or upgrade for larger hosted MCP retention.',
+    localAlternative: 'Your local browser and native Chronolog storage are unaffected; run `tendril agent run` locally or upgrade for larger hosted MCP retention.',
   });
 }
 
@@ -625,7 +625,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
       message: isPaygCapped
         ? `Monthly pay-as-you-go spend cap reached on ${ent.plan}. Raise or disable your spend cap in billing settings, or use a local agent.`
         : `Monthly hosted MCP call allowance reached (${ent.usage.mcpCalls}/${cap} on ${ent.plan}).`,
-      localAlternative: 'Run `npm run agent` locally for unlimited zero-host-quota access, or self-host on your own Cloudflare account.',
+      localAlternative: 'Run `tendril agent run` locally for unlimited zero-host-quota access, or self-host on your own Cloudflare account.',
     });
   }
 
@@ -1070,7 +1070,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
           limit: ent.quotas.mcpStoreBytes,
           resetsAt: null,
           message: `Hosted MCP encrypted sync storage limit reached for this page (${Math.round(ent.quotas.mcpStoreBytes / (1024 * 1024))} MB on ${ent.plan}).`,
-          localAlternative: 'Your local browser and native Chronolog storage are unaffected; run `npm run agent` locally or upgrade for larger hosted MCP retention.',
+          localAlternative: 'Your local browser and native Chronolog storage are unaffected; run `tendril agent run` locally or upgrade for larger hosted MCP retention.',
         });
       }
       meterCall();

@@ -252,7 +252,17 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
     const reason = form.get("reason");
     if (!reason || !reason.trim() || reason.length > 2000) throw new HttpError(400, "bad_request", "Reason must be 1–2000 characters");
     await t.recordReport("page", session?.account_id ?? null, reason.trim());
-    return new Response("Report received. Thank you.", { headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });
+    const html = renderShell({
+      title: "Report received",
+      brand: brandMark(base + "_tendril/brand/", base),
+      brandBase: base + "_tendril/brand/",
+      nav: `<a class="nav-link" href="${base}">Return to page</a>`,
+      footer: "",
+      themeToggle: false,
+      body: `<section class="card"><span class="eyebrow">Report</span><h1>Report received. Thank you.</h1><p class="lead">Your report has been recorded for review.</p><div class="actions"><a class="button" href="${base}">Return to page</a></div></section>`,
+    });
+    return new Response(html, { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "Referrer-Policy": "same-origin",
+      "Content-Security-Policy": "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; base-uri 'none'" } });
   }
 
   // Unified page agent roster (non-display authenticated users can read; owner can toggle grants, create join codes, and choose primary).
@@ -344,12 +354,13 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
     if (!currentPrincipal(t, principal, effectiveKey)) throw new HttpError(401, "unauthorized", "The owner session changed. Sign in again.");
     const created = await createJoinCode(t.env, principal.accountId);
     addActivity(t, { kind: "agent_join_code", summary: "Created a one-time agent join code", by: `owner:${principal.accountId}` });
+    const origin = publicBase(t.env);
     return json({
       ...created,
-      command: `tendril workspace join --code ${created.code} --handle <handle>`,
+      command: `tendril workspace join --service ${origin} --code ${created.code} --handle <handle>`,
       page_id: t.tid,
       page_name: t.db.get("name", "Tendril"),
-      origin: publicBase(t.env),
+      origin,
     }, 201, { "Cache-Control": "no-store" });
   }
   if (sub === "agents/primary" && m === "PUT") {
