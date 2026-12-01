@@ -48,7 +48,7 @@ test('live user <-> agent session page loop: status, todo, approval decision, ch
     await ws.waitFor(e => e.page === pageId && e.canAuthor === true, 'session page can author', 90_000);
 
     // Agent posts initial status, adds a todo, and asks the human for approval!
-    await ws.tendril('session', 'status', '--page', 'deploy-review', '--phase', 'implementing', '--summary', 'Running pre-release verification');
+    await ws.tendril('session', 'status', 'Running pre-release verification', '--page', 'deploy-review', '--phase', 'working');
     const todoAdded = await ws.tendril('session', 'todo', 'add', 'Verify staging build', '--page', 'deploy-review');
     const approval = await ws.tendril('session', 'approval', 'Deploy candidate to staging?', '--detail', 'All unit gates passed', '--page', 'deploy-review');
     expect(approval.id).toBeTruthy();
@@ -78,12 +78,12 @@ test('live user <-> agent session page loop: status, todo, approval decision, ch
       return JSON.stringify(inbox);
     }, { timeout: 60_000, intervals: [1000, 2000] }).toContain('Looks great, proceed!');
 
-    const messages: any[] = inbox.messages ?? inbox.unread ?? [];
+    const messages: any[] = inbox.pending ?? inbox.messages ?? inbox.unread ?? [];
     const targetMsg = messages.find(m => String(m.text ?? '').includes('What are you doing')) ?? messages[messages.length - 1];
     expect(targetMsg).toBeTruthy();
 
     // Agent acts on the user's request: updates status, marks the todo done, and replies to the user!
-    await ws.tendril('session', 'status', '--page', 'deploy-review', '--phase', 'verifying', '--summary', 'Deploying candidate after approval');
+    await ws.tendril('session', 'status', 'Deploying candidate after approval', '--page', 'deploy-review', '--phase', 'working');
     const todoId = todoAdded.id ?? todoAdded.todo?.id;
     if (todoId) {
       await ws.tendril('session', 'todo', 'done', todoId, '--page', 'deploy-review');
@@ -187,8 +187,8 @@ test('multi-user on-log invite, live two-user + agent Chronolog convergence, and
 
     // Collaborator writes a note from Browser 2 -> converges live to Owner's Browser 1!
     const collabNote = 'Hello from collaborator browser!';
-    await collabPage.locator('#note-text, textarea').first().fill(collabNote);
-    await collabPage.getByRole('button', { name: /Save|Add/i }).first().click();
+    await collabPage.getByLabel('Your draft').fill(collabNote);
+    await collabPage.getByRole('button', { name: 'Save note locally' }).click();
     await expect(collabPage.locator('#notes')).toContainText(collabNote, { timeout: 30_000 });
     await expect(ownerPage.locator('#notes')).toContainText(collabNote, { timeout: 60_000 });
 
