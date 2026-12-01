@@ -143,18 +143,18 @@ test('owner claim, reconnect for pushed first publication and live invitations',
 
   let connections = 0, checks = 0;
   const messages: Array<string | Buffer> = [];
-  await page.routeWebSocket('**/_tendril/publication-ready', route => {
+  await page.routeWebSocket(url => url.pathname.endsWith('/_tendril/publication-ready'), route => {
     if (++connections === 1) return route.close({ code: 1011 });
     route.connectToServer().onMessage(message => {
       messages.push(message);
       route.send(message);
     });
   });
-  await page.route('**/_tendril/publication-ready', route => {
+  await page.route(url => url.pathname.endsWith('/_tendril/publication-ready'), route => {
     checks++;
     return route.fulfill({ status: 503 });
   });
-  const failure = page.waitForResponse(response => response.url().endsWith('/_tendril/publication-ready')
+  const failure = page.waitForResponse(response => new URL(response.url()).pathname.endsWith('/_tendril/publication-ready')
     && response.request().method() === 'HEAD' && response.status() === 503);
   await openHoldingPage(page, handle);
   await failure;
