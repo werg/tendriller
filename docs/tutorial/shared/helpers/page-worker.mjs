@@ -4,7 +4,7 @@
 // (zero configuration.json round-trip when provided), lock-free multi-tab IndexedDB,
 // and per-tab networking: every tab is its own connection (docs/MULTI_TAB.md).
 import quickJsWasmUrl from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
-import { createApplicationSession, privatePublicationsTopic } from '@chronolog/peer-session';
+import { createApplicationSession } from '@chronolog/peer-session';
 import { createBrowserReducerHost, isReducerWorkerScope, openBrowserDevice } from '@chronolog/peer-session/worker';
 import { createCasMirrorClient } from '@chronolog/peer-session/mirror';
 import { serveBrowserOwner } from '@tendriller/core/worker-owner';
@@ -12,7 +12,7 @@ import { participateApplication } from '@tendriller/core/participation';
 import { composeOwnerExtensions, trackHistory } from '@tendriller/core/admission';
 import { initializePageFork } from '@tendriller/core/branches';
 import { browserBranchExtensions } from '@tendriller/core/browser-branches';
-import { openPrivateRelease } from '@tendriller/core/private-publication';
+import { collectDecryptedPublications, openPrivateRelease } from '@tendriller/core/private-publication';
 import { recoverPublicationAsset, releaseBlobRefs } from '@tendriller/core/publication-blobs';
 import { publishSeededRelease } from '@tendriller/core/publication';
 import { mark, span } from '@tendriller/core/timeline';
@@ -245,15 +245,7 @@ export function servePageWorker({
             const privatePubExtension = Object.freeze({
               async call(name, args) {
                 if (name === 'privatePub.list') {
-                  const groups = new Set(['default']);
-                  for (const g of session.groups?.list?.() ?? []) if (typeof g === 'string') groups.add(g);
-                  const publicationsByGroup = {};
-                  for (const group of groups) {
-                    const state = session.topic?.(privatePublicationsTopic(group));
-                    if (state && typeof state === 'object' && state.branches && Object.keys(state.branches).length > 0) {
-                      publicationsByGroup[group] = state;
-                    }
-                  }
+                  const publicationsByGroup = await collectDecryptedPublications(session);
                   return {
                     logId: session.applicationId,
                     selfPublicKey: session.identity.publicKey,

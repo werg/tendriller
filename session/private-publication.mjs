@@ -293,6 +293,36 @@ export async function openPrivateRelease(session, release, { signal, eagerBytes 
 }
 
 /**
+ * Collect decrypted `chronolog.publications.<group>` states across every key group the session
+ * actually holds keys for (`default` plus any subgroups).
+ *
+ * A provisional snapshot adopted before on-log admission can carry encrypted publication metadata
+ * for groups this device does not hold keys for yet; skipping groups where `hasKey(group)` is
+ * false keeps the encrypted boot shell waiting for admission/key delivery instead of failing
+ * immediately with `CONTENT_KEY_MISSING`.
+ */
+export async function collectDecryptedPublications(session) {
+  const { privatePublicationsTopic } = await import('@chronolog/peer-session');
+  const groups = new Set(['default']);
+  if (typeof session?.groups?.list === 'function') {
+    const listed = await Promise.resolve(session.groups.list()).catch(() => []);
+    for (const g of listed ?? []) if (typeof g === 'string') groups.add(g);
+  }
+  const publicationsByGroup = {};
+  for (const group of groups) {
+    if (typeof session?.groups?.hasKey === 'function') {
+      const held = await Promise.resolve(session.groups.hasKey(group)).catch(() => false);
+      if (!held) continue;
+    }
+    const state = await Promise.resolve(session?.topic?.(privatePublicationsTopic(group))).catch(() => null);
+    if (state && typeof state === 'object' && state.branches && Object.keys(state.branches).length > 0) {
+      publicationsByGroup[group] = state;
+    }
+  }
+  return publicationsByGroup;
+}
+
+/**
  * Pick the private release this participant sees, from every group's decrypted
  * `chronolog.publications.<group>` state the session holds (`{ [group]: state }`):
  * 1. an explicit `#~<branch>` fragment;

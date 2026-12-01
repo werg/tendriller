@@ -7,8 +7,7 @@
 // decrypts and checks every file's SHA-256 (epoch keys never leave the Worker); this loader mounts
 // them in the Service Worker at `/_tendril/private/<treeRoot>/*` (a Blob URL fallback on a cold
 // first visit), hydrates the private HTML, CSS and params, and runs the private application.
-import { privatePublicationsTopic } from '@chronolog/peer-session';
-import { openPrivateRelease, resolveEncryptedBranch } from '@tendriller/core/private-publication';
+import { collectDecryptedPublications, openPrivateRelease, resolveEncryptedBranch } from '@tendriller/core/private-publication';
 
 function parseFragmentBranch() {
   if (typeof location === 'undefined') return null;
@@ -77,19 +76,7 @@ export async function readDecryptedPublications(session) {
       }
     } catch { /* fall back to direct session reads */ }
   }
-  const groups = new Set(['default']);
-  if (typeof session.groups?.list === 'function') {
-    const listed = await Promise.resolve(session.groups.list()).catch(() => []);
-    for (const g of listed ?? []) if (typeof g === 'string') groups.add(g);
-  }
-  const byGroup = {};
-  for (const group of groups) {
-    const state = await Promise.resolve(session.topic?.(privatePublicationsTopic(group))).catch(() => null);
-    if (state && typeof state === 'object' && state.branches && Object.keys(state.branches).length > 0) {
-      byGroup[group] = state;
-    }
-  }
-  return byGroup;
+  return collectDecryptedPublications(session);
 }
 
 /**
