@@ -21,6 +21,7 @@
  * Every segment change (archive, rewrite after a block, deletion) bumps the manifest revision,
  * which travels in sync-v3 meta (`historyRevision`) and in the history head.
  */
+import { collectRetainedCas } from './retained-cas';
 import { bytesToHex, decodeRecord, encodeRecord } from '@chronolog/authority';
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import {
@@ -761,6 +762,8 @@ export function archiveHistory(t: Tendril, state: ControlState, options: { reado
 
 /** Start an archive pass in the background when a batch is due (or `force`, after a purge). */
 export function scheduleHistoryArchive(t: Tendril, state: ControlState, { force = false } = {}): void {
+  // A `$publications` `retain` may have released opaque nodes (no-op when the retained roots are unchanged).
+  if (t.env.FILES) t.ctx.waitUntil(collectRetainedCas(t, state).catch(error => { console.error('Retained CAS collection failed', error); }));
   if (!t.env.FILES || running.has(t)) return;
   if (!force) {
     const live = state.genesis.privateLog ? 0 : t.db.one<{ n: number }>('SELECT COUNT(*) AS n FROM mailbox_ops WHERE segment IS NULL AND LENGTH(raw) > 0')?.n ?? 0;

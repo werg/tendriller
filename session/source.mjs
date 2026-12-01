@@ -1038,42 +1038,6 @@ export function createSourceOwnerExtensions(session) {
         paranoid: Boolean(session.topic?.('$admission')?.paranoid),
       };
     },
-    async 'privatePub.prepare'(opts = {}) {
-      const { prepareEncryptedRelease } = await import('../contract/private-publication.mjs');
-      const group = typeof opts.group === 'string' && opts.group.trim() ? opts.group.trim() : 'default';
-      let epoch = session.currentEpoch(group);
-      if (epoch < 0 && group === 'default' && typeof session.rotateEpoch === 'function') {
-        await session.rotateEpoch();
-        epoch = session.currentEpoch(group);
-      }
-      const epochKey = epoch >= 0 ? session.epochKey(epoch, group) : null;
-      if (!(epochKey instanceof Uint8Array)) {
-        throw failure('private_pub_key_missing', `Missing epoch key for group ${group} epoch ${epoch}.`);
-      }
-      const toBytes = v => (v instanceof Uint8Array ? v : new Uint8Array(v));
-      const files = (opts.files ?? []).map(f => ({ path: f.path, bytes: toBytes(f.bytes), type: f.type }));
-      const externalBlobs = (opts.externalBlobs ?? []).map(b => ({ path: b.path, bytes: toBytes(b.bytes), type: b.type }));
-      const prepared = await prepareEncryptedRelease({
-        files,
-        externalBlobs,
-        entry: opts.entry ?? 'app.mjs',
-        css: opts.css ?? [],
-        params: opts.params,
-        logId: session.applicationId,
-        group,
-        epoch,
-        epochKey,
-        commitSha: opts.commitSha,
-        message: opts.message,
-      });
-      return {
-        release: prepared.release,
-        uploads: prepared.uploads,
-        plainRootHash: prepared.plainRootHash,
-        group,
-        epoch,
-      };
-    },
     async 'source.derivation'(opts = {}) {
       return createSourceRepo(session, opts?.topic ? { topic: opts.topic } : {}).derivation(opts);
     },

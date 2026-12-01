@@ -1,14 +1,14 @@
-// Browser-side encrypted app & encrypted branch loader for two-layer private Tendrils.
+// Browser-side loader for a private page's private release.
 //
-// The public `$publications` layer serves only the generic Tendriller shell, generic Worker/WASM,
-// `@tendriller/kit`, and shared public dependencies (all preloaded in parallel). Once the
-// session decrypts `chronolog.publications.<group>`, this loader fetches the opaque ciphertext
-// bundle from `/_tendril/blobs/<cipherHash>` (falling back to P2P `session.content.get`) and
-// decrypts + verifies every plaintext file hash inside the Worker (epoch keys never leave the
-// Worker), mounts the decrypted files in the Service Worker (with instant Blob URL fallback on
-// cold first visit), hydrates decrypted HTML/CSS/params, and runs the private application.
+// The public `$publications` release is only the generic Tendriller shell, Worker and shared
+// runtime chunks. Once the session holds a key group, its `chronolog.publications.<group>` names
+// the private release: files that are that group's private content. The page Worker reads them
+// (from peers or the host's CAS mirror, which keeps the ciphertext for `$publications.retain`),
+// decrypts and checks every file's SHA-256 (epoch keys never leave the Worker); this loader mounts
+// them in the Service Worker at `/_tendril/private/<treeRoot>/*` (a Blob URL fallback on a cold
+// first visit), hydrates the private HTML, CSS and params, and runs the private application.
 import { privatePublicationsTopic } from '@chronolog/peer-session';
-import { openEncryptedRelease, resolveEncryptedBranch } from '@tendriller/core/private-publication';
+import { openPrivateRelease, resolveEncryptedBranch } from '@tendriller/core/private-publication';
 
 function parseFragmentBranch() {
   if (typeof location === 'undefined') return null;
@@ -62,22 +62,6 @@ async function mountInServiceWorker(releaseId, filesMap) {
       resolve(false);
     }
   });
-}
-
-async function fetchEncryptedBlobDirect(cipherHash, { baseUrl = './', session } = {}) {
-  const url = new URL(`_tendril/blobs/${cipherHash}`, baseUrl).href;
-  try {
-    const resp = await fetch(url, { credentials: 'same-origin' });
-    if (resp.ok) return new Uint8Array(await resp.arrayBuffer());
-  } catch { /* fall back to P2P content */ }
-  if (session?.content?.get) {
-    try {
-      const data = await session.content.get(cipherHash);
-      if (data instanceof Uint8Array) return data;
-      if (data?.bytes instanceof Uint8Array) return data.bytes;
-    } catch { /* ignore */ }
-  }
-  return null;
 }
 
 /**
@@ -171,55 +155,31 @@ export async function waitForEncryptedPublication(session, { timeoutMs = 60_000,
   });
 }
 
-async function openReleaseViaSession({ session, release, group, baseUrl }) {
+const rootHashOf = treeRoot => String(treeRoot).replace(/^cas:sha256-/u, '');
+
+async function openReleaseViaSession({ session, release }) {
+  const toBytes = value => (value instanceof Uint8Array ? value : new Uint8Array(value));
+  let opened;
   if (typeof session?.extensions?.call === 'function') {
     try {
-      const opened = await session.extensions.call('privatePub.open', [{ release, group, baseUrl }]);
-      if (opened && Array.isArray(opened.files)) {
-        const files = new Map();
-        for (const item of opened.files) {
-          const bytes = item.bytes instanceof Uint8Array ? item.bytes : new Uint8Array(item.bytes);
-          files.set(item.path, { bytes, type: item.type });
-        }
-        return {
-          plainRootHash: opened.plainRootHash,
-          entry: opened.entry,
-          css: opened.css ?? [],
-          params: opened.params ?? {},
-          files,
-          blobs: opened.blobs ?? {},
-          async readBlob(path) {
-            if (files.has(path)) return files.get(path);
-            const blob = opened.blobs?.[path];
-            if (!blob) return null;
-            const res = await session.extensions.call('privatePub.readBlob', [{ blob, group, baseUrl }]);
-            if (!res) return null;
-            return {
-              bytes: res.bytes instanceof Uint8Array ? res.bytes : new Uint8Array(res.bytes),
-              type: res.type || blob.type || 'application/octet-stream',
-            };
-          },
-        };
-      }
+      const listed = await session.extensions.call('privatePub.open', [{ release }]);
+      const files = new Map(listed.files.map(item => [item.path, { bytes: toBytes(item.bytes), type: item.type }]));
+      opened = {
+        ...listed,
+        files,
+        async readFile(path) {
+          if (files.has(path)) return files.get(path);
+          const res = await session.extensions.call('privatePub.readFile', [{ release, path }]);
+          return res ? { bytes: toBytes(res.bytes), type: res.type } : null;
+        },
+      };
     } catch (err) {
       if (err?.code !== 'EXTENSION_UNKNOWN') throw err;
     }
   }
-  const epochKey = typeof session.epochKey === 'function'
-    ? await Promise.resolve(session.epochKey(release.bundle.epoch, group))
-    : typeof session.groups?.key === 'function'
-      ? await Promise.resolve(session.groups.key(group, release.bundle.epoch))
-      : null;
-  if (!(epochKey instanceof Uint8Array)) {
-    throw Object.assign(new Error(`Missing epoch key for group ${group} epoch ${release.bundle.epoch}`), { code: 'private_app_key_missing' });
-  }
-  const logId = session.logId || session.applicationId;
-  return openEncryptedRelease({
-    release,
-    logId,
-    epochKey,
-    fetchBlob: hash => fetchEncryptedBlobDirect(hash, { baseUrl, session }),
-  });
+  // A session in this realm (tests, native shells) opens the release itself.
+  opened ??= await openPrivateRelease(session, release);
+  return { ...opened, rootHash: rootHashOf(opened.treeRoot) };
 }
 
 async function hydrateEncryptedHtml(htmlText, { files, assetUrl, styleNodes }) {
@@ -321,21 +281,20 @@ export async function bootPrivateApp({
   });
   if (!resolved) return null;
 
-  const { group, branch, record, available } = resolved;
-  const { release } = record;
-  const opened = await openReleaseViaSession({ session, release, group, baseUrl: absBaseUrl });
+  const { group, branch, record: release, available } = resolved;
+  const opened = await openReleaseViaSession({ session, release });
 
-  const swMounted = await mountInServiceWorker(opened.plainRootHash, opened.files);
+  const swMounted = await mountInServiceWorker(opened.rootHash, opened.files);
   const blobUrls = new Map();
   const styleNodes = [];
 
   const assetUrl = async path => {
     const clean = String(path).replace(/^\.\//u, '');
     if (swMounted && opened.files.has(clean)) {
-      return new URL(`_tendril/private/${opened.plainRootHash}/${clean}`, absBaseUrl).href;
+      return new URL(`_tendril/private/${opened.rootHash}/${clean}`, absBaseUrl).href;
     }
     if (blobUrls.has(clean)) return blobUrls.get(clean);
-    const entry = await opened.readBlob(clean);
+    const entry = await opened.readFile(clean);
     if (!entry) return null;
     const url = URL.createObjectURL(new Blob([entry.bytes], { type: entry.type }));
     blobUrls.set(clean, url);
@@ -344,7 +303,7 @@ export async function bootPrivateApp({
 
   const readAsset = async path => {
     const clean = String(path).replace(/^\.\//u, '');
-    const entry = await opened.readBlob(clean);
+    const entry = await opened.readFile(clean);
     return entry ? entry.bytes : null;
   };
 
@@ -369,13 +328,13 @@ export async function bootPrivateApp({
   const api = {
     branch,
     group,
-    plainRootHash: opened.plainRootHash,
+    treeRoot: opened.treeRoot,
     moduleBaseUrl,
     params: Object.freeze({ ...opened.params }),
     configuration: mergedConfiguration,
     available,
     files: [...opened.files.keys()],
-    blobs: Object.keys(opened.blobs),
+    lazy: opened.lazy.map(f => f.path),
     sharedModules,
     readAsset,
     assetUrl,
@@ -427,7 +386,7 @@ export async function bootPrivateApp({
 
   let entryUrl;
   if (swMounted) {
-    entryUrl = new URL(`_tendril/private/${opened.plainRootHash}/${opened.entry}`, absBaseUrl).href;
+    entryUrl = new URL(`_tendril/private/${opened.rootHash}/${opened.entry}`, absBaseUrl).href;
   } else {
     const entryFile = opened.files.get(opened.entry);
     if (entryFile) {

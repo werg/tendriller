@@ -16,7 +16,6 @@ import { authenticateAgent, localAgentGrant, requireAgentScope, type AgentPrinci
 import { pageAgents } from './agent-grants';
 import { closeAllHubSubscribers } from './hub-streams';
 import { handleCasMirror } from './cas-mirror';
-import { PRIVATE_BLOB_ROUTE } from './private-blobs';
 import { onboardingDescriptor } from './onboarding';
 import { publicBase } from './urls';
 import { isEmojiIcon, validateShortcuts, type PageShortcut } from './pwa';
@@ -53,7 +52,8 @@ export async function handleAgent(t: Tendril, req: Request, url: URL): Promise<R
     requireAgentScope(principal, 'participants:connect');
     return handleCasMirror(t, req, rest, principal);
   }
-  if (PRIVATE_BLOB_ROUTE.test(rest)) {
+  // The page's CAS mirror: an agent uploads what it publishes or retains (`$publications` retain).
+  if (/^cas\/(?:batch|(?:sha256-)?[0-9a-f]{64})$/u.test(rest)) {
     requireAgentScope(principal, method === 'GET' ? 'participants:connect' : 'publication:write');
     return handleCasMirror(t, req, rest, principal);
   }

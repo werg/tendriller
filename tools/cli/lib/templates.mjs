@@ -565,7 +565,8 @@ export async function publishEncryptedWorkspacePage(workspace, slug, { context, 
  * Build pages/<slug> from the commit just pushed (`commitFiles`: its regular files) and publish it
  * naming that build's derivation. On private pages (`privateLog !== false`), bundle builds default
  * to two-layer encrypted publication (generic public shell + preloaded shared deps in `$publications`,
- * bespoke encrypted app & assets in `chronolog.publications.<group>` + `/_tendril/blobs/<hash>`).
+ * bespoke app & assets as a key group's private release in `chronolog.publications.<group>`,
+ * its ciphertext retained by the host through `$publications` retain).
  * Pass `publicationMode: 'public'` (or `publication: 'public'` in `defineStandardBuild`) to publish
  * a classic single-layer public `$publications` release instead.
  */
@@ -621,7 +622,6 @@ export async function publishFromSource(workspace, slug, { session, repo, pageDi
         params: built.encryptedParams,
         group: targetGroup,
         branch: targetBranch,
-        commitSha,
         ...(derivation ? { derivation, runtime: 'tendriller-private-page-build/v1' } : {}),
       });
       return { ...published, build: { mode: 'encrypted-two-layer', group: targetGroup, branch: targetBranch, paranoid, publicShellUpdated: publishPublicShell } };

@@ -12,7 +12,7 @@ import { participateApplication } from '@tendriller/core/participation';
 import { composeOwnerExtensions, trackHistory } from '@tendriller/core/admission';
 import { initializePageFork } from '@tendriller/core/branches';
 import { browserBranchExtensions } from '@tendriller/core/browser-branches';
-import { openEncryptedRelease, openPrivateBlob } from '@tendriller/core/private-publication';
+import { openPrivateRelease } from '@tendriller/core/private-publication';
 import { recoverPublicationAsset, releaseBlobRefs } from '@tendriller/core/publication-blobs';
 import { mark, span } from '@tendriller/core/timeline';
 import { browserProfileId } from './browser-profile.mjs';
@@ -227,32 +227,19 @@ export function servePageWorker({
                 return found ? { bytes: found.bytes, type: target.type || 'application/octet-stream', source: found.source } : null;
               },
             });
-            const fetchOpaqueBlob = async (cipherHash, baseOverride) => {
-              const storeKey = `tendriller/private-blobs/${cipherHash}`;
-              try {
-                const cached = await device.store.get(storeKey);
-                if (cached instanceof Uint8Array && cached.byteLength > 0) return cached;
-              } catch { /* proceed to network */ }
-              const rootHref = typeof baseOverride === 'string' && baseOverride ? baseOverride : pageApiBase(configuration);
-              try {
-                const resp = await fetch(new URL(`_tendril/blobs/${cipherHash}`, rootHref), { credentials: 'same-origin' });
-                if (resp.ok) {
-                  const bytes = new Uint8Array(await resp.arrayBuffer());
-                  // Cache opaque ciphertext in profile IndexedDB for 0ms repeat loads & offline reloads
-                  // (zero plaintext at rest; wiped automatically on device removal / forget).
-                  await device.store.put(storeKey, bytes).catch(() => {});
-                  return bytes;
-                }
-              } catch { /* fall back to P2P content */ }
-              try {
-                const data = await session.content.get(cipherHash);
-                const bytes = data instanceof Uint8Array ? data : data?.bytes instanceof Uint8Array ? data.bytes : null;
-                if (bytes && bytes.byteLength > 0) {
-                  await device.store.put(storeKey, bytes).catch(() => {});
-                  return bytes;
-                }
-              } catch { /* ignore */ }
-              return null;
+            // Private releases (`chronolog.publications.<group>`) are group content: the session
+            // reads it from peers or from the host's CAS mirror (`casMirrors`) and decrypts it
+            // here; epoch keys never leave this Worker.
+            const openedReleases = new Map();
+            const openRelease = async release => {
+              const key = typeof release?.treeRoot === 'string' ? release.treeRoot : null;
+              if (key && openedReleases.has(key)) return openedReleases.get(key);
+              const opened = await openPrivateRelease(session, release);
+              if (key) {
+                if (openedReleases.size >= 4) openedReleases.delete(openedReleases.keys().next().value);
+                openedReleases.set(key, opened);
+              }
+              return opened;
             };
             const privatePubExtension = Object.freeze({
               async call(name, args) {
@@ -273,36 +260,23 @@ export function servePageWorker({
                   };
                 }
                 if (name === 'privatePub.open') {
-                  const [{ release, group = 'default', baseUrl } = {}] = args ?? [];
-                  if (!release?.bundle) throw Object.assign(Error('INVALID_PRIVATE_RELEASE'), { code: 'INVALID_PRIVATE_RELEASE' });
-                  const epochKey = session.epochKey(release.bundle.epoch, group);
-                  if (!(epochKey instanceof Uint8Array)) {
-                    throw Object.assign(Error(`Missing epoch key for group ${group} epoch ${release.bundle.epoch}`), { code: 'private_app_key_missing' });
-                  }
-                  const opened = await openEncryptedRelease({
-                    release,
-                    logId: session.applicationId,
-                    epochKey,
-                    fetchBlob: hash => fetchOpaqueBlob(hash, baseUrl),
-                  });
+                  const [{ release } = {}] = args ?? [];
+                  const opened = await openRelease(release);
                   return {
-                    plainRootHash: opened.plainRootHash,
+                    treeRoot: opened.treeRoot,
+                    group: opened.group,
                     entry: opened.entry,
                     css: opened.css,
                     params: opened.params,
-                    blobs: opened.blobs,
+                    lazy: opened.lazy,
                     files: [...opened.files.entries()].map(([path, entry]) => ({ path, bytes: entry.bytes, type: entry.type })),
                   };
                 }
-                if (name === 'privatePub.readBlob') {
-                  const [{ blob, group = 'default', baseUrl } = {}] = args ?? [];
-                  if (!blob || typeof blob.cipherHash !== 'string') return null;
-                  const epochKey = session.epochKey(blob.epoch, group);
-                  if (!(epochKey instanceof Uint8Array)) return null;
-                  const ciphertext = await fetchOpaqueBlob(blob.cipherHash, baseUrl);
-                  if (!ciphertext) return null;
-                  const bytes = await openPrivateBlob({ ciphertext, epochKey, logId: session.applicationId, meta: blob });
-                  return { bytes, type: blob.type || 'application/octet-stream' };
+                if (name === 'privatePub.readFile') {
+                  const [{ release, path } = {}] = args ?? [];
+                  if (typeof path !== 'string') return null;
+                  const file = await (await openRelease(release)).readFile(path);
+                  return file ? { bytes: file.bytes, type: file.type } : null;
                 }
                 throw Object.assign(Error('EXTENSION_UNKNOWN'), { code: 'EXTENSION_UNKNOWN' });
               },

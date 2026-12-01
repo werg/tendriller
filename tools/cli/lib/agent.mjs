@@ -6,6 +6,7 @@ import { existsSync, watch as watchFiles } from 'node:fs';
 import { join, relative } from 'node:path';
 import { evaluateBroadcastMatch, verifyBroadcastSignature } from '@tendriller/core';
 import { attachAgentContentPinner, attachReleaseRetainer } from '@tendriller/core/publication-blobs';
+import { attachPrivateReleaseKeeper } from '@tendriller/core/private-publication';
 import { fileReleaseSpool, releaseSpoolDirectory } from './release-spool.mjs';
 import { attachFrontierCloser } from './frontier-closer.mjs';
 import { pullAgentConnections } from './connections.mjs';
@@ -316,6 +317,11 @@ export async function runAgent(workspace, { signal, report: rawReport = () => {}
       // Every release $publications retains stays recoverable from this peer after the host prunes it.
       entry.releaseRetainer = attachReleaseRetainer(owner.session, {
         ...(typeof context.page?.directory === 'string' ? { spool: fileReleaseSpool(releaseSpoolDirectory(context.page.directory)) } : {}), signal: pageSignal });
+      // Private releases: pinned here, and republished under a rotated epoch (a removed member cannot open the next one).
+      const { createCasMirrorClient } = await import('@chronolog/peer-session/mirror');
+      entry.privateReleaseKeeper = attachPrivateReleaseKeeper(owner.session, {
+        ...(context.host?.base && context.host?.fetch ? { mirror: createCasMirrorClient(context.host.base, { fetch: context.host.fetch }) } : {}),
+        signal: pageSignal, report: value => report({ page: id, slug: entry.slug, ...value }) });
       // As the page's signed-frontier signer, close history over each published release so the host serves it.
       entry.frontierCloser = attachFrontierCloser(owner.session, { signal: pageSignal, report: value => report({ page: id, slug: entry.slug, ...value }) });
       pageOf.set(owner.session.applicationId, { id, slug: entry.slug });
@@ -333,7 +339,7 @@ export async function runAgent(workspace, { signal, report: rawReport = () => {}
     }
     if (entry.owner) changes.remove(entry.owner.session);
     if (stopping || pages.get(id) !== entry || pageSignal.aborted) return;
-    entry.stopParticipation?.(); entry.stopStatus?.(); entry.stopUnsealDiagnosis?.(); entry.contentPinner?.close(); entry.releaseRetainer?.close(); entry.frontierCloser?.close();
+    entry.stopParticipation?.(); entry.stopStatus?.(); entry.stopUnsealDiagnosis?.(); entry.contentPinner?.close(); entry.releaseRetainer?.close(); entry.privateReleaseKeeper?.close(); entry.frontierCloser?.close();
     if (entry.owner) { try { if (!await supervisor.removePage(id)) await entry.owner.close(); } catch {} entry.owner = undefined; }
     const ms = Math.min(PAGE_MAX_RETRY_MS, PAGE_RETRY_MS * 2 ** Math.min(entry.failures++, 6));
     entry.state = 'retrying';
@@ -345,7 +351,7 @@ export async function runAgent(workspace, { signal, report: rawReport = () => {}
     if (!entry) return;
     pages.delete(id);
     clearTimeout(entry.retryTimer); entry.lifetime?.abort();
-    entry.stopParticipation?.(); entry.stopStatus?.(); entry.stopUnsealDiagnosis?.(); entry.contentPinner?.close(); entry.releaseRetainer?.close(); entry.frontierCloser?.close();
+    entry.stopParticipation?.(); entry.stopStatus?.(); entry.stopUnsealDiagnosis?.(); entry.contentPinner?.close(); entry.releaseRetainer?.close(); entry.privateReleaseKeeper?.close(); entry.frontierCloser?.close();
     if (entry.owner) changes.remove(entry.owner.session);
     try { if (entry.owner && !await supervisor.removePage(id)) await entry.owner.close(); } catch {}
     report({ page: id, slug: entry.slug, state: 'closed', reason });

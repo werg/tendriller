@@ -19,8 +19,9 @@ import {
 //    NOT in public `$reducers`).
 // 2. Publishes `main` as a two-layer encrypted release (`tendril page publish notes --publication encrypted`):
 //    public `$publications` contains only the generic boot shell, generic Worker (zero domain.mjs/SQL),
-//    and preloaded shared runtime chunks; bespoke HTML/JS/CSS live in `chronolog.publications.default` +
-//    opaque `/_tendril/blobs/<cipherHash>`.
+//    and preloaded shared runtime chunks; the bespoke HTML/JS/CSS are the default group's private
+//    content named by `chronolog.publications.default`, their ciphertext retained by the host's CAS
+//    mirror through public `$publications` retain (opaque roots only).
 // 3. Verifies raw HTTP responses from the host (`index.html`, `worker.mjs`, `configuration.json`) contain
 //    ZERO app headings, ZERO SQL table definitions, ZERO reducer source, and ZERO confidential branch names.
 // 4. Opens the page in real Chromium as the owner: the generic shell unlocks, decrypts inside the Worker,
@@ -90,7 +91,7 @@ test.after(async () => {
   if (directory?.startsWith(join(tmpdir(), 'tprivpub-'))) await rm(directory, { recursive: true, force: true }).catch(() => {});
 });
 
-test('Two-layer encrypted private page keeps app HTML/JS/reducers blind to host and runs seamlessly in Chromium', { timeout: 600_000 }, async () => {
+test('A private page keeps its app HTML/JS/reducers blind to the host and runs in Chromium', { timeout: 600_000 }, async () => {
   const events = [];
   agent = startAgentProgram({ cwd: w.app, preload: w.preload, cli: w.cli, events });
   await agent.waitFor(value => value.page === w.pageId && value.canAuthor === true, 'agent ready', 180_000);
@@ -100,7 +101,8 @@ test('Two-layer encrypted private page keeps app HTML/JS/reducers blind to host 
   assert.equal(mainPub.encrypted, true);
   assert.equal(mainPub.branch, 'main');
   assert.equal(mainPub.group, 'default');
-  assert.ok(/^[0-9a-f]{64}$/u.test(mainPub.bundleCipherHash));
+  assert.match(mainPub.treeRoot, /^cas:sha256-[0-9a-f]{64}$/u);
+  assert.match(mainPub.retainOpId, /^[0-9a-f]{64}$/u);
 
   // Push source and publish a confidential encrypted branch `secret-ops` (never exposed in public `$publications`).
   const pushRes = await w.node([w.cli, 'source', 'push', 'notes', '--message', 'Initial notes']);
@@ -167,6 +169,15 @@ test('Two-layer encrypted private page keeps app HTML/JS/reducers blind to host 
   assert.equal(hostInspect.cfgStatus, 200);
   assert.equal(hostInspect.cfg.privateApp, true);
   assert.equal(hostInspect.cfg.params, undefined);
+  // The public control state names no private path, branch or heading (only opaque retained roots).
+  const controlText = await tab.evaluate(async base => {
+    const resp = await fetch(new URL('_tendril/application?bootstrap=1', base), { credentials: 'same-origin' });
+    return new TextDecoder().decode(new Uint8Array(await resp.arrayBuffer()));
+  }, pubBase);
+  for (const leak of ['secret-ops', 'app.html', 'tendril-release.json', 'Confidential Ops Deck', 'Shared notes']) {
+    assert.equal(controlText.includes(leak), false, `public control state leaks ${leak}`);
+  }
+  assert.ok(controlText.includes('retained'), 'public $publications retains the private release ciphertext');
 
   try {
     await tab.locator('h1', { hasText: 'Shared notes' }).waitFor({ timeout: 90_000 });
@@ -195,7 +206,7 @@ test('Two-layer encrypted private page keeps app HTML/JS/reducers blind to host 
   assert.equal(privMeta.group, 'default');
   assert.deepEqual(privMeta.available, ['main', 'secret-ops']);
 
-  // Save public shell offline and verify 100% offline reload decrypts from IndexedDB ciphertext cache!
+  // Save the public shell offline: an offline reload decrypts the private release from the content cache.
   await tab.evaluate(() => window.tendril.publication.saveOffline());
   await context.setOffline(true);
   await tab.reload({ waitUntil: 'domcontentloaded' });
