@@ -382,8 +382,15 @@ let f=location.hash.slice(1);const ok=v=>/^invite=[0-9a-f]{32}\\.[0-9a-f]{64}$/.
 if(ok(f)){try{sessionStorage.setItem(k,f)}catch{}history.replaceState(null,'',location.pathname)}else{try{f=sessionStorage.getItem(k)||''}catch{f=''}}
 if(!ok(f)){s.textContent='This invitation link is incomplete. Ask the person who invited you for a new link.';if(sw)sw.hidden=false;return}
 if(c.signedIn!=='1')return;
-fetch('/api/invites/redeem',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({tendril:c.tendril,fragment:f})})
-.then(r=>r.json().catch(()=>null).then(d=>{if(!r.ok||!d||!d.url){s.textContent=(d&&d.error&&d.error.message)||'This invitation cannot be used.';if(sw)sw.hidden=false;return}
-try{sessionStorage.removeItem(k)}catch{}location.replace(d.url+'#'+f)})).catch(()=>{s.textContent='Could not reach the service. Reload to try again.';if(sw)sw.hidden=false})})();</script>`;
+const fail=m=>{s.textContent=m;if(sw)sw.hidden=false};
+let n=0;const go=()=>{fetch('/api/invites/redeem',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({tendril:c.tendril,fragment:f})})
+.then(r=>r.json().catch(()=>null).then(d=>{
+if(r.ok&&d&&d.url){try{sessionStorage.removeItem(k)}catch{}location.replace(d.url+'#'+f);return}
+const code=d&&d.error&&d.error.code;
+const retryable=!d||r.status>=500||r.status===429||code==='invite_busy'||code==='invite_unknown';
+if(retryable&&++n<=6){s.textContent=code==='invite_unknown'?'Waiting for this invitation to sync…':'Connection hiccup — retrying your invitation…';setTimeout(go,Math.min(5000,400*Math.pow(1.8,n-1)));return}
+fail((d&&d.error&&d.error.message)||(r.status>=500||!d?'Could not reach the service. Reload to try again.':'This invitation cannot be used.'));
+})).catch(()=>{if(++n<=6){s.textContent='Connection hiccup — retrying your invitation…';setTimeout(go,Math.min(5000,400*Math.pow(1.8,n-1)));return}fail('Could not reach the service. Reload to try again.')})};
+go()})();</script>`;
   return html(body, 200, script, env);
 }
