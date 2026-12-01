@@ -468,3 +468,31 @@ test('a route recorded after the session link authenticates still satisfies the 
   await assert.rejects(awaitAuthenticatedRoute({ session, participation, snapshot, timeoutMs: 50, matches: value => authenticatedRouteMatches(value, 'direct') }),
     /NETWORK_QUALIFICATION_ROUTE_TIMEOUT/);
 });
+
+test('transport wait tolerates transient same-peer reload overlap while rejecting unrelated peers', async () => {
+  const sessionListeners = new Set(), participationListeners = new Set();
+  const links = [{ peerId: 'browser', sentReliableBytes: 1, receivedReliableBytes: 1 }, { peerId: 'browser', sentReliableBytes: 2, receivedReliableBytes: 2 }];
+  const routes = [{ peerId: 'browser', kind: 'direct' }];
+  const session = { status: { connectionRevision: 7 }, diagnostics: async () => links,
+    onStatus(listener) { sessionListeners.add(listener); listener(session.status); return () => sessionListeners.delete(listener); } };
+  const participation = { status: { connectionRevision: 4 }, diagnostics: async () => routes,
+    onStatus(listener) { participationListeners.add(listener); listener(participation.status); return () => participationListeners.delete(listener); } };
+  await assert.rejects(authenticatedTransportSnapshot(participation, 'browser', session), /NETWORK_QUALIFICATION_UNEXPECTED_LINK_SET/);
+  assert.deepEqual(await authenticatedTransportSnapshot(participation, 'browser', session, { allowOverlap: true }),
+    { connectionRevision: 7, browserLinks: 2, otherLinks: 0, kind: 'overlapping' });
+  const waiting = awaitAuthenticatedRoute({
+    session, participation, timeoutMs: 1000,
+    snapshot: () => authenticatedTransportSnapshot(participation, 'browser', session, { allowOverlap: true }),
+    matches: value => authenticatedRouteMatches(value, 'direct', 6),
+  });
+  await new Promise(resolve => setTimeout(resolve, 20));
+  links.shift();
+  session.status = { connectionRevision: 8 };
+  for (const listener of sessionListeners) listener(session.status);
+  const resolved = await waiting;
+  assert.equal(resolved.kind, 'direct');
+  assert.equal(resolved.browserLinks, 1);
+  assert.equal(resolved.connectionRevision, 8);
+  links.push({ peerId: 'intruder', sentReliableBytes: 1, receivedReliableBytes: 1 });
+  await assert.rejects(authenticatedTransportSnapshot(participation, 'browser', session, { allowOverlap: true }), /NETWORK_QUALIFICATION_UNEXPECTED_LINK_SET/);
+});
