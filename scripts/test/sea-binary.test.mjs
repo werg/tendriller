@@ -59,8 +59,9 @@ test(`the ${platform} single-file executable runs: version, workspace init, a pa
   const env = { ...process.env, HOME: directory, TENDRIL_SEA_CACHE_DIR: join(work, 'cache'), TENDRIL_WORKSPACE: '', TENDRIL_SERVER: '' };
   const tendril = args => run(binary, args, { cwd: directory, env, maxBuffer: 64 * 1024 * 1024 });
 
-  const version = (await tendril(['--version'])).stdout.trim();
-  assert.match(version, /^tendril \d+\.\d+\.\d+\S* \(contract \d+\)$/u);
+  const version = JSON.parse((await tendril(['--version'])).stdout);
+  assert.equal(version.tendril, JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).version);
+  assert.ok(Number.isInteger(version.contract));
   const service = await fakeHost(t);
   const created = JSON.parse((await tendril(['workspace', 'init', '--service', service, '--owner', 'owner@example.test', '--handle', 'smoke'])).stdout);
   assert.equal(created.agent.handle, 'smoke');
