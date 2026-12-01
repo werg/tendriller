@@ -568,7 +568,18 @@ export const EXECUTORS = {
       if (result.ms > limit || result.error || result.timeout) violations.push({ invariant: 'responsive-during-long-reducer', probe: key, limitMs: limit, ...result, replayMs: replay.ms ?? null });
     }
     // A call that did not run its spin (rejected, fuel exhausted) exercised nothing: an action error.
-    if (replay.outcome !== 'accepted') throw Error(`The slow operation was not accepted: ${JSON.stringify(replay)}`);
+    if (replay.outcome !== 'accepted') {
+      // Where the call stands on the submitting device and in the agent program, and the tab's last boot/fold steps.
+      const diagnosis = await page.evaluate(async ({ id }) => {
+        const operation = await window.tendril.application.backend.operations.get(id).catch(error => ({ error: String(error?.message ?? error) }));
+        const inspected = operation?.inspect ? await operation.inspect().catch(error => ({ error: String(error?.message ?? error) })) : operation;
+        const perf = window.tendril?.perf?.();
+        return { inspected: JSON.parse(JSON.stringify(inspected ?? null, (_k, v) => typeof v === 'bigint' ? String(v) : v)),
+          perf: perf?.entries?.slice(-25).map(e => ({ t: Math.round(e.t), name: e.name, ...(e.ms !== undefined ? { ms: Math.round(e.ms) } : {}), ...(e.detail?.error ? { error: e.detail.error } : {}) })) ?? null };
+      }, { id: submitted.id }).catch(error => ({ error: String(error?.message ?? error).slice(0, 300) }));
+      const agent = await world.tendril(['--page', params.slug, 'operation', operationId], { timeoutMs: 30_000 }).catch(error => ({ error: String(error.stderr || error.message).slice(-300) }));
+      throw Error(`The slow operation was not accepted: ${JSON.stringify(replay)} diagnosis: ${JSON.stringify({ tab: diagnosis, agent }).slice(0, 3_000)}`);
+    }
     sample(runtime, 'slow.replay', replay.ms);
     for (const [key, result] of Object.entries(worst)) sample(runtime, `slow.${key.split(' ')[1]}`, result.ms);
     // One violation per probe and tab is enough.
