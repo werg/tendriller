@@ -39,7 +39,7 @@ function listFiles(directory, prefix = '') {
 /** Extract one release archive under node_modules/<name>, hash-checked against the release record; `keep` filters what is installed. */
 function installReleaseArchive(dist, component, name, nodeModules, keep = noDevJunk) {
   const bytes = readFileSync(component.path ?? join(dist, component.file));
-  if (bytes.length !== component.size || sha256Hex(bytes) !== component.sha256)
+  if ((component.size !== undefined && bytes.length !== component.size) || sha256Hex(bytes) !== component.sha256)
     throw fail('sea_input_mismatch', `${component.file} does not match its release record; refusing to build the executable from it.`);
   const entries = unpackTarGz(bytes, { maxTotalBytes: 512 * 1024 * 1024 });
   const stripPrefix = entries.has('package/package.json') ? 'package/' : '';

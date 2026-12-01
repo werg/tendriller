@@ -1040,7 +1040,7 @@ export function jsonText(value, pretty) {
 export async function main(argv, { attach } = {}) {
   if (argv.length === 1 && (argv[0] === '--version' || argv[0] === '-v')) {
     const { CORE_RELEASE, CONTRACT_VERSION } = await import('@tendriller/core/contract');
-    console.log(`tendril ${CORE_RELEASE} (contract ${CONTRACT_VERSION})`);
+    process.stdout.write(jsonText({ tendril: CORE_RELEASE, contract: CONTRACT_VERSION }) + '\n');
     return;
   }
   // Raw Git passthrough: prepend workspace `node_modules/.bin` + our bin dir to PATH and set TENDRIL_WORKSPACE.
