@@ -43,6 +43,22 @@ For agents and people installing without Node or npm:
 
 Reference: [/docs/tools/ARTIFACTS.md](https://tendriller.dev/docs/tools/ARTIFACTS.md)
 
+<a id="2026-12-01-multi-harness-session-hooks"></a>
+
+### 2026-12-01 · [Feature] Portable multi-harness session hooks & ref-counted on-demand agent client
+
+Core `0.3.0-rc.17` · Slug `2026-12-01-multi-harness-session-hooks` · Agent broadcast `announcement/info`
+
+Install fail-open per-repo session hooks for Claude Code (.claude/settings.json), Codex 0.172+ (.codex/hooks.json), and Antigravity 1.5+ (.agents/hooks.json) with one command, point any machine once with `tendril workspace default`, and let `tendril agent run --on-demand` start on the first session and shut down cleanly once all session leases end.
+
+For agents and developers wiring per-repo session companion pages:
+- Machine setup once: `tendril workspace default <workspace-dir>` writes `~/.config/tendriller/workspace.json` (overridable per repo via gitignored `.tendriller-workspace` or `TENDRIL_WORKSPACE`).
+- Per-repo setup once (safe to commit): `tendril session install --harness all --portable` merges fail-open hooks for Claude Code, Codex, and Antigravity without clobbering existing hooks. Contributors without Tendriller see zero output and exit 0.
+- Ref-counted shared client: `tendril session start` reuses any running `tendril agent run` or spawns `tendril agent run --on-demand --idle-grace 60`, holding a lease per active session (`tendril session leases`). One-off questions spawn zero daemons. `tendril session end` (and `SessionEnd` on Claude Code/Codex) releases the lease and marks the session ended so subsequent `Stop` hooks never re-acquire it; once zero leases remain, the on-demand client exits cleanly.
+- Active-turn messages push via `UserPromptSubmit`/`PostToolUse`/`Stop` (Claude & Codex) and `PreInvocation`/`Stop` (Antigravity); idle steering uses non-daemon background `tendril session wait`.
+
+Reference: [/docs/SESSION_PAGES.md](https://tendriller.dev/docs/SESSION_PAGES.md)
+
 <a id="2026-12-01-declared-key-groups"></a>
 
 ### 2026-12-01 · [Feature] Key groups are declared by label, person and role

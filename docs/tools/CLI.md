@@ -177,7 +177,9 @@ pass `--std-modules` to also diff and upgrade pinned `chronolog/*` standard modu
 `eject` copies the source into `pages/<slug>/` (recorded in `origin.json`).
 
 ```sh
-tendril session start [--template session] --title T [--goal G]   # this session's companion page (resumes)
+tendril workspace default [DIR] [--clear]          # set/show/clear ~/.config/tendriller/workspace.json
+tendril agent run [--on-demand] [--idle-grace 60]  # serve pages; --on-demand exits when all session leases end
+tendril session start [--template session] --title T [--goal G] [--idle-grace 60] [--no-auto-agent]
 tendril session status "Running tests" [--phase working|waiting|blocked|paused|done] [--progress 0.4]
 tendril session todo add|start|done|block|skip|remove|set|list …
 tendril session point "…" [--kind decision|finding|risk|question|note]
@@ -186,16 +188,18 @@ tendril session metric cpu 63 --unit %             # machine tiles; one chart pe
 tendril session chart tests passed '[[1,40],[2,52]]' [--title T] [--kind line|area|bar]
 tendril session artifact "PR #12" --url URL --kind pr
 tendril session approval "Run the migration?" | ask "Keep the endpoint?" --options yes,no
-tendril session inbox | reply --to ID "…" | say "…" | show | list | templates
+tendril session inbox | reply --to ID "…" | say "…" | show | list | leases | templates
 tendril session wait [--timeout 1800]              # block until a page message arrives (background task)
-tendril session end [--summary S] [--keep]         # final status, then archive unless pinned or --keep
-tendril session hooks-config [--eager]             # Claude Code .claude/settings.json hooks block
-tendril session hook session-start|prompt|post-tool|stop|session-end   # run by those hooks (JSON on stdin)
+tendril session end [--summary S] [--keep]         # final status, archive unless pinned, release lease
+tendril session install [--harness all|claude|codex|antigravity] [--repo DIR] [--portable|--local] [--eager]
+tendril session hooks-config [--harness claude|codex|antigravity|all] [--portable] [--eager]
+tendril session hook [--harness claude|codex|antigravity] session-start|prompt|pre-invocation|post-tool|stop|session-end
 ```
 
-The session comes from `--page`, `--agent-session ID`, `CLAUDE_CODE_SESSION_ID` or
-`TENDRIL_SESSION`. Writes attach to `tendril agent run`. See
-[Session pages](../SESSION_PAGES.md).
+The session comes from `--page`, `--agent-session ID`, `CLAUDE_CODE_SESSION_ID`,
+`CODEX_THREAD_ID`, `ANTIGRAVITY_CONVERSATION_ID`, or `TENDRIL_SESSION`. Writes attach
+to the shared `tendril agent run` (reusing a standing daemon or auto-starting an
+`--on-demand` client). See [Session pages](../SESSION_PAGES.md).
 
 ## Devices and access
 
