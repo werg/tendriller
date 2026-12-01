@@ -16,6 +16,8 @@ export async function initializePageData(context, { imports, topics, groups = nu
   let created = false;
   let metadata = await context.host.peers.application({ signal: context.signal });
   if (!browserFirst || metadata.genesis !== null) {
+    const grouped = new Set(Object.values(groups?.declarations ?? {}).flatMap(group => group?.topics ?? []));
+    const defaultTopics = grouped.size && topics ? Object.fromEntries(Object.entries(topics).filter(([topic]) => !grouped.has(topic))) : topics;
     const device = await context.openDevice({ create: true });
     try {
       const opened = await openPageGenesis({
@@ -26,7 +28,7 @@ export async function initializePageData(context, { imports, topics, groups = nu
         peers: context.host.peers,
         applicationId: context.page.applicationId,
         imports,
-        topics,
+        topics: defaultTopics,
         ...(privateLog === undefined ? {} : { privateLog }),
         privateReducers,
         ...(authority === undefined ? {} : { authority }),
