@@ -1038,6 +1038,11 @@ export function jsonText(value, pretty) {
 
 /** Parse, validate and run one invocation. `attach` replaces the agent attachment in tests only. */
 export async function main(argv, { attach } = {}) {
+  if (argv.length === 1 && (argv[0] === '--version' || argv[0] === '-v')) {
+    const { CORE_RELEASE, CONTRACT_VERSION } = await import('@tendriller/core/contract');
+    console.log(`tendril ${CORE_RELEASE} (contract ${CONTRACT_VERSION})`);
+    return;
+  }
   // Raw Git passthrough: prepend workspace `node_modules/.bin` + our bin dir to PATH and set TENDRIL_WORKSPACE.
   if (argv[0] === 'git') {
     const { spawnSync } = await import('node:child_process');

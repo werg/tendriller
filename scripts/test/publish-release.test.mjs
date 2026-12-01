@@ -6,6 +6,9 @@ import { basename, join, resolve } from 'node:path';
 import test from 'node:test';
 import { tmpdir } from 'node:os';
 import { FIRST_APP_PROFILES } from '../release-composition.mjs';
+import { packTarGz } from '../../contract/archive.mjs';
+import { SEA_PLATFORMS, readSeaNodePin } from '../sea-node-pin.mjs';
+import { SEA_SENTINEL, seaFile, seaRole } from '../sea.mjs';
 import { browserSqlArchive } from './helpers/browser-sql-archive.mjs';
 
 const fakeGh = `#!/usr/bin/env node
@@ -47,8 +50,10 @@ function fixture(t) {
   const root = mkdtempSync(join(scratch, 'release-test-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   for (const dir of ['bin', 'dist', 'publisher', 'remote/assets']) mkdirSync(join(root, dir), { recursive: true });
-  for (const file of ['publish-release.mjs', 'release-composition.mjs', 'onboarding.mjs', 'runtime-manifest.mjs', 'archive-metadata.mjs', 'session-pin.mjs'])
+  for (const file of ['publish-release.mjs', 'release-composition.mjs', 'onboarding.mjs', 'runtime-manifest.mjs', 'archive-metadata.mjs', 'session-pin.mjs', 'sea.mjs', 'sea-node-pin.mjs', 'sea-node.json'])
     copyFileSync(new URL('../' + file, import.meta.url), join(root, 'publisher', file));
+  mkdirSync(join(root, 'contract'), { recursive: true });
+  for (const file of ['release-verify.mjs', 'archive.mjs']) copyFileSync(new URL('../../contract/' + file, import.meta.url), join(root, 'contract', file));
   mkdirSync(join(root, 'plugin'), { recursive: true });
   copyFileSync(new URL('../../plugin/build.mjs', import.meta.url), join(root, 'plugin/build.mjs'));
   mkdirSync(join(root, 'scripts/review'), { recursive: true });
@@ -81,10 +86,16 @@ function fixture(t) {
     component('core-provenance', 'provenance.json', { ...identity, artifacts: components.filter(item => ['sdk', 'runtime', 'engine', 'kit'].includes(item.role)) }),
     component('tools-provenance', 'tools-manifest.json', { version: '1.2.3', contract: 3, runtime: composition.runtime,
       source_commit: source, source_tree: sourceTree, dirty: false, artifacts: components.filter(item => item.role === 'tools') })];
+  // The single-file executables, shaped like the real ones: the executable with the SEA fuse and blob, and notices.
+  const sea = readSeaNodePin(), seaArtifacts = Object.entries(SEA_PLATFORMS).map(([platform, spec]) => {
+    const asset = Buffer.from(packTarGz([{ path: spec.executable, bytes: `${SEA_SENTINEL} NODE_SEA_BLOB ${platform}`, mode: 0o755 }, { path: 'THIRD_PARTY_NOTICES.txt', bytes: 'notices' }]));
+    return { ...component(seaRole(platform), seaFile('1.2.3', platform), asset), type: 'application/gzip' };
+  });
+  artifacts.push(...seaArtifacts);
   const firstApp = { file: 'tendriller-first-app-1.2.3.tgz', profile: 'universal', packages: FIRST_APP_PROFILES.events.packages, build_dependency: 'esbuild@0.28.2' };
   const manifest = { format: 'tendriller-core-release', version: '1.2.3', contract: 3, runtime: composition.runtime,
     source_commit: source, source_tree: sourceTree, composition: { id: composition.id, file: 'composition.json' },
-    first_app: firstApp, first_apps: { sql: firstApp }, artifacts };
+    first_app: firstApp, first_apps: { sql: firstApp }, artifacts, sea: { node: sea.version, platforms: Object.keys(SEA_PLATFORMS) } };
   writeFileSync(join(root, 'dist/manifest.json'), JSON.stringify(manifest));
   const commands = () => existsSync(join(root, 'remote/commands.jsonl'))
     ? readFileSync(join(root, 'remote/commands.jsonl'), 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse) : [];

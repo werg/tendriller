@@ -9,6 +9,10 @@ import { TUTORIAL_DOWNLOAD, TUTORIAL_FILES, tutorialSource, copyTutorialSources 
 import { verifyRuntimeManifest } from './runtime-manifest.mjs';
 import { readBrowserSqlPin } from './session-pin.mjs';
 import { isDeepStrictEqual } from 'node:util';
+import { RELEASE_DOWNLOAD_LIMITS } from '../contract/release-verify.mjs';
+import { unpackTarGz } from '../contract/archive.mjs';
+import { SEA_PLATFORMS, readSeaNodePin } from './sea-node-pin.mjs';
+import { SEA_SENTINEL, seaFile, seaRole } from './sea.mjs';
 
 const UNIVERSAL_PACKAGES = Object.freeze(['sdk', 'kit', 'tools', 'authority', 'session']);
 export const FIRST_APP_PROFILES = Object.freeze({
@@ -181,7 +185,41 @@ function matchesRecorded(component, proof, label) {
 
 // Publication is a separate process from preparation. Recheck its complete
 // local graph before contacting GitHub, even if an earlier build was qualified.
-export function verifyReleaseArtifacts(root, manifest) {
+/**
+ * The single-file executables a release declares (`manifest.sea`): one `sea-<platform>` artifact per pinned platform, built on the pinned
+ * Node, each a gzip tarball of the executable (with the SEA fuse injected) and the third-party notices. Returns the role names.
+ * With `require`, a release that declares none is refused.
+ */
+export function verifySeaManifest(manifest, version, { require = false } = {}) {
+  if (manifest.sea === undefined) {
+    if (require) fail('The release must carry the single-file executables (manifest.sea).');
+    return [];
+  }
+  const pin = readSeaNodePin(), platforms = Object.keys(SEA_PLATFORMS);
+  if (manifest.sea?.node !== pin.version || !isDeepStrictEqual([...(manifest.sea?.platforms ?? [])].sort(), [...platforms].sort()))
+    fail(`The release executables must be built on the pinned Node v${pin.version} for exactly: ${platforms.join(', ')}.`);
+  for (const platform of platforms) {
+    const item = manifest.artifacts?.find(artifact => artifact.role === seaRole(platform));
+    if (!item || item.file !== seaFile(version, platform) || item.type !== 'application/gzip')
+      fail(`The release must carry ${seaRole(platform)} as ${seaFile(version, platform)}.`);
+    if (item.size > RELEASE_DOWNLOAD_LIMITS.executableBytes) fail(`${item.file} exceeds the executable asset bound.`);
+  }
+  return platforms.map(seaRole);
+}
+
+/** Open one executable asset: exactly the executable (SEA fuse and blob injected) and optional notices, nothing else. */
+function verifySeaAsset(dist, item, platform) {
+  const spec = SEA_PLATFORMS[platform];
+  const files = unpackTarGz(readFileSync(join(dist, item.file)), { maxTotalBytes: 512 * 1024 * 1024 });
+  const names = [...files.keys()].sort();
+  if (!isDeepStrictEqual(names, [spec.executable, 'THIRD_PARTY_NOTICES.txt'].filter(name => files.has(name)).sort()) || !files.has(spec.executable))
+    fail(`${item.file} must hold exactly ${spec.executable} and its notices.`);
+  const binary = Buffer.from(files.get(spec.executable));
+  if (!binary.includes(Buffer.from(SEA_SENTINEL, 'ascii')) || !binary.includes(Buffer.from('NODE_SEA_BLOB', 'ascii')))
+    fail(`${spec.executable} is not a Node single-executable application (no SEA fuse or injected blob).`);
+}
+
+export function verifyReleaseArtifacts(root, manifest, { requireSea = false } = {}) {
   const identity = sourceIdentity(root), dist = join(root, 'dist');
   cleanIdentity(identity, 'werg/tendriller', 'Release checkout');
   if (manifest.format !== 'tendriller-core-release' || manifest.source_commit !== identity.source ||
@@ -189,7 +227,8 @@ export function verifyReleaseArtifacts(root, manifest) {
       manifest.contract < 1 || !/^[a-f0-9]{64}$/.test(manifest.runtime ?? ''))
     fail('Release manifest must identify the exact clean source tree, contract and runtime.');
   const hasLegacySql = Array.isArray(manifest.artifacts) && manifest.artifacts.some(item => item.role === 'first-app-sql');
-  const required = [...roles, 'authority', 'session', ...(hasLegacySql ? ['session-sql-browser'] : []), 'starter', 'composition', 'first-app', ...(hasLegacySql ? ['first-app-sql'] : []), 'core-provenance', 'tools-provenance', 'plugin'];
+  const seaRoles = verifySeaManifest(manifest, manifest.version, { require: requireSea });
+  const required = [...seaRoles, ...roles, 'authority', 'session', ...(hasLegacySql ? ['session-sql-browser'] : []), 'starter', 'composition', 'first-app', ...(hasLegacySql ? ['first-app-sql'] : []), 'core-provenance', 'tools-provenance', 'plugin'];
   if (!Array.isArray(manifest.artifacts) || manifest.artifacts.length !== required.length + (manifest.artifacts.some(item => item.role === 'deployment') ? 1 : 0) ||
       required.some(role => manifest.artifacts.filter(item => item.role === role).length !== 1))
     fail('Release manifest must contain the complete SDK/runtime/engine/tools/kit/session/starter composition and its proofs.');
@@ -204,6 +243,7 @@ export function verifyReleaseArtifacts(root, manifest) {
     const bytes = readFileSync(join(dist, item.file));
     if (bytes.length !== item.size || digest(bytes) !== item.sha256)
       fail(`Built release asset does not match manifest: ${item.file}`);
+    if (seaRoles.includes(item.role)) verifySeaAsset(dist, item, item.role.slice('sea-'.length));
   }
   const byRole = Object.fromEntries(manifest.artifacts.map(item => [item.role, item]));
   if (manifest.composition?.file !== byRole.composition.file || manifest.first_app?.file !== byRole['first-app'].file ||

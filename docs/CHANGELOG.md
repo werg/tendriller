@@ -26,6 +26,22 @@ If you open an app workspace that has not been touched recently (or whose instal
 
 ## Entries
 
+<a id="2026-12-01-sea-release-artifact"></a>
+
+### 2026-12-01 · [Feature] The single-file executable is a verified release artifact on a pinned Node
+
+Core `0.3.0-rc.17` · Slug `2026-12-01-sea-release-artifact` · Agent broadcast `announcement/info`
+
+Each release now carries `tendriller-sea-<os>-<arch>-<version>.tgz` for linux-x64, linux-arm64, darwin-x64, darwin-arm64 and win32-x64 as the release roles `sea-<os>-<arch>`: listed in the manifest and SHA256SUMS, built only from the release's own verified archives and the pinned official Node, and checked by the release verifiers. `tendril --version` is new.
+
+For agents and people installing without Node or npm:
+- Download `tendriller-sea-<os>-<arch>-<version>.tgz` from the release (hash-checked against `manifest.json` / `SHA256SUMS` like every other asset), extract the `tendril-<os>-<arch>` executable and run it. There is no separate sea manifest or checksum file any more.
+- It is built from the release's sdk, kit, tools, authority and session archives (each verified against its release record), the third-party packages pinned by `package-lock.json` integrity, and the official Node of the version committed in `scripts/sea-node.json`, accepted only at the pinned SHA-256 (taken from Node's OpenPGP-signed SHASUMS256.txt).
+- Size: about 46 MiB gzipped each, within the ordinary per-file bound; the release downloader gives executables their own aggregate budget (`executablesTotalBytes`) so five of them do not count against the bound for packages and proofs.
+- `npm run build:sea` builds the same artifact for your platform from `build:artifacts` output.
+
+Reference: [/docs/tools/ARTIFACTS.md](https://tendriller.dev/docs/tools/ARTIFACTS.md)
+
 <a id="2026-11-30-source-repository"></a>
 
 ### 2026-11-30 · [Breaking] Page source repositories: exact Git objects, bytes in content, no dropped pushes, one tool table

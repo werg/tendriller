@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import test from 'node:test';
@@ -9,6 +9,10 @@ import { prepareRelease, REQUIRED_KIT_EXPORTS, REQUIRED_SDK_EXPORTS, sourceIdent
 import { runtimeManifest } from '../runtime-manifest.mjs';
 import { TUTORIAL_FILES, tutorialSource, copyTutorialSources } from '../onboarding.mjs';
 import { REVIEW_FIXTURE_FILES } from '../review/fixture.mjs';
+import { packTarGz } from '../../contract/archive.mjs';
+import { addSeaArtifacts } from '../release-sea.mjs';
+import { SEA_PLATFORMS, readSeaNodePin } from '../sea-node-pin.mjs';
+import { SEA_SENTINEL, seaFile, seaRole } from '../sea.mjs';
 
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 const writeJson = (path, value) => writeFileSync(path, JSON.stringify(value, null, 2) + '\n');
@@ -336,4 +340,54 @@ test('release rejects a stale deployment launcher in the served starter before s
   }
   execFileSync('tar', ['-czf', join(f.root, 'server/public/downloads/tendriller-first-app.tgz'), '-C', directory, ...TUTORIAL_FILES]);
   assert.throws(f.prepare, /Starter source is stale: deploy\/tendriller\.service/);
+});
+
+/** Stands in for the real executable build: one asset per pinned platform, shaped like the real ones (executable with the SEA fuse and blob, notices). */
+const fakeSea = ({ blob = true, extra = {}, only } = {}) => async ({ dist, version }) => {
+  const pin = readSeaNodePin(), platforms = [];
+  for (const [platform, spec] of Object.entries(SEA_PLATFORMS)) {
+    if (only && !only.includes(platform)) continue;
+    const executable = Buffer.from(`${SEA_SENTINEL} ${blob ? 'NODE_SEA_BLOB' : ''} ${platform}`);
+    const asset = Buffer.from(packTarGz([{ path: spec.executable, bytes: executable, mode: 0o755 }, { path: 'THIRD_PARTY_NOTICES.txt', bytes: 'notices' }, ...Object.entries(extra).map(([path, bytes]) => ({ path, bytes }))]));
+    const file = seaFile(version, platform);
+    writeFileSync(join(dist, file), asset);
+    platforms.push({ role: seaRole(platform), file, sha256: digest(asset), size: asset.length, platform, executable: spec.executable });
+  }
+  return { node: pin.version, platforms };
+};
+
+test('the release verifies its single-file executables as release roles built on the pinned Node', async t => {
+  const f = fixture(t), manifest = f.prepare();
+  await assert.rejects(async () => verifyReleaseArtifacts(f.root, manifest, { requireSea: true }), /must carry the single-file executables/, 'a release without them is refused when they are required');
+  const withSea = await addSeaArtifacts(f.root, { build: fakeSea() });
+  assert.deepEqual(withSea.sea, { node: readSeaNodePin().version, platforms: Object.keys(SEA_PLATFORMS) });
+  const roles = withSea.artifacts.map(item => item.role);
+  for (const platform of Object.keys(SEA_PLATFORMS)) assert.ok(roles.includes(seaRole(platform)), `${platform} is a release role`);
+  const sums = readFileSync(join(f.root, 'dist/SHA256SUMS'), 'utf8');
+  for (const item of withSea.artifacts) assert.ok(sums.includes(`${item.sha256}  ${item.file}`), `${item.file} is in SHA256SUMS`);
+  assert.deepEqual(verifyReleaseArtifacts(f.root, withSea, { requireSea: true }), f.identity);
+  assert.ok(!readdirSync(join(f.root, 'dist')).some(name => name === 'sea-manifest.json'), 'no bespoke manifest');
+});
+
+test('a tampered executable asset, a changed pin, a non-SEA binary or a missing platform fails release verification', async t => {
+  const f = fixture(t); f.prepare();
+  const manifest = await addSeaArtifacts(f.root, { build: fakeSea() });
+  const verify = value => verifyReleaseArtifacts(f.root, value, { requireSea: true });
+  verify(manifest);
+  const item = manifest.artifacts.find(artifact => artifact.role === seaRole('linux-x64')), path = join(f.root, 'dist', item.file), original = readFileSync(path);
+  writeFileSync(path, Buffer.concat([original, Buffer.from([0])]));
+  assert.throws(() => verify(manifest), /does not match manifest/, 'a changed executable asset');
+  writeFileSync(path, original);
+  assert.throws(() => verify({ ...manifest, sea: { ...manifest.sea, node: '22.0.0' } }), /pinned Node/, 'a different Node than the pin');
+  assert.throws(() => verify({ ...manifest, sea: { ...manifest.sea, platforms: manifest.sea.platforms.slice(1) } }), /exactly/, 'a missing platform');
+  assert.throws(() => verify({ ...manifest, artifacts: manifest.artifacts.filter(artifact => artifact.role !== seaRole('win32-x64')) }), /win32-x64|exactly|complete/, 'a missing artifact');
+  assert.throws(() => verify({ ...manifest, artifacts: manifest.artifacts.map(artifact => artifact === item ? { ...artifact, file: 'other.tgz' } : artifact) }), /sea-linux-x64/, 'a renamed asset');
+});
+
+test('an executable asset must hold the executable with the SEA fuse and blob and nothing else', async t => {
+  for (const [name, build, expected] of [['without the injected blob', fakeSea({ blob: false }), /not a Node single-executable/], ['with an extra file', fakeSea({ extra: { 'evil.sh': 'x' } }), /must hold exactly/]]) {
+    const f = fixture(t); f.prepare();
+    const manifest = await addSeaArtifacts(f.root, { build });
+    assert.throws(() => verifyReleaseArtifacts(f.root, manifest, { requireSea: true }), expected, name);
+  }
 });
