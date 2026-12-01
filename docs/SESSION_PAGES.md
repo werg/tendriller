@@ -1,28 +1,111 @@
 # Session pages and page templates
 
-A **session page** is a Tendriller page for one agentic session: one Claude Code session,
-Codex thread or other agent conversation. While the agent works, the page shows what is
-happening now, the key points, a task list with a burn-down, a timeline, charts, machine
-metrics, artifacts and the decisions waiting for the person. The person can chat (text or
-voice) with the running session from any device, answer its questions, approve or deny a
-risky step, or ask it to pause, stop or report what it is doing.
+A **session page** is a Tendriller page for one agentic coding session: one Claude Code
+session, Codex thread, or Antigravity conversation. While the agent works, the page shows
+what is happening now, the key points, a task list with a burn-down, a timeline, charts,
+machine metrics, artifacts, and the decisions waiting for the person. The person can chat
+(text or voice) with the running session from any device, answer its questions, approve or
+deny a risky step, or ask it to pause, stop, or report what it is doing.
 
 Session pages are produced in volume from **templates** kept in the agent's workspace
-repository. This guide covers both.
+repository, and wired into any Git repository through **portable, fail-open harness hooks**
+and a **ref-counted on-demand shared client**. This guide covers the full lifecycle.
+
+## Quick setup (low friction, multi-repo)
+
+Setting up session pages splits cleanly into a **one-time machine step** (for developers
+who use Tendriller) and a **portable per-repo step** (safe to commit to Git; contributors
+without Tendriller see zero errors or noise).
+
+### 1. One-time machine setup
+
+Ensure `tendril` is on `PATH` (either the standalone SEA executable `tendril-<os>-<arch>`
+linked at `~/.local/bin/tendril`, or `<workspace>/node_modules/.bin/tendril`) and point your
+machine default at your initialized Tendriller workspace:
+
+```sh
+tendril workspace default ~/agent
+```
+
+This writes `${XDG_CONFIG_HOME:-~/.config}/tendriller/workspace.json`. Session commands
+and hooks resolve the workspace in order:
+
+1. Explicit `--workspace DIR` or `TENDRIL_WORKSPACE`
+2. Nearest parent directory containing `tendriller.json`
+3. Nearest parent directory containing a gitignored `.tendriller-workspace` file (single line with a workspace path, for per-repo overrides)
+4. User default (`~/.config/tendriller/workspace.json`)
+
+If none exist, `tendril session hook` exits `0` with no output (**fail-open**).
+
+### 2. Per-repo setup (commit to Git)
+
+Inside any repository where you want session companion pages across Claude Code, Codex,
+and Antigravity:
+
+```sh
+tendril session install --harness all --portable
+```
+
+This creates or safely merges (without clobbering existing user hooks) three portable,
+zero-hardcoded-path hook files:
+
+- `.claude/settings.json` (Claude Code)
+- `.codex/hooks.json` (Codex CLI 0.172+)
+- `.agents/hooks.json` (Antigravity 1.5+)
+
+Each command uses the fail-open guard:
+
+```sh
+command -v tendril >/dev/null 2>&1 && exec tendril session hook [--harness <name>] <event> || exit 0
+```
+
+Add `.tendriller-workspace` to `.gitignore` and paste the concise snippet in
+[Turn it on in a repository](#turn-it-on-in-a-repository) into `AGENTS.md` (and `CLAUDE.md`
+if your repo keeps a separate Claude file).
+
+## Shared on-demand client & ref-counted session leases
+
+Multiple concurrent coding sessions across one or more repositories share **one**
+`tendril agent run` client per workspace, without leaving background daemons running after
+all sessions finish:
+
+- **Standing daemon reuse:** If you already run `tendril agent run` under `systemd` or
+  `launchd` (for example, to keep always-on personal pages online), session commands reuse
+  it and never stop it.
+- **Auto-start on first session (`--on-demand`):** When no daemon is listening, the first
+  `tendril session start` acquires a lease in `.tendriller/sessions/leases/` and spawns a
+  detached `tendril agent run --on-demand --idle-grace 60` (disable with `--no-auto-agent`
+  or tune with `--idle-grace S`). One-off questions that never start a page spawn **zero**
+  daemons.
+- **Ref-counted auto-shutdown:** Each active session holds a lease (refreshed on CLI calls
+  and hooks; `tendril session wait` holds its own PID-bound waiter lease). When a session
+  ends (`tendril session end` or `SessionEnd`), its lease is released immediately and its
+  session record is marked `endedAt` so subsequent `Stop` hooks never re-acquire a lease.
+  Once **zero** active leases remain, the `--on-demand` daemon counts down `--idle-grace`
+  seconds (cancelling immediately if a new session arrives) and exits cleanly.
+- **Crash/reboot safety:** `tendril session leases` lists active leases, evicted stale
+  leases, and daemon status. Stale leases are evicted automatically on OS reboot (`bootId`),
+  dead owner PID, or idle TTL expiry (4 h for Claude Code / Codex which fire `SessionEnd`;
+  20 min default / 15 min idle-trimmed for Antigravity which has no `SessionEnd` event).
+
+```sh
+tendril session leases                                   # inspect active leases and daemon mode
+tendril agent run --on-demand --idle-grace 60            # start an on-demand daemon manually
+```
 
 ## When to create a session page
 
 | Situation | Page? |
 | --- | --- |
-| A one-off question, a short explanation, a single small edit | No page |
+| A one-off question, a short explanation, a single small edit | No page (and zero daemon started) |
 | Real implementation work starts: several steps, minutes or longer, tests to run | Yes, at the start of implementation |
-| The person asks for a page, a dashboard or a way to follow along | Yes, now |
-| The person wants to steer from their phone or step away | Yes, and keep a waiter running (below) |
+| The person asks for a page, a dashboard, or a way to follow along | Yes, now |
+| The person wants to steer from their phone or step away | Yes, and arm `tendril session wait` (below) |
 | The same session resumes later | Reuse its page (`tendril session start` resumes it) |
 
 Do not create a page for every message. Create it when the work begins, give the person its
-URL in your reply, and keep it current as you go. When the session ends, archive it
-(`tendril session end`) unless the person pinned it to keep it.
+URL in your reply, and keep it current as you go. When the session ends, run
+`tendril session end` (archives the page unless pinned and releases the daemon lease).
 
 ## Choose a template
 
@@ -33,9 +116,9 @@ hints. The starter ships:
 | --- | --- |
 | `session` | The default: implementation work of more than a few minutes; following or steering from another device |
 | `session-chat` | Conversations the person mostly steers by talking; short sessions where tasks and charts are noise |
-| `session-monitor` | Training runs, benchmarks, long builds or deployments: the session mostly waits on a machine |
+| `session-monitor` | Training runs, benchmarks, long builds, or deployments: the session mostly waits on a machine |
 | `session-review` | Work that needs sign-off: migrations, deploys, PR reviews, risky or irreversible steps |
-| `session-brief` | Research, investigation or planning: a readable running summary to read later |
+| `session-brief` | Research, investigation, or planning: a readable running summary to read later |
 
 The variants are manifest-only templates that extend `session` with a different component
 layout. Pick the one that matches the conversation; when unsure, use `session`. Add your own
@@ -44,9 +127,10 @@ variants for the kinds of work you do often (below).
 ## Start, update, end
 
 ```sh
-# When implementation starts (the session id comes from CLAUDE_CODE_SESSION_ID, TENDRIL_SESSION or --agent-session):
+# Session id is detected automatically from CLAUDE_CODE_SESSION_ID, CODEX_THREAD_ID,
+# ANTIGRAVITY_CONVERSATION_ID, TENDRIL_SESSION, or --agent-session:
 tendril session start --template session --title "Fix the login redirect" --goal "Users can sign in again"
-# -> { page_url, open_url, slug, timings: { create, init, build, publish, total } }; give the person open_url (it lands on page_url).
+# -> { page_url, open_url, slug, daemon, timings }; give the person open_url (it lands on page_url).
 
 tendril session status "Running the auth tests" --phase working --progress 0.4
 tendril session todo set '["Reproduce", "Fix the redirect", "Add a regression test"]'
@@ -62,12 +146,12 @@ tendril session ask "Keep the old endpoint for a week?" --options yes,no
 
 tendril session inbox                       # page messages you have not answered
 tendril session reply --to <id> "Done: the redirect keeps the cookie now."
-tendril session end --summary "Fixed and merged"   # final status, then archive (unless pinned)
+tendril session end --summary "Fixed and merged"   # final status, archive (unless pinned), release lease
 ```
 
-Every command signs one operation through the running `tendril agent run` and returns once it
-is stored locally; the page updates on every admitted device. From code, use the same
-API directly:
+Every command signs one operation through the shared `tendril agent run` client and returns
+once it is stored locally; the page updates on every admitted device. From code, use the
+same API directly:
 
 ```js
 import { createCompanion } from './shared/helpers/session-companion.mjs';
@@ -87,7 +171,7 @@ await c.reply(pending[0], 'Paused after the current step.');
 
 The `session` topic is one deterministic `chronolog:sqlite` reducer
 (`shared/helpers/session-companion.mjs`, pinned in `$reducers`) with tables for status,
-tasks, key points, events, chart series, artifacts and decisions. Collections are bounded
+tasks, key points, events, chart series, artifacts, and decisions. Collections are bounded
 (500 tasks, 200 points, the latest 1,000 events, 32 charts of 8 series with 1,000 points
 each). The burn-down is derived from task history (created, done, removed), so replacing the
 task list keeps scope changes visible. Links must be `http(s)` or in-page; anything else is
@@ -103,68 +187,84 @@ and the chat message that tells the agent about it are one operation.
 High-frequency numbers are not heartbeats: `metrics.push` batches, and presence ("Agent
 listening") is an ephemeral signal sent only by an actual waiter, never a durable record.
 
-## Remote control: getting page messages into the session
+## Harness integration & pushing page messages into the session
 
-Page messages reach the session through the host's own mechanism. Qualify the actual route
-before telling the person their messages will be handled unattended.
+Page messages reach the running session through each harness's native lifecycle hooks, with
+agent cooperation for idle wake-ups. Qualify the actual route before telling the person
+their messages will be handled unattended.
 
-### Claude Code
+### Three-harness matrix
 
-`tendril session hooks-config` prints a `.claude/settings.json` block for this workspace
-(absolute paths, so it works from any repository). Merge it into the project's or the user's
-settings:
+| Capability | Claude Code | Codex CLI (0.172+) | Antigravity (1.5+) |
+| --- | --- | --- | --- |
+| Repo hook config | `.claude/settings.json` | `.codex/hooks.json` | `.agents/hooks.json` |
+| Session ID env / stdin | `CLAUDE_CODE_SESSION_ID` / `session_id` | `CODEX_THREAD_ID` / `session_id` | `ANTIGRAVITY_CONVERSATION_ID` / `conversationId` |
+| Startup context injection | `SessionStart` (`hookSpecificOutput.additionalContext` + `CLAUDE_ENV_FILE`) | `SessionStart` (`hookSpecificOutput.additionalContext`) | `SessionStart` (`injectSteps[].systemMessage`) |
+| Active-turn push | `UserPromptSubmit`, `PostToolUse` (10 s throttle) | `UserPromptSubmit`, `PostToolUse` (10 s throttle) | `PreInvocation` (before every model call; 8 s throttle after invocation 0) |
+| Turn-end push (continue) | `Stop` (`decision: "block"`, guarded by `stop_hook_active`) | `Stop` (`decision: "block"`, guarded by `stop_hook_active`) | `Stop` (`decision: "continue"`, guarded by `continuationActive`) |
+| Automatic close & lease release | `SessionEnd` (auto-archives & releases lease) | `SessionEnd` (auto-archives & releases lease) | No `SessionEnd` event — agent runs `tendril session end`; `Stop` (`fullyIdle`) trims TTL to 15 min |
+| Idle push (between turns) | Background task `tendril session wait` (re-arm after each message) | Background `tendril session wait` or `consumers/codex-queue.mjs` | Non-daemon background `run_command` (`IsDaemon: false`) running `tendril session wait` (reactive wakeup; re-arm after each message) |
+| Trust / prerequisites | Project hooks prompt once | Repo must be trusted in `~/.codex/config.toml` + approve repo hooks once | `.agents/hooks.json` loads automatically |
 
-| Hook | What it does |
-| --- | --- |
-| `SessionStart` (`startup\|resume\|clear\|compact`) | Records the session, exports `TENDRIL_WORKSPACE` and the workspace's `node_modules/.bin` on `PATH` through `CLAUDE_ENV_FILE`, and adds context: the template list and the rules above, or, when the session already has a page, its URL and any unanswered page messages. `--eager` creates the page immediately |
-| `UserPromptSubmit` | Adds new page messages to the context of the person's next prompt |
-| `PostToolUse` | Adds new page messages after a tool call, at most one check every 10 s, so a message sent during a long turn arrives at the next tool boundary |
-| `Stop` | When new page messages arrived during the turn, blocks the stop once with those messages as the reason, so Claude keeps working on them |
-| `SessionEnd` | Writes the final status and archives the page (unless pinned; add `--keep` to the command to skip) |
+Every hook reads stdin JSON, identifies the harness, attaches to the shared client for a
+single bounded read when a session page is active, never blocks the session on failure
+(prints nothing and exits `0`), and deduplicates delivered messages in
+`.tendriller/sessions/`.
 
-`CLAUDE_CODE_SESSION_ID` identifies the session in every Bash call, so plain
-`tendril session status "…"` finds the right page without flags. Each hook attaches to the
-running agent program for one read, never blocks the session on failure (it prints nothing
-and exits 0), and records which messages it delivered in `.tendriller/sessions/`.
+### Local vs. portable hook configs
 
-**Idle sessions.** No hook runs while Claude Code waits for the person at its prompt. To
-keep listening, run `tendril session wait` as a background task: it blocks until a new page
-message arrives, prints it and exits, and Claude Code re-invokes the model when a background
-task finishes. Run it again after handling each message. While it waits it announces
-presence, so the page shows **Agent listening**; when it exits the page shows **Agent not
-listening**, and with no announcement at all **Agent status unknown**. This works only while the Claude Code process is
-open. Claude Code's research-preview *channels* (an MCP server that pushes events into a
-running session) would remove the need to re-arm a waiter; they require launch flags and
-are not used here.
+- **Portable (recommended for repos committed to Git):**
+  `tendril session install --harness all --portable` (or `tendril session hooks-config --harness all --portable`).
+  Contains zero machine-specific paths; works for any team member who has `tendril` on
+  `PATH` and ran `tendril workspace default <dir>`, and fails open silently for everyone else.
+- **Local (pinned to one workspace path):**
+  `tendril session install --harness claude --local` (or `tendril session hooks-config --harness claude`).
+  Pins absolute `--workspace` and CLI paths for single-machine setups without `tendril` on `PATH`.
+- **Eager page creation:** Pass `--eager` to `install` or `hooks-config` if you want
+  `SessionStart` to create a companion page immediately for every session instead of letting
+  the agent decide when real implementation work begins.
 
-**Verify it** with the [two-request rehearsal](CONVERSATION_DELIVERY.md#two-request-same-conversation-rehearsal):
-send a page message during a running turn (arrives after the next tool call), one at turn end
-(the Stop hook continues the turn), and one while idle with `tendril session wait` armed (a
-new turn starts). Then stop the waiter and confirm the page stops showing "Agent listening".
+### Idle sessions (push while waiting for the person)
 
-Rehearsed for this release against a real headless Claude Code session (`claude -p` with
-these hooks): a message sent before the turn arrived with the prompt and one sent
-25 seconds into the running turn arrived at a later tool boundary; both were answered with
-`session reply`, and the page showed the replies. The background waiter woke on a page
-message within a second and the page showed **Agent listening** while it was armed. The
-`Stop` hook blocked once for a message that arrived during the turn and stayed silent on
-the continuation (`stop_hook_active`).
+No hook runs while Claude Code, Codex, or Antigravity sits idle between turns. To stay
+reachable while the person steers from another device:
 
-### Codex, Antigravity and others
+1. Start `tendril session wait` as a background command (in Antigravity, specifically with
+   `IsDaemon: false` so its exit triggers reactive wakeup).
+2. While armed, `session wait` announces presence so the page shows **Agent listening** and
+   holds its own PID-bound waiter lease so an `--on-demand` daemon stays alive until a
+   message arrives or the wait times out.
+3. When a page message arrives, `session wait` marks it delivered, prints it as JSON,
+   releases its waiter lease, and exits — waking the harness for a new turn. Answer with
+   `tendril session reply --to <id> "…"` and re-arm `tendril session wait` if the person
+   is still stepping away.
+4. When no waiter is armed, the page shows **Agent not listening** (or **Agent status
+   unknown** if presence was never announced). For headless/unattended Codex queues or
+   external Antigravity `agentapi` bridges, see `consumers/codex-queue.mjs`,
+   `consumers/antigravity-bridge.mjs`, and [conversation delivery](CONVERSATION_DELIVERY.md).
 
-Use the existing bridges with the session page as one of their `--pages`:
-`consumers/codex-queue.mjs` steers the active Codex turn and queues idle work;
-`consumers/antigravity-bridge.mjs` delivers through `agentapi`. Both read the same
-`agentMessage` feed and expect a reply whose `inReplyTo` names the original message, which is
-what `tendril session reply` writes. See [conversation delivery](CONVERSATION_DELIVERY.md).
+### Verified smoke evidence
+
+Verified locally against all three installed harnesses (`claude` 2.1, `codex-cli` 0.172,
+`agy` 1.5) and an isolated local Tendriller host:
+- Fail-open with no workspace configured (`exit 0`, empty output across all 3 harnesses).
+- `tendril workspace default` + `tendril session install --harness all --portable` from an
+  unrelated Git repo.
+- `tendril session start --idle-grace 2` auto-spawned `tendril agent run --on-demand`,
+  published the page, wrote initial status, and registered 1 active lease; `tendril session end`
+  released the lease and the on-demand daemon exited cleanly with zero lingering processes.
+- Live headless runs (`claude -p`, `codex exec`, `agy -p`) executed all portable hooks
+  (`SessionStart`, `UserPromptSubmit`/`PreInvocation`, `Stop`, and `SessionEnd` on Claude
+  and Codex) and left zero leases and zero running daemons for one-off prompts.
+- Unit tests: `tools/cli/test/companion.test.mjs`, `tools/cli/test/session-leases.test.mjs`.
 
 ### Quick actions
 
-The page's **What are you doing?**, **Pause/Resume** and **Stop** buttons send chat messages
-with structured data (`{ kind: 'control', action }`). The delivered context tells the agent
-what each means: answer briefly; finish the current step and wait; finish the current step
-safely and stop. They are requests, not a kill switch: the agent decides at its next step,
-and a running tool is not interrupted.
+The page's **What are you doing?**, **Pause/Resume**, and **Stop** buttons send chat
+messages with structured data (`{ kind: 'control', action }`). The delivered context tells
+the agent what each means: answer briefly; finish the current step and wait; finish the
+current step safely and stop. They are requests, not a kill switch: the agent decides at its
+next step, and a running tool is not interrupted.
 
 ## Templates: volume production of pages
 
@@ -183,8 +283,8 @@ pages/<slug>/…, origin.json         a source page copied from a template (npm 
 An **instance** has no copied source. It always builds from its template, so a template fix
 reaches every page made from it with one command. A **source page** owns its files for an app
 you will keep editing by hand. `tendril page eject <slug>` turns an instance into a source
-page. One agent, one key and one `tendril agent run` serve every page; new instances open by
-themselves.
+page. One agent, one key, and one shared `tendril agent run` serve every page; new instances
+open by themselves.
 
 ### Manifest
 
@@ -206,7 +306,7 @@ themselves.
 `params` are typed (`string`, `number`, `boolean`, `list`, optional `enum`, `default`,
 `required`, `description`). They reach the page in `configuration.json` (`params`) and fill
 `{{param}}` placeholders in `index.html` (HTML-escaped). `page` sets the host page name
-pattern, icon and theme colour. `extends` merges params and page defaults from the base and
+pattern, icon, and theme colour. `extends` merges params and page defaults from the base and
 uses the base's source. `choose` tells agents when to pick the template.
 
 ### Commands
@@ -224,7 +324,7 @@ tendril page sync-template [--std-modules]              # rebuild, republish, up
 ```
 
 `page new --template` creates the host page, writes the instance, creates the genesis (this
-agent holds the page keys), builds and publishes in one call and reports per-step
+agent holds the page keys), builds and publishes in one call, and reports per-step
 `timings`. It accepts the genesis options of `npm run init` (`--authority`,
 `--admission-schedule`, `--seals`, `--signal-policy`, `--snapshot-trust`,
 `--min-client-version`, `--owner-grant`).
@@ -237,38 +337,48 @@ installed Chronolog version. Reducer changes must stay compatible with the data 
 the page: add columns and actions, never reinterpret existing rows.
 
 Measured on the local release host (Node 22, laptop), `tendril session start` reports
-`timings`: create about 0.4–0.5 s, genesis and initialization 0.7–1 s, build about 0.2 s and
-publish 2.5–3.5 s, so 3.3–5.4 s from the command to a published page. Publishing dominates:
-every page uploads its own copy of the bundled runtime and page files (about 4 MB). The
-contrib cookbooks `run-a-session-companion-page`, `show-agent-progress`,
-`monitor-a-run-from-the-session-page`, `steer-an-agent-session-remotely` and
+`timings`: create about 0.4–0.5 s, genesis and initialization 0.7–1 s, build about 0.2 s,
+and publish 2.5–3.5 s, so 3.3–5.4 s from the command to a published page. Publishing
+dominates: every page uploads its own copy of the bundled runtime and page files (about
+4 MB). The contrib cookbooks `run-a-session-companion-page`, `show-agent-progress`,
+`monitor-a-run-from-the-session-page`, `steer-an-agent-session-remotely`, and
 `produce-pages-from-templates` cover the components and choices.
 
 ## Turn it on in a repository
 
-Paste this into the repository's `CLAUDE.md` or `AGENTS.md`, adjusting the workspace path:
+1. Install the portable hooks once and commit them:
+
+   ```sh
+   tendril session install --harness all --portable
+   ```
+
+2. Paste this universal snippet into the repository's `AGENTS.md` (and `CLAUDE.md` if separate):
 
 ```md
 ## Session pages (Tendriller)
 
-This project uses a Tendriller workspace at ~/agent for session companion pages.
-- A one-off question gets no page. When real implementation work starts (several steps,
-  minutes or longer), or when I ask, run
-  `tendril --workspace ~/agent session start --template <session|session-chat|session-monitor|session-review|session-brief> --title "<task>" --goal "<one sentence>"`
-  and give me the page URL. `tendril --workspace ~/agent session templates` explains each template.
-- Keep it current while you work: `session status`, `session todo set|start|done`,
-  `session point --kind decision|finding|risk`, `session event --kind milestone|test|commit`,
-  `session artifact --url`, `session metric` for long runs.
-- Ask with `session approval "…"` before risky or irreversible steps and wait for my decision.
-- Messages I send from the page arrive in your context; answer each with
-  `session reply --to <id> "…"`. If I say I am stepping away, keep `session wait` running in the background
-  and run it again after each message.
-- When the work is finished, run `session end --summary "…"` (it archives the page unless I pinned it).
-```
+This repository includes portable Tendriller session hooks (`.claude/settings.json`,
+`.codex/hooks.json`, `.agents/hooks.json`). They fail open silently if `tendril` or a
+default workspace (`tendril workspace default <dir>`) is not configured on the machine.
 
-For Claude Code, also merge the output of `tendril --workspace ~/agent session hooks-config`
-into `.claude/settings.json`, and keep `tendril agent run` running in the workspace (a
-systemd/launchd unit from `deploy/` or a terminal).
+- **When:** A one-off question or quick edit gets no page (and starts no daemon). When real
+  implementation work begins (several steps, minutes or longer), or whenever the user asks,
+  run `tendril session start --template <session|session-chat|session-monitor|session-review|session-brief> --title "<task>" --goal "<one sentence>"`
+  and share the returned URL (`open_url` / `page_url`).
+- **Auto-managed client:** `tendril session start` automatically reuses any running
+  `tendril agent run` or spawns a shared `--on-demand` client that exits once all sessions
+  release their leases.
+- **Keep it current:** `tendril session status`, `todo set|start|done`,
+  `point --kind decision|finding|risk`, `event --kind milestone|test|commit`,
+  `artifact --url`, `metric`, and `approval "…"` before risky or irreversible steps.
+- **Push & replies:** During an active turn, page messages arrive via native harness hooks
+  (`PostToolUse`/`PreInvocation`/`Stop`). Answer each with `tendril session reply --to <id> "…"`.
+  When the user wants to steer while you are idle, run `tendril session wait` as a
+  non-daemon background task (`IsDaemon: false` in Antigravity) and re-arm it after each message.
+- **Close cleanly:** Always run `tendril session end --summary "…"` when work finishes
+  (archives the page unless pinned and releases the daemon lease immediately; critical in
+  Antigravity which has no `SessionEnd` hook).
+```
 
 ## Verify the experience
 
@@ -277,7 +387,7 @@ Activity, Chat) with Back, deep links (`#tasks`, `#decision-<id>`, `#todo-<id>`)
 reach of every control and chart readout, chat and a decision while offline (they save on the
 device and sync later), reload persistence (the last snapshot paints first), and convergence
 both ways: the agent sees the page's chat in `tendril session inbox` and the page shows the
-agent's status, tasks and charts.
+agent's status, tasks, and charts.
 
 ## Fork an existing page
 

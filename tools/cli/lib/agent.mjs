@@ -2,7 +2,7 @@
 // granted and initialized page (own device store, shared signer and wrap key), one attach socket.
 // A page whose data a browser created opens too: it waits there until a member admits this agent.
 import { reseedPublication } from './page-lifecycle.mjs';
-import { existsSync, watch as watchFiles } from 'node:fs';
+import { existsSync, mkdirSync, watch as watchFiles } from 'node:fs';
 import { join, relative } from 'node:path';
 import { evaluateBroadcastMatch, verifyBroadcastSignature } from '@tendriller/core';
 import { attachAgentContentPinner, attachReleaseRetainer } from '@tendriller/core/publication-blobs';
@@ -11,14 +11,26 @@ import { fileReleaseSpool, releaseSpoolDirectory } from './release-spool.mjs';
 import { attachFrontierCloser } from './frontier-closer.mjs';
 import { pullAgentConnections } from './connections.mjs';
 import { createAgentHealthTracker } from './health.mjs';
+import { clearDaemonState, leasesDirectory, sweepLeases, writeDaemonState } from './session-leases.mjs';
 import { ATTACH_POLICY, acknowledgeWorkspaceBroadcast, detectWorkspaceVersions, readBroadcastState, saveBroadcastState } from './workspace.mjs';
 
 const PAGE_RETRY_MS = 1000, PAGE_MAX_RETRY_MS = 60_000;
 const safeCode = error => /^[A-Za-z0-9_]{1,96}$/u.test(error?.code ?? '') ? error.code : 'page_unavailable';
 
-/** Run until the signal aborts. `report` receives one JSON-safe object per event. */
-export async function runAgent(workspace, { signal, report: rawReport = () => {}, openOwnerSupervisor } = {}) {
-  signal?.throwIfAborted();
+/** Run until the signal aborts (or, when `onDemand`, until all session leases clear + idleGraceMs). `report` receives one JSON-safe object per event. */
+export async function runAgent(workspace, {
+  signal: callerSignal,
+  report: rawReport = () => {},
+  openOwnerSupervisor,
+  onDemand = false,
+  idleGraceMs = 60_000,
+  leaseSweepMs = 10_000,
+} = {}) {
+  callerSignal?.throwIfAborted();
+  const idleAbort = onDemand ? new AbortController() : null;
+  const signal = idleAbort
+    ? (callerSignal ? AbortSignal.any([callerSignal, idleAbort.signal]) : idleAbort.signal)
+    : callerSignal;
   const health = createAgentHealthTracker({
     label: `@${workspace.config.agent?.handle || 'agent'}`,
     workspaceRoot: workspace.root,
@@ -404,18 +416,77 @@ export async function runAgent(workspace, { signal, report: rawReport = () => {}
       watcher.on('error', () => {});
     }
   } catch { /* recursive watches are optional; restart or attach after initialization */ }
+  let leaseWatcher, leaseSweepTimer, idleTimer, leaseCheckRunning = false, leaseCheckAgain = false;
+  async function evaluateLeases() {
+    if (!onDemand || stopping || signal?.aborted) return;
+    if (leaseCheckRunning) { leaseCheckAgain = true; return; }
+    leaseCheckRunning = true;
+    try {
+      const { active, evicted } = await sweepLeases(workspace);
+      if (evicted.length) report({ state: 'leases_evicted', evicted });
+      if (active.length > 0) {
+        if (idleTimer) {
+          clearTimeout(idleTimer);
+          idleTimer = undefined;
+          report({ state: 'idle_cancelled', activeLeases: active.length });
+        }
+      } else if (!idleTimer) {
+        const grace = Math.max(100, Number(idleGraceMs) || 60_000);
+        report({ state: 'idle_countdown', idleGraceMs: grace });
+        idleTimer = setTimeout(() => {
+          idleTimer = undefined;
+          void (async () => {
+            const recheck = await sweepLeases(workspace);
+            if (recheck.active.length === 0 && !stopping && !signal?.aborted) {
+              report({ state: 'idle_shutdown', reason: 'no_active_sessions' });
+              idleAbort?.abort(Object.assign(Error('All session leases ended'), { code: 'idle_shutdown' }));
+            }
+          })();
+        }, grace);
+        idleTimer.unref?.();
+      }
+    } catch { /* best-effort lease sweep */ } finally {
+      leaseCheckRunning = false;
+      if (leaseCheckAgain && !stopping && !signal?.aborted) {
+        leaseCheckAgain = false;
+        void evaluateLeases();
+      }
+    }
+  }
+  if (onDemand) {
+    await writeDaemonState(workspace, {
+      pid: process.pid,
+      mode: 'on-demand',
+      idleGraceMs: Math.max(100, Number(idleGraceMs) || 60_000),
+      startedAt: new Date().toISOString(),
+    }).catch(() => {});
+    try {
+      const dir = leasesDirectory(workspace);
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
+      leaseWatcher = watchFiles(dir, () => { void evaluateLeases(); });
+      leaseWatcher.on('error', () => {});
+    } catch { /* periodic sweep covers environments without fs.watch */ }
+    leaseSweepTimer = setInterval(() => { void evaluateLeases(); }, Math.max(200, Number(leaseSweepMs) || 10_000));
+    leaseSweepTimer.unref?.();
+  }
+
   report({ running: true, workspace: workspace.root, agent: workspace.config.agent.id, handle: workspace.config.agent.handle, socket: supervisor.socketPath,
-    terminal: 'tendril --page <slug> self', processLifetime: 'Until this process stops; pages keep their local data when it is not running.' });
+    mode: onDemand ? 'on-demand' : 'standing', ...(onDemand ? { idleGraceMs: Math.max(100, Number(idleGraceMs) || 60_000) } : {}),
+    terminal: 'tendril --page <slug> self',
+    processLifetime: onDemand ? 'Runs while at least one session lease is active, then stops automatically after the idle grace period.' : 'Until this process stops; pages keep their local data when it is not running.' });
   try {
     await rescan({ remote: true });
+    if (onDemand) await evaluateLeases();
     if (!signal?.aborted) await new Promise(resolve => signal?.addEventListener('abort', resolve, { once: true }));
   } finally {
-    stopping = true; health.stop(); clearTimeout(rescanTimer); clearInterval(broadcastPollTimer); watcher?.close();
+    stopping = true; health.stop(); clearTimeout(rescanTimer); clearInterval(broadcastPollTimer);
+    clearTimeout(idleTimer); clearInterval(leaseSweepTimer); leaseWatcher?.close(); watcher?.close();
     stopEvents(); stopBroadcasts(); stopStatus();
     await Promise.allSettled([...pages.keys()].map(id => closePage(id, 'stopping')));
     changes.close(); await changeReport;
     hub.close(); client.close?.();
     await supervisor.close();
+    if (onDemand) await clearDaemonState(workspace, process.pid).catch(() => {});
     report({ running: false });
   }
 }

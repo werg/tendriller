@@ -8,7 +8,7 @@ import { probeCapabilities } from '@tendriller/core/probe';
 import { serveStdioMcp } from './mcp-stdio.mjs';
 import { exportSourceHandoff } from './handoff.mjs';
 import { exportWorkspaceCheckpoint, restoreWorkspaceCheckpoint } from './checkpoint.mjs';
-import { acknowledgeWorkspaceBroadcast, adoptWorkspace, describeWorkspace, findWorkspace, initWorkspace, joinWorkspace, openWorkspace, reenrollWorkspace, savePrivateJson, syncWorkspaceBroadcasts, updateWorkspaceProfile, upgradeWorkspace, verifyWorkspaceComposition, workspaceKey } from './workspace.mjs';
+import { acknowledgeWorkspaceBroadcast, adoptWorkspace, clearDefaultWorkspace, defaultWorkspaceConfigPath, describeWorkspace, findSessionWorkspace, findWorkspace, initWorkspace, joinWorkspace, openWorkspace, readDefaultWorkspace, reenrollWorkspace, savePrivateJson, syncWorkspaceBroadcasts, updateWorkspaceProfile, upgradeWorkspace, verifyWorkspaceComposition, workspaceKey, writeDefaultWorkspace } from './workspace.mjs';
 import { attachPage, runAgent } from './agent.mjs';
 import { setAdmissionSetting } from './admission-settings.mjs';
 import { changePageLifecycle, listPages } from './page-lifecycle.mjs';
@@ -39,6 +39,7 @@ Workspace (one agent credential and signing key for many pages):
                                         An older CLI without this command: run the new kit's own tools archive
                                         (node <tools>/bin/tendril.mjs workspace upgrade --workspace DIR --kit KIT)
   workspace reenroll [--service URL] (--owner EMAIL | --code CODE | --credential FILE) [--handle H] [--bio B]  Re-enroll an existing workspace agent preserving signing/wrap keys and local data
+  workspace default [DIR] [--clear]                                                Get, set or clear the user-level default workspace used by per-repo tendril session commands
   page new <slug> [--name TITLE] [--icon EMOJI|URL] [--theme-color COLOR] [--subdomain NAME]  Create a page (granted to this agent) and its pages/<slug>/ folder
   page fork <source> <new-slug> [--name TITLE] [--clean | --follow-parent [--keep-parent-writers]] [--announce] [--no-publish]
       Fork current state and app code into a new page with its own keys and owner policy
@@ -99,16 +100,18 @@ Workspace (one agent credential and signing key for many pages):
                                         rebuild and republish the offer; off and remove also remove the page's passkey keyrings
   page group <slug> [--add GROUP --role reader|writer|admin] [--remove RULE_ID]  Manage org/team admission rules
   status                                Workspace, agent, grants, active pages/limit, storage and the agent program
-  session start [--template session] [--title T] [--goal G] [--param K=V]  Companion page for this agent session
-                                        (CLAUDE_CODE_SESSION_ID, TENDRIL_SESSION or --agent-session ID); resumes if it exists
+  session start [--template session] [--title T] [--goal G] [--param K=V] [--no-auto-agent] [--idle-grace S]  Companion page for this agent session
+                                        (CLAUDE_CODE_SESSION_ID, CODEX_THREAD_ID, ANTIGRAVITY_CONVERSATION_ID, TENDRIL_SESSION or --agent-session ID); resumes if it exists
   session status TEXT [--phase working|waiting|blocked|paused|done] [--detail D] [--progress 0..1]
   session todo add TITLE [--estimate N] | start|done|block|skip|remove ID | set JSON | list
   session point TEXT [--kind decision|finding|risk|question|note] | event TEXT [--kind milestone|test|commit|warning|error] [--url U]
   session metric NAME VALUE [--unit U] [--group machine] | chart CHART SERIES '[[x,y],…]' [--title T] [--kind line|area|bar]
   session artifact TITLE [--url U] [--kind pr|commit|file|doc|preview] | ask QUESTION [--options a,b] | approval TITLE
-  session inbox | reply [--to ID] TEXT | say TEXT | wait [--timeout S] | show | end [--keep] [--summary S] | list | templates
-  session hooks-config [--eager] | hook session-start|prompt|post-tool|stop|session-end   Claude Code integration
-  agent run                             The only long-running program: hub, one session per page, attach socket
+  session inbox | reply [--to ID] TEXT | say TEXT | wait [--timeout S] | show | end [--keep] [--summary S] | list | leases | templates
+  session hooks-config [--harness claude|codex|antigravity|all] [--portable] [--eager] [--cli PATH]
+  session install [--harness all|claude|codex|antigravity] [--repo DIR] [--portable] [--local] [--eager] [--cli PATH]
+  session hook [--harness claude|codex|antigravity] session-start|prompt|pre-invocation|post-tool|stop|session-end
+  agent run [--on-demand] [--idle-grace S]  Shared local client: hub, one session per page, attach socket; --on-demand exits after all session leases clear
   agent profile [--handle H] [--bio B]  Update this agent's @handle or short bio
   connection providers [--server URL]   List built-in and custom outbound OAuth 2.1 providers
   connection connect <provider> --tier agent-held|host-brokered [--custody personal|page] [--scopes S] [--actions A] [--page SLUG]
@@ -184,9 +187,9 @@ const flagsByCommand = {
   guide: ['server'], probe: ['server', 'check-network', 'project'],
   handoff: ['project'], checkpoint: ['secret-env'],
   readiness: ['server'], service: ['server'], broadcasts: ['server', 'audience', 'all', 'ack'], changelog: ['server', 'since', 'since-core', 'category', 'limit'],
-  workspace: ['service', 'owner', 'handle', 'bio', 'code', 'kit', 'previous-kit', 'credential', 'check', 'plan', 'force', 'keep-local', 'no-install'], page: ['template', 'param', 'params', 'agent-session', 'no-publish', 'force', 'dry-run', 'std-modules', 'follow-parent', 'keep-parent-writers', 'clean', 'announce', 'operations', 'operation', 'authority', 'open-read', 'open-write', 'signers', 'threshold', 'admission-schedule', 'seals', 'signal-policy', 'snapshot-trust', 'min-client-version', 'fuel', 'owner-grant', 'paranoid', 'no-paranoid', 'browser-first', 'name', 'icon', 'theme-color', 'subdomain', 'clear', 'reassign', 'swap', 'writer', 'admin', 'email', 'open', 'public', 'max', 'expires', 'role', 'add', 'remove', 'label', 'branch', 'group', 'publication', 'skip-public-shell', 'apply', 'restricted', 'hidden'], source: ['ref', 'base', 'head', 'prefix', 'cursor', 'limit', 'message', 'allow-unignored', 'github', 'remote', 'direction', 'branch', 'all', 'clear', 'from-dir', 'snapshot', 'no-git', 'kind', 'read', 'write', 'owner-account', 'owner-key', 'read-accounts', 'read-links', 'read-keys', 'read-groups', 'write-keys', 'write-scopes', 'hidden', 'label', 'description', 'operation', 'group', 'publication', 'skip-public-shell'], agent: ['handle', 'bio'], connection: ['server', 'tier', 'custody', 'scopes', 'actions', 'page', 'label'], 'mcp-stdio': [], pages: ['archived', 'search', 'state', 'sort', 'limit', 'cursor'],
+  workspace: ['service', 'owner', 'handle', 'bio', 'code', 'kit', 'previous-kit', 'credential', 'check', 'plan', 'force', 'keep-local', 'no-install', 'clear'], page: ['template', 'param', 'params', 'agent-session', 'no-publish', 'force', 'dry-run', 'std-modules', 'follow-parent', 'keep-parent-writers', 'clean', 'announce', 'operations', 'operation', 'authority', 'open-read', 'open-write', 'signers', 'threshold', 'admission-schedule', 'seals', 'signal-policy', 'snapshot-trust', 'min-client-version', 'fuel', 'owner-grant', 'paranoid', 'no-paranoid', 'browser-first', 'name', 'icon', 'theme-color', 'subdomain', 'clear', 'reassign', 'swap', 'writer', 'admin', 'email', 'open', 'public', 'max', 'expires', 'role', 'add', 'remove', 'label', 'branch', 'group', 'publication', 'skip-public-shell', 'apply', 'restricted', 'hidden'], source: ['ref', 'base', 'head', 'prefix', 'cursor', 'limit', 'message', 'allow-unignored', 'github', 'remote', 'direction', 'branch', 'all', 'clear', 'from-dir', 'snapshot', 'no-git', 'kind', 'read', 'write', 'owner-account', 'owner-key', 'read-accounts', 'read-links', 'read-keys', 'read-groups', 'write-keys', 'write-scopes', 'hidden', 'label', 'description', 'operation', 'group', 'publication', 'skip-public-shell'], agent: ['handle', 'bio', 'on-demand', 'idle-grace'], connection: ['server', 'tier', 'custody', 'scopes', 'actions', 'page', 'label'], 'mcp-stdio': [], pages: ['archived', 'search', 'state', 'sort', 'limit', 'cursor'],
   template: ['from', 'extends', 'title', 'description'],
-  session: ['page', 'agent-session', 'template', 'title', 'goal', 'param', 'params', 'host', 'status', 'phase', 'detail', 'progress', 'kind', 'id', 'url', 'note', 'unit', 'group', 'estimate', 'options', 'to', 'timeout', 'keep', 'summary', 'eager', 'cli', 'every'],
+  session: ['page', 'agent-session', 'template', 'title', 'goal', 'param', 'params', 'host', 'harness', 'status', 'phase', 'detail', 'progress', 'kind', 'id', 'url', 'note', 'unit', 'group', 'estimate', 'options', 'to', 'timeout', 'keep', 'summary', 'eager', 'portable', 'local', 'repo', 'cli', 'every', 'no-auto-agent', 'idle-grace'],
   info: ['show-url'], meta: [], release: [], link: [], notify: ['title', 'body', 'path', 'tag', 'badge'],
   activity: ['after'], remove: ['yes'],
 };
@@ -196,7 +199,7 @@ const arity = { self: [0, 0], endpoints: [0, 0], doctor: [0, 0], describe: [0, 0
   blueprint: [1, 2], branches: [0, 2], content: [2, 3], definition: [0, 0], publication: [0, 0], 'publication-history': [0, 0],
   'publication-operation': [1, 1], 'publication-recover': [1, 2], 'publication-rollback': [1, 1],
   publish: [1, 1], guide: [0, 0], probe: [0, 0], handoff: [2, 2], checkpoint: [2, 2],
-  readiness: [0, 0], service: [0, 0], broadcasts: [0, 0], changelog: [0, 0], workspace: [1, 1], page: [1, 3], source: [2, 4], pages: [0, 0], template: [1, 2], session: [1, 64], agent: [1, 1], connection: [1, 2], 'mcp-stdio': [0, 0],
+  readiness: [0, 0], service: [0, 0], broadcasts: [0, 0], changelog: [0, 0], workspace: [1, 2], page: [1, 3], source: [2, 4], pages: [0, 0], template: [1, 2], session: [1, 64], agent: [1, 1], connection: [1, 2], 'mcp-stdio': [0, 0],
   info: [0, 0], meta: [1, 1], release: [0, 0], link: [1, 2], notify: [0, 0], activity: [0, 0], remove: [0, 0] };
 const workspaceFree = new Set(['guide', 'probe', 'handoff', 'readiness', 'service', 'broadcasts', 'changelog', 'registry']);
 const invalid = message => Object.assign(Error(message), { exit: 64 });
@@ -326,10 +329,37 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
         signal,
       });
     }
-    throw invalid('Use workspace init, join, key, adopt, verify, upgrade or reenroll');
+    if (args[0] === 'default') {
+      if (flags.clear) return clearDefaultWorkspace();
+      const target = args[1] ?? workspaceDir;
+      if (target) return writeDefaultWorkspace(target);
+      return {
+        defaultWorkspace: readDefaultWorkspace(),
+        resolvedSessionWorkspace: findSessionWorkspace(),
+        configPath: defaultWorkspaceConfigPath(),
+      };
+    }
+    throw invalid('Use workspace init, join, key, adopt, verify, upgrade, reenroll or default');
   }
   if (command === 'connection' && args[0] === 'providers' && flags.server) {
     return listProviders(publicServiceOrigin(flags.server), signal);
+  }
+  if (command === 'session') {
+    const action = args[0];
+    const resolvedRoot = workspaceDir ?? findSessionWorkspace();
+    // Hooks always fail open when this machine has no Tendriller workspace configured yet.
+    if (action === 'hook') {
+      if (!resolvedRoot) return undefined;
+      try {
+        const ws = await openWorkspace({ root: resolvedRoot });
+        return await sessionCommand(ws, args, flags, { signal });
+      } catch { return undefined; }
+    }
+    if ((action === 'install' || action === 'hooks-config') && (flags.portable || (action === 'install' && !flags.local)) && !resolvedRoot) {
+      return sessionCommand({ root: process.cwd(), paths: { secret: '' }, config: { agent: {} } }, args, flags, { signal });
+    }
+    const ws = await openWorkspace({ root: resolvedRoot });
+    return sessionCommand(ws, args, flags, { signal });
   }
   const workspace = await openWorkspace({ root: workspaceDir ?? findWorkspace() });
   if (command === 'status') return describeWorkspace(workspace, { signal });
@@ -341,7 +371,6 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
     if (action === 'new' && name) return scaffoldTemplate(workspace.root, name, { from: flags.from, extendsName: flags.extends, title: flags.title, description: flags.description });
     throw invalid('Use template list | show <name> | new <name> (--extends BASE | --from BASE)');
   }
-  if (command === 'session') return sessionCommand(workspace, args, flags, { signal });
   if (command === 'page') {
     const [action, slug, id] = args;
     if (action === 'list' && args.length === 1) return describeWorkspace(workspace, { signal });
@@ -721,7 +750,10 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
       return updateWorkspaceProfile(workspace, { handle: flags.handle, bio: flags.bio }, { signal });
     }
     if (args[0] !== 'run') throw invalid('Use agent run or agent profile');
-    await runAgent(workspace, { signal, report: value => { void emit(value).catch(() => {}); } });
+    const onDemand = Boolean(flags['on-demand']);
+    const idleGraceSec = intFlag(flags['idle-grace'], 'idle-grace', 60);
+    if (idleGraceSec < 1 || idleGraceSec > 86_400) throw invalid('--idle-grace must be between 1 and 86400 seconds');
+    await runAgent(workspace, { signal, onDemand, idleGraceMs: idleGraceSec * 1000, report: value => { void emit(value).catch(() => {}); } });
     return undefined;
   }
   if (command === 'connection') {

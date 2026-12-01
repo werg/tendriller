@@ -1,0 +1,300 @@
+// Ref-counted session leases & on-demand shared agent daemon lifecycle.
+//
+// Multiple agentic coding sessions (Claude Code, Codex, Antigravity, …) across one or more
+// repositories share ONE `tendril agent run` client per workspace. When no standing service
+// (systemd/launchd) is running, the first session spawns `tendril agent run --on-demand`.
+// Each active session holds a small lease file in `.tendriller/sessions/leases/`. When all
+// leases are released (via `SessionEnd` / `session end`) or evicted (dead PID, reboot, or
+// idle TTL expiry), the on-demand daemon exits cleanly after a short grace period.
+// A standing (non-on-demand) `tendril agent run` is always reused and never stopped.
+import { createHash, randomBytes } from 'node:crypto';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { mkdir, readdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
+import { connect as connectNet } from 'node:net';
+import { spawn } from 'node:child_process';
+import { open as openFd } from 'node:fs/promises';
+import { join } from 'node:path';
+
+const sha32 = text => createHash('sha256').update(String(text)).digest('hex').slice(0, 32);
+
+/** Stable OS boot identity on Linux (so leases from before a reboot evict immediately). */
+export function currentBootId() {
+  try {
+    return readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim() || null;
+  } catch {
+    return null;
+  }
+}
+
+/** True when a local PID still exists (EPERM means alive under another user; ESRCH means dead). */
+export function defaultIsPidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 1) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error?.code === 'EPERM';
+  }
+}
+
+/** Directory holding active session lease files for this workspace. */
+export const leasesDirectory = workspace => join(workspace.paths.secret, 'sessions', 'leases');
+export const leaseFilePath = (workspace, sessionId) => join(leasesDirectory(workspace), `${sha32(sessionId)}.json`);
+export const daemonStatePath = workspace => join(workspace.paths.agent, 'daemon.json');
+export const spawnLockPath = workspace => join(workspace.paths.agent, 'spawn.lock');
+
+/** Default lease TTLs: harnesses with SessionEnd get 4 h; harnesses without (Antigravity) get 20 min. */
+export const DEFAULT_LEASE_TTL_MS = Object.freeze({
+  'claude-code': 4 * 60 * 60_000,
+  codex: 4 * 60 * 60_000,
+  antigravity: 20 * 60_000,
+  agent: 60 * 60_000,
+});
+
+async function writeAtomicJson(path, value) {
+  const tmp = `${path}.${randomBytes(6).toString('hex')}.tmp`;
+  await writeFile(tmp, JSON.stringify(value) + '\n', { mode: 0o600 });
+  await rename(tmp, path);
+}
+
+async function readJsonSafe(path) {
+  try { return JSON.parse(await readFile(path, 'utf8')); }
+  catch { return null; }
+}
+
+/** Record or refresh an active session lease. */
+export async function acquireLease(workspace, {
+  sessionId,
+  host = 'agent',
+  slug = null,
+  pid = null,
+  ttlMs,
+  now = Date.now(),
+  bootId = currentBootId(),
+} = {}) {
+  if (!sessionId) return null;
+  const dir = leasesDirectory(workspace);
+  await mkdir(dir, { recursive: true, mode: 0o700 });
+  const path = leaseFilePath(workspace, sessionId);
+  const existing = await readJsonSafe(path);
+  const resolvedTtl = Number.isFinite(ttlMs) && ttlMs > 0
+    ? Math.round(ttlMs)
+    : (existing?.ttlMs ?? DEFAULT_LEASE_TTL_MS[host] ?? DEFAULT_LEASE_TTL_MS.agent);
+  const lease = {
+    sessionId,
+    host: host || existing?.host || 'agent',
+    slug: slug ?? existing?.slug ?? null,
+    pid: Number.isInteger(pid) && pid > 1 ? pid : (existing?.pid ?? null),
+    bootId: bootId ?? existing?.bootId ?? null,
+    acquiredAtMs: existing?.acquiredAtMs ?? now,
+    heartbeatAtMs: now,
+    ttlMs: resolvedTtl,
+  };
+  await writeAtomicJson(path, lease);
+  return lease;
+}
+
+/** Refresh an existing lease (no-op if no lease exists unless `create` is true). */
+export async function touchLease(workspace, sessionId, { slug, ttlMs, host, pid, bootId, create = false, now = Date.now() } = {}) {
+  if (!sessionId) return null;
+  const path = leaseFilePath(workspace, sessionId);
+  const existing = await readJsonSafe(path);
+  if (!existing && !create) return null;
+  return acquireLease(workspace, {
+    sessionId,
+    host: host ?? existing?.host ?? 'agent',
+    slug: slug !== undefined ? slug : (existing?.slug ?? null),
+    pid: pid !== undefined ? pid : (existing?.pid ?? null),
+    ttlMs: ttlMs !== undefined ? ttlMs : existing?.ttlMs,
+    bootId: bootId !== undefined ? bootId : (existing?.bootId ?? currentBootId()),
+    now,
+  });
+}
+
+/** Release a session's lease immediately. Idempotent. */
+export async function releaseLease(workspace, sessionId) {
+  if (!sessionId) return false;
+  try {
+    await unlink(leaseFilePath(workspace, sessionId));
+    return true;
+  } catch (error) {
+    if (error?.code === 'ENOENT') return false;
+    throw error;
+  }
+}
+
+/**
+ * Inspect all leases in `.tendriller/sessions/leases/`, evicting stale entries
+ * (previous OS boot, dead owner PID, expired TTL, or corrupt JSON).
+ */
+export async function sweepLeases(workspace, {
+  now = Date.now(),
+  bootId = currentBootId(),
+  isPidAlive = defaultIsPidAlive,
+} = {}) {
+  const dir = leasesDirectory(workspace);
+  let names;
+  try { names = await readdir(dir); }
+  catch (error) {
+    if (error?.code === 'ENOENT') return { active: [], evicted: [] };
+    throw error;
+  }
+  const active = [];
+  const evicted = [];
+  for (const name of names) {
+    if (!name.endsWith('.json')) continue;
+    const path = join(dir, name);
+    const lease = await readJsonSafe(path);
+    let reason = null;
+    if (!lease || typeof lease.sessionId !== 'string') reason = 'corrupt';
+    else if (bootId && lease.bootId && lease.bootId !== bootId) reason = 'reboot';
+    else if (Number.isInteger(lease.pid) && lease.pid > 1 && !isPidAlive(lease.pid)) reason = 'pid_dead';
+    else if (Number.isFinite(lease.heartbeatAtMs) && Number.isFinite(lease.ttlMs) && now - lease.heartbeatAtMs > lease.ttlMs) reason = 'ttl_expired';
+    if (reason) {
+      await unlink(path).catch(() => {});
+      evicted.push({ sessionId: lease?.sessionId ?? name, reason });
+    } else {
+      active.push(lease);
+    }
+  }
+  active.sort((a, b) => (a.acquiredAtMs ?? 0) - (b.acquiredAtMs ?? 0));
+  return { active, evicted };
+}
+
+/** Write/clear the on-demand daemon state marker in `.tendriller/agent/daemon.json`. */
+export async function writeDaemonState(workspace, info) {
+  await mkdir(workspace.paths.agent, { recursive: true, mode: 0o700 });
+  await writeAtomicJson(daemonStatePath(workspace), info);
+}
+
+export async function clearDaemonState(workspace, pid = process.pid) {
+  const path = daemonStatePath(workspace);
+  const existing = await readJsonSafe(path);
+  if (existing && pid !== null && existing.pid !== pid) return false;
+  await unlink(path).catch(() => {});
+  return true;
+}
+
+export async function readDaemonState(workspace) {
+  const state = await readJsonSafe(daemonStatePath(workspace));
+  if (!state) return null;
+  const alive = Number.isInteger(state.pid) && defaultIsPidAlive(state.pid);
+  return { ...state, alive };
+}
+
+/** Fast non-destructive probe: is the workspace's `tendril agent run` attach socket listening? */
+export function isAgentSocketReachable(workspace, { timeoutMs = 400 } = {}) {
+  const socketPath = join(workspace.paths.owner, 'owner.sock');
+  if (!existsSync(socketPath)) return Promise.resolve(false);
+  return new Promise(resolve => {
+    let settled = false;
+    const finish = ok => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      socket.destroy();
+      resolve(ok);
+    };
+    const socket = connectNet(socketPath);
+    const timer = setTimeout(() => finish(false), timeoutMs);
+    socket.once('connect', () => finish(true));
+    socket.once('error', () => finish(false));
+  });
+}
+
+/** Resolve how to invoke `tendril` for spawning the background on-demand daemon. */
+export function resolveTendrilSpawn(workspace, { cli } = {}) {
+  if (cli) {
+    return /\.[mc]?js$/iu.test(cli)
+      ? { command: process.execPath, prefixArgs: [cli] }
+      : { command: cli, prefixArgs: [] };
+  }
+  const isSea = process.env.TENDRILLER_SEA === '1' || /[/\\]tendril(?:-[^/\\]+)?(?:\.exe)?$/iu.test(process.execPath);
+  if (isSea) return { command: process.execPath, prefixArgs: [] };
+  // Prefer the current CLI script when invoked via `node .../tendril.mjs` (or symlink to it),
+  // else the workspace's installed CLI.
+  if (typeof process.argv[1] === 'string' && existsSync(process.argv[1])) {
+    let resolvedArgv = process.argv[1];
+    try { resolvedArgv = realpathSync(resolvedArgv); } catch {}
+    if (/tendril\.mjs$/iu.test(resolvedArgv)) {
+      return { command: process.execPath, prefixArgs: [resolvedArgv] };
+    }
+  }
+  const wsCli = join(workspace.root, 'node_modules', '@tendriller', 'tools', 'bin', 'tendril.mjs');
+  if (existsSync(wsCli)) return { command: process.execPath, prefixArgs: [wsCli] };
+  return { command: 'tendril', prefixArgs: [] };
+}
+
+/**
+ * Ensure a shared `tendril agent run` is listening for this workspace.
+ * - Reuses an already-running daemon (standing systemd/launchd OR an existing on-demand daemon).
+ * - Otherwise atomically spawns one detached `tendril agent run --on-demand --idle-grace <sec>`
+ *   and waits until its attach socket is ready.
+ */
+export async function ensureAgentRunning(workspace, {
+  cli,
+  idleGraceSec = 60,
+  waitMs = 15_000,
+  signal,
+  spawnProcess = spawn,
+} = {}) {
+  if (await isAgentSocketReachable(workspace)) {
+    const state = await readDaemonState(workspace);
+    return { running: true, spawned: false, mode: state?.alive ? state.mode : 'standing', pid: state?.alive ? state.pid : null };
+  }
+  await mkdir(workspace.paths.agent, { recursive: true, mode: 0o700 });
+  const lockPath = spawnLockPath(workspace);
+  let acquiredLock = false;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      await writeFile(lockPath, JSON.stringify({ pid: process.pid, at: Date.now() }) + '\n', { flag: 'wx', mode: 0o600 });
+      acquiredLock = true;
+      break;
+    } catch (error) {
+      if (error?.code !== 'EEXIST') throw error;
+      const lock = await readJsonSafe(lockPath);
+      const stale = !lock || (Date.now() - (lock.at ?? 0) > 20_000) || (Number.isInteger(lock.pid) && !defaultIsPidAlive(lock.pid));
+      if (stale) await unlink(lockPath).catch(() => {});
+      else break;
+    }
+  }
+
+  let spawnedPid = null;
+  try {
+    if (acquiredLock && !(await isAgentSocketReachable(workspace))) {
+      const { command, prefixArgs } = resolveTendrilSpawn(workspace, { cli });
+      const logPath = join(workspace.paths.agent, 'on-demand.log');
+      const logHandle = await openFd(logPath, 'a', 0o600);
+      try {
+        const child = spawnProcess(command, [
+          ...prefixArgs,
+          '--workspace', workspace.root,
+          'agent', 'run',
+          '--on-demand',
+          '--idle-grace', String(Math.max(1, Math.round(idleGraceSec))),
+        ], {
+          cwd: workspace.root,
+          detached: true,
+          stdio: ['ignore', logHandle.fd, logHandle.fd],
+          env: { ...process.env, TENDRIL_WORKSPACE: workspace.root },
+        });
+        spawnedPid = child.pid ?? null;
+        child.unref?.();
+      } finally {
+        await logHandle.close().catch(() => {});
+      }
+    }
+    const deadline = Date.now() + waitMs;
+    while (Date.now() < deadline) {
+      signal?.throwIfAborted();
+      if (await isAgentSocketReachable(workspace)) {
+        const state = await readDaemonState(workspace);
+        return { running: true, spawned: Boolean(spawnedPid), mode: state?.alive ? state.mode : 'on-demand', pid: state?.alive ? state.pid : spawnedPid };
+      }
+      await new Promise(resolve => setTimeout(resolve, 200));
+    }
+    return { running: false, spawned: Boolean(spawnedPid), mode: 'on-demand', pid: spawnedPid };
+  } finally {
+    if (acquiredLock) await unlink(lockPath).catch(() => {});
+  }
+}
