@@ -18,7 +18,7 @@ import { freshAuthorityAccess, withAuthorityMutation } from './authority';
 import { cachedAccountEntitlements } from './billing/entitlements';
 import { readControlState } from './control-replay';
 import { mayUploadPublicationContent, principalHasRole, principalKeys, type ControlState } from './control-state';
-import { HttpError, json } from './http';
+import { HttpError, json, readBody } from './http';
 import { sha256Hex } from './ids';
 import { immutableObject } from './immutable-cache';
 import type { Tendril } from './tendril';
@@ -124,11 +124,11 @@ export async function handlePrivateBlob(
       if (existing) {
         return json({ ok: true, hash, size: existing.size, existing: true });
       }
-      const lenHeader = Number(req.headers.get('Content-Length') ?? 0);
-      if (Number.isFinite(lenHeader) && lenHeader > MAX_PRIVATE_BLOB_BYTES) {
-        throw new HttpError(413, 'blob_too_large', 'Encrypted blob exceeds 8 MiB limit.');
-      }
-      const body = await req.arrayBuffer();
+      // Bounded as it arrives, with or without a Content-Length (a chunked body never buffers past the limit).
+      const body = await readBody(req, MAX_PRIVATE_BLOB_BYTES).catch((error: unknown) => {
+        if (error instanceof HttpError && error.status === 413) throw new HttpError(413, 'blob_too_large', 'Encrypted blob exceeds 8 MiB limit.');
+        throw error;
+      });
       if (body.byteLength === 0 || body.byteLength > MAX_PRIVATE_BLOB_BYTES) {
         throw new HttpError(body.byteLength === 0 ? 400 : 413, body.byteLength === 0 ? 'blob_empty' : 'blob_too_large');
       }
