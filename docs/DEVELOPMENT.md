@@ -15,7 +15,7 @@ Use Node 22.15 or newer and `npm ci`. Core builds independently of contrib. Ther
 | `npm run test:first-app -- --session-archive /absolute/path/to/chronolog-peer-session.tgz` | After `build:artifacts`: run the downloaded first-app tutorial against an isolated packed host and real Chromium |
 | `npm run test:first-app:feedback -- --first-app-archive /absolute/tendriller-first-app-VERSION.tgz` | Qualify resident signed publication, explicit enrollment recovery and signal freshness on the selected public composition |
 | `npm run test:chaos -- --seed N --steps 80` | After `release:artifacts`: seeded monkey testing of the first-app workspace (agent kills/pauses, offline browsers, reloads, publications) with replay and shrinking; see [chaos testing](CHAOS_TESTING.md) |
-| `npm run check` | Contract generation, types, build boundaries, Node/Worker tests, independent package consumer and tools |
+| `npm run check` | Contract generation, a committed-bootstrap freshness check (`scripts/check-bootstrap.mjs`: `scripts/tendriller-bootstrap.mjs` must equal what `scripts/build-bootstrap.mjs` generates, so regenerate and commit it whenever `scripts/bootstrap/` or a contract module it bundles changes), types, build boundaries, Node/Worker tests, independent package consumer and tools |
 | `npm run check:release` | Core checks plus browser qualification |
 | `npm run test:e2e:voice-controls` | Chromium, Firefox, desktop WebKit and mobile WebKit controls plus real AudioWorklet fixtures; deterministic inference |
 | `npx playwright test --config runtime/test/app-helpers.playwright.config.ts` | Desktop and 320px phone chat/dashboard flows, draft reload, reviewed voice input, feedback and lifecycle regressions; deterministic voice adapter |
