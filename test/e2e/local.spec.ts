@@ -14,11 +14,11 @@ test('verified owner claims a page and executes its signed authored module', asy
     expect(handle.application.id).toMatch(/^[a-f0-9]{64}$/);
     expect(handle.token).toMatch(/^ta_/);
     await signInFixture(context); await claim(context, handle);
-    const notified = page.waitForEvent('websocket', socket => socket.url().endsWith('/_tendril/publication-ready'))
+    const notified = page.waitForEvent('websocket', socket => new URL(socket.url()).pathname.endsWith('/_tendril/publication-ready'))
       .then(socket => socket.waitForEvent('framereceived', frame => JSON.parse(String(frame.payload)).current === 1));
     const readinessRequests: string[] = [];
     page.on('request', request => {
-      if (request.method() === 'HEAD' && request.url().endsWith('/_tendril/publication-ready')) readinessRequests.push(request.url());
+      if (request.method() === 'HEAD' && new URL(request.url()).pathname.endsWith('/_tendril/publication-ready')) readinessRequests.push(request.url());
     });
     await openClaimed(page, handle);
     await expect(page.getByRole('heading')).toHaveText(/is getting ready/);
@@ -445,9 +445,9 @@ test('a publication whose app cannot initialize this browser\'s page data gets a
     const first=await publishFiles(handle,assets('Uninitializable v1'));
     const requests: string[]=[];let sentFrames=0;
     page.on('request',request=>{if(request.url().includes('/_tendril/'))requests.push(request.method()+' '+new URL(request.url()).pathname);});
-    page.on('websocket',socket=>{if(socket.url().endsWith('/_tendril/publication-ready'))socket.on('framesent',()=>sentFrames++);});
+    page.on('websocket',socket=>{if(new URL(socket.url()).pathname.endsWith('/_tendril/publication-ready'))socket.on('framesent',()=>sentFrames++);});
     await page.route('**/_tendril/peers/enrollment',route=>route.request().postDataJSON()?.action==='initialize'?route.abort('failed'):route.continue());
-    const initial=page.waitForEvent('websocket',socket=>socket.url().endsWith('/_tendril/publication-ready'))
+    const initial=page.waitForEvent('websocket',socket=>new URL(socket.url()).pathname.endsWith('/_tendril/publication-ready'))
       .then(socket=>socket.waitForEvent('framereceived',frame=>JSON.parse(String(frame.payload)).current===first.version));
     await openClaimed(page,handle);await initial;
     await expect(page.getByRole('heading',{name:'Uninitializable v1'})).toBeVisible();
