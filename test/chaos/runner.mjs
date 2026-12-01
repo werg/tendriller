@@ -92,6 +92,9 @@ export async function runChaos({ world, config, planner, replay, injectFault, lo
       found.push(...revocation({ id: `${profile.id}/${tab.id}`, slug: tab.slug, rows }, notes));
     }
     for (const { profile, tab } of pendingTabs(model)) {
+      // Another device of the same account already admitted on this page auto-admits this device
+      // at the account's role without a separate approval, so it may legitimately settle to `current`.
+      if (profile.account && model.profiles.some(other => other.account === profile.account && other.enrolled.includes(tab.slug))) continue;
       const page = runtime.profiles.get(profile.id)?.tabs.get(tab.id);
       if (!page || page.isClosed()) continue;
       const state = await readTabState(page).catch(() => null);
