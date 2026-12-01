@@ -440,3 +440,30 @@ test('a second live agent program is refused, and a kill -9 leaves nothing that 
   await fourth.waitFor(value => value.state === 'running' && value.page === PAGE);
   assert.equal(await fourth.stop(), 0, fourth.stderr());
 });
+
+// Chaos: `tendril --page X derive` failed with "Derivation evaluation is unavailable on this session" whenever tendril agent run held
+// the page. The builders that run a derivation are functions and cannot cross the attach connection, so the attached terminal
+// asks the agent program, which evaluates with its pinned builders.
+test('derive re-derives a packed reducer through the attach connection while tendril agent run holds the page', { timeout: 120_000 }, async t => {
+  const fake = await host(t), directory = await workspaceDir(t);
+  await tendril(directory, ['workspace', 'init', '--service', fake.origin, '--owner', 'owner@example.test', '--handle', 'laptop']);
+  await tendril(directory, ['page', 'new', 'notes']);
+  await writeFile(join(directory, 'pages/notes/agent.mjs'), PAGE_MODULE);
+  await writeFile(join(directory, `.tendriller/pages/${PAGE}/initialized.json`), '{}', { mode: 0o600 });
+  const run = startAgent(t, directory);
+  await run.waitFor(value => value.state === 'running' && value.page === PAGE);
+  await writeFile(join(directory, 'package.json'), JSON.stringify({ name: 'derive-fixture', version: '0.0.0', type: 'module' }));
+  await writeFile(join(directory, 'counter.mjs'), 'export default { reduce(state, tx) { return { ok: true, state: ((state || 0) + (tx.payload.add || 0)) }; }, query(state) { return state || 0; } };\n');
+  const published = JSON.parse((await tendril(directory, ['--page', 'notes', 'reducers', 'publish', 'app/counter', 'counter.mjs', '--pack', '--bind', 'counter=app/counter', '--operation', 'derive-1'])).stdout);
+  assert.equal(published.operation.materialized.outcome, 'accepted', JSON.stringify(published));
+  const drvRef = published.package.drvRef;
+  assert.match(drvRef, /^cas:sha256-[0-9a-f]{64}$/u);
+  const derived = JSON.parse((await tendril(directory, ['--page', 'notes', 'derive', drvRef])).stdout);
+  assert.equal(derived.drvRef, drvRef);
+  assert.match(derived.outputRef, /^cas:sha256-[0-9a-f]{64}$/u);
+  assert.equal(derived.outputRef, published.casUri, 'the derivation reproduces the published package');
+  // An unknown derivation is a clear error from the agent program, not "unavailable on this session".
+  await assert.rejects(tendril(directory, ['--page', 'notes', 'derive', 'cas:sha256-' + '0'.repeat(64)]),
+    error => !/unavailable on this session/u.test(error.stderr) && JSON.parse(error.stderr).error.message.length > 0);
+  assert.equal(await run.stop(), 0, run.stderr());
+});

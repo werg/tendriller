@@ -711,3 +711,41 @@ test('one workspace socket attaches to pages that share one managed signer but k
   assert.deepEqual(supervisor.pages().map(entry => entry.page), ['aaaaaaaaaaaa']);
   await first.detach();
 });
+
+test('an attached read larger than one frame streams under flow control instead of closing the connection (chaos history seed 5)', { timeout: 60_000 }, async t => {
+  const f = await fixture(t), token = createNativeAttachmentKey();
+  const supervisor = await createNativeSessionSupervisor({ directory: f.ownerDirectory, profileId: 'retained-main', openOwner: f.openOwner, bindings: [{ id: 'reader', token }] });
+  t.after(() => supervisor.close());
+  const attached = await f.attach(token); t.after(() => attached.detach());
+  // 130 notes of 16,000 characters: the allNotes reply is ~2 MB, past one 1.1 MB frame.
+  for (let i = 0; i < 130; i++) await (await attached.session.command('add', String(i % 10).repeat(16_000), { operationId: `big-${i}` })).materialized();
+  const result = await attached.session.query('allNotes', null);
+  assert.equal(result.value.length, 128);
+  assert.ok(JSON.stringify(result.value).length > 2_000_000, 'the reply is larger than one frame');
+  assert.deepEqual(result.value.map(note => note.text.length), Array(128).fill(16_000));
+  // The connection is still healthy, a second large read works, and a small read interleaves fine behind it.
+  const [again, small] = await Promise.all([attached.session.query('allNotes', null), attached.session.describe()]);
+  assert.equal(again.value.length, 128); assert.ok(small);
+});
+
+
+test('an attached terminal evaluates a derivation through the owner\'s control port (the runners cannot cross the connection)', async t => {
+  const f = await fixture(t), token = createNativeAttachmentKey(), seen = [], output = 'cas:sha256-' + 'b'.repeat(64);
+  const supervisor = await createNativeSessionSupervisor({ directory: f.ownerDirectory, profileId: 'retained-main',
+    bindings: [{ id: 'publisher', token, policy: { capabilities: ['publish', 'queries'] } }],
+    openOwner: async () => Object.assign(await f.openOwner(), { control: { evaluateDerivation: async target => { seen.push(target); return { outputRef: output, fromCache: false }; } } }) });
+  t.after(() => supervisor.close());
+  const attached = await f.attach(token); t.after(() => attached.detach());
+  const drv = 'cas:sha256-' + 'a'.repeat(64);
+  assert.deepEqual(await attached.control.evaluateDerivation(drv), { outputRef: output, fromCache: false });
+  assert.deepEqual(await attached.control.evaluateDerivation({ fn: 'x' }), { outputRef: output, fromCache: false });
+  await assert.rejects(attached.control.evaluateDerivation(42), { code: 'SUPERVISOR_PROTOCOL_INVALID' });
+  assert.deepEqual(seen, [drv, { fn: 'x' }]);
+  // An owner whose agent program has no builders says so, by name.
+  const g = await fixture(t), bare = createNativeAttachmentKey();
+  const second = await createNativeSessionSupervisor({ directory: g.ownerDirectory, profileId: 'retained-main', bindings: [{ id: 'publisher', token: bare, policy: { capabilities: ['publish', 'queries'] } }],
+    openOwner: async () => Object.assign(await g.openOwner(), { control: { definition: async () => ({}) } }) });
+  t.after(() => second.close());
+  const bareAttached = await g.attach(bare); t.after(() => bareAttached.detach());
+  await assert.rejects(bareAttached.control.evaluateDerivation(drv), { code: 'SUPERVISOR_CONTROL_METHOD_UNKNOWN' });
+});

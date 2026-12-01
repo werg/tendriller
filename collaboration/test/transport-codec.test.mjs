@@ -42,3 +42,62 @@ test('fragmented native frames preserve exact wire values and close prevents fur
   transport.send(value);assert.deepEqual(deserialize(socket.writes[0].subarray(4)),value);
   transport.close();socket.emit('data',frame);assert.equal(values.length,1);socket.destroy();
 });
+
+test('a message larger than a frame travels as fragments under flow control and reassembles exactly', () => {
+  const sender = new Socket(), receiver = new Socket(), values = [];
+  const out = createNativeFrames(sender, () => {}, error => { throw error; }, { maxFrame: 1024 });
+  createNativeFrames(receiver, value => values.push(value), error => { throw error; }, { maxFrame: 1024 });
+  const big = { bytes: new Uint8Array(10_000).map((_, i) => i % 251), text: 'x'.repeat(5_000), n: 9223372036854775807n };
+  // The socket reports a full buffer after every write: nothing more is written until it drains.
+  let accepting = true; sender.write = frame => { sender.writes.push(frame); accepting = false; return false; };
+  out.send(big); out.send({ after: 1 });
+  assert.equal(sender.writes.length, 1, 'one fragment, then the writer waits for drain');
+  while (sender.writes.length < 100 && (sender.emit('drain'), true)) { if (sender.writes.length === (sender.__seen ?? 0)) break; sender.__seen = sender.writes.length; }
+  for (const frame of sender.writes) { assert.ok(frame.length <= 1024 + 4); receiver.emit('data', frame); }
+  assert.deepEqual(values, [big, { after: 1 }], 'fragments reassemble exactly, and later messages keep their order behind them');
+  const headers = sender.writes.map(frame => frame.readUInt32BE(0)), flagged = headers.filter(header => (header & 0x80000000) !== 0).length;
+  assert.ok(flagged >= 10 && flagged === headers.length - 2, 'every fragment but the last of the large message is flagged, the small message is plain');
+});
+
+test('an oversized message is refused without closing the connection; a reader that never drains is cut off after the stall', async () => {
+  const socket = new Socket();
+  const transport = createNativeFrames(socket, () => {}, error => ({ type: 'error', code: error.code }), { maxFrame: 1024, maxMessage: 8_192, stallMs: 30 });
+  assert.throws(() => transport.send({ text: 'x'.repeat(10_000) }), { code: 'SUPERVISOR_FRAME_LIMIT' });
+  assert.equal(socket.destroyed, false); assert.equal(socket.ended, false);
+  transport.send({ ok: 1 }); assert.equal(socket.writes.length, 1, 'the connection still works');
+  socket.write = frame => { socket.writes.push(frame); return false; };
+  transport.send({ text: 'y'.repeat(4_000) });
+  await new Promise(resolve => setTimeout(resolve, 80));
+  assert.equal(socket.ended, true, 'a reader that stops draining is closed');
+  assert.deepEqual(deserialize(socket.writes.at(-1).subarray(4)), { type: 'error', code: 'SUPERVISOR_BACKPRESSURE' });
+  assert.throws(() => transport.send({ later: true }), { code: 'OWNER_UNREACHABLE' });
+});
+
+test('a reassembled message beyond the message bound is a frame-limit failure', () => {
+  const socket = new Socket(); let failure;
+  createNativeFrames(socket, () => {}, error => { failure = error.code; return { type: 'error', code: error.code }; }, { maxFrame: 1024, maxMessage: 2_048 });
+  const fragment = Buffer.alloc(1028); fragment.writeUInt32BE((1024 | 0x80000000) >>> 0);
+  for (let i = 0; i < 3; i++) socket.emit('data', fragment);
+  assert.equal(failure, 'SUPERVISOR_FRAME_LIMIT');
+});
+
+test('multi-megabyte messages cross a real socket in both directions with a slow reader, and small messages interleave in order', async () => {
+  const { createServer, connect } = await import('node:net');
+  const received = [], big = { blob: new Uint8Array(12 * 1024 * 1024).map((_, i) => i % 253), tag: 'big' };
+  const server = createServer(socket => {
+    const transport = createNativeFrames(socket, value => { received.push(value); if (value.tag === 'big') transport.send({ echo: value.blob.length, blob: value.blob }); },
+      error => { throw error; });
+    socket.pause(); setTimeout(() => socket.resume(), 100);   // a reader that starts slowly: the writer waits for drain
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const client = connect(server.address().port, '127.0.0.1'), replies = [];
+  const transport = createNativeFrames(client, value => replies.push(value), error => { throw error; });
+  await new Promise(resolve => client.once('connect', resolve));
+  transport.send(big); transport.send({ tag: 'small', n: 1 });
+  const deadline = Date.now() + 20_000;
+  while (replies.length < 1 && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(received.length, 2); assert.equal(received[0].tag, 'big'); assert.deepEqual(received[1], { tag: 'small', n: 1 });
+  assert.equal(received[0].blob.length, big.blob.length); assert.deepEqual(received[0].blob.subarray(0, 1000), big.blob.subarray(0, 1000));
+  assert.equal(replies[0].echo, big.blob.length); assert.equal(replies[0].blob.at(-1), big.blob.at(-1));
+  client.destroy(); await new Promise(resolve => server.close(resolve));
+});

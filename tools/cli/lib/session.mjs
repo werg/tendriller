@@ -670,17 +670,15 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
   }
   if (command === 'derive') {
     const rawTarget = required(args[0], 'a derivation cas:sha256-... reference or derivation JSON');
-    if (typeof session.evaluateDerivation !== 'function') {
-      throw Error('Derivation evaluation is unavailable on this session.');
-    }
     const target = rawTarget.trim().startsWith('{') ? jsonInput(rawTarget, 'derivation JSON') : rawTarget.trim();
-    // Pinned builders by fn: page releases (tendriller-page-build) and reducer packages (esbuild-wasm).
-    const [{ createWasiCasRunner }, { ESBUILD_BUILDER_REF, createPinnedBuildRunner }, { loadPageBuilder, createPageBuildRunner }] = await Promise.all([
-      import('@chronolog/peer-session/kernel'), import('@chronolog/pack'), import('./page-derivation.mjs')]);
-    const page = await loadPageBuilder();
-    return session.evaluateDerivation(target, {
-      wasiRunners: { [page.ref]: createPageBuildRunner({ esbuild: page.esbuild }), [ESBUILD_BUILDER_REF]: createPinnedBuildRunner(), '*': createWasiCasRunner() },
-    });
+    // An in-process session evaluates here; an attached one asks the agent program that holds the page, because the
+    // builders that run a derivation are functions and cannot cross the attach connection.
+    if (typeof session.evaluateDerivation === 'function') {
+      const { evaluatePageDerivation } = await import('./page-derivation.mjs');
+      return evaluatePageDerivation(session, target);
+    }
+    if (typeof owned.control?.evaluateDerivation === 'function') return owned.control.evaluateDerivation(target);
+    throw Error('Derivation evaluation is unavailable on this session.');
   }
   if (command === 'admission') {
     const sub = args[0] ?? 'status';
