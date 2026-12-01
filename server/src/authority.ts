@@ -19,6 +19,7 @@ import {
   ContentAddressedStore, MemoryBytesStore, collectControlReferencedCasHashes, createReplayCheckpoint, createReplaySqliteDriver, decodeSignedOperation, parseCasRef, putCoverage, readReplayCheckpoint,
   decodeLogGenesis, genesisLogId, MAX_CONTROL_OP_BYTES, type ControlAdmissionSummary,
 } from '@chronolog/peer-session/kernel';
+import { keyedMapEntries, type KeyedMap } from '@chronolog/peer-session';
 import {
   authorityRecord, authorityRecordBytes, type AuthorityRecord, type HostAppConfig, type HostApplication,
 } from '../../contract/authority.mjs';
@@ -80,22 +81,6 @@ export const CONTROL_CAS_LIMITS = {
 };
 
 /**
- * The values of a Chronolog keyed member map (`$keys` epoch `boxes`): flat `{ [pk]: value }` or
- * bucketed by the key's first byte `{ [pk.slice(0, 2)]: { [pk]: value } }`.
- */
-function keyedMapValues(map: unknown): unknown[] {
-  if (!map || typeof map !== 'object' || Array.isArray(map)) return [];
-  const out: unknown[] = [];
-  for (const [key, value] of Object.entries(map as Record<string, unknown>)) {
-    if (/^[0-9a-f]{64}$/u.test(key)) out.push(value);
-    else if (/^[0-9a-f]{2}$/u.test(key) && value && typeof value === 'object' && !Array.isArray(value)) {
-      for (const [pk, inner] of Object.entries(value as Record<string, unknown>)) if (/^[0-9a-f]{64}$/u.test(pk) && pk.startsWith(key)) out.push(inner);
-    }
-  }
-  return out;
-}
-
-/**
  * The control CAS quota of a judged control state: the base limits plus the allowance its
  * `$keys` lockbox sets (`boxesRef` + `activeMembers`) and CAS grant boxes (`{ ref }`) earn. Only
  * state the `chronolog/groups` reducer accepted counts (every box it names is validated against
@@ -115,7 +100,8 @@ export function controlCasQuota(state: ControlState): { nodes: number; totalByte
         nodes += limits.lockboxSetNodes;
         totalBytes += (recipients + 1) * limits.lockboxBytes;
       }
-      for (const box of keyedMapValues(epoch.boxes)) {
+      // Every keyed-map form Chronolog writes: flat, one bucket level, or two levels beyond 128 buckets.
+      for (const [, box] of keyedMapEntries(epoch.boxes as KeyedMap<unknown> | undefined)) {
         const ref = box && typeof box === 'object' ? (box as { ref?: unknown }).ref : undefined;
         if (typeof ref !== 'string') continue;
         grantRefs.add(ref);

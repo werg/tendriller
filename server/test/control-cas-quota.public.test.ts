@@ -72,6 +72,29 @@ describe('control CAS quota', () => {
     expect(capped).toEqual({ nodes: CONTROL_CAS_LIMITS.maxNodes, totalBytes: CONTROL_CAS_LIMITS.maxTotalBytes });
   });
 
+  it('counts CAS grant boxes in every keyed-map form, including two levels beyond 128 buckets', () => {
+    const base = { nodes: CONTROL_CAS_LIMITS.nodes, totalBytes: CONTROL_CAS_LIMITS.totalBytes };
+    const state = (boxes: unknown) => ({
+      control: { topics: { $keys: { groups: { default: { epochs: { 0: { boxes } } } } } }, admission: { verifiedEvidence: [] } },
+    }) as any;
+    // 300 keys spread over 256 distinct first bytes: more than 128 buckets, so Chronolog's
+    // admission/groups write `boxes` as { [pk[0]]: { [pk[1]]: { [pk]: box } } }.
+    const pks = Array.from({ length: 300 }, (_, i) => (i % 256).toString(16).padStart(2, '0') + i.toString(16).padStart(62, '0'));
+    expect(new Set(pks.map(pk => pk.slice(0, 2))).size).toBeGreaterThan(128);
+    const box = (pk: string) => ({ ref: `cas:sha256-${'f'.repeat(56)}${pk.slice(-8)}` });
+    const flat = Object.fromEntries(pks.map(pk => [pk, box(pk)]));
+    const bucketed: Record<string, Record<string, unknown>> = {};
+    const twoLevel: Record<string, Record<string, Record<string, unknown>>> = {};
+    for (const pk of pks) {
+      (bucketed[pk.slice(0, 2)] ??= {})[pk] = box(pk);
+      ((twoLevel[pk[0]!] ??= {})[pk[1]!] ??= {})[pk] = box(pk);
+    }
+    const expected = { nodes: base.nodes + 300, totalBytes: base.totalBytes + 300 * CONTROL_CAS_LIMITS.lockboxBytes };
+    expect(controlCasQuota(state(flat))).toEqual(expected);
+    expect(controlCasQuota(state(bucketed))).toEqual(expected);
+    expect(controlCasQuota(state(twoLevel))).toEqual(expected);
+  });
+
   it('keeps a rotation\'s CAS lockbox set when the base quota is full', async () => {
     const { h, session } = await privatePage();
     const peers = { syncEndpoint: { baseUrl: `${h.page_url}_tendril`, fetch: hostFetch(h) } };
