@@ -9,6 +9,7 @@ import { deriveKnowledge } from './domain.mjs';
 import { adoptedSnapshotReads, liveViewKey, liveViewStorage, persistedSnapshot, syncState, zeroRecordState } from '@tendriller/kit/helpers/persisted-view';
 import { openPageStorage } from '@tendriller/kit/helpers/page-storage';
 import { addPrivateGroupMember, createPrivateGroup, isSealedCell, listPrivateGroups, sealForGroup, sealedGroupOf, unsealRows } from '@tendriller/kit/helpers/private-rows';
+import { mountVisibilityLabel } from '@tendriller/kit/helpers/visibility';
 
 import { loadPublicConfiguration } from '@tendriller/kit/helpers/boot-fetch';
 import { pageElement, untilLocalOpen } from '@tendriller/kit/helpers/page-element';
@@ -24,9 +25,11 @@ const viewKey = liveViewKey('knowledge');
 const readDraft = (k, fb) => { try { return local.readDraft(k) ?? fb; } catch { return fb; } };
 const writeDraft = (k, v) => { try { local.writeDraft(v, k); } catch {} };
 
-let session, attachment, live, devices, pageBranches, govBanner, hostedMcp, offChange;
+let session, attachment, live, devices, pageBranches, govBanner, hostedMcp, offChange, stopScopeVisibility;
 let activeTag = '';
+let activeTopic = 'memory';
 let canWrite = false;
+let canReadPersonal = false;
 // Plaintext of sealed bodies this device opened (null: not a member of that private group).
 const opened = new Map();
 let lastSnapshot = null;
@@ -60,7 +63,35 @@ for (const id of ['mem-id', 'mem-title', 'mem-body', 'mem-tags']) {
 
 function setWriteEnabled(enabled) {
   canWrite = enabled;
-  for (const btn of document.querySelectorAll('[data-write]')) btn.disabled = !enabled;
+  const allowHere = enabled && (activeTopic === 'memory' || canReadPersonal);
+  for (const btn of document.querySelectorAll('[data-write]')) btn.disabled = !allowHere;
+}
+
+async function refreshScopeAccess() {
+  if (!session?.groups?.visibility) { canReadPersonal = false; return; }
+  const vis = await session.groups.visibility('personal').catch(() => ({ canRead: false }));
+  canReadPersonal = vis?.canRead === true;
+  setWriteEnabled(canWrite);
+}
+
+function mountScopeVisibility() {
+  stopScopeVisibility?.();
+  stopScopeVisibility = null;
+  if (!session) return;
+  stopScopeVisibility = mountVisibilityLabel($('#scope-visibility'), session, activeTopic);
+}
+
+function setActiveTopic(topic) {
+  activeTopic = topic === 'personal' ? 'personal' : 'memory';
+  activeTag = '';
+  for (const [id, selected] of [['scope-memory', activeTopic === 'memory'], ['scope-personal', activeTopic === 'personal']]) {
+    const el = $('#' + id);
+    el.setAttribute('aria-selected', String(selected));
+    el.setAttribute('aria-pressed', String(selected));
+  }
+  mountScopeVisibility();
+  setWriteEnabled(canWrite);
+  void refreshSearch();
 }
 
 function renderResults(snapshot) {
@@ -141,8 +172,8 @@ function renderResults(snapshot) {
     const delBtn = document.createElement('button');
     delBtn.type = 'button'; delBtn.className = 'secondary'; delBtn.textContent = 'Delete';
     delBtn.dataset.write = '';
-    delBtn.disabled = !canWrite;
-    delBtn.onclick = () => void runCommand('deleteMemory', { id: item.id });
+    delBtn.disabled = !(canWrite && (activeTopic === 'memory' || canReadPersonal));
+    delBtn.onclick = () => void runCommand('deleteMemory', { topic: activeTopic, id: item.id });
     actions.append(editBtn, delBtn);
     card.append(h3, p, meta, actions);
     return card;
@@ -152,9 +183,18 @@ function renderResults(snapshot) {
 
 async function refreshSearch() {
   if (!session) return;
+  if (activeTopic === 'personal' && !canReadPersonal) {
+    $('#view-error').hidden = true;
+    $('#init-banner').hidden = true;
+    $('#summary').textContent = 'Personal memories are encrypted for the owner’s devices only (agents excluded).';
+    $('#tag-bar').replaceChildren();
+    $('#results').replaceChildren();
+    return;
+  }
   const view = await session.readView();
   try {
     const value = await deriveKnowledge(view, {
+      topic: activeTopic,
       query: $('#search-q').value,
       mode: $('#search-mode').value,
       tag: activeTag,
@@ -181,9 +221,11 @@ async function runCommand(name, input) {
   }
 }
 
+$('#scope-memory').addEventListener('click', () => setActiveTopic('memory'));
+$('#scope-personal').addEventListener('click', () => setActiveTopic('personal'));
 $('#search-q').addEventListener('input', () => void refreshSearch());
 $('#search-mode').addEventListener('change', () => void refreshSearch());
-$('#init-btn').addEventListener('click', () => void runCommand('initialize', null));
+$('#init-btn').addEventListener('click', () => void runCommand('initialize', activeTopic === 'personal' ? { topic: 'personal' } : null));
 $('#mem-clear').addEventListener('click', () => {
   for (const id of ['mem-id', 'mem-title', 'mem-body', 'mem-tags']) { $('#' + id).value = ''; draft[id] = ''; }
   writeDraft('draft', draft);
@@ -201,7 +243,7 @@ $('#mem-form').addEventListener('submit', async e => {
     try { body = await sealForGroup(session, group, text); opened.set(body, text); }
     catch (err) { $('#status').textContent = `Could not seal to the private group: ${err.message ?? String(err)}`; return; }
   }
-  void runCommand('upsertMemory', { id, title, body, tags });
+  void runCommand('upsertMemory', { topic: activeTopic, id, title, body, tags });
 });
 $('#group-new').addEventListener('click', async () => {
   if (!session) return;
@@ -256,25 +298,30 @@ try {
   // The first result renders as soon as the session can read it; nothing here waits for admission.
   live = createLiveView(
     adoptedSnapshotReads(session),
-    view => deriveKnowledge(view, { query: $('#search-q').value, mode: $('#search-mode').value, tag: activeTag }),
+    view => deriveKnowledge(view, { topic: activeTopic, query: $('#search-q').value, mode: $('#search-mode').value, tag: activeTag }),
     {
       persistKey: viewKey,
       storage: liveViewStorage(profileId),
       onError(err) { $('#view-error').hidden = false; $('#view-error').textContent = err.message ?? String(err); },
     },
   );
-  live.subscribe(renderResults);
+  live.subscribe(snapshot => {
+    if (activeTopic === 'memory') renderResults(snapshot);
+    else void refreshSearch();
+  });
   const adm = await session.extensions.call('admission.state', []).catch(() => null);
+  await refreshScopeAccess();
+  mountScopeVisibility();
   setWriteEnabled(adm ? adm.canWrite !== false : true);
   $('#session-status').textContent = 'Local encrypted database ready (offline-capable).';
   await refreshGroups();
   // Keys for groups this device was added to arrive with replication.
-  offChange = session.onChange?.(() => { opened.forEach((value, key) => { if (value === null) opened.delete(key); }); void refreshGroups(); });
+  offChange = session.onChange?.(() => { opened.forEach((value, key) => { if (value === null) opened.delete(key); }); void refreshGroups(); void refreshScopeAccess(); });
 } catch (err) {
   $('#session-status').textContent = `Could not open local session: ${err.message ?? String(err)}`;
 }
 let shutDown = false;
-function shutdown() { if (shutDown) return; shutDown = true; offChange?.(); live?.close(); devices?.close(); pageBranches?.close(); govBanner?.destroy(); hostedMcp?.close(); void attachment?.detach().catch(() => {}); }
+function shutdown() { if (shutDown) return; shutDown = true; stopScopeVisibility?.(); offChange?.(); live?.close(); devices?.close(); pageBranches?.close(); govBanner?.destroy(); hostedMcp?.close(); void attachment?.detach().catch(() => {}); }
 window.addEventListener('pagehide', event => { if (!event.persisted) shutdown(); });
 // A removal wipe (or "Sign out and remove") replaces this document: stop every view and listener first.
 window.tendril?.local?.onClose?.(shutdown);

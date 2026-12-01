@@ -21,5 +21,12 @@
     "name": "{{title}}",
     "icon": "🧠",
     "themeColor": "#5b3c99"
+  },
+  "groups": {
+    "personal": {
+      "members": ["owner"],
+      "agents": false,
+      "topics": ["personal"]
+    }
   }
 }

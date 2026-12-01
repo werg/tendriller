@@ -10,6 +10,13 @@
 <div class="grid">
   <div>
     <section aria-labelledby="search-heading">
+      <div class="row" style="justify-content:space-between;margin-bottom:10px">
+        <div class="row" role="tablist" aria-label="Memory scope">
+          <button type="button" id="scope-memory" class="pill" role="tab" aria-selected="true" aria-pressed="true">Shared</button>
+          <button type="button" id="scope-personal" class="pill" role="tab" aria-selected="false" aria-pressed="false">Personal (owner only)</button>
+        </div>
+        <span id="scope-visibility" class="meta" aria-live="polite"></span>
+      </div>
       <h2 id="search-heading">Hybrid search</h2>
       <div class="row">
         <input id="search-q" type="search" placeholder="Search notes by keyword or meaning…" aria-label="Search memories" style="flex:1 1 220px">

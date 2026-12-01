@@ -420,23 +420,24 @@ export async function buildWorkspacePage(workspace, slug, { context, signal } = 
 export async function initializeWorkspacePage(workspace, slug, { context, source, genesis = {}, signal } = {}) {
   const resolved = source ?? await pageSource(workspace.root, slug);
   const page = context ?? await workspace.pageContext(slug, { signal });
+  const declared = await import('./page-groups.mjs').then(m => m.pageGroupDeclarations(workspace.root, slug));
+  const grouped = new Set(Object.values(declared.groups).flatMap(group => group.topics));
+  const groupsConfig = grouped.size ? { declarations: declared.groups, bindings: declared.bindings, imports: declared.imports } : null;
   const setupScript = join(resolved.directory, 'setup.mjs');
   if (existsSync(setupScript)) {
     const setup = await import(pathToFileURL(setupScript).href);
-    return setup.initializePage(page, genesis);
+    return setup.initializePage(page, groupsConfig ? { ...genesis, groups: groupsConfig } : genesis);
   }
   const domainScript = join(resolved.directory, 'domain.mjs');
   if (!existsSync(domainScript)) {
     throw failure('page_init_missing', `pages/${slug} needs setup.mjs or domain.mjs to initialize.`);
   }
-  const [{ prepareHost }, { initializePageData }, domain, declared] = await Promise.all([
+  const [{ prepareHost }, { initializePageData }, domain] = await Promise.all([
     importSharedKitModule(workspace.root, 'helpers/prepare-host.mjs'),
     importSharedKitModule(workspace.root, 'helpers/page-data.mjs'),
     import(pathToFileURL(domainScript).href),
-    import('./page-groups.mjs').then(m => m.pageGroupDeclarations(workspace.root, slug)),
   ]);
   // Topics a declared key group owns are bound inside that group, never in the default partition.
-  const grouped = new Set(Object.values(declared.groups).flatMap(group => group.topics));
   const defaultTopics = domain.topics ? Object.fromEntries(Object.entries(domain.topics).filter(([topic]) => !grouped.has(topic))) : domain.topics;
   const { admissionSchedule, seals, browserFirst = false, ownerGrant, authority, signalPolicy, snapshotTrust, fuel, paranoid } = genesis;
   const executionProfile = domain.executionProfile ?? 'chronolog-v2-sqlite';
@@ -444,7 +445,7 @@ export async function initializeWorkspacePage(workspace, slug, { context, source
   const initialized = await initializePageData(page, {
     imports: domain.imports,
     topics: defaultTopics,
-    ...(grouped.size ? { groups: { declarations: declared.groups, bindings: declared.bindings, imports: declared.imports } } : {}),
+    ...(groupsConfig ? { groups: groupsConfig } : {}),
     browserFirst,
     ownerGrant,
     authority,
