@@ -15,7 +15,16 @@ const APPLICATION = 'f'.repeat(64);
 // (public session with identity.publicKey, status/onStatus, query, command/materialized) plus the
 // separate participation controller. Cleanup order is recorded so close semantics are observed.
 const files = {
-  'shared/native-page.mjs': `export async function openNativePage(context) {
+  'node_modules/@tendriller/kit/package.json': JSON.stringify({
+    name: '@tendriller/kit',
+    type: 'module',
+    exports: {
+      './native-page': './native-page.mjs',
+      './media/*': './media/*.mjs',
+      './helpers/*': './helpers/*.mjs',
+    },
+  }),
+  'node_modules/@tendriller/kit/native-page.mjs': `export async function openNativePage(context) {
   const calls = globalThis.__qualificationCalls, status = { canAuthor: true, phase: 'ready', database: 'ready', materializationError: null, connectionRevision: 3 };
   if (globalThis.__qualificationFailOpen) throw Error('open failed');
   const signal = new AbortController().signal;
@@ -35,10 +44,10 @@ const files = {
     onStatus: () => () => {}, diagnostics: async () => [{ peerId: ${JSON.stringify(browser)}, kind: 'direct' }] };
   return { session, participation, ownerInstanceId: 'owner-instance', async close() { calls.push('owner'); } };
 }`,
-  'shared/media/inference-service.mjs': `export function servePeerInference({ allowedDevices, maxRequests }) {
+  'node_modules/@tendriller/kit/media/inference-service.mjs': `export function servePeerInference({ allowedDevices, maxRequests }) {
   return { snapshot: () => ({ admitted: 0, allowedDevices, maxRequests }), async close() { globalThis.__qualificationCalls.push('inference'); } };
 }`,
-  'shared/helpers/signal-request.mjs': `export function serveSignalRequests(_session, { signal }) {
+  'node_modules/@tendriller/kit/helpers/signal-request.mjs': `export function serveSignalRequests(_session, { signal }) {
   return new Promise(resolve => signal.addEventListener('abort', () => { globalThis.__qualificationCalls.push('requests'); resolve(); }, { once: true }));
 }
 `,

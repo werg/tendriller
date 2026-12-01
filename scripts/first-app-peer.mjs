@@ -127,9 +127,9 @@ import assert from 'node:assert/strict';
 import { rm } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { createInterface } from 'node:readline';
-import {openNativePage} from '../../shared/native-page.mjs';
-import { servePeerInference } from '../../shared/media/inference-service.mjs';
-import { serveSignalRequests } from '../../shared/helpers/signal-request.mjs';
+import {openNativePage} from '@tendriller/kit/native-page';
+import { servePeerInference } from '@tendriller/kit/media/inference-service';
+import { serveSignalRequests } from '@tendriller/kit/helpers/signal-request';
 import { definition } from './domain.mjs';
 
 export { definition };

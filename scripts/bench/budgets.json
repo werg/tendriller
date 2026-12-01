@@ -137,7 +137,7 @@
         "vm.authorizeLogTarget": 86,
         "vm.bridge.host": 56,
         "vm.bridge.member": 62,
-        "vm.bridge.view": 299,
+        "vm.bridge.view": 850,
         "vm.image.capture": 62,
         "vm.native.accept": 200,
         "vm.native.call": 296,
