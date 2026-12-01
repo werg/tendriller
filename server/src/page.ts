@@ -470,7 +470,7 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
     if (!decision.allowed) {
       throw new HttpError(decision.status, decision.code, decision.message);
     }
-    const version = servedVersion(t, decision.branch);
+    const version = servedVersion(t, requestedBranch || decision.personalized ? decision.branch : undefined);
     return new Response(null, { status: version > 0 ? 204 : 202, headers: { "Cache-Control": "no-store", "Tendril-Publication-Version": String(version) } });
   }
 
