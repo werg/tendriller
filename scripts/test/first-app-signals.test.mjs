@@ -22,8 +22,8 @@ setImmediate(() => parentPort.postMessage('ready'));
   await once(worker, 'message');
   const control = (time, close = false) => new Promise((resolve, reject) => {
     const id = crypto.randomUUID(), timer = setTimeout(() => { channel.onmessage = null; reject(Error('fixture clock timeout')); }, 1000);
-    channel.onmessage = ({ data }) => { if (data.id === id) { clearTimeout(timer); channel.onmessage = null; resolve(data); } };
-    channel.postMessage({ protocol: 'first-app-signal-clock', id, time, close });
+    channel.onmessage = ({ data }) => { if (data?.kind === 'response' && data.id === id) { clearTimeout(timer); channel.onmessage = null; resolve(data); } };
+    channel.postMessage({ protocol: 'first-app-signal-clock', kind: 'request', id, time, close });
   });
   const read = async () => { const value = once(worker, 'message'); worker.postMessage('read'); return (await value)[0]; };
   const originalNow = Date.now, frozen = Date.now() + 1000;
