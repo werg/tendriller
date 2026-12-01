@@ -749,3 +749,23 @@ test('an attached terminal evaluates a derivation through the owner\'s control p
   const bareAttached = await g.attach(bare); t.after(() => bareAttached.detach());
   await assert.rejects(bareAttached.control.evaluateDerivation(drv), { code: 'SUPERVISOR_CONTROL_METHOD_UNKNOWN' });
 });
+
+test('an attached $reducers change keeps a binding-scoped operation ID that its client can wait on and retry (chaos slow seed 2)', { timeout: 20_000 }, async t => {
+  const f = await fixture(t), key = createNativeAttachmentKey(), otherKey = createNativeAttachmentKey();
+  const supervisor = await createNativeSessionSupervisor({ directory: f.ownerDirectory, profileId: 'retained-main', openOwner: f.openOwner,
+    bindings: [{ id: 'agent', token: key }, { id: 'other', token: otherKey }] });
+  t.after(() => supervisor.close());
+  const attached = await f.attach(key); t.after(() => attached.detach());
+  const source = 'export default { reduce(state, tx) { return { ok: true, state: { n: ((state && state.n) || 0) + 1 } }; } };\n';
+  const operation = await attached.session.updateReducers({ imports: { '@check/counter': source }, topics: { counter: { module: '@check/counter' } }, operationId: 'counter-module' });
+  const outcome = await operation.materialized();
+  assert.equal(outcome.outcome, 'accepted');
+  const inspected = await (await attached.session.operations.get('counter-module')).inspect();
+  assert.match(inspected.operationId, /^native_[a-f0-9]{64}_[a-f0-9]{64}$/, 'the owner stored the binding-scoped ID');
+  assert.equal(inspected.opId, (await operation.inspect()).opId);
+  // The same plain ID through the same binding is the same operation; another binding gets its own.
+  const again = await attached.session.updateReducers({ imports: { '@check/counter': source }, topics: { counter: { module: '@check/counter' } }, operationId: 'counter-module' });
+  assert.equal((await again.inspect()).opId, inspected.opId);
+  const other = await f.attach(otherKey); t.after(() => other.detach());
+  assert.notEqual(other.session.scopeOperationId('counter-module'), inspected.operationId);
+});
