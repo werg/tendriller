@@ -41,6 +41,7 @@ async function fakeHost(t) {
     if (request.url === `/api/agent/pages/${PAGE}`) return json(200, { id: PAGE, page_url: pages[0]?.page_url });
     json(404, { error: { code: 'not_found', message: 'No route' } });
   });
+  server.on('connection', socket => socket.on('error', () => {}));   // a reset client must not fail the test
   server.listen(0, '127.0.0.1'); await once(server, 'listening');
   t.after(() => new Promise(resolve => { server.closeAllConnections(); server.close(resolve); }));
   return origin();
