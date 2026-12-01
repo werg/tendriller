@@ -11,16 +11,17 @@
 // worker yet) the reload itself can still meet a 5xx, which only a person reloading recovers.
 // A loaded runtime (`window.tendril`) is left alone.
 export const RUNTIME_RETRY_SCRIPT =
-  `<script>(function(){var K="tendril:boot-retry",h,t,c;` +
-  `function read(){try{var s=JSON.parse(sessionStorage.getItem(K)||"null");if(s&&s.path===location.pathname&&Date.now()-s.at<6e5&&s.attempt>=0)return s.attempt}catch(e){}return 0}` +
-  `function save(n){try{sessionStorage.setItem(K,JSON.stringify({path:location.pathname,attempt:n,at:Date.now()}))}catch(e){}}` +
-  `function show(x){if(!h){h=document.createElement("tendril-boot-retry");h.setAttribute("role","status");` +
-  `h.style.cssText="position:fixed;left:50%;bottom:16px;transform:translateX(-50%);z-index:2147483647;max-width:calc(100vw - 32px);margin:0;padding:10px 14px;border-radius:10px;font:14px/1.4 system-ui,sans-serif;background:#1f2933;color:#fff;box-shadow:0 4px 16px rgba(0,0,0,.25)";` +
-  `(document.body||document.documentElement).appendChild(h)}h.textContent=x}` +
-  `function ok(u){return fetch(u,{cache:"reload",credentials:"same-origin"}).then(function(r){return r.ok},function(){return false})}` +
-  `function wait(src){var n=read()+1;save(n);var d=Math.round(Math.min(3e4,1e3*Math.pow(2,n-1))*(.5+Math.random()*.5)),due=Date.now()+d;` +
-  `function tick(){show("This page did not finish loading. Opening retries in "+Math.max(1,Math.ceil((due-Date.now())/1e3))+" s\\u2026")}` +
-  `function now(){clearTimeout(t);clearInterval(c);removeEventListener("online",now);show("This page did not finish loading. Opening again\\u2026");` +
-  `Promise.all([ok(src),ok(location.href)]).then(function(r){if(r[0]&&r[1])location.reload();else wait(src)})}` +
-  `tick();c=setInterval(tick,1e3);t=setTimeout(now,d);addEventListener("online",now)}` +
-  `addEventListener("error",function(e){var s=e.target;if(s&&s.tagName==="SCRIPT"&&s.hasAttribute("data-tendril-runtime")&&!window.tendril)wait(s.src)},true)})()</script>`;
+  `<script>(function(){var K="tendril:boot-retry",P=location.pathname,h,t,c;` +
+  `function f(u){return fetch(u,{cache:"reload"}).then(function(r){return r.ok},function(){})}` +
+  `function w(s){var n=1,d,due;try{var o=JSON.parse(sessionStorage[K]);if(o.path==P&&Date.now()-o.at<6e5)n+=o.attempt|0}catch(x){}` +
+  `try{sessionStorage[K]=JSON.stringify({path:P,attempt:n,at:Date.now()})}catch(x){}` +
+  `d=Math.min(3e4,1e3*Math.pow(2,n-1))*(.5+Math.random()/2);due=Date.now()+d;` +
+  `if(!h){h=document.createElement("tendril-boot-retry");h.setAttribute("role","status");` +
+  `h.style.cssText="position:fixed;left:16px;right:16px;bottom:16px;z-index:2147483647;padding:10px 14px;border-radius:10px;font:14px system-ui;background:#1f2933;color:#fff";` +
+  `document.documentElement.appendChild(h)}` +
+  `function k(m){h.textContent="This page did not finish loading. Opening "+m}` +
+  `function g(){k("retries in "+Math.max(1,Math.ceil((due-Date.now())/1e3))+" s\\u2026")}` +
+  `function r(){clearTimeout(t);clearInterval(c);removeEventListener("online",r);k("again\\u2026");` +
+  `Promise.all([f(s),f(location.href)]).then(function(a){a[0]&&a[1]?location.reload():w(s)})}` +
+  `g();c=setInterval(g,1e3);t=setTimeout(r,d);addEventListener("online",r)}` +
+  `addEventListener("error",function(e){var s=e.target;s.tagName=="SCRIPT"&&s.hasAttribute("data-tendril-runtime")&&!window.tendril&&w(s.src)},true)})()</script>`;
