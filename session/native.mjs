@@ -118,7 +118,7 @@ export const OWNER_OPERATION_OPTIONS = Object.freeze({
   admitMember: 0, removeMember: 1,
   'groups.create': 0, 'groups.rotate': 1, 'groups.addMember': 2, 'groups.removeMember': 2, 'groups.setPolicy': 2, 'groups.reconcile': 0,
   'admission.schedulePolicy': 0, 'admission.pinCheckpoint': 0,
-  backfillMissingEpochBoxes: null, completeSocialRecovery: null,
+  backfillMissingEpochBoxes: 0, completeSocialRecovery: null,
 });
 async function scopedOperations(frame, applicationId, bindingId, ownerSession, policy) {
   if (!frame || frame.protocol !== OWNER_PROTOCOL || !Number.isSafeInteger(frame.id) || frame.id < 1) throw failure('SUPERVISOR_PROTOCOL_INVALID');
