@@ -24,6 +24,7 @@ import type { Tendril } from './tendril';
 const HEX32 = /^[0-9a-f]{64}$/u;
 const META_PREFIX = 'rcas:';
 const ROOTS_DIGEST_KEY = 'rcas_roots';
+const TOTAL_BYTES_KEY = 'rcas_total_bytes';
 
 interface RetainedMeta {
   readonly size: number;
@@ -86,11 +87,16 @@ async function pageStorageLimit(t: Tendril): Promise<number> {
 }
 
 function retainedBytes(t: Tendril): number {
-  return storedHashes(t).reduce((sum, h) => sum + (meta(t, h)?.size ?? 0), 0);
+  const cached = t.db.get<number | null>(TOTAL_BYTES_KEY, null);
+  if (typeof cached === 'number' && Number.isFinite(cached) && cached >= 0) return cached;
+  const total = storedHashes(t).reduce((sum, h) => sum + (meta(t, h)?.size ?? 0), 0);
+  t.db.set(TOTAL_BYTES_KEY, total);
+  return total;
 }
 
 async function keep(t: Tendril, hash: string, encodedNode: Uint8Array, links: readonly string[]): Promise<void> {
-  if (retainedBytes(t) + encodedNode.byteLength > await pageStorageLimit(t)) {
+  const currentTotal = retainedBytes(t);
+  if (currentTotal + encodedNode.byteLength > await pageStorageLimit(t)) {
     throw Object.assign(new Error('RETAINED_CAS_QUOTA_EXCEEDED'), { status: 413 });
   }
   await t.reserveGlobalBytes(encodedNode.byteLength);
@@ -101,6 +107,7 @@ async function keep(t: Tendril, hash: string, encodedNode: Uint8Array, links: re
     throw error;
   }
   t.db.set(`${META_PREFIX}${hash}`, { size: encodedNode.byteLength, links: [...links] } satisfies RetainedMeta);
+  t.db.set(TOTAL_BYTES_KEY, currentTotal + encodedNode.byteLength);
 }
 
 /**
@@ -154,13 +161,18 @@ export async function collectRetainedCas(t: Tendril, state: ControlState): Promi
   if (t.env.FILES) await promoteFromControl(t, roots).catch(error => { console.error('Retained CAS promotion failed', error); });
   const reachable = retainedClosure(t, roots);
   let dropped = 0;
+  let droppedBytes = 0;
   for (const hash of storedHashes(t)) {
     if (reachable.has(hash)) continue;
     const size = meta(t, hash)?.size ?? 0;
     t.db.del(`${META_PREFIX}${hash}`);
     if (t.env.FILES) await t.env.FILES.delete(retainedCasKey(t, hash)).catch(() => {});
     await t.releaseGlobalBytes(size).catch(() => {});
+    droppedBytes += size;
     dropped++;
+  }
+  if (droppedBytes > 0) {
+    t.db.set(TOTAL_BYTES_KEY, Math.max(0, retainedBytes(t) - droppedBytes));
   }
   t.db.set(ROOTS_DIGEST_KEY, digest);
   return dropped;

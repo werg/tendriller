@@ -93,4 +93,29 @@ describe('One-click Remix / Fork isolation', () => {
       createPageFromBlueprint(env, ownerAccount, { blueprint: { format: 'wrong' } }),
     ).rejects.toMatchObject({ status: 400, code: 'invalid_blueprint' });
   });
+
+  it('refuses blind server-only remix of a two-layer encrypted shell page without a browser handoff', async () => {
+    const h = await create();
+    const ownerAccount = await inDO(h.id, t => t.db.get<string>('owner_account', ''));
+    const htmlBytes = new TextEncoder().encode('<!doctype html><script type="module" src="./shell.mjs"></script>');
+    const shellBytes = new TextEncoder().encode('export const shell = true;\n');
+    const htmlHash = await sha256Hex(htmlBytes);
+    const shellHash = await sha256Hex(shellBytes);
+    await inDO(h.id, async t => {
+      await storeContent(t, htmlBytes.slice().buffer, 'text/html');
+      await storeContent(t, shellBytes.slice().buffer, 'text/javascript');
+      await createVersion(t, new Map([
+        ['index.html', { path: 'index.html', hash: htmlHash, type: 'text/html', size: htmlBytes.byteLength }],
+        ['shell.mjs', { path: 'shell.mjs', hash: shellHash, type: 'text/javascript', size: shellBytes.byteLength }],
+      ]), null, 'test', { entry: 'index.html', beforeCommit: async () => {}, commit() {} });
+    });
+
+    await expect(
+      allocateFork(env, h.id, { accountId: ownerAccount, lifetime: 'ad_hoc' }),
+    ).rejects.toMatchObject({ status: 409, code: 'encrypted_remix_requires_page' });
+
+    // A client-driven fork with a handoff is still permitted.
+    const withHandoff = await allocateFork(env, h.id, { accountId: ownerAccount, lifetime: 'ad_hoc', handoff: { requestId: 'req-1' } });
+    expect(withHandoff.id).not.toBe(h.id);
+  });
 });

@@ -81,6 +81,26 @@ const policyOf = decl => ({ label: decl.label, members: [...decl.members], ...(d
 const samePolicy = (a, b) => JSON.stringify(policyOf({ label: a?.label, members: [...(a?.members ?? [])].sort(), agents: a?.agents })) ===
   JSON.stringify(policyOf({ label: b?.label, members: [...(b?.members ?? [])].sort(), agents: b?.agents }));
 
+const KEYS_POLICY_FIELDS = Object.freeze(['minSuite', 'paddingBucketBytes', 'hideEnvelopeAuthor', 'rotateOnRemove', 'maxOpsPerEpoch', 'autoTreeThreshold', 'history', 'distribution']);
+function keysPolicyDiff(state, declared) {
+  if (!declared || typeof declared !== 'object') return null;
+  const curPolicy = state?.policy ?? {};
+  const next = {};
+  let differs = false;
+  for (const field of KEYS_POLICY_FIELDS) {
+    if (!Object.hasOwn(declared, field) || declared[field] === undefined) continue;
+    const want = declared[field];
+    const have = field === 'distribution'
+      ? (state?.distribution ?? 'flat')
+      : (field === 'history' ? (curPolicy.history ?? 'visible') : curPolicy[field]);
+    if (have !== want) {
+      next[field] = want;
+      differs = true;
+    }
+  }
+  return differs ? next : null;
+}
+
 const rosterOf = session => session.admission.roster();
 const selfKey = session => session.device.identity.publicKey;
 
@@ -193,6 +213,12 @@ export async function declareGroup(session, decl, { id = randomGroupId(), bindin
   }
   if (!samePolicy(session.groups.policy(id), decl)) {
     await (await session.groups.setPolicy(id, policyOf(decl))).materialized();
+    changed = true;
+  }
+  const keysDelta = keysPolicyDiff(state, decl.keysPolicy);
+  if (keysDelta && typeof session.setKeysPolicy === 'function') {
+    const res = await (await session.setKeysPolicy(keysDelta, { group: id })).materialized();
+    if (res.outcome !== 'accepted') throw failure('group_policy_failed', `Updating key policy for groups.${decl.label} failed (${res.rejectionCode ?? res.outcome}).`);
     changed = true;
   }
   const result = await session.groups.reconcile({ groups: [id] });

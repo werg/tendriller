@@ -123,7 +123,7 @@ export async function publishEncryptedPage(context, {
   if (!session) throw Error('publishEncryptedPage requires an open Chronolog session with the target group key.');
   let publicResult = null;
   if (publicRoot) {
-    publicResult = await publishPage(context, { root: publicRoot, session, derivation, runtime });
+    publicResult = await publishPage(context, { root: publicRoot, session });
   }
   const { createCasMirrorClient } = await import('@chronolog/peer-session/mirror');
   const mirror = context.host?.base && context.host?.fetch
@@ -136,6 +136,7 @@ export async function publishEncryptedPage(context, {
     params: params ?? {},
     group,
     branch,
+    ...(derivation ? { derivation, runtime, signer: context.signer } : {}),
     ...(mirror ? { mirror } : {}),
   });
   const pageUrl = context.page.pageUrl;

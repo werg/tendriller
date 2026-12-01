@@ -11,7 +11,7 @@ import { errorResponse, HttpError, json, readBody, readJson } from "./http";
 import { emojiIconSvg, iconSvg, maskableEmojiIconSvg, maskableIconSvg } from "./inject";
 import { serviceDescriptor } from "./descriptor";
 import { AGENT_SCOPES, accountActive, allows, authenticateLocalPage, currentPrincipal, type Principal } from "./access";
-import { canReadBranch, isAdministrator, principalKeys, publicationsBranches, resolveParticipantBranch } from "./control-state";
+import { canReadBranch, isAdministrator, principalKeys, publicationsBranches, resolveBranchDelivery } from "./control-state";
 import { readControlState } from "./control-replay";
 import { handleManagement } from "./management";
 import { handlePageBranches } from './page-branches';
@@ -463,16 +463,14 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
   if (sub === "publication-ready" && m === "GET" && upgrade) return watchPublication(t, req, principal, effectiveKey ?? link.key);
   if (sub === "publication-ready" && m === "HEAD") {
     const requestedBranch = url.searchParams.get("branch")?.trim() || null;
-    if (requestedBranch !== null) {
-      if (!/^[a-z0-9][a-z0-9_-]{0,47}$/.test(requestedBranch)) {
-        throw new HttpError(400, "bad_request", "Invalid branch name");
-      }
-      const access = canReadBranch(t, await readControlState(t), principal, requestedBranch);
-      if (!access.allowed) {
-        throw new HttpError(access.hidden ? 404 : 403, access.hidden ? "not_found" : "branch_forbidden");
-      }
+    if (requestedBranch !== null && !/^[a-z0-9][a-z0-9_-]{0,47}$/.test(requestedBranch)) {
+      throw new HttpError(400, "bad_request", "Invalid branch name");
     }
-    const version = servedVersion(t, requestedBranch ?? undefined);
+    const decision = resolveBranchDelivery(t, await readControlState(t), principal, requestedBranch);
+    if (!decision.allowed) {
+      throw new HttpError(decision.status, decision.code, decision.message);
+    }
+    const version = servedVersion(t, decision.branch);
     return new Response(null, { status: version > 0 ? 204 : 202, headers: { "Cache-Control": "no-store", "Tendril-Publication-Version": String(version) } });
   }
 
@@ -482,15 +480,11 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
     if (requestedBranch !== null && !/^[a-z0-9][a-z0-9_-]{0,47}$/.test(requestedBranch)) {
       throw new HttpError(400, "bad_request", "Invalid branch name");
     }
-    const resolved = resolveParticipantBranch(t, control, principal);
-    const activeBranch = requestedBranch ?? resolved.branch;
-    if (requestedBranch !== null) {
-      const access = canReadBranch(t, control, principal, requestedBranch);
-      if (!access.allowed) {
-        throw new HttpError(access.hidden ? 404 : 403, access.hidden ? "not_found" : "branch_forbidden",
-          access.hidden ? "Not found" : "You do not have access to this branch");
-      }
+    const decision = resolveBranchDelivery(t, control, principal, requestedBranch);
+    if (!decision.allowed) {
+      throw new HttpError(decision.status, decision.code, decision.message);
     }
+    const activeBranch = decision.branch;
     const v = servedVersion(t, activeBranch);
     const defBranch = control ? publicationsBranches(control).defaultBranch : defaultBranch(t);
     const branchMap: Record<string, { version: number; publication: ReturnType<typeof publicationManifest> }> = {};

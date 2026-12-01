@@ -206,4 +206,75 @@ describe('private releases', () => {
     assert.equal(resolveEncryptedBranch({ publicationsByGroup: defaultOnly, selfPublicKey: 'carol' }).branch, 'main');
     assert.equal(resolveEncryptedBranch({ publicationsByGroup: {} }), null);
   });
+
+  it('rejects non-hex non-default group identifiers instead of falling back to default', async () => {
+    const { agent } = await page();
+    try {
+      await assert.rejects(
+        () => publishPrivateRelease(agent, { files: APP.slice(0, 2), entry: 'app.mjs', group: 'owner' }),
+        err => err?.code === 'private_release_group_invalid',
+      );
+    } finally {
+      await agent.close();
+    }
+  });
+
+  it('keeps the previous private release selected when mirror upload fails and avoids duplicate revisions on retry', async () => {
+    const { agent } = await page();
+    try {
+      await agent.rotateEpoch();
+      const goodMirror = { pushSubgraph: async () => true };
+      const first = await publishPrivateRelease(agent, { files: APP.slice(0, 2), entry: 'app.mjs', mirror: goodMirror });
+      assert.equal(first.revision, 1);
+
+      // Failing mirror: publishPrivateRelease must throw BEFORE updating chronolog.publications.default.
+      let uploads = 0;
+      const failingMirror = { pushSubgraph: async () => { uploads++; throw new Error('MIRROR_REJECTED'); } };
+      await assert.rejects(
+        () => publishPrivateRelease(agent, { files: APP.slice(0, 3), entry: 'app.mjs', mirror: failingMirror }),
+        /MIRROR_REJECTED/u,
+      );
+      assert.ok(uploads >= 1, 'attempted mirror upload before activation');
+      const currentAfterFail = (await agent.query(privatePublicationsTopic('default'), { branch: 'main' })).value;
+      assert.equal(currentAfterFail.revision, 1, 'failed mirror upload never advances the selected release');
+      assert.equal(currentAfterFail.current.treeRoot, first.treeRoot);
+
+      // Retrying the exact same release files once the mirror recovers stays at revision 1 (idempotent).
+      const retrySame = await publishPrivateRelease(agent, { files: APP.slice(0, 2), entry: 'app.mjs', mirror: goodMirror });
+      assert.equal(retrySame.revision, 1);
+      // Retrying the new files once the mirror recovers cleanly creates revision 2.
+      const second = await publishPrivateRelease(agent, { files: APP.slice(0, 3), entry: 'app.mjs', mirror: goodMirror });
+      assert.equal(second.revision, 2);
+    } finally {
+      await agent.close();
+    }
+  });
+
+  it('keeper unpins private release content once it falls out of current + history', async () => {
+    const { agent } = await page();
+    try {
+      await agent.rotateEpoch();
+      const unpinned = [];
+      const origUnpin = agent.content.unpin?.bind(agent.content);
+      agent.content.unpin = async ref => { unpinned.push(ref.id); return origUnpin ? origUnpin(ref) : undefined; };
+      await publishPrivateRelease(agent, { files: [{ path: 'app.mjs', bytes: enc('export const main = 1;\n') }], entry: 'app.mjs', branch: 'main' });
+      await publishPrivateRelease(agent, { files: [{ path: 'app.mjs', bytes: enc('export const preview = 2;\n') }], entry: 'app.mjs', branch: 'preview' });
+      const keeper = attachPrivateReleaseKeeper(agent);
+      try {
+        const kept = await keeper.keepNow();
+        assert.ok(kept.pinned >= 4, 'pinned both main and preview releases');
+        // Delete preview branch so its blobs fall out of current + history -> keeper must unpin them.
+        await (await agent.submit({
+          awaitMaterialized: true,
+          updates: [{ topic: privatePublicationsTopic('default'), input: { action: 'deleteBranch', branch: 'preview' } }],
+        })).materialized();
+        const cleaned = await keeper.keepNow();
+        assert.ok(cleaned.unpinned >= 2 || unpinned.length >= 2, 'retired preview blobs were unpinned');
+      } finally {
+        keeper.close();
+      }
+    } finally {
+      await agent.close();
+    }
+  });
 });

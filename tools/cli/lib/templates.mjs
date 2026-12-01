@@ -515,6 +515,24 @@ async function readSessionPrivacyMeta(session) {
   return { privateLog: true, paranoid: false };
 }
 
+/** Resolve a group id or declared group label (`default`, 64-hex id, or label from `groups.status`), failing closed on unknown labels. */
+export async function resolvePublicationGroup(session, rawGroup) {
+  if (!rawGroup || rawGroup === 'default' || /^[0-9a-f]{64}$/u.test(rawGroup)) return rawGroup || 'default';
+  let entries = [];
+  if (typeof session?.extensions?.call === 'function') {
+    entries = (await session.extensions.call('groups.status', []).catch(() => [])) ?? [];
+  } else if (typeof session?.groups?.list === 'function') {
+    const ids = await Promise.resolve(session.groups.list()).catch(() => []);
+    entries = await Promise.all((ids ?? []).map(async id => ({
+      id,
+      label: (await Promise.resolve(session.groups.policy?.(id)).catch(() => null))?.label ?? null,
+    })));
+  }
+  const match = entries.find(item => item?.label === rawGroup && /^[0-9a-f]{64}$/u.test(item?.id ?? ''));
+  if (match) return match.id;
+  throw failure('group_unknown', `Key group "${rawGroup}" is not a known declared group on this page (expected "default", a 64-hex group id, or a declared group label).`);
+}
+
 /**
  * Build and publish a workspace page directly as a two-layer encrypted release
  * (`tendril page publish <slug> --publication encrypted` or when `defineStandardBuild`
@@ -530,7 +548,7 @@ export async function publishEncryptedWorkspacePage(workspace, slug, { context, 
   const { buildTwoLayerPrivatePage, writePageOutput } = await import('./page-derivation.mjs');
   const { publishEncryptedPage } = await importSharedKitModule(workspace.root, 'publish.mjs');
   const targetBranch = branch || 'main';
-  const targetGroup = group || plan.publication?.branchGroups?.[targetBranch] || plan.publication?.group || 'default';
+  const targetGroup = await resolvePublicationGroup(session, group || plan.publication?.branchGroups?.[targetBranch] || plan.publication?.group || 'default');
   const { paranoid } = await readSessionPrivacyMeta(session);
   const built = await buildTwoLayerPrivatePage({
     workspaceRoot: workspace.root,
@@ -589,16 +607,17 @@ export async function publishFromSource(workspace, slug, { session, repo, pageDi
     const existingMainFiles = existingPublicMain?.current?.files ?? existingPublicMain?.files ?? [];
     const hasPublicShell = Boolean(existingMainFiles.some(f => f.path === 'shell.mjs'));
     const hasLegacyPublicMain = Boolean(existingMainFiles.length && !hasPublicShell);
+    const targetBranch = branch || 'main';
+    const rawTargetGroup = group || plan.publication?.branchGroups?.[targetBranch] || plan.publication?.group || 'default';
     const useEncrypted = plan.mode === 'bundle' && isPrivateLog && (
       declaredMode === 'encrypted'
-      || (group && group !== 'default')
+      || (rawTargetGroup && rawTargetGroup !== 'default')
       || (declaredMode === 'auto' && Boolean(session) && !hasLegacyPublicMain)
     );
     if (useEncrypted) {
       const { buildTwoLayerPrivatePage, writePageOutput } = await import('./page-derivation.mjs');
       const { publishEncryptedPage } = await importSharedKitModule(workspace.root, 'publish.mjs');
-      const targetBranch = branch || 'main';
-      const targetGroup = group || plan.publication?.branchGroups?.[targetBranch] || plan.publication?.group || 'default';
+      const targetGroup = await resolvePublicationGroup(session, rawTargetGroup);
       const built = await buildTwoLayerPrivatePage({
         workspaceRoot: workspace.root,
         pageDir,

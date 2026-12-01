@@ -139,3 +139,74 @@ test('shipped knowledge template declares the owner-only personal group (agents:
   const domain = await import('../../docs/tutorial/templates/knowledge/domain.mjs');
   assert.ok(domain.topics.personal && domain.topics.memory, 'knowledge domain defines both shared memory and owner-only personal topics');
 });
+
+test('source topic in a declared non-default group encrypts blobs under that group and resolvePublicationGroup resolves labels fail-closed', async () => {
+  const { createSourceRepo, SOURCE_BINDING } = await import('../../session/source.mjs');
+  const { resolvePublicationGroup } = await import('../../tools/cli/lib/templates.mjs');
+  const w = await world();
+  try {
+    const signer = await createSigningIdentity();
+    const agent = await w.participant({ principal: { agent: { publicKey: signer.publicKey } }, subject: 'agent', signer, genesisOptions: { subject: 'agent' } });
+    const invite = await agent.admission.call('admission.invite', { binding: { kind: 'open' }, role: 'reader' });
+    const bob = await w.participant({ principal: reader });
+    await bob.admission.call('admission.redeem', invite.fragment);
+    await until(async () => {
+      await agent.admission.refresh();
+      await relay(agent, bob);
+      return bob.admission.state.phase === 'admitted';
+    }, 'bob admitted to default');
+
+    const ownerDecl = normalizeGroupDeclaration('owner', { members: ['owner'], topics: ['source'] });
+    const ownerGroup = await declareLabeledGroup(agent.session, agent.store, ownerDecl, { bindings: { source: SOURCE_BINDING } });
+    assert.equal(ownerGroup.status, 'created');
+
+    // resolvePublicationGroup maps declared labels to opaque 64-hex ids and fails closed on unknown labels.
+    assert.equal(await resolvePublicationGroup(agent.session, 'default'), 'default');
+    assert.equal(await resolvePublicationGroup(agent.session, ownerGroup.id), ownerGroup.id);
+    assert.equal(await resolvePublicationGroup(agent.session, 'owner'), ownerGroup.id);
+    await assert.rejects(() => resolvePublicationGroup(agent.session, 'nonexistent'), err => err?.code === 'group_unknown');
+
+    // createSourceRepo recognizes `source` in the declared `owner` group, does not rebind it to default,
+    // and encrypts every source blob under `ownerGroup.id` so default-only reader Bob cannot decrypt it.
+    const repo = createSourceRepo(agent.session);
+    const initRes = await repo.init();
+    assert.equal(initRes.created, false, 'source already bound inside owner group');
+    assert.equal(agent.session.topic('chronolog.reducers.default')?.topics?.source, undefined, 'source never enters default partition');
+    const committed = await repo.commit({ branch: 'main', message: 'owner-only source', files: { 'secret.txt': 'only owner reads this' } });
+    assert.ok(committed.sha);
+    assert.equal(new TextDecoder().decode((await repo.read(committed.sha, 'secret.txt')).bytes), 'only owner reads this');
+
+    await relay(agent, bob);
+    const bobRepo = createSourceRepo(bob.session);
+    const bobRefs = await bobRepo.refs();
+    assert.deepEqual(bobRefs.refs, [], 'default-only reader sees no owner-group source refs');
+
+    // Reconciling a changed keysPolicy (visible -> from-join) updates the on-log group policy instead of reporting current.
+    const fromJoinDecl = normalizeGroupDeclaration('owner', { members: ['owner'], topics: ['source'], policy: { history: 'from-join' } });
+    const updated = await declareLabeledGroup(agent.session, agent.store, fromJoinDecl, { bindings: { source: SOURCE_BINDING } });
+    assert.equal(updated.status, 'updated');
+    assert.equal(agent.session.groups.get(ownerGroup.id)?.policy?.history, 'from-join');
+
+    // source.publication() and source.branches() recognize encrypted private releases + derivation provenance.
+    const { publishPrivateRelease } = await import('../../session/private-publication.mjs');
+    const { derivation } = await repo.derivation({ ref: committed.sha });
+    const privRel = await publishPrivateRelease(agent.session, {
+      files: [{ path: 'app.mjs', bytes: new TextEncoder().encode('export default 1;\n') }],
+      entry: 'app.mjs',
+      group: ownerGroup.id,
+      branch: 'main',
+      derivation,
+      runtime: 'tendriller-private-page-build/v1',
+    });
+    const pubStatus = await repo.publication({ branch: 'main' });
+    assert.equal(pubStatus.published?.visibility, 'private');
+    assert.equal(pubStatus.published?.group, ownerGroup.id);
+    assert.equal(pubStatus.published?.treeRoot, privRel.treeRoot);
+    assert.equal(pubStatus.published?.derivation, derivation);
+    assert.equal(pubStatus.drift, false);
+    const branchList = await repo.branches();
+    const mainEntry = branchList.branches.find(b => b.name === 'main');
+    assert.equal(mainEntry?.published?.visibility, 'private');
+    assert.equal(mainEntry?.published?.group, ownerGroup.id);
+  } finally { await w.close(); }
+});
