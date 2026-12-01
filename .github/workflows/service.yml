@@ -205,6 +205,8 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run check
+      # Builds the real executables from the pinned Node and runs them (the core gate leaves these slow, network-bound tests out).
+      - run: npm run test:sea
       - run: npm run release:artifacts
       - name: Record the exact deployment composition
         id: composition

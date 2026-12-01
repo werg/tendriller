@@ -1,3 +1,4 @@
+// Real-build test (npm run test:sea, part of check:release; not the core gate, because it downloads the pinned Node and builds for minutes).
 // The built single-file executable, run for real: the release builds it from verified inputs on the pinned Node (scripts/sea.mjs),
 // and this runs the linux-x64 build (or the platform this machine runs): its version, a workspace init with a signing key, a page
 // created from the starter templates it carries, and the pinned page build with its embedded esbuild-wasm.
@@ -10,10 +11,10 @@ import { promisify } from 'node:util';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync, existsSync, chmodSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { unpackTarGz } from '../../contract/archive.mjs';
-import { buildSeaAssets, localSeaComponents, seaPlatforms } from '../sea.mjs';
+import { unpackTarGz } from '../../../contract/archive.mjs';
+import { buildSeaAssets, localSeaComponents, seaPlatforms } from '../../sea.mjs';
 
-const run = promisify(execFile), root = resolve(import.meta.dirname, '../..');
+const run = promisify(execFile), root = resolve(import.meta.dirname, '../../..');
 const PAGE = 'abcdefghijkl', TOKEN = 'ta_' + 'b'.repeat(32), AGENT = 'ag_' + 'c'.repeat(26);
 const platform = `${process.platform}-${process.arch}`;
 
@@ -45,7 +46,7 @@ async function fakeHost(t) {
   return origin();
 }
 
-test(`the ${platform} single-file executable runs: version, workspace init, a page, the pinned page build`, { timeout: 600_000, skip: !seaPlatforms().includes(platform) && `no executable is built for ${platform}` }, async t => {
+test(`the ${platform} single-file executable runs: version, workspace init, a page, the pinned page build`, { timeout: 1_800_000, skip: !seaPlatforms().includes(platform) && `no executable is built for ${platform}` }, async t => {
   const work = mkdtempSync(join(tmpdir(), 'sea-smoke-'));
   t.after(() => rmSync(work, { recursive: true, force: true }));
   const built = await buildSeaAssets({ root, output: join(work, 'out'), version: JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).version,
