@@ -27,6 +27,13 @@ export async function releaseBlobRefs(session, release, { mirror } = {}) {
   if (!root) return new Map();
   const { ContentAddressedStore, MemoryBytesStore, decodeTreeNode } = await import('@chronolog/peer-session/kernel');
   let payload = (await session?.readCasPayload?.(root, 'public').catch(() => null))?.payload ?? null;
+  // A session attached to the agent program (the CLI's `publication-recover`) has no CAS of its
+  // own: read the tree node from the owner's (`cas.get`, `createSourceOwnerExtensions`), where
+  // the release retainer keeps it after the host pruned the release.
+  if (!payload && typeof session?.readCasPayload !== 'function' && typeof session?.extensions?.call === 'function') {
+    const node = await session.extensions.call('cas.get', [root, 'public']).catch(() => null);
+    payload = node?.bytes instanceof Uint8Array ? node.bytes : null;
+  }
   if (!payload && typeof mirror?.fetchNode === 'function') {
     const node = await mirror.fetchNode(root).catch(() => null);
     if (node) {
@@ -253,15 +260,16 @@ export function attachReleaseRetainer(session, { spool, signal, fileTimeoutMs = 
   const retained = new Set();
   let closed = false, running = null, again = false;
   const fileBytes = async (file, blobRef) => {
-    const hash = CAS_REF.exec(blobRef ?? '')?.[1];
-    if (hash) {
-      const timeout = AbortSignal.timeout(fileTimeoutMs);
-      const local = await session.content.get(hash, { expectedBytes: file.size, cache: true,
-        signal: signal ? AbortSignal.any([signal, timeout]) : timeout }).catch(() => null);
-      if (local && await matchesHash(local, file.hash)) return local;
-    }
+    // The local spool first: a deploy-time release's files are there, and asking peers for blobs
+    // nobody holds would cost the per-file timeout for every file of the release.
     const spooled = await spool?.read?.(file.hash).catch(() => null);
-    return spooled && spooled.byteLength === file.size && await matchesHash(spooled, file.hash) ? spooled : null;
+    if (spooled && spooled.byteLength === file.size && await matchesHash(spooled, file.hash)) return spooled;
+    const hash = CAS_REF.exec(blobRef ?? '')?.[1];
+    if (!hash) return null;
+    const timeout = AbortSignal.timeout(fileTimeoutMs);
+    const fetched = await session.content.get(hash, { expectedBytes: file.size, cache: true,
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout }).catch(() => null);
+    return fetched && await matchesHash(fetched, file.hash) ? fetched : null;
   };
   const retainOne = async release => {
     const refs = await releaseBlobRefs(session, release);
