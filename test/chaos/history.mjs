@@ -130,26 +130,17 @@ const BIG_SOURCE = `export default {
 `;
 
 /**
- * Install the `big` topic on a page once. `$reducers` is an administrator decision and the agent
- * program is only a writer there: the agent places the module bytes (`reducers publish` stores the
- * CAS node), then an administrator tab (the acting owner tab, else the harness owner) binds the topic.
+ * Install the `big` topic on a page once. Application reducers on private logs live in encrypted
+ * `chronolog.reducers.default` with inline module source (`updatePrivateReducers`), so every peer
+ * — cold or warm, even through the blind mailbox alone — materializes without a missing-CAS stall.
  */
 async function installBigTopic(world, runtime, params) {
   const slug = params.slug;
   world.bigTopics ??= new Set();
   if (world.bigTopics.has(slug)) return;
-  const file = join(world.directory, 'chaos-big-reducer.mjs');
-  await writeFile(file, BIG_SOURCE);
-  // The agent program's own `$reducers` op is refused (it is a writer); the module bytes it pinned in CAS are what counts.
-  const published = await world.tendril(['--page', slug, 'reducers', 'publish', '@chaos/big', file, '--operation', `chaos-${slug}-big-module-${Date.now()}`, '--wait', 'materialized'], { timeoutMs: 120_000 })
-    .catch(error => ({ error: String(error.stderr || error.message).slice(-400) }));
-  if (!/^cas:sha256-[0-9a-f]{64}$/.test(published.casUri ?? '')) {
-    const { computeCasHash } = await import('@chronolog/peer-session/kernel');
-    published.casUri = `cas:sha256-${computeCasHash(new TextEncoder().encode(BIG_SOURCE), [])}`;
-  }
-  const input = { imports: { '@chaos/big': published.casUri }, topics: { big: { module: '@chaos/big', fuel: { mode: 'metered', max: 1_000_000 } } } };
+  const input = { imports: { '@chaos/big': BIG_SOURCE }, topics: { big: { module: '@chaos/big', fuel: { mode: 'metered', max: 1_000_000 } } } };
   const bind = page => page.evaluate(async ({ input, operationId }) => {
-    const operation = await window.tendril.application.backend.submit({ operationId, visibility: 'public', updates: [{ topic: '$reducers', input }] });
+    const operation = await window.tendril.application.backend.updatePrivateReducers({ ...input, operationId });
     const outcome = await operation.materialized();
     return { outcome: outcome?.outcome ?? null, rejectionCode: outcome?.rejectionCode ?? null };
   }, { input, operationId: `chaos-${slug}-big-topic-${Date.now()}` });

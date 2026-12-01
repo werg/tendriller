@@ -27,23 +27,18 @@ const SLOW_SOURCE = `export default {
 const SLOW_TAB_MS = 5_000, SLOW_AGENT_MS = 10_000;
 
 /**
- * Install the slow topic on a page once. `$reducers` is an administrator decision, and the agent
- * program is only a writer (`agent-grant` defaults to writer): the agent program places the module
- * bytes (`reducers publish` stores the CAS node and serves it to peers; its own `$reducers` op is
- * refused), then an administrator tab binds the topic.
+ * Install the slow topic on a page once. Application reducers on private logs live in encrypted
+ * `chronolog.reducers.default` with inline module source (`updatePrivateReducers`), so every peer
+ * — even without a direct P2P link to the agent — materializes the module immediately.
  */
 async function installSlowReducer(world, runtime, model, params) {
   const slug = params.slug;
   world.slowReducers ??= new Set();
   if (world.slowReducers.has(slug)) return;
-  const file = join(world.directory, 'chaos-slow-reducer.mjs');
-  await writeFile(file, SLOW_SOURCE);
-  const published = await world.tendril(['--page', slug, 'reducers', 'publish', '@chaos/slow', file, '--operation', `chaos-${slug}-slow-module`, '--wait', 'materialized'], { timeoutMs: 120_000 });
-  if (!/^cas:sha256-[0-9a-f]{64}$/.test(published.casUri ?? '')) throw Error(`reducers publish returned no module reference: ${JSON.stringify(published).slice(0, 400)}`);
-  const input = { imports: { '@chaos/slow': published.casUri }, topics: { slow: { module: '@chaos/slow', fuel: { mode: 'metered', max: SLOW_FUEL } } } };
+  const input = { imports: { '@chaos/slow': SLOW_SOURCE }, topics: { slow: { module: '@chaos/slow', fuel: { mode: 'metered', max: SLOW_FUEL } } } };
   const bind = page => page.evaluate(async ({ input, operationId }) => {
     const backend = window.tendril.application.backend;
-    const operation = await backend.submit({ operationId, visibility: 'public', updates: [{ topic: '$reducers', input }] });
+    const operation = await backend.updatePrivateReducers({ ...input, operationId });
     const outcome = await operation.materialized();
     return { outcome: outcome?.outcome ?? null, rejectionCode: outcome?.rejectionCode ?? null };
   }, { input, operationId: `chaos-${slug}-slow-topic-${Date.now()}` });
