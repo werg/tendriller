@@ -7,7 +7,7 @@ Every browser tab, Node 22.15+ agent, and opt-in Hosted MCP Worker (host-trusted
 | Requirement | Start with |
 | --- | --- |
 | Relational tables, FTS5 full-text search, `sqlite-vec` vectors, atomic preconditions + rollback, write RLS, row stamping & audit logs, zero-copy branching (`forkSql`) | Built-in `chronolog/sql` standard reducer (`templates/inventory/domain.mjs`) + `shared/helpers/proposals.mjs` |
-| Topic-level confidentiality inside a shared private log | An envelope key group created with its topics (`session.groups.create({ members, topics })`) |
+| Topic-level confidentiality inside a shared private log | A declared key group (`tendril.json` `"groups": { "journal": { "members": ["owner"], "topics": ["journal"] } }`, members by person and role); the app keeps using the plain topic name ([Declared key groups](MEMBERSHIP.md#declared-key-groups-by-person-and-role)) |
 | Fine-grained row/project encryption inside a shared private log | Private groups (`chronolog/groups` `privateGroups`, `session.groups.seal`/`unsealRows`) + `chronolog/rls` (`groupBoxPolicy`, `sealRecipientsPolicy`) or `session.sealFor()`/`unseal()` |
 | Local-first encrypted AI memory & hybrid search (FTS5 BM25 + `sqlite-vec` k-NN + RRF) | Built-in `chronolog/sql` + `shared/helpers/hybrid-memory.mjs` (`templates/knowledge/domain.mjs`) |
 | Collaborative prose/code co-editing, Kanban ordering, maps, sets, counters | Built-in `chronolog/text` (`collaborativeText`) and `chronolog/crdt` (`lwwMap`, `orSet`, `pnCounter`, `orderedList`) |

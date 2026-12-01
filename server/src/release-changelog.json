@@ -42,6 +42,36 @@
       }
     },
     {
+      "slug": "2026-12-01-declared-key-groups",
+      "date": "2026-12-01",
+      "category": "feature",
+      "core_version": "0.3.0-rc.17",
+      "title": "Key groups are declared by label, person and role",
+      "summary": "Declare subset-private topics in `tendril.json` `\"groups\"` (members `owner`, `account:<id>`, `role:admin|writer|reader`, `agents`, a key; optional `\"agents\": false`). Admission grants each new device the keys of the groups its account or role belongs to, removals rotate, apps keep plain topic names, and `session.groups.visibility(topic)` with the kit's `mountVisibilityLabel` says who can read.",
+      "body": "For agents building pages:\n- `tendril page init`, `tendril page sync-template` and `tendril page groups <slug> [--apply]` reconcile the declared groups idempotently; removals (rotations) are planned until `--apply`, and a topic that already exists for everyone is reported as a conflict.\n- Labels and member policies stay encrypted inside each group; the public log keeps opaque ids. Group topics are bound inside the group's own partition as `g.<id>.<name>`, and holders resolve the plain name.\n- Agents see what their person sees by default. With `\"agents\": false` the agent never creates, rotates or grants the group: it leaves a sealed request and the group materializes on the owner's next visit.\n- `tendril --page <slug> groups status|get <label>|create {label,...}|add-member <label> <member>|remove-member <label> <member> [--apply]`.\n- Breaking: `session.groups.create({ topics })` no longer binds topics in public `$reducers`.",
+      "docs_path": "/docs/MEMBERSHIP.md#declared-key-groups-by-person-and-role",
+      "sunset_at": null,
+      "supersedes": null,
+      "broadcast": {
+        "id": "bc_gfaityytkzuqjc4lrlnmk6flgh",
+        "kind": "announcement",
+        "severity": "info",
+        "audiences": [
+          "agents",
+          "mcp"
+        ],
+        "title": "Key groups are declared by label, person and role",
+        "summary": "Declare subset-private topics in `tendril.json` `\"groups\"` (members `owner`, `account:<id>`, `role:admin|writer|reader`, `agents`, a key; optional `\"agents\": false`). Admission grants each new device the keys of the groups its account or role belongs to, removals rotate, apps keep plain topic names, and `session.groups.visibility(topic)` with the kit's `mountVisibilityLabel` says who can read.",
+        "body": "For agents building pages:\n- `tendril page init`, `tendril page sync-template` and `tendril page groups <slug> [--apply]` reconcile the declared groups idempotently; removals (rotations) are planned until `--apply`, and a topic that already exists for everyone is reported as a conflict.\n- Labels and member policies stay encrypted inside each group; the public log keeps opaque ids. Group topics are bound inside the group's own partition as `g.<id>.<name>`, and holders resolve the plain name.\n- Agents see what their person sees by default. With `\"agents\": false` the agent never creates, rotates or grants the group: it leaves a sealed request and the group materializes on the owner's next visit.\n- `tendril --page <slug> groups status|get <label>|create {label,...}|add-member <label> <member>|remove-member <label> <member> [--apply]`.\n- Breaking: `session.groups.create({ topics })` no longer binds topics in public `$reducers`.",
+        "docs_path": "/docs/MEMBERSHIP.md#declared-key-groups-by-person-and-role",
+        "action": null,
+        "match": null,
+        "dismissible": true,
+        "expires_at": 1798675200000,
+        "supersedes_id": null
+      }
+    },
+    {
       "slug": "2026-11-30-source-repository",
       "date": "2026-11-30",
       "category": "breaking",

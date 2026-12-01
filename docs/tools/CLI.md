@@ -404,6 +404,10 @@ tendril --page notes groups create '{"members":["<64-hex>"],"topics":{"hr":{"mod
 tendril --page knowledge groups create '{"members":["<64-hex>"]}' --registry groups --operation grp-2
 tendril --page knowledge groups add-member <group-id> <64-hex> --registry groups --operation grp-3
 tendril --page notes groups remove-member <group-id> <64-hex> --operation grp-4
+# Declared groups (tendril.json "groups"): reconcile; removals rotate only with --apply
+tendril page groups notes
+tendril page groups notes --apply
+tendril --page notes groups status
 
 # Kernel-enforced monotonic immutability locks ($seals)
 tendril --page notes seals inspect
@@ -449,8 +453,9 @@ Command reference (`tendril help`):
 | `admission invite\|revoke-invite\|set-open\|set-admin\|set-antispam\|block-author\|unblock-author\|vouch-author <json\|pk>` | The matching `$admission` actions |
 | `admission multisig-propose\|multisig-approve\|multisig-cancel` | `multisigAdmission` proposals |
 | `admission recovery-status\|recovery-setup\|recovery-request\|recovery-approve\|recovery-complete` | Social recovery |
-| `groups [list]`, `groups get <id>`, `groups of <topic>` | Key groups this session knows (`{id, epoch, distribution, hasKey}`), one group's on-log state, a topic's group (`default` when unbound). `--registry TOPIC` reads a private-group registry |
-| `groups create <json>` | `session.groups.create({members, admins?, topics?, distribution?, policy?, id?})`: a new envelope group (opaque 64-hex id; `topics` binds NEW topics to it in the same op) or, with `--registry`, a sealed private group |
+| `groups [list]`, `groups status`, `groups get <label\|id>`, `groups of <topic>` | Key groups this session knows (`{id, epoch, distribution, hasKey}`); the labeled groups this agent declared (`{label, id, held, policy?, plan?, pending?}`); one group by label or its on-log state; a topic's group and who can read it (`visibility`). `--registry TOPIC` reads a private-group registry |
+| `groups create <json>` | With `label`: declare a key group by person and role (`{label, members: ["owner","account:<id>","role:reader",...], agents?, topics: {name: binding}, imports?}`), created now or, when the agent is not one of its members, materialized on the owner's next visit. Without: `session.groups.create({members, admins?, topics?, distribution?, policy?, id?})` (opaque 64-hex id; `topics` are bound privately as `g.<id>.<name>`) or, with `--registry`, a sealed private group |
+| `groups add-member <label> <member>`, `groups remove-member <label> <member> [--apply]` | Change a labeled group's members (`owner`, `agents`, `role:…`, `account:<id>` or a key); a removal is planned until `--apply`, then rotates |
 | `groups rotate <id> [json]` | Rotate to a fresh epoch (`{members?, excludeMembers?, mode?}`) |
 | `groups add-member <id> <pk> [--admin]`, `groups remove-member <id> <pk>` | Add a member (lockboxes for every held epoch); remove one and rotate so it cannot read later writes |
 | `seals [inspect]`, `seals seal <json> --operation ID` | Read `$seals`; irreversibly pin reducers (`reducers: [topic]`) and `frozen`/`append-only` JSON paths. On private logs, `paths` may name only `$*` topics (`seal:private_path_public`) |

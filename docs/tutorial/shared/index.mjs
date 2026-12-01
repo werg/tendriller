@@ -14,6 +14,7 @@ export { mountPageBranches } from './helpers/branches-view.mjs';
 export { mountDiagnosticsPanel, registerLifecycleFlush } from './helpers/diagnostics-panel.mjs';
 export { mountDevTelemetry } from './helpers/dev-telemetry.mjs';
 export { mountGovernanceBanner } from './helpers/governance.mjs';
+export { mountVisibilityLabel, visibilityLabel, visibilityTarget } from './helpers/visibility.mjs';
 export { createSignalRequests } from './helpers/signal-request.mjs';
 export { createDraftGuard, holdWhilePendingOperations } from './helpers/live-updates.mjs';
 export { mountPublicStarterBar } from './ui/public-starter-bar.mjs';

@@ -4,6 +4,7 @@
 // Ed25519 attestation (`signHostAttestationV2`), and an online administrator admits it
 // atomically via `session.admitMember(...)` (which updates `$admission` AND seals
 // HPKE lockboxes into `$keys` in one public-control operation).
+import { declareLabeledGroup, groupDuties, groupStatus, normalizeGroupDeclaration, removeMemberRotating } from './groups.mjs';
 import {
   bytesToHex, createLogGenesis, decodeLogGenesis, decodeRecord,
   decodeSignedOperation, encodeRecord, genesisLogId, hexToBytes, operationIdDigest,
@@ -18,6 +19,7 @@ import { awaitingFallbackDelay, schedulerOf } from './sync-scheduler.mjs';
 import { onlinePeersOf } from './overlay.mjs';
 import { deriveKeyringKeys, isKeyringMember, keyringMemberRecord, keyringScope, keyringScopeOf, sessionCasReader, signKeyringAdmission } from './keyring.mjs';
 export { deriveHistory, HISTORY_STATES, roundConverged, trackHistory } from './history.mjs';
+export { synchronizeHost } from './host-sync.mjs';
 export {
   deriveKeyringKeys, isKeyringMember, KEYRING_LABEL, KEYRING_SCOPES, KEYRING_SUBJECT, keyringMemberRecord, keyringPrfSalt, keyringScopeOf,
   openKeyringBoxes, signKeyringAdmission,
@@ -1452,7 +1454,9 @@ export function createAdmission(session, {
         // (e.g. after multisig admission, delayed wrap keys, or concurrent epoch rotation).
         if (scopes.has('control') && hasCurrentKey && session.genesis.privateLog && typeof session.backfillMissingEpochBoxes === 'function') {
           const sealed = await session.backfillMissingEpochBoxes().catch(() => 0);
-          if (sealed > 0) await syncWithHost().catch(() => {});
+          // Declared key groups: heal and rotate held groups to their policies, act on group requests.
+          const grouped = await groupDuties(session).catch(() => 0);
+          if (sealed > 0 || grouped > 0) await syncWithHost().catch(() => {});
         }
         const capable = hasHostAdmission && hasCurrentKey && (session.isAdministrator(identity.publicKey) || session.isReader(identity.publicKey));
         // Pending requests are re-read when the host says they changed, or when this
@@ -1751,6 +1755,15 @@ export function createAdmission(session, {
   }
 
   const actions = {
+    /**
+     * Declare a key group by label (`session/groups.mjs`): create or reconcile it, or, when this
+     * device may not hold it, leave a sealed request that materializes on the owner's next visit.
+     * `options`: `{ bindings, imports, apply }`.
+     */
+    async 'groups.declare'(decl, options = {}) {
+      return administer(async () => declareLabeledGroup(session, store, normalizeGroupDeclaration(decl?.label, decl), options ?? {}));
+    },
+    'groups.status': async () => groupStatus(session, store),
     'admission.state': async () => state,
     'admission.refresh': async () => refresh(),
     async 'admission.approve'(publicKey, flags = {}) {
@@ -1786,8 +1799,10 @@ export function createAdmission(session, {
     async 'admission.remove'(publicKey) {
       return administer(async () => {
         if (publicKey === identity.publicKey) throw failure('ADMISSION_SELF_REMOVAL', 'Remove this device from another administrator device.');
-        // `removeMember` records the key in `$admission.admission.removed` itself (item-level).
-        await session.removeMember(publicKey, { rotateEpoch: session.genesis.privateLog });
+        // `removeMember` records the key in `$admission.admission.removed` itself (item-level). A key
+        // group this device must not rotate (it does not hold it) defers the removal to its holders.
+        const removal = await removeMemberRotating(session, publicKey, { rotateEpoch: session.genesis.privateLog });
+        if (removal.pending) return { pending: publicKey, groups: removal.groups, note: removal.note };
         const epoch = session.currentEpoch();
         if (typeof onEpochRotated === 'function') {
           try { await onEpochRotated({ epoch, reason: 'removed', publicKey }); } catch {}
@@ -1808,7 +1823,12 @@ export function createAdmission(session, {
           (m.subject || 'device') === 'device').map(m => m.publicKey);
         if (devices.includes(identity.publicKey)) throw failure('ADMISSION_SELF_REMOVAL', 'Remove your own account\'s devices from another administrator\'s device.');
         if (!devices.length) throw failure('ACCOUNT_UNKNOWN', 'No device of that account is a member of this page.');
-        for (const publicKey of devices) await session.removeMember(publicKey, { rotateEpoch: session.genesis.privateLog });
+        const pending = [];
+        for (const publicKey of devices) {
+          const removal = await removeMemberRotating(session, publicKey, { rotateEpoch: session.genesis.privateLog });
+          if (removal.pending) pending.push(publicKey);
+        }
+        if (pending.length) return { accountId, removed: devices.filter(pk => !pending.includes(pk)), pending, note: 'Devices holding a key group this device must not rotate are removed on the owner\'s next visit.' };
         const epoch = session.currentEpoch();
         if (typeof onEpochRotated === 'function') {
           try { await onEpochRotated({ epoch, reason: 'removed', publicKey: devices.at(-1) }); } catch {}

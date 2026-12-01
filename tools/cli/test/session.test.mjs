@@ -255,6 +255,13 @@ test('extended sql, finality, and permissions CLI subcommands delegate to Chrono
       addMember: async (id, pk, options) => { calls.push(['groups.addMember', id, pk, options]); return fakeOp('grp-3'); },
       removeMember: async (id, pk, options) => { calls.push(['groups.removeMember', id, pk, options]); return { epoch: 2, operation: fakeOp('grp-4') }; },
     },
+    extensions: {
+      call: async (name, args) => {
+        calls.push([name, ...args]);
+        if (name === 'groups.status') return [{ label: 'stats', id: 'ef'.repeat(32), exists: true, held: true, holders: 3, policy: { label: 'stats', members: ['owner', 'role:reader'] } }];
+        return { label: args[0].label, id: 'ef'.repeat(32), status: 'updated' };
+      },
+    },
   };
 
   await runSessionCommand({ session }, 'sql', ['audit'], { topic: 'db', table: 'items', limit: '20' });
@@ -292,6 +299,14 @@ test('extended sql, finality, and permissions CLI subcommands delegate to Chrono
   await runSessionCommand({ session }, 'groups', ['add-member', group, member], { admin: true, registry: 'teams' });
   assert.equal((await runSessionCommand({ session }, 'groups', ['remove-member', group, member])).epoch, 2);
   await assert.rejects(runSessionCommand({ session }, 'groups', ['rotate', 'hr']), /32\/64 lowercase hex/u);
+  // Labeled groups by person and role go through the page owner.
+  await runSessionCommand({ session }, 'groups', ['create', JSON.stringify({ label: 'journal', members: ['owner'], agents: false, topics: { journal: { module: 'app/journal' } } })]);
+  assert.ok(calls.some(c => c[0] === 'groups.declare' && c[1].label === 'journal' && c[1].agents === false && c[1].topics[0] === 'journal' && c[2].bindings.journal.module === 'app/journal'));
+  assert.equal((await runSessionCommand({ session }, 'groups', ['get', 'stats'])).holders, 3);
+  await runSessionCommand({ session }, 'groups', ['add-member', 'stats', 'account:acct_bob']);
+  assert.ok(calls.some(c => c[0] === 'groups.declare' && c[1].members.includes('account:acct_bob') && c[1].members.includes('role:reader')));
+  await runSessionCommand({ session }, 'groups', ['remove-member', 'stats', 'role:reader'], { apply: true });
+  assert.ok(calls.some(c => c[0] === 'groups.declare' && !c[1].members.includes('role:reader') && c[2].apply === true));
   await assert.rejects(runSessionCommand({ session }, 'admission', ['compartment', '{}']), /Use admission/u);
   await runSessionCommand({ session }, 'admission', ['set-antispam', JSON.stringify({ minPowBits: 8 })], { operation: 'as-1' });
   await runSessionCommand({ session }, 'admission', ['vouch-author', 'ab'.repeat(32)], { operation: 'va-1' });

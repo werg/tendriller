@@ -429,17 +429,22 @@ export async function initializeWorkspacePage(workspace, slug, { context, source
   if (!existsSync(domainScript)) {
     throw failure('page_init_missing', `pages/${slug} needs setup.mjs or domain.mjs to initialize.`);
   }
-  const [{ prepareHost }, { initializePageData }, domain] = await Promise.all([
+  const [{ prepareHost }, { initializePageData }, domain, declared] = await Promise.all([
     importSharedKitModule(workspace.root, 'helpers/prepare-host.mjs'),
     importSharedKitModule(workspace.root, 'helpers/page-data.mjs'),
     import(pathToFileURL(domainScript).href),
+    import('./page-groups.mjs').then(m => m.pageGroupDeclarations(workspace.root, slug)),
   ]);
+  // Topics a declared key group owns are bound inside that group, never in the default partition.
+  const grouped = new Set(Object.values(declared.groups).flatMap(group => group.topics));
+  const defaultTopics = domain.topics ? Object.fromEntries(Object.entries(domain.topics).filter(([topic]) => !grouped.has(topic))) : domain.topics;
   const { admissionSchedule, seals, browserFirst = false, ownerGrant, authority, signalPolicy, snapshotTrust, fuel, paranoid } = genesis;
   const executionProfile = domain.executionProfile ?? 'chronolog-v2-sqlite';
   const prepared = await prepareHost(page, { definition: domain.definition, executionProfile, admissionSchedule, seals });
   const initialized = await initializePageData(page, {
     imports: domain.imports,
-    topics: domain.topics,
+    topics: defaultTopics,
+    ...(grouped.size ? { groups: { declarations: declared.groups, bindings: declared.bindings, imports: declared.imports } } : {}),
     browserFirst,
     ownerGrant,
     authority,
@@ -752,10 +757,14 @@ export async function syncTemplateInstances(workspace, { slug, template: only, f
     if ((!outdated && !force) || dryRun) { results.push({ ...entry, action: outdated ? 'would-sync' : 'current' }); continue; }
     if (!existsSync(join(workspace.paths.pages, (await workspace.page(instance.slug)).id, 'initialized.json'))) { results.push({ ...entry, action: 'skipped', reason: 'not_initialized' }); continue; }
     const reducers = attach ? await syncReducers(workspace, instance.slug, template, { attach, signal }) : { action: 'skipped', reason: 'agent_program_required' };
+    // Declared key groups follow the template too; removals stay planned until `tendril page groups <slug> --apply`.
+    const pageGroups = await import('./page-groups.mjs');
+    const declaresGroups = Object.keys((await pageGroups.pageGroupDeclarations(workspace.root, instance.slug)).groups).length > 0;
+    const groups = attach && declaresGroups ? (await pageGroups.pageGroupsCommand(workspace, instance.slug, { attach, signal })).groups : [];
     const built = await buildWorkspacePage(workspace, instance.slug, { signal });
     const published = await publishWorkspacePage(workspace, instance.slug, { context: built.context, source: built.source, signal });
     await writeJson(instancePath(workspace.root, instance.slug), { ...instance, slug: undefined, templateVersion: template.version, templateDigest: template.digest, syncedAt: new Date().toISOString() });
-    results.push({ ...entry, action: 'synced', reducers, publicationId: published.publicationId, version: published.version });
+    results.push({ ...entry, action: 'synced', reducers, ...(groups.length ? { groups } : {}), publicationId: published.publicationId, version: published.version });
   }
   return { instances: results };
 }
@@ -782,7 +791,10 @@ async function syncReducers(workspace, slug, template, { attach, signal }) {
       sources[specifier] = source;
     }
     const topics = {};
+    const { groups: declaredGroups } = await import('./page-groups.mjs').then(m => m.pageGroupDeclarations(workspace.root, slug));
+    const grouped = new Set(Object.values(declaredGroups).flatMap(group => group.topics));
     for (const [topic, binding] of Object.entries(domain.topics ?? {})) {
+      if (grouped.has(topic)) continue;
       const current = live?.topics?.[topic];
       if (!current || current.module !== binding.module || JSON.stringify(current.config ?? null) !== JSON.stringify(binding.config ?? null)) topics[topic] = binding;
     }

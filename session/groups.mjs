@@ -157,8 +157,10 @@ export async function declareGroup(session, decl, { id = randomGroupId(), bindin
   const state = session.groups.get(id);
   const conflicts = state ? [] : topicConflicts(session, id, decl);
   if (conflicts.length) return { id, status: 'conflict', conflicts };
-  for (const topic of decl.topics) if (!bindings[topic]) throw failure('group_topic_unknown', `groups.${decl.label} names topic ${topic}, which the page's domain does not define.`);
-  const topicBindings = Object.fromEntries(decl.topics.map(t => [t, bindings[t]]));
+  // A new group needs every topic's binding; an existing one only those it does not bind yet.
+  const unbound = topic => !state || (() => { try { return session.resolveTopic(topic) !== `g.${id}.${topic}`; } catch { return true; } })();
+  for (const topic of decl.topics) if (!bindings[topic] && unbound(topic) && (!state || session.groups.hasKey(id, session.groups.currentEpoch(id)))) throw failure('group_topic_unknown', `groups.${decl.label} names topic ${topic}, which the page's domain does not define.`);
+  const topicBindings = Object.fromEntries(decl.topics.filter(t => bindings[t]).map(t => [t, bindings[t]]));
   const held = state ? session.groups.hasKey(id, session.groups.currentEpoch(id)) : false;
   // Removals are destructive (a rotation): report them first, act only with `apply`.
   const plan = state ? session.groups.plan(id, policyOf(decl)) : null;
@@ -183,7 +185,7 @@ export async function declareGroup(session, decl, { id = randomGroupId(), bindin
     return { id, status: 'created', members };
   }
   // Existing group this administrator holds: topics, policy, then holders.
-  const missingTopics = decl.topics.filter(t => session.resolveTopic(t) !== `g.${id}.${t}`);
+  const missingTopics = decl.topics.filter(t => bindings[t] && session.resolveTopic(t) !== `g.${id}.${t}`);
   let changed = false;
   if (missingTopics.length) {
     await (await session.updatePrivateReducers({ group: id, imports, topics: Object.fromEntries(missingTopics.map(t => [`g.${id}.${t}`, bindings[t]])) })).materialized();

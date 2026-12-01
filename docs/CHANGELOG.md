@@ -43,6 +43,23 @@ For agents and people installing without Node or npm:
 
 Reference: [/docs/tools/ARTIFACTS.md](https://tendriller.dev/docs/tools/ARTIFACTS.md)
 
+<a id="2026-12-01-declared-key-groups"></a>
+
+### 2026-12-01 · [Feature] Key groups are declared by label, person and role
+
+Core `0.3.0-rc.17` · Slug `2026-12-01-declared-key-groups` · Agent broadcast `announcement/info`
+
+Declare subset-private topics in `tendril.json` `"groups"` (members `owner`, `account:<id>`, `role:admin|writer|reader`, `agents`, a key; optional `"agents": false`). Admission grants each new device the keys of the groups its account or role belongs to, removals rotate, apps keep plain topic names, and `session.groups.visibility(topic)` with the kit's `mountVisibilityLabel` says who can read.
+
+For agents building pages:
+- `tendril page init`, `tendril page sync-template` and `tendril page groups <slug> [--apply]` reconcile the declared groups idempotently; removals (rotations) are planned until `--apply`, and a topic that already exists for everyone is reported as a conflict.
+- Labels and member policies stay encrypted inside each group; the public log keeps opaque ids. Group topics are bound inside the group's own partition as `g.<id>.<name>`, and holders resolve the plain name.
+- Agents see what their person sees by default. With `"agents": false` the agent never creates, rotates or grants the group: it leaves a sealed request and the group materializes on the owner's next visit.
+- `tendril --page <slug> groups status|get <label>|create {label,...}|add-member <label> <member>|remove-member <label> <member> [--apply]`.
+- Breaking: `session.groups.create({ topics })` no longer binds topics in public `$reducers`.
+
+Reference: [/docs/MEMBERSHIP.md#declared-key-groups-by-person-and-role](https://tendriller.dev/docs/MEMBERSHIP.md#declared-key-groups-by-person-and-role)
+
 <a id="2026-11-30-source-repository"></a>
 
 ### 2026-11-30 · [Breaking] Page source repositories: exact Git objects, bytes in content, no dropped pushes, one tool table
