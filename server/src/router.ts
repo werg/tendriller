@@ -23,7 +23,7 @@ import { polarWebhookRoute, pricingPage, routeBillingDashboard, selfHostPage } f
 import { resolveCustomDomainRequest, routeCustomDomains } from "./custom-domains";
 import { resolveSubdomainRequest } from "./subdomains";
 import { redeemPageCode, redeemPageSession, routeInvite, routePageAuth } from "./accounts/page";
-import { pageSignInChecked, pageSignInCheckedCookieHeader, readPageSessionCookie } from "./accounts/local-auth";
+import { authFormAction, pageSignInChecked, pageSignInCheckedCookieHeader, readPageSessionCookie } from "./accounts/local-auth";
 import { passkeyBroker } from "./passkey-broker";
 import { CORS_HEADERS, errorResponse, json, readBody, readJson, toErrorResponse, withCors } from "./http";
 import { escapeHtml, landingPage } from "./inject";
@@ -551,7 +551,7 @@ async function routeInner(
           <label class="check-item"><input type="checkbox" name="lifetime" value="ephemeral"${ephemeral ? " checked" : ""}><span class="check-copy"><span class="check-title">Temporary 24-hour tryout</span><span class="check-desc">Automatically removed after 24 hours unless you click Keep.</span></span></label>
           <div class="actions"><button type="submit">${heading}</button><a class="button secondary" href="/dashboard">Cancel</a></div>
         </form></section>`;
-      return servicePage(heading, body, "", 200);
+      return servicePage(heading, body, "", 200, { formAction: authFormAction(env) });
     }
     try {
       await requireWritesOpen(env);

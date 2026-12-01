@@ -547,7 +547,8 @@ export async function publishEncryptedWorkspacePage(workspace, slug, { context, 
     paranoid,
   });
   const existingPublicMain = (await session.query('$publications', { branch: 'main' }).catch(() => null))?.value ?? null;
-  const hasPublicShell = Boolean(existingPublicMain?.files?.some(f => f.path === 'shell.mjs'));
+  const existingMainFiles = existingPublicMain?.current?.files ?? existingPublicMain?.files ?? [];
+  const hasPublicShell = Boolean(existingMainFiles.some(f => f.path === 'shell.mjs'));
   const publishPublicShell = !skipPublicShell && ((targetGroup === 'default' && targetBranch === 'main') || !hasPublicShell);
   if (publishPublicShell) {
     await writePageOutput(plan.source.output, built.publicFiles);
@@ -585,8 +586,9 @@ export async function publishFromSource(workspace, slug, { session, repo, pageDi
     const existingPublicMain = session
       ? ((await session.query('$publications', { branch: 'main' }).catch(() => null))?.value ?? null)
       : null;
-    const hasPublicShell = Boolean(existingPublicMain?.files?.some(f => f.path === 'shell.mjs'));
-    const hasLegacyPublicMain = Boolean(existingPublicMain?.files?.length && !hasPublicShell);
+    const existingMainFiles = existingPublicMain?.current?.files ?? existingPublicMain?.files ?? [];
+    const hasPublicShell = Boolean(existingMainFiles.some(f => f.path === 'shell.mjs'));
+    const hasLegacyPublicMain = Boolean(existingMainFiles.length && !hasPublicShell);
     const useEncrypted = plan.mode === 'bundle' && isPrivateLog && (
       declaredMode === 'encrypted'
       || (group && group !== 'default')

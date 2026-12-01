@@ -6,7 +6,7 @@ export function authorizationPage(title: string, body: string, callbackOrigin?: 
   const response = servicePage(title, body);
   // Browsers also apply form-action to the redirect after the same-origin POST.
   const formTargets = callbackOrigin ? `'self' ${callbackOrigin}` : "'self'";
-  response.headers.set('Content-Security-Policy', `default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; form-action ${formTargets}; base-uri 'none'; frame-ancestors 'none'`);
+  response.headers.set('Content-Security-Policy', `default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self'; form-action ${formTargets}; base-uri 'none'; frame-ancestors 'none'`);
   response.headers.set('Referrer-Policy', 'no-referrer');
   response.headers.set('X-Content-Type-Options', 'nosniff');
   return response;
