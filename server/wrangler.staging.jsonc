@@ -23,15 +23,15 @@
     "bindings": [
       {
         "name": "TENDRIL",
-        "class_name": "TendrilS16"
+        "class_name": "TendrilS18"
       },
       {
         "name": "ADMISSION",
-        "class_name": "AdmissionS16"
+        "class_name": "AdmissionS18"
       },
       {
         "name": "AGENT_HUB",
-        "class_name": "AgentHubS16"
+        "class_name": "AgentHubS18"
       }
     ]
   },
@@ -52,13 +52,14 @@
     { "tag": "storage-13", "new_sqlite_classes": ["TendrilS13", "AdmissionS13", "AgentHubS13"] },
     { "tag": "storage-14", "new_sqlite_classes": ["TendrilS14", "AdmissionS14", "AgentHubS14"] },
     { "tag": "storage-15", "new_sqlite_classes": ["TendrilS15", "AdmissionS15", "AgentHubS15"] },
-    { "tag": "storage-16", "new_sqlite_classes": ["TendrilS16", "AdmissionS16", "AgentHubS16"] }
+    { "tag": "storage-16", "new_sqlite_classes": ["TendrilS16", "AdmissionS16", "AgentHubS16"] },
+    { "tag": "storage-18", "new_sqlite_classes": ["TendrilS18", "AdmissionS18", "AgentHubS18"] }
   ],
   "d1_databases": [
     {
       "binding": "ACCOUNTS",
-      "database_name": "tendriller-staging-s16-accounts",
-      "database_id": "95cff8c4-20f0-4312-8b2a-297f903f640b",
+      "database_name": "tendriller-staging-s18-accounts",
+      "database_id": "c3003fd5-bb8c-47fe-99d1-8692c77a324e",
       "migrations_dir": "migrations"
     }
   ],
