@@ -5,7 +5,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { createApplicationSession, createLogGenesis, openApplicationDevice, privatePublicationsTopic } from '@chronolog/peer-session';
-import { MemoryBytesStore } from '@chronolog/peer-session/kernel';
+import { MemoryBytesStore, verifyClaim } from '@chronolog/peer-session/kernel';
 import { createBytesStoreCasMirrorStore, createCasMirrorClient, createCasMirrorHandler } from '@chronolog/peer-session/mirror';
 import {
   attachPrivateReleaseKeeper, openPrivateRelease, privateReleaseRoots, privateReleaseTreeRoot, publishPrivateRelease,
@@ -49,7 +49,7 @@ async function page() {
     members: [member, other].map(d => ({ publicKey: d.identity.publicKey, wrapKey: d.wrapKey.publicKey, writer: true, reader: true })),
   });
   const agent = await createApplicationSession({ device: admin, genesis: gen.genesisBytes, casNodes: gen.casNodes, epochKeys: new Map([[0, gen.epoch0Key]]) });
-  return { gen, agent, member, other };
+  return { gen, agent, member, other, signer: admin.identity };
 }
 
 const reader = (gen, device, mirrorUrl) => createApplicationSession({
@@ -230,14 +230,18 @@ describe('private releases', () => {
       // Failing mirror: publishPrivateRelease must throw BEFORE updating chronolog.publications.default.
       let uploads = 0;
       const failingMirror = { pushSubgraph: async () => { uploads++; throw new Error('MIRROR_REJECTED'); } };
-      await assert.rejects(
-        () => publishPrivateRelease(agent, { files: APP.slice(0, 3), entry: 'app.mjs', mirror: failingMirror }),
-        /MIRROR_REJECTED/u,
-      );
-      assert.ok(uploads >= 1, 'attempted mirror upload before activation');
+      for (let attempt = 0; attempt < 4; attempt++) {
+        await assert.rejects(
+          () => publishPrivateRelease(agent, { files: APP.slice(0, 3), entry: 'app.mjs', params: { attempt }, mirror: failingMirror }),
+          /MIRROR_REJECTED/u,
+        );
+      }
+      assert.equal(uploads, 4, 'attempted mirror upload before activation');
       const currentAfterFail = (await agent.query(privatePublicationsTopic('default'), { branch: 'main' })).value;
       assert.equal(currentAfterFail.revision, 1, 'failed mirror upload never advances the selected release');
       assert.equal(currentAfterFail.current.treeRoot, first.treeRoot);
+      assert.deepEqual(Object.keys(agent.topic('$publications').retained), [first.retainKey]);
+      assert.deepEqual(agent.topic('$publications').retained[first.retainKey].sets, [first.roots]);
 
       // Retrying the exact same release files once the mirror recovers stays at revision 1 (idempotent).
       const retrySame = await publishPrivateRelease(agent, { files: APP.slice(0, 2), entry: 'app.mjs', mirror: goodMirror });
@@ -245,7 +249,51 @@ describe('private releases', () => {
       // Retrying the new files once the mirror recovers cleanly creates revision 2.
       const second = await publishPrivateRelease(agent, { files: APP.slice(0, 3), entry: 'app.mjs', mirror: goodMirror });
       assert.equal(second.revision, 2);
+      for (let attempt = 0; attempt < 4; attempt++) {
+        assert.equal((await publishPrivateRelease(agent, { files: APP.slice(0, 3), entry: 'app.mjs', mirror: goodMirror })).revision, 2);
+      }
+      assert.deepEqual(agent.topic('$publications').retained[first.retainKey].sets, [first.roots, second.roots]);
     } finally {
+      await agent.close();
+    }
+  });
+
+  it('signs the source derivation of an encrypted release', async () => {
+    const { agent, signer } = await page();
+    try {
+      const derivation = 'cas:sha256-' + 'a'.repeat(64);
+      const published = await publishPrivateRelease(agent, {
+        files: APP.slice(0, 2), entry: 'app.mjs', derivation, runtime: 'tendriller-private-page-build/v1', signer,
+      });
+      const release = (await agent.query(privatePublicationsTopic('default'), { branch: 'main' })).value.current;
+      assert.equal(release.derivation, derivation);
+      assert.equal(release.claim.payload.outputRef, published.treeRoot);
+      assert.equal(release.claim.signer, signer.publicKey);
+      assert.equal(verifyClaim(release.claim, 'publication'), true);
+    } finally {
+      await agent.close();
+    }
+  });
+
+  it('lets just one first publication activate when two builds finish concurrently', async () => {
+    const { agent } = await page();
+    const started = Promise.withResolvers();
+    const finish = Promise.withResolvers();
+    const slowMirror = { pushSubgraph: async () => { started.resolve(); await finish.promise; return true; } };
+    const slow = publishPrivateRelease(agent, { files: APP.slice(0, 2), entry: 'app.mjs', mirror: slowMirror });
+    try {
+      await Promise.race([started.promise, slow]);
+      const fast = await publishPrivateRelease(agent, {
+        files: APP.slice(0, 3), entry: 'app.mjs', mirror: { pushSubgraph: async () => true },
+      });
+      assert.equal(fast.revision, 1);
+      finish.resolve();
+      await assert.rejects(slow, { code: 'publication_revision_conflict' });
+      assert.deepEqual(Object.keys(agent.topic('$publications').retained), [fast.retainKey]);
+      assert.equal((await agent.query(privatePublicationsTopic('default'), { branch: 'main' })).value.current.treeRoot, fast.treeRoot);
+    } finally {
+      finish.resolve();
+      await slow.catch(() => {});
       await agent.close();
     }
   });

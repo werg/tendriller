@@ -142,6 +142,33 @@ test('createShareTarget consumes and deletes staged cache entry and strips _shar
   assert.equal(await shareTarget.consume(), null);
 });
 
+test('createShareTarget retries an empty inbox and notifies each listener once', async () => {
+  const scope = 'https://app.test/p/';
+  const id = '0123456789abcdef';
+  const location = new URL(scope);
+  let meta;
+  const cache = { async match() { return meta; }, async delete() { meta = undefined; } };
+  const ctx = {
+    URL, location, queueMicrotask,
+    history: { state: null, replaceState: (_s, _t, url) => { location.href = url; } },
+    caches: { async open() { return cache; } },
+  };
+  runInNewContext(shareBundle.outputFiles[0].text, ctx);
+  const target = ctx.ShareTarget.createShareTarget(scope);
+  assert.equal(await target.consume(), null);
+  location.searchParams.set('_shared', id);
+  assert.equal(await target.consume(), null);
+  assert.equal(location.searchParams.get('_shared'), id);
+
+  meta = new Response(JSON.stringify({ text: 'Ready now' }));
+  const seen = [];
+  target.onShare(payload => seen.push(['a', payload.text]));
+  target.onShare(payload => seen.push(['b', payload.text]));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(seen, [['a', 'Ready now'], ['b', 'Ready now']]);
+  assert.equal(location.search, '');
+});
+
 test('shareOrDownloadFile uses native file share when available and falls back to download', async () => {
   const origNav = globalThis.navigator;
   const origDoc = globalThis.document;

@@ -1,4 +1,11 @@
 import type { CasMirrorClient } from '@chronolog/peer-session/mirror';
+import type { SignedClaim } from '@chronolog/peer-session/kernel';
+
+interface ReleaseProvenanceOptions {
+  readonly derivation?: string;
+  readonly runtime?: string;
+  readonly signer?: { readonly publicKey: string; readonly privateKey: CryptoKey };
+}
 
 export declare const PRIVATE_RELEASE_META: 'tendril-release.json';
 export declare const PRIVATE_RELEASE_META_FORMAT: 'tendriller-private-release/v1';
@@ -34,6 +41,8 @@ export interface PrivateRelease {
   readonly entry: string;
   readonly files: readonly PrivateReleaseFile[];
   readonly treeRoot: string;
+  readonly derivation?: string;
+  readonly claim?: SignedClaim<'publication'>;
 }
 
 export interface PrivateReleaseInputFile {
@@ -46,7 +55,7 @@ export declare function sha256Hex(bytes: Uint8Array | ArrayBuffer): Promise<stri
 export declare function privateReleaseTreeRoot(files: readonly PrivateReleaseFile[]): Promise<string>;
 export declare function privateReleaseRoots(release: { readonly files?: readonly PrivateReleaseFile[] } | null | undefined): string[];
 
-export declare function preparePrivateRelease(session: unknown, options: {
+export declare function preparePrivateRelease(session: unknown, options: ReleaseProvenanceOptions & {
   readonly files: readonly PrivateReleaseInputFile[];
   readonly entry: string;
   readonly css?: readonly string[];
@@ -57,7 +66,7 @@ export declare function preparePrivateRelease(session: unknown, options: {
   readonly expectedRevision?: number;
   readonly signal?: AbortSignal;
 }): Promise<{
-  readonly input: { readonly action: 'publish'; readonly branch?: string; readonly entry: string; readonly files: readonly PrivateReleaseFile[]; readonly treeRoot: string; readonly expectedRevision?: number };
+  readonly input: { readonly action: 'publish'; readonly branch?: string; readonly entry: string; readonly files: readonly PrivateReleaseFile[]; readonly treeRoot: string; readonly expectedRevision?: number; readonly derivation?: string; readonly claim?: SignedClaim<'publication'> };
   readonly retain: { readonly key: string; readonly roots: readonly string[] };
 }>;
 
@@ -70,7 +79,7 @@ export declare function uploadPrivateReleaseNodes(
 
 export interface PublishedPrivateRelease {
   readonly opId: string;
-  readonly retainOpId: string;
+  readonly retainOpId: string | null;
   readonly revision: number;
   readonly treeRoot: string;
   readonly retainKey: string;
@@ -79,7 +88,7 @@ export interface PublishedPrivateRelease {
   readonly branch: string;
 }
 
-export declare function publishPrivateRelease(session: unknown, options: {
+export declare function publishPrivateRelease(session: unknown, options: ReleaseProvenanceOptions & {
   readonly files: readonly PrivateReleaseInputFile[];
   readonly entry: string;
   readonly css?: readonly string[];

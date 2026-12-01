@@ -171,13 +171,19 @@ async function refreshCfSaasHostname(env: Env, cfHostnameId: string) {
 }
 
 async function deleteCfSaasHostname(env: Env, cfHostnameId: string): Promise<void> {
-  if (!cfSaasConfigured(env) || !cfHostnameId) return;
+  if (!cfSaasConfigured(env)) throw new HttpError(503, "saas_hostname_unconfigured", "Cloudflare custom hostname management is unavailable.");
+  let res: Response;
   try {
-    await fetch(
+    res = await fetch(
       `${cfSaasBase(env)}/zones/${encodeURIComponent(env.CF_SAAS_ZONE_ID!)}/custom_hostnames/${encodeURIComponent(cfHostnameId)}`,
-      { method: "DELETE", headers: { Authorization: `Bearer ${env.CF_SAAS_API_TOKEN!}` } },
+      { method: "DELETE", headers: { Authorization: `Bearer ${env.CF_SAAS_API_TOKEN!}` }, signal: AbortSignal.timeout(10_000) },
     );
-  } catch { /* best-effort cleanup */ }
+  } catch {
+    throw new HttpError(502, "saas_hostname_failed", "Could not remove the Cloudflare hostname.");
+  }
+  await res.body?.cancel().catch(() => {});
+  if (res.ok || res.status === 404) return;
+  throw new HttpError(502, "saas_hostname_failed", `Could not remove the Cloudflare hostname (${res.status}).`);
 }
 
 async function verifyDnsTxtRecord(env: Env, txtName: string, expectedValue: string): Promise<boolean> {
@@ -234,7 +240,7 @@ export async function resolveCustomDomainRequest(
 export async function cleanupPageCustomDomain(env: Env, tendrilId: string): Promise<void> {
   if (!env.ACCOUNTS) return;
   const row = await env.ACCOUNTS.prepare("SELECT cf_hostname_id FROM custom_domains WHERE tendril_id = ?")
-    .bind(tendrilId).first<{ cf_hostname_id: string | null }>().catch(() => null);
+    .bind(tendrilId).first<{ cf_hostname_id: string | null }>();
   if (row?.cf_hostname_id) await deleteCfSaasHostname(env, row.cf_hostname_id);
 }
 
@@ -663,7 +669,7 @@ export async function routeCustomDomains(req: Request, env: Env, url: URL): Prom
 
     return errorResponse(404, "not_found");
   } catch (err) {
-    if (!wantsJson && err instanceof HttpError && err.status >= 400 && err.status < 500) {
+    if (!wantsJson && err instanceof HttpError && ((err.status >= 400 && err.status < 500) || err.code.startsWith("saas_hostname_"))) {
       return redirect(`/dashboard/domains?error=${encodeURIComponent(err.message)}`, 303);
     }
     return toErrorResponse(err);

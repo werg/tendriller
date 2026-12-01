@@ -9,14 +9,12 @@ import { publicBase } from "../urls";
 import { serviceSession } from "./auth";
 import { requireWritesOpen } from "../service-state";
 import { viewerPreferences } from "../paranoid";
-import { cleanupPageCustomDomain } from "../custom-domains";
 import { bulkLifecycle, lifecycleUsage, listAccountPages, listSharedPages, parseListQuery, runQuotaCheck } from "../page-lifecycle";
 
 /** Delete a page entirely from the host (its devices keep their data). */
 export async function removeOwnedPage(env: Env, accountId: string, id: string): Promise<void> {
   const owned = await env.ACCOUNTS.prepare("SELECT 1 FROM tendrils WHERE id = ? AND owner_account = ?").bind(id, accountId).first();
   if (!owned) throw new HttpError(404, "not_found", "No such page");
-  await cleanupPageCustomDomain(env, id);
   const response = await env.TENDRIL.get(env.TENDRIL.idFromName(id)).fetch(new Request("https://tendril.internal/account/delete", {
     method: "POST", headers: { "x-account-id": accountId },
   }));

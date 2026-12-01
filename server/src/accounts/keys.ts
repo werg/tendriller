@@ -11,7 +11,6 @@ import { DEFAULT_THEME_COLOR, isEmojiIcon } from "../pwa";
 import { avatar, icon, renderShell, servicePage } from "./ui";
 import { copyAttrs, renderCopyText, SITE_COPY } from "../site-copy";
 import { brandBase, brandMark } from "../brand";
-import { cleanupPageCustomDomain } from "../custom-domains";
 import { checkSubdomainAvailability, setPageSubdomain, subdomainPlanAllowed } from "../subdomains";
 import { allocateFork, createPageFromBlueprint, forkLifetime } from "../owner-pages";
 import { accountGrants, createJoinCode, listAccountAgents, revokeAgent, setAgentGrant, setPagePrimaryAgent } from "../agents";
@@ -561,7 +560,6 @@ export async function dashboard(req: Request, env: Env, url: URL): Promise<Respo
     const form = new URLSearchParams(new TextDecoder().decode(await readBody(req, 4096)));
     if (form.get("confirm") !== id) return errorResponse(400, "confirmation_required", "Confirm deleting this page");
     if (!await owned(id)) return errorResponse(404, "not_found");
-    await cleanupPageCustomDomain(env, id);
     const response = await pageFetch(id, "delete", { method: "POST" });
     if (!response.ok) return errorResponse(502, "unavailable", "The page could not be deleted. Try again.");
     return new Response(null, { status: 303, headers: { Location: "/dashboard?deleted=1", "Cache-Control": "no-store" } });

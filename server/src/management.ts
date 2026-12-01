@@ -14,7 +14,6 @@ import { DEFAULT_THEME_COLOR, isEmojiIcon } from './pwa';
 import { HttpError, readBody } from './http';
 import { avatar, icon, renderShell } from './accounts/ui';
 import { copyAttrs, renderCopyText, SITE_COPY } from './site-copy';
-import { cleanupPageCustomDomain } from './custom-domains';
 import { getPageSubdomain, setPageSubdomain, subdomainPlanAllowed } from './subdomains';
 import { getAccountEntitlements } from './billing/entitlements';
 import { hostApprovalBinding, requireHostApprovalBinding, requireHostApprovalPolicy } from './owner-review';
@@ -309,7 +308,6 @@ export async function handleManagement(t: Tendril, req: Request, base: string, p
       if ((form.get('confirm') ?? '').trim() !== 'DELETE') throw new HttpError(400, 'confirmation_required', 'Type DELETE to confirm deleting this page.');
       await commit(() => {});
       const dashboardUrl = text(t.env.PUBLIC_BASE + '/dashboard?deleted=1');
-      await cleanupPageCustomDomain(t.env, t.tid);
       await t.destroy();
       const deletedHtml = renderPageDeletedHtml({ base, dashboardUrl });
       return new Response(deletedHtml,

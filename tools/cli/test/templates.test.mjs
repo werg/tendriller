@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { cp, mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { copyTemplateToPage, createPageFromTemplate, describeTemplate, ejectInstance, findSessionInstance, hasPageModule, initializeWorkspacePage, listTemplates, loadTemplate, pageSource, rawParams, resolveParams, scaffoldTemplate, sessionIdentity, syncTemplateInstances } from '../lib/templates.mjs';
+import { buildAndPublishWorkspacePage, copyTemplateToPage, createPageFromTemplate, describeTemplate, ejectInstance, findSessionInstance, hasPageModule, initializeWorkspacePage, listTemplates, loadTemplate, pageSource, publishFromCommit, publishFromSource, rawParams, resolveParams, scaffoldTemplate, sessionIdentity, syncTemplateInstances } from '../lib/templates.mjs';
 import { parseArgs } from '../lib/args.mjs';
 
 const starter = fileURLToPath(new URL('../../../docs/tutorial/', import.meta.url));
@@ -40,6 +40,77 @@ function stubWorkspace(root) {
   };
   return { workspace, created };
 }
+
+test('historical custom publication runs the selected commit scripts and rejects encrypted custom builds', async t => {
+  const root = await workspaceFolder();
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const { workspace } = stubWorkspace(root);
+  await workspace.createPage('demo', {});
+  const pageDir = join(root, 'pages', 'demo');
+  await mkdir(pageDir, { recursive: true });
+  await writeFile(join(pageDir, 'build.mjs'), 'export function buildPage() { throw new Error("live checkout build"); }');
+  await writeFile(join(pageDir, 'publish.mjs'), 'export function publishPage() { throw new Error("live checkout publisher"); }');
+  const sha = 'a'.repeat(40);
+  const derivation = 'cas:sha256-' + 'b'.repeat(64);
+  const files = new Map(Object.entries({
+    'build.mjs': `import { mkdir, writeFile } from 'node:fs/promises';
+      export async function buildPage(_page, { output }) {
+        await mkdir(output, { recursive: true });
+        await writeFile(new URL('index.html', output), 'historical build');
+      }`,
+    'publish.mjs': `import { readFile } from 'node:fs/promises';
+      export async function publishPage(_page, { root, derivation }) {
+        return { derivation, pageBytes: await readFile(new URL('index.html', root), 'utf8') };
+      }`,
+  }).map(([name, text]) => [name, { bytes: Buffer.from(text) }]));
+  const repo = {
+    summary: async () => ({ defaultBranch: 'main' }),
+    readAllFiles: async () => ({ commit: { sha }, files }),
+    derivation: async ({ ref }) => { assert.equal(ref, sha); return { derivation }; },
+  };
+  await assert.rejects(() => publishFromCommit(workspace, 'demo', { repo, publicationMode: 'encrypted' }),
+    { code: 'encrypted_publication_unsupported' });
+  const published = await publishFromCommit(workspace, 'demo', { repo, session: {} });
+  assert.equal(published.pageBytes, 'historical build');
+  assert.equal(published.derivation, derivation);
+
+  const staticDir = join(root, 'static');
+  await mkdir(staticDir);
+  await writeFile(join(staticDir, 'index.html'), 'static page');
+  await assert.rejects(() => publishFromSource(workspace, 'demo', { pageDir: staticDir, session: {}, group: 'restricted' }),
+    { code: 'encrypted_publication_unsupported' });
+});
+
+test('workspace publication honors branch groups and rejects attempts to publish them on a public log', async t => {
+  const root = await workspaceFolder();
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const pageDir = join(root, 'pages', 'demo');
+  await mkdir(pageDir, { recursive: true });
+  await writeFile(join(pageDir, 'tendril.json'), JSON.stringify({
+    format: 'tendriller-page/v1', name: 'Demo', publication: { branchGroups: { review: 'reviewers' } },
+  }));
+  await writeFile(join(pageDir, 'build.mjs'), 'export const pageBuild = { format: "tendriller-standard-build/v1", publication: { mode: "auto" } };');
+  const workspace = {
+    root, pageContext: async () => ({
+      page: { applicationId: 'app', slug: 'demo' },
+      signer: { publicKey: 'key' },
+      readPrivate: async name => name === 'prepared.json' ? { applicationId: 'app', publisherKey: 'key' } : null,
+    }),
+  };
+  await assert.rejects(() => buildAndPublishWorkspacePage(workspace, 'demo', { branch: 'review', mode: 'public' }),
+    { code: 'publication_mode_conflict' });
+  await assert.rejects(() => buildAndPublishWorkspacePage(workspace, 'demo', { mode: 'public-typo' }),
+    { code: 'publication_mode_invalid' });
+  let detached = false;
+  const attach = async () => ({
+    session: { genesis: { privateLog: false } },
+    detach: async () => { detached = true; },
+  });
+  await assert.rejects(() => buildAndPublishWorkspacePage(workspace, 'demo', { branch: 'review', attach }),
+    { code: 'encrypted_publication_unsupported' });
+  assert.equal(detached, true);
+  assert.equal(existsSync(join(pageDir, 'dist')), false);
+});
 
 test('the starter ships manifests for every template; variants resolve through extends to the session source', async () => {
   const root = await workspaceFolder();

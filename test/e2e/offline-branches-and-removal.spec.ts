@@ -120,7 +120,7 @@ test('published branch view (P~supervisor/), restricted hidden branch 404, and m
     const htmlPath = join(ws.app, 'pages/ops/index.html');
     const originalHtml = await readFile(htmlPath, 'utf8');
     await writeFile(htmlPath, originalHtml.replace('<h1>', '<p id="branch-banner">SUPERVISOR_VIEW_ACTIVE</p><h1>'));
-    await ws.tendril('source', 'publish', 'ops', '--branch', 'supervisor', '--from-dir', '--message', 'Supervisor view');
+    await ws.tendril('source', 'publish', 'ops', '--branch', 'supervisor', '--from-dir', '--publication', 'public', '--message', 'Supervisor view');
     await ws.tendril('source', 'branch-policy', 'ops', 'supervisor', '--read', 'restricted', '--hidden');
 
     // Owner opens `P/~supervisor/` and sees BOTH the supervisor UI marker AND the same Chronolog note!

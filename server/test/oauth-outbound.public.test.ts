@@ -7,7 +7,7 @@ import { unsealAgentTokens, consumeConnectionCallbackFragment } from '../../cont
 import { sha256Hex } from '../src/ids';
 import { applyPlanToAccount } from '../src/billing/entitlements';
 import { route } from '../src/router';
-import { mcpConnectExternalProvider, mcpInvokeExternalConnection, mcpListExternalConnections } from '../src/oauth-outbound/routes';
+import { invokeWrappedConnection, mcpConnectExternalProvider, mcpInvokeExternalConnection, mcpListExternalConnections, rekeyWrappedConnection, type OutboundConnectionRow } from '../src/oauth-outbound/routes';
 
 async function importX25519Priv(raw32: Uint8Array): Promise<CryptoKey> {
   const prefix = new Uint8Array([0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x6e, 0x04, 0x22, 0x04, 0x20]);
@@ -265,6 +265,13 @@ it('Tier B (host-brokered wrapped proxy): enforces K_conn wrapping, auto-refresh
   })).json() as { connection_id: string; state: string };
 
   let tokenExchangeCount = 0;
+  const gate = () => {
+    let resolve!: () => void;
+    const promise = new Promise<void>(ready => { resolve = ready; });
+    return { resolve, promise };
+  };
+  const refreshing = gate();
+  const allowRefresh = gate();
   const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
     const url = String(input);
     if (url === 'https://tracker.example.org/token') {
@@ -272,6 +279,10 @@ it('Tier B (host-brokered wrapped proxy): enforces K_conn wrapping, auto-refresh
       if (tokenExchangeCount === 1) {
         // Issue an already-expired access token to verify transparent refresh + atomic re-wrap!
         return Response.json({ access_token: 'EXPIRED_TOKEN', refresh_token: 'REFRESH_1', expires_in: -10 });
+      }
+      if (tokenExchangeCount === 2) {
+        refreshing.resolve();
+        await allowRefresh.promise;
       }
       return Response.json({ access_token: 'FRESH_TOKEN_2', refresh_token: 'REFRESH_2', expires_in: 3600 });
     }
@@ -316,13 +327,26 @@ it('Tier B (host-brokered wrapped proxy): enforces K_conn wrapping, auto-refresh
     expect(ssrfRes.status).toBe(403);
 
     // Valid invoke transparently refreshes expired token, atomically re-wraps, and returns upstream JSON
-    const okRes = await req(`${h.page_url}_tendril/connections/${startTeam.connection_id}/invoke`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Connection-Key': kConn1 },
-      body: JSON.stringify({ action: 'http:request', method: 'GET', url: 'https://api.tracker.example.org/v1/items' }),
+    const connection = (await env.ACCOUNTS.prepare('SELECT * FROM outbound_connections WHERE id = ?')
+      .bind(startTeam.connection_id).first<OutboundConnectionRow>())!;
+    const invoke = () => invokeWrappedConnection(env, connection, ['http:request'], kConn1, {
+      action: 'http:request', method: 'GET', url: 'https://api.tracker.example.org/v1/items',
     });
-    expect(okRes.status).toBe(200);
-    const invoked = await okRes.json() as { status: number; body: { ok: boolean; auth: string } };
+    const kConn2 = generateConnectionKey();
+    const rekey = () => req(`${h.page_url}_tendril/connections/${startTeam.connection_id}/rekey`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ old_key: kConn1, new_key: kConn2 }),
+    });
+    const refreshingInvoke = invoke();
+    await Promise.race([refreshing.promise, refreshingInvoke.then(() => { throw new Error('Refresh did not start'); })]);
+    try {
+      await expect(rekeyWrappedConnection(env, connection, kConn1, kConn2)).rejects.toMatchObject({ status: 409 });
+      await expect(invoke()).rejects.toMatchObject({ status: 409 });
+    } finally {
+      allowRefresh.resolve();
+    }
+    const invoked = await refreshingInvoke;
     expect(invoked.status).toBe(200);
     expect(invoked.body).toEqual({ ok: true, auth: 'Bearer FRESH_TOKEN_2' });
     expect(tokenExchangeCount).toBe(2);
@@ -340,12 +364,7 @@ it('Tier B (host-brokered wrapped proxy): enforces K_conn wrapping, auto-refresh
     expect(guestTeamInvoke.status).toBe(200);
 
     // Atomic rekey invalidates old K_conn and succeeds with new K_conn
-    const kConn2 = generateConnectionKey();
-    const rekeyRes = await req(`${h.page_url}_tendril/connections/${startTeam.connection_id}/rekey`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ old_key: kConn1, new_key: kConn2 }),
-    });
+    const rekeyRes = await rekey();
     expect(rekeyRes.status).toBe(200);
     expect((await req(`${h.page_url}_tendril/connections/${startTeam.connection_id}/invoke`, {
       method: 'POST',

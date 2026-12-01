@@ -13,7 +13,7 @@ import { attachPage, runAgent } from './agent.mjs';
 import { setAdmissionSetting } from './admission-settings.mjs';
 import { changePageLifecycle, listPages } from './page-lifecycle.mjs';
 import { sessionCommand } from './companion.mjs';
-import { createPageFromTemplate, describeTemplate, ejectInstance, listTemplates, rawParams, scaffoldTemplate, syncTemplateInstances, initializeWorkspacePage, buildWorkspacePage, publishWorkspacePage, publishEncryptedWorkspacePage, inspectPageBuildPlan, publishFromSource, publishFromCommit } from './templates.mjs';
+import { createPageFromTemplate, describeTemplate, ejectInstance, listTemplates, rawParams, scaffoldTemplate, syncTemplateInstances, initializeWorkspacePage, buildWorkspacePage, buildAndPublishWorkspacePage, publishFromSource, publishFromCommit } from './templates.mjs';
 import { connectProvider, listConnections, listProviders, pullAgentConnections, revokeConnection } from './connections.mjs';
 
 export const usage = `Usage: tendril <command> [options]
@@ -371,27 +371,14 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
     }
     if (action === 'build' && args.length === 2) { const { built } = await buildWorkspacePage(workspace, slug, { signal }); return { slug, built, next: `tendril page publish ${slug}` }; }
     if (action === 'publish' && args.length === 2) {
-      const explicitMode = typeof flags.publication === 'string' && flags.publication.trim() ? flags.publication.trim() : null;
-      const explicitGroup = typeof flags.group === 'string' && flags.group.trim() ? flags.group.trim() : null;
-      const explicitBranch = typeof flags.branch === 'string' && flags.branch.trim() ? flags.branch.trim() : null;
-      const plan = await inspectPageBuildPlan(workspace, slug, { signal }).catch(() => null);
-      const wantsEncrypted = explicitMode === 'encrypted' || Boolean(explicitGroup) || (explicitMode !== 'public' && plan?.publication?.mode === 'encrypted');
-      if (wantsEncrypted) {
-        const result = await withSession(
-          options => attachPage(workspace, slug, options),
-          ({ session }) => publishEncryptedWorkspacePage(workspace, slug, {
-            session,
-            ...(explicitBranch ? { branch: explicitBranch } : {}),
-            ...(explicitGroup ? { group: explicitGroup } : {}),
-            ...(flags['skip-public-shell'] ? { skipPublicShell: true } : {}),
-            signal,
-          }),
-          { signal },
-        );
-        return { slug, ...result };
-      }
-      const built = await buildWorkspacePage(workspace, slug, { signal });
-      return { slug, ...await publishWorkspacePage(workspace, slug, { context: built.context, source: built.source, ...(explicitBranch ? { branch: explicitBranch } : {}), signal }) };
+      const result = await buildAndPublishWorkspacePage(workspace, slug, {
+        mode: typeof flags.publication === 'string' ? flags.publication.trim() : flags.publication,
+        group: typeof flags.group === 'string' ? flags.group.trim() : flags.group,
+        branch: typeof flags.branch === 'string' ? flags.branch.trim() : flags.branch,
+        skipPublicShell: Boolean(flags['skip-public-shell']),
+        signal,
+      });
+      return { slug, ...result };
     }
     if (action === 'eject' && args.length === 2) return ejectInstance(workspace.root, slug);
     if (action === 'new' && args.length === 2) {
@@ -667,8 +654,8 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
       if (action === 'publish') {
         const fromDir = Boolean(flags['from-dir']);
         const pubOpts = {
-          ...(typeof flags.group === 'string' && flags.group.trim() ? { group: flags.group.trim() } : {}),
-          ...(typeof flags.publication === 'string' && flags.publication.trim() ? { publicationMode: flags.publication.trim() } : {}),
+          ...(flags.group !== undefined ? { group: flags.group.trim() } : {}),
+          ...(flags.publication !== undefined ? { publicationMode: flags.publication.trim() } : {}),
           ...(flags['skip-public-shell'] ? { skipPublicShell: true } : {}),
         };
         const hasGit = existsSync(join(pageDir, '.git'));
@@ -910,8 +897,7 @@ async function pagePasskey(workspace, slug, value = 'status', flags, signal) {
   if (value !== 'remove' && value !== current) {
     await savePrivateJson(path, { scope: value });
     if (!flags['no-publish']) {
-      const built = await buildWorkspacePage(workspace, slug, { signal });
-      out.published = await publishWorkspacePage(workspace, slug, { context: built.context, source: built.source, signal });
+      out.published = await buildAndPublishWorkspacePage(workspace, slug, { signal });
     } else out.next = `Run tendril page publish ${slug} so the page offers passkey unlock as ${value}.`;
   }
   // `off` and `remove` remove every keyring; switching to `page` removes the account-wide one.

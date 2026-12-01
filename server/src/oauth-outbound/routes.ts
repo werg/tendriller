@@ -50,6 +50,8 @@ import { requireHostBrokeredEntitlement, resolveOAuthEntitlements } from './enti
 export const CONNECTION_ID_RE = /^oc_[a-z2-7]{26}$/;
 const STATE_TTL_MS = 10 * 60_000;
 const REFRESH_SKEW_MS = 60_000;
+const REFRESH_TIMEOUT_MS = 15_000;
+const REFRESH_LEASE_MS = 30_000;
 
 export interface OutboundConnectionRow {
   id: string;
@@ -387,10 +389,17 @@ async function refreshProviderToken(
     grant_type: 'refresh_token',
     refresh_token: refreshToken,
   });
-  const res = await fetch(resolved.spec.tokenUrl, { method: 'POST', headers, body, redirect: 'manual' });
-  if (!res.ok) throw new HttpError(502, 'oauth_refresh_failed', `Provider token refresh failed (${res.status})`);
-  const data = await res.json() as Record<string, unknown>;
-  return parseTokenResponse(data, refreshToken);
+  try {
+    const res = await fetch(resolved.spec.tokenUrl, {
+      method: 'POST', headers, body, redirect: 'manual', signal: AbortSignal.timeout(REFRESH_TIMEOUT_MS),
+    });
+    if (!res.ok) throw new HttpError(502, 'oauth_refresh_failed', `Provider token refresh failed (${res.status})`);
+    const data = await res.json() as Record<string, unknown>;
+    return parseTokenResponse(data, refreshToken);
+  } catch (error) {
+    if (error instanceof HttpError) throw error;
+    throw new HttpError(502, 'oauth_refresh_failed', 'The provider could not refresh the connection.');
+  }
 }
 
 async function lookupExternalProfile(resolved: ResolvedProvider, accessToken: string): Promise<{ subject: string | null; label: string | null }> {
@@ -579,15 +588,31 @@ export async function invokeWrappedConnection(
   const aad = aadFor(row.id, row.account_id, row.custody);
   let tokens = await unwrapConnectionTokens(kConn, row.wrapped_tokens, aad);
 
-  // Transparently refresh and atomically re-wrap if access token is expired/near-expiry.
+  const outbound = buildOutboundRequest(resolved.spec, grantedActions, input);
+  // Claim the exchange before calling the provider, which may rotate the refresh token.
   if (tokens.expires_at && tokens.expires_at <= Date.now() + REFRESH_SKEW_MS && tokens.refresh_token) {
-    tokens = await refreshProviderToken(resolved, tokens.refresh_token);
-    const rewrapped = await wrapConnectionTokens(kConn, tokens, aad);
-    await env.ACCOUNTS.prepare('UPDATE outbound_connections SET wrapped_tokens = ?, updated_at = ? WHERE id = ? AND revoked_at IS NULL')
-      .bind(rewrapped, Date.now(), row.id).run();
+    const lease = crypto.randomUUID();
+    const now = Date.now();
+    const claimed = await env.ACCOUNTS.prepare(`UPDATE outbound_connections SET refresh_lease = ?, refresh_lease_until = ?
+      WHERE id = ? AND revoked_at IS NULL AND wrapped_tokens = ? AND (refresh_lease_until IS NULL OR refresh_lease_until <= ?)`)
+      .bind(lease, now + REFRESH_LEASE_MS, row.id, row.wrapped_tokens, now).run();
+    if (!claimed.meta.changes) await rejectConcurrentConnectionUpdate(env, row.id);
+    try {
+      tokens = await refreshProviderToken(resolved, tokens.refresh_token);
+      const rewrapped = await wrapConnectionTokens(kConn, tokens, aad);
+      const saved = await env.ACCOUNTS.prepare(`UPDATE outbound_connections
+        SET wrapped_tokens = ?, updated_at = ?, refresh_lease = NULL, refresh_lease_until = NULL
+        WHERE id = ? AND revoked_at IS NULL AND refresh_lease = ? AND wrapped_tokens = ?`)
+        .bind(rewrapped, Date.now(), row.id, lease, row.wrapped_tokens).run();
+      if (!saved.meta.changes) await rejectConcurrentConnectionUpdate(env, row.id);
+    } catch (error) {
+      // The expiry permits recovery even if this worker cannot release its lease.
+      await env.ACCOUNTS.prepare(`UPDATE outbound_connections SET refresh_lease = NULL, refresh_lease_until = NULL
+        WHERE id = ? AND refresh_lease = ?`).bind(row.id, lease).run().catch(() => {});
+      throw error;
+    }
   }
 
-  const outbound = buildOutboundRequest(resolved.spec, grantedActions, input);
   const upstreamHeaders = new Headers(outbound.headers);
   upstreamHeaders.set('Authorization', `${tokens.token_type || 'Bearer'} ${tokens.access_token}`);
 
@@ -614,6 +639,13 @@ export async function invokeWrappedConnection(
   return { status: upstream.status, headers: safeRespHeaders, body: parsedBody };
 }
 
+async function rejectConcurrentConnectionUpdate(env: Env, connectionId: string): Promise<never> {
+  const current = await env.ACCOUNTS.prepare('SELECT revoked_at FROM outbound_connections WHERE id = ?')
+    .bind(connectionId).first<{ revoked_at: number | null }>();
+  if (!current || current.revoked_at !== null) throw new HttpError(410, 'connection_revoked', 'This connection has been revoked');
+  throw new HttpError(409, 'connection_changed', 'The connection is being updated or has changed. Retry with its current key.');
+}
+
 /** Atomically re-wrap a Tier B connection under a new `K_conn` (used on page epoch key rotation). */
 export async function rekeyWrappedConnection(
   env: Env,
@@ -628,8 +660,11 @@ export async function rekeyWrappedConnection(
   const aad = aadFor(row.id, row.account_id, row.custody);
   const tokens = await unwrapConnectionTokens(oldKey, row.wrapped_tokens, aad);
   const rewrapped = await wrapConnectionTokens(newKey, tokens, aad);
-  await env.ACCOUNTS.prepare('UPDATE outbound_connections SET wrapped_tokens = ?, updated_at = ? WHERE id = ? AND revoked_at IS NULL')
-    .bind(rewrapped, Date.now(), row.id).run();
+  const now = Date.now();
+  const saved = await env.ACCOUNTS.prepare(`UPDATE outbound_connections SET wrapped_tokens = ?, updated_at = ?
+    WHERE id = ? AND revoked_at IS NULL AND wrapped_tokens = ? AND (refresh_lease_until IS NULL OR refresh_lease_until <= ?)`)
+    .bind(rewrapped, now, row.id, row.wrapped_tokens, now).run();
+  if (!saved.meta.changes) await rejectConcurrentConnectionUpdate(env, row.id);
 }
 
 /** Revoke an outbound connection, wiping wrapped ciphertext, sealed handoffs, and page grants. */
@@ -658,7 +693,9 @@ export async function revokeOutboundConnection(env: Env, accountId: string, conn
 
   const now = Date.now();
   await env.ACCOUNTS.batch([
-    env.ACCOUNTS.prepare('UPDATE outbound_connections SET wrapped_tokens = NULL, sealed_handoff = NULL, webhook_secret_hash = NULL, revoked_at = ?, updated_at = ? WHERE id = ?')
+    env.ACCOUNTS.prepare(`UPDATE outbound_connections
+      SET wrapped_tokens = NULL, sealed_handoff = NULL, webhook_secret_hash = NULL, refresh_lease = NULL, refresh_lease_until = NULL,
+        revoked_at = ?, updated_at = ? WHERE id = ?`)
       .bind(now, now, connectionId),
     env.ACCOUNTS.prepare('DELETE FROM outbound_page_grants WHERE connection_id = ?').bind(connectionId),
   ]);
