@@ -217,6 +217,7 @@ Neither Chronolog nor Tendriller forces a single governance model. `TopicKernel`
   ```js
   await session.seal({ reducers: ['inventory'], paths: [{ topic: '$admission', path: 'schedule', mode: 'frozen' }] });
   ```
+- **Per-topic trusted-authority upgrades (`$builders.topicPolicies` + `attestedReducers`)**: for the middle ground between admin-mutable and permanently frozen, configure `builders.topicPolicies` on `$builders` (or run `tendril builders set-topic-policy <topic|*> '<json>' --operation ID`). Any listed topic (or `'*'`) defaults to `allowAdminBypass: false`, requiring valid Ed25519 build (and optional audit) claims from that topic's `authorities` even when an administrator submits the upgrade, and blocking deletion (`protected_topic_cannot_delete`). Seal `$reducers` and path-seal `$builders.topicPolicies` (`'append-only'` or `'frozen'`) in `$seals` so not even log administrators can remove the authority requirement while still deciding when to apply signed upgrades.
 - **Pre-flight dry runs (`session.simulate`)**: `await session.simulate({ updates })` returns `{ ok, outcome, rejectionCode, rejectionDetail?, events, changedTopics, stateRoot }` against live state without signing or writing to the log. Run it before a destructive command (`tendril simulate` on the CLI).
 
 ## Guarded operations & reactive views

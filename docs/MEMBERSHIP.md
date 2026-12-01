@@ -50,6 +50,10 @@ A bundle a replay or audit disproves is discarded, the state is re-derived from 
 
 In Tendriller the page owner's admission extension exposes `admission.snapshotTrust` (no value returns the mode; a value sets it, administrators only) and `tendril page snapshot-trust <slug> [mode]` calls it, then reads the mode back: a page whose pinned `chronolog/admission` module predates the action fails with `snapshot_trust_unsupported` and a re-pin hint instead of reporting success. Audits use the session itself: `session.auditSnapshot()` and `session.status.snapshotTrusted` reach the tab directly. The admission state carries `snapshotTrust`, and each rejection becomes one `snapshot-rejected` notice (`publicKey` = the sealer, `label`, `trusted`, `frontier`, a stable id) that Devices and access shows as "A snapshot from <member> did not match the page's history and was discarded." See [security scenarios](SECURITY_SCENARIOS.md#snapshot-trust).
 
+## Advisory minimum client version (`$admission.minClientVersion`)
+
+`$admission.minClientVersion` is an optional SemVer 2.0.0 register (`openPageGenesis({ minClientVersion })`, `tendril page min-client-version <slug> [SEMVER|--clear]`, owner extension `admission.minClientVersion`) that tells clients and coding agents when a page recommends a newer Chronolog outer-shell version (for example after a host or crypto security fix). It is purely advisory: clients older than `minClientVersion` still read, write, and replay deterministically while surfacing `session.status.clientUpgradeRecommended` (`{ current, minimum }`). By contrast, an incompatible deterministic `$reducers.runtime` manifest fails fast with `UNSUPPORTED_REDUCER_RUNTIME` so mismatched engines never diverge.
+
 ## Key groups (`chronolog/groups`)
 
 Every distributed key is a key group:

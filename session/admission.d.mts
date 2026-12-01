@@ -41,6 +41,8 @@ export type SnapshotTrustMode = 'verify' | 'administrators' | 'none';
 export declare const SNAPSHOT_TRUST_MODES: readonly SnapshotTrustMode[];
 /** The mode a `$admission` state holds (`verify` when unset). */
 export declare function snapshotTrustOf(admission: unknown): SnapshotTrustMode;
+/** Advisory minimum Chronolog outer-shell SemVer declared on `$admission.minClientVersion`, or null. */
+export declare function minClientVersionOf(admission: unknown): string | null;
 export { deriveHistory, HISTORY_STATES, roundConverged, trackHistory } from './history.mjs';
 export type { HistoryState, HistoryTracker } from './history.mjs';
 /** On-log email invite binding: `i1:` + HMAC-SHA256(invite secret, normalized email). */
@@ -83,6 +85,8 @@ type PageGenesisOptions = Pick<CreateLogGenesisOptions,
   readonly signalPolicy?: SignalPolicyPreset;
   /** Whose snapshot bundles a new device adopts without replay (default `administrators`). */
   readonly snapshotTrust?: SnapshotTrustMode;
+  /** Optional advisory minimum Chronolog outer-shell SemVer (`$admission.minClientVersion`). */
+  readonly minClientVersion?: string;
   /** Keep application topics, imports, and reducer seals out of public genesis (`chronolog.reducers.default`). */
   readonly privateReducers?: boolean;
   /** Paranoid mode from genesis: std policy mode `paranoid`, snapshot trust `none`, metered fuel. */
@@ -221,6 +225,10 @@ export interface AdmissionState {
   readonly signalPolicy: SignalPolicyPreset | null;
   /** `$admission.snapshotTrust` on the log. */
   readonly snapshotTrust: SnapshotTrustMode;
+  /** Advisory minimum Chronolog outer-shell SemVer (`$admission.minClientVersion`), or null. */
+  readonly minClientVersion: string | null;
+  /** Set when this client's Chronolog SemVer is older than `minClientVersion` (advisory only). */
+  readonly clientUpgradeRecommended: { readonly current: string; readonly minimum: string } | null;
   readonly epoch: number;
   readonly administrator: boolean;
   readonly canAdmit: boolean;

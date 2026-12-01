@@ -439,7 +439,7 @@ export async function initializeWorkspacePage(workspace, slug, { context, source
   ]);
   // Topics a declared key group owns are bound inside that group, never in the default partition.
   const defaultTopics = domain.topics ? Object.fromEntries(Object.entries(domain.topics).filter(([topic]) => !grouped.has(topic))) : domain.topics;
-  const { admissionSchedule, seals, browserFirst = false, ownerGrant, authority, signalPolicy, snapshotTrust, fuel, paranoid } = genesis;
+  const { admissionSchedule, seals, browserFirst = false, ownerGrant, authority, signalPolicy, snapshotTrust, minClientVersion, fuel, paranoid } = genesis;
   const executionProfile = domain.executionProfile ?? 'chronolog-v2-sqlite';
   const prepared = await prepareHost(page, { definition: domain.definition, executionProfile, admissionSchedule, seals });
   const initialized = await initializePageData(page, {
@@ -453,6 +453,7 @@ export async function initializeWorkspacePage(workspace, slug, { context, source
     seals,
     signalPolicy,
     snapshotTrust,
+    ...(minClientVersion === undefined ? {} : { minClientVersion }),
     fuel,
     paranoid,
   });
@@ -768,7 +769,7 @@ export async function createPageFromTemplate(workspace, { template: name, slug, 
  * template digest changed (or `force`), and upgrade changed `$reducers` imports through the
  * running agent program (`attach`) when the template's domain changed.
  */
-export async function syncTemplateInstances(workspace, { slug, template: only, force = false, attach, dryRun = false, signal } = {}) {
+export async function syncTemplateInstances(workspace, { slug, template: only, force = false, stdModules = false, attach, dryRun = false, signal } = {}) {
   const instances = (await listInstances(workspace.root)).filter(item => (!slug || item.slug === slug) && (!only || item.template === only));
   if (slug && !instances.length) throw failure('page_instance_unknown', `pages/${slug} is not a template instance.`);
   const results = [];
@@ -776,9 +777,9 @@ export async function syncTemplateInstances(workspace, { slug, template: only, f
     const template = await loadTemplate(workspace.root, instance.template);
     const outdated = template.digest !== instance.templateDigest;
     const entry = { slug: instance.slug, template: template.name, from: instance.templateVersion, to: template.version, outdated };
-    if ((!outdated && !force) || dryRun) { results.push({ ...entry, action: outdated ? 'would-sync' : 'current' }); continue; }
+    if ((!outdated && !force && !stdModules) || dryRun) { results.push({ ...entry, action: outdated || stdModules ? 'would-sync' : 'current' }); continue; }
     if (!existsSync(join(workspace.paths.pages, (await workspace.page(instance.slug)).id, 'initialized.json'))) { results.push({ ...entry, action: 'skipped', reason: 'not_initialized' }); continue; }
-    const reducers = attach ? await syncReducers(workspace, instance.slug, template, { attach, signal }) : { action: 'skipped', reason: 'agent_program_required' };
+    const reducers = attach ? await syncReducers(workspace, instance.slug, template, { attach, stdModules, signal }) : { action: 'skipped', reason: 'agent_program_required' };
     // Declared key groups follow the template too; removals stay planned until `tendril page groups <slug> --apply`.
     const pageGroups = await import('./page-groups.mjs');
     const declaresGroups = Object.keys((await pageGroups.pageGroupDeclarations(workspace.root, instance.slug)).groups).length > 0;
@@ -791,45 +792,78 @@ export async function syncTemplateInstances(workspace, { slug, template: only, f
   return { instances: results };
 }
 
-/** Publish every template import whose CAS hash differs from the live `$reducers` binding. */
-async function syncReducers(workspace, slug, template, { attach, signal }) {
+/** Publish every template import whose CAS hash differs from the live `$reducers` binding (respecting `$seals`). */
+async function syncReducers(workspace, slug, template, { attach, stdModules = false, signal }) {
   const domain = await import(pathToFileURL(join(template.codeDirectory, 'domain.mjs')).href);
-  const imports = domain.imports ?? {};
-  const { computeCasHash } = await import('@chronolog/peer-session/kernel');
+  const imports = Object.fromEntries(Object.entries(domain.imports ?? {}).filter(([, source]) => typeof source === 'string'));
+  const { dryRunReducerUpgrade, planReducerSync } = await import('@chronolog/peer-session/kernel');
   const owned = await attach(slug, { signal });
   try {
     const pubLive = await owned.session.topic('$reducers');
     const privLive = await Promise.resolve(owned.session.topic('chronolog.reducers.default')).catch(() => null);
+    const pubSeals = await Promise.resolve(owned.session.topic('$seals')).catch(() => null);
+    const privSeals = await Promise.resolve(owned.session.topic('chronolog.seals.default')).catch(() => null);
+    const mergedSeals = {
+      reducers: { ...(pubSeals?.reducers ?? {}), ...(privSeals?.reducers ?? {}) },
+    };
     const live = {
       imports: { ...(pubLive?.imports ?? {}), ...(privLive?.imports ?? {}) },
       topics: { ...(pubLive?.topics ?? {}), ...(privLive?.topics ?? {}) },
     };
-    const changed = {}, sources = {};
-    for (const [specifier, source] of Object.entries(imports)) {
-      if (typeof source !== 'string') continue;
-      const bytes = new TextEncoder().encode(source), hash = computeCasHash(bytes, []);
-      if (live?.imports?.[specifier] === `cas:sha256-${hash}`) continue;
-      changed[specifier] = `cas:sha256-${hash}`;
-      sources[specifier] = source;
-    }
-    const topics = {};
     const { groups: declaredGroups } = await import('./page-groups.mjs').then(m => m.pageGroupDeclarations(workspace.root, slug));
     const grouped = new Set(Object.values(declaredGroups).flatMap(group => group.topics));
-    for (const [topic, binding] of Object.entries(domain.topics ?? {})) {
-      if (grouped.has(topic)) continue;
-      const current = live?.topics?.[topic];
-      if (!current || current.module !== binding.module || JSON.stringify(current.config ?? null) !== JSON.stringify(binding.config ?? null)) topics[topic] = binding;
+    const desiredTopics = Object.fromEntries(
+      Object.entries(domain.topics ?? {}).filter(([topic]) => !grouped.has(topic)),
+    );
+    const plan = await planReducerSync({ current: live, imports, topics: desiredTopics, seals: mergedSeals });
+    const blockedBySeals = new Set(plan.blockedBySeals);
+
+    let stdResult = null;
+    if (stdModules) {
+      const stdPlan = await planReducerSync({ current: pubLive, includeStandardModules: true, seals: pubSeals });
+      for (const topic of stdPlan.blockedBySeals) blockedBySeals.add(topic);
+      if (stdPlan.changedImports.length > 0) {
+        const { STANDARD_MODULE_SOURCES } = await import('@chronolog/peer-session');
+        const stdSources = Object.fromEntries(stdPlan.changedImports.map(spec => [spec, STANDARD_MODULE_SOURCES[spec]]));
+        const stdOp = await publishReducers(owned.session, {
+          sources: stdSources,
+          visibility: 'public',
+          operationId: `std-sync-${template.digest.slice(0, 16)}`,
+        });
+        const stdMat = await stdOp.materialized({ signal: AbortSignal.any([AbortSignal.timeout(30_000), ...(signal ? [signal] : [])]) });
+        stdResult = {
+          action: stdMat.outcome === 'accepted' ? 'published' : 'rejected',
+          imports: stdPlan.changedImports,
+          ...(stdMat.rejectionCode ? { code: stdMat.rejectionCode } : {}),
+        };
+      }
     }
-    if (!Object.keys(changed).length && !Object.keys(topics).length) return { action: 'current' };
-    const { dryRunReducerUpgrade } = await import('@chronolog/peer-session/kernel');
-    for (const [specifier] of Object.entries(changed)) {
+
+    if (plan.input === null) {
+      return {
+        action: stdResult ? stdResult.action : 'current',
+        ...(stdResult ? { standardModules: stdResult } : {}),
+        ...(blockedBySeals.size > 0 ? { blockedBySeals: [...blockedBySeals].sort() } : {}),
+      };
+    }
+
+    const sources = Object.fromEntries(plan.changedImports.map(spec => [spec, imports[spec]]));
+    const topics = plan.input.topics ?? {};
+    for (const specifier of plan.changedImports) {
       const dry = await dryRunReducerUpgrade({ specifier, source: imports[specifier] });
       if (!dry.ok) throw failure('reducer_dry_run_failed', `Template ${template.name} reducer ${specifier} failed its dry run: ${dry.error ?? 'unknown error'}. Nothing was published.`, 1);
     }
     // Reducer bytes and bindings travel in one `commands` call, so this works through `tendril agent run` (no `replication`).
     const operation = await publishReducers(owned.session, { sources, topics, operationId: `template-sync-${template.digest.slice(0, 16)}` });
     const outcome = await operation.materialized({ signal: AbortSignal.any([AbortSignal.timeout(30_000), ...(signal ? [signal] : [])]) });
-    return { action: outcome.outcome === 'accepted' ? 'published' : 'rejected', imports: Object.keys(changed), topics: Object.keys(topics), ...(outcome.rejectionCode ? { code: outcome.rejectionCode } : {}) };
+    return {
+      action: outcome.outcome === 'accepted' ? 'published' : 'rejected',
+      imports: plan.changedImports,
+      topics: plan.changedTopics,
+      ...(stdResult ? { standardModules: stdResult } : {}),
+      ...(blockedBySeals.size > 0 ? { blockedBySeals: [...blockedBySeals].sort() } : {}),
+      ...(outcome.rejectionCode ? { code: outcome.rejectionCode } : {}),
+    };
   } finally { await owned.detach(); }
 }
 

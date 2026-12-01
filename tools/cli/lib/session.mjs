@@ -665,7 +665,9 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
     const actions = {
       add: ['addBuilder', () => ({ ...key(), ...(args[2] ? jsonInput(args[2], 'builder metadata JSON ({ label?, runtimes? })') : {}) })],
       remove: ['removeBuilder', key],
-      'set-policy': ['setPolicy', json('builders policy JSON ({ threshold?, quorum?, verifiers?, auditors?, sanctions?, requireVerifiable? })')],
+      'set-policy': ['setPolicy', json('builders policy JSON ({ threshold?, quorum?, verifiers?, auditors?, sanctions?, requireVerifiable?, topicPolicies? })')],
+      'set-topic-policy': ['setTopicPolicy', () => ({ topic: required(args[1], 'a topic name (or "*")'), policy: jsonInput(required(args[2], 'topic policy JSON ({ authorities?, auditors?, threshold?, requireAudit?, requireMountApproval?, requireVerifiable?, allowAdminBypass?, adminSubmitOnly? })'), 'topic policy JSON') })],
+      'remove-topic-policy': ['removeTopicPolicy', () => ({ topic: required(args[1], 'a topic name (or "*")') })],
       pardon: ['pardon', () => ({ signer: required(args[1], 'the distrusted 64-hex signer') })],
       challenge: ['challenge', json('challenge JSON ({ drvRef, claimedOutput, recomputedOutput, challenger, claim })')],
       attest: ['attest', json('attestation JSON ({ challenge, claims: [SignedClaim, …] })')],

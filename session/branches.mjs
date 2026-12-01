@@ -23,7 +23,7 @@ const sameBytes = (a, b) => a instanceof Uint8Array && b instanceof Uint8Array &
  */
 export async function createPageFork(source, {
   wrapKey, pqWrapKey, creatorPublicKey = source.identity?.publicKey, hostKey, accounts = [], mode = 'closed', label, topics, resourceRoots = [], keepParentWriters = false,
-  subject = 'device', ownerGrant, signalPolicy, snapshotTrust, fuel, paranoid, privateLog, resetApplicationState = false,
+  subject = 'device', ownerGrant, signalPolicy, snapshotTrust, minClientVersion, fuel, paranoid, privateLog, resetApplicationState = false,
   signal,
 } = {}) {
   signal?.throwIfAborted();
@@ -63,7 +63,7 @@ export async function createPageFork(source, {
   const fresh = await createPageGenesis({
     identity: { publicKey: creatorPublicKey }, wrapKey, pqWrapKey, hostKey, accounts, subject,
     privateLog: privateLog ?? info.privateLog,
-    ownerGrant, signalPolicy, snapshotTrust, fuel, paranoid,
+    ownerGrant, signalPolicy, snapshotTrust, minClientVersion, fuel, paranoid,
   });
   const controls = fresh.genesis.initialTopics;
   if (keepParentWriters) {

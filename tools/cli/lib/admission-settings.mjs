@@ -9,6 +9,7 @@ const SETTINGS = {
   'snapshot-trust': { call: 'admission.snapshotTrust', field: 'snapshotTrust', code: 'snapshot_trust_unsupported', label: 'snapshot trust', action: 'setSnapshotTrust' },
   signals: { call: 'admission.signalPolicy', field: 'signalPolicy', code: 'signal_policy_unsupported', label: 'signal policy', action: 'setSignalPolicy' },
   paranoid: { call: 'admission.paranoid', field: 'paranoid', code: 'paranoid_unsupported', label: 'paranoid mode', action: 'setMode paranoid' },
+  'min-client-version': { call: 'admission.minClientVersion', field: 'minClientVersion', code: 'min_client_version_unsupported', label: 'minimum client version', action: 'setMinClientVersion' },
 };
 const MODULE = 'chronolog/admission';
 
@@ -42,9 +43,14 @@ function unsupported(setting, slug, { requested, current, rejectionCode, pinned,
 export async function setAdmissionSetting({ setting, slug, value, call, pinned = () => null, standard = standardAdmissionRef }) {
   const spec = SETTINGS[setting];
   if (!spec) throw Error(`Unknown admission setting ${setting}`);
-  const requested = setting === 'paranoid' ? value === 'on' : value;
+  const requested = setting === 'paranoid'
+    ? value === 'on'
+    : setting === 'min-client-version' && (value === 'clear' || value === '')
+      ? null
+      : value;
+  const wireArg = setting === 'min-client-version' && requested === null ? 'clear' : requested;
   let result;
-  try { result = await call(spec.call, requested); }
+  try { result = await call(spec.call, wireArg); }
   catch (error) {
     // A rejection by the page's reducer arrives with its code; only `unknown_action` means an older module.
     if (error?.rejectionCode !== 'unknown_action') throw error;

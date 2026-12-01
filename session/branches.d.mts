@@ -26,6 +26,7 @@ export interface PageForkOptions {
   readonly ownerGrant?: OwnerGrant | 'reader' | 'writer' | 'admin';
   readonly signalPolicy?: SignalPolicyPreset;
   readonly snapshotTrust?: SnapshotTrustMode;
+  readonly minClientVersion?: string;
   readonly fuel?: 'trusted' | 'metered';
   readonly paranoid?: boolean;
   readonly signal?: AbortSignal;

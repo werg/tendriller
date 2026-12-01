@@ -130,6 +130,7 @@ tendril page invite notes --email friend@example.com | --open | --public [--max 
 tendril page revoke-invite notes INVITE_ID
 tendril page signals notes [writers|readers|open]   # who may publish presence/live signals
 tendril page snapshot-trust notes [verify|administrators|none]   # whose snapshots a new device adopts without replay
+tendril page min-client-version notes [SEMVER|--clear]           # advisory minimum Chronolog client SemVer ($admission.minClientVersion)
 tendril page passkey notes [status|account|page|off|remove] [--no-publish]   # passkey unlock for your new devices (default account)
 tendril page group notes [--add github-team:acme/eng --role writer] [--remove RULE_ID]
 tendril connection providers [--server https://YOUR_HOST]
@@ -159,7 +160,7 @@ tendril template new triage --extends session-review [--title T]   # manifest-on
 tendril template new board --from notes            # copy a template's source to adapt
 tendril page new standup --template session-brief --param title="Daily standup" [--params JSON] [--no-publish]
 tendril page new --template session --agent-session ID   # slug and title from the agent session
-tendril page sync-template [slug] [--template NAME] [--dry-run] [--force]
+tendril page sync-template [slug] [--template NAME] [--dry-run] [--force] [--std-modules]
 tendril page init|build|publish|eject <slug>
 ```
 
@@ -170,7 +171,9 @@ per-step `timings`; it takes `npm run init`'s genesis options. An instance's
 `agent.mjs`, `setup.mjs` and `build.mjs` are its template's (with `tendril page init|build|publish`
 providing the standard defaults when shims are omitted).
 `sync-template` republishes instances whose template digest changed and, through
-the running agent program, publishes changed `$reducers` imports after a dry run.
+the running agent program, publishes changed `$reducers` imports after a dry run
+(skipping topics and pinned imports locked by `$seals`, reporting them in `blockedBySeals`;
+pass `--std-modules` to also diff and upgrade pinned `chronolog/*` standard modules).
 `eject` copies the source into `pages/<slug>/` (recorded in `origin.json`).
 
 ```sh
@@ -235,6 +238,13 @@ agent members (viewers may still send `agent/presence/ping` and `agent/rpc/req`)
 (trust bundles an administrator sealed: a fast cold start that trusts administrators not to
 forge state) or `none` (always replay). Set it at creation with
 `npm run init -- <slug> --snapshot-trust verify|administrators|none`.
+`min-client-version` sets (or with `--clear` removes) the advisory minimum Chronolog
+outer-shell SemVer (`$admission.minClientVersion`); older clients still read, write, and replay
+normally while surfacing `status.clientUpgradeRecommended`. Set it at creation with
+`--min-client-version 0.1.0`.
+For per-topic trusted-authority reducer upgrades (enforced even against administrators), use
+`tendril --page <slug> builders set-topic-policy <topic|*> '<json>' --operation ID` (and
+`remove-topic-policy <topic|*>`), paired with `$seals` pins on `$reducers` and `$builders.topicPolicies`.
 `passkey` sets how the page offers passkey unlock to the owner's new devices: `account` (the
 default, one passkey for all pages through the service broker), `page` (a passkey for this page
 only) or `off`; it rebuilds and republishes the page unless `--no-publish`. `off` and `remove`
