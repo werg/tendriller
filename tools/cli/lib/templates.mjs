@@ -486,7 +486,15 @@ export async function publishWorkspacePage(workspace, slug, { context, plan, sou
   const page = context ?? await workspace.pageContext(slug, { signal });
   const target = publicationTarget(plan ?? await pageBuildPlan(workspace, slug, page), { branch, group, mode: publicationMode });
   if (target.encrypted) {
-    return buildAndPublishWorkspacePage(workspace, slug, { context: page, branch, group, mode: publicationMode, signal });
+    return buildAndPublishWorkspacePage(workspace, slug, {
+      context: page,
+      branch,
+      group,
+      mode: publicationMode,
+      ...(session ? { attach: async () => ({ session, detach: async () => {} }) } : {}),
+      ...(derivation ? { derivation } : {}),
+      signal,
+    });
   }
   const publishScript = join(resolved.directory, 'publish.mjs');
   const options = {
@@ -577,13 +585,13 @@ function publicationTarget(plan, { branch = 'main', group, mode } = {}) {
 }
 
 /** Build and publish a workspace page directly as a two-layer encrypted release. */
-export async function publishEncryptedWorkspacePage(workspace, slug, { context, plan, session, branch, group, skipPublicShell = false, signal } = {}) {
+export async function publishEncryptedWorkspacePage(workspace, slug, { context, plan, session, branch, group, derivation, skipPublicShell = false, signal } = {}) {
   if (!session) throw failure('encrypted_publish_session_required', `Publishing ${slug} as an encrypted two-layer release requires an open Chronolog session.`);
   const page = context ?? await workspace.pageContext(slug, { signal });
   const selected = plan ?? await pageBuildPlan(workspace, slug, page);
   const target = publicationTarget(selected, { branch, group, mode: 'encrypted' });
   const privacy = await readSessionPrivacyMeta(session);
-  return publishEncryptedPlan(workspace, page, selected, { session, target, privacy, skipPublicShell });
+  return publishEncryptedPlan(workspace, page, selected, { session, target, privacy, skipPublicShell, derivation });
 }
 
 async function publishEncryptedPlan(workspace, page, plan, { session, target, privacy, skipPublicShell, derivation }) {
@@ -708,7 +716,7 @@ const timed = async (timings, label, run) => {
 };
 
 export async function buildAndPublishWorkspacePage(workspace, slug, {
-  context, branch, group, mode, skipPublicShell = false, attach, signal, timings = {},
+  context, branch, group, mode, derivation, skipPublicShell = false, attach, signal, timings = {},
 } = {}) {
   const page = context ?? await workspace.pageContext(slug, { signal });
   const plan = await pageBuildPlan(workspace, slug, page);
@@ -718,7 +726,7 @@ export async function buildAndPublishWorkspacePage(workspace, slug, {
     const attachOwner = attach ?? ((ref, options) => import('./agent.mjs').then(({ attachPage }) => attachPage(workspace, ref, options)));
     return withSession(options => attachOwner(slug, options), ({ session }) =>
       timed(timings, 'publish', () => publishEncryptedWorkspacePage(workspace, slug, {
-        plan, context: page, session, branch: target.branch, group: target.group, skipPublicShell, signal,
+        plan, context: page, session, branch: target.branch, group: target.group, derivation, skipPublicShell, signal,
       })), { signal });
   }
   const built = await timed(timings, 'build', () => buildWorkspacePage(workspace, slug, { context: page, plan, signal }));
