@@ -16,24 +16,25 @@ export function createShareTarget(scope: string): RuntimeShareTarget {
   const listeners = new Set<(payload: SharedPayload) => void>();
   let consumed = false;
   let pending: Promise<SharedPayload | null> | null = null;
+  let notifying = false;
   let delivered: SharedPayload | null = null;
 
   const consume = async (): Promise<SharedPayload | null> => {
     if (consumed) return null;
     if (pending) return pending;
+    if (typeof location === "undefined" || typeof caches === "undefined") return null;
+    const url = new URL(location.href);
+    const id = url.searchParams.get("_shared");
+    if (!id || !/^[A-Za-z0-9_-]{8,64}$/.test(id)) return null;
     pending = (async () => {
       try {
-        const url = new URL(location.href);
-        const id = url.searchParams.get("_shared");
-        if (!id || !/^[A-Za-z0-9_-]{8,64}$/.test(id)) return null;
-        // Strip the transient query param from the address bar immediately.
-        url.searchParams.delete("_shared");
-        try { history.replaceState(history.state, "", url.href); } catch { /* ignore */ }
-        if (typeof caches === "undefined") return null;
         const cache = await caches.open(shareInboxCacheName(scope));
         const metaKey = shareEntryUrl(scope, id);
         const metaRes = await cache.match(metaKey);
         if (!metaRes) return null;
+        // Keep the address intact until the inbox entry is available.
+        url.searchParams.delete("_shared");
+        try { history.replaceState(history.state, "", url.href); } catch { /* ignore */ }
         const meta = await metaRes.json() as {
           title?: string;
           text?: string;
@@ -65,10 +66,8 @@ export function createShareTarget(scope: string): RuntimeShareTarget {
         return payload;
       } catch {
         return null;
-      } finally {
-        pending = null;
       }
-    })();
+    })().finally(() => { pending = null; });
     return pending;
   };
 
@@ -78,8 +77,10 @@ export function createShareTarget(scope: string): RuntimeShareTarget {
       const payload = delivered;
       delivered = null;
       queueMicrotask(() => { if (listeners.has(listener)) listener(payload); });
-    } else if (!consumed && typeof location !== "undefined" && location.search.includes("_shared=")) {
+    } else if (!notifying && !consumed && typeof location !== "undefined" && location.search.includes("_shared=")) {
+      notifying = true;
       void consume().then(payload => {
+        notifying = false;
         if (!payload) return;
         delivered = null;
         for (const fn of [...listeners]) fn(payload);

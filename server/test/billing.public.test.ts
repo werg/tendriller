@@ -157,6 +157,41 @@ describe("Pricing, self-host, and Polar.sh MoR billing", () => {
     expect(await dup.json()).toMatchObject({ ok: true, duplicate: true, handled: false });
   });
 
+  it("rolls back a failed webhook and ignores signed events older than the applied subscription", async () => {
+    const h = await create();
+    await applyPlanToAccount(env, h.account!, "pro");
+    const billingEnv = { ...env, POLAR_WEBHOOK_SECRET: WEBHOOK_SECRET, POLAR_PRODUCTS_JSON: PRODUCTS };
+    const now = Date.now();
+    const revocation = {
+      type: "subscription.revoked", timestamp: new Date(now).toISOString(),
+      data: { id: crypto.randomUUID(), product_id: "prod_pro_m", customer: { external_id: h.account } },
+    };
+    const id = `msg_${crypto.randomUUID()}`;
+    const trigger = `fail_billing_${crypto.randomUUID().replaceAll("-", "")}`;
+    // Fail the last write in the transaction, after updating the subscription and the caps.
+    await env.ACCOUNTS.prepare(`CREATE TRIGGER ${trigger} BEFORE INSERT ON audit_log
+      WHEN NEW.subject = '${h.account}' AND NEW.actor = 'polar'
+      BEGIN SELECT RAISE(ABORT, 'test_billing_rollback'); END`).run();
+    try {
+      expect((await sendSignedWebhook(billingEnv, revocation, { id })).status).toBe(500);
+      expect(await env.ACCOUNTS.prepare("SELECT 1 FROM billing_events WHERE event_id = ?").bind(id).first()).toBeNull();
+      expect(await env.ACCOUNTS.prepare("SELECT 1 FROM subscriptions WHERE account_id = ?").bind(h.account).first()).toBeNull();
+      expect((await getAccountEntitlements(billingEnv, h.account!)).plan).toBe("pro");
+    } finally {
+      await env.ACCOUNTS.prepare(`DROP TRIGGER ${trigger}`).run();
+    }
+
+    const retry = await sendSignedWebhook(billingEnv, revocation, { id });
+    expect(await retry.json()).toMatchObject({ handled: true, effectivePlan: "free" });
+    const lateActivation = await sendSignedWebhook(billingEnv, {
+      type: "subscription.active", timestamp: new Date(now - 1000).toISOString(),
+      data: { ...revocation.data, status: "active" },
+    });
+    expect(await lateActivation.json()).toMatchObject({ handled: false });
+    expect((await getAccountEntitlements(billingEnv, h.account!)).plan).toBe("free");
+    expect(await env.ACCOUNTS.prepare("SELECT status FROM subscriptions WHERE account_id = ?").bind(h.account).first()).toEqual({ status: "revoked" });
+  });
+
   it("applies 7-day past_due grace period and downgrades non-destructively without deleting existing pages", async () => {
     const h = await create();
     const billingEnv = {

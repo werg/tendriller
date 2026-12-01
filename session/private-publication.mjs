@@ -98,7 +98,7 @@ export async function preparePrivateRelease(session, { files, entry, css = [], p
     entry,
     files: out,
     ...(provenance ?? { treeRoot }),
-    ...(Number.isSafeInteger(expectedRevision) && expectedRevision > 0 ? { expectedRevision } : {}),
+    ...(Number.isSafeInteger(expectedRevision) && expectedRevision >= 0 ? { expectedRevision } : {}),
   };
   return { input, retain: { key, roots: privateReleaseRoots(input) } };
 }
@@ -145,20 +145,31 @@ export async function uploadPrivateReleaseNodes(mirror, nodes, { maxBatchBytes =
 
 /** The retention key a private release keeps in its metadata file, or null. */
 async function previousRetainKey(session, release) {
-  const metaFile = release?.files?.find?.(f => f.path === PRIVATE_RELEASE_META);
-  if (!metaFile?.content) return null;
-  try {
-    const bytes = await session.content.get(metaFile.content, { expectedBytes: metaFile.size });
-    const meta = bytes instanceof Uint8Array ? JSON.parse(new TextDecoder().decode(bytes)) : null;
-    return typeof meta?.retainKey === 'string' && HEX32.test(meta.retainKey) ? meta.retainKey : null;
-  } catch { return null; }
+  if (!release) return null;
+  const metaFile = release.files.find(f => f.path === PRIVATE_RELEASE_META);
+  if (!metaFile?.content) throw fail('private_release_metadata_missing', 'The selected private release has no retention metadata.');
+  const bytes = await session.content.get(metaFile.content, { expectedBytes: metaFile.size });
+  const meta = bytes instanceof Uint8Array ? JSON.parse(new TextDecoder().decode(bytes)) : null;
+  if (!HEX32.test(meta?.retainKey ?? '')) throw fail('private_release_metadata_invalid', 'The selected private release has an invalid retention key.');
+  return meta.retainKey;
+}
+
+async function retainRelease(session, key, roots) {
+  const submitted = await session.submit({
+    visibility: 'public',
+    awaitMaterialized: true,
+    updates: [{ topic: '$publications', input: { action: 'retain', key, roots } }],
+  });
+  const result = await submitted.materialized();
+  if (result.outcome !== 'accepted') {
+    throw fail(result.rejectionCode ?? 'private_retain_rejected', `Retention rejected (${result.rejectionCode ?? result.outcome})`);
+  }
+  return submitted.id;
 }
 
 /**
- * Publish a private release in one step: encrypt `files` as `group`'s content, publish it on
- * `chronolog.publications.<group>`, ask the host to keep its ciphertext (`$publications` retain,
- * under the branch's opaque key, kept across releases) and upload that ciphertext to `mirror`
- * (a CAS mirror client of the page; omit it to keep the release peer-only).
+ * Upload ciphertext before selecting a release. Use a separate retention slot while uploading
+ * so rejected candidates cannot displace the current release or its history.
  */
 export async function publishPrivateRelease(session, { files, entry, css = [], params = {}, group = 'default', branch = 'main', derivation, runtime, signer, mirror, operationId } = {}) {
   const resolvedGroup = groupOf(group);
@@ -168,37 +179,52 @@ export async function publishPrivateRelease(session, { files, entry, css = [], p
   const prevRev = previous?.revision ?? 0;
   const retainKey = await previousRetainKey(session, previous?.current);
   const { input, retain } = await preparePrivateRelease(session, { files, entry, css, params, group: resolvedGroup, branch, derivation, runtime, signer, retainKey, expectedRevision: prevRev });
-  const rootTag = input.treeRoot.slice(-16);
-  // 1. Retain ciphertext roots on public `$publications` FIRST so the mirror accepts them into R2
-  //    without yet changing the selected release in `chronolog.publications.<group>`.
-  const retained = await session.submit({
-    operationId: `retain-${retain.key.slice(0, 16)}-${rootTag}`,
-    visibility: 'public',
-    awaitMaterialized: true,
-    updates: [{ topic: '$publications', input: { action: 'retain', key: retain.key, roots: retain.roots } }],
-  });
-  const retainOutcome = await retained.materialized();
-  if (retainOutcome.outcome !== 'accepted') {
-    throw Object.assign(Error(`Retention rejected (${retainOutcome.rejectionCode ?? retainOutcome.outcome})`), { code: retainOutcome.rejectionCode ?? 'private_retain_rejected' });
+  const sameRelease = previous?.current?.treeRoot === input.treeRoot
+    && previous.current.entry === input.entry && (previous.current.derivation ?? undefined) === (input.derivation ?? undefined);
+  const remembered = sameRelease
+    ? (await session.query('$publications', {}))?.value?.retained?.[retain.key]?.sets?.at(-1)
+    : null;
+  const alreadyRetained = remembered?.length === retain.roots.length
+    && retain.roots.every((root, index) => root === remembered[index]);
+  const stagingKey = mirror && !alreadyRetained
+    ? (retainKey ? await sha256Hex(crypto.getRandomValues(new Uint8Array(32))) : retain.key)
+    : null;
+  let releaseMayBeCurrent = sameRelease;
+  let retentionFinalized = false;
+  let stagingOpId = null;
+  try {
+    if (stagingKey) {
+      stagingOpId = await retainRelease(session, stagingKey, retain.roots);
+    }
+    if (mirror) await uploadPrivateReleaseNodes(mirror, await privateReleaseNodes(session, retain.roots));
+    let opId = previous?.current?.opId;
+    if (!sameRelease) {
+      releaseMayBeCurrent = true;
+      const op = await session.submit({
+        ...(operationId ? { operationId } : {}),
+        awaitMaterialized: true,
+        updates: [{ topic, input }],
+      });
+      const outcome = await op.materialized();
+      if (outcome.outcome !== 'accepted') {
+        releaseMayBeCurrent = false;
+        throw fail(outcome.rejectionCode ?? 'private_publication_rejected', `Private release rejected (${outcome.rejectionCode ?? outcome.outcome})`);
+      }
+      opId = op.id;
+    }
+    let retainOpId = null;
+    if (!alreadyRetained) {
+      retainOpId = stagingKey === retain.key ? stagingOpId : await retainRelease(session, retain.key, retain.roots);
+    }
+    retentionFinalized = true;
+    return { opId, retainOpId, revision: prevRev + Number(!sameRelease), treeRoot: input.treeRoot, retainKey: retain.key, roots: retain.roots, group: resolvedGroup, branch };
+  } finally {
+    // If activation may have succeeded but permanent retention failed, leave the ciphertext
+    // retained. No selected release should depend on a successful cleanup.
+    if (stagingKey && (!releaseMayBeCurrent || (retentionFinalized && stagingKey !== retain.key))) {
+      await retainRelease(session, stagingKey, null).catch(() => {});
+    }
   }
-  // 2. Upload every encrypted node to the mirror BEFORE activating the release, so a rejected or
-  //    interrupted upload never leaves a broken release selected as current.
-  if (mirror) await uploadPrivateReleaseNodes(mirror, await privateReleaseNodes(session, retain.roots));
-  // Idempotent retry: if this exact release tree & entry are already selected, do not bump revision.
-  if (previous?.current?.treeRoot === input.treeRoot && previous.current.entry === input.entry && (previous.current.derivation ?? undefined) === (input.derivation ?? undefined)) {
-    return { opId: previous.current.opId, retainOpId: retained.id, revision: prevRev, treeRoot: input.treeRoot, retainKey: retain.key, roots: retain.roots, group: resolvedGroup, branch };
-  }
-  // 3. Activate the release on `chronolog.publications.<group>` only once all bytes are durable.
-  const op = await session.submit({
-    operationId: operationId ?? `private-release-${rootTag}-r${prevRev}`,
-    awaitMaterialized: true,
-    updates: [{ topic, input }],
-  });
-  const outcome = await op.materialized();
-  if (outcome.outcome !== 'accepted') {
-    throw Object.assign(Error(`Private release rejected (${outcome.rejectionCode ?? outcome.outcome})`), { code: outcome.rejectionCode ?? 'private_publication_rejected' });
-  }
-  return { opId: op.id, retainOpId: retained.id, revision: prevRev + 1, treeRoot: input.treeRoot, retainKey: retain.key, roots: retain.roots, group: resolvedGroup, branch };
 }
 
 /**

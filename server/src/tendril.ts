@@ -1,3 +1,4 @@
+import { cleanupPageCustomDomain } from './custom-domains';
 import { isDiscoverySocket, closeDiscoverySocket, openDiscoveryHubStream, closeDiscoveryHubStream, type DiscoveryState } from './discovery';
 import { releaseTreeRoot, setVersionTreeRoot } from './release-tree';
 import { isSetupWatch, notifySetupChanged, openSetupHubStream } from './setup-watch';
@@ -1434,6 +1435,7 @@ export class Tendril extends DurableObject<Env> {
 
   async destroy(): Promise<void> {
     const id = this.tid;
+    if (id) await cleanupPageCustomDomain(this.env, id);
     const releaseAdmission = !!id && !this.db.get<string | null>("owner_account", null);
     // Granted agents learn of deletion; D1 grant rows cascade with the page index.
     const notified = id ? Promise.all(mirroredAgents(this).map(agentId => notifyAgentHub(this, agentId, "page-deleted", {}, id))) : null;

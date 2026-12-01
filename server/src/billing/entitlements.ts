@@ -322,8 +322,14 @@ export function invalidateAccountEntitlements(accountId?: string): void {
 
 /** Materialize a plan's canonical caps onto an account row (preserving non-destructive downgrade). */
 export async function applyPlanToAccount(env: Env, accountId: string, plan: PlanId): Promise<void> {
+  await planUpdateStatement(env, accountId, plan).run();
+  invalidateAccountEntitlements(accountId);
+}
+
+/** When chained in a batch, a guarded update runs only if the previous statement changed a row. */
+export function planUpdateStatement(env: Env, accountId: string, plan: PlanId, afterChange = false): D1PreparedStatement {
   const q = planSpec(plan).quotas;
-  await env.ACCOUNTS.prepare(`UPDATE accounts SET
+  return env.ACCOUNTS.prepare(`UPDATE accounts SET
     plan = ?,
     page_cap = ?,
     resident_cap = ?,
@@ -339,7 +345,7 @@ export async function applyPlanToAccount(env: Env, accountId: string, plan: Plan
     relay_concurrent_cap = ?,
     subdomain_cap = ?,
     payg_enabled = CASE WHEN ? = 1 THEN payg_enabled ELSE 0 END
-    WHERE id = ?`)
+    WHERE id = ?${afterChange ? " AND changes() > 0" : ""}`)
     .bind(
       plan,
       q.activePages,
@@ -357,8 +363,7 @@ export async function applyPlanToAccount(env: Env, accountId: string, plan: Plan
       q.customSubdomains,
       q.paygAllowed ? 1 : 0,
       accountId,
-    ).run();
-  invalidateAccountEntitlements(accountId);
+    );
 }
 
 /** Atomically increment monthly coalesced usage counters in D1 (never called per relay packet). */

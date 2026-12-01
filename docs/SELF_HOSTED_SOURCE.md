@@ -174,7 +174,8 @@ A single Tendril page can publish **multiple built UIs from different Git branch
      git checkout -b supervisor
      # edit UI over the same shared Chronolog topics/reducers
      git commit -am "Add supervisor executive dashboard"
-     git push -o publish origin supervisor
+     git push origin supervisor
+     tendril source publish <slug> --ref supervisor --branch supervisor --publication public
      ```
   2. Issue a signed email invite routed on-log to `supervisor` (email is HMAC-hashed in `$admission`, `routes['invite:<inviteId>'] = 'supervisor'` is signed in `$publications` — zero PII and zero host-only permission tables — and the running agent auto-admits their device on first sign-in with no manual approval):
      ```sh
@@ -205,6 +206,8 @@ A single Tendril page can publish **multiple built UIs from different Git branch
 ### Private releases & Confidential Branches
 
 On private pages (`privateLog: true`), application reducers, schemas, and `source` bindings live in encrypted per-group `chronolog.reducers.<group>` (never in public `$reducers`), and you can publish a **two-layer encrypted UI**:
+
+Source publishes of standard bundled builds default to encrypted on private logs. To create a host-routed `P~<branch>/` view, set `publication: 'public'` in the build declaration or use `tendril source publish --publication public`. The Git push option uses the commit's publication declaration.
 
 - **Public layer (`$publications`):** Generic preloaded boot shell (`index.html`, `shell.mjs`), generic Worker (`worker.mjs` + QuickJS/SQLite WASM with **zero** `domain.mjs` / schemas), and preloaded shared runtime chunks (`@tendriller/kit`, `@chronolog/peer-session/browser`, `@tendriller/core/browser-owner`, plus optional `sharedDependencies`). Optionally add opt-in `publicBranding` (`{ title, icon, themeColor }`) and `publicAssets` (such as PWA icons/manifests); in **Paranoid Mode**, `publicBranding` and `publicDependencies` are forced off automatically.
 - **Private release (`chronolog.publications.<group>`):** `app.html`, compact `app.mjs` (externalizing shared chunks via `<script type="importmap">` and auto-registering `domain.definition`), private CSS, private template `params`, `encryptedAssets`, and on-demand `encryptedBlobs`, each stored as the key group's private content (convergent ciphertext, `content.put(..., { visibility: 'private', group })`). The release record lives in the encrypted `chronolog.publications.<group>`; the host's CAS mirror keeps the ciphertext only while public `$publications` retains it under an opaque key (`{ action: 'retain', key, roots }`), and the agent program keeps every private release pinned. Members read it from peers or the mirror and decrypt inside the browser Worker (epoch keys never touch the main thread). After a member removal rotates the group, the agent republishes the current release under the new epoch, so the removed member cannot open the next one.
@@ -242,7 +245,7 @@ tendril source branch-policy <slug> supervisor --kind shared --read restricted -
 tendril source branch-policy <slug> alice --kind personal --owner-account <accountId> --read restricted --write restricted
 tendril source branch-policy <slug> eng --read restricted --read-groups github-team:acme/eng,google-domain:acme.com --hidden
 tendril source route <slug> account:<accountId> supervisor
-tendril source publish <slug> --ref supervisor --branch supervisor
+tendril source publish <slug> --ref supervisor --branch supervisor --publication public
 tendril source default-branch <slug> main
 tendril source delete-branch <slug> old-preview
 ```

@@ -1,7 +1,6 @@
 import type { Env } from "../env";
 import { serviceSession } from "./auth";
 import { sessionCookieHeader } from "./local-auth";
-import { cleanupPageCustomDomain } from "../custom-domains";
 import { errorResponse, readBody } from "../http";
 import { publicBase } from "../urls";
 
@@ -70,7 +69,6 @@ export async function accountData(req: Request, env: Env, url: URL): Promise<Res
       .bind(Date.now(), account).run();
     const rows = await env.ACCOUNTS.prepare("SELECT id FROM tendrils WHERE owner_account = ?").bind(account).all<{ id: string }>();
     const results = await Promise.allSettled(rows.results.map(async row => {
-      await cleanupPageCustomDomain(env, row.id).catch(() => {});
       const response = await stub(env, row.id).fetch(accountRequest(account, "delete", "POST"));
       if (!response.ok) throw new Error(`Deletion failed for ${row.id}`);
     }));

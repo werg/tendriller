@@ -9,14 +9,13 @@
  * 2. Cold path: older op bytes live in immutable content-addressed R2 segments
  *    (`t/<tid>/history/<sha256>`, `tendril-history-segment/v1`) listed in ONE manifest
  *    (`tendril-history-manifest/v1`: `{ revision, segments[], stateSnapshot, controlSnapshot,
- *    coverage }`). Public application ops are archived (their hot bytes dropped); public control
- *    ops are packed into delivery segments too (their bytes stay hot: the blind replay needs them),
- *    so a viewer receives control by segment instead of every control op on every change.
+ *    coverage }`). Public application ops are archived. Control snapshots allow covered control
+ *    ops and their obsolete CAS dependencies to move out of hot storage.
  *    Clients fetch segments and the snapshot by hash; the edge serves only what the current
  *    manifest lists. Sync-v3 lists archived ids but serves them as `unavailable` (settled), so no
  *    R2 read happens on the sync path.
- * 3. Closed frontier: not implemented yet. Archived bytes are kept on every page; only an agreed
- *    `$admission` frontier may later allow dropping bytes before it.
+ * 3. Closed frontier: only verified evidence under a member-finalizing `$admission` policy permits
+ *    dropping covered history. A frontier signed by the host cannot close it.
  *
  * Every segment change (archive, rewrite after a block, deletion) bumps the manifest revision,
  * which travels in sync-v3 meta (`historyRevision`) and in the history head.
@@ -571,82 +570,94 @@ async function refreshReplayBase(t: Tendril, state: ControlState): Promise<boole
   return true;
 }
 
-/** Decoded cold CAS segments by hash (immutable: kept for the isolate). */
-const casSegmentCache = new WeakMap<Tendril, Map<string, Map<string, Uint8Array>>>();
+// Keep at most two decoded segments across the isolate. Each verified segment is immutable
+// and belongs to the log identified in its encoded header.
+const decodedSegments = new Map<string, Map<string, Uint8Array>>();
 
-async function readCasSegment(t: Tendril, hash: string): Promise<Map<string, Uint8Array>> {
-  const cache = casSegmentCache.get(t) ?? new Map<string, Map<string, Uint8Array>>();
-  casSegmentCache.set(t, cache);
-  const held = cache.get(hash);
-  if (held) return held;
+async function readSegmentNodes(t: Tendril, logId: string, hash: string, kind: 'cas' | 'control'): Promise<Map<string, Uint8Array>> {
+  const key = `${t.tid}:${logId}:${kind}:${hash}`;
+  const held = decodedSegments.get(key);
+  if (held) {
+    decodedSegments.delete(key);
+    decodedSegments.set(key, held);
+    return held;
+  }
   const entry = t.db.one<SegmentRow>('SELECT hash, kind, first_seq, last_seq, count, bytes FROM history_segments WHERE hash = ?', hash);
-  if (!entry) throw new HttpError(503, 'history_segment_unavailable');
-  const record = await readSegment(t, activeLogId(t), entry);
-  const nodes = new Map(record.ops.map(bytes => [hashCasNode(bytes), bytes]));
-  cache.set(hash, nodes);
+  if (!entry || entry.kind !== kind) throw new HttpError(503, 'history_segment_unavailable');
+  const record = await readSegment(t, logId, entry);
+  const identify = kind === 'cas' ? hashCasNode : opIdOf;
+  const nodes = new Map(record.ops.map(raw => [identify(raw), raw]));
+  decodedSegments.set(key, nodes);
+  for (const oldest of decodedSegments.keys()) {
+    if (decodedSegments.size <= 2) break;
+    decodedSegments.delete(oldest);
+  }
   return nodes;
 }
 
 export async function loadArchivedControlCas(t: Tendril, hash: string): Promise<Uint8Array | null> {
   const row = t.db.one<{ segment: string }>('SELECT segment FROM history_cas WHERE hash = ?', hash);
   if (!row) return null;
-  const bytes = (await readCasSegment(t, row.segment)).get(hash);
+  const bytes = (await readSegmentNodes(t, activeLogId(t), row.segment, 'cas')).get(hash);
   if (!bytes) throw new HttpError(503, 'history_segment_invalid', 'A CAS segment does not hold a node it is listed for');
   return bytes;
 }
 
-
 /**
- * Every control CAS node the page holds: hot rows plus the cold tier (each `cas` segment read once
- * per isolate and hash-verified). For replays from genesis (`replayStoredControl`, a kept replica
- * without a base, hosted MCP); a replica on a base needs only the hot rows.
+ * Every control CAS node the page holds: hot rows plus the cold tier. Read cold segments in
+ * order so the replay's input does not also require a decoded copy of every segment.
  */
 export async function loadControlCasRows(t: Tendril): Promise<Array<{ hash: string; bytes: Uint8Array }>> {
   const rows = listControlCasRows(t);
-  const coldRows = t.db.all<{ hash: string; segment: string }>('SELECT hash, segment FROM history_cas');
+  const coldRows = t.db.all<{ hash: string; segment: string }>('SELECT hash, segment FROM history_cas ORDER BY segment');
   if (!coldRows.length) return rows;
   const hot = new Set(rows.map(row => row.hash));
-  const needed = new Set(coldRows.filter(row => !hot.has(row.hash)).map(row => row.segment));
-  const segments = new Map(await Promise.all([...needed].map(async hash => [hash, await readCasSegment(t, hash)] as const)));
-  const out = [...rows];
+  const logId = activeLogId(t);
+  let currentHash = '';
+  let nodes = new Map<string, Uint8Array>();
   for (const row of coldRows) {
     if (hot.has(row.hash)) continue;
-    const bytes = segments.get(row.segment)?.get(row.hash);
+    if (currentHash !== row.segment) {
+      nodes = await readSegmentNodes(t, logId, row.segment, 'cas');
+      currentHash = row.segment;
+    }
+    const bytes = nodes.get(row.hash);
     if (!bytes) throw new HttpError(503, 'history_segment_invalid', 'A CAS segment does not hold a node it is listed for');
-    out.push({ hash: row.hash, bytes });
+    rows.push({ hash: row.hash, bytes });
   }
-  return out;
+  return rows;
 }
-
-/** Decoded control segments by hash (immutable: kept for the isolate). */
-const controlSegmentCache = new WeakMap<Tendril, Map<string, Map<string, Uint8Array>>>();
 
 /**
  * Every stored control op, in author-time order: hot bytes from the page object, archived bytes
- * from their control segments (each read once per isolate and verified). The complete control
- * history for replays, notarization, hosted MCP and a cold boot without a trusted control bundle.
+ * from their control segments. Fetch one segment at a time and fill its positions in the result.
  */
 export async function loadControlOpRows(t: Tendril, afterMs?: number): Promise<Array<{ op_id: string; author: string; author_ts: number; raw: Uint8Array }>> {
   const rows = t.db.all<{ op_id: string; author: string; author_ts: number; raw: ArrayBuffer | Uint8Array; segment: string | null }>(
     `SELECT o.op_id, o.author, o.author_ts, o.raw, h.segment FROM control_ops o LEFT JOIN history_control h ON h.op_id = o.op_id
      ${afterMs === undefined ? '' : 'WHERE o.author_ts > ?'} ORDER BY o.author_ts, o.author, o.op_id`,
     ...(afterMs === undefined ? [] : [afterMs]));
-  const needed = new Set(rows.filter(row => row.raw.byteLength === 0).map(row => row.segment));
-  if (needed.has(null)) throw new HttpError(500, 'control_store_corrupt', 'An archived control op has no segment');
-  const cache = controlSegmentCache.get(t) ?? new Map<string, Map<string, Uint8Array>>();
-  controlSegmentCache.set(t, cache);
-  const logId = needed.size ? activeLogId(t) : '';
-  await Promise.all([...needed].filter(hash => !cache.has(hash!)).map(async hash => {
-    const entry = t.db.one<SegmentRow>('SELECT hash, kind, first_seq, last_seq, count, bytes FROM history_segments WHERE hash = ?', hash);
-    if (!entry) throw new HttpError(503, 'history_segment_unavailable');
-    const record = await readSegment(t, logId, entry);
-    cache.set(hash!, new Map(record.ops.map(raw => [opIdOf(raw), raw])));
-  }));
-  return rows.map(row => {
-    const raw = row.raw.byteLength ? asBytes(row.raw) : cache.get(row.segment!)?.get(row.op_id);
-    if (!raw) throw new HttpError(503, 'history_segment_invalid', 'A control segment does not hold an op it is listed for');
-    return { op_id: row.op_id, author: row.author, author_ts: row.author_ts, raw };
+  const positions = new Map<string, number[]>();
+  const out = rows.map(({ op_id, author, author_ts, raw, segment }, index) => {
+    if (!raw.byteLength) {
+      if (!segment) throw new HttpError(500, 'control_store_corrupt', 'An archived control op has no segment');
+      let indexes = positions.get(segment);
+      if (!indexes) positions.set(segment, indexes = []);
+      indexes.push(index);
+    }
+    return { op_id, author, author_ts, raw: asBytes(raw) };
   });
+  const logId = positions.size ? activeLogId(t) : '';
+  for (const [hash, indexes] of positions) {
+    const nodes = await readSegmentNodes(t, logId, hash, 'control');
+    for (const index of indexes) {
+      const row = out[index]!;
+      const raw = nodes.get(row.op_id);
+      if (!raw) throw new HttpError(503, 'history_segment_invalid', 'A control segment does not hold an op it is listed for');
+      row.raw = raw;
+    }
+  }
+  return out;
 }
 
 /**

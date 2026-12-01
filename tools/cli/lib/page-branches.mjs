@@ -3,7 +3,7 @@
 import { createHash } from 'node:crypto';
 import { lstat, mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import { join, relative } from 'node:path';
-import { pageSource, buildWorkspacePage, publishWorkspacePage, INSTANCE_FORMAT } from './templates.mjs';
+import { pageSource, buildAndPublishWorkspacePage, INSTANCE_FORMAT } from './templates.mjs';
 import { savePrivateJson } from './workspace.mjs';
 import { withSession } from './session.mjs';
 
@@ -140,8 +140,7 @@ export async function forkWorkspacePage(workspace, sourceRef, targetSlug, {
     }
     let publication;
     if (publish) {
-      const built = await buildWorkspacePage(workspace, targetSlug, { context, signal });
-      publication = await publishWorkspacePage(workspace, targetSlug, { context: built.context, source: built.source, signal });
+      publication = await buildAndPublishWorkspacePage(workspace, targetSlug, { context, attach, signal });
     }
     return {
       slug: targetSlug, id: page.id, page_url: page.page_url, ...(page.open_url ? { open_url: page.open_url } : {}),

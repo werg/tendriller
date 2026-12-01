@@ -119,7 +119,7 @@ test('Published Branch Views serve distinct UIs over one live Chronolog state wi
   await w.run('git', ['add', '-A'], { cwd: workDir, env: gitEnv });
   await w.run('git', ['commit', '-q', '-m', 'Add supervisor branch UI'], { cwd: workDir, env: gitEnv });
   await w.run('git', ['push', '-q', 'origin', 'supervisor'], { cwd: workDir, env: gitEnv });
-  const pubRes = await w.node([w.cli, 'source', 'publish', 'notes', workDir, '--branch', 'supervisor']);
+  const pubRes = await w.node([w.cli, 'source', 'publish', 'notes', workDir, '--branch', 'supervisor', '--publication', 'public']);
   assert.equal(pubRes.branch, 'supervisor');
 
   // Open root `P` as owner at desktop width -> sees `main` branch and adds a note.

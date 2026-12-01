@@ -8,7 +8,7 @@ const encoder = new TextEncoder();
 
 const EXCLUDED_DIRS = new Set(['.tendriller', '.git', 'node_modules', 'dist', '.results', 'page', 'state', 'data', '.state', '.data']);
 const SOURCE_EXTENSIONS = new Set(['.mjs', '.cjs', '.js', '.ts', '.tsx', '.jsx', '.html', '.css', '.md', '.svg', '.png', '.jpg', '.jpeg', '.webp', '.woff', '.woff2']);
-const SOURCE_JSON = /^(?:package(?:-lock)?|tsconfig(?:\.[A-Za-z0-9_-]+)?)\.json$/u;
+const SOURCE_JSON = /^(?:tendril|template|instance|origin|package(?:-lock)?|tsconfig(?:\.[A-Za-z0-9_-]+)?)\.json$/u;
 const EXCLUDED_FILES = new Set(['.env', '.env.local', 'provider-secrets.json', 'provider-local.mjs']);
 const SECRET_PATTERNS = [
   /\b(?:privateKey|secretKey|clientSecret|accessToken|refreshToken|apiKey)\b["']?\s*[:=]\s*["'][^"']{16,}["']/u,
@@ -74,7 +74,7 @@ export function exportSourceHandoff(projectDir, outputPath, { nextCommand = 'ten
     nextCommand,
     privateStatePolicy: 'known runtime state and secret files excluded; recognized credentials rejected',
     sourceReviewRequired: true,
-    inclusionPolicy: 'Code, documentation, static assets and package/TypeScript manifests only. Review authored source for embedded credentials before sharing.',
+    inclusionPolicy: 'Code, documentation, static assets and page, template, package and TypeScript manifests only. Review authored source for embedded credentials before sharing.',
   };
   entries.push({ path: 'handoff-manifest.json', bytes: encoder.encode(JSON.stringify(manifest, null, 2) + '\n') });
   const archive = packTarGz(entries);
