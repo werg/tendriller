@@ -613,22 +613,38 @@ async function start() {
     setShellStatus('Accepting invite…', 'Verifying invite link and unlocking encrypted page.');
     void attachment.session.extensions?.call?.('admission.redeem', [inviteFragment]).catch(() => {});
   }
-  const publicationsByGroup = await waitForEncryptedPublication(attachment.session, {
-    timeoutMs: 90_000,
-    onStatus: detail => setShellStatus('Unlocking encrypted page…', detail),
-  });
-  if (!publicationsByGroup) {
-    setShellStatus('Waiting for encrypted release', 'This device is connected; waiting for the publisher to sync the encrypted page bundle.');
-    return;
-  }
   const root = document.getElementById('app') || document.body;
-  await bootPrivateApp({
-    session: attachment.session,
-    attachment,
-    configuration,
-    root,
-    publicationsByGroup,
-  });
+  const deadline = Date.now() + 90_000;
+  for (;;) {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) {
+      setShellStatus('Waiting for encrypted release', 'This device is connected; waiting for the publisher to sync the encrypted page bundle.');
+      return;
+    }
+    const publicationsByGroup = await waitForEncryptedPublication(attachment.session, {
+      timeoutMs: remaining,
+      onStatus: detail => setShellStatus('Unlocking encrypted page…', detail),
+    });
+    if (!publicationsByGroup) {
+      setShellStatus('Waiting for encrypted release', 'This device is connected; waiting for the publisher to sync the encrypted page bundle.');
+      return;
+    }
+    try {
+      await bootPrivateApp({
+        session: attachment.session,
+        attachment,
+        configuration,
+        root,
+        publicationsByGroup,
+      });
+      return;
+    } catch (err) {
+      const msg = err && typeof err.message === 'string' ? err.message : String(err);
+      if (!/CONTENT_KEY_MISSING/u.test(msg) || Date.now() + 1000 >= deadline) throw err;
+      setShellStatus('Unlocking encrypted page…', 'Device admitted — waiting for encrypted page keys…');
+      await new Promise(resolve => setTimeout(resolve, 1000));
+    }
+  }
 }
 
 start().catch(err => {

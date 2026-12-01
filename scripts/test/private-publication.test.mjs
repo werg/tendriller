@@ -8,8 +8,8 @@ import { createApplicationSession, createLogGenesis, openApplicationDevice, priv
 import { MemoryBytesStore, verifyClaim } from '@chronolog/peer-session/kernel';
 import { createBytesStoreCasMirrorStore, createCasMirrorClient, createCasMirrorHandler } from '@chronolog/peer-session/mirror';
 import {
-  attachPrivateReleaseKeeper, openPrivateRelease, privateReleaseRoots, privateReleaseTreeRoot, publishPrivateRelease,
-  republishPrivateReleases, resolveEncryptedBranch,
+  attachPrivateReleaseKeeper, collectDecryptedPublications, openPrivateRelease, privateReleaseRoots, privateReleaseTreeRoot,
+  publishPrivateRelease, republishPrivateReleases, resolveEncryptedBranch,
 } from '../../session/private-publication.mjs';
 
 const enc = s => new TextEncoder().encode(s);
@@ -324,5 +324,31 @@ describe('private releases', () => {
     } finally {
       await agent.close();
     }
+  });
+
+  it('collectDecryptedPublications skips groups without a held key (provisional snapshot before admission)', async () => {
+    const ownerGroup = 'a'.repeat(64);
+    const defaultState = { defaultBranch: 'main', branches: { main: { current: { treeRoot: 'cas:sha256-' + '1'.repeat(64), entry: 'app.mjs', files: [] } } } };
+    const ownerState = { defaultBranch: 'main', branches: { main: { current: { treeRoot: 'cas:sha256-' + '2'.repeat(64), entry: 'app.mjs', files: [] } } } };
+    const held = new Set();
+    const session = {
+      groups: {
+        list: () => [ownerGroup],
+        hasKey: g => held.has(g),
+      },
+      topic: name => {
+        if (name === privatePublicationsTopic('default')) return defaultState;
+        if (name === privatePublicationsTopic(ownerGroup)) return ownerState;
+        return null;
+      },
+    };
+    // Before admission delivers keys, provisional snapshot state must not be advertised.
+    assert.deepEqual(await collectDecryptedPublications(session), {});
+    // Once default key arrives, only default is returned; unheld subgroup stays hidden.
+    held.add('default');
+    assert.deepEqual(await collectDecryptedPublications(session), { default: defaultState });
+    // Once subgroup key arrives, both are returned.
+    held.add(ownerGroup);
+    assert.deepEqual(await collectDecryptedPublications(session), { default: defaultState, [ownerGroup]: ownerState });
   });
 });
