@@ -9,7 +9,7 @@ import { summarizeRequests } from '../../scripts/harness/front-worker.mjs';
 import { uiMarker } from './environment.mjs';
 import { callPage, readCallView, MEDIA_EXECUTORS } from './media.mjs';
 import { callTabs, joinedParticipants, participantName, profileById } from './model.mjs';
-import { checkCallViews, checkViewerWrites } from './invariants.mjs';
+import { checkCallViews, checkExercised, checkViewerWrites, EXERCISED } from './invariants.mjs';
 import { tokenOf } from './text.mjs';
 import { bigStateHeal } from './history.mjs';
 import { openHeal, openSweep } from './open.mjs';
@@ -533,6 +533,9 @@ export async function runChaos({ world, config, planner, replay, injectFault, lo
     }
   }
   if (!stop() && entries.at(-1)?.name !== 'heal') await execute({ index: entries.length, name: 'heal', params: {}, final: true });
+  // A key action that ran but never did its work (setup failing every time) fails the run.
+  if (entries.some(entry => EXERCISED[entry.name] && entry.status !== 'skipped')) count('action-exercised');
+  fail(checkExercised(entries), { index: entries.length, name: 'end-of-run' });
 
   // Final snapshots for the report.
   for (const slug of model.config.pages)

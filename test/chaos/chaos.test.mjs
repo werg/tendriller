@@ -464,3 +464,14 @@ test('removal-wipes-device leftover detection', () => {
   assert.equal(left.serviceWorkers, 1);
   assert.equal(leftoverLocalData({ error: 'closed' }), null);
 });
+
+test('a run whose key action never did its work fails action-exercised (slow seed 2 passed vacuously)', async () => {
+  const { checkExercised, INVARIANTS } = await import('./invariants.mjs');
+  assert.ok(INVARIANTS['action-exercised']);
+  const slow = (status, result, error) => ({ name: 'reducer.slow', status, ...(result ? { result } : {}), ...(error ? { error } : {}) });
+  const failed = checkExercised([slow('error', null, 'Slow reducer not installed: OPERATION_BINDING_MISMATCH'), slow('error', null, 'again'), { name: 'browser.addNote', status: 'ok', result: {} }]);
+  assert.deepEqual(failed.map(item => [item.invariant, item.exercised, item.attempts, item.errors]), [['action-exercised', 'reducer.slow', 2, 2]]);
+  assert.deepEqual(checkExercised([slow('error', null, 'x'), slow('ok', { installed: true, submitted: true })]), []);
+  assert.deepEqual(checkExercised([slow('skipped'), { name: 'browser.addNote', status: 'ok' }]), [], 'not run: nothing to exercise');
+  assert.equal(checkExercised([slow('ok', { installed: true, submitted: false, error: 'tab closed' })]).length, 1);
+});

@@ -9,6 +9,7 @@ import { FORK_INVARIANTS } from './forks-actions.mjs';
 
 export const INVARIANTS = Object.freeze({
   'unique-operation-ids': 'No operation ID appears twice in one view.',
+  'action-exercised': 'An action that ran in a run did its real work at least once (e.g. reducer.slow submitted a call to an installed slow reducer), so a preset cannot pass vacuously when its setup always fails.',
   'single-application-per-intent': 'A submitted note (token) appears at most once per view.',
   'known-authors': 'Every row is authored by the agent device or an enrolled browser device.',
   'author-matches-submitter': 'The agent query attributes each note to the device that submitted it.',
@@ -288,4 +289,25 @@ export function checkViewerWrites(view, notes) {
     return note?.status === 'viewer' && note.slug === view.slug
       ? [{ invariant: 'viewer-never-writes', view: view.id, slug: view.slug, token: note.token, viewer: note.profile, operationId: row.operationId ?? null }] : [];
   });
+}
+
+/**
+ * What counts as an action having done its real work (`action-exercised`). A preset whose key
+ * action errors or no-ops every time would otherwise pass with action errors only.
+ */
+export const EXERCISED = Object.freeze({
+  'reducer.slow': result => result?.installed === true && result?.submitted === true,
+  'history.bigState': result => Number(result?.state?.n) > 0,
+  'mcp.write': result => Boolean(result?.operationId) && !result?.error,
+  'mcp.read': result => !result?.error,
+  'source.publish': result => typeof result?.treeRoot === 'string',
+  'fork.create': result => typeof result?.logId === 'string',
+});
+
+/** action-exercised over a run's entries: each listed action that ran (not skipped) did its work at least once. */
+export function checkExercised(entries) {
+  const ran = Object.groupBy(entries.filter(entry => EXERCISED[entry.name] && (entry.status === 'ok' || entry.status === 'error')), entry => entry.name);
+  return Object.entries(ran).flatMap(([name, list]) => list.some(entry => entry.status === 'ok' && EXERCISED[name](entry.result)) ? [] : [{
+    invariant: 'action-exercised', exercised: name, attempts: list.length, errors: list.filter(entry => entry.status === 'error').length,
+    first: list[0].error?.split('\n')[0]?.slice(0, 300) ?? JSON.stringify(list[0].result ?? null).slice(0, 300) }]);
 }
