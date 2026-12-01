@@ -69,7 +69,7 @@ describe('code publication files', () => {
     const forged = await signOperationCore({
       version: 1, logId: genesisLogId(genesisBytes), author: hexToBytes(signer.publicKey), operationId: 'dag-hash-publication',
       authorTimestampMs: BigInt(Date.now()), nonce: crypto.getRandomValues(new Uint8Array(16)), visibility: 'public',
-      updates: [{ topic: '$publications', input: { action: 'publish', entry: 'index.html', files: [{ ...wrong.files[0], hash: dagHash }] } }],
+      updates: [{ topic: '$publications', input: { action: 'publish', entry: 'index.html', files: [{ ...wrong.files[0], hash: dagHash }], treeRoot: wrong.treeRoot } }],
     }, signer.privateKey);
     const refused = await page.ownerApi('POST', 'peers/publication', {
       action: 'publish', op: authorityRecord(encodeSignedOperation(forged)), assets: [{ hash: dagHash, bytes: wrong.assets[0].bytes }],

@@ -1,4 +1,5 @@
 import { isDiscoverySocket, closeDiscoverySocket, openDiscoveryHubStream, closeDiscoveryHubStream, type DiscoveryState } from './discovery';
+import { releaseTreeRoot, setVersionTreeRoot } from './release-tree';
 import { isSetupWatch, notifySetupChanged, openSetupHubStream } from './setup-watch';
 import { applicationPrepared, withAuthorityMutation } from './authority';
 import { accountEmails, attestGrantedAgent, checkInvite, issueAgentAttestation, ownerAdmissionEmail, recordInviteRedemption } from './admissions';
@@ -665,11 +666,16 @@ export class Tendril extends DurableObject<Env> {
       const ent = await getAccountEntitlements(this.env, account, now).catch(() => null);
       const pageLimit = ent?.quotas.pageStorageBytes;
       const versionMap = new Map<string, VersionFile>();
+      // The copy's treeRoot (its configuration differs from the source's): the first browser signs it on-log.
+      const treeFiles: Array<{ path: string; bytes: Uint8Array }> = [];
       for (const file of copied) {
         const sourceKey = `t/${copyFrom.sourceId}/files/${file.hash}`;
         if (file.path !== "configuration.json") {
           await copyContent(this, { key: sourceKey, hash: file.hash, size: file.size, type: file.type, riskScore: file.risk }, { pageLimit });
           versionMap.set(file.path, { path: file.path, hash: file.hash, type: file.type, size: file.size });
+          const source = await this.env.FILES.get(sourceKey);
+          if (!source) throw new HttpError(409, "fork_source_missing", `The source file ${file.path} is no longer stored.`);
+          treeFiles.push({ path: file.path, bytes: new Uint8Array(await source.arrayBuffer()) });
           continue;
         }
         // The source's app configuration stays; its page identity is replaced by the new page's.
@@ -692,12 +698,13 @@ export class Tendril extends DurableObject<Env> {
         }, null, 2) + "\n");
         const stored = await storeContent(this, bytes.slice().buffer, file.type, { pageLimit });
         versionMap.set(file.path, { path: file.path, hash: stored.hash, type: file.type, size: stored.size });
+        treeFiles.push({ path: file.path, bytes });
       }
       if (!versionMap.has(entry)) throw new HttpError(400, "entry_missing", `Entry file ${entry} missing from copied files`);
       await createVersion(this, versionMap, null, `owner:${account}`, {
         entry,
         beforeCommit: async () => {},
-        commit(v) { version = v; },
+        commit: v => { version = v; setVersionTreeRoot(this, v, releaseTreeRoot(treeFiles)); },
       });
     } else {
       if (body.blueprint && typeof body.blueprint === "object") this.db.set("pending_blueprint", body.blueprint);

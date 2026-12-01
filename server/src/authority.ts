@@ -8,6 +8,7 @@
  * `$keys`, `$seals` and `$publications` bit-for-bit like every replica, without
  * ever seeing encrypted application data or epoch keys.
  */
+import { versionTreeRoot } from './release-tree';
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import sqliteCasWasm from '@chronolog/peer-session/sqlite-cas.wasm';
 import {
@@ -367,8 +368,7 @@ export async function applicationMetadata(t: Tendril, options: { readonly includ
     const vRow = t.db.one<{ entry: string }>('SELECT entry FROM versions WHERE version = ?', currentVersion);
     if (vRow) {
       const files = t.db.all<{ path: string; hash: string; size: number; type: string }>('SELECT path, hash, size, type FROM version_files WHERE version = ? ORDER BY path', currentVersion);
-      const bootstrap = t.db.get<{ version?: number; release?: { treeRoot?: string } } | null>('bootstrap_pub_receipt', null);
-      const treeRoot = bootstrap?.version === currentVersion ? bootstrap.release?.treeRoot : undefined;
+      const treeRoot = versionTreeRoot(t, currentVersion);
       if (files.length > 0) seededVersion = { version: currentVersion, entry: vRow.entry, files, ...(treeRoot ? { treeRoot } : {}) };
     }
   }

@@ -56,6 +56,10 @@ export function publicationControl(context, definition) {
       } : null;
     },
     async preparePublication({ operationId, entry = 'index.html', files, treeRoot }) {
+      // Every release names its files' chronolog-tree/v1 (the publications reducer refuses one without).
+      if (typeof treeRoot !== 'string' || !/^cas:sha256-[0-9a-f]{64}$/u.test(treeRoot)) {
+        throw Object.assign(Error('A publication names its files\' treeRoot (@tendriller/core/publication preparePublication).'), { code: 'publication_tree_root_required' });
+      }
       const name = `pub-v2-${digest(operationId)}.json`;
       const saved = await context.readPrivate(name, true);
       if (saved) {
@@ -84,9 +88,8 @@ export function publicationControl(context, definition) {
             action: 'publish',
             entry,
             files,
-            // The files' chronolog-tree/v1 (`@tendriller/core/publication`): how peers address,
-            // retain and recover them once the host prunes this version.
-            ...(typeof treeRoot === 'string' ? { treeRoot } : {}),
+            // How peers address, retain and recover the files once the host prunes this version.
+            treeRoot,
             ...(previous ? { previous: previous.opId, expectedRevision: previous.revision } : {}),
           },
         }],
