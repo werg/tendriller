@@ -8,7 +8,7 @@
 import type { Env } from './env';
 import { cachedAccountEntitlements } from './billing/entitlements';
 import { customDomainEntitled, lookupActiveCustomDomain, normalizeCustomHostname } from './custom-domains';
-import { lookupSubdomainLabel, subdomainPlanAllowed } from './subdomains';
+import { isSemanticPageSubdomain, lookupSubdomainLabel, subdomainPlanAllowed } from './subdomains';
 import { pageHostForLabel, parsePageHostLabel } from './urls';
 
 /** The canonical allowed hostname for page `tendrilId`, or null. */
@@ -22,6 +22,7 @@ export async function isAllowedPageHost(env: Env, rawHost: string | null | undef
   if (label) {
     const row = await lookupSubdomainLabel(env, label);
     if (!row || row.tendril_id !== tendrilId) return null;
+    if (isSemanticPageSubdomain(row.subdomain, row.tendril_id)) return pageHostForLabel(env, label);
     const ent = await cachedAccountEntitlements(env, row.account_id).catch(() => null);
     return ent && subdomainPlanAllowed(ent) ? pageHostForLabel(env, label) : null;
   }

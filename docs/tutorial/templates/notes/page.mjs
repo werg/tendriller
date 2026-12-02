@@ -550,7 +550,7 @@ async function connect() {
     devices = mountDevices({
       root: $('#devices'), session, pageUrl: configuration.page_url, storage, configuration,
       onAttention: () => { if (!document.querySelector('dialog[open] #devices')) { autoOpenedDevices = true; system.open('devices'); } },
-      onAttentionEnd: () => { if (autoOpenedDevices && document.querySelector('dialog[open] #devices')) { autoOpenedDevices = false; system.close(); } },
+      onAttentionEnd: () => { if (document.querySelector('dialog[open] #devices')) { autoOpenedDevices = false; system.close(); } },
     });
     pageBranches = mountPageBranches({ root: $('#branches'), session, configuration });
     historyAdmission = mountHistoryAdmission({ root: $('#history-admission'), session });
