@@ -76,16 +76,20 @@ async function world(directory) {
 const tabState = page => page.evaluate(() => {
   const entries = performance.getEntries().filter(entry => entry.name.startsWith('tendril:'))
     .map(entry => ({ name: entry.name.slice('tendril:'.length), at: Math.round(entry.startTime), ms: Math.round(entry.duration), error: entry.detail?.error ?? null }));
-  const status = document.getElementById('connection-status')?.textContent ?? '';
-  const count = document.getElementById('count')?.textContent ?? '';
-  return { entries, status, count };
+  const statusEl = document.getElementById('connection-status');
+  const status = statusEl?.textContent ?? '';
+  const peers = Number(statusEl?.dataset?.peers ?? 0);
+  const countEl = document.getElementById('count');
+  const count = countEl?.textContent ?? '';
+  return { entries, status, peers, count };
 });
 
 // The page shows a current snapshot (history `current`, never "Offline") and the timeline shows a
 // host round that completed in this document (the network leader's, or a follower's own).
 const currentWithRound = () => {
   const rounds = performance.getEntries().filter(entry => /^tendril:(participation|history):host-sync$/.test(entry.name) && !entry.detail?.error);
-  return rounds.length > 0 && /local snapshot [0-9a-f]{12} (?:· revisable|\(revisable\))/.test(document.getElementById('count')?.textContent ?? '');
+  const countEl = document.getElementById('count');
+  return rounds.length > 0 && countEl?.dataset?.current === 'true' && /^[0-9a-f]{12}$/.test(countEl?.dataset?.snapshot ?? '');
 };
 
 let directory, w, browser, agent;
@@ -134,7 +138,7 @@ test('every reload adopts the pre-started Worker and resumes sync: history curre
     const state = await tabState(page);
     assert.ok(settled, `reload ${n + 1}: history current after a host round\n${state.count}\n${state.status}\n${state.entries.map(entry => `${entry.at} ${entry.name}${entry.ms ? ` ${entry.ms}ms` : ''}${entry.error ? ` ${entry.error}` : ''}`).join('\n')}`);
     assert.equal(state.entries.filter(entry => entry.name === 'runtime:worker-adopted').length, 1, `reload ${n + 1}: the page adopted the pre-started Worker`);
-    const peered = async () => (await Promise.all(tabs.map(tabState))).some(item => / [1-9]\d* connected peers/.test(item.status));
+    const peered = async () => (await Promise.all(tabs.map(tabState))).some(item => item.peers > 0);
     const deadline = Date.now() + 30_000;
     while (!await peered() && Date.now() < deadline) await page.waitForTimeout(500);
     assert.ok(await peered(), `reload ${n + 1}: a tab of the profile is connected to the agent program`);

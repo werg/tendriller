@@ -119,6 +119,7 @@ test('a new device opens the page with the account passkey while no member is on
   await ownerTab.locator('#note').fill('Written on the laptop');
   await ownerTab.locator('#submit').click();
   await notes(ownerTab).filter({ hasText: 'Written on the laptop' }).waitFor({ timeout: 60_000 });
+  await ownerTab.evaluate(() => { location.hash = '#/system/devices'; });
   const setup = devices(ownerTab).locator('.passkey-unlock[data-passkey="setup"]');
   await setup.waitFor({ timeout: 60_000 });
   assert.match(await setup.innerText(), /Set up a passkey so this page opens instantly on your new devices/u);
@@ -156,6 +157,7 @@ test('a new device opens the page with the account passkey while no member is on
   }, w.host.service);
   const phoneTab = await phone.context.newPage();
   await phoneTab.goto(w.pageUrl);
+  await phoneTab.evaluate(() => { location.hash = '#/system/devices'; });
   const unlock = devices(phoneTab).locator('.passkey-unlock[data-passkey="unlock"]');
   await unlock.waitFor({ timeout: 90_000 });
   assert.match(await devices(phoneTab).locator('.admission-banner').innerText(), /With a passkey, your new devices open this page instantly\./u);
@@ -167,10 +169,12 @@ test('a new device opens the page with the account passkey while no member is on
   await phoneBroker.locator('#passkey').click();
   await canAuthor(phoneTab).catch(async error => { throw Object.assign(error, { message: `${error.message}\n${await devices(phoneTab).innerText()}` }); });
   const admittedMs = Date.now() - started;
+  await phoneTab.keyboard.press('Escape');
   await notes(phoneTab).filter({ hasText: 'Written on the laptop' }).waitFor({ timeout: 60_000 });
   await phoneTab.locator('#note').fill('Written on the phone');
   await phoneTab.locator('#submit').click();
   await notes(phoneTab).filter({ hasText: 'Written on the phone' }).waitFor({ timeout: 30_000 });
+  await phoneTab.evaluate(() => { location.hash = '#/system/devices'; });
   await devices(phoneTab).screenshot({ path: join(shots, 'admitted-phone.png') });
   console.log(`# passkey unlock: admitted ${admittedMs} ms after the tap, with no member online`);
   assert.deepEqual(phone.errors, []);

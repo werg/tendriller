@@ -12,7 +12,19 @@ const root = fileURLToPath(new URL('../../../', import.meta.url));
 const SELF = 'a'.repeat(64), OTHER = 'b'.repeat(64);
 
 async function bundle() {
-  const view = await build({ entryPoints: [root + 'docs/tutorial/shared/helpers/devices-view.mjs'], bundle: true, write: false, format: 'esm', platform: 'browser' });
+  const view = await build({
+    entryPoints: [root + 'docs/tutorial/shared/helpers/devices-view.mjs'],
+    bundle: true,
+    write: false,
+    format: 'esm',
+    platform: 'browser',
+    plugins: [{
+      name: 'tendriller-core',
+      setup(b) {
+        b.onResolve({ filter: /^@tendriller\/core\/home-unlock$/ }, () => ({ path: root + 'session/home-unlock.mjs' }));
+      },
+    }],
+  });
   const qr = await build({ stdin: { contents: `import { renderQrSvg } from './runtime/src/qr.ts'; window.tendril = { qrSvg: renderQrSvg };`, resolveDir: root, loader: 'ts' },
     bundle: true, write: false, format: 'iife', platform: 'browser' });
   return { view: view.outputFiles[0].text, qr: qr.outputFiles[0].text };

@@ -121,7 +121,7 @@ test('Pro dashboard: pages-first IA, progressive settings disclosure, PAYG billi
     // Billing & PAYG settings.
     await page.goto(`${SERVICE}/dashboard/billing`);
     await expect(page.locator('body')).toContainText('Group video · up to 12 people, 720p');
-    await expect(page.locator('body')).toContainText('Cloud-connected personal accounts');
+    await expect(page.locator('body')).toContainText('Personal app connections');
     await page.locator('input[name="payg_enabled"]').check();
     await page.locator('#spend-cap-usd').fill('40');
     await page.getByRole('button', { name: 'Save overage settings' }).click();

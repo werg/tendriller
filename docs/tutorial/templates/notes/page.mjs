@@ -154,7 +154,7 @@ function noteIcon(n, title) {
 const firstLine = n => (n.text.split('\n').find(line => line.trim()) ?? '').trim();
 const ts = n => Number(n.authorTimestampMs) || 0;
 const collection = mountCollection(notesBox, {
-  items: null, label: 'Notes', noun: ['note', 'notes'], search: { placeholder: 'Search your notes' },
+  items: null, label: 'Notes', noun: ['note', 'notes'], pageSize: NOTES_PAGE, search: { placeholder: 'Search your notes' },
   href: n => detail.href(n.id), selected: () => detail.current,
   toCard: n => {
     const lines = n.text.split('\n').map(line => line.trim()).filter(Boolean);

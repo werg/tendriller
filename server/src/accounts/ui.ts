@@ -512,7 +512,7 @@ details.menu[open]>summary{background:var(--surface-2);color:var(--ink)}
 .subnav a[aria-current="page"]{background:var(--surface);color:var(--ink);box-shadow:var(--shadow-sm),0 0 0 1px var(--line)}
 .subnav a[aria-current="page"] .icon{color:var(--green)}
 .subnav .subnav-end{margin-left:auto}
-@media(max-width:640px){.subnav{border-radius:16px;-webkit-mask-image:linear-gradient(90deg,#000 88%,transparent);mask-image:linear-gradient(90deg,#000 88%,transparent)}.subnav a,.subnav button{padding:.35rem .7rem;font-size:.84rem}}
+@media(max-width:640px){.subnav{flex-wrap:wrap;overflow-x:visible;border-radius:16px;-webkit-mask-image:none;mask-image:none}.subnav a,.subnav button{padding:.35rem .7rem;font-size:.84rem}}
 .subnav form{display:flex;margin:0;flex:none}
 /* Friendly error pages for browser navigations */
 .error-page{display:grid;justify-items:center;text-align:center;gap:.35rem;padding:clamp(2rem,8vw,4.5rem) 1rem 1rem}

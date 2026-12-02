@@ -52,37 +52,31 @@ test('knowledge template declared key groups (agents: false): owner personal mem
     // Owner opens Knowledge page -> initializes shared memory AND materializes `personal` (`agents: false`) group.
     const ownerPage = await ownerCtx.newPage();
     await ownerPage.goto(pageUrl);
-    await expect(ownerPage.locator('#session-status')).toContainText('Local encrypted database ready', { timeout: 90_000 });
-    await expect(ownerPage.locator('#scope-visibility')).toContainText('Everyone on this page', { timeout: 30_000 });
+    await expect(ownerPage.locator('#scope-visibility')).toContainText('Everyone on this page', { timeout: 90_000 });
+    await expect(ownerPage.locator('#new-memory')).toBeEnabled({ timeout: 30_000 });
 
-    // Initialize shared database and add a shared memory.
-    const initBtn = ownerPage.locator('#init-btn');
-    await expect(initBtn).toBeVisible({ timeout: 30_000 });
-    await expect(initBtn).toBeEnabled({ timeout: 30_000 });
-    await initBtn.click();
-    await expect(ownerPage.locator('#summary')).toContainText('0 shown of 0 memories', { timeout: 30_000 });
-
-    await ownerPage.locator('#mem-title').fill('Architecture Handbook');
-    await ownerPage.locator('#mem-body').fill('Shared engineering guidelines for every team member.');
-    await ownerPage.locator('#mem-tags').fill('engineering, handbook');
-    await ownerPage.locator('#mem-form button[type="submit"]').click();
+    // Add a shared memory (auto-initializes shared FTS5 + vector tables on first save).
+    await ownerPage.locator('#new-memory').click();
+    await ownerPage.getByLabel('Title', { exact: true }).fill('Architecture Handbook');
+    await ownerPage.getByLabel('Details', { exact: true }).fill('Shared engineering guidelines for every team member.');
+    await ownerPage.getByRole('button', { name: 'Remember it', exact: true }).click();
+    await expect(ownerPage.locator('#detail-text')).toContainText('Shared engineering guidelines', { timeout: 30_000 });
+    await ownerPage.keyboard.press('Escape');
     await expect(ownerPage.locator('#results')).toContainText('Architecture Handbook', { timeout: 30_000 });
 
     // Switch to owner-only Personal tab (`agents: false` declared key group) -> wait for owner browser to materialize it.
-    await ownerPage.locator('#scope-personal').click();
+    await ownerPage.locator('label', { has: ownerPage.locator('input[name="kn-scope"][value="personal"]') }).click();
     await expect(ownerPage.locator('#scope-visibility')).toContainText('Only you', { timeout: 60_000 });
-    await expect(initBtn).toBeVisible({ timeout: 30_000 });
-    await expect(initBtn).toBeEnabled({ timeout: 30_000 });
-    await initBtn.click();
-    await expect(ownerPage.locator('#summary')).toContainText('0 shown of 0 memories', { timeout: 30_000 });
+    await expect(ownerPage.locator('#new-memory')).toBeEnabled({ timeout: 30_000 });
 
     const personalSecret = 'ULTRA_PRIVATE_DIARY_ENTRY_99182';
-    await ownerPage.locator('#mem-id').fill('personal-1');
-    await ownerPage.locator('#mem-title').fill('Private Reflections');
-    await ownerPage.locator('#mem-body').fill(personalSecret);
-    await ownerPage.locator('#mem-tags').fill('private');
-    await ownerPage.locator('#mem-form button[type="submit"]').click();
-    await expect(ownerPage.locator('#results')).toContainText(personalSecret, { timeout: 30_000 });
+    await ownerPage.locator('#new-memory').click();
+    await ownerPage.getByLabel('Title', { exact: true }).fill('Private Reflections');
+    await ownerPage.getByLabel('Details', { exact: true }).fill(personalSecret);
+    await ownerPage.getByRole('button', { name: 'Remember it', exact: true }).click();
+    await expect(ownerPage.locator('#detail-text')).toContainText(personalSecret, { timeout: 30_000 });
+    await ownerPage.keyboard.press('Escape');
+    await expect(ownerPage.locator('#results')).toContainText('Private Reflections', { timeout: 30_000 });
 
     // Verify the agent program NEVER holds the `personal` key group.
     await expect.poll(async () => {
@@ -109,15 +103,15 @@ test('knowledge template declared key groups (agents: false): owner personal mem
     await expect(collabPage.locator('#results')).toContainText('Architecture Handbook', { timeout: 90_000 });
 
     // Collaborator searches shared memories via FTS5 keyword search.
-    await collabPage.locator('#search-mode').selectOption('keyword');
-    await collabPage.locator('#search-q').fill('guidelines');
+    await collabPage.locator('label', { has: collabPage.locator('input[name="kn-mode"][value="keyword"]') }).click();
+    await collabPage.getByLabel('Search memories', { exact: true }).fill('guidelines');
     await expect(collabPage.locator('#results')).toContainText('Architecture Handbook', { timeout: 15_000 });
 
     // Collaborator switches to Personal tab -> "Not shared with you", write controls disabled, ZERO secret text!
-    await collabPage.locator('#scope-personal').click();
+    await collabPage.locator('label', { has: collabPage.locator('input[name="kn-scope"][value="personal"]') }).click();
     await expect(collabPage.locator('#scope-visibility')).toContainText('Not shared with you', { timeout: 30_000 });
-    await expect(collabPage.locator('#summary')).toContainText('owner’s devices only');
-    await expect(collabPage.locator('#mem-form button[type="submit"]')).toBeDisabled();
+    await expect(collabPage.locator('#results')).toContainText('Just-me memories stay on the owner’s devices', { timeout: 15_000 });
+    await expect(collabPage.locator('#new-memory')).toBeDisabled();
     expect(await collabPage.locator('body').textContent()).not.toContain(personalSecret);
   } finally {
     await ownerCtx.close();
@@ -147,7 +141,7 @@ test('encrypted private publication (--publication encrypted): zero-leak public 
     const { readFile, writeFile } = await import('node:fs/promises');
     const { join } = await import('node:path');
     const vaultHtmlPath = join(ws.app, 'pages/vault/index.html');
-    await writeFile(vaultHtmlPath, (await readFile(vaultHtmlPath, 'utf8')).replace('<h1>', `<p id="secret-marker">${secretBodyMarker}</p><h1>`));
+    await writeFile(vaultHtmlPath, (await readFile(vaultHtmlPath, 'utf8')).replace('<body>', `<body><p id="secret-marker">${secretBodyMarker}</p>`));
 
     // Start agent first (encrypted publication requires an open Chronolog session to encrypt & retain private release).
     await signInFixture(ownerCtx, OWNER_TOKEN);

@@ -63,6 +63,7 @@ test('live user <-> agent session page loop: status, todo, approval decision, ch
 
     // Human approves the request with a note!
     const decisionItem = page.locator(`#decision-${approval.id}`);
+    await decisionItem.locator('details.sc-note summary').click();
     await decisionItem.locator('textarea').fill('Looks great, proceed!');
     await decisionItem.getByRole('button', { name: 'Approve' }).click();
     await expect(decisionItem).toContainText('Approved — Looks great, proceed!', { timeout: 30_000 });

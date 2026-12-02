@@ -347,7 +347,9 @@ try {
     await page.locator('#note').fill('first durable note'); await page.locator('#submit').click();
     await expect(page.locator('#notes')).toContainText('first durable note', { timeout: 30_000 });
     originalOperation = await noteOperation(page, 'first durable note');
-    const selectedLink = await selectDomainWithoutNavigation('#notes a.ds-item');
+    await selectDomainWithoutNavigation('#notes a.ds-item');
+    await closeSheet(page);
+    const beforeLateHash = new URL(page.url()).hash;
     await page.locator('#note').fill('unsent draft survives earlier operation');
     if(values['ux-second-pass']){await page.keyboard.press('Home');await page.keyboard.press('ArrowRight');}
     const selectedCaret=values['ux-second-pass']?await page.locator('#note').evaluate(node=>[node.selectionStart,node.selectionEnd]):null;
@@ -360,7 +362,7 @@ try {
     // Newest first: the late, earlier-authored note slots in below, by its author time.
     await expect(page.locator('#notes a.ds-item').last()).toContainText('late earlier note');
     await expect(page.locator('#note')).toHaveValue('unsent draft survives earlier operation');
-    assert.equal(new URL(page.url()).hash, selectedLink);
+    assert.equal(new URL(page.url()).hash, beforeLateHash);
     if(values['ux-second-pass']){await expect(page.locator('#note')).toBeFocused();assert.deepEqual(await page.locator('#note').evaluate(node=>[node.selectionStart,node.selectionEnd]),selectedCaret);uxPassed('desktop keyboard selection, Back/deep link and caret/focus survive earlier incoming work');}
     passed('late earlier authored operation reorders the domain without replacing draft or deep link');
   }
@@ -374,7 +376,7 @@ try {
       await page.locator('#bin-id').fill('unsent-bin-draft');
     }else{
       const max=await page.locator('#note').evaluate(node=>node.maxLength),text=('Long allowed note '+ 'Unbroken'.repeat(300)).slice(0,max>0?Math.min(max,2000):1800);
-      await page.locator('#new').click();await page.locator('#note').fill(text);await page.keyboard.press('Tab');await expect(page.locator('#submit')).toBeFocused();await page.keyboard.press('Shift+Tab');await expect(page.locator('#note')).toBeFocused();
+      if(await page.locator('#new').isVisible())await page.locator('#new').click();await page.locator('#note').fill(text);await page.keyboard.press('Tab');await expect(page.locator('#submit')).toBeFocused();await page.keyboard.press('Shift+Tab');await expect(page.locator('#note')).toBeFocused();
       await page.locator('#submit').click();await expect(page.locator('#notes')).toContainText('Long allowed note');
       await page.locator('#notes a.ds-item').filter({hasText:'Long allowed note'}).focus();await page.keyboard.press('Enter');await expect(page.locator('#detail-text')).toContainText(text.split('\n')[0].slice(0,40));
       await page.keyboard.press('Escape');
@@ -401,7 +403,8 @@ try {
     await expect(page.locator('#stock')).toContainText('offline-bin', { timeout: 60_000 });
   } else {
     await expect(page.locator('#note')).toHaveValue('unsent draft survives earlier operation');
-    await page.locator('#new').click(); await page.locator('#note').fill('offline durable note'); await page.locator('#submit').click();
+    if (await page.locator('#new').isVisible()) await page.locator('#new').click();
+    await page.locator('#note').fill('offline durable note'); await page.locator('#submit').click();
     await expect(page.locator('#notes')).toContainText('offline durable note', { timeout: 30_000 });
   }
   await page.reload(); await expect(saveButton(page)).toBeEnabled({ timeout: 60_000 });

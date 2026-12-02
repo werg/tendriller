@@ -1130,7 +1130,7 @@ export function mountSmartInput(container, {
     : el('input.ds-input', { id, type, placeholder, maxlength, required, autocomplete, inputmode, role: 'combobox', 'aria-autocomplete': 'both', 'aria-expanded': 'false', 'aria-controls': listId });
   input.value = draft?.load?.() ?? value ?? '';
   const ghost = multiline ? null : el('div.ds-ghost', { 'aria-hidden': 'true' });
-  const listbox = el('ul.ds-listbox', { id: listId, role: 'listbox', hidden: true, 'aria-label': label ? `${label} suggestions` : 'Suggestions' });
+  const listbox = el('ul.ds-listbox', { id: listId, role: 'listbox', hidden: true, 'aria-label': 'Suggestions' });
   const suggestBtn = manual.length ? el('button.ds-suggest-btn', { type: 'button', hidden: true }, spark(), el('span', 'Suggest')) : null;
   // With a label, "✨ Suggest" sits in the label row and never covers what the person types.
   const overlay = suggestBtn && !label;
