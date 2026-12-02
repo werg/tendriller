@@ -155,6 +155,14 @@ by the agent program once `.tendriller/pages/<page-id>/initialized.json` exists;
 
 ```sh
 tendril template list [--repo .]                   # repo .tendriller/templates/ + workspace templates/ + built-in (@tendriller/kit / SEA)
+tendril template sources [--repo .]                # list configured template libraries (repo, workspace, account, org, global, builtin)
+tendril template search [QUERY] [--from SOURCE]    # search local, global catalog, account, org:<name>, or tendril://<slug>
+tendril template install <name> [--from SOURCE] [--repo DIR] [--force]  # install verified template with .template-source.json lockfile
+tendril template update [<name>] [--repo DIR] [--force]                 # update installed library templates without clobbering local edits
+tendril template publish <name> [--to account|org:<name>] [--repo DIR]  # publish a template to your E2EE Home Tendril library
+tendril home show | init [--org SCOPE] [--handle H] [--slug S]          # canonical Personal / Org E2EE Home Tendril
+tendril home set <slug> [--org SCOPE] | clear [--org SCOPE]             # update or clear Personal / Org Home pointer
+tendril home link <slug> [--org SCOPE] [--folder NAME]                  # add page to Home directory & enroll Home Keyring unlock
 tendril template show session [--repo .]           # digest, source folder, instances and whether each is current
 tendril template new code-review --from session --repo . [--title T]  # bespoke repo template
 tendril template new triage --extends session [--repo .] [--title T]         # manifest-only variant

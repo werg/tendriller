@@ -21,7 +21,7 @@ import { deriveKeyringKeys, isKeyringMember, keyringMemberRecord, keyringScope, 
 export { deriveHistory, HISTORY_STATES, roundConverged, trackHistory } from './history.mjs';
 export { synchronizeHost } from './host-sync.mjs';
 export {
-  deriveKeyringKeys, isKeyringMember, KEYRING_LABEL, KEYRING_SCOPES, KEYRING_SUBJECT, keyringMemberRecord, keyringPrfSalt, keyringScopeOf,
+  deriveHomePageSecret, deriveKeyringKeys, HOME_KEYRING_LABEL, isKeyringMember, KEYRING_LABEL, KEYRING_SCOPES, KEYRING_SUBJECT, keyringMemberRecord, keyringPrfSalt, keyringScopeOf,
   openKeyringBoxes, signKeyringAdmission,
 } from './keyring.mjs';
 

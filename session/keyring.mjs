@@ -24,9 +24,10 @@ import {
 } from '@chronolog/peer-session';
 
 export const KEYRING_SUBJECT = 'keyring';
-/** How a keyring's secret is obtained: the account-wide service broker, or a passkey of this page's origin. */
-export const KEYRING_SCOPES = Object.freeze(['account', 'page']);
+/** How a keyring's secret is obtained: the account-wide service broker, a page-origin passkey, or a Home Tendril pre-cleared unlock. */
+export const KEYRING_SCOPES = Object.freeze(['account', 'page', 'home']);
 export const KEYRING_LABEL = 'Passkey unlock';
+export const HOME_KEYRING_LABEL = 'Home unlock';
 const SCOPE_PREFIX = 'keyring:';
 const DEFAULT_GROUP = 'default';
 const HEX32 = /^[0-9a-f]{64}$/u;
@@ -64,6 +65,24 @@ async function publicHex(algorithm, usage, der) {
 export async function keyringPrfSalt(logId) {
   if (!HEX32.test(logId ?? '')) throw failure('KEYRING_LOG_ID_INVALID');
   return new Uint8Array(await crypto.subtle.digest('SHA-256', utf8(`tendriller/keyring/v1${logId}`)));
+}
+
+/**
+ * Derive a per-page 32-byte keyring secret (64 lowercase hex) from a Home Tendril's E2EE
+ * `homeSeed` (32+ bytes / 64+ hex), the target page's exact origin, and the target page's logId.
+ * A child page only ever receives its own derived secret — never the Home seed or any sibling
+ * page's secret — preserving strict per-page blast-radius isolation.
+ */
+export async function deriveHomePageSecret(homeSeed, pageOrigin, logId) {
+  const seedBytes = typeof homeSeed === 'string'
+    ? (HEX32.test(homeSeed) ? hexToBytes(homeSeed) : null)
+    : (homeSeed instanceof Uint8Array && homeSeed.byteLength >= 32 ? homeSeed : null);
+  if (!seedBytes) throw failure('KEYRING_SECRET_INVALID', 'Home keyring seed must be 32 bytes (64 lowercase hex).');
+  if (!HEX32.test(logId ?? '')) throw failure('KEYRING_LOG_ID_INVALID');
+  let origin;
+  try { origin = new URL(pageOrigin).origin; } catch { throw failure('KEYRING_ORIGIN_INVALID', 'Valid page origin required.'); }
+  const derived = await hkdf(seedBytes, utf8(origin), `tendriller/home-keyring/v1\0${origin}\0${logId}`, 32);
+  try { return bytesToHex(derived); } finally { derived.fill(0); }
 }
 
 /**
@@ -113,13 +132,14 @@ export function keyringScope(value) {
 
 /** The reader-only member record an administrator admits for a keyring. */
 export function keyringMemberRecord(keys, scope = 'account') {
+  const checked = keyringScope(scope);
   return {
     publicKey: keys.publicKey,
     wrapKey: keys.wrapKey.publicKey,
     pqWrapKey: keys.pqWrapKey.publicKey,
     subject: KEYRING_SUBJECT,
-    label: KEYRING_LABEL,
-    scopes: [`${SCOPE_PREFIX}${keyringScope(scope)}`],
+    label: checked === 'home' ? HOME_KEYRING_LABEL : KEYRING_LABEL,
+    scopes: [`${SCOPE_PREFIX}${checked}`],
     reader: true, writer: false, administrator: false, publisher: false,
   };
 }

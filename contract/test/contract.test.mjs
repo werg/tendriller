@@ -21,7 +21,7 @@ test('the host SDK starts no traffic and exposes only explicit host and particip
   const agent = createAgentClient(credential, { fetch });
   assert.deepEqual(
     Object.keys(agent).sort(),
-    ['broadcastKeys', 'broadcasts', 'changelog', 'checkSubdomain', 'close', 'hub', 'page', 'pages', 'reportVersions', 'request', 'self', 'service', 'updateProfile'],
+    ['broadcastKeys', 'broadcasts', 'changelog', 'checkSubdomain', 'close', 'home', 'hub', 'page', 'pages', 'reportVersions', 'request', 'self', 'service', 'updateProfile'],
   );
   const client = agent.page('aaaaaaaaaaaa', { applicationId: application.id });
   assert.equal(calls.length, 0);

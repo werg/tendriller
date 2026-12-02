@@ -13,6 +13,7 @@ import { publicBase } from './urls';
 import { joinBlurb } from './sharing';
 import { routeAgentConnectionsApi } from './oauth-outbound/routes';
 import { checkSubdomainAvailability, semanticPageSubdomain, setPageSubdomain, validateSubdomainForNewPage } from './subdomains';
+import { clearHomeTendril, getAccountHomes, setHomeTendril } from './home-tendrils';
 import { isEmojiIcon } from './pwa';
 import { warmAcceptedPublication } from './files';
 import type { CacheContext } from './immutable-cache';
@@ -173,6 +174,34 @@ export async function routeAgentApi(req: Request, env: Env, url: URL, context?: 
     const pageId = url.searchParams.get('page_id');
     return json(await checkSubdomainAvailability(env, name, pageId && TENDRIL_ID_RE.test(pageId) ? pageId : null));
   }
+  if (path === '/api/agent/home') {
+    const agent = await authenticateAgentRequest(env, req);
+    if (req.method === 'GET' || req.method === 'HEAD') {
+      const home = agent.account_id ? await getAccountHomes(env, agent.account_id) : { account: null, orgs: [] };
+      return json({ home });
+    }
+    if (!agent.account_id) throw new HttpError(409, 'claim_required', 'Claim this agent before setting a Home Tendril.');
+    if (req.method === 'PUT' || req.method === 'POST') {
+      const input = await body(req);
+      const pageId = typeof input.page_id === 'string' ? input.page_id.trim() : '';
+      const org = typeof input.org === 'string' && input.org.trim() ? input.org.trim() : null;
+      if (!TENDRIL_ID_RE.test(pageId)) throw new HttpError(400, 'invalid_page_id', 'Provide a valid page_id.');
+      const grant = await env.ACCOUNTS.prepare('SELECT scopes FROM agent_grants WHERE agent_id = ? AND page_id = ?')
+        .bind(agent.id, pageId).first<{ scopes: string }>();
+      const grantedScopes = grant ? JSON.parse(grant.scopes) as AgentScope[] : [];
+      if (!grant || !grantedScopes.includes('host:manage')) {
+        throw new HttpError(403, 'scope_required', 'This agent needs a host:manage grant on the page to designate it as a Home Tendril.');
+      }
+      const home = await setHomeTendril(env, { accountId: agent.account_id, pageId, org });
+      return json({ home });
+    }
+    if (req.method === 'DELETE') {
+      const org = url.searchParams.get('org')?.trim() || null;
+      const home = await clearHomeTendril(env, { accountId: agent.account_id, org });
+      return json({ home });
+    }
+    throw new HttpError(405, 'method_not_allowed');
+  }
   if (path === '/api/agent/pages') {
     const agent = await authenticateAgentRequest(env, req);
     if (req.method === 'GET' || req.method === 'HEAD') return json(await listAgentPages(env, agent, url));
@@ -330,13 +359,14 @@ async function updateAgentProfile(req: Request, env: Env, agent: GrantedAgent) {
 
 async function agentSelf(env: Env, agent: GrantedAgent) {
   const origin = publicBase(env);
-  const [row, versions, broadcasts, ent, pageUsage] = await Promise.all([
+  const [row, versions, broadcasts, ent, pageUsage, home] = await Promise.all([
     env.ACCOUNTS.prepare(`SELECT (SELECT COUNT(*) FROM agent_grants WHERE agent_id=?) AS grants,
       (SELECT email FROM accounts WHERE id=?) AS email`).bind(agent.id, agent.account_id).first<{ grants: number; email: string | null }>(),
     getAgentVersions(env, agent.id),
     broadcastSummary(env),
     agent.account_id ? getAccountEntitlements(env, agent.account_id).catch(() => null) : Promise.resolve(null),
     agent.account_id ? lifecycleUsage(env, agent.account_id).catch(() => null) : Promise.resolve(null),
+    agent.account_id ? getAccountHomes(env, agent.account_id).catch(() => ({ account: null, orgs: [] })) : Promise.resolve({ account: null, orgs: [] }),
   ]);
   return {
     agent: agentView(agent),
@@ -347,6 +377,7 @@ async function agentSelf(env: Env, agent: GrantedAgent) {
           email: row?.email ?? null,
           // The owner's defaults for new pages, read-only for agents (docs/design/PARANOID_MODE.md).
           account_defaults: { paranoid: pageUsage?.defaultParanoid ?? false },
+          home,
           ...(ent ? {
             plan: ent.plan,
             unlimitedHost: ent.unlimitedHost,

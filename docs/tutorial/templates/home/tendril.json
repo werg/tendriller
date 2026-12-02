@@ -1,0 +1,5 @@
+{
+  "format": "tendriller-page/v1",
+  "name": "home",
+  "title": "{{title}}"
+}

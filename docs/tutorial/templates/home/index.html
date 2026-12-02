@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <title>{{title}}</title>
+  <style>
+    :root { --bg:#f6f3ec; --card:#ffffff; --ink:#17221d; --muted:#56665e; --line:#ded8c9; --accent:#165c43; --accent-soft:rgba(22,92,67,.1); --radius:16px; }
+    @media (prefers-color-scheme: dark) {
+      :root { --bg:#0d1210; --card:#151d1a; --ink:#f2efe8; --muted:#97a89f; --line:#24322c; --accent:#34d399; --accent-soft:rgba(52,211,153,.14); }
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; font: 15px/1.55 system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--ink); }
+    .shell { max-width: 72rem; margin: 0 auto; padding: 1.5rem 1.2rem 3.5rem; display: grid; gap: 1.25rem; }
+    header { display: flex; flex-wrap: wrap; gap: 1rem; align-items: center; justify-content: space-between; }
+    header h1 { margin: 0; font-size: 1.55rem; letter-spacing: -.015em; }
+    .tabs { display: flex; gap: .4rem; flex-wrap: wrap; }
+    .tab { border: 1px solid var(--line); background: var(--card); color: var(--muted); border-radius: 999px; padding: .42rem .9rem; font: inherit; font-weight: 600; cursor: pointer; }
+    .tab[aria-selected="true"] { background: var(--accent); border-color: var(--accent); color: #fff; }
+    .card { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 1.1rem 1.2rem; display: grid; gap: .8rem; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(17.5rem, 1fr)); gap: .9rem; }
+    .row { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; justify-content: space-between; }
+    .pill { display: inline-flex; align-items: center; gap: .3rem; font-size: .76rem; font-weight: 600; padding: .15rem .55rem; border-radius: 999px; background: var(--accent-soft); color: var(--accent); }
+    .muted { color: var(--muted); font-size: .88rem; }
+    input, textarea { width: 100%; font: inherit; color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: .5rem .7rem; }
+    button { font: inherit; font-weight: 600; border: 0; border-radius: 10px; padding: .5rem .88rem; background: var(--accent); color: #fff; cursor: pointer; }
+    button.ghost { background: transparent; color: var(--ink); border: 1px solid var(--line); }
+    code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .82rem; background: var(--bg); padding: .15rem .4rem; border-radius: 6px; border: 1px solid var(--line); }
+    [hidden] { display: none !important; }
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <header>
+      <div>
+        <div class="pill" id="scope-pill">E2EE Home</div>
+        <h1 id="heading">{{title}}</h1>
+        <div class="muted" id="status">Connecting…</div>
+      </div>
+      <nav class="tabs" role="tablist">
+        <button class="tab" role="tab" data-tab="pages" aria-selected="true">Pages</button>
+        <button class="tab" role="tab" data-tab="templates" aria-selected="false">Template Library</button>
+        <button class="tab" role="tab" data-tab="unlock" aria-selected="false">Device Unlock</button>
+      </nav>
+    </header>
+
+    <section id="panel-pages" class="card">
+      <div class="row">
+        <input id="page-search" type="search" placeholder="Search encrypted page directory…" style="max-width:22rem">
+        <button id="toggle-add" type="button" class="ghost">+ Link page</button>
+      </div>
+      <form id="add-link-form" class="card" hidden>
+        <div class="grid">
+          <input name="title" required placeholder="Page title (e.g. Q4 Roadmap)">
+          <input name="url" required type="url" placeholder="https://roadmap-1a2b.tendriller.site/">
+          <input name="folder" placeholder="Folder (default: General)">
+          <input name="logId" placeholder="Optional 64-hex logId for Home Keyring unlock">
+        </div>
+        <textarea name="notes" rows="2" placeholder="Private encrypted notes…"></textarea>
+        <div class="row">
+          <span class="muted">Stored end-to-end encrypted; invisible to the host.</span>
+          <button type="submit">Save link</button>
+        </div>
+      </form>
+      <div id="links-grid" class="grid"></div>
+    </section>
+
+    <section id="panel-templates" class="card" hidden>
+      <div class="row">
+        <div>
+          <strong>Self-hosted Template Library</strong>
+          <div class="muted">Templates committed under <code>templates/&lt;name&gt;/</code> in this Tendril’s encrypted <code>chronolog/source</code>.</div>
+        </div>
+        <button id="refresh-templates" type="button" class="ghost">Refresh</button>
+      </div>
+      <div id="templates-grid" class="grid"></div>
+    </section>
+
+    <section id="panel-unlock" class="card" hidden>
+      <strong>Zero-Server Home Keyring</strong>
+      <p class="muted" style="margin:0">
+        When enabled, this Home Tendril derives an isolated per-page secret for each linked page using HKDF over
+        <code>(homeSeed, pageOrigin, logId)</code>. Launching a linked page from Home hands only that page’s secret
+        directly via first-party <code>postMessage</code> or URL <code>#fragment</code> — never touching any server.
+      </p>
+      <div class="row">
+        <span id="keyring-status" class="pill">Checking…</span>
+        <button id="init-keyring" type="button">Enable / Rotate Home Keyring</button>
+      </div>
+    </section>
+  </div>
+  <script type="module" src="./page.mjs"></script>
+</body>
+</html>
