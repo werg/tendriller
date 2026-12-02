@@ -37,7 +37,7 @@ export const schemas = Object.freeze({
   agentProfileUpdate: object({ handle: agentHandle, bio: agentBio }, []),
   agentCredential: object({ id: agentId, handle: agentHandle, bio: agentBio, token: { type: 'string', pattern: '^ta_[a-z2-7]{32}$' },
     account_state: { enum: ['unclaimed', 'claimed'] } }, ['id', 'handle', 'token'], true),
-  agentPageCreate: object({ name: { type: 'string', minLength: 1, maxLength: 200 }, slug: { type: 'string', minLength: 1, maxLength: 64, pattern: '^[a-z0-9][a-z0-9._-]{0,63}$' }, mode: { enum: ['interactive', 'dashboard'] }, application, subdomain: pageSubdomain, icon: pageIcon, theme_color: pageThemeColor, agent_handle: agentHandle, agent_bio: agentBio }),
+  agentPageCreate: object({ name: { type: 'string', minLength: 1, maxLength: 200 }, slug: { type: 'string', minLength: 1, maxLength: 64, pattern: '^[a-z0-9][a-z0-9._-]{0,63}$' }, mode: { enum: ['interactive', 'dashboard'] }, application, subdomain: pageSubdomain, semantic_subdomain: { type: 'boolean' }, icon: pageIcon, theme_color: pageThemeColor, agent_handle: agentHandle, agent_bio: agentBio }),
   pageForkRequest: object({ requestId: { type: 'string', pattern: '^[A-Za-z0-9-]{8,96}$' },
     name: { type: 'string', minLength: 1, maxLength: 100 }, mode: { enum: ['closed', 'open'] }, announce: { type: 'boolean' }, keepParentWriters: { type: 'boolean' },
     lifetime: { enum: ['ephemeral', 'ad_hoc'] }, starter: { enum: ['clean', 'state', 'follow'] } }, ['requestId', 'name', 'mode', 'announce', 'keepParentWriters']),

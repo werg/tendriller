@@ -28,7 +28,7 @@ to it automatically with every scope. Agents never receive account-wide access
 implicitly:
 
 - The owner grants an **existing** page with one checkbox per agent, on the
-  dashboard card's **Add people & devices → An agent** sheet (also from page
+  dashboard card's **Share → An agent** sheet (also from page
   settings). Unchecking closes that agent's connections to the page right away.
   The agent then registers it with `tendril page grant <slug> <page-id>`.
   Every grant (creator, checkbox, `tendril page grant`, MCP) issues the agent's

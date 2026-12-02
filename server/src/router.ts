@@ -1,6 +1,6 @@
 import { routeMcp, routeMcpHttpGateway } from './mcp-gateway';
 import { runtimeAsset, immutableAsset } from "./runtime-assets";
-import { renderShell, servicePage } from "./accounts/ui";
+import { renderErrorPage, renderShell, servicePage } from "./accounts/ui";
 import { copyAttrs, renderCopyText, SITE_COPY } from "./site-copy";
 import { schemaDocument } from "../../contract/index.mjs";
 // Worker router: authenticates nothing per-tendril itself; it routes to the Durable Object.
@@ -296,7 +296,31 @@ export async function route(req: Request, env: Env, context?: CacheContext): Pro
     if (res.status === 101) return new Response(null, { status: 101, headers, webSocket: res.webSocket });
     return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
   }
+  if (res.status >= 400 && req.method === "GET" && req.headers.get("Sec-Fetch-Dest") === "document" &&
+      (res.headers.get("Content-Type") ?? "").includes("application/json")) {
+    res = await friendlyErrorPage(res);
+  }
   return withServerTiming(res, timing);
+}
+
+/** Browsers navigating to an error get a readable page; API clients keep the JSON body. */
+async function friendlyErrorPage(res: Response): Promise<Response> {
+  let detail: { code?: string; message?: string } = {};
+  try {
+    const parsed = await res.clone().json() as { error?: unknown };
+    const error = parsed?.error;
+    if (typeof error === "string") detail = { code: error };
+    else if (error && typeof error === "object") {
+      const e = error as { code?: unknown; message?: unknown };
+      detail = { code: typeof e.code === "string" ? e.code : undefined, message: typeof e.message === "string" ? e.message : undefined };
+    }
+  } catch { return res; }
+  const headers = new Headers(res.headers);
+  headers.set("Content-Type", "text/html; charset=utf-8");
+  headers.set("Cache-Control", "no-store");
+  headers.set("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
+  headers.delete("Content-Length");
+  return new Response(renderErrorPage(res.status, detail), { status: res.status, headers });
 }
 
 async function routeInner(

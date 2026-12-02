@@ -1,6 +1,7 @@
 // Tendriller Worker entry: routes requests; the Tendril Durable Object owns all per-tendril logic.
 import type { Env } from "./env";
 import { route } from "./router";
+import { reconcileSubdomainMirrors } from "./subdomains";
 import { reconcileSuspensions } from "./abuse/reconcile";
 import { reconcileBillingAndUsage } from "./billing/usage-sync";
 import { syncReleaseBroadcasts } from "./broadcasts";
@@ -37,6 +38,6 @@ export default {
     return route(req, env, ctx);
   },
   scheduled(_event: ScheduledController, env: Env, ctx: ExecutionContext): void {
-    ctx.waitUntil(Promise.all([reconcileSuspensions(env), reconcileBillingAndUsage(env), syncReleaseBroadcasts(env, { force: true }), maintainServiceAnalytics(env), runScheduledQuotaChecks(env)]));
+    ctx.waitUntil(Promise.all([reconcileSubdomainMirrors(env), reconcileSuspensions(env), reconcileBillingAndUsage(env), syncReleaseBroadcasts(env, { force: true }), maintainServiceAnalytics(env), runScheduledQuotaChecks(env)]));
   },
 } satisfies ExportedHandler<Env>;

@@ -12,7 +12,7 @@ import { broadcastSummary, getAgentVersions, recordAgentVersions } from './broad
 import { publicBase } from './urls';
 import { joinBlurb } from './sharing';
 import { routeAgentConnectionsApi } from './oauth-outbound/routes';
-import { checkSubdomainAvailability, setPageSubdomain, validateSubdomainForNewPage } from './subdomains';
+import { checkSubdomainAvailability, semanticPageSubdomain, setPageSubdomain, validateSubdomainForNewPage } from './subdomains';
 import { isEmojiIcon } from './pwa';
 import { warmAcceptedPublication } from './files';
 import type { CacheContext } from './immutable-cache';
@@ -450,10 +450,11 @@ async function createAgentPage(req: Request, env: Env, agent: GrantedAgent): Pro
   if (env.CREATE_RATE && !(await env.CREATE_RATE.limit({ key: 'agent:' + agent.id })).success)
     throw new HttpError(429, 'rate_limited', 'Creation rate limit reached');
   const input = await body(req, 64 * 1024);
-  for (const key of Object.keys(input)) if (!['name', 'mode', 'application', 'subdomain', 'icon', 'theme_color', 'slug', 'agent_handle', 'agent_bio'].includes(key))
+  for (const key of Object.keys(input)) if (!['name', 'mode', 'application', 'subdomain', 'semantic_subdomain', 'icon', 'theme_color', 'slug', 'agent_handle', 'agent_bio'].includes(key))
     throw new HttpError(400, 'bad_request', `Unknown page field ${key}`);
   if (input.name !== undefined && (typeof input.name !== 'string' || input.name.length > 200)) throw new HttpError(400, 'bad_request', 'name must be a string');
   if (input.subdomain !== undefined && typeof input.subdomain !== 'string') throw new HttpError(400, 'invalid_subdomain', 'subdomain must be a string');
+  if (input.semantic_subdomain !== undefined && typeof input.semantic_subdomain !== 'boolean') throw new HttpError(400, 'bad_request', 'semantic_subdomain must be a boolean');
   if (input.icon !== undefined && (typeof input.icon !== 'string' || input.icon.length > 512 || !(/^https:\/\/\S+$/.test(input.icon) || isEmojiIcon(input.icon))))
     throw new HttpError(400, 'bad_request', 'icon must be a single emoji or an https URL');
   if (input.theme_color !== undefined && (typeof input.theme_color !== 'string' || !/^(#[0-9a-fA-F]{3,8}|[a-zA-Z]{3,30})$/.test(input.theme_color)))
@@ -472,7 +473,7 @@ async function createAgentPage(req: Request, env: Env, agent: GrantedAgent): Pro
     }
     requestedSubdomain = await validateSubdomainForNewPage(env, claimed, input.subdomain);
   }
-  const { subdomain: _ignoredSubdomain, slug: pageSlug, agent_handle: rawPageHandle, agent_bio: rawPageBio, ...createPayload } = input;
+  const { subdomain: _ignoredSubdomain, semantic_subdomain: wantSemanticSubdomain, slug: pageSlug, agent_handle: rawPageHandle, agent_bio: rawPageBio, ...createPayload } = input;
   const hasCustomPageHandle = rawPageHandle !== undefined && rawPageHandle !== null && String(rawPageHandle).trim() !== '';
   const pageAgentHandle = hasCustomPageHandle ? validAgentHandle(rawPageHandle) : validAgentHandle(agent.handle);
   const pageAgentBio = rawPageBio !== undefined ? validAgentBio(rawPageBio) : agent.bio;
@@ -536,6 +537,7 @@ async function createAgentPage(req: Request, env: Env, agent: GrantedAgent): Pro
           const bound = await setPageSubdomain(env, claimed, id, requestedSubdomain, `agent:${agent.id}`);
           result.subdomain = bound.subdomain;
           result.page_url = bound.page_url;
+          result.open_url = bound.open_url ?? result.open_url;
           result.bare_url = bound.bare_url;
           result.fallback_page_url = bound.fallback_page_url;
         } catch (err) {
@@ -545,6 +547,23 @@ async function createAgentPage(req: Request, env: Env, agent: GrantedAgent): Pro
           })).then(r => r.body?.cancel()).catch(() => {});
           await cancel();
           throw err;
+        }
+      } else if (wantSemanticSubdomain === true && claimed) {
+        // Auto-assign a free collision-free semantic `<slug>-<id4>` subdomain unless the account defaults to Paranoid Mode.
+        const acct = await env.ACCOUNTS.prepare('SELECT default_paranoid FROM accounts WHERE id = ?')
+          .bind(claimed).first<{ default_paranoid?: number | null }>().catch(() => null);
+        if (!acct?.default_paranoid) {
+          const autoSub = semanticPageSubdomain(typeof pageSlug === 'string' && pageSlug ? pageSlug : pageName, id, env);
+          if (autoSub) {
+            try {
+              const bound = await setPageSubdomain(env, claimed, id, autoSub, `agent:${agent.id}`);
+              result.subdomain = bound.subdomain;
+              result.page_url = bound.page_url;
+              result.open_url = bound.open_url ?? result.open_url;
+              result.bare_url = bound.bare_url;
+              result.fallback_page_url = bound.fallback_page_url;
+            } catch { /* best-effort: fall back to immutable tendril id on any rare collision */ }
+          }
         }
       }
       created = true;

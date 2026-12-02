@@ -149,11 +149,12 @@ See `templates/call/` (`facets.json`, `facets/stage.mjs`, `facets/notes.mjs`, `b
 - **Reviewed comparison/edit:** use `shared/ui/` list/detail, inspector and reviewed-edit examples for long domain content. Put previous/current/reviewed values beside one another. Submission captures the reviewed guard values; a new snapshot never silently edits the person's pending guard/draft.
 - **View-state persistence:** `createViewStore({storage,applicationId,profileId,viewId})` stores independent drafts and original operation references. Wrap unavailable/quota-failing browser storage with an honest visible fallback; do not claim a volatile draft survives reload.
 
-The first-app archive includes `shared/ui/patterns.mjs` and a complete, dependency-free
-`shared/ui/showcase.html` / `shared/ui/showcase.mjs` example. Serve the extracted starter over
-local HTTP and open `/shared/ui/showcase.html`; it uses synthetic training episodes to
-show useful actions before long system context, named related links and reviewed
-inline changes. It is a UI specimen, not a connected or persistent application.
+Build new views on the design foundation, `@tendriller/kit/ui/design` (`shared/ui/design.mjs`; guide:
+`shared/ui/DESIGN.md`). It provides the app shell with a plain-language sync pill and a ⋯ menu for system
+tools, deep-linkable detail sheets, searchable collections, smart inputs with local and agent suggestions,
+schema-driven field editors, and `renderValue` for humane values. Serve the extracted starter over local
+HTTP and open `/shared/ui/showcase.html` for a living gallery with sample data. The lower-level reviewed-edit
+helpers below (`shared/ui/patterns.mjs`) remain available for long-text review and undo.
 
 ```js
 import {
@@ -261,6 +262,38 @@ At 320px use a 16px side gutter with no page horizontal scroll. Stable-ID fragme
 ### Empty, loading, error and connection states
 
 Keep draft fields editable during opening. Enable durable Save when `status.canAuthor` confirms local signing/storage prerequisites, even with zero peers or SQL still materializing. A query error is a view error, not loss of the local intent or a reason to block unrelated offline submissions. Display loading, never-initialized schema, empty domain and stale-last-snapshot states distinctly.
+
+## Agent suggestions (`tendriller.suggest/v1`)
+
+Pages ask the page's connected agent for semantic suggestions: field values, completions, tags, categories and
+summaries. The request travels over the [agent request pipe](#durable-agent-requests-and-worker-presence)
+(`agentPipe()`), and `createAgentSuggestions(session)` in `@tendriller/kit/ui/design` implements the browser side.
+Every agent should answer these requests.
+
+**Request.** One `agentMessage`, sent only when the person taps "✨ Suggest" (never per keystroke):
+
+```js
+{ channel: 'chat', room: 'suggest', to: ['<agent public key>'], toHandles: ['<agent handle>'], expectReply: true,
+  text: '✨ Suggest 3 tags for “Tags” (name “Oat milk”). Reply with JSON {"suggestions":[{"value":"…","why":"…"}]} — see the suggest convention in APP_PATTERNS.md.',
+  data: '{"suggest":{"protocol":"tendriller.suggest/v1","field":"tags","label":"Tags","kind":"tags","want":3,"partial":"","context":{"editing":"tags","values":{"name":"Oat milk"}}}}' }
+```
+
+`kind` is `text`, `choice` (with `options`; answer only with listed values) or `tags`. `partial` is what the person
+has typed so far. `context` holds the other field values and anything the page adds. The `suggest` room keeps
+these requests out of the person's main chat room, while `tendril session inbox`, `tendril hub wait` and
+`shouldAgentRespond` still deliver them to the addressed agent.
+
+**Reply.** `{"suggestions":[{"value":"…","label"?:"…","why"?:"one short reason"}]}`, with at most `want` items,
+best first. Each value must be ready to drop into the field as-is. Answer in any one of these ways:
+
+- **`tendril agent run` / native code (preferred, nothing durable):** `streamAgentReply(session, { messageAuthor, messageOperationId, text: JSON.stringify({ suggestions }), done: true })`.
+- **Durable:** `agentMessage` with `inReplyTo: { author, operationId }` and `data: JSON.stringify({ suggestions })` (or the JSON in `text`).
+- **LLM coding agents:** reply to the message with a fenced block, for example `tendril session reply --to <id> '```json {"suggestions":[{"value":"breakfast"}]} ```'` or `tendril hub reply …`.
+
+The browser parses `data`, then a fenced or bare JSON object in `text`, then a bulleted list as a last resort.
+Suggestions are shown as chips and applied only when the person picks one. The "✨ Suggest" button appears only
+while an agent's `agent/presence` card is live (an agent advertising the `suggest` capability is preferred,
+then the primary agent). Requests time out silently after 20 s. Offline, local suggestions keep working.
 
 ## Durable agent requests and worker presence
 

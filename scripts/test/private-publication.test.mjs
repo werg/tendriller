@@ -96,7 +96,9 @@ describe('private releases', () => {
       const release = state.branches.main.current;
       assert.equal(release.treeRoot, await privateReleaseTreeRoot(release.files));
       assert.deepEqual(privateReleaseRoots(release), published.roots);
-      const opened = await openPrivateRelease(sMember, release);
+      const opened = await openPrivateRelease(sMember, release, { eagerBytes: 1 });
+      assert.deepEqual(opened.files.get('app.html').bytes, APP[0].bytes);
+      assert.deepEqual(opened.files.get('app.css').bytes, APP[2].bytes);
       assert.equal(opened.entry, 'app.mjs');
       assert.deepEqual(opened.css, ['app.css']);
       assert.equal(opened.params.title, 'Top Secret Clinic Notes');
@@ -351,4 +353,37 @@ describe('private releases', () => {
     held.add(ownerGroup);
     assert.deepEqual(await collectDecryptedPublications(session), { default: defaultState, [ownerGroup]: ownerState });
   });
+});
+
+it('retries failed pins and keeps them through an incomplete release inventory', async () => {
+  let pinFails = true, queryFails = false, releasePresent = true;
+  const released = [], reports = [];
+  const ref = { id: 'release-file' };
+  const keeper = attachPrivateReleaseKeeper({
+    async query() {
+      if (queryFails) throw Error('temporarily unavailable');
+      const current = { files: [{ content: ref, size: 1 }] };
+      return { value: { branches: releasePresent ? { main: { current } } : {} } };
+    },
+    content: {
+      get: async () => new Uint8Array(1),
+      async pin() { if (pinFails) throw Error('temporarily unavailable'); },
+      async unpin(value) { released.push(value.id); },
+    },
+  }, { report: entry => reports.push(entry) });
+  try {
+    const first = await keeper.keepNow();
+    assert.equal(first.pinned, 0);
+    assert.ok(reports.some(report => report.privateReleasePinFailed));
+    // Let the joined initial pass and its queued follow-up finish.
+    await new Promise(resolve => setImmediate(resolve));
+    pinFails = false;
+    assert.equal((await keeper.keepNow()).pinned, 1);
+    queryFails = true;
+    await keeper.keepNow();
+    assert.deepEqual(released, []);
+    queryFails = false; releasePresent = false;
+    assert.equal((await keeper.keepNow()).unpinned, 1);
+    assert.deepEqual(released, [ref.id]);
+  } finally { keeper.close(); }
 });

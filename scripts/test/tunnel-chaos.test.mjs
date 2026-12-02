@@ -315,13 +315,12 @@ test('Chaos Storm 1: reordered/duplicated/jittered multi-chunk HTTP + backpressu
 
 test('Chaos Storm 2: 48-req & 20-WS overload shedding, hanging 504, oversized 502, crashing/restarting dev server & zero leaked slots', { timeout: 30_000 }, async t => {
   const slowWaiters = [];
+  const atCapacity = Promise.withResolvers();
   const startUpstream = async (fixedPort = 0) => {
     const srv = createServer((req, res) => {
       if (req.url === '/slow') {
         slowWaiters.push(() => { if (!res.writableEnded) { res.writeHead(200); res.end('slow-ok'); } });
-        if (slowWaiters.length >= 32) {
-          setTimeout(() => { for (const fn of slowWaiters.splice(0)) fn(); }, 40);
-        }
+        if (slowWaiters.length === 32) atCapacity.resolve();
         return;
       }
       if (req.url === '/hang') {
@@ -358,7 +357,7 @@ test('Chaos Storm 2: 48-req & 20-WS overload shedding, hanging 504, oversized 50
     tunnelId: 'overload',
     port,
     maxResponseBytes: 64 * 1024, // 64 KiB cap for fast test
-    requestTimeoutMs: 600,
+    requestTimeoutMs: 3_000,
     announceIntervalMs: 60_000,
     WebSocketImpl: MockChaosWebSocket,
   });
@@ -368,9 +367,13 @@ test('Chaos Storm 2: 48-req & 20-WS overload shedding, hanging 504, oversized 50
   t.after(() => client.close());
 
   // 1. Fire 48 concurrent slow requests (exceeds MAX_CONCURRENT_REQUESTS = 32) -> clean 200 + 503 shedding!
-  const safetyRelease = setTimeout(() => { for (const fn of slowWaiters.splice(0)) fn(); }, 250);
-  const burst = await Promise.all(Array.from({ length: 48 }, () => client.fetch({ path: '/slow' })));
-  clearTimeout(safetyRelease);
+  const occupied = Promise.all(Array.from({ length: 32 }, () => client.fetch({ path: '/slow' })));
+  let overflow;
+  try {
+    await Promise.race([atCapacity.promise, occupied.then(() => { throw Error('Requests completed before the upstream reached capacity'); })]);
+    overflow = await Promise.all(Array.from({ length: 16 }, () => client.fetch({ path: '/slow' })));
+  } finally { for (const finish of slowWaiters.splice(0)) finish(); }
+  const burst = [...await occupied, ...overflow];
   const okCount = burst.filter(r => r.status === 200).length;
   const busyCount = burst.filter(r => r.status === 503 && r.error === 'TUNNEL_BUSY').length;
   assert.equal(okCount, 32, `expected exactly 32 served requests, got ${okCount}`);
@@ -395,7 +398,9 @@ test('Chaos Storm 2: 48-req & 20-WS overload shedding, hanging 504, oversized 50
       onClose: info => wsCloses.push(info),
     }));
   }
-  await new Promise(r => setTimeout(r, 80));
+  for (let waited = 0; waited < 1500 && (wsOpens.length < 16 || wsCloses.length < 4); waited += 20) {
+    await new Promise(r => setTimeout(r, 20));
+  }
   assert.equal(wsOpens.length, 16, 'capped strictly at 16 concurrent WebSockets');
   assert.equal(wsCloses.filter(c => c.code === 4429).length, 4, 'excess 4 WebSockets cleanly shed with 4429');
   for (const h of wsHandles) await h.close();
@@ -448,14 +453,12 @@ test('Chaos Storm 3: live $admission revocation terminates open WebSocket (4403)
 
   // Alice connects and opens a WebSocket while admitted.
   assert.equal((await alice.fetch({ path: '/' })).status, 200);
-  let wsCloseInfo = null;
-  let wsOpened = false;
+  const opened = Promise.withResolvers(), closed = Promise.withResolvers();
   const ws = alice.openWebSocket('/hmr', [], {
-    onOpen: () => { wsOpened = true; },
-    onClose: info => { wsCloseInfo = info; },
+    onOpen: opened.resolve,
+    onClose: closed.resolve,
   });
-  await new Promise(r => setTimeout(r, 40));
-  assert.equal(wsOpened, true);
+  await opened.promise;
 
   // Revoke Alice in `$admission` mid-session!
   members[aliceKey] = { reader: false, writer: false, removed: true };
@@ -464,8 +467,7 @@ test('Chaos Storm 3: live $admission revocation terminates open WebSocket (4403)
   const revokedHttp = await alice.fetch({ path: '/' });
   assert.equal(revokedHttp.status, 403);
   await ws.send('after-revocation');
-  await new Promise(r => setTimeout(r, 50));
-  assert.equal(wsCloseInfo?.code, 4403, 'revoked peer’s already-open WebSocket is forcefully terminated with 4403');
+  assert.equal((await closed.promise).code, 4403, 'revoked peer’s already-open WebSocket is forcefully terminated with 4403');
 
   // Fuzz 120 hostile/malformed/incomplete frames (OOM attempt on reqAssemblies + bad binary DC frames + SSRF paths).
   for (let i = 0; i < 120; i++) {

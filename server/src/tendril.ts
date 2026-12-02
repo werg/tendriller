@@ -308,8 +308,11 @@ export class Tendril extends DurableObject<Env> {
           const next = body.subdomain === null ? null : typeof body.subdomain === "string" ? body.subdomain.trim().toLowerCase() || null : undefined;
           if (next === undefined) throw new HttpError(400, "bad_request", "Expected { subdomain: string | null }");
           const by = typeof body.by === "string" && body.by.trim() ? body.by.trim().slice(0, 120) : `owner:${req.headers.get("x-account-id")}`;
+          const revision = typeof body.revision === "number" && Number.isSafeInteger(body.revision) ? body.revision : 0;
           const prev = this.activeSubdomain();
           this.transaction(() => {
+            if (revision < this.db.get<number>("subdomain_revision", 0)) return;
+            this.db.set("subdomain_revision", revision);
             if (next === null) this.db.del("subdomain");
             else this.db.set("subdomain", next);
             if (prev !== next) {

@@ -112,19 +112,23 @@ test('workspace publication honors branch groups and rejects attempts to publish
   assert.equal(existsSync(join(pageDir, 'dist')), false);
 });
 
-test('the starter ships manifests for every template; variants resolve through extends to the session source', async () => {
+test('the starter ships manifests for the 6 core templates; session presets resolve via --preset and legacy <base>-<preset> aliases', async () => {
   const root = await workspaceFolder();
   const names = (await listTemplates(root)).map(item => item.name);
-  for (const name of ['call', 'inventory', 'knowledge', 'notes', 'session', 'session-brief', 'session-chat', 'session-monitor', 'session-review', 'tiny']) assert.ok(names.includes(name), name);
+  for (const name of ['call', 'inventory', 'knowledge', 'notes', 'project-hub', 'session', 'tiny']) assert.ok(names.includes(name), name);
+  for (const removed of ['session-brief', 'session-chat', 'session-monitor', 'session-review']) assert.equal(names.includes(removed), false, `${removed} should be an inline preset, not a separate folder`);
+  const monitorByPreset = await loadTemplate(root, 'session', { preset: 'monitor' });
   const monitor = await loadTemplate(root, 'session-monitor');
   assert.deepEqual(monitor.chain, ['session-monitor', 'session']);
+  assert.deepEqual(monitorByPreset.chain, ['session-monitor', 'session']);
   assert.equal(monitor.codeName, 'session');
   assert.ok(monitor.manifest.params.layout.default.includes('metrics'));
   assert.ok(monitor.manifest.params.goal, 'base params are inherited');
   assert.equal(monitor.manifest.page.icon, '📈');
   assert.equal(monitor.manifest.page.name, '{{title}}', 'base page defaults are inherited');
-  const sessions = (await listTemplates(root)).filter(item => item.session).map(item => item.name);
-  assert.deepEqual(sessions, ['session', 'session-brief', 'session-chat', 'session-monitor', 'session-review']);
+  const sessions = (await listTemplates(root)).filter(item => item.session);
+  assert.deepEqual(sessions.map(item => item.name), ['session']);
+  assert.deepEqual(Object.keys(sessions[0].presets).sort(), ['brief', 'chat', 'monitor', 'review']);
   // A variant's layout default is validated against the base's enum when resolved.
   assert.throws(() => resolveParams(monitor, { layout: 'now,teleport' }), { code: 'template_param_invalid' });
   assert.deepEqual(resolveParams(monitor, { layout: 'now,chat' }).layout, ['now', 'chat']);
@@ -312,6 +316,10 @@ test('repo-scoped .tendriller/templates/ take precedence, extend workspace templ
   assert.equal(variant.scope, 'repo');
   assert.equal(existsSync(join(repo, '.tendriller', 'templates', 'repo-audit', 'template.json')), true);
 
+  const inherited = await loadTemplate(root, 'repo-audit', { repoRoot: repo, preset: 'monitor' });
+  assert.deepEqual(inherited.chain, ['repo-audit-monitor', 'repo-audit', 'session-review', 'session']);
+  assert.ok(inherited.manifest.params.layout.default.includes('metrics'));
+
   const custom = await scaffoldTemplate(root, 'repo-tiny', { from: 'tiny', repoRoot: repo, title: 'Repo Tiny' });
   assert.equal(custom.scope, 'repo');
   assert.equal(existsSync(join(repo, '.tendriller', 'templates', 'repo-tiny', 'build.mjs')), true);
@@ -333,4 +341,64 @@ test('repo-scoped .tendriller/templates/ take precedence, extend workspace templ
   assert.equal(resolved.directory, join(repo, '.tendriller', 'templates', 'repo-tiny'));
 
   await rm(repo, { recursive: true, force: true });
+});
+
+test('standalone workspaces without a local templates/ folder fall back to built-in @tendriller/kit templates (including SEA runtime)', async () => {
+  const emptyWs = await mkdtemp(join(tmpdir(), 'tendriller-builtin-ws-'));
+  const fakeSea = await mkdtemp(join(tmpdir(), 'tendriller-fake-sea-'));
+  const prevSea = process.env.TENDRIL_SEA_RUNTIME_DIR;
+  try {
+    // 1. Direct fallback to installed @tendriller/kit/templates in an empty workspace (no copied templates/ folder)
+    await cp(join(starter, 'templates'), join(emptyWs, 'node_modules', '@tendriller', 'kit', 'templates'), { recursive: true });
+    const listed = await listTemplates(emptyWs);
+    const names = listed.map(item => item.name);
+    for (const expected of ['call', 'inventory', 'knowledge', 'notes', 'project-hub', 'session']) {
+      assert.ok(names.includes(expected), `built-in fallback should include ${expected}`);
+    }
+    assert.ok(listed.every(item => item.scope === 'builtin'), 'all fallback entries report scope: builtin');
+    const sessionReview = await loadTemplate(emptyWs, 'session', { preset: 'review' });
+    assert.equal(sessionReview.scope, 'builtin');
+    assert.equal(sessionReview.codeName, 'session');
+
+    // 2. Workspace templates/ overrides builtin with scope: workspace; repo extends builtin seamlessly
+    const repo = await mkdtemp(join(tmpdir(), 'tendriller-builtin-repo-'));
+    try {
+      await mkdir(join(repo, '.git'), { recursive: true });
+      const repoVariant = await scaffoldTemplate(emptyWs, 'custom-review', {
+        extendsName: 'session-review',
+        repoRoot: repo,
+        title: 'Custom Review',
+        description: 'Extends built-in session review without any workspace templates/ folder.',
+      });
+      assert.equal(repoVariant.scope, 'repo');
+      assert.equal(repoVariant.extends, 'session-review');
+      const loaded = await loadTemplate(emptyWs, 'custom-review', { repoRoot: repo });
+      assert.deepEqual(loaded.chain, ['custom-review', 'session-review', 'session']);
+      assert.equal(loaded.scope, 'repo');
+    } finally {
+      await rm(repo, { recursive: true, force: true });
+    }
+
+    // 3. TENDRIL_SEA_RUNTIME_DIR takes precedence for built-in resolution in SEA mode
+    const seaTplDir = join(fakeSea, 'node_modules', '@tendriller', 'kit', 'templates', 'sea-only');
+    await mkdir(seaTplDir, { recursive: true });
+    await writeFile(join(seaTplDir, 'template.json'), JSON.stringify({
+      format: 'tendriller-template/v1',
+      name: 'sea-only',
+      version: '1.0.0',
+      title: 'SEA Only',
+      description: 'Proves TENDRIL_SEA_RUNTIME_DIR built-in template resolution.',
+    }));
+    await writeFile(join(seaTplDir, 'agent.mjs'), 'export async function run() {}\n');
+    await writeFile(join(seaTplDir, 'build.mjs'), 'export async function buildPage() { return "ok"; }\n');
+    await writeFile(join(seaTplDir, 'setup.mjs'), 'export async function preparePage() { return {}; }\n');
+    process.env.TENDRIL_SEA_RUNTIME_DIR = fakeSea;
+    const seaListed = await listTemplates(emptyWs);
+    assert.deepEqual(seaListed.map(item => [item.name, item.scope]), [['sea-only', 'builtin']]);
+  } finally {
+    if (prevSea === undefined) delete process.env.TENDRIL_SEA_RUNTIME_DIR;
+    else process.env.TENDRIL_SEA_RUNTIME_DIR = prevSea;
+    await rm(emptyWs, { recursive: true, force: true });
+    await rm(fakeSea, { recursive: true, force: true });
+  }
 });

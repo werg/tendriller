@@ -1132,27 +1132,24 @@ export function renderExternalConnectionsSectionHtml(view: ExternalConnectionsVi
   ).join(' ');
 
   const customHtml = `<div style="margin-top:1.25rem">
-    <h3 style="margin:.25rem 0 .5rem"${c('connections.external.builtinTitle', ext.builtinTitle)}>${txt(ext.builtinTitle)}</h3>
-    <div style="display:flex;flex-wrap:wrap;gap:.4rem;margin-bottom:.9rem">${providerPills}</div>
+    <h3 style="margin:.25rem 0 .2rem"${c('connections.external.builtinTitle', ext.builtinTitle)}>${txt(ext.builtinTitle)}</h3>
+    <p class="fine" style="margin:0 0 .6rem">Marked ✓ when ready on this host; any other service works through your own OAuth app.</p>
+    <div class="cluster">${providerPills}</div>
     ${view.customProviders.length
       ? `<h3 style="margin:.5rem 0 .5rem">Custom BYO OAuth 2.1 providers</h3><ul class="list" id="byo-provider-list">${view.customProviders.map(p =>
           `<li class="list-item" data-byo-slug="${escapeHtml(p.slug)}"><div class="list-item-main"><div class="list-item-title">${escapeHtml(p.name)} <code>custom:${escapeHtml(p.slug)}</code></div><p class="list-item-sub">Allowed hosts: ${escapeHtml(p.allowed_hosts.join(', '))}</p></div><button class="button sm danger" type="button" data-delete-byo="${escapeHtml(p.slug)}">Remove</button></li>`,
         ).join('')}</ul>`
       : ''}
-    <details style="margin-top:.9rem">
-      <summary style="cursor:pointer;font-weight:600"><span${c('connections.external.byoSummary', ext.byoSummary)}>${txt(ext.byoSummary)}</span></summary>
-      <p class="muted" style="margin:.5rem 0 .75rem"${c('connections.external.byoLead', ext.byoLead)}>${txt(ext.byoLead)}</p>
-      <form id="byo-provider-form" style="display:grid;gap:.6rem;max-width:34rem">
-        <label style="display:grid;gap:.2rem"><span class="muted">Slug (lowercase, e.g. <code>my-linear</code>)</span><input name="slug" required pattern="[a-z0-9][a-z0-9_-]{1,31}" placeholder="my-linear"></label>
-        <label style="display:grid;gap:.2rem"><span class="muted">Display name</span><input name="name" required placeholder="My Linear"></label>
-        <label style="display:grid;gap:.2rem"><span class="muted">Authorize URL (HTTPS)</span><input name="authorize_url" type="url" required placeholder="https://linear.app/oauth/authorize"></label>
-        <label style="display:grid;gap:.2rem"><span class="muted">Token URL (HTTPS)</span><input name="token_url" type="url" required placeholder="https://api.linear.app/oauth/token"></label>
-        <label style="display:grid;gap:.2rem"><span class="muted">Client ID</span><input name="client_id" required></label>
-        <label style="display:grid;gap:.2rem"><span class="muted">Client Secret (optional for PKCE public clients; encrypted at rest)</span><input name="client_secret" type="password" autocomplete="new-password"></label>
-        <label style="display:grid;gap:.2rem"><span class="muted">Allowed API hosts (comma-separated HTTPS hostnames)</span><input name="allowed_hosts" required placeholder="api.linear.app"></label>
-        <label style="display:grid;gap:.2rem"><span class="muted">Default scopes (comma-separated, optional)</span><input name="default_scopes" placeholder="read,write"></label>
-        <div class="actions tight"><button class="button sm" type="submit">Save custom provider</button><span class="muted" id="byo-status" aria-live="polite"></span></div>
-      </form>
+    <details class="disclosure">
+      <summary><span${c('connections.external.byoSummary', ext.byoSummary)}>${txt(ext.byoSummary)}</span></summary>
+      <div class="disclosure-body"><p class="fine" style="margin:0 0 1rem"${c('connections.external.byoLead', ext.byoLead)}>${txt(ext.byoLead)}</p>
+      <form id="byo-provider-form" class="byo-form">
+        <div class="field-row"><div class="field"><label class="field-label" for="byo-slug">Slug</label><input id="byo-slug" name="slug" required pattern="[a-z0-9][a-z0-9_-]{1,31}" placeholder="my-linear" autocomplete="off"><span class="field-hint">Lowercase; used as <code>custom:&lt;slug&gt;</code></span></div><div class="field"><label class="field-label" for="byo-name">Display name</label><input id="byo-name" name="name" required placeholder="My Linear"></div></div>
+        <div class="field-row"><div class="field"><label class="field-label" for="byo-authorize">Authorize URL</label><input id="byo-authorize" name="authorize_url" type="url" required placeholder="https://linear.app/oauth/authorize"></div><div class="field"><label class="field-label" for="byo-token">Token URL</label><input id="byo-token" name="token_url" type="url" required placeholder="https://api.linear.app/oauth/token"></div></div>
+        <div class="field-row"><div class="field"><label class="field-label" for="byo-client">Client ID</label><input id="byo-client" name="client_id" required autocomplete="off"></div><div class="field"><label class="field-label" for="byo-secret">Client secret <span class="field-hint">(optional)</span></label><input id="byo-secret" name="client_secret" type="password" autocomplete="new-password"><span class="field-hint">Not needed for PKCE public clients. Encrypted at rest.</span></div></div>
+        <div class="field-row"><div class="field"><label class="field-label" for="byo-hosts">Allowed API hosts</label><input id="byo-hosts" name="allowed_hosts" required placeholder="api.linear.app"><span class="field-hint">Comma-separated HTTPS hostnames</span></div><div class="field"><label class="field-label" for="byo-scopes">Default scopes <span class="field-hint">(optional)</span></label><input id="byo-scopes" name="default_scopes" placeholder="read, write"></div></div>
+        <div class="actions"><button class="button sm" type="submit">Save provider</button><span class="fine" id="byo-status" role="status"></span></div>
+      </form></div>
     </details>
   </div>`;
 
@@ -1170,11 +1167,11 @@ export function renderExternalConnectionsSectionHtml(view: ExternalConnectionsVi
   <p class="lead"${c('connections.orgs.lead', orgs.lead)}>${txt(orgs.lead)}</p>
   ${groupHtml}
   <div class="actions" style="margin-top:1rem">
-    <a class="button secondary sm" href="/auth/github?org_sync=1&return_to=%2Fconnections">Sync GitHub Orgs &amp; Teams</a>
+    <a class="button secondary sm" href="/auth/github?org_sync=1&return_to=%2Fconnections">Sync GitHub organizations</a>
   </div>
 </section>`;
 
-  const script = `(function(){document.querySelectorAll('[data-revoke-conn]').forEach(function(btn){btn.addEventListener('click',function(){var id=btn.getAttribute('data-revoke-conn');if(!id)return;btn.disabled=true;btn.textContent='Revoking...';fetch('/api/account/connections/'+encodeURIComponent(id)+'/revoke',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:'{}'}).then(function(r){if(!r.ok)throw new Error();var li=btn.closest('[data-conn-id]');if(li)li.remove();}).catch(function(){btn.disabled=false;btn.textContent='Revoke';});});});document.querySelectorAll('[data-delete-byo]').forEach(function(btn){btn.addEventListener('click',function(){var slug=btn.getAttribute('data-delete-byo');if(!slug)return;btn.disabled=true;fetch('/api/account/oauth/providers/'+encodeURIComponent(slug),{method:'DELETE',credentials:'same-origin'}).then(function(r){if(!r.ok)throw new Error();var li=btn.closest('[data-byo-slug]');if(li)li.remove();}).catch(function(){btn.disabled=false;});});});var form=document.getElementById('byo-provider-form');if(form){form.addEventListener('submit',function(e){e.preventDefault();var st=document.getElementById('byo-status');var fd=new FormData(form);var split=function(v){return String(v||'').split(',').map(function(s){return s.trim();}).filter(Boolean);};var body={slug:fd.get('slug'),name:fd.get('name'),authorize_url:fd.get('authorize_url'),token_url:fd.get('token_url'),client_id:fd.get('client_id'),allowed_hosts:split(fd.get('allowed_hosts')),default_scopes:split(fd.get('default_scopes'))};var sec=String(fd.get('client_secret')||'').trim();if(sec)body.client_secret=sec;if(st)st.textContent='Saving...';fetch('/api/account/oauth/providers',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}).then(function(r){return r.json().then(function(d){if(!r.ok)throw new Error((d&&d.error&&d.error.message)||'Save failed');return d;});}).then(function(){if(st)st.textContent='Saved! Reloading...';location.reload();}).catch(function(err){if(st)st.textContent=err.message||'Save failed';});});}})();`;
+  const script = `<script>(function(){document.querySelectorAll('[data-revoke-conn]').forEach(function(btn){btn.addEventListener('click',function(){var id=btn.getAttribute('data-revoke-conn');if(!id)return;btn.disabled=true;btn.textContent='Revoking…';fetch('/api/account/connections/'+encodeURIComponent(id)+'/revoke',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:'{}'}).then(function(r){if(!r.ok)throw new Error();var li=btn.closest('[data-conn-id]');if(li)li.remove();}).catch(function(){btn.disabled=false;btn.textContent='Revoke';});});});document.querySelectorAll('[data-delete-byo]').forEach(function(btn){btn.addEventListener('click',function(){var slug=btn.getAttribute('data-delete-byo');if(!slug)return;btn.disabled=true;fetch('/api/account/oauth/providers/'+encodeURIComponent(slug),{method:'DELETE',credentials:'same-origin'}).then(function(r){if(!r.ok)throw new Error();var li=btn.closest('[data-byo-slug]');if(li)li.remove();}).catch(function(){btn.disabled=false;});});});var form=document.getElementById('byo-provider-form');if(form){form.addEventListener('submit',function(e){e.preventDefault();var st=document.getElementById('byo-status');var fd=new FormData(form);var split=function(v){return String(v||'').split(',').map(function(s){return s.trim();}).filter(Boolean);};var body={slug:fd.get('slug'),name:fd.get('name'),authorize_url:fd.get('authorize_url'),token_url:fd.get('token_url'),client_id:fd.get('client_id'),allowed_hosts:split(fd.get('allowed_hosts')),default_scopes:split(fd.get('default_scopes'))};var sec=String(fd.get('client_secret')||'').trim();if(sec)body.client_secret=sec;if(st)st.textContent='Saving…';fetch('/api/account/oauth/providers',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}).then(function(r){return r.json().then(function(d){if(!r.ok)throw new Error((d&&d.error&&d.error.message)||'Save failed');return d;});}).then(function(){if(st)st.textContent='Saved. Reloading…';location.reload();}).catch(function(err){if(st)st.textContent=err.message||'Save failed';});});}})();</script>`;
 
   return { html, script };
 }

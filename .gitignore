@@ -18,6 +18,8 @@ dist/
 .consumer-*/
 .tendriller-dev-host/
 .tendriller-workspace
+.tendriller-hub
+.tendriller/hub.local.json
 
 # Build outputs: the runtime identity and the generated deploy configs
 server/src/runtime-release.json

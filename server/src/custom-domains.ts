@@ -8,7 +8,7 @@ import { errorResponse, HttpError, json, readBody, toErrorResponse } from "./htt
 import { PAGE_KEY_RE, TENDRIL_ID_RE } from "./ids";
 import { brandBase, brandMark } from "./brand";
 import { serviceSession } from "./accounts/auth";
-import { icon, renderShell, servicePage } from "./accounts/ui";
+import { accountNav, icon, renderShell, servicePage } from "./accounts/ui";
 import { copyAttrs, renderCopyText, SITE_COPY } from "./site-copy";
 import { cachedAccountEntitlements, getAccountEntitlements } from "./billing/entitlements";
 import { TtlCache } from "./isolate-cache";
@@ -331,16 +331,16 @@ export function renderCustomDomainsBody(view: CustomDomainsView): string {
 
   const subdomainSection = subAllowed
     ? `<section class="card stack-sm" id="subdomains">
-        <div class="card-head"><div><span class="eyebrow">Named subdomains</span><h2>Replace random subdomains with unique names</h2><p>Give any existing page a memorable address like <code>my-app.${escape(view.pageBaseDomain)}</code>. Public pages and signed-in owners can open the bare domain directly; the original generated link keeps working as a fallback.</p></div><span class="badge ok">${escape(subQuotaLabel)}</span></div>
+        <div class="card-head"><div><span class="eyebrow">Short &amp; memorable</span><h2>Named subdomains</h2><p>Swap a page’s random address for a name like <code>my-app.${escape(view.pageBaseDomain)}</code>. The original link keeps working as a fallback.</p></div><span class="badge ok">${escape(subQuotaLabel)}</span></div>
         ${subPages.length > 0
           ? `<form method="post" action="/dashboard/domains/subdomains" class="stack-sm">
               <div class="field-row">
                 <div class="field"><label class="field-label" for="sub-page">Page</label><select id="sub-page" name="tendril_id" required>${subPages.map((p) => `<option value="${escape(p.id)}">${escape(pageLabel(p))}${p.subdomain ? ` (${escape(p.subdomain)})` : ""}</option>`).join("")}</select></div>
-                <div class="field"><label class="field-label" for="sub-name">Unique subdomain name</label><input id="sub-name" name="subdomain" type="text" required minlength="3" maxlength="45" pattern="[a-z0-9](?:[a-z0-9-]{1,43}[a-z0-9])" placeholder="my-app" autocomplete="off"><span class="field-hint">Becomes <code>&lt;name&gt;.${escape(view.pageBaseDomain)}</code> (3–45 lowercase letters, numbers, or single hyphens).</span></div>
+                <div class="field"><label class="field-label" for="sub-name">Name</label><span class="input-affix"><input id="sub-name" name="subdomain" type="text" required minlength="3" maxlength="45" pattern="[a-z0-9](?:[a-z0-9-]{1,43}[a-z0-9])" placeholder="my-app" autocomplete="off" autocapitalize="off" spellcheck="false"><span class="affix">.${escape(view.pageBaseDomain)}</span></span><span class="field-hint">3–45 lowercase letters, numbers or single hyphens.</span></div>
               </div>
-              <div class="actions tight"><button type="submit" class="sm">${icon("plus")} Save named subdomain</button></div>
+              <div class="actions tight"><button type="submit" class="sm">${icon("plus")} Save subdomain</button></div>
             </form>`
-          : `<p class="empty">Create a page first to assign a named subdomain.</p>`}
+          : `<p class="empty">Create a page first, then give it a name here.</p>`}
         ${subRows ? `<ul class="list">${subRows}</ul>` : `<p class="empty">No named subdomains assigned yet.</p>`}
       </section>`
     : `<section class="card stack-sm" id="subdomains">
@@ -361,7 +361,7 @@ export function renderCustomDomainsBody(view: CustomDomainsView): string {
           ${d.verification_txt_name && d.verification_txt_value ? `<div><strong>2. TXT record:</strong> <code>${escape(d.verification_txt_name)}</code> = <code>${escape(d.verification_txt_value)}</code></div>` : ""}
           ${d.last_error ? `<div style="color:var(--danger)">Last check: ${escape(d.last_error)}</div>` : ""}
         </div>`
-      : `<p class="list-item-sub">Routes <code>https://${escape(d.hostname)}/</code> (and share links) to <strong>${escape(pageLabelById.get(d.tendril_id) ?? d.tendril_id)}</strong>${d.ssl_status ? ` · TLS ${escape(d.ssl_status)}` : ""}.</p>`;
+      : `<p class="list-item-sub">Serves <code>https://${escape(d.hostname)}/</code> (and share links) to <strong>${escape(pageLabelById.get(d.tendril_id) ?? d.tendril_id)}</strong>${d.ssl_status ? ` · TLS ${escape(d.ssl_status)}` : ""}.</p>`;
     return `<li class="list-item" style="align-items:flex-start">
       <div class="list-item-main">
         <div class="list-item-title">${icon("link")} <span>${escape(d.hostname)}</span> ${badge}</div>
@@ -393,22 +393,22 @@ export function renderCustomDomainsBody(view: CustomDomainsView): string {
         <div class="actions tight"><a class="button sm" href="/dashboard/billing">${icon("sparkles")} Upgrade to Team — $39/mo</a><a class="button secondary sm" href="/pricing">Compare plans</a><a class="button ghost sm" href="/self-host">Self-host free</a></div>
       </section>`;
 
-  return `<a class="back-link" href="/dashboard">← Back to dashboard</a>
-    <section class="hero dark"><div class="page-head-row"><div><span class="eyebrow">${icon("link")} <span${c("domains.hero.eyebrow", dCopy.hero.eyebrow)}>${txt(dCopy.hero.eyebrow)}</span></span><h1${c("domains.hero.title", dCopy.hero.title)}>${txt(dCopy.hero.title)}</h1><p class="lead"${c("domains.hero.lead", dCopy.hero.lead)}>${txt(dCopy.hero.lead)}</p></div></div></section>
+  return `${accountNav("domains")}<div class="stack">
+    <section class="hero dark" style="margin:0"><div class="page-head-row"><div><span class="eyebrow">${icon("link")} <span${c("domains.hero.eyebrow", dCopy.hero.eyebrow)}>${txt(dCopy.hero.eyebrow)}</span></span><h1${c("domains.hero.title", dCopy.hero.title)}>${txt(dCopy.hero.title)}</h1><p class="lead"${c("domains.hero.lead", dCopy.hero.lead)}>${txt(dCopy.hero.lead)}</p></div></div></section>
     ${alerts.join("")}
     ${subdomainSection}
     ${addSection}
     <section class="card stack-sm">
       <div class="card-head"><div><span class="eyebrow"${c("domains.list.eyebrow", dCopy.list.eyebrow)}>${txt(dCopy.list.eyebrow)}</span><h2${c("domains.list.title", dCopy.list.title)}>${txt(dCopy.list.title)}</h2></div><span class="badge">${view.domains.length}</span></div>
       ${domainRows ? `<ul class="list">${domainRows}</ul>` : `<p class="empty"${c("domains.list.empty", dCopy.list.empty)}>${txt(dCopy.list.empty)}</p>`}
-    </section>`;
+    </section></div>`;
 }
 
 export function renderCustomDomainsHtml(view: CustomDomainsView): string {
   return renderShell({
-    title: "Custom domains",
+    title: "Domains",
     body: renderCustomDomainsBody(view),
-    width: "medium",
+    width: "wide",
     brand: brandMark(brandBase, "/?home=1"),
   });
 }
@@ -441,8 +441,8 @@ async function renderDomainsPage(env: Env, url: URL, accountId: string): Promise
     errMsg: url.searchParams.get("error"),
   });
 
-  return servicePage("Custom domains", body, "", 200, {
-    medium: true,
+  return servicePage("Domains", body, "", 200, {
+    wide: true,
     brand: brandMark(brandBase, "/?home=1"),
   });
 }

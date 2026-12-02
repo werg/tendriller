@@ -249,13 +249,13 @@
     },
     "access": {
       "eyebrow": "Access & permissions",
-      "title": "Private by default -- on your terms",
-      "lead": "Your agent has a face, but you decide who looks at it -- and what it can see.",
+      "title": "Private by default — on your terms",
+      "lead": "Your agent has a face, but you decide who looks at it — and what it can see.",
       "items": [
         {
           "icon": "shield",
-          "title": "End-to-end encrypted — data, logic & bespoke UI",
-          "body": "Your private app data, SQLite databases, Git source, custom reducers, bespoke UI, and confidential branches are encrypted end-to-end with post-quantum X-Wing keys that stay on your devices. Turn on **Paranoid Mode** in one click to disable every speed-for-trust shortcut (manual device approval, full local replay, no snapshots or keyrings, and generic boot branding). Tendriller sees only sign-in/membership metadata, sync timing, and the shared boot shell (plus optional title/icon if you enable them).",
+          "title": "End-to-end encrypted: data, logic and UI",
+          "body": "Your app’s data, databases, source code, custom logic, bespoke UI and confidential branches are encrypted end-to-end with post-quantum X-Wing keys that never leave your devices. Tendriller sees only sign-in and membership metadata, sync timing and the shared boot shell. Want zero shortcuts? **Paranoid Mode** adds manual device approval and full local replay, and drops snapshots, keyrings and page branding.",
           "note": "**Host boundaries**: Like every web app, first visit trusts the host for the shared open boot shell; opt-in hosted MCP is host-trusted in RAM (and blocked in Paranoid Mode)."
         },
         {
@@ -266,7 +266,7 @@
         {
           "icon": "key",
           "title": "Revocable agent & guest access",
-          "body": "Agents hold separate scoped keys and guest invites can be locked to an email or revoked anytime from your dashboard."
+          "body": "Every agent holds its own scoped keys. Guest invites can be locked to an email address and revoked any time from your dashboard."
         },
         {
           "icon": "sliders",
@@ -274,8 +274,8 @@
           "body": "Camera, microphone, location, screen, and hardware access are always requested explicitly on the device where you open the page."
         }
       ],
-      "openSourceTitle": "Zero lock-in — remixable, open source & cleanly migratable",
-      "openSourceNote": "Your data lives locally on your devices and your apps are plain signed bundles. One-click **Remix** or export a secret-free blueprint to share an app without its private data — or self-host on your own Cloudflare account anytime."
+      "openSourceTitle": "Zero lock-in: open source, remixable, portable",
+      "openSourceNote": "Your data lives on your devices and your apps are plain signed bundles. **Remix** an app, share a secret-free blueprint without its private data, or move everything to your own Cloudflare account whenever you like."
     },
     "pricing": {
       "eyebrow": "Pricing & zero lock-in",
@@ -726,12 +726,12 @@
       "eyebrow": "Bring in an agent",
       "title": "Build a new page with any agent",
       "lead": "Paste this into Claude Code, Codex, Meta Muse, OpenClaw, Hermes, or any other agent, then describe what you want.",
-      "existingHint": "To let one of your agents maintain an existing page, add it under Your agents, then check it in that page’s **Add people & devices → An agent**."
+      "existingHint": "To let one of your agents maintain an existing page, add it under Your agents, then tick it under that page’s **Share → An agent**."
     },
     "agents": {
       "eyebrow": "Agents",
       "title": "Your agents",
-      "lead": "One agent can maintain many pages. It keeps pages it creates; you choose which existing pages it may maintain from each page’s **Add people & devices → An agent**.",
+      "lead": "One agent can maintain many pages. It keeps pages it creates; you choose which existing pages it may maintain from each page’s **Share → An agent**.",
       "empty": "No agents yet. Add one to let it maintain your pages.",
       "inviteTitle": "Paste this to the new agent",
       "inviteLabel": "Invitation (includes a one-time code, valid 10 minutes)",
@@ -758,7 +758,7 @@
       "deleteConfirmLabel": "Type DELETE to confirm"
     },
     "addDialog": {
-      "eyebrow": "Add people & devices",
+      "eyebrow": "Share",
       "lead": "Open it on another device, invite a person, or give one of your agents access.",
       "deviceTitle": "Open on your phone or another computer",
       "deviceSteps": [
@@ -784,43 +784,43 @@
   },
   "billing": {
     "hero": {
-      "eyebrow": "Plan & usage",
-      "title": "Billing & quotas"
+      "eyebrow": "Account",
+      "title": "Plan & usage"
     },
     "usage": {
       "eyebrow": "Current usage",
-      "title": "Account & monthly allowances"
+      "title": "This month at a glance"
     },
     "payg": {
       "eyebrow": "Metered overage",
-      "title": "Pay-as-you-go toggle",
+      "title": "Pay-as-you-go",
       "titleFree": "Pay-as-you-go overage",
       "leadFree": "Available on Pro ($0.10/GB media · $2/10k MCP calls) and Team ($0.08/GB · $1.50/10k) with an optional monthly spend cap.",
-      "checkboxTitle": "Enable pay-as-you-go overage",
-      "checkboxDesc": "When off, usage stops cleanly at your included allowance (falling back to P2P/local sync) with zero extra charges.",
-      "uncappedTitle": "No spend cap (uncapped)",
-      "uncappedDesc": "Disable the monthly spend cap completely."
+      "checkboxTitle": "Keep going past my allowance",
+      "checkboxDesc": "When off, hosted usage simply stops at your allowance — devices fall back to direct peer-to-peer sync — and you are never charged extra.",
+      "uncappedTitle": "No spend cap",
+      "uncappedDesc": "Remove the monthly safety limit entirely."
     },
     "plans": {
       "eyebrow": "Plans",
-      "title": "Upgrade or switch plan",
-      "lead": "Checkout, invoices, and global tax handling are powered by Polar.sh (Merchant of Record).",
-      "proTitle": "Pro — $12/mo or $100/yr",
+      "title": "Change your plan",
+      "lead": "Checkout, invoices and sales tax are handled by Polar.sh as merchant of record. Switch or cancel any time.",
+      "proTitle": "Pro",
       "proSummary": "100 pages · 20 GB storage · 100 GB group video · 50k hosted MCP calls/mo · cloud-connected personal OAuth.",
-      "teamTitle": "Team — $39/mo or $320/yr",
+      "teamTitle": "Team",
       "teamSummary": "1,000 pages · 100 GB storage · 500 GB group video · 250k hosted MCP calls/mo · Team OAuth tie-ins · custom domains.",
       "checkoutDisabled": "Hosted checkout is not yet enabled on this deployment. You can review planned tiers or self-host on your own Cloudflare account with unlimited quotas."
     }
   },
   "domains": {
     "hero": {
-      "eyebrow": "Branded origins",
-      "title": "Custom domains",
-      "lead": "Serve individual pages on your own domain while preserving per-page origin isolation and signed OAuth access."
+      "eyebrow": "Account",
+      "title": "Domains",
+      "lead": "Give pages addresses people remember — a named subdomain, or a domain you own. Every page still keeps its own isolated origin."
     },
     "add": {
-      "eyebrow": "Connect a hostname",
-      "title": "Add a custom page domain",
+      "eyebrow": "Your own domain",
+      "title": "Connect a custom domain",
       "lead": "Give any page its own branded domain (for example, `tracker.yourteam.com`). Your existing `*.{pageDomain}` link keeps working too.",
       "dnsHint": "After adding, point a `CNAME` record to `{fallbackTarget}` and add the ownership `TXT` record.",
       "emptyPages": "Create a page first (or remove an existing domain binding) to connect a custom hostname."
@@ -838,30 +838,30 @@
   },
   "connections": {
     "hero": {
-      "eyebrow": "Integrations",
+      "eyebrow": "Account",
       "title": "Connections",
-      "lead": "Opt-in hosted MCP pages, external OAuth integrations, and verified organization memberships."
+      "lead": "The apps your agents may use on your behalf, and the organizations that vouch for you on team pages."
     },
     "mcp": {
       "eyebrow": "Hosted MCP",
       "title": "Assistant page connections",
-      "lead": "Opt-in pages whose keys are wrapped to your OAuth clients’ Bearer tokens (zero plaintext keys stored on Tendriller).",
+      "lead": "Pages you opted into hosted MCP. Their keys are wrapped to your assistant’s OAuth token, so Tendriller never stores a usable key.",
       "empty": "No pages are opted into hosted MCP yet. Open any page and use **Page options → Agents** to opt it in."
     },
     "external": {
       "eyebrow": "External OAuth",
-      "title": "External app & agent connections",
-      "lead": "Third-party connections never store plaintext OAuth tokens on Tendriller (X25519 sealed to your agent or AES-256-GCM wrapped under your key).",
-      "empty": "No external OAuth connections yet. Ask your agent in chat to connect GitHub, Google, Linear, Notion, Slack, Spotify, or any custom OAuth 2.1 provider.",
-      "builtinTitle": "Built-in provider availability",
-      "byoSummary": "Register a custom OAuth 2.1 provider (BYO)",
-      "byoLead": "Use your own OAuth app for any provider not enabled on this host. Set its redirect URI to `{base}/auth/outbound/callback/custom%3A<slug>`."
+      "title": "Apps your agents can use",
+      "lead": "Tendriller never keeps a usable OAuth token: each one is sealed to your agent (X25519) or wrapped under your own key (AES-256-GCM).",
+      "empty": "Nothing connected yet. Ask your agent to connect GitHub, Google, Linear, Notion, Slack, Spotify or any OAuth 2.1 service.",
+      "builtinTitle": "Built-in providers",
+      "byoSummary": "Bring your own OAuth app",
+      "byoLead": "Register your own OAuth 2.1 app for any service this host doesn’t offer. Set its redirect URI to `{base}/auth/outbound/callback/custom%3A<slug>`."
     },
     "orgs": {
-      "eyebrow": "Org & Team Access",
-      "title": "Verified organizations & teams",
-      "lead": "Used to admit you seamlessly to team pages configured with GitHub Organization/Team or Google Workspace domain rules.",
-      "empty": "No verified organization or team memberships cached yet. Sign in with a Google Workspace account or sync your GitHub orgs & teams below."
+      "eyebrow": "Team access",
+      "title": "Your organizations & teams",
+      "lead": "Team pages that admit a GitHub organization or Google Workspace domain let you in automatically once it’s verified here.",
+      "empty": "No organizations verified yet. Sign in with a Google Workspace account, or sync your GitHub organizations and teams."
     }
   },
   "oauthClients": {
@@ -874,7 +874,7 @@
     "eyebrow": "Page settings",
     "nonOwnerNotice": "Only the signed-in owner can manage agent connections, guest access, and publications.",
     "add": {
-      "eyebrow": "Grow this page",
+      "eyebrow": "Share",
       "title": "Add people & devices",
       "lead": "Open this page on another device, invite someone, or give one of your agents access.",
       "deviceTitle": "Open on your phone or another computer",
@@ -890,18 +890,18 @@
     },
     "share": {
       "title": "Share & invite",
-      "lead": "Anyone with a guest invite link can sign in and join directly — optionally restrict a link to a specific email address. Page-only links (up to 3) open page files without sign-in or private data access.",
-      "empty": "No active invite or page-only links yet. Create one under Add people & devices."
+      "lead": "Guest invites let someone sign in and join; you can lock one to an email address. Page-only links (up to 3) show the page files without sign-in and never reveal private data.",
+      "empty": "No invites or links yet. Create one under Add people & devices → A person."
     },
     "agents": {
       "title": "Agents with access",
-      "lead": "Each agent uses its own account-level credential or hosted MCP grant. Removing access closes its connections to this page; Chronolog signing grants are managed separately.",
+      "lead": "Agents that can maintain this page. Removing one closes its connections here right away; its signing rights on the page log are managed separately.",
       "empty": "No agents have access to this page."
     },
     "publications": {
-      "title": "Publications",
-      "lead": "Every release is cryptographically signed. Older versions remain recoverable from your connected devices even after the host cache trims them, and rolling back publishes a fresh signed release.",
-      "empty": "No version has been published yet."
+      "title": "Versions",
+      "lead": "Every published version is signed. Rolling back publishes a fresh signed copy of the older version.",
+      "empty": "Nothing published yet. Your agent publishes the first version when the app is ready."
     },
     "delete": {
       "summary": "Delete this page",

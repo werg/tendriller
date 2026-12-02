@@ -1,65 +1,55 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#14684d"><link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%2314684d'/%3E%3Ccircle cx='28' cy='28' r='11' fill='none' stroke='%23ffffff' stroke-width='4'/%3E%3Cpath d='M36 36l12 12' stroke='%23a7f3d0' stroke-width='4.5' stroke-linecap='round'/%3E%3C/svg%3E"><title>Local-first Knowledge &amp; AI Memory</title><style>
-:root{color-scheme:light;font:15.5px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",Inter,system-ui,sans-serif;color:#17221d;background:#f6f4ef;--bg:#f6f4ef;--panel:#ffffff;--surface-2:#f1eee7;--border:#e2dfd7;--border-strong:#c1bbb0;--accent:#14684d;--on-accent:#ffffff;--soft:#e8f3ee;--muted:#586760;--danger:#b42a22;--shadow:0 1px 2px rgba(15,23,42,.04),0 10px 26px -18px rgba(15,23,42,.12)}*{box-sizing:border-box}body{margin:0;background:var(--bg);-webkit-font-smoothing:antialiased}main{max-width:1120px;margin:0 auto;padding:28px 18px calc(96px + env(safe-area-inset-bottom,0px))}header{margin-bottom:20px;padding-bottom:16px;border-bottom:1px solid var(--border)}h1{font-size:2.05rem;font-weight:750;letter-spacing:-.025em;line-height:1.15;margin:4px 0 6px}h2{font-size:.86rem;font-weight:750;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);margin:0 0 12px}section,details{background:var(--panel);border:1px solid var(--border);border-radius:16px;padding:18px 20px;margin:16px 0;box-shadow:var(--shadow)}details summary{cursor:pointer;font-weight:650;font-size:.92rem;color:var(--muted)}details[open] summary{color:inherit;margin-bottom:10px}details section{border:0;box-shadow:none;padding:8px 0 0;margin:0}.grid{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,.9fr);gap:18px;align-items:start}.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}label{display:block;font-weight:600;font-size:.88rem;margin:10px 0 4px}input,textarea,select,button{font:inherit}input:not([type=checkbox]),textarea,select{display:block;width:100%;border:1px solid var(--border-strong);padding:9px 12px;border-radius:10px;background:var(--panel);color:inherit}textarea{min-height:120px}button{border:1px solid var(--accent);background:var(--accent);color:var(--on-accent);padding:8px 14px;min-height:40px;border-radius:10px;cursor:pointer;font-weight:600;font-size:.92rem;transition:filter .15s,background .15s}button:hover:not(:disabled){filter:brightness(1.06)}button.secondary{background:transparent;color:var(--accent);border-color:color-mix(in srgb,var(--accent) 45%,var(--border))}button.secondary:hover:not(:disabled){background:color-mix(in srgb,var(--accent) 8%,var(--panel));filter:none}button.pill{border-radius:999px;padding:5px 12px;min-height:32px;font-size:.82rem;background:var(--soft);color:var(--accent);border-color:transparent}button.pill[aria-pressed=true]{background:var(--accent);color:var(--on-accent);border-color:var(--accent)}button:disabled{opacity:.48;cursor:default}.cards{display:grid;gap:10px;margin-top:12px}.mem{border:1px solid var(--border);border-radius:12px;padding:14px 16px;background:var(--surface-2)}.mem h3{margin:0 0 4px;font-size:1rem;font-weight:700}.mem p{margin:4px 0;white-space:pre-wrap;overflow-wrap:anywhere}.meta,.muted{font-size:.84rem;color:var(--muted)}.error{color:var(--danger)}:focus-visible{outline:3px solid #ba7919;outline-offset:2px}[hidden]{display:none!important}@media(max-width:740px){main{padding:18px 14px calc(96px + env(safe-area-inset-bottom,0px))}.grid{display:block}section,details{padding:16px}h1{font-size:1.75rem}}@media(prefers-color-scheme:dark){:root{color-scheme:dark;color:#e6f0eb;background:#0f1714;--bg:#0f1714;--panel:#17221d;--surface-2:#1d2b24;--border:#2b3d35;--border-strong:#405a4e;--accent:#6bd4a5;--on-accent:#0a1d15;--soft:#1d332a;--muted:#9cb3a8;--danger:#ffaba4;--shadow:0 1px 2px rgba(0,0,0,.3),0 14px 32px -20px rgba(0,0,0,.55)}input:not([type=checkbox]),textarea,select{background:#121b17;color:#e6f0eb}}
-</style></head><body><main>
-<header>
-  <p class="muted">Local-first encrypted SQL + FTS5 + <code>sqlite-vec</code> hybrid memory</p>
-  <h1>Knowledge &amp; AI Memory</h1>
-  <div id="governance-slot"></div>
-  <p id="session-status" role="status">Opening local storage…</p>
-</header>
-<div class="grid">
-  <div>
-    <section aria-labelledby="search-heading">
-      <div class="row" style="justify-content:space-between;margin-bottom:10px">
-        <div class="row" role="tablist" aria-label="Memory scope">
-          <button type="button" id="scope-memory" class="pill" role="tab" aria-selected="true" aria-pressed="true">Shared</button>
-          <button type="button" id="scope-personal" class="pill" role="tab" aria-selected="false" aria-pressed="false">Personal (owner only)</button>
-        </div>
-        <span id="scope-visibility" class="meta" aria-live="polite"></span>
-      </div>
-      <h2 id="search-heading">Hybrid search</h2>
-      <div class="row">
-        <input id="search-q" type="search" placeholder="Search notes by keyword or meaning…" aria-label="Search memories" style="flex:1 1 220px">
-        <select id="search-mode" aria-label="Search mode" style="width:auto">
-          <option value="hybrid">Hybrid (FTS5 + Vector)</option>
-          <option value="keyword">Keyword (FTS5)</option>
-          <option value="semantic">Semantic (sqlite-vec)</option>
-        </select>
-      </div>
-      <div id="tag-bar" class="row" style="margin-top:10px" aria-label="Filter by tag"></div>
-      <p id="summary" class="meta" style="margin-top:10px">Loading local snapshot…</p>
-      <p id="view-error" class="error" role="alert" hidden></p>
-      <div id="init-banner" hidden><button id="init-btn" data-write disabled>Initialize memory database</button></div>
-      <div id="results" class="cards"></div>
-    </section>
-  </div>
-  <div>
-    <section aria-labelledby="editor-heading">
-      <h2 id="editor-heading">Add or edit memory</h2>
-      <form id="mem-form">
-        <label for="mem-id">Stable ID (blank = new)</label>
-        <input id="mem-id" placeholder="e.g. architecture-notes">
-        <label for="mem-title">Title</label>
-        <input id="mem-title" required maxlength="240" placeholder="What should be remembered?">
-        <label for="mem-body">Content</label>
-        <textarea id="mem-body" required maxlength="16384" placeholder="Notes, facts, decisions, snippets…"></textarea>
-        <label for="mem-tags">Tags (comma-separated)</label>
-        <input id="mem-tags" placeholder="design, sql, decisions">
-        <label for="mem-visibility">Who can read the content</label>
-        <select id="mem-visibility"><option value="">Everyone admitted to this page</option></select>
-        <p class="meta">A private group's members and the content sealed to it stay encrypted for everyone else, including other page members. The title and tags stay visible to the page.</p>
-        <div class="row"><button type="button" id="group-new" class="secondary" data-write disabled>New private group</button>
-          <input id="group-member" placeholder="Member public key (64 hex)" aria-label="Public key to add to the selected private group" style="flex:1 1 200px" pattern="[0-9a-f]{64}">
-          <button type="button" id="group-add" class="secondary" data-write disabled>Add to group</button></div>
-        <div class="row" style="margin-top:12px">
-          <button type="submit" data-write disabled>Save memory locally</button>
-          <button type="button" id="mem-clear" class="secondary">New draft</button>
-        </div>
-      </form>
-      <p id="status" class="meta" role="status" style="margin-top:10px"></p>
-    </section>
-    <section id="devices" aria-labelledby="devices-heading"><h2 id="devices-heading">Devices &amp; access</h2><p role="status">Opening…</p></section>
-  </div>
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#5b3c99"><link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%235b3c99'/%3E%3Ccircle cx='28' cy='28' r='11' fill='none' stroke='%23ffffff' stroke-width='4'/%3E%3Cpath d='M36 36l12 12' stroke='%23e9d5ff' stroke-width='4.5' stroke-linecap='round'/%3E%3C/svg%3E"><title>Knowledge &amp; AI memory</title>
+<style>
+/* First paint before the design system loads: same paper colour, a quiet skeleton, no flash. */
+html{background:#f6f3f9;color-scheme:light dark}@media(prefers-color-scheme:dark){html{background:#120f18}}
+body{margin:0;font:16px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
+.boot{max-width:72rem;margin:0 auto;padding:1.25rem}.boot i{display:block;height:3.2rem;border-radius:16px;margin:0 0 1rem;background:color-mix(in srgb,currentColor 7%,transparent)}.boot i:nth-child(2){height:4.5rem}.boot i:nth-child(3){height:24rem}
+[hidden]{display:none!important}
+
+/* The memory: where you are (scope), how you search, and what you have. */
+.kn-main{display:grid;gap:1rem;min-width:0}.kn-main>*,.kn-main .ds-collection>*{min-width:0}
+.kn-scope{display:flex;align-items:center;gap:.75rem;flex-wrap:wrap}
+.kn-scope .who{font-size:.86rem;color:var(--ds-muted);display:flex;align-items:center;gap:.35rem}
+.kn-modes{display:flex;align-items:center;gap:.4rem;flex-wrap:wrap}
+.kn-modes .ds-seg{flex:0 1 auto}
+.kn-tags{display:flex;gap:.35rem;flex-wrap:wrap}
+.banner{display:flex;align-items:center;gap:.75rem;flex-wrap:wrap;margin:0;padding:.75rem 1rem;border-radius:var(--ds-r-sm,12px);border:1px solid var(--ds-line);background:var(--ds-surface)}
+.banner[data-tone=warn]{border-color:color-mix(in srgb,var(--ds-warn) 40%,var(--ds-line));background:color-mix(in srgb,var(--ds-warn) 9%,var(--ds-surface))}
+.banner[data-tone=danger]{border-color:color-mix(in srgb,var(--ds-danger) 40%,var(--ds-line));background:color-mix(in srgb,var(--ds-danger) 8%,var(--ds-surface))}
+.banner p{margin:0;flex:1 1 16rem}.banner small{display:block;color:var(--ds-muted)}
+
+/* A memory, opened. */
+.mem-body{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;font-size:1.04rem;line-height:1.65}
+.mem-meta{display:flex;align-items:center;gap:.5rem;flex-wrap:wrap;color:var(--ds-muted);font-size:.88rem}
+.sheet-section{display:grid;gap:.6rem;margin:0 0 1.35rem}
+.sheet-section>h3{margin:0;font-size:.78rem;letter-spacing:.06em;text-transform:uppercase;color:var(--ds-muted);display:flex;align-items:center;gap:.35rem}
+.locked{display:grid;gap:.4rem;justify-items:start;padding:1rem 1.1rem;border-radius:14px;background:var(--ds-surface-2);border:1px dashed var(--ds-line-strong);color:var(--ds-muted)}
+.related{list-style:none;margin:0;padding:0;display:grid;gap:.4rem}
+.related a{display:flex;align-items:center;gap:.6rem;padding:.55rem .7rem;border-radius:12px;border:1px solid var(--ds-line);background:var(--ds-surface-2);color:inherit;text-decoration:none}
+.related a:hover{border-color:var(--ds-accent)}
+.related .t{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}
+.related .why{font-size:.78rem;color:var(--ds-muted)}
+.people{list-style:none;margin:0;padding:0;display:grid;gap:.35rem}
+.people li{display:flex;align-items:center;gap:.6rem;justify-content:space-between}
+.people label{display:flex;align-items:center;gap:.6rem;cursor:pointer;flex:1}
+.circle-box{display:grid;gap:.6rem;padding:.85rem .95rem;border-radius:14px;border:1px solid color-mix(in srgb,var(--ds-accent) 30%,var(--ds-line));background:color-mix(in srgb,var(--ds-accent) 6%,var(--ds-surface))}
+.circle-box p{margin:0;font-size:.88rem;color:var(--ds-muted)}
+.starter-hint{margin:0;font-size:.85rem;color:var(--ds-muted)}
+.mem-meta{margin:0 0 1rem}
+#new-circle{margin:.25rem 0 1rem}#new-circle>summary{cursor:pointer;font-weight:600;color:var(--ds-accent-ink,var(--ds-accent))}
+@media(max-width:600px){
+  /* Phones: an icon button in the header, one-line rows that scroll sideways instead of stacking. */
+  #new-memory{padding:0;width:var(--ds-tap,44px);justify-content:center;border-radius:50%}#new-memory span{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+  .kn-modes{flex-wrap:nowrap}.kn-modes .ds-seg{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none}.kn-modes .ds-seg label{white-space:nowrap;padding:.3rem .65rem;font-size:.85rem}
+  .kn-tags{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;min-width:0}.kn-tags>*{flex:none}
+}
+</style></head>
+<body>
+<div class="boot" id="boot" aria-busy="true" aria-label="Opening your memory"><i></i><i></i><i></i></div>
+<!-- Parked parts. The page moves each into a sheet when you open it, and back here when you close it. -->
+<div id="parking" hidden>
+  <section id="devices" aria-label="Devices and access"><p role="status">Opening this device…</p></section>
+  <section id="branches" aria-label="Versions and branches"><p role="status">Opening branch tools…</p></section>
 </div>
-<details><summary>Forks and branches</summary><section id="branches"><p role="status">Opening branch tools…</p></section></details>
-</main><script type="module" src="./page.mjs"></script></body></html>
+<script type="module" src="./page.mjs"></script></body></html>

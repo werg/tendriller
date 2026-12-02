@@ -148,8 +148,9 @@ and no packet fault is active. Within `--heal-deadline`:
   `convergence[].parkedNotes` lists any that still had no tab (normally empty).
 - `not-stuck-connecting` (the violation's `recoversOnReload` reloads each stuck tab once and
   records whether it then recovers, telling "no automatic recovery" apart from "broken
-  across reloads"): every tab shows `Local signing and storage ready` and a current
-  `local snapshot … · revisable` with no view error and reports a connected peer. Every tab
+  across reloads"): every tab reports authoring ready (`#connection-status[data-ready=author]`)
+  and a current snapshot (`#count[data-snapshot]` with `data-current=true`), with no view error, and
+  a connected peer (`#connection-status[data-peers]` ≥ 1). Every tab
   networks for itself ([multi-tab](MULTI_TAB.md)), so every tab must be connected.
 - `live-update`: every tab with no typed draft shows the latest confirmed publication.
 - `persists-across-reload`: after every tab reloads, all saved notes are still shown.

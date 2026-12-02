@@ -356,7 +356,7 @@ test('multi-peer Project Hub chaos storm converges identically across 6 peers wi
       const res = await settle(op);
       if (res.outcome === 'accepted') acceptedOps++;
       else if (res.rejectionCode === 'agent_cannot_decide' || res.rejectionCode === 'human_required_for_host_action') rejectedAgentAcls++;
-      else if (!['already_decided', 'unknown_decision', 'unknown_action', 'action_exists', 'decision_exists', 'action_unavailable', 'action_runner_required'].includes(res.rejectionCode)) {
+      else if (!['already_decided', 'unknown_decision', 'unknown_action', 'action_exists', 'decision_exists', 'action_unavailable', 'action_runner_required', 'session_author_required'].includes(res.rejectionCode)) {
         assert.fail(`Unexpected rejection code at seed=${seed} epoch=${epoch} step=${step}: ${res.rejectionCode}`);
       }
 

@@ -10,6 +10,7 @@ import {
 import { createAdmission, createPageGenesis, enrollEarly, openPageGenesis } from '../../session/admission.mjs';
 import { decodeLogGenesis, MemoryBytesStore } from '@chronolog/peer-session/kernel';
 import { authorityRecord, authorityRecordBytes } from '../../contract/authority.mjs';
+import { schedulerOf } from '../../session/sync-scheduler.mjs';
 import { createAdmissionHost } from './helpers/admission-host.mjs';
 import { createHttpSyncClient, FactIdSet } from '@chronolog/peer-session/mirror';
 
@@ -326,12 +327,15 @@ test('the admission metadata index runs on a coalesced timer after a member\'s h
     // A sync schedules the index instead of running it inline; syncs meanwhile share the one
     // timer, so frequent syncs never postpone it.
     await until(() => !member.admission.indexPending, 'idle');
-    const armedAt = Date.now();
+    const indexRuns = () => schedulerOf(member.session).stats().tasks.admissions?.index ?? 0;
+    const before = indexRuns();
     await member.admission.refresh(['control']);
     assert.equal(member.admission.indexPending, true, 'scheduled, not run inline');
-    for (let i = 0; i < 3; i++) { await new Promise(resolve => setTimeout(resolve, 50)); await member.admission.refresh(['control']); }
-    await until(() => !member.admission.indexPending, 'the timer fires despite frequent syncs', 2_000);
-    assert.ok(Date.now() - armedAt < 600, 'not postponed by the later syncs');
+    await until(async () => {
+      if (indexRuns() > before) return true;
+      await member.admission.refresh(['control']);
+      return indexRuns() > before;
+    }, 'the index fires despite continued syncs');
     await member.admission.refresh(['control']);
     assert.equal(member.admission.indexPending, true);
     member.admission.close();

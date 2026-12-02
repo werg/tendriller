@@ -138,4 +138,4 @@ export declare function attachPrivateReleaseKeeper(session: unknown, options?: {
   readonly mirror?: Pick<CasMirrorClient, 'pushSubgraph'>;
   readonly signal?: AbortSignal;
   readonly report?: (value: Record<string, unknown>) => void;
-}): { keepNow(): Promise<{ pinned: number; republished: number }>; close(): void };
+}): { keepNow(): Promise<{ pinned: number; unpinned: number; republished: number }>; close(): void };

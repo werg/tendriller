@@ -270,14 +270,23 @@ export async function openPrivateRelease(session, release, { signal, eagerBytes 
     return entry;
   };
   const files = new Map();
-  for (const file of release.files) {
-    if (file.path === PRIVATE_RELEASE_META || file.path === release.entry || file.size <= eagerBytes) files.set(file.path, await readFile(file.path));
-  }
+  const eagerList = release.files.filter(file => file.path === PRIVATE_RELEASE_META || file.path === release.entry || file.path === 'app.html' || file.size <= eagerBytes);
+  const concurrency = Math.max(1, Math.min(4, eagerList.length));
+  let idx = 0;
+  await Promise.all(Array.from({ length: concurrency }, async () => {
+    while (idx < eagerList.length) {
+      const file = eagerList[idx++];
+      files.set(file.path, await readFile(file.path));
+    }
+  }));
   let meta = {};
   const metaEntry = files.get(PRIVATE_RELEASE_META);
   if (metaEntry) {
     try { meta = JSON.parse(new TextDecoder().decode(metaEntry.bytes)); } catch { throw fail('private_release_invalid', 'Unreadable private release metadata.'); }
     files.delete(PRIVATE_RELEASE_META);
+    for (const path of Array.isArray(meta.css) ? meta.css : []) {
+      if (!files.has(path) && byPath.has(path)) files.set(path, await readFile(path));
+    }
   }
   return {
     treeRoot: release.treeRoot,
@@ -363,7 +372,7 @@ export function resolveEncryptedBranch({ publicationsByGroup, selfPublicKey, fra
 /** Every group this session holds a key for (`default` first). */
 function heldGroups(session) {
   const out = new Set(['default']);
-  try { for (const g of session.groups?.list?.() ?? []) if (typeof g === 'string' && HEX32.test(g)) out.add(g); } catch { /* none */ }
+  for (const g of session.groups?.list?.() ?? []) if (typeof g === 'string' && HEX32.test(g)) out.add(g);
   return [...out];
 }
 
@@ -377,17 +386,24 @@ function heldGroups(session) {
  */
 export function attachPrivateReleaseKeeper(session, { mirror, signal, report } = {}) {
   if (!session || typeof session.content?.get !== 'function' || typeof session.query !== 'function') {
-    return Object.freeze({ keepNow: async () => ({ pinned: 0, republished: 0 }), close() {} });
+    return Object.freeze({ keepNow: async () => ({ pinned: 0, unpinned: 0, republished: 0 }), close() {} });
   }
   const pinned = new Map();
   let closed = false, running = null, again = false;
   const pass = async () => {
     const { privatePublicationsTopic } = await import('@chronolog/peer-session');
     let pinnedCount = 0, unpinnedCount = 0, republished = 0;
+    let enumerated = true;
     const wanted = new Set();
     for (const group of heldGroups(session)) {
       if (closed || signal?.aborted) break;
-      const state = (await session.query(privatePublicationsTopic(group), {}).catch(() => null))?.value ?? null;
+      let state;
+      try { state = (await session.query(privatePublicationsTopic(group), {}))?.value; }
+      catch (error) {
+        enumerated = false;
+        report?.({ privateReleaseQueryFailed: String(error?.message ?? error) });
+        continue;
+      }
       const epoch = Number(session.groups?.currentEpoch?.(group) ?? session.currentEpoch?.(group));
       const hasKey = Number.isSafeInteger(epoch) && epoch >= 0 && (session.groups?.hasKey?.(group, epoch) ?? true);
       let stale = false;
@@ -401,7 +417,9 @@ export function attachPrivateReleaseKeeper(session, { mirror, signal, report } =
             if (pinned.has(ref.id)) continue;
             const bytes = await session.content.get(ref, { cache: true, expectedBytes: file.size, ...(signal ? { signal } : {}) }).catch(() => null);
             if (!(bytes instanceof Uint8Array)) continue;
-            if (typeof session.content.pin === 'function') await session.content.pin(ref).catch(() => {});
+            if (typeof session.content.pin !== 'function') continue;
+            try { await session.content.pin(ref); }
+            catch (error) { report?.({ privateReleasePinFailed: String(error?.message ?? error) }); continue; }
             pinned.set(ref.id, ref); pinnedCount++;
           }
         }
@@ -416,10 +434,12 @@ export function attachPrivateReleaseKeeper(session, { mirror, signal, report } =
         }
       }
     }
-    if (!closed && !signal?.aborted) {
+    if (enumerated && !closed && !signal?.aborted) {
       for (const [id, ref] of [...pinned.entries()]) {
         if (wanted.has(id)) continue;
-        if (typeof session.content.unpin === 'function') await session.content.unpin(ref).catch(() => {});
+        if (typeof session.content.unpin !== 'function') continue;
+        try { await session.content.unpin(ref); }
+        catch (error) { report?.({ privateReleaseUnpinFailed: String(error?.message ?? error) }); continue; }
         pinned.delete(id);
         unpinnedCount++;
       }
@@ -427,9 +447,9 @@ export function attachPrivateReleaseKeeper(session, { mirror, signal, report } =
     return { pinned: pinnedCount, unpinned: unpinnedCount, republished };
   };
   const keepNow = () => {
-    if (closed || signal?.aborted) return Promise.resolve({ pinned: 0, republished: 0 });
+    if (closed || signal?.aborted) return Promise.resolve({ pinned: 0, unpinned: 0, republished: 0 });
     if (running) { again = true; return running; }
-    running = pass().catch(() => ({ pinned: 0, republished: 0 })).finally(() => {
+    running = pass().catch(() => ({ pinned: 0, unpinned: 0, republished: 0 })).finally(() => {
       running = null;
       if (again && !closed) { again = false; void keepNow(); }
     });

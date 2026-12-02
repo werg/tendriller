@@ -174,18 +174,18 @@ export function renderPageManagementHtml(view: PageManagementView): string {
   const addressCard = view.owner
     ? `<section class="card" id="address" aria-labelledby="address-title">
       <div class="card-head"><div><span class="eyebrow">${icon('link')} Page address</span><h2 id="address-title">Named subdomain</h2><p>${view.subdomainAllowed
-        ? `Replace the generated subdomain with a memorable unique name under <code>.${text(pageDomain)}</code>. The generated address keeps working as a fallback.`
-        : `Upgrade to Pro or Team to replace the generated subdomain with a unique name like <code>my-app.${text(pageDomain)}</code>.`}</p></div><span class="badge ${view.subdomain ? (view.subdomainAllowed ? 'ok' : 'warn') : ''}">${view.subdomain ? (view.subdomainAllowed ? `${text(view.subdomain)}.${text(pageDomain)}` : 'Paused') : text(subQuotaText)}</span></div>
+        ? `Give this page a name people can remember. Its generated address keeps working as a fallback.`
+        : `Upgrade to Pro or Team to give this page a memorable address like <code>my-app.${text(pageDomain)}</code>.`}</p></div><span class="badge ${view.subdomain ? (view.subdomainAllowed ? 'ok' : 'warn') : ''}">${view.subdomain ? (view.subdomainAllowed ? `${text(view.subdomain)}.${text(pageDomain)}` : 'Paused') : text(subQuotaText)}</span></div>
       <div class="stack-sm">
-        ${copyField(currentBareUrl, 'Direct page URL (signed-in owners & public pages)', 'bare-page-link')}
+        ${copyField(currentBareUrl, 'Current address', 'bare-page-link')}
         ${view.subdomain && view.fallbackBareUrl ? `<p class="fine">Fallback address: <code>${text(view.fallbackBareUrl)}</code></p>` : ''}
         ${view.subdomainAllowed
           ? `<form action="${actionURL}" method="post" class="stack-sm">
               <input type="hidden" name="action" value="set-subdomain">
               <div class="field">
-                <label class="field-label" for="page-subdomain">Unique subdomain name</label>
-                <input id="page-subdomain" name="subdomain" type="text" value="${text(view.subdomain ?? '')}" minlength="3" maxlength="45" pattern="[a-z0-9](?:[a-z0-9-]{1,43}[a-z0-9])" placeholder="e.g. my-app" autocomplete="off">
-                <span class="field-hint">3–45 lowercase letters, numbers, or single hyphens. Served at <code>https://&lt;name&gt;.${text(pageDomain)}/</code> (${text(subQuotaText)} slots).</span>
+                <label class="field-label" for="page-subdomain">Name</label>
+                <span class="input-affix"><input id="page-subdomain" name="subdomain" type="text" value="${text(view.subdomain ?? '')}" minlength="3" maxlength="45" pattern="[a-z0-9](?:[a-z0-9-]{1,43}[a-z0-9])" placeholder="my-app" autocomplete="off" autocapitalize="off" spellcheck="false"><span class="affix">.${text(pageDomain)}</span></span>
+                <span class="field-hint">3–45 lowercase letters, numbers or single hyphens.</span>
               </div>
               <div class="actions tight">
                 <button class="sm" type="submit">${icon('link')} ${view.subdomain ? 'Update subdomain' : 'Set subdomain'}</button>
@@ -206,10 +206,8 @@ export function renderPageManagementHtml(view: PageManagementView): string {
     : '';
   const ownerSections = `<div class="stack">
     ${publicAccessCard}
-    ${addressCard}
     ${addPanel}
-    ${branchesCard}
-    <section class="card">
+    <section class="card" id="sharing">
       <div class="card-head"><div><h2${c('pageManage.share.title', pm.share.title)}>${txt(pm.share.title)}</h2><p${c('pageManage.share.lead', pm.share.lead)}>${txt(pm.share.lead)}</p></div>${view.shareLinks.length ? `<span class="badge">${view.shareLinks.length} retained</span>` : ''}</div>
       ${pendingGuestsSection}
       ${shareRows ? `<ul class="list">${shareRows}</ul>` : `<p class="empty"${c('pageManage.share.empty', pm.share.empty)}>${txt(pm.share.empty)}</p>`}
@@ -218,10 +216,12 @@ export function renderPageManagementHtml(view: PageManagementView): string {
       <div class="card-head"><div><h2${c('pageManage.agents.title', pm.agents.title)}>${txt(pm.agents.title)}</h2><p${c('pageManage.agents.lead', pm.agents.lead)}>${txt(pm.agents.lead)}</p></div>${view.rosterAgents.length ? `<span class="badge ok">${view.rosterAgents.length} with access</span>` : ''}</div>
       ${agentRows ? `<ul class="list">${agentRows}</ul>${primaryRadios}` : `<p class="empty"${c('pageManage.agents.empty', pm.agents.empty)}>${txt(pm.agents.empty)}</p>`}
     </section>
+    ${addressCard}
+    ${branchesCard}
     <section class="card">
       <div class="card-head"><div><h2${c('pageManage.publications.title', pm.publications.title)}>${txt(pm.publications.title)}</h2><p${c('pageManage.publications.lead', pm.publications.lead)}>${txt(pm.publications.lead)}</p></div>${view.currentVersion ? `<span class="badge">v${text(view.currentVersion)}</span>` : ''}</div>
       ${versionsHtml ? `<ol class="list">${versionsHtml}</ol>` : `<p class="empty"${c('pageManage.publications.empty', pm.publications.empty)}>${txt(pm.publications.empty)}</p>`}
-      <p class="fine" style="margin-top:.6rem">The host retains a rolling 3-version R2 cache; older signed <code>$publications</code> releases remain verifiable and recoverable from connected Chronolog peers by SHA-256 hash.</p>
+      <p class="fine" style="margin-top:.6rem">The host keeps the latest three versions. Older signed releases stay verifiable and can be restored from any of your devices that still has them.</p>
     </section>
     <details class="disclosure danger"><summary><span${c('pageManage.delete.summary', pm.delete.summary)}>${txt(pm.delete.summary)}</span></summary><div class="disclosure-body">
       <p class="muted"><span${c('pageManage.delete.body', pm.delete.body)}>${txt(pm.delete.body)}</span>${view.lifetime === 'resident' ? ' This frees one of your resident page slots.' : ''}</p>
@@ -245,7 +245,7 @@ export function renderPageManagementHtml(view: PageManagementView): string {
     brandBase: brandPrefix,
     nav: `<nav>${view.owner ? `<a class="nav-link" href="#add">${icon('user-plus')} Add people</a>` : ''}<a class="nav-link" href="${text(view.base)}">Return to page</a></nav>`,
     themeToggle: editable,
-    body: `<div class="page-head"><div class="page-head-row"><div style="display:flex;gap:.9rem;align-items:center">${pageAvatar}<div><span class="eyebrow"${c('pageManage.eyebrow', pm.eyebrow)}>${txt(pm.eyebrow)}</span><h1 style="margin:0">${pageName}</h1>${facts}</div></div><span class="badge${view.owner ? ' ok' : ''}">${text(view.role)} access</span></div></div>${view.message ? `<p class="notice" role="status">${icon('check')}<span>${text(view.message)}</span></p>` : ''}${view.owner ? ownerSections : `<section class="card"><p${c('pageManage.nonOwnerNotice', pm.nonOwnerNotice)}>${txt(pm.nonOwnerNotice)}</p></section>`}`,
+    body: `<div class="page-head"><div class="page-head-row"><div style="display:flex;gap:.9rem;align-items:center">${pageAvatar}<div><span class="eyebrow"${c('pageManage.eyebrow', pm.eyebrow)}>${txt(pm.eyebrow)}</span><h1 style="margin:0">${pageName}</h1>${facts}</div></div><span class="badge${view.owner ? ' ok' : ''}">${text(view.role.charAt(0).toUpperCase() + view.role.slice(1))} access</span></div></div>${view.message ? `<p class="notice" role="status">${icon('check')}<span>${text(view.message)}</span></p>` : ''}${view.owner ? ownerSections : `<section class="card"><p${c('pageManage.nonOwnerNotice', pm.nonOwnerNotice)}>${txt(pm.nonOwnerNotice)}</p></section>`}`,
     footer: `<span>Tendriller</span><span class="foot-links"><a href="${text(view.publicBase + '/dashboard')}">Account dashboard</a><a href="${text(view.base + '_tendril/report')}">Report this page</a></span>`,
   });
 }

@@ -1,37 +1,34 @@
-// URL-addressable shared notes & transcript facet (?view=notes) over the exact
-// same Chronolog session as the video call.
+// The meeting record (?view=notes): decisions, action items, notes and the saved transcript, over the same
+// Chronolog state as the call. Readable after the call too: share this view's link with anyone on the page.
+const CSS = `
+  :host{display:block;color:var(--ds-ink,#162022);font:inherit}
+  .notes{padding:16px;display:grid;gap:16px}
+  .head{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:8px}
+  h3{margin:0;font-size:1.05rem}
+  .meta{font-size:.8rem;color:var(--ds-muted,#5a676b)}
+  section{display:grid;gap:6px}
+  h4{margin:0;font-size:.74rem;letter-spacing:.06em;text-transform:uppercase;color:var(--ds-muted,#5a676b);display:flex;gap:6px;align-items:center}
+  ul{list-style:none;margin:0;padding:0;display:grid;gap:6px}
+  li{display:grid;grid-template-columns:auto minmax(0,1fr);gap:2px 10px;padding:9px 12px;border-radius:12px;background:var(--ds-surface-2,#f3efe6);border:1px solid var(--ds-line,#e2dfd7)}
+  li .k{grid-row:1/3}
+  li .t{overflow-wrap:anywhere}
+  li .m{font-size:.75rem;color:var(--ds-muted,#5a676b)}
+  details{border:1px solid var(--ds-line,#e2dfd7);border-radius:14px;padding:8px 12px}
+  summary{cursor:pointer;font-weight:650}
+  .line{padding:6px 0;border-top:1px solid var(--ds-line,#e2dfd7);overflow-wrap:anywhere}
+  .line:first-of-type{border-top:0}
+  .line b{font-weight:650}.line span{color:var(--ds-muted,#5a676b);font-size:.78rem;margin-left:6px}
+  .empty{display:grid;justify-items:center;gap:6px;text-align:center;padding:2rem 1rem;color:var(--ds-muted,#5a676b)}
+  .empty .big{font-size:2rem}
+`;
+const h = (tag, props = {}, ...children) => { const n = Object.assign(document.createElement(tag), props); n.append(...children.filter(c => c != null)); return n; };
+const LANES = [['decision', 'Decisions', '✅'], ['action', 'Action items', '🎯'], ['note', 'Notes', '📝']];
+const when = ms => new Date(ms).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' });
+
 export function mount(root, ctx) {
-  const style = document.createElement('style');
-  style.textContent = `
-    :host, .notes { font-family: system-ui, -apple-system, sans-serif; color: #0f172a; }
-    .notes { padding: 16px; display: grid; gap: 12px; }
-    .head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
-    .head h3 { margin: 0; font-size: 16px; }
-    .meta { font-size: 12px; color: #64748b; }
-    .list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
-    .item { padding: 10px 12px; border-radius: 8px; background: #f8fafc; border: 1px solid #e2e8f0; font-size: 13px; }
-    .item-meta { font-size: 11px; color: #64748b; margin-bottom: 4px; }
-    .empty { margin: 0; font-size: 13px; color: #64748b; }
-  `;
-
-  const wrap = document.createElement('div');
-  wrap.className = 'notes';
-  const head = document.createElement('div');
-  head.className = 'head';
-  const title = document.createElement('h3');
-  title.textContent = 'Shared Meeting Notes & Saved Transcript';
-  const meta = document.createElement('span');
-  meta.className = 'meta';
-  meta.textContent = `v${ctx.version} · ?view=notes`;
-  head.append(title, meta);
-
-  const list = document.createElement('ul');
-  list.className = 'list';
-  const empty = document.createElement('p');
-  empty.className = 'empty';
-  empty.textContent = 'No saved transcript lines yet. Enable "Save transcript" during a call to persist utterances to Chronolog.';
-  wrap.append(head, list, empty);
-  root.append(style, wrap);
+  const meta = h('span', { className: 'meta' }, 'Opening…');
+  const body = h('div', { className: 'notes' });
+  root.append(h('style', { textContent: CSS }), h('div', { className: 'notes' }, h('div', { className: 'head' }, h('h3', {}, 'Meeting record'), meta), body));
 
   const session = ctx.app?.session;
   const callId = ctx.app?.callId ?? 'main';
@@ -40,23 +37,23 @@ export function mount(root, ctx) {
     try {
       const state = await session.query('callState', { callId });
       if (ctx.signal.aborted) return;
-      const items = state?.utterances ?? [];
-      empty.hidden = items.length > 0;
-      list.replaceChildren(...items.slice(-50).map(u => {
-        const li = document.createElement('li');
-        li.className = 'item';
-        const lineMeta = document.createElement('div');
-        lineMeta.className = 'item-meta';
-        lineMeta.textContent = `${u.displayName || u.speakerId?.slice(0, 8) || 'Participant'} · ${new Date(u.startedAtMs).toLocaleTimeString()}`;
-        const body = document.createElement('div');
-        body.textContent = u.text;
-        li.append(lineMeta, body);
-        return li;
-      }));
-    } catch {}
+      const notes = state?.notes ?? [], lines = state?.utterances ?? [];
+      meta.textContent = notes.length || lines.length ? `${notes.length} noted · ${lines.length} saved lines` : 'Nothing yet';
+      if (!notes.length && !lines.length) {
+        body.replaceChildren(h('div', { className: 'empty' }, h('span', { className: 'big' }, '📝'), h('b', {}, 'Nothing recorded yet'),
+          h('span', {}, 'During a call, add notes, decisions and actions from the Notes tab, or turn on “Save transcript”. They show up here for everyone on the page.')));
+        return;
+      }
+      body.replaceChildren(
+        ...LANES.map(([kind, title, mark]) => {
+          const items = notes.filter(n => n.kind === kind);
+          return items.length ? h('section', {}, h('h4', {}, `${mark} ${title}`), h('ul', {}, ...items.map(n => h('li', {}, h('span', { className: 'k' }, mark), h('span', { className: 't' }, n.text), h('span', { className: 'm' }, `${n.displayName ?? 'Someone'} · ${when(n.atMs)}`))))) : null;
+        }),
+        lines.length ? h('details', {}, h('summary', {}, `Saved transcript (${lines.length} lines)`),
+          ...lines.slice(-200).map(u => h('div', { className: 'line' }, h('b', {}, u.displayName || u.speakerId?.slice(0, 8) || 'Someone'), h('span', {}, when(u.startedAtMs)), h('div', {}, u.text)))) : null);
+    } catch { /* the snapshot is still opening */ }
   };
   const off = typeof session?.onChange === 'function' ? session.onChange(() => { void refresh(); }) : () => {};
   void refresh();
-
   return () => { off(); };
 }

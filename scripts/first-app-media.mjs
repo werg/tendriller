@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 export async function qualifyFirstAppMedia({page,peer,expect,evidencePng,publicKey,sha256}) {
   const rows=async()=>(await peer.request('query')).value;
   const before=await rows(),calls=(await peer.request('inference-status')).calls;
+  await page.goto(new URL('#/attach/photo',page.url()).href);await expect(page.locator('#media-file')).toBeAttached();
   await page.locator('#media-file').setInputFiles({name:'reviewed-fixture.png',mimeType:'image/png',buffer:evidencePng});
   await expect(page.locator('#media-preview')).toBeVisible();
   assert.match(await page.locator('#media-preview').getAttribute('src'),/^blob:/u);
@@ -21,8 +22,12 @@ export async function qualifyFirstAppMedia({page,peer,expect,evidencePng,publicK
   await page.locator('#media-use-suggestion').click();
   await page.locator('#media-review').fill('Human-reviewed fixture observation');
   await page.locator('#media-commit').click();
-  await expect(page.locator('#media-result')).toContainText('Stored locally',{timeout:30000});
-  const operationId=await page.locator('#operation-id').inputValue();
+  await expect(page.locator('#media-result')).toContainText('Saved.',{timeout:30000});
+  // The saved photo note carries its operation on its receipt, like any other note.
+  await page.keyboard.press('Escape');await page.locator('#notes a.ds-item').filter({hasText:'Human-reviewed fixture observation'}).first().click();
+  await expect(page.locator('#receipt [data-step="stored"][data-done="true"]')).toBeVisible({timeout:30000});
+  const operationId=await page.locator('#receipt').getAttribute('data-operation-id');
+  await page.goto(new URL('#/attach/photo',page.url()).href);await expect(page.locator('#media-new')).toBeVisible();
   await expect.poll(async()=>(await rows()).filter(row=>row.text==='Human-reviewed fixture observation').length,{timeout:30000}).toBe(1);
   const row=(await rows()).find(row=>row.text==='Human-reviewed fixture observation');assert.equal(row.author,publicKey);assert.equal(row.source.sha256,sha256(evidencePng));assert.equal(row.source.reference.id,analyzed.source.contentId);
   const exact=await page.evaluate(async id=>{const backend=window.tendril.application.backend,original=await(await backend.operations.get(id)).inspect(),retry=await(await backend.operations.retry(id)).inspect();return{original,retry};},operationId);
@@ -38,16 +43,17 @@ export async function qualifyFirstAppMedia({page,peer,expect,evidencePng,publicK
   // Deliberate trusted controls exercise consent before any microphone/model
   // acquisition. Missing capability stays an explicit typed-editor fallback.
   const draft='Typed editor remains usable after cancelled voice preparation';
-  await page.locator('#new').click();await page.locator('#note').fill(draft);
+  await page.keyboard.press('Escape');if(await page.locator('#new').isVisible())await page.locator('#new').click();await page.locator('#note').fill(draft);
+  await page.goto(new URL('#/attach/voice',page.url()).href);
   const prepare=page.locator('#voice-prepare');let consentBoundary='capability-unavailable';
   if(await prepare.isVisible()&&await prepare.isEnabled()){
     assert.equal(await page.locator('#voice-consent').isChecked(),false);
     const acquired=[];const observe=request=>{if(/\.(?:wasm|bin|gguf)(?:$|\?)/u.test(request.url()))acquired.push(request.url());};page.on('request',observe);
-    try{await prepare.click();await expect(page.locator('#voice-status')).toContainText('Voice: idle',{timeout:15000});assert.equal(acquired.length,0,'Refused voice consent cannot acquire a model or microphone engine');}finally{page.off('request',observe);}
+    try{await prepare.click();await expect(page.locator('#voice-status')).toContainText('Ready when you are.',{timeout:15000});assert.equal(acquired.length,0,'Refused voice consent cannot acquire a model or microphone engine');}finally{page.off('request',observe);}
     consentBoundary='explicit-consent-required';
     await page.locator('#voice-cancel').click();
   }
-  await expect(page.locator('#note')).toHaveValue(draft);await expect(page.locator('#submit')).toBeEnabled();
+  await page.keyboard.press('Escape');await expect(page.locator('#note')).toHaveValue(draft);await expect(page.locator('#submit')).toBeEnabled();
   assert.equal((await rows()).length,before.length+1,'Voice preparation/cancel never silently saves a draft');
   return{passed:true,fixtureProvider:true,sourceHash:row.source.sha256,operationId,originalProposal:exact.original.opId,explicitAnalysisConsent:true,analysisAloneDidNotSave:true,reviewedSaveExactlyOnce:true,cancelRetainedTypedDraft:true,voiceConsentBoundary:consentBoundary,recognitionQualified:false,physicalInputsQualified:false};
 }

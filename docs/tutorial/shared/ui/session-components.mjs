@@ -33,6 +33,26 @@ const timeEl = at => { const node = el('time', ago(at)); node.dateTime = new Dat
 /** Only http(s) and in-page links become anchors; anything else renders as text. */
 const safeHref = value => { try { const url = new URL(value, location.href); return ['http:', 'https:'].includes(url.protocol) ? url.href : null; } catch { return null; } };
 
+const humanizeKey = key => { const t = String(key).replace(/[-_]+/g, ' ').replace(/([a-z])([A-Z])/g, '$1 $2').trim(); return t ? t[0].toUpperCase() + t.slice(1) : t; };
+const humanizeOption = value => { const t = String(value).replace(/[-_]+/g, ' ').trim(); return t ? t[0].toUpperCase() + t.slice(1) : t; };
+/** A readable rendering of any JSON value: never raw JSON in front of a person. */
+function friendly(value, depth = 0) {
+  if (value === null || value === undefined || value === '') return el('span', '—', 'sc-muted');
+  if (typeof value === 'boolean') return el('span', value ? 'Yes' : 'No');
+  if (typeof value === 'number') return el('span', formatValue(value));
+  if (typeof value !== 'object') { const href = /^https?:\/\//.test(String(value)) ? safeHref(value) : null; if (href) { const a = el('a', String(value).replace(/^https?:\/\//, '')); a.href = href; a.target = '_blank'; a.rel = 'noopener'; return a; } return el('span', String(value)); }
+  if (depth > 2) return el('span', Array.isArray(value) ? `${value.length} items` : `${Object.keys(value).length} fields`, 'sc-muted');
+  if (Array.isArray(value)) {
+    if (value.every(item => item === null || typeof item !== 'object')) return el('span', value.map(item => (item === true ? 'Yes' : item === false ? 'No' : String(item ?? '—'))).join(' · '));
+    const ul = el('ul', undefined, 'sc-data-list');
+    for (const item of value.slice(0, 50)) { const li = el('li'); li.append(friendly(item, depth + 1)); ul.append(li); }
+    return ul;
+  }
+  const dl = el('dl', undefined, depth ? 'sc-kv sc-kv-nested' : 'sc-kv');
+  for (const [k, v] of Object.entries(value)) { const dd = el('dd'); dd.append(friendly(v, depth + 1)); dl.append(el('dt', humanizeKey(k)), dd); }
+  return dl;
+}
+
 function severityTone(raw) {
   const s = String(raw ?? '').trim().toLowerCase();
   if (/^(p0|blocker|critical|fail|failed|error)$/.test(s)) return 'crit';
@@ -55,7 +75,7 @@ function appendMetaChips(container, meta) {
   for (const [k, v] of Object.entries(meta)) {
     if (k === 'severity' || k === 'file' || v === null || v === undefined || v === '') continue;
     if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') {
-      chips.push(el('span', `${k}: ${v}`, 'sc-chip'));
+      chips.push(el('span', `${humanizeKey(k)}: ${typeof v === 'boolean' ? (v ? 'yes' : 'no') : v}`, 'sc-chip'));
     }
   }
   if (!chips.length) return;
@@ -155,7 +175,7 @@ export function mountData(container, { title = 'Summary & checks' } = {}) {
       const stats = Object.entries(v).filter(([k, val]) => !['status', 'label', 'tone', 'summary', 'scope', 'branch', 'sha'].includes(k) && (typeof val === 'string' || typeof val === 'number' || typeof val === 'boolean'));
       if (stats.length) {
         const metaRow = el('div', undefined, 'sc-meta-row');
-        for (const [k, val] of stats) metaRow.append(el('span', `${k}: ${val}`, 'sc-chip'));
+        for (const [k, val] of stats) metaRow.append(el('span', `${humanizeKey(k)}: ${typeof val === 'boolean' ? (val ? 'yes' : 'no') : val}`, 'sc-chip'));
         box.append(metaRow);
       }
       nodes.push(box);
@@ -169,23 +189,15 @@ export function mountData(container, { title = 'Summary & checks' } = {}) {
     for (const key of others) {
       const value = data[key];
       const block = el('div', undefined, 'sc-data-block');
-      block.append(el('h3', key.replace(/[-_]+/g, ' '), 'sc-data-key'));
+      block.append(el('h3', humanizeKey(key), 'sc-data-key'));
       if (Array.isArray(value) && value.length && value.every(item => item && typeof item === 'object' && ('pass' in item || 'status' in item))) {
         const wrap = el('div', undefined, 'sc-checks-grid');
         for (const item of value) wrap.append(renderCheckItem(item));
         block.append(wrap);
-      } else if (value && typeof value === 'object' && !Array.isArray(value)) {
-        const dl = el('dl', undefined, 'sc-kv');
-        for (const [k, v] of Object.entries(value)) {
-          dl.append(el('dt', k.replace(/[-_]+/g, ' ')), el('dd', typeof v === 'object' && v !== null ? JSON.stringify(v) : String(v ?? '—')));
-        }
-        block.append(dl);
-      } else if (Array.isArray(value)) {
-        const ul = el('ul', undefined, 'sc-data-list');
-        for (const item of value) ul.append(el('li', typeof item === 'object' && item !== null ? JSON.stringify(item) : String(item)));
-        block.append(ul);
       } else {
-        block.append(el('p', String(value), 'sc-detail'));
+        const wrap = el('div', undefined, 'sc-detail');
+        wrap.append(friendly(value));
+        block.append(wrap);
       }
       nodes.push(block);
     }
@@ -195,7 +207,7 @@ export function mountData(container, { title = 'Summary & checks' } = {}) {
 }
 
 /** Remote-control quick actions. `onControl(action)` signs a `sessionControl` message. */
-export function mountControls(container, { onControl, onConfirm = message => window.confirm(message) }) {
+export function mountControls(container, { onControl, onConfirm }) {
   const card = section(container, { id: 'controls', title: 'Steer the agent', hint: 'Reaches the agent at its next step.' });
   const row = el('div', undefined, 'sc-actions');
   const status = el('p', '', 'sc-action-status'); status.setAttribute('role', 'status');
@@ -205,8 +217,17 @@ export function mountControls(container, { onControl, onConfirm = message => win
   };
   const ask = button('What are you doing?', () => void send('status', 'What are you doing?'));
   const pause = button('Pause', () => void send(paused ? 'resume' : 'pause', paused ? 'Resume' : 'Pause'));
-  const stop = button('Stop', () => { if (onConfirm('Ask the agent to stop after its current step?')) void send('stop', 'Stop'); }, 'sc-button sc-danger');
-  row.append(ask, pause, stop);
+  // Stop asks in place (no browser dialog): “Stop after this step?” with Yes / Keep going.
+  const confirmRow = el('div', undefined, 'sc-confirm'); confirmRow.hidden = true; confirmRow.setAttribute('role', 'group'); confirmRow.setAttribute('aria-label', 'Confirm stop');
+  const closeConfirm = () => { confirmRow.hidden = true; stop.hidden = false; stop.focus(); };
+  const yes = button('Yes, stop', () => { confirmRow.hidden = true; stop.hidden = false; void send('stop', 'Stop'); }, 'sc-button sc-danger-solid');
+  confirmRow.append(el('span', 'Stop after this step?', 'sc-confirm-q'), yes, button('Keep going', closeConfirm));
+  const stop = button('Stop', () => {
+    if (onConfirm) { if (onConfirm('Ask the agent to stop after its current step?')) void send('stop', 'Stop'); return; }
+    stop.hidden = true; confirmRow.hidden = false; yes.focus();
+  }, 'sc-button sc-danger');
+  confirmRow.addEventListener('keydown', event => { if (event.key === 'Escape') closeConfirm(); });
+  row.append(ask, pause, stop, confirmRow);
   card.body.append(row, status);
   let paused = false;
   return { update(view) {
@@ -241,21 +262,38 @@ export function mountDecisions(container, { onDecide, hideWhenEmpty = true } = {
       if (item.detail) li.append(el('p', item.detail, 'sc-detail'));
       const status = el('p', '', 'sc-action-status'); status.setAttribute('role', 'status');
       if (item.decision !== null) {
-        li.append(el('p', `${/^approve$/i.test(item.decision) ? 'Approved' : /^deny$/i.test(item.decision) ? 'Denied' : `Answered: ${item.decision}`}${item.note ? ` — ${item.note}` : ''}`, 'sc-outcome'));
+        li.append(el('p', `${/^approve$/i.test(item.decision) ? 'Approved' : /^deny$/i.test(item.decision) ? 'Denied' : `Answered: ${humanizeOption(item.decision)}`}${item.note ? ` — ${item.note}` : ''}`, 'sc-outcome'));
         return li;
       }
-      const label = el('label', item.kind === 'approval' ? 'Note (optional)' : 'Your answer');
       const input = el('textarea'); input.id = `decision-input-${item.id}`; input.rows = 2; input.maxLength = 2000;
       input.value = drafts.get(item.id) ?? ''; input.addEventListener('input', () => drafts.set(item.id, input.value));
-      label.htmlFor = input.id;
-      const actions = el('div', undefined, 'sc-actions');
       const options = item.options.length ? item.options : [];
-      for (const option of options) {
-        const primary = /^approve$/i.test(option);
-        actions.append(button(option === 'approve' ? 'Approve' : option === 'deny' ? 'Deny' : option, () => void decide(item, option, input.value.trim(), status),
-          `sc-button${primary ? ' sc-primary' : /^deny$/i.test(option) ? ' sc-danger' : ''}`));
+      const actions = el('div', undefined, 'sc-actions');
+      if (item.kind === 'approval') {
+        // Approve / Deny first; a note is one click away (and stays open once it has text).
+        for (const option of options) {
+          const primary = /^approve$/i.test(option);
+          actions.append(button(humanizeOption(option), () => void decide(item, option, input.value.trim(), status),
+            `sc-button${primary ? ' sc-primary' : /^deny$/i.test(option) ? ' sc-danger' : ''}`));
+        }
+        const note = el('details', undefined, 'sc-note'); note.open = Boolean(input.value);
+        const summary = el('summary', 'Add a note for the agent');
+        input.placeholder = 'For example: “staging first”'; input.setAttribute('aria-label', 'Note for the agent (optional)');
+        note.append(summary, input);
+        li.append(actions, note, status);
+        return li;
       }
-      if (item.kind === 'question') actions.append(button('Send answer', () => { const value = input.value.trim(); if (value) void decide(item, value, '', status); else input.focus(); }, 'sc-button sc-primary'));
+      // A question: the agent's suggested answers send in one tap; or write your own.
+      if (options.length) {
+        const picks = el('div', undefined, 'sc-actions sc-picks'); picks.setAttribute('aria-label', 'Suggested answers');
+        for (const option of options) picks.append(button(humanizeOption(option), () => void decide(item, option, '', status), 'sc-button sc-pick'));
+        li.append(picks);
+      }
+      const label = el('label', options.length ? 'Or write your own answer' : 'Your answer'); label.htmlFor = input.id;
+      input.placeholder = 'Type an answer…';
+      input.addEventListener('keydown', event => { if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) { event.preventDefault(); sendAnswer.click(); } });
+      const sendAnswer = button('Send answer', () => { const value = input.value.trim(); if (value) void decide(item, value, '', status); else input.focus(); }, 'sc-button sc-primary');
+      actions.append(sendAnswer);
       li.append(label, input, actions, status);
       return li;
     }));
@@ -457,6 +495,13 @@ export const SESSION_STYLE = String.raw`
 .sc-progress{height:7px;border-radius:999px;background:var(--track);overflow:hidden;margin-top:12px}.sc-progress span{display:block;height:100%;background:var(--accent);border-radius:999px;transition:width .4s ease}
 .sc-progress-text{margin:7px 0 0;color:var(--text-secondary);font-size:.82rem;font-variant-numeric:tabular-nums}
 .sc-actions{display:flex;flex-wrap:wrap;gap:8px}
+.sc-muted{color:var(--text-secondary)}
+.sc-kv-nested{grid-template-columns:repeat(auto-fill,minmax(120px,1fr));gap:4px 10px;padding:6px 0 0}
+.sc-confirm{display:inline-flex;flex-wrap:wrap;align-items:center;gap:8px;padding:4px 4px 4px 12px;border-radius:12px;background:color-mix(in srgb,var(--danger) 9%,var(--surface-1));border:1px solid color-mix(in srgb,var(--danger) 35%,var(--border))}
+.sc-confirm-q{font-weight:650;font-size:.9rem}
+.sc-danger-solid{background:var(--danger)!important;border-color:var(--danger)!important;color:#fff!important}
+.sc-note{margin-top:10px}.sc-note summary{cursor:pointer;font-size:.86rem;font-weight:600;color:var(--text-secondary)}.sc-note summary:hover{color:var(--text-primary)}.sc-note textarea{margin-top:6px}
+.sc-decision>.sc-actions{margin-top:10px}.sc-picks{margin:10px 0 2px}.sc-button.sc-pick{border-radius:999px;background:var(--chip);color:var(--chip-text);border-color:transparent}
 .sc-button{font:inherit;font-size:.9rem;font-weight:600;min-height:40px;padding:8px 15px;border-radius:10px;border:1px solid var(--border-strong);background:var(--surface-1);color:var(--text-primary);cursor:pointer;transition:border-color .15s,background .15s,transform .1s}
 .sc-button:hover:not(:disabled){border-color:var(--accent);background:var(--surface-2)}
 .sc-button:active:not(:disabled){transform:translateY(1px)}

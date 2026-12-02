@@ -273,6 +273,12 @@ test('serveLocalTunnel + createTunnelClient proxy HTTP (GET/POST/32KiB binary/re
   await new Promise(r => setTimeout(r, 30));
   assert.equal(wsClosed, false); // local close removes handler immediately
 
+  let closeCode;
+  const oversized = client.openWebSocket('/@vite/hmr', [], { onClose: ({ code }) => { closeCode = code; } });
+  await oversized.send(new Uint8Array(24 * 1024));
+  assert.equal(closeCode, 1009);
+
+
   // 8. Clean shutdown broadcasts offline immediately -> watcher clears without waiting for TTL!
   await tunnel.close();
   await new Promise(r => setTimeout(r, 40));

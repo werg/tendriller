@@ -68,6 +68,16 @@ test(`the ${platform} single-file executable runs: version, workspace init, a pa
   const created = JSON.parse((await tendril(['workspace', 'init', '--service', service, '--owner', 'owner@example.test', '--handle', 'smoke'])).stdout);
   assert.equal(created.agent.handle, 'smoke');
   assert.ok(existsSync(join(directory, '.tendriller/agent/identity.sqlite')), 'the shared signing key is created inside the executable');
+  // Built-in starter templates are embedded inside the standalone executable (no separate starter tarball needed).
+  const { templates } = JSON.parse((await tendril(['template', 'list'])).stdout);
+  const templateNames = templates.map(item => item.name);
+  for (const expected of ['call', 'inventory', 'knowledge', 'notes', 'project-hub', 'session']) {
+    assert.ok(templateNames.includes(expected), `SEA executable carries built-in template ${expected}`);
+  }
+  assert.ok(templates.every(item => item.scope === 'builtin'), 'SEA templates resolve from built-in kit');
+  const sessionInfo = JSON.parse((await tendril(['template', 'show', 'session'])).stdout);
+  assert.equal(sessionInfo.scope, 'builtin');
+  assert.deepEqual(Object.keys(sessionInfo.presets ?? {}).sort(), ['brief', 'chat', 'monitor', 'review']);
   const page = JSON.parse((await tendril(['page', 'new', 'notes'])).stdout);
   assert.equal(page.slug, 'notes');
   // A declarative page (tendril.json plus its sources), built with the pinned esbuild-wasm the executable carries.

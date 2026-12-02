@@ -7,7 +7,7 @@
 // task visualizations/widgets, reports machine telemetry, and executes human-authorized host
 // actions (like spawning a new session or kicking off a cross-harness review).
 import { defineCommand, defineQuery } from '@chronolog/peer-session/browser';
-import { agentRequestTopics, parseAddressing, readAgentFeed, shouldAgentRespond } from './agent-requests.mjs';
+import { agentRequestTopics, parseAddressing, readAgentFeed, shouldAgentRespond, verifiedAgentHandle } from './agent-requests.mjs';
 import { RETAINED_FEED_REDUCER_SOURCE } from './retained-feed.mjs';
 
 export const HUB_TOPIC = 'hub';
@@ -219,6 +219,12 @@ const actions = {
     const prior = db.query('SELECT handle, harness, machine_id, repo_id, worktree_path, git_branch, ui_branch, channel, title, goal, phase, status_text, detail, progress, state, started_ts, ended_ts, summary FROM sessions WHERE id = ?', [sid]).rows[0];
     if (!prior && count(db, 'SELECT COUNT(*) FROM sessions', []) >= LIMITS.sessions) reject('too_many_sessions');
     const h = input.handle !== undefined ? handle(input.handle) : (prior ? String(prior[0]) : reject('invalid_handle'));
+    const identityKey = 'session-author:' + sid;
+    const owner = db.query('SELECT author FROM project_meta WHERE key = ?', [identityKey]).rows[0]?.[0];
+    if (owner && owner !== tx.author && h !== prior[0]) reject('session_author_required');
+    if (!owner && ctx.can('agent', tx.author)) {
+      db.exec('INSERT INTO project_meta (key, value, author, ts) VALUES (?, ?, ?, ?)', [identityKey, '', tx.author, now], { mode: 'admin' });
+    }
     const harness = input.harness !== undefined ? text(input.harness, 64, 'invalid_harness') : (prior ? String(prior[1]) : 'agent');
     const machineId = input.machineId !== undefined ? optional(input.machineId, 128, 'invalid_machine') : (prior ? prior[2] : null);
     const repoId = input.repoId !== undefined ? optional(input.repoId, 128, 'invalid_repo') : (prior ? prior[3] : null);
@@ -424,7 +430,7 @@ const actions = {
     removeFts(db, 'widget', wid);
   },
 
-  upsertTool(db, input, tx) {
+  upsertTool(db, input, tx, ctx) {
     const tid = id(input.id, 'invalid_tool');
     const prior = db.query('SELECT title, description, icon, kind, topic, facet_module, view_ref_json, view_sha, preview_ref_json, preview_meta_json, session_id, channel, status FROM tools WHERE id = ?', [tid]).rows[0];
     if (!prior && count(db, 'SELECT COUNT(*) FROM tools', []) >= LIMITS.tools) reject('too_many_tools');
@@ -436,6 +442,14 @@ const actions = {
     const facetModule = input.facetModule !== undefined ? optional(input.facetModule, 256, 'invalid_facet') : (prior ? prior[5] : null);
     const viewRefJson = input.viewRefJson !== undefined ? (input.viewRefJson === '' || input.viewRefJson === null ? null : validJsonString(input.viewRefJson, 4096, '{}', 'invalid_ref')) : (prior ? prior[6] : null);
     const viewSha = input.viewSha !== undefined ? optional(input.viewSha, 64, 'invalid_sha') : (prior ? prior[7] : null);
+    const executable = input.facetModule !== undefined || input.viewRefJson !== undefined || input.viewSha !== undefined;
+    if (executable) {
+      if (!ctx.can('publisher', tx.author)) reject('tool_publisher_required');
+      if (viewRefJson && !/^[a-f0-9]{64}$/.test(viewSha ?? '')) reject('invalid_sha');
+      if (facetModule && !/^(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_-][A-Za-z0-9_.-]*\.m?js$/.test(facetModule)) reject('invalid_facet');
+      db.exec('INSERT OR REPLACE INTO project_meta (key, value, author, ts) VALUES (?, ?, ?, ?)',
+        ['tool-executable:' + tid, JSON.stringify([facetModule, viewRefJson, viewSha]), tx.author, Number(tx.authorTimestampMs)], { mode: 'admin' });
+    }
     const previewRefJson = input.previewRefJson !== undefined ? (input.previewRefJson === '' || input.previewRefJson === null ? null : validJsonString(input.previewRefJson, 4096, '{}', 'invalid_ref')) : (prior ? prior[8] : null);
     const previewMetaJson = input.previewMetaJson !== undefined ? validJsonString(input.previewMetaJson, 8192, '{}', 'invalid_meta') : (prior ? prior[9] : '{}');
     const sessionId = input.sessionId !== undefined ? optional(input.sessionId, 128, 'invalid_session') : (prior ? prior[10] : null);
@@ -450,6 +464,7 @@ const actions = {
   removeTool(db, input) {
     const tid = id(input.id, 'invalid_tool');
     db.exec('DELETE FROM tools WHERE id = ?', [tid], { mode: 'admin' });
+    db.exec('DELETE FROM project_meta WHERE key = ?', ['tool-executable:' + tid], { mode: 'admin' });
     removeFts(db, 'tool', tid);
   },
 
@@ -553,18 +568,18 @@ function withDb(root, run) {
 }
 
 const ROWS = {
-  meta: 'SELECT key, value, author, ts FROM project_meta',
+  meta: 'SELECT key, value, author, ts FROM project_meta WHERE key = \'project\'',
   repos: 'SELECT id, name, path, remote_url, default_branch, role, notes, updated_ts FROM repos ORDER BY CASE role WHEN \'primary\' THEN 0 ELSE 1 END, name',
   machines: 'SELECT id, hostname, os, arch, cpu_pct, mem_used_mb, mem_total_mb, disk_pct, load_avg, harnesses_json, processes_json, runner_online, updated_ts FROM machines ORDER BY runner_online DESC, updated_ts DESC',
-  activeSessions: 'SELECT id, handle, harness, machine_id, repo_id, worktree_path, git_branch, ui_branch, channel, title, goal, phase, status_text, detail, progress, state, started_ts, ended_ts, updated_ts, summary FROM sessions WHERE state != \'ended\' ORDER BY CASE state WHEN \'active\' THEN 0 ELSE 1 END, updated_ts DESC',
-  archivedSessions: 'SELECT id, handle, harness, machine_id, repo_id, worktree_path, git_branch, ui_branch, channel, title, goal, phase, status_text, detail, progress, state, started_ts, ended_ts, updated_ts, summary FROM sessions WHERE state = \'ended\' ORDER BY updated_ts DESC LIMIT 50',
+  activeSessions: 'SELECT id, handle, harness, machine_id, repo_id, worktree_path, git_branch, ui_branch, channel, title, goal, phase, status_text, detail, progress, state, started_ts, ended_ts, updated_ts, summary, (SELECT author FROM project_meta WHERE key = \'session-author:\' || sessions.id) FROM sessions WHERE state != \'ended\' ORDER BY CASE state WHEN \'active\' THEN 0 ELSE 1 END, updated_ts DESC',
+  archivedSessions: 'SELECT id, handle, harness, machine_id, repo_id, worktree_path, git_branch, ui_branch, channel, title, goal, phase, status_text, detail, progress, state, started_ts, ended_ts, updated_ts, summary, (SELECT author FROM project_meta WHERE key = \'session-author:\' || sessions.id) FROM sessions WHERE state = \'ended\' ORDER BY updated_ts DESC LIMIT 50',
   worktrees: 'SELECT id, repo_id, machine_id, path, branch, head_sha, dirty, ahead, behind, owner_session_id, owner_handle, orphaned, note, scanned_ts FROM worktrees ORDER BY orphaned DESC, dirty DESC, repo_id, path',
   goals: 'SELECT id, title, description, status, target_date, position, updated_ts FROM goals ORDER BY position, id',
   milestones: 'SELECT id, goal_id, title, done, owner_handle, session_id, position, updated_ts FROM milestones ORDER BY goal_id, position, id',
   plans: 'SELECT id, slug, title, repo_id, file_path, substr(content_md, 1, 240), length(content_md), status, author_handle, session_id, updated_ts FROM plans ORDER BY updated_ts DESC, slug',
   channels: 'SELECT id, title, kind, repo_id, session_id, description, archived, updated_ts FROM channels ORDER BY CASE kind WHEN \'main\' THEN 0 WHEN \'review\' THEN 1 WHEN \'session\' THEN 2 WHEN \'topic\' THEN 3 ELSE 4 END, updated_ts DESC',
   widgets: 'SELECT id, title, kind, session_id, channel, spec_json, updated_ts FROM widgets ORDER BY updated_ts DESC, id',
-  tools: 'SELECT id, title, description, icon, kind, topic, facet_module, view_ref_json, view_sha, preview_ref_json, preview_meta_json, session_id, channel, status, updated_ts FROM tools ORDER BY CASE status WHEN \'ready\' THEN 0 WHEN \'building\' THEN 1 ELSE 2 END, updated_ts DESC, id',
+  tools: 'SELECT id, title, description, icon, kind, topic, facet_module, view_ref_json, view_sha, preview_ref_json, preview_meta_json, session_id, channel, status, updated_ts, (SELECT value FROM project_meta WHERE key = \'tool-executable:\' || tools.id) FROM tools ORDER BY CASE status WHEN \'ready\' THEN 0 WHEN \'building\' THEN 1 ELSE 2 END, updated_ts DESC, id',
   decisions: 'SELECT id, kind, title, detail, options, requested_by, requested_ts, decision, note, decided_by, decided_ts FROM decisions ORDER BY requested_ts DESC, id',
   hostActions: 'SELECT id, kind, target_machine, payload_json, status, requested_by, requested_ts, result_json, updated_ts FROM host_actions ORDER BY requested_ts DESC, id',
   events: 'SELECT op, ts, kind, text, detail, repo_id, session_id, handle, url, author FROM events ORDER BY ts DESC, op DESC LIMIT 100',
@@ -724,8 +739,9 @@ const parseJsonSafe = (raw, fallback) => {
   try { return JSON.parse(raw); } catch { return fallback; }
 };
 
-const mapSessionRow = ([id, h, harness, machineId, repoId, worktreePath, gitBranch, uiBranch, channel, title, goal, phase, statusText, detail, progress, state, startedTs, endedTs, updatedTs, summary]) => ({
+const mapSessionRow = ([id, h, harness, machineId, repoId, worktreePath, gitBranch, uiBranch, channel, title, goal, phase, statusText, detail, progress, state, startedTs, endedTs, updatedTs, summary, author]) => ({
   id: String(id), handle: String(h), harness: String(harness),
+  publicKey: typeof author === 'string' ? author : null,
   machineId: machineId ? String(machineId) : null, repoId: repoId ? String(repoId) : null,
   worktreePath: worktreePath ? String(worktreePath) : null, gitBranch: gitBranch ? String(gitBranch) : null,
   uiBranch: uiBranch ? String(uiBranch) : null, channel: String(channel),
@@ -833,12 +849,13 @@ export function shapeHubView(raw = {}) {
       sessionId: sessionId ? String(sessionId) : null, channel: channel ? String(channel) : null,
       spec: parseJsonSafe(String(specJson), {}), updatedAt: Number(updatedTs),
     })),
-    tools: (raw.tools ?? []).map(([id, title, description, icon, kind, topic, facetModule, viewRefJson, viewSha, previewRefJson, previewMetaJson, sessionId, channel, status, updatedTs]) => ({
+    tools: (raw.tools ?? []).map(([id, title, description, icon, kind, topic, facetModule, viewRefJson, viewSha, previewRefJson, previewMetaJson, sessionId, channel, status, updatedTs, executableGrant]) => ({
       id: String(id), title: String(title), description: description ? String(description) : null,
       icon: icon ? String(icon) : null, kind: String(kind), topic: topic ? String(topic) : null,
       facetModule: facetModule ? String(facetModule) : null,
       viewRef: viewRefJson ? parseJsonSafe(String(viewRefJson), null) : null,
       viewSha: viewSha ? String(viewSha) : null,
+      executableApproved: typeof executableGrant === 'string' && executableGrant === JSON.stringify([facetModule, viewRefJson, viewSha]),
       previewRef: previewRefJson ? parseJsonSafe(String(previewRefJson), null) : null,
       previewMeta: parseJsonSafe(String(previewMetaJson), {}),
       sessionId: sessionId ? String(sessionId) : null, channel: channel ? String(channel) : null,
@@ -920,6 +937,7 @@ const opId = name => `${name}-${globalThis.crypto.randomUUID()}`;
 
 /** Agent- and CLI-side API over any Project Hub Chronolog session. */
 export function createProjectHub(session) {
+  const view = async () => (await session.query('hubView', null)).value;
   const submit = (name, input, options = {}) => session.command(name, input, { operationId: options.operationId ?? opId(name) });
   return Object.freeze({
     project: input => submit('setProject', input),
@@ -1042,24 +1060,29 @@ export function createProjectHub(session) {
         });
       },
       inbox: async ({ selfHandle, roster, rooms = null } = {}) => {
-        const feed = (await session.query('agentFeed', null)).value;
+        const [feed, hubView] = await Promise.all([session.query('agentFeed', null).then(result => result.value), view()]);
         const selfKey = session.identity.publicKey;
+        const aliases = [...hubView.activeSessions, ...hubView.archivedSessions].filter(item => item.publicKey);
+        const agents = Array.isArray(roster) ? roster : roster?.agents ?? [];
+        const verifiedRoster = { ...(Array.isArray(roster) ? {} : roster), agents: [...agents, ...aliases] };
         const answered = new Set();
-        const all = [...(feed.messages ?? []), ...(feed.activity ?? [])];
+        const all = [...(feed.messages ?? []), ...(feed.activity ?? [])].map(message => ({
+          ...message, fromHandle: verifiedAgentHandle(message, agents, aliases) ?? undefined,
+        }));
         for (const m of all) {
-          const sameSender = selfHandle && m.fromHandle ? m.fromHandle === selfHandle.toLowerCase() : m.author === selfKey;
+          const sameSender = m.author === selfKey && (!m.fromHandle || !selfHandle || m.fromHandle === selfHandle.toLowerCase());
           if (sameSender && m.inReplyTo) answered.add(`${m.inReplyTo.author}:${m.inReplyTo.operationId}`);
         }
         return all.filter(m =>
           !answered.has(`${m.author}:${m.operationId}`)
-          && shouldAgentRespond(m, { selfPublicKey: selfKey, selfHandle, roster, rooms }),
+          && shouldAgentRespond(m, { selfPublicKey: selfKey, selfHandle, roster: verifiedRoster, rooms }),
         );
       },
       reply: (message, text, { fromHandle, data } = {}) => submit('agentMessage', {
         channel: message.channel === 'agents' ? 'agents' : 'chat',
         ...(message.room && message.room !== 'main' ? { room: message.room } : {}),
         ...(fromHandle ? { fromHandle: String(fromHandle).toLowerCase() } : {}),
-        to: message.fromHandle ? [] : [message.author],
+        to: [message.author],
         ...(message.fromHandle ? { toHandles: [message.fromHandle] } : {}),
         text: String(text).slice(0, 8000),
         ...(data !== undefined ? { data: typeof data === 'string' ? data : JSON.stringify(data) } : {}),
@@ -1067,7 +1090,7 @@ export function createProjectHub(session) {
         hopCount: (message.hopCount ?? 0) + 1,
       }),
     }),
-    async view() { return (await session.query('hubView', null)).value; },
+    view,
     async history(opts = {}) { return (await session.query('hubHistory', opts)).value; },
     async search(q) { return (await session.query('hubSearch', { q })).value; },
     async audit() { return (await session.query('hubAudit', null)).value; },

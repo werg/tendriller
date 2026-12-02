@@ -141,10 +141,11 @@ const BRIDGE_PATH = '/_tendril/tunnel-bridge.html';
 const SW_PATH = '/_tendril/tunnel-sw.js';
 const HTML_SHIM = ${JSON.stringify(PREVIEW_HTML_SHIM)};
 const MAX_CACHE_BYTES = 24 * 1024 * 1024;
-const SKIP_CACHE_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 
 let tunnelPort = null;
-let currentTunnelId = null;
+let bridgeClientId = null;
+const appClients = new Set();
+let initialPath = null;
 let reqSeq = 0;
 const pending = new Map();
 const memCache = new Map(); // path -> { status, headers, bytes, etag, size }
@@ -190,17 +191,17 @@ self.addEventListener('message', ev => {
     }));
     return;
   }
-  if (data.t === 'clear_cache') {
+  if (data.t === 'clear_cache' && ev.source?.id === bridgeClientId) {
     clearCache();
     ev.ports[0]?.postMessage({ t: 'cleared' });
     return;
   }
-  if (data.t === 'bind_tunnel' && ev.ports[0]) {
-    if (data.tunnelId !== currentTunnelId) {
-      currentTunnelId = data.tunnelId || null;
-      clearCache();
-    }
-    if (tunnelPort) { try { tunnelPort.close(); } catch {} }
+  if (data.t === 'bind_tunnel' && ev.ports[0] && !tunnelPort && ev.source?.id
+    && new URL(ev.source.url).pathname === BRIDGE_PATH
+    && typeof data.initialPath === 'string' && data.initialPath.startsWith('/') && !data.initialPath.startsWith('//')) {
+    bridgeClientId = ev.source.id;
+    const initial = new URL(data.initialPath, self.location.origin);
+    initialPath = initial.pathname + initial.search;
     tunnelPort = ev.ports[0];
     tunnelPort.onmessage = msgEv => {
       const m = msgEv.data;
@@ -212,7 +213,7 @@ self.addEventListener('message', ev => {
       waiter.resolve(m);
     };
     tunnelPort.start?.();
-    ev.ports[1]?.postMessage({ t: 'bound', tunnelId: currentTunnelId });
+    ev.ports[1]?.postMessage({ t: 'bound' });
   }
 });
 
@@ -231,10 +232,21 @@ self.addEventListener('fetch', ev => {
     }
     const method = req.method.toUpperCase();
     const path = url.pathname + url.search;
+    const navigating = req.mode === 'navigate' && !!ev.resultingClientId;
+    const isInitial = navigating && initialPath === path;
+    const fromApp = appClients.has(ev.clientId) || appClients.has(ev.replacesClientId);
+    const fromBridge = navigating && ev.clientId === bridgeClientId;
+    if (!fromApp && !fromBridge && !isInitial) return new Response('Preview client is disconnected.', { status: 403 });
+    if (navigating) {
+      initialPath = null;
+      if (appClients.size >= 128) appClients.delete(appClients.values().next().value);
+      appClients.add(ev.resultingClientId);
+    }
     const reqHeaders = [];
     for (const [k, v] of req.headers.entries()) reqHeaders.push([k, v]);
 
-    const cached = method === 'GET' ? memCache.get(path) : null;
+    const cacheable = method === 'GET' && !req.headers.has('authorization') && !req.headers.has('cookie');
+    const cached = cacheable ? memCache.get(path) : null;
     if (cached && cached.etag && !req.headers.has('if-none-match')) {
       reqHeaders.push(['if-none-match', cached.etag]);
     }
@@ -282,10 +294,10 @@ self.addEventListener('fetch', ev => {
     let outBytes = res.body instanceof Uint8Array ? res.body : new Uint8Array(res.body || 0);
     const ct = outHeaders.get('content-type') || '';
 
-    if (method === 'GET' && res.status === 200 && !SKIP_CACHE_METHODS.has(method)) {
+    if (cacheable && res.status === 200 && !outHeaders.has('set-cookie') && !outHeaders.has('vary')) {
       const etag = outHeaders.get('etag');
       const cc = outHeaders.get('cache-control') || '';
-      if (etag || /immutable/i.test(cc)) {
+      if (!/no-store|private/i.test(cc) && (etag || /immutable/i.test(cc))) {
         cachePut(path, { status: res.status, headers: res.headers || [], bytes: outBytes.slice(), etag, size: outBytes.byteLength });
       }
     }
@@ -366,7 +378,7 @@ html,body{margin:0;height:100%;background:#faf8f4;color:#141817;font:14px/1.45 -
     if (!swReady) throw new Error('Preview Service Worker did not take control.');
   }
 
-  async function bindSwPort(tunnelId) {
+  async function bindSwPort() {
     var sw = navigator.serviceWorker.controller;
     if (!sw) throw new Error('Preview Service Worker not controlling frame.');
     var ch = new MessageChannel();
@@ -380,7 +392,7 @@ html,body{margin:0;height:100%;background:#faf8f4;color:#141817;font:14px/1.45 -
     await new Promise(function(resolve, reject) {
       var timer = setTimeout(function() { reject(new Error('SW bind timed out')); }, 3000);
       ack.port1.onmessage = function() { clearTimeout(timer); resolve(); };
-      sw.postMessage({ t: 'bind_tunnel', tunnelId: tunnelId }, [ch.port2, ack.port2]);
+      sw.postMessage({ t: 'bind_tunnel', initialPath }, [ch.port2, ack.port2]);
     });
     return ch.port1;
   }
@@ -389,19 +401,19 @@ html,body{margin:0;height:100%;background:#faf8f4;color:#141817;font:14px/1.45 -
 
   // Relay WebSocket, console & nav events from the inner app frame to parentPort.
   window.addEventListener('message', function(ev) {
-    if (ev.origin !== location.origin || !ev.data || !ev.data.__tendrilTunnelInner || !parentPort) return;
+    if (ev.source !== appFrame.contentWindow || ev.origin !== location.origin || !ev.data || !ev.data.__tendrilTunnelInner || !parentPort) return;
     parentPort.postMessage(ev.data);
   });
 
   window.addEventListener('message', async function(ev) {
-    if (ev.origin !== parentOrigin) return;
+    if (ev.source !== window.parent || ev.origin !== parentOrigin || parentPort) return;
     var d = ev.data;
     if (!d || d.t !== 'tendril_tunnel_bind' || d.nonce !== nonce || !ev.ports[0]) return;
     parentPort = ev.ports[0];
     boundTunnelId = d.tunnelId || 'dev';
     try {
       await ensureSw();
-      swPort = await bindSwPort(boundTunnelId);
+      swPort = await bindSwPort();
       parentPort.onmessage = function(pe) {
         var m = pe.data;
         if (!m) return;

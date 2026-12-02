@@ -35,12 +35,16 @@ tendril tunnel start homelab --port 3000 --name grafana --title "Home Grafana"
 tendril tunnel start client-demo --port 5173 --name app --title "Checkout Prototype" \
   --cmd "npm run dev -- --host 127.0.0.1 --port 5173"
 
-# Allow admitted read-only visitors on that Tendril to view the tunneled app too
+# Allow admitted readers to make GET and HEAD requests
 tendril tunnel start client-demo --port 5173 --allow-readers
 
 # Check which tunnels are currently live on a page
 tendril tunnel list homelab
 ```
+
+Reader access also needs a signal policy that allows readers to send requests. On a
+Tendriller-managed page, an administrator can enable that with
+`tendril page signals client-demo readers`.
 
 ### Embed a live tunnel inside any custom Tendril app
 
@@ -106,10 +110,12 @@ What happens automatically:
    relative paths.
 2. **Chronolog `$admission` authentication:** Every HTTP request and WebSocket open is authenticated
    against the signed Chronolog sender `authorId` in `$admission.members` (writers/admins by default;
-   admitted readers only when `--allow-readers` is set).
-3. **Isolated preview sandbox origin (`preview-<id>.<PAGE_BASE_DOMAIN>`):**
+   the reader option enables GET and HEAD only). WebSockets and all other HTTP methods still
+   require a writer or administrator. Only enable reader access for upstreams whose GET and HEAD
+   endpoints are safe to share.
+3. **Isolated preview sandbox origin (`preview-<instance>.<PAGE_BASE_DOMAIN>`):**
    - Arbitrary dev-server JavaScript **never** runs on your Tendril's origin. It renders inside a
-     stateless, zero-cookie `preview-<id>.<PAGE_BASE_DOMAIN>` origin (or `preview-<id>.localhost`
+     fresh, zero-cookie `preview-<instance>.<PAGE_BASE_DOMAIN>` origin for each preview mount (or `preview-<instance>.localhost`
      locally) with zero access to Tendriller auth cookies, IndexedDB, or epoch keys.
    - Because the tunneled app owns `/` on its isolated preview origin, untouched Next.js, Vite,
      Remix, Rails, Django, and FastAPI apps work with **zero base-path rewriting**.
@@ -119,8 +125,10 @@ What happens automatically:
 4. **Dual-lane E2EE transport (blind host):**
    - Upgrades automatically to a direct binary WebRTC DataChannel (`app:tunnel:<id>`) when peer-to-peer
      connectivity is open (LAN/P2P throughput, zero base64 overhead).
-   - Falls back seamlessly to chunked E2EE Chronolog Signals through the blind host relay when behind
-     strict corporate/cellular NATs. The host never sees tunneled HTML, JSON, or cookies.
-5. **Honest presence:** Tunnel availability uses short-TTL ephemeral signals (`tendril/tunnel/announce`,
-   zero durable log bloat) with automatic client-side expiry and immediate `{ status: 'offline' }` on
-   clean shutdown.
+   - CLI tunnels use Chronolog Signals through the blind host relay. Peers authenticate ephemeral keys
+     using signed announcements and signals, then encrypt each frame for its recipient. Page members can
+     see tunnel presence, while HTTP and WebSocket payloads remain private to the two endpoints.
+   - The relay closes a WebSocket with code 1009 if a message exceeds its per-frame budget
+     (about 10 KiB). HTTP uses chunked frames.
+5. **Presence:** `tendril tunnel list` requests a fresh announcement. Presence expires automatically
+   and is removed immediately on clean shutdown.

@@ -17,7 +17,7 @@ import { clearRemovedMarker, createDevice, SIGN_IN_PARAM } from "./device";
 import type { TendrilConfig } from "./types";
 import type { RuntimeApi, RuntimeServices } from "../../contract/index.mjs";
 import { createTransportBinding } from "./transport";
-import { createErrorTracker } from "./errors";
+import { attachErrorReporter, createErrorTracker } from "./errors";
 import { createSignalBinding } from "../../contract/signals.mjs";
 import { createWakeLockLease } from "./wake-lock";
 import { createShareTarget } from "./share-target";
@@ -207,7 +207,10 @@ export function startRuntime(cfg: TendrilConfig, options: RuntimeOptions = {}): 
     installation.suspend(); transport.suspend();
     capabilityObserver?.dispose(); capabilityObserver = null;
     offSensors?.(); offSensors = null;
-    if (!event.persisted) slotManager.close();
+    if (!event.persisted) {
+      errorReporter.dispose();
+      slotManager.close();
+    }
   });
   window.addEventListener("pageshow", event => {
     if (!event.persisted) return;
@@ -245,9 +248,16 @@ export function startRuntime(cfg: TendrilConfig, options: RuntimeOptions = {}): 
       }).catch(() => { try { port.postMessage({ ok: false }); } catch {} });
     });
   }
+  const signals = createSignalBinding(options.signals);
+  const errorReporter = attachErrorReporter(errors.api, signals, {
+    pageId: cfg.id,
+    version: cfg.version,
+    publication: cfg.publication?.id || null,
+    branch: cfg.branch?.id || null,
+  });
   const shared: RuntimeServices = {
     host: core.host, application: core.application, agents: agents.api, chat: chat.api, transport: transport.api, errors: errors.api,
-    signals: createSignalBinding(options.signals),
+    signals,
     on: (type, listener) => core.bus.on(type, listener),
     ready: () => core.ready(),
     perf: () => readPerf(),

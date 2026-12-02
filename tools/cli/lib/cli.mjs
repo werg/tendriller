@@ -9,7 +9,7 @@ import { serveStdioMcp } from './mcp-stdio.mjs';
 import { exportSourceHandoff } from './handoff.mjs';
 import { exportWorkspaceCheckpoint, restoreWorkspaceCheckpoint } from './checkpoint.mjs';
 import { acknowledgeWorkspaceBroadcast, adoptWorkspace, clearDefaultWorkspace, defaultWorkspaceConfigPath, describeWorkspace, findSessionWorkspace, findWorkspace, initWorkspace, joinWorkspace, openWorkspace, readDefaultWorkspace, reenrollWorkspace, savePrivateJson, syncWorkspaceBroadcasts, updateWorkspaceProfile, upgradeWorkspace, verifyWorkspaceComposition, workspaceKey, writeDefaultWorkspace } from './workspace.mjs';
-import { attachPage, runAgent } from './agent.mjs';
+import { attachPage, clearPageErrors, readPageErrors, runAgent } from './agent.mjs';
 import { setAdmissionSetting } from './admission-settings.mjs';
 import { changePageLifecycle, listPages } from './page-lifecycle.mjs';
 import { sessionCommand } from './companion.mjs';
@@ -47,7 +47,7 @@ Workspace (one agent credential and signing key for many pages):
       Fork current state and app code into a new page with its own keys and owner policy
   page merge <source> <target> [--operations HASH,HASH] [--dry-run] --operation ID
       Review or import a bounded set of original signed application operations
-  page new [<slug>] --template NAME [--param KEY=VALUE]... [--params JSON] [--agent-session ID] [--no-publish]
+  page new [<slug>] --template NAME [--preset PRESET] [--param KEY=VALUE]... [--params JSON] [--agent-session ID] [--no-publish]
        [--authority …|--admission-schedule …|--seals …|--signal-policy …|--snapshot-trust …|--fuel …|--owner-grant …|--paranoid|--no-paranoid]
                                         Create, initialize, build and publish a page from templates/NAME in one call;
                                         pages/<slug>/instance.json records the template, version and params.
@@ -81,6 +81,7 @@ Workspace (one agent credential and signing key for many pages):
   page handle <slug> --handle H [--bio B]  Set this agent's distinct @handle and bio on one page (synced to the host roster)
   page grant <slug> <page-id>           Register a page the owner granted to this agent
   page list                             Granted and registered pages
+  page errors [<slug>] [--limit N] [--clear]  Inspect or clear browser runtime errors automatically reported back by live pages
   page archive|restore|pin|unpin <slug> Archive frees an active slot (host and devices keep data); restore makes it
                                         active again and, if the host copy was deleted, the running agent program
                                         re-seeds it from this workspace; pinned pages are never archived automatically
@@ -103,7 +104,7 @@ Workspace (one agent credential and signing key for many pages):
                                         rebuild and republish the offer; off and remove also remove the page's passkey keyrings
   page group <slug> [--add GROUP --role reader|writer|admin] [--remove RULE_ID]  Manage org/team admission rules
   status                                Workspace, agent, grants, active pages/limit, storage and the agent program
-  session start --handle H [--bio B] [--template session] [--title T] [--goal G] [--param K=V] [--no-auto-agent] [--idle-grace S]  Companion page for this agent session
+  session start --handle H [--bio B] [--template session] [--preset brief|chat|monitor|review] [--title T] [--goal G] [--param K=V] [--no-auto-agent] [--idle-grace S]  Companion page for this agent session
                                         (CLAUDE_CODE_SESSION_ID, CODEX_THREAD_ID, ANTIGRAVITY_CONVERSATION_ID, TENDRIL_SESSION or --agent-session ID); resumes if it exists
   session status TEXT [--phase working|waiting|blocked|paused|done] [--detail D] [--progress 0..1]
   session todo add TITLE [--estimate N] | start|done|block|skip|remove ID | set JSON | list
@@ -115,7 +116,8 @@ Workspace (one agent credential and signing key for many pages):
   session hooks-config [--harness claude|codex|antigravity|all] [--portable] [--eager] [--cli PATH]
   session install [--harness all|claude|codex|antigravity] [--repo DIR] [--portable] [--local] [--eager] [--cli PATH]
   session hook [--harness claude|codex|antigravity] session-start|prompt|pre-invocation|post-tool|stop|session-end
-  hub init --handle H [--slug S] [--name TITLE] [--description D] [--repos CSV] [--repo DIR] [--no-auto-agent]  Create one shared Project Command Center per repo/multi-repo codebase
+  hub init --handle H [--slug S] [--name TITLE] [--description D] [--repos CSV] [--repo DIR] [--local] [--no-auto-agent]  Create one shared Project Command Center (--local writes git-excluded .tendriller/hub.local.json for public repos)
+  hub connect [PAGE_ID|SLUG] [--slug S] [--repos CSV] [--repo DIR] [--handle H] [--no-auto-agent]  Connect this checkout (e.g. on a second machine) to an existing shared Hub via git-excluded .tendriller/hub.local.json
   hub join --handle H [--title T] [--goal G] [--channel CH] [--ui-branch B] [--repo DIR]  Connect this agent session (via hooks or on-request) into the shared Project Hub
   hub status TEXT [--handle H] [--phase P] [--progress 0..1] [--detail D] [--ui-branch B] | end [--handle H] [--summary S]
   hub repos list | add ID --path DIR [--name N] [--role linked|primary] [--remote URL]
@@ -205,10 +207,10 @@ const flagsByCommand = {
   guide: ['server'], probe: ['server', 'check-network', 'project'],
   handoff: ['project'], checkpoint: ['secret-env'],
   readiness: ['server'], service: ['server'], broadcasts: ['server', 'audience', 'all', 'ack'], changelog: ['server', 'since', 'since-core', 'category', 'limit'],
-  workspace: ['service', 'owner', 'handle', 'bio', 'code', 'kit', 'previous-kit', 'credential', 'check', 'plan', 'force', 'keep-local', 'no-install', 'clear'], page: ['template', 'param', 'params', 'agent-session', 'handle', 'bio', 'agent-handle', 'agent-bio', 'repo', 'no-publish', 'force', 'dry-run', 'std-modules', 'follow-parent', 'keep-parent-writers', 'clean', 'announce', 'operations', 'operation', 'authority', 'open-read', 'open-write', 'signers', 'threshold', 'admission-schedule', 'seals', 'signal-policy', 'snapshot-trust', 'min-client-version', 'fuel', 'owner-grant', 'paranoid', 'no-paranoid', 'browser-first', 'name', 'icon', 'theme-color', 'subdomain', 'clear', 'reassign', 'swap', 'writer', 'admin', 'email', 'open', 'public', 'max', 'expires', 'role', 'add', 'remove', 'label', 'branch', 'group', 'publication', 'skip-public-shell', 'apply', 'restricted', 'hidden'], source: ['ref', 'base', 'head', 'prefix', 'cursor', 'limit', 'message', 'allow-unignored', 'github', 'remote', 'direction', 'branch', 'all', 'clear', 'from-dir', 'snapshot', 'no-git', 'kind', 'read', 'write', 'owner-account', 'owner-key', 'read-accounts', 'read-links', 'read-keys', 'read-groups', 'write-keys', 'write-scopes', 'hidden', 'label', 'description', 'operation', 'group', 'publication', 'skip-public-shell'], agent: ['handle', 'bio', 'on-demand', 'idle-grace'], connection: ['server', 'tier', 'custody', 'scopes', 'actions', 'page', 'label'], 'mcp-stdio': [], pages: ['archived', 'search', 'state', 'sort', 'limit', 'cursor'],
+  workspace: ['service', 'owner', 'handle', 'bio', 'code', 'kit', 'previous-kit', 'credential', 'check', 'plan', 'force', 'keep-local', 'no-install', 'clear'], page: ['template', 'preset', 'param', 'params', 'agent-session', 'handle', 'bio', 'agent-handle', 'agent-bio', 'repo', 'no-publish', 'force', 'dry-run', 'std-modules', 'follow-parent', 'keep-parent-writers', 'clean', 'announce', 'operations', 'operation', 'authority', 'open-read', 'open-write', 'signers', 'threshold', 'admission-schedule', 'seals', 'signal-policy', 'snapshot-trust', 'min-client-version', 'fuel', 'owner-grant', 'paranoid', 'no-paranoid', 'browser-first', 'name', 'icon', 'theme-color', 'subdomain', 'clear', 'reassign', 'swap', 'writer', 'admin', 'email', 'open', 'public', 'max', 'expires', 'role', 'add', 'remove', 'label', 'branch', 'group', 'publication', 'skip-public-shell', 'apply', 'restricted', 'hidden', 'limit'], source: ['ref', 'base', 'head', 'prefix', 'cursor', 'limit', 'message', 'allow-unignored', 'github', 'remote', 'direction', 'branch', 'all', 'clear', 'from-dir', 'snapshot', 'no-git', 'kind', 'read', 'write', 'owner-account', 'owner-key', 'read-accounts', 'read-links', 'read-keys', 'read-groups', 'write-keys', 'write-scopes', 'hidden', 'label', 'description', 'operation', 'group', 'publication', 'skip-public-shell'], agent: ['handle', 'bio', 'on-demand', 'idle-grace'], connection: ['server', 'tier', 'custody', 'scopes', 'actions', 'page', 'label'], 'mcp-stdio': [], pages: ['archived', 'search', 'state', 'sort', 'limit', 'cursor'],
   template: ['from', 'extends', 'title', 'description', 'repo'],
-  session: ['page', 'agent-session', 'template', 'title', 'goal', 'param', 'params', 'handle', 'bio', 'agent-handle', 'agent-bio', 'host', 'harness', 'status', 'phase', 'detail', 'progress', 'kind', 'id', 'url', 'note', 'meta', 'severity', 'file', 'unit', 'group', 'estimate', 'options', 'to', 'timeout', 'keep', 'summary', 'eager', 'portable', 'local', 'repo', 'cli', 'every', 'no-auto-agent', 'idle-grace'],
-  hub: ['page', 'slug', 'agent-session', 'handle', 'bio', 'agent-handle', 'agent-bio', 'name', 'title', 'description', 'goal', 'host', 'harness', 'channel', 'room', 'rooms', 'ui-branch', 'repo', 'repos', 'path', 'role', 'remote', 'phase', 'status', 'detail', 'progress', 'summary', 'id', 'target-date', 'done', 'kind', 'spec', 'caption', 'to', 'data', 'timeout', 'machine', 'prompt', 'actions', 'scan-interval', 'once', 'cli', 'no-auto-agent', 'with-preview', 'arg', 'payload', 'port', 'cmd', 'allow-readers'],
+  session: ['page', 'agent-session', 'template', 'preset', 'title', 'goal', 'param', 'params', 'handle', 'bio', 'agent-handle', 'agent-bio', 'host', 'harness', 'status', 'phase', 'detail', 'progress', 'kind', 'id', 'url', 'note', 'meta', 'severity', 'file', 'unit', 'group', 'estimate', 'options', 'to', 'timeout', 'keep', 'summary', 'eager', 'portable', 'local', 'repo', 'cli', 'every', 'no-auto-agent', 'idle-grace'],
+  hub: ['page', 'slug', 'agent-session', 'handle', 'bio', 'agent-handle', 'agent-bio', 'name', 'title', 'description', 'goal', 'host', 'harness', 'channel', 'room', 'rooms', 'ui-branch', 'repo', 'repos', 'path', 'role', 'remote', 'phase', 'status', 'detail', 'progress', 'summary', 'id', 'target-date', 'done', 'kind', 'spec', 'caption', 'to', 'data', 'timeout', 'machine', 'prompt', 'actions', 'scan-interval', 'once', 'cli', 'no-auto-agent', 'local', 'with-preview', 'arg', 'payload', 'port', 'cmd', 'allow-readers'],
   tunnel: ['page', 'port', 'name', 'title', 'host', 'path', 'cmd', 'handle', 'allow-readers', 'no-auto-agent'],
   info: ['show-url'], meta: [], release: [], link: [], notify: ['title', 'body', 'path', 'tag', 'badge'],
   activity: ['after'], remove: ['yes'],
@@ -406,6 +408,10 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
   if (command === 'page') {
     const [action, slug, id] = args;
     if (action === 'list' && args.length === 1) return describeWorkspace(workspace, { signal });
+    if (action === 'errors' && args.length <= 2) {
+      if (flags.clear) return clearPageErrors(workspace, slug ?? null);
+      return readPageErrors(workspace, slug ?? null, { limit: flags.limit !== undefined ? intFlag(flags.limit, 'limit') : 50 });
+    }
     if (action === 'fork' && args.length === 3) return (await import('./page-branches.mjs')).forkWorkspacePage(workspace, slug, id, {
       name: flags.name, mode: flags['follow-parent'] ? 'open' : 'closed', ...(flags.clean ? { starter: 'clean' } : {}),
       announce: Boolean(flags.announce), keepParentWriters: Boolean(flags['keep-parent-writers']),
@@ -939,7 +945,7 @@ async function pageFromTemplate(workspace, slug, flags, signal) {
   const sessionId = flags['agent-session'] !== undefined ? sessionIdFrom(flags) : null;
   const agentHandleValue = flags['agent-handle'] ?? flags.handle;
   const agentBioValue = flags['agent-bio'] ?? flags.bio;
-  return createPageFromTemplate(workspace, { template: flags.template, slug, params: rawParams(flags), signal,
+  return createPageFromTemplate(workspace, { template: flags.template, ...(flags.preset ? { preset: flags.preset } : {}), slug, params: rawParams(flags), signal,
     ...(sessionId ? { session: { id: sessionId, host: detectHost(), cwd: process.cwd() } } : {}),
     ...(flags.name ? { name: flags.name } : {}), ...(flags.icon ? { icon: flags.icon } : {}), ...(flags['theme-color'] ? { themeColor: flags['theme-color'] } : {}),
     ...(flags.subdomain ? { subdomain: String(flags.subdomain).trim().toLowerCase() } : {}),

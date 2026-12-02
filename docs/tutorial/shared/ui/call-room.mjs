@@ -1,79 +1,156 @@
-// Drop-in responsive video conferencing UI for Tendriller pages:
-// - Hair-check lobby (local preview before enrollment completes)
-// - Single-active-tab takeover banner (`renderTabTakeoverBanner`)
-// - Responsive desktop & 320px video grid, screen share, per-person live transcript,
-//   shared meeting notes, honest relay notice, and persistent agent-modality disclosure pills.
-// Who may join is the page's admission (invites, approvals and removals in the shared
-// devices view, `helpers/devices-view.mjs`), not the call: everyone admitted to the page can join.
+// Drop-in video call UI for Tendriller pages, on the shared design system (`./design.mjs`):
+// - A lobby that shows who is already here, remembers your name, and lets you choose to start muted or camera-off.
+// - A calm call: tiles that never blink (each person's tile is kept and updated in place), avatars when a camera is
+//   off, a speaking ring, and honest pills for every agent (transcript only / audio requested / listening).
+// - A side panel with live per-person captions and, when the page's domain has `callNoteAdd`, shared notes,
+//   decisions and action items (any caption line can become one in a click).
+// - Friendly guidance when a network forces the encrypted relay, or a direct mesh gets large.
+// Who may join is the page's admission (invites, approvals and removals in the shared devices view,
+// `helpers/devices-view.mjs`), not the call: everyone admitted to the page can join.
 import { createMediaRoom } from '../media/call-room.mjs';
+import { adoptDesign, el, icon, avatar, toast, whatsThis, copyButton, mountSmartInput, localSuggestions, timeAgo } from './design.mjs';
 
 const STYLES = `
-.tr-call{font-family:system-ui,-apple-system,sans-serif;display:grid;gap:12px;color:#0f172a}
-.tr-call-bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;padding:10px 12px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px}
+.tr-call{display:grid;gap:14px;color:var(--ds-ink);min-width:0}
+.tr-call *{min-width:0}
+.tr-call-bar{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;justify-content:space-between}
+.tr-call-bar h2{margin:0;font-size:1.05rem;display:flex;align-items:center;gap:.5rem}
+.tr-call-bar .tr-count{font-size:.82rem;font-weight:600;color:var(--ds-muted)}
 .tr-call-pills{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
-.tr-pill{font-size:12px;padding:4px 9px;border-radius:999px;background:#e2e8f0;color:#1e293b;display:inline-flex;align-items:center;gap:5px}
-.tr-pill.audio{background:#fef3c7;color:#92400e;border:1px solid #f59e0b}
-.tr-pill.saving{background:#fee2e2;color:#991b1b;border:1px solid #ef4444}
-.tr-pill.relay{background:#ffedd5;color:#9a3412}
-.tr-call-main{display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:12px;align-items:start}
-@media(max-width:760px){.tr-call-main{grid-template-columns:1fr}}
-.tr-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px}
-.tr-tile{position:relative;background:#0f172a;border-radius:12px;overflow:hidden;aspect-ratio:16/10;border:2px solid transparent}
-.tr-tile.speaking{border-color:#22c55e}
+.tr-pill{font-size:.78rem;font-weight:600;padding:4px 10px;border-radius:999px;background:var(--ds-surface-2);border:1px solid var(--ds-line);color:var(--ds-ink);display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+.tr-pill::before{content:"";width:7px;height:7px;border-radius:50%;background:currentColor;opacity:.55}
+.tr-pill.audio{background:color-mix(in srgb,var(--ds-warn) 14%,var(--ds-surface));border-color:color-mix(in srgb,var(--ds-warn) 45%,var(--ds-line))}
+.tr-pill.saving{background:color-mix(in srgb,var(--ds-danger) 12%,var(--ds-surface));border-color:color-mix(in srgb,var(--ds-danger) 40%,var(--ds-line))}
+.tr-pill.saving::before{opacity:1;background:var(--ds-danger);animation:tr-pulse 1.6s ease-in-out infinite}
+.tr-pill.relay{background:color-mix(in srgb,var(--ds-warn) 10%,var(--ds-surface))}
+.tr-pill.live{background:color-mix(in srgb,var(--ds-accent) 12%,var(--ds-surface));border-color:color-mix(in srgb,var(--ds-accent) 35%,var(--ds-line))}
+@keyframes tr-pulse{50%{opacity:.25}}
+@media(prefers-reduced-motion:reduce){.tr-pill.saving::before{animation:none}}
+.tr-notices{display:grid;gap:8px}.tr-notices:empty{display:none}
+.tr-toast{padding:10px 14px;border-radius:14px;background:var(--ds-surface);border:1px solid var(--ds-line);display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;justify-content:space-between;font-size:.9rem;box-shadow:var(--ds-shadow-1,none)}
+.tr-toast[data-tone=warn]{border-color:color-mix(in srgb,var(--ds-warn) 40%,var(--ds-line));background:color-mix(in srgb,var(--ds-warn) 8%,var(--ds-surface))}
+.tr-toast[data-tone=ask]{border-color:color-mix(in srgb,var(--ds-accent) 40%,var(--ds-line));background:color-mix(in srgb,var(--ds-accent) 7%,var(--ds-surface))}
+.tr-toast>span{flex:1 1 18rem;display:flex;gap:.55rem;align-items:flex-start}
+.tr-toast .tr-acts{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.tr-call-main{display:grid;grid-template-columns:minmax(0,1fr) minmax(17rem,22rem);gap:14px;align-items:start}
+@media(max-width:860px){.tr-call-main{grid-template-columns:1fr}}
+.tr-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:10px}
+.tr-grid[data-count="1"]{grid-template-columns:1fr}
+.tr-tile{position:relative;background:#121a1d;border-radius:18px;overflow:hidden;aspect-ratio:16/10;outline:3px solid transparent;outline-offset:-3px;transition:outline-color .15s}
+.tr-tile.speaking{outline-color:#34d399}
 .tr-tile video{width:100%;height:100%;object-fit:cover;display:block}
-.tr-tile-label{position:absolute;left:8px;bottom:8px;background:rgba(15,23,42,.78);color:#fff;font-size:12px;padding:3px 8px;border-radius:6px}
-.tr-controls{display:flex;flex-wrap:wrap;gap:8px;justify-content:center;padding:10px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px}
-.tr-btn{padding:8px 14px;border-radius:8px;border:1px solid #cbd5e1;background:#fff;color:#0f172a;font-size:14px;cursor:pointer}
-.tr-btn.primary{background:#2563eb;color:#fff;border-color:#2563eb}
-.tr-btn.danger{background:#dc2626;color:#fff;border-color:#dc2626}
-.tr-btn[aria-pressed="false"].toggle{background:#fee2e2;color:#991b1b;border-color:#fca5a5}
-.tr-panel{border:1px solid #e2e8f0;border-radius:10px;background:#fff;display:grid;grid-template-rows:auto minmax(180px,360px) auto;overflow:hidden}
-.tr-panel-head{padding:10px 12px;border-bottom:1px solid #e2e8f0;font-weight:600;display:flex;justify-content:space-between;align-items:center;font-size:14px}
-.tr-feed{overflow-y:auto;padding:10px 12px;display:grid;gap:8px;align-content:start;font-size:13px}
-.tr-utt{padding:6px 8px;border-radius:8px;background:#f8fafc}
-.tr-utt-meta{font-size:11px;color:#64748b;margin-bottom:2px}
-.tr-lobby{display:grid;gap:12px;max-width:480px;margin:0 auto;padding:16px;border:1px solid #e2e8f0;border-radius:12px;background:#fff}
-.tr-lobby video{width:100%;border-radius:10px;background:#0f172a;aspect-ratio:16/10;object-fit:cover}
-.tr-toast{padding:10px 12px;border-radius:10px;background:#eff6ff;border:1px solid #93c5fd;display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;font-size:13px}
-.tr-stage-shell{border:1px solid #e2e8f0;border-radius:12px;background:#fff;overflow:hidden;display:grid}
-.tr-stage-bar{display:flex;flex-wrap:wrap;gap:6px;align-items:center;justify-content:space-between;padding:8px 12px;background:#f8fafc;border-bottom:1px solid #e2e8f0}
-.tr-stage-tabs{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
-.tr-tab{padding:5px 10px;border-radius:999px;border:1px solid #cbd5e1;background:#fff;color:#334155;font-size:13px;cursor:pointer}
-.tr-tab[aria-selected="true"]{background:#0f172a;color:#fff;border-color:#0f172a}
+.tr-tile.mirror video{transform:scaleX(-1)}
+.tr-tile .tr-face{position:absolute;inset:0;display:grid;place-items:center;background:radial-gradient(circle at 50% 40%,hsl(var(--h,160) 30% 26%),#121a1d 70%)}
+.tr-tile .tr-face .ds-avatar{width:clamp(3.5rem,22%,6rem);height:auto;aspect-ratio:1;font-size:clamp(1.2rem,4vw,2rem)}
+.tr-tile:not(.no-video) .tr-face{display:none}
+.tr-tile .tr-tag{position:absolute;left:10px;bottom:10px;right:10px;display:flex;align-items:center;gap:6px;pointer-events:none}
+.tr-tile-label{background:rgba(10,16,18,.72);color:#fff;font-size:.8rem;font-weight:600;padding:4px 10px;border-radius:999px;backdrop-filter:blur(6px);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tr-tile .tr-muted{display:none;width:26px;height:26px;border-radius:50%;place-items:center;background:rgba(220,38,38,.9);color:#fff}
+.tr-tile.muted .tr-muted{display:grid}
+.tr-panel{border:1px solid var(--ds-line);border-radius:18px;background:var(--ds-surface);display:grid;grid-template-rows:auto auto auto;overflow:hidden}
+.tr-panel .tr-feed{min-height:12rem;max-height:26rem}
+@media(max-width:860px){.tr-panel .tr-feed{min-height:5rem;max-height:18rem}}
+.tr-panel-head{padding:8px 10px;border-bottom:1px solid var(--ds-line);display:flex;gap:6px;justify-content:space-between;align-items:center}
+.tr-tabs{display:flex;gap:4px}
+.tr-tab{padding:6px 12px;border-radius:999px;border:0;background:transparent;color:var(--ds-muted);font:inherit;font-size:.86rem;font-weight:650;cursor:pointer;display:inline-flex;gap:6px;align-items:center}
+.tr-tab:hover{color:var(--ds-ink);background:var(--ds-surface-2)}
+.tr-tab[aria-selected="true"]{background:var(--ds-ink);color:var(--ds-surface)}
+.tr-tab .n{font-size:.72rem;opacity:.75}
+.tr-feed{overflow-y:auto;padding:10px 12px;display:grid;gap:10px;align-content:start;font-size:.9rem;overscroll-behavior:contain}
+.tr-utt{display:grid;grid-template-columns:auto minmax(0,1fr);gap:2px 8px;align-items:start;position:relative}
+.tr-utt .ds-avatar{grid-row:1/3;margin-top:2px}
+.tr-utt-meta{font-size:.76rem;color:var(--ds-muted);display:flex;gap:6px;align-items:center}
+.tr-utt-meta b{color:var(--ds-ink);font-weight:650}
+.tr-utt-text{overflow-wrap:anywhere;line-height:1.45}
+.tr-utt .tr-pin{position:absolute;right:0;top:-2px;opacity:0;transition:opacity .12s}
+.tr-utt:hover .tr-pin,.tr-utt:focus-within .tr-pin{opacity:1}
+@media(hover:none){.tr-utt .tr-pin{opacity:.8}}
+.tr-empty{display:grid;justify-items:center;gap:6px;text-align:center;color:var(--ds-muted);padding:1.5rem .75rem;font-size:.88rem}
+.tr-empty .tr-big{font-size:1.8rem}
+.tr-panel-foot{border-top:1px solid var(--ds-line);padding:8px 10px;display:flex;gap:8px;align-items:center;justify-content:space-between;font-size:.8rem;color:var(--ds-muted)}
+.tr-notes{display:grid;gap:8px;align-content:start}
+.tr-note{display:grid;grid-template-columns:auto minmax(0,1fr);gap:2px 8px;padding:8px 10px;border-radius:12px;background:var(--ds-surface-2);border:1px solid var(--ds-line)}
+.tr-note .k{grid-row:1/3;font-size:1.05rem;line-height:1.3}
+.tr-note .t{overflow-wrap:anywhere}.tr-note .m{font-size:.74rem;color:var(--ds-muted)}
+.tr-note[data-kind=decision]{border-color:color-mix(in srgb,var(--ds-accent) 35%,var(--ds-line))}
+.tr-note[data-kind=action]{border-color:color-mix(in srgb,var(--ds-warn) 40%,var(--ds-line))}
+.tr-compose{display:grid;gap:6px;padding:8px 10px;border-top:1px solid var(--ds-line)}
+.tr-compose .ds-field{margin:0}
+.tr-kinds{display:flex;gap:4px;flex-wrap:wrap}
+.tr-kind{padding:4px 10px;border-radius:999px;border:1px solid var(--ds-line);background:var(--ds-surface);color:var(--ds-ink);font:inherit;font-size:.8rem;cursor:pointer}
+.tr-kind[aria-pressed="true"]{background:var(--ds-accent);border-color:var(--ds-accent);color:var(--ds-on-accent,#fff)}
+.tr-controls{position:sticky;bottom:max(10px,env(safe-area-inset-bottom,0px));z-index:5;display:flex;gap:10px;justify-content:center;align-items:center;margin:0 auto;padding:8px 12px;width:max-content;max-width:100%;flex-wrap:wrap;background:color-mix(in srgb,var(--ds-surface) 88%,transparent);backdrop-filter:blur(14px);border:1px solid var(--ds-line);border-radius:999px;box-shadow:0 10px 30px -18px rgba(0,0,0,.45)}
+.tr-ctl{display:grid;justify-items:center;gap:3px;border:0;background:transparent;color:var(--ds-ink);font:inherit;font-size:.72rem;font-weight:600;cursor:pointer;padding:0 4px;min-width:3.6rem}
+.tr-ctl .ring{display:grid;place-items:center;width:46px;height:46px;border-radius:50%;background:var(--ds-surface-2);border:1px solid var(--ds-line);transition:background .12s,transform .08s}
+.tr-ctl:hover .ring{background:color-mix(in srgb,var(--ds-ink) 8%,var(--ds-surface-2))}
+.tr-ctl:active .ring{transform:scale(.95)}
+.tr-ctl:focus-visible{outline:none}.tr-ctl:focus-visible .ring{outline:3px solid var(--ds-focus,var(--ds-accent));outline-offset:2px}
+.tr-ctl .ring .ds-icon{width:1.35rem;height:1.35rem}
+.tr-ctl.toggle[aria-pressed="false"] .ring{background:#dc2626;border-color:#dc2626;color:#fff}
+.tr-ctl.on .ring{background:var(--ds-accent);border-color:var(--ds-accent);color:var(--ds-on-accent,#fff)}
+.tr-ctl.danger .ring{background:#dc2626;border-color:#dc2626;color:#fff;width:58px;border-radius:999px}
+.tr-ctl.danger:hover .ring{background:#b91c1c}
+.tr-ctl .lbl{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+@media(min-width:600px){.tr-ctl .lbl{position:static;width:auto;height:auto;clip-path:none}}
+.tr-lobby{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:clamp(16px,3vw,32px);align-items:center;max-width:62rem;margin:0 auto;padding:clamp(14px,3vw,28px);border:1px solid var(--ds-line);border-radius:24px;background:var(--ds-surface);box-shadow:var(--ds-shadow-2,none)}
+@media(max-width:760px){.tr-lobby{grid-template-columns:1fr}}
+.tr-lobby .tr-tile{aspect-ratio:4/3}
+.tr-lobby .tr-preview-ctl{position:absolute;left:0;right:0;bottom:12px;display:flex;justify-content:center;gap:10px}
+.tr-lobby .tr-preview-ctl .tr-ctl{color:#fff}.tr-lobby .tr-preview-ctl .tr-ctl .ring{background:rgba(255,255,255,.16);border-color:rgba(255,255,255,.25);backdrop-filter:blur(8px)}
+.tr-lobby .tr-preview-ctl .tr-ctl.toggle[aria-pressed="false"] .ring{background:#dc2626;border-color:#dc2626}
+.tr-lobby .tr-check{position:absolute;top:12px;right:12px}
+.tr-side{display:grid;gap:14px;align-content:center}
+.tr-side h2{margin:0;font-size:clamp(1.35rem,3vw,1.75rem);letter-spacing:-.01em}
+.tr-here{display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:.88rem;color:var(--ds-muted)}
+.tr-who{display:inline-flex;align-items:center;gap:6px;padding:3px 10px 3px 3px;border-radius:999px;background:var(--ds-surface-2);border:1px solid var(--ds-line);color:var(--ds-ink);font-weight:600;font-size:.82rem}
+.tr-who.agent{padding-left:10px}
+.tr-join{justify-content:center;font-size:1rem;min-height:3rem}
+.tr-status{font-size:.84rem;color:var(--ds-muted);margin:0}
+.tr-status.err{color:var(--ds-danger)}
+.tr-stage-shell{border:1px solid var(--ds-line);border-radius:18px;background:var(--ds-surface);overflow:hidden;display:grid}
+.tr-stage-bar{display:flex;flex-wrap:wrap;gap:6px;align-items:center;justify-content:space-between;padding:8px 10px;border-bottom:1px solid var(--ds-line)}
+.tr-stage-tabs{display:flex;flex-wrap:wrap;gap:4px;align-items:center}
 .tr-stage-host{min-height:180px}
-.tr-pill.live{background:#dcfce7;color:#166534;border:1px solid #86efac}
 `;
 
 function injectStyles() {
-  if (typeof document === 'undefined' || document.getElementById('tr-call-styles')) return;
-  const style = document.createElement('style');
-  style.id = 'tr-call-styles';
-  style.textContent = STYLES;
-  document.head.append(style);
+  if (typeof document === 'undefined') return;
+  adoptDesign(document);
+  if (document.getElementById('tr-call-styles')) return;
+  document.head.append(el('style', { id: 'tr-call-styles' }, STYLES));
 }
 
 /** Render a clean single-active-tab handoff prompt when `openBrowserOwner` throws `TAB_ACTIVE_ELSEWHERE`. */
 export function renderTabTakeoverBanner(container, { message = 'This page is already open in another tab.', onTakeover }) {
   injectStyles();
-  const box = document.createElement('section');
-  box.className = 'tr-toast';
-  box.setAttribute('role', 'status');
-  const text = document.createElement('span');
-  text.textContent = message;
-  const button = document.createElement('button');
-  button.type = 'button';
-  button.className = 'tr-btn primary';
-  button.textContent = 'Use here';
+  const button = el('button.ds-btn', { type: 'button' }, 'Use here');
   button.addEventListener('click', () => { button.disabled = true; void onTakeover?.(); });
-  box.append(text, button);
+  const box = el('section.tr-toast', { role: 'status', dataset: { tone: 'ask' } }, el('span', icon('devices'), el('span', message)), button);
   container.replaceChildren(box);
   return box;
 }
 
+const NAME_KEY = 'tendriller.call.displayName';
+const KINDS = [{ id: 'note', label: 'Note', mark: '📝' }, { id: 'decision', label: 'Decision', mark: '✅' }, { id: 'action', label: 'Action', mark: '🎯' }];
+const looksLikeKey = name => !name || /^[0-9a-f]{8}$/i.test(name);
+const clockTime = ms => new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+const agentName = a => `@${a.handle || a.displayName}`;
+const ctl = ({ name, iconName, className = '', pressed, onClick }) => {
+  const label = el('span.lbl', name);
+  const button = el(`button.tr-ctl${className ? `.${className}` : ''}`, { type: 'button', title: name }, el('span.ring', icon(iconName)), label);
+  if (pressed !== undefined) button.setAttribute('aria-pressed', String(pressed));
+  button.addEventListener('click', onClick);
+  button.dataset.icon = iconName;
+  return Object.assign(button, { setLabel(text, iconNext) {
+    if (label.textContent !== text) { label.textContent = text; button.title = text; }
+    if (iconNext && button.dataset.icon !== iconNext) { button.dataset.icon = iconNext; button.firstChild.replaceChildren(icon(iconNext)); }
+  } });
+};
+
 /**
  * Mount a complete video/audio conferencing experience onto `container`:
- * hair-check lobby, adaptive video grid, screen share,
- * per-person on-device captions, opt-in transcript saving, and honest agent disclosure.
+ * lobby with preview, adaptive video grid, screen share, per-person on-device captions,
+ * shared notes/decisions/actions (when the domain has them), opt-in transcript saving, and honest agent disclosure.
  */
 export async function mountCallRoom({
   runtime = globalThis.window?.tendril,
@@ -88,6 +165,7 @@ export async function mountCallRoom({
   agentAudio = 'ask',
   allowSyntheticGesture = false,
   stage = false,
+  notes: notesOption = 'auto',
   loadVoice,
 } = {}) {
   if (!container) throw Error('mountCallRoom requires a container element');
@@ -98,8 +176,11 @@ export async function mountCallRoom({
   const audioConsentPrompts = new Map();
   let releaseReloadHold = null;
   let updateNotice = null; // { kind: 'hot-swapped' | 'reload', version: number } | null
+  let sharedNotes = [];
+  // Shared notes need the call domain (`callNoteAdd` + `callState.notes`); 'auto' turns them on once a read shows them.
+  let notesEnabled = notesOption === true;
 
-  const syncReloadHold = (joined) => {
+  const syncReloadHold = joined => {
     if (joined && !releaseReloadHold && typeof runtime?.publication?.hold === 'function') {
       releaseReloadHold = runtime.publication.hold();
     } else if (!joined && releaseReloadHold) {
@@ -126,21 +207,23 @@ export async function mountCallRoom({
     },
   });
 
-  // Sync durable transcript changes into the room view.
+  // Sync durable transcript and shared notes into the view.
   const refreshDurable = async () => {
     if (typeof session?.query !== 'function') return;
     try {
       const state = await session.query('callState', { callId });
       if (state?.utterances) room.setDurableUtterances(state.utterances);
+      if (Array.isArray(state?.notes) && notesOption !== false) {
+        sharedNotes = state.notes;
+        notesEnabled = true;
+        render(room.snapshot());
+      }
     } catch {}
   };
   const offChange = typeof session?.onChange === 'function' ? session.onChange(() => { void refreshDurable(); }) : () => {};
-  void refreshDurable();
 
-  const root = document.createElement('div');
-  root.className = 'tr-call';
-  const callLayer = document.createElement('div');
-  callLayer.className = 'tr-call';
+  const root = el('div.tr-call');
+  const callLayer = el('div.tr-call');
   root.append(callLayer);
   container.replaceChildren(root);
 
@@ -149,47 +232,17 @@ export async function mountCallRoom({
   let facetsApi = null;
   let stageShell = null;
   if (stage && typeof runtime?.publication?.mountFacets === 'function') {
-    stageShell = document.createElement('section');
-    stageShell.className = 'tr-stage-shell';
-    const stageBar = document.createElement('div');
-    stageBar.className = 'tr-stage-bar';
-    const tabList = document.createElement('div');
-    tabList.className = 'tr-stage-tabs';
-    tabList.setAttribute('role', 'tablist');
-    const copyBtn = document.createElement('button');
-    copyBtn.type = 'button';
-    copyBtn.className = 'tr-btn';
-    copyBtn.style.cssText = 'padding:4px 10px;font-size:12px';
-    copyBtn.textContent = 'Copy view link';
-    copyBtn.addEventListener('click', async () => {
-      if (!facetsApi) return;
-      const shareUrl = facetsApi.url(facetsApi.current.id);
-      try {
-        await navigator.clipboard?.writeText(shareUrl);
-        copyBtn.textContent = 'Copied view link';
-        setTimeout(() => { copyBtn.textContent = 'Copy view link'; }, 1800);
-      } catch {
-        copyBtn.textContent = shareUrl;
-      }
-    });
-    stageBar.append(tabList, copyBtn);
-    const stageHost = document.createElement('div');
-    stageHost.className = 'tr-stage-host';
-    stageShell.append(stageBar, stageHost);
+    const tabList = el('div.tr-stage-tabs', { role: 'tablist', 'aria-label': 'Shared views' });
+    const copy = copyButton(() => (facetsApi ? facetsApi.url(facetsApi.current.id) : location.href), { label: 'Copy link to this view', copied: 'Link copied', className: 'ds-btn ghost sm' });
+    const stageHost = el('div.tr-stage-host');
+    stageShell = el('section.tr-stage-shell', { 'aria-label': 'Shared views' }, el('div.tr-stage-bar', tabList, copy), stageHost);
     root.append(stageShell);
 
     const renderTabs = ({ current, facets }) => {
-      tabList.replaceChildren(...facets.map(facet => {
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.role = 'tab';
-        btn.className = 'tr-tab';
-        btn.setAttribute('aria-selected', String(facet.id === current.id));
-        btn.textContent = facet.title;
-        if (facet.description) btn.title = facet.description;
-        btn.addEventListener('click', () => { void facetsApi?.select(facet.id).catch(() => {}); });
-        return btn;
-      }));
+      tabList.replaceChildren(...facets.map(facet => el('button.tr-tab', {
+        type: 'button', role: 'tab', 'aria-selected': String(facet.id === current.id), title: facet.description ?? '',
+        onclick: () => { void facetsApi?.select(facet.id).catch(() => {}); },
+      }, facet.title)));
     };
 
     const stageOptions = typeof stage === 'object' ? stage : {};
@@ -207,7 +260,7 @@ export async function mountCallRoom({
         },
         onChange: renderTabs,
         onError(error) {
-          stageHost.textContent = `Stage update failed: ${error?.message ?? String(error)}`;
+          stageHost.replaceChildren(el('div.tr-empty', el('span.tr-big', '🛠️'), el('b', 'This view couldn’t update'), el('span', error?.message ?? String(error))));
         },
       });
       renderTabs({ current: facetsApi.current, facets: facetsApi.list() });
@@ -217,316 +270,308 @@ export async function mountCallRoom({
     }
   }
 
-  let savedDisplayName = '';
   let previewStream = null;
   const stopPreview = () => {
     for (const t of previewStream?.getTracks() ?? []) { try { t.stop(); } catch {} }
     previewStream = null;
   };
+  const storedName = () => { try { return localStorage.getItem(NAME_KEY) ?? ''; } catch { return ''; } };
+  const storeName = name => { try { localStorage.setItem(NAME_KEY, name); } catch {} };
 
-  const renderLobby = (snap) => {
-    const lobby = document.createElement('section');
-    lobby.className = 'tr-lobby';
-    const heading = document.createElement('h2');
-    heading.style.margin = '0';
-    heading.textContent = title;
-    const preview = document.createElement('video');
-    preview.autoplay = true; preview.muted = true; preview.playsInline = true;
-    if (previewStream) preview.srcObject = previewStream;
-    const nameLabel = document.createElement('label');
-    nameLabel.textContent = 'Your name';
-    const nameInput = document.createElement('input');
-    nameInput.type = 'text';
-    nameInput.placeholder = 'Enter your display name';
-    nameInput.value = savedDisplayName || snap.displayName || '';
-    nameInput.style.cssText = 'display:block;width:100%;padding:8px;margin-top:4px;border:1px solid #cbd5e1;border-radius:8px;box-sizing:border-box';
-    nameInput.addEventListener('input', () => { savedDisplayName = nameInput.value; });
-    nameLabel.append(nameInput);
-
-    const actions = document.createElement('div');
-    actions.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap';
-    const previewBtn = document.createElement('button');
-    previewBtn.type = 'button'; previewBtn.className = 'tr-btn';
-    previewBtn.textContent = previewStream ? 'Stop preview' : 'Check camera';
-    previewBtn.addEventListener('click', async event => {
+  // ───────────────────────────────────────── lobby
+  // Built once per visit to the lobby, then updated in place (so typing your name is never interrupted).
+  const buildLobby = snap => {
+    const wants = { audio: true, video: true };
+    const face = el('div.tr-face');
+    const video = el('video', { autoplay: true, muted: true, playsInline: true });
+    if (previewStream) video.srcObject = previewStream;
+    const tile = el('div.tr-tile.mirror', video, face);
+    const paintTile = () => {
+      tile.classList.toggle('no-video', !previewStream || !wants.video);
+      const name = nameInput.value.trim();
+      face.replaceChildren(name ? avatar(name, { name }) : el('span.ds-avatar', { 'aria-hidden': 'true' }, icon('user')));
+    };
+    const check = el('button.ds-btn.sm.secondary.tr-check', { type: 'button' }, icon('camera'), el('span', previewStream ? 'Stop preview' : 'Check camera'));
+    check.addEventListener('click', async event => {
       if (!allowSyntheticGesture && !event.isTrusted) return;
-      if (previewStream) { stopPreview(); render(room.snapshot()); return; }
+      if (previewStream) { stopPreview(); video.srcObject = null; check.lastChild.textContent = 'Check camera'; paintTile(); return; }
       try {
         previewStream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
-        preview.srcObject = previewStream;
-        previewBtn.textContent = 'Stop preview';
+        video.srcObject = previewStream; check.lastChild.textContent = 'Stop preview'; wants.video = true; cam.setAttribute('aria-pressed', 'true'); paintTile();
       } catch (err) {
-        statusLine.textContent = `Camera unavailable: ${err.message}`;
+        setStatus(`Your camera isn’t available (${err.message}). You can still join with audio.`, true);
       }
     });
-    const joinBtn = document.createElement('button');
-    joinBtn.type = 'button'; joinBtn.className = 'tr-btn primary';
-    joinBtn.textContent = 'Join call';
-    const statusLine = document.createElement('div');
-    statusLine.style.cssText = 'font-size:12px;color:#64748b';
-    statusLine.textContent = snap.agents.length
-      ? `Agents ready: ${snap.agents.map(a => `@${a.handle || a.displayName} (${a.mode === 'audio' ? 'audio' : 'transcript'})`).join(', ')}`
-      : 'Peer-to-peer WebRTC with on-device per-person captions.';
+    const mic = ctl({ name: 'Start with mic on', iconName: 'mic', className: 'toggle', pressed: true, onClick: () => {
+      wants.audio = !wants.audio; mic.setAttribute('aria-pressed', String(wants.audio)); mic.setLabel(wants.audio ? 'Start with mic on' : 'Start muted', wants.audio ? 'mic' : 'mic-off');
+    } });
+    const cam = ctl({ name: 'Start with camera on', iconName: 'camera', className: 'toggle', pressed: true, onClick: () => {
+      wants.video = !wants.video; cam.setAttribute('aria-pressed', String(wants.video)); cam.setLabel(wants.video ? 'Start with camera on' : 'Start with camera off', wants.video ? 'camera' : 'camera-off'); paintTile();
+    } });
+    tile.append(check, el('div.tr-preview-ctl', mic, cam));
 
-    joinBtn.addEventListener('click', async event => {
-      joinBtn.disabled = true;
+    const nameInput = el('input.ds-input', { type: 'text', id: 'tr-call-name', placeholder: 'Enter your display name', maxlength: 80, autocomplete: 'name' });
+    nameInput.value = storedName() || (looksLikeKey(snap.displayName) ? '' : snap.displayName);
+    nameInput.addEventListener('input', paintTile);
+    const here = el('div.tr-here', { 'aria-live': 'polite' });
+    const status = el('p.tr-status', { role: 'status' });
+    const setStatus = (text, error = false) => { status.textContent = text; status.classList.toggle('err', error); };
+    const join = el('button.ds-btn.tr-join', { type: 'button' }, icon('camera'), 'Join call');
+    const doJoin = async event => {
+      join.disabled = true;
+      const name = nameInput.value.trim();
+      if (name) storeName(name);
       stopPreview();
+      setStatus('Joining…');
       try {
-        await room.join(event, { audio: true, video: true, displayName: (nameInput.value || '').trim() || undefined });
+        await room.join(event, { audio: true, video: true, displayName: name || undefined });
+        if (!wants.audio) room.setAudioEnabled(false);
+        if (!wants.video) room.setVideoEnabled(false);
       } catch (err) {
-        joinBtn.disabled = false;
-        statusLine.textContent = `Could not join: ${err.message}`;
+        join.disabled = false;
+        setStatus(`Couldn’t join: ${err.message}. Check that this browser may use your camera and microphone, then try again.`, true);
       }
-    });
+    };
+    join.addEventListener('click', doJoin);
+    nameInput.addEventListener('keydown', event => { if (event.key === 'Enter') join.click(); });
 
-    actions.append(previewBtn, joinBtn);
-    lobby.append(heading, preview, nameLabel, actions, statusLine);
-    return lobby;
+    const lobby = el('section.tr-lobby', tile, el('div.tr-side',
+      el('h2', title),
+      here,
+      el('div.ds-field', el('label', { for: 'tr-call-name' }, 'Your name'), nameInput),
+      join, status,
+      el('p.tr-status', 'Video goes straight between devices when it can. ', whatsThis('Calls connect people’s devices directly. When a network blocks that, an encrypted relay keeps captions, notes and chat going. Captions are made on each person’s own device.', { title: 'How calls connect' }))));
+    paintTile();
+    const update = next => {
+      const people = next.humans.filter(p => p.joined);
+      here.replaceChildren(
+        ...(people.length || next.agents.length ? [el('span', people.length ? 'Already here:' : 'Ready to help:')] : [el('span', 'Nobody else is here yet. Share this page to invite someone.')]),
+        ...people.map(p => el('span.tr-who', avatar(p.peerId, { name: p.displayName }), p.displayName)),
+        ...next.agents.map(a => el('span.tr-who.agent', { title: a.mode === 'audio' ? 'This agent asks to hear the call; you’ll be asked first.' : 'This agent only reads captions.' }, `${agentName(a)} (${a.mode === 'audio' ? 'audio' : 'transcript'})`)));
+    };
+    return { element: lobby, update, destroy() {} };
   };
 
-  const renderActive = (snap) => {
-    const frag = document.createDocumentFragment();
+  // ───────────────────────────────────────── in the call
+  const buildActive = () => {
+    const heading = el('h2', title);
+    const count = el('span.tr-count');
+    const pills = el('div.tr-call-pills');
+    const bar = el('header.tr-call-bar', el('div', { style: 'display:flex;align-items:center;gap:.6rem;flex-wrap:wrap' }, heading, count),
+      el('div', { style: 'display:flex;align-items:center;gap:.5rem;flex-wrap:wrap' }, pills,
+        copyButton(() => location.href.split('#')[0], { label: 'Copy invite link', copied: 'Link copied', className: 'ds-btn ghost sm' })));
+    const notices = el('div.tr-notices');
 
-    // Top bar: title + honest agent & privacy disclosure pills.
-    const bar = document.createElement('header');
-    bar.className = 'tr-call-bar';
-    const h = document.createElement('strong');
-    h.textContent = title;
-    const pills = document.createElement('div');
-    pills.className = 'tr-call-pills';
-
-    for (const agent of snap.agents) {
-      const pill = document.createElement('span');
-      pill.className = `tr-pill${agent.mode === 'audio' || agent.mode === 'av' ? ' audio' : ''}`;
-      pill.textContent = agent.mode === 'audio' || agent.mode === 'av'
-        ? `@${agent.handle || agent.displayName} · ${agent.audioApproved ? 'Listening to audio' : 'Audio requested'}`
-        : `@${agent.handle || agent.displayName} · Transcript only`;
-      pills.append(pill);
-    }
-    if (snap.savingTranscript) {
-      const savePill = document.createElement('span');
-      savePill.className = 'tr-pill saving';
-      savePill.textContent = 'Saving transcript';
-      pills.append(savePill);
-    }
-    if (snap.transportKind === 'cloudflare-sfu') {
-      const sfuPill = document.createElement('span');
-      sfuPill.className = 'tr-pill live';
-      sfuPill.textContent = 'SFU HD · Cloudflare Realtime';
-      pills.append(sfuPill);
-    }
-    const relayCount = snap.humans.filter(p => !p.mediaAvailable).length;
-    if (relayCount > 0) {
-      const relayPill = document.createElement('span');
-      relayPill.className = 'tr-pill relay';
-      relayPill.textContent = `${relayCount} peer(s) on relay — captions & chat active`;
-      pills.append(relayPill);
-    }
-    if (updateNotice?.kind === 'hot-swapped') {
-      const livePill = document.createElement('span');
-      livePill.className = 'tr-pill live';
-      livePill.textContent = `Stage updated live (v${updateNotice.version})`;
-      pills.append(livePill);
-    } else if (updateNotice?.kind === 'reload') {
-      const reloadBtn = document.createElement('button');
-      reloadBtn.type = 'button';
-      reloadBtn.className = 'tr-btn';
-      reloadBtn.style.cssText = 'padding:4px 10px;font-size:12px';
-      reloadBtn.textContent = `Update v${updateNotice.version} ready · Reload`;
-      reloadBtn.addEventListener('click', () => runtime?.publication?.update?.());
-      pills.append(reloadBtn);
-    }
-    bar.append(h, pills);
-    frag.append(bar);
-
-    // Friendly connectivity / SFU guidance banner (never blocks local notes, chat, or captions).
-    const quotaInfo = snap.transportState?.mediaQuota;
-    const upgradeHref = quotaInfo?.upgradeUrl || 'https://tendriller.dev/dashboard/billing';
-    const selfHostHref = quotaInfo?.selfHostUrl || 'https://tendriller.dev/self-host';
-    if (relayCount > 0 && snap.transportKind !== 'cloudflare-sfu' && !dismissedConnectivityTip) {
-      const notice = document.createElement('div');
-      notice.className = 'tr-toast';
-      notice.setAttribute('role', 'status');
-      const copy = document.createElement('span');
-      copy.textContent = quotaInfo?.exhausted
-        ? 'Monthly SFU/TURN media allowance reached. Notes, chat, and live captions are still syncing via encrypted relay. Enable pay-as-you-go, upgrade, or self-host with your own Cloudflare Realtime keys.'
-        : 'A peer’s network blocks direct video/audio (strict NAT/firewall). Notes, chat, and live captions keep syncing via encrypted relay. Enable Pro TURN + SFU for video across strict networks, or self-host with your own Cloudflare Realtime keys.';
-      const actions = document.createElement('div');
-      actions.style.cssText = 'display:flex;gap:6px;flex-wrap:wrap;align-items:center';
-      const upLink = document.createElement('a');
-      upLink.className = 'tr-btn primary';
-      upLink.style.textDecoration = 'none';
-      upLink.href = upgradeHref;
-      upLink.target = '_blank';
-      upLink.rel = 'noopener';
-      upLink.textContent = quotaInfo?.exhausted ? 'Manage billing' : 'Enable Pro TURN + SFU';
-      const shLink = document.createElement('a');
-      shLink.className = 'tr-btn';
-      shLink.style.textDecoration = 'none';
-      shLink.href = selfHostHref;
-      shLink.target = '_blank';
-      shLink.rel = 'noopener';
-      shLink.textContent = 'Self-host guide';
-      const dismiss = document.createElement('button');
-      dismiss.type = 'button'; dismiss.className = 'tr-btn'; dismiss.textContent = 'Dismiss';
-      dismiss.addEventListener('click', () => { dismissedConnectivityTip = true; render(room.snapshot()); });
-      actions.append(upLink, shLink, dismiss);
-      notice.append(copy, actions);
-      frag.append(notice);
-    } else if (snap.humans.length >= 4 && snap.videoEnabled && snap.transportKind !== 'cloudflare-sfu' && !dismissedMeshTip) {
-      const meshTip = document.createElement('div');
-      meshTip.className = 'tr-toast';
-      meshTip.setAttribute('role', 'status');
-      const copy = document.createElement('span');
-      copy.textContent = `${snap.humans.length + 1} people are in this peer-to-peer mesh video call. Switch to audio-only to save upload bandwidth, upgrade to Pro SFU, or self-host with Cloudflare Realtime.`;
-      const actions = document.createElement('div');
-      actions.style.cssText = 'display:flex;gap:6px;flex-wrap:wrap;align-items:center';
-      const audioBtn = document.createElement('button');
-      audioBtn.type = 'button'; audioBtn.className = 'tr-btn'; audioBtn.textContent = 'Audio-only';
-      audioBtn.addEventListener('click', () => { void room.setVideoEnabled(false); });
-      const upLink = document.createElement('a');
-      upLink.className = 'tr-btn primary';
-      upLink.style.textDecoration = 'none';
-      upLink.href = upgradeHref;
-      upLink.target = '_blank';
-      upLink.rel = 'noopener';
-      upLink.textContent = 'Upgrade to SFU';
-      const dismiss = document.createElement('button');
-      dismiss.type = 'button'; dismiss.className = 'tr-btn'; dismiss.textContent = 'Dismiss';
-      dismiss.addEventListener('click', () => { dismissedMeshTip = true; render(room.snapshot()); });
-      actions.append(audioBtn, upLink, dismiss);
-      meshTip.append(copy, actions);
-      frag.append(meshTip);
-    }
-
-    // Explicit agent audio consent toasts.
-    for (const req of audioConsentPrompts.values()) {
-      const toast = document.createElement('div');
-      toast.className = 'tr-toast';
-      const label = document.createElement('span');
-      label.textContent = `@${req.handle || req.agentKey.slice(0, 8)} requested live audio access`;
-      const btns = document.createElement('div');
-      btns.style.cssText = 'display:flex;gap:6px';
-      const allow = document.createElement('button');
-      allow.type = 'button'; allow.className = 'tr-btn primary'; allow.textContent = 'Allow audio';
-      allow.addEventListener('click', () => { audioConsentPrompts.delete(req.agentKey); room.approveAgentAudio(req.agentKey, true); });
-      const decline = document.createElement('button');
-      decline.type = 'button'; decline.className = 'tr-btn'; decline.textContent = 'Transcript only';
-      decline.addEventListener('click', () => { audioConsentPrompts.delete(req.agentKey); room.approveAgentAudio(req.agentKey, false); });
-      btns.append(allow, decline);
-      toast.append(label, btns);
-      frag.append(toast);
-    }
-
-    // Main split: Video grid + Per-person live transcript panel.
-    const main = document.createElement('div');
-    main.className = 'tr-call-main';
-    const grid = document.createElement('div');
-    grid.className = 'tr-grid';
-
-    // Local tile
-    const localTile = document.createElement('div');
-    localTile.className = `tr-tile${snap.speakingLevel > 0.08 ? ' speaking' : ''}`;
-    const localVideo = document.createElement('video');
-    localVideo.autoplay = true; localVideo.muted = true; localVideo.playsInline = true;
-    if (snap.localStream) localVideo.srcObject = snap.localStream;
-    const localLabel = document.createElement('span');
-    localLabel.className = 'tr-tile-label';
-    localLabel.textContent = `${snap.displayName} (You)${snap.audioEnabled ? '' : ' · Muted'}`;
-    localTile.append(localVideo, localLabel);
-    grid.append(localTile);
-
-    // Remote human tiles
-    for (const peer of snap.humans) {
-      const tile = document.createElement('div');
-      tile.className = `tr-tile${peer.speaking ? ' speaking' : ''}`;
-      const video = document.createElement('video');
-      video.autoplay = true; video.playsInline = true;
-      if (peer.stream) video.srcObject = peer.stream;
-      const lbl = document.createElement('span');
-      lbl.className = 'tr-tile-label';
-      lbl.textContent = `${peer.displayName}${peer.muted ? ' · Muted' : ''}${peer.mediaAvailable ? '' : ' · Relay (no video)'}`;
-      tile.append(video, lbl);
-      grid.append(tile);
-    }
-
-    // Transcript panel
-    const panel = document.createElement('aside');
-    panel.className = 'tr-panel';
-    const head = document.createElement('div');
-    head.className = 'tr-panel-head';
-    head.textContent = 'Live Per-Person Transcript';
-    const saveToggle = document.createElement('button');
-    saveToggle.type = 'button'; saveToggle.className = 'tr-btn';
-    saveToggle.style.cssText = 'padding:4px 8px;font-size:12px';
-    saveToggle.textContent = snap.savingTranscript ? 'Stop saving' : 'Save transcript';
-    saveToggle.addEventListener('click', () => room.setPersistTranscript(!snap.savingTranscript));
-    head.append(saveToggle);
-
-    const feed = document.createElement('div');
-    feed.className = 'tr-feed';
-    feed.setAttribute('aria-live', 'polite');
-    if (snap.transcript.length === 0) {
-      const empty = document.createElement('div');
-      empty.style.color = '#64748b';
-      empty.textContent = 'Per-person captions will appear here as participants speak.';
-      feed.append(empty);
-    } else {
-      for (const u of snap.transcript.slice(-100)) {
-        const row = document.createElement('div');
-        row.className = 'tr-utt';
-        const meta = document.createElement('div');
-        meta.className = 'tr-utt-meta';
-        meta.textContent = `${u.displayName} · ${new Date(u.startedAtMs).toLocaleTimeString()}${u.persisted ? ' · saved' : ''}`;
-        const body = document.createElement('div');
-        body.textContent = u.text;
-        row.append(meta, body);
-        feed.append(row);
+    // Tiles are keyed by participant and kept: a re-render never recreates a <video>.
+    const grid = el('div.tr-grid');
+    const tiles = new Map();
+    const tileFor = key => {
+      let t = tiles.get(key);
+      if (!t) {
+        const video = el('video', { autoplay: true, playsInline: true });
+        const label = el('span.tr-tile-label');
+        const face = el('div.tr-face');
+        const tile = el('div.tr-tile', video, face, el('div.tr-tag', el('span.tr-muted', { title: 'Muted' }, icon('mic-off')), label));
+        t = { tile, video, label, face, faceName: null };
+        tiles.set(key, t);
       }
+      return t;
+    };
+    const paintTile = (t, { stream, label, name, key, speaking, muted, showVideo, mirror }) => {
+      if (t.video.srcObject !== stream) t.video.srcObject = stream;
+      if (t.label.textContent !== label) t.label.textContent = label;
+      if (t.faceName !== name) { t.faceName = name; t.face.replaceChildren(avatar(key, { name })); }
+      t.tile.classList.toggle('speaking', speaking);
+      t.tile.classList.toggle('muted', muted);
+      t.tile.classList.toggle('no-video', !showVideo);
+      t.tile.classList.toggle('mirror', Boolean(mirror));
+    };
+
+    // Side panel: captions, and shared notes when the domain has them.
+    let tab = 'captions';
+    const tabs = el('div.tr-tabs', { role: 'tablist', 'aria-label': 'Call panel' });
+    const saveToggle = el('button.ds-btn.ghost.sm', { type: 'button' });
+    const head = el('div.tr-panel-head', tabs, saveToggle);
+    const feed = el('div.tr-feed', { 'aria-live': 'polite', role: 'log', 'aria-label': 'Live captions' });
+    const foot = el('div.tr-panel-foot');
+    const panel = el('aside.tr-panel', head, feed, foot);
+
+    // Shared notes composer: a kind, a line of text, and the conversation's last lines as one-click starting points.
+    let kind = 'note', ref = null;
+    const kindButtons = KINDS.map(k => el('button.tr-kind', { type: 'button', 'aria-pressed': String(k.id === kind), onclick: () => { kind = k.id; for (const [i, b] of kindButtons.entries()) b.setAttribute('aria-pressed', String(KINDS[i].id === kind)); noteInput.input.placeholder = placeholderFor(); } }, `${k.mark} ${k.label}`));
+    const placeholderFor = () => ({ note: 'Write a note for everyone', decision: 'What did you decide?', action: 'Who does what, by when?' })[kind];
+    const composeBox = el('div');
+    const noteInput = mountSmartInput(composeBox, { id: 'tr-note-text', placeholder: placeholderFor(), maxlength: 4000, field: 'call-note', chips: 'never',
+      providers: [localSuggestions(() => room.snapshot().transcript.slice(-6).reverse().map(u => ({ value: u.text, detail: u.displayName, utteranceId: u.utteranceId })))],
+      onPick: s => { noteInput.setValue(s.value); ref = s.utteranceId ?? null; },
+      onInput: () => { ref = null; },
+      onSubmit: () => void addNote() });
+    const add = el('button.ds-btn.sm', { type: 'button', onclick: () => void addNote() }, icon('plus'), 'Add');
+    const compose = el('div.tr-compose', el('div.tr-kinds', ...kindButtons), el('div', { style: 'display:flex;gap:6px;align-items:start' }, el('div', { style: 'flex:1' }, composeBox), add));
+    async function addNote(text = noteInput.input.value.trim(), noteKind = kind, refUtteranceId = ref) {
+      if (!text) { noteInput.setError('Write something first, or pick a line from the conversation.'); return; }
+      noteInput.setError(null);
+      try {
+        await session.command('callNoteAdd', { callId, kind: noteKind, text: text.slice(0, 4000), ...(refUtteranceId ? { refUtteranceId } : {}) });
+        if (text === noteInput.input.value.trim()) { noteInput.setValue(''); ref = null; }
+        toast(`${KINDS.find(k => k.id === noteKind).label} added for everyone`);
+        void refreshDurable();
+      } catch (error) { toast(`Couldn’t add that: ${error.message ?? error}`, { tone: 'danger' }); }
     }
-    panel.append(head, feed);
-    main.append(grid, panel);
-    frag.append(main);
 
-    // Bottom controls bar
-    const controls = document.createElement('div');
-    controls.className = 'tr-controls';
-    const micBtn = document.createElement('button');
-    micBtn.type = 'button'; micBtn.className = 'tr-btn toggle';
-    micBtn.setAttribute('aria-pressed', String(snap.audioEnabled));
-    micBtn.textContent = snap.audioEnabled ? 'Mute mic' : 'Unmute mic';
-    micBtn.addEventListener('click', () => room.setAudioEnabled(!snap.audioEnabled));
+    let feedSignature = '';
+    const paintPanel = snap => {
+      const tabList = [{ id: 'captions', label: 'Captions', icon: 'captions', n: snap.transcript.length }, ...(notesEnabled ? [{ id: 'notes', label: 'Notes', icon: 'list', n: sharedNotes.length }] : [])];
+      if (!tabList.some(t => t.id === tab)) tab = 'captions';
+      const tabsSig = tabList.map(t => `${t.id}${t.n}${t.id === tab}`).join();
+      if (tabs.dataset.sig !== tabsSig) {
+        tabs.dataset.sig = tabsSig;
+        tabs.replaceChildren(...tabList.map(t => el('button.tr-tab', { type: 'button', role: 'tab', 'aria-selected': String(t.id === tab), onclick: () => { tab = t.id; feedSignature = ''; paintPanel(room.snapshot()); } },
+          icon(t.icon), t.label, t.n ? el('span.n', String(t.n)) : null)));
+      }
+      saveToggle.hidden = tab !== 'captions';
+      const saveText = snap.savingTranscript ? 'Stop saving' : 'Save transcript';
+      if (saveToggle.textContent !== saveText) saveToggle.replaceChildren(icon(snap.savingTranscript ? 'close' : 'download'), saveText);
+      saveToggle.onclick = () => room.setPersistTranscript(!snap.savingTranscript);
+      compose.hidden = tab !== 'notes';
+      if (compose.parentNode !== panel) panel.append(compose);
+      foot.hidden = tab !== 'captions';
+      foot.replaceChildren(el('span', snap.savingTranscript ? 'Saving for everyone on this page.' : 'Captions stay on screen and aren’t saved.'),
+        whatsThis('Each person’s device turns their own speech into captions. Nothing is saved unless someone turns on “Save transcript”, and everyone sees a red “Saving transcript” pill while it’s on.', { title: 'Captions and privacy' }));
+      const sig = tab === 'captions'
+        ? `c|${snap.transcript.length}|${snap.transcript.at(-1)?.utteranceId ?? ''}|${snap.transcript.at(-1)?.text?.length ?? 0}|${snap.transcript.filter(u => u.persisted).length}|${notesEnabled}`
+        : `n|${sharedNotes.length}|${sharedNotes.at(-1)?.id ?? ''}`;
+      if (sig === feedSignature) return;
+      feedSignature = sig;
+      const atBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 40;
+      feed.setAttribute('aria-label', tab === 'captions' ? 'Live captions' : 'Shared notes');
+      if (tab === 'captions') {
+        feed.replaceChildren(...(snap.transcript.length === 0
+          ? [el('div.tr-empty', el('span.tr-big', '💬'), el('b', 'Captions appear here'), el('span', 'As people talk, each line shows up with their name.'))]
+          : snap.transcript.slice(-100).map(u => el('div.tr-utt', avatar(u.author ?? u.displayName, { name: u.displayName }),
+            el('div.tr-utt-meta', el('b', u.displayName), el('span', clockTime(u.startedAtMs)), u.persisted ? el('span', { title: 'Saved for everyone on this page' }, '· saved') : null),
+            el('div.tr-utt-text', u.text),
+            notesEnabled ? el('button.ds-btn.ghost.sm.tr-pin', { type: 'button', title: 'Turn this into an action item', onclick: () => void addNote(u.text, 'action', u.utteranceId) }, '🎯') : null))));
+      } else {
+        const groups = KINDS.map(k => [k, sharedNotes.filter(n => n.kind === k.id)]).filter(([, items]) => items.length);
+        feed.replaceChildren(...(sharedNotes.length === 0
+          ? [el('div.tr-empty', el('span.tr-big', '📝'), el('b', 'Nothing noted yet'), el('span', 'Add a note, a decision or an action below. Everyone on this page sees it, during and after the call.'))]
+          : groups.map(([k, items]) => el('div.tr-notes', el('div.tr-utt-meta', el('b', `${k.label}s`), el('span', String(items.length))),
+            ...items.slice(-40).map(n => el('div.tr-note', { dataset: { kind: n.kind } }, el('span.k', k.mark), el('span.t', n.text), el('span.m', `${n.displayName ?? 'Someone'} · `, timeAgo(n.atMs))))))));
+      }
+      if (atBottom || tab === 'captions') feed.scrollTop = feed.scrollHeight;
+    };
 
-    const camBtn = document.createElement('button');
-    camBtn.type = 'button'; camBtn.className = 'tr-btn toggle';
-    camBtn.setAttribute('aria-pressed', String(snap.videoEnabled));
-    camBtn.textContent = snap.videoEnabled ? 'Turn off camera' : 'Turn on camera';
-    camBtn.addEventListener('click', () => room.setVideoEnabled(!snap.videoEnabled));
+    // Controls: one row of round buttons. Text labels stay accessible names on phones.
+    const micBtn = ctl({ name: 'Mute mic', iconName: 'mic', className: 'toggle', pressed: true, onClick: () => room.setAudioEnabled(!room.snapshot().audioEnabled) });
+    const camBtn = ctl({ name: 'Turn off camera', iconName: 'camera', className: 'toggle', pressed: true, onClick: () => room.setVideoEnabled(!room.snapshot().videoEnabled) });
+    const screenBtn = ctl({ name: 'Share screen', iconName: 'screen', onClick: event => {
+      if (room.snapshot().screenSharing) room.stopScreenShare();
+      else void room.startScreenShare(event).catch(error => { if (error?.name !== 'NotAllowedError') toast(`Couldn’t share your screen: ${error.message ?? error}`, { tone: 'danger' }); });
+    } });
+    const leaveBtn = ctl({ name: 'Leave call', iconName: 'hangup', className: 'danger', onClick: () => { void room.leave(); } });
+    const controls = el('div.tr-controls', { role: 'toolbar', 'aria-label': 'Call controls' }, micBtn, camBtn, screenBtn, leaveBtn);
 
-    const screenBtn = document.createElement('button');
-    screenBtn.type = 'button'; screenBtn.className = 'tr-btn';
-    screenBtn.textContent = snap.screenSharing ? 'Stop sharing' : 'Share screen';
-    screenBtn.addEventListener('click', event => {
-      if (snap.screenSharing) room.stopScreenShare();
-      else void room.startScreenShare(event).catch(() => {});
-    });
+    const main = el('div.tr-call-main', grid, panel);
+    const element = el('div.tr-call', bar, notices, main, controls);
 
-    const leaveBtn = document.createElement('button');
-    leaveBtn.type = 'button'; leaveBtn.className = 'tr-btn danger';
-    leaveBtn.textContent = 'Leave call';
-    leaveBtn.addEventListener('click', () => { void room.leave(); });
+    let pillSig = '', noticeSig = '';
+    const update = snap => {
+      const people = snap.humans.length + 1;
+      count.textContent = `${people} ${people === 1 ? 'person' : 'people'}${snap.agents.length ? ` · ${snap.agents.length} ${snap.agents.length === 1 ? 'agent' : 'agents'}` : ''}`;
 
-    controls.append(micBtn, camBtn, screenBtn, leaveBtn);
-    frag.append(controls);
-    return frag;
+      // Pills: honest disclosure of every agent, transcript saving, the relay and live stage updates.
+      const relayCount = snap.humans.filter(p => !p.mediaAvailable).length;
+      const pillSpecs = [
+        ...snap.agents.map(agent => (agent.mode === 'audio' || agent.mode === 'av'
+          ? ['audio', `${agentName(agent)} · ${agent.audioApproved ? 'Listening to audio' : 'Audio requested'}`, 'This agent can hear the call only after someone allows it.']
+          : ['', `${agentName(agent)} · Transcript only`, 'This agent reads captions; it can’t hear audio or see video.'])),
+        ...(snap.savingTranscript ? [['saving', 'Saving transcript', 'Captions are being saved to this page for everyone on it.']] : []),
+        ...(snap.transportKind === 'cloudflare-sfu' ? [['live', 'HD relay on', 'Video goes through Cloudflare Realtime, so strict networks still get video.']] : []),
+        ...(relayCount > 0 ? [['relay', `${relayCount} on relay · captions still work`, 'Their network blocks direct video. Captions, notes and chat keep flowing over the encrypted relay.']] : []),
+        ...(updateNotice?.kind === 'hot-swapped' ? [['live', `Shared view updated (v${updateNotice.version})`, 'A new version of this page’s views arrived without interrupting the call.']] : []),
+      ];
+      const nextPillSig = JSON.stringify([pillSpecs, updateNotice?.kind === 'reload' ? updateNotice.version : null]);
+      if (nextPillSig !== pillSig) {
+        pillSig = nextPillSig;
+        pills.replaceChildren(...pillSpecs.map(([cls, text, hint]) => el(`span.tr-pill${cls ? `.${cls}` : ''}`, { title: hint }, text)),
+          ...(updateNotice?.kind === 'reload' ? [el('button.ds-btn.secondary.sm', { type: 'button', onclick: () => runtime?.publication?.update?.() }, icon('refresh'), `Update ready · Reload`)] : []));
+      }
+
+      // Notices: connectivity help, a large mesh, and agents asking to hear the call.
+      const quotaInfo = snap.transportState?.mediaQuota;
+      const upgradeHref = quotaInfo?.upgradeUrl || 'https://tendriller.dev/dashboard/billing';
+      const selfHostHref = quotaInfo?.selfHostUrl || 'https://tendriller.dev/self-host';
+      const showRelayTip = relayCount > 0 && snap.transportKind !== 'cloudflare-sfu' && !dismissedConnectivityTip;
+      const showMeshTip = !showRelayTip && snap.humans.length >= 4 && snap.videoEnabled && snap.transportKind !== 'cloudflare-sfu' && !dismissedMeshTip;
+      const nextNoticeSig = JSON.stringify([showRelayTip, quotaInfo?.exhausted, showMeshTip, snap.humans.length, [...audioConsentPrompts.keys()]]);
+      if (nextNoticeSig !== noticeSig) {
+        noticeSig = nextNoticeSig;
+        const link = (href, text, primary) => el(`a.ds-btn.sm${primary ? '' : '.secondary'}`, { href, target: '_blank', rel: 'noopener' }, text);
+        const dismiss = onClick => el('button.ds-btn.ghost.sm', { type: 'button', 'aria-label': 'Dismiss', onclick: onClick }, icon('close'));
+        notices.replaceChildren(
+          ...(showRelayTip ? [el('div.tr-toast', { role: 'status', dataset: { tone: 'warn' } },
+            el('span', icon('cloud'), el('span', quotaInfo?.exhausted
+              ? 'This month’s video relay allowance is used up. Captions, notes and chat still work over the encrypted relay.'
+              : `${relayCount === 1 ? 'Someone’s network blocks' : 'Some networks block'} direct video. Captions, notes and chat still work over the encrypted relay.`)),
+            el('div.tr-acts', link(upgradeHref, quotaInfo?.exhausted ? 'Manage billing' : 'Get video on any network', true), link(selfHostHref, 'Self-host guide'),
+              dismiss(() => { dismissedConnectivityTip = true; noticeSig = ''; update(room.snapshot()); })))] : []),
+          ...(showMeshTip ? [el('div.tr-toast', { role: 'status' },
+            el('span', icon('pulse'), el('span', `${snap.humans.length + 1} people are sending video to each other directly. Turning your camera off saves upload bandwidth.`)),
+            el('div.tr-acts', el('button.ds-btn.secondary.sm', { type: 'button', onclick: () => { void room.setVideoEnabled(false); } }, icon('camera-off'), 'Audio-only'), link(upgradeHref, 'Use the HD relay', true),
+              dismiss(() => { dismissedMeshTip = true; noticeSig = ''; update(room.snapshot()); })))] : []),
+          ...[...audioConsentPrompts.values()].map(req => el('div.tr-toast', { role: 'alert', dataset: { tone: 'ask' } },
+            el('span', icon('mic'), el('span', el('b', `@${req.handle || req.agentKey.slice(0, 8)} wants to hear the call. `), 'It reads captions now; allowing audio lets it listen live.')),
+            el('div.tr-acts',
+              el('button.ds-btn.sm', { type: 'button', onclick: () => { audioConsentPrompts.delete(req.agentKey); room.approveAgentAudio(req.agentKey, true); } }, 'Allow audio'),
+              el('button.ds-btn.secondary.sm', { type: 'button', onclick: () => { audioConsentPrompts.delete(req.agentKey); room.approveAgentAudio(req.agentKey, false); } }, 'Transcript only')))));
+      }
+
+      // Tiles: you first, then everyone else, in roster order.
+      const keep = new Set(['self']);
+      const self = tileFor('self');
+      paintTile(self, { stream: snap.screenSharing && snap.screenStream ? snap.screenStream : snap.localStream, key: snap.displayName, name: snap.displayName,
+        label: `${snap.displayName} (You)${snap.audioEnabled ? '' : ' · Muted'}`, speaking: snap.speakingLevel > 0.08, muted: !snap.audioEnabled,
+        showVideo: Boolean(snap.localStream) && (snap.videoEnabled || snap.screenSharing), mirror: !snap.screenSharing });
+      const order = [self.tile];
+      for (const peer of snap.humans) {
+        keep.add(peer.peerId);
+        const t = tileFor(peer.peerId);
+        paintTile(t, { stream: peer.stream, key: peer.peerId, name: peer.displayName,
+          label: `${peer.displayName}${peer.muted ? ' · Muted' : ''}${peer.mediaAvailable ? '' : ' · Relay (no video)'}`,
+          speaking: peer.speaking, muted: peer.muted, showVideo: Boolean(peer.stream) && (peer.cameraOn || peer.screenSharing) && peer.mediaAvailable });
+        order.push(t.tile);
+      }
+      for (const [key, t] of tiles) if (!keep.has(key)) { t.video.srcObject = null; t.tile.remove(); tiles.delete(key); }
+      if (order.some((node, i) => grid.children[i] !== node) || grid.children.length !== order.length) grid.replaceChildren(...order);
+      grid.dataset.count = String(order.length);
+
+      micBtn.setAttribute('aria-pressed', String(snap.audioEnabled));
+      micBtn.setLabel(snap.audioEnabled ? 'Mute mic' : 'Unmute mic', snap.audioEnabled ? 'mic' : 'mic-off');
+      camBtn.setAttribute('aria-pressed', String(snap.videoEnabled));
+      camBtn.setLabel(snap.videoEnabled ? 'Turn off camera' : 'Turn on camera', snap.videoEnabled ? 'camera' : 'camera-off');
+      screenBtn.classList.toggle('on', snap.screenSharing);
+      screenBtn.setLabel(snap.screenSharing ? 'Stop sharing' : 'Share screen');
+      paintPanel(snap);
+    };
+    return { element, update, destroy() { for (const t of tiles.values()) t.video.srcObject = null; } };
   };
 
-  const render = (snap) => {
+  // The lobby and the call are each built once and then updated in place.
+  let active = null, activeJoined = null;
+  const render = snap => {
     syncReloadHold(snap.joined);
-    callLayer.replaceChildren(snap.joined ? renderActive(snap) : renderLobby(snap));
+    if (!active || activeJoined !== snap.joined) {
+      active?.destroy();
+      active = snap.joined ? buildActive() : buildLobby(snap);
+      activeJoined = snap.joined;
+      callLayer.replaceChildren(active.element);
+    }
+    active.update(snap);
   };
 
   const offRoom = room.subscribe(render);
+  void refreshDurable();
 
   return Object.freeze({
     room,
@@ -537,6 +582,7 @@ export async function mountCallRoom({
       offRoom();
       offChange();
       syncReloadHold(false);
+      active?.destroy();
       await facetsApi?.dispose();
       await room.dispose();
     },

@@ -198,6 +198,7 @@ test('on a phone the runtime dock has its own slot at the tab bar’s right end 
 test('people decide, tick tasks, steer and chat; each is one recorded command with a fresh operation id', { timeout: 30000 }, async t => {
   const { page, errors } = await open(t, { viewport: { width: 1280, height: 900 } });
   const approval = page.locator('#decision-d1');
+  await approval.getByText('Add a note for the agent').click();
   await approval.locator('textarea').fill('staging first');
   await approval.getByRole('button', { name: 'Approve' }).click();
   await page.waitForFunction(() => /Approved — staging first/.test(document.querySelector('#decision-d1')?.textContent ?? ''));

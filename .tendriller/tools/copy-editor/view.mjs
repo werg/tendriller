@@ -15,9 +15,10 @@ const STYLES = `
 .ce-btn:disabled{opacity:.48;cursor:default}
 .ce-btn-primary{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}
 .ce-btn-primary:hover:not(:disabled){filter:brightness(1.07);background:var(--accent)}
-.ce-stage{position:relative;min-height:340px;background:var(--bg)}
-.ce-frame{width:100%;height:clamp(340px,46vh,480px);border:0;display:block;background:#fff}
-.ce-empty{padding:28px 20px;color:var(--text-secondary);font-size:.9rem;line-height:1.55}
+.ce-stage{position:relative;min-height:460px;background:var(--bg)}
+.ce-frame{width:100%;height:clamp(460px,58vh,720px);border:0;display:block;background:#fff}
+.ce-hint{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;padding:8px 16px;font-size:.78rem;color:var(--text-secondary);background:color-mix(in srgb,var(--accent) 6%,var(--surface-1));border-bottom:1px solid var(--border)}
+.ce-empty{padding:36px 24px;color:var(--text-secondary);font-size:.9rem;line-height:1.6;display:grid;gap:10px;justify-items:start}
 .ce-tray{border-top:1px solid var(--border);padding:14px 16px;display:grid;gap:12px;background:var(--surface-1)}
 .ce-tray-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px}
 .ce-tray-head h4{margin:0;font-size:.78rem;text-transform:uppercase;letter-spacing:.07em;color:var(--text-secondary)}
@@ -57,6 +58,7 @@ export function mount(container, initialCtx) {
   let mountedTreeId = null;
   let treeLoading = false;
   let statusMessage = '';
+  let pendingActionId = null;
   let destroyed = false;
 
   const styleEl = document.createElement('style');
@@ -69,18 +71,24 @@ export function mount(container, initialCtx) {
   pageSelect.setAttribute('aria-label', 'Preview page');
   const editBadge = el('span', 'ce-pill', '0 pending');
   const previewMetaPill = el('span', 'ce-pill', 'No preview');
+  const runnerSelect = el('select', 'ce-select');
+  runnerSelect.setAttribute('aria-label', 'Checkout runner');
   const rebuildBtn = el('button', 'ce-btn', 'Refresh preview');
   rebuildBtn.type = 'button';
   headLeft.append(pageSelect, editBadge, previewMetaPill);
-  headRight.append(rebuildBtn);
+  headRight.append(runnerSelect, rebuildBtn);
   head.append(headLeft, headRight);
 
+  const hintBar = el('div', 'ce-hint');
+  hintBar.append(
+    el('span', '', 'Click any highlighted text in the preview to edit inline — changes save automatically to your pending tray below.'),
+  );
   const stage = el('div', 'ce-stage');
   const iframe = el('iframe', 'ce-frame');
   iframe.setAttribute('sandbox', 'allow-same-origin');
   iframe.setAttribute('title', 'Editable site page preview');
   const emptyNotice = el('div', 'ce-empty');
-  stage.append(iframe, emptyNotice);
+  stage.append(hintBar, iframe, emptyNotice);
 
   const tray = el('div', 'ce-tray');
   const trayHead = el('div', 'ce-tray-head');
@@ -237,13 +245,70 @@ export function mount(container, initialCtx) {
       loadActivePreviewPage();
     } catch (err) {
       treeLoading = false;
+      try { window.tendril?.errors?.report?.(err, 'tool:copy-editor:preview'); } catch {}
       setStatus(`Preview load failed: ${err.message}`, 'warn');
-      loadActivePreviewPage();
+      iframe.hidden = true;
+      emptyNotice.hidden = false;
+      const retryBtn = el('button', 'ce-btn ce-btn-primary', 'Retry preview');
+      retryBtn.type = 'button';
+      retryBtn.addEventListener('click', () => { mountedTreeId = null; void ensurePreviewTree(); });
+      emptyNotice.replaceChildren(
+        el('strong', '', 'Could not load encrypted preview yet'),
+        el('span', '', err.message || 'The encrypted preview assets may still be syncing from your agent.'),
+        retryBtn,
+      );
     }
+  }
+
+  function populateRunners() {
+    const current = runnerSelect.value;
+    const runners = (ctx.hub?.machines ?? []).filter(machine => /^runner-[a-f0-9]{64}-[a-f0-9]{32}$/.test(machine.id));
+    const placeholder = el('option', '', runners.length ? 'Select checkout runner' : 'No checkout runners');
+    placeholder.value = '';
+    runnerSelect.replaceChildren(placeholder);
+    for (const runner of runners) {
+      const option = el('option', '', runner.hostname + (runner.runnerOnline ? '' : ' (offline)'));
+      option.value = runner.id;
+      runnerSelect.append(option);
+    }
+    const selected = current || state.preview?.runnerId;
+    if (runners.some(runner => runner.id === selected)) runnerSelect.value = selected;
+    runnerSelect.disabled = runners.length === 0;
+  }
+
+  async function accepted(operation) {
+    const result = await operation.materialized({ signal: AbortSignal.timeout(15_000) });
+    if (result.outcome !== 'accepted') throw Error('Copy Editor action rejected (' + (result.rejectionCode ?? result.outcome) + ').');
+  }
+
+  function queueOnRunner(action, payload, pendingText, successText) {
+    const runner = runnerSelect.value;
+    if (!runner) { setStatus('Select a checkout runner to continue.', 'warn'); return; }
+    setStatus(pendingText);
+    void ctx.bridge.requestHostAction(action, payload, { targetMachine: runner }).then(async operation => {
+      await accepted(operation);
+      pendingActionId = operation.operationId;
+      setStatus(successText, 'ok');
+      renderActionResult();
+    })
+      .catch(error => setStatus(error.message, 'warn'));
+  }
+
+  function renderActionResult() {
+    if (!pendingActionId) return;
+    const action = ctx.hub?.hostActions?.find(item => item.id === pendingActionId);
+    if (!action || !['done', 'failed', 'cancelled'].includes(action.status)) return;
+    pendingActionId = null;
+    if (action.status === 'failed') setStatus(action.result?.error || 'Checkout action failed.', 'warn');
+    else if (action.status === 'cancelled') setStatus('Checkout action cancelled.', 'warn');
+    else if (action.result?.previewError) setStatus(`Batch applied. Preview refresh failed. ${action.result.previewError}`, 'warn');
+    else setStatus(action.payload?.action === 'apply_batch' ? 'Copy batch applied to the checkout.' : 'Preview refreshed.', 'ok');
   }
 
   function renderUI() {
     populateTargets();
+    populateRunners();
+    renderActionResult();
     const pages = state.preview?.pages ?? [];
     const prevVal = activePageId;
     pageSelect.replaceChildren();
@@ -325,12 +390,7 @@ export function mount(container, initialCtx) {
           const applyBtn = el('button', 'ce-btn', 'Apply to checkout');
           applyBtn.type = 'button';
           applyBtn.addEventListener('click', () => {
-            const runner = (ctx.hub?.machines ?? []).find(m => m.id?.startsWith('runner-'));
-            if (!runner) { setStatus('Start `tendril hub runner` to apply edits to checkout.', 'warn'); return; }
-            setStatus(`Queued apply for ${b.batchId}…`);
-            void ctx.bridge.requestHostAction('apply_batch', { batchId: b.batchId }, { targetMachine: runner.id })
-              .then(() => setStatus(`Queued apply_batch on ${runner.hostname}`, 'ok'))
-              .catch(err => setStatus(err.message, 'warn'));
+            queueOnRunner('apply_batch', { batchId: b.batchId }, 'Requesting batch application…', 'Batch queued for the selected checkout.');
           });
           right.append(applyBtn);
         }
@@ -347,12 +407,7 @@ export function mount(container, initialCtx) {
   });
 
   rebuildBtn.addEventListener('click', () => {
-    const runner = (ctx.hub?.machines ?? []).find(m => m.id?.startsWith('runner-'));
-    if (!runner) { setStatus('Start `tendril hub runner` (or run `tendril hub tool run copy-editor rebuild_preview`).', 'warn'); return; }
-    setStatus(`Requesting preview refresh on ${runner.hostname}…`);
-    void ctx.bridge.requestHostAction('rebuild_preview', {}, { targetMachine: runner.id })
-      .then(() => setStatus('Preview refresh queued', 'ok'))
-      .catch(err => setStatus(err.message, 'warn'));
+    queueOnRunner('rebuild_preview', {}, 'Requesting preview refresh…', 'Preview refresh queued.');
   });
 
   submitBtn.addEventListener('click', () => {
@@ -377,6 +432,7 @@ export function mount(container, initialCtx) {
         batchId,
         page,
         note,
+        ...(state.preview?.treeId ? { previewTreeId: state.preview.treeId } : {}),
         edits: edits.map(({ key, before, after }) => ({ key, before, after })),
       },
       {
@@ -385,7 +441,7 @@ export function mount(container, initialCtx) {
         toHandles: targetHandle ? [targetHandle] : [],
         data: { kind: 'tool.submit', tool: 'copy-editor', batchId, page, editCount: edits.length, keys: edits.map(e => e.key), summary },
       },
-    ).then(() => {
+    ).then(accepted).then(() => {
       noteInput.value = '';
       setStatus(`Submitted ${batchId} to ${targetHandle ? `@${targetHandle}` : `#${ctx.room || 'main'}`}`, 'ok');
     }).catch(err => {

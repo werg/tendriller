@@ -1,8 +1,11 @@
-import { execFile, execFileSync } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
 import { mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
 import { delimiter, join } from 'node:path';
 import { promisify } from 'node:util';
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
+import { LOCAL_WORKER_HOST_RULES } from '../../scripts/e2e-network.mjs';
 import { createAgentWorkspace } from './agent-workspace';
 import { claim, OWNER, SERVICE, signInFixture } from './local-helpers';
 
@@ -90,6 +93,79 @@ execFileSync(process.execPath, ${JSON.stringify(['--import', ws.preload, ws.cli,
     expect((await readFile(launches, 'utf8')).trim().split('\n')).toHaveLength(1);
   } finally {
     await context.close();
+    await ws.cleanup(ids);
+  }
+});
+
+test('the default preview bridge opens a local app in two isolated browser tabs', async ({ playwright }) => {
+  test.setTimeout(240_000);
+  const ws = await createAgentWorkspace('e2e-hub-preview-');
+  const ids: string[] = [];
+  const browser = await playwright.chromium.launch({
+    executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined,
+    // Wrangler's local certificate must also be accepted by the preview Service Worker.
+    args: ['--ignore-certificate-errors', `--host-resolver-rules=${LOCAL_WORKER_HOST_RULES}`],
+  });
+  const context = await browser.newContext();
+  const localApp = createServer((req, res) => {
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+    res.end(req.url === '/next' ? '<h1>Second local page</h1>' : '<h1>Local preview check</h1><a href="/next">Next page</a>');
+  });
+  let tunnel: ReturnType<typeof spawn> | undefined;
+  try {
+    localApp.listen(0, '127.0.0.1');
+    await once(localApp, 'listening');
+    const address = localApp.address();
+    if (!address || typeof address === 'string') throw Error('Fixture port unavailable');
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: ws.app, stdio: 'pipe' });
+    git('init', '-b', 'main');
+    git('-c', 'user.name=Hub fixture', '-c', 'user.email=hub@example.test', 'commit', '--allow-empty', '-m', 'Initial checkout');
+    await ws.tendril('workspace', 'init', '--service', SERVICE, '--owner', OWNER, '--handle', `prev-${Date.now().toString(36)}`);
+    const created = await ws.tendril('hub', 'init', '--handle', 'preview-verification', '--name', 'Preview verification', '--no-auto-agent', '--timeout', '90');
+    ids.push(created.id);
+    const pageUrl = await ws.patchPageUrl(created.id);
+    await ws.tendril('page', 'publish', created.slug, '--timeout', '90');
+    await signInFixture(context);
+    await claim(context, { page_url: pageUrl });
+    ws.startAgent();
+    await ws.waitFor(e => e.page === created.id && e.canAuthor === true, 'hub CLI can author', 90_000);
+
+    let stdout = '';
+    let stderr = '';
+    tunnel = spawn(process.execPath, ['--import', ws.preload, ws.cli, 'tunnel', 'start', created.slug, '--port', String(address.port), '--no-auto-agent'], {
+      cwd: ws.app, stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    tunnel.stdout?.on('data', chunk => { stdout += String(chunk); });
+    tunnel.stderr?.on('data', chunk => { stderr += String(chunk); });
+    await expect.poll(() => stdout.includes('"tunnel":"started"') ? 'started' : stderr, { timeout: 20_000 }).toBe('started');
+    const previewSelector = 'iframe[title="Live E2EE tunneled preview"]';
+    const app = (page: Page) => page.frameLocator(previewSelector).frameLocator('iframe[title="Tunneled local application"]');
+    const first = await context.newPage();
+    await first.goto(pageUrl + '#/tools/live-preview', { waitUntil: 'domcontentloaded' });
+    try {
+      await expect(app(first).getByRole('heading', { name: 'Local preview check' })).toBeVisible({ timeout: 45_000 });
+    } catch (error) {
+      const body = await app(first).locator('body').textContent({ timeout: 2000 }).catch(() => null);
+      const bridge = await first.frameLocator(previewSelector).locator('#status').textContent({ timeout: 2000 }).catch(() => null);
+      throw new Error(`The preview did not open. Bridge: ${bridge || 'unavailable'}. App: ${body || 'unavailable'}.`, { cause: error });
+    }
+
+    const second = await context.newPage();
+    await second.goto(pageUrl + '#/tools/live-preview', { waitUntil: 'domcontentloaded' });
+    await expect(app(second).getByRole('heading', { name: 'Local preview check' })).toBeVisible({ timeout: 45_000 });
+    const origin = async (page: Page) => new URL((await page.locator(previewSelector).getAttribute('src'))!).origin;
+    expect(await origin(first)).not.toBe(await origin(second));
+    await app(first).getByRole('link', { name: 'Next page' }).click();
+    await expect(app(first).getByRole('heading', { name: 'Second local page' })).toBeVisible();
+    await expect(app(second).getByRole('heading', { name: 'Local preview check' })).toBeVisible();
+  } finally {
+    if (tunnel && tunnel.exitCode === null && tunnel.signalCode === null) {
+      const exited = once(tunnel, 'exit');
+      tunnel.kill('SIGTERM');
+      await Promise.race([exited, new Promise(resolve => setTimeout(resolve, 3000))]);
+    }
+    localApp.close();
+    await browser.close();
     await ws.cleanup(ids);
   }
 });

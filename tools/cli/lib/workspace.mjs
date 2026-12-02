@@ -1404,6 +1404,7 @@ export async function upgradeWorkspace(root, {
         { verification: postCheck },
       );
     }
+    const endpointActive = existsSync(join(dir, '.tendriller', 'agent', 'owner', 'endpoint.json'));
     return {
       upgraded: true,
       workspace: dir,
@@ -1412,6 +1413,7 @@ export async function upgradeWorkspace(root, {
       runtimeId: postCheck.runtimeId,
       version: postCheck.version,
       verified: true,
+      ...(endpointActive ? { restartNotice: 'A standing tendril agent run process is active for this workspace; restart it (e.g. systemctl --user restart tendriller-agent.service) so it picks up the upgraded kit.' } : {}),
       ...(plan ? { files: plan } : {}),
       ...(backup ? { backup } : {}),
     };

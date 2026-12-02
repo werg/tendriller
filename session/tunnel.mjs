@@ -12,6 +12,7 @@
  */
 
 export const TUNNEL_ANNOUNCE_TOPIC = 'tendril/tunnel/announce';
+const TUNNEL_DISCOVER_TOPIC = 'tendril/tunnel/discover';
 export const TUNNEL_REQ_TOPIC = 'tendril/tunnel/req';
 export const TUNNEL_RES_TOPIC = 'tendril/tunnel/res';
 export const TUNNEL_WS_TOPIC = 'tendril/tunnel/ws';
@@ -171,25 +172,27 @@ export function normalizeTunnelId(raw) {
  * Derive an isolated preview sandbox origin (`preview-<token>.<baseDomain>` or
  * `preview-<token>.localhost:<port>`) from a Tendril page's location.
  */
-export function previewOriginForTunnel(tunnelId = 'dev', { locationLike = typeof location !== 'undefined' ? location : null, previewOrigin = null } = {}) {
-  if (typeof previewOrigin === 'string' && previewOrigin.trim()) {
-    return previewOrigin.replace(/\/+$/, '');
-  }
+export function previewOriginForTunnel(tunnelId = 'dev', {
+  locationLike = typeof location !== 'undefined' ? location : null, previewOrigin = null, instanceId = null,
+} = {}) {
+  const override = typeof previewOrigin === 'string' && previewOrigin.trim() ? new URL(previewOrigin) : null;
+  if (override && !instanceId) return override.origin;
+  const source = override ?? locationLike;
   const cleanId = String(tunnelId || 'dev').toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 12) || 'dev';
-  const label = `preview-${cleanId}`;
-  if (!locationLike) return `https://${label}.tendriller.site`;
-  const protocol = locationLike.protocol === 'http:' ? 'http:' : 'https:';
-  const hostname = String(locationLike.hostname || '').toLowerCase();
-  const port = locationLike.port ? `:${locationLike.port}` : '';
+  if (instanceId !== null && !/^[a-f0-9]{24}$/u.test(instanceId)) throw fail('TUNNEL_PREVIEW_INSTANCE_INVALID');
+  const label = `preview-${instanceId ?? cleanId}`;
+  if (!source) return `https://${label}.tendriller.site`;
+  const protocol = source.protocol === 'http:' ? 'http:' : 'https:';
+  const hostname = String(source.hostname || '').toLowerCase();
+  const port = source.port ? `:${source.port}` : '';
   if (!hostname || hostname === 'localhost' || hostname === '127.0.0.1' || hostname.endsWith('.localhost')) {
     return `${protocol}//${label}.localhost${port}`;
   }
   const dot = hostname.indexOf('.');
-  if (dot > 0) {
-    return `${protocol}//${label}.${hostname.slice(dot + 1)}${port}`;
-  }
-  return `${protocol}//${label}.${hostname}${port}`;
+  const domain = dot > 0 ? hostname.slice(dot + 1) : hostname;
+  return `${protocol}//${label}.${domain}${port}`;
 }
+
 
 /** Strip framing blockers and rewrite loopback redirects to stay inside the isolated preview origin. */
 export function sanitizeResponseHeaders(headersInput, target) {
@@ -232,20 +235,86 @@ function sanitizeRequestHeaders(headersInput) {
 }
 
 async function isAuthorizedPeer(session, authorId, { allowReaders = false } = {}) {
-  if (!authorId || typeof authorId !== 'string') return false;
-  if (session?.identity?.publicKey && authorId === session.identity.publicKey) return true;
-  if (typeof session?.topic !== 'function') return true;
+  if (typeof authorId !== 'string' || !authorId) return false;
   try {
-    const admission = await Promise.resolve(session.topic('$admission'));
-    const members = admission?.members;
-    if (!members || typeof members !== 'object') return true;
-    const entry = members[authorId];
-    if (!entry || entry.removed) return false;
-    if (allowReaders) return Boolean(entry.reader || entry.writer || entry.administrator);
-    return Boolean(entry.writer || entry.administrator);
+    if (typeof session.admission?.roster === 'function') {
+      const roster = await session.admission.roster();
+      const entry = roster?.members?.find(member => member.publicKey === authorId);
+      return Boolean(entry && !roster.admission?.removed?.includes(authorId) && !roster.blockedAuthors?.includes(authorId)
+        && (entry.administrator || entry.writer || (allowReaders && entry.reader)));
+    }
+    const admission = await session.topic?.('$admission');
+    const entry = admission?.members?.[authorId];
+    return Boolean(entry && !entry.removed && !admission.admission?.removed?.includes(authorId)
+      && !admission.blockedAuthors?.includes(authorId) && (entry.writer || entry.administrator || (allowReaders && entry.reader)));
   } catch {
     return false;
   }
+}
+
+// Chronolog authenticates the signal author. A tunnel adds an independent ECDH key
+// per endpoint so other members of the application cannot read the traffic.
+function relayEndpoint(session, tunnelId) {
+  const author = session.identity?.publicKey;
+  const keys = async () => {
+    const pair = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, false, ['deriveBits']);
+    return { privateKey: pair.privateKey, publicKey: bytesToBase64(new Uint8Array(await crypto.subtle.exportKey('raw', pair.publicKey))) };
+  };
+  let localKeys;
+  const local = () => localKeys ??= keys();
+  const peers = new Map();
+  const validKey = key => typeof key === 'string' && /^[A-Za-z0-9+/]{87}=$/u.test(key);
+  async function keyFor(other, remoteKey) {
+    if (!author || !other || !validKey(remoteKey)) throw fail('TUNNEL_RELAY_KEY_REQUIRED');
+    const id = JSON.stringify([other, remoteKey]);
+    if (peers.has(id)) return peers.get(id);
+    const derived = (async () => {
+      const current = await local();
+      const publicKey = await crypto.subtle.importKey('raw', base64ToBytes(remoteKey), { name: 'ECDH', namedCurve: 'P-256' }, false, []);
+      const bits = await crypto.subtle.deriveBits({ name: 'ECDH', public: publicKey }, current.privateKey, 256);
+      const secret = await crypto.subtle.importKey('raw', bits, 'HKDF', false, ['deriveKey']);
+      const endpoints = [JSON.stringify([author, current.publicKey]), id].sort();
+      return crypto.subtle.deriveKey({
+        name: 'HKDF', hash: 'SHA-256', salt: encoder.encode('tendriller-tunnel-relay/v1'),
+        info: encoder.encode(JSON.stringify([session.applicationId ?? '', tunnelId, ...endpoints])),
+      }, secret, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+    })().catch(error => { peers.delete(id); throw error; });
+    if (peers.size >= 64) peers.delete(peers.keys().next().value);
+    peers.set(id, derived);
+    return derived;
+  }
+  const aad = (topic, sender, recipient, fromKey, toKey) => encoder.encode(JSON.stringify([topic, tunnelId, sender, recipient, fromKey, toKey]));
+  return {
+    publicKey: async () => (await local()).publicKey,
+    async seal(topic, to, toKey, frame, body) {
+      const fromKey = (await local()).publicKey;
+      const iv = crypto.getRandomValues(new Uint8Array(12));
+      const key = await keyFor(to, toKey);
+      const bytes = encodeTunnelBinaryFrame(frame, body);
+      const ciphertext = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: aad(topic, author, to, fromKey, toKey) }, key, bytes));
+      const sealed = bytesToBase64(ciphertext);
+      if (sealed.length > 14_000) throw fail('TUNNEL_FRAME_TOO_LARGE', 'Tunnel relay frame exceeds the supported size.');
+      return { v: 1, tid: tunnelId, to, fromKey, toKey, nonce: bytesToBase64(iv), sealed };
+    },
+    async open(topic, signed, expectedPeer = null, expectedKey = null) {
+      const { payload: packet, authorId: from } = signed;
+      if (!packet || packet.v !== 1 || packet.tid !== tunnelId || packet.to !== author || !from
+        || (expectedPeer && from !== expectedPeer) || (expectedKey && packet.fromKey !== expectedKey)
+        || !validKey(packet.fromKey) || typeof packet.nonce !== 'string' || packet.nonce.length !== 16
+        || typeof packet.sealed !== 'string' || packet.sealed.length > 14_000) return null;
+      try {
+        if (packet.toKey !== (await local()).publicKey) return null;
+        const key = await keyFor(from, packet.fromKey);
+        const bytes = await crypto.subtle.decrypt({
+          name: 'AES-GCM', iv: base64ToBytes(packet.nonce),
+          additionalData: aad(topic, from, author, packet.fromKey, packet.toKey),
+        }, key, base64ToBytes(packet.sealed));
+        return { ...decodeTunnelBinaryFrame(bytes), remoteKey: packet.fromKey };
+      } catch {
+        return null;
+      }
+    },
+  };
 }
 
 async function sendSignalReliable(session, topic, payload, { ttlMs = 20_000, signal } = {}) {
@@ -299,12 +368,14 @@ export function serveLocalTunnel(session, {
   const stop = new AbortController();
   const lifetime = combineSignals(stop.signal, session.signal, signal);
   const startedAt = Date.now();
+  const relay = relayEndpoint(session, id);
   const reqAssemblies = new Map(); // `${author}:${reqId}` -> { method, path, headers, parts, n, bytes, createdAt }
   const activeWs = new Map(); // `${author}:${wsId}` -> { ws, author, wsId, sendOut }
   const dcChannels = new Map(); // authorId -> RTCDataChannel
   let inFlightRequests = 0;
 
-  const announcePayload = (status = 'online') => ({
+  const announcePayload = async (status = 'online') => ({
+    relayKey: await relay.publicKey(),
     tunnelId: id,
     title: title || `localhost:${target.port}`,
     port: target.port,
@@ -323,27 +394,22 @@ export function serveLocalTunnel(session, {
 
   const broadcastAnnounce = async (status = 'online') => {
     try {
-      await session.signals.send(TUNNEL_ANNOUNCE_TOPIC, announcePayload(status), {
+      await session.signals.send(TUNNEL_ANNOUNCE_TOPIC, await announcePayload(status), {
         ttlMs: status === 'offline' ? 5_000 : announceTtlMs,
       });
     } catch { /* offline/disconnected peer will catch next heartbeat */ }
   };
 
-  const sendResponseOverSignals = async (toAuthor, reqId, meta, bodyBytes) => {
-    const totalChunks = Math.max(1, Math.ceil(bodyBytes.byteLength / SIGNAL_RAW_CHUNK_BYTES));
-    for (let i = 0; i < totalChunks; i++) {
+  const sendResponseOverSignals = async (toAuthor, toKey, reqId, meta, bodyBytes) => {
+    const total = Math.max(1, Math.ceil(bodyBytes.byteLength / SIGNAL_RAW_CHUNK_BYTES));
+    for (let i = 0; i < total; i++) {
       lifetime.throwIfAborted();
       const slice = bodyBytes.subarray(i * SIGNAL_RAW_CHUNK_BYTES, (i + 1) * SIGNAL_RAW_CHUNK_BYTES);
-      const frame = {
-        tid: id,
-        id: reqId,
-        to: toAuthor,
-        i,
-        n: totalChunks,
+      const header = { id: reqId, i, n: total,
         ...(i === 0 ? { status: meta.status, headers: meta.headers, ...(meta.error ? { error: meta.error } : {}) } : {}),
-        ...(slice.byteLength ? { b: bytesToBase64(slice) } : {}),
       };
-      await sendSignalReliable(session, TUNNEL_RES_TOPIC, frame, { ttlMs: 30_000, signal: lifetime });
+      const packet = await relay.seal(TUNNEL_RES_TOPIC, toAuthor, toKey, header, slice);
+      await sendSignalReliable(session, TUNNEL_RES_TOPIC, packet, { ttlMs: 30_000, signal: lifetime });
     }
   };
 
@@ -363,7 +429,7 @@ export function serveLocalTunnel(session, {
     }
   };
 
-  const handleHttpRequest = async (authorId, reqId, { method, path, headers, body }, replyChannel = null) => {
+  const handleHttpRequest = async (authorId, reqId, { method, path, headers, body }, replyChannel = null, remoteKey = null) => {
     const t0 = Date.now();
     const sendReply = async (meta, bytes) => {
       if (replyChannel && replyChannel.readyState === 'open') {
@@ -372,11 +438,13 @@ export function serveLocalTunnel(session, {
           return;
         } catch { /* fall through to signals */ }
       }
-      await sendResponseOverSignals(authorId, reqId, meta, bytes);
+      if (remoteKey) await sendResponseOverSignals(authorId, remoteKey, reqId, meta, bytes);
     };
 
-    if (!(await isAuthorizedPeer(session, authorId, { allowReaders }))) {
-      await sendReply({ status: 403, headers: [['content-type', 'text/plain; charset=utf-8']], error: 'TUNNEL_UNAUTHORIZED' }, encoder.encode('Forbidden: not an authorized member of this Tendril.'));
+    const cleanMethod = String(method || 'GET').toUpperCase();
+    const readOnly = allowReaders && (cleanMethod === 'GET' || cleanMethod === 'HEAD');
+    if (!(await isAuthorizedPeer(session, authorId, { allowReaders: readOnly }))) {
+      await sendReply({ status: 403, headers: [['content-type', 'text/plain; charset=utf-8']], error: 'TUNNEL_UNAUTHORIZED' }, encoder.encode('Forbidden: tunnel access requires an authorized page role.')).catch(() => {});
       return;
     }
     if (inFlightRequests >= MAX_CONCURRENT_REQUESTS) {
@@ -389,7 +457,6 @@ export function serveLocalTunnel(session, {
     const timer = setTimeout(() => reqAbort.abort(fail('TUNNEL_UPSTREAM_TIMEOUT')), requestTimeoutMs);
     const merged = combineSignals(lifetime, reqAbort.signal);
     try {
-      const cleanMethod = String(method || 'GET').toUpperCase();
       if (!/^[A-Z]{3,10}$/.test(cleanMethod)) throw fail('TUNNEL_METHOD_INVALID', `Unsupported method ${cleanMethod}`);
       const cleanPath = sanitizeTunnelPath(path);
       const url = `${target.httpOrigin}${cleanPath}`;
@@ -449,9 +516,9 @@ export function serveLocalTunnel(session, {
     }
   };
 
-  const handleWsFrame = async (authorId, msg, replyChannel = null) => {
+  const handleWsFrame = async (authorId, msg, replyChannel = null, remoteKey = null) => {
     if (!msg || msg.tid !== id || typeof msg.id !== 'string') return;
-    const key = `${authorId}:${msg.id}`;
+    const key = `${authorId}:${remoteKey ?? 'direct'}:${msg.id}`;
     const sendWsOut = async (payload, rawBody = null) => {
       if (replyChannel && replyChannel.readyState === 'open') {
         try {
@@ -459,14 +526,13 @@ export function serveLocalTunnel(session, {
           return;
         } catch { /* fall through */ }
       }
-      const sigPayload = rawBody?.byteLength
-        ? { tid: id, to: authorId, dir: 'h2c', ...payload, b: bytesToBase64(rawBody) }
-        : { tid: id, to: authorId, dir: 'h2c', ...payload };
-      await sendSignalReliable(session, TUNNEL_WS_TOPIC, sigPayload, { ttlMs: 15_000, signal: lifetime }).catch(() => {});
+      if (!remoteKey) return;
+      const packet = await relay.seal(TUNNEL_WS_TOPIC, authorId, remoteKey, { tid: id, dir: 'h2c', ...payload }, rawBody);
+      await sendSignalReliable(session, TUNNEL_WS_TOPIC, packet, { ttlMs: 15_000, signal: lifetime });
     };
 
     if (msg.t === 'open') {
-      if (!(await isAuthorizedPeer(session, authorId, { allowReaders }))) {
+      if (!(await isAuthorizedPeer(session, authorId))) {
         await sendWsOut({ id: msg.id, t: 'close', code: 4403, reason: 'Unauthorized' });
         return;
       }
@@ -491,28 +557,34 @@ export function serveLocalTunnel(session, {
         ws.binaryType = 'arraybuffer';
         activeWs.set(key, { ws, authorId, wsId: msg.id });
 
-        ws.addEventListener('open', () => {
-          void sendWsOut({ id: msg.id, t: 'opened', protocol: ws.protocol || '' });
-        });
+        let outgoing = Promise.resolve();
+        const queue = (payload, body) => {
+          outgoing = outgoing.then(async () => {
+            if (payload.t === 'msg' && !(await isAuthorizedPeer(session, authorId))) {
+              ws.close(4403, 'Revoked');
+              return;
+            }
+            await sendWsOut({ id: msg.id, ...payload }, body);
+          }).catch(async error => {
+            const code = error?.code === 'TUNNEL_FRAME_TOO_LARGE' ? 1009 : 1011;
+            const reason = code === 1009 ? 'Tunnel message too large' : 'Tunnel delivery failed';
+            await sendWsOut({ id: msg.id, t: 'close', code, reason }).catch(() => {});
+            try { ws.close(4000, reason); } catch {}
+          });
+        };
+        ws.addEventListener('open', () => queue({ t: 'opened', protocol: ws.protocol || '' }));
         ws.addEventListener('message', ev => {
           if (typeof ev.data === 'string') {
-            const bytes = encoder.encode(ev.data);
-            if (bytes.byteLength <= SIGNAL_RAW_CHUNK_BYTES) {
-              void sendWsOut({ id: msg.id, t: 'msg', text: ev.data });
-            } else {
-              void sendWsOut({ id: msg.id, t: 'msg', textBin: true }, bytes);
-            }
+            queue({ t: 'msg', textBin: true }, encoder.encode(ev.data));
           } else {
             const raw = ev.data instanceof ArrayBuffer ? new Uint8Array(ev.data) : new Uint8Array(0);
-            void sendWsOut({ id: msg.id, t: 'msg', bin: true }, raw);
+            queue({ t: 'msg', bin: true }, raw);
           }
         });
-        ws.addEventListener('error', () => {
-          void sendWsOut({ id: msg.id, t: 'error', message: `WebSocket error (${wsUrl})` });
-        });
+        ws.addEventListener('error', () => queue({ t: 'error', message: 'Upstream WebSocket error' }));
         ws.addEventListener('close', ev => {
           activeWs.delete(key);
-          void sendWsOut({ id: msg.id, t: 'close', code: ev.code || 1000, reason: ev.reason || '' });
+          queue({ t: 'close', code: ev.code || 1000, reason: ev.reason || '' });
         });
       } catch (err) {
         activeWs.delete(key);
@@ -524,7 +596,7 @@ export function serveLocalTunnel(session, {
     const entry = activeWs.get(key);
     if (!entry) return;
     if (msg.t === 'msg') {
-      if (!(await isAuthorizedPeer(session, authorId, { allowReaders }))) {
+      if (!(await isAuthorizedPeer(session, authorId))) {
         activeWs.delete(key);
         try { entry.ws.close(4403, 'Revoked'); } catch {}
         await sendWsOut({ id: msg.id, t: 'close', code: 4403, reason: 'Revoked' });
@@ -539,18 +611,18 @@ export function serveLocalTunnel(session, {
       }
     } else if (msg.t === 'close') {
       activeWs.delete(key);
-      try { entry.ws.close(typeof msg.code === 'number' ? msg.code : 1000, typeof msg.reason === 'string' ? msg.reason : ''); } catch {}
+      try { entry.ws.close(Number.isInteger(msg.code) && msg.code >= 3000 && msg.code <= 4999 ? msg.code : 1000, typeof msg.reason === 'string' ? msg.reason : ''); } catch {}
     }
   };
 
-  const ingestChunkedRequest = (authorId, reqId, { method, path, headers, i, n }, chunk, replyChannel) => {
+  const ingestChunkedRequest = (authorId, reqId, { method, path, headers, i, n }, chunk, replyChannel, remoteKey = null) => {
     if (!Number.isInteger(n) || n < 1 || n > MAX_SIGNAL_CHUNKS || !Number.isInteger(i) || i < 0 || i >= n) return;
     if (n === 1) {
       if (chunk.byteLength > maxRequestBytes) return;
-      void handleHttpRequest(authorId, reqId, { method, path, headers, body: chunk }, replyChannel);
+      void handleHttpRequest(authorId, reqId, { method, path, headers, body: chunk }, replyChannel, remoteKey).catch(() => {});
       return;
     }
-    const key = `${authorId}:${reqId}`;
+    const key = `${authorId}:${remoteKey ?? 'direct'}:${reqId}`;
     let asm = reqAssemblies.get(key);
     if (!asm) {
       if (reqAssemblies.size >= MAX_PENDING_ASSEMBLIES) {
@@ -571,7 +643,7 @@ export function serveLocalTunnel(session, {
     if (asm.parts.size === asm.n) {
       reqAssemblies.delete(key);
       const merged = concatBytes(Array.from({ length: asm.n }, (_, idx) => asm.parts.get(idx) ?? new Uint8Array(0)));
-      void handleHttpRequest(authorId, reqId, { method: asm.method, path: asm.path, headers: asm.headers, body: merged }, replyChannel);
+      void handleHttpRequest(authorId, reqId, { method: asm.method, path: asm.path, headers: asm.headers, body: merged }, replyChannel, remoteKey).catch(() => {});
     }
   };
 
@@ -603,34 +675,29 @@ export function serveLocalTunnel(session, {
     offRtcPeer = rtc.onPeer(wirePeerRtc);
   }
 
-  // Universal E2EE Signal request + WebSocket subscriptions.
+  const discoverLoop = (async () => {
+    for await (const frame of session.signals.subscribe({ topics: [TUNNEL_DISCOVER_TOPIC], mode: 'latest', signal: lifetime })) {
+      if ((!frame.payload?.tid || frame.payload.tid === id)
+        && (!frame.payload?.to || frame.payload.to === session.identity?.publicKey)) void broadcastAnnounce();
+    }
+  })().catch(() => {});
+
   const reqLoop = (async () => {
-    try {
-      for await (const frame of session.signals.subscribe({ topics: [TUNNEL_REQ_TOPIC], mode: 'all', signal: lifetime })) {
-        const p = frame.payload;
-        if (!p || p.tid !== id || typeof p.id !== 'string' || typeof frame.authorId !== 'string') continue;
-        if (p.to && session.identity?.publicKey && p.to !== session.identity.publicKey) continue;
-        let chunk;
-        try { chunk = p.b ? base64ToBytes(p.b) : new Uint8Array(0); } catch { continue; }
-        const n = p.n === undefined ? 1 : p.n;
-        const i = p.i === undefined ? 0 : p.i;
-        ingestChunkedRequest(frame.authorId, p.id, { method: p.method, path: p.path, headers: p.headers, i, n }, chunk, dcChannels.get(frame.authorId) ?? null);
+    for await (const frame of session.signals.subscribe({ topics: [TUNNEL_REQ_TOPIC], mode: 'all', signal: lifetime })) {
+      const packet = await relay.open(TUNNEL_REQ_TOPIC, frame);
+      if (packet && typeof packet.header.id === 'string') {
+        ingestChunkedRequest(frame.authorId, packet.header.id, packet.header, packet.body, null, packet.remoteKey);
       }
-    } catch { /* closed */ }
-  })();
+    }
+  })().catch(() => {});
 
   const wsLoop = (async () => {
-    try {
-      for await (const frame of session.signals.subscribe({ topics: [TUNNEL_WS_TOPIC], mode: 'all', signal: lifetime })) {
-        const p = frame.payload;
-        if (!p || p.tid !== id || typeof frame.authorId !== 'string') continue;
-        if (p.to && session.identity?.publicKey && p.to !== session.identity.publicKey) continue;
-        if (p.dir === 'h2c') continue;
-        if (p.t === 'opened' || p.t === 'error') continue;
-        void handleWsFrame(frame.authorId, p, dcChannels.get(frame.authorId) ?? null);
-      }
-    } catch { /* closed */ }
-  })();
+    for await (const frame of session.signals.subscribe({ topics: [TUNNEL_WS_TOPIC], mode: 'all', signal: lifetime })) {
+      const packet = await relay.open(TUNNEL_WS_TOPIC, frame);
+      if (!packet || packet.header.dir !== 'c2h') continue;
+      await handleWsFrame(frame.authorId, { ...packet.header, rawBody: packet.body }, null, packet.remoteKey).catch(() => {});
+    }
+  })().catch(() => {});
 
   // Sweep stale incomplete request assemblies & heartbeat presence.
   void broadcastAnnounce('online');
@@ -654,7 +721,7 @@ export function serveLocalTunnel(session, {
       await broadcastAnnounce('offline');
       stop.abort(fail('TUNNEL_CLOSED'));
     }
-    await Promise.allSettled([reqLoop, wsLoop]);
+    await Promise.allSettled([reqLoop, wsLoop, discoverLoop]);
   };
 
   lifetime.addEventListener('abort', () => {
@@ -668,7 +735,7 @@ export function serveLocalTunnel(session, {
     tunnelId: id,
     target,
     close,
-    done: Promise.allSettled([reqLoop, wsLoop]),
+    done: Promise.allSettled([reqLoop, wsLoop, discoverLoop]),
   });
 }
 
@@ -678,6 +745,7 @@ export function serveLocalTunnel(session, {
 export function createTunnelClient(session, {
   tunnelId = 'dev',
   peer = null,
+  relayKey = null,
   rtc = null,
   timeoutMs = DEFAULT_TIMEOUT_MS,
   signal,
@@ -686,6 +754,32 @@ export function createTunnelClient(session, {
   const id = normalizeTunnelId(tunnelId);
   const stop = new AbortController();
   const lifetime = combineSignals(stop.signal, session.signal, signal);
+  const relay = relayEndpoint(session, id);
+  let selected = peer && relayKey ? { peer, relayKey } : null;
+  let finding;
+  function findRelay() {
+    if (selected) return Promise.resolve(selected);
+    return finding ??= new Promise((resolve, reject) => {
+      const search = new AbortController();
+      const until = combineSignals(search.signal, lifetime, AbortSignal.timeout(timeoutMs));
+      const abort = () => {
+        if (!search.signal.aborted) reject(fail('TUNNEL_RELAY_UNAVAILABLE', 'No compatible live tunnel responded.'));
+      };
+      if (until.aborted) { abort(); return; }
+      until.addEventListener('abort', abort, { once: true });
+      watchTunnels(session, {
+        signal: until, tunnelId: id, peer,
+        onChange(tunnels) {
+          const candidate = tunnels.find(t => t.relayKey && (!relayKey || t.relayKey === relayKey));
+          if (!candidate) return;
+          selected = candidate;
+          resolve(candidate);
+          search.abort();
+        },
+      });
+    }).finally(() => { finding = null; });
+  }
+
   const pendingHttp = new Map(); // reqId -> { resolve, reject, timer, parts, n, status, headers, error, startedAt }
   const openWs = new Map(); // wsId -> { onOpen, onMessage, onClose, onError }
   let activeDc = null;
@@ -716,12 +810,13 @@ export function createTunnelClient(session, {
       pendingHttp.delete(reqId);
       lastLatencyMs = Math.max(1, Date.now() - entry.startedAt);
       const body = concatBytes(Array.from({ length: entry.n }, (_, idx) => entry.parts.get(idx) ?? new Uint8Array(0)));
+      entry.cleanup();
       entry.resolve({
         status: entry.status ?? 200,
         headers: entry.headers ?? [],
         body,
         ...(entry.error ? { error: entry.error } : {}),
-        transport: rawBody !== null ? 'p2p' : 'relay',
+        transport: part.transport ?? (rawBody !== null ? 'p2p' : 'relay'),
         latencyMs: lastLatencyMs,
       });
     }
@@ -769,30 +864,20 @@ export function createTunnelClient(session, {
   const offRtc = rtc?.onPeer?.(p => { if (!peer || p?.peerId === peer || p?.id === peer) tryOpenDc(); });
 
   const resLoop = (async () => {
-    try {
-      for await (const frame of session.signals.subscribe({ topics: [TUNNEL_RES_TOPIC], mode: 'all', signal: lifetime })) {
-        const p = frame.payload;
-        if (!p || p.tid !== id || typeof p.id !== 'string') continue;
-        if (peer && frame.authorId !== peer) continue;
-        if (p.to && session.identity?.publicKey && p.to !== session.identity.publicKey) continue;
-        handleResponsePart(p.id, p, null);
-      }
-    } catch { /* closed */ }
-  })();
+    for await (const frame of session.signals.subscribe({ topics: [TUNNEL_RES_TOPIC], mode: 'all', signal: lifetime })) {
+      if (!selected) continue;
+      const packet = await relay.open(TUNNEL_RES_TOPIC, frame, selected.peer, selected.relayKey);
+      if (packet) handleResponsePart(packet.header.id, { ...packet.header, transport: 'relay' }, packet.body);
+    }
+  })().catch(() => {});
 
   const wsLoop = (async () => {
-    try {
-      for await (const frame of session.signals.subscribe({ topics: [TUNNEL_WS_TOPIC], mode: 'all', signal: lifetime })) {
-        const p = frame.payload;
-        if (!p || p.tid !== id || typeof p.id !== 'string') continue;
-        if (p.dir === 'c2h') continue;
-        if (peer && frame.authorId !== peer) continue;
-        if (p.to && session.identity?.publicKey && p.to !== session.identity.publicKey) continue;
-        if (p.t === 'open') continue;
-        handleWsInbound(p, null);
-      }
-    } catch { /* closed */ }
-  })();
+    for await (const frame of session.signals.subscribe({ topics: [TUNNEL_WS_TOPIC], mode: 'all', signal: lifetime })) {
+      if (!selected) continue;
+      const packet = await relay.open(TUNNEL_WS_TOPIC, frame, selected.peer, selected.relayKey);
+      if (packet?.header.dir === 'h2c') handleWsInbound(packet.header, packet.body);
+    }
+  })().catch(() => {});
 
   const fetchTunneled = async ({ method = 'GET', path = '/', headers = [], body = null, signal: reqSignal } = {}) => {
     const cleanPath = sanitizeTunnelPath(path);
@@ -826,7 +911,7 @@ export function createTunnelClient(session, {
       merged.addEventListener('abort', onAbort, { once: true });
       if (merged.aborted) { onAbort(); return; }
 
-      pendingHttp.set(reqId, { resolve, reject, timer, parts: new Map(), n: null, status: null, headers: null, error: null, startedAt: Date.now() });
+      pendingHttp.set(reqId, { resolve, reject, timer, cleanup, parts: new Map(), n: null, status: null, headers: null, error: null, startedAt: Date.now() });
 
       const sendReq = async () => {
         if (useDc && useDc.readyState === 'open') {
@@ -845,20 +930,14 @@ export function createTunnelClient(session, {
           }
           return;
         }
+        const recipient = await findRelay();
         const total = Math.max(1, Math.ceil(bodyBytes.byteLength / SIGNAL_RAW_CHUNK_BYTES));
         for (let i = 0; i < total; i++) {
           merged.throwIfAborted();
           const slice = bodyBytes.subarray(i * SIGNAL_RAW_CHUNK_BYTES, (i + 1) * SIGNAL_RAW_CHUNK_BYTES);
-          const frame = {
-            tid: id,
-            id: reqId,
-            ...(peer ? { to: peer } : {}),
-            i,
-            n: total,
-            ...(i === 0 ? { method, path: cleanPath, headers } : {}),
-            ...(slice.byteLength ? { b: bytesToBase64(slice) } : {}),
-          };
-          await sendSignalReliable(session, TUNNEL_REQ_TOPIC, frame, { ttlMs: Math.max(15_000, timeoutMs), signal: merged });
+          const header = { id: reqId, i, n: total, ...(i === 0 ? { method, path: cleanPath, headers } : {}) };
+          const packet = await relay.seal(TUNNEL_REQ_TOPIC, recipient.peer, recipient.relayKey, header, slice);
+          await sendSignalReliable(session, TUNNEL_REQ_TOPIC, packet, { ttlMs: Math.min(30_000, Math.max(15_000, timeoutMs)), signal: merged });
         }
       };
 
@@ -874,36 +953,47 @@ export function createTunnelClient(session, {
     const wsId = `ws-${crypto.randomUUID().slice(0, 12)}`;
     openWs.set(wsId, handlers);
 
-    const sendFrame = (payload, rawBody = null) => {
-      if (activeDc?.readyState === 'open') {
-        try {
-          activeDc.send(encodeTunnelBinaryFrame({ k: 'ws', tid: id, id: wsId, dir: 'c2h', ...payload }, rawBody));
-          return Promise.resolve();
-        } catch { /* fall through */ }
+    const direct = activeDc?.readyState === 'open' ? activeDc : null;
+    const sendFrame = async (payload, rawBody = null) => {
+      if (direct) {
+        if (direct.readyState !== 'open') throw fail('TUNNEL_WS_DISCONNECTED', 'Preview WebSocket disconnected.');
+        direct.send(encodeTunnelBinaryFrame({ k: 'ws', tid: id, id: wsId, dir: 'c2h', ...payload }, rawBody));
+        return;
       }
-      const frame = {
-        tid: id,
-        id: wsId,
-        dir: 'c2h',
-        ...(peer ? { to: peer } : {}),
-        ...payload,
-        ...(rawBody?.byteLength ? { b: bytesToBase64(rawBody) } : {}),
-      };
-      return sendSignalReliable(session, TUNNEL_WS_TOPIC, frame, { ttlMs: 15_000, signal: lifetime }).catch(() => {});
+      const recipient = await findRelay();
+      const packet = await relay.seal(TUNNEL_WS_TOPIC, recipient.peer, recipient.relayKey, { tid: id, id: wsId, dir: 'c2h', ...payload }, rawBody);
+      await sendSignalReliable(session, TUNNEL_WS_TOPIC, packet, { ttlMs: 15_000, signal: lifetime });
     };
 
-    void sendFrame({ t: 'open', path: cleanPath, ...(protocols?.length ? { protocols } : {}) });
+    let outgoing = Promise.resolve();
+    const enqueue = (payload, body) => {
+      outgoing = outgoing.then(async () => {
+        if (!openWs.has(wsId)) return;
+        try {
+          await sendFrame(payload, body);
+          if (payload.t === 'close') openWs.delete(wsId);
+        } catch (error) {
+          openWs.delete(wsId);
+          const code = error?.code === 'TUNNEL_FRAME_TOO_LARGE' ? 1009 : 1011;
+          const reason = error?.message || 'Tunnel delivery failed';
+          if (code === 1009) await sendFrame({ t: 'close', code, reason }).catch(() => {});
+          handlers.onError?.(reason);
+          handlers.onClose?.({ code, reason });
+        }
+      });
+      return outgoing;
+    };
+    void enqueue({ t: 'open', path: cleanPath, ...(protocols?.length ? { protocols } : {}) });
 
     return Object.freeze({
       id: wsId,
       send(data) {
-        if (typeof data === 'string') return sendFrame({ t: 'msg', text: data });
+        if (typeof data === 'string') return enqueue({ t: 'msg', textBin: true }, encoder.encode(data));
         const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
-        return sendFrame({ t: 'msg', bin: true }, bytes);
+        return enqueue({ t: 'msg', bin: true }, bytes);
       },
       close(code = 1000, reason = '') {
-        openWs.delete(wsId);
-        return sendFrame({ t: 'close', code, reason });
+        return enqueue({ t: 'close', code, reason });
       },
     });
   };
@@ -940,7 +1030,7 @@ export function createTunnelClient(session, {
 /**
  * Watch currently online E2EE tunnels announced on a session with honest TTL auto-expiry.
  */
-export function watchTunnels(session, { onChange, signal } = {}) {
+export function watchTunnels(session, { onChange, signal, tunnelId = null, peer: requestedPeer = null } = {}) {
   if (!session?.signals) throw fail('TUNNEL_SESSION_REQUIRED', 'watchTunnels requires a Chronolog session with signals.');
   const stop = new AbortController();
   const lifetime = combineSignals(stop.signal, session.signal, signal);
@@ -987,14 +1077,20 @@ export function watchTunnels(session, { onChange, signal } = {}) {
         const p = frame.payload;
         if (!p || typeof p.tunnelId !== 'string' || !TUNNEL_ID_RE.test(p.tunnelId)) continue;
         const peer = frame.authorId || p.peer || '';
-        const key = `${peer}:${p.tunnelId}`;
+        if ((tunnelId && p.tunnelId !== tunnelId) || (requestedPeer && peer !== requestedPeer)) continue;
+        const relayKey = typeof p.relayKey === 'string' ? p.relayKey : null;
+        const key = `${peer}:${p.tunnelId}:${relayKey ?? ''}`;
         if (p.status === 'offline') {
           if (tunnels.delete(key)) { emit(); scheduleExpiry(); }
           continue;
         }
-        const ttl = Number.isFinite(frame.ttlMs) && frame.ttlMs > 0 ? Math.min(frame.ttlMs, 120_000) : 25_000;
+        const now = Date.now();
+        const remaining = typeof frame.expiresAtMs === 'number' ? frame.expiresAtMs - now : frame.ttlMs ?? 25_000;
+        if (remaining <= 0) continue;
+        const ttl = Math.min(remaining, 30_000);
         tunnels.set(key, {
           key,
+          relayKey,
           tunnelId: p.tunnelId,
           peer,
           title: typeof p.title === 'string' && p.title ? p.title : p.tunnelId,
@@ -1016,6 +1112,11 @@ export function watchTunnels(session, { onChange, signal } = {}) {
       }
     } catch { /* closed */ }
   })();
+
+  void sendSignalReliable(session, TUNNEL_DISCOVER_TOPIC, {
+    ...(tunnelId ? { tid: tunnelId } : {}),
+    ...(requestedPeer ? { to: requestedPeer } : {}),
+  }, { ttlMs: 3_000, signal: lifetime }).catch(() => {});
 
   const close = () => {
     if (expiryTimer) { clearTimeout(expiryTimer); expiryTimer = null; }

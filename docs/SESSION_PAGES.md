@@ -179,19 +179,18 @@ tendril page handle my-page --handle harbor-watch --bio "Triages inbox updates"
 
 `tendril session templates` lists all session templates — **repo-scoped** templates in
 `.tendriller/templates/` first (`scope: "repo"`), followed by workspace templates in
-`templates/` — with descriptions and "choose for" hints. The starter ships:
+`templates/` (`scope: "workspace"`), and finally the built-in templates embedded in
+`@tendriller/kit` / the standalone SEA binary (`scope: "builtin"`) — with descriptions and "choose for" hints. The starter ships:
 
-| Template | Choose for |
+| Template / Preset | Choose for |
 | --- | --- |
 | `session` | The default: implementation work of more than a few minutes; following or steering from another device |
-| `session-chat` | Conversations the person mostly steers by talking; short sessions where tasks and charts are noise |
-| `session-monitor` | Training runs, benchmarks, long builds, or deployments: the session mostly waits on a machine |
-| `session-review` | Work that needs sign-off: migrations, deploys, PR reviews, risky or irreversible steps |
-| `session-brief` | Research, investigation, or planning: a readable running summary to read later |
+| `session --preset chat` | Conversations the person mostly steers by talking; short sessions where tasks and charts are noise |
+| `session --preset monitor` | Training runs, benchmarks, long builds, or deployments: the session mostly waits on a machine |
+| `session --preset review` | Work that needs sign-off: migrations, deploys, PR reviews, risky or irreversible steps |
+| `session --preset brief` | Research, investigation, or planning: a readable running summary to read later |
 
-The variants are manifest-only templates that extend `session` with a different component
-layout. Pick the one that matches the conversation; when unsure, use `session`. Add your own
-variants for the kinds of work you do often (below).
+The built-in presets (`brief`, `chat`, `monitor`, `review`) live inside `templates/session/template.json` (and legacy `session-<preset>` names continue to resolve automatically). Pick the one that matches the conversation; when unsure, use `session`. Add your own variants for the kinds of work you do often (below).
 
 ## Start, update, end
 
@@ -347,7 +346,8 @@ precedence and committed alongside your code) or in **your workspace** (`templat
 
 ```text
 <repo>/.tendriller/templates/<name>/  repo-scoped bespoke templates (committed to Git; highest precedence)
-templates/<name>/template.json        workspace template manifest (below)
+templates/<name>/template.json        workspace template manifest (overrides built-ins)
+@tendriller/kit/templates/<name>/     built-in starter templates embedded in @tendriller/kit and standalone SEA binaries
 templates/<name>/domain.mjs …         page source: agent.mjs, setup.mjs, build.mjs,
                                       worker.mjs, page.mjs, index.html (omitted by an `extends` variant)
 pages/<slug>/instance.json            an instance: template name, version, digest, templateRepo, params, session

@@ -16,7 +16,7 @@ function parseFragmentBranch() {
   return m ? m[1] : null;
 }
 
-async function ensureServiceWorkerController(timeoutMs = 5000) {
+async function ensureServiceWorkerController(timeoutMs = 350) {
   if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return null;
   if (navigator.serviceWorker.controller) return navigator.serviceWorker.controller;
   return new Promise(resolve => {
@@ -32,7 +32,7 @@ async function ensureServiceWorkerController(timeoutMs = 5000) {
     const timer = setTimeout(() => finish(navigator.serviceWorker.controller ?? null), timeoutMs);
     navigator.serviceWorker.addEventListener('controllerchange', onChange);
     // The page runtime registers `_tendril/sw.js` with skipWaiting + clients.claim();
-    // wait briefly for it to claim this tab on a cold first visit.
+    // wait briefly for it to claim this tab on a cold first visit, then fall back to Blob URLs.
     navigator.serviceWorker.ready.then(() => {
       if (navigator.serviceWorker.controller) finish(navigator.serviceWorker.controller);
     }).catch(() => {});
@@ -49,7 +49,7 @@ async function mountInServiceWorker(releaseId, filesMap) {
   }));
   return new Promise(resolve => {
     const channel = new MessageChannel();
-    const timer = setTimeout(() => resolve(false), 3000);
+    const timer = setTimeout(() => resolve(false), 1000);
     channel.port1.onmessage = ev => {
       clearTimeout(timer);
       resolve(ev.data?.status === 'ready');
@@ -125,6 +125,7 @@ export async function waitForEncryptedPublication(session, { timeoutMs = 60_000,
       stopStatus = session.onStatus(status => {
         if (status?.phase === 'awaiting-keys') onStatus?.('Admitted — waiting for encrypted group keys…');
         else if (status?.canAuthor === false && status?.connectedPeers === 0) onStatus?.('Connecting to peers to unlock this encrypted page…');
+        else if (status?.canAuthor === false && status?.connectedPeers > 0) onStatus?.('Connected to peer — completing admission and syncing keys…');
         void probe();
       });
     }
@@ -134,6 +135,7 @@ export async function waitForEncryptedPublication(session, { timeoutMs = 60_000,
           const phase = msg.state.phase;
           if (phase === 'waiting-approval') onStatus?.('Waiting for device approval in Paranoid Mode…');
           else if (phase === 'waiting-keys') onStatus?.('Device admitted — waiting for encrypted page keys…');
+          else if (phase === 'waiting-admission' || phase === 'pending') onStatus?.('Waiting for an online device or agent to admit this browser…');
           else if (phase === 'removed') onStatus?.('This device was removed from the page.');
         }
       });
@@ -306,7 +308,7 @@ export async function bootPrivateApp({
 
   const switchBranch = targetBranch => {
     if (typeof location !== 'undefined') {
-      location.hash = targetBranch === 'main' ? '' : `#~${targetBranch}`;
+      location.hash = `#~${targetBranch}`;
       location.reload();
     }
   };

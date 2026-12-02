@@ -62,7 +62,8 @@ test('Claude Code hooks: no session page means no output after start; start expl
     const context = started.hookSpecificOutput.additionalContext;
     assert.equal(started.hookSpecificOutput.hookEventName, 'SessionStart');
     assert.match(context, /a one-off question gets no page/);
-    for (const name of ['session', 'session-chat', 'session-monitor', 'session-review', 'session-brief']) assert.match(context, new RegExp(`- ${name}: `));
+    assert.match(context, /- session: /);
+    assert.match(context, /Presets \(--preset\): brief, chat, monitor, review/);
     assert.doesNotMatch(context, /- notes: /, 'only session templates are offered');
     const env = await readFile(envFile, 'utf8');
     assert.match(env, /^export TENDRIL_WORKSPACE=/m);

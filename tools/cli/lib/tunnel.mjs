@@ -1,11 +1,13 @@
 // General-purpose E2EE local webapp tunnel CLI (`tendril tunnel start|list` and `tendril hub tunnel`).
 // Works on ANY Tendril page (home-lab dashboards, ComfyUI/Jupyter, personal tools, OR coding-agent
 // `npm run dev` servers inside a Project Hub).
+import { randomUUID } from 'node:crypto';
+import { setTimeout as pause } from 'node:timers/promises';
 import { spawn } from 'node:child_process';
 import { hostname as osHostname } from 'node:os';
 import { assertLoopbackTarget, normalizeTunnelId, sanitizeTunnelPath, serveLocalTunnel, watchTunnels } from '@tendriller/core/tunnel';
 import { attachPage } from './agent.mjs';
-import { ensureAgentRunning } from './session-leases.mjs';
+import { acquireLease, ensureAgentRunning, releaseLease, touchLease } from './session-leases.mjs';
 
 const fail = (code, message, exit = 64) => Object.assign(Error(message), { code, exit });
 
@@ -29,7 +31,20 @@ function spawnManagedCommand(cmd, { cwd, signal } = {}) {
     hard.unref?.();
   };
   signal?.addEventListener('abort', stopChild, { once: true });
+  child.stdout.resume();
   return { child, stop: stopChild };
+}
+
+async function attachTunnelPage(workspace, slug, signal) {
+  const deadline = Date.now() + 15_000;
+  for (;;) {
+    signal?.throwIfAborted();
+    try { return await attachPage(workspace, slug, { signal }); }
+    catch (error) {
+      if (error.code !== 'OWNER_UNREACHABLE' || Date.now() >= deadline) throw error;
+      await pause(250, undefined, { signal });
+    }
+  }
 }
 
 /**
@@ -55,22 +70,27 @@ export async function startLocalTunnelForPage(workspace, slug, {
   const id = normalizeTunnelId(tunnelId);
   const target = assertLoopbackTarget({ host, port });
   const cleanPath = sanitizeTunnelPath(basePath);
-  if (!noAutoAgent) await ensureAgentRunning(workspace, { onDemand: true, signal });
-
   const page = await workspace.page(slug);
-  const owned = await attachPage(workspace, slug, { signal });
-  const managed = cmd ? spawnManagedCommand(cmd, { cwd, signal }) : null;
-  if (managed) {
-    managed.child.stderr?.on('data', chunk => {
+  const leaseId = `tunnel:${randomUUID()}`;
+  await acquireLease(workspace, { sessionId: leaseId, slug, pid: process.pid });
+  let renewal = Promise.resolve();
+  const heartbeat = setInterval(() => {
+    renewal = renewal.then(() => touchLease(workspace, leaseId))
+      .catch(error => onEvent?.({ tunnel: 'lease_error', tunnelId: id, error: error.message }));
+  }, 15_000);
+  heartbeat.unref();
+  let owned, managed, served;
+  try {
+    if (!noAutoAgent) await ensureAgentRunning(workspace, { onDemand: true, signal });
+    owned = await attachTunnelPage(workspace, slug, signal);
+    managed = cmd ? spawnManagedCommand(cmd, { cwd, signal }) : null;
+    managed?.child.stderr.on('data', chunk => {
       onEvent?.({ tunnel: 'cmd_stderr', tunnelId: id, text: chunk.toString('utf8').trim().slice(0, 500) });
     });
-    managed.child.on('exit', (code, sig) => {
+    managed?.child.on('error', error => onEvent?.({ tunnel: 'cmd_error', tunnelId: id, error: error.message }));
+    managed?.child.on('exit', (code, sig) => {
       onEvent?.({ tunnel: 'cmd_exit', tunnelId: id, code, signal: sig });
     });
-  }
-
-  let served;
-  try {
     served = serveLocalTunnel(owned.session, {
       tunnelId: id,
       port: target.port,
@@ -101,21 +121,21 @@ export async function startLocalTunnelForPage(workspace, slug, {
   } finally {
     try { await served?.close?.(); } catch {}
     try { managed?.stop?.(); } catch {}
-    try { await owned.detach(); } catch {}
+    try { await owned?.detach(); } catch {}
+    clearInterval(heartbeat);
+    await renewal;
+    await releaseLease(workspace, leaseId);
   }
 }
 
 /** List currently online tunnels announced via ephemeral signals on a Tendril page. */
-export async function listTunnelsForPage(workspace, slug, { waitMs = 1200, noAutoAgent = false, signal } = {}) {
+export async function listTunnelsForPage(workspace, slug, { waitMs = 3000, noAutoAgent = false, signal } = {}) {
   if (!noAutoAgent) await ensureAgentRunning(workspace, { onDemand: true, signal });
-  const owned = await attachPage(workspace, slug, { signal });
+  const owned = await attachTunnelPage(workspace, slug, signal);
   try {
     const watcher = watchTunnels(owned.session, { signal });
     try {
-      await new Promise(resolve => {
-        const t = setTimeout(resolve, waitMs);
-        signal?.addEventListener('abort', () => { clearTimeout(t); resolve(); }, { once: true });
-      });
+      await pause(waitMs, undefined, { signal });
       return { page: slug, tunnels: watcher.list() };
     } finally {
       watcher.close();

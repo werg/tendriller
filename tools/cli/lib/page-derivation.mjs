@@ -543,7 +543,7 @@ export function generatePrivateShellHtml({
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${title}</title>
-${themeTag}${iconTag}${appleIconTag}${preloadTags}${mapTag}
+${themeTag}${iconTag}${appleIconTag}${mapTag}${preloadTags}
 <style id="tendril-shell-style">
   html,body{margin:0;padding:0;min-height:100%;font-family:system-ui,-apple-system,sans-serif;background:#0f1117;color:#e6e8ef}
   #tendril-private-shell{display:grid;place-items:center;min-height:100vh;padding:24px;text-align:center}

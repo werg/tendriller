@@ -303,10 +303,10 @@ describe("Pricing, self-host, and Polar.sh MoR billing", () => {
     }), billingEnv);
     expect(page.status).toBe(200);
     const html = await page.text();
-    expect(html).toContain("Billing &amp; quotas");
+    expect(html).toContain("Plan &amp; usage");
     expect(html).toContain("uncapped");
-    expect(html).toContain("SFU up to 12 peers (720p)");
-    expect(html).toContain("Host-brokered personal OAuth");
+    expect(html).toContain("Group video · up to 12 people, 720p");
+    expect(html).toContain("Personal app connections");
 
     // Mock Polar API for checkout, portal, and /v1/events/ingest
     const fetched: Array<{ url: string; body: any }> = [];
@@ -434,9 +434,9 @@ describe("Pricing, self-host, and Polar.sh MoR billing", () => {
     const paygForm = html.match(/<form\b[^>]*action="\/dashboard\/billing\/payg"[\s\S]*?<\/form>/)?.[0];
     expect(paygForm).toContain('name="payg_enabled" value="0"');
     expect(paygForm).not.toMatch(/<button\b[^>]*\bdisabled\b/);
-    expect(html).toContain('disabled>Current (Pro Annual)</button>');
-    expect(html).toContain('class="secondary sm">Team Annual ($320)</button>');
-    expect(html).not.toContain("Current (Team");
+    expect(html).toContain('value="pro"><input type="hidden" name="interval" value="year"><button type="submit" class="secondary block" disabled>Current plan · yearly</button>');
+    expect(html).toContain('value="team"><input type="hidden" name="interval" value="year"><button type="submit" class="secondary block">$320 / year');
+    expect(html.match(/Current plan ·/g)).toHaveLength(1);
     expect((await setPreference({ payg_enabled: true })).status).toBe(402);
 
     // Submit the opt-out form without a cap field, preserving the saved cap.
