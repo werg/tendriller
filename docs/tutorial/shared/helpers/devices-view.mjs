@@ -155,6 +155,9 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
   if (!document.getElementById('dv-style')) document.head.append(element('style', { id: 'dv-style', textContent: STYLE }));
   const prefix = root.id || 'devices';
   const ids = { mode: `${prefix}-paranoid`, kind: `${prefix}-invite-kind`, role: `${prefix}-invite-role`, days: `${prefix}-invite-days`, owner: `${prefix}-owner-grant` };
+  const PENDING_ATTENTION_KEY = 'tendril:devices-pending-attention';
+  const readPendingAttention = () => { try { return sessionStorage.getItem(PENDING_ATTENTION_KEY) === '1'; } catch { return false; } };
+  const writePendingAttention = value => { try { if (value) sessionStorage.setItem(PENDING_ATTENTION_KEY, '1'); else sessionStorage.removeItem(PENDING_ATTENTION_KEY); } catch {} };
   const attention = () => { try { onAttention?.(); } catch { /* the page's own concern */ } };
   const dismissAttention = () => {
     try {
@@ -162,7 +165,7 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
       else root.closest('dialog[open].ds-sheet')?.querySelector('.ds-sheet-head button[aria-label="Close"]')?.click();
     } catch { /* the page's own concern */ }
   };
-  let inviteAttention = false, pendingAttention = false;
+  let inviteAttention = false, pendingAttention = readPendingAttention();
   const banner = element('div', { role: 'status', className: 'admission-banner' });
   const setBanner = (text, ...extra) => { banner.replaceChildren(element('span', { textContent: text }), ...extra); banner.hidden = !text; };
   const status = element('p', { role: 'status', className: 'dv-status' });
@@ -334,10 +337,11 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
     // A new device waiting for this administrator: bring the view forward once per new request.
     const pendingKeys = value.administrator ? value.pending.map(item => item.publicKey).sort().join() : '';
     if (pendingKeys && pendingKeys !== pendingSeen && !pendingKeys.split(',').every(key => pendingSeen.includes(key))) {
-      if (!root.closest('dialog[open].ds-sheet')) pendingAttention = true;
+      if (!root.closest('dialog[open].ds-sheet')) { pendingAttention = true; writePendingAttention(true); }
       attention();
     } else if (!pendingKeys && pendingAttention && !banner.dataset.busy) {
       pendingAttention = false;
+      writePendingAttention(false);
       dismissAttention();
     }
     pendingSeen = pendingKeys;
