@@ -6,7 +6,7 @@ import { applicationPrepared, withAuthorityMutation } from './authority';
 import { accountEmails, attestGrantedAgent, checkInvite, issueAgentAttestation, ownerAdmissionEmail, recordInviteRedemption } from './admissions';
 import { persistControlReplica, publicReadMirrorDeadline, readControlState, syncPublicReadMirror, takeReplicaBuilds } from './control-replay';
 import { historyDeadline, historyMaintenance } from './history-archive';
-import { isParanoid, publicationsBranches, resolveBranchDeliveryForAccount, versionFinalized } from './control-state';
+import { activeLogId, isParanoid, publicationsBranches, resolveBranchDeliveryForAccount, versionFinalized } from './control-state';
 import { requireParanoidFor } from './paranoid';
 import { isPublicationWatch, notifyPublicationWatchers } from "./publication-watch";
 import { EXPIRES as LIFETIME_EXPIRES, ephemeralExpiry, lifetimeChangePending, recoverLifetimeChange } from './lifetime';
@@ -283,6 +283,7 @@ export class Tendril extends DurableObject<Env> {
           return json({
             name: this.db.get("name", "Tendril"),
             application: selectedApplication(this),
+            log_id: activeLogId(this),
             page_url: this.mainPageUrl(),
             open_url: this.mainOpenUrl(),
             bare_url: this.barePageUrl(),

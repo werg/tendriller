@@ -4,7 +4,7 @@ import { createSigningIdentity, encodeRecord, signRecord } from '@chronolog/auth
 import { authorityRecord } from '../../contract/authority.mjs';
 import { ENROLLMENT_REQUEST_DOMAIN } from '../src/authority';
 import { readControlState } from '../src/control-replay';
-import { isAdministrator, rosterMembers } from '../src/control-state';
+import { isAdministrator, rosterMembers, servedRelease } from '../src/control-state';
 import { sha256Hex } from '../src/ids';
 import { generateWrapKeyPair } from '../src/mcp-crypto';
 import { createOwnerPage } from '../src/owner-pages';
@@ -85,14 +85,41 @@ describe('Cloudflare-hosted Tendril Steward & Home-as-Dashboard', () => {
     expect(provisioned.stewardPublicKey).toMatch(/^[0-9a-f]{64}$/);
     expect(provisioned.home.account?.id).toBe(provisioned.id);
 
-    // 2. GET /dashboard redirects straight into Personal Home; ?classic=1 still renders fallback.
+    // 2. GET / and GET /dashboard redirect straight into Personal Home; /?home=1 links "My Home";
+    //    /dashboard/recovery provides emergency escape hatch; ?classic=1 still renders fallback.
+    const rootRedirect = await req('/', { headers: { Cookie: owner.cookie }, redirect: 'manual' });
+    expect(rootRedirect.status).toBe(302);
+    expect(rootRedirect.headers.get('Location')).toContain(provisioned.id);
+
+    const landingRes = await req('/?home=1', { headers: { Cookie: owner.cookie } });
+    expect(landingRes.status).toBe(200);
+    const landingHtml = await landingRes.text();
+    expect(landingHtml).toContain(`href="${provisioned.bare_url}"`);
+    expect(landingHtml).toContain('My Home');
+
     const dashRedirect = await req('/dashboard', { headers: { Cookie: owner.cookie }, redirect: 'manual' });
     expect(dashRedirect.status).toBe(302);
     expect(dashRedirect.headers.get('Location')).toContain(provisioned.id);
 
+    const recoveryRes = await req('/dashboard/recovery', { headers: { Cookie: owner.cookie } });
+    expect(recoveryRes.status).toBe(200);
+    expect(await recoveryRes.text()).toContain('Recover or replace your Home Tendril');
+
     const classicRes = await req('/dashboard?classic=1', { headers: { Cookie: owner.cookie } });
     expect(classicRes.status).toBe(200);
     expect(await classicRes.text()).toContain('Open My Cloud Home');
+
+    // Verify signed on-log `$publications` release exists immediately after Steward bootstrap and
+    // references shared runtime WASM (zero duplicated .wasm files in the Home bundle).
+    const initialPub = await inDO(provisioned.id, async t => {
+      const state = await readControlState(t);
+      const rel = state ? servedRelease(state) : null;
+      return rel ? { entry: rel.entry, treeRoot: rel.treeRoot, files: rel.files.map(f => f.path) } : null;
+    });
+    expect(initialPub).not.toBeNull();
+    expect(initialPub?.entry).toBe('index.html');
+    expect(initialPub?.treeRoot).toMatch(/^cas:sha256-[0-9a-f]{64}$/);
+    expect(initialPub?.files.some(p => p.endsWith('.wasm'))).toBe(false);
 
     // 3. Establish first-party page session on Home Tendril
     const { pageCookie, pageOrigin } = await openOwnerPageSession(owner.cookie, provisioned.open_url);
@@ -111,13 +138,18 @@ describe('Cloudflare-hosted Tendril Steward & Home-as-Dashboard', () => {
       expect.objectContaining({ id: 'steward', kind: 'steward', onLog: true, publicKey: provisioned.stewardPublicKey }),
     ]);
 
-    // Confirm Steward status alias reports attached + onLog
-    const statusRes = await req(`${pageOrigin}/_tendril/steward/status`, {
+    // Confirm unified participant status endpoint reports attached + onLog (and legacy /_tendril/steward/* alias is gone)
+    const statusRes = await req(`${pageOrigin}/_tendril/participants/steward`, {
       headers: { Cookie: pageCookie },
     });
     expect(statusRes.status).toBe(200);
-    const status = await statusRes.json() as { attached: boolean; onLog: boolean; publicKey: string; mode: string };
-    expect(status).toMatchObject({ attached: true, onLog: true, publicKey: provisioned.stewardPublicKey, mode: 'stay' });
+    const status = await statusRes.json() as { attached: boolean; onLog: boolean; publicKey: string; config: { mode: string } };
+    expect(status).toMatchObject({ attached: true, onLog: true, publicKey: provisioned.stewardPublicKey, config: { mode: 'stay' } });
+
+    const removedAliasRes = await req(`${pageOrigin}/_tendril/steward/status`, {
+      headers: { Cookie: pageCookie },
+    });
+    expect(removedAliasRes.status).toBe(404);
 
     // Confirm Home UI bundle files were published cleanly
     const htmlRes = await req(`${pageOrigin}/`, { headers: { Cookie: pageCookie } });
@@ -175,8 +207,8 @@ describe('Cloudflare-hosted Tendril Steward & Home-as-Dashboard', () => {
     const forbiddenBody = await forbiddenOverview.json() as { error: { code: string } };
     expect(forbiddenBody.error.code).toBe('personal_home_required');
 
-    // 6. Sovereign exit: calling POST /_tendril/steward/exit wipes Steward keys so new devices are NOT host-admitted!
-    const exitRes = await req(`${pageOrigin}/_tendril/steward/exit`, {
+    // 6. Sovereign exit: calling POST /_tendril/participants/steward/exit wipes Steward keys so new devices are NOT host-admitted!
+    const exitRes = await req(`${pageOrigin}/_tendril/participants/steward/exit`, {
       method: 'POST',
       headers: { Cookie: pageCookie, Origin: pageOrigin, 'Content-Type': 'application/json' },
       body: '{}',
@@ -184,8 +216,8 @@ describe('Cloudflare-hosted Tendril Steward & Home-as-Dashboard', () => {
     expect(exitRes.status).toBe(200);
     expect(await exitRes.json()).toEqual({ exited: true, removedKeys: true });
 
-    const statusAfterExit = await (await req(`${pageOrigin}/_tendril/steward/status`, { headers: { Cookie: pageCookie } })).json() as { attached: boolean; onLog: boolean };
-    expect(statusAfterExit).toEqual({ attached: false, onLog: false });
+    const statusAfterExit = await (await req(`${pageOrigin}/_tendril/participants/steward`, { headers: { Cookie: pageCookie } })).json() as { id: string; attached: boolean; onLog: boolean };
+    expect(statusAfterExit).toEqual({ id: 'steward', attached: false, onLog: false });
 
     // A second device enrolling after Steward exit is NOT auto-admitted by the host!
     const dev2 = await makeEnrollmentProof(appId);

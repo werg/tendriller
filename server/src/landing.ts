@@ -588,9 +588,11 @@ ${darkCss(`
 `)}
 `;
 
-export function landingPage(publicBase: string, options?: { editable?: boolean; signedIn?: boolean }): string {
+export function landingPage(publicBase: string, options?: { editable?: boolean; signedIn?: boolean; homeUrl?: string | null }): string {
   const editable = Boolean(options?.editable);
   const signedIn = Boolean(options?.signedIn);
+  const homeHref = options?.homeUrl ? escapeHtml(options.homeUrl) : "/dashboard";
+  const homeLabel = options?.homeUrl ? "My Home" : "Dashboard";
   const base = escapeHtml(publicBase);
   const rawHost = hostFromBase(publicBase);
   const vars = { host: rawHost, base: publicBase };
@@ -618,7 +620,7 @@ export function landingPage(publicBase: string, options?: { editable?: boolean; 
     `<a class="hide-sm" href="#ideas">Examples</a>` +
     `<a href="/pricing">Pricing</a>` +
     `<a class="hide-xs" href="${base}/docs/BUILD_AN_APP.md">${escapeHtml(h.hero.ctaAgent)}</a>` +
-    `<a class="nav-pill" href="/dashboard">${signedIn ? '<span class="live-dot" aria-hidden="true" style="width:.46rem;height:.46rem"></span>' : ""}Dashboard</a>` +
+    `<a class="nav-pill" href="${homeHref}">${signedIn ? '<span class="live-dot" aria-hidden="true" style="width:.46rem;height:.46rem"></span>' : ""}${homeLabel}</a>` +
     `<a class="hide-xs" href="https://github.com/werg/tendriller">GitHub</a>` +
     `</nav>`;
 

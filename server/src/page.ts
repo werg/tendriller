@@ -22,8 +22,8 @@ import { addActivity } from "./activity";
 import { deleteAgentGrant, mirroredAgents, pageAgents, putAgentGrant, setPrimaryAgent } from "./agent-grants";
 import { createJoinCode, listAccountAgents } from "./agents";
 import { handlePageMcp } from "./mcp-participant";
-import { handleStewardRequest } from "./steward";
 import { handleCloudParticipantsRequest } from "./cloud-participants";
+import "./steward";
 import { handleHomeAccountRequest } from "./home-account-api";
 import { handlePageConnections } from "./oauth-outbound/routes";
 import { handlePageGroups } from "./groups/org-groups";
@@ -182,10 +182,6 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
   if (sub === 'participants' || sub.startsWith('participants/')) {
     if (principal.openPublic) throw new HttpError(403, 'forbidden');
     return handleCloudParticipantsRequest(t, req, sub, principal);
-  }
-  if (sub.startsWith('steward/')) {
-    if (principal.openPublic) throw new HttpError(403, 'forbidden');
-    return handleStewardRequest(t, req, sub, principal);
   }
   if (sub.startsWith('account/')) {
     if (principal.openPublic) throw new HttpError(403, 'forbidden');

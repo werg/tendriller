@@ -119,7 +119,7 @@ async function buildMockedHomeBundle() {
 test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light & dark themes with Steward exit, merged pages, and in-place bounce confirm', { timeout: 120_000 }, async t => {
   const bundleJs = await buildMockedHomeBundle();
   const indexHtml = (await readFile(join(homeDir, 'index.html'), 'utf8')).replaceAll('{{title}}', 'My Home');
-  let steward = { attached: true, onLog: true, publicKey: 'c'.repeat(64), label: 'Tendriller Cloud Steward', mode: 'exit-after-first' };
+  let steward = { attached: true, onLog: true, id: 'steward', kind: 'steward', publicKey: 'c'.repeat(64), label: 'Tendriller Cloud Steward', config: { mode: 'exit-after-first' } };
   let stewardExited = false;
 
   const server = createServer((req, res) => {
@@ -139,12 +139,12 @@ test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light 
       res.end(JSON.stringify({ applicationId: 'a'.repeat(64), params: { title: 'My Home', scope: 'account' } }));
       return;
     }
-    if (url.pathname === '/_tendril/steward/status') {
+    if (url.pathname === '/_tendril/participants/steward') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify(steward));
       return;
     }
-    if (url.pathname === '/_tendril/steward/exit' && req.method === 'POST') {
+    if (url.pathname === '/_tendril/participants/steward/exit' && req.method === 'POST') {
       stewardExited = true;
       steward = { attached: false, onLog: false };
       res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -158,7 +158,7 @@ test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light 
         pageBaseDomain: 'tendriller.site',
         account: { id: 'acct_1', email: 'owner@example.test', planName: 'Pro', planId: 'pro', defaultParanoid: false, autoDeleteArchived: true },
         homes: { account: { id: 'home00000001', bare_url: `http://127.0.0.1:${server.address().port}/` }, orgs: [{ scope: 'github-org:acme', display_name: 'Acme', id: 'org000000001', bare_url: 'https://acme-home.tendriller.site/' }] },
-        pages: [{ id: 'note00000001', name: 'Project Roadmap', pinned: true, last_active_at: Date.now(), summary: { name: 'Project Roadmap', version: 3, agents: 1, bytes: 204800, bare_url: 'https://roadmap-1234.tendriller.site/', open_url: 'https://tendriller.dev/auth/page?tendril=note00000001' } }],
+        pages: [{ id: 'note00000001', name: 'Project Roadmap', pinned: true, last_active_at: Date.now(), summary: { name: 'Project Roadmap', log_id: 'd'.repeat(64), version: 3, agents: 1, bytes: 204800, bare_url: 'https://roadmap-1234.tendriller.site/', open_url: 'https://tendriller.dev/auth/page?tendril=note00000001' } }],
         archived: [{ id: 'arch00000001', name: 'Old Draft' }],
         shared: [],
         agents: [{ id: 'ag_1', handle: 'review-pilot', bio: 'Reviews PRs', grants: 2 }],
@@ -201,9 +201,14 @@ test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light 
       await page.waitForSelector('text=no server-assisted admittance');
       await page.click('.ds-confirm button:has-text("Remove Cloud Steward")');
       await page.waitForSelector('text=Cloud Steward removed');
-      assert.equal(stewardExited, true, 'called /_tendril/steward/exit');
+      assert.equal(stewardExited, true, 'called /_tendril/participants/steward/exit');
       const removed = await page.evaluate(() => window.__TEST_HOME__.removedKeys);
       assert.deepEqual(removed, ['c'.repeat(64)], 'browser removed Steward publicKey from $admission');
+
+      // 1b. Click Project Roadmap card -> opens pageSheet with 1-click browser-to-browser "Enable instant unlock" CTA
+      await page.click('text=Project Roadmap');
+      await page.waitForSelector('button:has-text("Enable instant unlock")');
+      await page.keyboard.press('Escape');
 
       // 2. Verify + Link page sheet has NO raw 64-hex logId input and saves cleanly
       await page.click('button:has-text("Link page")');
@@ -223,10 +228,11 @@ test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light 
       await page.click('button[role="tab"]:has-text("Unlock & Steward")');
       await page.waitForSelector('text=Peer-only E2EE');
 
-      // 5. Switch to Agents & Account tab -> shows connected agent @review-pilot and Org Home
+      // 5. Switch to Agents & Account tab -> shows connected agent @review-pilot, Org Home, and /dashboard/recovery link
       await page.click('button[role="tab"]:has-text("Agents & Account")');
       await page.waitForSelector('text=@review-pilot');
       await page.waitForSelector('text=Acme Home');
+      assert.equal(await page.locator('a[href$="/dashboard/recovery"]').count(), 1, 'links to /dashboard/recovery');
 
       // 6. Test in-place #home-admit= bounce confirmation (zero window.confirm!)
       const payload = Buffer.from(JSON.stringify({
