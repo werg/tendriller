@@ -139,8 +139,11 @@ test('the Inventory administrator can replace existing grant policies and reissu
     for (const [command, input, count] of [['initialize', null, 0], ['grantBinWrites', grant, 1], ['resetBinGrants', null, 0], ['grantBinWrites', grant, 1]]) {
       const result = await (await session.command(command, input)).materialized();
       assert.equal(result.outcome, 'accepted', command + ': ' + result.rejectionCode);
-      const { value } = await session.query('inventory', { sql: 'SELECT count(*) FROM bin_grants' });
-      assert.deepEqual(value.rows, [[count]]);
+      const view = await session.readView();
+      try {
+        const result = await view.query('inventory', { sql: 'SELECT count(*) FROM bin_grants' });
+        assert.deepEqual(result.rows, [[count]]);
+      } finally { view.release(); }
     }
   } finally { await session.close(); }
 });

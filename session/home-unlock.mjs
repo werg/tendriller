@@ -31,6 +31,16 @@ function normalizeHomeOrigin(raw) {
   }
 }
 
+/** Remove a returned credential from the address bar before waiting for a browser owner. */
+export function takeHomeUnlockFragment(targetWindow = globalThis) {
+  const hash = targetWindow.location?.hash ?? '';
+  if (!hash.startsWith(HOME_UNLOCK_HASH_PREFIX)) return null;
+  try {
+    targetWindow.history.replaceState(null, '', targetWindow.location.pathname + targetWindow.location.search);
+  } catch { /* The fragment is still available for the nonce check if history is unavailable. */ }
+  return hash;
+}
+
 /** Detect whether the current window arrived with a Home unlock handoff (fragment or opener). */
 export function peekHomeUnlockHint(targetWindow = globalThis) {
   const hash = targetWindow?.location?.hash ?? '';
@@ -171,17 +181,13 @@ export async function tryHomeUnlock({
   unlock,
   timeoutMs = 2500,
   targetWindow = globalThis,
+  fragment = takeHomeUnlockFragment(targetWindow),
 } = {}) {
   if (!HEX32.test(logId ?? '')) return { unlocked: false, reason: 'invalid_log_id' };
 
   // 1. Check top-level `#home-unlock=...` return fragment (never sent to server).
-  const hash = targetWindow.location?.hash ?? '';
-  if (typeof hash === 'string' && hash.startsWith(HOME_UNLOCK_HASH_PREFIX)) {
-    const payload = decodePayload(hash.slice(HOME_UNLOCK_HASH_PREFIX.length));
-    try {
-      const cleanUrl = `${targetWindow.location.pathname}${targetWindow.location.search}`;
-      targetWindow.history?.replaceState?.(null, '', cleanUrl);
-    } catch { /* non-browser test stub */ }
+  if (fragment !== null) {
+    const payload = decodePayload(fragment.slice(HOME_UNLOCK_HASH_PREFIX.length));
     const expectedNonce = (() => {
       try { return targetWindow.sessionStorage?.getItem?.(`tendril:home-unlock-nonce:${logId}`) ?? null; }
       catch { return null; }
@@ -237,15 +243,15 @@ export function buildHomeBounceUrl({ homeUrl, logId, returnUrl, targetWindow = g
 }
 
 // Start the handoff once per opening, before an encrypted bundle or any domain view is available.
-export function attachChildHomeUnlock(session, targetWindow = globalThis) {
-  if (!peekHomeUnlockHint(targetWindow) || !session.extensions) return;
+export function attachChildHomeUnlock(session, targetWindow = globalThis, fragment = takeHomeUnlockFragment(targetWindow)) {
+  if ((!fragment && !peekHomeUnlockHint(targetWindow)) || !session.extensions) return;
   let attempted = false;
   const check = state => {
     if (attempted || state?.phase !== 'waiting-admission' || !state.keyringUnlock ||
         !state.keyrings?.some(keyring => keyring.scope === 'home')) return;
     attempted = true;
     stop();
-    void tryHomeUnlock({ logId: state.logId, targetWindow,
+    void tryHomeUnlock({ logId: state.logId, targetWindow, fragment,
       unlock: secret => session.extensions.call('admission.keyring.unlock', [secret]),
     }).catch(() => {});
   };
