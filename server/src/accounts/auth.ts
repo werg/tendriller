@@ -34,6 +34,11 @@ function safeReturn(value: string | null): string {
   return value;
 }
 
+function safeLogoutReturn(value: string | null): string {
+  if (!value || !value.startsWith("/") || value.startsWith("//") || value.includes("\\") || /[\r\n]/.test(value)) return "/";
+  return value;
+}
+
 export async function serviceSession(req: Request, env: Env, includeSuspended = false, includeDeleting = false): Promise<AccountSession | null> {
   if (!env.ACCOUNTS) return null;
   const cookie = readSessionCookie(req, env);
@@ -229,8 +234,15 @@ export async function routeAuth(req: Request, env: Env, url: URL): Promise<Respo
     if (req.headers.get("Origin") !== new URL(publicBase(env)).origin) return errorResponse(403, "bad_origin", "Invalid logout origin");
     const raw = readSessionCookie(req, env);
     if (raw) await db.prepare("DELETE FROM sessions WHERE hash = ?").bind(await sha256Hex(raw)).run();
+    let rawReturnTo = url.searchParams.get("return_to");
+    const contentType = req.headers.get("Content-Type") ?? "";
+    if (!rawReturnTo && (contentType.includes("application/x-www-form-urlencoded") || contentType.includes("multipart/form-data"))) {
+      const form = await req.formData().catch(() => null);
+      const entry = form?.get("return_to");
+      if (typeof entry === "string") rawReturnTo = entry;
+    }
     // Signing out also stops automatic sign-in with the remembered provider.
-    const out = redirect("/", sessionCookieHeader("", 0, env));
+    const out = redirect(safeLogoutReturn(rawReturnTo), sessionCookieHeader("", 0, env));
     out.headers.append("Set-Cookie", lastProviderCookieHeader(null, env));
     return out;
   }

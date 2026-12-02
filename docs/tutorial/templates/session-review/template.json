@@ -12,10 +12,15 @@
     "risky or irreversible steps"
   ],
   "params": {
+    "accent": {
+      "type": "string",
+      "default": "#2b7a4b"
+    },
     "layout": {
       "type": "list",
       "default": [
         "now",
+        "data",
         "decisions",
         "artifacts",
         "points",
@@ -27,6 +32,6 @@
   },
   "page": {
     "icon": "✅",
-    "themeColor": "#2b8a3e"
+    "themeColor": "#2b7a4b"
   }
 }

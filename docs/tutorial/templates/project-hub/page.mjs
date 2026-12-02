@@ -1,0 +1,1830 @@
+import { openBrowserOwner } from '@tendriller/core/browser-owner';
+import { createApplicationBackend, createLiveView } from '@chronolog/peer-session/browser';
+import { browserProfileId } from '@tendriller/kit/helpers/browser-profile';
+import { loadPublicConfiguration } from '@tendriller/kit/helpers/boot-fetch';
+import { pageElement, untilLocalOpen } from '@tendriller/kit/helpers/page-element';
+import { adoptedSnapshotReads, liveViewKey, liveViewStorage, persistedSnapshot, syncState } from '@tendriller/kit/helpers/persisted-view';
+import { openPageStorage } from '@tendriller/kit/helpers/page-storage';
+import { mountDevices } from '@tendriller/kit/helpers/devices-view';
+import { mountPageBranches } from '@tendriller/kit/helpers/branches-view';
+import { mountBranchSwitcher } from '@tendriller/kit/helpers/branch-view';
+import { createPageRouter } from '@tendriller/kit/helpers/router';
+import { MARKDOWN_STYLE, renderMarkdown } from '@tendriller/kit/helpers/markdown';
+import { messageDelivery, parseAddressing } from '@tendriller/kit/helpers/agent-requests';
+import { CHART_STYLE, formatValue, renderChart, renderSparkline } from '@tendriller/kit/ui/charts';
+import { ago } from '@tendriller/kit/ui/session-components';
+import { deriveHubView } from './domain.mjs';
+import { HUB_MACHINE_SIGNAL_TOPIC, isHubRunnerId } from '@tendriller/kit/helpers/project-hub';
+import { createToolSessionBridge, loadToolModule, mountAssetTree } from '@tendriller/kit/helpers/hub-tools';
+import { mountTunnelPreview, watchTunnels } from '@tendriller/kit/helpers/tunnel';
+
+const $ = sel => pageElement(sel);
+document.head.append(Object.assign(document.createElement('style'), { textContent: `${MARKDOWN_STYLE}\n${CHART_STYLE}` }));
+
+const configuration = await loadPublicConfiguration({ url: new URL('./configuration.json', import.meta.url) });
+await untilLocalOpen();
+const params = configuration.params ?? {};
+const accentColor = [params.accent, configuration.theme_color].find(c => typeof c === 'string' && /^#[0-9a-f]{3,8}$/iu.test(c.trim()));
+if (accentColor) document.documentElement.style.setProperty('--accent-raw', accentColor.trim());
+const setProjectTitle = name => {
+  $('#project-title').textContent = name;
+  const mobile = $('#mobile-project-title');
+  if (mobile) mobile.textContent = name;
+  document.title = name;
+};
+if (params.title) setProjectTitle(params.title);
+if (params.description) $('#project-desc').textContent = params.description;
+
+const profileId = browserProfileId(configuration.applicationId);
+const { storage, viewId } = openPageStorage({ profileId });
+const viewKey = liveViewKey('project-hub');
+
+let session, attachment, live, devices, pageBranches, branchSwitcher, mobileBranchSwitcher, tunnelWatcher;
+let hub = null, feed = { messages: [], activity: [], rooms: {}, receipts: {} };
+let liveTunnels = [];
+let admittedMembers = new Map(), myAccountId = null;
+let sending = Promise.resolve();
+let selectedTargetHandle = null; // null = channel default, '*' = @all, '<handle>' = direct wake
+let worktreesOnlyOrphans = false;
+let historyMode = 'ongoing'; // 'ongoing' | 'archive' | 'search'
+let searchQuery = '', searchHits = [];
+let historyRouteQuery = null, searchRequest = 0, searchPending = false, searchError = '';
+let dialogMode = 'spawn'; // 'spawn' | 'review' | 'goal'
+let dialogSubmitting = false;
+let dialogActionId;
+let refreshLaunchChoices = null;
+let activeFacetUnmount = null;
+let mountedTool = null;
+let toolMountSeq = 0;
+let toolSplitChatOpen = false;
+const blobCache = new Map();
+const chatDrafts = new Map();
+const decisionDrafts = new Map();
+const deciding = new Set();
+const planContentCache = new Map();
+const planContentInflight = new Map();
+const planContentUnavailable = new Set();
+const liveMachines = new Map(); // id -> { metrics, expiresAt }
+let machineExpiryTimer = null;
+let chatDom = null;
+let historyDom = null;
+let feedInflight = false, feedDirty = false, lastFeedSig = '';
+let signalAbort = null;
+
+const COLORS = ['#1a5648', '#2563eb', '#7c3aed', '#b45309', '#0f766e', '#be123c', '#4338ca', '#047857'];
+const handleColor = h => {
+  let hash = 0;
+  for (const ch of String(h ?? 'a')) hash = ((hash << 5) - hash + ch.charCodeAt(0)) | 0;
+  return COLORS[Math.abs(hash) % COLORS.length];
+};
+const initials = h => String(h ?? 'ag').slice(0, 2).toUpperCase();
+const el = (tag, cls, text) => {
+  const n = document.createElement(tag);
+  if (cls) n.className = cls;
+  if (text !== undefined && text !== null) n.textContent = text;
+  return n;
+};
+
+const router = createPageRouter({
+  defaultPath: '/overview',
+  onRoute: () => renderCurrentRoute(),
+});
+
+$('#skip-to-content').addEventListener('click', event => {
+  event.preventDefault();
+  $('#stage').focus();
+});
+
+const command = (name, input, operationId = `${name}-${crypto.randomUUID()}`) => {
+  if (!session) return Promise.reject(Error('Still opening local copy…'));
+  const run = sending.then(() => session.command(name, input, { operationId }));
+  sending = run.catch(() => {});
+  return run;
+};
+
+function chatDraft(room) {
+  if (!chatDrafts.has(room)) {
+    let saved;
+    try { saved = JSON.parse(storage.getItem(`hub-chat:${viewId}:${room}`)); } catch {}
+    chatDrafts.set(room, { text: typeof saved?.text === 'string' ? saved.text : '', pending: saved?.pending ?? null, sending: false, notice: '' });
+  }
+  return chatDrafts.get(room);
+}
+
+function saveChatDraft(room, draft) {
+  const key = `hub-chat:${viewId}:${room}`;
+  try {
+    if (draft.text || draft.pending) storage.setItem(key, JSON.stringify({ text: draft.text, pending: draft.pending }));
+    else storage.removeItem(key);
+  } catch { /* The in-memory draft still works when browser storage is unavailable. */ }
+}
+
+async function submitChat(room, input) {
+  const draft = chatDraft(room);
+  if (draft.sending || !session) return;
+  const retrying = Boolean(draft.pending);
+  draft.pending ??= { operationId: `agentMessage-${crypto.randomUUID()}`, input };
+  const { operationId, input: originalInput } = draft.pending;
+  draft.sending = true;
+  draft.notice = '';
+  saveChatDraft(room, draft);
+  if (chatDom?.room === room) chatDom.updateComposer();
+  try {
+    const retained = retrying ? await session.operations.get(operationId) : null;
+    const op = retained ?? await command('agentMessage', originalInput, operationId);
+    const result = await op.materialized({ signal: AbortSignal.timeout(10_000) });
+    if (result.outcome === 'accepted') {
+      draft.text = '';
+      draft.pending = null;
+      draft.notice = 'Message saved.';
+      void refreshFeed();
+    } else if (result.outcome === 'rejected') {
+      draft.pending = null;
+      draft.notice = result.rejectionCode === 'writer_required'
+        ? 'You need write access to send messages. Your draft is still here.'
+        : `Message rejected (${result.rejectionCode ?? 'unknown reason'}). Your draft is still here.`;
+    }
+  } catch { /* A missing acknowledgment leaves the original attempt available to check. */ }
+  finally {
+    draft.sending = false;
+    saveChatDraft(room, draft);
+    if (chatDom?.room === room) chatDom.updateComposer();
+  }
+}
+
+async function submitHostCommand(name, input) {
+  const op = await command(name, input);
+  const result = await op.materialized({ signal: AbortSignal.timeout(10_000) });
+  if (result.outcome === 'accepted') return;
+  const reason = {
+    action_unavailable: 'This request has already changed. Check its current status.',
+    already_decided: 'Someone has already answered this request.',
+    writer_required: 'You need write access to change this request.',
+    action_exists: 'This request is already in Launch requests.',
+    runner_target_required: 'Choose a registered runner before submitting.',
+    too_many_host_actions: 'The launch queue is full. Cancel an unused request or wait for a runner.',
+  }[result.rejectionCode];
+  throw Error(reason ?? (result.outcome === 'rejected'
+    ? `The request was rejected (${result.rejectionCode ?? 'unknown reason'}).`
+    : 'The outcome is unconfirmed. Check Launch requests before submitting again.'));
+}
+
+function showActionStatus(text) {
+  const status = $('#action-status');
+  status.textContent = text;
+  status.hidden = !text;
+}
+
+async function refreshAdmissionMembers() {
+  try {
+    const admission = typeof session?.topic === 'function' ? await session.topic('$admission') : null;
+    const members = admission?.members && typeof admission.members === 'object' ? admission.members : null;
+    if (!members) return;
+    const next = new Map();
+    const myKey = session.identity?.publicKey?.toLowerCase();
+    for (const [pk, info] of Object.entries(members)) {
+      if (!info || typeof info !== 'object') continue;
+      const accountId = info.attested?.accountId ?? info.accountId ?? null;
+      const subject = info.subject ?? (info.agent ? 'agent' : 'device');
+      const label = info.attested?.name ?? info.attested?.email ?? info.label ?? (accountId ? `Member ${String(accountId).slice(-6)}` : null);
+      next.set(pk.toLowerCase(), { subject, accountId, label });
+      if (myKey && pk.toLowerCase() === myKey && accountId) myAccountId = accountId;
+    }
+    admittedMembers = next;
+  } catch { /* optional */ }
+}
+
+async function refreshFeed() {
+  if (!session) return;
+  if (feedInflight) { feedDirty = true; return; }
+  feedInflight = true;
+  try {
+    do {
+      feedDirty = false;
+      await refreshAdmissionMembers();
+      const res = await session.query('agentFeed', null);
+      if (res?.value) {
+        const next = res.value;
+        const sig = `${next.messages?.length ?? 0}:${next.messages?.at(-1)?.eventId ?? ''}:${next.activity?.length ?? 0}:${next.activity?.at(-1)?.eventId ?? ''}:${Object.keys(next.receipts ?? {}).length}:${admittedMembers.size}`;
+        feed = next;
+        if (sig !== lastFeedSig) {
+          lastFeedSig = sig;
+          const sec = router.current.segments[0];
+          if (sec === 'chat' || (sec === 'tools' && toolSplitChatOpen)) renderCurrentRoute();
+          updateNavBadges();
+        }
+      }
+    } while (feedDirty);
+  } catch { /* transient */ }
+  finally { feedInflight = false; }
+}
+
+function updateNavBadges() {
+  if (!hub) return;
+  const openDecisions = hub.decisions.filter(d => d.decision === null).length;
+  const setBadge = (id, count, tone) => {
+    const node = $(id);
+    if (!node) return;
+    node.hidden = !count;
+    node.textContent = String(count);
+    if (tone) node.dataset.tone = tone;
+    else delete node.dataset.tone;
+  };
+  setBadge('#badge-overview', openDecisions || hub.activeSessions.length, openDecisions ? 'warn' : 'ok');
+  setBadge('#badge-chat', (feed.messages?.length ?? 0) > 0 ? feed.messages.length : 0);
+  setBadge('#badge-worktrees', hub.orphanedWorktrees.length || hub.worktrees.length, hub.orphanedWorktrees.length ? 'warn' : '');
+  setBadge('#badge-plans', hub.plans.length);
+  setBadge('#badge-goals', hub.goals.filter(g => g.status === 'active' || g.status === 'at_risk').length);
+  setBadge('#badge-machines', mergedMachines().filter(m => m.runnerOnline).length, 'ok');
+  setBadge('#badge-tools', effectiveTools().length, liveTunnels.length ? 'ok' : '');
+  setBadge('#badge-widgets', hub.widgets.length);
+}
+
+const mdOptions = () => ({
+  resolveLink: raw => router.resolveLink(raw),
+  onNavigate: resolved => {
+    if (resolved.kind === 'spa') router.navigate(resolved.path, { query: resolved.query });
+  },
+  onMentionClick: h => {
+    selectedTargetHandle = h;
+    router.navigate('/chat/main');
+  },
+});
+
+function renderDecisionsCard(container) {
+  const open = (hub?.decisions ?? []).filter(d => d.decision === null);
+  const openIds = new Set(open.map(item => item.id));
+  for (const id of decisionDrafts.keys()) if (!openIds.has(id)) decisionDrafts.delete(id);
+  if (!open.length) return;
+  const card = el('section', 'card');
+  card.style.borderColor = 'var(--warn-border)';
+  card.style.background = 'var(--warn-soft)';
+  card.innerHTML = `<header class="card-head"><h3>Needs your decision</h3><p class="card-meta">${open.length} waiting</p></header>`;
+  const stack = el('div', 'stack');
+  for (const item of open) {
+    const box = el('div');
+    box.style.cssText = 'display:grid;gap:8px;padding:12px;border-radius:12px;background:var(--surface-1);border:1px solid var(--border)';
+    const titleRow = el('div', 'agent-meta');
+    titleRow.append(el('span', 'chip chip-warn', item.kind === 'approval' ? 'Approval' : 'Question'), el('strong', '', item.title));
+    box.append(titleRow);
+    const launch = hub.hostActions.find(action => action.id === item.id && action.status === 'awaiting_approval');
+    if (launch) box.append(el('p', 'card-meta', launchTarget(launch)));
+    if (item.detail) box.append(el('p', 'empty', item.detail));
+    const input = el('input');
+    input.dataset.decisionDraft = item.id;
+    input.setAttribute('aria-label', item.kind === 'approval' ? `Note for ${item.title}` : `Answer to ${item.title}`);
+    input.placeholder = item.kind === 'approval' ? 'Optional note…' : 'Your answer…';
+    input.value = decisionDrafts.get(item.id) ?? '';
+    input.addEventListener('input', () => decisionDrafts.set(item.id, input.value));
+    input.style.cssText = 'font:inherit;padding:8px 10px;border-radius:8px;border:1px solid var(--border-strong);background:var(--bg);color:var(--text-primary)';
+    const actions = el('div', 'agent-meta');
+    const decide = async decision => {
+      if (deciding.has(item.id)) return;
+      deciding.add(item.id);
+      for (const button of actions.querySelectorAll('button')) button.disabled = true;
+      try {
+        await submitHostCommand('decide', { id: item.id, decision, ...(item.kind === 'approval' && input.value.trim() ? { note: input.value.trim() } : {}), title: item.title });
+        showActionStatus(item.kind === 'approval' ? (decision === 'approve' && launch ? 'Approved and queued. Follow the review in Launch requests.' : 'Decision saved.') : 'Answer saved.');
+      } catch (error) {
+        showActionStatus(error.message);
+      } finally {
+        deciding.delete(item.id);
+        const current = $('#view-root').querySelector(`[data-decision-draft="${CSS.escape(item.id)}"]`);
+        for (const button of current?.parentElement.querySelectorAll('button') ?? []) button.disabled = false;
+      }
+    };
+    for (const opt of item.options ?? []) {
+      const b = el('button', `btn btn-sm ${/^approve$/i.test(opt) ? 'btn-primary' : /^deny$/i.test(opt) ? 'btn-danger' : ''}`, opt === 'approve' ? 'Approve' : opt === 'deny' ? 'Deny' : opt);
+      b.type = 'button';
+      b.disabled = deciding.has(item.id);
+      b.addEventListener('click', () => void decide(opt));
+      actions.append(b);
+    }
+    if (item.kind === 'question') {
+      const send = el('button', 'btn btn-primary btn-sm', 'Send answer');
+      send.type = 'button';
+      send.disabled = deciding.has(item.id);
+      send.addEventListener('click', () => { if (input.value.trim()) void decide(input.value.trim()); });
+      actions.append(send);
+    }
+    box.append(input, actions);
+    stack.append(box);
+  }
+  card.append(stack);
+  container.append(card);
+}
+
+function launchTarget(action, machines = mergedMachines()) {
+  const machine = machines.find(item => item.id === action.targetMachine);
+  const branch = action.result?.branch ?? (action.payload?.branch || action.payload?.target);
+  return [machine?.hostname ?? (isHubRunnerId(action.targetMachine) ? 'Selected runner' : null), action.payload?.repo, branch].filter(Boolean).join(' · ');
+}
+
+function renderHostActions(container, machines) {
+  const actions = hub.hostActions.filter(action => action.kind !== 'scan_worktrees' && action.status !== 'awaiting_approval');
+  if (!actions.length) return;
+  const card = el('section', 'card');
+  card.id = 'launch-requests';
+  card.append(el('h3', '', 'Launch requests'));
+  const rows = el('div', 'stack');
+  const pending = new Set(['queued', 'running', 'started']);
+  const statuses = { queued: 'Queued', running: 'Starting', started: 'Waiting for check-in', connected: 'Session connected', done: 'Completed', failed: 'Failed', cancelled: 'Cancelled' };
+  const recent = [...actions.filter(item => pending.has(item.status)), ...actions.filter(item => !pending.has(item.status)).slice(0, 10)];
+  for (const action of recent) {
+    const row = el('article', 'agent-card');
+    const header = el('div', 'agent-top');
+    const kind = { start_review: 'Review', spawn_session: 'Coding session', custom: 'Custom action' }[action.kind];
+    const title = action.payload?.handle ? `${kind} · @${action.payload.handle}` : kind;
+    header.append(el('strong', '', title), el('span', 'chip', statuses[action.status] ?? action.status));
+    row.append(header, el('div', 'card-meta', launchTarget(action, machines)));
+    if (action.status === 'queued') {
+      const hint = el('p', 'empty');
+      hint.dataset.launchWait = action.targetMachine ?? '';
+      row.append(hint);
+      const cancel = el('button', 'btn btn-sm', 'Cancel request');
+      cancel.type = 'button';
+      cancel.addEventListener('click', async () => {
+        cancel.disabled = true;
+        try { await submitHostCommand('updateHostAction', { id: action.id, status: 'cancelled' }); }
+        catch (error) { showActionStatus(error.message); cancel.disabled = false; }
+      });
+      row.append(cancel);
+    }
+    if (action.status === 'running' || action.status === 'started') {
+      const hint = el('p', 'empty', 'Check-in overdue. Check the runner before requesting another launch.');
+      hint.dataset.launchOverdue = String(action.updatedAt);
+      row.append(hint);
+    }
+    if (action.status === 'failed') row.append(el('p', 'empty', action.result?.error ?? 'The runner could not complete this request.'));
+    if (action.status === 'connected' && action.payload?.channel) {
+      const chat = el('a', 'btn btn-sm', 'Open session chat');
+      chat.href = router.href(`/chat/${encodeURIComponent(action.payload.channel)}`);
+      row.append(chat);
+    }
+    rows.append(row);
+  }
+  card.append(rows);
+  container.append(card);
+  updateLaunchHints(card, machines);
+}
+
+function updateLaunchHints(root = $('#launch-requests'), machines = mergedMachines()) {
+  if (!root) return;
+  for (const hint of root.querySelectorAll('[data-launch-wait]')) {
+    const target = hint.dataset.launchWait;
+    hint.hidden = machines.some(item => item.id === target && item.runnerOnline);
+    hint.textContent = isHubRunnerId(target)
+      ? 'Waiting for the selected runner to come online.'
+      : 'This request has no eligible runner. Cancel it and choose a runner in a new request.';
+  }
+  for (const hint of root.querySelectorAll('[data-launch-overdue]')) {
+    hint.hidden = Date.now() - Number(hint.dataset.launchOverdue) <= 60_000;
+  }
+}
+
+function renderWidgetBody(widget, bodyEl) {
+  const spec = widget.spec ?? {};
+  if (widget.kind === 'chart') {
+    const series = Array.isArray(spec.series) ? spec.series : [];
+    bodyEl.append(renderChart({ title: widget.title, kind: spec.kind ?? 'line', unit: spec.unit ?? '', width: 520, series }));
+  } else if (widget.kind === 'metrics') {
+    const grid = el('div', 'grid-3');
+    for (const [idx, m] of (spec.items ?? []).entries()) {
+      const tile = el('div');
+      tile.style.cssText = 'border:1px solid var(--border);border-radius:12px;padding:12px;background:var(--surface-2)';
+      tile.append(el('div', 'kpi-label', m.name ?? 'Metric'), el('div', 'kpi-value', formatValue(m.value ?? 0, m.unit ?? '')));
+      if (Array.isArray(m.points) && m.points.length) tile.append(renderSparkline(m.points, { color: `var(--series-${(idx % 8) + 1})` }));
+      grid.append(tile);
+    }
+    bodyEl.append(grid);
+  } else if (widget.kind === 'table') {
+    const wrap = el('div', 'table-wrap');
+    const table = el('table', 'ph-table');
+    const cols = Array.isArray(spec.columns) ? spec.columns : [];
+    const thead = el('thead'), trH = el('tr');
+    for (const c of cols) trH.append(el('th', '', String(c)));
+    thead.append(trH); table.append(thead);
+    const tbody = el('tbody');
+    for (const r of (spec.rows ?? [])) {
+      const tr = el('tr');
+      for (const cell of r) tr.append(el('td', '', String(cell ?? '')));
+      tbody.append(tr);
+    }
+    table.append(tbody); wrap.append(table); bodyEl.append(wrap);
+  } else if (widget.kind === 'image' || widget.kind === 'gallery') {
+    const imgs = widget.kind === 'gallery' ? (spec.images ?? []) : [spec];
+    const row = el('div', 'grid-2');
+    for (const item of imgs) {
+      const fig = el('figure'); fig.style.margin = '0';
+      const img = el('img');
+      img.alt = item.caption ?? widget.title;
+      img.style.cssText = 'width:100%;border-radius:10px;border:1px solid var(--border);display:block';
+      if (item.url && /^(https?:\/\/|data:image\/)/.test(item.url)) {
+        img.src = item.url;
+      } else if (item.ref && session?.content?.get) {
+        const key = JSON.stringify(item.ref);
+        if (blobCache.has(key)) img.src = blobCache.get(key);
+        else void session.content.get(item.ref).then(bytes => {
+          const blobUrl = URL.createObjectURL(new Blob([bytes], { type: item.mime || 'image/png' }));
+          blobCache.set(key, blobUrl);
+          img.src = blobUrl;
+        }).catch(() => {});
+      }
+      fig.append(img);
+      if (item.caption) fig.append(el('figcaption', 'empty', item.caption));
+      row.append(fig);
+    }
+    bodyEl.append(row);
+  } else if (widget.kind === 'facet') {
+    const host = el('div');
+    bodyEl.append(host);
+    if (window.tendril?.publication?.mountFacets) {
+      void window.tendril.publication.mountFacets(host, { manifest: 'facets.json' }).then(api => {
+        activeFacetUnmount = () => api.dispose?.();
+      }).catch(() => { host.textContent = 'Custom live facet module ready.'; });
+    } else {
+      host.append(el('p', 'empty', spec.summary || 'Hot-swappable facet slot (facets/stage.mjs).'));
+    }
+  } else {
+    bodyEl.append(renderMarkdown(spec.markdown ?? spec.text ?? JSON.stringify(spec, null, 2), mdOptions()));
+  }
+}
+
+function renderOverview(root) {
+  const focused = document.activeElement;
+  const decisionId = root.contains(focused) ? focused.dataset.decisionDraft : null;
+  const caret = decisionId ? [focused.selectionStart, focused.selectionEnd] : null;
+  $('#view-title').textContent = 'Overview';
+  $('#view-sub').textContent = `${hub.activeSessions.length} active session${hub.activeSessions.length === 1 ? '' : 's'}`;
+  const wrap = el('div', 'stack');
+  const allMachines = mergedMachines();
+  renderDecisionsCard(wrap);
+  renderHostActions(wrap, allMachines);
+
+  // KPI strip
+  const kpis = el('div', 'kpi-strip');
+  const addKpi = (href, label, value, sub, tone) => {
+    const a = el('a', 'kpi'); a.href = router.href(href);
+    if (tone) a.dataset.tone = tone;
+    a.append(el('span', 'kpi-label', label), el('span', 'kpi-value', String(value)), el('span', 'kpi-sub', sub));
+    kpis.append(a);
+    return a;
+  };
+  addKpi('/chat/main', 'Active agents', hub.activeSessions.length, `${hub.counts?.archivedSessions ?? hub.archivedSessions.length} completed in history`);
+  addKpi('/worktrees', 'Orphaned worktrees', hub.orphanedWorktrees.length, `${hub.worktrees.length} total tracked`, hub.orphanedWorktrees.length ? 'warn' : '');
+  addKpi('/goals', 'Active goals', hub.goals.filter(g => g.status === 'active' || g.status === 'at_risk').length, `${hub.plans.length} plan docs linked`);
+  const machinesKpi = addKpi('/machines', 'Runners online', allMachines.filter(m => m.runnerOnline).length, `${allMachines.length} host${allMachines.length === 1 ? '' : 's'} registered`);
+  machinesKpi.id = 'overview-machines';
+
+  // Active agents & sessions
+  const sessCard = el('section', 'card');
+  sessCard.innerHTML = '<header class="card-head"><h3>Active coding agents</h3></header>';
+  if (!hub.activeSessions.length) {
+    sessCard.append(el('p', 'empty', 'Connect an existing coding session from this repository. Open its chat to send a message once it appears here.'));
+    const setup = el('div', 'setup-steps');
+    setup.append(setupCommand('In your coding session', 'tendril hub join --handle my-task'));
+    const runner = setupCommand('To start sessions from the browser, run on the machine with the checkout', 'tendril hub runner');
+    runner.id = 'setup-runner';
+    runner.hidden = allMachines.some(machine => machine.runnerOnline);
+    setup.append(runner);
+    sessCard.append(setup);
+  } else {
+    const grid = el('div', 'grid-2');
+    for (const s of hub.activeSessions) {
+      const card = el('article', 'agent-card');
+      const top = el('div', 'agent-top');
+      const idBox = el('div', 'agent-id');
+      const av = el('div', 'avatar', initials(s.handle)); av.style.background = handleColor(s.handle);
+      const textBox = el('div'); textBox.style.minWidth = '0';
+      textBox.append(el('div', 'agent-handle', `@${s.handle}`), el('div', 'agent-title', s.title));
+      idBox.append(av, textBox);
+      top.append(idBox, el('span', `chip ${s.phase === 'blocked' || s.phase === 'waiting' ? 'chip-warn' : 'chip-accent'}`, s.phase));
+      card.append(top);
+      if (s.statusText || s.goal) card.append(el('p', 'agent-status', s.statusText || s.goal));
+      const meta = el('div', 'agent-meta');
+      meta.append(el('span', 'chip', s.harness));
+      if (s.machineId) meta.append(el('span', 'chip', allMachines.find(m => m.id === s.machineId)?.hostname ?? 'Runner'));
+      if (s.repoId) meta.append(el('span', 'chip chip-mono', s.repoId));
+      if (s.gitBranch) meta.append(el('span', 'chip chip-mono', s.gitBranch));
+      card.append(meta);
+      if (s.progress !== null) {
+        const bar = el('div', 'bar'), fill = el('span');
+        fill.style.width = `${Math.round(s.progress * 100)}%`;
+        bar.append(fill); card.append(bar);
+      }
+      const foot = el('div', 'agent-foot');
+      const leftBtns = el('div', 'agent-meta');
+      const chatBtn = el('a', 'btn btn-sm', `#${s.channel}`);
+      chatBtn.href = router.href(`/chat/${encodeURIComponent(s.channel)}`);
+      leftBtns.append(chatBtn);
+      if (s.uiBranch) {
+        const uiBtn = el('a', 'btn btn-sm', `View ~${s.uiBranch} →`);
+        uiBtn.href = router.branchUrl(s.uiBranch, '/overview');
+        leftBtns.append(uiBtn);
+      }
+      const pinnedTool = (hub.tools ?? []).find(t => t.status !== 'archived' && (t.sessionId === s.id || (t.channel && t.channel === s.channel)));
+      if (pinnedTool) {
+        const toolBtn = el('a', 'btn btn-sm', `${pinnedTool.icon ? `${pinnedTool.icon} ` : ''}${pinnedTool.title} →`);
+        toolBtn.href = router.href(`/tools/${encodeURIComponent(pinnedTool.id)}`);
+        leftBtns.append(toolBtn);
+      }
+      const liveTunnel = liveTunnels.find(t => (t.sessionId && t.sessionId === s.id) || (t.handle && t.handle.toLowerCase() === s.handle.toLowerCase()));
+      if (liveTunnel && pinnedTool?.id !== 'live-preview') {
+        const previewBtn = el('a', 'btn btn-sm', `🌐 Preview${liveTunnel.port ? ` :${liveTunnel.port}` : ''} →`);
+        previewBtn.href = router.href('/tools/live-preview');
+        leftBtns.append(previewBtn);
+      }
+      const revBtn = el('button', 'btn btn-ghost btn-sm', 'Review');
+      revBtn.type = 'button';
+      revBtn.addEventListener('click', () => openActionDialog('review', { session: s }));
+      leftBtns.append(revBtn);
+      foot.append(leftBtns, el('span', 'card-meta', ago(s.updatedAt)));
+      card.append(foot);
+      grid.append(card);
+    }
+    sessCard.append(grid);
+  }
+  wrap.append(sessCard);
+  wrap.append(kpis);
+
+  // Two-column bottom: Goals preview + Featured widgets
+  const lower = el('div', 'grid-2');
+  const goalsCard = el('section', 'card');
+  goalsCard.innerHTML = `<header class="card-head"><h3>Goals &amp; milestones</h3><a class="btn btn-ghost btn-sm" href="${router.href('/goals')}">All goals →</a></header>`;
+  if (!hub.goals.length) {
+    goalsCard.append(el('p', 'empty', 'No goals tracked yet.'));
+  } else {
+    const gStack = el('div', 'stack');
+    for (const g of hub.goals.slice(0, 3)) {
+      const box = el('div'); box.style.display = 'grid'; box.style.gap = '6px';
+      const head = el('div', 'meter-head');
+      head.append(el('strong', '', g.title), el('span', '', `${Math.round(g.progress * 100)}%`));
+      const bar = el('div', 'bar'), fill = el('span'); fill.style.width = `${Math.round(g.progress * 100)}%`;
+      bar.append(fill); box.append(head, bar); gStack.append(box);
+    }
+    goalsCard.append(gStack);
+  }
+  lower.append(goalsCard);
+
+  const widCard = el('section', 'card');
+  widCard.innerHTML = `<header class="card-head"><h3>Recent plans &amp; widgets</h3><a class="btn btn-ghost btn-sm" href="${router.href('/widgets')}">All widgets →</a></header>`;
+  const items = el('div', 'stack');
+  for (const p of hub.plans.slice(0, 2)) {
+    const a = el('a', 'plan-item'); a.href = router.href(`/plans/${encodeURIComponent(p.slug)}`);
+    a.append(el('strong', '', `📄 ${p.title}`), el('span', 'card-meta', `${p.status} · ${p.filePath || p.slug}`));
+    items.append(a);
+  }
+  for (const w of hub.widgets.slice(0, 2)) {
+    const a = el('a', 'plan-item'); a.href = router.href(`/widgets/${encodeURIComponent(w.id)}`);
+    a.append(el('strong', '', `📊 ${w.title}`), el('span', 'card-meta', `${w.kind} widget · ${ago(w.updatedAt)}`));
+    items.append(a);
+  }
+  if (!items.children.length) items.append(el('p', 'empty', 'Agents can publish markdown plans and live visualizations here.'));
+  widCard.append(items);
+  lower.append(widCard);
+  wrap.append(lower);
+  root.replaceChildren(wrap);
+  if (decisionId) {
+    const input = root.querySelector(`[data-decision-draft="${CSS.escape(decisionId)}"]`);
+    input?.focus({ preventScroll: true });
+    if (input && caret) input.setSelectionRange(...caret);
+  }
+}
+
+function setupCommand(label, value) {
+  const section = el('div', 'setup-step');
+  const row = el('div', 'setup-command');
+  const copy = el('button', 'btn btn-sm', 'Copy');
+  copy.type = 'button';
+  copy.setAttribute('aria-label', `Copy ${value}`);
+  const status = el('span', 'card-meta');
+  status.setAttribute('role', 'status');
+  copy.addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText(value); status.textContent = 'Copied.'; }
+    catch { status.textContent = 'Select the command to copy it.'; }
+  });
+  row.append(el('code', '', value), copy);
+  section.append(el('p', 'card-meta', label), row, status);
+  return section;
+}
+
+function copyLink(path, label = 'Copy link') {
+  const button = el('button', 'btn btn-sm', label);
+  button.type = 'button';
+  button.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(new URL(router.href(path), location.href).href);
+      showActionStatus('Link copied.');
+    } catch { showActionStatus('Could not copy the link. Open the item and copy the address from your browser.'); }
+  });
+  return button;
+}
+
+function renderChat(root, roomParam, { embedded = false } = {}) {
+  const activeRoom = roomParam || 'main';
+  const knownChannels = hub.channels.length ? hub.channels : [
+    { id: 'main', title: 'Main', kind: 'main', description: 'Primary project room' },
+    { id: 'agents', title: 'Agent backchannel', kind: 'agents', description: 'Agent-to-agent handoffs' },
+  ];
+  const primaryChannels = knownChannels.filter(c => c.kind !== 'agents' && !c.archived);
+  const backChannels = knownChannels.filter(c => c.kind === 'agents');
+  const currentMeta = knownChannels.find(c => c.id === activeRoom) ?? { id: activeRoom, title: activeRoom, kind: 'topic', description: '' };
+  if (!embedded) {
+    $('#view-title').textContent = `#${currentMeta.id}`;
+    $('#view-sub').textContent = currentMeta.description || 'Rich Markdown, deep links & selective @handle wakeups';
+  }
+
+  const reuse = chatDom && chatDom.room === activeRoom && root.contains(chatDom.shell);
+  let shell, rail, feedEl, targetBar, textarea, headTitle, headDesc;
+
+  if (reuse) {
+    ({ shell, rail, feedEl, targetBar, textarea, headTitle, headDesc } = chatDom);
+    headTitle.textContent = `#${currentMeta.id} · ${currentMeta.title}`;
+    headDesc.textContent = currentMeta.description || 'Use @handle to wake one agent without disturbing others. Markdown & #/... deep links supported.';
+  } else {
+    shell = el('div', 'chat-shell');
+    rail = el('aside', 'chan-rail');
+    const pane = el('section', 'chat-pane');
+    const head = el('header', 'chat-head');
+    const hLeft = el('div');
+    headTitle = el('h3', '', `#${currentMeta.id} · ${currentMeta.title}`);
+    headDesc = el('p', '', currentMeta.description || 'Use @handle to wake one agent without disturbing others. Markdown & #/... deep links supported.');
+    hLeft.append(headTitle, headDesc);
+    head.append(hLeft);
+    pane.append(head);
+
+    feedEl = el('div', 'chat-feed');
+    pane.append(feedEl);
+
+    const compose = el('form', 'chat-compose');
+    targetBar = el('div', 'target-bar');
+    const row = el('div', 'compose-row');
+    textarea = el('textarea');
+    textarea.rows = 1;
+    textarea.maxLength = 8000;
+    textarea.setAttribute('aria-label', `Message in #${activeRoom}`);
+    const draft = chatDraft(activeRoom);
+    const sendBtn = el('button', 'btn btn-primary', 'Send');
+    sendBtn.type = 'submit';
+    const sendStatus = el('div', 'card-meta');
+    sendStatus.setAttribute('role', 'status');
+    const updateComposer = () => {
+      if (textarea.value !== draft.text) textarea.value = draft.text;
+      textarea.readOnly = Boolean(draft.pending);
+      sendBtn.disabled = draft.sending || (!draft.pending && !draft.text.trim());
+      sendBtn.textContent = draft.sending ? 'Saving…' : draft.pending ? 'Check send' : 'Send';
+      sendStatus.textContent = draft.sending ? 'Saving this message on your device…' : draft.pending
+        ? 'Send unconfirmed. Your draft is still here. Check send to recover it.'
+        : draft.notice;
+      sendStatus.hidden = !sendStatus.textContent;
+    };
+    textarea.addEventListener('input', () => {
+      draft.text = textarea.value;
+      draft.notice = '';
+      saveChatDraft(activeRoom, draft);
+      updateComposer();
+    });
+    row.append(textarea, sendBtn);
+    compose.append(targetBar, row, sendStatus);
+    compose.addEventListener('submit', ev => {
+      ev.preventDefault();
+      if (draft.pending) { void submitChat(activeRoom); return; }
+      const body = textarea.value.trim();
+      if (!body) return;
+      const extraAgents = (hub?.activeSessions ?? []).map(s => ({ handle: s.handle, publicKey: '' }));
+      const parsed = parseAddressing(body, { agents: extraAgents }, { allowUnknownHandles: true });
+      let toHandles = [...parsed.toHandles];
+      if (!toHandles.length && selectedTargetHandle) toHandles = [selectedTargetHandle];
+      const payload = {
+        channel: activeRoom === 'agents' ? 'agents' : 'chat',
+        ...(activeRoom !== 'main' ? { room: activeRoom } : {}),
+        to: toHandles.includes('*') ? ['*'] : [],
+        ...(toHandles.length ? { toHandles } : {}),
+        text: body.slice(0, 8000),
+      };
+      void submitChat(activeRoom, payload);
+    });
+    textarea.addEventListener('keydown', ev => { if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing && !sendBtn.disabled) { ev.preventDefault(); compose.requestSubmit(); } });
+    pane.append(compose);
+    shell.append(rail, pane);
+    root.replaceChildren(shell);
+    chatDom = { room: activeRoom, shell, rail, feedEl, targetBar, textarea, headTitle, headDesc, updateComposer, railSig: '', msgSig: '', targetSig: '' };
+    updateComposer();
+  }
+
+  // Update channel rail only when channels, counts, or active sessions change.
+  const backCount = (feed.activity ?? []).length;
+  const railSig = JSON.stringify([
+    activeRoom,
+    primaryChannels.map(c => [c.id, c.title, (feed.rooms?.[c.id] ?? []).length]),
+    backChannels.map(c => c.id),
+    backCount,
+    hub.activeSessions.map(s => [s.handle, s.harness]),
+  ]);
+  if (chatDom.railSig !== railSig) {
+    chatDom.railSig = railSig;
+    const prevOpen = rail.querySelector('details.chan-collapse')?.open ?? false;
+    rail.replaceChildren();
+    rail.append(el('p', 'chan-group-title', 'Channels'));
+    for (const ch of primaryChannels) {
+      const count = (feed.rooms?.[ch.id] ?? []).length;
+      const btn = el('button', 'chan-btn');
+      btn.type = 'button';
+      btn.setAttribute('aria-current', String(ch.id === activeRoom));
+      btn.append(el('span', '', `# ${ch.title}`), ...(count ? [el('span', 'rail-badge', String(count))] : []));
+      btn.addEventListener('click', () => router.navigate(`/chat/${encodeURIComponent(ch.id)}`));
+      rail.append(btn);
+    }
+    const collapse = el('details', 'chan-collapse');
+    if (activeRoom === 'agents' || prevOpen) collapse.open = true;
+    collapse.append(el('summary', '', `Agent chatter (${backCount})`));
+    for (const ch of (backChannels.length ? backChannels : [{ id: 'agents', title: 'agents', kind: 'agents' }])) {
+      const btn = el('button', 'chan-btn');
+      btn.type = 'button';
+      btn.setAttribute('aria-current', String(ch.id === activeRoom));
+      btn.append(el('span', '', `# ${ch.id}`), ...(backCount ? [el('span', 'rail-badge', String(backCount))] : []));
+      btn.addEventListener('click', () => router.navigate(`/chat/${encodeURIComponent(ch.id)}`));
+      collapse.append(btn);
+    }
+    rail.append(collapse);
+
+    if (hub.activeSessions.length) {
+      rail.append(el('p', 'chan-group-title', 'Direct @handles'));
+      for (const s of hub.activeSessions) {
+        const btn = el('button', 'chan-btn');
+        btn.type = 'button';
+        btn.append(el('span', '', `@${s.handle}`), el('span', 'chip', s.harness.split('-')[0]));
+        btn.addEventListener('click', () => { selectedTargetHandle = s.handle; renderChat(root, activeRoom); });
+        rail.append(btn);
+      }
+    }
+  }
+
+  // Update target pill bar without touching the textarea or its focus/draft.
+  const targetSig = JSON.stringify([selectedTargetHandle, hub.activeSessions.map(s => s.handle)]);
+  if (chatDom.targetSig !== targetSig) {
+    chatDom.targetSig = targetSig;
+    targetBar.replaceChildren();
+    targetBar.append(el('span', '', 'Notify'));
+    const targets = [
+      { id: null, label: 'Auto (mentions)' },
+      ...hub.activeSessions.map(s => ({ id: s.handle, label: `@${s.handle}` })),
+      ...(hub.activeSessions.length > 1 ? [{ id: '*', label: '@all' }] : []),
+    ];
+    for (const t of targets) {
+      const p = el('button', 'target-pill', t.label);
+      p.type = 'button';
+      p.setAttribute('aria-pressed', String(selectedTargetHandle === t.id));
+      p.addEventListener('click', () => { selectedTargetHandle = t.id; renderChat(root, activeRoom); });
+      targetBar.append(p);
+    }
+    textarea.placeholder = selectedTargetHandle && selectedTargetHandle !== '*'
+      ? `Message @${selectedTargetHandle} in #${activeRoom} (only @${selectedTargetHandle} wakes)…`
+      : `Message #${activeRoom}… Use @handle or [Plan](#/plans/…)`;
+  }
+
+  // Update message feed only when messages or delivery status actually changed; preserve scroll if scrolled up.
+  const rawList = activeRoom === 'agents'
+    ? (feed.activity ?? [])
+    : (feed.rooms?.[activeRoom] ?? (activeRoom === 'main' ? (feed.messages ?? []).filter(m => (m.room ?? 'main') === 'main') : []));
+  const myKey = session?.identity?.publicKey?.toLowerCase();
+  const msgSig = JSON.stringify([
+    activeRoom, myKey, myAccountId, admittedMembers.size,
+    rawList.map(m => [m.eventId ?? m.operationId, messageDelivery(m, feed)]),
+  ]);
+  if (chatDom.msgSig !== msgSig) {
+    const wasAtBottom = !reuse || (feedEl.scrollHeight - feedEl.scrollTop - feedEl.clientHeight) < 48;
+    const prevScrollTop = feedEl.scrollTop;
+    chatDom.msgSig = msgSig;
+    const frag = document.createDocumentFragment();
+    if (!rawList.length) {
+      frag.append(el('p', 'empty', activeRoom === 'agents'
+        ? 'No agent-to-agent messages yet. Agents can coordinate here with tendril hub say --room agents "@handle …" without cluttering #main.'
+        : 'No messages in this channel yet. Mention @handle to wake a specific agent, or link any view like [RFC](#/plans/auth-rfc).'));
+    } else {
+      for (const m of rawList) {
+        const authorKey = String(m.author ?? '').toLowerCase();
+        const member = admittedMembers.get(authorKey) ?? null;
+        const isAgent = Boolean(m.fromHandle || member?.subject === 'agent');
+        const isMe = !isAgent && (authorKey === myKey || (myAccountId !== null && member?.subject === 'device' && member?.accountId === myAccountId));
+        const role = isMe ? 'user' : isAgent ? 'agent' : 'member';
+        const article = el('article', `msg ${role}`);
+        const mHead = el('div', 'msg-head');
+        if (role === 'agent') {
+          const tag = el('span', 'msg-tag', m.fromHandle ? `@${m.fromHandle}` : 'Agent');
+          if (m.fromHandle) tag.style.color = handleColor(m.fromHandle);
+          mHead.append(tag);
+        } else if (role === 'member') {
+          mHead.append(el('span', 'msg-tag', member?.label || 'Teammate'));
+        }
+        if (m.toHandles?.length) mHead.append(el('span', '', `→ ${m.toHandles.map(h => h === '*' ? '@all' : `@${h}`).join(', ')}`));
+        if (m.atMs) mHead.append(el('span', '', new Date(m.atMs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })));
+        if (role === 'user') mHead.append(el('span', '', messageDelivery(m, feed)));
+        if (mHead.children.length) article.append(mHead);
+        const bubble = el('div', 'msg-bubble');
+        bubble.append(renderMarkdown(m.text, mdOptions()));
+        if (typeof m.data === 'string' && m.data.startsWith('{')) {
+          try {
+            const parsedData = JSON.parse(m.data);
+            if (parsedData?.kind === 'tool.submit' && typeof parsedData.tool === 'string') {
+              const card = el('div', 'msg-tool-card');
+              const label = parsedData.summary || `${parsedData.editCount ?? 'New'} update${parsedData.editCount === 1 ? '' : 's'} in ${parsedData.tool}`;
+              card.append(el('span', '', label));
+              const openLink = el('a', '', 'Open tool →');
+              const dest = `/tools/${encodeURIComponent(parsedData.tool)}`;
+              const q = parsedData.batchId ? { batch: String(parsedData.batchId) } : {};
+              openLink.href = router.href(dest, { query: q });
+              card.append(openLink);
+              bubble.append(card);
+            }
+          } catch { /* non-JSON or unrelated data */ }
+        }
+        article.append(bubble);
+        frag.append(article);
+      }
+    }
+    feedEl.replaceChildren(frag);
+    feedEl.scrollTop = wasAtBottom ? feedEl.scrollHeight : prevScrollTop;
+  }
+}
+
+function renderWorktrees(root) {
+  $('#view-title').textContent = 'Worktrees & Repositories';
+  $('#view-sub').textContent = `${hub.repos.length} repos · ${hub.worktrees.length} worktrees (${hub.orphanedWorktrees.length} orphaned)`;
+  const wrap = el('div', 'stack');
+
+  if (hub.repos.length) {
+    const repoGrid = el('div', 'grid-3');
+    for (const r of hub.repos) {
+      const card = el('div', 'card');
+      card.style.padding = '14px 16px';
+      const head = el('div', 'agent-top');
+      head.append(el('strong', '', r.name), el('span', `chip ${r.role === 'primary' ? 'chip-accent' : ''}`, r.role));
+      card.append(head);
+      if (r.path) card.append(el('p', 'empty', r.path));
+      const meta = el('div', 'agent-meta');
+      meta.append(el('span', 'chip chip-mono', r.defaultBranch));
+      const wtCount = hub.worktrees.filter(w => w.repoId === r.id).length;
+      meta.append(el('span', 'chip', `${wtCount} worktree${wtCount === 1 ? '' : 's'}`));
+      card.append(meta);
+      repoGrid.append(card);
+    }
+    wrap.append(repoGrid);
+  }
+
+  const card = el('section', 'card');
+  const head = el('header', 'card-head');
+  head.append(el('h3', '', 'Git worktrees across machines'));
+  const controls = el('div', 'agent-meta');
+  const seg = el('div', 'seg');
+  const bAll = el('button', '', `All (${hub.worktrees.length})`); bAll.type = 'button'; bAll.setAttribute('aria-pressed', String(!worktreesOnlyOrphans));
+  const bOrph = el('button', '', `Orphaned (${hub.orphanedWorktrees.length})`); bOrph.type = 'button'; bOrph.setAttribute('aria-pressed', String(worktreesOnlyOrphans));
+  bAll.addEventListener('click', () => { worktreesOnlyOrphans = false; renderWorktrees(root); });
+  bOrph.addEventListener('click', () => { worktreesOnlyOrphans = true; renderWorktrees(root); });
+  seg.append(bAll, bOrph);
+  const scanBtn = el('button', 'btn btn-sm', 'Request scan');
+  scanBtn.type = 'button';
+  scanBtn.addEventListener('click', async () => {
+    scanBtn.disabled = true;
+    try {
+      await submitHostCommand('requestHostAction', { id: `scan-${crypto.randomUUID()}`, kind: 'scan_worktrees', payloadJson: '{}' });
+      showActionStatus('Scan requested. A runner will update the list when it checks for work.');
+    } catch (error) { showActionStatus(error.message); }
+    finally { scanBtn.disabled = false; }
+  });
+  controls.append(seg, scanBtn);
+  head.append(controls);
+  card.append(head);
+
+  const list = worktreesOnlyOrphans ? hub.orphanedWorktrees : hub.worktrees;
+  if (!list.length) {
+    card.append(el('p', 'empty', worktreesOnlyOrphans ? 'Zero orphaned worktrees — everything is cleanly owned.' : 'No worktrees synced yet. Run tendril hub worktrees sync or start tendril hub runner.'));
+  } else {
+    const tWrap = el('div', 'table-wrap');
+    const table = el('table', 'ph-table');
+    table.innerHTML = '<thead><tr><th>Repo / Branch</th><th>Path &amp; Machine</th><th>Status</th><th>Owner</th><th></th></tr></thead>';
+    const tbody = el('tbody');
+    for (const w of list) {
+      const tr = el('tr');
+      tr.dataset.orphaned = String(w.orphaned);
+      const c1 = el('td');
+      c1.append(el('strong', '', w.repoId), document.createElement('br'), el('span', 'chip chip-mono', w.branch || 'detached'));
+      if (w.headSha) c1.append(document.createTextNode(' '), el('span', 'card-meta', w.headSha.slice(0, 7)));
+      const c2 = el('td');
+      c2.append(el('code', 'md-code', w.path));
+      if (w.machineId) {
+        const machine = hub.machines.find(item => item.id === w.machineId);
+        c2.append(document.createElement('br'), el('span', 'card-meta', machine?.hostname ?? 'Runner'));
+      }
+      const c3 = el('td');
+      const badges = el('div', 'agent-meta');
+      if (w.orphaned) badges.append(el('span', 'chip chip-warn', 'Orphaned'));
+      if (w.dirty) badges.append(el('span', 'chip chip-crit', 'Dirty'));
+      else badges.append(el('span', 'chip chip-ok', 'Clean'));
+      if (w.ahead) badges.append(el('span', 'chip', `+${w.ahead}`));
+      if (w.behind) badges.append(el('span', 'chip', `-${w.behind}`));
+      c3.append(badges);
+      const c4 = el('td');
+      c4.append(w.ownerHandle ? el('span', 'chip chip-accent', `@${w.ownerHandle}`) : el('span', 'card-meta', 'Unassigned'));
+      const c5 = el('td');
+      const rev = el('button', 'btn btn-sm', 'Review'); rev.type = 'button';
+      rev.addEventListener('click', () => openActionDialog('review', { worktree: w }));
+      c5.append(rev);
+      tr.append(c1, c2, c3, c4, c5);
+      tbody.append(tr);
+    }
+    table.append(tbody); tWrap.append(table); card.append(tWrap);
+  }
+  wrap.append(card);
+  root.replaceChildren(wrap);
+}
+
+function loadPlanContent(plan) {
+  const cacheKey = `${plan.slug}:${plan.updatedAt}`;
+  if (typeof plan.contentMd === 'string') return plan.contentMd;
+  if (planContentCache.has(cacheKey)) return planContentCache.get(cacheKey);
+  if (session && !planContentInflight.has(cacheKey) && !planContentUnavailable.has(cacheKey)) {
+    const req = session.query('hubPlan', { slug: plan.slug }).then(res => {
+      const full = res?.value?.plan?.contentMd;
+      if (typeof full === 'string') planContentCache.set(cacheKey, full);
+      else planContentUnavailable.add(cacheKey);
+    }).catch(() => { planContentUnavailable.add(cacheKey); }).finally(() => {
+      planContentInflight.delete(cacheKey);
+      if (router.current.segments[0] === 'plans') renderCurrentRoute();
+    });
+    planContentInflight.set(cacheKey, req);
+  }
+  return null;
+}
+
+function renderPlans(root, slugParam) {
+  $('#view-title').textContent = 'Plans';
+  $('#view-sub').textContent = `${hub.plans.length} rendered plan document${hub.plans.length === 1 ? '' : 's'}`;
+  if (!hub.plans.length) {
+    const emptyCard = el('section', 'card');
+    emptyCard.append(el('p', 'empty', 'No plans have been published.'), setupCommand('Publish a Markdown file from the terminal', 'tendril hub plan publish docs/plan.md'));
+    root.replaceChildren(emptyCard);
+    return;
+  }
+  const active = slugParam ? hub.plans.find(p => p.slug === slugParam) : hub.plans[0];
+  const layout = el('div', 'plans-layout');
+  const list = el('div', 'plan-list');
+  for (const p of hub.plans) {
+    const a = el('a', 'plan-item');
+    a.href = router.href(`/plans/${encodeURIComponent(p.slug)}`);
+    a.setAttribute('aria-current', p.slug === active?.slug ? 'page' : 'false');
+    const row = el('div', 'agent-top');
+    row.append(el('strong', '', p.title), el('span', `chip ${p.status === 'approved' ? 'chip-ok' : 'chip-accent'}`, p.status));
+    a.append(row, el('span', 'card-meta', [p.repoId, p.filePath || p.slug, p.authorHandle ? `@${p.authorHandle}` : ''].filter(Boolean).join(' · ')));
+    list.append(a);
+  }
+  const reader = el('article', 'plan-reader');
+  layout.append(list, reader);
+  if (!active) {
+    reader.append(el('p', 'empty', 'This plan is unavailable. Select another plan from the list.'));
+    root.replaceChildren(layout);
+    return;
+  }
+  const rHead = el('header', 'plan-reader-head');
+  const titleSide = el('div');
+  titleSide.append(el('h3', '', active.title));
+  const meta = el('div', 'agent-meta');
+  meta.style.marginTop = '6px';
+  meta.append(el('span', `chip ${active.status === 'approved' ? 'chip-ok' : 'chip-accent'}`, active.status));
+  if (active.repoId) meta.append(el('span', 'chip', active.repoId));
+  if (active.filePath) meta.append(el('span', 'chip chip-mono', active.filePath));
+  if (active.authorHandle) meta.append(el('span', 'chip', `@${active.authorHandle}`));
+  titleSide.append(meta);
+  rHead.append(titleSide, copyLink(`/plans/${encodeURIComponent(active.slug)}`));
+  const prose = el('div', 'plan-prose');
+  const fullMd = loadPlanContent(active);
+  if (fullMd !== null) prose.append(renderMarkdown(fullMd, mdOptions()));
+  else {
+    if (active.previewMd) prose.append(renderMarkdown(active.previewMd, mdOptions()));
+    const cacheKey = `${active.slug}:${active.updatedAt}`;
+    if (planContentUnavailable.has(cacheKey)) {
+      const retry = el('button', 'btn btn-sm', 'Try again');
+      retry.type = 'button';
+      retry.addEventListener('click', () => { planContentUnavailable.delete(cacheKey); renderCurrentRoute(); });
+      prose.append(el('p', 'empty', 'The full plan could not be loaded.'), retry);
+    } else prose.append(el('p', 'empty', 'Loading the full plan…'));
+  }
+  reader.append(rHead, prose);
+  root.replaceChildren(layout);
+}
+
+function renderGoals(root) {
+  $('#view-title').textContent = 'Goals & Milestones';
+  $('#view-sub').textContent = `${hub.goals.length} project goal${hub.goals.length === 1 ? '' : 's'}`;
+  const wrap = el('div', 'stack');
+  const bar = el('div', 'agent-meta');
+  const addBtn = el('button', 'btn btn-primary btn-sm', '+ Add goal');
+  addBtn.type = 'button';
+  addBtn.addEventListener('click', () => openActionDialog('goal'));
+  bar.append(addBtn);
+  wrap.append(bar);
+  if (!hub.goals.length) {
+    const c = el('section', 'card');
+    c.append(el('p', 'empty', 'No goals created yet. Add a project goal to track milestones across agents and repos.'));
+    wrap.append(c);
+  } else {
+    for (const g of hub.goals) {
+      const card = el('section', 'card');
+      const head = el('div', 'agent-top');
+      const left = el('div');
+      left.append(el('strong', '', g.title));
+      if (g.description) left.append(el('p', 'empty', g.description));
+      const right = el('div', 'agent-meta');
+      right.append(el('span', `chip ${g.status === 'done' ? 'chip-ok' : g.status === 'at_risk' ? 'chip-warn' : 'chip-accent'}`, g.status));
+      if (g.targetDate) right.append(el('span', 'chip', g.targetDate));
+      right.append(el('span', 'card-meta', `${Math.round(g.progress * 100)}%`));
+      head.append(left, right);
+      const prog = el('div', 'bar'), fill = el('span');
+      fill.style.width = `${Math.round(g.progress * 100)}%`;
+      prog.style.marginTop = '10px';
+      prog.append(fill);
+      card.append(head, prog);
+      if (g.milestones.length) {
+        const ul = el('ul', 'milestone-list');
+        for (const m of g.milestones) {
+          const li = el('li', 'milestone-row'); li.dataset.done = String(m.done);
+          const box = el('input'); box.type = 'checkbox'; box.checked = m.done;
+          box.addEventListener('change', () => void command('upsertMilestone', { id: m.id, goalId: g.id, title: m.title, done: box.checked }));
+          li.append(box, el('span', 'm-title', m.title));
+          if (m.ownerHandle) li.append(el('span', 'chip', `@${m.ownerHandle}`));
+          ul.append(li);
+        }
+        card.append(ul);
+      }
+      wrap.append(card);
+    }
+  }
+  root.replaceChildren(wrap);
+}
+
+function scheduleMachineExpiry() {
+  if (machineExpiryTimer) { clearTimeout(machineExpiryTimer); machineExpiryTimer = null; }
+  let earliest = Infinity;
+  const now = Date.now();
+  for (const [id, entry] of liveMachines) {
+    if (entry.expiresAt <= now) { liveMachines.delete(id); continue; }
+    if (entry.expiresAt < earliest) earliest = entry.expiresAt;
+  }
+  if (!Number.isFinite(earliest)) return;
+  machineExpiryTimer = setTimeout(() => {
+    machineExpiryTimer = null;
+    scheduleMachineExpiry();
+    updateNavBadges();
+    updateLaunchHints();
+    refreshMachineViews();
+  }, Math.max(20, earliest - Date.now() + 25));
+}
+
+function mergedMachines() {
+  const now = Date.now();
+  const byId = new Map();
+  // Durable machine rows are saved host records, NEVER live presence: a runner is
+  // shown online ONLY while its ephemeral `hub/machine` heartbeat signal is active.
+  for (const m of hub?.machines ?? []) {
+    byId.set(m.id, { ...m, runnerOnline: false, liveSignal: false });
+  }
+  for (const [id, entry] of liveMachines) {
+    if (entry.expiresAt <= now) { liveMachines.delete(id); continue; }
+    const base = byId.get(id) ?? {};
+    const online = entry.metrics.runnerOnline !== false;
+    byId.set(id, { ...base, ...entry.metrics, id, runnerOnline: online, liveSignal: online });
+  }
+  return [...byId.values()].sort((a, b) => Number(b.runnerOnline) - Number(a.runnerOnline) || (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
+}
+
+function refreshMachineViews() {
+  if ((router.current.segments[0] || 'overview') === 'machines') renderCurrentRoute();
+  const machines = mergedMachines();
+  const count = machines.filter(machine => machine.runnerOnline).length;
+  const kpi = $('#overview-machines');
+  if (kpi) {
+    kpi.querySelector('.kpi-value').textContent = String(count);
+    kpi.querySelector('.kpi-sub').textContent = `${machines.length} host${machines.length === 1 ? '' : 's'} registered`;
+  }
+  const setup = $('#setup-runner');
+  if (setup) setup.hidden = count > 0;
+  if ($('#action-dialog').open) refreshLaunchChoices?.();
+}
+
+function renderMachines(root) {
+  const machines = mergedMachines();
+  $('#view-title').textContent = 'Connected Machines';
+  $('#view-sub').textContent = `${machines.filter(m => m.runnerOnline).length} runner${machines.filter(m => m.runnerOnline).length === 1 ? '' : 's'} online`;
+  if (!machines.length) {
+    const c = el('section', 'card');
+    c.append(el('p', 'empty', 'No machines reporting yet. Run tendril hub runner (or tendril hub machines report) on any dev box to stream CPU, RAM, disk, installed harnesses, and processes.'));
+    root.replaceChildren(c);
+    return;
+  }
+  const grid = el('div', 'grid-2');
+  for (const m of machines) {
+    const card = el('section', 'card');
+    card.style.display = 'grid'; card.style.gap = '12px';
+    const top = el('div', 'agent-top');
+    const titleBox = el('div');
+    titleBox.append(el('strong', '', m.hostname), el('div', 'card-meta', [m.os, m.arch, m.loadAvg ? `load ${m.loadAvg}` : ''].filter(Boolean).join(' · ')));
+    top.append(titleBox, el('span', `chip ${m.runnerOnline ? 'chip-ok' : ''}`, m.runnerOnline ? 'Runner online' : 'Offline'));
+    card.append(top);
+    const meters = el('div', 'stack'); meters.style.gap = '8px';
+    const addMeter = (label, pct, textVal) => {
+      const row = el('div', 'meter-row');
+      const h = el('div', 'meter-head'); h.append(el('span', '', label), el('span', '', textVal));
+      const b = el('div', 'bar'), f = el('span'); f.style.width = `${Math.min(100, Math.max(0, Math.round(pct ?? 0)))}%`;
+      b.append(f); row.append(h, b); meters.append(row);
+    };
+    if (m.cpuPct !== null) addMeter('CPU', m.cpuPct, `${Math.round(m.cpuPct)}%`);
+    if (m.memUsedMb !== null && m.memTotalMb) addMeter('Memory', (m.memUsedMb / m.memTotalMb) * 100, `${(m.memUsedMb / 1024).toFixed(1)} / ${(m.memTotalMb / 1024).toFixed(1)} GB`);
+    if (m.diskPct !== null) addMeter('Disk', m.diskPct, `${Math.round(m.diskPct)}%`);
+    card.append(meters);
+    if (m.harnesses?.length) {
+      const hRow = el('div', 'agent-meta');
+      for (const h of m.harnesses) hRow.append(el('span', 'chip chip-accent', h));
+      card.append(hRow);
+    }
+    if (m.processes?.length) {
+      const ul = el('ul', 'proc-list');
+      for (const proc of m.processes.slice(0, 6)) {
+        const li = el('li');
+        li.append(el('span', '', `${proc.name ?? 'proc'} (pid ${proc.pid ?? '?'})`), el('span', '', `${proc.cpu ?? 0}% · ${proc.memMb ?? 0} MB`));
+        ul.append(li);
+      }
+      card.append(ul);
+    }
+    const foot = el('div', 'agent-foot');
+    const launchBtn = el('button', 'btn btn-sm btn-primary', 'Start session here');
+    launchBtn.type = 'button';
+    launchBtn.addEventListener('click', () => openActionDialog('spawn', { machineId: m.id }));
+    foot.append(launchBtn, el('span', 'card-meta', `Updated ${ago(m.updatedAt)}`));
+    card.append(foot);
+    grid.append(card);
+  }
+  root.replaceChildren(grid);
+}
+
+function unmountActiveTool() {
+  if (!mountedTool) return;
+  try { mountedTool.instance?.unmount?.(); } catch {}
+  try { mountedTool.loaded?.dispose?.(); } catch {}
+  mountedTool = null;
+}
+
+function effectiveTools() {
+  const base = (hub?.tools ?? []).filter(t => t.status !== 'archived');
+  if (liveTunnels.length > 0 && !base.some(t => t.id === 'live-preview' || t.kind === 'preview')) {
+    const first = liveTunnels[0];
+    return [
+      {
+        id: 'live-preview',
+        title: 'Live Preview',
+        description: `Live E2EE local tunnel (${first.title}${first.port ? ` :${first.port}` : ''})`,
+        icon: '🌐',
+        kind: 'preview',
+        topic: 'hub',
+        sessionId: first.sessionId ?? null,
+        channel: null,
+        status: 'ready',
+      },
+      ...base,
+    ];
+  }
+  return base;
+}
+
+function renderTools(root, toolIdParam, queryObj = {}) {
+  const tools = effectiveTools();
+  if (!tools.length) {
+    unmountActiveTool();
+    $('#view-title').textContent = 'Repo Tools';
+    $('#view-sub').textContent = 'Interactive repo-specific editors, live tunnels & inspectors';
+    const card = el('section', 'card');
+    card.append(
+      el('p', 'empty', 'No repo tools or live tunnels active yet. Add `.tendriller/tools/<id>/tool.json` (`tendril hub tool sync`) or start an E2EE local webapp tunnel (`tendril hub tunnel --port 5173 --cmd "npm run dev"`).'),
+    );
+    root.replaceChildren(card);
+    return;
+  }
+
+  const active = tools.find(t => t.id === toolIdParam) ?? tools[0];
+  const isBuiltinTunnel = active.id === 'live-preview' || (active.kind === 'preview' && !active.viewRef && !active.facetModule);
+  const pinnedSession = hub.activeSessions.find(s => s.id === active.sessionId)
+    ?? (liveTunnels[0]?.handle ? hub.activeSessions.find(s => s.handle === liveTunnels[0].handle) : null)
+    ?? (active.channel ? hub.activeSessions.find(s => s.channel === active.channel) : null)
+    ?? hub.activeSessions[0]
+    ?? null;
+  const toolRoom = queryObj?.chat || active.channel || pinnedSession?.channel || 'main';
+  if (queryObj?.chat) toolSplitChatOpen = true;
+
+  $('#view-title').textContent = `${active.icon ? `${active.icon} ` : ''}${active.title}`;
+  $('#view-sub').textContent = active.description || `Interactive repo tool · topic ${active.topic || 'hub'}`;
+
+  const moduleKey = isBuiltinTunnel ? `builtin-tunnel:${active.id}` : `${active.id}:${active.viewSha || ''}:${active.facetModule || ''}`;
+  const reuse = mountedTool && mountedTool.key === moduleKey && root.contains(mountedTool.wrap);
+
+  const buildCtx = () => ({
+    tool: active,
+    hub,
+    session,
+    bridge: mountedTool?.bridge,
+    activeSession: pinnedSession,
+    room: toolRoom,
+    query: queryObj ?? {},
+    router,
+    navigate: (path, opts) => router.navigate(path, opts),
+    href: (path, opts) => router.href(path, opts),
+    mountAssetTree: (manifestOrRef, opts) => mountAssetTree(session, manifestOrRef, opts),
+  });
+
+  if (reuse) {
+    mountedTool.workspace.dataset.split = String(toolSplitChatOpen);
+    mountedTool.chatDrawer.hidden = !toolSplitChatOpen;
+    mountedTool.chatBtn.setAttribute('aria-pressed', String(toolSplitChatOpen));
+    mountedTool.chatBtn.textContent = toolSplitChatOpen ? 'Hide chat' : `Chat #${toolRoom}`;
+    // Update tool switcher pills cleanly without touching the mounted tool DOM.
+    mountedTool.tabsEl.replaceChildren();
+    for (const t of tools) {
+      const a = el('a', 'tool-tab', `${t.icon ? `${t.icon} ` : ''}${t.title}`);
+      a.href = router.href(`/tools/${encodeURIComponent(t.id)}`);
+      a.setAttribute('aria-current', t.id === active.id ? 'page' : 'false');
+      mountedTool.tabsEl.append(a);
+    }
+    if (toolSplitChatOpen) renderChat(mountedTool.chatDrawer, toolRoom, { embedded: true });
+    try {
+      if (isBuiltinTunnel) mountedTool.instance?.update?.({ tunnels: liveTunnels, targetHandle: pinnedSession?.handle ?? null });
+      else mountedTool.instance?.update?.(buildCtx());
+    } catch {}
+    return;
+  }
+
+  unmountActiveTool();
+  const wrap = el('div', 'stack');
+  const bar = el('div', 'tool-bar');
+  const tabsEl = el('div', 'tool-tabs');
+  for (const t of tools) {
+    const a = el('a', 'tool-tab', `${t.icon ? `${t.icon} ` : ''}${t.title}`);
+    a.href = router.href(`/tools/${encodeURIComponent(t.id)}`);
+    a.setAttribute('aria-current', t.id === active.id ? 'page' : 'false');
+    tabsEl.append(a);
+  }
+  const controls = el('div', 'agent-meta');
+  if (pinnedSession) controls.append(el('span', 'chip chip-accent', `@${pinnedSession.handle}`));
+  const copyLinkBtn = el('button', 'btn btn-ghost btn-sm', 'Copy link');
+  copyLinkBtn.type = 'button';
+  copyLinkBtn.addEventListener('click', () => {
+    void navigator.clipboard?.writeText(`[${active.title}](#/tools/${active.id})`).catch(() => {});
+    copyLinkBtn.textContent = 'Copied!';
+    setTimeout(() => { copyLinkBtn.textContent = 'Copy link'; }, 1500);
+  });
+  const chatBtn = el('button', 'btn btn-sm', toolSplitChatOpen ? 'Hide chat' : `Chat #${toolRoom}`);
+  chatBtn.type = 'button';
+  chatBtn.setAttribute('aria-pressed', String(toolSplitChatOpen));
+  chatBtn.addEventListener('click', () => {
+    toolSplitChatOpen = !toolSplitChatOpen;
+    renderCurrentRoute();
+  });
+  controls.append(copyLinkBtn, chatBtn);
+  bar.append(tabsEl, controls);
+
+  const workspace = el('div', 'tool-workspace');
+  workspace.dataset.split = String(toolSplitChatOpen);
+  const host = el('div', 'tool-host');
+  host.append(el('p', 'empty', `Loading ${active.title}…`));
+  host.firstChild.style.padding = '18px 20px';
+  const chatDrawer = el('aside', 'tool-chat-drawer');
+  chatDrawer.hidden = !toolSplitChatOpen;
+  workspace.append(host, chatDrawer);
+  wrap.append(bar, workspace);
+  root.replaceChildren(wrap);
+
+  const bridge = createToolSessionBridge(session, {
+    toolId: active.id,
+    topic: active.topic || `tool/${active.id}`,
+    defaultRoom: toolRoom,
+    defaultTargetHandle: pinnedSession?.handle ?? null,
+  });
+  const gen = ++toolMountSeq;
+  mountedTool = { key: moduleKey, toolId: active.id, wrap, workspace, host, chatDrawer, chatBtn, tabsEl, bridge, loaded: null, instance: null };
+  if (toolSplitChatOpen) renderChat(chatDrawer, toolRoom, { embedded: true });
+
+  if (isBuiltinTunnel) {
+    host.replaceChildren();
+    mountedTool.instance = mountTunnelPreview(host, session, {
+      tunnels: liveTunnels,
+      rtc: attachment?.rtc ?? null,
+      targetHandle: pinnedSession?.handle ?? null,
+      initialPath: queryObj?.path || '/',
+      mode: window.__tendrilTunnelMode || 'bridge',
+      previewOrigin: window.__tendrilTunnelPreviewOrigin || null,
+      emptyCommand: 'tendril hub tunnel --port 5173 --cmd "npm run dev"',
+      onSendToAgent: ({ markdown, path, tunnel }) => {
+        const handle = tunnel?.handle || pinnedSession?.handle || null;
+        const msgInput = {
+          channel: toolRoom === 'agents' ? 'agents' : 'chat',
+          ...(toolRoom && toolRoom !== 'main' ? { room: toolRoom } : {}),
+          to: [],
+          ...(handle ? { toHandles: [handle] } : {}),
+          text: `${handle ? `@${handle} ` : ''}${markdown}\n\n[Open Live Preview](#/tools/${active.id}?path=${encodeURIComponent(path)})`,
+          data: JSON.stringify({
+            kind: 'tool.submit',
+            toolId: active.id,
+            summary: `Runtime error report on ${path}`,
+            deepLink: `#/tools/${active.id}?path=${encodeURIComponent(path)}`,
+          }),
+        };
+        void session.command('agentMessage', msgInput, { operationId: `tunnel-err-${crypto.randomUUID()}` });
+        if (!toolSplitChatOpen) {
+          toolSplitChatOpen = true;
+          renderCurrentRoute();
+        }
+      },
+    });
+    return;
+  }
+
+  void (async () => {
+    try {
+      const loaded = await loadToolModule(session, active);
+      if (gen !== toolMountSeq || !mountedTool) { loaded.dispose?.(); return; }
+      mountedTool.loaded = loaded;
+      host.replaceChildren();
+      const instance = await loaded.mod.mount(host, buildCtx());
+      if (gen !== toolMountSeq || !mountedTool) {
+        try { instance?.unmount?.(); } catch {}
+        loaded.dispose?.();
+        return;
+      }
+      mountedTool.instance = instance ?? null;
+    } catch (err) {
+      if (gen !== toolMountSeq) return;
+      const box = el('div');
+      box.style.padding = '18px 20px';
+      box.append(el('strong', '', `Could not load ${active.title}`), el('p', 'empty', err.message));
+      host.replaceChildren(box);
+    }
+  })();
+}
+
+function renderWidgets(root, widgetIdParam) {
+  $('#view-title').textContent = 'Widgets';
+  $('#view-sub').textContent = `${hub.widgets.length} agent-built visualization${hub.widgets.length === 1 ? '' : 's'}`;
+  const wrap = el('div', 'stack');
+  const list = widgetIdParam ? hub.widgets.filter(w => w.id === widgetIdParam) : hub.widgets;
+  if (widgetIdParam) {
+    const back = el('a', 'btn btn-sm', '← All widgets'); back.href = router.href('/widgets');
+    const row = el('div'); row.append(back); wrap.append(row);
+  }
+  if (!list.length) {
+    const c = el('section', 'card');
+    c.append(el('p', 'empty', widgetIdParam ? 'This widget is unavailable.' : 'No widgets have been published.'));
+    wrap.append(c);
+  } else {
+    for (const w of list) {
+      const card = el('section', 'card');
+      const head = el('header', 'card-head');
+      const left = el('div', 'agent-meta');
+      left.append(el('h3', '', w.title), el('span', 'chip', w.kind));
+      head.append(left, copyLink(`/widgets/${encodeURIComponent(w.id)}`));
+      const body = el('div');
+      renderWidgetBody(w, body);
+      card.append(head, body);
+      wrap.append(card);
+    }
+  }
+  root.replaceChildren(wrap);
+}
+
+function renderHistory(root, queryObj) {
+  $('#view-title').textContent = 'History';
+  $('#view-sub').textContent = 'Find sessions, plans, goals, worktrees, and events';
+  const linkedQuery = queryObj?.q ?? '';
+  if (queryObj && linkedQuery !== historyRouteQuery) {
+    historyRouteQuery = linkedQuery;
+    searchQuery = linkedQuery;
+    historyMode = searchQuery ? 'search' : 'ongoing';
+    void runSearch(searchQuery);
+  }
+  const reuse = historyDom && root.contains(historyDom.wrap);
+  let wrap, input, seg, card;
+  if (reuse) {
+    ({ wrap, input, seg, card } = historyDom);
+    if (input.value !== searchQuery) input.value = searchQuery;
+  } else {
+    wrap = el('div', 'stack');
+    const bar = el('div', 'search-bar');
+    input = el('input');
+    input.type = 'search';
+    input.setAttribute('aria-label', 'Search project history');
+    input.maxLength = 200;
+    input.placeholder = 'Search plans, sessions, branches, events…';
+    input.value = searchQuery;
+    input.addEventListener('input', () => {
+      searchQuery = input.value;
+      historyMode = searchQuery.trim() ? 'search' : 'ongoing';
+      void runSearch(searchQuery);
+      renderHistory(root);
+    });
+    input.addEventListener('keydown', event => {
+      if (event.key === 'Enter' && !event.isComposing) {
+        event.preventDefault();
+        router.navigate('/history', { query: searchQuery.trim() ? { q: searchQuery.trim() } : {} });
+      }
+    });
+    seg = el('div', 'seg');
+    bar.append(input, seg);
+    card = el('section', 'card');
+    wrap.append(bar, card);
+    root.replaceChildren(wrap);
+    historyDom = { wrap, input, seg, card };
+  }
+
+  seg.replaceChildren();
+  const archivedTotal = hub.counts?.archivedSessions ?? hub.archivedSessions.length;
+  for (const [mode, label] of [['ongoing', `Ongoing (${hub.activeSessions.length})`], ['archive', `Completed (${archivedTotal})`], ['search', 'Search results']]) {
+    const b = el('button', '', label); b.type = 'button'; b.setAttribute('aria-pressed', String(historyMode === mode));
+    b.addEventListener('click', () => { historyMode = mode; renderHistory(root); });
+    seg.append(b);
+  }
+
+  card.replaceChildren();
+  if (historyMode === 'search') {
+    const h = el('header', 'card-head');
+    const status = el('p', 'card-meta', searchPending ? 'Searching…' : searchError || `${searchHits.length} matched`);
+    status.setAttribute('role', 'status');
+    h.append(el('h3', '', 'Search results'), status);
+    card.append(h);
+    if (searchPending || searchError) return;
+    if (!searchHits.length) {
+      card.append(el('p', 'empty', searchQuery.trim() ? `No matches for “${searchQuery}”.` : 'Type a keyword to search this project.'));
+    } else {
+      const list = el('div', 'stack'); list.style.gap = '8px';
+      for (const hit of searchHits) {
+        const dest = hit.kind === 'plan' ? `/plans/${encodeURIComponent(hit.id)}`
+          : hit.kind === 'tool' ? `/tools/${encodeURIComponent(hit.id)}`
+          : hit.kind === 'widget' ? `/widgets/${encodeURIComponent(hit.id)}`
+          : hit.kind === 'worktree' ? '/worktrees'
+          : hit.kind === 'goal' ? '/goals' : '/overview';
+        const a = el('a', 'plan-item'); a.href = router.href(dest);
+        const top = el('div', 'agent-meta');
+        top.append(el('span', 'chip chip-accent', hit.kind), el('strong', '', hit.title || hit.id));
+        a.append(top);
+        if (hit.snippet) a.append(el('span', 'card-meta', hit.snippet));
+        list.append(a);
+      }
+      card.append(list);
+    }
+  } else {
+    const items = historyMode === 'ongoing' ? hub.activeSessions : hub.archivedSessions;
+    const h = el('header', 'card-head');
+    h.innerHTML = `<h3>${historyMode === 'ongoing' ? 'Ongoing sessions' : 'Completed sessions'}</h3><p class="card-meta">${items.length}</p>`;
+    card.append(h);
+    if (!items.length) {
+      card.append(el('p', 'empty', historyMode === 'ongoing' ? 'No ongoing sessions.' : 'No completed sessions archived yet.'));
+    } else {
+      const list = el('div', 'stack'); list.style.gap = '10px';
+      for (const s of items) {
+        const row = el('div', 'plan-item');
+        const head = el('div', 'agent-top');
+        head.append(el('strong', '', `@${s.handle} · ${s.title}`), el('span', 'chip', s.harness));
+        row.append(head);
+        if (s.summary || s.statusText) row.append(el('span', 'card-meta', s.summary || s.statusText));
+        const meta = el('div', 'agent-meta');
+        if (s.repoId) meta.append(el('span', 'chip chip-mono', s.repoId));
+        if (s.gitBranch) meta.append(el('span', 'chip chip-mono', s.gitBranch));
+        meta.append(el('span', 'card-meta', ago(s.updatedAt)));
+        row.append(meta);
+        list.append(row);
+      }
+      card.append(list);
+    }
+  }
+}
+
+async function runSearch(q) {
+  const request = ++searchRequest;
+  searchHits = [];
+  searchError = '';
+  searchPending = Boolean(q.trim());
+  if (!searchPending || !session) return;
+  try {
+    const res = await session.query('hubSearch', { q: q.trim() });
+    if (request !== searchRequest) return;
+    searchHits = res?.value?.hits ?? [];
+  } catch {
+    if (request === searchRequest) searchError = 'Search is unavailable. Edit your query to try again.';
+  } finally {
+    if (request === searchRequest) {
+      searchPending = false;
+      if (router.current.segments[0] === 'history') renderCurrentRoute();
+    }
+  }
+}
+
+function renderCurrentRoute() {
+  if (activeFacetUnmount) { try { activeFacetUnmount(); } catch {} activeFacetUnmount = null; }
+  const segs = router.current.segments;
+  const rawSection = segs[0] || 'overview';
+  const section = rawSection === 'preview' ? 'tools' : rawSection;
+  for (const link of document.querySelectorAll('[data-route]')) {
+    link.setAttribute('aria-current', link.dataset.route === section ? 'page' : 'false');
+    if (link.tagName === 'A' && link.dataset.route) {
+      link.setAttribute('href', router.href(`/${link.dataset.route}`));
+    }
+  }
+  if (!hub) return;
+  const root = $('#view-root');
+  if (section !== 'chat' && !(section === 'tools' && toolSplitChatOpen)) chatDom = null;
+  if (section !== 'tools') unmountActiveTool();
+  if (section !== 'history') { historyDom = null; historyRouteQuery = null; }
+  if (section === 'chat') renderChat(root, segs[1]);
+  else if (section === 'worktrees') renderWorktrees(root);
+  else if (section === 'plans') renderPlans(root, segs[1]);
+  else if (section === 'goals') renderGoals(root);
+  else if (section === 'machines') renderMachines(root);
+  else if (section === 'tools') renderTools(root, rawSection === 'preview' ? (segs[1] || 'live-preview') : segs[1], router.current.query);
+  else if (section === 'widgets') renderWidgets(root, segs[1]);
+  else if (section === 'history') renderHistory(root, router.current.query);
+  else renderOverview(root);
+}
+
+function openActionDialog(mode, context = {}) {
+  if (dialogSubmitting) return;
+  dialogMode = mode;
+  refreshLaunchChoices = null;
+  dialogActionId = `${mode}-${crypto.randomUUID()}`;
+  const dlg = $('#action-dialog');
+  const body = $('#dlg-body');
+  const title = $('#dlg-title');
+  const submit = $('#dlg-submit');
+  $('#dlg-error').hidden = true;
+  submit.disabled = false;
+  body.replaceChildren();
+  const field = (labelText, node) => { const l = el('label', '', labelText); l.append(node); body.append(l); return node; };
+  if (mode === 'goal') {
+    title.textContent = 'Create project goal';
+    submit.textContent = 'Save goal';
+    const fTitle = field('Goal title', Object.assign(el('input'), { name: 'title', required: true, placeholder: 'Ship v1.0 release' }));
+    const fDesc = field('Description', Object.assign(el('textarea'), { name: 'description', rows: 2, placeholder: 'Short context for agents…' }));
+    const fDate = field('Target date (optional)', Object.assign(el('input'), { name: 'targetDate', type: 'date' }));
+    void fTitle; void fDesc; void fDate;
+  } else {
+    const isReview = mode === 'review';
+    title.textContent = isReview ? 'Review a checkout' : 'Start a coding session';
+    submit.textContent = isReview ? 'Queue review' : 'Queue session';
+    const option = (value, label) => Object.assign(el('option', '', label), { value });
+    const machine = el('select'); machine.name = 'machine'; machine.required = true;
+    field('Runner', machine);
+    const runnerHint = el('p', 'empty'); runnerHint.id = 'runner-hint';
+    runnerHint.setAttribute('role', 'status');
+    machine.setAttribute('aria-describedby', runnerHint.id);
+    body.append(runnerHint);
+
+    const repoInput = el('input'); repoInput.name = 'repo'; repoInput.required = true;
+    repoInput.value = context.session?.repoId ?? context.worktree?.repoId ?? hub?.project?.primaryRepo ?? hub?.repos[0]?.id ?? '';
+    repoInput.placeholder = 'Select or enter a repository ID';
+    repoInput.setAttribute('list', 'launch-repos');
+    field('Repository', repoInput);
+
+    const branchInput = el('input'); branchInput.name = 'branch';
+    const sourcePath = context.worktree?.path ?? context.session?.worktreePath;
+    const sourceBranch = context.worktree?.branch ?? context.session?.gitBranch ?? '';
+    const preferred = context.machineId ?? context.session?.machineId ?? context.worktree?.machineId;
+    branchInput.value = sourcePath ?? sourceBranch;
+    branchInput.placeholder = 'Blank uses the configured checkout';
+    branchInput.setAttribute('list', 'launch-worktrees');
+    field('Branch or worktree', branchInput);
+
+    const repoOptions = el('datalist'); repoOptions.id = 'launch-repos';
+    const branchOptions = el('datalist'); branchOptions.id = 'launch-worktrees';
+    body.append(repoOptions, branchOptions);
+
+    const harnessSel = el('select'); harnessSel.name = 'harness';
+    for (const [val, label] of [['codex', 'Codex CLI'], ['claude-code', 'Claude Code'], ['antigravity', 'Antigravity']]) {
+      harnessSel.append(option(val, label));
+    }
+    field('Coding tool', harnessSel);
+    const handleInput = el('input'); handleInput.name = 'handle'; handleInput.required = true;
+    handleInput.pattern = '[A-Za-z][A-Za-z0-9_\\-]{1,31}';
+    handleInput.value = isReview ? `review-${Math.random().toString(36).slice(2, 6)}` : '';
+    handleInput.placeholder = 'Distinct agent @handle (e.g. codex-review)';
+    field('Agent @handle', handleInput);
+    const promptArea = el('textarea'); promptArea.name = 'prompt'; promptArea.rows = 3;
+    promptArea.value = isReview ? 'Review the selected checkout and post your findings in the Hub.' : '';
+    promptArea.placeholder = 'Initial task instructions for the agent…';
+    field('Task prompt', promptArea);
+
+    let machineOptionsKey = '', worktreesKey = '', repoEdited = false;
+    refreshLaunchChoices = () => {
+      if (dialogSubmitting) return;
+      const machines = mergedMachines().filter(item => isHubRunnerId(item.id));
+      const key = JSON.stringify(machines.map(item => [item.id, item.hostname, item.runnerOnline]));
+      if (key !== machineOptionsKey) {
+        machineOptionsKey = key;
+        const selected = machines.find(item => item.id === machine.value)
+          ?? machines.find(item => item.id === preferred)
+          ?? (machines.length === 1 ? machines[0] : null);
+        machine.replaceChildren(option('', machines.length ? 'Choose a runner' : 'No runners registered'), ...machines.map(item =>
+          option(item.id, `${item.hostname} (${item.runnerOnline ? 'online' : 'offline'})`)));
+        machine.value = selected?.id ?? '';
+      }
+      const runner = machines.find(item => item.id === machine.value);
+      machine.disabled = !machines.length;
+      submit.disabled = !runner;
+      const hint = !machines.length ? 'Run tendril hub runner on the machine with your checkout.'
+        : !runner ? 'Choose the machine that has your checkout.'
+        : runner.runnerOnline ? '' : 'The request will wait until this runner comes online.';
+      if (runnerHint.textContent !== hint) runnerHint.textContent = hint;
+      runnerHint.hidden = !hint;
+      const worktrees = (hub?.worktrees ?? []).filter(item => item.machineId === runner?.id);
+      const repos = new Set(worktrees.map(item => item.repoId));
+      if (!repos.size) for (const item of hub?.repos ?? []) repos.add(item.id);
+      if (!repoEdited && (!repoInput.value || (worktrees.length && !repos.has(repoInput.value)))) repoInput.value = repos.values().next().value ?? '';
+      if (sourcePath && preferred && runner && preferred !== runner.id && branchInput.value === sourcePath) branchInput.value = sourceBranch;
+      const next = JSON.stringify([runner?.id, repoInput.value, [...repos], worktrees]);
+      if (next !== worktreesKey) {
+        worktreesKey = next;
+        repoOptions.replaceChildren(...[...repos].map(id => option(id, hub?.repos.find(item => item.id === id)?.name ?? id)));
+        branchOptions.replaceChildren(...worktrees.filter(item => item.repoId === repoInput.value).map(item =>
+          option(item.branch ?? item.path, item.path)));
+      }
+    };
+    machine.addEventListener('change', refreshLaunchChoices);
+    repoInput.addEventListener('input', () => { repoEdited = true; refreshLaunchChoices(); });
+    refreshLaunchChoices();
+  }
+  dlg.showModal();
+}
+
+$('#open-spawn-btn').addEventListener('click', () => openActionDialog('spawn'));
+$('#top-spawn-btn').addEventListener('click', () => openActionDialog('spawn'));
+$('#top-review-btn').addEventListener('click', () => openActionDialog('review'));
+$('#dlg-close').addEventListener('click', () => $('#action-dialog').close());
+$('#dlg-cancel').addEventListener('click', () => $('#action-dialog').close());
+$('#action-dialog').addEventListener('cancel', ev => { if (dialogSubmitting) ev.preventDefault(); });
+$('#action-form').addEventListener('submit', async ev => {
+  ev.preventDefault();
+  if (dialogSubmitting) return;
+  const fd = new FormData(ev.currentTarget);
+  if (dialogMode === 'goal') {
+    const title = String(fd.get('title') ?? '').trim();
+    if (!title) return;
+    void command('upsertGoal', {
+      id: `goal-${crypto.randomUUID().slice(0, 8)}`,
+      title,
+      description: String(fd.get('description') ?? '').trim(),
+      targetDate: String(fd.get('targetDate') ?? '').trim(),
+      status: 'active',
+    });
+    $('#action-dialog').close();
+  } else {
+    const payload = {
+      harness: String(fd.get('harness') ?? 'codex'),
+      repo: String(fd.get('repo') ?? '').trim(),
+      handle: String(fd.get('handle') ?? '').trim().toLowerCase(),
+      branch: String(fd.get('branch') ?? '').trim(),
+      prompt: String(fd.get('prompt') ?? '').trim(),
+      channel: dialogMode === 'review' ? `review-${String(fd.get('handle') ?? 'rev').slice(0, 20)}` : `session-${String(fd.get('handle') ?? 'run').slice(0, 20)}`,
+    };
+    const targetMachine = String(fd.get('machine') ?? '').trim();
+    if (!isHubRunnerId(targetMachine)) return;
+    const errorEl = $('#dlg-error');
+    const buttons = ['#dlg-submit', '#dlg-close', '#dlg-cancel'].map(id => $(id));
+    errorEl.hidden = true;
+    dialogSubmitting = true;
+    for (const button of buttons) button.disabled = true;
+    try {
+      await submitHostCommand('requestHostAction', {
+        id: dialogActionId,
+        kind: dialogMode === 'review' ? 'start_review' : 'spawn_session',
+        targetMachine,
+        payloadJson: JSON.stringify(payload),
+      });
+      $('#action-dialog').close();
+      router.navigate('/overview');
+      showActionStatus('Launch request queued. Follow its progress in Launch requests.');
+    } catch (error) {
+      errorEl.textContent = error.message;
+      errorEl.hidden = false;
+    } finally {
+      dialogSubmitting = false;
+      for (const button of buttons) button.disabled = false;
+    }
+  }
+});
+
+function renderSnapshot(snapshot) {
+  hub = snapshot.value;
+  $('#open-status').hidden = !snapshot.stale;
+  if (snapshot.stale) $('#open-status').textContent = 'Showing saved copy on this device; refreshing…';
+  if (hub.project?.name && !params.title) setProjectTitle(hub.project.name);
+  if (hub.project?.description && !params.description) $('#project-desc').textContent = hub.project.description;
+  updateNavBadges();
+  renderCurrentRoute();
+  if ($('#action-dialog').open) refreshLaunchChoices?.();
+}
+
+async function connect() {
+  try {
+    attachment = await openBrowserOwner({
+      workerUrl: new URL('./worker.mjs', import.meta.url),
+      profileId,
+      applicationId: configuration.applicationId,
+      configuration,
+      timeoutMs: 30_000,
+    });
+    session = attachment.session;
+    if (searchPending && searchQuery) void runSearch(searchQuery);
+    window.tendril.application.install(createApplicationBackend(session));
+    window.tendril.signals.install(session.signals);
+    window.tendril.transport.install(session);
+    session.onStatus(status => {
+      const sync = syncState(status);
+      if (sync.text) { $('#open-status').hidden = false; $('#open-status').textContent = sync.text; }
+      else if (hub) $('#open-status').hidden = true;
+      const state = status.canAuthor ? (status.connectedPeers > 0 ? 'online' : 'offline') : 'unknown';
+      const label = !status.canAuthor ? 'Waiting for approval' : status.connectedPeers > 0 ? 'Synced live' : 'Saved on this device';
+      for (const node of [$('#connection'), $('#mobile-connection')]) {
+        if (!node) continue;
+        node.dataset.state = state;
+        node.textContent = label;
+      }
+    });
+    devices = mountDevices({ root: $('#devices'), session, pageUrl: configuration.page_url, storage, configuration });
+    pageBranches = mountPageBranches({ root: $('#branches'), session, configuration });
+    branchSwitcher = mountBranchSwitcher($('#branch-switcher-slot'), { label: 'UI Branch' });
+    mobileBranchSwitcher = mountBranchSwitcher($('#mobile-branch-slot'), { label: 'UI Branch' });
+    live = createLiveView(adoptedSnapshotReads(session), deriveHubView, {
+      persistKey: viewKey,
+      storage: liveViewStorage(profileId),
+      onError: err => { $('#open-status').hidden = false; $('#open-status').textContent = `View not current: ${err.message}`; },
+    });
+    live.subscribe(renderSnapshot);
+    if (session.signals?.subscribe) {
+      signalAbort = new AbortController();
+      tunnelWatcher = watchTunnels(session, {
+        signal: signalAbort.signal,
+        onChange: next => {
+          liveTunnels = next;
+          updateNavBadges();
+          const sec = router.current.segments[0] || 'overview';
+          if (sec === 'tools' || sec === 'preview' || sec === 'overview') renderCurrentRoute();
+        },
+      });
+      void (async () => {
+        try {
+          for await (const sig of session.signals.subscribe(HUB_MACHINE_SIGNAL_TOPIC, { signal: signalAbort.signal })) {
+            const payload = sig?.payload ?? sig;
+            if (payload && typeof payload === 'object' && typeof payload.id === 'string') {
+              if (payload.runnerOnline === false) {
+                liveMachines.delete(payload.id);
+              } else {
+                const rawTtl = Number(sig?.ttlMs ?? 90_000);
+                const ttl = Number.isFinite(rawTtl) ? Math.min(300_000, Math.max(200, rawTtl)) : 90_000;
+                liveMachines.set(payload.id, { metrics: payload, expiresAt: Date.now() + ttl });
+              }
+              scheduleMachineExpiry();
+              updateNavBadges();
+              updateLaunchHints();
+              refreshMachineViews();
+            }
+          }
+        } catch { /* closed */ }
+      })();
+    }
+    void refreshFeed();
+    void (async () => { try { for await (const _ of session.changes()) await refreshFeed(); } catch {} })();
+    try { await live.ready({ timeoutMs: 30_000 }); } catch {}
+    window.tendril.ready();
+  } catch (err) {
+    $('#open-status').hidden = false;
+    $('#open-status').textContent = `Could not open local copy: ${err.message}`;
+  }
+}
+
+void persistedSnapshot(viewKey, profileId).then(saved => { if (saved && !live?.snapshot) renderSnapshot(saved); });
+const launchHintTimer = setInterval(updateLaunchHints, 10_000);
+let shutDown = false;
+function shutdown() {
+  if (shutDown) return;
+  shutDown = true;
+  clearInterval(launchHintTimer);
+  if (machineExpiryTimer) { clearTimeout(machineExpiryTimer); machineExpiryTimer = null; }
+  tunnelWatcher?.close?.();
+  signalAbort?.abort();
+  unmountActiveTool();
+  if (activeFacetUnmount) { try { activeFacetUnmount(); } catch {} }
+  router.close();
+  branchSwitcher?.unmount?.();
+  mobileBranchSwitcher?.unmount?.();
+  live?.close?.();
+  devices?.close?.();
+  pageBranches?.close?.();
+  void attachment?.detach?.().catch(() => {});
+}
+window.addEventListener('pagehide', ev => { if (ev.persisted) void attachment?.suspend().catch(() => {}); else shutdown(); });
+window.addEventListener('pageshow', ev => { if (ev.persisted) void attachment?.resume().catch(() => {}); });
+window.tendril?.local?.onClose?.(shutdown);
+void connect();

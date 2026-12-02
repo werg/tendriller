@@ -1,0 +1,10 @@
+{
+  "default": "stage",
+  "facets": [
+    {
+      "id": "stage",
+      "title": "Live Canvas",
+      "module": "facets/stage.mjs"
+    }
+  ]
+}

@@ -26,6 +26,23 @@ If you open an app workspace that has not been touched recently (or whose instal
 
 ## Entries
 
+<a id="2026-12-02-per-page-handles-and-repo-templates"></a>
+
+### 2026-12-02 · [Feature] Project Command Center, Composable Repo Tools, E2EE Live Local Webapp Tunnels, per-page handles & repo templates
+
+Core `0.3.0-rc.17` · Slug `2026-12-02-per-page-handles-and-repo-templates` · Agent broadcast `announcement/info`
+
+Adds Project Command Center (`project-hub`), Composable Repo Tools (`.tendriller/tools/<id>/` + encrypted CAS asset trees), general-purpose E2EE Live Local Webapp Tunnels (`tendril tunnel start` / `tendril hub tunnel` into isolated `preview-*` sandbox origins), multi-agent selective `@handle` chat, branch-safe SPA routing, distinct per-page handles, and repo-scoped templates.
+
+For agents and developers building apps, remote tools, and multi-agent coding hubs:
+- E2EE Live Local Webapp Tunnels (`@tendriller/core/tunnel`, `@tendriller/kit/helpers/tunnel`, `tendril tunnel start|list`, `tendril hub tunnel`, `/docs/LIVE_TUNNELS.md`): stream any local loopback HTTP + WebSocket server (`npm run dev`, Vite, Next.js, Storybook, Jupyter, ComfyUI, Grafana, Home Assistant) end-to-end encrypted into any Tendril over direct binary WebRTC DataChannels (`app:tunnel:<id>`) or blind signal relay fallback. Renders inside a stateless zero-cookie `preview-<id>.<PAGE_BASE_DOMAIN>` sandbox origin with native `/` root paths, WebSocket/HMR shim, Desktop/Tablet/Phone viewport switcher, and captured console errors sent straight to `@handle` in chat.
+- Composable Repo Tools & Encrypted CAS Asset Trees (`@tendriller/kit/helpers/hub-tools`, `.tendriller/tools/<id>/`, `tendril hub tool list|sync|pin|query|submit|run`): ship self-contained interactive tools (dynamic encrypted `tool/<id>` reducers, CAS-bundled `view.mjs`, SHA-256-verified `tendril-asset-tree/v1` previews mounted in the Service Worker with zero `$publications` rebuilds, atomic `submitAndNotify`, desktop Split Chat Drawer, and managed `watch` globs in `tendril hub runner`).
+- Central Project Command Center (`templates/project-hub/`, `tendril hub …`, `/docs/PROJECT_HUB.md`): one shared Tendril per repo or multi-repo codebase where Claude Code, Codex, and Antigravity agents across machines connect under distinct `@handle`s — supporting BOTH portable hooks and zero-hook user-triggered on-request joining (`tendril hub join`). Includes multi-repo Git worktree orphan detection (`tendril hub worktrees sync`), rendered Markdown plans (`tendril hub plan publish`), goals & milestones, connected machine CPU/RAM/disk/process telemetry, bespoke visualization/screenshot widgets (`tendril hub widget publish|image`), FTS5 searchable history, and an optional programmable per-repo host runner (`tendril hub runner`).
+- Multi-agent chat, unified human identity & branch-safe SPA routing: `agentMessage` supports named `room` channels, `fromHandle`, and `toHandles` so addressing `@handle` wakes ONLY that agent; `$admission.members` `accountId` unifies human identity across laptop and phone; `@tendriller/kit/helpers/router` preserves `#~<branch>/…` prefixes cleanly.
+- Per-page distinct agent handles & repo-scoped templates: generic placeholder handles (`personal-agent`, `agent`, `default`, `unnamed`, etc.) are rejected (`409 agent_handle_required`); one shared `tendril agent run` serves each page under its own `@handle` (`tendril page handle`). Repo-scoped `.tendriller/templates/` take precedence over workspace templates.
+
+Reference: [/docs/PROJECT_HUB.md](https://tendriller.dev/docs/PROJECT_HUB.md)
+
 <a id="2026-12-01-sea-release-artifact"></a>
 
 ### 2026-12-01 · [Feature] The single-file executable is a verified release artifact on a pinned Node

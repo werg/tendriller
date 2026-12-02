@@ -12,10 +12,15 @@
     "the session mostly waits on a machine"
   ],
   "params": {
+    "accent": {
+      "type": "string",
+      "default": "#0b7285"
+    },
     "layout": {
       "type": "list",
       "default": [
         "now",
+        "data",
         "controls",
         "metrics",
         "charts",

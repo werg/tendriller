@@ -1,5 +1,9 @@
 # Session pages and page templates
 
+Use a [Project Hub](PROJECT_HUB.md) when several coding sessions should share one
+page. Use a standalone session page when one task needs its own URL, approvals,
+and history. Both work with manual commands and optional harness hooks.
+
 A **session page** is a Tendriller page for one agentic coding session: one Claude Code
 session, Codex thread, or Antigravity conversation. While the agent works, the page shows
 what is happening now, the key points, a task list with a burn-down, a timeline, charts,
@@ -7,15 +11,62 @@ machine metrics, artifacts, and the decisions waiting for the person. The person
 (text or voice) with the running session from any device, answer its questions, approve or
 deny a risky step, or ask it to pause, stop, or report what it is doing.
 
-Session pages are produced in volume from **templates** kept in the agent's workspace
-repository, and wired into any Git repository through **portable, fail-open harness hooks**
-and a **ref-counted on-demand shared client**. This guide covers the full lifecycle.
+Session pages are produced in volume from **templates** — either **repo-scoped** in
+`.tendriller/templates/<name>/` (committed alongside your code, taking precedence) or
+**workspace-scoped** in `<workspace>/templates/<name>/` — and wired into any Git repository
+through **portable, fail-open harness hooks**, **distinct per-page agent handles**, and a
+**ref-counted on-demand shared client**. This guide covers the full lifecycle.
 
-## Quick setup (low friction, multi-repo)
+## Design your repo's templates first (the grill-me pass)
 
-Setting up session pages splits cleanly into a **one-time machine step** (for developers
-who use Tendriller) and a **portable per-repo step** (safe to commit to Git; contributors
-without Tendriller see zero errors or noise).
+A generic status page is a fine fallback, but a session page feels indispensable when it
+matches the actual work a repository does. Before wiring hooks into a repo, run a short
+**grill-me interview** with the developer (2–4 focused questions) and build 2–3 bespoke
+templates in `.tendriller/templates/`:
+
+1. **What are your recurring long-running agent tasks in this repo?**
+   For example: PR/commit code reviews, multi-step feature/bugfix runs, release & deploy
+   qualification, incident triage, or long benchmark/training sweeps.
+2. **What do you want to see in the first 3 seconds on your phone vs. desktop?**
+   For example: a clear verdict banner + severity-grouped `P0`/`P1`/`P2` findings with file
+   paths; a live pass/fail check-gate matrix; a release SHA/target strip with an approval gate;
+   or live throughput/GPU sparklines.
+3. **What structured signals should the agent publish as it works?**
+   Every `session` page stores arbitrary structured JSON under `session data set <key> <json>`
+   (with built-in rich rendering for `verdict`, `checks`, and key-value cards) plus `--severity`,
+   `--file`, and `--meta JSON` on points, events, artifacts, and todos — so bespoke templates
+   can render domain cards while every standard `tendril session` CLI command continues to work.
+4. **What visual identity makes each template recognizable at a glance?**
+   Pick a distinct `icon`, `themeColor`/`accent`, and focused component `layout` so a code
+   review board looks unmistakably different from a release ship desk or a feature run.
+
+Scaffold each repo template into `.tendriller/templates/<name>/` (`--extends` for a
+manifest-only layout/accent variant, or `--from session` for a bespoke HTML/JS layout):
+
+```sh
+tendril template new code-review --from session --repo . --title "Code review"
+tendril template new release-ship --extends session-review --repo . --title "Release ship"
+```
+
+Render each custom template in headless Chromium at **desktop (`1280×900`)** and **phone
+(`390×844`)** in light and dark mode with realistic fixture data, refine until there is zero
+clutter or empty-box noise, commit `.tendriller/templates/` to Git, and list them with their
+`choose` hints in `AGENTS.md`.
+
+## Quick setup: On-Request OR Automatic Hooks (equal footing)
+
+Tendriller supports two first-class workflows — pick whichever fits your team:
+
+- **User-triggered / on-request (zero hooks):** Do not install harness hooks. Run the
+  one-time machine setup below (`tendril workspace default ~/agent`), then ask an agent
+  whenever you want remote visibility (*"connect this session to our Project Hub"* /
+  *"start a code-review companion page"*), or run `tendril hub join --handle <name>` /
+  `tendril session start --handle <name>` explicitly. Zero background activity until requested.
+- **Automatic / hooked (portable per-repo):** Commit fail-open hooks once with
+  `tendril session install --harness all --portable` so substantial coding sessions across
+  Claude Code, Codex, and Antigravity connect automatically and push page messages at tool
+  and turn boundaries (while one-off questions still spawn nothing and contributors without
+  Tendriller see zero errors).
 
 ### 1. One-time machine setup
 
@@ -107,10 +158,28 @@ Do not create a page for every message. Create it when the work begins, give the
 URL in your reply, and keep it current as you go. When the session ends, run
 `tendril session end` (archives the page unless pinned and releases the daemon lease).
 
+## Distinct per-page agent handles
+
+Every connected page in a workspace must have its own **descriptive, distinct `@handle`**
+(for example `--handle review-pilot`, `--handle feature-wright`, `--handle release-captain`),
+stored per page in `tendriller.json` (`pages.<slug>.handle`) and synced to each page's host
+roster (`agent_grants.handle`). One shared `tendril agent run` process serves all of them
+under one workspace credential with their individual handles.
+
+Generic placeholder handles (`personal-agent`, `agent`, `default`, `default-agent`, `unnamed`,
+etc.) are rejected at registration, page creation, and connection time (`409 agent_handle_required`).
+An agent cannot connect to a page until it chooses an appropriate handle:
+
+```sh
+tendril session start --handle review-pilot --template code-review --title "Review auth refactor"
+tendril page handle my-page --handle harbor-watch --bio "Triages inbox updates"
+```
+
 ## Choose a template
 
-`tendril session templates` lists the session templates with a description and "choose for"
-hints. The starter ships:
+`tendril session templates` lists all session templates — **repo-scoped** templates in
+`.tendriller/templates/` first (`scope: "repo"`), followed by workspace templates in
+`templates/` — with descriptions and "choose for" hints. The starter ships:
 
 | Template | Choose for |
 | --- | --- |
@@ -128,16 +197,19 @@ variants for the kinds of work you do often (below).
 
 ```sh
 # Session id is detected automatically from CLAUDE_CODE_SESSION_ID, CODEX_THREAD_ID,
-# ANTIGRAVITY_CONVERSATION_ID, TENDRIL_SESSION, or --agent-session:
-tendril session start --template session --title "Fix the login redirect" --goal "Users can sign in again"
+# ANTIGRAVITY_CONVERSATION_ID, TENDRIL_SESSION, or --agent-session.
+# Always choose a descriptive, distinct --handle for this session's agent:
+tendril session start --handle auth-fixer --template session --title "Fix the login redirect" --goal "Users can sign in again"
 # -> { page_url, open_url, slug, daemon, timings }; give the person open_url (it lands on page_url).
 
 tendril session status "Running the auth tests" --phase working --progress 0.4
 tendril session todo set '["Reproduce", "Fix the redirect", "Add a regression test"]'
 tendril session todo start t2
 tendril session todo done t1
-tendril session point "The session cookie is dropped on the 302" --kind finding
-tendril session event "Regression test fails before the fix" --kind test
+tendril session point "The session cookie is dropped on the 302" --kind finding --severity P1 --file server/src/auth.ts
+tendril session event "Regression test fails before the fix" --kind test --meta '{"suite":"auth"}'
+tendril session data set verdict '{"status":"changes_requested","summary":"1 P1 auth cookie bug found","blockers":1}'
+tendril session data set checks '[{"name":"vitest","status":"pass","detail":"10/10"},{"name":"e2e","status":"fail","detail":"1 failed"}]'
 tendril session metric cpu 63 --unit %            # machine monitoring tile and sparkline
 tendril session chart tests passed '[[1,40],[2,52]]' --title "Tests" --kind bar
 tendril session artifact "PR #128" --url https://github.com/acme/app/pull/128 --kind pr
@@ -171,7 +243,9 @@ await c.reply(pending[0], 'Paused after the current step.');
 
 The `session` topic is one deterministic `chronolog:sqlite` reducer
 (`shared/helpers/session-companion.mjs`, pinned in `$reducers`) with tables for status,
-tasks, key points, events, chart series, artifacts, and decisions. Collections are bounded
+tasks, key points, events, chart series, artifacts, decisions, structured `data` (64 JSON
+keys up to 16 KiB each), and `item_meta` (`severity`, `file`, or custom JSON metadata on
+points, events, artifacts, and todos). Collections are bounded
 (500 tasks, 200 points, the latest 1,000 events, 32 charts of 8 series with 1,000 points
 each). The burn-down is derived from task history (created, done, removed), so replacing the
 task list keeps scope changes visible. Links must be `http(s)` or in-page; anything else is
@@ -268,16 +342,18 @@ next step, and a running tool is not interrupted.
 
 ## Templates: volume production of pages
 
-A workspace keeps its templates next to its pages:
+Templates can live in **your coding repository** (`.tendriller/templates/<name>/`, taking
+precedence and committed alongside your code) or in **your workspace** (`templates/<name>/`):
 
 ```text
-templates/<name>/template.json      manifest (below)
-templates/<name>/domain.mjs …       page source: agent.mjs, setup.mjs, build.mjs,
-                                    worker.mjs, page.mjs, index.html (omitted by an `extends` variant)
-pages/<slug>/instance.json          an instance: template name, version, digest, params, session
-pages/<slug>/dist/                  its build output (gitignored)
-pages/<slug>/…, origin.json         a source page copied from a template (npm run page:new, page eject)
-@tendriller/kit                     versioned UI, worker, media and build helpers templates import
+<repo>/.tendriller/templates/<name>/  repo-scoped bespoke templates (committed to Git; highest precedence)
+templates/<name>/template.json        workspace template manifest (below)
+templates/<name>/domain.mjs …         page source: agent.mjs, setup.mjs, build.mjs,
+                                      worker.mjs, page.mjs, index.html (omitted by an `extends` variant)
+pages/<slug>/instance.json            an instance: template name, version, digest, templateRepo, params, session
+pages/<slug>/dist/                    its build output (gitignored)
+pages/<slug>/…, origin.json           a source page copied from a template (npm run page:new, page eject)
+@tendriller/kit                       versioned UI, worker, media and build helpers templates import
 ```
 
 An **instance** has no copied source. It always builds from its template, so a template fix
@@ -312,13 +388,14 @@ uses the base's source. `choose` tells agents when to pick the template.
 ### Commands
 
 ```sh
-tendril template list                                   # with descriptions and choose hints
-tendril template show session                           # digest, source folder and instances
-tendril template new triage --extends session-review --title "Incident triage"
-tendril template new board --from notes                 # copy a template's source to adapt
+tendril template list [--repo .]                        # repo + workspace templates with descriptions and choose hints
+tendril template show session [--repo .]                # digest, source folder and instances
+tendril template new code-review --from session --repo . --title "Code review"
+tendril template new triage --extends session-review --repo . --title "Incident triage"
+tendril template new board --from notes                 # copy a workspace template's source to adapt
 
-tendril page new standup --template session-brief --param title="Daily standup"
-tendril page new --template session --agent-session "$CLAUDE_CODE_SESSION_ID"   # slug and title from the session
+tendril page new standup --handle standup-scribe --template session-brief --param title="Daily standup"
+tendril page new --handle auth-pilot --template session --agent-session "$CLAUDE_CODE_SESSION_ID"
 tendril page sync-template --dry-run                    # which instances are behind their template
 tendril page sync-template [--std-modules]              # rebuild, republish, upgrade changed $reducers (and optionally chronolog/* std modules)
 ```
@@ -346,30 +423,38 @@ dominates: every page uploads its own copy of the bundled runtime and page files
 
 ## Turn it on in a repository
 
-1. Install the portable hooks once and commit them:
+1. Run a short **grill-me pass** with the developer (above), scaffold 2–3 bespoke repo
+   templates into `.tendriller/templates/` (`tendril template new <name> --from session --repo .`),
+   and verify them visually in Chromium at desktop and phone widths.
+2. Install the portable hooks once and commit them with `.tendriller/templates/`:
 
    ```sh
    tendril session install --harness all --portable
    ```
 
-2. Paste this universal snippet into the repository's `AGENTS.md` (and `CLAUDE.md` if separate):
+3. Paste this universal snippet into the repository's `AGENTS.md` (and `CLAUDE.md` if separate),
+   listing your repo's bespoke templates:
 
 ```md
 ## Session pages (Tendriller)
 
-This repository includes portable Tendriller session hooks (`.claude/settings.json`,
-`.codex/hooks.json`, `.agents/hooks.json`). They fail open silently if `tendril` or a
-default workspace (`tendril workspace default <dir>`) is not configured on the machine.
+This repository includes bespoke session templates in `.tendriller/templates/` and portable
+Tendriller session hooks (`.claude/settings.json`, `.codex/hooks.json`, `.agents/hooks.json`).
+They fail open silently if `tendril` or a default workspace (`tendril workspace default <dir>`)
+is not configured on the machine.
 
 - **When:** A one-off question or quick edit gets no page (and starts no daemon). When real
   implementation work begins (several steps, minutes or longer), or whenever the user asks,
-  run `tendril session start --template <session|session-chat|session-monitor|session-review|session-brief> --title "<task>" --goal "<one sentence>"`
+  choose a descriptive, distinct `--handle` for this session (never a generic placeholder like
+  `personal-agent` or `agent`) and prefer a matching repo template from `tendril session templates`:
+  `tendril session start --handle <distinct-handle> --template <name> --title "<task>" --goal "<one sentence>"`
   and share the returned URL (`open_url` / `page_url`).
 - **Auto-managed client:** `tendril session start` automatically reuses any running
   `tendril agent run` or spawns a shared `--on-demand` client that exits once all sessions
   release their leases.
 - **Keep it current:** `tendril session status`, `todo set|start|done`,
-  `point --kind decision|finding|risk`, `event --kind milestone|test|commit`,
+  `point --kind decision|finding|risk [--severity P0|P1|P2] [--file path]`,
+  `event --kind milestone|test|commit`, `data set verdict|checks <json>`,
   `artifact --url`, `metric`, and `approval "…"` before risky or irreversible steps.
 - **Push & replies:** During an active turn, page messages arrive via native harness hooks
   (`PostToolUse`/`PreInvocation`/`Stop`). Answer each with `tendril session reply --to <id> "…"`.

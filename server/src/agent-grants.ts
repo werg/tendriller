@@ -18,13 +18,62 @@ export const AGENT_WRAP_KEY_RE = /^[0-9a-f]{64}$/;
 export const AGENT_PQ_WRAP_KEY_RE = /^[0-9a-f]{2432}$/;
 export const AGENT_HANDLE_RE = /^[a-z][a-z0-9_-]{1,31}$/;
 export const AGENT_BIO_MAX = 160;
+/** Placeholder/unnamed handles that cannot be used by connected agents. */
+export const GENERIC_AGENT_HANDLES = new Set([
+  'agent', 'personal-agent', 'default', 'default-agent', 'my-agent',
+  'unnamed', 'unknown', 'anonymous', 'workspace-agent', 'tendril-agent',
+  'placeholder', 'none', 'null', 'self', 'bot', 'my-bot',
+]);
+
+export function isGenericAgentHandle(value: unknown): boolean {
+  const handle = typeof value === 'string' ? value.trim().replace(/^@+/, '').toLowerCase() : '';
+  return !handle || GENERIC_AGENT_HANDLES.has(handle);
+}
 
 export function validAgentHandle(value: unknown): string {
   const handle = typeof value === 'string' ? value.trim().replace(/^@+/, '').toLowerCase() : '';
   if (!AGENT_HANDLE_RE.test(handle)) {
     throw new HttpError(400, 'invalid_agent_handle', 'Agent handles must be 2–32 lowercase characters starting with a letter (a-z, 0-9, _, -).');
   }
+  if (GENERIC_AGENT_HANDLES.has(handle)) {
+    throw new HttpError(400, 'invalid_agent_handle', `Handle @${handle} is too generic. Choose a descriptive name for this agent (for example @harbor-watch or @review-pilot).`);
+  }
   return handle;
+}
+
+export function isCustomAgentProfile(t: Tendril, agentId: string): boolean {
+  const map = t.db.get<Record<string, boolean>>('agent_custom_profiles', {});
+  return Boolean(map && map[agentId]);
+}
+
+export function markCustomAgentProfile(t: Tendril, agentId: string, custom: boolean): void {
+  const current = { ...(t.db.get<Record<string, boolean>>('agent_custom_profiles', {}) ?? {}) };
+  if (custom) current[agentId] = true;
+  else delete current[agentId];
+  if (Object.keys(current).length) t.db.set('agent_custom_profiles', current);
+  else t.db.del('agent_custom_profiles');
+}
+
+export function assertUniquePageHandle(t: Tendril, handle: string, excludeAgentId?: string): void {
+  const lower = handle.toLowerCase();
+  const roster = pageAgents(t);
+  const clash = roster.agents.find(entry => entry.id !== excludeAgentId && entry.handle.toLowerCase() === lower);
+  if (clash) {
+    throw new HttpError(409, 'agent_handle_in_use', `Handle @${lower} is already used by another agent on this page. Choose a distinct handle.`);
+  }
+}
+
+/** Refuse peer/sync connection when the agent still bears a missing or generic placeholder handle on this page. */
+export function requireValidPageAgentHandle(t: Tendril, agentId: string): LocalAgentGrant {
+  const grant = localAgentGrant(t, agentId);
+  if (!grant || !AGENT_HANDLE_RE.test(grant.handle) || GENERIC_AGENT_HANDLES.has(grant.handle.toLowerCase())) {
+    throw new HttpError(
+      409,
+      'agent_handle_required',
+      `Choose a specific @handle for this agent on this page before connecting (PATCH /api/agent/pages/${t.tid}/agent-profile or \`tendril page handle\`). Generic handles like @${grant?.handle || 'personal-agent'} cannot connect.`,
+    );
+  }
+  return grant;
 }
 
 export function validAgentBio(value: unknown): string {
@@ -248,10 +297,39 @@ export async function putAgentGrant(
   return grant;
 }
 
-/** Update an agent's mirrored handle/bio in place without revoking its active sockets. */
+/** Update an agent's per-page handle/bio on this page only, enforcing per-page uniqueness. */
+export function setPageAgentProfile(
+  t: Tendril,
+  agentId: string,
+  input: { handle?: unknown; bio?: unknown },
+): { agent_id: string; handle: string; bio: string; custom_handle: boolean; agents: PageAgentEntry[] } {
+  const existing = localAgentGrant(t, agentId);
+  if (!existing) throw new HttpError(403, 'forbidden', 'This agent does not have access to this page.');
+  for (const key of Object.keys(input)) {
+    if (!['handle', 'bio'].includes(key)) throw new HttpError(400, 'invalid_agent_profile', `Unknown agent profile field: ${key}`);
+  }
+  const cleanHandle = input.handle !== undefined ? validAgentHandle(input.handle) : validAgentHandle(existing.handle);
+  const cleanBio = input.bio !== undefined ? validAgentBio(input.bio) : existing.bio;
+  assertUniquePageHandle(t, cleanHandle, agentId);
+  const changed = existing.handle !== cleanHandle || existing.bio !== cleanBio || !isCustomAgentProfile(t, agentId);
+  if (changed) {
+    t.transaction(() => {
+      t.db.run('UPDATE agent_grants SET handle=?, bio=? WHERE agent_id=?', cleanHandle, cleanBio, agentId);
+      markCustomAgentProfile(t, agentId, true);
+      if (existing.handle !== cleanHandle) {
+        addActivity(t, { kind: 'agent_profile', summary: `Agent renamed on this page from @${existing.handle} to @${cleanHandle}`, by: `agent:${agentId}` });
+      }
+      t.afterCommit(() => notifyRosterChanged(t));
+    });
+  }
+  return { agent_id: agentId, handle: cleanHandle, bio: cleanBio, custom_handle: true, agents: pageAgents(t).agents };
+}
+
+/** Update an agent's mirrored handle/bio from an account-level rename (never overwrites a page-specific override). */
 export function syncAgentProfile(t: Tendril, agentId: string, handle: string, bio: string): boolean {
   const existing = localAgentGrant(t, agentId);
   if (!existing) return false;
+  if (isCustomAgentProfile(t, agentId)) return false;
   const cleanHandle = validAgentHandle(handle);
   const cleanBio = validAgentBio(bio);
   if (existing.handle === cleanHandle && existing.bio === cleanBio) return true;
@@ -268,6 +346,7 @@ export async function deleteAgentGrant(t: Tendril, agentId: string, by: string):
     const existing = localAgentGrant(t, agentId);
     if (!existing) return false;
     t.db.run('DELETE FROM agent_grants WHERE agent_id=?', agentId);
+    markCustomAgentProfile(t, agentId, false);
     dropPendingAdmission(t, agentKeyHex(existing.public_key));
     reconcilePrimaryAgent(t);
     addActivity(t, { kind: 'agent_grant', summary: `Agent @${existing.handle} lost access`, by });

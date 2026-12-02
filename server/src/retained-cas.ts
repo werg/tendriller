@@ -24,7 +24,18 @@ import type { Tendril } from './tendril';
 const HEX32 = /^[0-9a-f]{64}$/u;
 const META_PREFIX = 'rcas:';
 const ROOTS_DIGEST_KEY = 'rcas_roots';
-const TOTAL_BYTES_KEY = 'rcas_total_bytes';
+// Rebuild the aggregate once from node metadata after upgrading from the old counter.
+const TOTAL_BYTES_KEY = 'rcas_total_bytes_v2';
+const mutations = new WeakMap<Tendril, Promise<unknown>>();
+
+/** Keep quota checks, R2 writes, and collection from racing across requests. */
+function mutateRetainedCas<T>(t: Tendril, work: () => Promise<T>): Promise<T> {
+  const pending = (mutations.get(t) ?? Promise.resolve()).catch(() => {}).then(work);
+  mutations.set(t, pending);
+  return pending.finally(() => {
+    if (mutations.get(t) === pending) mutations.delete(t);
+  });
+}
 
 interface RetainedMeta {
   readonly size: number;
@@ -106,8 +117,10 @@ async function keep(t: Tendril, hash: string, encodedNode: Uint8Array, links: re
     await t.releaseGlobalBytes(encodedNode.byteLength).catch(() => {});
     throw error;
   }
-  t.db.set(`${META_PREFIX}${hash}`, { size: encodedNode.byteLength, links: [...links] } satisfies RetainedMeta);
-  t.db.set(TOTAL_BYTES_KEY, currentTotal + encodedNode.byteLength);
+  t.transaction(() => {
+    t.db.set(`${META_PREFIX}${hash}`, { size: encodedNode.byteLength, links: [...links] } satisfies RetainedMeta);
+    t.db.set(TOTAL_BYTES_KEY, currentTotal + encodedNode.byteLength);
+  });
 }
 
 /**
@@ -117,13 +130,15 @@ async function keep(t: Tendril, hash: string, encodedNode: Uint8Array, links: re
  */
 export async function putRetainedNode(t: Tendril, state: ControlState | null, hash: string, encodedNode: Uint8Array): Promise<boolean> {
   if (!t.env.FILES || !HEX32.test(hash)) return false;
-  if (meta(t, hash) !== null) return true;
   const roots = retainedRoots(state);
-  if (roots.size === 0 || (!roots.has(hash) && !retainedClosure(t, roots).has(hash))) return false;
-  let links: readonly string[];
-  try { links = decodeCasNode(encodedNode).links; } catch { return false; }
-  await keep(t, hash, encodedNode, links);
-  return true;
+  return mutateRetainedCas(t, async () => {
+    if (meta(t, hash) !== null) return true;
+    if (roots.size === 0 || (!roots.has(hash) && !retainedClosure(t, roots).has(hash))) return false;
+    let links: readonly string[];
+    try { links = decodeCasNode(encodedNode).links; } catch { return false; }
+    await keep(t, hash, encodedNode, links);
+    return true;
+  });
 }
 
 /**
@@ -153,26 +168,30 @@ async function promoteFromControl(t: Tendril, roots: ReadonlySet<string>): Promi
  * After the control state changed: keep what the retained sets newly reach (from the control CAS)
  * and drop every kept node they no longer reach. Cheap when nothing changed.
  */
-export async function collectRetainedCas(t: Tendril, state: ControlState): Promise<number> {
+export function collectRetainedCas(t: Tendril, state: ControlState): Promise<number> {
+  return mutateRetainedCas(t, () => collect(t, state));
+}
+
+async function collect(t: Tendril, state: ControlState): Promise<number> {
   const roots = retainedRoots(state);
   const digest = [...roots].sort().join(',');
   const complete = [...roots].every(root => meta(t, root) !== null);
   if (complete && t.db.get<string | null>(ROOTS_DIGEST_KEY, null) === digest) return 0;
   if (t.env.FILES) await promoteFromControl(t, roots).catch(error => { console.error('Retained CAS promotion failed', error); });
   const reachable = retainedClosure(t, roots);
+  let total = retainedBytes(t);
   let dropped = 0;
-  let droppedBytes = 0;
   for (const hash of storedHashes(t)) {
     if (reachable.has(hash)) continue;
     const size = meta(t, hash)?.size ?? 0;
-    t.db.del(`${META_PREFIX}${hash}`);
-    if (t.env.FILES) await t.env.FILES.delete(retainedCasKey(t, hash)).catch(() => {});
+    if (t.env.FILES) await t.env.FILES.delete(retainedCasKey(t, hash));
+    total -= size;
+    t.transaction(() => {
+      t.db.del(`${META_PREFIX}${hash}`);
+      t.db.set(TOTAL_BYTES_KEY, total);
+    });
     await t.releaseGlobalBytes(size).catch(() => {});
-    droppedBytes += size;
     dropped++;
-  }
-  if (droppedBytes > 0) {
-    t.db.set(TOTAL_BYTES_KEY, Math.max(0, retainedBytes(t) - droppedBytes));
   }
   t.db.set(ROOTS_DIGEST_KEY, digest);
   return dropped;

@@ -1,6 +1,6 @@
 import { cleanupPageCustomDomain } from './custom-domains';
 import { isDiscoverySocket, closeDiscoverySocket, openDiscoveryHubStream, closeDiscoveryHubStream, type DiscoveryState } from './discovery';
-import { releaseTreeRoot, setVersionTreeRoot } from './release-tree';
+import { releaseBlobRef, releaseTreeRoot, setVersionTreeRoot } from './release-tree';
 import { isSetupWatch, notifySetupChanged, openSetupHubStream } from './setup-watch';
 import { applicationPrepared, withAuthorityMutation } from './authority';
 import { accountEmails, attestGrantedAgent, checkInvite, issueAgentAttestation, ownerAdmissionEmail, recordInviteRedemption } from './admissions';
@@ -30,10 +30,10 @@ import { DeadlineAlarm } from './alarm';
 import { admitPageTraffic, assetLaneOf, controlLaneOf } from './traffic-budget';
 import { requestTiming, withServerTiming } from './server-timing';
 import { Transactions, type CommitEffect } from './transactions';
-import { copyContent, createVersion, deleteUnreferencedContent, pinnedPublicationFile, pinnedPublicationGrant, servedVersion, storeContent, versionFiles, type VersionFile } from './files';
+import { copyContent, createVersion, deleteUnreferencedContent, fileKey, pinnedPublicationFile, pinnedPublicationGrant, servedVersion, storeContent, versionFiles, type VersionFile } from './files';
 import { HttpError, json, readJson, toErrorResponse } from './http';
 import { parseShareExpiry } from './sharing';
-import { AGENT_PQ_WRAP_KEY_RE, AGENT_PUBLIC_KEY_RE, AGENT_WRAP_KEY_RE, handleAgentGrants, mirroredAgents, notifyAgentHub, notifyGrantedAgents, validAgentBio, validAgentHandle, writeLocalGrant } from './agent-grants';
+import { AGENT_PQ_WRAP_KEY_RE, AGENT_PUBLIC_KEY_RE, AGENT_WRAP_KEY_RE, handleAgentGrants, isCustomAgentProfile, markCustomAgentProfile, mirroredAgents, notifyAgentHub, notifyGrantedAgents, validAgentBio, validAgentHandle, writeLocalGrant } from './agent-grants';
 import { AGENT_ID_RE, newLinkId, newPageKey, sha256Hex, safeEqual } from './ids';
 import type { Features } from './inject';
 import { ACCESS_WRITE_INTERVAL, ACCOUNT_STORAGE_LIMIT, AD_HOC_IDLE, DAY, HOUR, ACTIVE_PAGE_LIMIT, RESIDENT_LIMIT } from './limits';
@@ -548,7 +548,10 @@ export class Tendril extends DurableObject<Env> {
     if (!AGENT_ID_RE.test(agentId) || !AGENT_PUBLIC_KEY_RE.test(publicKey) || !AGENT_WRAP_KEY_RE.test(wrapKey) ||
       (pqWrapKey !== null && !AGENT_PQ_WRAP_KEY_RE.test(pqWrapKey))) throw new HttpError(400, "invalid_agent");
     const handle = validAgentHandle(req.headers.get("x-tendril-agent-handle") ?? "");
-    const bio = validAgentBio(req.headers.get("x-tendril-agent-bio") ?? "");
+    const rawBio = req.headers.get("x-tendril-agent-bio") ?? "";
+    let decodedBio = rawBio;
+    try { decodedBio = decodeURIComponent(rawBio); } catch { /* keep raw if not URI-encoded */ }
+    const bio = validAgentBio(decodedBio);
     const account = req.headers.get("x-account-id");
     const body = await readJson(req, 64 * 1024);
     const name = body.name === undefined ? "Tendril" : validName(body.name);
@@ -592,13 +595,16 @@ export class Tendril extends DurableObject<Env> {
         key, keyHash, now,
       );
       addActivity(this, { kind: "created", summary: `Tendril "${name}" created by @${handle}` });
+      if (req.headers.get("x-tendril-agent-custom-profile") === "1") {
+        markCustomAgentProfile(this, agentId, true);
+      }
       return writeLocalGrant(this, agentId, handle, bio, publicKey, wrapKey, pqWrapKey, [...AGENT_SCOPES], "creator");
     });
     // The creator grant carries host evidence for the agent's keys from the start.
     await attestGrantedAgent(this, agentId);
     if (account) this.recordAccess();
     this.scheduleAlarm();
-    return json({ ...this.pageResult(), scopes: grant.scopes, revision: grant.revision, granted_by: grant.granted_by }, 201);
+    return json({ ...this.pageResult(), scopes: grant.scopes, revision: grant.revision, granted_by: grant.granted_by, agent_handle: grant.handle, agent_bio: grant.bio, custom_handle: isCustomAgentProfile(this, agentId) }, 201);
   }
 
   /**
@@ -669,15 +675,21 @@ export class Tendril extends DurableObject<Env> {
       const pageLimit = ent?.quotas.pageStorageBytes;
       const versionMap = new Map<string, VersionFile>();
       // The copy's treeRoot (its configuration differs from the source's): the first browser signs it on-log.
-      const treeFiles: Array<{ path: string; bytes: Uint8Array }> = [];
+      const entries: Record<string, string> = Object.create(null);
+      const blobRefs = new Map<string, string>();
       for (const file of copied) {
         const sourceKey = `t/${copyFrom.sourceId}/files/${file.hash}`;
         if (file.path !== "configuration.json") {
           await copyContent(this, { key: sourceKey, hash: file.hash, size: file.size, type: file.type, riskScore: file.risk }, { pageLimit });
           versionMap.set(file.path, { path: file.path, hash: file.hash, type: file.type, size: file.size });
-          const source = await this.env.FILES.get(sourceKey);
-          if (!source) throw new HttpError(409, "fork_source_missing", `The source file ${file.path} is no longer stored.`);
-          treeFiles.push({ path: file.path, bytes: new Uint8Array(await source.arrayBuffer()) });
+          let ref = blobRefs.get(file.hash);
+          if (ref === undefined) {
+            const object = await this.env.FILES.get(fileKey(this, file.hash));
+            if (!object) throw new HttpError(409, "fork_asset_missing", `The copied file ${file.path} is no longer stored.`);
+            ref = releaseBlobRef(new Uint8Array(await object.arrayBuffer()));
+            blobRefs.set(file.hash, ref);
+          }
+          entries[file.path] = ref;
           continue;
         }
         // The source's app configuration stays; its page identity is replaced by the new page's.
@@ -700,13 +712,13 @@ export class Tendril extends DurableObject<Env> {
         }, null, 2) + "\n");
         const stored = await storeContent(this, bytes.slice().buffer, file.type, { pageLimit });
         versionMap.set(file.path, { path: file.path, hash: stored.hash, type: file.type, size: stored.size });
-        treeFiles.push({ path: file.path, bytes });
+        entries[file.path] = releaseBlobRef(bytes);
       }
       if (!versionMap.has(entry)) throw new HttpError(400, "entry_missing", `Entry file ${entry} missing from copied files`);
       await createVersion(this, versionMap, null, `owner:${account}`, {
         entry,
         beforeCommit: async () => {},
-        commit: v => { version = v; setVersionTreeRoot(this, v, releaseTreeRoot(treeFiles)); },
+        commit: v => { version = v; setVersionTreeRoot(this, v, releaseTreeRoot(entries)); },
       });
     } else {
       if (body.blueprint && typeof body.blueprint === "object") this.db.set("pending_blueprint", body.blueprint);

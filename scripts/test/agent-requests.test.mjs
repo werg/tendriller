@@ -143,10 +143,10 @@ test('parseAddressing resolves @handles, @all and voice prefixes against the ros
       { id: 'ag_2', handle: 'reviewer', public_key: 'b'.repeat(64), is_primary: false },
     ],
   };
-  assert.deepEqual(parseAddressing('General question', roster), { to: [], handles: [], explicit: false, broadcast: false });
-  assert.deepEqual(parseAddressing('@reviewer check this diff', roster), { to: ['b'.repeat(64)], handles: ['reviewer'], explicit: true, broadcast: false });
-  assert.deepEqual(parseAddressing('Hey reviewer, check this', roster), { to: ['b'.repeat(64)], handles: ['reviewer'], explicit: true, broadcast: false });
-  assert.deepEqual(parseAddressing('@all please weigh in', roster), { to: ['*'], handles: ['*'], explicit: true, broadcast: true });
+  assert.deepEqual(parseAddressing('General question', roster), { to: [], toHandles: [], handles: [], explicit: false, broadcast: false });
+  assert.deepEqual(parseAddressing('@reviewer check this diff', roster), { to: ['b'.repeat(64)], toHandles: ['reviewer'], handles: ['reviewer'], explicit: true, broadcast: false });
+  assert.deepEqual(parseAddressing('Hey reviewer, check this', roster), { to: ['b'.repeat(64)], toHandles: ['reviewer'], handles: ['reviewer'], explicit: true, broadcast: false });
+  assert.deepEqual(parseAddressing('@all please weigh in', roster), { to: ['*'], toHandles: ['*'], handles: ['*'], explicit: true, broadcast: true });
 });
 
 test('shouldAgentRespond enforces primary step-back, secondary silence, @all, expectReply and hopCount guardrails', () => {

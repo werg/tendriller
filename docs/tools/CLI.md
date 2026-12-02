@@ -154,12 +154,14 @@ by the agent program once `.tendriller/pages/<page-id>/initialized.json` exists;
 ## Templates and session pages
 
 ```sh
-tendril template list                              # templates/<name>/template.json, with choose hints
-tendril template show session                      # digest, source folder, instances and whether each is current
-tendril template new triage --extends session-review [--title T]   # manifest-only variant
-tendril template new board --from notes            # copy a template's source to adapt
-tendril page new standup --template session-brief --param title="Daily standup" [--params JSON] [--no-publish]
-tendril page new --template session --agent-session ID   # slug and title from the agent session
+tendril template list [--repo .]                   # repo .tendriller/templates/ + workspace templates/, with choose hints
+tendril template show session [--repo .]           # digest, source folder, instances and whether each is current
+tendril template new code-review --from session --repo . [--title T]  # bespoke repo template
+tendril template new triage --extends session-review [--repo .] [--title T]  # manifest-only variant
+tendril template new board --from notes            # copy a workspace template's source to adapt
+tendril page new standup --handle standup-scribe --template session-brief --param title="Daily standup" [--params JSON] [--no-publish]
+tendril page new --handle auth-pilot --template session --agent-session ID   # slug and title from the agent session
+tendril page handle <slug> --handle H [--bio B]    # assign or rename this agent's distinct per-page handle
 tendril page sync-template [slug] [--template NAME] [--dry-run] [--force] [--std-modules]
 tendril page init|build|publish|eject <slug>
 ```
@@ -178,17 +180,18 @@ pass `--std-modules` to also diff and upgrade pinned `chronolog/*` standard modu
 
 ```sh
 tendril workspace default [DIR] [--clear]          # set/show/clear ~/.config/tendriller/workspace.json
-tendril agent run [--on-demand] [--idle-grace 60]  # serve pages; --on-demand exits when all session leases end
-tendril session start [--template session] --title T [--goal G] [--idle-grace 60] [--no-auto-agent]
+tendril agent run [--on-demand] [--idle-grace 60]  # serve pages with distinct per-page handles; --on-demand exits when all session leases end
+tendril session start --handle H [--bio B] [--template session] --title T [--goal G] [--idle-grace 60] [--no-auto-agent]
 tendril session status "Running tests" [--phase working|waiting|blocked|paused|done] [--progress 0.4]
-tendril session todo add|start|done|block|skip|remove|set|list …
-tendril session point "…" [--kind decision|finding|risk|question|note]
-tendril session event "…" [--kind milestone|test|commit|warning|error] [--url U] [--detail D]
+tendril session todo add|start|done|block|skip|remove|set|list … [--meta JSON]
+tendril session point "…" [--kind decision|finding|risk|question|note] [--severity P0|P1|P2] [--file path] [--meta JSON]
+tendril session event "…" [--kind milestone|test|commit|warning|error] [--url U] [--detail D] [--meta JSON]
+tendril session data set KEY JSON | delete KEY | get [KEY]  # structured JSON (e.g. verdict, checks)
 tendril session metric cpu 63 --unit %             # machine tiles; one chart per metric (machine.<name>)
 tendril session chart tests passed '[[1,40],[2,52]]' [--title T] [--kind line|area|bar]
-tendril session artifact "PR #12" --url URL --kind pr
+tendril session artifact "PR #12" --url URL --kind pr [--meta JSON]
 tendril session approval "Run the migration?" | ask "Keep the endpoint?" --options yes,no
-tendril session inbox | reply --to ID "…" | say "…" | show | list | leases | templates
+tendril session inbox | reply --to ID "…" | say "…" | show | list | leases | templates [--repo DIR]
 tendril session wait [--timeout 1800]              # block until a page message arrives (background task)
 tendril session end [--summary S] [--keep]         # final status, archive unless pinned, release lease
 tendril session install [--harness all|claude|codex|antigravity] [--repo DIR] [--portable|--local] [--eager]
@@ -200,6 +203,42 @@ The session comes from `--page`, `--agent-session ID`, `CLAUDE_CODE_SESSION_ID`,
 `CODEX_THREAD_ID`, `ANTIGRAVITY_CONVERSATION_ID`, or `TENDRIL_SESSION`. Writes attach
 to the shared `tendril agent run` (reusing a standing daemon or auto-starting an
 `--on-demand` client). See [Session pages](../SESSION_PAGES.md).
+
+## Central Project Command Center (`tendril hub`)
+
+```sh
+tendril hub init --handle myproj-hub [--slug S] [--name TITLE] [--repos CSV]
+tendril hub join --handle claude-auth [--title T] [--goal G] [--channel CH] [--ui-branch B]
+tendril hub status "…" [--handle H] [--phase P] [--progress 0..1] [--ui-branch B]
+tendril hub repos list | add <id> --path DIR [--role linked|primary]
+tendril hub worktrees [sync [--repos CSV]]
+tendril hub machines [report]
+tendril hub plan publish <file.md> [--slug S] [--title T] [--status active] | list | show <slug>
+tendril hub goal add <title> [--target-date YYYY-MM-DD] | milestone <goal-id> <title> [--done]
+tendril hub widget publish <id> --title T --kind chart|metrics|table|markdown --spec JSON | image <id> <file> --title T
+tendril hub tool list | sync [id] [--with-preview] | pin <id> [--handle H] | query <id> | submit <id> JSON | run <id> <action>
+tendril hub tunnel [name] --port PORT [--title T] [--host 127.0.0.1] [--path /] [--cmd CMD] [--handle H] [--allow-readers] | list
+tendril hub say "…" [--room main|agents|<id>] [--handle H] [--to @h1,@h2] [--data JSON]
+tendril hub inbox [--handle H] | reply --to ID "…" [--handle H] | wait [--handle H]
+tendril hub review [TARGET] [--harness codex|claude-code|antigravity] [--handle H]
+tendril hub search <query> | show | end [--handle H] [--summary S]
+tendril hub runner [--actions .tendriller/hub-actions.mjs] [--scan-interval 30] [--once]
+```
+
+Resolves the project's hub from `--page`, `TENDRIL_HUB_PAGE`, or the nearest
+`.tendriller/hub.json` / `.tendriller-hub`. See [Project Command Center](../PROJECT_HUB.md).
+
+## Live Local Webapp Tunnels (`tendril tunnel`)
+
+```sh
+tendril tunnel start <slug> --port PORT [--name ID] [--title T] [--host 127.0.0.1] [--path /] [--cmd CMD] [--handle H] [--allow-readers] [--no-auto-agent]
+tendril tunnel list <slug>
+```
+
+Streams any local loopback HTTP + WebSocket web application (`npm run dev`, Jupyter, ComfyUI,
+Grafana, Home Assistant, Storybook, internal admin UIs) end-to-end encrypted into any Tendril page,
+rendered in an isolated zero-cookie `preview-<id>.<PAGE_BASE_DOMAIN>` sandbox origin. See
+[Live Local Webapp Tunnels](../LIVE_TUNNELS.md).
 
 ## Devices and access
 

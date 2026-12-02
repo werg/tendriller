@@ -12,10 +12,15 @@
     "the person wants a summary to read later"
   ],
   "params": {
+    "accent": {
+      "type": "string",
+      "default": "#c85614"
+    },
     "layout": {
       "type": "list",
       "default": [
         "now",
+        "data",
         "points",
         "todos",
         "burndown",
@@ -27,6 +32,6 @@
   },
   "page": {
     "icon": "🗒️",
-    "themeColor": "#e8590c"
+    "themeColor": "#c85614"
   }
 }

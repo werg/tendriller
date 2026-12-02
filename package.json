@@ -52,6 +52,7 @@
     "test:stress": "node scripts/test-chaos.mjs --preset stress --browsers 8 --pages 2 --duration 10m --heal-every 25 --heal-deadline 180s --rate-limit 100000 --no-trace --keep-going",
     "artifacts:snapshot": "node scripts/harness/snapshot-artifacts.mjs",
     "bench": "node scripts/bench/run.mjs",
+    "bench:hub": "node scripts/bench/project-hub.mjs --assert",
     "bench:gate": "node scripts/bench/gate.mjs",
     "bench:compare": "node scripts/bench/compare.mjs"
   },

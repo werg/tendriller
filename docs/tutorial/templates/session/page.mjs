@@ -14,7 +14,7 @@ import { openPageStorage } from '@tendriller/kit/helpers/page-storage';
 import { mountDevices } from '@tendriller/kit/helpers/devices-view';
 import { messageDelivery, watchAgentsPresence } from '@tendriller/kit/helpers/agent-requests';
 import { mountConnectedAgentChat } from '@tendriller/kit/ui/chat-session';
-import { COMPONENTS, SESSION_STYLE, mountArtifacts, mountBurndown, mountCharts, mountControls, mountDecisions, mountMetrics, mountNow, mountPoints, mountTimeline, mountTodos, markZeroRecords, tickRelativeTimes } from '@tendriller/kit/ui/session-components';
+import { COMPONENTS, SESSION_STYLE, mountArtifacts, mountBurndown, mountCharts, mountControls, mountData, mountDecisions, mountMetrics, mountNow, mountPoints, mountTimeline, mountTodos, markZeroRecords, tickRelativeTimes } from '@tendriller/kit/ui/session-components';
 import { deriveSessionView } from './domain.mjs';
 
 const $ = selector => pageElement(selector);
@@ -23,12 +23,14 @@ const configuration = await loadPublicConfiguration({ url: new URL('./configurat
 // Removed from this device while the configuration loaded: start nothing more.
 await untilLocalOpen();
 const params = configuration.params ?? {};
+const accentColor = [params.accent, configuration.theme_color].find(c => typeof c === 'string' && /^#[0-9a-f]{3,8}$/iu.test(c.trim()));
+if (accentColor) document.documentElement.style.setProperty('--accent-raw', accentColor.trim());
 const profileId = browserProfileId(configuration.applicationId);
 const { storage } = openPageStorage({ profileId });
 const viewKey = liveViewKey('session');
 
 // The tab each component lives on at phone width.
-const TAB_OF = { now: 'now', controls: 'now', decisions: 'now', points: 'now', artifacts: 'now', todos: 'tasks', burndown: 'tasks', timeline: 'activity', metrics: 'activity', charts: 'activity', chat: 'chat' };
+const TAB_OF = { now: 'now', data: 'now', controls: 'now', decisions: 'now', points: 'now', artifacts: 'now', todos: 'tasks', burndown: 'tasks', timeline: 'activity', metrics: 'activity', charts: 'activity', chat: 'chat' };
 const layout = (Array.isArray(params.layout) && params.layout.length ? params.layout : COMPONENTS).filter(name => COMPONENTS.includes(name) && (name !== 'chat' || params.chat !== false));
 if (params.title) { $('#page-title').textContent = params.title; document.title = params.title; }
 $('#page-goal').textContent = params.goal ?? ''; $('#page-goal').hidden = !params.goal;
@@ -48,6 +50,7 @@ const command = (name, input) => {
 };
 const handlers = {
   now: column => mountNow(column),
+  data: column => mountData(column),
   controls: column => mountControls(column, { onControl: action => command('sessionControl', { action }) }),
   decisions: column => mountDecisions(column, { onDecide: input => command('decide', input) }),
   todos: column => mountTodos(column, { onToggle: (todo, done) => command('upsertTodo', { id: todo.id, state: done ? 'done' : 'pending' }) }),
@@ -146,7 +149,7 @@ function mountFallbackChat(container, cause) {
   return { focus: () => text.focus(), close: () => stop.abort() };
 }
 
-const PRESENCE_TEXT = { online: 'Agent listening', busy: 'Agent working', offline: 'Agent offline', stopped: 'Agent not listening', unknown: 'Agent status unknown' };
+const PRESENCE_TEXT = { online: 'Agent live', busy: 'Agent working', offline: 'Agent offline', stopped: 'Agent paused', unknown: 'Standby' };
 function watchPresence() {
   presence = watchAgentsPresence(session, { onChange(map) {
     const states = Object.entries(map).filter(([key]) => key !== session.identity.publicKey).map(([, value]) => value.state);

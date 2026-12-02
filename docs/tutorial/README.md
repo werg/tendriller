@@ -7,7 +7,7 @@ One maintenance agent, one account credential, one shared signer and shared X255
 ```
 tendriller.json                 service + agent identity + pages/<slug> registrations
 setup.mjs                      workspace page scaffolding helper (delegates init/build/deploy to tendril CLI)
-templates/<name>/              template.json + page source (notes, inventory, knowledge, call, session; shared helpers come from @tendriller/kit)
+templates/<name>/              template.json + page source (notes, inventory, knowledge, call, project-hub, session)
 templates/session-*/           manifest-only session variants (chat, monitor, review, brief)
 pages/<slug>/                  instance.json (thin template instance) or copied page source → dist/
 .tendriller/agent/             private shared signer, wrap keys, account credential and attach state
@@ -16,16 +16,24 @@ pages/<slug>/                  instance.json (thin template instance) or copied 
 
 Run either the standalone **Node SEA binary** (`tendril-<os>-<arch>` — zero Node, `npm`, or `node_modules` required; includes `tendril`, `git-remote-tendril`, `@tendriller/kit`, `esbuild-wasm`, `quickjs-ng`, `sqlite-cas.wasm`, and pure-JS WebRTC) or Node 22.15+ (`npm ci --ignore-scripts`). Read the chosen origin's `/api/service`, discovery and `/api/readiness` before acquisition; require open creation readiness. Install the immutable universal `firstApp.release` kit's exact SDK/kit/tools/authority/session archives once. Custom ES Module reducers over `chronolog:sqlite` (`notes`) and deterministic SQLite-CAS + RLS reducers (`inventory`, `knowledge`) run on `@chronolog/peer-session` (`quickjs-ng` + `sqlite-cas.wasm`) directly from `$reducers`.
 
-## Create → initialize → publish → owner sign-in
+## Open your first page
+
+From the installed starter workspace, register an agent and publish a shared notes
+page.
 
 ```sh
-npx tendril workspace init --service https://YOUR_HOST --owner owner@example.com --handle notes-agent
-npm run page:new -- notes --template notes --name "Shared notes"
-npm run init -- notes
-npm run deploy -- notes
-npm run agent        # keep running: it admits the owner's browsers
-# Give the ready page_url now; do not wait for a claimed reply.
+npx tendril workspace init --service https://YOUR_HOST --owner owner@example.com --handle notes-builder
+npx tendril page new notes --template notes --name "Shared notes" --handle shared-notes
+npm run agent
 ```
+
+Open the `open_url` from `page new` and sign in as the owner. If you are building
+for someone else, give them the returned URL after publication. Keep the agent
+online for first-time device admission. Once admitted, a browser with a retained
+copy can read and save without the agent.
+
+To follow coding work, choose a [Project Hub](../PROJECT_HUB.md) for a shared repo
+or a [standalone session page](../SESSION_PAGES.md) for one task.
 
 Alternatively use the account-linked route: `tendril workspace key --service ORIGIN --handle HANDLE`, call `register_agent` with its public arguments, retain the result privately, then `tendril workspace adopt --service ORIGIN --credential FILE`. The account and explicit per-page grants are independent of data membership and keys. Join an existing owner-approved agent with `workspace join`; existing pages need the dashboard's explicit agent grant and `tendril page grant <slug> <id>`. Keep the same service origin, credential and shared key across uncertain replies; never create another agent merely to retry.
 
@@ -39,7 +47,7 @@ Call rooms use `--template call` and include URL-addressable, hot-swappable face
 
 ## Templates and session pages
 
-`npm run page:new` copies a template into `pages/<slug>/` for an app you will edit. For pages you produce repeatedly, `npx tendril page new [slug] --template NAME --param key=value` makes a thin instance and creates, initializes, builds and publishes it in one call; `npx tendril page sync-template` follows template changes. For agentic sessions, `npx tendril session start --title "…"` creates the session's companion page (status, tasks, burn-down, key points, timeline, charts, machine metrics, decisions, chat and voice); see `/docs/SESSION_PAGES.md`.
+`npm run page:new` copies a template into `pages/<slug>/` for an app you will edit. For pages you produce repeatedly, `npx tendril page new [slug] --handle <distinct-handle> --template NAME --param key=value` makes a thin instance and creates, initializes, builds and publishes it in one call; `npx tendril page sync-template` follows template changes. For agentic sessions, design bespoke repo templates in `.tendriller/templates/` (`npx tendril template new <name> --from session --repo .`) and run `npx tendril session start --handle <distinct-handle> --template <name> --title "…"` (status, structured verdicts/checks, tasks, burn-down, key points, timeline, charts, machine metrics, decisions, chat and voice); see `/docs/SESSION_PAGES.md`.
 
 ## Genesis choices
 

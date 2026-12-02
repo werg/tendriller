@@ -247,13 +247,15 @@ describe("helpers", () => {
     expect(invalid).not.toContain("not-an-email");
   });
 
-  it("landingPage documents per-repo session remote control with easy get-started commands", () => {
+  it("landingPage documents central Project Hub & per-repo session remote control with easy get-started commands", () => {
     const html = landingPage("https://tendriller.dev");
     expect(html).toContain('id="session-remote"');
-    expect(html).toContain("Session remote");
+    expect(html).toContain("Project hub");
     expect(html).toContain("tendril workspace default ~/agent");
+    expect(html).toContain("tendril hub init");
     expect(html).toContain("tendril session install --harness all --portable");
-    expect(html).toContain('href="https://tendriller.dev/docs/SESSION_PAGES.md"');
+    expect(html).toContain("/docs/PROJECT_HUB.md");
+    expect(html).toContain("/docs/SESSION_PAGES.md");
     expect(html).toContain(".claude/settings.json");
     expect(html).toContain(".codex/hooks.json");
     expect(html).toContain(".agents/hooks.json");

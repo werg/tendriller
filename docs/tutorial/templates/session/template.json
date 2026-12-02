@@ -27,6 +27,7 @@
       "type": "list",
       "enum": [
         "now",
+        "data",
         "controls",
         "decisions",
         "todos",
@@ -40,6 +41,7 @@
       ],
       "default": [
         "now",
+        "data",
         "controls",
         "decisions",
         "todos",
@@ -53,6 +55,12 @@
       ],
       "description": "Components in display order"
     },
+    "accent": {
+      "type": "string",
+      "maxLength": 32,
+      "default": "",
+      "description": "Optional CSS hex accent color overriding the template default"
+    },
     "chat": {
       "type": "boolean",
       "default": true,
@@ -62,6 +70,6 @@
   "page": {
     "name": "{{title}}",
     "icon": "🛰️",
-    "themeColor": "#3d5afe"
+    "themeColor": "#1f5f5b"
   }
 }

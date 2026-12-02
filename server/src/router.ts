@@ -11,7 +11,7 @@ import { handleOutboundCallback, routeOutboundOAuthApi } from "./oauth-outbound/
 import { routeGroupsApi } from "./groups/org-groups";
 import { dashboard } from "./accounts/keys";
 import { routeAccountPagesApi } from "./accounts/pages-api";
-import { allocateFork, forkLifetime, type ForkLifetime } from "./owner-pages";
+import { allocateFork, forkLifetime, forkSourceName, type ForkLifetime } from "./owner-pages";
 import { requireWritesOpen } from "./service-state";
 import { accountData } from "./accounts/data";
 import { reportPage } from "./abuse/report";
@@ -22,6 +22,7 @@ import { budgetWebhook } from "./budget";
 import { polarWebhookRoute, pricingPage, routeBillingDashboard, selfHostPage } from "./billing/routes";
 import { resolveCustomDomainRequest, routeCustomDomains } from "./custom-domains";
 import { resolveSubdomainRequest } from "./subdomains";
+import { isTunnelPreviewHost, routeTunnelPreview } from "./tunnel-preview";
 import { redeemPageCode, redeemPageSession, routeInvite, routePageAuth } from "./accounts/page";
 import { authFormAction, pageSignInChecked, pageSignInCheckedCookieHeader, readPageSessionCookie } from "./accounts/local-auth";
 import { passkeyBroker } from "./passkey-broker";
@@ -264,6 +265,9 @@ async function publicDocText(env: Env, url: URL, path: string): Promise<string |
 
 export async function route(req: Request, env: Env, context?: CacheContext): Promise<Response> {
   const reqUrl = new URL(req.url);
+  if (isTunnelPreviewHost(reqUrl, env)) {
+    return routeTunnelPreview(req, reqUrl);
+  }
   const host = reqUrl.hostname.toLowerCase();
   const pagesDomain = env.PAGE_BASE_DOMAIN?.toLowerCase();
   const serviceHost = new URL(publicBase(env)).hostname.toLowerCase();
@@ -536,10 +540,9 @@ async function routeInner(
     try { lifetime = forkLifetime(url.searchParams.get("lifetime")); } catch (error) { return toErrorResponse(error); }
     const ephemeral = lifetime === "ephemeral";
     if (req.method === "GET") {
-      const source = env.ACCOUNTS
-        ? await env.ACCOUNTS.prepare("SELECT name FROM tendrils WHERE id = ?").bind(fromId).first<{ name: string | null }>().catch(() => null)
-        : null;
-      const sourceName = source?.name?.trim() || fromId;
+      let sourceName: string;
+      try { sourceName = await forkSourceName(env, session.accountId, fromId); }
+      catch (error) { return toErrorResponse(error); }
       const action = escapeHtml('/fork' + url.search);
       const heading = ephemeral ? 'Start a 24-hour Tendril' : 'Create a Tendril copy';
       const lead = ephemeral

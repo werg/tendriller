@@ -481,3 +481,55 @@ it('runs discovery, invitations, and WebRTC rendezvous end-to-end over stateless
   browserDiscWs.close(1000, 'done');
   connection.close();
 });
+
+it('supports distinct per-page agent handles, preserves custom overrides, and refuses generic handles on connect', async () => {
+  // 1. Generic placeholder handles are refused at registration.
+  const badReg = await req('/api/agents', {
+    method: 'POST', anonymous: true,
+    headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': randomTestIp() },
+    body: JSON.stringify({ owner: 'handles@example.test', handle: 'personal-agent', publicKey: testPublicKey(), wrapKey: testWrapKey() }),
+  });
+  expect(badReg.status).toBe(400);
+  expect((await badReg.json() as { error: { code: string } }).error.code).toBe('invalid_agent_handle');
+
+  // 2. One workspace agent creates two pages with distinct per-page handles.
+  const h = await create();
+  const pageA = await createPage({ token: h.token, agent: h.agent }, { name: 'Anchor', agent_handle: 'anchor-keeper', agent_bio: 'Daily anchor steward' });
+  const pageB = await createPage({ token: h.token, agent: h.agent }, { name: 'Harbor', agent_handle: 'harbor-watch', agent_bio: 'Harbor watch desk' });
+  const infoA = await (await api(pageA, 'GET', '')).json() as { agent_handle: string; agent_bio: string; custom_handle: boolean; agents: Array<{ id: string; handle: string; bio: string }> };
+  const infoB = await (await api(pageB, 'GET', '')).json() as { agent_handle: string; agent_bio: string; custom_handle: boolean; agents: Array<{ id: string; handle: string; bio: string }> };
+  expect(infoA).toMatchObject({ agent_handle: 'anchor-keeper', agent_bio: 'Daily anchor steward', custom_handle: true });
+  expect(infoB).toMatchObject({ agent_handle: 'harbor-watch', agent_bio: 'Harbor watch desk', custom_handle: true });
+  expect(infoA.agents.find(a => a.id === h.agent.id)).toMatchObject({ handle: 'anchor-keeper', bio: 'Daily anchor steward' });
+  expect(infoB.agents.find(a => a.id === h.agent.id)).toMatchObject({ handle: 'harbor-watch', bio: 'Harbor watch desk' });
+
+  // 3. Updating account-level profile does NOT clobber custom per-page handles.
+  const acctRename = await agentReq(h.token, 'PATCH', '/api/agent', { handle: 'fleet-base', bio: 'Base workspace' });
+  expect(acctRename.status).toBe(200);
+  const infoAAfter = await (await api(pageA, 'GET', '')).json() as { agent_handle: string; agents: Array<{ id: string; handle: string; bio: string }> };
+  expect(infoAAfter.agent_handle).toBe('anchor-keeper');
+  expect(infoAAfter.agents.find(a => a.id === h.agent.id)).toMatchObject({ handle: 'anchor-keeper', bio: 'Daily anchor steward' });
+
+  // 4. PATCH /api/agent/pages/:id/agent-profile renames ONLY that page and rejects generic handles.
+  const genericPatch = await api(pageA, 'PATCH', 'agent-profile', { handle: 'personal-agent' });
+  expect(genericPatch.status).toBe(400);
+  const renamedA = await api(pageA, 'PATCH', 'agent-profile', { handle: 'daily-steward', bio: 'Updated steward' });
+  expect(renamedA.status).toBe(200);
+  expect(await renamedA.json()).toMatchObject({ handle: 'daily-steward', bio: 'Updated steward', custom_handle: true });
+  const infoBAfter = await (await api(pageB, 'GET', '')).json() as { agent_handle: string; agents: Array<{ id: string; handle: string }> };
+  expect(infoBAfter.agent_handle).toBe('harbor-watch');
+  expect(infoBAfter.agents.find(a => a.id === h.agent.id)?.handle).toBe('harbor-watch');
+
+  // 5. Legacy page still carrying generic handle @personal-agent is refused peer/sync connection until renamed.
+  await inDO(pageA.id, t => t.db.run('UPDATE agent_grants SET handle=? WHERE agent_id=?', 'personal-agent', h.agent.id));
+  const blockedSync = await api(pageA, 'GET', 'sync/control');
+  expect(blockedSync.status).toBe(409);
+  expect((await blockedSync.json() as { error: { code: string } }).error.code).toBe('agent_handle_required');
+
+  // Renaming the page agent unblocks connection immediately.
+  const unblocked = await api(pageA, 'PATCH', 'agent-profile', { handle: 'anchor-keeper' });
+  expect(unblocked.status).toBe(200);
+  const okSync = await api(pageA, 'GET', 'sync/control');
+  const okBody = await okSync.json().catch(() => null) as { error?: { code?: string } } | null;
+  expect(okBody?.error?.code).not.toBe('agent_handle_required');
+});

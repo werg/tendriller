@@ -267,6 +267,29 @@ export async function runAgent(workspace, {
         if (pages.has(page.id)) await closePage(page.id, 'archived');
         continue;
       }
+      if (typeof workspace.resolvePageHandle === 'function') {
+        const resolved = await workspace.resolvePageHandle(page.slug, { ignoredPageIds: archived });
+        if (!resolved.ok) {
+          if (pages.has(page.id)) await closePage(page.id, 'agent_handle_required');
+          report({
+            page: page.id,
+            slug: page.slug,
+            state: 'agent_handle_required',
+            reason: resolved.reason,
+            ...(resolved.handle ? { handle: resolved.handle } : {}),
+            ...(resolved.conflictWith ? { conflictWith: resolved.conflictWith } : {}),
+            next: `Choose a distinct, descriptive @handle for this page: tendril page handle ${page.slug} --handle <name>`,
+          });
+          continue;
+        }
+        // If this page is already running with a changed handle, sync the new handle to the host live.
+        const runningEntry = pages.get(page.id);
+        if (runningEntry && runningEntry.handle && runningEntry.handle !== resolved.handle) {
+          runningEntry.handle = resolved.handle;
+          void client.page?.(page.id)?.setAgentProfile?.({ handle: resolved.handle, ...(resolved.bio ? { bio: resolved.bio } : {}) }, { signal }).catch(() => {});
+          report({ page: page.id, slug: page.slug, state: 'handle_updated', handle: resolved.handle });
+        }
+      }
       if (page.initialized && page.module && !pages.has(page.id)) openPage(page);
       else if (!pages.has(page.id) && !page.initialized) report({ page: page.id, slug: page.slug, state: 'awaiting_initialization' });
     }
@@ -282,6 +305,35 @@ export async function runAgent(workspace, {
     const lifetime = entry.lifetime = new AbortController();
     const pageSignal = AbortSignal.any([lifetime.signal, ...(signal ? [signal] : [])]);
     try {
+      let pageHandle = entry.handle ?? workspace.config.agent?.handle ?? null;
+      let pageBio = '';
+      if (typeof workspace.resolvePageHandle === 'function') {
+        const resolved = await workspace.resolvePageHandle(entry.slug, { ignoredPageIds: archived });
+        if (!resolved.ok) {
+          pages.delete(id);
+          report({
+            page: id, slug: entry.slug, state: 'agent_handle_required', reason: resolved.reason,
+            ...(resolved.handle ? { handle: resolved.handle } : {}),
+            ...(resolved.conflictWith ? { conflictWith: resolved.conflictWith } : {}),
+            next: `Choose a distinct, descriptive @handle for this page: tendril page handle ${entry.slug} --handle <name>`,
+          });
+          return;
+        }
+        pageHandle = resolved.handle;
+        pageBio = resolved.bio;
+        entry.handle = pageHandle;
+        // Ensure the server's per-page roster reflects this page's distinct handle before opening peer/sync sockets.
+        const rosterSnap = rosters.get(id);
+        const remoteSelf = rosterSnap?.agents?.find(a => a.id === workspace.config.agent.id);
+        if (typeof client.page === 'function' && (!remoteSelf || remoteSelf.handle !== pageHandle || (pageBio && remoteSelf.bio !== pageBio))) {
+          const pageClient = client.page(id);
+          if (typeof pageClient?.setAgentProfile === 'function') {
+            await pageClient.setAgentProfile({ handle: pageHandle, ...(pageBio ? { bio: pageBio } : {}) }, { signal: pageSignal }).catch(err => {
+              if (err?.code === 'agent_handle_in_use' || err?.code === 'invalid_agent_handle') throw err;
+            });
+          }
+        }
+      }
       const context = await workspace.pageContext(entry.slug, {
         signal: pageSignal,
         report: value => report({ page: id, slug: entry.slug, ...value }),
@@ -306,7 +358,7 @@ export async function runAgent(workspace, {
           .then(result => { reseeding.delete(id); report({ page: id, slug: entry.slug, state: 'reseeded', republished: result.republished }); },
             error => report({ page: id, slug: entry.slug, state: 'reseed_failed', code: safeCode(error), message: String(error?.message ?? error).slice(0, 300) }));
       }
-      report({ page: id, slug: entry.slug, state: 'running', publicKey: profile.publicKey, applicationId: profile.applicationId,
+      report({ page: id, slug: entry.slug, ...(entry.handle ? { handle: entry.handle } : {}), state: 'running', publicKey: profile.publicKey, applicationId: profile.applicationId,
         definition: { id: owner.session.definition.id, version: owner.session.definition.version } });
       entry.stopParticipation = owner.participation?.onStatus?.(status => report({ page: id, slug: entry.slug, connection: status.phase, ...(status.error ? { error: status.error } : {}) }));
       // `canAuthor` is data authoring (writer + epoch key). Chronolog's combined flag is also true
@@ -404,7 +456,7 @@ export async function runAgent(workspace, {
     }
   }
 
-  let watcher;
+  let watcher, configWatcher;
   try {
     // Watch the existing private parent, including when no page directory exists
     // yet. Registration discovers a page; `init` (initialized.json) lets the program open it.
@@ -414,6 +466,12 @@ export async function runAgent(workspace, {
         if (file === 'page.json' || file === 'initialized.json') scheduleRescan();
       });
       watcher.on('error', () => {});
+    }
+    if (existsSync(workspace.root)) {
+      configWatcher = watchFiles(workspace.root, (_type, name) => {
+        if (String(name ?? '') === 'tendriller.json') scheduleRescan();
+      });
+      configWatcher.on('error', () => {});
     }
   } catch { /* recursive watches are optional; restart or attach after initialization */ }
   let leaseWatcher, leaseSweepTimer, idleTimer, leaseCheckRunning = false, leaseCheckAgain = false;
@@ -480,7 +538,7 @@ export async function runAgent(workspace, {
     if (!signal?.aborted) await new Promise(resolve => signal?.addEventListener('abort', resolve, { once: true }));
   } finally {
     stopping = true; health.stop(); clearTimeout(rescanTimer); clearInterval(broadcastPollTimer);
-    clearTimeout(idleTimer); clearInterval(leaseSweepTimer); leaseWatcher?.close(); watcher?.close();
+    clearTimeout(idleTimer); clearInterval(leaseSweepTimer); leaseWatcher?.close(); watcher?.close(); configWatcher?.close();
     stopEvents(); stopBroadcasts(); stopStatus();
     await Promise.allSettled([...pages.keys()].map(id => closePage(id, 'stopping')));
     changes.close(); await changeReport;

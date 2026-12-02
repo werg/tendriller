@@ -77,6 +77,40 @@ export function declaredGroups(manifest) {
 /** Topic names any declared group owns (they stay out of the page's default partition). */
 export const groupedTopics = groups => new Set(Object.values(groups ?? {}).flatMap(group => group.topics));
 
+/** Resolve the authored reducer sources each partition needs, including transitive imports. */
+export async function partitionGroupReducers({ imports = {}, topics = {}, groups }) {
+  const grouped = groupedTopics(groups);
+  const defaultTopics = Object.fromEntries(Object.entries(topics).filter(([topic]) => !grouped.has(topic)));
+  const groupReducers = {};
+  if (!grouped.size) return { defaultTopics, defaultImports: imports, groupReducers };
+
+  const { CHRONOLOG_RUNTIME_INFO, collectReducerModuleImports, ContentAddressedStore, MemoryBytesStore, seedStandardModules } =
+    await import('@chronolog/peer-session/kernel');
+  const cas = new ContentAddressedStore({ store: new MemoryBytesStore() });
+  const refs = await seedStandardModules(cas);
+  const encoder = new TextEncoder();
+  for (const [spec, source] of Object.entries(imports)) {
+    refs[spec] = `cas:sha256-${await cas.put(encoder.encode(source), [], 'public')}`;
+  }
+  const graphTopics = Object.fromEntries(Object.entries(topics).map(([name, { module }]) => [name, { module }]));
+  const config = { runtime: CHRONOLOG_RUNTIME_INFO.runtime, topics: graphTopics, imports: refs };
+  const usedImports = async names => {
+    const closure = await collectReducerModuleImports(config, names, cas);
+    return Object.fromEntries(Object.keys(closure.imports).filter(spec => Object.hasOwn(imports, spec)).map(spec => [spec, imports[spec]]));
+  };
+
+  const restricted = new Set();
+  for (const group of Object.values(groups)) {
+    const bindings = Object.fromEntries(group.topics.map(topic => [topic, topics[topic]]));
+    const sources = await usedImports(group.topics);
+    groupReducers[group.label] = { bindings, imports: sources };
+    for (const spec of Object.keys(sources)) restricted.add(spec);
+  }
+  const shared = await usedImports(Object.keys(defaultTopics));
+  const defaultImports = Object.fromEntries(Object.entries(imports).filter(([spec]) => !restricted.has(spec) || Object.hasOwn(shared, spec)));
+  return { defaultTopics, defaultImports, groupReducers };
+}
+
 const policyOf = decl => ({ label: decl.label, members: [...decl.members], ...(decl.agents === false ? { agents: false } : {}) });
 const samePolicy = (a, b) => JSON.stringify(policyOf({ label: a?.label, members: [...(a?.members ?? [])].sort(), agents: a?.agents })) ===
   JSON.stringify(policyOf({ label: b?.label, members: [...(b?.members ?? [])].sort(), agents: b?.agents }));
@@ -204,11 +238,26 @@ export async function declareGroup(session, decl, { id = randomGroupId(), bindin
     await resolveRequest(session, id);
     return { id, status: 'created', members };
   }
-  // Existing group this administrator holds: topics, policy, then holders.
-  const missingTopics = decl.topics.filter(t => bindings[t] && session.resolveTopic(t) !== `g.${id}.${t}`);
+  // Compare this group's own pins and bindings before changing its policy or holders.
+  const reducerTopic = privateReducersTopic(id);
+  const groupSeals = session.topic(`chronolog.seals.${id}`);
+  const publicSeals = session.topic('$seals');
+  const qualified = Object.fromEntries(Object.entries(topicBindings).map(([topic, { initialState: _initialState, ...binding }]) => [`g.${id}.${topic}`, binding]));
+  const rawSources = {}, pinned = {};
+  for (const [spec, source] of Object.entries(imports)) {
+    (source.startsWith('cas:sha256-') ? pinned : rawSources)[spec] = source;
+  }
+  const { planReducerSync } = await import('@chronolog/peer-session/kernel');
+  const reducers = await planReducerSync({
+    current: session.topic(reducerTopic), imports: rawSources, topics: qualified,
+    bundle: { imports: pinned, casNodes: [] },
+    seals: { reducers: { ...publicSeals?.reducers, ...groupSeals?.reducers } },
+  });
   let changed = false;
-  if (missingTopics.length) {
-    await (await session.updatePrivateReducers({ group: id, imports, topics: Object.fromEntries(missingTopics.map(t => [`g.${id}.${t}`, bindings[t]])) })).materialized();
+  if (reducers.input) {
+    const sources = Object.fromEntries(reducers.changedImports.map(spec => [spec, imports[spec]]));
+    const outcome = await (await session.updatePrivateReducers({ group: id, imports: sources, topics: reducers.input.topics })).materialized();
+    if (outcome.outcome !== 'accepted') throw failure('group_reducers_update_failed', `Updating reducers for groups.${decl.label} failed (${outcome.rejectionCode ?? outcome.outcome}).`);
     changed = true;
   }
   if (!samePolicy(session.groups.policy(id), decl)) {
@@ -226,6 +275,7 @@ export async function declareGroup(session, decl, { id = randomGroupId(), bindin
   const rotatesLater = plan?.remove.length > 0 && !result.rotated.includes(id);
   return {
     id, status: changed || result.granted || result.rotated.length ? 'updated' : 'current', plan,
+    ...(reducers.blockedBySeals.length ? { blockedBySeals: reducers.blockedBySeals } : {}),
     ...(rotatesLater ? { note: `groups.${decl.label} rotates on the owner's next visit: only an administrator the policy selects rotates it.` } : {}),
   };
 }
@@ -326,6 +376,16 @@ export async function readGroupLabels(store, applicationId) {
   catch { return {}; }
 }
 
+async function pageGroupLabels(session, store) {
+  const labels = await readGroupLabels(store, session.applicationId);
+  if (!session.logId || session.logId === session.applicationId) return labels;
+  // Older initialization sessions stored their labels under the log id.
+  for (const [label, id] of Object.entries(await readGroupLabels(store, session.logId))) {
+    if (!Object.hasOwn(labels, label) || (session.groups.get(id) && !session.groups.get(labels[label]))) labels[label] = id;
+  }
+  return labels;
+}
+
 async function writeGroupLabel(store, applicationId, label, id) {
   if (typeof store?.put !== 'function') return;
   const labels = await readGroupLabels(store, applicationId);
@@ -335,7 +395,7 @@ async function writeGroupLabel(store, applicationId, label, id) {
 
 /** The id a label names: this device's map, else a held group whose encrypted policy carries the label. */
 export async function groupIdForLabel(session, store, label) {
-  const labels = await readGroupLabels(store, session.applicationId);
+  const labels = await pageGroupLabels(session, store);
   if (labels[label]) return labels[label];
   for (const id of session.groups.list()) {
     if (id !== 'default' && session.groups.policy(id)?.label === label) return id;
@@ -356,7 +416,7 @@ export async function declareLabeledGroup(session, store, decl, options = {}) {
  * (holders only), the pending request, and the plan (`grant`, `remove`).
  */
 export async function groupStatus(session, store) {
-  const labels = await readGroupLabels(store, session.applicationId);
+  const labels = await pageGroupLabels(session, store);
   for (const id of session.groups.list()) {
     const label = id === 'default' ? null : session.groups.policy(id)?.label;
     if (label && !labels[label]) labels[label] = id;

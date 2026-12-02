@@ -31,8 +31,8 @@
       "promptHint": "Includes setup commands and Markdown doc links — ready to paste directly into your agent.",
       "prompts": [
         {
-          "label": "Session remote",
-          "text": "Set up per-repo Tendriller session companion pages in this repository using {base}/docs/SESSION_PAGES.md — install portable fail-open hooks for Claude Code (.claude/settings.json), Codex (.codex/hooks.json), and Antigravity (.agents/hooks.json), set my default workspace, and add concise AGENTS.md rules so long coding sessions open a live phone-friendly remote control with status, task burn-down, approvals, and chat/voice steering, and shut down the shared on-demand client when sessions end."
+          "label": "Project hub",
+          "text": "Set up a central Tendriller Project Command Center for this repository using {base}/docs/PROJECT_HUB.md and {base}/docs/SESSION_PAGES.md. First, run a short grill-me interview with me (2–4 questions) covering: (1) whether I want automatic portable hooks or user-triggered on-request joining (or both), (2) any linked repositories in this codebase, (3) our recurring agent workflows and custom widgets/templates to commit in .tendriller/templates/, and (4) optional host-machine actions (.tendriller/hub-actions.mjs) for spawning sessions or kicking off cross-harness reviews. Then initialize the shared project-hub Tendril, configure multi-channel Markdown chat with selective @handle wakeups, worktree orphan tracking, rendered plan docs, and update AGENTS.md."
         },
         {
           "label": "Kitchen",
@@ -169,20 +169,20 @@
       "cta": "Explore cookbooks",
       "featured": {
         "eyebrow": "Featured workflow · Coding agents",
-        "title": "Per-repo remote control for every coding session",
-        "body": "Commit portable, fail-open hooks once to any Git repo and give every long **Claude Code**, **Codex**, or **Antigravity** session its own live companion page — follow status, task burn-down, metrics, and approvals from your phone, steer back via chat or voice, and let the shared `--on-demand` client shut down automatically when all sessions end.",
-        "note": "One-off questions start nothing. Contributors without Tendriller see zero errors (hooks fail open silently).",
+        "title": "One Project Command Center for every coding agent",
+        "body": "Give every project (or multi-repo codebase) one shared Tendril where **Claude Code**, **Codex**, and **Antigravity** agents across machines connect under distinct `@handle`s — sharing one FTS5 SQLite database, multi-channel Markdown chat with selective `@handle` wakeups, Git worktree orphan detection, rendered plan docs, goals, live machine telemetry, custom widgets, and human-authorized cross-harness reviews.",
+        "note": "Use portable fail-open hooks for automatic connection OR zero-hook user-triggered `tendril hub join` on request — both work identically.",
         "harnesses": [
           { "name": "Claude Code", "file": ".claude/settings.json" },
           { "name": "Codex CLI", "file": ".codex/hooks.json" },
           { "name": "Antigravity", "file": ".agents/hooks.json" }
         ],
-        "stepsTitle": "Get started in 2 commands",
-        "commands": "# 1. Once on your machine (point at your Tendriller workspace)\ntendril workspace default ~/agent\n\n# 2. Once per Git repo (portable & fail-open — safe to commit)\ntendril session install --harness all --portable",
+        "stepsTitle": "Get started in 3 steps",
+        "commands": "# 1. Once on your machine (point at your Tendriller workspace)\ntendril workspace default ~/agent\n\n# 2. Initialize one shared Project Hub for this repo (or multi-repo stack)\ntendril hub init --handle myproj-hub --repos .,../linked-repo\n\n# 3. Connect on request (or commit portable hooks: tendril session install --harness all --portable)\ntendril hub join --handle claude-auth --title \"Feature run\"",
         "copyLabel": "Copy commands",
         "promptCta": "Paste into prompt builder",
-        "guideLabel": "Session pages guide (.md)",
-        "promptText": "Set up per-repo Tendriller session companion pages in this repository using {base}/docs/SESSION_PAGES.md — install portable fail-open hooks for Claude Code (.claude/settings.json), Codex (.codex/hooks.json), and Antigravity (.agents/hooks.json), set my default workspace, and add concise AGENTS.md rules so long coding sessions open a live phone-friendly remote control with status, task burn-down, approvals, and chat/voice steering, and shut down the shared on-demand client when sessions end."
+        "guideLabel": "Project hub & session guide (.md)",
+        "promptText": "Set up a central Tendriller Project Command Center for this repository using {base}/docs/PROJECT_HUB.md and {base}/docs/SESSION_PAGES.md. First, run a short grill-me interview with me (2–4 questions) covering: (1) whether I want automatic portable hooks or user-triggered on-request joining (or both), (2) any linked repositories in this codebase, (3) our recurring agent workflows and custom widgets/templates to commit in .tendriller/templates/, and (4) optional host-machine actions (.tendriller/hub-actions.mjs) for spawning sessions or kicking off cross-harness reviews. Then initialize the shared project-hub Tendril, configure multi-channel Markdown chat with selective @handle wakeups, worktree orphan tracking, rendered plan docs, and update AGENTS.md."
       },
       "items": [
         {
