@@ -296,7 +296,7 @@ function buildAuthorityTopic(authority, identity, wrapKey, pqWrapKey, hostKey) {
  */
 export async function createPageGenesis({
   identity, wrapKey, pqWrapKey, hostKey, accounts = [], paranoid = false, ownerGrant = DEFAULT_OWNER_GRANT,
-  subject = 'device', authority = undefined, admission = undefined, privateLog = undefined, privateReducers = false,
+  agentGrant = DEFAULT_AGENT_GRANT, subject = 'device', authority = undefined, admission = undefined, privateLog = undefined, privateReducers = false,
   signalPolicy = 'writers', snapshotTrust = undefined, minClientVersion = undefined,
   fuel = undefined, limits = undefined, imports, privateImports, packages, bundle, enableMounts, enableBranches = true, builders, topics, admissionSchedule, seals, keysPolicy, frozenReducers, salt,
 }) {
@@ -343,23 +343,43 @@ export async function createPageGenesis({
   let publicSeals = seals;
   let privateReducerSeed = undefined;
   if (usePrivateReducers) {
-    const pubImp = {};
-    const privImp = {};
-    for (const [spec, src] of Object.entries(imports ?? {})) {
-      if (spec.startsWith('chronolog/')) pubImp[spec] = src;
-      else privImp[spec] = src;
-    }
-    for (const [spec, src] of Object.entries(privateImports ?? {})) privImp[spec] = src;
     const pubTop = {};
     const privTop = {};
     for (const [name, seed] of Object.entries(resolvedTopics ?? {})) {
       if (name.startsWith('$')) pubTop[name] = seed;
       else privTop[name] = seed;
     }
+    // Keep any import or package referenced (directly or transitively) by a public `$*` control
+    // topic in the public genesis partition so custom `$admission` / `$publications` overlays resolve.
+    const publicControlSpecs = new Set();
+    const queue = Object.values(pubTop)
+      .map(seed => seed?.module)
+      .filter(mod => typeof mod === 'string' && mod.length > 0);
+    while (queue.length > 0) {
+      const spec = queue.pop();
+      if (publicControlSpecs.has(spec)) continue;
+      publicControlSpecs.add(spec);
+      const src = imports?.[spec];
+      if (typeof src === 'string') {
+        for (const match of src.matchAll(/\b(?:from|import)\s*['"]([^'"]+)['"]/gu)) {
+          const dep = match[1];
+          if (dep && !dep.startsWith('chronolog:') && !publicControlSpecs.has(dep) && (Object.hasOwn(imports ?? {}, dep) || Object.hasOwn(packages ?? {}, dep))) {
+            queue.push(dep);
+          }
+        }
+      }
+    }
+    const pubImp = {};
+    const privImp = {};
+    for (const [spec, src] of Object.entries(imports ?? {})) {
+      if (spec.startsWith('chronolog/') || publicControlSpecs.has(spec)) pubImp[spec] = src;
+      else privImp[spec] = src;
+    }
+    for (const [spec, src] of Object.entries(privateImports ?? {})) privImp[spec] = src;
     const pubPkg = {};
     const privPkg = {};
     for (const [spec, pkg] of Object.entries(packages ?? {})) {
-      if (spec.startsWith('chronolog/')) pubPkg[spec] = pkg;
+      if (spec.startsWith('chronolog/') || publicControlSpecs.has(spec)) pubPkg[spec] = pkg;
       else privPkg[spec] = pkg;
     }
     let privSeals = undefined;
@@ -387,11 +407,15 @@ export async function createPageGenesis({
     }
   }
   const customPerms = Boolean(publicTopics && Object.hasOwn(publicTopics, '$admission'));
-  const hostAttested = admission !== null && !customPerms;
+  const customReplacesState = Boolean(customPerms && publicTopics.$admission?.initialState !== undefined);
+  // A composable `$admission` overlay (`createAdmission({ base: attestedAdmission, ... })`) leaves
+  // `initialState` unset and keeps host-attested policy whenever `hostKey` is present and `admission !== null`.
+  const hostAttested = admission !== null && !customReplacesState && (!customPerms || HEX.test(hostKey ?? ''));
   if (hostAttested && !HEX.test(hostKey ?? '')) {
     throw failure('GENESIS_INPUT_INVALID');
   }
   const grant = hostAttested ? policyGrant(ownerGrant) : null;
+  const resolvedAgentGrant = agentGrant ? { ...DEFAULT_AGENT_GRANT, ...agentGrant } : { ...DEFAULT_AGENT_GRANT };
   const created = await createLogGenesis({
     creator: {
       publicKey: identity.publicKey,
@@ -408,7 +432,7 @@ export async function createPageGenesis({
     fuel: fuelTier,
     ...(limits === undefined ? {} : { limits }),
     ...(hostAttested
-      ? { admission: { hostKey, mode, accounts: [...accounts], grant, agentGrant: { ...DEFAULT_AGENT_GRANT }, invites: [] } }
+      ? { admission: { hostKey, mode, accounts: [...accounts], grant, agentGrant: resolvedAgentGrant, invites: [] } }
       : {}),
     ...(signals === undefined || builtAuthority ? {} : { signalPolicy: signals }),
     ...(trust === undefined || builtAuthority ? {} : { snapshotTrust: trust }),
@@ -444,7 +468,7 @@ export async function createPageGenesis({
  * locally without the host; an unconfirmed creation intent never opens as a live log.
  */
 export async function openPageGenesis({
-  store, identity, wrapKey, pqWrapKey, peers, applicationId, create = true, subject = 'device', ownerGrant, authority,
+  store, identity, wrapKey, pqWrapKey, peers, applicationId, create = true, subject = 'device', ownerGrant, agentGrant, authority,
   imports, privateImports, packages, bundle, enableMounts, builders, topics, privateLog, privateReducers = false,
   admissionSchedule, seals, keysPolicy, signalPolicy, snapshotTrust, minClientVersion, fuel, limits, paranoid, frozenReducers, salt, signal,
 }) {
@@ -545,6 +569,7 @@ export async function openPageGenesis({
       hostKey: metadata.hostAttestationKey,
       accounts: metadata.admissionAccounts,
       ownerGrant,
+      ...(agentGrant === undefined ? {} : { agentGrant }),
       subject,
       authority,
       imports,

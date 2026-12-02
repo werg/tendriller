@@ -292,6 +292,7 @@ for (const [id, label] of [['pages', 'Pages'], ['templates', 'Templates'], ['unl
 const scopeBadge = badge('Personal Home', 'accent');
 navBar.append(seg, scopeBadge);
 
+const recoveryBannerSlot = el('div.home-bounce-card', { role: 'region', 'aria-label': 'Admission and recovery status' });
 const stewardBannerSlot = el('div.home-bounce-card', { role: 'region', 'aria-label': 'Cloud Steward status' });
 const bounceConfirmSlot = el('div.home-bounce-card', { role: 'region', 'aria-label': 'Unlock approval' });
 const pagesWrap = el('div.home-card-stack');
@@ -299,7 +300,7 @@ const extraPagesSlot = el('div.home-card-stack');
 const templatesWrap = el('div.home-card-stack', { hidden: true });
 const unlockWrap = el('div.home-card-stack', { hidden: true });
 const accountWrap = el('div.home-card-stack', { hidden: true });
-shell.main.append(stewardBannerSlot, bounceConfirmSlot, navBar, pagesWrap, templatesWrap, unlockWrap, accountWrap);
+shell.main.append(recoveryBannerSlot, stewardBannerSlot, bounceConfirmSlot, navBar, pagesWrap, templatesWrap, unlockWrap, accountWrap);
 
 function confirmBounceOrigin({ origin }) {
   return new Promise(resolve => {
@@ -457,7 +458,14 @@ async function enrollChildInBrowser(item, logId) {
     entry = await readEntry();
   }
   if (!entry?.secret) throw new Error('Could not prepare recovery credential.');
-  const { keyring } = await responder.enrollPage(item.url, { logId, secret: entry.secret });
+  let keyring;
+  try {
+    ({ keyring } = await responder.enrollPage(item.url, { logId, secret: entry.secret }));
+  } catch (err) {
+    // Un-wedge the pending recovery slot if the popup was closed, blocked, or refused.
+    await writeRecovery({ action: 'abort', expected: entry.version }).catch(() => {});
+    throw err;
+  }
   await writeRecovery({ action: 'activate', expected: entry.version, keyring });
   await session.command('upsertLink', {
     id: item.accountPage?.id || item.id,
@@ -819,50 +827,94 @@ async function renderTemplates() {
   }
 }
 
-configuration = await loadPublicConfiguration({ url: new URL('./configuration.json', import.meta.url) });
-const profileId = browserProfileId(configuration.applicationId);
-const { viewId } = openPageStorage({ profileId });
-const attachment = await openBrowserOwner({
-  workerUrl: new URL('./worker.mjs', import.meta.url),
-  profileId,
-  applicationId: configuration.applicationId,
-  configuration,
-  context: { viewId },
-  timeoutMs: 30_000,
-});
-session = attachment.session;
-scopeParam = configuration?.params?.scope || 'account';
-shell.setSubtitle(scopeParam === 'account' ? 'Personal E2EE Home & template library' : `${scopeParam} · Org Home & template library`);
-scopeBadge.textContent = scopeParam === 'account' ? 'Personal Home' : scopeParam;
-publishHint.textContent = `tendril template publish <name> --to ${scopeParam}`;
-homeLinkCmd.textContent = scopeParam === 'account' ? 'tendril home link <page-slug>' : `tendril home link <page-slug> --org ${scopeParam.replace(/^org:/u, '')}`;
-shell.bindSession(session);
+function recoveryHref(reason = 'locked') {
+  const origin = String(accountOverview?.serviceOrigin || configuration?.serviceOrigin || '').replace(/\/+$/u, '');
+  if (!origin) return `./_tendril/recovery?reason=${encodeURIComponent(reason)}`;
+  return `${origin}/dashboard/recovery?reason=${encodeURIComponent(reason)}`;
+}
 
-responder = attachHomeUnlockResponder({
-  getPageSecret,
-  isAllowedOrigin: (origin, logId) => cachedLinks.some(item => item.origin === origin && item.log_id === logId),
-  confirmOrigin: confirmBounceOrigin,
-});
-
-session.onChange?.(() => void renderDirectory());
-await renderDirectory();
-void refreshStewardStatus();
-void refreshAccountOverview();
-
-async function checkBounceHash() {
-  const bounce = await responder.handleBounceHash(location.hash);
-  if (!bounce.handled) return;
-  if (bounce.redirectUrl) {
-    location.replace(bounce.redirectUrl);
+function renderAdmissionRecoveryBanner(state) {
+  const phase = state?.phase;
+  if (phase !== 'waiting-admission' && phase !== 'waiting-approval' && phase !== 'removed') {
+    recoveryBannerSlot.replaceChildren();
     return;
   }
-  try { history.replaceState(null, '', location.pathname + location.search); } catch {}
-  if (bounce.reason === 'credential_missing') {
-    switchTab('unlock');
-    toast('Enroll this page from your personal Home first.', { tone: 'warn' });
-  } else if (bounce.reason === 'origin_denied') {
-    toast('Unlock request cancelled.');
-  }
+  const title = phase === 'removed'
+    ? 'This browser was removed from your Home Tendril'
+    : 'Waiting for admission to your Home Tendril';
+  const copy = phase === 'removed'
+    ? 'This device no longer holds access to Home. Re-open on an admitted device, use your Passkey, or recover/replace your Home Tendril.'
+    : 'Open Home on another already-admitted device, use your Passkey, or bring your local agent online. If you removed Cloud Steward and no longer have any admitted device or Passkey, you can recover or replace your Home Tendril.';
+  recoveryBannerSlot.replaceChildren(
+    el('strong', title),
+    el('p.ds-muted', { style: 'margin:0' }, copy),
+    el('div.home-bounce-actions',
+      el('button.ds-btn.sm', { type: 'button', onclick: () => systemSheet.open('devices') }, icon('devices'), el('span', 'Devices & passkeys')),
+      el('a.ds-btn.secondary.sm', { href: recoveryHref('locked'), dataset: { action: 'home-recovery-link' } }, icon('shield'), el('span', 'Recover or replace Home Tendril')),
+    ),
+  );
 }
-window.addEventListener('hashchange', () => { void checkBounceHash(); });
-await checkBounceHash();
+
+try {
+  configuration = await loadPublicConfiguration({ url: new URL('./configuration.json', import.meta.url) });
+  const profileId = browserProfileId(configuration.applicationId);
+  const { viewId } = openPageStorage({ profileId });
+  const attachment = await openBrowserOwner({
+    workerUrl: new URL('./worker.mjs', import.meta.url),
+    profileId,
+    applicationId: configuration.applicationId,
+    configuration,
+    context: { viewId },
+    timeoutMs: 30_000,
+  });
+  session = attachment.session;
+  scopeParam = configuration?.params?.scope || 'account';
+  shell.setSubtitle(scopeParam === 'account' ? 'Personal E2EE Home & template library' : `${scopeParam} · Org Home & template library`);
+  scopeBadge.textContent = scopeParam === 'account' ? 'Personal Home' : scopeParam;
+  publishHint.textContent = `tendril template publish <name> --to ${scopeParam}`;
+  homeLinkCmd.textContent = scopeParam === 'account' ? 'tendril home link <page-slug>' : `tendril home link <page-slug> --org ${scopeParam.replace(/^org:/u, '')}`;
+  shell.bindSession(session);
+
+  session.extensions?.subscribe?.(msg => {
+    if (msg?.topic === 'admission') renderAdmissionRecoveryBanner(msg.state);
+  });
+  void session.extensions?.call?.('admission.state', []).then(renderAdmissionRecoveryBanner).catch(() => {});
+
+  responder = attachHomeUnlockResponder({
+    getPageSecret,
+    isAllowedOrigin: (origin, logId) => cachedLinks.some(item => item.origin === origin && item.log_id === logId),
+    confirmOrigin: confirmBounceOrigin,
+  });
+
+  session.onChange?.(() => void renderDirectory());
+  await renderDirectory();
+  void refreshStewardStatus();
+  void refreshAccountOverview();
+
+  async function checkBounceHash() {
+    const bounce = await responder.handleBounceHash(location.hash);
+    if (!bounce.handled) return;
+    if (bounce.redirectUrl) {
+      location.replace(bounce.redirectUrl);
+      return;
+    }
+    try { history.replaceState(null, '', location.pathname + location.search); } catch {}
+    if (bounce.reason === 'credential_missing') {
+      switchTab('unlock');
+      toast('Enroll this page from your personal Home first.', { tone: 'warn' });
+    } else if (bounce.reason === 'origin_denied') {
+      toast('Unlock request cancelled.');
+    }
+  }
+  window.addEventListener('hashchange', () => { void checkBounceHash(); });
+  await checkBounceHash();
+} catch (err) {
+  recoveryBannerSlot.replaceChildren(
+    el('strong', 'Could not start your Home Tendril'),
+    el('p.ds-muted', { style: 'margin:0' }, String(err?.message || err || 'Startup failed.')),
+    el('div.home-bounce-actions',
+      el('button.ds-btn.sm', { type: 'button', onclick: () => location.reload() }, 'Reload'),
+      el('a.ds-btn.secondary.sm', { href: recoveryHref('boot'), dataset: { action: 'home-recovery-link' } }, icon('shield'), el('span', 'Open Home recovery')),
+    ),
+  );
+}

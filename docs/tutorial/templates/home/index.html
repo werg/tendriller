@@ -15,6 +15,9 @@
     .boot i { display: block; height: 3.2rem; border-radius: 16px; margin: 0 0 1rem; background: color-mix(in srgb, currentColor 7%, transparent); }
     .boot i:nth-child(2) { height: 3.5rem; }
     .boot i:nth-child(3) { height: 22rem; }
+    .boot-fallback { opacity: 0; pointer-events: none; margin-top: 1rem; padding: .9rem 1.1rem; border-radius: 14px; border: 1px solid color-mix(in srgb, currentColor 16%, transparent); font-size: .9rem; animation: boot-reveal .35s ease 8s forwards; }
+    .boot-fallback a { color: inherit; font-weight: 600; }
+    @keyframes boot-reveal { to { opacity: 1; pointer-events: auto; } }
     [hidden] { display: none !important; }
     .home-nav { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .75rem; margin: 0 0 1.25rem; }
     .home-card-stack { display: grid; gap: 1rem; }
@@ -32,7 +35,10 @@
   </style>
 </head>
 <body>
-  <div id="boot" class="boot" aria-hidden="true"><i></i><i></i><i></i></div>
+  <div id="boot" class="boot">
+    <i aria-hidden="true"></i><i aria-hidden="true"></i><i aria-hidden="true"></i>
+    <div class="boot-fallback" role="status">Taking longer than expected to load your Home Tendril? Try reloading, or open <a href="/_tendril/recovery?reason=boot">Home &amp; Account recovery</a>.</div>
+  </div>
   <script type="module" src="./page.mjs"></script>
 </body>
 </html>

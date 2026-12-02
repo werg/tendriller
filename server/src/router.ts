@@ -661,8 +661,11 @@ async function routeInner(
           headers: { "x-account-id": session.accountId },
           signal: AbortSignal.timeout(2500),
         })).catch(() => null);
-        const summary = summaryRes?.ok ? await summaryRes.json() as { open_url?: string; bare_url?: string } : null;
-        destination = summary?.open_url || homes.account.bare_url;
+        const summary = summaryRes?.ok ? await summaryRes.json() as { open_url?: string; bare_url?: string; held?: boolean; lifecycle?: string } : null;
+        if (!summary) destination = "/dashboard/recovery?reason=unavailable";
+        else if (summary.held) destination = "/dashboard/recovery?reason=held";
+        else if (summary.lifecycle === "archived" || summary.lifecycle === "host_data_deleted") destination = "/dashboard/recovery?reason=archived";
+        else destination = summary.open_url || homes.account.bare_url;
       }
       return new Response(null, {
         status: 302,
