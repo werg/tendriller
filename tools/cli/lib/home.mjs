@@ -131,7 +131,6 @@ export async function templateLibraryCommand(workspace, action, args, flags, { s
     return writeInstalledTemplate(workspace.root, name, fetched.files, {
       source: label,
       pageId: fetched.pageId,
-      ...(target.slug ? { pageSlug: target.slug } : {}),
       commitSha: fetched.commitSha,
       version: fetched.manifest.version,
     }, installOpts);
@@ -148,8 +147,7 @@ export async function templateLibraryCommand(workspace, action, args, flags, { s
     for (const item of targets) {
       const src = item.lock.source;
       if (src === 'global' || /^https?:\/\//u.test(src)) {
-        const catalogUrl = item.lock.sourceUrl || await resolveGlobalCatalogUrl({ serviceOrigin, signal });
-        const dl = await downloadHttpTemplate(catalogUrl, item.name, { signal });
+        const dl = await downloadHttpTemplate(item.lock.sourceUrl, item.name, { signal });
         updated.push(await writeInstalledTemplate(workspace.root, item.name, dl.files, {
           source: src,
           sourceUrl: dl.catalogUrl,
@@ -157,14 +155,12 @@ export async function templateLibraryCommand(workspace, action, args, flags, { s
           archiveSha256: dl.archiveSha256,
         }, installOpts));
       } else {
-        if (!item.lock.pageId) throw failure('template_source_unpinned', `Reinstall ${item.name} to select its source page.`);
-        const target = { id: item.lock.pageId };
-        const label = src;
-        const fetched = await openSourceLibrary(target, repo => readSourceLibraryTemplate(repo, item.name));
+        const { pageId } = item.lock;
+        if (!pageId) throw failure('template_source_invalid', `Missing source page ID in the lockfile for ${item.name}.`);
+        const fetched = await openSourceLibrary({ id: pageId }, repo => readSourceLibraryTemplate(repo, item.name));
         updated.push(await writeInstalledTemplate(workspace.root, item.name, fetched.files, {
-          source: label,
-          ...(target.id ? { pageId: target.id } : {}),
-          ...(target.slug ? { pageSlug: target.slug } : {}),
+          source: src,
+          pageId,
           commitSha: fetched.commitSha,
           version: fetched.manifest.version,
         }, installOpts));
