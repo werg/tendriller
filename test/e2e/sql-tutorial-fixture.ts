@@ -59,6 +59,8 @@ export async function prepareSqlTutorial(consumer?: string) {
       const target = join(workspaceRoot, path); await mkdir(dirname(target), { recursive: true });
       await copyFile(resolve('docs/tutorial', path), target);
     }
+    // Install the SQL inventory fixture template (migrated out of core built-ins into contrib).
+    await cp(resolve('test/fixtures/templates/inventory'), join(workspaceRoot, 'templates/inventory'), { recursive: true });
     const modules = join(workspaceRoot, 'node_modules');
     if (consumer) {
       await cp(resolve(consumer, 'node_modules'), modules, { recursive: true, dereference: true });

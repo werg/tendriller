@@ -10,6 +10,8 @@
 //    - Admitted owner browser decrypts the private release in RAM (Worker + SW),
 //      renders the full bespoke UI, writes encrypted notes, and persists across reload.
 import { test, expect } from '@playwright/test';
+import { cp } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
 import { createAgentWorkspace } from './agent-workspace';
 import {
   claim,
@@ -30,6 +32,7 @@ test('knowledge template declared key groups (agents: false): owner personal mem
   const collabCtx = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1280, height: 900 } });
   try {
     const handle = `kb-${Date.now().toString(36).slice(-6)}`;
+    await cp(resolve('test/fixtures/templates/knowledge'), join(ws.app, 'templates/knowledge'), { recursive: true });
     await ws.tendril('workspace', 'init', '--service', SERVICE, '--owner', OWNER, '--handle', handle);
 
     const created = await ws.tendril('page', 'new', 'kb', '--template', 'knowledge', '--handle', 'kb-steward',

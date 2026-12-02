@@ -207,6 +207,9 @@ export async function prepareGolden({ root, firstAppArchive, directory, port, pa
 
     log('chaos setup: register the workspace agent');
     await tendril(['workspace', 'init', '--service', SERVICE, '--owner', FIXTURE_OWNER.email, '--handle', 'chaos']);
+    // Stage migrated global-catalog fixture templates locally for offline chaos runs.
+    if (isSql) await cp(resolve(ROOT, 'test/fixtures/templates/inventory'), join(app, 'templates/inventory'), { recursive: true });
+    if (withMedia) await cp(resolve(ROOT, 'test/fixtures/templates/call'), join(app, 'templates/call'), { recursive: true });
     const workspaceFile = await jsonFile(join(app, 'tendriller.json'));
     const pages = {};
     const templateName = isSql ? 'inventory' : 'notes';

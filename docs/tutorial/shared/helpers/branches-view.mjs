@@ -4,6 +4,7 @@ import { describePageBranches, previewPageMerge } from '@tendriller/core/branche
 import { createBrowserPageForkProvider } from '@tendriller/core/browser-branches';
 import { openPageStorage } from './page-storage.mjs';
 import { browserProfileId } from './browser-profile.mjs';
+import { adoptDesign, icon, badge, toast } from '../ui/design.mjs';
 
 const element = (tag, properties = {}, ...children) => {
   const node = document.createElement(tag);
@@ -13,10 +14,40 @@ const element = (tag, properties = {}, ...children) => {
 };
 const short = value => `${String(value).slice(0, 12)}…${String(value).slice(-6)}`;
 const actionId = () => `page-branch-${crypto.randomUUID()}`;
-const button = (label, run) => {
-  const node = element('button', { type: 'button', textContent: label });
+const button = (label, run, { className = 'ds-btn secondary sm', iconName } = {}) => {
+  const node = element('button', { type: 'button', className }, iconName ? icon(iconName) : null, label);
   node.addEventListener('click', run); return node;
 };
+const STATUS_WORDS = { announced: ['Announced', 'info'], selected: ['Changes picked', 'info'], included: ['Merging all changes', 'ok'], closed: ['Closed', 'neutral'] };
+const STYLE = `
+.bv [hidden],.bv[hidden]{display:none!important}
+.bv,.bv *{box-sizing:border-box}
+.bv{display:grid;gap:1.1rem;min-width:0}
+.bv .bv-h{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.bv h3{margin:0;font-size:.78rem;letter-spacing:.06em;text-transform:uppercase;color:var(--ds-muted);display:flex;align-items:center;gap:.4rem}
+.bv section{display:grid;gap:.6rem}
+.bv .lineage{display:flex;gap:.75rem;align-items:center;padding:.85rem 1rem;border-radius:16px;border:1px solid var(--ds-line);background:var(--ds-surface)}
+.bv .lineage .bubble{display:grid;place-items:center;width:2.5rem;height:2.5rem;border-radius:12px;background:color-mix(in srgb,var(--ds-accent) 12%,var(--ds-surface));color:var(--ds-accent-ink,var(--ds-accent));flex:none}
+.bv .lineage b{display:block}.bv .lineage span{color:var(--ds-muted);font-size:.86rem}
+.bv .page-fork{display:grid;gap:.75rem;padding:1rem 1.1rem;border-radius:16px;border:1px solid var(--ds-line);background:var(--ds-surface)}
+.bv .page-fork .field{display:grid;gap:.3rem}.bv .page-fork .field>label{font-size:.82rem;font-weight:650;color:var(--ds-muted)}
+.bv .page-fork .hint{margin:0;font-size:.82rem;color:var(--ds-muted)}
+.bv .page-fork .suggest{display:flex;gap:.35rem;flex-wrap:wrap}
+.bv .toggle{display:flex;gap:.75rem;align-items:center;justify-content:space-between;font-size:.9rem;cursor:pointer}
+.bv .toggle:has(input:disabled){opacity:.55;cursor:default}
+.bv .created{margin:0;padding:.7rem .85rem;border-radius:12px;background:color-mix(in srgb,var(--ds-accent) 8%,var(--ds-surface));border:1px solid color-mix(in srgb,var(--ds-accent) 30%,var(--ds-line))}
+.bv .created:empty{display:none}
+.bv .page-branches{list-style:none;margin:0;padding:0;display:grid;gap:.45rem}
+.bv .page-branches li{display:flex;flex-wrap:wrap;gap:.4rem .6rem;align-items:center;padding:.65rem .8rem;border-radius:14px;border:1px solid var(--ds-line);background:var(--ds-surface)}
+.bv .page-branches li .name{font-weight:650;flex:1 1 10rem;min-width:0;overflow-wrap:anywhere}
+.bv .page-branches li .name small{display:block;font-weight:400;color:var(--ds-muted)}
+.bv .page-branches li.empty{color:var(--ds-muted);font-size:.9rem;border-style:dashed;background:transparent}
+.bv .branch-review{padding:1rem 1.1rem;border-radius:16px;border:1px solid color-mix(in srgb,var(--ds-accent) 35%,var(--ds-line));background:var(--ds-surface)}
+.bv .branch-review ul{list-style:none;margin:0;padding:0;display:grid;gap:.3rem;max-height:18rem;overflow:auto}
+.bv .branch-review li label{display:flex;gap:.5rem;align-items:center;padding:.4rem .5rem;border-radius:10px;background:var(--ds-surface-2);font-size:.86rem}
+.bv .branch-review .row{display:flex;gap:.4rem;flex-wrap:wrap}
+.bv .bv-status{margin:0;font-size:.86rem;color:var(--ds-muted)}.bv .bv-status:empty{display:none}
+`;
 const outcome = async operation => {
   const result = await operation.materialized({ timeoutMs: 30_000 });
   if (result.outcome !== 'accepted') throw Object.assign(Error(result.rejectionCode ?? 'The page rejected this change.'), { code: result.rejectionCode });
@@ -33,39 +64,49 @@ const outcome = async operation => {
 export function mountPageBranches({ root, session, configuration, onFork, openSource, storage }) {
   onFork ??= configuration ? createBrowserPageForkProvider({ session, configuration }) : undefined;
   storage ??= configuration ? openPageStorage({ profileId: browserProfileId(configuration.applicationId) }).storage : undefined;
-  const title = element('h2', { textContent: 'Forks and branches' });
-  const lineage = element('p', { className: 'muted' });
-  const status = element('p', { role: 'status' });
+  adoptDesign(document, { page: false });
+  if (!document.getElementById('bv-style')) document.head.append(element('style', { id: 'bv-style', textContent: STYLE }));
+  root.classList.add('bv');
+  const title = element('h2', { textContent: 'Forks and branches', className: 'bv-h' });
+  const lineageTitle = element('b', { textContent: 'This page' }), lineageSub = element('span', { textContent: 'Looking up where it came from…' });
+  const lineage = element('div', { className: 'lineage' }, element('span', { className: 'bubble' }, icon('branch')), element('div', {}, lineageTitle, lineageSub));
+  const status = element('p', { role: 'status', className: 'bv-status' });
   const branches = element('ul', { className: 'page-branches' });
   const forkForm = element('form', { className: 'page-fork' });
   const prefix = root.id || `page-branches-${crypto.randomUUID()}`;
-  const name = element('input', { id: `${prefix}-name`, required: true, maxLength: 100, placeholder: 'Name your fork' });
-  const mode = element('select', { id: `${prefix}-mode` },
-    element('option', { value: 'closed', textContent: 'Copy state' }),
-    element('option', { value: 'open', textContent: 'Copy state and allow parent updates' }));
-  const parentHelp = element('p', { id: `${prefix}-parent-help`, className: 'muted',
-    textContent: 'Parent changes can be delivered later by an authorized participant. This choice does not start automatic synchronization.' });
+  const name = element('input', { id: `${prefix}-name`, required: true, maxLength: 100, placeholder: 'For example: “Trying a new layout”', className: 'ds-input' });
+  const baseTitle = (document.title || 'this page').replace(/\s+[·|–-]\s+.*$/, '');
+  const suggest = element('div', { className: 'suggest', ariaLabel: 'Suggested names' }, ...[`${baseTitle} (my copy)`, `${baseTitle} — experiment`, `${baseTitle} — draft`].map(text =>
+    element('button', { type: 'button', className: 'ds-chip', textContent: text, onclick: () => { name.value = text; name.focus(); } })));
+  const mode = element('select', { id: `${prefix}-mode`, className: 'ds-input' },
+    element('option', { value: 'closed', textContent: 'Independent copy' }),
+    element('option', { value: 'open', textContent: 'Copy that can receive this page’s later changes' }));
+  const parentHelp = element('p', { id: `${prefix}-parent-help`, className: 'hint',
+    textContent: 'Later changes are delivered by someone allowed to, when they choose; nothing syncs automatically.' });
   mode.setAttribute('aria-describedby', parentHelp.id);
-  const announce = element('input', { id: `${prefix}-announce`, type: 'checkbox' });
-  const writers = element('input', { id: `${prefix}-writers`, type: 'checkbox', disabled: true });
+  const announce = element('input', { id: `${prefix}-announce`, type: 'checkbox', className: 'ds-switch' });
+  const writers = element('input', { id: `${prefix}-writers`, type: 'checkbox', disabled: true, className: 'ds-switch' });
   writers.dataset.fixed = 'true';
   mode.addEventListener('change', () => {
     if (mode.value !== 'open') writers.checked = false;
     writers.dataset.fixed = String(mode.value !== 'open'); writers.disabled = mode.value !== 'open';
   });
-  const create = element('button', { type: 'submit', textContent: 'Fork this page' });
-  const created = element('p', { role: 'status' });
-  forkForm.append(element('label', { htmlFor: name.id, textContent: 'New page name' }), name,
-    element('label', { htmlFor: mode.id, textContent: 'Parent changes' }), mode, parentHelp,
-    element('label', { htmlFor: writers.id }, writers, ' Allow current parent contributors to write to the fork (no reading or administration)'),
-    element('label', { htmlFor: announce.id }, announce, ' Notify this page’s community'), create, created);
+  const create = element('button', { type: 'submit', className: 'ds-btn' }, icon('branch'), 'Fork this page');
+  const created = element('p', { role: 'status', className: 'created' });
+  forkForm.append(
+    element('div', { className: 'field' }, element('label', { htmlFor: name.id, textContent: 'New page name' }), name, suggest),
+    element('div', { className: 'field' }, element('label', { htmlFor: mode.id, textContent: 'Parent changes' }), mode, parentHelp),
+    element('label', { htmlFor: writers.id, className: 'toggle' }, element('span', { textContent: 'Allow current parent contributors to write to the fork (no reading or administration)' }), writers),
+    element('label', { htmlFor: announce.id, className: 'toggle' }, element('span', { textContent: 'Notify this page’s community' }), announce),
+    element('div', {}, create), created);
   if (!onFork) {
     forkForm.hidden = true;
     created.textContent = 'Your workspace can fork this page with tendril page fork SOURCE NEW-SLUG.';
   }
   const review = element('section', { hidden: true, className: 'branch-review' });
-  root.replaceChildren(title, lineage, forkForm, ...(!onFork ? [created] : []),
-    element('h3', { textContent: 'Registered branches' }), branches, review, status);
+  root.replaceChildren(title, lineage,
+    element('section', {}, element('h3', {}, icon('plus'), 'Make your own copy'), forkForm, ...(!onFork ? [created] : [])),
+    element('section', {}, element('h3', {}, icon('list'), 'Copies people announced'), branches), review, status);
   let closed = false, busy = false, request = null, known = null;
   try {
     request = JSON.parse(storage?.getItem('page-fork-pending') ?? 'null');
@@ -98,7 +139,8 @@ export function mountPageBranches({ root, session, configuration, onFork, openSo
       const url = new URL(result.page_url);
       if (!['https:', 'http:'].includes(url.protocol)) throw Error('The page provider returned an invalid page URL.');
       if (closed) return;
-      created.replaceChildren('Fork created. ', element('a', { href: url.href, textContent: 'Open your fork' }));
+      created.replaceChildren('Your copy is ready. ', element('a', { href: url.href, textContent: 'Open your fork' }));
+      toast('Your copy is ready');
       if (result.notice && !['not-requested', 'announced'].includes(result.notice.status)) created.append(' The parent notice was not accepted. Enable its branch registry and announce this existing fork when ready.');
       request = null;
       storage?.removeItem('page-fork-pending');
@@ -118,8 +160,8 @@ export function mountPageBranches({ root, session, configuration, onFork, openSo
     for (const operation of preview.rows) {
       const check = element('input', { type: 'checkbox' });
       check.addEventListener('change', () => check.checked ? selected.add(operation.opId) : selected.delete(operation.opId));
-      selections.append(element('li', {}, element('label', {}, check,
-        ` ${operation.operationId} · ${operation.topics.join(', ')} · ${short(operation.opId)}`)));
+      selections.append(element('li', {}, element('label', { title: `${operation.operationId} · ${operation.opId}` }, check,
+        element('span', { textContent: `A change to ${operation.topics.join(', ')}` }), element('small', { className: 'bv-status', textContent: short(operation.opId) }))));
     }
     let mergeRequest = null, retainedSelection = null;
     const resultText = element('p', { role: 'status' });
@@ -175,34 +217,46 @@ export function mountPageBranches({ root, session, configuration, onFork, openSo
       await refresh();
     }));
     review.hidden = false;
-    review.replaceChildren(element('h3', { textContent: `Review ${row.label || short(row.logId)}` }),
-      element('p', { textContent: `${preview.rows.length} signed application changes available. Preview or approve locks the selection so the exact reviewed changes are merged; click Change selection to adjust.` }), selections, approve, previewButton, merge, resetSelection, resultText);
+    approve.className = 'ds-btn secondary sm'; previewButton.className = 'ds-btn secondary sm'; merge.className = 'ds-btn sm';
+    review.replaceChildren(element('h3', {}, icon('inbox'), `Review ${row.label || short(row.logId)}`),
+      element('p', { className: 'bv-status', textContent: `${preview.rows.length} changes to pick from. Previewing or approving locks your pick, so exactly what you reviewed is merged.` }), selections,
+      element('div', { className: 'row' }, previewButton, approve, merge, resetSelection), resultText);
+    review.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
   });
   async function refresh() {
     const current = await describePageBranches(session);
     const administrator = await session.can('administrator');
     if (closed) return;
     known = current;
-    lineage.textContent = current.parentLogId
+    // The text stays one line for scripts that read it ("Original page · …" / "Fork of …").
+    lineage.dataset.text = current.parentLogId
       ? `Fork of ${short(current.parentLogId)} · ${current.mode === 'open' ? 'Allows parent updates' : 'Independent'} · ${current.depth} branch level${current.depth === 1 ? '' : 's'}`
       : `Original page · ${short(current.logId)}`;
+    lineageTitle.textContent = current.parentLogId ? 'A copy of another page' : 'The original page';
+    lineageSub.textContent = lineage.dataset.text;
     const rows = current.branches.map(row => {
-      const item = element('li', {}, element('strong', { textContent: row.label || short(row.logId) }),
-        ` · ${row.status} · ${(row.selectedOpIds ?? []).length} selected changes `);
-      if (administrator && openSource && row.status !== 'closed') item.append(button('Review changes', () => void inspect(row)));
+      const [word, tone] = STATUS_WORDS[row.status] ?? [row.status, 'neutral'];
+      const picked = (row.selectedOpIds ?? []).length;
+      const item = element('li', {}, element('span', { className: 'name' }, row.label || short(row.logId), element('small', { textContent: picked ? `${picked} change${picked === 1 ? '' : 's'} picked to merge` : 'Nothing picked yet' })), badge(word, tone));
+      if (administrator && openSource && row.status !== 'closed') item.append(button('Review changes', () => void inspect(row), { iconName: 'inbox' }));
       if (administrator) item.append(row.status === 'included'
-        ? button('Stop admitting branch changes', () => void changeStatus(row, 'close'))
-        : button('Admit all branch changes', () => void changeStatus(row, 'include')));
+        ? button('Stop merging all changes', () => void changeStatus(row, 'close'), { className: 'ds-btn ghost sm' })
+        : button('Merge all its changes', () => void changeStatus(row, 'include'), { className: 'ds-btn ghost sm' }));
       return item;
     });
-    branches.replaceChildren(...(rows.length ? rows : [element('li', { textContent: 'No branches have been announced yet.' })]));
-    if (administrator && !current.enabled) branches.append(element('li', {}, button('Enable branch announcements', () => void run(async () => {
+    branches.replaceChildren(...(rows.length ? rows : [element('li', { className: 'empty', textContent: 'Nobody has announced a copy of this page yet. Copies made with “Notify this page’s community” show up here.' })]));
+    if (administrator && !current.enabled) branches.append(element('li', { className: 'empty' }, element('span', { className: 'name', textContent: 'Let people announce their copies here so you can review and merge their changes.' }), button('Turn on announcements', () => void run(async () => {
       await outcome(await session.enableBranches({ operationId: actionId() })); await refresh();
-    }))));
+    }), { className: 'ds-btn sm' })));
   }
   const details = root.closest?.('details') ?? null;
   const visible = () => !details || details.open;
-  const triggerRefresh = () => { if (!busy && !closed && visible()) void refresh().catch(error => { if (!closed) status.textContent = error.message; }); };
+  const triggerRefresh = () => { if (!busy && !closed && visible()) void refresh().catch(error => {
+    if (closed) return;
+    lineageSub.textContent = 'Branch details aren’t available on this page right now.';
+    if (!branches.children.length) branches.replaceChildren(element('li', { className: 'empty', textContent: 'Copies people announce show up here once branch details load.' }));
+    status.textContent = /is not a function/.test(error.message ?? '') ? '' : `Couldn’t load copies: ${error.message}`;
+  }); };
   const stop = session.onStatus?.(() => { if (!busy && visible()) void refresh().catch(() => {}); }) ?? (() => {});
   const onToggle = () => { if (details?.open) triggerRefresh(); };
   details?.addEventListener('toggle', onToggle);

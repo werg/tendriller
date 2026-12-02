@@ -20,7 +20,7 @@ async function bundles() {
     plugins: [{ name: 'public-transport', setup(builder) {
       builder.onResolve({ filter: /session\/transport-diagnostics\.mjs$/ }, () => ({ path: root + 'dist/sdk/session/transport-diagnostics.mjs' }));
     } }] });
-  const page = await build({ entryPoints: [root + 'docs/tutorial/templates/inventory/page.mjs'], bundle: true, write: false, format: 'esm', platform: 'browser',
+  const page = await build({ entryPoints: [root + 'test/fixtures/templates/inventory/page.mjs'], bundle: true, write: false, format: 'esm', platform: 'browser',
     plugins: [{ name: 'current-contract-fixture', setup(builder) {
       builder.onResolve({ filter: /^@tendriller\/core\/(branches|browser-branches)$/ }, args => ({ path: root + 'dist/sdk/session/' + args.path.split('/').at(-1) + '.mjs' }));
       builder.onResolve({ filter: /^@tendriller\/kit(\/.*)?$/ }, args => {
@@ -124,7 +124,7 @@ async function bundles() {
         }
       ` }));
     } }] });
-  return { transport: transport.outputFiles[0].text, page: page.outputFiles[0].text, html: await readFile(root + 'docs/tutorial/templates/inventory/index.html') };
+  return { transport: transport.outputFiles[0].text, page: page.outputFiles[0].text, html: await readFile(root + 'test/fixtures/templates/inventory/index.html') };
 }
 
 const built = await bundles();

@@ -112,10 +112,10 @@ test('workspace publication honors branch groups and rejects attempts to publish
   assert.equal(existsSync(join(pageDir, 'dist')), false);
 });
 
-test('the starter ships manifests for the 6 core templates; session presets resolve via --preset and legacy <base>-<preset> aliases', async () => {
+test('the starter ships manifests for the 4 core templates; session presets resolve via --preset and legacy <base>-<preset> aliases', async () => {
   const root = await workspaceFolder();
   const names = (await listTemplates(root)).map(item => item.name);
-  for (const name of ['call', 'inventory', 'knowledge', 'notes', 'project-hub', 'session', 'tiny']) assert.ok(names.includes(name), name);
+  for (const name of ['home', 'notes', 'project-hub', 'session', 'tiny']) assert.ok(names.includes(name), name);
   for (const removed of ['session-brief', 'session-chat', 'session-monitor', 'session-review']) assert.equal(names.includes(removed), false, `${removed} should be an inline preset, not a separate folder`);
   const monitorByPreset = await loadTemplate(root, 'session', { preset: 'monitor' });
   const monitor = await loadTemplate(root, 'session-monitor');
@@ -352,7 +352,7 @@ test('standalone workspaces without a local templates/ folder fall back to built
     await cp(join(starter, 'templates'), join(emptyWs, 'node_modules', '@tendriller', 'kit', 'templates'), { recursive: true });
     const listed = await listTemplates(emptyWs);
     const names = listed.map(item => item.name);
-    for (const expected of ['call', 'inventory', 'knowledge', 'notes', 'project-hub', 'session']) {
+    for (const expected of ['home', 'notes', 'project-hub', 'session']) {
       assert.ok(names.includes(expected), `built-in fallback should include ${expected}`);
     }
     assert.ok(listed.every(item => item.scope === 'builtin'), 'all fallback entries report scope: builtin');

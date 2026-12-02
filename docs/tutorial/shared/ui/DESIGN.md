@@ -35,7 +35,8 @@ const shell = mountAppShell(document.body, {
 shell.bindSession(session);                   // humane sync pill: Up to date / Syncing… / Offline · changes kept / …
 
 const system = mountSheet({ path: '/system', title: id => titles[id], render(id, body) {
-  if (id === 'devices') mountDevices({ root: body, session, pageUrl, storage, configuration });
+  // onAttention: bring the sheet forward when a device waits for approval or an admit/invite link is opened.
+  if (id === 'devices') mountDevices({ root: body, session, pageUrl, storage, configuration, onAttention: () => system.open('devices') });
 } });
 ```
 
@@ -129,6 +130,7 @@ Factories return elements. `mount*` functions return handles with `destroy()`. C
 ## Where advanced and system tools go
 
 - **Overflow ⋯ menu → sheet:** devices & access (`mountDevices`), branches (`mountPageBranches`), diagnostics (`mountDiagnosticsPanel`), install/offline, history admission, and developer details. Each opens a `mountSheet({ path: '/system' })` page, so it is deep-linkable but out of the way.
+- **System panels ask in place, never with browser dialogs:** removing a device, denying, revoking an invite, letting a scanned device in and rolling back a release each show an inline question next to the button (`data-action="confirm-<action>"` on the yes button for scripts). Each panel leads with a plain-language summary ("Everything looks healthy", "Open: late offline edits always count", "2 of 3 contacts can let you back in") and keeps exact values (JSON reports, milliseconds, hashes) one disclosure away.
 - **Developer details disclosure:** raw records, operation IDs and keys, always collapsed and at the bottom of a detail.
 - **Never on the main view:** operation-ID inputs, `<pre>` status dumps, consent walls, raw JSON editors.
 - Operation uncertainty belongs on the item it affects, in plain words with a retry ("Not saved yet · Try again"), not in a global "Operation facts" panel.

@@ -71,7 +71,7 @@ test(`the ${platform} single-file executable runs: version, workspace init, a pa
   // Built-in starter templates are embedded inside the standalone executable (no separate starter tarball needed).
   const { templates } = JSON.parse((await tendril(['template', 'list'])).stdout);
   const templateNames = templates.map(item => item.name);
-  for (const expected of ['call', 'inventory', 'knowledge', 'notes', 'project-hub', 'session']) {
+  for (const expected of ['home', 'notes', 'project-hub', 'session']) {
     assert.ok(templateNames.includes(expected), `SEA executable carries built-in template ${expected}`);
   }
   assert.ok(templates.every(item => item.scope === 'builtin'), 'SEA templates resolve from built-in kit');

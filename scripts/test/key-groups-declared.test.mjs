@@ -191,10 +191,10 @@ test('a journal only the owner reads and stats shared with a reader account: gra
 
 test('shipped knowledge template declares the owner-only personal group (agents: false)', async () => {
   const { readFile } = await import('node:fs/promises');
-  const manifest = JSON.parse(await readFile(new URL('../../docs/tutorial/templates/knowledge/template.json', import.meta.url), 'utf8'));
+  const manifest = JSON.parse(await readFile(new URL('../../test/fixtures/templates/knowledge/template.json', import.meta.url), 'utf8'));
   const groups = declaredGroups(manifest);
   assert.deepEqual(groups.personal, { label: 'personal', members: ['owner'], agents: false, topics: ['personal'] });
-  const domain = await import('../../docs/tutorial/templates/knowledge/domain.mjs');
+  const domain = await import('../../test/fixtures/templates/knowledge/domain.mjs');
   assert.ok(domain.topics.personal && domain.topics.memory, 'knowledge domain defines both shared memory and owner-only personal topics');
 });
 

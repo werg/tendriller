@@ -5,7 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createApplicationSession, openApplicationDevice } from '@chronolog/peer-session';
 import { createPageGenesis } from '../../session/admission.mjs';
-import { definition, imports, topics } from '../../docs/tutorial/templates/knowledge/domain.mjs';
+import { definition, imports, topics } from '../../test/fixtures/templates/knowledge/domain.mjs';
 import {
   PRIVATE_GROUPS_TOPIC, addPrivateGroupMember, createPrivateGroup, isSealedCell, listPrivateGroups, sealForGroup, sealedGroupOf, unsealRows,
 } from '../../docs/tutorial/shared/helpers/private-rows.mjs';

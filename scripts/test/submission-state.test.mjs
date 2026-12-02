@@ -30,7 +30,7 @@ test('uncertain submissions preserve draft advice and retry uses only the select
   ui.update({ pending, selected: pending.operationId });
   assert.equal(ui.snapshot.canSubmit, true);
   assert.equal(ui.snapshot.canRetry, true);
-  assert.match(ui.failure(Error('Lost reply'), pending), /retained operation original with its original input and ID/);
+  assert.match(ui.failure(Error('Lost reply'), pending), /kept as original: send it again from Needs attention; it won’t be duplicated/);
   ui.update({ selected: 'another' });
   assert.equal(ui.snapshot.canRetry, false);
   ui.update({ selected: pending.operationId, observed: { stored: true, materialized: { outcome: 'rejected' } } });
@@ -53,12 +53,12 @@ test('submission state distinguishes waiting-keys, waiting-approval, removed and
   assert.match(ui.snapshot.message, /waiting for the latest page key/);
 
   ui.admission({ phase: 'waiting-approval', members: [] });
-  assert.match(ui.snapshot.message, /waiting for approval/);
+  assert.match(ui.snapshot.message, /waiting for an administrator to approve/);
 
   ui.admission({ phase: 'removed', members: [] });
   assert.match(ui.snapshot.message, /removed from the page/);
 
   ui.admission({ phase: 'admitted', members: [{ self: true, reader: true, writer: false }] });
   assert.equal(ui.snapshot.readOnly, true);
-  assert.match(ui.snapshot.message, /read-only/);
+  assert.match(ui.snapshot.message, /can read this page but not change it/);
 });
