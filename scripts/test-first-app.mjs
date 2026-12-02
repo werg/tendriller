@@ -425,7 +425,7 @@ try {
   await expect(second.page.locator(sqlBrowser ? '#stock' : '#notes')).toContainText(sqlBrowser ? 'offline-bin' : 'offline durable note', { timeout: 60_000 });
   // Both replicas list both devices from the signed membership; the phone marks itself.
   for (const target of [page, second.page]) for (const key of [firstKey, secondKey]) await expect(target.locator('#devices .admission-members')).toContainText(`key ${key.slice(0, 8)}…${key.slice(-4)}`, { timeout: 30_000 });
-  await expect(second.page.locator('#devices .admission-members')).toContainText('(this device)');
+  await expect(second.page.locator('#devices .admission-members')).toContainText('this device');
   report.second_device = { admission: 'attested', copiedArtifacts: 0 };
   let uxDeniedOperation;
   if (sqlBrowser) {
