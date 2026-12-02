@@ -50,6 +50,8 @@ import { accountRequiresParanoid, forbiddenDowngrades, requireParanoidFor } from
 import { recordColdVisit } from './app-snapshot';
 import { notifyPublicationWatchers } from './publication-watch';
 import { pageUrl, publicBase } from './urls';
+import { dispatchDeviceAttestedToParticipants } from './cloud-participants';
+import './steward';
 import type { Tendril } from './tendril';
 
 const CONFIG = 'application_configuration';
@@ -757,6 +759,9 @@ export async function handleEnrollment(t: Tendril, req: Request, principal: Prin
             consumeEnrollmentNonce(t, request.publicKey, request.nonce);
           },
         });
+        // Dispatch to any active opt-in cloud participants (e.g. Cloud Steward auto-admit)
+        // in this exact HTTP turn (zero WebSockets required). Non-fatal on any mismatch.
+        await dispatchDeviceAttestedToParticipants(t, attestation).catch(() => null);
         return json({ ...await applicationMetadata(t), attestation: authorityRecord(encodeRecord(attestation)) });
       }
 

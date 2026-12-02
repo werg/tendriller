@@ -412,24 +412,18 @@ async function updatePageSubdomain(
   const swappedSubdomain = displaced && options.swap && existingForPage ? existingForPage.subdomain : null;
 
   try {
-    if (displaced && swappedSubdomain && existingForPage) {
-      // Atomic 2-page swap in a single D1 batch transaction: neither name is ever unbound.
-      await env.ACCOUNTS.batch([
-        env.ACCOUNTS.prepare("DELETE FROM page_subdomains WHERE tendril_id IN (?, ?) AND account_id = ?")
-          .bind(tendrilId, displaced.tendril_id, accountId),
-        env.ACCOUNTS.prepare("INSERT INTO page_subdomains (subdomain, account_id, tendril_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?)")
-          .bind(slug, accountId, tendrilId, displaced.created_at, now),
-        env.ACCOUNTS.prepare("INSERT INTO page_subdomains (subdomain, account_id, tendril_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?)")
-          .bind(swappedSubdomain, accountId, displaced.tendril_id, existingForPage.created_at, now),
-      ]);
-    } else if (displaced && existingForPage) {
-      // Atomic move onto a page that already held another name: release target's old name & move `slug` in one transaction.
-      await env.ACCOUNTS.batch([
-        env.ACCOUNTS.prepare("DELETE FROM page_subdomains WHERE tendril_id = ? AND account_id = ?")
-          .bind(tendrilId, accountId),
-        env.ACCOUNTS.prepare("UPDATE page_subdomains SET tendril_id = ?, updated_at = ? WHERE subdomain = ? AND account_id = ? AND tendril_id = ?")
-          .bind(tendrilId, now, slug, accountId, displaced.tendril_id),
-      ]);
+    if (displaced && existingForPage) {
+      // Verify both bindings in the same statement that takes over the target page's unique slot.
+      const move = env.ACCOUNTS.prepare(`UPDATE OR REPLACE page_subdomains SET tendril_id = ?, updated_at = ?
+        WHERE subdomain = ? AND account_id = ? AND tendril_id = ?
+          AND EXISTS (SELECT 1 FROM page_subdomains WHERE subdomain = ? AND account_id = ? AND tendril_id = ?)`)
+        .bind(tendrilId, now, slug, accountId, displaced.tendril_id, existingForPage.subdomain, accountId, tendrilId);
+      const result = swappedSubdomain
+        ? (await env.ACCOUNTS.batch([move, env.ACCOUNTS.prepare(
+          "INSERT INTO page_subdomains (subdomain, account_id, tendril_id, created_at, updated_at) SELECT ?, ?, ?, ?, ? WHERE changes() = 1",
+        ).bind(swappedSubdomain, accountId, displaced.tendril_id, existingForPage.created_at, now)]))[0]
+        : await move.run();
+      if (!result.meta.changes) throw new HttpError(409, "subdomain_in_use", "A page name changed concurrently. Retry the request.");
     } else if (displaced) {
       // Atomic move from displaced page -> target page with zero gap.
       const res = await env.ACCOUNTS.prepare(

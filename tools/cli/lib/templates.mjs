@@ -158,9 +158,27 @@ function templateSearchRoots(workspaceRoot, { repoRoot } = {}) {
   return roots;
 }
 
+// A process may have stopped between the two directory renames of a template update.
+export function installedTemplateDir(root, name) {
+  const current = join(root, name);
+  const previous = join(root, '.install', name, 'previous');
+  return !existsSync(current) && existsSync(previous) ? previous : current;
+}
+
+export async function installedTemplateNames(root) {
+  async function names(dir) {
+    const entries = await readdir(dir, { withFileTypes: true }).catch(error => {
+      if (error.code === 'ENOENT') return [];
+      throw error;
+    });
+    return entries.filter(item => item.isDirectory() && !item.name.startsWith('.')).map(item => item.name);
+  }
+  return [...new Set([...(await names(root)), ...(await names(join(root, '.install')))])].sort();
+}
+
 function findTemplateLocation(workspaceRoot, name, { repoRoot } = {}) {
   for (const source of templateSearchRoots(workspaceRoot, { repoRoot })) {
-    const dir = join(source.dir, name);
+    const dir = installedTemplateDir(source.dir, name);
     if (existsSync(join(dir, TEMPLATE_FILE))) {
       return { ...source, directory: dir };
     }
@@ -173,12 +191,11 @@ export async function listTemplates(workspaceRoot, { repoRoot } = {}) {
   const seen = new Set();
   const out = [];
   for (const source of templateSearchRoots(workspaceRoot, { repoRoot })) {
-    const entries = await readdir(source.dir, { withFileTypes: true }).catch(error => { if (error.code === 'ENOENT') return []; throw error; });
-    for (const entry of entries.filter(item => item.isDirectory()).sort((a, b) => a.name.localeCompare(b.name))) {
-      if (seen.has(entry.name)) continue;
-      if (!existsSync(join(source.dir, entry.name, TEMPLATE_FILE))) continue;
-      seen.add(entry.name);
-      const template = await loadTemplate(workspaceRoot, entry.name, { repoRoot });
+    for (const name of await installedTemplateNames(source.dir)) {
+      if (seen.has(name)) continue;
+      if (!existsSync(join(installedTemplateDir(source.dir, name), TEMPLATE_FILE))) continue;
+      seen.add(name);
+      const template = await loadTemplate(workspaceRoot, name, { repoRoot });
       out.push(summary(template));
     }
   }

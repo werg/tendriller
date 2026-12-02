@@ -17,7 +17,8 @@ import { accountGrants, createJoinCode, listAccountAgents, revokeAgent, setAgent
 import { listActiveBroadcasts } from "../broadcasts";
 import { dashboardPagesForm } from "./pages-api";
 import { lifecycleUsage, listAccountPages, listSharedPages, PAGE_LIST_DEFAULT, parseListQuery, type LifecycleUsage, type ListedPage, type PageListQuery } from "../page-lifecycle";
-import { getAccountHomes, type AccountHomes } from "../home-tendrils";
+import { clearHomeTendril, getAccountHomes, listVerifiedOrgs, setHomeTendril, type AccountHomes, type VerifiedOrgEntry } from "../home-tendrils";
+import { provisionHomeWithSteward, type StewardMode } from "../steward";
 
 export interface DashboardPageSummary {
   name: string;
@@ -62,6 +63,9 @@ export interface DashboardViewData {
   usage?: LifecycleUsage;
   /** Canonical Personal and Organization Home Tendrils (E2EE template libraries & workspace portals). */
   homes?: AccountHomes;
+  /** Verified organization scopes (GitHub org/team, Google Workspace) eligible for Org Home Tendrils. */
+  verifiedOrgs?: VerifiedOrgEntry[];
+  homeSaved?: boolean;
   /** Pages this account takes part in without owning them (page_participants). */
   shared?: ListedPage[];
   list?: { query: PageListQuery; total: number; nextCursor: string | null } | null;
@@ -348,9 +352,17 @@ export function renderDashboardContent(view: DashboardViewData): { body: string;
       ? [info.version ? `v${info.version}` : "Not published yet", `${info.agents} ${info.agents === 1 ? "agent" : "agents"}`, `${(info.bytes / 1048576).toFixed(1)} MB`, lifetime].map(m => `<span>${m}</span>`).join("")
       : `<span>Details unavailable right now</span>`;
     const openable = Boolean(activeUrl) && !info?.held;
+    const isPersonalHome = view.homes?.account?.id === t.id;
+    const orgHomesForPage = (view.homes?.orgs ?? []).filter(o => o.id === t.id);
+    const homeMenuItem = life === "held"
+      ? ""
+      : isPersonalHome
+        ? `<form method="post" action="/dashboard/home"><input type="hidden" name="action" value="clear"><button type="submit">${icon("sparkles")}Unset as Personal Home</button></form>`
+        : `<form method="post" action="/dashboard/home"><input type="hidden" name="action" value="set"><input type="hidden" name="page_id" value="${escape(t.id)}"><button type="submit">${icon("sparkles")}Set as Personal Home</button></form>`;
     const menuItems = [
       openable ? `<button type="button" data-subdomain="${escape(t.id)}" data-name="${escape(name)}" data-current-sub="${escape(info?.subdomain ?? "")}">${icon("link")}${hasSub ? "Edit subdomain" : "Set a named subdomain"}</button>` : "",
       `<a href="/dashboard/t/${escape(t.id)}">${icon("activity")}Activity log</a>`,
+      homeMenuItem,
       openable && info?.version && !info?.encrypted_release ? `<form method="post" action="/dashboard/t/${escape(t.id)}/fork"><button type="submit" title="Copy the published app into a fresh page (no private data copied)">${icon("fork")}Fork into a new page</button></form>` : "",
       life === "held" ? "" : menuForm(t.id, t.pinned ? "unpin" : "pin", "pin", t.pinned ? "Unpin" : "Pin", "Pinned pages are never archived or deleted automatically"),
       life === "held" ? "" : menuForm(t.id, "archive", "archive", "Archive", "Frees an active slot; nothing is deleted and devices keep their data"),
@@ -360,7 +372,8 @@ export function renderDashboardContent(view: DashboardViewData): { body: string;
     const actions = openable
       ? `<a class="button sm" href="${escape(openUrl)}">${icon("external")} Open</a><button class="secondary sm" type="button" data-add="${escape(t.id)}" data-name="${escape(name)}" data-url="${escape(activeUrl)}" data-agents="${escape([...view.grants.get(t.id) ?? []].sort().join(" "))}" title="Add people &amp; devices">${icon("user-plus")} Share</button><span class="page-actions-end"><button class="ghost sm icon-button" data-copy="${escape(activeBareUrl)}" data-toast="Link copied" type="button" title="Copy page link" aria-label="Copy link to ${escape(name)}">${icon("copy")}</button><a class="button ghost sm icon-button" href="${escape(activeUrl)}_tendril/manage" title="Page settings" aria-label="Settings for ${escape(name)}">${icon("settings")}</a>${menu}</span>`
       : `${life === "held" ? `<a class="button sm danger" href="/appeal?tendril=${escape(t.id)}">Appeal hold</a>` : ""}<span class="page-actions-end">${menu}</span>`;
-    const tags = `${visibilityBadge}${notParanoidBadge(t, true)}${stateBadge}${t.pinned ? `<span class="badge quiet">${icon("pin")} Pinned</span>` : ""}`;
+    const homeBadges = `${isPersonalHome ? `<span class="badge">${icon("sparkles")} Home</span>` : ""}${orgHomesForPage.map(o => `<span class="badge quiet">${escape(o.display_name || o.scope)} Home</span>`).join("")}`;
+    const tags = `${homeBadges}${visibilityBadge}${notParanoidBadge(t, true)}${stateBadge}${t.pinned ? `<span class="badge quiet">${icon("pin")} Pinned</span>` : ""}`;
     return `<article class="card page-card" data-lifecycle="${life}"><div class="page-card-top">${favicon(info, name, t.id)}<div class="page-card-title"><h3>${openable ? `<a class="page-link" href="${escape(openUrl)}">${escape(name)}</a>` : escape(name)}</h3><p class="page-meta">${meta}</p>${subLine}</div>${selectBox(t, name)}</div>${tags ? `<div class="page-tags">${tags}</div>` : ""}${info?.last_activity ? `<p class="activity">${icon("clock")}<span>${escape(info.last_activity.summary)} · <span title="${escape(new Date(info.last_activity.ts).toISOString())}">${relative(info.last_activity.ts)}</span></span></p>` : ""}${t.lifetime === "ephemeral" ? `<div class="notice warn tryout-note">${icon("clock")}<span>Tryout${t.expires_at ? ` · deleted <time datetime="${escape(new Date(t.expires_at).toISOString())}">${escape(new Date(t.expires_at).toISOString().slice(0, 16).replace("T", " "))} UTC</time>` : ""} unless you keep it.</span>${lifecycleForm(t.id, "keep", "Keep this page", "sm", "Keep this temporary page: it becomes resident and is no longer deleted")}</div>` : ""}${info?.guests_waiting ? `<p class="notice warn" style="margin:0">${icon("users")}<span>${info.guests_waiting} guest ${info.guests_waiting === 1 ? "request" : "requests"} waiting · <a href="${escape(activeUrl)}_tendril/manage#pending-guests">Review</a></span></p>` : ""}<div class="page-actions">${actions}</div></article>`;
   });
   const residents = view.tendrils.filter(t => t.lifetime === "resident" && lifecycleOf(t) === "active").length;
@@ -507,12 +520,60 @@ export function renderDashboardContent(view: DashboardViewData): { body: string;
   for (const org of view.homes?.orgs ?? []) {
     homeItems.push(`<a class="button secondary sm" href="${escape(org.bare_url)}">${icon("external")} ${escape(org.display_name || org.scope)} Home</a>`);
   }
-  const homesBanner = homeItems.length
-    ? `<section class="card upgrade-card inline-strip" aria-label="Home Tendrils"><div class="upgrade-card-head"><div><span class="eyebrow">${icon("sparkles")} E2EE Home &amp; Template Libraries</span><p class="muted" style="margin:.15rem 0 0;font-size:.88rem">Your encrypted personal &amp; org portals, template libraries, and pre-cleared device launchers.</p></div></div><div class="actions tight">${homeItems.join("")}</div></section>`
+  const activePageChoices = view.tendrils
+    .map((t, i) => ({ id: t.id, name: view.summaries[i]?.name ?? t.name ?? t.id }))
+    .filter(p => Boolean(p.id));
+  const orgHomeMap = new Map((view.homes?.orgs ?? []).map(o => [o.scope, o.id]));
+  const pageOptions = (selectedId: string | null) => activePageChoices
+    .map(p => `<option value="${escape(p.id)}"${p.id === selectedId ? " selected" : ""}>${escape(p.name)} (${escape(p.id)})</option>`)
+    .join("");
+  const provisionForm = !view.homes?.account
+    ? `<form method="post" action="/dashboard/home/provision" class="stack-sm" style="margin-top:.75rem">
+        <div style="display:grid;gap:.45rem">
+          <label class="check-item"><input type="radio" name="mode" value="stay" checked><span class="check-copy"><span class="check-title">Keep Cloud Steward on board (Recommended)</span><span class="check-desc">Cloudflare hosts a revocable member on your Home Tendril so any new device you sign into opens Home right away, and Home unlocks your linked pages.</span></span></label>
+          <label class="check-item"><input type="radio" name="mode" value="exit-after-first"><span class="check-copy"><span class="check-title">Admit this device, then remove Cloud Steward (Peer-only E2EE)</span><span class="check-desc">Cloud Steward lets this browser in, then you remove it and rotate keys in your browser. Afterward, new devices need a Passkey, another online peer, or a local agent.</span></span></label>
+        </div>
+        <div class="actions tight">
+          <button class="sm" type="submit">${icon("sparkles")} Launch My Home Tendril</button>
+          <button class="secondary sm" type="button" data-copy="tendril home init --handle home-keeper" data-toast="Copied setup command">${icon("copy")} Or set up via CLI</button>
+        </div>
+      </form>`
     : "";
+  const manageHomeBody = activePageChoices.length
+    ? `<div class="stack-sm" style="margin-top:.75rem">
+        <form class="inline-form" method="post" action="/dashboard/home" style="display:flex;flex-wrap:wrap;gap:.5rem;align-items:center">
+          <input type="hidden" name="action" value="set">
+          <label class="field-label" for="personal-home-select" style="margin:0">Personal Home</label>
+          <select id="personal-home-select" name="page_id">${pageOptions(view.homes?.account?.id ?? null)}</select>
+          <button class="secondary sm" type="submit">Save</button>
+        </form>
+        ${(view.verifiedOrgs ?? []).filter(org => org.can_manage).map(org => `<form class="inline-form" method="post" action="/dashboard/home" style="display:flex;flex-wrap:wrap;gap:.5rem;align-items:center">
+          <input type="hidden" name="action" value="set">
+          <input type="hidden" name="org" value="${escape(org.scope)}">
+          <label class="field-label" for="org-home-${escape(org.scope)}" style="margin:0">${escape(org.display_name)} Home</label>
+          <select id="org-home-${escape(org.scope)}" name="page_id">${pageOptions(orgHomeMap.get(org.scope) ?? null)}</select>
+          <button class="secondary sm" type="submit">Save</button>
+        </form>`).join("")}
+        <p class="fine" style="margin:0">Or create a fresh E2EE Home Tendril from any workspace with <code>tendril home init --handle home-keeper</code>.</p>
+      </div>`
+    : `<p class="fine" style="margin:.6rem 0 0">Run <code>tendril home init --handle home-keeper</code> to create your encrypted Personal Home Tendril from the CLI, or launch it above right from your browser.</p>`;
+  const homesBanner = `<section class="card upgrade-card" id="home-tendrils" aria-label="Home Tendrils">
+    <div style="display:flex;flex-wrap:wrap;gap:.75rem;align-items:center;justify-content:space-between">
+      <div>
+        <span class="eyebrow">${icon("sparkles")} E2EE Home Tendril (Your Dashboard &amp; Keyring)</span>
+        <p class="muted" style="margin:.2rem 0 0;font-size:.88rem">${view.homes?.account
+          ? "Your Home Tendril is your encrypted dashboard, template library, and pre-cleared device launcher."
+          : "Move into your own Personal Home Tendril: manage all your pages, agents, templates, and pre-cleared device unlock in one place."}</p>
+      </div>
+      ${homeItems.length ? `<div class="actions tight">${homeItems.join("")}</div>` : ""}
+    </div>
+    ${provisionForm}
+    <details class="disclosure" style="margin-top:.55rem"><summary>${view.homes?.account ? "Manage Personal &amp; Org Home pointers" : "Or choose an existing page / Org Home"}</summary><div class="disclosure-body">${manageHomeBody}</div></details>
+  </section>`;
   const body = `${accountNav("pages")}<section class="hero dark dash-hero"><div class="page-head-row"><div><span class="eyebrow">${icon("sparkles")} <span${c("dashboard.hero.eyebrow", d.hero.eyebrow)}>${txt(d.hero.eyebrow)}</span></span><h1${c(greetingKey, greetingTemplate)}>${txt(greetingTemplate)}</h1><p class="lead"${c("dashboard.hero.lead", d.hero.lead)}>${txt(d.hero.lead)}</p></div><div class="actions tight"><a class="button cta" href="#new-page">${icon("plus")} New page</a><a class="button secondary" href="#agents">${icon("bot")} Agents</a></div></div>
       <div class="stats dash-stats"><div class="stat stat-meter">${meter("Active pages", activeUsed, view.limits.activePages, n => String(n), "meter-active")}</div><div class="stat stat-meter">${usage ? meter("Host storage", usage.storage.used, usage.storage.limit, bytesLabel, "meter-storage") : smallStat(totalPages, totalPages === 1 ? "page in total" : "pages in total")}</div>${smallStat(`${view.agents.length}${view.limits.agents !== null && view.limits.agents !== undefined ? `<small> / ${view.limits.agents}</small>` : ""}`, view.agents.length === 1 ? "agent" : "agents")}${smallStat(totals.published, "published")}${smallStat(totals.guests, totals.guests === 1 ? "guest request" : "guest requests")}</div></section>
       ${homesBanner}
+      ${view.homeSaved ? `<p class="notice" role="status">${icon("check")}<span>Home Tendril updated.</span></p>` : ""}
       ${view.agentRevoked ? `<p class="notice" role="status">${icon("check")}<span>Agent revoked. Its credential stopped working and its page connections were closed. To rotate encryption keys on existing pages, also remove the agent in Devices &amp; access inside each page.</span></p>` : ""}
       ${view.deleted ? `<p class="notice" role="status">${icon("check")}<span>Page deleted. Its files, links and agent access were removed.</span></p>` : ""}
       ${view.subdomainSaved ? `<p class="notice" role="status">${icon("check")}<span>Named subdomain updated. Your original generated address keeps working as a fallback.</span></p>` : ""}
@@ -741,6 +802,69 @@ export async function dashboard(req: Request, env: Env, url: URL): Promise<Respo
     return body;
   };
   // Agents belong to the account. A join code adds one; grants are per page.
+  if (url.pathname === "/dashboard/home" && req.method === "GET") {
+    const [home, verified_orgs] = await Promise.all([
+      getAccountHomes(env, session.accountId),
+      listVerifiedOrgs(env, session.accountId),
+    ]);
+    return json({ home, verified_orgs }, 200, { "Cache-Control": "no-store" });
+  }
+  if (url.pathname === "/dashboard/home" && req.method === "POST") {
+    try {
+      sameOrigin();
+      await requireWritesOpen(env);
+      const isJson = (req.headers.get("Content-Type") ?? "").startsWith("application/json");
+      let action = "set";
+      let pageId = "";
+      let org: string | null = null;
+      if (isJson) {
+        const body = await jsonBody();
+        if (typeof body.action === "string") action = body.action;
+        if (typeof body.page_id === "string") pageId = body.page_id.trim();
+        else if (typeof body.pageId === "string") pageId = body.pageId.trim();
+        if (typeof body.org === "string" && body.org.trim()) org = body.org.trim();
+      } else {
+        const form = new URLSearchParams(new TextDecoder().decode(await readBody(req, 4096)));
+        action = form.get("action")?.trim() || "set";
+        pageId = form.get("page_id")?.trim() || "";
+        org = form.get("org")?.trim() || null;
+      }
+      const home = action === "clear"
+        ? await clearHomeTendril(env, { accountId: session.accountId, agentId: null, org })
+        : await setHomeTendril(env, { accountId: session.accountId, agentId: null, pageId, org });
+      if (isJson || req.headers.get("Accept")?.includes("application/json")) {
+        return json({ home }, 200, { "Cache-Control": "no-store" });
+      }
+      return new Response(null, { status: 303, headers: { Location: "/dashboard?home_saved=1", "Cache-Control": "no-store" } });
+    } catch (error) { return toErrorResponse(error); }
+  }
+  if (url.pathname === "/dashboard/home/provision" && req.method === "POST") {
+    try {
+      sameOrigin();
+      await requireWritesOpen(env);
+      const isJson = (req.headers.get("Content-Type") ?? "").startsWith("application/json");
+      let name: string | undefined;
+      let org: string | null = null;
+      let mode: StewardMode = "stay";
+      if (isJson) {
+        const body = await jsonBody();
+        if (typeof body.name === "string" && body.name.trim()) name = body.name.trim();
+        if (typeof body.org === "string" && body.org.trim()) org = body.org.trim();
+        if (body.mode === "exit-after-first") mode = "exit-after-first";
+      } else {
+        const form = new URLSearchParams(new TextDecoder().decode(await readBody(req, 4096)));
+        const rawName = form.get("name")?.trim();
+        if (rawName) name = rawName;
+        org = form.get("org")?.trim() || null;
+        if (form.get("mode") === "exit-after-first") mode = "exit-after-first";
+      }
+      const created = await provisionHomeWithSteward(env, { accountId: session.accountId, name, org, mode });
+      if (isJson || req.headers.get("Accept")?.includes("application/json")) {
+        return json(created, 201, { "Cache-Control": "no-store" });
+      }
+      return new Response(null, { status: 303, headers: { Location: created.open_url || created.bare_url, "Cache-Control": "no-store" } });
+    } catch (error) { return toErrorResponse(error); }
+  }
   if (url.pathname === "/dashboard/agents/join" && req.method === "POST") {
     try {
       sameOrigin();
@@ -853,6 +977,26 @@ export async function dashboard(req: Request, env: Env, url: URL): Promise<Respo
     return servicePage("Page activity", renderPageActivityBody({ id, name: summary?.name ?? null, openUrl, manageUrl, events: data.events }));
   }
   if (req.method === "GET") {
+    // When the signed-in user already has a Personal Home Tendril, route them straight to it as
+    // their E2EE Dashboard — unless `?classic=1` (or an explicit classic filter/flash) is requested.
+    const wantsClassic = url.searchParams.get("classic") === "1"
+      || url.searchParams.has("q")
+      || url.searchParams.has("state")
+      || url.searchParams.has("aq")
+      || url.searchParams.has("acursor")
+      || url.searchParams.has("cursor")
+      || url.searchParams.has("bulk")
+      || url.searchParams.has("deleted")
+      || url.searchParams.has("agent_revoked")
+      || url.searchParams.has("subdomain_saved")
+      || url.searchParams.has("home_saved");
+    const initialHomes = await getAccountHomes(env, session.accountId).catch(() => ({ account: null, orgs: [] }));
+    if (initialHomes.account && !wantsClassic) {
+      const summaryRes = await pageFetch(initialHomes.account.id, "summary", { signal: AbortSignal.timeout(2500) }).catch(() => null);
+      const summary = summaryRes?.ok ? await summaryRes.json() as DashboardPageSummary : null;
+      const dest = summary?.open_url || initialHomes.account.bare_url;
+      return new Response(null, { status: 302, headers: { Location: dest, "Cache-Control": "private, no-store", Vary: "Cookie" } });
+    }
     let query: PageListQuery;
     try { query = parseListQuery(url); } catch { query = { state: "all", sort: "last_active", limit: PAGE_LIST_DEFAULT }; }
     // Default view: active pages as cards, then a collapsible "Archived (N)" row list with its
@@ -877,7 +1021,7 @@ export async function dashboard(req: Request, env: Env, url: URL): Promise<Respo
       open: mode !== "all" || url.searchParams.has("aq") || url.searchParams.has("acursor") || url.searchParams.has("asize") || (listing?.total ?? 0) === 0,
     } : pinnedArchived.length ? { pages: pinnedArchived, total: pinnedArchived.length, nextCursor: null, search: null, cursor: null, size: archivedSize, mode: "only" as const, open: true } : null;
     const tendrils = { results: (listing?.pages ?? []).filter(p => p.lifecycle !== "archived" && p.lifecycle !== "host_data_deleted") };
-    const [agents, grants, limits, ent, subCount, linkedRows, homes] = await Promise.all([
+    const [agents, grants, limits, ent, subCount, linkedRows, homes, verifiedOrgs] = await Promise.all([
       listAccountAgents(env, session.accountId),
       accountGrants(env, session.accountId),
       accountLimits(env, session.accountId),
@@ -885,6 +1029,7 @@ export async function dashboard(req: Request, env: Env, url: URL): Promise<Respo
       db.prepare("SELECT COUNT(*) AS n FROM page_subdomains WHERE account_id = ?").bind(session.accountId).first<{ n: number }>().catch(() => null),
       db.prepare("SELECT DISTINCT provider FROM identities WHERE account_id = ?").bind(session.accountId).all<{ provider: string }>().catch(() => null),
       getAccountHomes(env, session.accountId).catch(() => ({ account: null, orgs: [] })),
+      listVerifiedOrgs(env, session.accountId).catch(() => []),
     ]);
     const dbMs = performance.now() - started - sessionMs;
     // Only this view's pages are asked for details; archived tombstones need none.
@@ -916,6 +1061,8 @@ export async function dashboard(req: Request, env: Env, url: URL): Promise<Respo
       },
       usage,
       homes,
+      verifiedOrgs,
+      homeSaved: url.searchParams.get("home_saved") === "1",
       shared,
       pageQuery: query,
       list: listing ? { query, total: listing.total, nextCursor: listing.next_cursor } : null,

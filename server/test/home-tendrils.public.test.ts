@@ -75,7 +75,7 @@ describe('canonical Personal & Org Home Tendrils (/api/agent/home)', () => {
     const deniedOrg = await req('/api/agent/home', {
       method: 'PUT',
       headers,
-      body: JSON.stringify({ page_id: page.id, org: 'github:org:acme' }),
+      body: JSON.stringify({ page_id: page.id, org: 'github-org:acme' }),
     });
     expect(deniedOrg.status).toBe(403);
 
@@ -84,9 +84,15 @@ describe('canonical Personal & Org Home Tendrils (/api/agent/home)', () => {
     const now = Date.now();
     await env.ACCOUNTS.prepare(
       `INSERT OR REPLACE INTO identity_groups (provider, subject, account_id, group_id, display_name, verified_at, expires_at)
-       VALUES ('github', ?, ?, 'github:org:acme', 'Acme Corp', ?, ?),
-              ('github', ?, ?, 'github:org:acme', 'Acme Corp', ?, ?)`,
+       VALUES ('github', ?, ?, 'github-org:acme', 'Acme Corp', ?, ?),
+              ('github', ?, ?, 'github-org:acme', 'Acme Corp', ?, ?)`,
     ).bind(owner.subject, owner.accountId, now, now + 86_400_000, teammate.subject, teammate.accountId, now, now + 86_400_000).run();
+
+    const memberOnly = await req('/api/agent/home', {
+      method: 'PUT', headers, body: JSON.stringify({ page_id: page.id, org: 'acme' }),
+    });
+    expect(memberOnly.status).toBe(403);
+    await env.ACCOUNTS.prepare('INSERT INTO org_home_managers VALUES (?, ?)').bind('github-org:acme', owner.accountId).run();
 
     // Set Org Home Tendril (works with shorthand "acme" matched against verified groups)
     const setOrg = await req('/api/agent/home', {
@@ -97,7 +103,7 @@ describe('canonical Personal & Org Home Tendrils (/api/agent/home)', () => {
     expect(setOrg.status).toBe(200);
     const orgBody = await setOrg.json() as { home: { orgs: Array<{ scope: string; id: string; display_name: string }> } };
     expect(orgBody.home.orgs).toHaveLength(1);
-    expect(orgBody.home.orgs[0].scope).toBe('github:org:acme');
+    expect(orgBody.home.orgs[0].scope).toBe('github-org:acme');
     expect(orgBody.home.orgs[0].display_name).toBe('Acme Corp');
 
     // Teammate automatically sees the Org Home Tendril launcher on /dashboard!

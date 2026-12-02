@@ -25,6 +25,7 @@ export interface Handle {
   id: string;
   name: string;
   page_url: string;
+  open_url?: string;
   /** The agent API base for this page: `/api/agent/pages/<id>`. */
   api: string;
   /** The creating agent's account-level credential. */

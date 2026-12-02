@@ -1,5 +1,15 @@
 {
   "format": "tendriller-page/v1",
   "name": "home",
-  "title": "{{title}}"
+  "title": "{{title}}",
+  "groups": {
+    "recovery": {
+      "members": [
+        "owner"
+      ],
+      "topics": [
+        "homeRecovery"
+      ]
+    }
+  }
 }

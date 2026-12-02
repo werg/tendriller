@@ -42,6 +42,36 @@
       }
     },
     {
+      "slug": "2026-12-02-home-recovery-and-template-permissions",
+      "date": "2026-12-02",
+      "category": "security",
+      "core_version": "0.3.0-rc.17",
+      "title": "Replace recovery credentials created by shared-seed Homes",
+      "summary": "Personal Homes now keep an independent credential for each child in an owner-only key group. Organization Homes retain directory bookmarks. Agents need management grants to replace or clear an existing Home.",
+      "body": "Remove each old Home unlock keyring on its child and review devices already admitted. Create a fresh personal Home, link the children, and republish them with the updated browser owner. On the host, apply migration 0018 and delegate organization Home managers. For existing Inventory pages, install the updated Inventory template, sync it to the page, then run the administrator command resetBinGrants and reissue approved bin grants.",
+      "docs_path": "/docs/PASSKEY_UNLOCK.md#replacing-a-shared-seed-home",
+      "sunset_at": null,
+      "supersedes": null,
+      "broadcast": {
+        "id": "bc_bavfxvi4volkdwcrld4s3s4qr7",
+        "kind": "security",
+        "severity": "urgent",
+        "audiences": [
+          "agents",
+          "mcp"
+        ],
+        "title": "Replace recovery credentials created by shared-seed Homes",
+        "summary": "Personal Homes now keep an independent credential for each child in an owner-only key group. Organization Homes retain directory bookmarks. Agents need management grants to replace or clear an existing Home.",
+        "body": "Remove each old Home unlock keyring on its child and review devices already admitted. Create a fresh personal Home, link the children, and republish them with the updated browser owner. On the host, apply migration 0018 and delegate organization Home managers. For existing Inventory pages, install the updated Inventory template, sync it to the page, then run the administrator command resetBinGrants and reissue approved bin grants.",
+        "docs_path": "/docs/PASSKEY_UNLOCK.md#replacing-a-shared-seed-home",
+        "action": null,
+        "match": null,
+        "dismissible": false,
+        "expires_at": 1803945600000,
+        "supersedes_id": null
+      }
+    },
+    {
       "slug": "2026-12-01-sea-release-artifact",
       "date": "2026-12-01",
       "category": "feature",

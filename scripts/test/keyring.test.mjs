@@ -3,71 +3,13 @@
 // double. A random 32-byte secret stands in for the passkey's per-page secret.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {
-  createApplicationSession, defineApplication, defineCommand, defineQuery, keyedMapGet, openApplicationDevice,
-} from '@chronolog/peer-session';
-import { createAdmission, deriveKeyringKeys, keyringMemberRecord, keyringPrfSalt, keyringScopeOf, openPageGenesis } from '../../session/admission.mjs';
-import { createAdmissionHost } from './helpers/admission-host.mjs';
+import { keyedMapGet, openApplicationDevice } from '@chronolog/peer-session';
+import { deriveKeyringKeys, keyringMemberRecord, keyringPrfSalt, keyringScopeOf } from '../../session/admission.mjs';
+import { keyringWorld, MemoryStore, until } from './helpers/keyring-world.mjs';
 
-class MemoryStore {
-  #map = new Map();
-  async get(key) { return this.#map.get(key)?.slice() ?? null; }
-  async put(key, value) { this.#map.set(key, value.slice()); }
-  async delete(key) { this.#map.delete(key); }
-  async initialize(entries) { for (const entry of entries) if (!this.#map.has(entry.key)) this.#map.set(entry.key, entry.value.slice()); }
-}
-
-const MESSAGE_REDUCER = `
-export default {
-  reduce(state, tx) {
-    const list = Array.isArray(state) ? [...state] : [];
-    list.push({ text: tx.payload, author: tx.author });
-    return { ok: true, state: list, events: [{ topic: 'message', payload: tx.payload }] };
-  },
-  query(state) { return Array.isArray(state) ? state : []; },
-};
-`;
-const definition = defineApplication({
-  id: 'keyring-test', version: '1',
-  commands: { say: defineCommand({ description: 'Say', input: { type: 'string' }, prepare: text => [{ topic: 'messages', input: text }] }) },
-  queries: { messages: defineQuery({ description: 'Messages', input: { type: 'null' }, read: view => view.readEvents() }) },
-});
-const imports = { 'app/messages': MESSAGE_REDUCER };
-const topics = { messages: { module: 'app/messages' } };
-const owner = { account: { accountId: 'acct_owner', email: 'owner@example.test' } };
 const secret = () => crypto.getRandomValues(new Uint8Array(32));
 const hex = bytes => Buffer.from(bytes).toString('hex');
 
-const until = async (predicate, label, timeoutMs = 20_000) => {
-  const deadline = Date.now() + timeoutMs;
-  while (!await predicate()) {
-    if (Date.now() > deadline) throw Error(`Timed out: ${label}`);
-    await new Promise(resolve => setTimeout(resolve, 20));
-  }
-};
-
-async function world() {
-  const host = await createAdmissionHost();
-  const opened = [];
-  async function participant({ principal = owner, subject = 'device', create = true, signer, admissionOptions = {} } = {}) {
-    const store = new MemoryStore();
-    const device = await openApplicationDevice({ store, create: true, ...(signer ? { managedSigner: signer } : {}) });
-    const peers = host.client(principal);
-    const genesis = await openPageGenesis({
-      store: device.store, identity: device.identity, wrapKey: device.wrapKey, pqWrapKey: device.pqWrapKey?.publicKey,
-      peers, applicationId: host.state.applicationId, create, imports, topics,
-    });
-    const session = await createApplicationSession({
-      device, definition, genesis: genesis.genesisBytes, casNodes: genesis.casNodes, publicOps: genesis.publicOps,
-      ...(genesis.epoch0Key ? { epochKeys: new Map([[0, genesis.epoch0Key]]) } : {}),
-    });
-    const admission = createAdmission(session, { peers, wrapKey: device.wrapKey, store: device.store, subject, memberIntervalMs: 50, waitingIntervalMs: 20, ...admissionOptions });
-    const value = { device, session, admission, peers, close: async () => { admission.close(); await session.close(); } };
-    opened.push(value);
-    return value;
-  }
-  return { host, participant, close: async () => { for (const value of opened.splice(0).reverse()) await value.close().catch(() => {}); } };
-}
 const messages = async participant => (await participant.session.readEvents({ topics: ['message'] })).events.map(event => event.payload);
 
 test('keyring keys derive deterministically per log, and the member record is reader-only', async () => {
@@ -90,7 +32,7 @@ test('keyring keys derive deterministically per log, and the member record is re
 });
 
 test('a new owner device lets itself in with the passkey while no member is online, and reads the page', async () => {
-  const w = await world();
+  const w = await keyringWorld();
   try {
     const laptop = await w.participant();
     await (await laptop.session.command('say', 'before the passkey', { operationId: 'm-1' })).materialized();
@@ -131,7 +73,7 @@ test('a new owner device lets itself in with the passkey while no member is onli
 });
 
 test('rotation seals to the keyring without the passkey; paranoid mode and removal take it away', async () => {
-  const w = await world();
+  const w = await keyringWorld();
   try {
     const laptop = await w.participant();
     const passkey = secret();
@@ -168,7 +110,7 @@ test('rotation seals to the keyring without the passkey; paranoid mode and remov
 });
 
 test('a keyring lets in only owner devices, never an agent; only administrators enroll; remove rotates', async () => {
-  const w = await world();
+  const w = await keyringWorld();
   try {
     const laptop = await w.participant();
     const first = await laptop.admission.call('admission.keyring.enroll', hex(secret()), { scope: 'page' });
@@ -202,4 +144,58 @@ test('a keyring lets in only owner devices, never an agent; only administrators 
     await until(() => agent.admission.state.phase === 'waiting-admission', 'agent waits');
     await assert.rejects(agent.admission.call('admission.keyring.unlock', hex(passkey)), { code: 'KEYRING_OWNER_ONLY' });
   } finally { await w.close(); }
+});
+
+test('Home links, resumes an interrupted rotation, and retires only that child keyring', async () => {
+  const { homeCommand } = await import('../../tools/cli/lib/home.mjs');
+  const { createPhysicalSession } = await import('../../collaboration/test/physical-fixture.mjs');
+  const domain = await import('../../docs/tutorial/templates/home/domain.mjs');
+  const home = await createPhysicalSession({
+    definition: domain.definition, imports: { 'app/home': domain.imports['app/home'] }, topics: { home: domain.topics.home },
+  });
+  const w = await keyringWorld();
+  try {
+    await home.groups.create({
+      topics: { homeRecovery: domain.topics.homeRecovery }, imports: { 'app/home-recovery': domain.imports['app/home-recovery'] },
+      memberPolicy: { members: ['owner'] }, members: [home.identity.publicKey],
+    });
+    const child = await w.participant();
+    await until(() => child.admission.state.keyringEnroll, 'child ready for enrollment');
+    const pages = { home: { id: 'my-home' }, child: { id: 'my-child', bare_url: 'https://child.example/' } };
+    const workspace = {
+      config: { pages },
+      page: async slug => pages[slug],
+      client: async () => ({ home: { get: async () => ({ home: { account: pages.home, orgs: [] } }) } }),
+    };
+    let detached = 0, interrupt = false;
+    const extensions = { async call(name, args) {
+      if (interrupt && name === 'admission.keyring.remove') throw Error('Child unavailable');
+      return child.admission.call(name, ...args);
+    } };
+    const attach = async (_, id) => ({
+      session: id === pages.home.id ? home : { applicationId: 'native-endpoint', extensions },
+      async detach() { detached++; },
+    });
+    const run = (action, flags = {}) => homeCommand(workspace, [action, 'child'], flags, { attach });
+    const read = async () => (await home.query('homeRecovery', { logId: child.session.logId })).value;
+    assert.equal((await run('link')).enrolled, true);
+    const original = await read();
+    assert.equal(original.pending, false);
+    assert.ok(child.session.isMember(original.keyring));
+    assert.ok(!JSON.stringify((await home.query('directory')).value).includes(original.secret));
+    interrupt = true;
+    await assert.rejects(run('rotate'), /Child unavailable/u);
+    const pending = await read();
+    assert.equal(pending.pending, true);
+    assert.equal(pending.previous, original.keyring);
+    assert.notEqual(pending.secret, original.secret);
+    interrupt = false;
+    await run('rotate');
+    const active = await read();
+    assert.equal(active.secret, pending.secret);
+    assert.equal(active.pending, false);
+    assert.ok(child.session.isMember(active.keyring));
+    assert.equal(child.session.isMember(original.keyring), false);
+    assert.equal(detached, 6);
+  } finally { await w.close(); await home.close(); }
 });

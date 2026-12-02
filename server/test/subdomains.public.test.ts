@@ -496,6 +496,18 @@ describe("Named page subdomains & bare-domain routing", () => {
       body: JSON.stringify({ subdomain: "alpha-site", reassign: true }),
     }), env);
     expect(ungrantedMove.status).toBe(403);
+
+    // Move onto an already named destination using the owning account.
+    const move = await route(new Request(`${BASE}/dashboard/domains/subdomains`, {
+      method: "POST",
+      headers: { Cookie: pageA.session!, Origin: BASE, "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify({ tendril_id: pageB.id, subdomain: "alpha-site", reassign: true }),
+    }), env);
+    expect(move.status).toBe(200);
+    expect(await move.json()).toMatchObject({ subdomain: "alpha-site", previous_tendril_id: pageA.id });
+    const rows = await env.ACCOUNTS.prepare("SELECT subdomain, tendril_id FROM page_subdomains WHERE tendril_id IN (?, ?)")
+      .bind(pageA.id, pageB.id).all();
+    expect(rows.results).toEqual([{ subdomain: "alpha-site", tendril_id: pageB.id }]);
   });
 
   it("grants collision-free semantic <slug>-<id4> subdomains on Free tier without consuming paid vanity slots, and skips them in Paranoid Mode", async () => {

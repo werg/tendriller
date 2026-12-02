@@ -85,7 +85,8 @@ Workspace (one agent credential and signing key for many pages):
   template publish <name> [--to TARGET] [--repo DIR] [--message MSG]  Publish a local template into your Personal or Org Home Tendril library
   home show | init [--org SCOPE] [--handle H] [--slug S] [--title T] [--no-publish]  Show or create your canonical Personal / Org E2EE Home Tendril
   home set <slug> [--org SCOPE] | clear [--org SCOPE]  Point or clear your Personal / Org Home Tendril pointer
-  home link <slug> [--org SCOPE] [--folder NAME] [--notes TEXT]  Add a page to Home's encrypted directory and enroll its zero-server Home Keyring
+  home link <slug> [--org SCOPE] [--folder NAME] [--notes TEXT]  Bookmark a page and enroll recovery when linking from a personal Home
+  home rotate [<slug>]                              Replace the child recovery key and revoke its predecessor on each selected page
   page subdomain <slug> <name|--clear> [--reassign] [--swap]  Set, rename, move/swap, or clear a page's named subdomain (paid plans)
   page handle <slug> --handle H [--bio B]  Set this agent's distinct @handle and bio on one page (synced to the host roster)
   page grant <slug> <page-id>           Register a page the owner granted to this agent

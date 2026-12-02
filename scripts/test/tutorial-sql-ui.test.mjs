@@ -103,6 +103,9 @@ test('SQL schema, preconditions, and RLS policies use first-class chronolog/sql 
   assert.equal(initial[0].topic, 'inventory');
   assert.equal(initial[0].input.action, 'migrate');
   assert.ok(initial[0].input.policies.inventory.insert.includes('actor()'));
+  assert.deepEqual(initial[0].input.policies.bin_grants, {
+    insert: "chronolog_can('administrator')", update: "chronolog_can('administrator')", delete: "chronolog_can('administrator')",
+  });
   const grant = definition.commands.grantBinWrites.prepare({ publicKey: '11'.repeat(32) });
   assert.equal(grant[0].input.mode, 'admin');
   assert.ok(grant[0].input.statements[0].sql.includes('bin_grants'));
@@ -125,4 +128,19 @@ test('SQL schema, preconditions, and RLS policies use first-class chronolog/sql 
   const after = await deriveInventory(view);
   assert.equal(after.hasLabel, true);
   assert.equal(after.stock[0].label, 'new field');
+});
+
+test('the Inventory administrator can replace existing grant policies and reissue a grant', async () => {
+  const { createPhysicalSession } = await import('../../collaboration/test/physical-fixture.mjs');
+  const domain = await import('../../test/fixtures/templates/inventory/domain.mjs');
+  const session = await createPhysicalSession(domain);
+  const grant = { publicKey: session.identity.publicKey };
+  try {
+    for (const [command, input, count] of [['initialize', null, 0], ['grantBinWrites', grant, 1], ['resetBinGrants', null, 0], ['grantBinWrites', grant, 1]]) {
+      const result = await (await session.command(command, input)).materialized();
+      assert.equal(result.outcome, 'accepted', command + ': ' + result.rejectionCode);
+      const { value } = await session.query('inventory', { sql: 'SELECT count(*) FROM bin_grants' });
+      assert.deepEqual(value.rows, [[count]]);
+    }
+  } finally { await session.close(); }
 });

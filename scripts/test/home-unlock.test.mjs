@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  deriveHomePageSecret,
   deriveKeyringKeys,
   HOME_KEYRING_LABEL,
   keyringMemberRecord,
@@ -10,27 +9,14 @@ import {
 import {
   attachHomeUnlockResponder,
   buildHomeBounceUrl,
-  deriveHomePageSecret as kitDeriveHomePageSecret,
-  generateHomeKeyringSeed,
   tryHomeUnlock,
-} from '../../docs/tutorial/shared/helpers/home-unlock.mjs';
+} from '../../session/home-unlock.mjs';
 
 const LOG_A = 'a'.repeat(64);
-const LOG_B = 'b'.repeat(64);
+const newSecret = () => Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('hex');
 
-test('deriveHomePageSecret isolates secrets per (origin, logId) and matches between core and kit', async () => {
-  const seed = generateHomeKeyringSeed();
-  const sA1 = await deriveHomePageSecret(seed, 'https://notes-1a2b.tendriller.site/path', LOG_A);
-  const sA1Kit = await kitDeriveHomePageSecret(seed, 'https://notes-1a2b.tendriller.site/', LOG_A);
-  const sA2 = await deriveHomePageSecret(seed, 'https://other-9z8y.tendriller.site/', LOG_A);
-  const sB1 = await deriveHomePageSecret(seed, 'https://notes-1a2b.tendriller.site/', LOG_B);
-
-  assert.equal(sA1, sA1Kit, 'core and kit derive identical per-page secrets');
-  assert.notEqual(sA1, seed, 'child never receives raw Home seed');
-  assert.notEqual(sA1, sA2, 'different origin derives unrelated secret');
-  assert.notEqual(sA1, sB1, 'different logId derives unrelated secret');
-
-  const keys = await deriveKeyringKeys(Buffer.from(sA1, 'hex'), LOG_A);
+test('a child Home credential enrolls a reader-only keyring', async () => {
+  const keys = await deriveKeyringKeys(Buffer.from(newSecret(), 'hex'), LOG_A);
   try {
     const member = keyringMemberRecord(keys, 'home');
     assert.equal(member.label, HOME_KEYRING_LABEL);
@@ -44,7 +30,7 @@ test('deriveHomePageSecret isolates secrets per (origin, logId) and matches betw
 });
 
 test('window.open + postMessage handoff delivers only the launched page secret and ignores foreign origins', async () => {
-  const seed = generateHomeKeyringSeed();
+  const pageSecret = newSecret();
   const homeListeners = new Set();
   const childListeners = new Set();
   const childOrigin = 'https://notes-abcd.tendriller.site';
@@ -70,7 +56,7 @@ test('window.open + postMessage handoff delivers only the launched page secret a
   };
   childWin.opener = homeWin;
 
-  const responder = attachHomeUnlockResponder({ getSeed: () => seed, targetWindow: homeWin });
+  const responder = attachHomeUnlockResponder({ getPageSecret: (origin, logId) => origin === childOrigin && logId === LOG_A ? pageSecret : null, targetWindow: homeWin });
   try {
     // Launch the child page from Home
     responder.openPage(`${childOrigin}/`, { logId: LOG_A });
@@ -98,14 +84,14 @@ test('window.open + postMessage handoff delivers only the launched page secret a
     });
     assert.deepEqual(res, { unlocked: true, via: 'opener' });
     assert.equal(receivedScope, 'home');
-    assert.equal(receivedSecret, await deriveHomePageSecret(seed, childOrigin, LOG_A));
+    assert.equal(receivedSecret, pageSecret);
   } finally {
     responder.close();
   }
 });
 
 test('top-level #fragment bounce unlocks allowlisted pages without touching any server and strips fragment', async () => {
-  const seed = generateHomeKeyringSeed();
+  const pageSecret = newSecret();
   const childOrigin = 'https://hub-5678.tendriller.site';
   const homeUrl = 'https://home-1234.tendriller.site/';
   const storage = new Map();
@@ -124,7 +110,7 @@ test('top-level #fragment bounce unlocks allowlisted pages without touching any 
   assert.ok(bounceUrl.startsWith(`${homeUrl}#home-admit=`), 'request travels strictly in URL fragment');
 
   const responder = attachHomeUnlockResponder({
-    getSeed: () => seed,
+    getPageSecret: (origin, logId) => origin === childOrigin && logId === LOG_A ? pageSecret : null,
     isAllowedOrigin: origin => origin === childOrigin,
   });
   const handled = await responder.handleBounceHash(new URL(bounceUrl).hash);
@@ -132,7 +118,7 @@ test('top-level #fragment bounce unlocks allowlisted pages without touching any 
   assert.ok(handled.redirectUrl?.startsWith(`${childOrigin}/#home-unlock=`), 'reply travels strictly in URL fragment');
 
   // Unlisted origin is denied cleanly
-  const denied = await attachHomeUnlockResponder({ getSeed: () => seed, isAllowedOrigin: () => false })
+  const denied = await attachHomeUnlockResponder({ getPageSecret: (origin, logId) => origin === childOrigin && logId === LOG_A ? pageSecret : null, isAllowedOrigin: () => false })
     .handleBounceHash(new URL(bounceUrl).hash);
   assert.equal(denied.reason, 'origin_denied');
   assert.equal(denied.redirectUrl, undefined);
@@ -146,6 +132,6 @@ test('top-level #fragment bounce unlocks allowlisted pages without touching any 
     unlock: async secret => { unlockedSecret = secret; },
   });
   assert.deepEqual(result, { unlocked: true, via: 'fragment' });
-  assert.equal(unlockedSecret, await deriveHomePageSecret(seed, childOrigin, LOG_A));
+  assert.equal(unlockedSecret, pageSecret);
   assert.equal(replacedUrl, '/', 'fragment stripped immediately from browser history');
 });

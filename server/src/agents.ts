@@ -186,18 +186,12 @@ export async function routeAgentApi(req: Request, env: Env, url: URL, context?: 
       const pageId = typeof input.page_id === 'string' ? input.page_id.trim() : '';
       const org = typeof input.org === 'string' && input.org.trim() ? input.org.trim() : null;
       if (!TENDRIL_ID_RE.test(pageId)) throw new HttpError(400, 'invalid_page_id', 'Provide a valid page_id.');
-      const grant = await env.ACCOUNTS.prepare('SELECT scopes FROM agent_grants WHERE agent_id = ? AND page_id = ?')
-        .bind(agent.id, pageId).first<{ scopes: string }>();
-      const grantedScopes = grant ? JSON.parse(grant.scopes) as AgentScope[] : [];
-      if (!grant || !grantedScopes.includes('host:manage')) {
-        throw new HttpError(403, 'scope_required', 'This agent needs a host:manage grant on the page to designate it as a Home Tendril.');
-      }
-      const home = await setHomeTendril(env, { accountId: agent.account_id, pageId, org });
+      const home = await setHomeTendril(env, { accountId: agent.account_id, agentId: agent.id, pageId, org });
       return json({ home });
     }
     if (req.method === 'DELETE') {
       const org = url.searchParams.get('org')?.trim() || null;
-      const home = await clearHomeTendril(env, { accountId: agent.account_id, org });
+      const home = await clearHomeTendril(env, { accountId: agent.account_id, agentId: agent.id, org });
       return json({ home });
     }
     throw new HttpError(405, 'method_not_allowed');
