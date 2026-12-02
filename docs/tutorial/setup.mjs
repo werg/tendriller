@@ -13,7 +13,7 @@ import {describeReadiness,requireCreationReady} from '@tendriller/core';
 import {buildWorkspacePage,copyTemplateToPage,initializeWorkspacePage,listTemplates,loadTemplate,pageSource,publishWorkspacePage} from '@tendriller/tools/templates';
 import {requireEmptyPageFolder,requireSlug,workspace,workspaceRoot} from '@tendriller/kit/local';
 const sourceModule=async(slug,name)=>import(pathToFileURL(join((await pageSource(workspaceRoot,slug)).directory,name)).href);
-export async function createPage(slug,{template='notes',name,icon,'theme-color':themeColor}={}) {
+export async function createPage(slug,{template='notes',name,icon,'theme-color':themeColor,'agent-handle':agentHandleOpt,'agent-bio':agentBioOpt,handle,bio}={}) {
  requireSlug(slug);
  const names=(await listTemplates(workspaceRoot)).map(item=>item.name);
  if(!names.includes(template))throw Error(`Choose --template ${names.join(', ')}`);
@@ -25,7 +25,9 @@ export async function createPage(slug,{template='notes',name,icon,'theme-color':
  const cleanIcon=typeof icon==='string'&&icon.trim()?icon.trim():manifest.page.icon;
  const cleanTheme=typeof themeColor==='string'&&themeColor.trim()?themeColor.trim():manifest.page.themeColor;
  const title=name??manifest.params.title?.default??manifest.title;
- const page=await selected.createPage(slug,{name:title,...(cleanIcon?{icon:cleanIcon}:{}),...(cleanTheme?{theme_color:cleanTheme}:{})});
+ const agent_handle=agentHandleOpt??handle;
+ const agent_bio=agentBioOpt??bio;
+ const page=await selected.createPage(slug,{name:title,...(cleanIcon?{icon:cleanIcon}:{}),...(cleanTheme?{theme_color:cleanTheme}:{}),...(agent_handle!==undefined?{agent_handle}:{}),...(agent_bio!==undefined?{agent_bio}:{})});
  await copyTemplateToPage(workspaceRoot,slug,template,{params:manifest.params.title?{title}:{}});
  return{
    slug,id:page.id,page_url:page.page_url,template,
@@ -97,7 +99,7 @@ function parseGenesisOptions(values) {
   return out;
 }
 export async function run(action,args) {
- const{values,positionals}=parseArgs({args,allowPositionals:true,strict:true,options:{template:{type:'string'},name:{type:'string'},icon:{type:'string'},'theme-color':{type:'string'},events:{type:'boolean'},'admission-schedule':{type:'string'},seals:{type:'string'},'signal-policy':{type:'string'},'snapshot-trust':{type:'string'},fuel:{type:'string'},paranoid:{type:'boolean'},'browser-first':{type:'boolean'},'owner-grant':{type:'string'},authority:{type:'string'},'open-read':{type:'string'},'open-write':{type:'string'},signers:{type:'string'},threshold:{type:'string'}}});
+ const{values,positionals}=parseArgs({args,allowPositionals:true,strict:true,options:{template:{type:'string'},name:{type:'string'},icon:{type:'string'},'theme-color':{type:'string'},'agent-handle':{type:'string'},'agent-bio':{type:'string'},handle:{type:'string'},bio:{type:'string'},events:{type:'boolean'},'admission-schedule':{type:'string'},seals:{type:'string'},'signal-policy':{type:'string'},'snapshot-trust':{type:'string'},fuel:{type:'string'},paranoid:{type:'boolean'},'browser-first':{type:'boolean'},'owner-grant':{type:'string'},authority:{type:'string'},'open-read':{type:'string'},'open-write':{type:'string'},signers:{type:'string'},threshold:{type:'string'}}});
  const[slug]=positionals;if(action==='new')return createPage(slug,values);
  const selected=await workspace(),context=await selected.pageContext(requireSlug(slug));
  if(action==='demo'){await sourceModule(slug,'demo.mjs');return;}
