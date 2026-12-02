@@ -150,12 +150,19 @@ const STYLE = `
  * `onAttention()` is called when the view needs the person's eyes even if it is tucked away in a sheet:
  * an opened "admit this device" code, an invite being presented, or a device waiting for approval.
  */
-export function mountDevices({ root, session, pageUrl = location.href, storage, configuration = null, onAttention = null }) {
+export function mountDevices({ root, session, pageUrl = location.href, storage, configuration = null, onAttention = null, onAttentionEnd = null }) {
   adoptDesign(document, { page: false });
   if (!document.getElementById('dv-style')) document.head.append(element('style', { id: 'dv-style', textContent: STYLE }));
   const prefix = root.id || 'devices';
   const ids = { mode: `${prefix}-paranoid`, kind: `${prefix}-invite-kind`, role: `${prefix}-invite-role`, days: `${prefix}-invite-days`, owner: `${prefix}-owner-grant` };
   const attention = () => { try { onAttention?.(); } catch { /* the page's own concern */ } };
+  const dismissAttention = () => {
+    try {
+      if (onAttentionEnd) onAttentionEnd();
+      else root.closest('dialog[open].ds-sheet')?.querySelector('.ds-sheet-head button[aria-label="Close"]')?.click();
+    } catch { /* the page's own concern */ }
+  };
+  let inviteAttention = false, pendingAttention = false;
   const banner = element('div', { role: 'status', className: 'admission-banner' });
   const setBanner = (text, ...extra) => { banner.replaceChildren(element('span', { textContent: text }), ...extra); banner.hidden = !text; };
   const status = element('p', { role: 'status', className: 'dv-status' });
@@ -270,6 +277,10 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
       setBanner(waitingText(value));
       if (value.error && value.phase !== 'admitted' && banner.textContent) banner.firstChild.textContent += ` (Last attempt: ${value.error}.)`;
     }
+    if (inviteAttention && value.phase === 'admitted' && !banner.dataset.busy) {
+      inviteAttention = false;
+      dismissAttention();
+    }
     renderLink(value);
     renderHomeUnlock(value);
     renderPasskey(value);
@@ -322,7 +333,13 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
     });
     // A new device waiting for this administrator: bring the view forward once per new request.
     const pendingKeys = value.administrator ? value.pending.map(item => item.publicKey).sort().join() : '';
-    if (pendingKeys && pendingKeys !== pendingSeen && !pendingKeys.split(',').every(key => pendingSeen.includes(key))) attention();
+    if (pendingKeys && pendingKeys !== pendingSeen && !pendingKeys.split(',').every(key => pendingSeen.includes(key))) {
+      if (!root.closest('dialog[open].ds-sheet')) pendingAttention = true;
+      attention();
+    } else if (!pendingKeys && pendingAttention && !banner.dataset.busy) {
+      pendingAttention = false;
+      dismissAttention();
+    }
     pendingSeen = pendingKeys;
     adminTools.hidden = !value.administrator;
     mode.checked = value.paranoid === true; mode.disabled = !value.administrator;
@@ -539,6 +556,7 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
   const fragment = location.hash.slice(1);
   if (/^invite=[0-9a-f]{32}\.[0-9a-f]{64}$/u.test(fragment)) {
     history.replaceState(history.state, '', location.pathname + location.search);
+    inviteAttention = !root.closest('dialog[open].ds-sheet');
     setBanner('Presenting your invite…'); attention();
     void call('admission.redeem', fragment).then(render).catch(() => {});
   }
