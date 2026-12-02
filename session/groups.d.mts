@@ -21,6 +21,7 @@ export interface GroupDeclareResult {
   readonly recipients?: readonly string[];
   readonly members?: readonly string[];
   readonly note?: string;
+  readonly blockedBySeals?: readonly string[];
 }
 
 export interface GroupDeclareOptions {
@@ -35,6 +36,15 @@ export function normalizeSelector(value: string): string;
 export function normalizeGroupDeclaration(label: string, raw: unknown): GroupDeclaration;
 export function declaredGroups(manifest: unknown): Record<string, GroupDeclaration>;
 export function groupedTopics(groups: Record<string, GroupDeclaration> | null | undefined): Set<string>;
+export function partitionGroupReducers<T extends { readonly module: string }>(options: {
+  readonly imports?: Readonly<Record<string, string>>;
+  readonly topics?: Readonly<Record<string, T>>;
+  readonly groups: Readonly<Record<string, GroupDeclaration>>;
+}): Promise<{
+  defaultTopics: Record<string, T>;
+  defaultImports: Readonly<Record<string, string>>;
+  groupReducers: Record<string, { bindings: Record<string, T>; imports: Record<string, string> }>;
+}>;
 export function topicConflicts(session: unknown, id: string, decl: GroupDeclaration): NonNullable<GroupDeclareResult['conflicts']>;
 export function groupRequests(session: unknown): Record<string, { readonly box: unknown; readonly author: string }>;
 export function declareGroup(session: unknown, decl: GroupDeclaration, options?: GroupDeclareOptions): Promise<GroupDeclareResult>;

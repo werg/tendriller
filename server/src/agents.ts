@@ -402,7 +402,7 @@ async function listAgentPages(env: Env, agent: GrantedAgent, url: URL) {
   const grants = new Map((await env.ACCOUNTS.prepare('SELECT page_id,scopes,granted_by,granted_at FROM agent_grants WHERE agent_id=?')
     .bind(agent.id).all<{ page_id: string; scopes: string; granted_by: string; granted_at: number }>()).results.map(row => [row.page_id, row]));
   const pages = await Promise.all(rows.pages.map(async row => {
-    let detail: { name?: string; subdomain?: string | null; page_url?: string; open_url?: string; bare_url?: string; fallback_page_url?: string; application?: { id: string }; expires_at?: number | null; claimed?: boolean; primary_agent_id?: string | null; is_primary?: boolean; agents?: unknown[] } = {};
+    let detail: { name?: string; subdomain?: string | null; page_url?: string; open_url?: string; bare_url?: string; fallback_page_url?: string; application?: { id: string }; expires_at?: number | null; claimed?: boolean; agent_handle?: string | null; agent_bio?: string; custom_handle?: boolean; primary_agent_id?: string | null; is_primary?: boolean; agents?: unknown[] } = {};
     try {
       const response = await pageStub(env, row.id).fetch(new Request('https://tendril.internal/agent-summary', { headers: { [AGENT_HEADER]: agent.id } }));
       if (response.ok) detail = await response.json(); else await response.body?.cancel();
@@ -414,6 +414,7 @@ async function listAgentPages(env: Env, agent: GrantedAgent, url: URL) {
       page_url: detail.page_url ?? null, open_url: detail.open_url ?? null, bare_url: detail.bare_url ?? null, fallback_page_url: detail.fallback_page_url ?? null,
       api: `${publicBase(env)}/api/agent/pages/${row.id}`,
       scopes: grant ? JSON.parse(grant.scopes) as AgentScope[] : [], granted_by: grant?.granted_by ?? null, granted_at: grant?.granted_at ?? null,
+      agent_handle: detail.agent_handle ?? agent.handle, agent_bio: detail.agent_bio ?? agent.bio, custom_handle: detail.custom_handle ?? false,
       application: detail.application ?? (row.application_id ? { id: row.application_id } : null), state: row.lifecycle === 'held' ? 'held' : row.lifecycle === 'archived' || row.lifecycle === 'host_data_deleted' ? 'archived' : 'active',
       claimed: detail.claimed ?? null, expires_at: detail.expires_at ?? null,
       primary_agent_id: detail.primary_agent_id ?? null, is_primary: detail.is_primary ?? false,
@@ -449,7 +450,7 @@ async function createAgentPage(req: Request, env: Env, agent: GrantedAgent): Pro
   if (env.CREATE_RATE && !(await env.CREATE_RATE.limit({ key: 'agent:' + agent.id })).success)
     throw new HttpError(429, 'rate_limited', 'Creation rate limit reached');
   const input = await body(req, 64 * 1024);
-  for (const key of Object.keys(input)) if (!['name', 'mode', 'application', 'subdomain', 'icon', 'theme_color', 'slug'].includes(key))
+  for (const key of Object.keys(input)) if (!['name', 'mode', 'application', 'subdomain', 'icon', 'theme_color', 'slug', 'agent_handle', 'agent_bio'].includes(key))
     throw new HttpError(400, 'bad_request', `Unknown page field ${key}`);
   if (input.name !== undefined && (typeof input.name !== 'string' || input.name.length > 200)) throw new HttpError(400, 'bad_request', 'name must be a string');
   if (input.subdomain !== undefined && typeof input.subdomain !== 'string') throw new HttpError(400, 'invalid_subdomain', 'subdomain must be a string');
@@ -471,7 +472,11 @@ async function createAgentPage(req: Request, env: Env, agent: GrantedAgent): Pro
     }
     requestedSubdomain = await validateSubdomainForNewPage(env, claimed, input.subdomain);
   }
-  const { subdomain: _ignoredSubdomain, slug: pageSlug, ...createPayload } = input;
+  const { subdomain: _ignoredSubdomain, slug: pageSlug, agent_handle: rawPageHandle, agent_bio: rawPageBio, ...createPayload } = input;
+  const hasCustomPageHandle = rawPageHandle !== undefined && rawPageHandle !== null && String(rawPageHandle).trim() !== '';
+  const pageAgentHandle = hasCustomPageHandle ? validAgentHandle(rawPageHandle) : validAgentHandle(agent.handle);
+  const pageAgentBio = rawPageBio !== undefined ? validAgentBio(rawPageBio) : agent.bio;
+  const customPageProfile = hasCustomPageHandle || rawPageBio !== undefined;
   const pageName = typeof input.name === 'string' && input.name.trim() ? input.name.trim().slice(0, 100) : null;
   const applicationId = isPlainObject(input.application) && typeof input.application.id === 'string' ? input.application.id : null;
   const doBody = JSON.stringify({ ...createPayload, ...(claimed ? {} : { owner: agent.owner_email }) });
@@ -506,7 +511,8 @@ async function createAgentPage(req: Request, env: Env, agent: GrantedAgent): Pro
           method: 'POST',
           headers: {
             'x-tendril-id': id, 'Content-Type': 'application/json', [AGENT_HEADER]: agent.id,
-            'x-tendril-agent-handle': agent.handle, 'x-tendril-agent-bio': encodeURIComponent(agent.bio),
+            'x-tendril-agent-handle': pageAgentHandle, 'x-tendril-agent-bio': encodeURIComponent(pageAgentBio),
+            ...(customPageProfile ? { 'x-tendril-agent-custom-profile': '1' } : {}),
             'x-tendril-agent-key': agent.public_key, 'x-tendril-agent-wrap-key': agent.wrap_key,
             ...(agent.pq_wrap_key ? { 'x-tendril-agent-pq-wrap-key': agent.pq_wrap_key } : {}),
             ...(claimed ? { 'x-account-id': claimed } : {}),

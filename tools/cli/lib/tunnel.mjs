@@ -1,0 +1,154 @@
+// General-purpose E2EE local webapp tunnel CLI (`tendril tunnel start|list` and `tendril hub tunnel`).
+// Works on ANY Tendril page (home-lab dashboards, ComfyUI/Jupyter, personal tools, OR coding-agent
+// `npm run dev` servers inside a Project Hub).
+import { spawn } from 'node:child_process';
+import { hostname as osHostname } from 'node:os';
+import { assertLoopbackTarget, normalizeTunnelId, sanitizeTunnelPath, serveLocalTunnel, watchTunnels } from '@tendriller/core/tunnel';
+import { attachPage } from './agent.mjs';
+import { ensureAgentRunning } from './session-leases.mjs';
+
+const fail = (code, message, exit = 64) => Object.assign(Error(message), { code, exit });
+
+function spawnManagedCommand(cmd, { cwd, signal } = {}) {
+  const useGroup = process.platform !== 'win32';
+  const child = spawn(cmd, {
+    cwd: cwd || process.cwd(),
+    shell: true,
+    detached: useGroup,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  const killTree = sig => {
+    if (useGroup && child.pid) {
+      try { process.kill(-child.pid, sig); return; } catch {}
+    }
+    try { child.kill(sig); } catch {}
+  };
+  const stopChild = () => {
+    killTree('SIGTERM');
+    const hard = setTimeout(() => killTree('SIGKILL'), 3000);
+    hard.unref?.();
+  };
+  signal?.addEventListener('abort', stopChild, { once: true });
+  return { child, stop: stopChild };
+}
+
+/**
+ * Start a live E2EE local tunnel attached to ANY Tendril page (`slug`).
+ * Optionally spawns a local dev server (`cmd`) and tears it down cleanly on abort.
+ */
+export async function startLocalTunnelForPage(workspace, slug, {
+  tunnelId = 'dev',
+  port,
+  host = '127.0.0.1',
+  title,
+  basePath = '/',
+  allowReaders = false,
+  cmd = null,
+  cwd = process.cwd(),
+  handle = null,
+  sessionId = null,
+  machineId = null,
+  noAutoAgent = false,
+  signal,
+  onEvent,
+} = {}) {
+  const id = normalizeTunnelId(tunnelId);
+  const target = assertLoopbackTarget({ host, port });
+  const cleanPath = sanitizeTunnelPath(basePath);
+  if (!noAutoAgent) await ensureAgentRunning(workspace, { onDemand: true, signal });
+
+  const page = await workspace.page(slug);
+  const owned = await attachPage(workspace, slug, { signal });
+  const managed = cmd ? spawnManagedCommand(cmd, { cwd, signal }) : null;
+  if (managed) {
+    managed.child.stderr?.on('data', chunk => {
+      onEvent?.({ tunnel: 'cmd_stderr', tunnelId: id, text: chunk.toString('utf8').trim().slice(0, 500) });
+    });
+    managed.child.on('exit', (code, sig) => {
+      onEvent?.({ tunnel: 'cmd_exit', tunnelId: id, code, signal: sig });
+    });
+  }
+
+  let served;
+  try {
+    served = serveLocalTunnel(owned.session, {
+      tunnelId: id,
+      port: target.port,
+      host: target.host,
+      title: title || `${id} (:${target.port})`,
+      basePath: cleanPath,
+      allowReaders: Boolean(allowReaders),
+      handle,
+      sessionId,
+      machineId,
+      hostname: osHostname(),
+      signal,
+      onRequest: info => onEvent?.({ tunnel: 'request', tunnelId: id, ...info }),
+    });
+    onEvent?.({
+      tunnel: 'started',
+      page: slug,
+      pageUrl: page.page_url ?? null,
+      tunnelId: id,
+      title: title || `${id} (:${target.port})`,
+      target: target.httpOrigin,
+      basePath: cleanPath,
+      allowReaders: Boolean(allowReaders),
+      ...(managed?.child?.pid ? { cmdPid: managed.child.pid } : {}),
+    });
+    await served.done;
+    return { tunnel: 'stopped', page: slug, tunnelId: id };
+  } finally {
+    try { await served?.close?.(); } catch {}
+    try { managed?.stop?.(); } catch {}
+    try { await owned.detach(); } catch {}
+  }
+}
+
+/** List currently online tunnels announced via ephemeral signals on a Tendril page. */
+export async function listTunnelsForPage(workspace, slug, { waitMs = 1200, noAutoAgent = false, signal } = {}) {
+  if (!noAutoAgent) await ensureAgentRunning(workspace, { onDemand: true, signal });
+  const owned = await attachPage(workspace, slug, { signal });
+  try {
+    const watcher = watchTunnels(owned.session, { signal });
+    try {
+      await new Promise(resolve => {
+        const t = setTimeout(resolve, waitMs);
+        signal?.addEventListener('abort', () => { clearTimeout(t); resolve(); }, { once: true });
+      });
+      return { page: slug, tunnels: watcher.list() };
+    } finally {
+      watcher.close();
+    }
+  } finally {
+    await owned.detach();
+  }
+}
+
+/** Top-level `tendril tunnel start|list` CLI command handler. */
+export async function tunnelCommand(workspace, args, flags, { signal, emit } = {}) {
+  const [sub, slugArg] = args;
+  const slug = slugArg ?? flags.page;
+  if (sub === 'list') {
+    if (!slug) throw fail('page_required', 'Use: tendril tunnel list <slug>');
+    return listTunnelsForPage(workspace, slug, { noAutoAgent: Boolean(flags['no-auto-agent']), signal });
+  }
+  if (sub === 'start') {
+    if (!slug) throw fail('page_required', 'Use: tendril tunnel start <slug> --port <port> [--name dev] [--title T] [--cmd "npm run dev"]');
+    if (flags.port === undefined) throw fail('port_required', 'Supply --port <1..65535> for the local loopback server to tunnel.');
+    return startLocalTunnelForPage(workspace, slug, {
+      tunnelId: flags.name ?? 'dev',
+      port: Number(flags.port),
+      host: flags.host ?? '127.0.0.1',
+      title: flags.title,
+      basePath: flags.path ?? '/',
+      allowReaders: Boolean(flags['allow-readers']),
+      cmd: flags.cmd ?? null,
+      handle: flags.handle ?? null,
+      noAutoAgent: Boolean(flags['no-auto-agent']),
+      signal,
+      onEvent: ev => { void emit?.(ev)?.catch?.(() => {}); },
+    });
+  }
+  throw fail('tunnel_action_unknown', 'Use: tendril tunnel start <slug> --port <port> [--name ID] [--title T] [--host 127.0.0.1] [--path /] [--cmd CMD] [--allow-readers] | list <slug>');
+}

@@ -1,0 +1,280 @@
+// Unit + integration tests for E2EE local webapp tunnels (`session/tunnel.mjs`):
+// - Loopback-only target & path SSRF guards
+// - Real local Node HTTP server proxied over chunked E2EE signals AND binary WebRTC DataChannel
+// - Multi-chunk binary payloads (32 KiB), POST JSON, header/CSP stripping, loopback redirect rewriting
+// - Chronolog `$admission` authorization enforcement (writer default, opt-in allowReaders, outsider 403)
+// - Bidirectional WebSocket tunneling
+// - Ephemeral `watchTunnels` honest TTL auto-expiry & immediate clean-shutdown offline status.
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { createServer } from 'node:http';
+import {
+  assertLoopbackTarget,
+  createTunnelClient,
+  decodeTunnelBinaryFrame,
+  encodeTunnelBinaryFrame,
+  sanitizeTunnelPath,
+  serveLocalTunnel,
+  watchTunnels,
+} from '../../session/tunnel.mjs';
+
+function createInMemorySignalBus(members) {
+  const subs = new Set();
+  const makeSession = publicKey => {
+    const ac = new AbortController();
+    return {
+      identity: { publicKey },
+      signal: ac.signal,
+      async topic(name) {
+        if (name === '$admission') return { members };
+        return null;
+      },
+      signals: {
+        async send(topic, payload, { ttlMs = 20_000 } = {}) {
+          const frame = { topic, payload: structuredClone(payload), authorId: publicKey, ttlMs };
+          queueMicrotask(() => {
+            for (const sub of [...subs]) {
+              if (sub.topics.includes(topic)) sub.push(frame);
+            }
+          });
+        },
+        subscribe({ topics, signal } = {}) {
+          const queue = [];
+          const wakes = [];
+          const entry = {
+            topics: Array.isArray(topics) ? topics : [topics],
+            push(frame) {
+              queue.push(frame);
+              wakes.splice(0).forEach(fn => fn());
+            },
+          };
+          subs.add(entry);
+          const merged = signal ? AbortSignal.any([ac.signal, signal]) : ac.signal;
+          const cleanup = () => {
+            subs.delete(entry);
+            wakes.splice(0).forEach(fn => fn());
+          };
+          merged.addEventListener('abort', cleanup, { once: true });
+          return {
+            async *[Symbol.asyncIterator]() {
+              try {
+                while (!merged.aborted) {
+                  if (queue.length) { yield queue.shift(); continue; }
+                  await new Promise(resolve => {
+                    wakes.push(resolve);
+                  });
+                }
+              } finally {
+                cleanup();
+              }
+            },
+          };
+        },
+      },
+      close() { ac.abort(); },
+    };
+  };
+  return { makeSession };
+}
+
+class MockWebSocket extends EventTarget {
+  constructor(url, protocols) {
+    super();
+    this.url = url;
+    this.protocol = Array.isArray(protocols) ? (protocols[0] || '') : (protocols || '');
+    this.readyState = 0;
+    this.binaryType = 'arraybuffer';
+    queueMicrotask(() => {
+      this.readyState = 1;
+      this.dispatchEvent(new Event('open'));
+    });
+  }
+  send(data) {
+    queueMicrotask(() => {
+      if (this.readyState !== 1) return;
+      if (typeof data === 'string') {
+        this.dispatchEvent(new MessageEvent('message', { data: `echo:${data}` }));
+      } else {
+        const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
+        const out = new Uint8Array(bytes.byteLength);
+        for (let i = 0; i < bytes.byteLength; i++) out[i] = bytes[i] ^ 0xff;
+        this.dispatchEvent(new MessageEvent('message', { data: out.buffer }));
+      }
+    });
+  }
+  close(code = 1000, reason = '') {
+    if (this.readyState === 3) return;
+    this.readyState = 3;
+    const ev = new Event('close');
+    ev.code = code;
+    ev.reason = reason;
+    this.dispatchEvent(ev);
+  }
+}
+
+test('assertLoopbackTarget and sanitizeTunnelPath enforce strict loopback-only anti-SSRF rules', () => {
+  const ok1 = assertLoopbackTarget({ port: 5173 });
+  assert.equal(ok1.httpOrigin, 'http://127.0.0.1:5173');
+  assert.equal(ok1.wsOrigin, 'ws://127.0.0.1:5173');
+  assert.equal(assertLoopbackTarget({ host: '::1', port: 3000 }).httpOrigin, 'http://[::1]:3000');
+  assert.equal(assertLoopbackTarget({ host: 'localhost', port: 8080 }).httpOrigin, 'http://localhost:8080');
+
+  for (const badHost of ['0.0.0.0', '169.254.169.254', '10.0.0.1', '192.168.1.5', 'example.com', '127.0.0.1.evil.com']) {
+    assert.throws(() => assertLoopbackTarget({ host: badHost, port: 80 }), { code: 'TUNNEL_TARGET_NOT_LOOPBACK' });
+  }
+  for (const badPort of [0, -1, 65536, 3.14, 'abc', undefined]) {
+    assert.throws(() => assertLoopbackTarget({ host: '127.0.0.1', port: badPort }), { code: 'TUNNEL_PORT_INVALID' });
+  }
+  assert.equal(sanitizeTunnelPath('/api/v1?x=1'), '/api/v1?x=1');
+  for (const badPath of ['//evil.com/x', 'http://evil.com/', '/a\r\nX-Injected: 1', '/a\0b']) {
+    assert.throws(() => sanitizeTunnelPath(badPath), { code: 'TUNNEL_PATH_INVALID' });
+  }
+
+  const encoded = encodeTunnelBinaryFrame({ k: 'http_res', id: 'r1', status: 200 }, new Uint8Array([1, 2, 3, 4]));
+  const decoded = decodeTunnelBinaryFrame(encoded);
+  assert.deepEqual(decoded.header, { k: 'http_res', id: 'r1', status: 200 });
+  assert.deepEqual([...decoded.body], [1, 2, 3, 4]);
+});
+
+test('serveLocalTunnel + createTunnelClient proxy HTTP (GET/POST/32KiB binary/redirect/headers), WebSockets, auth & TTL expiry end-to-end', { timeout: 30_000 }, async t => {
+  // Start a real loopback Node HTTP dev server on an ephemeral port.
+  const bigPayload = new Uint8Array(32 * 1024);
+  for (let i = 0; i < bigPayload.length; i++) bigPayload[i] = i & 0xff;
+
+  let serverPort = 0;
+  const httpServer = createServer(async (req, res) => {
+    if (req.url === '/') {
+      res.writeHead(200, {
+        'Content-Type': 'text/html; charset=utf-8',
+        'X-Frame-Options': 'DENY',
+        'Content-Security-Policy': "frame-ancestors 'none'; default-src 'self'",
+        'X-Custom-Dev': 'vite-ok',
+      });
+      res.end('<!doctype html><html><head><title>Dev App</title></head><body><h1>Hello from localhost</h1></body></html>');
+      return;
+    }
+    if (req.url === '/api/echo' && req.method === 'POST') {
+      const chunks = [];
+      for await (const c of req) chunks.push(c);
+      const text = Buffer.concat(chunks).toString('utf8');
+      res.writeHead(201, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ received: JSON.parse(text), method: req.method }));
+      return;
+    }
+    if (req.url === '/big.bin') {
+      res.writeHead(200, { 'Content-Type': 'application/octet-stream' });
+      res.end(Buffer.from(bigPayload));
+      return;
+    }
+    if (req.url === '/redirect') {
+      res.writeHead(302, { Location: `http://127.0.0.1:${serverPort}/dashboard?ok=1` });
+      res.end();
+      return;
+    }
+    res.writeHead(404);
+    res.end('missing');
+  });
+  await new Promise(resolve => httpServer.listen(0, '127.0.0.1', resolve));
+  serverPort = httpServer.address().port;
+  t.after(() => new Promise(resolve => httpServer.close(() => resolve())));
+
+  const hostKey = 'a'.repeat(64);
+  const writerKey = 'b'.repeat(64);
+  const readerKey = 'c'.repeat(64);
+  const outsiderKey = 'd'.repeat(64);
+  const bus = createInMemorySignalBus({
+    [hostKey]: { reader: true, writer: true, administrator: true },
+    [writerKey]: { reader: true, writer: true },
+    [readerKey]: { reader: true, writer: false },
+  });
+
+  const hostSess = bus.makeSession(hostKey);
+  const writerSess = bus.makeSession(writerKey);
+  const readerSess = bus.makeSession(readerKey);
+  const outsiderSess = bus.makeSession(outsiderKey);
+  t.after(() => { hostSess.close(); writerSess.close(); readerSess.close(); outsiderSess.close(); });
+
+  const tunnel = serveLocalTunnel(hostSess, {
+    tunnelId: 'webapp',
+    port: serverPort,
+    title: 'Vite Dev App',
+    handle: 'claude-ui',
+    announceIntervalMs: 60_000,
+    announceTtlMs: 300,
+    WebSocketImpl: MockWebSocket,
+  });
+
+  // 1. Watcher observes live tunnel announcement, then expires cleanly when TTL elapses or tunnel closes.
+  const seenLists = [];
+  const watcher = watchTunnels(writerSess, { onChange: list => seenLists.push(list) });
+  t.after(() => watcher.close());
+  await new Promise(r => setTimeout(r, 40));
+  assert.equal(watcher.list().length, 1);
+  assert.equal(watcher.get('webapp').port, serverPort);
+  assert.equal(watcher.get('webapp').handle, 'claude-ui');
+
+  const client = createTunnelClient(writerSess, { tunnelId: 'webapp', peer: hostKey });
+  t.after(() => client.close());
+
+  // 2. GET HTML: strips X-Frame-Options & frame-ancestors while keeping custom & safe CSP headers.
+  const home = await client.fetch({ method: 'GET', path: '/' });
+  assert.equal(home.status, 200);
+  const homeHeaders = new Map(home.headers);
+  assert.equal(homeHeaders.has('x-frame-options'), false, 'X-Frame-Options must be stripped for sandbox iframe');
+  assert.equal(homeHeaders.get('content-security-policy'), "default-src 'self'", 'frame-ancestors stripped, rest kept');
+  assert.equal(homeHeaders.get('x-custom-dev'), 'vite-ok');
+  assert.match(new TextDecoder().decode(home.body), /Hello from localhost/);
+
+  // 3. POST JSON body round-trip.
+  const echoed = await client.fetch({
+    method: 'POST',
+    path: '/api/echo',
+    headers: [['content-type', 'application/json']],
+    body: JSON.stringify({ hello: 'tendriller' }),
+  });
+  assert.equal(echoed.status, 201);
+  assert.deepEqual(JSON.parse(new TextDecoder().decode(echoed.body)), { received: { hello: 'tendriller' }, method: 'POST' });
+
+  // 4. Multi-chunk 32 KiB binary response (exercises 5 signal chunks reassembled bit-for-bit!).
+  const bigRes = await client.fetch({ method: 'GET', path: '/big.bin' });
+  assert.equal(bigRes.status, 200);
+  assert.equal(bigRes.body.byteLength, bigPayload.byteLength);
+  assert.deepEqual(bigRes.body, bigPayload);
+
+  // 5. Redirect targeting loopback is rewritten to a relative path so navigation stays inside the tunnel.
+  const redir = await client.fetch({ method: 'GET', path: '/redirect' });
+  assert.equal(redir.status, 302);
+  assert.equal(new Map(redir.headers).get('location'), '/dashboard?ok=1');
+
+  // 6. Authorization: non-writer reader & outsider are rejected with 403 when allowReaders=false!
+  const readerClient = createTunnelClient(readerSess, { tunnelId: 'webapp', peer: hostKey });
+  const outsiderClient = createTunnelClient(outsiderSess, { tunnelId: 'webapp', peer: hostKey });
+  t.after(() => { readerClient.close(); outsiderClient.close(); });
+  assert.equal((await readerClient.fetch({ path: '/' })).status, 403);
+  assert.equal((await outsiderClient.fetch({ path: '/' })).status, 403);
+
+  // 7. WebSocket tunneling (text + binary HMR/live-reload frames).
+  const wsMsgs = [];
+  let wsOpened = false;
+  let wsClosed = false;
+  const wsHandle = client.openWebSocket('/@vite/hmr', ['vite-hmr'], {
+    onOpen: ({ protocol }) => { wsOpened = protocol === 'vite-hmr'; },
+    onMessage: msg => wsMsgs.push(msg),
+    onClose: () => { wsClosed = true; },
+  });
+  await new Promise(r => setTimeout(r, 40));
+  assert.equal(wsOpened, true);
+  await wsHandle.send('ping-hmr');
+  await wsHandle.send(new Uint8Array([0x0f, 0xf0]));
+  await new Promise(r => setTimeout(r, 40));
+  assert.equal(wsMsgs.some(m => !m.binary && m.data === 'echo:ping-hmr'), true);
+  assert.equal(wsMsgs.some(m => m.binary && m.data[0] === 0xf0 && m.data[1] === 0x0f), true);
+  await wsHandle.close();
+  await new Promise(r => setTimeout(r, 30));
+  assert.equal(wsClosed, false); // local close removes handler immediately
+
+  // 8. Clean shutdown broadcasts offline immediately -> watcher clears without waiting for TTL!
+  await tunnel.close();
+  await new Promise(r => setTimeout(r, 40));
+  assert.equal(watcher.list().length, 0);
+});

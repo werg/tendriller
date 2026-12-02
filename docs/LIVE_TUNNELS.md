@@ -1,0 +1,126 @@
+# Live Local Webapp Tunnels & Composable Views
+
+Tendriller lets any admitted device inspect and interact with **any local HTTP + WebSocket web
+application** (`npm run dev`, Next.js, Vite, Storybook, Rails, Django, Jupyter, ComfyUI, Grafana,
+Home Assistant, or an internal admin tool) end-to-end encrypted through a Tendril — with **zero
+exposed ports, zero ngrok / third-party tunnel accounts, and zero plaintext visible to the host**.
+
+Use this both for **general-purpose remote access** (personal home-lab dashboards, local AI studios,
+client demos, desktop tools from your phone) and for **coding-agent command centers** (`project-hub`).
+
+---
+
+## Choose the right mode
+
+| Mode | When to use | Works when laptop sleeps? | Live APIs & HMR? |
+| --- | --- | --- | --- |
+| **Live E2EE Tunnel** (`tendril tunnel start` / `tendril hub tunnel`) | Classic webapps (`npm run dev`, Next/Vite/Rails/Django), local AI UIs (ComfyUI, Jupyter, Marimo), home-lab dashboards (Grafana, Home Assistant), live interactive staging | No (streams from your machine while online) | **Yes** — full HTTP + WebSocket/HMR |
+| **Encrypted CAS Asset Tree** (`publishAssetTree` / `mountAssetTree`) | Static builds (`dist/`), rendered HTML previews (like a site copy editor), Storybook exports, reports, or screenshot galleries | **Yes** — cached & encrypted in Chronolog CAS | Static HTML/CSS/JS only |
+| **Composable Tool (`tool/<id>`)** | Persistent interactive workflows that share Chronolog state + SQL/CRDT reducers with agents & teammates (`#/tools/<id>`) | **Yes** — full offline-first CRDT state | Full local-first state + host actions |
+
+You can combine them freely: e.g. run a Live Tunnel while iterating on `npm run dev`, and fall back
+to an encrypted CAS snapshot when your machine goes offline.
+
+---
+
+## 1. General-purpose tunnels (any Tendril, no Git repo required)
+
+Start a tunnel from any machine running your local webapp into any Tendril page you own:
+
+```sh
+# Tunnel an already-running local server (e.g. ComfyUI on :8188, Jupyter on :8888, Grafana on :3000)
+tendril tunnel start homelab --port 3000 --name grafana --title "Home Grafana"
+
+# Or spawn and manage a dev server alongside the tunnel (cleaned up on Ctrl-C)
+tendril tunnel start client-demo --port 5173 --name app --title "Checkout Prototype" \
+  --cmd "npm run dev -- --host 127.0.0.1 --port 5173"
+
+# Allow admitted read-only visitors on that Tendril to view the tunneled app too
+tendril tunnel start client-demo --port 5173 --allow-readers
+
+# Check which tunnels are currently live on a page
+tendril tunnel list homelab
+```
+
+### Embed a live tunnel inside any custom Tendril app
+
+Import `mountTunnelPreview` and `watchTunnels` from `@tendriller/kit/helpers/tunnel` (or `@tendriller/kit`):
+
+```js
+import { mountTunnelPreview, watchTunnels } from '@tendriller/kit/helpers/tunnel';
+
+const host = document.querySelector('#preview-host');
+const preview = mountTunnelPreview(host, session, {
+  rtc: attachment.rtc, // upgrades automatically to direct binary P2P WebRTC DataChannel
+  emptyCommand: 'tendril tunnel start my-page --port 3000',
+  onSendToAgent: ({ markdown }) => {
+    // Optional: forward captured console/runtime errors to chat or an agent
+    void session.command('agentMessage', { channel: 'chat', to: [], text: markdown });
+  },
+});
+
+const watcher = watchTunnels(session, {
+  onChange: tunnels => preview.update({ tunnels }),
+});
+```
+
+For lower-level programmatic use in Node or browsers, import `serveLocalTunnel`,
+`createTunnelClient`, `watchTunnels`, and `assertLoopbackTarget` from `@tendriller/core/tunnel`.
+
+---
+
+## 2. Project Command Center (`tendril hub tunnel`)
+
+Inside a repository using [Project Command Center](PROJECT_HUB.md):
+
+```sh
+tendril hub tunnel --port 5173 --cmd "npm run dev" --handle claude-ui --title "Web App"
+```
+
+What happens automatically:
+- Registers **🌐 Live Preview** in the Hub (`#/tools/live-preview` and `#/preview`) and pins a launch
+  button onto `@claude-ui`'s Overview session card.
+- Opens the live dev server side-by-side with the desktop **Split Chat Drawer** (and cleanly on a
+  390 px phone screen!).
+- Includes a **Desktop / Tablet / Phone (390 px)** viewport switcher, live URL bar, and a
+  **Console & Runtime Error** tray with a one-click **`Send to @claude-ui`** button that drops the
+  exact stack trace and route straight into chat, waking only that agent.
+- Any `.tendriller/tools/<id>/tool.json` can also declare a loopback `"tunnel"` target:
+  ```json
+  {
+    "id": "web-preview",
+    "title": "Live Web Preview",
+    "kind": "preview",
+    "tunnel": { "port": 5173, "host": "127.0.0.1", "path": "/", "cmd": "npm run dev" }
+  }
+  ```
+
+---
+
+## 3. Security & isolation architecture
+
+1. **Loopback-only target pinning (zero SSRF):** `serveLocalTunnel` only connects to explicitly
+   configured loopback targets (`127.0.0.1`, `::1`, or `localhost` + integer port `1..65535`). Remote
+   browsers can only supply relative paths (`/...`); protocol-relative URLs (`//...`) and control
+   characters are rejected, and redirects pointing to `http://localhost:<port>/...` are rewritten to
+   relative paths.
+2. **Chronolog `$admission` authentication:** Every HTTP request and WebSocket open is authenticated
+   against the signed Chronolog sender `authorId` in `$admission.members` (writers/admins by default;
+   admitted readers only when `--allow-readers` is set).
+3. **Isolated preview sandbox origin (`preview-<id>.<PAGE_BASE_DOMAIN>`):**
+   - Arbitrary dev-server JavaScript **never** runs on your Tendril's origin. It renders inside a
+     stateless, zero-cookie `preview-<id>.<PAGE_BASE_DOMAIN>` origin (or `preview-<id>.localhost`
+     locally) with zero access to Tendriller auth cookies, IndexedDB, or epoch keys.
+   - Because the tunneled app owns `/` on its isolated preview origin, untouched Next.js, Vite,
+     Remix, Rails, Django, and FastAPI apps work with **zero base-path rewriting**.
+   - A stateless Service Worker (`/_tendril/tunnel-sw.js`) bridges HTTP requests over `MessageChannel`
+     to the parent Tendril's E2EE peer link and injects a lightweight WebSocket shim so **Vite HMR,
+     Next.js Fast Refresh, and live-reload work over cellular**.
+4. **Dual-lane E2EE transport (blind host):**
+   - Upgrades automatically to a direct binary WebRTC DataChannel (`app:tunnel:<id>`) when peer-to-peer
+     connectivity is open (LAN/P2P throughput, zero base64 overhead).
+   - Falls back seamlessly to chunked E2EE Chronolog Signals through the blind host relay when behind
+     strict corporate/cellular NATs. The host never sees tunneled HTML, JSON, or cookies.
+5. **Honest presence:** Tunnel availability uses short-TTL ephemeral signals (`tendril/tunnel/announce`,
+   zero durable log bloat) with automatic client-side expiry and immediate `{ status: 'offline' }` on
+   clean shutdown.

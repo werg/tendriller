@@ -1,0 +1,110 @@
+export declare const TUNNEL_ANNOUNCE_TOPIC: 'tendril/tunnel/announce';
+export declare const TUNNEL_REQ_TOPIC: 'tendril/tunnel/req';
+export declare const TUNNEL_RES_TOPIC: 'tendril/tunnel/res';
+export declare const TUNNEL_WS_TOPIC: 'tendril/tunnel/ws';
+
+export interface LoopbackTarget {
+  readonly host: string;
+  readonly port: number;
+  readonly protocol: 'http' | 'https';
+  readonly httpOrigin: string;
+  readonly wsOrigin: string;
+}
+
+export interface TunnelDescriptor {
+  readonly key: string;
+  readonly tunnelId: string;
+  readonly peer: string;
+  readonly title: string;
+  readonly port: number | null;
+  readonly protocol: 'http' | 'https';
+  readonly basePath: string;
+  readonly wsSupported: boolean;
+  readonly allowReaders: boolean;
+  readonly machineId: string | null;
+  readonly hostname: string | null;
+  readonly handle: string | null;
+  readonly sessionId: string | null;
+  readonly startedAt: number;
+  readonly updatedAt: number;
+  readonly expiresAt: number;
+}
+
+export interface ServeLocalTunnelOptions {
+  tunnelId?: string;
+  port: number;
+  host?: string;
+  protocol?: 'http' | 'https';
+  title?: string;
+  basePath?: string;
+  allowReaders?: boolean;
+  handle?: string | null;
+  sessionId?: string | null;
+  machineId?: string | null;
+  hostname?: string | null;
+  maxRequestBytes?: number;
+  maxResponseBytes?: number;
+  requestTimeoutMs?: number;
+  announceIntervalMs?: number;
+  announceTtlMs?: number;
+  rtc?: unknown;
+  fetchImpl?: typeof fetch;
+  WebSocketImpl?: typeof WebSocket;
+  signal?: AbortSignal;
+  onRequest?: (info: { method: string; path: string; status: number; bytes?: number; error?: string; durationMs: number; authorId: string }) => void;
+}
+
+export interface ServedLocalTunnel {
+  readonly tunnelId: string;
+  readonly target: LoopbackTarget;
+  close(): Promise<void>;
+  readonly done: Promise<unknown>;
+}
+
+export interface TunneledResponse {
+  readonly status: number;
+  readonly headers: Array<[string, string]>;
+  readonly body: Uint8Array;
+  readonly error?: string;
+  readonly transport: 'p2p' | 'relay';
+  readonly latencyMs: number;
+}
+
+export interface TunnelWebSocketHandle {
+  readonly id: string;
+  send(data: string | Uint8Array | ArrayBuffer): Promise<void>;
+  close(code?: number, reason?: string): Promise<void>;
+}
+
+export interface TunnelClient {
+  readonly tunnelId: string;
+  readonly peer: string | null;
+  fetch(request: { method?: string; path?: string; headers?: Headers | Array<[string, string]> | Record<string, string>; body?: Uint8Array | ArrayBuffer | string | null; signal?: AbortSignal }): Promise<TunneledResponse>;
+  openWebSocket(path: string, protocols?: string[], handlers?: {
+    onOpen?: (info: { protocol: string }) => void;
+    onMessage?: (msg: { data: string | Uint8Array; binary: boolean }) => void;
+    onClose?: (info: { code: number; reason: string }) => void;
+    onError?: (message: string) => void;
+  }): TunnelWebSocketHandle;
+  stats(): { transport: 'p2p' | 'relay'; latencyMs: number | null; openWebSockets: number; inFlightHttp: number };
+  close(): void;
+  readonly done: Promise<unknown>;
+}
+
+export interface TunnelWatcher {
+  list(): TunnelDescriptor[];
+  get(tunnelId: string): TunnelDescriptor | null;
+  close(): void;
+  readonly done: Promise<unknown>;
+}
+
+export declare function encodeTunnelBinaryFrame(header: Record<string, unknown>, payload?: Uint8Array | ArrayBuffer | null): Uint8Array;
+export declare function decodeTunnelBinaryFrame(raw: Uint8Array | ArrayBuffer): { header: Record<string, unknown>; body: Uint8Array };
+export declare function assertLoopbackTarget(target?: { host?: string; port?: number; protocol?: string }): LoopbackTarget;
+export declare function sanitizeTunnelPath(rawPath: string): string;
+export declare function normalizeTunnelId(raw?: string): string;
+export declare function previewOriginForTunnel(tunnelId?: string, options?: { locationLike?: { protocol?: string; hostname?: string; port?: string } | null; previewOrigin?: string | null }): string;
+export declare function sanitizeResponseHeaders(headersInput: Headers | Array<[string, string]> | Record<string, string>, target: LoopbackTarget): Array<[string, string]>;
+export declare function serveLocalTunnel(session: unknown, options: ServeLocalTunnelOptions): ServedLocalTunnel;
+export declare function createTunnelClient(session: unknown, options?: { tunnelId?: string; peer?: string | null; rtc?: unknown; timeoutMs?: number; signal?: AbortSignal }): TunnelClient;
+export declare function watchTunnels(session: unknown, options?: { onChange?: (tunnels: TunnelDescriptor[]) => void; signal?: AbortSignal }): TunnelWatcher;

@@ -15,6 +15,7 @@ export default defineConfig({
     "runtime-shell-ux.spec.ts",
     "oauth-mcp.spec.ts",
     "agentic-and-multiuser-live.spec.ts",
+    "project-hub-launch.spec.ts",
     "declared-groups-and-privacy.spec.ts",
     "offline-branches-and-removal.spec.ts",
     "page-restore.spec.ts",

@@ -632,7 +632,7 @@ sw.addEventListener("message", event => {
         if (!bytes) continue;
         files.set(item.path, { bytes, type: typeof item.type === "string" && item.type ? item.type : "application/octet-stream" });
       }
-      if (privateMounts.size >= 4 && !privateMounts.has(releaseId)) {
+      if (privateMounts.size >= 16 && !privateMounts.has(releaseId)) {
         const oldest = privateMounts.keys().next().value;
         if (oldest) privateMounts.delete(oldest);
       }

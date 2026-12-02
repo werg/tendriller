@@ -218,14 +218,26 @@ export async function openPageDevice({ path, signer, wrapKey, pqWrapKey, create 
 }
 
 const HANDLE_RE = /^[a-z][a-z0-9_-]{1,31}$/u;
-const agentHandle = value => {
+export const GENERIC_AGENT_HANDLES = new Set([
+  'agent', 'personal-agent', 'default', 'default-agent', 'my-agent',
+  'unnamed', 'unknown', 'anonymous', 'workspace-agent', 'tendril-agent',
+  'placeholder', 'none', 'null', 'self', 'bot', 'my-bot',
+]);
+export const isGenericAgentHandle = value => {
+  const handle = String(value ?? '').trim().replace(/^@+/u, '').toLowerCase();
+  return !handle || GENERIC_AGENT_HANDLES.has(handle);
+};
+export const agentHandle = value => {
   const handle = String(value ?? '').trim().replace(/^@+/u, '').toLowerCase();
   if (!HANDLE_RE.test(handle)) {
     throw failure('invalid_agent_handle', 'Supply a speakable --handle matching ^[a-z][a-z0-9_-]{1,31}$ (e.g. --handle atlas).', 64);
   }
+  if (GENERIC_AGENT_HANDLES.has(handle)) {
+    throw failure('invalid_agent_handle', `Handle @${handle} is too generic. Choose a descriptive name for this agent (e.g. --handle harbor-watch or --handle review-pilot).`, 64);
+  }
   return handle;
 };
-const agentBio = value => {
+export const agentBio = value => {
   if (value === undefined || value === null) return '';
   const bio = String(value).replace(/[\r\n\t]+/gu, ' ').trim();
   if (bio.length > 160) throw failure('invalid_agent_bio', '--bio must be at most 160 characters.', 64);
@@ -525,24 +537,111 @@ export async function openWorkspace({ root = findWorkspace(), fetch: fetcher, We
       }
       const entry = slugs.find(([slug, value]) => slug === ref || value.id === ref);
       if (!entry) throw failure('page_unknown', `No page ${JSON.stringify(String(ref).slice(0, 64))} in this workspace. Run tendril page list.`, 64);
-      const [slug, { id }] = entry, saved = await record(id);
+      const [slug, meta] = entry, { id } = meta, saved = await record(id);
       if (!saved || saved.id !== id) throw failure('page_state_missing', `.tendriller/pages/${id}/page.json is missing. Restore it from a checkpoint.`);
-      return { ...saved, slug, directory: pageDirectory(id), source: join(paths.sources, slug) };
+      return {
+        ...saved, slug, directory: pageDirectory(id), source: join(paths.sources, slug),
+        ...(meta.handle ? { handle: meta.handle } : {}),
+        ...(meta.bio !== undefined ? { bio: meta.bio } : {}),
+      };
     },
     async pages() {
       await refreshPages();
-      return Promise.all(Object.entries(config.pages ?? {}).map(async ([slug, { id }]) => {
+      return Promise.all(Object.entries(config.pages ?? {}).map(async ([slug, meta]) => {
+        const { id } = meta;
         const saved = await record(id);
         return { slug, id, ...(saved ? { name: saved.name, application: saved.application } : { missing: true }),
+          ...(meta.handle ? { handle: meta.handle } : {}),
+          ...(meta.bio !== undefined ? { bio: meta.bio } : {}),
           initialized: existsSync(join(pageDirectory(id), 'initialized.json')),
           module: hasPageModule(root, slug) };
       }));
     },
+    /** Resolve the effective per-page handle and validate distinctiveness / non-generic naming. */
+    async resolvePageHandle(slug, { ignoredPageIds = new Set() } = {}) {
+      await refreshPages();
+      const entries = Object.entries(config.pages ?? {});
+      const entry = config.pages?.[slug];
+      if (!entry) return { handle: null, bio: '', explicit: false, ok: false, reason: 'page_unknown' };
+      const activeEntries = entries.filter(([, meta]) => !ignoredPageIds.has(meta.id));
+      const explicit = typeof entry.handle === 'string' && entry.handle.trim().length > 0;
+      // Only a single-page legacy workspace may inherit the workspace handle implicitly;
+      // multi-page workspaces require every connected page to choose its own distinct handle.
+      const candidate = explicit
+        ? entry.handle.trim().replace(/^@+/u, '').toLowerCase()
+        : (activeEntries.length <= 1 ? String(config.agent?.handle ?? '').trim().replace(/^@+/u, '').toLowerCase() : '');
+      const bio = entry.bio !== undefined ? String(entry.bio) : String(config.agent?.bio ?? '');
+      if (!candidate || !HANDLE_RE.test(candidate)) {
+        return { handle: null, bio, explicit, ok: false, reason: explicit ? 'invalid_handle' : 'missing_page_handle' };
+      }
+      if (GENERIC_AGENT_HANDLES.has(candidate)) {
+        return { handle: candidate, bio, explicit, ok: false, reason: 'generic_handle' };
+      }
+      const conflict = activeEntries.find(([otherSlug, meta]) => {
+        if (otherSlug === slug) return false;
+        const otherHandle = (meta.handle || (activeEntries.length <= 1 ? config.agent?.handle : '') || '').trim().replace(/^@+/u, '').toLowerCase();
+        return otherHandle === candidate;
+      });
+      if (conflict) {
+        return { handle: candidate, bio, explicit, ok: false, reason: 'duplicate_handle', conflictWith: conflict[0] };
+      }
+      return { handle: candidate, bio, explicit, ok: true, reason: null };
+    },
+    /** Set a page's distinct agent @handle and optional bio, persisting locally and syncing to the host. */
+    async setPageHandle(ref, { handle, bio } = {}, { syncRemote = true, signal } = {}) {
+      const page = await workspace.page(ref);
+      const cleanHandle = agentHandle(handle);
+      const cleanBio = bio !== undefined ? agentBio(bio) : undefined;
+      await refreshPages();
+      const clash = Object.entries(config.pages ?? {}).find(([otherSlug, meta]) =>
+        otherSlug !== page.slug && String(meta.handle ?? '').trim().toLowerCase() === cleanHandle);
+      if (clash) {
+        throw failure('agent_handle_in_use', `Handle @${cleanHandle} is already assigned to page ${clash[0]} in this workspace. Choose a distinct handle for ${page.slug}.`, 64);
+      }
+      let remote = null;
+      if (syncRemote) {
+        remote = await (await getClient()).page(page.id).setAgentProfile(
+          { handle: cleanHandle, ...(cleanBio !== undefined ? { bio: cleanBio } : {}) },
+          { signal },
+        );
+      }
+      config.pages = {
+        ...config.pages,
+        [page.slug]: {
+          ...config.pages[page.slug],
+          id: page.id,
+          handle: cleanHandle,
+          ...(cleanBio !== undefined ? { bio: cleanBio } : {}),
+        },
+      };
+      await replaceJson(paths.config, config);
+      return { slug: page.slug, id: page.id, handle: cleanHandle, bio: cleanBio ?? config.pages[page.slug].bio ?? '', ...(remote ? { agents: remote.agents } : {}) };
+    },
     /** Retain exact creation intent before dispatch; uncertainty never creates a replacement page. */
-    async createPage(slug, { name = slug, mode, application, subdomain, icon, theme_color } = {}, { signal } = {}) {
+    async createPage(slug, { name = slug, mode, application, subdomain, icon, theme_color, agent_handle, agent_bio } = {}, { signal } = {}) {
       if (typeof slug !== 'string' || !SLUG.test(slug)) throw failure('invalid_slug', 'Use a page slug of lowercase letters, digits and dashes (max 48).', 64);
       assertValid('agentPageCreate', { name, ...(mode === undefined ? {} : { mode }), ...(application === undefined ? {} : { application }), ...(subdomain === undefined ? {} : { subdomain }), ...(icon === undefined ? {} : { icon }), ...(theme_color === undefined ? {} : { theme_color }) });
       await refreshPages();
+      let cleanPageHandle = agent_handle !== undefined ? agentHandle(agent_handle) : undefined;
+      const cleanPageBio = agent_bio !== undefined ? agentBio(agent_bio) : undefined;
+      const existingEntries = Object.entries(config.pages ?? {}).filter(([otherSlug]) => otherSlug !== slug);
+      if (cleanPageHandle !== undefined) {
+        const clash = existingEntries.find(([, meta]) => String(meta.handle ?? '').trim().toLowerCase() === cleanPageHandle);
+        if (clash) {
+          throw failure('agent_handle_in_use', `Handle @${cleanPageHandle} is already used by page ${clash[0]}. Choose a distinct --agent-handle for ${slug}.`, 64);
+        }
+      } else if (!config.pages?.[slug]) {
+        const wsHandle = String(config.agent?.handle ?? '').trim().replace(/^@+/u, '').toLowerCase();
+        if (isGenericAgentHandle(wsHandle)) {
+          throw failure('agent_handle_required', `Choose an appropriate --agent-handle for page ${slug} (generic handle @${wsHandle || 'agent'} cannot connect).`, 64);
+        }
+        const wsHandleUsed = existingEntries.find(([, meta]) =>
+          String(meta.handle || wsHandle).trim().toLowerCase() === wsHandle);
+        if (wsHandleUsed) {
+          throw failure('agent_handle_required', `Choose a distinct --agent-handle for page ${slug}; @${wsHandle} is already used by page ${wsHandleUsed[0]}. Every connected page must choose its own handle.`, 64);
+        }
+        cleanPageHandle = wsHandle;
+      }
       if (!config.pages?.[slug]) requireCreationReady(await describeReadiness(config.service, { ...(fetcher ? { fetch: fetcher } : {}), signal }), { service: config.service });
       const directory = join(paths.secret, 'page-intents', slug);
       const store = {
@@ -554,7 +653,7 @@ export async function openWorkspace({ root = findWorkspace(), fetch: fetcher, We
           catch (error) { if (error.code === 'EEXIST') return false; throw error; }
         },
       };
-      return createWorkspacePage({ workspace, client: await getClient(), store, slug, name, mode, application, subdomain, icon, theme_color, signal });
+      return createWorkspacePage({ workspace, client: await getClient(), store, slug, name, mode, application, subdomain, icon, theme_color, agent_handle: cleanPageHandle, agent_bio: cleanPageBio, signal });
     },
     /** Set, rename, reassign/swap, or clear a page's named subdomain and persist updated page URLs locally. */
     async setPageSubdomain(ref, subdomain, { reassign = false, swap = false, signal } = {}) {
@@ -600,7 +699,17 @@ export async function openWorkspace({ root = findWorkspace(), fetch: fetcher, We
       if (!previous) await savePrivateJson(join(pageDirectory(page.id), 'page.json'), { schemaVersion: 1, id: page.id, name: page.name ?? slug,
         ...(page.subdomain ? { subdomain: page.subdomain } : {}),
         page_url: page.page_url, ...(page.open_url ? { open_url: page.open_url } : {}), ...(page.bare_url ? { bare_url: page.bare_url } : {}), application: page.application, scopes: page.scopes ?? [], registered_at: new Date().toISOString() });
-      config.pages = { ...config.pages, [slug]: { id: page.id } };
+      const prevEntry = config.pages?.[slug] ?? {};
+      const pageHandle = page.agent_handle ?? page.handle ?? prevEntry.handle;
+      const pageBio = page.agent_bio !== undefined ? page.agent_bio : (page.bio !== undefined ? page.bio : prevEntry.bio);
+      config.pages = {
+        ...config.pages,
+        [slug]: {
+          id: page.id,
+          ...(pageHandle ? { handle: pageHandle } : {}),
+          ...(pageBio !== undefined && pageBio !== '' ? { bio: pageBio } : {}),
+        },
+      };
       await replaceJson(paths.config, config);
       await mkdir(join(paths.sources, slug), { recursive: true });
       return workspace.page(slug);
@@ -638,9 +747,13 @@ export async function openWorkspace({ root = findWorkspace(), fetch: fetcher, We
         acknowledge: async () => false,
         onBroadcast: () => () => {},
       });
+      const effectiveHandle = page.handle ?? config.agent.handle;
+      const effectiveBio = page.bio !== undefined ? page.bio : (config.agent.bio ?? '');
       return Object.freeze({
-        workspace: root, service: config.service, agent: config.agent,
+        workspace: root, service: config.service,
+        agent: Object.freeze({ ...config.agent, handle: effectiveHandle, bio: effectiveBio }),
         page: Object.freeze({ id: page.id, slug: page.slug, name: page.name, applicationId: page.application.id,
+          handle: effectiveHandle, bio: effectiveBio,
           pageUrl: page.page_url, directory: page.directory, source: page.source }),
         host, signal, report,
         roster: roster ?? defaultRoster,

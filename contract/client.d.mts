@@ -46,6 +46,8 @@ export interface PageClient {
   /** Accepts a URL string or URL; a Request object is refused. */
   fetch(url: URL | RequestInfo, init?: RequestInit): Promise<Response>;
   info(): Promise<Record<string, unknown>>;
+  /** Set this agent's page-specific @handle and optional bio without changing other pages. */
+  setAgentProfile(profile: { handle?: string; bio?: string }, options?: { signal?: AbortSignal }): Promise<Record<string, unknown>>;
   setSubdomain(subdomain: string | null, options?: { reassign?: boolean; swap?: boolean; signal?: AbortSignal }): Promise<SubdomainResult>;
   /** Free this page's active slot; host data and every device copy are kept. */
   archive(options?: { signal?: AbortSignal }): Promise<PageLifecycleResult>;
@@ -68,7 +70,7 @@ export interface AgentClient {
   readonly pages: {
     list(options?: PageListOptions): Promise<AgentPageList>;
     all(options?: Omit<PageListOptions, 'cursor'>): AsyncIterable<AgentPage>;
-    create(body?: { name?: string; slug?: string; mode?: 'interactive' | 'dashboard'; application?: { id: string }; subdomain?: string }, options?: { signal?: AbortSignal }): Promise<AgentPage>;
+    create(body?: { name?: string; slug?: string; mode?: 'interactive' | 'dashboard'; application?: { id: string }; subdomain?: string; agent_handle?: string; agent_bio?: string }, options?: { signal?: AbortSignal }): Promise<AgentPage>;
   };
   page(id: string, options?: { applicationId?: string }): PageClient;
   readonly hub: AgentHub;

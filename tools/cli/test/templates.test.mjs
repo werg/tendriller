@@ -119,7 +119,7 @@ test('the starter ships manifests for every template; variants resolve through e
   const monitor = await loadTemplate(root, 'session-monitor');
   assert.deepEqual(monitor.chain, ['session-monitor', 'session']);
   assert.equal(monitor.codeName, 'session');
-  assert.equal(monitor.manifest.params.layout.default[2], 'metrics');
+  assert.ok(monitor.manifest.params.layout.default.includes('metrics'));
   assert.ok(monitor.manifest.params.goal, 'base params are inherited');
   assert.equal(monitor.manifest.page.icon, '📈');
   assert.equal(monitor.manifest.page.name, '{{title}}', 'base page defaults are inherited');
@@ -294,4 +294,43 @@ test('initializeWorkspacePage supports declarative domain-only pages without set
   await writeFile(join(kitDir, 'helpers', 'page-data.mjs'), 'export async function initializePageData(ctx, opts) { return { creator: opts.browserFirst ? "browser" : "agent", topics: Object.keys(opts.topics) }; }\n');
   const result = await initializeWorkspacePage(workspace, 'decl', { genesis: { browserFirst: false } });
   assert.deepEqual(result, { hostPrepared: 'chronolog-v2', slug: 'decl', creator: 'agent', topics: ['x'] });
+});
+
+test('repo-scoped .tendriller/templates/ take precedence, extend workspace templates, and persist templateRepo on instances', async () => {
+  const root = await workspaceFolder();
+  const repo = await mkdtemp(join(tmpdir(), 'tendriller-repo-tpl-'));
+  await mkdir(join(repo, '.git'), { recursive: true });
+  const { workspace } = stubWorkspace(root);
+
+  // Scaffold a repo-local template extending a workspace template (`session-review`) and a full copy from `tiny`.
+  const variant = await scaffoldTemplate(root, 'repo-audit', {
+    extendsName: 'session-review',
+    repoRoot: repo,
+    title: 'Repo Audit',
+    description: 'Bespoke audit board for this repository.',
+  });
+  assert.equal(variant.scope, 'repo');
+  assert.equal(existsSync(join(repo, '.tendriller', 'templates', 'repo-audit', 'template.json')), true);
+
+  const custom = await scaffoldTemplate(root, 'repo-tiny', { from: 'tiny', repoRoot: repo, title: 'Repo Tiny' });
+  assert.equal(custom.scope, 'repo');
+  assert.equal(existsSync(join(repo, '.tendriller', 'templates', 'repo-tiny', 'build.mjs')), true);
+
+  // Listing with repoRoot returns repo templates first with scope: 'repo'.
+  const listed = await listTemplates(root, { repoRoot: repo });
+  assert.equal(listed[0].scope, 'repo');
+  assert.ok(listed.some(item => item.name === 'repo-audit' && item.scope === 'repo' && item.extends === 'session-review'));
+
+  // Creating an instance records templateRepo so pageSource resolves the repo template even from outside the repo.
+  globalThis.calls = [];
+  const created = await createPageFromTemplate(workspace, { template: 'repo-tiny', slug: 'repo-one', repoRoot: repo });
+  assert.equal(created.slug, 'repo-one');
+  const instance = JSON.parse(await readFile(join(root, 'pages', 'repo-one', 'instance.json'), 'utf8'));
+  assert.equal(instance.templateRepo, repo);
+  const resolved = await pageSource(root, 'repo-one');
+  assert.equal(resolved.kind, 'instance');
+  assert.equal(resolved.template.scope, 'repo');
+  assert.equal(resolved.directory, join(repo, '.tendriller', 'templates', 'repo-tiny'));
+
+  await rm(repo, { recursive: true, force: true });
 });

@@ -1,0 +1,39 @@
+{
+  "format": "tendriller-template/v1",
+  "name": "release-ship",
+  "version": "1.0.0",
+  "title": "Release & deploy ship desk",
+  "description": "Release qualification and deployment desk: check-gate matrix, staging/prod approvals, live soak metrics and charts, commit/composition timeline, and chat.",
+  "icon": "🚀",
+  "extends": "session",
+  "session": true,
+  "choose": [
+    "release qualification (check:release), staging/production deploys, and soak monitoring",
+    "work with irreversible deploy/push steps that need explicit approval gates"
+  ],
+  "params": {
+    "accent": {
+      "type": "string",
+      "default": "#1d4ed8"
+    },
+    "layout": {
+      "type": "list",
+      "default": [
+        "now",
+        "data",
+        "decisions",
+        "metrics",
+        "charts",
+        "artifacts",
+        "timeline",
+        "todos",
+        "controls",
+        "chat"
+      ]
+    }
+  },
+  "page": {
+    "icon": "🚀",
+    "themeColor": "#1d4ed8"
+  }
+}

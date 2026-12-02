@@ -220,7 +220,7 @@ async function routePageAuthStep(req: Request, env: Env, url: URL): Promise<Resp
     }
     if (info.open_readers) return issuePageCode(env, id, "", session.accountId, "guest", verifiedHost, true);
     const signedInAs = session.email ? `You are signed in as <code>${escape(session.email)}</code>.` : "You are signed into a different account.";
-    return html(`<section class="card"><span class="eyebrow">Access</span><h1>This page belongs to another account</h1><p class="lead">${signedInAs} Sign out to switch accounts, or return to your dashboard.</p><div class="actions"><form class="inline-form" method="post" action="/auth/logout"><button class="secondary" type="submit">Sign out &amp; switch account</button></form><a class="button" href="/dashboard">Go to dashboard</a></div></section>`, 403);
+    return html(`<section class="card"><span class="eyebrow">Access</span><h1>This page belongs to another account</h1><p class="lead">${signedInAs} Sign out to switch accounts, or return to your dashboard.</p><div class="actions"><form class="inline-form" method="post" action="/auth/logout"><input type="hidden" name="return_to" value="${escape(returnTo)}"><button class="secondary" type="submit">Sign out &amp; switch account</button></form><a class="button" href="/dashboard">Go to dashboard</a></div></section>`, 403);
   }
 
   if (!infoRes.ok) {
@@ -273,7 +273,7 @@ async function routePageAuthStep(req: Request, env: Env, url: URL): Promise<Resp
     }
     await orgClaim.body?.cancel();
     const signedInAs = session.email ? `You are signed in as <code>${escape(session.email)}</code>.` : "You are signed into a different account.";
-    return html(`<section class="card"><span class="eyebrow">Access</span><h1>This page belongs to another account</h1><p class="lead">${signedInAs} Sign out to switch accounts, or return to your dashboard.</p><div class="actions"><form class="inline-form" method="post" action="/auth/logout"><button class="secondary" type="submit">Sign out &amp; switch account</button></form><a class="button" href="/dashboard">Go to dashboard</a></div></section>`, 403);
+    return html(`<section class="card"><span class="eyebrow">Access</span><h1>This page belongs to another account</h1><p class="lead">${signedInAs} Sign out to switch accounts, or return to your dashboard.</p><div class="actions"><form class="inline-form" method="post" action="/auth/logout"><input type="hidden" name="return_to" value="${escape(`${returnTo}&choose=1`)}"><button class="secondary" type="submit">Sign out &amp; switch account</button></form><a class="button" href="/dashboard">Go to dashboard</a></div></section>`, 403);
   }
   if (info.role === "guest" && !owner.owner_account) return html(`<section class="card"><span class="eyebrow">Invitation</span><h1>Waiting for the owner to claim this page</h1><p class="lead">The page owner needs to open and claim this page before guests can join.</p><div class="actions"><a class="button secondary" href="/dashboard">Go to dashboard</a></div></section>`, 403);
   if (req.method !== "GET") return errorResponse(405, "method_not_allowed", "Use GET");
@@ -373,7 +373,7 @@ export async function routeInvite(req: Request, env: Env, url: URL): Promise<Res
   const session = await serviceSession(req, env);
   const controls = session ? "" : renderAuthControls(env, url.pathname, { compact: true });
   const signedInNote = session?.email ? `<p class="fine">Signed in as <code>${escape(session.email)}</code>.</p>` : "";
-  const switchActions = session ? `<div class="actions" id="invite-switch" hidden><form class="inline-form" method="post" action="/auth/logout"><button class="secondary sm" type="submit">Sign out &amp; switch account</button></form><a class="button ghost sm" href="/dashboard">Go to dashboard</a></div>` : "";
+  const switchActions = session ? `<div class="actions" id="invite-switch" hidden><form class="inline-form" method="post" action="/auth/logout"><input type="hidden" name="return_to" value="${escape(url.pathname)}"><button class="secondary sm" type="submit">Sign out &amp; switch account</button></form><a class="button ghost sm" href="/dashboard">Go to dashboard</a></div>` : "";
   const body = `<section class="card"><span class="eyebrow">Invitation</span><h1>Join a shared page</h1>
 <p class="lead" id="invite-status" role="status">${session ? "Checking your invitation…" : "Sign in to accept this invitation. Use the account the invitation was sent to."}</p>${signedInNote}${controls}${switchActions}
 <span hidden id="invite-context" data-tendril="${id}" data-invite="${inviteId}" data-signed-in="${session ? "1" : "0"}"></span></section>`;

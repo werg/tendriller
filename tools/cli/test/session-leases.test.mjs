@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { mkdtemp } from 'node:fs/promises';
+import { mkdtemp, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { runAgent } from '../lib/agent.mjs';
 import {
-  acquireLease, readDaemonState, releaseLease, sweepLeases, touchLease,
+  acquireLease, ensureAgentRunning, readDaemonState, releaseLease, spawnLockPath, sweepLeases, touchLease,
 } from '../lib/session-leases.mjs';
 
 async function fakeWorkspace() {
@@ -27,6 +27,12 @@ async function fakeWorkspace() {
     async pages() { return []; },
   };
 }
+
+test('a missing daemon executable rejects startup and releases the spawn lock', async () => {
+  const ws = await fakeWorkspace();
+  await assert.rejects(ensureAgentRunning(ws, { cli: join(ws.root, 'missing-tendril'), waitMs: 200 }), { code: 'ENOENT' });
+  await assert.rejects(stat(spawnLockPath(ws)), { code: 'ENOENT' });
+});
 
 test('sweepLeases evicts dead PIDs, prior-boot leases, and expired TTLs while keeping active leases', async () => {
   const ws = await fakeWorkspace();

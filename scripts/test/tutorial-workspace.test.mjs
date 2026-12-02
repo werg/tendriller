@@ -199,6 +199,31 @@ test('browser-first init prepares publication only: no agent device, data root o
   assert.equal((await context.readPrivate('initialized.json')).creator, 'browser', 'the agent program opens the page and waits for admission');
 });
 
+test('initializing a page with only grouped topics stores its modules and label in the right partitions', { timeout: 60_000 }, async t => {
+  const directory = await kit(t), slug = 'journal';
+  const { context } = await pageContext(directory, slug);
+  const kitModule = path => import(pathToFileURL(join(directory, 'node_modules/@tendriller/kit', path)).href);
+  const [{ definition }, { prepareHost }, { initializePageData }, { openNativePage }] = await Promise.all([
+    import(pathToFileURL(join(directory, 'templates/notes/domain.mjs')).href),
+    kitModule('helpers/prepare-host.mjs'), kitModule('helpers/page-data.mjs'), kitModule('native-page.mjs'),
+  ]);
+  await prepareHost(context, { definition, executionProfile: 'chronolog-v2-sqlite' });
+  const imports = { 'app/journal': 'export default { query() { return "grouped"; } };' };
+  const topics = { journal: { module: 'app/journal' } };
+  const groups = { declarations: { journal: { label: 'journal', members: ['owner'], topics: ['journal'] } }, imports, bindings: topics };
+  await assert.rejects(initializePageData(context, { imports, topics, groups, browserFirst: true }), { code: 'browser_first_groups_unsupported' });
+  await initializePageData(context, { imports, topics, groups });
+  const page = await openNativePage(context, { definition });
+  try {
+    const status = await page.admission.call('groups.status');
+    const journal = status.find(group => group.label === 'journal');
+    assert.equal(journal?.held, true);
+    assert.ok(page.session.topic(`chronolog.reducers.${journal.id}`).imports['app/journal']);
+    assert.equal(page.session.topic('chronolog.reducers.default')?.imports?.['app/journal'], undefined);
+    assert.equal((await page.session.query('journal')).value, 'grouped');
+  } finally { await page.close(); }
+});
+
 /** A loopback host with the agent routes used by workspace init and page creation. */
 async function host(t) {
   const calls = [], granted = [];
@@ -254,7 +279,7 @@ test('page:new requires an empty page folder and open readiness, then copies its
   assert.deepEqual((await readdir(join(directory, 'pages/notes'))).sort(), [...(await readdir(join(directory, 'templates/notes'))).filter(name => name !== 'template.json'), 'origin.json'].sort());
   const origin = JSON.parse(await readFile(join(directory, 'pages/notes/origin.json'), 'utf8'));
   assert.equal(origin.template, 'notes'); assert.equal(origin.params.title, 'Shared notes');
-  assert.deepEqual(JSON.parse(await readFile(join(directory, 'tendriller.json'), 'utf8')).pages, { notes: { id: PAGE } });
+  assert.deepEqual(JSON.parse(await readFile(join(directory, 'tendriller.json'), 'utf8')).pages, { notes: { id: PAGE, handle: 'laptop' } });
   const resumed = JSON.parse((await npm(['page:new', '--', 'notes'])).stdout);
   assert.equal(resumed.resumed, true);
   assert.equal(fresh.calls.filter(([method, path]) => method === 'POST' && path === '/api/agent/pages').length, 1, 'a retry never creates a second page');

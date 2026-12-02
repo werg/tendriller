@@ -27,22 +27,23 @@ export async function pageGroupDeclarations(root, slug) {
   // A declarative page's tendril.json, its template's tendril.json, or the template.json of an instance.
   const manifest = source.manifest ?? (existsSync(manifestPath) ? JSON.parse(await readFile(manifestPath, 'utf8')) : null) ??
     (source.template?.manifest?.groups ? { groups: source.template.manifest.groups } : null);
-  const { declaredGroups } = await groupsModule();
+  const { declaredGroups, partitionGroupReducers } = await groupsModule();
   const groups = declaredGroups(manifest);
   if (!Object.keys(groups).length) return { groups, bindings: {}, imports: {} };
   const domainPath = join(source.directory, 'domain.mjs');
   if (!existsSync(domainPath)) throw failure('group_domain_missing', `pages/${slug} declares groups but has no domain.mjs defining their topics.`);
   const domain = await import(pathToFileURL(domainPath).href);
-  const bindings = {}, imports = {};
+  const bindings = {};
   for (const decl of Object.values(groups)) {
     for (const topic of decl.topics) {
       const binding = domain.topics?.[topic];
       if (!binding) throw failure('group_topic_unknown', `groups.${decl.label} names topic ${topic}, which pages/${slug}'s domain does not define.`);
       bindings[topic] = binding;
-      if (typeof domain.imports?.[binding.module] === 'string') imports[binding.module] = domain.imports[binding.module];
     }
   }
-  return { groups, bindings, imports };
+  const imports = domain.imports ?? {};
+  const partition = await partitionGroupReducers({ imports, topics: domain.topics, groups });
+  return { groups, bindings, imports, ...partition };
 }
 
 /**
@@ -52,16 +53,14 @@ export async function pageGroupDeclarations(root, slug) {
 export async function reconcilePageGroups(session, declared, { apply = false } = {}) {
   const results = [];
   for (const decl of Object.values(declared.groups)) {
-    const bindings = Object.fromEntries(decl.topics.map(t => [t, declared.bindings[t]]));
-    const imports = Object.fromEntries(Object.entries(declared.imports).filter(([spec]) => Object.values(bindings).some(b => b.module === spec)));
-    results.push(await session.extensions.call('groups.declare', [decl, { bindings, imports, apply }]));
+    results.push(await session.extensions.call('groups.declare', [decl, { ...declared.groupReducers?.[decl.label], apply }]));
   }
   return results;
 }
 
 /** `tendril page groups <slug> [--apply]`: reconcile, or report status when nothing is declared. */
-export async function pageGroupsCommand(workspace, slug, { apply = false, attach, signal } = {}) {
-  const declared = await pageGroupDeclarations(workspace.root, slug);
+export async function pageGroupsCommand(workspace, slug, { apply = false, attach, signal, declared } = {}) {
+  declared ??= await pageGroupDeclarations(workspace.root, slug);
   const owned = await attach(slug, { signal });
   try {
     const groups = Object.keys(declared.groups).length ? await reconcilePageGroups(owned.session, declared, { apply }) : [];

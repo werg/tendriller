@@ -34,12 +34,14 @@ test('the agent-side API renders status, todos, burn-down, points, timeline, cha
   await settle(await c.todos.set([{ id: 'a', title: 'Reproduce', estimate: 1 }, { id: 'b', title: 'Fix', estimate: 3 }, 'Ship']));
   await settle(await c.todos.done('a'));
   await settle(await c.todos.start('b'));
-  await settle(await c.notes.keyPoint('Session cookie is dropped on redirect', { kind: 'finding' }));
-  await settle(await c.log.event('Reproduced the failure', { kind: 'milestone' }));
+  await settle(await c.notes.keyPoint('Session cookie is dropped on redirect', { kind: 'finding', meta: { severity: 'P1', file: 'server/src/auth.ts' } }));
+  await settle(await c.log.event('Reproduced the failure', { kind: 'milestone', meta: { suite: 'auth' } }));
   await c.metrics.push('cpu', 42, { at: 1000, unit: '%' });
   await c.metrics.push('cpu', 55, { at: 2000 });
   await settle(await c.chart.series('tests', 'passed', [[1, 10], [2, 14]], { title: 'Tests', kind: 'bar' }));
-  await settle(await c.artifact('PR #12', { url: 'https://example.test/pr/12', kind: 'pr' }));
+  await settle(await c.artifact('PR #12', { url: 'https://example.test/pr/12', kind: 'pr', meta: { sha: 'abc1234' } }));
+  await settle(await c.data.set('verdict', { status: 'changes_requested', blockers: 1 }));
+  await settle(await c.data.set('checks', [{ name: 'vitest', pass: true }, { name: 'playwright', pass: false }]));
   const view = await c.view();
   assert.equal(view.session.title, 'Fix login');
   assert.equal(view.status.text, 'Reading the auth code');
@@ -48,12 +50,19 @@ test('the agent-side API renders status, todos, burn-down, points, timeline, cha
   assert.deepEqual(view.progress, { done: 1, total: 3, points: 1, totalPoints: 5 });
   assert.equal(view.burndown.at(-1).remaining, 4);
   assert.equal(view.points[0].kind, 'finding');
+  assert.deepEqual(view.points[0].meta, { severity: 'P1', file: 'server/src/auth.ts' });
   assert.equal(view.events[0].text, 'Reproduced the failure');
+  assert.deepEqual(view.events[0].meta, { suite: 'auth' });
   const cpu = view.charts.find(chart => chart.id === 'machine.cpu');
   assert.deepEqual(cpu.series.cpu, [[1000, 42], [2000, 55]]);
   assert.equal(cpu.unit, '%');
   assert.equal(view.charts.find(chart => chart.id === 'tests').kind, 'bar');
   assert.equal(view.artifacts[0].kind, 'pr');
+  assert.deepEqual(view.artifacts[0].meta, { sha: 'abc1234' });
+  assert.deepEqual(view.data.verdict, { status: 'changes_requested', blockers: 1 });
+  assert.equal(view.data.checks.length, 2);
+  await settle(await c.data.delete('checks'));
+  assert.equal((await c.view()).data.checks, undefined);
 
   // A full list that no longer names a task takes it out of the plan; the burn-down keeps the change.
   await settle(await c.todos.set([{ id: 'a', title: 'Reproduce' }, { id: 'b', title: 'Fix', estimate: 3 }]));

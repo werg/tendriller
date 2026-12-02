@@ -1,0 +1,39 @@
+{
+  "format": "tendriller-template/v1",
+  "name": "feature-run",
+  "version": "1.0.0",
+  "title": "Feature & bugfix run",
+  "description": "Implementation and debugging dashboard for Tendriller: status, check gates, active tasks with burn-down, architectural decisions, timeline, artifacts, and steering chat.",
+  "icon": "🛠️",
+  "extends": "session",
+  "session": true,
+  "choose": [
+    "multi-step feature implementation, refactoring, or bug fixes in Tendriller",
+    "sessions with a task plan, tests to run, and design decisions to track"
+  ],
+  "params": {
+    "accent": {
+      "type": "string",
+      "default": "#1d5c46"
+    },
+    "layout": {
+      "type": "list",
+      "default": [
+        "now",
+        "data",
+        "decisions",
+        "todos",
+        "burndown",
+        "points",
+        "artifacts",
+        "timeline",
+        "controls",
+        "chat"
+      ]
+    }
+  },
+  "page": {
+    "icon": "🛠️",
+    "themeColor": "#1d5c46"
+  }
+}

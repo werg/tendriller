@@ -157,7 +157,12 @@ test('workspace init registers one agent key; page new creates a granted page an
   await access(join(directory, 'pages/notes'));
   const record = JSON.parse(await readFile(join(directory, `.tendriller/pages/${PAGE}/page.json`), 'utf8'));
   assert.equal(record.page_url, fake.pages[0].page_url);
-  assert.deepEqual(JSON.parse(await readFile(join(directory, 'tendriller.json'), 'utf8')).pages, { notes: { id: PAGE } });
+  assert.deepEqual(JSON.parse(await readFile(join(directory, 'tendriller.json'), 'utf8')).pages, { notes: { id: PAGE, handle: 'atlas' } });
+  // Generic handles are refused on workspace init and page handle assignment.
+  await assert.rejects(tendril(directory, ['page', 'new', 'second', '--handle', 'personal-agent']), error => JSON.parse(error.stderr).error.code === 'invalid_agent_handle');
+  // A second page in the same workspace MUST choose a distinct handle (cannot silently reuse @atlas).
+  await assert.rejects(tendril(directory, ['page', 'new', 'second']), error => JSON.parse(error.stderr).error.code === 'agent_handle_required');
+  await assert.rejects(tendril(directory, ['page', 'new', 'second', '--handle', 'atlas']), error => JSON.parse(error.stderr).error.code === 'agent_handle_in_use');
   // The retained creation intent binds name and application identity: repeating it resumes the same page; changing it is refused.
   assert.equal(JSON.parse((await tendril(directory, ['page', 'new', 'notes', '--name', 'Shared notes'])).stdout).id, PAGE);
   assert.equal(fake.pages.length, 1, 'repeating the exact request never creates a second page');

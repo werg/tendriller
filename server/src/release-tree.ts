@@ -7,9 +7,11 @@
 import { computeBlobDagHash, computeCasHash, encodeTreeNode } from '@chronolog/peer-session/kernel';
 import type { Tendril } from './tendril';
 
-export function releaseTreeRoot(files: Iterable<{ readonly path: string; readonly bytes: Uint8Array }>): string {
-  const entries: Record<string, string> = {};
-  for (const file of files) entries[file.path] = `cas:sha256-${computeBlobDagHash(file.bytes)}`;
+export function releaseBlobRef(bytes: Uint8Array): string {
+  return `cas:sha256-${computeBlobDagHash(bytes)}`;
+}
+
+export function releaseTreeRoot(entries: Record<string, string>): string {
   const node = encodeTreeNode({ format: 'chronolog-tree/v1', entries });
   return `cas:sha256-${computeCasHash(node.bytes, node.links)}`;
 }

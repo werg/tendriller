@@ -12,6 +12,8 @@ import { createCasMirrorClient } from '@chronolog/peer-session/mirror';
 import { authorityRecord } from '../../contract/authority.mjs';
 import { createPageGenesis } from '../../session/admission.mjs';
 import { synchronizeHost } from '../../session/host-sync.mjs';
+import { collectRetainedCas, putRetainedNode } from '../src/retained-cas';
+import { readControlState } from '../src/control-replay';
 import { create, inDO, req, type Handle } from './helpers';
 
 const origin = (h: Handle) => new URL(h.page_url).origin;
@@ -64,6 +66,35 @@ const where = (h: Handle, hash: string) => inDO(h.id, async t => ({
 }));
 
 describe('retained CAS', () => {
+  it('counts parallel writes once and keeps the remaining bytes when upgrading the counter during collection', async () => {
+    const { h, session } = await privatePage();
+    const peers = { syncEndpoint: { baseUrl: `${h.page_url}_tendril`, fetch: hostFetch(h) } };
+    const firstKey = '1'.repeat(64), secondKey = '2'.repeat(64);
+    try {
+      const first = await session.content.put(new Uint8Array(100).fill(1), { visibility: 'private' });
+      const second = await session.content.put(new Uint8Array(200).fill(2), { visibility: 'private' });
+      const [nodeA] = await contentNodes(session, first.id);
+      const [nodeB] = await contentNodes(session, second.id);
+      await retain(session, firstKey, [first.id]);
+      await retain(session, secondKey, [second.id]);
+      await synchronizeHost(session, peers);
+      await inDO(h.id, async t => {
+        const state = await readControlState(t);
+        const results = await Promise.all([nodeA!, nodeB!, nodeA!].map(node => putRetainedNode(t, state, node.hash, node.bytes)));
+        expect(results).toEqual([true, true, true]);
+        expect(t.db.get('rcas_total_bytes_v2', null)).toBe(nodeA!.bytes.byteLength + nodeB!.bytes.byteLength);
+        t.db.del('rcas_total_bytes_v2');
+        t.db.set('rcas_total_bytes', 0);
+      });
+      await retain(session, firstKey, null);
+      await synchronizeHost(session, peers);
+      await inDO(h.id, async t => {
+        await collectRetainedCas(t, (await readControlState(t))!);
+        expect(t.db.get('rcas_total_bytes_v2', null)).toBe(nodeB!.bytes.byteLength);
+      });
+    } finally { await session.close(); }
+  }, 180_000);
+
   it('keeps retained ciphertext in R2, serves it to readers only, and drops it when no set names it', async () => {
     const { h, session } = await privatePage();
     const peers = { syncEndpoint: { baseUrl: `${h.page_url}_tendril`, fetch: hostFetch(h) } };

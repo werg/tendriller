@@ -12,6 +12,7 @@ import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { mkdir, readdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { connect as connectNet } from 'node:net';
 import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { open as openFd } from 'node:fs/promises';
 import { join } from 'node:path';
 
@@ -278,6 +279,7 @@ export async function ensureAgentRunning(workspace, {
           stdio: ['ignore', logHandle.fd, logHandle.fd],
           env: { ...process.env, TENDRIL_WORKSPACE: workspace.root },
         });
+        await once(child, 'spawn');
         spawnedPid = child.pid ?? null;
         child.unref?.();
       } finally {

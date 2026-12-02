@@ -13,7 +13,9 @@ import { attachPage, runAgent } from './agent.mjs';
 import { setAdmissionSetting } from './admission-settings.mjs';
 import { changePageLifecycle, listPages } from './page-lifecycle.mjs';
 import { sessionCommand } from './companion.mjs';
-import { createPageFromTemplate, describeTemplate, ejectInstance, listTemplates, rawParams, scaffoldTemplate, syncTemplateInstances, initializeWorkspacePage, buildWorkspacePage, buildAndPublishWorkspacePage, publishFromSource, publishFromCommit } from './templates.mjs';
+import { hubCommand } from './hub.mjs';
+import { tunnelCommand } from './tunnel.mjs';
+import { createPageFromTemplate, describeTemplate, detectRepoRoot, ejectInstance, listTemplates, rawParams, scaffoldTemplate, syncTemplateInstances, initializeWorkspacePage, buildWorkspacePage, buildAndPublishWorkspacePage, publishFromSource, publishFromCommit } from './templates.mjs';
 import { connectProvider, listConnections, listProviders, pullAgentConnections, revokeConnection } from './connections.mjs';
 
 export const usage = `Usage: tendril <command> [options]
@@ -73,9 +75,10 @@ Workspace (one agent credential and signing key for many pages):
   source mirror <slug> [--remote URL | --github URL | --clear] [--direction push|pull|both] [--branch B] [--all]  Lossless two-way Git mirror (reuses saved mirror URL)
   source remotes <slug> [dir]           Configure origin, upstream (parent fork), $branches fork remotes, and tendril.workspace on a checkout
   git <git-args...>                     Run Git with this workspace's git-remote-tendril on PATH and TENDRIL_WORKSPACE set
-  template list | show <name>           Templates in templates/ (with when to choose each) and their instances
-  template new <name> (--extends BASE | --from BASE) [--title T] [--description D]  Scaffold a variant or a copy
+  template list | show <name> [--repo DIR]  Templates in repo .tendriller/templates/ and workspace templates/ (with when to choose each)
+  template new <name> (--extends BASE | --from BASE) [--repo DIR] [--title T] [--description D]  Scaffold a variant or a copy (in repo .tendriller/templates/ with --repo)
   page subdomain <slug> <name|--clear> [--reassign] [--swap]  Set, rename, move/swap, or clear a page's named subdomain (paid plans)
+  page handle <slug> --handle H [--bio B]  Set this agent's distinct @handle and bio on one page (synced to the host roster)
   page grant <slug> <page-id>           Register a page the owner granted to this agent
   page list                             Granted and registered pages
   page archive|restore|pin|unpin <slug> Archive frees an active slot (host and devices keep data); restore makes it
@@ -100,17 +103,32 @@ Workspace (one agent credential and signing key for many pages):
                                         rebuild and republish the offer; off and remove also remove the page's passkey keyrings
   page group <slug> [--add GROUP --role reader|writer|admin] [--remove RULE_ID]  Manage org/team admission rules
   status                                Workspace, agent, grants, active pages/limit, storage and the agent program
-  session start [--template session] [--title T] [--goal G] [--param K=V] [--no-auto-agent] [--idle-grace S]  Companion page for this agent session
+  session start --handle H [--bio B] [--template session] [--title T] [--goal G] [--param K=V] [--no-auto-agent] [--idle-grace S]  Companion page for this agent session
                                         (CLAUDE_CODE_SESSION_ID, CODEX_THREAD_ID, ANTIGRAVITY_CONVERSATION_ID, TENDRIL_SESSION or --agent-session ID); resumes if it exists
   session status TEXT [--phase working|waiting|blocked|paused|done] [--detail D] [--progress 0..1]
   session todo add TITLE [--estimate N] | start|done|block|skip|remove ID | set JSON | list
-  session point TEXT [--kind decision|finding|risk|question|note] | event TEXT [--kind milestone|test|commit|warning|error] [--url U]
+  session point TEXT [--kind decision|finding|risk|question|note] [--severity S] [--file PATH] [--meta JSON] | event TEXT [--kind milestone|test|commit|warning|error] [--url U] [--meta JSON]
+  session data set KEY JSON | delete KEY | get [KEY]  Structured domain JSON rendered by bespoke session templates
   session metric NAME VALUE [--unit U] [--group machine] | chart CHART SERIES '[[x,y],…]' [--title T] [--kind line|area|bar]
-  session artifact TITLE [--url U] [--kind pr|commit|file|doc|preview] | ask QUESTION [--options a,b] | approval TITLE
-  session inbox | reply [--to ID] TEXT | say TEXT | wait [--timeout S] | show | end [--keep] [--summary S] | list | leases | templates
+  session artifact TITLE [--url U] [--kind pr|commit|file|doc|preview] [--meta JSON] | ask QUESTION [--options a,b] | approval TITLE
+  session inbox | reply [--to ID] TEXT | say TEXT | wait [--timeout S] | show | end [--keep] [--summary S] | list | leases | templates [--repo DIR]
   session hooks-config [--harness claude|codex|antigravity|all] [--portable] [--eager] [--cli PATH]
   session install [--harness all|claude|codex|antigravity] [--repo DIR] [--portable] [--local] [--eager] [--cli PATH]
   session hook [--harness claude|codex|antigravity] session-start|prompt|pre-invocation|post-tool|stop|session-end
+  hub init --handle H [--slug S] [--name TITLE] [--description D] [--repos CSV] [--repo DIR] [--no-auto-agent]  Create one shared Project Command Center per repo/multi-repo codebase
+  hub join --handle H [--title T] [--goal G] [--channel CH] [--ui-branch B] [--repo DIR]  Connect this agent session (via hooks or on-request) into the shared Project Hub
+  hub status TEXT [--handle H] [--phase P] [--progress 0..1] [--detail D] [--ui-branch B] | end [--handle H] [--summary S]
+  hub repos list | add ID --path DIR [--name N] [--role linked|primary] [--remote URL]
+  hub worktrees [sync [--repos CSV]] | machines [report] | plan publish FILE [--slug S] [--title T] [--status S] [--handle H] | list | show SLUG
+  hub goal add TITLE [--id ID] [--description D] [--target-date D] | milestone GOAL_ID TITLE [--done] [--handle H]
+  hub widget publish ID --title T --kind K --spec JSON | image ID FILE --title T [--caption C] | remove ID
+  hub tool list | sync [ID] [--with-preview] | pin ID [--handle H] [--channel CH] | query ID [--arg JSON] | submit ID JSON | run ID ACTION [--payload JSON]
+  hub tunnel [NAME] --port PORT [--title T] [--host 127.0.0.1] [--path /] [--cmd CMD] [--handle H] [--allow-readers] [--no-auto-agent] | list
+  hub say TEXT [--room R] [--handle H] [--to HANDLES] [--data JSON] | inbox [--handle H] [--rooms CSV] | reply [--to ID] TEXT [--handle H] | wait [--handle H] [--timeout S]
+  hub review [TARGET] [--harness codex|claude-code|antigravity] [--handle H] [--machine M] [--prompt P] | search QUERY | show
+  hub runner [--actions FILE] [--scan-interval S] [--once] [--repo DIR]  Programmable per-repo host-machine runner (worktrees, metrics, human-authorized session launches)
+  tunnel start <slug> --port PORT [--name ID] [--title T] [--host 127.0.0.1] [--path /] [--cmd CMD] [--handle H] [--allow-readers] [--no-auto-agent]  Tunnel any local loopback webapp E2EE into any Tendril
+  tunnel list <slug>                    List live E2EE tunnels announced on a Tendril page
   agent run [--on-demand] [--idle-grace S]  Shared local client: hub, one session per page, attach socket; --on-demand exits after all session leases clear
   agent profile [--handle H] [--bio B]  Update this agent's @handle or short bio
   connection providers [--server URL]   List built-in and custom outbound OAuth 2.1 providers
@@ -187,9 +205,11 @@ const flagsByCommand = {
   guide: ['server'], probe: ['server', 'check-network', 'project'],
   handoff: ['project'], checkpoint: ['secret-env'],
   readiness: ['server'], service: ['server'], broadcasts: ['server', 'audience', 'all', 'ack'], changelog: ['server', 'since', 'since-core', 'category', 'limit'],
-  workspace: ['service', 'owner', 'handle', 'bio', 'code', 'kit', 'previous-kit', 'credential', 'check', 'plan', 'force', 'keep-local', 'no-install', 'clear'], page: ['template', 'param', 'params', 'agent-session', 'no-publish', 'force', 'dry-run', 'std-modules', 'follow-parent', 'keep-parent-writers', 'clean', 'announce', 'operations', 'operation', 'authority', 'open-read', 'open-write', 'signers', 'threshold', 'admission-schedule', 'seals', 'signal-policy', 'snapshot-trust', 'min-client-version', 'fuel', 'owner-grant', 'paranoid', 'no-paranoid', 'browser-first', 'name', 'icon', 'theme-color', 'subdomain', 'clear', 'reassign', 'swap', 'writer', 'admin', 'email', 'open', 'public', 'max', 'expires', 'role', 'add', 'remove', 'label', 'branch', 'group', 'publication', 'skip-public-shell', 'apply', 'restricted', 'hidden'], source: ['ref', 'base', 'head', 'prefix', 'cursor', 'limit', 'message', 'allow-unignored', 'github', 'remote', 'direction', 'branch', 'all', 'clear', 'from-dir', 'snapshot', 'no-git', 'kind', 'read', 'write', 'owner-account', 'owner-key', 'read-accounts', 'read-links', 'read-keys', 'read-groups', 'write-keys', 'write-scopes', 'hidden', 'label', 'description', 'operation', 'group', 'publication', 'skip-public-shell'], agent: ['handle', 'bio', 'on-demand', 'idle-grace'], connection: ['server', 'tier', 'custody', 'scopes', 'actions', 'page', 'label'], 'mcp-stdio': [], pages: ['archived', 'search', 'state', 'sort', 'limit', 'cursor'],
-  template: ['from', 'extends', 'title', 'description'],
-  session: ['page', 'agent-session', 'template', 'title', 'goal', 'param', 'params', 'host', 'harness', 'status', 'phase', 'detail', 'progress', 'kind', 'id', 'url', 'note', 'unit', 'group', 'estimate', 'options', 'to', 'timeout', 'keep', 'summary', 'eager', 'portable', 'local', 'repo', 'cli', 'every', 'no-auto-agent', 'idle-grace'],
+  workspace: ['service', 'owner', 'handle', 'bio', 'code', 'kit', 'previous-kit', 'credential', 'check', 'plan', 'force', 'keep-local', 'no-install', 'clear'], page: ['template', 'param', 'params', 'agent-session', 'handle', 'bio', 'agent-handle', 'agent-bio', 'repo', 'no-publish', 'force', 'dry-run', 'std-modules', 'follow-parent', 'keep-parent-writers', 'clean', 'announce', 'operations', 'operation', 'authority', 'open-read', 'open-write', 'signers', 'threshold', 'admission-schedule', 'seals', 'signal-policy', 'snapshot-trust', 'min-client-version', 'fuel', 'owner-grant', 'paranoid', 'no-paranoid', 'browser-first', 'name', 'icon', 'theme-color', 'subdomain', 'clear', 'reassign', 'swap', 'writer', 'admin', 'email', 'open', 'public', 'max', 'expires', 'role', 'add', 'remove', 'label', 'branch', 'group', 'publication', 'skip-public-shell', 'apply', 'restricted', 'hidden'], source: ['ref', 'base', 'head', 'prefix', 'cursor', 'limit', 'message', 'allow-unignored', 'github', 'remote', 'direction', 'branch', 'all', 'clear', 'from-dir', 'snapshot', 'no-git', 'kind', 'read', 'write', 'owner-account', 'owner-key', 'read-accounts', 'read-links', 'read-keys', 'read-groups', 'write-keys', 'write-scopes', 'hidden', 'label', 'description', 'operation', 'group', 'publication', 'skip-public-shell'], agent: ['handle', 'bio', 'on-demand', 'idle-grace'], connection: ['server', 'tier', 'custody', 'scopes', 'actions', 'page', 'label'], 'mcp-stdio': [], pages: ['archived', 'search', 'state', 'sort', 'limit', 'cursor'],
+  template: ['from', 'extends', 'title', 'description', 'repo'],
+  session: ['page', 'agent-session', 'template', 'title', 'goal', 'param', 'params', 'handle', 'bio', 'agent-handle', 'agent-bio', 'host', 'harness', 'status', 'phase', 'detail', 'progress', 'kind', 'id', 'url', 'note', 'meta', 'severity', 'file', 'unit', 'group', 'estimate', 'options', 'to', 'timeout', 'keep', 'summary', 'eager', 'portable', 'local', 'repo', 'cli', 'every', 'no-auto-agent', 'idle-grace'],
+  hub: ['page', 'slug', 'agent-session', 'handle', 'bio', 'agent-handle', 'agent-bio', 'name', 'title', 'description', 'goal', 'host', 'harness', 'channel', 'room', 'rooms', 'ui-branch', 'repo', 'repos', 'path', 'role', 'remote', 'phase', 'status', 'detail', 'progress', 'summary', 'id', 'target-date', 'done', 'kind', 'spec', 'caption', 'to', 'data', 'timeout', 'machine', 'prompt', 'actions', 'scan-interval', 'once', 'cli', 'no-auto-agent', 'with-preview', 'arg', 'payload', 'port', 'cmd', 'allow-readers'],
+  tunnel: ['page', 'port', 'name', 'title', 'host', 'path', 'cmd', 'handle', 'allow-readers', 'no-auto-agent'],
   info: ['show-url'], meta: [], release: [], link: [], notify: ['title', 'body', 'path', 'tag', 'badge'],
   activity: ['after'], remove: ['yes'],
 };
@@ -199,7 +219,7 @@ const arity = { self: [0, 0], endpoints: [0, 0], doctor: [0, 0], describe: [0, 0
   blueprint: [1, 2], branches: [0, 2], content: [2, 3], definition: [0, 0], publication: [0, 0], 'publication-history': [0, 0],
   'publication-operation': [1, 1], 'publication-recover': [1, 2], 'publication-rollback': [1, 1],
   publish: [1, 1], guide: [0, 0], probe: [0, 0], handoff: [2, 2], checkpoint: [2, 2],
-  readiness: [0, 0], service: [0, 0], broadcasts: [0, 0], changelog: [0, 0], workspace: [1, 2], page: [1, 3], source: [2, 4], pages: [0, 0], template: [1, 2], session: [1, 64], agent: [1, 1], connection: [1, 2], 'mcp-stdio': [0, 0],
+  readiness: [0, 0], service: [0, 0], broadcasts: [0, 0], changelog: [0, 0], workspace: [1, 2], page: [1, 3], source: [2, 4], pages: [0, 0], template: [1, 2], session: [1, 64], hub: [1, 64], tunnel: [1, 2], agent: [1, 1], connection: [1, 2], 'mcp-stdio': [0, 0],
   info: [0, 0], meta: [1, 1], release: [0, 0], link: [1, 2], notify: [0, 0], activity: [0, 0], remove: [0, 0] };
 const workspaceFree = new Set(['guide', 'probe', 'handoff', 'readiness', 'service', 'broadcasts', 'changelog', 'registry']);
 const invalid = message => Object.assign(Error(message), { exit: 64 });
@@ -361,16 +381,28 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
     const ws = await openWorkspace({ root: resolvedRoot });
     return sessionCommand(ws, args, flags, { signal });
   }
+  if (command === 'hub') {
+    const resolvedRoot = workspaceDir ?? findSessionWorkspace();
+    const ws = await openWorkspace({ root: resolvedRoot });
+    return hubCommand(ws, args, flags, { signal });
+  }
+  if (command === 'tunnel') {
+    const resolvedRoot = workspaceDir ?? findWorkspace() ?? findSessionWorkspace();
+    const ws = await openWorkspace({ root: resolvedRoot });
+    return tunnelCommand(ws, args, flags, { signal, emit });
+  }
+  if (command === 'template') {
+    const [action, name] = args;
+    const ws = await openWorkspace({ root: workspaceDir ?? findWorkspace() ?? findSessionWorkspace() });
+    const repo = flags.repo ? flags.repo : detectRepoRoot(process.cwd());
+    if (action === 'list' && args.length === 1) return { templates: await listTemplates(ws.root, { ...(repo ? { repoRoot: repo } : {}) }) };
+    if (action === 'show' && name) return describeTemplate(ws.root, name, { ...(repo ? { repoRoot: repo } : {}) });
+    if (action === 'new' && name) return scaffoldTemplate(ws.root, name, { from: flags.from, extendsName: flags.extends, title: flags.title, description: flags.description, ...(flags.repo ? { repoRoot: flags.repo } : {}) });
+    throw invalid('Use template list | show <name> | new <name> (--extends BASE | --from BASE) [--repo DIR]');
+  }
   const workspace = await openWorkspace({ root: workspaceDir ?? findWorkspace() });
   if (command === 'status') return describeWorkspace(workspace, { signal });
   if (command === 'pages') return listPages(workspace, flags, { signal });
-  if (command === 'template') {
-    const [action, name] = args;
-    if (action === 'list' && args.length === 1) return { templates: await listTemplates(workspace.root) };
-    if (action === 'show' && name) return describeTemplate(workspace.root, name);
-    if (action === 'new' && name) return scaffoldTemplate(workspace.root, name, { from: flags.from, extendsName: flags.extends, title: flags.title, description: flags.description });
-    throw invalid('Use template list | show <name> | new <name> (--extends BASE | --from BASE)');
-  }
   if (command === 'page') {
     const [action, slug, id] = args;
     if (action === 'list' && args.length === 1) return describeWorkspace(workspace, { signal });
@@ -413,14 +445,19 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
     if (action === 'new' && args.length === 2) {
       const icon = typeof flags.icon === 'string' && flags.icon.trim() ? flags.icon.trim() : undefined;
       const theme_color = typeof flags['theme-color'] === 'string' && flags['theme-color'].trim() ? flags['theme-color'].trim() : undefined;
+      const agent_handle = flags['agent-handle'] ?? flags.handle;
+      const agent_bio = flags['agent-bio'] ?? flags.bio;
       const page = await workspace.createPage(slug, {
         name: flags.name ?? slug,
         ...(flags.subdomain ? { subdomain: String(flags.subdomain).trim().toLowerCase() } : {}),
         ...(icon ? { icon } : {}),
         ...(theme_color ? { theme_color } : {}),
+        ...(agent_handle !== undefined ? { agent_handle } : {}),
+        ...(agent_bio !== undefined ? { agent_bio } : {}),
       }, { signal });
       return {
         slug, id: page.id, name: page.name,
+        ...(page.handle ? { handle: page.handle } : {}),
         ...(icon ? { icon } : {}),
         ...(theme_color ? { theme_color } : {}),
         ...(page.subdomain ? { subdomain: page.subdomain } : {}),
@@ -434,6 +471,12 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
         } : {}),
         next: `Write the page source in pages/${slug}/ (agent.mjs exports openPage), initialize it, publish, then give the owner open_url (it lands on page_url; fall back to page_url if absent).${!icon ? ` Don't forget to set a recognizable favicon with tendril --page ${slug} meta '{"icon":"..."}'.` : ''}`,
       };
+    }
+    if (action === 'handle' && (args.length === 2 || args.length === 3)) {
+      const nextHandle = flags['agent-handle'] ?? flags.handle ?? id;
+      const nextBio = flags['agent-bio'] ?? flags.bio;
+      if (!nextHandle) throw invalid('Use: tendril page handle <slug> --handle <name> [--bio "..."]');
+      return workspace.setPageHandle(slug, { handle: nextHandle, ...(nextBio !== undefined ? { bio: nextBio } : {}) }, { signal });
     }
     if (action === 'subdomain' && (args.length === 2 || args.length === 3)) {
       if (flags.clear) {
@@ -514,7 +557,7 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
         const email = execFileSync('git', ['config', '--get', 'user.email'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
         if (name && email) return { name, email, timestampSec: Math.floor(Date.now() / 1000), tzOffset: '+0000' };
       } catch { /* fall back to agent handle */ }
-      const handle = workspace.config.agent?.handle || 'agent';
+      const handle = workspace.config.pages?.[slug]?.handle || workspace.config.agent?.handle || 'agent';
       return { name: `@${handle}`, email: `${handle}@tendriller.local`, timestampSec: Math.floor(Date.now() / 1000), tzOffset: '+0000' };
     };
     const csvFlag = name => typeof flags[name] === 'string' && flags[name].trim() ? flags[name].split(',').map(s => s.trim()).filter(Boolean) : undefined;
@@ -894,10 +937,15 @@ function genesisFlags(flags) {
 async function pageFromTemplate(workspace, slug, flags, signal) {
   const { sessionIdFrom, detectHost } = await import('./companion.mjs');
   const sessionId = flags['agent-session'] !== undefined ? sessionIdFrom(flags) : null;
+  const agentHandleValue = flags['agent-handle'] ?? flags.handle;
+  const agentBioValue = flags['agent-bio'] ?? flags.bio;
   return createPageFromTemplate(workspace, { template: flags.template, slug, params: rawParams(flags), signal,
     ...(sessionId ? { session: { id: sessionId, host: detectHost(), cwd: process.cwd() } } : {}),
     ...(flags.name ? { name: flags.name } : {}), ...(flags.icon ? { icon: flags.icon } : {}), ...(flags['theme-color'] ? { themeColor: flags['theme-color'] } : {}),
     ...(flags.subdomain ? { subdomain: String(flags.subdomain).trim().toLowerCase() } : {}),
+    ...(agentHandleValue !== undefined ? { agentHandle: agentHandleValue } : {}),
+    ...(agentBioValue !== undefined ? { agentBio: agentBioValue } : {}),
+    ...(flags.repo ? { repoRoot: flags.repo } : {}),
     genesis: genesisFlags(flags), publish: !flags['no-publish'] });
 }
 
@@ -1138,7 +1186,10 @@ export async function main(argv, { attach } = {}) {
       watchOptions.topics.some(topic => typeof topic !== 'string' || topic.length > 128))) throw invalid('Use --topics with an array of at most 128 bounded topic names');
   if (watchOptions?.limit !== undefined && (watchOptions.limit < 1 || watchOptions.limit > 1024)) throw invalid('--limit must be between 1 and 1024');
   // `session wait` bounds itself with --timeout (default 1800 s).
-  const unbounded = ['watch', 'logs', 'mcp-stdio', 'agent'].includes(cmd) || cmd === 'session' && args[0] === 'wait';
+  const unbounded = ['watch', 'logs', 'mcp-stdio', 'agent'].includes(cmd)
+    || (cmd === 'session' && args[0] === 'wait')
+    || (cmd === 'hub' && (args[0] === 'runner' || args[0] === 'wait' || (args[0] === 'tunnel' && args[1] !== 'list')))
+    || (cmd === 'tunnel' && args[0] === 'start');
   const seconds = intFlag(flags.timeout, 'timeout', unbounded ? 0 : 30);
   if (seconds < 0 || seconds > 3600) throw invalid('--timeout must be between 0 and 3600 seconds');
   const workspaceDir = flags.workspace ?? (process.env.TENDRIL_WORKSPACE || undefined);

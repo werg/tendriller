@@ -46,6 +46,8 @@ export function onboardingDescriptor(base) {
       browser: url('/docs/BROWSER_API.md'),
       cli: url('/docs/tools/CLI.md'),
       multi_page_agents: url('/docs/MULTI_PAGE_AGENTS.md'),
+      project_hub: url('/docs/PROJECT_HUB.md'),
+      live_tunnels: url('/docs/LIVE_TUNNELS.md'),
       conversation_delivery: url(ASSISTANT_GUIDES.conversation),
       oauth: url(ASSISTANT_GUIDES.oauth),
       pricing: url(ASSISTANT_GUIDES.pricing),

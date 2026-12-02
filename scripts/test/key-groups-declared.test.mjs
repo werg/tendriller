@@ -4,7 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createSigningIdentity } from '@chronolog/peer-session';
-import { declareLabeledGroup, groupRequests, normalizeGroupDeclaration, declaredGroups } from '../../session/groups.mjs';
+import { declareLabeledGroup, groupIdForLabel, groupRequests, normalizeGroupDeclaration, declaredGroups, partitionGroupReducers } from '../../session/groups.mjs';
 import { visibilityLabel, visibilityTarget } from '../../docs/tutorial/shared/helpers/visibility.mjs';
 import { until, world, owner, relay } from './helpers/admission-world.mjs';
 
@@ -37,6 +37,64 @@ test('visibility labels name people, never hidden members', () => {
   assert.equal(visibilityLabel({ canRead: false, everyone: false, members: [] }), 'Not shared with you');
   assert.equal(visibilityLabel({ canRead: true, everyone: true, members: [me] }), 'Everyone on this page');
   assert.deepEqual(visibilityTarget({ format: 'chronolog-group-box/v1', registry: '$keys', group: 'e'.repeat(64) }), { group: 'e'.repeat(64) });
+});
+
+test('declared groups receive just their reducer imports, including dependencies shared with default topics', async () => {
+  const groups = declaredGroups({ groups: {
+    journal: { members: ['owner'], topics: ['journal'] },
+    stats: { members: ['owner'], topics: ['stats'] },
+  } });
+  const imports = {
+    'app/shared': 'export const value = true;',
+    'app/dependency': 'export const privateSchema = 1;',
+    'app/public': 'import { value } from "app/shared"; export default { query() { return value; } };',
+    'app/journal': 'import { value } from "app/shared"; import { privateSchema } from "app/dependency"; export default { query() { return value ? privateSchema : null; } };',
+    'app/stats': 'export default { query() { return 7; } };',
+  };
+  const topics = { shared: { module: 'app/public' }, journal: { module: 'app/journal' }, stats: { module: 'app/stats' } };
+  const split = await partitionGroupReducers({ imports, topics, groups });
+  assert.deepEqual(split.defaultTopics, { shared: topics.shared });
+  assert.deepEqual(Object.keys(split.defaultImports).sort(), ['app/public', 'app/shared']);
+  assert.deepEqual(Object.keys(split.groupReducers.journal.imports), ['app/dependency', 'app/journal', 'app/shared']);
+  assert.deepEqual(Object.keys(split.groupReducers.stats.imports), ['app/stats']);
+});
+
+test('reconciling an existing group upgrades its module and binding idempotently', async () => {
+  const w = await world();
+  try {
+    const { session, store } = await w.participant({ principal: owner });
+    const decl = normalizeGroupDeclaration('journal', { members: ['owner'], topics: ['journal'] });
+    const initial = { bindings: { journal: { module: 'app/journal' } }, imports: {
+      'app/journal': 'export default { query() { return "before"; } };',
+    } };
+    const created = await declareLabeledGroup(session, store, decl, initial);
+    assert.equal(created.status, 'created');
+    assert.equal((await session.query('journal')).value, 'before');
+    const changed = { bindings: { journal: { module: 'app/journal', export: 'updated' } }, imports: {
+      'app/journal': 'export const updated = { query() { return "after"; } };',
+    } };
+    assert.equal((await declareLabeledGroup(session, store, decl, changed)).status, 'updated');
+    assert.equal((await session.query('journal')).value, 'after');
+    assert.equal((await declareLabeledGroup(session, store, decl, changed)).status, 'current');
+
+    const topic = `g.${created.id}.journal`;
+    assert.equal((await (await session.seal({ reducers: [topic] })).materialized()).outcome, 'accepted');
+    const blocked = await declareLabeledGroup(session, store, decl, initial);
+    assert.deepEqual(blocked.blockedBySeals, [topic]);
+    assert.equal((await session.query('journal')).value, 'after');
+  } finally { await w.close(); }
+});
+
+test('a materialized group keeps its legacy label when the application record points to a pending group', async () => {
+  const actual = 'a'.repeat(64), pending = 'b'.repeat(64);
+  const encode = labels => new TextEncoder().encode(JSON.stringify(labels));
+  const records = new Map([
+    ['tendriller/group-labels/app', encode({ journal: pending })],
+    ['tendriller/group-labels/log', encode({ journal: actual })],
+  ]);
+  const store = { get: async key => records.get(key) };
+  const session = { applicationId: 'app', logId: 'log', groups: { get: id => id === actual } };
+  assert.equal(await groupIdForLabel(session, store, 'journal'), actual);
 });
 
 test('a journal only the owner reads and stats shared with a reader account: grants, exclusion, rotation, labels', async () => {

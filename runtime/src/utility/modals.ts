@@ -146,9 +146,9 @@ export function createShareModal(
   roleGrid.setAttribute("role", "radiogroup");
   roleGrid.setAttribute("aria-label", "Access level");
   const guestCard = btn("", "role-card"); guestCard.setAttribute("role", "radio"); guestCard.setAttribute("aria-checked", "true");
-  guestCard.append(el("strong", "Collaborator"), el("span", "Signs in with GitHub or Google to join & sync"));
+  guestCard.append(el("strong", "Collaborator"), el("span", "Signs in to join the shared page"));
   const displayCard = btn("", "role-card"); displayCard.setAttribute("role", "radio"); displayCard.setAttribute("aria-checked", "false");
-  displayCard.append(el("strong", "Page-only link"), el("span", "Opens page files without sign-in or private data"));
+  displayCard.append(el("strong", "Page-only link"), el("span", "Anyone with the link can open the published files"));
   roleGrid.append(guestCard, displayCard);
 
   const expiryWrap = el("div", undefined, "field");
@@ -211,11 +211,20 @@ export function createShareModal(
   const syncRoleUi = () => {
     guestCard.setAttribute("aria-checked", String(selectedRole === "guest"));
     displayCard.setAttribute("aria-checked", String(selectedRole === "display"));
+    guestCard.tabIndex = selectedRole === "guest" ? 0 : -1;
+    displayCard.tabIndex = selectedRole === "display" ? 0 : -1;
     emailField.hidden = selectedRole !== "guest";
     createInviteBtn.textContent = selectedRole === "guest" ? "Create invite link" : "Create page-only link";
   };
   guestCard.addEventListener("click", () => { selectedRole = "guest"; syncRoleUi(); });
   displayCard.addEventListener("click", () => { selectedRole = "display"; syncRoleUi(); });
+  roleGrid.addEventListener("keydown", event => {
+    if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) return;
+    event.preventDefault();
+    selectedRole = event.key === "Home" ? "guest" : event.key === "End" ? "display" : selectedRole === "guest" ? "display" : "guest";
+    syncRoleUi();
+    (selectedRole === "guest" ? guestCard : displayCard).focus();
+  });
   syncRoleUi();
 
   personOwnerWrap.append(roleGrid, expiryWrap, emailField, labelField, viewField, createInviteBtn, readyCard);
@@ -425,6 +434,7 @@ export function createShareModal(
 
   createInviteBtn.addEventListener("click", async () => {
     if (createInviteBtn.disabled) return;
+    if (selectedRole === "guest" && !emailInput.reportValidity()) return;
     createInviteBtn.disabled = true;
     setStatus(selectedRole === "guest" ? "Creating invite link…" : "Creating page-only link…");
     try {

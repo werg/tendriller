@@ -12,6 +12,10 @@
     "short sessions where tasks and charts would be noise"
   ],
   "params": {
+    "accent": {
+      "type": "string",
+      "default": "#6741d9"
+    },
     "layout": {
       "type": "list",
       "default": [
@@ -25,6 +29,6 @@
   },
   "page": {
     "icon": "🎙️",
-    "themeColor": "#7048e8"
+    "themeColor": "#6741d9"
   }
 }

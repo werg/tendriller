@@ -113,7 +113,8 @@ test('the downloadable starter contains complete parseable source and no local p
   for (const path of ['setup.mjs', 'consumers/codex-queue.mjs', 'consumers/request-worker.mjs',
     'templates/notes/agent.mjs', 'templates/notes/setup.mjs', 'templates/notes/worker.mjs',
     'templates/inventory/setup.mjs', 'templates/inventory/agent.mjs', 'templates/inventory/engine.mjs', 'templates/inventory/domain.mjs',
-    'templates/inventory/demo.mjs', 'templates/inventory/worker.mjs'])
+    'templates/inventory/demo.mjs', 'templates/inventory/worker.mjs',
+    'templates/project-hub/template.json', 'templates/project-hub/page.mjs', 'templates/project-hub/facets/stage.mjs'])
     assert(TUTORIAL_FILES.includes(path), `The documented starter is missing ${path}`);
   // Shared helpers ship in @tendriller/kit (not copied into every workspace), and publish.mjs shims are omitted.
   assert(!TUTORIAL_FILES.some(path => path.startsWith('shared/')), 'Shared helpers ship via @tendriller/kit, not copied shared/');

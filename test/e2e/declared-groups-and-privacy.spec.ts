@@ -82,11 +82,10 @@ test('knowledge template declared key groups (agents: false): owner personal mem
     await expect(ownerPage.locator('#results')).toContainText(personalSecret, { timeout: 30_000 });
 
     // Verify the agent program NEVER holds the `personal` key group.
-    const groupStatus = await ws.tendril('page', 'groups', 'kb');
-    const personalGroup = (groupStatus.groups ?? []).find((g: any) => g.label === 'personal');
-    expect(personalGroup).toBeTruthy();
-    const heldByAgent = (groupStatus.status ?? []).find((s: any) => s.id === personalGroup.id);
-    expect(heldByAgent?.hasKey ?? false).toBe(false);
+    await expect.poll(async () => {
+      const status = await ws.tendril('--page', 'kb', 'groups', 'status');
+      return status.find((group: { label: string }) => group.label === 'personal');
+    }, { timeout: 30_000 }).toMatchObject({ exists: true, held: false });
 
     // Invite collaborator (`other@example.test`, role writer) and verify strict cryptographic isolation.
     const invite = await ws.tendril('page', 'invite', 'kb', '--email', OTHER_OWNER, '--role', 'writer');

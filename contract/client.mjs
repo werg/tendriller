@@ -105,6 +105,7 @@ export function createAgentClient({ service, token }, { fetch: fetcher = globalT
       request: pageRequest,
       socket,
       info: () => pageRequest('', undefined, 'objectResponse'),
+      setAgentProfile: (profile, options = {}) => pageRequest('/agent-profile', { method: 'PATCH', body: profile, ...options }, 'objectResponse'),
       setSubdomain: (subdomain, { reassign, swap, ...options } = {}) => subdomain === null
         ? pageRequest('/subdomain', { method: 'DELETE', ...options }, 'objectResponse')
         : pageRequest('/subdomain', { method: 'PUT', body: { subdomain, ...(reassign ? { reassign: true } : {}), ...(swap ? { swap: true } : {}) }, ...options }, 'objectResponse'),

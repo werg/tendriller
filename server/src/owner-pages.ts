@@ -62,6 +62,10 @@ async function copySource(env: Env, accountId: string, sourceId: string, { hasHa
   return await response.json() as CopySource;
 }
 
+export async function forkSourceName(env: Env, accountId: string, sourceId: string): Promise<string> {
+  return (await copySource(env, accountId, sourceId)).name;
+}
+
 /**
  * Allocate a fresh, owner-claimed page object with zero local agent required, optionally
  * copying another page's current publication by content hash (`copyFrom`). Keeps the host
