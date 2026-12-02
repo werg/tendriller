@@ -807,12 +807,24 @@ export async function dashboard(req: Request, env: Env, url: URL): Promise<Respo
       getAccountHomes(env, session.accountId).catch(() => ({ account: null, orgs: [] })),
       listAccountPages(env, session.accountId, { state: "active", sort: "last_active", limit: 200 }).catch(() => ({ pages: [], total: 0, next_cursor: null })),
     ]);
+    const reason = url.searchParams.get("reason") ?? "";
+    const reasonMessages: Record<string, string> = {
+      archived: "Your Personal Home Tendril is currently archived. Restore it from your page list, switch to another active page, or provision a fresh Home below.",
+      held: "Your Personal Home Tendril is currently held. You can appeal the hold, point your account at another page, or provision a fresh Home below.",
+      unavailable: "Your Personal Home Tendril could not be reached right now (it may have been deleted or become unavailable). Point your account at another page or provision a fresh Home below.",
+      locked: "Your browser is waiting for admission to your Home Tendril. If you removed Cloud Steward and no longer have an admitted device or passkey, you can provision a fresh Home Tendril below.",
+      boot: "Your Home Tendril failed to load in this browser. Try reloading it, or recover/replace your Home Tendril below.",
+    };
+    const reasonBanner = reasonMessages[reason]
+      ? `<p class="notice warn">${icon("shield")}<span>${escape(reasonMessages[reason])}</span></p>`
+      : "";
     const options = listing.pages.map(p => `<option value="${escape(p.id)}"${p.id === homes.account?.id ? " selected" : ""}>${escape(p.name ?? p.id)} (${escape(p.id)})</option>`).join("");
     const current = homes.account
       ? `<p class="notice">${icon("sparkles")}<span>Current Personal Home: <a href="${escape(homes.account.bare_url)}"><strong>${escape(homes.account.name || homes.account.id)}</strong></a> (<code>${escape(homes.account.id)}</code>)</span></p>`
       : `<p class="notice warn">${icon("shield")}<span>No Personal Home Tendril is currently set. Provision a fresh one below or point to an existing page.</span></p>`;
     const body = `${accountNav("pages")}<section class="card stack-sm" aria-labelledby="recovery-title">
       <div><span class="eyebrow">${icon("shield")} Home &amp; Account Recovery</span><h1 id="recovery-title">Recover or replace your Home Tendril</h1><p class="muted">If you deleted your Home Tendril or removed Cloud Steward and lost access to your devices and passkeys, you can provision a fresh Home Tendril or point your account to another page here.</p></div>
+      ${reasonBanner}
       ${current}
       <form method="post" action="/dashboard/home/provision" class="stack-sm">
         <h3>Provision a fresh Personal Home Tendril</h3>
@@ -1030,8 +1042,12 @@ export async function dashboard(req: Request, env: Env, url: URL): Promise<Respo
     const initialHomes = await getAccountHomes(env, session.accountId).catch(() => ({ account: null, orgs: [] }));
     if (initialHomes.account && !wantsClassic) {
       const summaryRes = await pageFetch(initialHomes.account.id, "summary", { signal: AbortSignal.timeout(2500) }).catch(() => null);
-      const summary = summaryRes?.ok ? await summaryRes.json() as DashboardPageSummary : null;
-      const dest = summary?.open_url || initialHomes.account.bare_url;
+      const summary = summaryRes?.ok ? await summaryRes.json() as DashboardPageSummary & { lifecycle?: string } : null;
+      let dest: string;
+      if (!summary) dest = "/dashboard/recovery?reason=unavailable";
+      else if (summary.held) dest = "/dashboard/recovery?reason=held";
+      else if (summary.lifecycle === "archived" || summary.lifecycle === "host_data_deleted") dest = "/dashboard/recovery?reason=archived";
+      else dest = summary.open_url || initialHomes.account.bare_url;
       return new Response(null, { status: 302, headers: { Location: dest, "Cache-Control": "private, no-store", Vary: "Cookie" } });
     }
     let query: PageListQuery;

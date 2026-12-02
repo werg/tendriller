@@ -37,8 +37,12 @@ async function buildMockedHomeBundle() {
   const mockBrowserOwner = `
     const links = new Map();
     const listeners = new Set();
+    const extListeners = new Set();
     const removedKeys = [];
-    window.__TEST_HOME__ = { removedKeys };
+    window.__TEST_HOME__ = {
+      removedKeys,
+      emitAdmission(state) { for (const fn of extListeners) fn({ topic: 'admission', state }); },
+    };
     export async function openBrowserOwner() {
       const session = {
         onChange(fn) { listeners.add(fn); return () => listeners.delete(fn); },
@@ -47,7 +51,7 @@ async function buildMockedHomeBundle() {
           async visibility() { return { canRead: true, everyone: false }; },
         },
         extensions: {
-          subscribe() { return () => {}; },
+          subscribe(fn) { extListeners.add(fn); return () => extListeners.delete(fn); },
           async call(name, args) {
             if (name === 'admission.remove') { removedKeys.push(args[0]); return { removed: args[0] }; }
             if (name === 'admission.state') { return { phase: 'admitted', publicKey: 'a'.repeat(64), members: [], pending: [], invites: [], notices: [], administrator: true, canAdmit: true }; }
@@ -244,6 +248,13 @@ test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light 
       await page.waitForSelector('text=Unlock https://unlisted-app.tendriller.site with your Home Keyring?');
       await page.click('[data-action="deny-bounce"]');
       await page.waitForSelector('text=Unlock request cancelled.');
+
+      // 7. Waiting-for-admission lockout state surfaces direct /dashboard/recovery?reason=locked link!
+      await page.evaluate(() => window.__TEST_HOME__.emitAdmission({ phase: 'waiting-admission' }));
+      await page.waitForSelector('text=Waiting for admission to your Home Tendril');
+      const recHref = await page.getAttribute('[data-action="home-recovery-link"]', 'href');
+      assert.ok(recHref?.includes('/dashboard/recovery?reason=locked'), `expected recovery link, got ${recHref}`);
+      await page.evaluate(() => window.__TEST_HOME__.emitAdmission({ phase: 'admitted' }));
     }
 
     assert.deepEqual(errors, [], `${label}: zero console/page/dialog errors`);

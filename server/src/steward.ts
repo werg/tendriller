@@ -10,7 +10,7 @@
  * - Support both `stay` (ongoing multi-device admittance) and `exit-after-first` (admit first
  *   device, then user removes Steward from `$admission` in-browser and wipes host keys).
  */
-import { bytesToHex, createLogGenesis, createSigningIdentity, decodeRecord, exportSigningIdentity } from '@chronolog/peer-session';
+import { bytesToHex, createLogGenesis, createSigningIdentity, decodeRecord, exportSigningIdentity, type JsonValue, type LogTopicSeed } from '@chronolog/peer-session';
 import { authorityRecord, authorityRecordBytes } from '../../contract/authority.mjs';
 import { addActivity } from './activity';
 import { admissionAccounts, pendingAdmissions, prunePendingAdmissions, type SignedHostAttestationV2 } from './admissions';
@@ -53,8 +53,9 @@ interface HomeBundleManifest {
 
 interface HomeBundleDefinition {
   readonly imports: Record<string, string>;
-  readonly topics: Record<string, { readonly module: string }>;
+  readonly topics: Record<string, { readonly module: string; readonly export?: string; readonly initialState?: JsonValue }>;
   readonly groups?: Record<string, unknown>;
+  readonly agentGrant?: { readonly reader?: boolean; readonly writer?: boolean; readonly administrator?: boolean; readonly publisher?: boolean };
 }
 
 const encoder = new TextEncoder();
@@ -150,7 +151,7 @@ export const STEWARD_ROLE: CloudParticipantRole<StewardConfig> = {
   kind: 'steward',
   defaultLabel: STEWARD_LABEL,
   description: 'Admits your signed-in browsers over pure HTTP (no WebSockets) and bootstraps Home Tendrils.',
-  requiredRole: 'administrator',
+  requiredRole: 'reader',
   needsAppHistory: false,
   defaultConfig: { mode: 'stay' },
   validateConfig(raw, previous = { mode: 'stay' }) {
@@ -275,10 +276,18 @@ export async function bootstrapStewardPage(t: Tendril, req: Request): Promise<Re
   const accounts = await admissionAccounts(t);
 
   const imports: Record<string, string> = {};
-  const topics: Record<string, { module: string }> = {};
-  if (definition.imports?.['app/home']) {
-    imports['app/home'] = definition.imports['app/home'];
-    topics.home = { module: 'app/home' };
+  const topics: Record<string, LogTopicSeed> = {};
+  for (const [topicName, binding] of Object.entries(definition.topics ?? {})) {
+    // Bind public control overlays (`$admission`, `$publications`) and the default `home` topic at genesis;
+    // owner-only `homeRecovery` lives in the `recovery` key group (`agents: false`) materialized on owner visit.
+    if (!topicName.startsWith('$') && topicName !== 'home') continue;
+    topics[topicName] = {
+      module: binding.module,
+      ...(binding.export !== undefined ? { export: binding.export } : {}),
+      ...(binding.initialState !== undefined ? { initialState: binding.initialState } : {}),
+    };
+    const src = definition.imports?.[binding.module];
+    if (typeof src === 'string') imports[binding.module] = src;
   }
 
   const created = await createLogGenesis({
@@ -287,9 +296,10 @@ export async function bootstrapStewardPage(t: Tendril, req: Request): Promise<Re
       wrapKey: wrap.publicKeyHex,
       subject: 'agent',
       label: STEWARD_LABEL,
+      scopes: ['steward'],
       reader: true,
-      writer: true,
-      administrator: true,
+      writer: false,
+      administrator: false,
       publisher: true,
     } as any,
     privateLog: true,
@@ -300,7 +310,12 @@ export async function bootstrapStewardPage(t: Tendril, req: Request): Promise<Re
       mode: 'attested',
       accounts,
       grant: { reader: true, writer: true, administrator: true, publisher: true },
-      agentGrant: { reader: true, writer: true, administrator: false, publisher: true },
+      agentGrant: {
+        reader: definition.agentGrant?.reader ?? true,
+        writer: definition.agentGrant?.writer ?? true,
+        administrator: definition.agentGrant?.administrator ?? false,
+        publisher: definition.agentGrant?.publisher ?? false,
+      },
       invites: [],
       ...(org ? { groupPolicy: { rules: [{ group: org, role: 'writer' }] } } : {}),
     } as any,

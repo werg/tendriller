@@ -80,6 +80,7 @@ type PageGenesisOptions = Pick<CreateLogGenesisOptions,
   readonly pqWrapKey?: string;
   readonly subject?: 'device' | 'agent';
   readonly ownerGrant?: OwnerGrant | 'reader' | 'writer' | 'admin';
+  readonly agentGrant?: Partial<OwnerGrant>;
   readonly authority?: PageAuthorityConfig;
   /** Who may publish presence/live signals (default `writers`); ignored for multisig and custom `$admission`. */
   readonly signalPolicy?: SignalPolicyPreset;

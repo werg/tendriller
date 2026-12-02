@@ -74,7 +74,7 @@ function archivedPageResponse(t: Tendril, rest: string, req: Request): Response 
 body{margin:0;min-height:100vh;display:grid;place-items:center;background:var(--bg);color:var(--ink);font:16px/1.55 system-ui,sans-serif;padding:16px;box-sizing:border-box}
 main{max-width:34rem;background:var(--card);border:1px solid var(--line);border-radius:16px;padding:1.5rem}h1{font-size:1.35rem;margin:0 0 .5rem}p{color:var(--muted);margin:.5rem 0}a{color:var(--accent)}</style></head>
 <body><main><h1>${name} is archived</h1><p>The account is at its active-page limit, so this page could not be restored automatically.${deleted ? " Its host copy was deleted to save storage; your devices keep their data." : " Nothing was deleted."}</p>
-<p>Archive another page or restore this one from the <a href="${publicBase(t.env)}/dashboard?state=archived">dashboard</a>.${deleted ? " Restoring needs a peer: open this page on a device that has it, or run your agent (<code>tendril page restore</code>)." : ""}</p></main></body></html>`;
+<p>Archive another page or restore this one from <a href="${publicBase(t.env)}/dashboard?state=archived">your archived pages</a>, or open <a href="${publicBase(t.env)}/dashboard/recovery?reason=archived">Home &amp; Account recovery</a>.${deleted ? " Restoring needs a peer: open this page on a device that has it, or run your agent (<code>tendril page restore</code>)." : ""}</p></main></body></html>`;
   return new Response(html, { status: 409, headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "X-Robots-Tag": "noindex" } });
 }
 
@@ -136,6 +136,15 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
   // Guest suspension does not necessarily invalidate this object's SQL.
   const active = principal.role !== "guest" || !principal.accountId || await accountActive(t, principal.accountId);
   if (!active || !currentPrincipal(t, principal, effectiveKey)) return pageAccessDenied(t.db.get("disabled", false) ? 403 : 401);
+  // Same-origin escape hatch from any Tendril page to the service's Home & Account recovery screen.
+  if (rest === "_tendril/recovery" && (req.method === "GET" || req.method === "HEAD")) {
+    const rawReason = url.searchParams.get("reason") ?? "";
+    const safeReason = /^[a-z0-9_-]{1,32}$/u.test(rawReason) ? `?reason=${rawReason}` : "";
+    return new Response(null, {
+      status: 302,
+      headers: { Location: `${publicBase(t.env)}/dashboard/recovery${safeReason}`, "Cache-Control": "no-store" },
+    });
+  }
   // An admitted participant opening an archived page restores it when the account has
   // active headroom; otherwise the page explains how to restore it.
   // Only a navigation or real participation (sync) restores it, never a passive reconnect.

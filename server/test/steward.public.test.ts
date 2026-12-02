@@ -3,6 +3,7 @@ import { env } from 'cloudflare:workers';
 import { createSigningIdentity, encodeRecord, signRecord } from '@chronolog/authority';
 import { authorityRecord } from '../../contract/authority.mjs';
 import { ENROLLMENT_REQUEST_DOMAIN } from '../src/authority';
+import { runCloudParticipantSession } from '../src/cloud-participants';
 import { readControlState } from '../src/control-replay';
 import { isAdministrator, rosterMembers, servedRelease } from '../src/control-state';
 import { sha256Hex } from '../src/ids';
@@ -109,17 +110,49 @@ describe('Cloudflare-hosted Tendril Steward & Home-as-Dashboard', () => {
     expect(classicRes.status).toBe(200);
     expect(await classicRes.text()).toContain('Open My Cloud Home');
 
-    // Verify signed on-log `$publications` release exists immediately after Steward bootstrap and
-    // references shared runtime WASM (zero duplicated .wasm files in the Home bundle).
-    const initialPub = await inDO(provisioned.id, async t => {
+    // Verify signed on-log `$publications` release exists immediately after Steward bootstrap,
+    // references shared runtime WASM (zero duplicated .wasm files), and Cloud Steward itself
+    // holds ZERO admin/writer/publisher privileges (only reader + scope:steward)!
+    const initialCheck = await inDO(provisioned.id, async t => {
       const state = await readControlState(t);
       const rel = state ? servedRelease(state) : null;
-      return rel ? { entry: rel.entry, treeRoot: rel.treeRoot, files: rel.files.map(f => f.path) } : null;
+      const stewardMember = state ? rosterMembers(state).find(m => m.publicKey === provisioned.stewardPublicKey) : null;
+      let secondPublishCode: string | null = null;
+      if (rel) {
+        await runCloudParticipantSession(t, 'steward', async session => {
+          const op = await session.submit({
+            visibility: 'public',
+            awaitMaterialized: true,
+            updates: [{
+              topic: '$publications',
+              input: {
+                action: 'publish',
+                entry: rel.entry,
+                files: rel.files.map(f => ({ path: f.path, hash: f.hash, size: f.size, type: f.type })),
+                treeRoot: rel.treeRoot ?? '',
+              },
+            }],
+          });
+          secondPublishCode = (await op.materialized()).rejectionCode ?? null;
+        }, { includeAppHistory: false });
+      }
+      return {
+        pub: rel ? { entry: rel.entry, treeRoot: rel.treeRoot, files: rel.files.map(f => f.path) } : null,
+        stewardMember,
+        secondPublishCode,
+      };
     });
-    expect(initialPub).not.toBeNull();
-    expect(initialPub?.entry).toBe('index.html');
-    expect(initialPub?.treeRoot).toMatch(/^cas:sha256-[0-9a-f]{64}$/);
-    expect(initialPub?.files.some(p => p.endsWith('.wasm'))).toBe(false);
+    expect(initialCheck.pub).not.toBeNull();
+    expect(initialCheck.pub?.entry).toBe('index.html');
+    expect(initialCheck.pub?.treeRoot).toMatch(/^cas:sha256-[0-9a-f]{64}$/);
+    expect(initialCheck.pub?.files.some(p => p.endsWith('.wasm'))).toBe(false);
+    expect(initialCheck.stewardMember).toMatchObject({
+      reader: true,
+      writer: false,
+      administrator: false,
+      publisher: true,
+    });
+    expect(initialCheck.secondPublishCode).toBe('steward_bootstrap_publish_only');
 
     // 3. Establish first-party page session on Home Tendril
     const { pageCookie, pageOrigin } = await openOwnerPageSession(owner.cookie, provisioned.open_url);
@@ -233,5 +266,37 @@ describe('Cloudflare-hosted Tendril Steward & Home-as-Dashboard', () => {
       return state ? rosterMembers(state).some(m => m.publicKey === dev2.identity.publicKey) : false;
     });
     expect(afterExitEnroll).toBe(false);
+
+    // 7. Recovery escape hatch routes:
+    //    - `/_tendril/recovery?reason=locked` on Home redirects straight to `/dashboard/recovery?reason=locked`.
+    const pageRecoveryRes = await req(`${pageOrigin}/_tendril/recovery?reason=locked`, {
+      headers: { Cookie: pageCookie },
+      redirect: 'manual',
+    });
+    expect(pageRecoveryRes.status).toBe(302);
+    expect(pageRecoveryRes.headers.get('Location')).toBe(`${BASE}/dashboard/recovery?reason=locked`);
+
+    //    - When Personal Home is archived, GET / and GET /dashboard automatically route to `/dashboard/recovery?reason=archived`!
+    const archRes = await req('/dashboard/pages/bulk', {
+      method: 'POST',
+      headers: {
+        Cookie: owner.cookie,
+        Origin: BASE,
+        'Content-Type': 'application/x-www-form-urlencoded',
+      },
+      body: `action=archive&ids=${provisioned.id}`,
+      redirect: 'manual',
+    });
+    expect(archRes.status).toBe(303);
+    const archivedRoot = await req('/', { headers: { Cookie: owner.cookie }, redirect: 'manual' });
+    expect(archivedRoot.status).toBe(302);
+    expect(archivedRoot.headers.get('Location')).toBe('/dashboard/recovery?reason=archived');
+
+    const archivedDash = await req('/dashboard', { headers: { Cookie: owner.cookie }, redirect: 'manual' });
+    expect(archivedDash.status).toBe(302);
+    expect(archivedDash.headers.get('Location')).toBe('/dashboard/recovery?reason=archived');
+
+    const archivedRecoveryHtml = await (await req('/dashboard/recovery?reason=archived', { headers: { Cookie: owner.cookie } })).text();
+    expect(archivedRecoveryHtml).toContain('Your Personal Home Tendril is currently archived');
   });
 });
