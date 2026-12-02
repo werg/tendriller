@@ -7,7 +7,7 @@ import {
   SessionError,
   wipeBrowserProfile,
 } from '@chronolog/peer-session/browser';
-import { attachChildHomeUnlock } from './home-unlock.mjs';
+import { attachChildHomeUnlock, takeHomeUnlockFragment } from './home-unlock.mjs';
 import { startTabRtcHost } from './browser-rtc.mjs';
 import { mark, measure, now, replayTimeline, timeline } from './timeline.mjs';
 import { openForkHandoffReceiver } from './browser-branches.mjs';
@@ -97,6 +97,7 @@ export async function openBrowserOwner(options) {
       return def ? Object.freeze({ ...handed, session: wrapSessionWithDefinition(handed.session, def) }) : handed;
     }
   }
+  const fragment = takeHomeUnlockFragment();
   const handoff = openForkHandoffReceiver(options.configuration);
   const configured = options.configuration?.forkHandoff ? { ...options,
     configuration: { ...options.configuration, forkReceiverPresent: Boolean(handoff) },
@@ -105,7 +106,7 @@ export async function openBrowserOwner(options) {
     for (let attempt = 1; ; attempt++) {
       try {
         const opened = await openOwnerOnce(configured);
-        attachChildHomeUnlock(opened.session);
+        attachChildHomeUnlock(opened.session, globalThis, fragment);
         if (handoff) handoff.complete(await opened.session.branchInfo());
         const def = options.definition ?? priv?.definition ?? null;
         return def ? Object.freeze({ ...opened, session: wrapSessionWithDefinition(opened.session, def) }) : opened;
