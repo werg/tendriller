@@ -286,7 +286,6 @@ const system = mountSheet({
     const node = SYSTEM[id] ? $(SYSTEM[id][2]) : null;
     if (!node) { body.append(emptyState({ icon: 'search', title: 'Nothing here', body: 'This link points to a part of the app that doesn’t exist.' })); return; }
     sheet.setSubtitle(SYSTEM[id][1]);
-    if (id === 'diagnostics') node.querySelector('details')?.setAttribute('open', '');
     if (id === 'developer') renderGranteePicks();
     if (id === 'proposals' || id === 'recovery') void refreshReviewPanels();
     body.append(node);
@@ -375,7 +374,18 @@ function forget(id) { delete attention[id]; save('attention', attention); render
 function show(inspection) {
   submission.update({ observed: inspection });
   const peerRetention = inspection.retained.filter(item => item.signer !== session.identity.publicKey);
-  $('#result').textContent = `Operation ${inspection.operationId}\nOp ID ${inspection.opId ?? ''}\nStored locally: ${inspection.stored}\nMaterialized locally: ${inspection.materialized ? inspection.materialized.outcome + (inspection.materialized.rejectionCode ? ` (${inspection.materialized.rejectionCode})` : '') + ' — revisable' : inspection.excluded ? 'not executed — excluded by verified author-time evidence' : 'pending'}\nRetained by peers: ${peerRetention.length ? peerRetention.map(row => row.signer).join(', ') : 'no evidence'}\nFinalized: ${inspection.finalized}\nExcluded: ${inspection.excluded}\n${inspection.pending ? `Waiting for ${inspection.pending}` : ''}`;
+  const exact = `Operation ${inspection.operationId}\nOp ID ${inspection.opId ?? ''}\nStored locally: ${inspection.stored}\nMaterialized locally: ${inspection.materialized ? inspection.materialized.outcome + (inspection.materialized.rejectionCode ? ` (${inspection.materialized.rejectionCode})` : '') + ' — revisable' : inspection.excluded ? 'not executed — excluded by verified author-time evidence' : 'pending'}\nRetained by peers: ${peerRetention.length ? peerRetention.map(row => row.signer).join(', ') : 'no evidence'}\nFinalized: ${inspection.finalized}\nExcluded: ${inspection.excluded}\n${inspection.pending ? `Waiting for ${inspection.pending}` : ''}`;
+  const m = inspection.materialized;
+  const step = (state, title, note) => el('li', { dataset: { state } }, el('span.mark', state === 'done' ? '✓' : state === 'bad' ? '✕' : '…'), el('span', el('b', title), note ? el('small', note) : null));
+  $('#result').replaceChildren(el('ol.op-steps', { 'aria-label': 'Where this change is' },
+    step(inspection.stored ? 'done' : 'wait', inspection.stored ? 'Saved on this device' : 'Not saved here yet', inspection.stored ? 'It survives reloads and going offline.' : null),
+    step(m ? (m.outcome === 'accepted' ? 'done' : 'bad') : inspection.excluded ? 'bad' : 'wait',
+      m ? (m.outcome === 'accepted' ? 'Applied here' : 'Turned down here') : inspection.excluded ? 'Left out: it arrived after those edits were made final' : 'Waiting to apply',
+      m ? (m.outcome === 'accepted' ? 'Can still change if an earlier edit arrives later.' : rejection(m.rejectionCode)) : null),
+    step(peerRetention.length ? 'done' : 'wait', peerRetention.length ? `Kept by ${peerRetention.length} other ${peerRetention.length === 1 ? 'device' : 'devices'}` : 'No other device has confirmed it yet', peerRetention.length ? null : 'That happens when one comes online.'),
+    step(inspection.finalized ? 'done' : 'wait', inspection.finalized ? 'Final' : 'Not final', inspection.finalized ? 'It can no longer be revised.' : 'Most pages never need this; see History checks.')),
+    ...(inspection.pending ? [el('p.status-line', `Waiting for ${inspection.pending}.`)] : []),
+    el('details', el('summary', 'Exact record'), el('pre.dev-pre', exact)));
   if (intents[inspection.operationId]) {
     if (inspection.materialized?.outcome === 'rejected') flag(inspection.operationId, 'rejected', rejection(inspection.materialized.rejectionCode));
     else if (inspection.excluded) flag(inspection.operationId, 'late', 'This change arrived too late to count. Review it and send it again.');
@@ -457,6 +467,9 @@ async function refreshReviewPanels() {
     }));
     $('#proposals-status').textContent = proposals.length || conflicts.length
       ? `${proposals.length} waiting for review · ${conflicts.length} crossed ${conflicts.length === 1 ? 'edit' : 'edits'}` : 'Nothing waiting for review.';
+    $('#proposals-status').hidden = !proposals.length && !conflicts.length;
+    if (!proposals.length && !conflicts.length) $('#proposals-list').replaceChildren(emptyState({ icon: 'inbox', title: 'Nothing waiting for review',
+      body: 'When your agent suggests changes (say, recounting a shelf), they wait here for your OK before anything changes. Edits that crossed show up here too.' }));
     await mountRecoveryPanel($('#recovery-mount'), session, { onRecovered: () => void live?.refresh() }).catch(() => {});
   } catch { /* optional panels may not be materialized yet */ }
 }

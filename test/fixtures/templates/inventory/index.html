@@ -42,6 +42,12 @@ body{margin:0;font:16px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
 @media(max-width:900px){.inv-layout{grid-template-columns:1fr}}
 @media(max-width:600px){#add-bin span{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}#add-bin,#move{padding:0 .7rem}
   .quick{grid-template-columns:minmax(0,1fr) auto}.quick .add{grid-column:1/-1}}
+.op-result{display:grid;gap:.45rem}
+.op-steps{list-style:none;margin:0;padding:0;display:grid;gap:.3rem}
+.op-steps li{display:grid;grid-template-columns:1.5rem minmax(0,1fr);gap:.55rem;align-items:start;padding:.5rem .7rem;border-radius:10px;background:var(--ds-surface-2)}
+.op-steps li b{display:block;font-size:.92rem}.op-steps li small{color:var(--ds-muted);font-size:.82rem}
+.op-steps .mark{font-weight:800;text-align:center}.op-steps [data-state=done] .mark{color:var(--ds-ok)}.op-steps [data-state=bad] .mark{color:var(--ds-danger)}.op-steps [data-state=wait] .mark{color:var(--ds-muted)}
+.op-result details summary{cursor:pointer;font-size:.84rem;color:var(--ds-muted);font-weight:600}
 </style></head>
 <body>
 <div class="boot" id="boot" aria-busy="true" aria-label="Opening your inventory"><i></i><i></i><i></i></div>
@@ -60,7 +66,7 @@ body{margin:0;font:16px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
       <input id="op-id" class="ds-input" spellcheck="false" autocomplete="off" placeholder="Paste a change ID">
       <div class="row"><button id="inspect" type="button" class="ds-btn secondary sm" disabled>Look it up</button><button id="retry" type="button" class="ds-btn secondary sm" disabled>Send it again</button></div>
       <p id="submission-status" class="status-line" role="status"></p>
-      <pre id="result" class="dev-pre" role="status">No change selected.</pre>
+      <div id="result" class="op-result" role="status"><p class="status-line">Pick a change above, or save one, to see where it is.</p></div>
     </div>
     <div class="sheet-section"><h3>Table structure</h3>
       <p id="schema" class="status-line">Not set up yet.</p>

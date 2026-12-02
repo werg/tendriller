@@ -6,7 +6,7 @@ import { createPageGenesis } from '../../session/admission.mjs';
 import { createPageFork } from '../../session/branches.mjs';
 import * as notes from '../../docs/tutorial/templates/notes/domain.mjs';
 import * as companion from '../../docs/tutorial/templates/session/domain.mjs';
-import * as calls from '../../docs/tutorial/templates/call/domain.mjs';
+import * as calls from '../../test/fixtures/templates/call/domain.mjs';
 
 const hostKey = 'cd'.repeat(32);
 const encode = text => new TextEncoder().encode(text);

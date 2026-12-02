@@ -257,7 +257,6 @@ const system = mountSheet({
     const node = parked(id);
     if (!node) { body.append(emptyState({ icon: 'search', title: 'Nothing here', body: 'This link points to a part of the app that doesn’t exist.' })); return; }
     sheet.setSubtitle(SYSTEM[id][1]);
-    if (id === 'diagnostics') node.querySelector('details')?.setAttribute('open', '');
     body.append(node);
     return () => $('#parking')?.append(node);
   },

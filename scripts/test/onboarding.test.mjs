@@ -111,10 +111,10 @@ test('the downloadable starter contains complete parseable source and no local p
     }
   }
   for (const path of ['setup.mjs', 'consumers/codex-queue.mjs', 'consumers/request-worker.mjs',
+    'templates/home/template.json', 'templates/home/domain.mjs', 'templates/home/page.mjs',
     'templates/notes/agent.mjs', 'templates/notes/setup.mjs', 'templates/notes/worker.mjs',
-    'templates/inventory/setup.mjs', 'templates/inventory/agent.mjs', 'templates/inventory/engine.mjs', 'templates/inventory/domain.mjs',
-    'templates/inventory/demo.mjs', 'templates/inventory/worker.mjs',
-    'templates/project-hub/template.json', 'templates/project-hub/page.mjs', 'templates/project-hub/facets/stage.mjs'])
+    'templates/project-hub/template.json', 'templates/project-hub/page.mjs', 'templates/project-hub/facets/stage.mjs',
+    'templates/session/template.json', 'templates/session/page.mjs'])
     assert(TUTORIAL_FILES.includes(path), `The documented starter is missing ${path}`);
   // Shared helpers ship in @tendriller/kit (not copied into every workspace), and publish.mjs shims are omitted.
   assert(!TUTORIAL_FILES.some(path => path.startsWith('shared/')), 'Shared helpers ship via @tendriller/kit, not copied shared/');
@@ -140,8 +140,8 @@ test('building a starter excludes nested private state, provider secrets, genera
       '.tendriller/pages/aaaaaaaaaaaa/page.json', '.tendriller/pages/aaaaaaaaaaaa/device.sqlite', '.tendriller/pages/aaaaaaaaaaaa/initial-input.json',
       'tendriller.json', 'node_modules/secret.txt', 'pages/notes/dist/config.mjs', 'pages/notes/domain.mjs', '.env',
       'shared/helpers/.env', 'shared/media/.env', 'shared/media/provider-local.mjs', 'shared/media/provider-secrets.json',
-      'templates/inventory/.env', 'templates/inventory/.tendriller/device.sqlite',
-      'templates/inventory/node_modules/secret.txt', 'templates/inventory/dist/config.mjs', 'templates/inventory/engine/local-build.wasm']) {
+      'templates/notes/.env', 'templates/notes/.tendriller/device.sqlite',
+      'templates/notes/node_modules/secret.txt', 'templates/notes/dist/config.mjs', 'templates/notes/engine/local-build.wasm']) {
       const destination = join(directory, 'docs/tutorial', path);
       mkdirSync(dirname(destination), { recursive: true });
       writeFileSync(destination, secret);

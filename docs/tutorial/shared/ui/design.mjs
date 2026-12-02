@@ -333,13 +333,19 @@ export function accentPalette(accent) {
  * page's `<meta name="theme-color">`. `theme` is 'auto' | 'light' | 'dark'.
  * Returns `{ setAccent(hex), setTheme(theme), theme, destroy() }`.
  */
-export function adoptDesign(doc = document, { accent, theme } = {}) {
+/**
+ * Load the design system. By default the document becomes a design page (`.ds-root`: paper
+ * background, font, accent from theme-color). Shared panels mounted into pages with their own
+ * look pass `{ page: false }`: only the tokens and component classes load; the page is untouched.
+ */
+export function adoptDesign(doc = document, { accent, theme, page = true } = {}) {
   const root = doc.documentElement;
   let style = doc.getElementById('ds-style');
   if (!style) {
     style = doc.createElement('style'); style.id = 'ds-style'; style.textContent = DESIGN_STYLE;
     doc.head.prepend(style);
   }
+  if (!page) return { setAccent() {}, setTheme() {}, get theme() { return root.dataset.theme ?? 'auto'; }, destroy() {} };
   root.classList.add('ds-root');
   const setAccent = value => {
     const p = accentPalette(value);

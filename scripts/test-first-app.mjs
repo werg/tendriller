@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
-import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdtemp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { parseArgs, promisify } from 'node:util';
@@ -232,6 +232,7 @@ try {
   passed('domain-served workspace templates/shared helpers and independently installed exact public packages');
   checkpoint('register one workspace agent, grant pages, prepare and publish before browser roots or native agent');
   const enrolled=await tendril(['workspace','init','--service',SERVICE,'--owner','owner@example.test','--handle','first-app']);
+  if (sqlBrowser) await cp(join(root, 'test/fixtures/templates/inventory'), join(app, 'templates/inventory'), { recursive: true });
   const workspaceFile=await jsonFile(join(app,'tendriller.json')),credential=await jsonFile(join(app,'.tendriller/agent/credential.json'));
   assert.match(credential.token,/^ta_[a-z2-7]{32}$/);assert.equal(JSON.stringify(enrolled).includes(credential.token),false);assert.equal(JSON.stringify(workspaceFile).includes(credential.token),false);
   const created=await setup(['new',slug,'--template',sqlBrowser?'inventory':'notes','--name',sqlBrowser?'SQL browser qualification':'Browser qualification','--agent-handle',`first-app-${slug}`]);
@@ -527,7 +528,10 @@ try {
     assert.match(code, /FINALITY_UNSUPPORTED/); passed('open-admission final wait explicitly unsupported, not fake success');
   } else {
     checkpoint('exercise optional member-quorum history admission from the browser, with no native process');
+    // History checks live in ⋯ → History checks (#/system/history); the exact milliseconds sit in a collapsed field.
+    await page.evaluate(() => { location.hash = '#/system/history'; });
     const controls = page.locator('[data-finality=close]');
+    await controls.waitFor({ timeout: 30_000 });
     await controls.evaluate(node => { for (let parent = node.parentElement; parent; parent = parent.parentElement) if (parent.tagName === 'DETAILS') parent.open = true; });
     const through = String(Date.now());
     await page.locator('[data-finality=through]').fill(through); await page.locator('[data-finality=consent]').check(); await controls.click();

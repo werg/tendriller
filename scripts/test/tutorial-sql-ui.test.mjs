@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { mkdtemp, mkdir, readFile, writeFile, access, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { transferIntent, retryIntent, checkIntentSession } from '../../docs/tutorial/templates/inventory/ui-state.mjs';
-import { pageBuild } from '../../docs/tutorial/templates/inventory/build.mjs';
+import { transferIntent, retryIntent, checkIntentSession } from '../../test/fixtures/templates/inventory/ui-state.mjs';
+import { pageBuild } from '../../test/fixtures/templates/inventory/build.mjs';
 import { buildPageDirectory, pageConfiguration } from '../../tools/cli/lib/page-derivation.mjs';
 import { registerLifecycleFlush } from '../../docs/tutorial/shared/helpers/diagnostics-panel.mjs';
 
@@ -89,7 +89,7 @@ test('local signing/storage readiness permits Save without peers, SQL readiness 
 });
 
 test('SQL schema, preconditions, and RLS policies use first-class chronolog/sql with zero custom reducer boilerplate', async () => {
-  const { definition, deriveInventory, topics, imports } = await import('../../docs/tutorial/templates/inventory/domain.mjs');
+  const { definition, deriveInventory, topics, imports } = await import('../../test/fixtures/templates/inventory/domain.mjs');
   assert.equal(Object.hasOwn(definition, 'schema'), false);
   // The inventory itself needs no reducer of its own; the only pinned module is the shared agent request pipe's feed (#171).
   assert.deepEqual(Object.keys(imports), ['app/agent-pipe']);

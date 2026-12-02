@@ -38,17 +38,18 @@ export function mountBranchSwitcher(container, {
   const nav = document.createElement('nav');
   nav.className = className;
   nav.setAttribute('aria-label', `${label} branch switcher`);
-  nav.style.cssText = 'display:inline-flex;align-items:center;gap:6px;font:13px/1.3 system-ui,sans-serif';
+  nav.style.cssText = 'display:inline-flex;align-items:center;gap:6px;font:600 13px/1.3 var(--ds-font,system-ui,sans-serif)';
 
   const lbl = document.createElement('label');
   lbl.textContent = label;
-  lbl.style.cssText = 'opacity:.75;font-weight:500';
+  lbl.style.cssText = 'color:var(--ds-muted,inherit);opacity:var(--ds-muted-opacity,.8);font-weight:600';
   const selectId = `tendril-branch-${Math.random().toString(36).slice(2, 8)}`;
   lbl.htmlFor = selectId;
 
   const select = document.createElement('select');
   select.id = selectId;
-  select.style.cssText = 'font:inherit;padding:3px 8px;border-radius:6px;border:1px solid currentColor;background:Canvas;color:CanvasText;color-scheme:light dark;cursor:pointer';
+  select.style.cssText = 'font:inherit;min-height:2rem;padding:.25rem 1.9rem .25rem .7rem;border-radius:999px;border:1px solid var(--ds-line-strong,currentColor);background:var(--ds-surface,Canvas);color:var(--ds-ink,CanvasText);color-scheme:light dark;cursor:pointer';
+  select.title = 'Switch to another version of this page';
   const activePrivate = priv?.branch ?? null;
   for (const entry of entries) {
     const opt = document.createElement('option');

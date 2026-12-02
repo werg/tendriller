@@ -1,4 +1,5 @@
-import { startPageWorker } from '@tendriller/kit/helpers/page-worker';
-import { definition } from './domain.mjs';
+import sqliteCasWasmUrl from '@chronolog/peer-session/sqlite-cas.wasm';
+import { servePageWorker } from '@tendriller/kit/helpers/page-worker';
+import { definition, imports, topics } from './domain.mjs';
 
-startPageWorker({ definition });
+servePageWorker({ definition, imports, topics, sqliteWasmUrl: sqliteCasWasmUrl });

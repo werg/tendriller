@@ -86,6 +86,8 @@ function segmented(name, options, value, label) {
   return Object.assign(group, { get value() { return group.querySelector('input:checked')?.value ?? value; }, set value(v) { const input = group.querySelector(`input[value="${v}"]`); if (input) input.checked = true; } });
 }
 const STYLE = `
+.dv [hidden],.dv[hidden]{display:none!important}
+.dv,.dv *{box-sizing:border-box}
 .dv{display:grid;gap:1.1rem;min-width:0}
 .dv .dv-h{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 .dv h3{margin:0;font-size:.78rem;letter-spacing:.06em;text-transform:uppercase;color:var(--ds-muted);display:flex;align-items:center;gap:.4rem}
@@ -144,7 +146,7 @@ const STYLE = `
  * an opened "admit this device" code, an invite being presented, or a device waiting for approval.
  */
 export function mountDevices({ root, session, pageUrl = location.href, storage, configuration = null, onAttention = null }) {
-  adoptDesign(document);
+  adoptDesign(document, { page: false });
   if (!document.getElementById('dv-style')) document.head.append(element('style', { id: 'dv-style', textContent: STYLE }));
   const prefix = root.id || 'devices';
   const ids = { mode: `${prefix}-paranoid`, kind: `${prefix}-invite-kind`, role: `${prefix}-invite-role`, days: `${prefix}-invite-days`, owner: `${prefix}-owner-grant` };
@@ -331,7 +333,7 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
     const skip = value.administrator ? button('Skip this update', async () => {
       if (await ask(skip, { message: 'Skip it on every device? It’s recorded as skipped; later updates continue.', yes: 'Skip it', action: 'quarantine' })) void call('admission.quarantine', opId).catch(() => {});
     }, { className: 'ds-btn sm', dataset: { action: 'quarantine' } }) : null;
-    stuckCard.replaceChildren(icon('alert'), element('p', { textContent: value.administrator ? 'One data update is stuck on this device, so later ones are waiting. You can skip it.' : 'A data update is stuck; an administrator can skip it.' }), skip);
+    stuckCard.replaceChildren(icon('alert'), element('p', { textContent: value.administrator ? 'One data update is stuck on this device, so later ones are waiting. You can skip it.' : 'A data update is stuck; an administrator can skip it.' }), ...(skip ? [skip] : []));
   }
   const cardHead = (iconName, title, sub) => element('div', { className: 'card-head' }, element('span', { className: 'bubble' }, icon(iconName)), element('div', {}, element('b', { textContent: title }), sub ? element('span', { textContent: sub }) : null));
   function renderPasskey(value) {
