@@ -24,7 +24,7 @@ const built = await build({
       builder.onResolve({ filter: /^@tendriller\/core\/admission$/ }, () => ({ path: root + 'session/admission.mjs' }));
       builder.onResolve({ filter: /^@tendriller\/core\/authority$/ }, () => ({ path: root + 'contract/authority.mjs' }));
       builder.onResolve({ filter: /^@tendriller\/core\/branches$/ }, () => ({ path: root + 'session/branches.mjs' }));
-      builder.onResolve({ filter: /^@tendriller\/core\/browser-branches$/ }, () => ({ path: root + 'session/browser-branches.mjs' }));
+      builder.onResolve({ filter: /^@tendriller\/core\/(browser-branches|home-unlock)$/ }, args => ({ path: root + 'session/' + args.path.split('/').at(-1) + '.mjs' }));
       builder.onResolve({ filter: /^@tendriller\/core\/publication$/ }, () => ({ path: root + 'session/publication.mjs' }));
     },
   }],
