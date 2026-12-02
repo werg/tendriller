@@ -7,8 +7,10 @@ import {
   keyringScopeOf,
 } from '../../session/keyring.mjs';
 import {
+  attachChildHomeUnlock,
   attachHomeUnlockResponder,
   buildHomeBounceUrl,
+  takeHomeUnlockFragment,
   tryHomeUnlock,
 } from '../../session/home-unlock.mjs';
 
@@ -134,4 +136,90 @@ test('top-level #fragment bounce unlocks allowlisted pages without touching any 
   assert.deepEqual(result, { unlocked: true, via: 'fragment' });
   assert.equal(unlockedSecret, pageSecret);
   assert.equal(replacedUrl, '/', 'fragment stripped immediately from browser history');
+});
+
+test('browser-to-browser #home-enroll= enrolls a child page keyring from Home and refuses non-administrators', async () => {
+  const pageSecret = newSecret();
+  const childOrigin = 'https://notes-abcd.tendriller.site';
+  const homeOrigin = 'https://home-1234.tendriller.site';
+  const homeListeners = new Set();
+  const childListeners = new Set();
+  let openedUrl = '';
+  let replacedUrl = null;
+  let closedByChild = false;
+
+  const childWin = {
+    location: { hash: '', pathname: '/', search: '' },
+    history: { replaceState: (_s, _t, url) => { replacedUrl = url; } },
+    addEventListener(_t, fn) { childListeners.add(fn); },
+    removeEventListener(_t, fn) { childListeners.delete(fn); },
+    close() { closedByChild = true; },
+    postMessage(data, targetOrigin) {
+      assert.equal(targetOrigin, childOrigin);
+      for (const fn of childListeners) fn({ origin: homeOrigin, source: homeWin, data });
+    },
+  };
+  const homeWin = {
+    location: { origin: homeOrigin },
+    open(url) {
+      openedUrl = url;
+      childWin.location.hash = new URL(url).hash;
+      return childWin;
+    },
+    addEventListener(_t, fn) { homeListeners.add(fn); },
+    removeEventListener(_t, fn) { homeListeners.delete(fn); },
+    postMessage(data, targetOrigin) {
+      assert.equal(targetOrigin, homeOrigin);
+      for (const fn of homeListeners) fn({ origin: childOrigin, source: childWin, data });
+    },
+  };
+  childWin.opener = homeWin;
+
+  const responder = attachHomeUnlockResponder({ getPageSecret: () => null, targetWindow: homeWin });
+  try {
+    // 1. Administrator child page accepts enrollment and returns enrolled keyring info
+    const enrollPromise = responder.enrollPage(`${childOrigin}/`, { logId: LOG_A, secret: pageSecret, timeoutMs: 2000 });
+    assert.ok(openedUrl.startsWith(`${childOrigin}/#home-enroll=`), 'opens child with #home-enroll= fragment');
+
+    const captured = takeHomeUnlockFragment(childWin);
+    assert.ok(captured?.startsWith('#home-enroll='), 'captures #home-enroll= fragment');
+    assert.equal(replacedUrl, '/', 'scrubs #home-enroll= fragment before app startup');
+
+    let enrolledArgs = null;
+    const childSession = {
+      extensions: {
+        subscribe() { return () => {}; },
+        async call(name, args) {
+          if (name === 'admission.state') return { phase: 'admitted', logId: LOG_A, administrator: true };
+          if (name === 'admission.keyring.enroll') {
+            enrolledArgs = args;
+            return { keyring: 'f'.repeat(64) };
+          }
+          return {};
+        },
+      },
+    };
+    attachChildHomeUnlock(childSession, childWin, captured);
+    const res = await enrollPromise;
+    assert.equal(res.keyring, 'f'.repeat(64));
+    assert.equal(enrolledArgs?.[0], pageSecret);
+    assert.deepEqual(enrolledArgs?.[1], { scope: 'home' });
+
+    // 2. Non-administrator child page refuses enrollment cleanly
+    const enrollDeniedPromise = responder.enrollPage(`${childOrigin}/`, { logId: LOG_A, secret: pageSecret, timeoutMs: 2000 });
+    const captured2 = takeHomeUnlockFragment(childWin);
+    const nonAdminSession = {
+      extensions: {
+        subscribe() { return () => {}; },
+        async call(name) {
+          if (name === 'admission.state') return { phase: 'admitted', logId: LOG_A, administrator: false };
+          throw new Error('must not enroll as non-admin');
+        },
+      },
+    };
+    attachChildHomeUnlock(nonAdminSession, childWin, captured2);
+    await assert.rejects(enrollDeniedPromise, /Administrator access/i);
+  } finally {
+    responder.close();
+  }
 });

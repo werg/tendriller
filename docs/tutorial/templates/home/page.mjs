@@ -103,10 +103,36 @@ const pageSheet = mountSheet({
         badge(item.log_id ? 'Pre-cleared with Home Keyring' : 'Standard link', item.log_id ? 'ok' : 'neutral'),
       ),
     );
-    if (!item.log_id) {
+    const candidateLogId = item.log_id || item.accountPage?.summary?.log_id || item.accountPage?.summary?.application?.id || '';
+    if (!item.log_id && !item.isCurrentHome) {
+      const canBrowserEnroll = scopeParam === 'account' && /^[0-9a-f]{64}$/u.test(candidateLogId) && Boolean(responder?.enrollPage);
+      if (canBrowserEnroll) {
+        const enrollBtn = el('button.ds-btn.secondary.sm', {
+          type: 'button',
+          dataset: { action: 'enroll-home-unlock' },
+          onclick: async () => {
+            enrollBtn.disabled = true;
+            try {
+              await enrollChildInBrowser(item, candidateLogId);
+              toast(`Instant unlock enabled for “${item.title}”`);
+              pageSheet.close();
+              await renderDirectory();
+            } catch (err) {
+              toast(`Could not enable instant unlock: ${err?.message || err}`, { tone: 'danger' });
+            } finally {
+              enrollBtn.disabled = false;
+            }
+          },
+        }, icon('key'), el('span', 'Enable instant unlock'));
+        stack.append(el('div.sheet-kv',
+          el('small', 'Browser enrollment (zero CLI)'),
+          el('p.ds-muted', { style: 'margin:0;font-size:.86rem' }, 'Opens this page briefly to register a unique recovery key stored only in your Home’s owner-only recovery group.'),
+          enrollBtn,
+        ));
+      }
       const linkCmd = `tendril home link ${item.slug || '<page-slug>'}`;
       stack.append(el('details.home-disclosure',
-        el('summary', 'Enable instant pre-cleared unlock from CLI'),
+        el('summary', 'Or pre-clear from CLI'),
         el('div.home-code-row', el('code', linkCmd), copyButton(linkCmd, { label: 'Copy' })),
       ));
     }
@@ -411,6 +437,40 @@ async function accountPost(path, body, method = 'POST') {
   return data;
 }
 
+async function enrollChildInBrowser(item, logId) {
+  const visibility = await session.groups?.visibility?.('homeRecovery');
+  if (!visibility?.canRead || !/^[0-9a-f]{64}$/u.test(visibility.group ?? '') || visibility.everyone) {
+    throw new Error('Owner-only recovery group is not ready on this Home yet.');
+  }
+  const topic = `g.${visibility.group}.homeRecovery`;
+  const readEntry = async () => (await session.query(topic, { origin: item.origin, logId })).value;
+  const writeRecovery = async input => {
+    const op = await session.submit({ updates: [{ topic, input: { ...input, logId } }] });
+    const settled = await op.materialized();
+    if (settled.outcome !== 'accepted') throw new Error(settled.rejectionCode || 'Recovery update was rejected.');
+  };
+  let entry = await readEntry();
+  if (!entry || !entry.pending) {
+    const bytes = crypto.getRandomValues(new Uint8Array(32));
+    const secret = Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+    await writeRecovery({ action: 'prepare', expected: entry?.version ?? null, secret, origin: item.origin, pageId: item.accountPage?.id || item.id });
+    entry = await readEntry();
+  }
+  if (!entry?.secret) throw new Error('Could not prepare recovery credential.');
+  const { keyring } = await responder.enrollPage(item.url, { logId, secret: entry.secret });
+  await writeRecovery({ action: 'activate', expected: entry.version, keyring });
+  await session.command('upsertLink', {
+    id: item.accountPage?.id || item.id,
+    slug: item.slug || '',
+    title: item.title,
+    url: item.url,
+    origin: item.origin,
+    logId,
+    folder: item.folder || 'General',
+    notes: item.notes || '',
+  });
+}
+
 async function removeCloudSteward(triggerBtn) {
   if (!session || !stewardState?.publicKey) return;
   const ok = await confirmInPlace(triggerBtn, {
@@ -422,7 +482,7 @@ async function removeCloudSteward(triggerBtn) {
   triggerBtn.disabled = true;
   try {
     await session.extensions.call('admission.remove', [stewardState.publicKey]);
-    await accountPost('./_tendril/steward/exit', {}).catch(() => null);
+    await accountPost('./_tendril/participants/steward/exit', {}).catch(() => null);
     toast('Cloud Steward removed — Home is now peer-only end-to-end private.');
     await refreshStewardStatus();
   } catch (err) {
@@ -435,7 +495,7 @@ async function removeCloudSteward(triggerBtn) {
 async function keepCloudSteward(triggerBtn) {
   triggerBtn.disabled = true;
   try {
-    await accountPost('./_tendril/steward/mode', { mode: 'stay' });
+    await accountPost('./_tendril/participants/steward/mode', { mode: 'stay' });
     toast('Cloud Steward will stay on board for multi-device admittance.');
     await refreshStewardStatus();
   } catch (err) {
@@ -496,9 +556,10 @@ function renderStewardUi() {
 
 async function refreshStewardStatus() {
   try {
-    const res = await fetch('./_tendril/steward/status', { headers: { Accept: 'application/json' }, credentials: 'same-origin' });
+    const res = await fetch('./_tendril/participants/steward', { headers: { Accept: 'application/json' }, credentials: 'same-origin' });
     if (!res.ok) return;
-    stewardState = await res.json();
+    const raw = await res.json();
+    stewardState = { ...raw, mode: raw?.config?.mode ?? raw?.mode ?? 'stay' };
     renderStewardUi();
   } catch { /* offline or standalone test */ }
 }
@@ -609,7 +670,7 @@ function renderAccountTab() {
         el('a.ds-btn.secondary.sm', { href: `${origin}/dashboard/domains`, target: '_blank', rel: 'noopener' }, 'Custom domains'),
         el('a.ds-btn.secondary.sm', { href: `${origin}/oauth/connections`, target: '_blank', rel: 'noopener' }, 'OAuth clients'),
         el('a.ds-btn.ghost.sm', { href: `${origin}/dashboard/export`, target: '_blank', rel: 'noopener' }, 'Export data'),
-        el('a.ds-btn.ghost.sm', { href: `${origin}/dashboard?classic=1`, target: '_blank', rel: 'noopener' }, 'Classic view'),
+        el('a.ds-btn.ghost.sm', { href: `${origin}/dashboard/recovery`, target: '_blank', rel: 'noopener' }, 'Home recovery'),
       ),
     ),
   );

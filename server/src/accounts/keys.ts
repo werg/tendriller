@@ -802,6 +802,43 @@ export async function dashboard(req: Request, env: Env, url: URL): Promise<Respo
     return body;
   };
   // Agents belong to the account. A join code adds one; grants are per page.
+  if (url.pathname === "/dashboard/recovery" && req.method === "GET") {
+    const [homes, listing] = await Promise.all([
+      getAccountHomes(env, session.accountId).catch(() => ({ account: null, orgs: [] })),
+      listAccountPages(env, session.accountId, { state: "active", sort: "last_active", limit: 200 }).catch(() => ({ pages: [], total: 0, next_cursor: null })),
+    ]);
+    const options = listing.pages.map(p => `<option value="${escape(p.id)}"${p.id === homes.account?.id ? " selected" : ""}>${escape(p.name ?? p.id)} (${escape(p.id)})</option>`).join("");
+    const current = homes.account
+      ? `<p class="notice">${icon("sparkles")}<span>Current Personal Home: <a href="${escape(homes.account.bare_url)}"><strong>${escape(homes.account.name || homes.account.id)}</strong></a> (<code>${escape(homes.account.id)}</code>)</span></p>`
+      : `<p class="notice warn">${icon("shield")}<span>No Personal Home Tendril is currently set. Provision a fresh one below or point to an existing page.</span></p>`;
+    const body = `${accountNav("pages")}<section class="card stack-sm" aria-labelledby="recovery-title">
+      <div><span class="eyebrow">${icon("shield")} Home &amp; Account Recovery</span><h1 id="recovery-title">Recover or replace your Home Tendril</h1><p class="muted">If you deleted your Home Tendril or removed Cloud Steward and lost access to your devices and passkeys, you can provision a fresh Home Tendril or point your account to another page here.</p></div>
+      ${current}
+      <form method="post" action="/dashboard/home/provision" class="stack-sm">
+        <h3>Provision a fresh Personal Home Tendril</h3>
+        <label class="check-item"><input type="radio" name="mode" value="stay" checked><span class="check-copy"><span class="check-title">Keep Cloud Steward on board (Recommended)</span><span class="check-desc">Admits your signed-in browsers automatically over HTTP, and Home unlocks your linked pages.</span></span></label>
+        <label class="check-item"><input type="radio" name="mode" value="exit-after-first"><span class="check-copy"><span class="check-title">Admit this device, then remove Cloud Steward (Peer-only E2EE)</span><span class="check-desc">Cloud Steward admits your first browser, then you remove it and rotate keys in your browser.</span></span></label>
+        <div class="actions tight"><button class="sm" type="submit">${icon("sparkles")} Provision fresh Home Tendril</button></div>
+      </form>
+      ${listing.pages.length ? `<form method="post" action="/dashboard/home" class="stack-sm" style="margin-top:.5rem">
+        <h3>Or designate an existing page as Personal Home</h3>
+        <input type="hidden" name="action" value="set">
+        <div style="display:flex;flex-wrap:wrap;gap:.5rem;align-items:center"><select name="page_id">${options}</select><button class="secondary sm" type="submit">Set as Personal Home</button></div>
+      </form>` : ""}
+      ${homes.account ? `<form method="post" action="/dashboard/home" class="inline-form" style="margin-top:.25rem"><input type="hidden" name="action" value="clear"><button class="ghost sm" type="submit">Clear Personal Home pointer</button></form>` : ""}
+    </section>
+    <section class="card stack-sm">
+      <h3>Account &amp; billing</h3>
+      <div class="actions tight">
+        <a class="button secondary sm" href="/dashboard/billing">Billing &amp; plan</a>
+        <a class="button secondary sm" href="/dashboard/domains">Custom domains</a>
+        <a class="button secondary sm" href="/oauth/connections">OAuth clients</a>
+        <a class="button secondary sm" href="/dashboard/export">Download account data</a>
+        <a class="button ghost sm" href="/dashboard?classic=1">Classic page list</a>
+      </div>
+    </section>`;
+    return servicePage("Home recovery", body, "", 200, { brand: brandMark(brandBase, "/?home=1") });
+  }
   if (url.pathname === "/dashboard/home" && req.method === "GET") {
     const [home, verified_orgs] = await Promise.all([
       getAccountHomes(env, session.accountId),

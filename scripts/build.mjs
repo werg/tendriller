@@ -172,9 +172,9 @@ export async function buildPublicArtifacts() {
     symlinkSync(kit, kitLink, "dir");
   }
   // Build the compiled Home Tendril static bundle into server/public/_tendril/home-bundle/
-  // so Cloudflare-hosted Home provisioning reads built assets via env.ASSETS without importing
-  // docs/tutorial/ into server/src/.
-  await buildHomeBundle(sdk, kit);
+  // sharing immutable runtime WASM chunks (`/_tendril/runtime/<id>/wasm/*`) so provisioned Homes
+  // carry zero duplicated WASM bytes and zero docs/tutorial/ imports enter server/src/.
+  await buildHomeBundle(sdk, kit, id);
   rmSync(join(out, '_tendril/starters'), { recursive: true, force: true });
   for (const name of ["agent.md", "AGENTS.md", "llms.txt"]) copyFileSync(join(root, name), join(out, name));
   rmSync(join(out, 'application-inbox.html'), { force: true });
@@ -192,7 +192,7 @@ export async function buildPublicArtifacts() {
   return manifest;
 }
 
-export async function buildHomeBundle(sdkDir, kitDir) {
+export async function buildHomeBundle(sdkDir, kitDir, runtimeId) {
   const homeSrc = join(root, "docs/tutorial/templates/home");
   const homeOut = join(out, "_tendril/home-bundle");
   rmSync(homeOut, { recursive: true, force: true });
@@ -218,6 +218,16 @@ export async function buildHomeBundle(sdkDir, kitDir) {
   const tendrillerPackages = {
     name: "tendriller-packages",
     setup(builder) {
+      builder.onResolve({ filter: /^@chronolog\/peer-session\/sqlite-cas\.wasm$/ }, () => ({ path: "shared-sqlite-wasm", namespace: "runtime-wasm" }));
+      builder.onResolve({ filter: /^@jitl\/quickjs-ng-wasmfile-release-sync\/wasm$/ }, () => ({ path: "shared-qjs-wasm", namespace: "runtime-wasm" }));
+      builder.onLoad({ filter: /^shared-sqlite-wasm$/, namespace: "runtime-wasm" }, () => ({
+        contents: `export default ${JSON.stringify(`/_tendril/runtime/${runtimeId}/wasm/sqlite-cas.wasm`)};`,
+        loader: "js",
+      }));
+      builder.onLoad({ filter: /^shared-qjs-wasm$/, namespace: "runtime-wasm" }, () => ({
+        contents: `export default ${JSON.stringify(`/_tendril/runtime/${runtimeId}/wasm/quickjs-ng.wasm`)};`,
+        loader: "js",
+      }));
       builder.onResolve({ filter: /^@tendriller\/(core|kit)(\/.*)?$/ }, args => {
         const isCore = args.path.startsWith("@tendriller/core");
         const rest = args.path.slice(isCore ? "@tendriller/core".length : "@tendriller/kit".length).replace(/^\//, "");

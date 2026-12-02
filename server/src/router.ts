@@ -10,6 +10,7 @@ import { routeIntegrationOAuth } from "./accounts/integration-oauth";
 import { handleOutboundCallback, routeOutboundOAuthApi } from "./oauth-outbound/routes";
 import { routeGroupsApi } from "./groups/org-groups";
 import { dashboard } from "./accounts/keys";
+import { getAccountHomes } from "./home-tendrils";
 import { routeAccountPagesApi } from "./accounts/pages-api";
 import { allocateFork, forkLifetime, forkSourceName, type ForkLifetime } from "./owner-pages";
 import { requireWritesOpen } from "./service-state";
@@ -652,13 +653,23 @@ async function routeInner(
   if (path === "/" && (req.method === "GET" || req.method === "HEAD")) {
     const explicitHome = url.searchParams.has("home");
     const session = env.ACCOUNTS ? await serviceSession(req, env, true).catch(() => null) : null;
+    const homes = session ? await getAccountHomes(env, session.accountId).catch(() => ({ account: null, orgs: [] })) : null;
     if (session && !explicitHome) {
+      let destination = "/dashboard";
+      if (homes?.account) {
+        const summaryRes = await stub(env, homes.account.id).fetch(new Request("https://tendril.internal/account/summary", {
+          headers: { "x-account-id": session.accountId },
+          signal: AbortSignal.timeout(2500),
+        })).catch(() => null);
+        const summary = summaryRes?.ok ? await summaryRes.json() as { open_url?: string; bare_url?: string } : null;
+        destination = summary?.open_url || homes.account.bare_url;
+      }
       return new Response(null, {
         status: 302,
-        headers: { Location: "/dashboard", "Cache-Control": "private, no-store", Vary: "Cookie" },
+        headers: { Location: destination, "Cache-Control": "private, no-store", Vary: "Cookie" },
       });
     }
-    return new Response(req.method === "HEAD" ? null : landingPage(publicBase(env), { signedIn: Boolean(session) }), {
+    return new Response(req.method === "HEAD" ? null : landingPage(publicBase(env), { signedIn: Boolean(session), homeUrl: homes?.account?.bare_url ?? null }), {
       headers: {
         "Content-Type": "text/html; charset=utf-8",
         "Cache-Control": session ? "private, no-store" : "public, max-age=60",

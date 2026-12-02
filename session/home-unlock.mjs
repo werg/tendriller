@@ -12,6 +12,7 @@ export const HOME_UNLOCK_SOURCE = 'tendriller-home-unlock';
 export const HOME_ADMIT_HASH_PREFIX = '#home-admit=';
 export const HOME_UNLOCK_HASH_PREFIX = '#home-unlock=';
 export const HOME_ORIGIN_HASH_PREFIX = '#home-origin=';
+export const HOME_ENROLL_HASH_PREFIX = '#home-enroll=';
 const HOME_ORIGIN_SESSION_KEY = 'tendril:home-origin';
 const HEX32 = /^[0-9a-f]{64}$/u;
 const NONCE_RE = /^[A-Za-z0-9_-]{16,96}$/u;
@@ -31,20 +32,20 @@ function normalizeHomeOrigin(raw) {
   }
 }
 
-/** Remove a returned credential from the address bar before waiting for a browser owner. */
+/** Remove a returned Home unlock or enrollment credential from the address bar before waiting for a browser owner. */
 export function takeHomeUnlockFragment(targetWindow = globalThis) {
   const hash = targetWindow.location?.hash ?? '';
-  if (!hash.startsWith(HOME_UNLOCK_HASH_PREFIX)) return null;
+  if (!hash.startsWith(HOME_UNLOCK_HASH_PREFIX) && !hash.startsWith(HOME_ENROLL_HASH_PREFIX)) return null;
   try {
     targetWindow.history.replaceState(null, '', targetWindow.location.pathname + targetWindow.location.search);
-  } catch { /* The fragment is still available for the nonce check if history is unavailable. */ }
+  } catch { /* The fragment is still available if history is unavailable. */ }
   return hash;
 }
 
-/** Detect whether the current window arrived with a Home unlock handoff (fragment or opener). */
+/** Detect whether the current window arrived with a Home unlock or enrollment handoff (fragment or opener). */
 export function peekHomeUnlockHint(targetWindow = globalThis) {
   const hash = targetWindow?.location?.hash ?? '';
-  if (typeof hash === 'string' && (hash.startsWith(HOME_UNLOCK_HASH_PREFIX) || hash.startsWith(HOME_ORIGIN_HASH_PREFIX))) {
+  if (typeof hash === 'string' && (hash.startsWith(HOME_UNLOCK_HASH_PREFIX) || hash.startsWith(HOME_ORIGIN_HASH_PREFIX) || hash.startsWith(HOME_ENROLL_HASH_PREFIX))) {
     return true;
   }
   return Boolean(targetWindow?.opener);
@@ -163,8 +164,48 @@ export function attachHomeUnlockResponder({
     return { handled: true, redirectUrl: parsedReturn.href };
   }
 
+  /**
+   * Browser-to-browser enrollment of a child page's `keyring:home` member:
+   * opens the child page with a one-time `#home-enroll=` fragment (never sent to any server)
+   * and waits for the child page's administrator session to enroll the credential and return
+   * `{ keyring }` over `postMessage` from the exact expected origin.
+   */
+  async function enrollPage(url, { logId, secret, timeoutMs = 25_000 } = {}) {
+    if (!HEX32.test(logId ?? '')) throw new Error('Valid 64-hex logId required.');
+    if (!HEX32.test(secret ?? '')) throw new Error('Valid 64-hex secret required.');
+    const parsed = new URL(url);
+    if (!normalizeHomeOrigin(parsed.href)) throw new Error('Expected a secure page origin.');
+    const selfOrigin = normalizeHomeOrigin(targetWindow?.location?.origin);
+    if (!selfOrigin) throw new Error('Home origin unavailable.');
+    const nonce = toHex(crypto.getRandomValues(new Uint8Array(16)));
+    parsed.hash = `${HOME_ENROLL_HASH_PREFIX}${encodePayload({ logId, nonce, secret, homeOrigin: selfOrigin })}`;
+    const child = targetWindow.open?.(parsed.href, '_blank');
+    if (!child) throw new Error('Allow pop-ups to enroll this page from your browser.');
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => { cleanup(); reject(new Error('Timed out waiting for the child page to confirm enrollment.')); }, timeoutMs);
+      const onEnrollMessage = event => {
+        if (event.origin !== parsed.origin || event.source !== child) return;
+        const data = event.data;
+        if (data?.source !== HOME_UNLOCK_SOURCE || data.logId !== logId || data.nonce !== nonce) return;
+        if (data.type === 'enrolled' && HEX32.test(data.keyring ?? '')) {
+          cleanup();
+          resolve({ keyring: data.keyring });
+        } else if (data.type === 'enroll-error') {
+          cleanup();
+          reject(new Error(typeof data.reason === 'string' ? data.reason : 'Child page refused Home enrollment.'));
+        }
+      };
+      const cleanup = () => {
+        clearTimeout(timer);
+        targetWindow.removeEventListener?.('message', onEnrollMessage);
+      };
+      targetWindow.addEventListener?.('message', onEnrollMessage);
+    });
+  }
+
   return {
     openPage,
+    enrollPage,
     handleBounceHash,
     close() { targetWindow.removeEventListener?.('message', onMessage); },
   };
@@ -186,7 +227,7 @@ export async function tryHomeUnlock({
   if (!HEX32.test(logId ?? '')) return { unlocked: false, reason: 'invalid_log_id' };
 
   // 1. Check top-level `#home-unlock=...` return fragment (never sent to server).
-  if (fragment !== null) {
+  if (fragment !== null && fragment.startsWith(HOME_UNLOCK_HASH_PREFIX)) {
     const payload = decodePayload(fragment.slice(HOME_UNLOCK_HASH_PREFIX.length));
     const expectedNonce = (() => {
       try { return targetWindow.sessionStorage?.getItem?.(`tendril:home-unlock-nonce:${logId}`) ?? null; }
@@ -246,8 +287,34 @@ export function buildHomeBounceUrl({ homeUrl, logId, returnUrl, targetWindow = g
 export function attachChildHomeUnlock(session, targetWindow = globalThis, fragment = takeHomeUnlockFragment(targetWindow)) {
   if ((!fragment && !peekHomeUnlockHint(targetWindow)) || !session.extensions) return;
   let attempted = false;
+  // Browser-to-browser enrollment from Home (`#home-enroll=...`) when this browser is an administrator.
+  const enrollPayload = typeof fragment === 'string' && fragment.startsWith(HOME_ENROLL_HASH_PREFIX)
+    ? decodePayload(fragment.slice(HOME_ENROLL_HASH_PREFIX.length))
+    : null;
   const check = state => {
-    if (attempted || state?.phase !== 'waiting-admission' || !state.keyringUnlock ||
+    if (attempted || !state) return;
+    if (enrollPayload && state.phase === 'admitted') {
+      const targetHome = normalizeHomeOrigin(enrollPayload.homeOrigin);
+      if (!targetHome || !HEX32.test(enrollPayload.logId ?? '') || !HEX32.test(enrollPayload.secret ?? '') || !NONCE_RE.test(enrollPayload.nonce ?? '')) {
+        attempted = true; stop(); return;
+      }
+      if (state.logId !== enrollPayload.logId) return;
+      attempted = true;
+      stop();
+      if (!state.administrator) {
+        try { targetWindow.opener?.postMessage?.({ source: HOME_UNLOCK_SOURCE, type: 'enroll-error', logId: enrollPayload.logId, nonce: enrollPayload.nonce, reason: 'Administrator access on this browser is required to enroll Home unlock.' }, targetHome); } catch {}
+        return;
+      }
+      void session.extensions.call('admission.keyring.enroll', [enrollPayload.secret, { scope: 'home' }])
+        .then(res => {
+          try { targetWindow.opener?.postMessage?.({ source: HOME_UNLOCK_SOURCE, type: 'enrolled', logId: enrollPayload.logId, nonce: enrollPayload.nonce, keyring: res?.keyring }, targetHome); } catch {}
+        })
+        .catch(err => {
+          try { targetWindow.opener?.postMessage?.({ source: HOME_UNLOCK_SOURCE, type: 'enroll-error', logId: enrollPayload.logId, nonce: enrollPayload.nonce, reason: err?.message || String(err) }, targetHome); } catch {}
+        });
+      return;
+    }
+    if (state.phase !== 'waiting-admission' || !state.keyringUnlock ||
         !state.keyrings?.some(keyring => keyring.scope === 'home')) return;
     attempted = true;
     stop();
