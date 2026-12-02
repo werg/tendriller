@@ -130,20 +130,21 @@ test('SQL schema, preconditions, and RLS policies use first-class chronolog/sql 
   assert.equal(after.stock[0].label, 'new field');
 });
 
-test('the Inventory administrator can replace existing grant policies and reissue a grant', async () => {
+test('a fresh Inventory accepts an administrator grant', async () => {
   const { createPhysicalSession } = await import('../../collaboration/test/physical-fixture.mjs');
   const domain = await import('../../test/fixtures/templates/inventory/domain.mjs');
   const session = await createPhysicalSession(domain);
-  const grant = { publicKey: session.identity.publicKey };
+  const admin = session.identity.publicKey;
   try {
-    for (const [command, input, count] of [['initialize', null, 0], ['grantBinWrites', grant, 1], ['resetBinGrants', null, 0], ['grantBinWrites', grant, 1]]) {
-      const result = await (await session.command(command, input)).materialized();
-      assert.equal(result.outcome, 'accepted', command + ': ' + result.rejectionCode);
-      const view = await session.readView();
-      try {
-        const result = await view.query('inventory', { sql: 'SELECT count(*) FROM bin_grants' });
-        assert.deepEqual(result.rows, [[count]]);
-      } finally { view.release(); }
-    }
+    const initialized = await session.command('initialize', null);
+    assert.equal((await initialized.materialized()).outcome, 'accepted');
+
+    const grant = await session.command('grantBinWrites', { publicKey: admin });
+    assert.equal((await grant.materialized()).outcome, 'accepted');
+    const view = await session.readView();
+    try {
+      const result = await view.query('inventory', { sql: 'SELECT grantee, granted_by FROM bin_grants' });
+      assert.deepEqual(result.rows, [[admin, admin]]);
+    } finally { view.release(); }
   } finally { await session.close(); }
 });

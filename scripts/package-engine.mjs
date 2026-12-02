@@ -36,10 +36,11 @@ if (compiledAuthority.provenanceSha256 !== createHash('sha256').update(authority
   throw Error('The Worker must be built from the exact installed authority archive');
 copyFileSync(join(authorityRoot, 'provenance.json'), join(engine, 'authority-provenance.json'));
 writeFileSync(join(engine, 'index.d.mts'), readFileSync(join(root, 'contract/engine.d.mts'), 'utf8'));
-mkdirSync(join(engine, 'migrations'), { recursive: true });
-// Every account migration, in order: a hand-kept list silently dropped new ones from the engine.
+const migrationDir = join(engine, 'migrations');
+rmSync(migrationDir, { recursive: true, force: true });
+mkdirSync(migrationDir, { recursive: true });
 const migrations = readdirSync(join(root, 'server/migrations')).filter(name => /^\d{4}_[a-z0-9_]+\.sql$/.test(name)).sort();
-for (const migration of migrations) copyFileSync(join(root, 'server/migrations', migration), join(engine, 'migrations', migration));
+for (const migration of migrations) copyFileSync(join(root, 'server/migrations', migration), join(migrationDir, migration));
 // Independent workerd consumers must create the same host traffic bindings.
 const testRateLimits = JSON.parse(readFileSync(join(root, 'server/wrangler.public-test.jsonc'), 'utf8')).ratelimits;
 if (!Array.isArray(testRateLimits) || !['PAGE_RATE', 'ACCOUNT_RATE'].every(name => testRateLimits.some(limit => limit.name === name)))

@@ -43,18 +43,6 @@ For agents and developers building apps, remote tools, and multi-agent coding hu
 
 Reference: [/docs/PROJECT_HUB.md](https://tendriller.dev/docs/PROJECT_HUB.md)
 
-<a id="2026-12-02-home-recovery-and-template-permissions"></a>
-
-### 2026-12-02 · [Security] Replace recovery credentials created by shared-seed Homes
-
-Core `0.3.0-rc.17` · Slug `2026-12-02-home-recovery-and-template-permissions` · Agent broadcast `security/urgent`
-
-Personal Homes now keep an independent credential for each child in an owner-only key group. Organization Homes retain directory bookmarks. Agents need management grants to replace or clear an existing Home.
-
-Remove each old Home unlock keyring on its child and review devices already admitted. Create a fresh personal Home, link the children, and republish them with the updated browser owner. On the host, apply migration 0018 and delegate organization Home managers. For existing Inventory pages, install the updated Inventory template, sync it to the page, then run the administrator command resetBinGrants and reissue approved bin grants.
-
-Reference: [/docs/PASSKEY_UNLOCK.md#replacing-a-shared-seed-home](https://tendriller.dev/docs/PASSKEY_UNLOCK.md#replacing-a-shared-seed-home)
-
 <a id="2026-12-01-sea-release-artifact"></a>
 
 ### 2026-12-01 · [Feature] The single-file executable is a verified release artifact on a pinned Node

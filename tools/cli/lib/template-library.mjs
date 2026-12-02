@@ -370,7 +370,6 @@ async function installLocked(target, state, workspaceRoot, name, files, provenan
       format: TEMPLATE_SOURCE_LOCK_FORMAT,
       source: provenance.source,
       ...(provenance.sourceUrl ? { sourceUrl: provenance.sourceUrl } : {}),
-      ...(provenance.pageSlug ? { pageSlug: provenance.pageSlug } : {}),
       ...(provenance.pageId ? { pageId: provenance.pageId } : {}),
       ...(provenance.commitSha ? { commitSha: provenance.commitSha } : {}),
       ...(provenance.archiveSha256 ? { archiveSha256: provenance.archiveSha256 } : {}),
