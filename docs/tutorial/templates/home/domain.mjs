@@ -306,7 +306,7 @@ export default {
 // Each child has its own recovery credential. This reducer belongs to the owner-only group in tendril.json (`agents: false`).
 const RECOVERY = `
 const hex = /^[0-9a-f]{64}$/;
-const pageIdRe = /^[a-z2-7]{12}$/;
+const pageIdRe = /^[a-z0-9][a-z0-9_-]{0,63}$/i;
 const originRe = /^(?:https:\\/\\/[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::\\d{1,5})?|http:\\/\\/(?:localhost|127\\.0\\.0\\.1):\\d{1,5})$/i;
 
 export default {
