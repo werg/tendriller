@@ -154,12 +154,12 @@ by the agent program once `.tendriller/pages/<page-id>/initialized.json` exists;
 ## Templates and session pages
 
 ```sh
-tendril template list [--repo .]                   # repo .tendriller/templates/ + workspace templates/, with choose hints
+tendril template list [--repo .]                   # repo .tendriller/templates/ + workspace templates/ + built-in (@tendriller/kit / SEA)
 tendril template show session [--repo .]           # digest, source folder, instances and whether each is current
 tendril template new code-review --from session --repo . [--title T]  # bespoke repo template
-tendril template new triage --extends session-review [--repo .] [--title T]  # manifest-only variant
+tendril template new triage --extends session [--repo .] [--title T]         # manifest-only variant
 tendril template new board --from notes            # copy a workspace template's source to adapt
-tendril page new standup --handle standup-scribe --template session-brief --param title="Daily standup" [--params JSON] [--no-publish]
+tendril page new standup --handle standup-scribe --template session --preset brief --param title="Daily standup" [--params JSON] [--no-publish]
 tendril page new --handle auth-pilot --template session --agent-session ID   # slug and title from the agent session
 tendril page handle <slug> --handle H [--bio B]    # assign or rename this agent's distinct per-page handle
 tendril page sync-template [slug] [--template NAME] [--dry-run] [--force] [--std-modules]
@@ -207,7 +207,8 @@ to the shared `tendril agent run` (reusing a standing daemon or auto-starting an
 ## Central Project Command Center (`tendril hub`)
 
 ```sh
-tendril hub init --handle myproj-hub [--slug S] [--name TITLE] [--repos CSV]
+tendril hub init --handle myproj-hub [--slug S] [--name TITLE] [--repos CSV] [--local]
+tendril hub connect [PAGE_ID|SLUG] [--slug S] [--repos CSV] [--handle H]
 tendril hub join --handle claude-auth [--title T] [--goal G] [--channel CH] [--ui-branch B]
 tendril hub status "…" [--handle H] [--phase P] [--progress 0..1] [--ui-branch B]
 tendril hub repos list | add <id> --path DIR [--role linked|primary]
@@ -226,7 +227,9 @@ tendril hub runner [--actions .tendriller/hub-actions.mjs] [--scan-interval 30] 
 ```
 
 Resolves the project's hub from `--page`, `TENDRIL_HUB_PAGE`, or the nearest
-`.tendriller/hub.json` / `.tendriller-hub`. See [Project Command Center](../PROJECT_HUB.md).
+`.tendriller/hub.local.json` → `.tendriller-hub` → `.tendriller/hub.json`. Use `--local`
+(or `tendril hub connect` on a second machine) in public repos so your Hub `pageId` stays
+git-excluded via `.git/info/exclude`. See [Project Command Center](../PROJECT_HUB.md).
 
 ## Live Local Webapp Tunnels (`tendril tunnel`)
 
@@ -237,7 +240,8 @@ tendril tunnel list <slug>
 
 Streams any local loopback HTTP + WebSocket web application (`npm run dev`, Jupyter, ComfyUI,
 Grafana, Home Assistant, Storybook, internal admin UIs) end-to-end encrypted into any Tendril page,
-rendered in an isolated zero-cookie `preview-<id>.<PAGE_BASE_DOMAIN>` sandbox origin. See
+rendered on a fresh isolated preview origin for each mount. The foreground tunnel keeps its agent
+lease until it stops. `--allow-readers` enables GET and HEAD for admitted readers. See
 [Live Local Webapp Tunnels](../LIVE_TUNNELS.md).
 
 ## Devices and access

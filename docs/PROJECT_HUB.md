@@ -13,8 +13,17 @@ separate page for one task.
 2. From your project checkout, create the Hub.
 
    ```sh
+   # Private team repo (writes .tendriller/hub.json to share with teammates in Git)
    tendril hub init --handle project-hub --name "My project"
+
+   # Public / open-source repo (writes git-excluded .tendriller/hub.local.json — keeps your pageId private!)
+   tendril hub init --local --handle project-hub --name "My project"
    ```
+
+   Pointer lookup precedence is `.tendriller/hub.local.json` → `.tendriller-hub` →
+   `.tendriller/hub.json`, so maintainers of public repos can keep `.tendriller/templates/`,
+   `.tendriller/tools/`, and `.tendriller/hub-actions.mjs` in Git while keeping their Hub pointer
+   strictly local.
 
 3. Open the returned `open_url` and sign in with the workspace owner's account.
    Setup keeps a local client available for first-time device admission for 15 minutes.
@@ -54,19 +63,26 @@ runners and custom launch handlers.
   will sign in. Use **Page-only link** for someone who should see the published
   page files without access to the Hub's private state.
 - **Another machine.** Set up its own workspace using a join code from
-  **Dashboard → Agents**. Grant that agent access to the existing Hub in the
-  dashboard, then run `tendril page grant project-hub PAGE_ID` in the workspace.
-  `PAGE_ID` is the `id` returned by `tendril hub init` or the `pageId` in the
-  repo's `.tendriller/hub.json`. Keep an admitted administrator online while the
-  agent joins the page. See [Workspace pairing and grants](tools/CLI.md#create-or-join-a-workspace).
-  From the second checkout, share the repo's `.tendriller/hub.json` or pass
-  `--page project-hub` explicitly. The config resolves by page ID across workspaces,
-  even when a workspace registers a different slug.
+  **Dashboard → Agents**, grant that agent access to the existing Hub in the
+  dashboard, then run inside the repo checkout on the second machine:
+
+  ```sh
+  # Auto-discovers a granted Hub matching this repo, or pass PAGE_ID explicitly
+  tendril hub connect [PAGE_ID]
+  ```
+
+  `tendril hub connect` registers the granted page in that machine's workspace, writes
+  a git-excluded `.tendriller/hub.local.json` (via `.git/info/exclude`), and prepares
+  the local daemon — with zero `pageId` committed to public Git. The **Machines** view
+  inside the Hub also displays this exact copyable one-liner. Keep an admitted
+  administrator online while the second agent joins the page. See
+  [Workspace pairing and grants](tools/CLI.md#create-or-join-a-workspace).
 
 New Hub configs store checkout paths relative to the project root. Update checkout
-paths locally when the second machine uses a different folder layout. Share only
-`.tendriller/hub.json` and the hook files you intend to commit. Each machine keeps its
-own private workspace state and keys.
+paths locally when the second machine uses a different folder layout. In private team
+repos you may commit `.tendriller/hub.json`; in public repos prefer `--local` /
+`tendril hub connect` so each maintainer keeps `.tendriller/hub.local.json` out of Git.
+Each machine keeps its own private workspace state and keys.
 
 ## Connect sessions automatically
 
@@ -186,6 +202,8 @@ How a Repo Tool integrates end-to-end:
 - **Zero-fork dynamic state:** `tendril hub tool sync [id]` binds `reducer.mjs` onto `tool/<id>` via
   encrypted `chronolog.reducers.<group>` (private logs) or `$reducers`, bundles `view.mjs` into CAS,
   and registers the tool in the Hub's FTS5-indexed `tools` catalog (`#/tools/<id>`).
+  An executable view needs a page publisher to run the sync. Existing tool code can be approved
+  by syncing it again with a publisher. Approve only browser code you trust to run as part of the Hub.
 - **Encrypted CAS asset trees (no `$publications` rebuilds):** Host actions publish rendered HTML
   previews, screenshots, or bundles with `publishAssetTree(session, files)` (`tendril-asset-tree/v1`),
   and browser views mount them with `mountAssetTree(session, manifestRef)` via the Service Worker
@@ -199,6 +217,10 @@ How a Repo Tool integrates end-to-end:
   tool declaring `"watch": ["..."]` automatically runs `rebuild_preview` when those files change,
   and human writers can trigger `actions.mjs` handlers directly from the browser via
   `ctx.requestHostAction('apply_batch', payload)`.
+  In Copy Editor, pick the checkout runner before applying. Batches follow the checkout used to
+  build their preview. If copy has changed since submission, refresh the preview and review the
+  edits again before applying.
+
 
 ```sh
 tendril hub tool list                                         # discover .tendriller/tools/*

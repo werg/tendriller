@@ -200,8 +200,8 @@ export async function qualifyFirstAppSignals({ page, peer, expect, transportCoun
     await page.evaluate(() => { window.__firstAppSignalReply?.stop.abort(); delete window.__firstAppSignalReply; });
   }
   const browserText = 'Browser durable command after rejected signals';
-  await page.locator('#new').click(); await page.locator('#note').fill(browserText); await page.locator('#submit').click();
-  await expect(page.locator('#operation-status')).toContainText('Materialized locally: accepted', { timeout: 30_000 });
+  await page.locator('#note').fill(browserText); await page.locator('#submit').click();
+  await expect(page.locator('#notes')).toContainText(browserText, { timeout: 30_000 });
   await expect.poll(async () => (await peer.request('query')).value.some(note => note.text === browserText), { timeout: 30_000 }).toBe(true);
   const nativeText = 'Native durable command after rejected signals';
   const durable = await peer.request('command', { text: nativeText, operationId: 'first-app-signal-freshness-native' });

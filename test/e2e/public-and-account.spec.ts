@@ -120,7 +120,7 @@ test('Pro dashboard: pages-first IA, progressive settings disclosure, PAYG billi
 
     // Billing & PAYG settings.
     await page.goto(`${SERVICE}/dashboard/billing`);
-    await expect(page.locator('body')).toContainText('Group video · SFU up to 12 peers (720p)');
+    await expect(page.locator('body')).toContainText('Group video · up to 12 people, 720p');
     await expect(page.locator('body')).toContainText('Cloud-connected personal accounts');
     await page.locator('input[name="payg_enabled"]').check();
     await page.locator('#spend-cap-usd').fill('40');
@@ -135,7 +135,7 @@ test('Pro dashboard: pages-first IA, progressive settings disclosure, PAYG billi
     const subName = `e2e-pro-${Date.now().toString(36).slice(-5)}`;
     await page.locator('#sub-page').selectOption(handle.id);
     await page.locator('#sub-name').fill(subName);
-    await page.getByRole('button', { name: /Save named subdomain/ }).click();
+    await page.getByRole('button', { name: /Save subdomain/ }).click();
     await expect(page).toHaveURL(/status=subdomain_saved/);
     await expect(page.locator('#subdomains')).toContainText(`${subName}.pages.localhost`);
 
@@ -146,11 +146,13 @@ test('Pro dashboard: pages-first IA, progressive settings disclosure, PAYG billi
     // Dashboard delete dialog restores focus on Cancel.
     await page.goto(`${SERVICE}/dashboard`);
     const delBtn = page.locator(`button[data-delete="${handle.id}"]`);
+    const moreBtn = page.locator(`article.page-card:has(button[data-delete="${handle.id}"]) details.menu > summary`);
+    await moreBtn.click();
     await delBtn.click();
     await expect(page.locator('#delete-dialog')).toBeVisible();
     await page.locator('#delete-dialog').getByRole('button', { name: 'Cancel' }).click();
     await expect(page.locator('#delete-dialog')).toBeHidden();
-    await expect(delBtn).toBeFocused();
+    await expect(moreBtn).toBeFocused();
   } finally {
     if (blueprintPageId) {
       await ctx.request.post(`${SERVICE}/dashboard/t/${blueprintPageId}/delete`, {

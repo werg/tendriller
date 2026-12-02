@@ -445,9 +445,9 @@ it('Tier B (host-brokered wrapped proxy): enforces K_conn wrapping, auto-refresh
     const dashRes = await req('/connections', { anonymous: true, headers: { Cookie: h.session! } });
     expect(dashRes.status).toBe(200);
     const dashHtml = await dashRes.text();
-    expect(dashHtml).toContain('External app &amp; agent connections');
-    expect(dashHtml).toContain('Sync GitHub Orgs &amp; Teams');
-    expect(dashHtml).toContain('Register a custom OAuth 2.1 provider (BYO)');
+    expect(dashHtml).toContain('Apps your agents can use');
+    expect(dashHtml).toContain('Sync GitHub organizations');
+    expect(dashHtml).toContain('Bring your own OAuth app');
     expect(dashHtml).toContain('custom:tracker');
   } finally {
     fetchMock.mockRestore();

@@ -32,7 +32,7 @@ test('live user <-> agent session page loop: status, todo, approval decision, ch
     await ws.tendril('workspace', 'init', '--service', SERVICE, '--owner', OWNER, '--handle', handle);
 
     // Create a real Session Companion Page (no-publish first so we patch page_url port before publish).
-    const created = await ws.tendril('page', 'new', 'deploy-review', '--template', 'session',
+    const created = await ws.tendril('page', 'new', 'deploy-review', '--template', 'session', '--handle', 'deploy-reviewer',
       '--param', 'title=Release Verification', '--param', 'goal=Verify full E2E user and agent flow', '--no-publish');
     const pageId: string = created.id ?? created.page?.id;
     expect(pageId).toMatch(/^[a-z0-9]{12}$/);
@@ -142,7 +142,7 @@ test('multi-user on-log invite, live two-user + agent Chronolog convergence, and
     const handle = `collab-${Date.now().toString(36).slice(-6)}`;
     await ws.tendril('workspace', 'init', '--service', SERVICE, '--owner', OWNER, '--handle', handle);
 
-    const created = await ws.tendril('page', 'new', 'notes', '--template', 'notes', '--param', 'title=Team Notes', '--no-publish');
+    const created = await ws.tendril('page', 'new', 'notes', '--template', 'notes', '--handle', 'team-notes-bot', '--param', 'title=Team Notes', '--no-publish');
     const pageId: string = created.id ?? created.page?.id;
     pageIds.push(pageId);
     const pageUrl = await ws.patchPageUrl(pageId);
@@ -187,8 +187,8 @@ test('multi-user on-log invite, live two-user + agent Chronolog convergence, and
 
     // Collaborator writes a note from Browser 2 -> converges live to Owner's Browser 1!
     const collabNote = 'Hello from collaborator browser!';
-    await collabPage.getByLabel('Your draft').fill(collabNote);
-    await collabPage.getByRole('button', { name: 'Save note locally' }).click();
+    await collabPage.getByLabel('New note').fill(collabNote);
+    await collabPage.getByRole('button', { name: 'Save note', exact: true }).click();
     await expect(collabPage.locator('#notes')).toContainText(collabNote, { timeout: 30_000 });
     await expect(ownerPage.locator('#notes')).toContainText(collabNote, { timeout: 60_000 });
 

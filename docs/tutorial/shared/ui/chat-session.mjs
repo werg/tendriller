@@ -5,7 +5,7 @@
 import {
   evaluateFailover,
   messageDelivery,
-  parseAddressing,
+  parseAddressing, verifiedAgentHandle, normalizePublicKeyHex,
   watchAgentsPresence,
   watchAgentStreams,
 } from '../helpers/agent-requests.mjs';
@@ -70,7 +70,10 @@ export async function mountConnectedAgentChat({
     }
     return { ...base, agents: merged };
   };
-  const agentByKey = key => currentRoster().agents.find(a => a.public_key === key) ?? null;
+  const agentByKey = key => {
+    const author = normalizePublicKeyHex(key);
+    return author ? currentRoster().agents.find(a => normalizePublicKeyHex(a.public_key) === author) ?? null : null;
+  };
   const agentByHandle = handle => {
     if (!handle) return null;
     const h = String(handle).toLowerCase();
@@ -133,7 +136,7 @@ export async function mountConnectedAgentChat({
     const chatMessages = sourceMessages.map(m => {
       const authorKey = String(m.author ?? '').toLowerCase();
       const member = admittedMembers.get(authorKey) ?? null;
-      const explicitAgent = m.fromHandle ? (agentByHandle(m.fromHandle) ?? { handle: m.fromHandle, id: `session:${m.fromHandle}` }) : null;
+      const explicitAgent = agentByHandle(verifiedAgentHandle(m, roster.agents));
       const rosterAgent = explicitAgent ?? agentByKey(m.author);
       const isAgent = Boolean(explicitAgent || rosterAgent || member?.subject === 'agent');
       const isMe = !isAgent && (authorKey === myKey || (myAccountId !== null && member?.subject === 'device' && member?.accountId === myAccountId));
@@ -187,7 +190,7 @@ export async function mountConnectedAgentChat({
     chat.setMessages(chatMessages);
 
     const activityItems = lastFeed.activity.map(item => {
-      const sender = item.fromHandle ? { handle: item.fromHandle } : agentByKey(item.author);
+      const sender = agentByHandle(verifiedAgentHandle(item, roster.agents)) ?? agentByKey(item.author);
       const toHandles = Array.isArray(item.toHandles) && item.toHandles.length
         ? item.toHandles
         : (item.to ?? []).map(t => t === '*' ? '*' : (agentByKey(t)?.handle ?? t.slice(0, 8)));

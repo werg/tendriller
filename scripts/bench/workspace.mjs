@@ -89,7 +89,7 @@ export async function prepareWorld({ root, directory, port, pages, log = console
     const created = {};
     for (const slug of pages) {
       log(`bench: create, prepare (browser-first) and publish page ${slug}`);
-      const page = await setup(['new', slug, '--template', 'notes', '--name', `Bench ${slug}`, '--icon', '📝']);
+      const page = await setup(['new', slug, '--template', 'notes', '--name', `Bench ${slug}`, '--icon', '📝', '--agent-handle', `bench-${slug}`]);
       await setup(['init', slug, '--browser-first']);
       const publication = await setup(['deploy', slug]);
       const record = await jsonFile(join(app, '.tendriller/pages', page.id, 'page.json'));

@@ -35,7 +35,14 @@ function createEnv() {
     },
   };
   runInNewContext(built.outputFiles[0].text, context);
-  return { createErrorTracker: context.Errors.createErrorTracker, window, storage, ErrorEvent: context.ErrorEvent };
+  return {
+    createErrorTracker: context.Errors.createErrorTracker,
+    attachErrorReporter: context.Errors.attachErrorReporter,
+    PAGE_ERROR_SIGNAL_TOPIC: context.Errors.PAGE_ERROR_SIGNAL_TOPIC,
+    window,
+    storage,
+    ErrorEvent: context.ErrorEvent,
+  };
 }
 
 test('error tracker captures window errors, unhandled rejections, reports, redacts tokens, and persists across reload', () => {
@@ -89,5 +96,44 @@ test('error tracker bounds ring buffer to 30 entries', () => {
   assert.equal(list.length, 30);
   assert.equal(list[0].message, 'error-15');
   assert.equal(list[29].message, 'error-44');
+  tracker.dispose();
+});
+
+test('attachErrorReporter buffers pre-ready errors, deduplicates, redacts /s/<key>/, and flushes over tendril/page/error', async () => {
+  const env = createEnv();
+  const tracker = env.createErrorTracker('page-rep');
+  const sent = [];
+  let ready = false;
+  let resolveReady;
+  const readyPromise = new Promise(resolve => { resolveReady = resolve; });
+  const signals = {
+    get available() { return ready; },
+    ready: () => readyPromise,
+    async send(topic, payload) { sent.push({ topic, payload }); },
+  };
+  const reporter = env.attachErrorReporter(tracker.api, signals, {
+    pageId: 'page-rep',
+    version: 3,
+    publication: 'pub-3',
+    branch: 'main',
+  });
+
+  // Captured before signals are installed -> buffered, deduped, and /s/<key>/ redacted.
+  tracker.api.report(new Error('Failed at https://abc.tendriller.site/s/3lezfjuo3urin64ependyzpk6m/app.mjs'), 'tool:copy-editor');
+  tracker.api.report(new Error('Failed at https://abc.tendriller.site/s/3lezfjuo3urin64ependyzpk6m/app.mjs'), 'tool:copy-editor');
+  assert.equal(sent.length, 0);
+
+  ready = true;
+  resolveReady(signals);
+  await new Promise(resolve => setTimeout(resolve, 10));
+
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].topic, env.PAGE_ERROR_SIGNAL_TOPIC);
+  assert.match(sent[0].payload.message, /\/s\/\[redacted\]\/app\.mjs/);
+  assert.doesNotMatch(sent[0].payload.message, /3lezfjuo3urin64ependyzpk6m/);
+  assert.equal(sent[0].payload.context, 'tool:copy-editor');
+  assert.equal(sent[0].payload.version, 3);
+
+  reporter.dispose();
   tracker.dispose();
 });

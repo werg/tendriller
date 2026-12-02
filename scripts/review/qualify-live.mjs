@@ -77,7 +77,7 @@ try {
     if (opened?.status() >= 400) throw Object.assign(Error('REVIEW_PAGE_NAVIGATION_FAILED'), { status: opened.status() });
     diagnostics.step('wait-signed-page'); await page.getByRole('heading', { name: 'Review checklist' }).waitFor();
     // The browser creates its own identity, root and data key locally; no native process exists yet.
-    await page.getByText('Local signing and storage ready', { exact: false }).waitFor({ timeout: 60000 });
+    await page.locator('#connection-status[data-ready="author"]').waitFor({ state: 'attached', timeout: 60000 });
     diagnostics.step('verify-publication');
     assert.equal((await readWithAdmissionRetry(() => host.peers.publication())).opId, publication.opId);
     assert.notEqual((await readWithAdmissionRetry(() => host.peers.application())).genesis, null, 'The signed-in browser initialized Chronolog v2 genesis');
@@ -107,7 +107,7 @@ try {
     const grantId = reviewGrantId(authorized.token);
     await connectHostedReview({ page, grantId, handle: 'reviewer', step: value => diagnostics.step(value) });
     diagnostics.step('verify-connection-after-reload');
-    await page.reload(); await page.getByText('Local signing and storage ready', { exact: false }).waitFor({ timeout: 60000 });
+    await page.reload(); await page.locator('#connection-status[data-ready="author"]').waitFor({ state: 'attached', timeout: 60000 });
     const retained = await readHostedGrants(page);
     assert(retained.connections.some(row => row.grant === grantId && row.handle === 'reviewer'), 'The owner\'s hosted MCP opt-in survives reload');
     await diagnostics.capture(page);

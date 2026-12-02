@@ -145,6 +145,10 @@ export default {
 `;
 ```
 
+## Page UI and agent suggestions
+
+Build page views on `@tendriller/kit/ui/design` (guide: `docs/tutorial/shared/ui/DESIGN.md`; gallery: `shared/ui/showcase.html`). It provides humane values instead of raw data, detail sheets for every record, suggestions on every field, and system tools behind the ⋯ menu. When a page asks you for suggestions (an `agentMessage` in room `suggest` whose `data` carries `{"suggest":{"protocol":"tendriller.suggest/v1",…}}`), answer with `{"suggestions":[{"value","why"?}]}`. See [Agent suggestions](docs/APP_PATTERNS.md#agent-suggestions-tendrillersuggestv1).
+
 ## Data contract
 
 Chronolog merges flat, immutable, Ed25519-signed operation sets. Canonical order is solely `(signed authorTimestampMs, author public key, stable opId)`. No host, peer, checkpoint signer, or history-admission policy assigns operation order.

@@ -271,7 +271,11 @@ export async function putAgentGrant(
   const previousPrimary = t.db.get<string | null>('primary_agent_id', null);
   const grant = t.transaction(() => {
     if (account !== t.db.get<string | null>('owner_account', null)) throw new HttpError(403, 'forbidden');
-    const next = writeLocalGrant(t, agentId, cleanHandle, cleanBio, publicKey, wrapKey, pqWrapKey, scopes, previous?.granted_by === 'creator' ? 'creator' : 'owner');
+    const retainProfile = previous && isCustomAgentProfile(t, agentId);
+    const pageHandle = retainProfile ? previous.handle : cleanHandle;
+    const pageBio = retainProfile ? previous.bio : cleanBio;
+    assertUniquePageHandle(t, pageHandle, agentId);
+    const next = writeLocalGrant(t, agentId, pageHandle, pageBio, publicKey, wrapKey, pqWrapKey, scopes, previous?.granted_by === 'creator' ? 'creator' : 'owner');
     if (!previous) addActivity(t, { kind: 'agent_grant', summary: `The owner granted @${cleanHandle} access`, by: `owner:${account}` });
     return next;
   });
@@ -333,6 +337,7 @@ export function syncAgentProfile(t: Tendril, agentId: string, handle: string, bi
   const cleanHandle = validAgentHandle(handle);
   const cleanBio = validAgentBio(bio);
   if (existing.handle === cleanHandle && existing.bio === cleanBio) return true;
+  if (pageAgents(t).agents.some(entry => entry.id !== agentId && entry.handle.toLowerCase() === cleanHandle)) return false;
   t.transaction(() => {
     t.db.run('UPDATE agent_grants SET handle=?, bio=? WHERE agent_id=?', cleanHandle, cleanBio, agentId);
     t.afterCommit(() => notifyRosterChanged(t));

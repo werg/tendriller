@@ -16,7 +16,7 @@ import { serviceIdentity } from './service-identity';
 import { browserIdentity, ensureOAuthSchema, redirect } from './accounts/oauth-data';
 import { inspectAccessToken } from './accounts/oauth-tokens';
 import { base64url } from './accounts/oauth-support';
-import { renderShell, servicePage } from './accounts/ui';
+import { accountNav, renderShell, servicePage } from './accounts/ui';
 import { copyAttrs, renderCopyText, SITE_COPY } from './site-copy';
 import { escapeHtml } from './inject';
 import {
@@ -423,7 +423,7 @@ export function renderConnectionsPageBody(options: {
       : `<p class="empty"${c('connections.mcp.empty', co.mcp.empty)}>${txt(co.mcp.empty)}</p>`;
     mcpSection = `<section class="card"><span class="eyebrow"${c('connections.mcp.eyebrow', co.mcp.eyebrow)}>${txt(co.mcp.eyebrow)}</span><h2${c('connections.mcp.title', co.mcp.title)}>${txt(co.mcp.title)}</h2><p class="lead"${c('connections.mcp.lead', co.mcp.lead)}>${txt(co.mcp.lead)}</p>${listHtml}<div class="actions" style="margin-top:1rem"><a class="button secondary sm" href="/oauth/connections">Manage OAuth clients</a></div></section>`;
   }
-  return `<div class="page-head"><span class="eyebrow"${c('connections.hero.eyebrow', co.hero.eyebrow)}>${txt(co.hero.eyebrow)}</span><h1${c('connections.hero.title', co.hero.title)}>${txt(co.hero.title)}</h1><p class="lead"${c('connections.hero.lead', co.hero.lead)}>${txt(co.hero.lead)}</p></div>${mcpSection}${options.externalHtml}<div class="actions" style="margin-top:1.5rem"><a class="button ghost" href="/dashboard">Back to dashboard</a></div>`;
+  return `${accountNav('connections')}<div class="page-head"><span class="eyebrow"${c('connections.hero.eyebrow', co.hero.eyebrow)}>${txt(co.hero.eyebrow)}</span><h1${c('connections.hero.title', co.hero.title)}>${txt(co.hero.title)}</h1><p class="lead"${c('connections.hero.lead', co.hero.lead)}>${txt(co.hero.lead)}</p></div>${mcpSection}${options.externalHtml}`;
 }
 
 export function renderConnectionsPageHtml(options: {
@@ -435,6 +435,7 @@ export function renderConnectionsPageHtml(options: {
   const external = renderExternalConnectionsSectionHtml({ ...options.external, editable: options.editable });
   return renderShell({
     title: 'Connections',
+    width: 'wide',
     body: renderConnectionsPageBody({
       showMcpSection: options.showMcpSection ?? true,
       mcpPages: options.mcpPages ?? [],
@@ -473,6 +474,8 @@ export async function routeMcp(req: Request, env: Env, url: URL): Promise<Respon
       'Connections',
       renderConnectionsPageBody({ showMcpSection, mcpPages, externalHtml: external.html }),
       external.script,
+      200,
+      { wide: true, extraCss: '.byo-form{display:grid;gap:.2rem}.byo-form input{max-width:none}' },
     );
   }
 

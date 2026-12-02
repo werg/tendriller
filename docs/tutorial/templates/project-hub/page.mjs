@@ -10,7 +10,7 @@ import { mountPageBranches } from '@tendriller/kit/helpers/branches-view';
 import { mountBranchSwitcher } from '@tendriller/kit/helpers/branch-view';
 import { createPageRouter } from '@tendriller/kit/helpers/router';
 import { MARKDOWN_STYLE, renderMarkdown } from '@tendriller/kit/helpers/markdown';
-import { messageDelivery, parseAddressing } from '@tendriller/kit/helpers/agent-requests';
+import { messageDelivery, parseAddressing, verifiedAgentHandle } from '@tendriller/kit/helpers/agent-requests';
 import { CHART_STYLE, formatValue, renderChart, renderSparkline } from '@tendriller/kit/ui/charts';
 import { ago } from '@tendriller/kit/ui/session-components';
 import { deriveHubView } from './domain.mjs';
@@ -446,7 +446,12 @@ function renderWidgetBody(widget, bodyEl) {
       host.append(el('p', 'empty', spec.summary || 'Hot-swappable facet slot (facets/stage.mjs).'));
     }
   } else {
-    bodyEl.append(renderMarkdown(spec.markdown ?? spec.text ?? JSON.stringify(spec, null, 2), mdOptions()));
+    // No Markdown body: show the widget's fields as a readable list, never raw JSON.
+    const fields = Object.entries(spec).filter(([k, v]) => !['type', 'id', 'kind'].includes(k) && v !== null && v !== undefined && v !== '');
+    const humanize = k => { const t = k.replace(/[-_]+/g, ' ').replace(/([a-z])([A-Z])/g, '$1 $2'); return t[0].toUpperCase() + t.slice(1); };
+    const show = v => (typeof v === 'boolean' ? (v ? 'Yes' : 'No') : Array.isArray(v) ? v.map(x => (typeof x === 'object' ? Object.values(x ?? {}).join(' · ') : String(x))).join(', ') : typeof v === 'object' ? Object.entries(v).map(([k, x]) => `${humanize(k)}: ${typeof x === 'object' ? '…' : x}`).join(' · ') : String(v));
+    const md = spec.markdown ?? spec.text ?? (fields.length ? fields.map(([k, v]) => `- **${humanize(k)}:** ${show(v)}`).join('\n') : '_This widget has nothing to show yet._');
+    bodyEl.append(renderMarkdown(md, mdOptions()));
   }
 }
 
@@ -496,7 +501,12 @@ function renderOverview(root) {
       const idBox = el('div', 'agent-id');
       const av = el('div', 'avatar', initials(s.handle)); av.style.background = handleColor(s.handle);
       const textBox = el('div'); textBox.style.minWidth = '0';
-      textBox.append(el('div', 'agent-handle', `@${s.handle}`), el('div', 'agent-title', s.title));
+      const handleBtn = el('button', 'agent-handle btn-ghost', `@${s.handle}`);
+      handleBtn.type = 'button';
+      handleBtn.style.cssText = 'border:0;padding:0;background:transparent;color:var(--text-primary);cursor:pointer;text-align:left;font:inherit;font-weight:750;font-size:.96rem';
+      handleBtn.title = `Open chat with @${s.handle}`;
+      handleBtn.addEventListener('click', () => startConversationWith({ handle: s.handle, room: s.channel }));
+      textBox.append(handleBtn, el('div', 'agent-title', s.title));
       idBox.append(av, textBox);
       top.append(idBox, el('span', `chip ${s.phase === 'blocked' || s.phase === 'waiting' ? 'chip-warn' : 'chip-accent'}`, s.phase));
       card.append(top);
@@ -505,7 +515,7 @@ function renderOverview(root) {
       meta.append(el('span', 'chip', s.harness));
       if (s.machineId) meta.append(el('span', 'chip', allMachines.find(m => m.id === s.machineId)?.hostname ?? 'Runner'));
       if (s.repoId) meta.append(el('span', 'chip chip-mono', s.repoId));
-      if (s.gitBranch) meta.append(el('span', 'chip chip-mono', s.gitBranch));
+      if (s.gitBranch) meta.append(branchChip(s.gitBranch, { repoId: s.repoId, handle: s.handle, path: s.worktreePath }));
       card.append(meta);
       if (s.progress !== null) {
         const bar = el('div', 'bar'), fill = el('span');
@@ -606,6 +616,60 @@ function setupCommand(label, value) {
   row.append(el('code', '', value), copy);
   section.append(el('p', 'card-meta', label), row, status);
   return section;
+}
+
+function shortPath(fullPath) {
+  const s = String(fullPath ?? '');
+  if (!s) return '';
+  if (s.length <= 42) return s;
+  const parts = s.split('/').filter(Boolean);
+  if (parts.length <= 2) return s;
+  return `…/${parts.slice(-2).join('/')}`;
+}
+
+function startConversationWith({ handle = null, room = null, draftText = '' } = {}) {
+  const cleanHandle = handle ? String(handle).replace(/^@/, '').trim().toLowerCase() : null;
+  const targetRoom = room
+    || (cleanHandle ? hub?.activeSessions?.find(s => s.handle.toLowerCase() === cleanHandle)?.channel : null)
+    || 'main';
+  if (cleanHandle) selectedTargetHandle = cleanHandle;
+  if (draftText) {
+    const existing = chatDraft(targetRoom);
+    if (!existing.text.trim() && !existing.pending) {
+      existing.text = draftText;
+      saveChatDraft(targetRoom, existing);
+    }
+  }
+  router.navigate(`/chat/${encodeURIComponent(targetRoom)}`);
+  requestAnimationFrame(() => { chatDom?.textarea?.focus(); });
+}
+
+function handleChip(handle, { room = null, draftText = '', tone = 'chip-accent' } = {}) {
+  const clean = String(handle ?? '').replace(/^@/, '').trim();
+  const btn = el('button', `chip ${tone} chip-link`, `@${clean}`);
+  btn.type = 'button';
+  btn.title = `Start or continue conversation with @${clean}`;
+  btn.addEventListener('click', ev => {
+    ev.preventDefault();
+    ev.stopPropagation();
+    startConversationWith({ handle: clean, room, draftText });
+  });
+  return btn;
+}
+
+function branchChip(branch, { repoId = '', handle = null, path = '' } = {}) {
+  const label = branch || 'detached';
+  const btn = el('button', 'chip chip-mono chip-link', label);
+  btn.type = 'button';
+  btn.title = `Discuss ${repoId ? `${repoId} · ` : ''}${label}${path ? ` (${path})` : ''} in chat`;
+  btn.addEventListener('click', ev => {
+    ev.preventDefault();
+    ev.stopPropagation();
+    const prefix = handle ? `@${handle} ` : '';
+    const ref = repoId ? `\`${repoId}\` branch \`${label}\`` : `branch \`${label}\``;
+    startConversationWith({ handle, draftText: `${prefix}Regarding ${ref}: ` });
+  });
+  return btn;
 }
 
 function copyLink(path, label = 'Copy link') {
@@ -784,13 +848,16 @@ function renderChat(root, roomParam, { embedded = false } = {}) {
   }
 
   // Update message feed only when messages or delivery status actually changed; preserve scroll if scrolled up.
-  const rawList = activeRoom === 'agents'
-    ? (feed.activity ?? [])
-    : (feed.rooms?.[activeRoom] ?? (activeRoom === 'main' ? (feed.messages ?? []).filter(m => (m.room ?? 'main') === 'main') : []));
+  const rawList = activeRoom === 'agents' ? (feed.activity ?? [])
+    : Object.hasOwn(feed.rooms ?? {}, activeRoom) ? feed.rooms[activeRoom]
+    : (feed.messages ?? []).filter(m => (m.room ?? 'main') === activeRoom);
+  const roster = window.tendril?.agents?.snapshot?.()?.agents ?? [];
+  const aliases = [...(hub?.activeSessions ?? []), ...(hub?.archivedSessions ?? [])].filter(item => item.publicKey);
+  const handleFor = message => verifiedAgentHandle(message, roster, aliases);
   const myKey = session?.identity?.publicKey?.toLowerCase();
   const msgSig = JSON.stringify([
     activeRoom, myKey, myAccountId, admittedMembers.size,
-    rawList.map(m => [m.eventId ?? m.operationId, messageDelivery(m, feed)]),
+    rawList.map(m => [m.eventId ?? m.operationId, messageDelivery(m, feed), handleFor(m)]),
   ]);
   if (chatDom.msgSig !== msgSig) {
     const wasAtBottom = !reuse || (feedEl.scrollHeight - feedEl.scrollTop - feedEl.clientHeight) < 48;
@@ -805,14 +872,15 @@ function renderChat(root, roomParam, { embedded = false } = {}) {
       for (const m of rawList) {
         const authorKey = String(m.author ?? '').toLowerCase();
         const member = admittedMembers.get(authorKey) ?? null;
-        const isAgent = Boolean(m.fromHandle || member?.subject === 'agent');
+        const senderHandle = handleFor(m);
+        const isAgent = Boolean(senderHandle || member?.subject === 'agent');
         const isMe = !isAgent && (authorKey === myKey || (myAccountId !== null && member?.subject === 'device' && member?.accountId === myAccountId));
         const role = isMe ? 'user' : isAgent ? 'agent' : 'member';
         const article = el('article', `msg ${role}`);
         const mHead = el('div', 'msg-head');
         if (role === 'agent') {
-          const tag = el('span', 'msg-tag', m.fromHandle ? `@${m.fromHandle}` : 'Agent');
-          if (m.fromHandle) tag.style.color = handleColor(m.fromHandle);
+          const tag = el('span', 'msg-tag', senderHandle ? `@${senderHandle}` : 'Agent');
+          if (senderHandle) tag.style.color = handleColor(senderHandle);
           mHead.append(tag);
         } else if (role === 'member') {
           mHead.append(el('span', 'msg-tag', member?.label || 'Teammate'));
@@ -908,10 +976,12 @@ function renderWorktrees(root) {
       const tr = el('tr');
       tr.dataset.orphaned = String(w.orphaned);
       const c1 = el('td');
-      c1.append(el('strong', '', w.repoId), document.createElement('br'), el('span', 'chip chip-mono', w.branch || 'detached'));
+      c1.append(el('strong', '', w.repoId), document.createElement('br'), branchChip(w.branch, { repoId: w.repoId, handle: w.ownerHandle, path: w.path }));
       if (w.headSha) c1.append(document.createTextNode(' '), el('span', 'card-meta', w.headSha.slice(0, 7)));
       const c2 = el('td');
-      c2.append(el('code', 'md-code', w.path));
+      const pathPill = el('span', 'wt-path', shortPath(w.path));
+      pathPill.title = w.path;
+      c2.append(pathPill);
       if (w.machineId) {
         const machine = hub.machines.find(item => item.id === w.machineId);
         c2.append(document.createElement('br'), el('span', 'card-meta', machine?.hostname ?? 'Runner'));
@@ -925,11 +995,19 @@ function renderWorktrees(root) {
       if (w.behind) badges.append(el('span', 'chip', `-${w.behind}`));
       c3.append(badges);
       const c4 = el('td');
-      c4.append(w.ownerHandle ? el('span', 'chip chip-accent', `@${w.ownerHandle}`) : el('span', 'card-meta', 'Unassigned'));
+      c4.append(w.ownerHandle ? handleChip(w.ownerHandle) : el('span', 'card-meta', 'Unassigned'));
       const c5 = el('td');
+      const actions = el('div', 'agent-meta');
+      const discuss = el('button', 'btn btn-ghost btn-sm', 'Chat'); discuss.type = 'button';
+      discuss.title = 'Discuss this worktree with an agent';
+      discuss.addEventListener('click', () => startConversationWith({
+        handle: w.ownerHandle || hub.activeSessions[0]?.handle || null,
+        draftText: `Look at \`${w.repoId}\` (${w.branch || 'detached'} at \`${shortPath(w.path)}\`): `,
+      }));
       const rev = el('button', 'btn btn-sm', 'Review'); rev.type = 'button';
       rev.addEventListener('click', () => openActionDialog('review', { worktree: w }));
-      c5.append(rev);
+      actions.append(discuss, rev);
+      c5.append(actions);
       tr.append(c1, c2, c3, c4, c5);
       tbody.append(tr);
     }
@@ -993,7 +1071,7 @@ function renderPlans(root, slugParam) {
   meta.append(el('span', `chip ${active.status === 'approved' ? 'chip-ok' : 'chip-accent'}`, active.status));
   if (active.repoId) meta.append(el('span', 'chip', active.repoId));
   if (active.filePath) meta.append(el('span', 'chip chip-mono', active.filePath));
-  if (active.authorHandle) meta.append(el('span', 'chip', `@${active.authorHandle}`));
+  if (active.authorHandle) meta.append(handleChip(active.authorHandle, { draftText: `About plan "${active.title}" (#/plans/${active.slug}): ` }));
   titleSide.append(meta);
   rHead.append(titleSide, copyLink(`/plans/${encodeURIComponent(active.slug)}`));
   const prose = el('div', 'plan-prose');
@@ -1163,7 +1241,20 @@ function renderMachines(root) {
     card.append(foot);
     grid.append(card);
   }
-  root.replaceChildren(grid);
+  const wrap = el('div', 'stack');
+  wrap.append(grid);
+  if (configuration.pageId) {
+    const connectCard = el('section', 'card');
+    connectCard.innerHTML = '<header class="card-head"><h3>Connect another machine</h3><p class="card-meta">Private local pointer · never commits page IDs to public Git</p></header>';
+    const steps = el('div', 'setup-steps');
+    steps.append(
+      setupCommand('1. After granting the second machine’s agent in Dashboard → Agents, run inside its repo checkout', `tendril hub connect ${configuration.pageId}`),
+      setupCommand('2. Optional: keep the host runner online for remote session launches & worktree sync', 'tendril hub runner'),
+    );
+    connectCard.append(steps);
+    wrap.append(connectCard);
+  }
+  root.replaceChildren(wrap);
 }
 
 function unmountActiveTool() {
@@ -1222,7 +1313,7 @@ function renderTools(root, toolIdParam, queryObj = {}) {
   $('#view-title').textContent = `${active.icon ? `${active.icon} ` : ''}${active.title}`;
   $('#view-sub').textContent = active.description || `Interactive repo tool · topic ${active.topic || 'hub'}`;
 
-  const moduleKey = isBuiltinTunnel ? `builtin-tunnel:${active.id}` : `${active.id}:${active.viewSha || ''}:${active.facetModule || ''}`;
+  const moduleKey = isBuiltinTunnel ? `builtin-tunnel:${active.id}` : `${active.id}:${active.viewSha || ''}:${active.facetModule || ''}:${active.executableApproved === true}`;
   const reuse = mountedTool && mountedTool.key === moduleKey && root.contains(mountedTool.wrap);
 
   const buildCtx = () => ({
@@ -1262,6 +1353,13 @@ function renderTools(root, toolIdParam, queryObj = {}) {
 
   unmountActiveTool();
   const wrap = el('div', 'stack');
+  const intro = el('div', 'tool-intro');
+  const introCopy = el('div', 'tool-intro-copy');
+  introCopy.append(
+    el('strong', '', 'Workspace Studio'),
+    el('span', '', 'Interactive repo tools synced from .tendriller/tools/ — edits stay encrypted in this Hub and hand off directly to your agents.'),
+  );
+  intro.append(introCopy);
   const bar = el('div', 'tool-bar');
   const tabsEl = el('div', 'tool-tabs');
   for (const t of tools) {
@@ -1271,7 +1369,7 @@ function renderTools(root, toolIdParam, queryObj = {}) {
     tabsEl.append(a);
   }
   const controls = el('div', 'agent-meta');
-  if (pinnedSession) controls.append(el('span', 'chip chip-accent', `@${pinnedSession.handle}`));
+  if (pinnedSession) controls.append(handleChip(pinnedSession.handle, { room: toolRoom }));
   const copyLinkBtn = el('button', 'btn btn-ghost btn-sm', 'Copy link');
   copyLinkBtn.type = 'button';
   copyLinkBtn.addEventListener('click', () => {
@@ -1293,11 +1391,11 @@ function renderTools(root, toolIdParam, queryObj = {}) {
   workspace.dataset.split = String(toolSplitChatOpen);
   const host = el('div', 'tool-host');
   host.append(el('p', 'empty', `Loading ${active.title}…`));
-  host.firstChild.style.padding = '18px 20px';
+  host.firstChild.style.padding = '22px 24px';
   const chatDrawer = el('aside', 'tool-chat-drawer');
   chatDrawer.hidden = !toolSplitChatOpen;
   workspace.append(host, chatDrawer);
-  wrap.append(bar, workspace);
+  wrap.append(intro, bar, workspace);
   root.replaceChildren(wrap);
 
   const bridge = createToolSessionBridge(session, {
@@ -1360,9 +1458,28 @@ function renderTools(root, toolIdParam, queryObj = {}) {
       mountedTool.instance = instance ?? null;
     } catch (err) {
       if (gen !== toolMountSeq) return;
-      const box = el('div');
-      box.style.padding = '18px 20px';
-      box.append(el('strong', '', `Could not load ${active.title}`), el('p', 'empty', err.message));
+      try { window.tendril?.errors?.report?.(err, `tool:${active.id}`); } catch {}
+      const box = el('div', 'tool-error-card');
+      box.append(
+        el('strong', '', `Could not load ${active.title}`),
+        el('p', '', err.message || 'The tool bundle is still syncing or failed to initialize.'),
+      );
+      const actions = el('div', 'tool-error-actions');
+      const retryBtn = el('button', 'btn btn-sm btn-primary', 'Try again');
+      retryBtn.type = 'button';
+      retryBtn.addEventListener('click', () => { unmountActiveTool(); renderCurrentRoute(); });
+      actions.append(retryBtn);
+      if (pinnedSession) {
+        const askBtn = el('button', 'btn btn-sm', `Ask @${pinnedSession.handle} to fix`);
+        askBtn.type = 'button';
+        askBtn.addEventListener('click', () => startConversationWith({
+          handle: pinnedSession.handle,
+          room: toolRoom,
+          draftText: `@${pinnedSession.handle} \`${active.title}\` failed to load in the Hub: \`${err.message}\`. Can you inspect and fix it?`,
+        }));
+        actions.append(askBtn);
+      }
+      box.append(actions);
       host.replaceChildren(box);
     }
   })();
@@ -1536,6 +1653,8 @@ function renderCurrentRoute() {
   }
   if (!hub) return;
   const root = $('#view-root');
+  const stageEl = $('#stage');
+  if (stageEl) stageEl.dataset.wide = section === 'tools' ? 'true' : 'false';
   if (section !== 'chat' && !(section === 'tools' && toolSplitChatOpen)) chatDom = null;
   if (section !== 'tools') unmountActiveTool();
   if (section !== 'history') { historyDom = null; historyRouteQuery = null; }
@@ -1572,49 +1691,116 @@ function openActionDialog(mode, context = {}) {
     void fTitle; void fDesc; void fDate;
   } else {
     const isReview = mode === 'review';
-    title.textContent = isReview ? 'Review a checkout' : 'Start a coding session';
-    submit.textContent = isReview ? 'Queue review' : 'Queue session';
-    const option = (value, label) => Object.assign(el('option', '', label), { value });
-    const machine = el('select'); machine.name = 'machine'; machine.required = true;
-    field('Runner', machine);
-    const runnerHint = el('p', 'empty'); runnerHint.id = 'runner-hint';
-    runnerHint.setAttribute('role', 'status');
-    machine.setAttribute('aria-describedby', runnerHint.id);
-    body.append(runnerHint);
-
-    const repoInput = el('input'); repoInput.name = 'repo'; repoInput.required = true;
-    repoInput.value = context.session?.repoId ?? context.worktree?.repoId ?? hub?.project?.primaryRepo ?? hub?.repos[0]?.id ?? '';
-    repoInput.placeholder = 'Select or enter a repository ID';
-    repoInput.setAttribute('list', 'launch-repos');
-    field('Repository', repoInput);
-
-    const branchInput = el('input'); branchInput.name = 'branch';
+    const hasContext = Boolean(context.worktree || context.session);
+    const ctxRepo = context.session?.repoId ?? context.worktree?.repoId ?? hub?.project?.primaryRepo ?? hub?.repos[0]?.id ?? '';
     const sourcePath = context.worktree?.path ?? context.session?.worktreePath;
     const sourceBranch = context.worktree?.branch ?? context.session?.gitBranch ?? '';
     const preferred = context.machineId ?? context.session?.machineId ?? context.worktree?.machineId;
-    branchInput.value = sourcePath ?? sourceBranch;
-    branchInput.placeholder = 'Blank uses the configured checkout';
-    branchInput.setAttribute('list', 'launch-worktrees');
-    field('Branch or worktree', branchInput);
 
-    const repoOptions = el('datalist'); repoOptions.id = 'launch-repos';
-    const branchOptions = el('datalist'); branchOptions.id = 'launch-worktrees';
-    body.append(repoOptions, branchOptions);
+    title.textContent = isReview
+      ? (sourceBranch ? `Review ${sourceBranch}` : 'Review a checkout')
+      : 'Start a coding session';
+    submit.textContent = isReview ? 'Queue review' : 'Queue session';
+    const option = (value, label) => Object.assign(el('option', '', label), { value });
+    const fieldIn = (parent, labelText, node) => { const l = el('label', '', labelText); l.append(node); parent.append(l); return node; };
+
+    if (hasContext) {
+      const ctxCard = el('div', 'dlg-context');
+      const topRow = el('div', 'dlg-context-top');
+      const titleSpan = el('strong', '', [ctxRepo, sourceBranch || 'detached'].filter(Boolean).join(' · '));
+      const pills = el('div', 'agent-meta');
+      if (context.worktree?.orphaned) pills.append(el('span', 'chip chip-warn', 'Orphaned'));
+      if (context.worktree?.dirty) pills.append(el('span', 'chip chip-crit', 'Dirty'));
+      if (context.worktree?.headSha) pills.append(el('span', 'chip chip-mono', context.worktree.headSha.slice(0, 7)));
+      if (context.session?.handle) pills.append(el('span', 'chip chip-accent', `@${context.session.handle}`));
+      topRow.append(titleSpan, pills);
+      ctxCard.append(topRow);
+      if (sourcePath) {
+        const pEl = el('span', 'wt-path', shortPath(sourcePath));
+        pEl.title = sourcePath;
+        ctxCard.append(pEl);
+      }
+      body.append(ctxCard);
+    }
 
     const harnessSel = el('select'); harnessSel.name = 'harness';
     for (const [val, label] of [['codex', 'Codex CLI'], ['claude-code', 'Claude Code'], ['antigravity', 'Antigravity']]) {
       harnessSel.append(option(val, label));
     }
-    field('Coding tool', harnessSel);
+    const cleanBranchTag = (sourceBranch || ctxRepo || 'main').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 14) || 'main';
     const handleInput = el('input'); handleInput.name = 'handle'; handleInput.required = true;
     handleInput.pattern = '[A-Za-z][A-Za-z0-9_\\-]{1,31}';
-    handleInput.value = isReview ? `review-${Math.random().toString(36).slice(2, 6)}` : '';
+    handleInput.value = isReview ? `codex-review-${cleanBranchTag}`.slice(0, 30) : '';
     handleInput.placeholder = 'Distinct agent @handle (e.g. codex-review)';
-    field('Agent @handle', handleInput);
+    let handleEdited = false;
+    handleInput.addEventListener('input', () => { handleEdited = true; });
+    harnessSel.addEventListener('change', () => {
+      if (isReview && !handleEdited) {
+        const prefix = harnessSel.value === 'claude-code' ? 'claude' : harnessSel.value;
+        handleInput.value = `${prefix}-review-${cleanBranchTag}`.slice(0, 30);
+      }
+    });
+    const pairRow = el('div', 'dlg-row');
+    fieldIn(pairRow, 'Coding tool', harnessSel);
+    fieldIn(pairRow, 'Agent @handle', handleInput);
+    body.append(pairRow);
+
     const promptArea = el('textarea'); promptArea.name = 'prompt'; promptArea.rows = 3;
     promptArea.value = isReview ? 'Review the selected checkout and post your findings in the Hub.' : '';
     promptArea.placeholder = 'Initial task instructions for the agent…';
+    if (isReview) {
+      const presets = el('div', 'dlg-presets');
+      const items = [
+        ['Full review', 'Review the selected checkout for correctness, edge cases, and test coverage, then post structured findings in the Hub.'],
+        ['Security & auth', 'Audit the selected checkout for auth, origin isolation, injection, and crypto edge cases, then post findings in the Hub.'],
+        ['UX & copy polish', 'Inspect the user experience, layout, error states, and copy in this checkout and post concrete improvements in the Hub.'],
+        ['Orphan triage', 'Inspect this orphaned worktree: summarize uncommitted/unpushed work and recommend whether to merge, cherry-pick, or clean up.'],
+      ];
+      for (const [label, text] of items) {
+        const pBtn = el('button', 'dlg-preset', label);
+        pBtn.type = 'button';
+        pBtn.setAttribute('aria-pressed', 'false');
+        pBtn.addEventListener('click', () => {
+          for (const sibling of presets.querySelectorAll('.dlg-preset')) sibling.setAttribute('aria-pressed', 'false');
+          pBtn.setAttribute('aria-pressed', 'true');
+          promptArea.value = text;
+          promptArea.focus();
+        });
+        presets.append(pBtn);
+      }
+      body.append(presets);
+    }
     field('Task prompt', promptArea);
+
+    const details = el('details', 'dlg-advanced');
+    details.open = !hasContext;
+    const summary = el('summary', '', 'Checkout & runner target');
+    const advBody = el('div', 'dlg-advanced-body');
+    details.append(summary, advBody);
+
+    const machine = el('select'); machine.name = 'machine'; machine.required = true;
+    fieldIn(advBody, 'Runner', machine);
+    const runnerHint = el('p', 'empty'); runnerHint.id = 'runner-hint';
+    runnerHint.setAttribute('role', 'status');
+    machine.setAttribute('aria-describedby', runnerHint.id);
+    advBody.append(runnerHint);
+
+    const repoInput = el('input'); repoInput.name = 'repo'; repoInput.required = true;
+    repoInput.value = ctxRepo;
+    repoInput.placeholder = 'Select or enter a repository ID';
+    repoInput.setAttribute('list', 'launch-repos');
+    fieldIn(advBody, 'Repository', repoInput);
+
+    const branchInput = el('input'); branchInput.name = 'branch';
+    branchInput.value = sourcePath ?? sourceBranch;
+    branchInput.placeholder = 'Blank uses the configured checkout';
+    branchInput.setAttribute('list', 'launch-worktrees');
+    fieldIn(advBody, 'Branch or worktree', branchInput);
+
+    const repoOptions = el('datalist'); repoOptions.id = 'launch-repos';
+    const branchOptions = el('datalist'); branchOptions.id = 'launch-worktrees';
+    advBody.append(repoOptions, branchOptions);
+    body.append(details);
 
     let machineOptionsKey = '', worktreesKey = '', repoEdited = false;
     refreshLaunchChoices = () => {
@@ -1638,6 +1824,10 @@ function openActionDialog(mode, context = {}) {
         : runner.runnerOnline ? '' : 'The request will wait until this runner comes online.';
       if (runnerHint.textContent !== hint) runnerHint.textContent = hint;
       runnerHint.hidden = !hint;
+      if (!runner || !runner.runnerOnline) details.open = true;
+      summary.textContent = runner
+        ? `Target: ${runner.hostname} (${runner.runnerOnline ? 'online' : 'offline'}) · ${repoInput.value || 'repo'}`
+        : 'Checkout & runner target';
       const worktrees = (hub?.worktrees ?? []).filter(item => item.machineId === runner?.id);
       const repos = new Set(worktrees.map(item => item.repoId));
       if (!repos.size) for (const item of hub?.repos ?? []) repos.add(item.id);
@@ -1752,7 +1942,7 @@ async function connect() {
         node.textContent = label;
       }
     });
-    devices = mountDevices({ root: $('#devices'), session, pageUrl: configuration.page_url, storage, configuration });
+    devices = mountDevices({ root: $('#devices'), session, pageUrl: configuration.page_url, storage, configuration, onAttention: () => { const box = document.querySelector('#devices')?.closest('details'); if (box) { box.open = true; box.scrollIntoView({ block: 'center', behavior: 'smooth' }); } } });
     pageBranches = mountPageBranches({ root: $('#branches'), session, configuration });
     branchSwitcher = mountBranchSwitcher($('#branch-switcher-slot'), { label: 'UI Branch' });
     mobileBranchSwitcher = mountBranchSwitcher($('#mobile-branch-slot'), { label: 'UI Branch' });

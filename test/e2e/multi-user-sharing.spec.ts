@@ -169,13 +169,13 @@ test('public starter /fork: unauthenticated redirect preserves fork intent, styl
     expect(res.status()).toBe(303);
     await forkPage.unroute('**/auth/page**');
 
-    // Verify tryout appears on user's dashboard with "Keep this Tendril", click Keep -> becomes Resident!
+    // Verify tryout appears on user's dashboard with "Keep this page", click Keep -> becomes Resident!
     await forkPage.goto(`${SERVICE}/dashboard`);
     const card = forkPage.locator('article.page-card', { hasText: 'My 24h Tryout' });
     await expect(card).toBeVisible();
     await expect(card).toContainText('Tryout');
     forkedId = await card.locator('button[data-delete]').getAttribute('data-delete');
-    await card.getByRole('button', { name: 'Keep this Tendril' }).click();
+    await card.getByRole('button', { name: 'Keep this page' }).click();
     await expect(forkPage.locator('article.page-card', { hasText: 'My 24h Tryout' })).toContainText('Resident');
   } finally {
     if (forkedId) {

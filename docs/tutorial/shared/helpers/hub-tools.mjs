@@ -14,9 +14,42 @@ const HEX64 = /^[a-f0-9]{64}$/u;
 const toBytes = value => {
   if (value instanceof Uint8Array) return value;
   if (value instanceof ArrayBuffer) return new Uint8Array(value);
+  if (ArrayBuffer.isView(value)) return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
   if (typeof value === 'string') return new TextEncoder().encode(value);
   throw TypeError('Expected Uint8Array, ArrayBuffer, or string bytes.');
 };
+
+async function fetchContentBytes(session, ref, opts = {}, { retries = 5, retryDelayMs = 120 } = {}) {
+  let lastError = null;
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    try {
+      const raw = await session.content.get(ref, ...(opts && Object.keys(opts).length ? [opts] : []));
+      if (raw !== null && raw !== undefined) return toBytes(raw);
+      lastError = Object.assign(new Error('Content blob is still syncing from peers — try again in a moment.'), { code: 'CONTENT_SYNCING' });
+    } catch (err) {
+      lastError = err;
+      const msg = String(err?.code ?? err?.message ?? '');
+      const retryable = /ENDPOINT_REQUEST_LIMIT|CONTENT_KEY_MISSING|CONTENT_MISSING|CONTENT_SYNCING|timeout/i.test(msg);
+      if (!retryable || attempt === retries) throw err;
+    }
+    if (attempt < retries) {
+      await new Promise(resolve => setTimeout(resolve, Math.min(800, retryDelayMs * (attempt + 1))));
+    }
+  }
+  throw lastError ?? Object.assign(new Error('Content blob is unavailable.'), { code: 'CONTENT_UNAVAILABLE' });
+}
+
+async function mapBounded(items, concurrency, fn) {
+  const limit = Math.max(1, Math.min(concurrency, items.length || 1));
+  let index = 0;
+  const workers = Array.from({ length: limit }, async () => {
+    while (index < items.length) {
+      const i = index++;
+      await fn(items[i], i);
+    }
+  });
+  await Promise.all(workers);
+}
 
 async function sha256Hex(bytes) {
   const buf = await globalThis.crypto.subtle.digest('SHA-256', bytes);
@@ -136,12 +169,12 @@ function unmountFilesInServiceWorker(releaseId) {
  * at `/_tendril/private/<treeId>/*` (falling back cleanly to Blob URLs + in-memory reads when no SW
  * controls the page).
  */
-export async function mountAssetTree(session, manifestOrRef, { preferServiceWorker = true, verifyHashes = true } = {}) {
+export async function mountAssetTree(session, manifestOrRef, { preferServiceWorker = true, verifyHashes = true, concurrency = 4 } = {}) {
   if (!session?.content?.get) throw Error('ASSET_TREE_CONTENT_API_REQUIRED');
   let manifest = manifestOrRef;
   if (!manifest || manifest.format !== TREE_FORMAT) {
-    const rawBytes = await session.content.get(manifestOrRef);
-    manifest = JSON.parse(new TextDecoder().decode(toBytes(rawBytes)));
+    const rawBytes = await fetchContentBytes(session, manifestOrRef);
+    manifest = JSON.parse(new TextDecoder().decode(rawBytes));
   }
   if (!manifest || manifest.format !== TREE_FORMAT || !HEX64.test(manifest.id ?? '') || typeof manifest.files !== 'object') {
     throw Error('ASSET_TREE_MANIFEST_INVALID');
@@ -149,15 +182,15 @@ export async function mountAssetTree(session, manifestOrRef, { preferServiceWork
 
   const fileEntries = Object.entries(manifest.files);
   const files = new Map();
-  await Promise.all(fileEntries.map(async ([rawPath, meta]) => {
+  await mapBounded(fileEntries, concurrency, async ([rawPath, meta]) => {
     const path = normalizePath(rawPath);
-    const bytes = toBytes(await session.content.get(meta.ref, ...(meta.bytes ? [{ expectedBytes: meta.bytes }] : [])));
+    const bytes = await fetchContentBytes(session, meta.ref, meta.bytes ? { expectedBytes: meta.bytes } : {});
     if (verifyHashes && meta.sha256) {
       const actual = await sha256Hex(bytes);
       if (actual !== meta.sha256) throw Error(`ASSET_TREE_HASH_MISMATCH:${path}`);
     }
     files.set(path, { bytes, type: meta.type || inferMimeType(path), sha256: meta.sha256 ?? null });
-  }));
+  });
 
   const swMounted = preferServiceWorker ? await mountFilesInServiceWorker(manifest.id, files) : false;
   const blobUrls = new Map();
@@ -205,11 +238,12 @@ export async function mountAssetTree(session, manifestOrRef, { preferServiceWork
  */
 export async function loadToolModule(session, tool, { runtime = typeof window !== 'undefined' ? window.tendril : null } = {}) {
   if (!tool || typeof tool !== 'object') throw Error('TOOL_DESCRIPTOR_REQUIRED');
+  if (tool.executableApproved !== true) throw Error('A page publisher must sync this tool before its view can run.');
 
   if (tool.viewRef && session?.content?.get) {
-    const bytes = toBytes(await session.content.get(tool.viewRef));
+    const bytes = await fetchContentBytes(session, tool.viewRef);
     const actualSha = await sha256Hex(bytes);
-    if (tool.viewSha && actualSha !== tool.viewSha) {
+    if (actualSha !== tool.viewSha) {
       throw Error(`TOOL_MODULE_HASH_MISMATCH:${tool.id}`);
     }
     const mountId = HEX64.test(actualSha) ? actualSha : await sha256Hex(bytes);
@@ -244,6 +278,7 @@ export async function loadToolModule(session, tool, { runtime = typeof window !=
     const assetUrl = typeof runtime?.publication?.assetUrl === 'function'
       ? runtime.publication.assetUrl(tool.facetModule)
       : new URL(tool.facetModule, typeof location !== 'undefined' ? location.href : import.meta.url).href;
+    if (typeof location !== 'undefined' && new URL(assetUrl, location.href).origin !== location.origin) throw Error('TOOL_FACET_ORIGIN_INVALID');
     const mod = await import(/* @vite-ignore */ assetUrl);
     if (typeof mod?.mount !== 'function') throw Error(`TOOL_MODULE_MISSING_MOUNT:${tool.id}`);
     return { mod, source: 'publication', dispose() {} };
@@ -321,7 +356,7 @@ export function createToolSessionBridge(session, {
 
   const requestHostAction = (action, payload = {}, { targetMachine, operationId } = {}) => {
     const actionId = opUuid(`tool-${toolId}`);
-    const body = { tool: toolId, action, ...payload };
+    const body = { ...payload, tool: toolId, action };
     if (typeof session.command === 'function') {
       return session.command('requestHostAction', {
         id: actionId,

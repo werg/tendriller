@@ -66,7 +66,9 @@ export async function qualifyFirstAppWorkspace({ app, slug, primary, journal, pu
     const result = await tendril(['--page', target, 'command', 'putNote', JSON.stringify({ noteId: id, text }), '--operation', id, '--wait', 'materialized']);
     assert.equal(result.materialized?.outcome, 'accepted'); return result;
   };
-  const save = async (page, text) => { await page.locator('#new').click(); await page.locator('#note').fill(text); await page.locator('#submit').click(); await expect(page.locator('#operation-status')).toContainText('Stored locally: yes'); await expect(page.locator('#notes')).toContainText(text); return page.locator('#operation-id').inputValue(); };
+  // Save through the composer, then read the operation where a person finds it: the note's receipt.
+  const receiptOf = async (page, text) => { await page.locator('#notes a.ds-item').filter({ hasText: text }).first().click(); await expect(page.locator('#receipt [data-step="stored"][data-done="true"]')).toBeVisible({ timeout: 30000 }); const id = await page.locator('#receipt').getAttribute('data-operation-id'); await page.keyboard.press('Escape'); return id; };
+  const save = async (page, text) => { if (await page.locator('#new').isVisible()) await page.locator('#new').click(); await page.locator('#note').fill(text); await page.locator('#submit').click(); await expect(page.locator('#note')).toHaveValue(''); await expect(page.locator('#notes')).toContainText(text); return receiptOf(page, text); };
   const opened = async (item, width = 390) => { const value = await profile({ width, height: 844 }); await value.page.goto(item.page_url); await expect(value.page.locator('#public-key')).toHaveValue(/^[a-f0-9]{64}$/, { timeout: 60000 }); await expect(value.page.locator('#submit')).toBeEnabled({ timeout: 60000 }); return value; };
   try {
     checkpoint('optional workspace: ONE native hub; the browser-created page admits the agent from its signed grant');
@@ -117,7 +119,7 @@ export async function qualifyFirstAppWorkspace({ app, slug, primary, journal, pu
     await journalProfile.context.close(); journalProfile = undefined;
 
     checkpoint('optional workspace: a page created and initialized while the agent runs opens without restart');
-    const late = await setup(['new', 'late', '--template', 'notes', '--name', 'Created while agent runs']);
+    const late = await setup(['new', 'late', '--template', 'notes', '--name', 'Created while agent runs', '--agent-handle', 'first-app-late']);
     await setup(['init', 'late']); await setup(['deploy', 'late']);
     await admittedAgent(program, late.id, 'late agent-first page');
     lateProfile = await opened(late); await save(lateProfile.page, 'Late browser operation');
@@ -134,7 +136,7 @@ export async function qualifyFirstAppWorkspace({ app, slug, primary, journal, pu
       return operation.inspect();
     }, offline);
     assert.equal(originalOffline.stored, true); assert.equal(originalOffline.author, browserKey);
-    await first.page.reload(); await expect(first.page.locator('#public-key')).toHaveValue(browserKey, { timeout: 60000 }); await expect(first.page.locator('#operation-id')).toHaveValue(offline); await expect(first.page.locator('#notes')).toContainText('Stored with optional agent stopped');
+    await first.page.reload(); await expect(first.page.locator('#public-key')).toHaveValue(browserKey, { timeout: 60000 }); await expect(first.page.locator('#notes')).toContainText('Stored with optional agent stopped'); assert.equal(await receiptOf(first.page, 'Stored with optional agent stopped'), offline);
     await first.page.locator('#note').fill('Draft survives optional agent restart');
     await first.page.goto('about:blank');
     program = start(); await program.waitFor(value => value.hub === 'connected', 'hub reconnect'); await program.waitFor(running(primary.id), 'same retained primary device');
@@ -195,6 +197,7 @@ export async function qualifyFirstAppSqlWorkspace({app,slug,primary,publicKey,fi
  try {
   checkpoint('optional full native SQL: automatic agent admission and independent SQL grants');
   await second.context.close();
+  await first.page.evaluate(()=>{location.hash='#/system/developer';});await expect(first.page.locator('#sql-grantee')).toBeVisible({timeout:30000});
   await first.page.locator('#sql-grantee').fill(publicKey);await first.page.locator('#sql-grant').click();
   await expect(first.page.locator('#result')).toContainText('accepted',{timeout:30000});
   const start=()=>startWorkspaceProgram({app,cli,preload,socketDirectory:'unused-sql-qualification',events});

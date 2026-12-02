@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { collectMachineMetrics, findHubConfig, hubCommand, listGitWorktrees, machineTopologyDigest, scanRepoWorktrees, worktreesDigest } from '../lib/hub.mjs';
+import { createWorkspacePage } from '../lib/page-creation.mjs';
 import { localHubRunner, reserveHostAction, resolveHubCheckout } from '../lib/hub-launch.mjs';
 import { harnessHook, readSessionRecord, writeSessionRecord } from '../lib/companion.mjs';
 import { acquireLease, sweepLeases } from '../lib/session-leases.mjs';
@@ -132,4 +133,106 @@ test('session-end hook cleans up hub-only sessions (marks ended and releases hub
   const afterRecord = await readSessionRecord(workspace, sid);
   assert.ok(afterRecord?.endedAt, 'hub-only session record marked endedAt on session-end');
   assert.equal((await sweepLeases(workspace)).active.length, 0, 'hub lease released cleanly on session-end');
+});
+
+test('hub connect writes git-excluded .tendriller/hub.local.json with highest precedence and auto-registers granted pages', async t => {
+  const base = await mkdtemp(join(tmpdir(), 'tendril-hub-connect-'));
+  const repo = join(base, 'myrepo');
+  t.after(() => rm(base, { recursive: true, force: true }));
+
+  await mkdir(repo, { recursive: true });
+  execFileSync('git', ['init', '-b', 'main'], { cwd: repo, stdio: 'ignore' });
+  await mkdir(join(repo, '.tendriller'), { recursive: true });
+  await writeFile(join(repo, '.tendriller', 'hub.json'), JSON.stringify({ slug: 'team-hub', pageId: 'team11111111' }));
+
+  const registered = [];
+  const workspace = {
+    async page(ref) {
+      const hit = registered.find(p => p.id === ref || p.slug === ref);
+      if (hit) return hit;
+      throw Object.assign(Error('unknown'), { code: 'page_unknown' });
+    },
+    async pages() { return registered; },
+    async client() {
+      return {
+        pages: {
+          async *all() {
+            yield { id: 'priv22222222', slug: 'myrepo-hub', name: 'MyRepo Command Center', page_url: 'https://test.localhost/hub/' };
+          },
+        },
+      };
+    },
+    async registerPage(slug, page) {
+      const rec = { ...page, slug };
+      registered.push(rec);
+      return rec;
+    },
+  };
+
+  const res = await hubCommand(workspace, ['connect'], { repo, 'no-auto-agent': true });
+  assert.equal(res.connected, true);
+  assert.equal(res.id, 'priv22222222');
+  assert.equal(res.local, true);
+  assert.ok(res.hubConfig.endsWith('.tendriller/hub.local.json'));
+
+  const found = await findHubConfig(repo);
+  assert.equal(found.config.pageId, 'priv22222222', 'hub.local.json takes precedence over shared hub.json');
+  assert.equal(found.local, true);
+
+  const exclude = await readFile(join(repo, '.git', 'info', 'exclude'), 'utf8');
+  assert.match(exclude, /\.tendriller\/hub\.local\.json/, 'automatically added to .git/info/exclude');
+});
+
+test('createWorkspacePage tolerates rolling-upgrade server skew on agent_handle while retaining local handle', async () => {
+  const saved = new Map();
+  const store = {
+    async read(k) { return saved.get(k) ?? null; },
+    async save(k, v) { saved.set(k, v); },
+    async claim(k, v) { if (saved.has(k)) return false; saved.set(k, v); return true; },
+  };
+  const attempts = [];
+  let registered = null;
+  const appId = 'a'.repeat(64);
+  const res = await createWorkspacePage({
+    workspace: {
+      config: { service: 'https://tendriller.dev', agent: { id: 'ag_1' }, pages: {} },
+      async registerPage(slug, payload) { registered = { slug, ...payload }; return registered; },
+    },
+    client: {
+      pages: {
+        async *all() {},
+        async create(body) {
+          attempts.push(body);
+          if ('agent_handle' in body) {
+            throw Object.assign(Error('Unknown page field agent_handle'), { status: 400 });
+          }
+          return { id: 'abc123456789', application: { id: appId }, api: 'https://tendriller.dev/api/agent/pages/abc123456789' };
+        },
+      },
+    },
+    store,
+    slug: 'demo-hub',
+    agent_handle: 'demo-hub',
+    newApplicationId: () => appId,
+  });
+  assert.equal(attempts.length, 2, 'retried once without agent_handle against older server');
+  assert.equal('agent_handle' in attempts[0], true);
+  assert.equal('agent_handle' in attempts[1], false);
+  assert.equal(res.agent_handle, 'demo-hub', 'retained distinct handle locally in workspace');
+});
+
+test('Hub auto-discovery requires an exact project match and a Git-excluded pointer', async t => {
+  const base = await mkdtemp(join(tmpdir(), 'tendril-hub-match-'));
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const repo = join(base, 'api');
+  await mkdir(repo);
+  const related = { slug: 'payments-api-hub', name: 'Payments API Command Center', id: 'priv22222222' };
+  const workspace = { async pages() { return [related]; }, async client() {
+    return { pages: { async *all() { yield related; } } };
+  } };
+  const connect = () => hubCommand(workspace, ['connect'], { repo, 'no-auto-agent': true });
+  await assert.rejects(connect, { code: 'hub_exclude_failed' });
+  execFileSync('git', ['init', '-q'], { cwd: repo });
+  await assert.rejects(connect, { code: 'hub_connect_ambiguous' });
+  await assert.rejects(readFile(join(repo, '.tendriller', 'hub.local.json')), { code: 'ENOENT' });
 });

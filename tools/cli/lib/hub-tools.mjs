@@ -6,6 +6,7 @@ import { readFile } from 'node:fs/promises';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { publishReducers } from './reducer-publish.mjs';
+import { localHubRunner } from './hub-launch.mjs';
 import { assertLoopbackTarget, sanitizeTunnelPath } from '@tendriller/core/tunnel';
 
 const TOOL_ID = /^[a-z][a-z0-9_-]{1,63}$/u;
@@ -108,7 +109,7 @@ export async function loadToolActions(tool) {
 }
 
 /** Execute one named host action from a tool's `actions.mjs` with full hub + CAS context. */
-export async function runToolAction(tool, actionName, { workspace, hub, session, repoRoot, payload = {}, publishAssetTree, signal } = {}) {
+export async function runToolAction(tool, actionName, { workspace, hub, session, repoRoot, machine, payload = {}, publishAssetTree, signal } = {}) {
   const actions = await loadToolActions(tool);
   const fn = Object.hasOwn(actions, actionName) ? actions[actionName] : null;
   if (typeof fn !== 'function') {
@@ -135,6 +136,7 @@ export async function runToolAction(tool, actionName, { workspace, hub, session,
     hub,
     session,
     repoRoot,
+    machine,
     tool,
     payload,
     publishAssetTree: (files, opts) => publishAssetTree(session, files, opts),
@@ -161,6 +163,11 @@ export async function syncRepoTools(workspace, hub, session, { repoRoot, toolIds
   }
 
   const visibility = session.genesis?.privateLog === false ? 'public' : 'private';
+  const requireAccepted = async (op, step) => {
+    if (!op) throw fail('tool_sync_failed', step + ' returned no operation.', 1);
+    const outcome = await op.materialized({ signal: AbortSignal.any([AbortSignal.timeout(15_000), ...(signal ? [signal] : [])]) });
+    if (outcome.outcome !== 'accepted') throw fail(outcome.rejectionCode ?? 'tool_sync_failed', step + ' failed (' + (outcome.rejectionCode ?? outcome.outcome) + ').', 1);
+  };
   const existingView = await hub.view();
   const results = [];
 
@@ -173,7 +180,7 @@ export async function syncRepoTools(workspace, hub, session, { repoRoot, toolIds
         sources: { [moduleSpec]: source },
         topics: { [tool.topic]: { module: moduleSpec } },
       });
-      await op?.materialized?.({ signal: AbortSignal.any([AbortSignal.timeout(15_000), ...(signal ? [signal] : [])]) }).catch(() => {});
+      await requireAccepted(op, `Publishing the ${tool.id} reducer`);
       reducerPublished = true;
     }
 
@@ -199,7 +206,7 @@ export async function syncRepoTools(workspace, hub, session, { repoRoot, toolIds
       ...(viewRef ? { viewRef, viewSha } : {}),
       status: 'ready',
     });
-    await op.materialized({ signal: AbortSignal.any([AbortSignal.timeout(15_000), ...(signal ? [signal] : [])]) }).catch(() => {});
+    await requireAccepted(op, `Registering ${tool.id}`);
 
     let previewResult = null;
     const prior = (existingView.tools ?? []).find(t => t.id === tool.id);
@@ -208,7 +215,9 @@ export async function syncRepoTools(workspace, hub, session, { repoRoot, toolIds
       const previewHook = typeof actions.rebuild_preview === 'function' ? 'rebuild_preview'
         : typeof actions.buildPreview === 'function' ? 'buildPreview' : null;
       if (previewHook) {
-        previewResult = await runToolAction(tool, previewHook, { workspace, hub, session, repoRoot, publishAssetTree, signal });
+        previewResult = await runToolAction(tool, previewHook, {
+          workspace, hub, session, repoRoot, machine: await localHubRunner(session.identity.publicKey), publishAssetTree, signal,
+        });
       }
     }
 

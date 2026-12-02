@@ -56,6 +56,8 @@ export default {
       if (typeof input.batchId !== 'string' || !input.batchId || typeof input.page !== 'string' || !Array.isArray(input.edits) || !input.edits.length || input.edits.length > 200) {
         return { ok: false, code: 'invalid_batch' };
       }
+      if (input.previewTreeId && input.previewTreeId !== preview?.treeId) return { ok: false, code: 'copy_preview_changed' };
+      if (batches.some(batch => batch.batchId === input.batchId)) return { ok: false, code: 'copy_batch_exists' };
       const cleanEdits = [];
       for (const item of input.edits) {
         if (!item || typeof item.key !== 'string' || typeof item.after !== 'string' || typeof item.before !== 'string') {
@@ -68,6 +70,7 @@ export default {
         page: input.page.slice(0, 128),
         note: typeof input.note === 'string' ? input.note.slice(0, 2000) : '',
         edits: cleanEdits,
+        ...(preview?.checkoutId ? { checkoutId: preview.checkoutId } : {}),
         applied: false,
         appliedAtMs: null,
         author: tx.author,
@@ -117,6 +120,8 @@ export default {
         manifestRef: input.manifestRef,
         treeId: typeof input.treeId === 'string' ? input.treeId : null,
         gitSha: typeof input.gitSha === 'string' ? input.gitSha : null,
+        checkoutId: typeof input.checkoutId === 'string' && /^[a-f0-9]{64}$/.test(input.checkoutId) ? input.checkoutId : null,
+        runnerId: typeof input.runnerId === 'string' && /^runner-[a-f0-9]{64}-[a-f0-9]{32}$/.test(input.runnerId) ? input.runnerId : null,
         builtAt: Number(tx.authorTimestampMs),
         pages: input.pages.slice(0, 64).map(p => ({
           id: String(p.id ?? ''),

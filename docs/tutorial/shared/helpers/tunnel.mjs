@@ -226,6 +226,7 @@ export function mountTunnelPreview(container, session, {
     bridgeOrigin = null;
   }
 
+  const tunnelKey = tunnel => tunnel.key ?? JSON.stringify([tunnel.peer, tunnel.tunnelId, tunnel.relayKey]);
   function renderTunnelSelect() {
     tunnelSelect.replaceChildren();
     if (!activeTunnels.length) {
@@ -234,11 +235,11 @@ export function mountTunnelPreview(container, session, {
     }
     tunnelSelect.hidden = activeTunnels.length === 1;
     for (const t of activeTunnels) {
-      const opt = el('option', '', `${t.title || t.tunnelId}${t.port ? ` (:${t.port})` : ''}`);
-      opt.value = t.tunnelId;
+      const opt = el('option', '', `${t.title || t.tunnelId}${t.port ? ` (:${t.port})` : ''}${t.hostname ? ` · ${t.hostname}` : ''}`);
+      opt.value = tunnelKey(t);
       tunnelSelect.append(opt);
     }
-    if (currentTunnel) tunnelSelect.value = currentTunnel.tunnelId;
+    if (currentTunnel) tunnelSelect.value = tunnelKey(currentTunnel);
   }
 
   function renderOffline() {
@@ -303,7 +304,7 @@ export function mountTunnelPreview(container, session, {
   function handleWindowMessage(ev) {
     if (destroyed) return;
     const d = ev.data;
-    if (!d) return;
+    if (!d || ev.source !== iframe.contentWindow) return;
 
     // Direct mode telemetry from sandboxed `srcdoc` frame (verified by per-mount nonce).
     if (mode === 'direct' && d.__tendrilDirect && d.nonce === bridgeNonce) {
@@ -313,38 +314,40 @@ export function mountTunnelPreview(container, session, {
     }
 
     // Isolated preview origin bridge handshake (strict origin + nonce check!).
-    if (d.t === 'tendril_tunnel_ready' && bridgeOrigin && ev.origin === bridgeOrigin && d.nonce === bridgeNonce && client) {
+    if (d.t === 'tendril_tunnel_ready' && bridgeOrigin && ev.origin === bridgeOrigin && d.nonce === bridgeNonce && client && !bridgePort) {
       const ch = new MessageChannel();
-      bridgePort = ch.port1;
-      bridgePort.onmessage = async msgEv => {
+      const port = bridgePort = ch.port1;
+      const connected = client;
+      const post = (message, transfer) => { if (bridgePort === port) port.postMessage(message, transfer ?? []); };
+      port.onmessage = async msgEv => {
         const m = msgEv.data;
-        if (!m || !client) return;
+        if (!m || bridgePort !== port) return;
         if (m.t === 'http_req') {
           try {
-            const res = await client.fetch({
+            const res = await connected.fetch({
               method: m.method,
               path: m.path,
               headers: m.headers,
               body: m.body,
             });
             updateStatusPill();
-            if (res.status >= 500) {
+            if (res.error || res.status >= 500) {
               recordError({ kind: `HTTP ${res.status}`, message: `${m.method} ${m.path}`, path: m.path });
             }
             const bodyCopy = res.body instanceof Uint8Array ? res.body.slice() : new Uint8Array(0);
-            bridgePort?.postMessage({ t: 'http_res', id: m.id, status: res.status, headers: res.headers, body: bodyCopy }, [bodyCopy.buffer]);
+            post({ t: 'http_res', id: m.id, status: res.status, headers: res.headers, body: bodyCopy }, [bodyCopy.buffer]);
           } catch (err) {
             const errBytes = new TextEncoder().encode(err.message || 'Tunnel request failed');
-            bridgePort?.postMessage({ t: 'http_res', id: m.id, status: 504, headers: [['content-type', 'text/plain; charset=utf-8']], body: errBytes }, [errBytes.buffer]);
+            post({ t: 'http_res', id: m.id, status: 504, headers: [['content-type', 'text/plain; charset=utf-8']], body: errBytes }, [errBytes.buffer]);
           }
         } else if (m.t === 'ws_open') {
-          const handle = client.openWebSocket(m.path, m.protocols, {
-            onOpen: ({ protocol }) => bridgePort?.postMessage({ t: 'ws', id: m.id, ev: 'open', protocol }),
-            onMessage: ({ data, binary }) => bridgePort?.postMessage({ t: 'ws', id: m.id, ev: 'message', data, binary }),
-            onError: message => bridgePort?.postMessage({ t: 'ws', id: m.id, ev: 'error', message }),
+          const handle = connected.openWebSocket(m.path, m.protocols, {
+            onOpen: ({ protocol }) => post({ t: 'ws', id: m.id, ev: 'open', protocol }),
+            onMessage: ({ data, binary }) => post({ t: 'ws', id: m.id, ev: 'message', data, binary }),
+            onError: message => post({ t: 'ws', id: m.id, ev: 'error', message }),
             onClose: ({ code, reason }) => {
               openWsMap.delete(m.id);
-              bridgePort?.postMessage({ t: 'ws', id: m.id, ev: 'close', code, reason });
+              post({ t: 'ws', id: m.id, ev: 'close', code, reason });
             },
           });
           openWsMap.set(m.id, handle);
@@ -400,6 +403,7 @@ export function mountTunnelPreview(container, session, {
     client = createTunnelClient(session, {
       tunnelId: currentTunnel.tunnelId,
       peer: currentTunnel.peer || null,
+      relayKey: currentTunnel.relayKey ?? null,
       rtc,
     });
     bridgeNonce = crypto.randomUUID().replace(/-/g, '');
@@ -409,7 +413,7 @@ export function mountTunnelPreview(container, session, {
       return;
     }
 
-    bridgeOrigin = previewOriginForTunnel(currentTunnel.tunnelId, { previewOrigin });
+    bridgeOrigin = previewOriginForTunnel(currentTunnel.tunnelId, { previewOrigin, instanceId: bridgeNonce.slice(0, 24) });
     iframe.removeAttribute('srcdoc');
     iframe.removeAttribute('sandbox');
     const frag = new URLSearchParams({
@@ -421,7 +425,7 @@ export function mountTunnelPreview(container, session, {
   }
 
   tunnelSelect.addEventListener('change', () => {
-    const next = activeTunnels.find(t => t.tunnelId === tunnelSelect.value) ?? null;
+    const next = activeTunnels.find(t => tunnelKey(t) === tunnelSelect.value) ?? null;
     if (next) {
       onSelectTunnel?.(next);
       connectTunnel(next);
@@ -468,14 +472,14 @@ export function mountTunnelPreview(container, session, {
       if (nextHandle !== undefined) targetHandle = nextHandle;
       if (Array.isArray(nextTunnels)) activeTunnels = [...nextTunnels];
       const preferred = nextTunnel
-        ?? (currentTunnel ? activeTunnels.find(t => t.tunnelId === currentTunnel.tunnelId && t.peer === currentTunnel.peer) : null)
+        ?? (currentTunnel ? activeTunnels.find(t => tunnelKey(t) === tunnelKey(currentTunnel)) : null)
         ?? activeTunnels[0]
         ?? null;
       renderTunnelSelect();
       renderErrors();
       if (!preferred && currentTunnel) {
         renderOffline();
-      } else if (preferred && (!currentTunnel || preferred.tunnelId !== currentTunnel.tunnelId || preferred.peer !== currentTunnel.peer)) {
+      } else if (preferred && (!currentTunnel || tunnelKey(preferred) !== tunnelKey(currentTunnel))) {
         connectTunnel(preferred);
       } else {
         updateStatusPill();

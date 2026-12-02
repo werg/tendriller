@@ -71,7 +71,8 @@ it('the dashboard adds people and devices for owned pages only', async () => {
   const html = await page.text();
   expect(html).toContain('Add people &amp; devices');
   expect(html).toContain(`data-add="${h.id}"`);
-  expect(html).toContain('class="avatar favicon"');
+  // Pages without an authored icon or theme color get colorful initials.
+  expect(html).toContain('<span class="avatar" style="--av1:');
   await api(h, 'PATCH', '', { icon: '🥕' });
   const withEmoji = await (await req('/dashboard', { headers: { Cookie: cookie } })).text();
   expect(withEmoji).toContain('class="avatar favicon emoji"');

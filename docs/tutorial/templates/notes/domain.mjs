@@ -69,7 +69,9 @@ export default {
     if (input.action === 'putNote' || input.action === 'addEvidence') {
       if (typeof input.text !== 'string' || !input.text) return { ok: false, code: 'invalid_note' };
       const dbRoot = write([[
-        'INSERT OR REPLACE INTO notes (' + COLUMNS + ') VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+        'INSERT INTO notes (' + COLUMNS + ') VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET ' +
+        'text=excluded.text, author=excluded.author, op_id=excluded.op_id, operation_id=excluded.operation_id, author_ts=excluded.author_ts, ' +
+        'source_json=COALESCE(excluded.source_json,notes.source_json), captured_revision=COALESCE(excluded.captured_revision,notes.captured_revision)',
         [input.noteId, input.text, tx.author, tx.opId, tx.operationId, String(tx.authorTimestampMs),
           input.source ? JSON.stringify(input.source) : null, input.source ? String(input.capturedRevision ?? '') : null],
       ]]);

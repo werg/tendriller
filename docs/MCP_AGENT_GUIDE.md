@@ -81,7 +81,7 @@ email, account credentials or application keys.
    `npm run page:new -- <slug>`; the pages the agent creates are granted to it
    automatically, and later pages reuse the same agent. An existing page the
    account already owns is added by its owner with the per-agent checkbox on the
-   dashboard (or the page's **Add people & devices → An agent**), then
+   dashboard (or the page card's **Share → An agent**), then
    `npx tendril page grant <slug> <page-id>`. Calling `register_agent` again with
    the same name rotates the token and keys; never use anonymous registration to
    replace it. A missing creation scope or tool needs the matching

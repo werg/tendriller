@@ -29,7 +29,12 @@ async function mount(browser, { phase, viewport, mobile = false, hash = '', stat
   const context = await browser.newContext({ viewport, isMobile: mobile, hasTouch: mobile });
   const page = await context.newPage();
   const { view, qr } = await bundles;
-  page.on('dialog', dialog => { void (confirmAnswer ? dialog.accept() : dialog.dismiss()); });
+  // The view never opens browser dialogs: it asks in place. Answer that question like a person would.
+  page.on('dialog', () => { throw Error('the devices view must not open a browser dialog'); });
+  void (async () => { try {
+    const answer = page.locator(confirmAnswer ? '[data-action="confirm-admit"]' : '[data-action="cancel-admit"]');
+    if (hash.startsWith('admit=')) { await answer.waitFor({ timeout: 6000 }); await answer.click(); }
+  } catch { /* the test asserts the outcome */ } })();
   // A real origin (like the scanned link), so the view can drop the fragment with history.replaceState.
   await page.route('https://notes.pages.example/**', route => route.fulfill({ contentType: 'text/html', body: '<!doctype html><title>Notes</title><body></body>' }));
   await page.goto(`https://notes.pages.example/${hash ? '#' + hash : ''}`);
@@ -107,7 +112,7 @@ test('a member device shows a single-use invite QR on "Add a device" (keyboard o
   } finally { await context.close(); }
 });
 
-test('a member phone opening a waiting computer\'s code lets exactly that key in after confirming', async () => {
+test('a member phone opening a waiting computer\'s code lets exactly that key in after confirming the check code in place', async () => {
   const pending = [{ publicKey: OTHER, label: 'Linux laptop', email: 'friend@example.test', reason: 'account_not_authorized' }];
   const { context, page } = await mount(browser, { phase: 'admitted', viewport: { width: 390, height: 844 }, mobile: true, hash: `admit=${OTHER}`, state: { pending } });
   try {
@@ -238,6 +243,9 @@ for (const [label, viewport, mobile] of [['desktop', { width: 1280, height: 800 
       assert.deepEqual(await page.evaluate(() => window.calls.filter(call => call.name === 'admission.approve').map(call => call.args[0])), [OTHER]);
       const second = page.locator('[data-account-role="writer"]');
       await second.getByRole('button', { name: 'Deny' }).focus();
+      await page.keyboard.press('Enter');
+      // Denying asks in place first; confirm from the keyboard too.
+      await second.locator('[data-action="confirm-deny"]').focus();
       await page.keyboard.press('Enter');
       await page.waitForFunction(() => !document.querySelector('[data-account-role="writer"]'));
       assert.deepEqual(await page.evaluate(() => window.calls.filter(call => call.name === 'admission.remove').map(call => call.args[0])), ['d'.repeat(64)]);

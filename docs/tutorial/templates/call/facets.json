@@ -9,7 +9,7 @@
     },
     {
       "id": "notes",
-      "title": "Shared notes",
+      "title": "Meeting record",
       "module": "facets/notes.mjs",
       "description": "Shared Chronolog meeting notes and persisted transcript over the same call state."
     }

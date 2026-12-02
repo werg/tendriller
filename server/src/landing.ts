@@ -392,6 +392,7 @@ section[id]{scroll-margin-top:4.5rem}
 .idea-secondary-btn:hover{border-color:var(--green);background:var(--green-soft);color:var(--green)}
 .idea-featured-status{font-size:.78rem;color:var(--muted)}
 .ideas{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:1rem;list-style:none;margin:0;padding:0}
+@media(min-width:961px){.ideas>:last-child:nth-child(3n+1){grid-column:1/-1}}
 .idea{
   display:flex;flex-direction:column;gap:.55rem;
   padding:1.3rem 1.3rem 1.4rem;border-radius:var(--radius-sm);
@@ -414,7 +415,12 @@ section[id]{scroll-margin-top:4.5rem}
 .cookbook-cta:hover{border-color:var(--green);background:var(--surface-2)}
 
 /* Access & trust */
-.trust-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:1rem}
+.trust-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:1rem}
+.trust-card:first-child{grid-column:1/-1;display:grid;grid-template-columns:auto minmax(0,1fr) minmax(0,20rem);gap:.4rem 1.25rem;align-items:start;padding:1.4rem 1.5rem;background:linear-gradient(135deg,var(--surface) 0%,color-mix(in srgb,var(--green-soft) 45%,var(--surface)) 100%)}
+.trust-card:first-child .icon{grid-row:1/3;width:2.6rem;height:2.6rem;padding:.6rem;border-radius:12px;background:var(--green-soft);margin:0}
+.trust-card:first-child h3{font-size:1.1rem;grid-column:2}
+.trust-card:first-child>p:not(.trust-note){grid-column:2;font-size:.94rem}
+.trust-card:first-child .trust-note{grid-column:3;grid-row:1/3;margin:0}
 .trust-card{padding:1.25rem 1.2rem;border-radius:var(--radius-sm);background:var(--surface);border:1px solid var(--line)}
 .trust-card .icon{width:1.35rem;height:1.35rem;color:var(--green);margin-bottom:.65rem;display:block}
 .trust-card h3{font-size:.98rem;margin-bottom:.32rem}
@@ -438,7 +444,7 @@ section[id]{scroll-margin-top:4.5rem}
 }
 .oss-mark svg{width:1.18rem;height:1.18rem;display:block}
 .oss-copy{min-width:0}
-.oss-copy strong{display:block;font-size:.94rem;color:var(--ink);line-height:1.3}
+.oss-copy>strong{display:block;font-size:.94rem;color:var(--ink);line-height:1.3}
 .oss-copy p{margin:.12rem 0 0;font-size:.86rem;color:var(--muted);line-height:1.42}
 .oss-copy code{white-space:nowrap}
 .oss-link{
@@ -543,6 +549,8 @@ section[id]{scroll-margin-top:4.5rem}
   .hero .brand-art{max-width:26rem}
   .pillars,.idea-featured{grid-template-columns:1fr}
   .ideas,.trust-grid,.agent-links{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .trust-card:first-child{grid-template-columns:auto minmax(0,1fr)}
+  .trust-card:first-child .trust-note{grid-column:1/-1;grid-row:auto;margin-top:.4rem}
   .pricing-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
 }
 @media(max-width:760px){
@@ -565,6 +573,8 @@ section[id]{scroll-margin-top:4.5rem}
   .prompt-quote{max-height:20rem;overflow:auto}
   .reply-strip{grid-template-columns:1fr;gap:.65rem}
   .ideas,.trust-grid,.agent-links,.pricing-grid{grid-template-columns:1fr}
+  .trust-card:first-child{grid-template-columns:1fr;padding:1.2rem}
+  .trust-card:first-child .icon,.trust-card:first-child h3,.trust-card:first-child>p:not(.trust-note){grid-column:1;grid-row:auto}
   .idea-featured{padding:1.15rem 1.05rem}
   .idea-featured-setup{padding:.9rem}
   .namesake{padding:1.1rem 1.15rem}
@@ -607,7 +617,7 @@ export function landingPage(publicBase: string, options?: { editable?: boolean; 
     `<a class="hide-sm" href="#how">How it works</a>` +
     `<a class="hide-sm" href="#ideas">Examples</a>` +
     `<a href="/pricing">Pricing</a>` +
-    `<a class="hide-xxs" href="${base}/docs/BUILD_AN_APP.md">${escapeHtml(h.hero.ctaAgent)}</a>` +
+    `<a class="hide-xs" href="${base}/docs/BUILD_AN_APP.md">${escapeHtml(h.hero.ctaAgent)}</a>` +
     `<a class="nav-pill" href="/dashboard">${signedIn ? '<span class="live-dot" aria-hidden="true" style="width:.46rem;height:.46rem"></span>' : ""}Dashboard</a>` +
     `<a class="hide-xs" href="https://github.com/werg/tendriller">GitHub</a>` +
     `</nav>`;

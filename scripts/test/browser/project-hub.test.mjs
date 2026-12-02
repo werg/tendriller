@@ -86,6 +86,7 @@ p{margin:0;color:#4f5954;font-size:17px}
         builder.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({
           resolveDir: root,
           contents: `
+            import { serveLocalTunnel } from ${JSON.stringify(root + "session/tunnel.mjs")};
             export async function openBrowserOwner() {
               const meLaptop = '1'.repeat(64);
               const mePhone = '2'.repeat(64);
@@ -110,7 +111,7 @@ p{margin:0;color:#4f5954;font-size:17px}
                   [runnerId, 'devbox-1', 'linux 6.8', 'x64', 28.5, 11200, 32768, 44, '1.12 0.98 0.84', JSON.stringify(['claude-code', 'codex', 'antigravity']), JSON.stringify([{ pid: 4120, name: 'vitest', cpu: 19.2, memMb: 512 }]), 1, now - 5000],
                 ],
                 activeSessions: [
-                  ['s-auth', 'claude-auth', 'claude-code', 'devbox-1', 'tendriller', '/wt/auth', 'feat/auth-handles', 'conv-auth', 'session-auth', 'Per-page agent handles', 'Enforce distinct handles', 'working', 'Running server public tests', null, 0.72, 'active', now - 180000, null, now - 4000, null],
+                  ['s-auth', 'claude-auth', 'claude-code', 'devbox-1', 'tendriller', '/wt/auth', 'feat/auth-handles', 'conv-auth', 'session-auth', 'Per-page agent handles', 'Enforce distinct handles', 'working', 'Running server public tests', null, 0.72, 'active', now - 180000, null, now - 4000, null, agentKey],
                   ['s-rev', 'codex-review', 'codex', 'devbox-1', 'tendriller', '/wt/review', 'review/hub', null, 'review-hub', 'Hub chaos audit', 'Stress test multi-agent hub', 'working', 'Auditing FTS5 rowid cleanup', null, 0.45, 'active', now - 120000, null, now - 2000, null],
                 ],
                 archivedSessions: [
@@ -141,7 +142,7 @@ p{margin:0;color:#4f5954;font-size:17px}
                   ['w-lat', 'Sync latency p95', 'metrics', 's-auth', 'session-auth', JSON.stringify({ items: [{ name: 'hubView p95', value: 16, unit: 'ms', points: [24, 21, 18, 16] }, { name: 'FTS5 search', value: 4, unit: 'ms', points: [9, 6, 5, 4] }] }), now - 10000],
                 ],
                 tools: [
-                  ['copy-editor', 'Site Copy Editor', 'Inline [data-copy] page editor with encrypted CAS previews & atomic agent handoff.', '✏️', 'editor', 'tool/copy-editor', null, JSON.stringify({ cas: 'copy-editor-view' }), ${JSON.stringify(copyEditorViewSha)}, JSON.stringify({ cas: 'copy-preview-manifest' }), JSON.stringify({ treeId: ${JSON.stringify(sampleTreeId)}, pageCount: 1, gitSha: 'abc1234' }), 's-auth', 'main', 'ready', now - 12000],
+                  ['copy-editor', 'Site Copy Editor', 'Inline [data-copy] page editor with encrypted CAS previews & atomic agent handoff.', '✏️', 'editor', 'tool/copy-editor', null, JSON.stringify({ cas: 'copy-editor-view' }), ${JSON.stringify(copyEditorViewSha)}, JSON.stringify({ cas: 'copy-preview-manifest' }), JSON.stringify({ treeId: ${JSON.stringify(sampleTreeId)}, pageCount: 1, gitSha: 'abc1234' }), 's-auth', 'main', 'ready', now - 12000, JSON.stringify([null, JSON.stringify({ cas: 'copy-editor-view' }), ${JSON.stringify(copyEditorViewSha)}])],
                 ],
                 decisions: [
                   ['d-deploy', 'approval', 'Deploy Project Hub to production?', 'All chaos & perf budgets green.', JSON.stringify(['approve', 'deny']), agentKey, now - 8000, null, null, null, null],
@@ -244,31 +245,7 @@ p{margin:0;color:#4f5954;font-size:17px}
                 },
                 signals: {
                   async send(topic, payload) {
-                    if (topic === 'tendril/tunnel/req' && payload?.tid === 'dev') {
-                      const isCheckout = String(payload.path || '/').startsWith('/checkout');
-                      const bodyText = isCheckout
-                        ? '<!doctype html><html><head><style>body{margin:0;padding:28px;font:15px/1.5 system-ui;background:#fff;color:#141817}.card{max-width:460px;margin:0 auto;padding:20px;border:1px solid #ddd;border-radius:12px}button{margin-top:12px;padding:8px 14px;border-radius:8px;border:0;background:#b91c1c;color:#fff;font-weight:600;cursor:pointer}</style></head><body><div class="card"><h2>Checkout Prototype (:5173)</h2><p>Route: /checkout</p><button id="boom" onclick="console.error(\\'Checkout total mismatch: expected $42, got NaN\\')">Trigger console error</button></div></body></html>'
-                        : '<!doctype html><html><head><style>body{margin:0;padding:28px;font:15px/1.5 system-ui;background:#fff;color:#141817}.hero{max-width:520px;margin:0 auto}a{color:#1a5648;font-weight:650}</style></head><body><div class="hero"><h2>Local Vite App (localhost:5173)</h2><p>Streamed end-to-end encrypted through your Tendril.</p><p><a href="/checkout">Go to /checkout →</a></p></div></body></html>';
-                      const b64 = btoa(unescape(encodeURIComponent(bodyText)));
-                      queueMicrotask(() => {
-                        for (const sub of signalQueues.get('tendril/tunnel/res') ?? []) {
-                          sub.push({
-                            authorId: agentKey,
-                            topic: 'tendril/tunnel/res',
-                            payload: {
-                              tid: 'dev',
-                              id: payload.id,
-                              to: meLaptop,
-                              i: 0,
-                              n: 1,
-                              status: 200,
-                              headers: [['content-type', 'text/html; charset=utf-8']],
-                              b: b64,
-                            },
-                          });
-                        }
-                      });
-                    }
+                    for (const sub of signalQueues.get(topic) ?? []) sub.push({ authorId: meLaptop, topic, payload });
                   },
                   subscribe(topicOrOpts, maybeOpts = {}) {
                     const topics = typeof topicOrOpts === 'string'
@@ -428,8 +405,27 @@ p{margin:0;color:#4f5954;font-size:17px}
                 emitMachineSignal(payload, ttlMs = 60000) {
                   for (const sub of signalQueues.get('hub/machine') ?? []) sub.push({ payload, ttlMs });
                 },
-                emitTunnelAnnounce(payload, ttlMs = 60000) {
-                  for (const sub of signalQueues.get('tendril/tunnel/announce') ?? []) sub.push({ authorId: agentKey, payload, ttlMs });
+                emitTunnelAnnounce(payload) {
+                  serveLocalTunnel({
+                    applicationId,
+                    identity: { publicKey: agentKey },
+                    admission: { async roster() { return { members: [{ publicKey: meLaptop, writer: true }] }; } },
+                    signals: {
+                      subscribe: owner.signals.subscribe,
+                      async send(topic, payload) {
+                        for (const sub of signalQueues.get(topic) ?? []) sub.push({ authorId: agentKey, topic, payload });
+                      },
+                    },
+                  }, {
+                    ...payload,
+                    async fetchImpl(url) {
+                      const isCheckout = new URL(url).pathname.startsWith('/checkout');
+                      const bodyText = isCheckout
+                        ? '<!doctype html><html><head><style>body{margin:0;padding:28px;font:15px/1.5 system-ui;background:#fff;color:#141817}.card{max-width:460px;margin:0 auto;padding:20px;border:1px solid #ddd;border-radius:12px}button{margin-top:12px;padding:8px 14px;border-radius:8px;border:0;background:#b91c1c;color:#fff;font-weight:600;cursor:pointer}</style></head><body><div class="card"><h2>Checkout Prototype (:5173)</h2><p>Route: /checkout</p><button id="boom" onclick="console.error(\\'Checkout total mismatch: expected $42, got NaN\\')">Trigger console error</button></div></body></html>'
+                        : '<!doctype html><html><head><style>body{margin:0;padding:28px;font:15px/1.5 system-ui;background:#fff;color:#141817}.hero{max-width:520px;margin:0 auto}a{color:#1a5648;font-weight:650}</style></head><body><div class="hero"><h2>Local Vite App (localhost:5173)</h2><p>Streamed end-to-end encrypted through your Tendril.</p><p><a href="/checkout">Go to /checkout →</a></p></div></body></html>';
+                      return new Response(bodyText, { headers: { 'content-type': 'text/html; charset=utf-8' } });
+                    },
+                  });
                 },
               };
               return { session: owner, detach: async () => {}, suspend: async () => {}, resume: async () => {} };
@@ -790,6 +786,7 @@ test('composable Repo Tools: pinned session launch, dynamic CAS copy-editor view
   }
 
   // 7. Click "Apply to checkout" -> queues `tool_action` host action for `apply_batch`.
+  await page.getByLabel('Checkout runner').selectOption({ index: 1 });
   await page.locator('.ce-batch-row button', { hasText: 'Apply to checkout' }).click();
   await page.waitForFunction(() =>
     window.fixture.calls.some(c => c.name === 'requestHostAction' && c.input.kind === 'tool_action'));

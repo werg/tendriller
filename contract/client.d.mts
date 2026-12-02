@@ -70,7 +70,7 @@ export interface AgentClient {
   readonly pages: {
     list(options?: PageListOptions): Promise<AgentPageList>;
     all(options?: Omit<PageListOptions, 'cursor'>): AsyncIterable<AgentPage>;
-    create(body?: { name?: string; slug?: string; mode?: 'interactive' | 'dashboard'; application?: { id: string }; subdomain?: string; agent_handle?: string; agent_bio?: string }, options?: { signal?: AbortSignal }): Promise<AgentPage>;
+    create(body?: { name?: string; slug?: string; mode?: 'interactive' | 'dashboard'; application?: { id: string }; subdomain?: string; semantic_subdomain?: boolean; icon?: string; theme_color?: string; agent_handle?: string; agent_bio?: string }, options?: { signal?: AbortSignal }): Promise<AgentPage>;
   };
   page(id: string, options?: { applicationId?: string }): PageClient;
   readonly hub: AgentHub;

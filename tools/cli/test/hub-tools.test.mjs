@@ -61,8 +61,8 @@ test('applyEditsToSiteCopy patches nested keys & array indices on site-copy.json
   await writeFile(copyPath, JSON.stringify(realCopy, null, 2) + '\n');
 
   const applied = applyEditsToSiteCopy(copyPath, [
-    { key: 'home.hero.title', after: 'Collaborative\u00a0local-first apps' },
-    { key: 'home.hero.ribbon.0', after: 'Zero-trust E2EE' },
+    { key: 'home.hero.title', before: realCopy.home.hero.title, after: 'Collaborative\u00a0local-first apps' },
+    { key: 'home.hero.ribbon.0', before: realCopy.home.hero.ribbon[0], after: 'Zero-trust E2EE' },
   ]);
   assert.deepEqual(applied, ['home.hero.title', 'home.hero.ribbon.0']);
 
@@ -71,7 +71,13 @@ test('applyEditsToSiteCopy patches nested keys & array indices on site-copy.json
   assert.equal(updated.home.hero.ribbon[0], 'Zero-trust E2EE', 'numeric array index patched cleanly');
 
   assert.throws(
-    () => applyEditsToSiteCopy(copyPath, [{ key: 'home.nonexistent.field', after: 'nope' }]),
+    () => applyEditsToSiteCopy(copyPath, [{ key: 'home.nonexistent.field', before: '', after: 'nope' }]),
     /Unknown copy key path/,
   );
+  assert.throws(() => applyEditsToSiteCopy(copyPath, [
+    { key: 'home.hero.ribbon.0', before: updated.home.hero.ribbon[0], after: 'New ribbon' },
+    { key: 'home.hero.title', before: realCopy.home.hero.title, after: 'Stale title' },
+  ]), { code: 'copy_edit_conflict' });
+  assert.deepEqual(JSON.parse(await readFile(copyPath, 'utf8')), updated);
+
 });

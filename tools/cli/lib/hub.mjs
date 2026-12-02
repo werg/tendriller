@@ -7,7 +7,7 @@
 // human-authorized host actions via an optional per-repo `.tendriller/hub-actions.mjs` script.
 import { createHash, randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
 import { arch as osArch, cpus, freemem, hostname as osHostname, loadavg, platform as osPlatform, release as osRelease, totalmem } from 'node:os';
 import { basename, dirname, extname, join, relative, resolve } from 'node:path';
@@ -32,28 +32,69 @@ const kitModule = (workspace, path) => {
   return `@tendriller/kit/${path.replace(/^shared\//, '').replace(/\.mjs$/, '')}`;
 };
 
+async function readHubConfigFile(path) {
+  try {
+    const raw = (await readFile(path, 'utf8')).trim();
+    if (!raw) return null;
+    if (!raw.startsWith('{')) return { slug: raw };
+    const data = JSON.parse(raw);
+    if (!data || typeof data !== 'object' || Array.isArray(data)) throw Error('Expected an object.');
+    if (data.repos !== undefined && (!Array.isArray(data.repos) || data.repos.some(repo =>
+      typeof repo?.id !== 'string' || typeof repo.path !== 'string'))) throw Error('Each repo needs an ID and path.');
+    return data;
+  } catch (error) {
+    throw fail('hub_config_invalid', `Could not read ${path}. ${error.message}`);
+  }
+}
+
 async function findHubConfigInParents(cwd) {
   let current = resolve(cwd);
   for (;;) {
-    const jsonPath = join(current, '.tendriller', 'hub.json');
-    if (existsSync(jsonPath)) {
-      try {
-        const data = JSON.parse(await readFile(jsonPath, 'utf8'));
-        if (!data || typeof data !== 'object' || Array.isArray(data)) throw Error('Expected an object.');
-        if (data.repos !== undefined && (!Array.isArray(data.repos) || data.repos.some(repo =>
-          typeof repo?.id !== 'string' || typeof repo.path !== 'string'))) throw Error('Each repo needs an ID and path.');
-        return { root: current, configPath: jsonPath, config: data };
-      } catch (error) { throw fail('hub_config_invalid', `Could not read ${jsonPath}. ${error.message}`); }
-    }
-    const ptrPath = join(current, '.tendriller-hub');
-    if (existsSync(ptrPath)) {
-      const raw = (await readFile(ptrPath, 'utf8')).trim();
-      if (raw) return { root: current, configPath: ptrPath, config: { slug: raw } };
+    // Precedence: local machine-private override -> legacy/local .tendriller-hub -> shared repo .tendriller/hub.json.
+    for (const candidate of [
+      join(current, '.tendriller', 'hub.local.json'),
+      join(current, '.tendriller-hub'),
+      join(current, '.tendriller', 'hub.json'),
+    ]) {
+      if (!existsSync(candidate)) continue;
+      const data = await readHubConfigFile(candidate);
+      if (data) return { root: current, configPath: candidate, config: data, local: candidate !== join(current, '.tendriller', 'hub.json') };
     }
     const parent = dirname(current);
     if (parent === current) return null;
     current = parent;
   }
+}
+
+/** Add local-private Hub pointer patterns to `.git/info/exclude` without touching tracked `.gitignore`. */
+async function ensureGitExclude(repoDir, patterns = ['.tendriller/hub.local.json', '.tendriller/hub.local.json.*.tmp', '.tendriller-hub']) {
+  const commonDir = gitRun(repoDir, ['rev-parse', '--git-common-dir']);
+  if (!commonDir) return false;
+  const excludePath = join(resolve(repoDir, commonDir), 'info', 'exclude');
+  try {
+    await mkdir(dirname(excludePath), { recursive: true });
+    const existing = existsSync(excludePath) ? await readFile(excludePath, 'utf8') : '';
+    const lines = new Set(existing.split(/\r?\n/).map(l => l.trim()));
+    const missing = patterns.filter(p => !lines.has(p));
+    if (missing.length) {
+      const prefix = existing && !existing.endsWith('\n') ? '\n' : '';
+      await appendFile(excludePath, `${prefix}${missing.join('\n')}\n`, 'utf8');
+    }
+    const pointer = '.tendriller/hub.local.json';
+    return [pointer, `${pointer}.00000000.tmp`].every(path => Boolean(gitRun(repoDir, ['check-ignore', '--', path])));
+  } catch {
+    return false;
+  }
+}
+
+function normalizeRemoteFingerprint(remoteUrl) {
+  if (!remoteUrl || typeof remoteUrl !== 'string') return null;
+  const cleaned = remoteUrl
+    .trim()
+    .replace(/^git@([^:]+):/, 'https://$1/')
+    .replace(/\.git$/i, '')
+    .toLowerCase();
+  return sha(cleaned).slice(0, 16);
 }
 
 /** Prefer this checkout's config, then share the primary checkout's config with linked worktrees. */
@@ -263,10 +304,12 @@ async function initHub(workspace, flags, signal) {
     const page = await configuredHubPage(workspace, found.config);
     if (flags.slug && flags.slug !== page.slug) throw fail('hub_already_configured', `This checkout already uses ${page.slug}. Run tendril hub init without --slug to reopen it.`);
     const daemon = await prepareHubClient(workspace, page.slug, flags, signal);
+    const preferredUrl = page.bare_url ?? page.open_url ?? page.page_url;
     return {
-      id: page.id, slug: page.slug, page_url: page.page_url, open_url: page.open_url ?? page.page_url,
+      id: page.id, slug: page.slug, url: preferredUrl, page_url: page.page_url, open_url: page.open_url ?? page.page_url,
+      ...(page.bare_url ? { bare_url: page.bare_url } : {}),
       hubConfig: found.configPath, resumed: true, daemon,
-      next: `Open ${page.open_url ?? page.page_url}. ${daemon?.running ? '' : 'Start tendril agent run to admit new browsers. '}Connect a coding session with tendril hub join --handle <name>.`,
+      next: `Open ${preferredUrl}. ${daemon?.running ? '' : 'Start tendril agent run to admit new browsers. '}Connect a coding session with tendril hub join --handle <name>.`,
     };
   }
   const git = currentGitInfo(repoDir);
@@ -286,6 +329,7 @@ async function initHub(workspace, flags, signal) {
     throw fail('hub_repo_id_conflict', 'Two checkouts have the same repository ID. Initialize the primary checkout, then register the linked checkout with tendril hub repos add <distinct-id> --path DIR.');
   }
 
+  if (flags.local && !await ensureGitExclude(repoDir)) throw fail('hub_exclude_failed', 'Could not exclude the local Hub pointer in this Git checkout.');
   const created = await createPageFromTemplate(workspace, {
     template: 'project-hub',
     slug,
@@ -296,13 +340,18 @@ async function initHub(workspace, flags, signal) {
     signal,
   });
 
-  const hubConfigPath = join(repoDir, '.tendriller', 'hub.json');
+  const isLocal = Boolean(flags.local);
+  const hubConfigPath = isLocal
+    ? join(repoDir, '.tendriller', 'hub.local.json')
+    : join(repoDir, '.tendriller', 'hub.json');
   await mkdir(join(repoDir, '.tendriller'), { recursive: true });
+  const repoFingerprint = normalizeRemoteFingerprint(git.remoteUrl);
   const hubConfig = {
     format: 'tendriller-project-hub/v1',
     slug: created.slug,
     pageId: created.id,
     name: title,
+    ...(repoFingerprint ? { repoFingerprint } : {}),
     repos,
     actionsModule: '.tendriller/hub-actions.mjs',
   };
@@ -337,10 +386,111 @@ async function initHub(workspace, flags, signal) {
   return {
     ...created,
     hubConfig: hubConfigPath,
+    local: isLocal,
     seeded,
     daemon,
     ...(seedWarning ? { seedWarning } : {}),
-    next: `Open ${created.open_url ?? created.page_url}. ${daemon?.running ? '' : 'Start tendril agent run to admit new browsers. '}Connect a coding session with tendril hub join --handle <name>.`,
+    next: `Open ${created.bare_url ?? created.open_url ?? created.page_url}. ${daemon?.running ? '' : 'Start tendril agent run to admit new browsers. '}Connect another machine with \`tendril hub connect ${created.id}\` or join a session with \`tendril hub join --handle <name>\`.`,
+  };
+}
+
+/**
+ * Connect this repo checkout (for example on a second machine after `git clone`) to an existing
+ * shared Project Hub without committing personal `pageId` pointers into public Git.
+ */
+async function connectHub(workspace, targetRef, flags, signal) {
+  const repoDir = resolve(flags.repo ?? currentGitInfo().root ?? process.cwd());
+  const git = currentGitInfo(repoDir);
+  const defaultSlug = flags.slug ?? `${git.name.toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-|-$/g, '') || 'project'}-hub`;
+  const extraRepos = String(flags.repos ?? '').split(',').map(p => p.trim()).filter(Boolean).map(p => resolve(repoDir, p));
+  const allRepoPaths = [...new Set([repoDir, ...extraRepos])];
+  const repos = allRepoPaths.map((path, idx) => ({ id: repoIdFor(path), path: relative(repoDir, path) || '.', role: idx === 0 ? 'primary' : 'linked' }));
+
+  if (!await ensureGitExclude(repoDir)) throw fail('hub_exclude_failed', 'Could not exclude the local Hub pointer in this Git checkout.');
+  let page = null;
+  if (targetRef) {
+    try {
+      page = await workspace.page(targetRef);
+    } catch (err) {
+      if (err.code !== 'page_unknown') throw err;
+      const client = await workspace.client();
+      let granted = null;
+      for await (const item of client.pages.all({ signal })) {
+        if (item.id === targetRef || item.slug === targetRef) { granted = item; break; }
+      }
+      if (!granted) {
+        throw fail('hub_page_not_granted', `Project Hub "${targetRef}" is not granted to this workspace's agent yet. Grant it from Dashboard → Agents, then rerun \`tendril hub connect ${targetRef}\`.`);
+      }
+      const regSlug = flags.slug ?? granted.slug ?? defaultSlug;
+      page = await workspace.registerPage(regSlug, {
+        ...granted,
+        ...(flags.handle ? { agent_handle: agentHandle(flags.handle) } : {}),
+      });
+    }
+  } else {
+    // Auto-discover from already-registered workspace pages, then from granted account pages.
+    const localPages = await workspace.pages();
+    const candidates = localPages.filter(p => p.slug === defaultSlug);
+    if (candidates.length === 1) {
+      page = await workspace.page(candidates[0].id);
+    } else {
+      const client = await workspace.client();
+      const remoteMatches = [];
+      const allHubLike = [];
+      for await (const item of client.pages.all({ signal })) {
+        const lowerName = String(item.name ?? '').toLowerCase();
+        const lowerSlug = String(item.slug ?? '').toLowerCase();
+        const isMatch = lowerSlug === defaultSlug;
+        if (isMatch) remoteMatches.push(item);
+        if (lowerName.includes('hub') || lowerName.includes('command center') || lowerSlug.endsWith('-hub')) allHubLike.push(item);
+      }
+      if (remoteMatches.length === 1) {
+        const chosen = remoteMatches[0];
+        const existing = localPages.find(p => p.id === chosen.id);
+        page = existing
+          ? await workspace.page(existing.id)
+          : await workspace.registerPage(flags.slug ?? chosen.slug ?? defaultSlug, {
+            ...chosen,
+            ...(flags.handle ? { agent_handle: agentHandle(flags.handle) } : {}),
+          });
+      } else {
+        const list = (remoteMatches.length ? remoteMatches : allHubLike).map(p => ({ id: p.id, name: p.name, slug: p.slug ?? null, command: `tendril hub connect ${p.id}` }));
+        throw Object.assign(
+          fail('hub_connect_ambiguous', list.length
+            ? `Found ${list.length} candidate Project Hub(s). Pick one with \`tendril hub connect <pageId>\`.`
+            : `No granted Project Hub matching "${git.name}" found on this agent. Grant your existing Hub in Dashboard → Agents then run \`tendril hub connect <pageId>\`, or create a new one with \`tendril hub init --local --handle ${defaultSlug}\`.`),
+          { candidates: list },
+        );
+      }
+    }
+  }
+
+  const hubConfigPath = join(repoDir, '.tendriller', 'hub.local.json');
+  await mkdir(join(repoDir, '.tendriller'), { recursive: true });
+  const repoFingerprint = normalizeRemoteFingerprint(git.remoteUrl);
+  const hubConfig = {
+    format: 'tendriller-project-hub/v1',
+    slug: page.slug,
+    pageId: page.id,
+    name: page.name ?? defaultSlug,
+    ...(repoFingerprint ? { repoFingerprint } : {}),
+    repos,
+    actionsModule: '.tendriller/hub-actions.mjs',
+  };
+  const tmp = `${hubConfigPath}.${randomBytes(4).toString('hex')}.tmp`;
+  await writeFile(tmp, JSON.stringify(hubConfig, null, 2) + '\n');
+  await rename(tmp, hubConfigPath);
+  const daemon = await prepareHubClient(workspace, page.slug, flags, signal);
+  return {
+    connected: true,
+    id: page.id,
+    slug: page.slug,
+    page_url: page.page_url ?? null,
+    open_url: page.open_url ?? page.page_url ?? null,
+    hubConfig: hubConfigPath,
+    local: true,
+    daemon,
+    next: `Connected this checkout to Project Hub "${page.slug}" (${page.id}) via git-excluded ${hubConfigPath}. Join a session with \`tendril hub join --handle <name>\`.`,
   };
 }
 
@@ -559,7 +709,6 @@ async function runHubRunner(workspace, slug, flags, signal, leaseId) {
     const requestedScan = pending.some(a => a.kind === 'scan_worktrees');
     const repoPaths = new Map();
     for (const r of found?.config?.repos ?? []) repoPaths.set(r.id, resolve(baseDir, r.path));
-    for (const r of view.repos) if (!repoPaths.has(r.id) && r.path && existsSync(r.path)) repoPaths.set(r.id, r.path);
     const mainCheckout = listGitWorktrees(baseDir)[0];
     if (mainCheckout && !findLocalRepo(found, mainCheckout.path) && !repoPaths.has(repoIdFor(mainCheckout.path))) {
       repoPaths.set(repoIdFor(mainCheckout.path), mainCheckout.path);
@@ -628,6 +777,7 @@ async function runHubRunner(workspace, slug, flags, signal, leaseId) {
             hub,
             session,
             repoRoot: baseDir,
+            machine: m,
             payload: action.payload ?? {},
             publishAssetTree,
             signal,
@@ -668,6 +818,7 @@ async function runHubRunner(workspace, slug, flags, signal, leaseId) {
         hub,
         session: owned.session,
         repoRoot: baseDir,
+        machine: runner,
         payload: info,
         publishAssetTree,
         signal: watchSignal,
@@ -700,6 +851,7 @@ async function runHubRunner(workspace, slug, flags, signal, leaseId) {
 export async function hubCommand(workspace, args, flags, { signal } = {}) {
   const [action, ...rest] = args;
   if (action === 'init') return initHub(workspace, flags, signal);
+  if (action === 'connect') return connectHub(workspace, rest[0], flags, signal);
   if (action === 'join') return joinHub(workspace, flags, signal);
   const slug = await resolveHubSlug(workspace, flags);
   if (action === 'runner') {
@@ -1042,7 +1194,9 @@ export async function hubCommand(workspace, args, flags, { signal } = {}) {
         return run(async (hub, session) => ({
           id: toolId,
           action: actionOrJson,
-          result: await runToolAction(tool, actionOrJson, { workspace, hub, session, repoRoot, payload, publishAssetTree, signal }),
+          result: await runToolAction(tool, actionOrJson, {
+            workspace, hub, session, repoRoot, machine: await localHubRunner(session.identity.publicKey), payload, publishAssetTree, signal,
+          }),
         }));
       }
       throw fail('tool_action_unknown', 'Use tendril hub tool list | sync [id] [--with-preview] | pin <id> | query <id> | submit <id> JSON | run <id> <action>.');

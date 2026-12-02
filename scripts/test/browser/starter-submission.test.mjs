@@ -192,7 +192,6 @@ async function open(t, { failOpen = false, viewport = { width: 390, height: 844 
 }
 const settled = page => page.waitForFunction(() => window.fixture);
 const enabled = (page, id) => page.locator(id).isEnabled();
-const facts = page => page.locator('#operation-status').textContent();
 
 test('a configuration.json 503 and a truncated body retry by themselves with a notice, without a click', { timeout: 30000 }, async t => {
   const { page, errors } = await open(t, { configurationFaults: ['503', 'truncated'] });
@@ -209,21 +208,18 @@ test('Save depends only on local signer/storage: it works offline with a held or
   // No successful query, no connected peers, no finalizer or agent: the draft can still be stored locally.
   await page.waitForFunction(() => !document.querySelector('#submit').disabled);
   assert.equal(await page.evaluate(() => fixture.session.status.connectedPeers), 0);
-  assert.match(await page.locator('#submission-status').textContent(), /Save is available, including offline/);
+  assert.match(await page.locator('#submission-status').textContent(), /Saves on this device, even offline/);
   await page.locator('#note').fill('Offline draft');
   await page.locator('#submit').click();
   await page.waitForFunction(() => document.querySelector('#note').value === '');
   const [call] = await page.evaluate(() => fixture.calls);
   assert.equal(call.name, 'putNote'); assert.equal(call.input.text, 'Offline draft');
-  assert.equal(call.options.operationId, await page.locator('#operation-id').inputValue());
-  assert.match(await facts(page), /Stored locally: yes/);
-  assert.match(await facts(page), /Materialized locally: accepted/);
-  assert.match(await facts(page), /Retained by peers: no authenticated evidence/);
-  assert.match(await facts(page), /Finalized: no/);
+  assert.match(call.options.operationId, /^[0-9a-f-]{36}$/, 'every save carries its own stable operation ID');
+  assert.equal(await page.locator('#outbox').isHidden(), true, 'a stored save needs no attention');
   // A failing read neither disables Save nor claims the list is current.
   await page.evaluate(() => { fixture.holdRead(false); fixture.failRead(true); });
   await page.waitForFunction(() => document.querySelector('#view-error').textContent.includes('Read unavailable'));
-  assert.match(await page.locator('#view-error').textContent(), /Local Save remains independent/);
+  assert.match(await page.locator('#view-error').textContent(), /you can keep writing/);
   assert.equal(await enabled(page, '#submit'), true);
   assert.equal(await page.evaluate(() => window.transportReads), 0, 'registration and Save never sample or probe the participant');
   assert.equal(await page.evaluate(() => window.tendril.transport.status().state), 'available');
@@ -242,16 +238,17 @@ test('Save follows signing and storage prerequisites, never peers, database stat
   // Keys missing: honest explanation, and even a synthetic/keyboard submission cannot bypass it.
   await page.evaluate(() => fixture.canAuthor(false));
   assert.equal(await enabled(page, '#submit'), false);
-  assert.match(await page.locator('#submission-status').textContent(), /waiting to be admitted/);
+  assert.match(await page.locator('#submission-status').textContent(), /isn’t set up to write here yet/);
+  await page.waitForFunction(() => !document.querySelector('#connection-status').closest('[hidden]') && document.querySelector('#connection-status').textContent.includes('isn’t part of the notebook yet'));
   await page.locator('#form').dispatchEvent('submit');
-  await page.waitForFunction(() => document.querySelector('#operation-status').textContent.includes('waiting to be admitted'));
-  assert.equal(await page.locator('#operation-id').inputValue(), '');
+  await page.getByText(/isn’t set up to write here yet/).last().waitFor();
   assert.deepEqual(await page.evaluate(() => fixture.calls), []);
+  assert.equal(await page.locator('#outbox').isHidden(), true, 'a blocked save retains no intent');
   assert.equal(await page.locator('#note').inputValue(), 'Preserved draft');
   // The owner closing removes the storage prerequisite; the draft stays editable.
   await page.evaluate(() => { fixture.canAuthor(true); fixture.phase('closed'); });
   assert.equal(await enabled(page, '#submit'), false);
-  assert.match(await page.locator('#submission-status').textContent(), /Local storage is unavailable/);
+  assert.match(await page.locator('#submission-status').textContent(), /can’t store notes right now/);
   assert.equal(await enabled(page, '#note'), true);
   await page.evaluate(() => fixture.phase('ready'));
   await page.waitForFunction(() => !document.querySelector('#submit').disabled);
@@ -261,107 +258,102 @@ test('Save follows signing and storage prerequisites, never peers, database stat
   assert.deepEqual(errors, []);
 });
 
-test('an uncertain reply retains the exact original operation ID and retries that same stored operation across reload', { timeout: 30000 }, async t => {
+test('a lost reply for a save that landed is recognised: the exact draft clears, nothing is signed twice', { timeout: 30000 }, async t => {
   const { page, errors } = await open(t);
   await settled(page);
   await page.waitForFunction(() => !document.querySelector('#submit').disabled);
   await page.evaluate(() => fixture.loseReply(true));
   await page.locator('#note').fill('Preserved draft');
   await page.locator('#submit').click();
-  await page.waitForFunction(() => document.querySelector('#operation-status').textContent.includes('Reply lost'));
-  const id = await page.locator('#operation-id').inputValue(); assert.ok(id);
-  assert.match(await facts(page), new RegExp('Inspect or retry the retained operation ' + id));
-  // The signed operation is already stored locally even though the reply was lost.
-  await page.locator('#inspect').click();
-  await page.waitForFunction(() => document.querySelector('#operation-status').textContent.includes('Stored locally: yes'));
-  assert.equal(await page.locator('#note').inputValue(), 'Preserved draft', 'only a durable acknowledgment clears the exact sent draft');
-  assert.equal(await enabled(page, '#retry'), true);
-  await page.reload(); await settled(page);
-  assert.equal(await page.locator('#operation-id').inputValue(), id);
-  assert.equal(await page.locator('#note').inputValue(), 'Preserved draft');
-  await page.waitForFunction(() => !document.querySelector('#retry').disabled);
-  await page.evaluate(() => fixture.loseReply(false));
-  await page.locator('#retry').click();
+  // The signed operation was stored locally even though the reply was lost: observing it is the acknowledgment.
   await page.waitForFunction(() => document.querySelector('#note').value === '');
-  // Retry re-offers the original stored operation: no second command, no new ID, no retimestamp.
-  assert.deepEqual(await page.evaluate(() => fixture.calls), [{ retry: id }]);
-  assert.equal(await page.locator('#operation-id').inputValue(), id);
+  const calls = await page.evaluate(() => fixture.calls);
+  assert.deepEqual(calls.map(call => call.name), ['putNote']);
   assert.equal(await page.evaluate(() => fixture.store.ops.length), 1);
   assert.equal(await page.evaluate(() => fixture.store.events.length), 1, 'exactly one event for the one original operation');
+  assert.equal(await page.locator('#outbox').isHidden(), true);
+  await page.reload(); await settled(page);
+  assert.equal(await page.locator('#note').inputValue(), '', 'the cleared draft stays cleared');
+  assert.equal(await page.evaluate(() => fixture.store.ops.length), 1);
   assert.deepEqual(errors, []);
 });
 
-test('a lost first call with only a retained intent retries the exact original input and ID while the draft stays editable', { timeout: 30000 }, async t => {
+test('a lost first call waits in Needs attention and retries the exact original input and ID while the draft stays editable', { timeout: 30000 }, async t => {
   const { page, errors } = await open(t);
   await settled(page);
   await page.waitForFunction(() => !document.querySelector('#submit').disabled);
   await page.evaluate(() => fixture.beforeSave(true));
   await page.locator('#note').fill('Original reviewed text');
   await page.locator('#submit').click();
-  await page.waitForFunction(() => document.querySelector('#operation-status').textContent.includes('no saved acknowledgment'));
-  const id = await page.locator('#operation-id').inputValue(), first = await page.evaluate(() => fixture.calls.at(-1));
+  const item = page.locator('#outbox li[data-state="unsent"]');
+  await item.waitFor();
+  const id = await item.getAttribute('data-operation-id'), first = await page.evaluate(() => fixture.calls.at(-1));
+  assert.equal(first.options.operationId, id);
+  assert.match(await item.textContent(), /Original reviewed text/);
+  assert.match(await item.textContent(), /Not saved yet/);
   assert.equal(await page.evaluate(() => fixture.store.ops.length), 0, 'nothing was stored');
+  assert.equal(await page.locator('#note').inputValue(), 'Original reviewed text', 'an unsent draft is never cleared');
   await page.locator('#note').fill('A newer editable draft');
   await page.reload(); await settled(page);
-  assert.equal(await page.locator('#operation-id').inputValue(), id);
+  await item.waitFor();
+  assert.equal(await item.getAttribute('data-operation-id'), id, 'the retained intent survives reload');
   assert.equal(await page.locator('#note').inputValue(), 'A newer editable draft');
-  await page.waitForFunction(() => !document.querySelector('#retry').disabled);
   await page.evaluate(() => fixture.beforeSave(false));
-  await page.locator('#retry').click();
-  await page.waitForFunction(() => document.querySelector('#operation-status').textContent.includes('Stored locally: yes'));
+  await page.locator(`#outbox [data-retry="${id}"]`).click();
+  await page.waitForFunction(() => document.querySelector('#outbox').hidden);
   const calls = await page.evaluate(() => fixture.calls);
   assert.deepEqual(calls.at(-1), first, 'the retry uses the original input and operation ID, not the newer draft');
   assert.equal(calls.at(-1).input.text, 'Original reviewed text');
-  assert.match(await facts(page), /Original reviewed text: Original reviewed text/);
+  assert.equal(await page.evaluate(() => fixture.store.ops.length), 1);
   assert.equal(await page.locator('#note').inputValue(), 'A newer editable draft', 'a different draft is never cleared by the original acknowledgment');
   assert.deepEqual(errors, []);
 });
 
-test('a materialized rejection of the original operation stays visible, retryable by ID and never silently re-signed', { timeout: 30000 }, async t => {
+test('a later rejection of the original operation surfaces in Needs attention and is never silently re-signed', { timeout: 30000 }, async t => {
   const { page, errors } = await open(t);
   await settled(page);
   await page.waitForFunction(() => !document.querySelector('#submit').disabled);
   await page.locator('#note').fill('Concurrent edit');
   await page.locator('#submit').click();
-  await page.waitForFunction(() => document.querySelector('#operation-status').textContent.includes('Materialized locally: accepted'));
-  const id = await page.locator('#operation-id').inputValue();
-  assert.equal(await page.evaluate(() => fixture.store.events.length), 1);
-  // Earlier work arriving later revises the outcome; the original intent remains inspectable.
-  await page.evaluate(() => fixture.rejectOnRetry(true));
-  await page.locator('#retry').click();
-  await page.waitForFunction(() => document.querySelector('#operation-status').textContent.includes('(STALE)'));
-  assert.match(await facts(page), /Materialized locally: rejected \(STALE\)/);
-  assert.match(await facts(page), /Stored locally: yes/);
-  assert.equal(await page.evaluate(() => fixture.store.events.length), 0, 'the rejected operation no longer contributes a note');
-  assert.equal(await page.locator('#count').textContent().then(text => text.startsWith('0 notes')), true);
-  assert.equal(await page.locator('#operation-id').inputValue(), id);
-  assert.deepEqual((await page.evaluate(() => fixture.calls)).map(call => call.retry ?? call.name), ['putNote', id]);
+  await page.waitForFunction(() => document.querySelector('#count').textContent.startsWith('1 note'));
+  const [{ options: { operationId: id }, input: { noteId } }] = await page.evaluate(() => fixture.calls);
+  // Earlier work arriving later revises the outcome; the original intent remains available.
+  await page.evaluate(([id, noteId]) => { fixture.removeNote(noteId); fixture.fact(id, { materialized: { outcome: 'rejected', rejectionCode: 'STALE' } }); }, [id, noteId]);
+  const item = page.locator(`#outbox li[data-operation-id="${id}"]`);
+  await item.waitFor();
+  assert.equal(await item.getAttribute('data-state'), 'rejected');
+  assert.match(await item.textContent(), /Another edit landed first \(STALE\)/);
+  await page.waitForFunction(() => document.querySelector('#count').textContent.startsWith('0 notes'));
+  assert.deepEqual((await page.evaluate(() => fixture.calls)).map(call => call.retry ?? call.name), ['putNote']);
+  // Re-saving is the person's explicit choice: their words return to the editor, nothing is signed yet.
+  await page.locator(`#outbox [data-reuse="${id}"]`).click();
+  assert.equal(await page.locator('#note').inputValue(), 'Concurrent edit');
+  assert.equal(await page.locator('#editor-heading').textContent(), 'Edit note');
   assert.equal(await page.evaluate(() => fixture.store.ops.length), 1, 'no replacement operation was signed');
   assert.deepEqual(errors, []);
 });
 
-test('stored, materialized, retained and finalized observations update independently without another click', { timeout: 30000 }, async t => {
+test('a note’s receipt shows stored, reached others, settled and excluded independently, without another click', { timeout: 30000 }, async t => {
   const { page, errors } = await open(t);
   await settled(page);
   await page.waitForFunction(() => !document.querySelector('#submit').disabled);
   await page.locator('#note').fill('Observed note'); await page.locator('#submit').click();
-  await page.waitForFunction(() => document.querySelector('#operation-status').textContent.includes('Stored locally: yes'));
-  const id = await page.locator('#operation-id').inputValue();
-  const peer = 'd'.repeat(64);
-  await page.evaluate(([id, peer]) => fixture.fact(id, { retained: [peer] }), [id, peer]);
-  await page.waitForFunction(peer => document.querySelector('#operation-status').textContent.includes('Retained by peers: ' + peer), peer);
-  assert.match(await facts(page), /Materialized locally: accepted/, 'retention does not change execution');
-  assert.match(await facts(page), /Finalized: no/);
+  await page.waitForFunction(() => document.querySelector('#count').textContent.startsWith('1 note'));
+  const [{ options: { operationId: id } }] = await page.evaluate(() => fixture.calls);
+  await page.locator('#notes a.ds-item').click();
+  const step = (name, done) => page.locator(`#receipt [data-step="${name}"][data-done="${done}"]`);
+  await step('stored', true).waitFor();
+  await step('shared', false).waitFor();
+  assert.equal(await page.locator('#receipt [data-step="final"]').count(), 0);
+  await page.evaluate(([id, peer]) => fixture.fact(id, { retained: [peer] }), [id, 'd'.repeat(64)]);
+  await step('shared', true).waitFor();
+  assert.match(await step('shared', true).textContent(), /Reached 1 other device/);
   await page.evaluate(id => fixture.fact(id, { finalized: true }), id);
-  await page.waitForFunction(() => document.querySelector('#operation-status').textContent.includes('Finalized: yes'));
-  assert.match(await facts(page), new RegExp('Retained by peers: ' + peer), 'finality does not erase or imply retention');
+  await step('final', true).waitFor();
+  assert.equal(await step('shared', true).count(), 1, 'settling does not erase or imply reaching others');
   await page.evaluate(id => fixture.fact(id, { finalized: false, excluded: true, materialized: null }), id);
-  await page.waitForFunction(() => document.querySelector('#operation-status').textContent.includes('excluded by verified author-time evidence'));
-  assert.match(await facts(page), /original signed intent remains inspectable/);
-  // An ID that was never stored locally is reported honestly and cannot be retried as if it existed.
-  await page.locator('#operation-id').fill('never-stored');
-  await page.waitForFunction(() => document.querySelector('#operation-status').textContent.includes('No local signed proposal was found'));
-  assert.equal(await enabled(page, '#retry'), false);
+  await page.locator('#receipt [data-step="excluded"]').waitFor();
+  await page.locator(`#outbox li[data-operation-id="${id}"][data-state="late"]`).waitFor();
   assert.deepEqual(errors, []);
 });
 
@@ -371,19 +363,21 @@ test('incoming earlier work rederives the list while the focused draft, unsent t
   await page.waitForFunction(() => !document.querySelector('#submit').disabled);
   await page.evaluate(() => fixture.peerNote('shared', 'Peer note'));
   await page.waitForFunction(() => document.querySelector('#count').textContent.startsWith('1 note'));
-  await page.locator('#notes a').click();
-  await page.waitForFunction(() => document.querySelector('#detail-text').textContent.includes('Peer note'));
+  await page.locator('#notes a.ds-item').click();
+  await page.waitForFunction(() => document.querySelector('#detail-text')?.textContent.includes('Peer note'));
+  assert.equal(new URL(page.url()).hash, '#/notes/shared', 'selection is by stable ID in the deep link');
+  await page.keyboard.press('Escape');
   await page.locator('#note').fill('Unsent local text'); await page.locator('#note').focus();
   await page.evaluate(() => fixture.peerNote('second', 'Second peer note'));
   await page.waitForFunction(() => document.querySelector('#count').textContent.startsWith('2 notes'));
   assert.equal(await page.locator('#note').evaluate(element => element === document.activeElement), true, 'incoming data never steals focus');
   assert.equal(await page.locator('#note').inputValue(), 'Unsent local text');
-  assert.equal(new URL(page.url()).hash, '#note=shared', 'selection is by stable ID in the deep link');
-  assert.match(await page.locator('#detail-text').textContent(), /Peer note/);
-  // The selected record disappearing is explained; the unsent draft still survives and the link stays shareable.
+  // The opened record disappearing is explained; the unsent draft still survives and the link stays shareable.
+  await page.goto(new URL('#/notes/shared', page.url()).href);
+  await page.waitForFunction(() => document.querySelector('#detail-text')?.textContent.includes('Peer note'));
   await page.evaluate(() => fixture.removeNote('shared'));
   await page.waitForFunction(() => document.querySelector('#count').textContent.startsWith('1 note'));
-  assert.match(await page.locator('#detail-text').textContent(), /absent from the/);
+  assert.match(await page.locator('#detail-text').textContent(), /isn’t in the notebook right now/);
   assert.equal(await page.locator('#note').inputValue(), 'Unsent local text');
   await page.reload(); await settled(page);
   assert.equal(await page.locator('#note').inputValue(), 'Unsent local text', 'the draft survives reload separately from shared state');
@@ -393,10 +387,10 @@ test('incoming earlier work rederives the list while the focused draft, unsent t
 
 test('an unreachable local owner keeps the draft editable, explains itself and reattaches on explicit retry', { timeout: 30000 }, async t => {
   const { page, errors } = await open(t, { failOpen: true });
-  await page.waitForFunction(() => document.querySelector('#connection-status').textContent.includes('Local session could not open'));
+  await page.waitForFunction(() => document.querySelector('#connection-status').textContent.includes('Couldn’t open your notebook'));
   assert.equal(await enabled(page, '#submit'), false);
   assert.equal(await enabled(page, '#note'), true);
-  assert.match(await page.locator('#submission-status').textContent(), /Opening this device’s retained local session/);
+  assert.match(await page.locator('#submission-status').textContent(), /Opening your notebook/);
   await page.locator('#note').fill('Typed while unavailable');
   assert.equal(await page.locator('#reconnect').isVisible(), true);
   await page.evaluate(() => sessionStorage.removeItem('fixture-fail-open'));
@@ -417,18 +411,22 @@ for (const [label, viewport] of [['phone', { width: 390, height: 844 }], ['deskt
     const empty = page.locator('#empty');
     await page.waitForFunction(() => document.querySelector('#empty').dataset.state === 'joining');
     assert.equal(await empty.isVisible(), true);
-    assert.equal(await empty.textContent(), 'Joining — waiting for approval');
+    assert.match(await empty.textContent(), /Joining — waiting for approval/);
     await page.evaluate(() => fixture.history('catching-up'));
     await page.waitForFunction(() => document.querySelector('#empty').dataset.state === 'syncing');
-    assert.equal(await empty.textContent(), 'Syncing existing records…');
-    assert.doesNotMatch(await page.locator('main').innerText(), /No notes yet/, 'no false empty state while catching up');
+    assert.match(await empty.textContent(), /Syncing existing records…/);
+    assert.doesNotMatch(await page.locator('main').innerText(), /notebook is empty/, 'no false empty state while catching up');
     // Local authoring is never blocked by the catch-up state.
     await page.waitForFunction(() => !document.querySelector('#submit').disabled);
     await page.evaluate(() => fixture.history('unknown'));
     await page.waitForFunction(() => document.querySelector('#empty').dataset.state === 'unknown');
     await page.evaluate(() => fixture.history('current'));
     await page.waitForFunction(() => document.querySelector('#empty').dataset.state === 'empty');
-    assert.match(await empty.textContent(), /No notes yet/);
+    assert.match(await empty.textContent(), /Your notebook is empty/);
+    // A starter fills the composer; nothing is saved until the person saves.
+    await page.locator('#empty').getByRole('button', { name: /Shopping list/ }).click();
+    assert.match(await page.locator('#note').inputValue(), /^Shopping list/);
+    assert.deepEqual(await page.evaluate(() => fixture.calls), []);
     // A note arriving hides the zero-record copy whatever the state.
     await page.evaluate(() => { fixture.history('catching-up'); fixture.peerNote('first', 'Synced note'); });
     await page.waitForFunction(() => document.querySelector('#count').textContent.startsWith('1 note'));
@@ -581,4 +579,18 @@ test('a removal while the page module is mid-boot, and late handlers after the r
   assert.equal(await first.page.locator('#note').count(), 0);
   assert.deepEqual(await leftovers(first.page), { databases: [], keys: [] });
   assert.deepEqual([...first.errors, ...second.errors], []);
+});
+
+test('two consecutive creates use distinct note IDs', { timeout: 30000 }, async t => {
+  const { page, errors } = await open(t);
+  await settled(page);
+  for (const text of ['First note', 'Second note']) {
+    await page.locator('#note').fill(text);
+    await page.locator('#submit').click();
+    await page.waitForFunction(() => document.querySelector('#note').value === '');
+  }
+  const inputs = await page.evaluate(() => fixture.calls.map(call => call.input));
+  assert.deepEqual(inputs.map(i => i.text), ['First note', 'Second note']);
+  assert.notEqual(inputs[0].noteId, inputs[1].noteId);
+  assert.deepEqual(errors, []);
 });

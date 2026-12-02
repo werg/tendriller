@@ -6,8 +6,10 @@ import { chromium } from '@playwright/test';
 
 const root = new URL('../../../', import.meta.url);
 const files = new Map([
-  ['/ui/showcase.html', 'docs/tutorial/shared/ui/showcase.html'],
-  ['/ui/showcase.mjs', 'docs/tutorial/shared/ui/showcase.mjs'],
+  // The list/detail + inline review specimen (patterns.mjs) lives beside this test; the
+  // design gallery (showcase.html) is covered by design-foundation.test.mjs.
+  ['/ui/patterns-specimen.html', 'scripts/test/browser/fixtures/patterns-specimen.html'],
+  ['/ui/patterns-specimen.mjs', 'scripts/test/browser/fixtures/patterns-specimen.mjs'],
   ['/ui/patterns.mjs', 'docs/tutorial/shared/ui/patterns.mjs'],
   ['/connect-view.mjs', 'docs/tutorial/shared/connect-view.mjs'],
 ]);
@@ -38,7 +40,7 @@ test('connection colors inherit before mounting and remain readable across state
   t.after(async () => { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); });
   const browser = await chromium.launch({ headless:true, executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined });
   t.after(() => browser.close());
-  const base = `http://127.0.0.1:${server.address().port}/ui/showcase.html?states=1`;
+  const base = `http://127.0.0.1:${server.address().port}/ui/patterns-specimen.html?states=1`;
   const rgb = hex => `rgb(${hex.slice(1).match(/../g).map(value => parseInt(value, 16)).join(', ')})`;
   const luminance = hex => hex.slice(1).match(/../g).map(value => parseInt(value, 16) / 255)
     .map(value => value <= .04045 ? value / 12.92 : ((value + .055) / 1.055) ** 2.4)
@@ -119,7 +121,7 @@ test('domain patterns support search, deep links, keyboard, review, undo and hon
   t.after(async () => { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); });
   const browser = await chromium.launch({ headless:true, executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined });
   t.after(() => browser.close());
-  const base = 'http://127.0.0.1:' + server.address().port + '/ui/showcase.html';
+  const base = 'http://127.0.0.1:' + server.address().port + '/ui/patterns-specimen.html';
   const screenshot = async (page, name) => {
     if (!process.env.UPDATE_PATTERN_SCREENSHOTS) return;
     await mkdir(new URL('docs/assets/', root), { recursive:true });

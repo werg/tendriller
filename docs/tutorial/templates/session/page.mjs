@@ -107,6 +107,15 @@ async function mountChat() {
   card.className = 'sc-card'; card.id = 'chat'; card.dataset.tab = 'chat'; card.setAttribute('aria-labelledby', 'chat-title');
   card.innerHTML = '<header class="sc-card-head"><h2 id="chat-title">Chat</h2><p class="sc-card-meta">Messages and voice reach the agent at its next step.</p></header><div class="sc-card-body"><div id="chat-mount"></div></div>';
   column.append(card);
+  // One-tap starters: the questions people ask an agent most, sent as ordinary chat messages.
+  const starters = document.createElement('div');
+  starters.className = 'chat-starters'; starters.setAttribute('aria-label', 'Quick questions');
+  for (const text of ['What’s left to do?', 'Summarize progress so far', 'Anything you need from me?', 'What are the risks?']) {
+    const chip = document.createElement('button'); chip.type = 'button'; chip.className = 'chat-starter'; chip.textContent = text;
+    chip.addEventListener('click', () => { chip.disabled = true; void command('agentMessage', { channel: 'chat', to: [], text }).catch(() => {}).finally(() => { chip.disabled = false; }); });
+    starters.append(chip);
+  }
+  card.querySelector('.sc-card-body').prepend(starters);
   try {
     chat = await mountConnectedAgentChat({ runtime: window.tendril, session, container: $('#chat-mount'), title: params.title || 'Session chat', layout: 'embedded', consentMode: 'auto', autoSendVoice: true, voiceOutput: 'browser' });
   } catch (error) {
@@ -176,7 +185,7 @@ async function connect() {
       $('#connection').textContent = !status.canAuthor ? 'Not admitted yet' : status.connectedPeers > 0 ? 'Synced live' : 'Saved on this device';
       $('#connection').title = `${status.connectedPeers} connected peers. Saving never waits for the network.`;
     });
-    devices = mountDevices({ root: $('#devices'), session, pageUrl: configuration.page_url, storage, configuration });
+    devices = mountDevices({ root: $('#devices'), session, pageUrl: configuration.page_url, storage, configuration, onAttention: () => { const box = document.querySelector('#devices')?.closest('details'); if (box) { box.open = true; box.scrollIntoView({ block: 'center', behavior: 'smooth' }); } } });
     pageBranches = mountPageBranches({ root: $('#branches'), session, configuration });
     live = createLiveView(adoptedSnapshotReads(session), deriveSessionView, { persistKey: viewKey, storage: liveViewStorage(profileId), onError: error => { viewProblem = true; $('#open-status').hidden = false; $('#open-status').textContent = `View not current: ${error.message}. The last snapshot stays on screen.`; } });
     live.subscribe(render);

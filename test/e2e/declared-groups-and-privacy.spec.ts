@@ -32,7 +32,7 @@ test('knowledge template declared key groups (agents: false): owner personal mem
     const handle = `kb-${Date.now().toString(36).slice(-6)}`;
     await ws.tendril('workspace', 'init', '--service', SERVICE, '--owner', OWNER, '--handle', handle);
 
-    const created = await ws.tendril('page', 'new', 'kb', '--template', 'knowledge',
+    const created = await ws.tendril('page', 'new', 'kb', '--template', 'knowledge', '--handle', 'kb-steward',
       '--param', 'title=Team Knowledge Vault', '--no-publish');
     const pageId: string = created.id ?? created.page?.id;
     expect(pageId).toMatch(/^[a-z0-9]{12}$/);
@@ -134,7 +134,7 @@ test('encrypted private publication (--publication encrypted): zero-leak public 
 
     const secretTitle = 'Vault Notes';
     const secretBodyMarker = 'TOP_SECRET_ENCRYPTED_UI_MARKER_7741';
-    const created = await ws.tendril('page', 'new', 'vault', '--template', 'notes',
+    const created = await ws.tendril('page', 'new', 'vault', '--template', 'notes', '--handle', 'vault-steward',
       '--param', `title=${secretTitle}`, '--no-publish');
     const pageId: string = created.id ?? created.page?.id;
     pageIds.push(pageId);
@@ -162,18 +162,18 @@ test('encrypted private publication (--publication encrypted): zero-leak public 
     expect(rawHtml).toContain('Unlocking encrypted page');
     expect(rawHtml).toContain('./shell.mjs');
     expect(rawHtml).not.toContain(secretBodyMarker);
-    expect(rawHtml).not.toContain('Save note locally');
+    expect(rawHtml).not.toContain('Save note');
 
     // Admitted owner browser decrypts the private release in RAM and renders the real bespoke Notes UI.
     const page = await ownerCtx.newPage();
     await page.goto(pageUrl);
     await expect(page.locator('#secret-marker')).toHaveText(secretBodyMarker, { timeout: 90_000 });
-    await expect(page.getByLabel('Your draft')).toBeVisible({ timeout: 30_000 });
-    await expect(page.locator('#connection-status')).toContainText('Local signing', { timeout: 60_000 });
+    await expect(page.getByLabel('New note')).toBeVisible({ timeout: 30_000 });
+    await expect(page.locator('#connection-status')).toHaveAttribute('data-ready', 'author', { timeout: 60_000 });
 
     const noteText = 'Encrypted release note persisted across reload';
-    await page.getByLabel('Your draft').fill(noteText);
-    await page.getByRole('button', { name: 'Save note locally' }).click();
+    await page.getByLabel('New note').fill(noteText);
+    await page.getByRole('button', { name: 'Save note', exact: true }).click();
     await expect(page.locator('#notes')).toContainText(noteText, { timeout: 30_000 });
 
     // Reload and confirm decrypted UI + note both come back cleanly.

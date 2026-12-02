@@ -1,57 +1,55 @@
-// Hot-swappable live stage facet. An agent can edit this file and deploy a new
-// publication mid-call — Tendriller diffs the atomic manifest and swaps this
-// module live inside its Shadow DOM without reloading the call shell or media.
+// Hot-swappable live stage facet. An agent can edit this file and publish mid-call: Tendriller diffs the
+// manifest and swaps this module live inside its Shadow DOM without reloading the call or dropping media.
+// Design tokens (--ds-*) inherit into the shadow root, so this view matches the page in light and dark.
+const CSS = `
+  :host{display:block;color:var(--ds-ink,#162022);font:inherit}
+  .stage{padding:16px;display:grid;gap:14px}
+  .head{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:8px}
+  h3{margin:0;font-size:1.05rem}
+  .meta{font-size:.78rem;color:var(--ds-muted,#5a676b)}
+  .stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,9rem),1fr));gap:10px}
+  .stat{padding:12px 14px;border-radius:14px;background:var(--ds-surface-2,#f3efe6);border:1px solid var(--ds-line,#e2dfd7)}
+  .stat b{display:block;font-size:1.6rem;line-height:1.1;font-variant-numeric:tabular-nums}
+  .stat span{font-size:.8rem;color:var(--ds-muted,#5a676b)}
+  .lane{display:grid;gap:6px}
+  .lane h4{margin:0;font-size:.74rem;letter-spacing:.06em;text-transform:uppercase;color:var(--ds-muted,#5a676b)}
+  .item{display:flex;gap:8px;align-items:flex-start;padding:8px 10px;border-radius:12px;border:1px solid var(--ds-line,#e2dfd7);background:var(--ds-surface,#fff);overflow-wrap:anywhere}
+  .hint{margin:0;display:grid;grid-template-columns:auto 1fr;gap:4px 10px;align-items:start;padding:12px 14px;border-radius:14px;border:1px dashed var(--ds-line-strong,#cfc9bc);color:var(--ds-muted,#5a676b);font-size:.88rem;line-height:1.5}
+  .hint .spark{font-size:1.3rem}
+  .hint code{font-size:.82rem;background:var(--ds-surface-2,#f3efe6);padding:1px 5px;border-radius:6px}
+`;
+const h = (tag, props = {}, ...children) => { const n = Object.assign(document.createElement(tag), props); n.append(...children.filter(c => c != null)); return n; };
+
 export function mount(root, ctx) {
-  const style = document.createElement('style');
-  style.textContent = `
-    :host, .stage { font-family: system-ui, -apple-system, sans-serif; color: #0f172a; }
-    .stage { padding: 16px; display: grid; gap: 12px; }
-    .head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 8px; }
-    .head h3 { margin: 0; font-size: 16px; }
-    .meta { font-size: 12px; color: #64748b; }
-    .canvas { min-height: 120px; border: 1px dashed #cbd5e1; border-radius: 10px; padding: 14px; background: #f8fafc; display: grid; gap: 8px; align-content: start; }
-    .hint { margin: 0; font-size: 13px; color: #475569; line-height: 1.5; }
-    .status { font-size: 12px; color: #0f766e; }
-  `;
+  const people = h('b', {}, '–'), notes = h('b', {}, '–'), saved = h('b', {}, '–');
+  const lanes = h('div', { className: 'lane' });
+  root.append(h('style', { textContent: CSS }), h('div', { className: 'stage' },
+    h('div', { className: 'head' }, h('h3', {}, 'Live stage'), h('span', { className: 'meta', title: 'This view can be replaced mid-call by publishing facets/stage.mjs' }, `Version ${ctx.version}`)),
+    h('div', { className: 'stats' },
+      h('div', { className: 'stat' }, people, h('span', {}, 'in the call')),
+      h('div', { className: 'stat' }, notes, h('span', {}, 'decisions & actions')),
+      h('div', { className: 'stat' }, saved, h('span', {}, 'saved caption lines'))),
+    lanes,
+    h('p', { className: 'hint' }, h('span', { className: 'spark' }, '✨'),
+      h('span', {}, 'Ask an agent to put something here: a diagram, a checklist, a summary of what was decided. It edits ', h('code', {}, 'facets/stage.mjs'), ', publishes, and this view updates without interrupting anyone.'))));
 
-  const wrap = document.createElement('div');
-  wrap.className = 'stage';
-  const head = document.createElement('div');
-  head.className = 'head';
-  const title = document.createElement('h3');
-  title.textContent = 'Live Stage';
-  const meta = document.createElement('span');
-  meta.className = 'meta';
-  meta.textContent = `Publication v${ctx.version} · hot-swappable slot`;
-  head.append(title, meta);
-
-  const canvas = document.createElement('div');
-  canvas.className = 'canvas';
-  const hint = document.createElement('p');
-  hint.className = 'hint';
-  hint.textContent = 'Agents can push visualizations, whiteboards, diagrams, or summaries to facets/stage.mjs mid-call — this pane updates live without dropping video or audio.';
-  const status = document.createElement('div');
-  status.className = 'status';
-  canvas.append(hint, status);
-  wrap.append(head, canvas);
-  root.append(style, wrap);
-
-  const session = ctx.app?.session;
+  const session = ctx.app?.session, room = ctx.app?.room;
   const callId = ctx.app?.callId ?? 'main';
+  const paintPeople = () => { const snap = room?.snapshot?.(); people.textContent = snap ? String(snap.joined ? snap.humans.length + 1 : snap.humans.length) : '–'; };
   const refresh = async () => {
     if (ctx.signal.aborted || typeof session?.query !== 'function') return;
     try {
       const state = await session.query('callState', { callId });
       if (ctx.signal.aborted) return;
-      const saved = state?.utterances?.length ?? 0;
-      const notes = state?.notes?.length ?? 0;
-      status.textContent = `Shared Chronolog state ready · ${notes} saved note${notes === 1 ? '' : 's'} · ${saved} saved transcript line${saved === 1 ? '' : 's'}.`;
-    } catch {
-      if (!ctx.signal.aborted) status.textContent = 'Waiting for local Chronolog snapshot…';
-    }
+      const items = (state?.notes ?? []).filter(n => n.kind !== 'note');
+      notes.textContent = String(items.length);
+      saved.textContent = String(state?.utterances?.length ?? 0);
+      const latest = items.slice(-4).reverse();
+      lanes.replaceChildren(...(latest.length ? [h('h4', {}, 'Latest decisions & actions'), ...latest.map(n => h('div', { className: 'item' }, h('span', {}, n.kind === 'decision' ? '✅' : '🎯'), h('span', {}, n.text)))] : []));
+    } catch { /* the snapshot is still opening */ }
   };
   const off = typeof session?.onChange === 'function' ? session.onChange(() => { void refresh(); }) : () => {};
-  void refresh();
-
-  return () => { off(); };
+  const offRoom = typeof room?.subscribe === 'function' ? room.subscribe(paintPeople) : () => {};
+  paintPeople(); void refresh();
+  return () => { off(); offRoom(); };
 }

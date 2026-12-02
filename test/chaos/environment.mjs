@@ -213,7 +213,7 @@ export async function prepareGolden({ root, firstAppArchive, directory, port, pa
     const slugs = (isSql ? SQL_PAGE_SLUGS : PAGE_SLUGS).slice(0, pageCount);
     for (const slug of slugs) {
       log(`chaos setup: create, prepare and publish page ${slug} v1 (${templateName}, before any browser key)`);
-      const created = await setup(['new', slug, '--template', templateName, '--name', `Chaos ${slug}`]);
+      const created = await setup(['new', slug, '--template', templateName, '--name', `Chaos ${slug}`, '--agent-handle', `chaos-${slug}`]);
       await setup(['init', slug, '--browser-first']);
       const prepared = await jsonFile(join(app, '.tendriller/pages', created.id, 'prepared.json'));
       // The build copies the page's index.html; mark it so v1 is an observable version.
@@ -231,7 +231,7 @@ export async function prepareGolden({ root, firstAppArchive, directory, port, pa
     if (withOpen) for (const slug of OPEN_PAGE_SLUGS) {
       log(`chaos setup: create, prepare and publish open-write page ${slug} v1 (${templateName}, agent-created genesis)`);
       const signer = Object.values(pages)[0].nativeDeviceId;
-      const created = await setup(['new', slug, '--template', templateName, '--name', `Chaos ${slug}`]);
+      const created = await setup(['new', slug, '--template', templateName, '--name', `Chaos ${slug}`, '--agent-handle', `chaos-${slug}`]);
       await setup(['init', slug, '--authority', 'open', '--admission-schedule', JSON.stringify({ kind: 'signed-frontier', signer })]);
       const prepared = await jsonFile(join(app, '.tendriller/pages', created.id, 'prepared.json'));
       assert.equal(prepared.publisherKey, signer, 'The open page must use the shared workspace signer.');
@@ -246,7 +246,7 @@ export async function prepareGolden({ root, firstAppArchive, directory, port, pa
     const media = {};
     if (withMedia) for (const slug of MEDIA_PAGE_SLUGS) {
       log(`chaos setup: create, prepare and publish media page ${slug} v1 (call)`);
-      const created = await setup(['new', slug, '--template', 'call', '--name', `Chaos ${slug}`]);
+      const created = await setup(['new', slug, '--template', 'call', '--name', `Chaos ${slug}`, '--agent-handle', `chaos-${slug}`]);
       await setup(['init', slug, '--browser-first']);
       const prepared = await jsonFile(join(app, '.tendriller/pages', created.id, 'prepared.json'));
       await markUiVersion(join(app, 'pages', slug), 1);
@@ -275,7 +275,8 @@ export async function prepareGolden({ root, firstAppArchive, directory, port, pa
       await tab.goto(page.page_url, { timeout: 60_000 });
       if (isSql) {
         await waitFor(() => tab.locator('#initialize').isEnabled(), Boolean, 180_000, `owner browser ready on ${page.slug}`);
-        await tab.locator('#initialize').click();
+        // The setup button lives in ⋯ → Developer tools on the inventory page.
+        await tab.evaluate(() => { location.hash = '#/system/developer'; }); await tab.locator('#initialize').click(); await tab.keyboard.press('Escape');
         await waitFor(() => tab.locator('#summary').textContent(), text => /2 bins/.test(text ?? ''), 60_000, `initial SQL tables materialized on ${page.slug}`);
       } else {
         await waitFor(() => tab.locator('#submit').isEnabled(), Boolean, 180_000, `owner browser ready on ${page.slug}`);

@@ -167,7 +167,9 @@ async function startSession(workspace, flags, signal) {
   const cleanHandle = requestedHandle !== undefined ? agentHandle(requestedHandle) : undefined;
   const cleanBio = requestedBio !== undefined ? agentBio(requestedBio) : undefined;
   const created = await createPageFromTemplate(workspace, {
-    template: flags.template ?? 'session', params: raw, signal,
+    template: flags.template ?? 'session',
+    ...(flags.preset ? { preset: flags.preset } : {}),
+    params: raw, signal,
     ...(repo ? { repoRoot: repo } : {}),
     ...(cleanHandle ? { agentHandle: cleanHandle } : {}),
     ...(cleanBio !== undefined ? { agentBio: cleanBio } : {}),
@@ -490,7 +492,11 @@ function startGuidance(templates, { workspaceRoot, harness, sessionId, hubSlug =
     hasRepoTemplates
       ? 'Prefer this repo\'s bespoke templates (`[repo]`) when they match the task:'
       : 'Choose the template that matches the conversation (or scaffold repo-specific ones in `.tendriller/templates/` with `tendril template new <name> --from session --repo .`):',
-    ...templates.map(item => `  - ${item.scope === 'repo' ? '[repo] ' : ''}${item.name}: ${item.description}${item.choose?.length ? ` Choose for: ${item.choose.join('; ')}.` : ''}`),
+    ...templates.map(item => {
+      const presetList = item.presets ? Object.keys(item.presets) : [];
+      const presetNote = presetList.length ? ` Presets (--preset): ${presetList.join(', ')}.` : '';
+      return `  - ${item.scope === 'repo' ? '[repo] ' : ''}${item.name}: ${item.description}${item.choose?.length ? ` Choose for: ${item.choose.join('; ')}.` : ''}${presetNote}`;
+    }),
     `Keep it current as you work: tendril session status "…" [--phase working|waiting|blocked], tendril session todo set '["…"]' / todo start|done ID, tendril session point "…" --kind decision|finding|risk [--severity P0|P1|P2] [--file path] [--meta JSON], tendril session event "…" --kind milestone|test|commit, tendril session data set <key> <json>, tendril session artifact "PR #12" --url …, tendril session metric cpu 42 --unit %.`,
     'Ask before risky steps with tendril session approval "…" and wait for the decision. Answer page messages with tendril session reply --to ID "…".',
     waitHint,

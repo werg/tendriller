@@ -63,7 +63,10 @@ async function timed(work, limit) {
   const outcome = await Promise.race([work().then(value => ({ value }), error => ({ error: String(error?.message ?? error).slice(0, 300) })), sleep(limit).then(() => ({ timeout: true }))]);
   return { ms: Date.now() - started, ...outcome };
 }
-// Notes template (authored-time CRDT kit): #connection-status reports
+// Notes and inventory templates: #connection-status / #session-status [data-ready|data-peers|data-database] and
+// #count / #summary [data-snapshot|data-current] carry the machine state (people read friendly prose). notesLines() renders them in the line format the
+// predicates below match.
+// Line format: #connection-status ≙
 // `Local signing and storage ready · N connected peers · database X`, and #count
 // reports the rendered live materialized snapshot (`… · local snapshot <digest> · revisable`,
 // or `— not current` when the live view failed). There is no #data-status/#peer-status.
@@ -177,9 +180,14 @@ export function watchPage(runtime, page, label) {
 
 const readyState = page => page.evaluate(() => {
   const isSql = Boolean(document.getElementById('session-status'));
+  const notesLines = (isSql = false) => { const c = document.getElementById(isSql ? 'session-status' : 'connection-status'), n = document.getElementById(isSql ? 'summary' : 'count');
+    const ready = c?.dataset.ready === 'author' ? 'Local signing and storage ready' : c?.dataset.ready === 'read' ? 'Read-only access (admitted)' : 'Not ready';
+    return { peer: c ? `${ready} · ${c.dataset.peers ?? 0} connected peers · database ${c.dataset.database ?? ''}` : null,
+      data: n?.dataset.snapshot ? `${n.textContent} · local snapshot ${n.dataset.snapshot} · ${n.dataset.current === 'true' ? 'revisable' : '— not current'}` : n?.textContent ?? null }; };
+  const lines = notesLines(isSql);
   return {
-    connection: (isSql ? document.getElementById('session-status') : document.getElementById('connection-status'))?.textContent ?? null,
-    count: (isSql ? document.getElementById('summary') : document.getElementById('count'))?.textContent ?? null,
+    connection: lines.peer,
+    count: lines.data,
     submit: isSql
       ? Boolean(document.querySelector('#bin-form button[value="add"]') && !document.querySelector('#bin-form button[value="add"]').disabled)
       : (document.getElementById('submit') ? !document.getElementById('submit').disabled : null),
@@ -320,9 +328,10 @@ export async function withAdminTab(world, runtime, admin, slug, fn) {
 export async function createInvite(page, email, role = 'writer') {
   const form = page.locator('#devices .admission-invite');
   await form.waitFor({ state: 'attached', timeout: 60_000 });
-  await form.locator('select').first().selectOption('email');
+  // Kind, role and expiry are segmented radio groups.
+  await form.locator('input[type="radio"][value="email"]').evaluate(input => input.click());
   await form.locator('input[type="email"]').fill(email);
-  await form.locator('select[aria-label="Invite role"]').selectOption(role);
+  await form.locator(`[aria-label="Invite role"] input[value="${role}"]`).evaluate(input => input.click());
   await form.locator('button[type="submit"]').evaluate(button => button.click());
   const field = page.locator('#devices input[aria-label="Invite link"]');
   await field.waitFor({ state: 'attached', timeout: 60_000 });
@@ -352,9 +361,10 @@ async function approveGuest(world, runtime, params) {
     if (params.method === 'qr') {
       const scanner = await page.context().newPage();
       try {
-        scanner.on('dialog', dialog => void dialog.accept());
         const link = new URL(pageUrl(world, params.slug)); link.hash = `admit=${key}`;
         await scanner.goto(link.href, { timeout: 60_000 });
+        // The devices view asks in place ("Let in …? Only if its screen shows check code …").
+        void scanner.locator('#devices [data-action="confirm-admit"]').evaluate(button => button.click(), null, { timeout: 90_000 }).catch(() => {});
         await poll(() => scanner.locator('#devices .admission-banner').textContent({ timeout: 2_000 }), text => /is in|already/i.test(text ?? '') || /did not arrive|not in yet|Could not/i.test(text ?? ''), { timeoutMs: 90_000 });
       } finally { await scanner.close().catch(() => {}); }
       return;
@@ -477,8 +487,9 @@ export const EXECUTORS = {
     await withAdminTab(world, runtime, params.admin, params.slug, async page => {
       const remove = page.locator(`.admission-members li[data-key="${key}"] button[data-action="remove"]`);
       await remove.waitFor({ state: 'attached', timeout: 60_000 });
-      page.once('dialog', dialog => void dialog.accept());
       await remove.evaluate(button => button.click());
+      // Removing asks in place first.
+      await page.locator(`.admission-members li[data-key="${key}"] [data-action="confirm-remove"]`).evaluate(button => button.click());
       // The member list drops the device once the removal is applied locally.
       await page.locator(`.admission-members li[data-key="${key}"]`).waitFor({ state: 'detached', timeout: 60_000 });
     });
@@ -636,35 +647,45 @@ async function addNoteIn(world, page, params) {
   }
   const enabled = await poll(() => page.locator('#submit').isEnabled({ timeout: 2_000 }), value => value === true, { timeoutMs: params.waitMs ?? 20_000 });
   if (!enabled.ok) return { skipped: 'submit-disabled', submission: await page.locator('#submission-status').textContent().catch(() => null) };
-  const before = await page.locator('#operation-id').inputValue();
-  // The candidate editor keeps editing the same note id after a save; adding a
-  // note is "New note" then Save (as the kit's own qualification does).
-  await page.locator('#new').click();
+  // The composer names each save it sends on #form[data-last-operation] before dispatch; whether an
+  // operation was actually created is the local journal's answer. A save that could not be stored is
+  // listed under "Needs attention" (#outbox) by that same ID.
+  const lastOperation = () => page.locator('#form').getAttribute('data-last-operation').then(value => value ?? '');
+  const before = await lastOperation();
+  if (await page.locator('#new').isVisible()) await page.locator('#new').click();
   await page.locator('#note').fill(params.text);
   const typed = await page.locator('#note').inputValue();
   const retained = expectedRetainedText(typed);
   await page.locator('#submit').click();
-  // The page writes the new ID into #operation-id before dispatch; whether an
-  // operation was actually created is the local journal's answer.
   const storedOperation = id => page.evaluate(async id => {
     const operation = await window.tendril.application.backend.operations.get(id);
     return operation ? (await operation.inspect()).stored === true : false;
   }, id).catch(() => false);
+  const facts = id => page.evaluate(async id => {
+    const pending = document.querySelector(`#outbox li[data-operation-id="${CSS.escape(id)}"]`);
+    const operation = await window.tendril.application.backend.operations.get(id).catch(() => null);
+    const inspection = operation ? await operation.inspect() : null;
+    return `Operation: ${id}\nStored locally: ${inspection?.stored ? 'yes' : 'no'}\nMaterialized: ${inspection?.materialized?.outcome ?? 'none'}\nExcluded: ${inspection?.excluded ? 'yes' : 'no'}`
+      + (pending ? `\nNeeds attention (${pending.dataset.state}): ${pending.querySelector('.why')?.textContent ?? ''}` : '');
+  }, id).catch(error => `Operation: ${id}\nunreadable: ${error.message}`);
   if (retained === null) {
     await sleep(2_000);
-    const after = await page.locator('#operation-id').inputValue();
+    const after = await lastOperation();
     const created = after !== before && Boolean(after) && await storedOperation(after);
-    return { refused: !created, typedLength: typed.length, operationId: null, status: (await page.locator('#operation-status').textContent().catch(() => null))?.slice(0, 300),
+    return { refused: !created, typedLength: typed.length, operationId: null, status: after && after !== before ? (await facts(after)).slice(0, 300) : await page.locator('#submission-status').textContent().catch(() => null),
       violations: created ? [{ invariant: 'text-integrity', detail: 'An over-length or empty note created an operation', operationId: after }] : [] };
   }
-  const settled = await poll(async () => ({ id: await page.locator('#operation-id').inputValue(),
-    status: await page.locator('#operation-status').textContent(), submission: await page.locator('#submission-status').textContent() }),
-  // Only facts naming this attempt's operation ID count; a failed dispatch names it in its retry advice.
-  value => value.id && value.id !== before && /^[0-9a-f-]{36}$/.test(value.id) && (value.status ?? '').includes(value.id)
-    && (/Stored locally: (yes|no)/.test(value.status ?? '') || /Inspect or retry the retained operation/.test(value.status ?? '')), { timeoutMs: 30_000 });
+  const settled = await poll(async () => {
+    const id = await lastOperation();
+    return { id, status: id && id !== before ? await facts(id) : null, submission: await page.locator('#submission-status').textContent() };
+  },
+  // Only facts naming this attempt's operation ID count: stored, or retained in Needs attention.
+  value => value.id && value.id !== before && /^[0-9a-f-]{36}$/.test(value.id) && /Stored locally: yes|Needs attention/.test(value.status ?? ''), { timeoutMs: 30_000 });
   const { id, status } = settled.value;
   const operationId = id && id !== before ? id : null;
-  const shown = Boolean(operationId) && (status ?? '').startsWith(`Operation: ${operationId}\n`) && /\nStored locally: yes/.test(status ?? '');
+  // "Shown" = the page itself agrees: the composer cleared this exact text and nothing waits in Needs attention.
+  const shown = Boolean(operationId) && /Stored locally: yes/.test(status ?? '') && !/Needs attention/.test(status ?? '')
+    && await page.locator('#note').inputValue() !== typed;
   const saved = shown || (Boolean(operationId) && await storedOperation(operationId));
   return { operationId, saved, savedShown: shown, retained, retainedLength: retained.length, typedLength: typed.length, status: status?.slice(0, 300), settled: settled.ok };
 }
@@ -862,7 +883,7 @@ export async function readTabRows(page) {
     const backend = window.tendril?.application?.backend;
     if (!backend) throw Error('No installed application backend');
     if (isSql) {
-      const dom = [...document.querySelectorAll('#stock tr td:first-child a')].map(link => link.textContent ?? '');
+      const dom = [...document.querySelectorAll('#stock a.ds-item[data-ds-item]')].map(link => link.dataset.dsItem);
       const view = await backend.readView();
       try {
         const res = await view.query('inventory', { sql: 'SELECT id, owner FROM inventory ORDER BY id' });
@@ -872,7 +893,8 @@ export async function readTabRows(page) {
         return { isSql: true, dom, rows: [] };
       } finally { await view.release(); }
     }
-    const dom = [...document.querySelectorAll('#notes li a')].map(link => link.textContent ?? '');
+    // Notes render as cards (title, preview, author); each card names its note by stable ID.
+    const dom = [...document.querySelectorAll('#notes a.ds-item[data-ds-item]')].map(link => link.dataset.dsItem);
     const view = await backend.readView();
     const notes = new Map(); let cursor;
     try {
@@ -880,7 +902,7 @@ export async function readTabRows(page) {
         const batch = await view.readEvents({ topics: ['note.put', 'note.deleted'], limit: 128, ...(cursor ? { cursor } : {}) });
         for (const event of batch.events) {
           if (event.topic === 'note.deleted') notes.delete(event.payload.noteId);
-          else notes.set(event.payload.noteId, { text: event.payload.text, author: event.author, operationId: event.operationId });
+          else notes.set(event.payload.noteId, { noteId: event.payload.noteId, text: event.payload.text, author: event.author, operationId: event.operationId });
         }
         if (!batch.hasMore || cursor === batch.cursor) break;
         cursor = batch.cursor;
@@ -899,9 +921,9 @@ export async function readTabRows(page) {
   const rows = [];
   // A capped list renders only the newest notes: an unrendered note then counts as shown when the
   // event log holds it and a newer note is rendered (it sits behind "Show older notes").
-  const lastRendered = result.capped ? result.notes.findLastIndex(note => labels.has(note.text.length > 180 ? note.text.slice(0, 180) + '…' : note.text)) : -1;
+  const lastRendered = result.capped ? result.notes.findLastIndex(note => labels.has(note.noteId)) : -1;
   for (const [index, note] of result.notes.entries()) {
-    const label = note.text.length > 180 ? note.text.slice(0, 180) + '…' : note.text;
+    const label = note.noteId;
     if (!labels.get(label)) {
       if (index < lastRendered) rows.push({ text: note.text, author: note.author ?? null, operationId: note.operationId ?? null });
       continue;
@@ -916,12 +938,18 @@ export async function readTabState(page) {
   return page.evaluate(() => {
     const isSql = Boolean(document.getElementById('session-status'));
     const viewError = document.getElementById('view-error');
-    const operation = (isSql ? document.getElementById('result') : document.getElementById('operation-status'))?.textContent ?? null;
-    const peerEl = isSql ? document.getElementById('session-status') : document.getElementById('connection-status');
-    const dataEl = isSql ? document.getElementById('summary') : document.getElementById('count');
+    // Notes: a save that needs attention (unsent, rejected, arrived too late) is listed in #outbox.
+    const operation = isSql ? document.getElementById('result')?.textContent ?? null
+      : [...document.querySelectorAll('#outbox li[data-operation-id]')].map(li => `Operation: ${li.dataset.operationId}\n${li.dataset.state === 'late' ? 'Excluded: yes' : li.dataset.state}: ${li.querySelector('.why')?.textContent ?? ''}`).join('\n') || null;
+    const notesLines = (isSql = false) => { const c = document.getElementById(isSql ? 'session-status' : 'connection-status'), n = document.getElementById(isSql ? 'summary' : 'count');
+      const ready = c?.dataset.ready === 'author' ? 'Local signing and storage ready' : c?.dataset.ready === 'read' ? 'Read-only access (admitted)' : 'Not ready';
+      return { peer: c ? `${ready} · ${c.dataset.peers ?? 0} connected peers · database ${c.dataset.database ?? ''}` : null,
+        data: n?.dataset.snapshot ? `${n.textContent} · local snapshot ${n.dataset.snapshot} · ${n.dataset.current === 'true' ? 'revisable' : '— not current'}` : n?.textContent ?? null }; };
+    const lines = notesLines(isSql);
+    const peerEl = { textContent: lines.peer };
     return {
-      peer: peerEl?.textContent ?? null,
-      data: dataEl?.textContent ?? null,
+      peer: lines.peer,
+      data: lines.data,
       viewError: viewError && !viewError.hidden ? viewError.textContent : null,
       submission: document.getElementById('submission-status')?.textContent ?? null,
       connection: peerEl?.textContent?.trim().slice(0, 200) ?? null,

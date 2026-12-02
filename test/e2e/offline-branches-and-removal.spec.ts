@@ -29,7 +29,7 @@ test('offline authoring, multi-tab convergence, and mobile 390px viewport layout
     const handle = `off-${Date.now().toString(36).slice(-6)}`;
     await ws.tendril('workspace', 'init', '--service', SERVICE, '--owner', OWNER, '--handle', handle);
 
-    const created = await ws.tendril('page', 'new', 'field', '--template', 'notes',
+    const created = await ws.tendril('page', 'new', 'field', '--template', 'notes', '--handle', 'field-notes-bot',
       '--param', 'title=Field Notes', '--no-publish');
     const pageId: string = created.id ?? created.page?.id;
     pageIds.push(pageId);
@@ -48,8 +48,8 @@ test('offline authoring, multi-tab convergence, and mobile 390px viewport layout
     const mobilePage = await mobileCtx.newPage();
     await desktopPage.goto(pageUrl);
     await mobilePage.goto(pageUrl);
-    await expect(desktopPage.locator('#connection-status')).toContainText('Local signing', { timeout: 90_000 });
-    await expect(mobilePage.locator('#connection-status')).toContainText('Local signing', { timeout: 90_000 });
+    await expect(desktopPage.locator('#connection-status')).toHaveAttribute('data-ready', 'author', { timeout: 90_000 });
+    await expect(mobilePage.locator('#connection-status')).toHaveAttribute('data-ready', 'author', { timeout: 90_000 });
 
     // Verify phone width (390px) renders cleanly with no horizontal overflow.
     const mobileOverflow = await mobilePage.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 2);
@@ -58,14 +58,14 @@ test('offline authoring, multi-tab convergence, and mobile 390px viewport layout
     // Go completely offline in the Desktop browser and author a note locally!
     await desktopCtx.setOffline(true);
     const offlineNote = 'Authored completely offline on desktop';
-    await desktopPage.getByLabel('Your draft').fill(offlineNote);
-    await desktopPage.getByRole('button', { name: 'Save note locally' }).click();
+    await desktopPage.getByLabel('New note').fill(offlineNote);
+    await desktopPage.getByRole('button', { name: 'Save note', exact: true }).click();
     await expect(desktopPage.locator('#notes')).toContainText(offlineNote, { timeout: 30_000 });
 
     // Meanwhile Mobile (still online) authors a concurrent note.
     const mobileNote = 'Concurrent note authored on 390px phone';
-    await mobilePage.getByLabel('Your draft').fill(mobileNote);
-    await mobilePage.getByRole('button', { name: 'Save note locally' }).click();
+    await mobilePage.getByLabel('New note').fill(mobileNote);
+    await mobilePage.getByRole('button', { name: 'Save note', exact: true }).click();
     await expect(mobilePage.locator('#notes')).toContainText(mobileNote, { timeout: 30_000 });
 
     // Bring Desktop back online -> both browsers and the running agent converge on BOTH notes!
@@ -99,7 +99,7 @@ test('published branch view (P~supervisor/), restricted hidden branch 404, and m
     const handle = `br-${Date.now().toString(36).slice(-6)}`;
     await ws.tendril('workspace', 'init', '--service', SERVICE, '--owner', OWNER, '--handle', handle);
 
-    const created = await ws.tendril('page', 'new', 'ops', '--template', 'notes',
+    const created = await ws.tendril('page', 'new', 'ops', '--template', 'notes', '--handle', 'ops-board-bot',
       '--param', 'title=Ops Board', '--no-publish');
     const pageId: string = created.id ?? created.page?.id;
     pageIds.push(pageId);
@@ -159,11 +159,9 @@ test('published branch view (P~supervisor/), restricted hidden branch 404, and m
     const ownerPage = await ownerCtx.newPage();
     await ownerPage.goto(pageUrl);
     await expect(ownerPage.locator('#notes')).toContainText('Shared operational note', { timeout: 60_000 });
-    const devicesDetails = ownerPage.locator('details', { hasText: /Devices/i }).first();
-    if (await devicesDetails.count()) {
-      const openAttr = await devicesDetails.getAttribute('open');
-      if (openAttr === null) await devicesDetails.locator('summary').click();
-    }
+    // Devices & access lives in a sheet (⋯ → Devices & access, `#/system/devices`).
+    await ownerPage.evaluate(() => { location.hash = '#/system/devices'; });
+    await expect(ownerPage.locator('dialog[open] #devices')).toBeVisible({ timeout: 30_000 });
     const collabKey = await collabPage.evaluate(async () => {
       const backend = (window as any).tendril?.application?.backend;
       return backend?.devicePublicKey ?? backend?.identity?.publicKey ?? null;
@@ -172,14 +170,16 @@ test('published branch view (P~supervisor/), restricted hidden branch 404, and m
       ? ownerPage.locator(`.admission-members li[data-key="${collabKey}"] button[data-action="remove"]`)
       : ownerPage.locator('.admission-members li button[data-action="remove"]').last();
     await expect(removeBtn).toBeVisible({ timeout: 60_000 });
-    ownerPage.once('dialog', d => void d.accept());
     await removeBtn.click();
+    // Removing asks in place first.
+    await ownerPage.locator('.admission-members [data-action="confirm-remove"]').click();
     await expect(removeBtn).toBeHidden({ timeout: 60_000 });
 
+    await ownerPage.keyboard.press('Escape');
     // Owner writes a post-removal secret note: owner sees it, removed collaborator NEVER decrypts it!
     const postRemovalSecret = 'POST_REMOVAL_ROTATED_SECRET_8821';
-    await ownerPage.getByLabel('Your draft').fill(postRemovalSecret);
-    await ownerPage.getByRole('button', { name: 'Save note locally' }).click();
+    await ownerPage.getByLabel('New note').fill(postRemovalSecret);
+    await ownerPage.getByRole('button', { name: 'Save note', exact: true }).click();
     await expect(ownerPage.locator('#notes')).toContainText(postRemovalSecret, { timeout: 30_000 });
 
     // Wait briefly and verify the removed collaborator cannot see the post-removal note.

@@ -96,6 +96,11 @@ describe('Tendriller private reducers + private releases', () => {
       const genericShell = generatePrivateShellHtml({ publicBranding: false, importMap: { '@tendriller/kit': './kit.mjs' }, preloads: ['shell.mjs', 'kit.mjs'] });
       assert.ok(genericShell.includes('<title>Tendril</title>'));
       assert.ok(genericShell.includes('"@tendriller/kit":"./kit.mjs"'));
+      // HTML spec / Firefox: `<script type="importmap">` MUST appear before any `<link rel="modulepreload">` or `<script type="module">`.
+      assert.ok(
+        genericShell.indexOf('<script type="importmap">') < genericShell.indexOf('rel="modulepreload"'),
+        'importmap must precede modulepreload links so Firefox does not discard the import map',
+      );
       assert.equal(genericShell.includes('My Private Journal'), false);
 
       // Opt-in publicBranding sets title and icon explicitly.
@@ -162,7 +167,7 @@ describe('Tendriller private reducers + private releases', () => {
     const encMap = new Map(built.encryptedFiles.map(f => [f.path, f]));
     assert.ok(encMap.has('app.html'), 'missing encrypted app.html');
     assert.ok(encMap.has('app.mjs'), 'missing encrypted app.mjs');
-    assert.ok(decoder.decode(encMap.get('app.html').bytes).includes('<h1>Shared notes</h1>'));
+    assert.ok(decoder.decode(encMap.get('app.html').bytes).includes('<title>Shared notes</title>'));
     const appJs = decoder.decode(encMap.get('app.mjs').bytes);
     assert.ok(appJs.includes('registerDefinition'), 'encrypted app.mjs should auto-register domain.definition');
     assert.ok(appJs.includes('@chronolog/peer-session/browser'), 'encrypted app.mjs should externalize @chronolog/peer-session/browser');

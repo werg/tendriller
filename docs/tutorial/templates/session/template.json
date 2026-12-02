@@ -67,6 +67,76 @@
       "description": "Show chat and voice"
     }
   },
+  "presets": {
+    "brief": {
+      "title": "Session brief",
+      "description": "Key bullet points and what is going on: a readable running summary with tasks and the timeline.",
+      "icon": "🗒️",
+      "choose": [
+        "research, investigation or planning sessions",
+        "the person wants a summary to read later"
+      ],
+      "params": {
+        "accent": "#c85614",
+        "layout": ["now", "data", "points", "todos", "burndown", "timeline", "artifacts", "chat"]
+      },
+      "page": {
+        "icon": "🗒️",
+        "themeColor": "#c85614"
+      }
+    },
+    "chat": {
+      "title": "Session remote control",
+      "description": "Chat-first remote control for a session: status, quick actions, decisions and chat with voice; little else.",
+      "icon": "🎙️",
+      "choose": [
+        "a conversation the person mostly steers by talking",
+        "short sessions where tasks and charts would be noise"
+      ],
+      "params": {
+        "accent": "#6741d9",
+        "layout": ["now", "controls", "decisions", "chat", "points"]
+      },
+      "page": {
+        "icon": "🎙️",
+        "themeColor": "#6741d9"
+      }
+    },
+    "monitor": {
+      "title": "Session machine monitor",
+      "description": "Machine monitoring for long runs: live metrics (CPU, memory, GPU, throughput), charts, a timeline and controls.",
+      "icon": "📈",
+      "choose": [
+        "training runs, benchmarks, long builds or deployments",
+        "the session mostly waits on a machine"
+      ],
+      "params": {
+        "accent": "#0b7285",
+        "layout": ["now", "data", "controls", "metrics", "charts", "timeline", "decisions", "todos", "chat"]
+      },
+      "page": {
+        "icon": "📈",
+        "themeColor": "#0b7285"
+      }
+    },
+    "review": {
+      "title": "Session review desk",
+      "description": "Review and approvals first: decisions waiting for the person, artifacts (PRs, previews), key points and the timeline.",
+      "icon": "✅",
+      "choose": [
+        "work that needs the person’s sign-off: migrations, deploys, PR reviews",
+        "risky or irreversible steps"
+      ],
+      "params": {
+        "accent": "#2b7a4b",
+        "layout": ["now", "data", "decisions", "artifacts", "points", "timeline", "todos", "chat"]
+      },
+      "page": {
+        "icon": "✅",
+        "themeColor": "#2b7a4b"
+      }
+    }
+  },
   "page": {
     "name": "{{title}}",
     "icon": "🛰️",

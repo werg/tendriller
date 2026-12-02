@@ -332,18 +332,17 @@ test('unrelated peers and duplicate browser links cannot qualify the single-peer
 
 test('old, reused or incomplete operation evidence cannot prove a fresh browser command', () => {
   const peer = 'ab'.repeat(32);
-  // The page's operation inspection: its own operation, local materialization and a retention receipt from a peer.
-  const status = (id, { materialized = 'accepted', retained = peer } = {}) => `Operation: ${id}\nProposal: ${'cd'.repeat(32)}\nStored locally: true\n`
-    + `Materialized locally: ${materialized} (revisable)\nRetained by peers: ${retained}`;
+  // The note's receipt: its own operation, stored and materialized locally, and a retention receipt from a peer.
+  const status = (id, { materialized = 'accepted', retained = peer } = {}) => ({ operationId: id, stored: 'true', outcome: materialized, retainedBy: retained });
   assert.equal(currentOperationApplied('old', 'old', status('old')), false, 'a reused operation ID is never fresh');
   assert.equal(currentOperationApplied('old', 'new', status('old')), false, 'the previous operation\'s evidence is not this command\'s');
-  assert.equal(currentOperationApplied('old', 'new', 'new: Saved. 1 peer retention receipt(s) observed.'), false, 'the removed saved/applied labels prove nothing');
-  assert.equal(currentOperationApplied('old', 'new', 'new: Applied: accepted. 1 peer retention receipt(s) observed.'), false, 'the removed applied label proves nothing');
+  assert.equal(currentOperationApplied('old', 'new', 'new: Saved. 1 peer retention receipt(s) observed.'), false, 'prose proves nothing');
+  assert.equal(currentOperationApplied('old', 'new', { ...status('new'), stored: 'false' }), false, 'the operation must be stored locally');
   assert.equal(currentOperationApplied('old', 'new', status('new', { materialized: 'pending' })), false, 'local materialization must be accepted');
   assert.equal(currentOperationApplied('old', 'new', status('new', { materialized: 'rejected' })), false);
   assert.equal(currentOperationApplied('old', 'new', status('new', { retained: 'none' })), false, 'peer retention must be an observed 64-hex signer');
   assert.equal(currentOperationApplied('old', 'new', status('new', { retained: 'ab'.repeat(16) })), false, 'a truncated retention signer is not evidence');
-  assert.equal(currentOperationApplied('old', 'new', `Operation: new\nStored locally: true\nMaterialized locally: accepted (revisable)`), false, 'no retention evidence');
+  assert.equal(currentOperationApplied('old', 'new', status('new', { retained: '' })), false, 'no retention evidence');
   assert.equal(currentOperationApplied('old', '', status('')), false);
   assert.equal(currentOperationApplied('old', undefined, status('new')), false);
   assert.equal(currentOperationApplied('old', 'new', undefined), false);

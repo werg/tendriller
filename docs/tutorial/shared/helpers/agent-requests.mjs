@@ -135,7 +135,7 @@ function parseTimestamp(value) {
 export async function readAgentFeed(view) {
   const messages = [];
   const activity = [];
-  const rooms = {};
+  const rooms = new Map();
   const receipts = {};
   let cursor;
   for (;;) {
@@ -168,7 +168,8 @@ export async function readAgentFeed(view) {
           expectReply: payload.expectReply !== false,
           replyToUser: payload.replyToUser === true,
         };
-        (rooms[room] ??= []).push(entry);
+        if (!rooms.has(room)) rooms.set(room, []);
+        rooms.get(room).push(entry);
         if (entry.channel === 'agents') activity.push(entry);
         else messages.push(entry);
       } else if (event.topic === 'agent/receipt') {
@@ -187,7 +188,7 @@ export async function readAgentFeed(view) {
         else list.push(item);
       }
     }
-    if (!batch.hasMore) return { messages, activity, rooms, receipts };
+    if (!batch.hasMore) return { messages, activity, rooms: Object.fromEntries(rooms), receipts };
     if (batch.cursor === cursor) throw Error('AGENT_FEED_CURSOR_STALLED');
     cursor = batch.cursor;
   }
@@ -255,6 +256,18 @@ export function parseAddressing(text, roster, { extraAgents = [], allowUnknownHa
   return { to, toHandles, handles, explicit: to.length > 0 || toHandles.length > 0, broadcast: false };
 }
 
+/** Resolve an asserted handle against bindings owned by the signed message author. */
+export function verifiedAgentHandle(message, agents = [], aliases = []) {
+  const claimed = typeof message?.fromHandle === 'string' ? message.fromHandle.toLowerCase() : null;
+  const author = normalizePublicKeyHex(message?.author);
+  if (!claimed || !author) return null;
+  const matches = agent => String(agent.handle ?? '').toLowerCase() === claimed;
+  const roster = agents.filter(matches);
+  const candidates = roster.length ? roster : aliases.filter(matches);
+  if (!candidates.length || !candidates.every(agent => normalizePublicKeyHex(agent.public_key ?? agent.publicKey) === author)) return null;
+  return claimed;
+}
+
 /**
  * Deterministic multi-agent response policy (cross-machine & multi-session on one machine):
  * - Never reply to own messages (compares `fromHandle` when sharing a workspace key, else `author` key).
@@ -270,12 +283,9 @@ export function shouldAgentRespond(message, { selfPublicKey, selfHandle, roster,
   if (!message || !selfHex) return false;
   const authorHex = normalizePublicKeyHex(message.author) ?? message.author;
   const cleanSelfHandle = selfHandle ? String(selfHandle).toLowerCase() : null;
-  const msgFromHandle = message.fromHandle ? String(message.fromHandle).toLowerCase() : null;
-  if (msgFromHandle && cleanSelfHandle) {
-    if (msgFromHandle === cleanSelfHandle) return false;
-  } else if (authorHex === selfHex) {
-    return false;
-  }
+  const agents = Array.isArray(roster) ? roster : (roster?.agents ?? []);
+  const msgFromHandle = verifiedAgentHandle(message, agents);
+  if (authorHex === selfHex && (!msgFromHandle || !cleanSelfHandle || msgFromHandle === cleanSelfHandle)) return false;
   if (message.expectReply === false) return false;
   const hopCount = typeof message.hopCount === 'number' ? message.hopCount : 0;
   if (hopCount >= maxHops) return false;
@@ -284,7 +294,7 @@ export function shouldAgentRespond(message, { selfPublicKey, selfHandle, roster,
   const to = Array.isArray(message.to) ? message.to : [];
   if (toHandles.includes('*') || to.includes('*')) return true;
   if (toHandles.length > 0) {
-    if (cleanSelfHandle) return toHandles.includes(cleanSelfHandle);
+    if (cleanSelfHandle) return toHandles.includes(cleanSelfHandle) && (!to.length || to.some(entry => normalizePublicKeyHex(entry) === selfHex));
     // If the caller did not supply selfHandle, fall back to key match if keys were also attached.
     return to.some(entry => normalizePublicKeyHex(entry) === selfHex);
   }
@@ -296,7 +306,6 @@ export function shouldAgentRespond(message, { selfPublicKey, selfHandle, roster,
     const msgRoom = message.room ?? 'main';
     if (!rooms.includes(msgRoom)) return false;
   }
-  const agents = Array.isArray(roster) ? roster : (roster?.agents ?? []);
   const primaryId = Array.isArray(roster) ? null : (roster?.primary_agent_id ?? roster?.primaryId ?? null);
   const selfEntry = agents.find(a => {
     const entryHex = normalizePublicKeyHex(a.public_key ?? a.publicKey);

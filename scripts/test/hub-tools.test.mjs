@@ -232,6 +232,17 @@ test('encrypted privateLog hub dynamically binds .tendriller/tools/copy-editor r
   const viewB = await hubB.view();
   assert.equal(viewB.tools.length, 1);
   assert.equal(viewB.tools[0].id, 'copy-editor');
+  const publisherView = await hubA.tools.upsert('copy-editor', { facetModule: 'facets/editor.mjs' });
+  assert.equal((await publisherView.materialized()).outcome, 'accepted');
+  await syncAll(sessA, sessB);
+  assert.equal((await hubB.view()).tools[0].executableApproved, true);
+
+  const writerUpdate = await hubB.tools.upsert('copy-editor', { facetModule: 'facets/alternate.mjs' });
+  const denied = await writerUpdate.materialized();
+  assert.equal(denied.outcome, 'rejected');
+  assert.equal(denied.rejectionCode, 'tool_publisher_required');
+  assert.equal((await hubB.view()).tools[0].facetModule, 'facets/editor.mjs');
+
 
   const rvB = await sessB.readView();
   let toolStateB;
