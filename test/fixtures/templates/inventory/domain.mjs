@@ -16,6 +16,11 @@ const quantity = { type: 'integer', minimum: 0, maximum: 1_000_000 };
 // The agent request pipe (`agentMessage`, `agentFeed`, `agent/message`, `agent/receipt`) is what the built-in
 // Assistant (Page options -> Assistant) needs; a page without it cannot take a message.
 const pipe = agentPipe();
+const binGrantPolicy = {
+  insert: "chronolog_can('administrator')",
+  update: "chronolog_can('administrator')",
+  delete: "chronolog_can('administrator')",
+};
 export const imports = pipe.imports;
 export const topics = Object.freeze({
   inventory: Object.freeze({ module: 'chronolog/sql' }),
@@ -95,6 +100,7 @@ export const definition = defineApplication({
           stampTables: ['inventory'],
           auditTables: ['inventory'],
           policies: {
+            bin_grants: binGrantPolicy,
             inventory: {
               insert: 'NEW.owner = actor()',
               update: 'OLD.owner = actor() OR EXISTS (SELECT 1 FROM bin_grants WHERE grantee = actor())',
@@ -107,6 +113,15 @@ export const definition = defineApplication({
           events: [{ topic: 'inventory.initialized', payload: { source: 10, destination: 0 } }],
         },
       }],
+    }),
+    resetBinGrants: defineCommand({
+      description: 'Clear all bin write grants and install administrator-only grant policies. Reissue approved grants afterwards.',
+      input: { type: 'null' },
+      prepare: () => [{ topic: 'inventory', input: {
+        action: 'migrate',
+        statements: ['DELETE FROM bin_grants'],
+        policies: { bin_grants: binGrantPolicy },
+      } }],
     }),
     addBin: defineCommand({
       description: 'Create a bin owned by the transaction author.',

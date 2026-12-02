@@ -23,6 +23,12 @@
     .sheet-stack { display: grid; gap: 1rem; }
     .sheet-kv { display: grid; gap: .45rem; padding: .85rem 1rem; border-radius: var(--ds-r-sm, 12px); background: var(--ds-surface-2); border: 1px solid var(--ds-line); }
     .sheet-kv small { display: block; font-size: .75rem; text-transform: uppercase; letter-spacing: .05em; color: var(--ds-muted); }
+    .home-bounce-card { display: grid; gap: .7rem; margin: 0 0 1.25rem; padding: 1rem 1.15rem; border-radius: 16px; border: 1px solid color-mix(in srgb, var(--ds-accent) 42%, var(--ds-line)); background: color-mix(in srgb, var(--ds-accent) 8%, var(--ds-surface)); }
+    .home-bounce-card:empty { display: none; }
+    .home-bounce-actions { display: flex; flex-wrap: wrap; gap: .5rem; }
+    .home-disclosure { font-size: .88rem; }
+    .home-disclosure summary { cursor: pointer; color: var(--ds-muted); font-weight: 600; }
+    .home-disclosure[open] summary { margin-bottom: .5rem; }
   </style>
 </head>
 <body>

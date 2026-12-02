@@ -21,7 +21,7 @@ import { deriveKeyringKeys, isKeyringMember, keyringMemberRecord, keyringScope, 
 export { deriveHistory, HISTORY_STATES, roundConverged, trackHistory } from './history.mjs';
 export { synchronizeHost } from './host-sync.mjs';
 export {
-  deriveHomePageSecret, deriveKeyringKeys, HOME_KEYRING_LABEL, isKeyringMember, KEYRING_LABEL, KEYRING_SCOPES, KEYRING_SUBJECT, keyringMemberRecord, keyringPrfSalt, keyringScopeOf,
+  deriveKeyringKeys, HOME_KEYRING_LABEL, isKeyringMember, KEYRING_LABEL, KEYRING_SCOPES, KEYRING_SUBJECT, keyringMemberRecord, keyringPrfSalt, keyringScopeOf,
   openKeyringBoxes, signKeyringAdmission,
 } from './keyring.mjs';
 
@@ -1625,6 +1625,10 @@ export function createAdmission(session, {
   /** Sign one item-level `$admission` policy action (last writer wins per field in canonical order). */
   async function setPolicy(input) {
     const op = await session.submit({ visibility: 'public', awaitMaterialized: true, updates: [{ topic: '$admission', input }] });
+    return acceptedAccessChange(op);
+  }
+
+  async function acceptedAccessChange(op) {
     const outcome = await op.materialized();
     if (outcome.outcome !== 'accepted') {
       throw failure('ADMISSION_POLICY_REJECTED', `The page refused this access change (${outcome.rejectionCode ?? 'rejected'}).`, { rejectionCode: outcome.rejectionCode });
@@ -1650,11 +1654,21 @@ export function createAdmission(session, {
     throw failure('KEYRING_SECRET_INVALID', 'The passkey returned no usable secret.');
   }
 
-  async function removeKeyrings(scope = null) {
+  async function removeKeyrings(scope = null, publicKey = null) {
+    if (publicKey !== null) {
+      if (!HEX.test(publicKey)) throw failure('MEMBER_KEY_INVALID');
+      const current = roster().members.find(member => member.publicKey === publicKey);
+      if (!current && roster().admission?.removed?.includes(publicKey)) return [publicKey];
+      if (!current || !isKeyringMember(current) || (scope !== null && keyringScopeOf(current) !== scope)) {
+        throw failure('KEYRING_NO_MATCH', 'The recorded keyring is missing from this page.');
+      }
+    }
     const removed = [];
     for (const member of roster().members.filter(isKeyringMember)) {
-      if (scope !== null && keyringScopeOf(member) !== scope) continue;
-      await session.removeMember(member.publicKey, { rotateEpoch: session.genesis.privateLog });
+      if ((publicKey !== null && member.publicKey !== publicKey) || (scope !== null && keyringScopeOf(member) !== scope)) continue;
+      const removal = await removeMemberRotating(session, member.publicKey, { rotateEpoch: session.genesis.privateLog });
+      if (removal.pending) throw failure('KEYRING_REMOVAL_PENDING', removal.note);
+      await acceptedAccessChange(removal.operation);
       removed.push(member.publicKey);
     }
     if (removed.length && typeof onEpochRotated === 'function') {
@@ -1663,12 +1677,14 @@ export function createAdmission(session, {
     return removed;
   }
 
-  /** Seal the other flat envelope groups this administrator holds to a new keyring too. */
+  /** Seal a flat group only when its encrypted membership policy selects the keyring. */
   async function addKeyringToGroups(publicKey) {
     const groups = session.topic?.('$keys')?.groups ?? {};
     for (const [group, entry] of Object.entries(groups)) {
       if (group === 'default' || entry?.distribution === 'tree') continue;
       if (!session.hasEpochKey(session.currentEpoch(group), group)) continue;
+      const plan = session.groups?.plan?.(group);
+      if (!plan?.desired.includes(publicKey)) continue;
       await session.groups?.addMember(group, publicKey).catch(() => {});
     }
   }
@@ -2077,13 +2093,17 @@ export function createAdmission(session, {
       try {
         const keys = await deriveKeyringKeys(bytes, applicationId);
         try {
-          if (roster().members.some(m => m.publicKey === keys.publicKey)) return { keyring: keys.publicKey, scope: which, created: false };
+          const existing = roster().members.find(member => member.publicKey === keys.publicKey);
+          if (existing) {
+            if (!isKeyringMember(existing) || keyringScopeOf(existing) !== which) throw failure('KEYRING_SCOPE_MISMATCH');
+            return { keyring: keys.publicKey, scope: which, created: false };
+          }
           if (!state.keyringEnroll) {
             requireAdmin();
             throw failure('KEYRING_UNAVAILABLE', 'Passkey unlock needs an attested private page outside paranoid mode, with flat key distribution.');
           }
           return await administer(async () => {
-            await session.admitMember(keyringMemberRecord(keys, which));
+            await acceptedAccessChange(await session.admitMember(keyringMemberRecord(keys, which)));
             await addKeyringToGroups(keys.publicKey);
             return { keyring: keys.publicKey, scope: which, created: true };
           });
@@ -2100,9 +2120,9 @@ export function createAdmission(session, {
       try { return await unlockWithKeyring(bytes); } finally { bytes.fill(0); }
     },
     /** Remove passkey keyrings (all, or one scope's); each removal rotates the page keys. */
-    async 'admission.keyring.remove'({ scope } = {}) {
+    async 'admission.keyring.remove'({ scope, publicKey = null } = {}) {
       const which = scope === undefined || scope === null ? null : keyringScope(scope);
-      return administer(async () => ({ removed: await removeKeyrings(which) }));
+      return administer(async () => ({ removed: await removeKeyrings(which, publicKey) }));
     },
     async 'admission.blockAuthor'(publicKey, reason) {
       if (!HEX.test(publicKey ?? '')) throw failure('MEMBER_KEY_INVALID');

@@ -22,6 +22,7 @@ import { DurableObject } from 'cloudflare:workers';
 import type { Env } from './env';
 import { accountSuspendedNotice, ownerNotice, reporterAcknowledgement } from './abuse/notices';
 import { mcpRequest } from './mcp-participant';
+import { bootstrapStewardPage } from './steward';
 import { requireWritesOpen } from './service-state';
 import { addActivity, pruneActivity } from './activity';
 import { handleAgent } from './agent';
@@ -199,6 +200,9 @@ export class Tendril extends DurableObject<Env> {
         throw new HttpError(404, "not_found", "No such tendril");
       }
       if (kind === "lifecycle") return await handleLifecycle(this, req, url);
+      if (kind === "steward" && url.pathname === "/steward/bootstrap" && req.method === "POST") {
+        return await bootstrapStewardPage(this, req);
+      }
       if (kind === "remix-source" && req.method === "GET") return await this.remixSource(req);
       if (kind === "icon-blob" && (req.method === "GET" || req.method === "HEAD")) {
         if (this.db.get<boolean>("disabled", false)) return new Response("Not found", { status: 404, headers: { "Cache-Control": "no-store" } });

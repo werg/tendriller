@@ -63,3 +63,13 @@ In the page owner the admission extension exposes `admission.keyring.status`, `a
 - **Custom domains** cannot embed the broker (it accepts only `PAGE_BASE_DOMAIN` origins), and a page reachable on two origins derives a different secret on each. Use `page` scope on a custom domain.
 - **Losing every passkey** loses only the shortcut. Data is safe. Remove the keyring, which rotates the key.
 - **Clock bound.** The keyring-signed admission carries the new device's own clock. The reducer checks only that the attestation has not expired, so the device could date its admission back by up to the attestation lifetime (10 minutes). Chronolog's admission reducer is gaining a lower bound (`issuedAt - 2 min`) for every attested admission; nothing in Tendriller needs to change for it.
+
+## Personal Home recovery
+
+A personal Home stores one random recovery credential per enrolled child in a key group restricted to the Home owner and their agents. Organization Home links are directory bookmarks. Run `tendril home link <slug>` to enroll a child and `tendril home rotate <slug>` to replace its credential and revoke the previous reader keyring. Omit the slug to rotate all registered children. If a child is unavailable, the CLI identifies it so you can retry it individually. Removing a bookmark affects the directory only. To revoke Home access entirely, remove the child’s Home keyring through Devices and access.
+
+### Replacing a shared-seed Home
+
+For each child previously linked to a shared-seed Home, open **Devices and access** as an administrator and remove its old **Home unlock** keyring. Confirm the removal on the child before relying on its new credential. Review previously admitted devices separately and remove any that should no longer have access. Removing a keyring prevents future enrollment with that credential. Devices already admitted have their own signing keys.
+
+Provision a fresh personal Home with the owner-only recovery group, select it as the account Home, then run `tendril home link <slug>` for each child you want to recover. The old directory and its history may still hold the old seed. Republish each child with the updated browser owner so it can consume the new handoff.

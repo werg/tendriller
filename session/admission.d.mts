@@ -310,7 +310,6 @@ export declare const KEYRING_SCOPES: readonly KeyringScope[];
 export declare const KEYRING_SUBJECT: 'keyring';
 export declare const KEYRING_LABEL: string;
 export declare const HOME_KEYRING_LABEL: string;
-export declare function deriveHomePageSecret(homeSeed: Uint8Array | string, pageOrigin: string, logId: string): Promise<string>;
 export interface KeyringKeys {
   readonly publicKey: string;
   readonly identity: SigningIdentity;

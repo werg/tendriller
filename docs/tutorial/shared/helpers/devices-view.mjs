@@ -7,10 +7,13 @@
 // passkey lets the owner's new devices open the page with no other device online). All actions run in the owner
 // (its signer and keys); this page only calls them and re-renders the next coherent state.
 import { passkeyButton, passkeyScope, passkeySupported } from './passkey.mjs';
+import { buildHomeBounceUrl } from '@tendriller/core/home-unlock';
 import { adoptDesign, icon, avatar, toast, copyButton, badge } from '../ui/design.mjs';
 const short = key => `${key.slice(0, 8)}…${key.slice(-4)}`;
 const roleOf = member => member.administrator ? 'Administrator' : member.writer ? 'Can edit' : 'Can read';
 const isKeyring = member => member.subject === 'keyring';
+const isHomeKeyring = member => isKeyring(member) && Boolean(member.scopes?.includes('keyring:home'));
+const HOME_URL_STORAGE_KEY = 'tendril:home-url';
 const PASSKEY_PITCH = 'With a passkey, your new devices open this page instantly.';
 const PASSKEY_ERRORS = { prf_unsupported: 'This passkey or browser can’t open pages. Your new devices keep waiting for your agent or another device instead.',
   cancelled: 'The passkey prompt was closed. Try again when you are ready.', failed: 'The passkey did not work this time. Try again.' };
@@ -102,7 +105,9 @@ const STYLE = `
 .dv .card-head .bubble{display:grid;place-items:center;width:2.5rem;height:2.5rem;border-radius:12px;background:color-mix(in srgb,var(--ds-accent) 12%,var(--ds-surface));color:var(--ds-accent-ink,var(--ds-accent));flex:none}
 .dv .card-head .bubble .ds-icon{width:1.3rem;height:1.3rem}
 .dv .card-head b{display:block}.dv .card-head span{color:var(--ds-muted);font-size:.88rem}
-.dv .device-link:empty,.dv .passkey-unlock:empty{display:none}
+.dv .device-link:empty,.dv .passkey-unlock:empty,.dv .home-unlock:empty{display:none}
+.dv .home-unlock .row{display:flex;gap:.45rem;align-items:center;flex-wrap:wrap;width:100%}
+.dv .home-unlock .row input{flex:1 1 13rem;min-width:0}
 .dv .device-link-qr{padding:.6rem;border-radius:14px;background:#fff;border:1px solid var(--ds-line);justify-self:center}
 .dv .device-link-qr svg{display:block;width:13rem;height:13rem}
 .dv .check-code{font:700 1.05rem ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:.12em;padding:.1rem .45rem;border-radius:8px;background:var(--ds-surface-2)}
@@ -158,8 +163,11 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
   // Passkey unlock: set up on an administrator device, used on a waiting one. Hidden where the
   // page turned it off (`configuration.passkey: 'off'`) or the browser has no WebAuthn PRF.
   const passkeyCard = element('div', { className: 'passkey-unlock', dataset: { passkey: 'none' } });
+  // Home Tendril pre-cleared unlock: works in every browser (no WebAuthn PRF required).
+  const homeUnlockCard = element('div', { className: 'home-unlock', dataset: { homeUnlock: 'none' } });
   const scope = passkeyScope(configuration), serviceOrigin = configuration?.serviceOrigin ?? null;
   let passkeyShown = null, passkeyControl = null, passkeyAllowed = false;
+  let homeUnlockShown = null, homeUnlockEditing = false;
   void passkeySupported().then(value => { passkeyAllowed = value; if (state) renderPasskey(state); });
   let linkShown = null, invitePanel = null, waitingSince = null, graceTimer;
   const notices = element('ul', { className: 'admission-notices', ariaLabel: 'Device notices' });
@@ -219,7 +227,7 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
     element('section', {}, element('h3', {}, icon('inbox'), 'Invites'), invites),
     element('section', {}, element('h3', {}, icon('shield'), 'Security'), modeLabel, ownerGrantRow));
   root.classList.add('dv');
-  root.replaceChildren(element('h2', { id: `${prefix}-heading`, className: 'dv-h', textContent: 'Devices and access' }), banner, stuckCard, passkeyCard, linkCard, notices,
+  root.replaceChildren(element('h2', { id: `${prefix}-heading`, className: 'dv-h', textContent: 'Devices and access' }), banner, stuckCard, homeUnlockCard, passkeyCard, linkCard, notices,
     element('section', {}, element('h3', {}, icon('user'), 'Who has access'), summary, members), pendingSection, adminTools, selfKeyDetails, status);
   banner.hidden = true;
   let state, closed = false, pendingSeen = '';
@@ -263,6 +271,7 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
       if (value.error && value.phase !== 'admitted' && banner.textContent) banner.firstChild.textContent += ` (Last attempt: ${value.error}.)`;
     }
     renderLink(value);
+    renderHomeUnlock(value);
     renderPasskey(value);
     renderStuck(value);
     renderList(notices, value.notices.filter(item => !seen.has(item.id) && item.kind !== 'removed' || item.kind === 'removed' && item.self), item => item.id, item => element('li', { dataset: { kind: item.kind } },
@@ -272,9 +281,12 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
     summary.textContent = `${value.members.length} with access · ${admins} administrator${admins === 1 ? '' : 's'}${value.administrator ? ' (including this one)' : ''}`;
     renderList(members, value.members, member => member.publicKey, member => {
       const kindWord = member.subject === 'agent' ? 'agent' : 'device';
-      const remove = value.administrator && !member.self ? button(isKeyring(member) ? 'Remove passkey' : `Remove ${kindWord}`, async () => {
-        const message = isKeyring(member) ? 'Remove passkey unlock? New devices then wait for your agent or another device.'
-          : `Remove ${member.label}? It stops getting new changes; the page key is rotated.`;
+      const homeRing = isHomeKeyring(member);
+      const remove = value.administrator && !member.self ? button(homeRing ? 'Remove Home unlock' : isKeyring(member) ? 'Remove passkey' : `Remove ${kindWord}`, async () => {
+        const message = homeRing
+          ? 'Remove Home Tendril unlock? New devices will wait for your agent, passkey, or another device.'
+          : isKeyring(member) ? 'Remove passkey unlock? New devices then wait for your agent or another device.'
+            : `Remove ${member.label}? It stops getting new changes; the page key is rotated.`;
         if (await ask(remove, { message, action: 'remove' })) void call('admission.remove', member.publicKey).then(() => toast(`Removed ${member.label}`)).catch(() => {});
       }, { className: 'ds-btn ghost sm', iconName: 'trash', dataset: { action: 'remove' } }) : null;
       // An account's role lasts while any of its devices is a member: removing all of them ends it.
@@ -286,10 +298,12 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
           if (await ask(removeAll, { message: `Remove all ${count} device${count === 1 ? '' : 's'} of ${account}? New ones need an invite or approval again.`, yes: 'Remove all', action: 'remove-account' }))
             void call('admission.removeAccount', account).catch(() => {});
         }, { className: 'ds-btn ghost sm', dataset: { action: 'remove-account' } }) : null;
-      return person({ key: member.publicKey, name: member.label, you: member.self ? `this ${value.subject === 'agent' ? 'agent' : 'device'}` : null,
+      return person({ key: member.publicKey, name: homeRing ? 'Home Tendril unlock' : member.label, you: member.self ? `this ${value.subject === 'agent' ? 'agent' : 'device'}` : null,
         badges: [member.administrator ? adminBadge() : null],
-        detail: isKeyring(member) ? `Lets your own new devices in · ${member.scopes?.includes('keyring:page') ? 'passkey for this page' : 'one passkey for all your pages'} · key ${short(member.publicKey)}`
-          : `${roleOf(member)} · ${member.subject === 'agent' ? 'agent' : member.via === 'invited' ? 'invited' : member.subject} · key ${short(member.publicKey)}${member.accountId ? ` · account ${member.accountId}` : ''}`,
+        detail: homeRing
+          ? `Lets devices logged into your Home Tendril in · key ${short(member.publicKey)}`
+          : isKeyring(member) ? `Lets your own new devices in · ${member.scopes?.includes('keyring:page') ? 'passkey for this page' : 'one passkey for all your pages'} · key ${short(member.publicKey)}`
+            : `${roleOf(member)} · ${member.subject === 'agent' ? 'agent' : member.via === 'invited' ? 'invited' : member.subject} · key ${short(member.publicKey)}${member.accountId ? ` · account ${member.accountId}` : ''}`,
         acts: [remove, removeAll], dataset: { role: member.administrator ? 'administrator' : member.writer ? 'writer' : 'reader' } });
     });
     pendingSection.hidden = value.pending.length === 0;
@@ -336,13 +350,71 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
     stuckCard.replaceChildren(icon('alert'), element('p', { textContent: value.administrator ? 'One data update is stuck on this device, so later ones are waiting. You can skip it.' : 'A data update is stuck; an administrator can skip it.' }), ...(skip ? [skip] : []));
   }
   const cardHead = (iconName, title, sub) => element('div', { className: 'card-head' }, element('span', { className: 'bubble' }, icon(iconName)), element('div', {}, element('b', { textContent: title }), sub ? element('span', { textContent: sub }) : null));
-  function renderPasskey(value) {
+  function readSavedHomeUrl() {
+    if (configuration?.homeUrl) return configuration.homeUrl;
+    try { return storage?.getItem?.(HOME_URL_STORAGE_KEY) || localStorage.getItem(HOME_URL_STORAGE_KEY) || ''; }
+    catch { return ''; }
+  }
+  function saveHomeUrl(url) {
+    try { storage?.setItem?.(HOME_URL_STORAGE_KEY, url); } catch {}
+    try { localStorage.setItem(HOME_URL_STORAGE_KEY, url); } catch {}
+  }
+  function renderHomeUnlock(value) {
     const keyrings = value.keyrings ?? [];
+    const hasHome = keyrings.some(k => k.scope === 'home');
+    const waiting = value.phase === 'waiting-admission' && value.keyringUnlock && hasHome;
+    const savedHome = readSavedHomeUrl();
+    const kind = waiting ? `unlock:${savedHome && !homeUnlockEditing ? 'saved' : 'input'}`
+      : value.phase === 'admitted' && hasHome ? 'on' : 'none';
+    if (kind === homeUnlockShown) return;
+    homeUnlockShown = kind;
+    homeUnlockCard.dataset.homeUnlock = kind.split(':')[0];
+    homeUnlockCard.classList.toggle('card', kind !== 'none');
+    if (kind.startsWith('unlock:')) {
+      const note = element('p', { role: 'status', className: 'dv-status' });
+      const launchBounce = rawUrl => {
+        let parsed;
+        try { parsed = new URL(rawUrl.trim()); } catch { note.textContent = 'Enter a valid https:// Home Tendril address.'; return; }
+        try {
+          const bounce = buildHomeBounceUrl({ homeUrl: parsed.href, logId: value.logId, returnUrl: pageUrl });
+          saveHomeUrl(parsed.href);
+          location.assign(bounce);
+        } catch { note.textContent = 'Use a secure Home address and enable session storage.'; }
+      };
+      if (savedHome && !homeUnlockEditing) {
+        const openBtn = button('Open via Home', () => launchBounce(savedHome), { className: 'ds-btn sm', iconName: 'key', dataset: { action: 'home-unlock' } });
+        const changeBtn = button('Use another Home', () => { homeUnlockEditing = true; homeUnlockShown = null; renderHomeUnlock(state); }, { className: 'ds-btn ghost sm' });
+        homeUnlockCard.replaceChildren(
+          cardHead('key', 'Open via your Home Tendril', 'No need to wait for another device or agent.'),
+          element('p', { textContent: 'This page is linked to your Home Tendril. Open it through Home to unlock this device in one round trip.' }),
+          element('div', { className: 'row' }, openBtn, changeBtn),
+          note,
+        );
+      } else {
+        const input = element('input', { type: 'url', value: savedHome, placeholder: 'https://home-xxxx.tendriller.site/', ariaLabel: 'Home Tendril address', className: 'ds-input' });
+        const form = element('form', { className: 'row', noValidate: true }, input, element('button', { type: 'submit', className: 'ds-btn sm' }, icon('key'), 'Open via Home'));
+        form.addEventListener('submit', ev => { ev.preventDefault(); launchBounce(input.value); });
+        homeUnlockCard.replaceChildren(
+          cardHead('key', 'Open via your Home Tendril', 'Works in every browser with zero server trust.'),
+          element('p', { textContent: 'Open this page from your Home Tendril, or enter your Home address below to unlock this device right away.' }),
+          form,
+          note,
+        );
+      }
+    } else if (kind === 'on') {
+      homeUnlockCard.replaceChildren(cardHead('key', 'Home Tendril unlock is on', 'Devices logged into your Home Tendril open this page in one round trip.'));
+    } else {
+      homeUnlockCard.replaceChildren();
+    }
+  }
+  function renderPasskey(value) {
+    const keyrings = (value.keyrings ?? []).filter(k => k.scope !== 'home');
     const has = keyrings.length > 0;
-    // A waiting device unlocks with the scope of a keyring the page holds (the configured one first).
+    // A waiting device unlocks with the scope of a passkey keyring the page holds (the configured one first).
     const unlockScope = keyrings.some(k => k.scope === scope) ? scope : keyrings[0]?.scope ?? scope;
-    const kind = !passkeyAllowed || scope === 'off' && !value.keyringUnlock ? 'none'
-      : value.keyringUnlock ? `unlock:${unlockScope}`
+    const canPasskeyUnlock = value.keyringUnlock && has;
+    const kind = !passkeyAllowed || scope === 'off' && !canPasskeyUnlock ? 'none'
+      : canPasskeyUnlock ? `unlock:${unlockScope}`
         : value.phase === 'admitted' && value.keyringEnroll && !keyrings.some(k => k.scope === scope) && scope !== 'off' ? `setup:${scope}`
           : value.phase === 'admitted' && has ? 'on' : 'none';
     if (kind === passkeyShown) return;

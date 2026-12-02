@@ -535,7 +535,7 @@ export async function openWorkspace({ root = findWorkspace(), fetch: fetcher, We
         if (slugs.length === 1) ref = slugs[0][0];
         else throw failure('page_required', slugs.length ? `Choose --page <slug|id>: ${slugs.map(([slug]) => slug).join(', ')}` : 'This workspace has no pages yet. Run tendril page new <slug>.', 64);
       }
-      const entry = slugs.find(([slug, value]) => slug === ref || value.id === ref);
+      const entry = slugs.find(([, value]) => value.id === ref) ?? slugs.find(([slug]) => slug === ref);
       if (!entry) throw failure('page_unknown', `No page ${JSON.stringify(String(ref).slice(0, 64))} in this workspace. Run tendril page list.`, 64);
       const [slug, meta] = entry, { id } = meta, saved = await record(id);
       if (!saved || saved.id !== id) throw failure('page_state_missing', `.tendriller/pages/${id}/page.json is missing. Restore it from a checkpoint.`);

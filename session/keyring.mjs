@@ -68,24 +68,6 @@ export async function keyringPrfSalt(logId) {
 }
 
 /**
- * Derive a per-page 32-byte keyring secret (64 lowercase hex) from a Home Tendril's E2EE
- * `homeSeed` (32+ bytes / 64+ hex), the target page's exact origin, and the target page's logId.
- * A child page only ever receives its own derived secret — never the Home seed or any sibling
- * page's secret — preserving strict per-page blast-radius isolation.
- */
-export async function deriveHomePageSecret(homeSeed, pageOrigin, logId) {
-  const seedBytes = typeof homeSeed === 'string'
-    ? (HEX32.test(homeSeed) ? hexToBytes(homeSeed) : null)
-    : (homeSeed instanceof Uint8Array && homeSeed.byteLength >= 32 ? homeSeed : null);
-  if (!seedBytes) throw failure('KEYRING_SECRET_INVALID', 'Home keyring seed must be 32 bytes (64 lowercase hex).');
-  if (!HEX32.test(logId ?? '')) throw failure('KEYRING_LOG_ID_INVALID');
-  let origin;
-  try { origin = new URL(pageOrigin).origin; } catch { throw failure('KEYRING_ORIGIN_INVALID', 'Valid page origin required.'); }
-  const derived = await hkdf(seedBytes, utf8(origin), `tendriller/home-keyring/v1\0${origin}\0${logId}`, 32);
-  try { return bytesToHex(derived); } finally { derived.fill(0); }
-}
-
-/**
  * Derive a keyring's keys from its 32-byte secret and the page's log id. The same secret on
  * another log yields unrelated keys. Callers zero `secret` afterwards; the returned private keys
  * are non-extractable CryptoKeys except the X-Wing seed, which `wipe()` zeroes.

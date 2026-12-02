@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { tmpdir } from 'node:os';
@@ -203,4 +203,54 @@ test('Tendril source library publishes, lists, searches, and installs E2EE templ
   const sources = await describeTemplateSources(wsB, { homeInfo });
   assert.ok(sources.sources.some(s => s.id === 'account' && s.pageId === 'home00000001'));
   assert.ok(sources.sources.some(s => s.id === 'global'));
+});
+
+test('an interrupted replacement leaves the previous template discoverable and updatable', async t => {
+  const ws = await mkdtemp(join(tmpdir(), 'template-recovery-'));
+  t.after(() => rm(ws, { recursive: true, force: true }));
+  const files = new Map(Object.entries(sampleTemplateFiles('decision-log', '1.0.0', 'v1')).map(([path, value]) => [path, Buffer.from(value)]));
+  const origin = { version: '1.0.0', source: 'global' };
+  await writeInstalledTemplate(ws, 'decision-log', files, origin);
+  const target = join(ws, 'templates', 'decision-log');
+  await rename(target, join(ws, 'templates', '.install', 'decision-log', 'previous'));
+  assert.equal((await loadTemplate(ws, 'decision-log')).version, origin.version);
+  assert.deepEqual((await listTrackedInstalledTemplates(ws)).map(item => item.name), ['decision-log']);
+  await writeInstalledTemplate(ws, 'decision-log', files, origin);
+  assert.ok(existsSync(join(target, 'template.json')));
+});
+
+test('source library follows cursors and reads each file at the listed commit', async () => {
+  const contents = sampleTemplateFiles('decision-log', '1.0.0', 'v1');
+  const files = Object.keys(contents).map(path => ({ path: 'templates/decision-log/' + path }));
+  const repo = {
+    async tree(ref, { cursor }) {
+      assert.equal(ref, cursor ? 'snapshot' : 'main');
+      return { commitSha: 'snapshot', files: cursor ? files.slice(1) : files.slice(0, 1), cursor: cursor ? null : files[0].path };
+    },
+    async read(ref, path) {
+      assert.equal(ref, 'snapshot');
+      return { bytes: Buffer.from(contents[path.slice('templates/decision-log/'.length)]) };
+    },
+  };
+  const result = await readSourceLibraryTemplate(repo, 'decision-log', { ref: 'main' });
+  assert.equal(result.files.size, files.length);
+});
+
+test('template update stays on its enrolled source page when the account Home changes', async t => {
+  const { templateLibraryCommand } = await import('../lib/home.mjs');
+  const root = await mkdtemp(join(tmpdir(), 'template-origin-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const files = sampleTemplateFiles();
+  const repo = makeFakeSourceRepo();
+  const patch = Object.fromEntries(Object.entries(files).map(([path, value]) => ['templates/decision-log/' + path, value]));
+  await repo.commit({ patch });
+  let home = 'first-page';
+  const workspace = { root, config: {}, client: async () => ({ home: { get: async () => ({ home: { account: { id: home } } }) } }) };
+  const attached = [];
+  const openSourceLibrary = async (target, fn) => { attached.push(target.id); return fn(repo, { id: target.id }); };
+  const run = action => templateLibraryCommand(workspace, action, [action, 'decision-log'], { from: 'account' }, { openSourceLibrary });
+  await run('install');
+  home = 'replacement-page';
+  await run('update');
+  assert.deepEqual(attached, ['first-page', 'first-page']);
 });

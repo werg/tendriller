@@ -1,7 +1,7 @@
 {
   "format": "tendriller-template/v1",
   "name": "home",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "title": "Personal / Org Home & Template Library",
   "description": "Canonical E2EE Home Tendril with encrypted page directory, browsable chronolog/source template library, and zero-server Home Keyring device unlock.",
   "icon": "🏠",

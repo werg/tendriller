@@ -14,10 +14,10 @@ import {
 
 const failure = (code, message, exit = 64) => Object.assign(new Error(message), { code, exit });
 
-async function withAttached(workspace, slug, fn, signal) {
-  const attached = await attachPage(workspace, slug, { signal });
+async function withAttached(workspace, pageRef, fn, signal, attach = attachPage) {
+  const attached = await attach(workspace, pageRef, { signal });
   try { return await fn(attached); }
-  finally { await attached.close().catch(() => {}); }
+  finally { await attached.detach(); }
 }
 
 /** Resolve Personal & Org Home Tendrils from the host `/api/agent/home` merged with local workspace slugs. */
@@ -60,7 +60,9 @@ function makeSourceLibraryOpener(workspace, signal) {
   return async (target, fn) => {
     const { createSourceRepo } = await import('@tendriller/core/source');
     const slug = await resolveLibrarySlug(workspace, target);
-    return withAttached(workspace, slug, ({ session }) => fn(createSourceRepo(session)), signal);
+    const page = await workspace.page(target.id ?? slug);
+    if (target.id && page.id !== target.id) throw failure('template_source_changed', 'The workspace no longer resolves the pinned source page.');
+    return withAttached(workspace, page.id, ({ session }) => fn(createSourceRepo(session), page), signal);
   };
 }
 
@@ -71,7 +73,11 @@ function resolveTendrilTargetFromSpecifier(spec, homeInfo) {
   }
   if (spec.startsWith('org:')) {
     const orgQuery = spec.slice(4).toLowerCase();
-    const match = (homeInfo.orgs ?? []).find(o => o.scope.toLowerCase() === orgQuery || o.scope.toLowerCase().endsWith(`:${orgQuery}`));
+    const orgs = homeInfo.orgs ?? [];
+    const exact = orgs.find(org => org.scope.toLowerCase() === orgQuery);
+    const matches = exact ? [exact] : orgs.filter(org => org.scope.toLowerCase().endsWith(`:${orgQuery}`));
+    if (matches.length > 1) throw failure('ambiguous_org_scope', 'Use the full verified organization scope.');
+    const [match] = matches;
     if (!match) throw failure('org_home_not_configured', `No Org Home Tendril found for "${orgQuery}". Run \`tendril home init --org ${orgQuery} --handle <name>\` first.`);
     return { label: `org:${match.scope}`, target: match };
   }
@@ -82,10 +88,9 @@ function resolveTendrilTargetFromSpecifier(spec, homeInfo) {
 }
 
 /** Run `tendril template sources|search|install|update|publish`. */
-export async function templateLibraryCommand(workspace, action, args, flags, { signal } = {}) {
+export async function templateLibraryCommand(workspace, action, args, flags, { signal, openSourceLibrary = makeSourceLibraryOpener(workspace, signal) } = {}) {
   const repoRoot = flags.repo ? flags.repo : detectRepoRoot(process.cwd());
   const homeInfo = await resolveWorkspaceHomes(workspace, { signal });
-  const openSourceLibrary = makeSourceLibraryOpener(workspace, signal);
   const serviceOrigin = workspace.config?.service ?? null;
 
   if (action === 'sources') {
@@ -120,10 +125,12 @@ export async function templateLibraryCommand(workspace, action, args, flags, { s
       }, installOpts);
     }
     const { label, target } = resolveTendrilTargetFromSpecifier(from, homeInfo);
-    const fetched = await openSourceLibrary(target, repo => readSourceLibraryTemplate(repo, name));
+    const fetched = await openSourceLibrary(target, async (repo, page) => ({
+      ...await readSourceLibraryTemplate(repo, name), pageId: page.id,
+    }));
     return writeInstalledTemplate(workspace.root, name, fetched.files, {
       source: label,
-      ...(target.id ? { pageId: target.id } : {}),
+      pageId: fetched.pageId,
       ...(target.slug ? { pageSlug: target.slug } : {}),
       commitSha: fetched.commitSha,
       version: fetched.manifest.version,
@@ -150,7 +157,9 @@ export async function templateLibraryCommand(workspace, action, args, flags, { s
           archiveSha256: dl.archiveSha256,
         }, installOpts));
       } else {
-        const { label, target } = resolveTendrilTargetFromSpecifier(src, homeInfo);
+        if (!item.lock.pageId) throw failure('template_source_unpinned', `Reinstall ${item.name} to select its source page.`);
+        const target = { id: item.lock.pageId };
+        const label = src;
         const fetched = await openSourceLibrary(target, repo => readSourceLibraryTemplate(repo, item.name));
         updated.push(await writeInstalledTemplate(workspace.root, item.name, fetched.files, {
           source: label,
@@ -180,7 +189,7 @@ export async function templateLibraryCommand(workspace, action, args, flags, { s
 }
 
 /** Run `tendril home show|init|set|clear|link`. */
-export async function homeCommand(workspace, args, flags, { signal } = {}) {
+export async function homeCommand(workspace, args, flags, { signal, attach = attachPage } = {}) {
   const [action, targetArg] = args;
   if (action === 'show' || !action) {
     return { home: await resolveWorkspaceHomes(workspace, { signal }) };
@@ -194,8 +203,8 @@ export async function homeCommand(workspace, args, flags, { signal } = {}) {
     const created = await createPageFromTemplate(workspace, {
       template: 'home',
       slug,
-      handle,
-      bio: org ? `Maintains the ${org} Home Tendril & template library.` : 'Maintains your personal E2EE Home Tendril & template library.',
+      agentHandle: handle,
+      agentBio: org ? `Maintains the ${org} Home Tendril & template library.` : 'Maintains your personal E2EE Home Tendril & template library.',
       params: { title, scope: org ? `org:${org}` : 'account' },
       publish: !flags['no-publish'],
       signal,
@@ -215,55 +224,84 @@ export async function homeCommand(workspace, args, flags, { signal } = {}) {
     const client = await workspace.client();
     return client.home.clear({ ...(flags.org ? { org: flags.org } : {}) }, { signal });
   }
-  if (action === 'link') {
-    const pageSlug = targetArg;
-    if (!pageSlug) throw failure('home_link_required', 'Use `tendril home link <page-slug> [--org <scope>] [--folder NAME] [--notes TEXT]`.');
+  if (action === 'link' || action === 'rotate') {
     const homeInfo = await resolveWorkspaceHomes(workspace, { signal });
-    const homeSpec = flags.org ? `org:${flags.org}` : 'account';
-    const { target: homeTarget } = resolveTendrilTargetFromSpecifier(homeSpec, homeInfo);
-    const homeSlug = await resolveLibrarySlug(workspace, homeTarget);
-    const childPage = await workspace.page(pageSlug);
-    const childUrl = childPage.bare_url || childPage.page_url;
-    if (!childUrl) throw failure('page_url_missing', `Page "${pageSlug}" has no URL yet.`);
-    const childOrigin = new URL(childUrl).origin;
-
-    // 1. Ensure Home has an E2EE keyring seed and record the link in Home's encrypted directory.
-    const { seed, childLogId } = await withAttached(workspace, pageSlug, async ({ session: childSession }) => {
-      const logId = childSession.logId;
-      const seedValue = await withAttached(workspace, homeSlug, async ({ session: homeSession }) => {
-        let existing = (await homeSession.query('home', { kind: 'keyring' }))?.seed ?? null;
-        if (!existing) {
-          const { randomBytes } = await import('node:crypto');
-          existing = randomBytes(32).toString('hex');
-          await homeSession.command('setKeyringSeed', { seed: existing });
+    const spec = flags.org ? `org:${flags.org}` : 'account';
+    const { target } = resolveTendrilTargetFromSpecifier(spec, homeInfo);
+    const homeSlug = await resolveLibrarySlug(workspace, target);
+    return withAttached(workspace, target.id, async ({ session: home }) => {
+      if (action === 'rotate' && flags.org) throw failure('personal_home_required', 'Recovery keys belong to your personal Home.');
+      if (action === 'rotate' && !targetArg) {
+        const topic = await recoveryTopic(home);
+        const { value: children } = await home.query(topic, { list: true });
+        const rotated = [], pending = [];
+        for (const row of children) {
+          try {
+            const slug = await resolveLibrarySlug(workspace, { id: row.pageId });
+            await linkChild(workspace, home, slug, { rotate: true, signal, attach, expectedLogId: row.logId });
+            rotated.push(row.pageId);
+          } catch (error) {
+            pending.push({ pageId: row.pageId, reason: error.message });
+          }
         }
-        await homeSession.command('upsertLink', {
-          id: childPage.id,
-          slug: pageSlug,
-          title: childPage.name || pageSlug,
-          url: childUrl,
-          origin: childOrigin,
-          logId,
-          folder: flags.folder || 'General',
-          notes: flags.notes || '',
-        });
-        return existing;
-      }, signal);
-      // 2. Enroll the isolated per-page `home` keyring member on the child page (if permitted & non-paranoid).
-      let enrolled = false;
-      let enrollNote = null;
-      try {
-        const { deriveHomePageSecret } = await import('@tendriller/core/admission');
-        const pageSecret = await deriveHomePageSecret(seedValue, childOrigin, logId);
-        await childSession.admission.keyring.enroll(pageSecret, { scope: 'home' });
-        enrolled = true;
-      } catch (err) {
-        enrollNote = err?.message || String(err);
+        if (pending.length) throw failure('home_rotation_incomplete', JSON.stringify({ rotated, pending }), 1);
+        return { rotated, pending };
       }
-      return { seed: Boolean(seedValue), childLogId: logId, enrolled, enrollNote };
-    }, signal);
-
-    return { linked: pageSlug, home: homeSlug, url: childUrl, logId: childLogId, keyringReady: seed };
+      if (!targetArg) throw failure('home_link_required', 'Provide a child page slug.');
+      const result = await linkChild(workspace, home, targetArg, { ...flags, rotate: action === 'rotate', signal, attach });
+      return { home: homeSlug, ...result };
+    }, signal, attach);
   }
   throw failure('home_action_unknown', 'Use `tendril home show | init [--org SCOPE] [--handle H] | set <slug> [--org SCOPE] | clear [--org SCOPE] | link <page-slug> [--org SCOPE]`.');
+}
+
+async function accepted(operation, signal) {
+  const result = await (await operation).materialized({ signal });
+  if (result.outcome !== 'accepted') throw failure('home_write_rejected', result.rejectionCode ?? result.outcome, 1);
+}
+
+async function recoveryTopic(home) {
+  const visibility = await home.groups.visibility('homeRecovery');
+  if (!visibility.canRead || !/^[0-9a-f]{64}$/u.test(visibility.group) ||
+      visibility.policy?.members?.join() !== 'owner' || visibility.members.some(member => !member.owner)) {
+    throw failure('home_recovery_unavailable', 'An owner-only recovery group is required to enroll this page.');
+  }
+  return `g.${visibility.group}.homeRecovery`;
+}
+
+async function linkChild(workspace, home, slug, { rotate, signal, org, folder, notes, expectedLogId, attach }) {
+  const page = await workspace.page(slug);
+  const url = page.bare_url || page.page_url;
+  const origin = new URL(url).origin;
+  if (org) {
+    await accepted(home.command('upsertLink', { id: page.id, slug, title: page.name || slug, url, origin,
+      folder: folder || 'General', notes: notes || '' }), signal);
+    return { linked: slug, enrolled: false };
+  }
+  return withAttached(workspace, page.id, async ({ session: child }) => {
+    const { logId } = await child.extensions.call('admission.state', []);
+    if (expectedLogId && expectedLogId !== logId) throw failure('home_child_changed', 'The child application ID changed.');
+    const topic = await recoveryTopic(home);
+    const query = async () => (await home.query(topic, { logId })).value;
+    const write = input => accepted(home.submit({ updates: [{ topic, input: { ...input, logId } }] }), signal);
+    let entry = await query();
+    if (rotate && !entry) throw failure('home_link_required', 'Link this child before rotating it.');
+    if (entry?.pending && entry.origin !== origin) throw failure('home_origin_changed', 'Finish the pending child rotation at its recorded origin first.');
+    if (!entry || (!entry.pending && (rotate || entry.origin !== origin))) {
+      const { randomBytes } = await import('node:crypto');
+      await write({ action: 'prepare', expected: entry?.version ?? null, secret: randomBytes(32).toString('hex'), origin, pageId: page.id });
+      entry = await query();
+    }
+    if (!entry) throw failure('home_recovery_changed', 'The recovery entry changed. Retry the link.');
+    const { keyring } = await child.extensions.call('admission.keyring.enroll', [entry.secret, { scope: 'home' }]);
+    if (entry.pending) {
+      if (entry.previous && entry.previous !== keyring) {
+        await child.extensions.call('admission.keyring.remove', [{ scope: 'home', publicKey: entry.previous }]);
+      }
+      await write({ action: 'activate', expected: entry.version, keyring });
+    }
+    if (!rotate) await accepted(home.command('upsertLink', { id: page.id, slug, title: page.name || slug, url, origin, logId,
+      folder: folder || 'General', notes: notes || '' }), signal);
+    return { linked: slug, logId, url, enrolled: true, keyringReady: true };
+  }, signal, attach);
 }

@@ -162,7 +162,8 @@ tendril template update [<name>] [--repo DIR] [--force]                 # update
 tendril template publish <name> [--to account|org:<name>] [--repo DIR]  # publish a template to your E2EE Home Tendril library
 tendril home show | init [--org SCOPE] [--handle H] [--slug S]          # canonical Personal / Org E2EE Home Tendril
 tendril home set <slug> [--org SCOPE] | clear [--org SCOPE]             # update or clear Personal / Org Home pointer
-tendril home link <slug> [--org SCOPE] [--folder NAME]                  # add page to Home directory & enroll Home Keyring unlock
+tendril home rotate [<slug>]                                            # replace enrolled child keys and revoke previous keyrings
+tendril home link <slug> [--org SCOPE] [--folder NAME]                  # bookmark in Home, enrolling recovery on a personal Home
 tendril template show session [--repo .]           # digest, source folder, instances and whether each is current
 tendril template new code-review --from session --repo . [--title T]  # bespoke repo template
 tendril template new triage --extends session [--repo .] [--title T]         # manifest-only variant
@@ -736,3 +737,5 @@ consumers attach to the running workspace owner and retain private, scoped state
 and [conversation guide](../CONVERSATION_DELIVERY.md) for exact commands,
 uncertain-result recovery and live active/idle qualification. A steer or queue
 receipt is not a durable application receipt/answer or evidence of model execution.
+
+Organization Home management requires an active verified identity group and an explicit service-operator delegation. In the service D1 database, grant it with `INSERT INTO org_home_managers (scope_id, account_id) VALUES (?, ?)` using the canonical identity-group ID (for example `github-org:acme`) and the manager’s account ID. Delete that row to withdraw the delegation.

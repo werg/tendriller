@@ -6,7 +6,8 @@ import { agentPipe } from '../../docs/tutorial/shared/helpers/agent-pipe.mjs';
 // the agentMessage/agentReceipt commands, the agentFeed query and $reducers bindings for both chat topics.
 for (const name of ['inventory', 'notes', 'session', 'call']) {
   test(`the ${name} starter ships the whole chat pipe`, async () => {
-    const domain = await import(`../../docs/tutorial/templates/${name}/domain.mjs`);
+    const base = ['inventory', 'call'].includes(name) ? '../../test/fixtures/templates' : '../../docs/tutorial/templates';
+    const domain = await import(`${base}/${name}/domain.mjs`);
     const names = value => Array.isArray(value) ? value.map(item => item.name) : Object.keys(value ?? {});
     for (const command of ['agentMessage', 'agentReceipt']) assert.ok(names(domain.definition.commands).includes(command), `${name} declares ${command}`);
     assert.ok(names(domain.definition.queries).includes('agentFeed'), `${name} declares agentFeed`);

@@ -10,9 +10,10 @@ import { existsSync } from 'node:fs';
 import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname, join, relative, resolve } from 'node:path';
 import { unpackTarGz } from '@tendriller/core/archive';
-import { builtinTemplatesDir, detectRepoRoot, listTemplates, loadTemplate, TEMPLATE_FILE, validateManifest } from './templates.mjs';
+import { DEFAULT_GLOBAL_TEMPLATE_CATALOG } from '@tendriller/core/onboarding';
+import { builtinTemplatesDir, detectRepoRoot, listTemplates, loadTemplate, installedTemplateNames, installedTemplateDir, TEMPLATE_FILE, validateManifest } from './templates.mjs';
 
-export const DEFAULT_GLOBAL_TEMPLATE_CATALOG = 'https://cookbooks.tendriller.dev/templates/index.json';
+export { DEFAULT_GLOBAL_TEMPLATE_CATALOG };
 
 export const TEMPLATE_CATALOG_FORMAT = 'tendriller-template-catalog/v1';
 export const TEMPLATE_SOURCE_LOCK_FILE = '.template-source.json';
@@ -55,6 +56,13 @@ async function readBoundedBytes(response, maxBytes, label) {
     offset += chunk.byteLength;
   }
   return out;
+}
+
+// The same relative path must identify the same file on POSIX and Windows installations.
+function checkTemplatePath(path) {
+  if (typeof path !== 'string' || /[\\:\x00]/u.test(path) || path.split('/').some(part => !part || part === '.' || part === '..')) {
+    throw failure('template_archive_unsafe', `Unsafe template path: ${path}`, 1);
+  }
 }
 
 function validateCatalogUrl(raw) {
@@ -143,11 +151,9 @@ export async function downloadHttpTemplate(catalogUrl, name, { fetcher = globalT
   const unpacked = unpackTarGz(bytes, { maxTotalBytes: MAX_UNPACKED_BYTES });
   const files = new Map();
   for (const [rawPath, data] of unpacked.entries()) {
-    const clean = rawPath.replace(/^\.\/+/u, '').replace(/^\/+/u, '');
+    const clean = rawPath.replace(/^\.\/+/u, '');
     if (!clean || clean.endsWith('/')) continue;
-    if (clean.split('/').some(seg => seg === '..' || seg === '.')) {
-      throw failure('template_archive_unsafe', `Unsafe path in template archive: ${rawPath}`, 1);
-    }
+    checkTemplatePath(clean);
     if (clean === TEMPLATE_SOURCE_LOCK_FILE) continue;
     files.set(clean, new Uint8Array(data));
   }
@@ -157,15 +163,33 @@ export async function downloadHttpTemplate(catalogUrl, name, { fetcher = globalT
   return { catalogUrl: catalog.catalogUrl, entry, manifest, files, archiveSha256: actualSha };
 }
 
+async function sourceTree(repo, ref) {
+  const first = await repo.tree(ref, { limit: 10_000 });
+  const files = [...first.files];
+  let cursor = first.cursor;
+  const visited = new Set();
+  while (cursor) {
+    if (visited.has(cursor)) throw failure('template_source_inconsistent', 'Tree pagination repeated a cursor.');
+    visited.add(cursor);
+    const next = await repo.tree(first.commitSha, { cursor, limit: 10_000 });
+    if (next.commitSha !== first.commitSha) {
+      throw failure('template_source_inconsistent', 'Could not read the complete template tree.');
+    }
+    files.push(...next.files);
+    cursor = next.cursor;
+  }
+  return { commitSha: first.commitSha, files };
+}
+
 /** List templates stored under `templates/<name>/template.json` inside a Tendril page's `chronolog/source` repo. */
 export async function listSourceLibraryTemplates(repo, { ref } = {}) {
-  const tree = await repo.tree(ref, { limit: 10_000 });
+  const tree = await sourceTree(repo, ref);
   const manifests = (tree.files ?? []).filter(file => /^templates\/[a-z][a-z0-9-]{0,47}\/template\.json$/u.test(file.path));
   const out = [];
   for (const item of manifests) {
     const name = item.path.split('/')[1];
+    const read = await repo.read(tree.commitSha, item.path);
     try {
-      const read = await repo.read(ref ?? tree.commitSha, item.path);
       const manifest = validateManifest(JSON.parse(new TextDecoder().decode(read.bytes)), name);
       out.push({
         name: manifest.name,
@@ -185,15 +209,16 @@ export async function listSourceLibraryTemplates(repo, { ref } = {}) {
 /** Read all files of `templates/<name>/*` from a Tendril page's `chronolog/source` repo. */
 export async function readSourceLibraryTemplate(repo, name, { ref } = {}) {
   if (!NAME.test(name)) throw failure('template_unknown', `Invalid template name "${name}".`);
-  const tree = await repo.tree(ref, { limit: 10_000 });
+  const tree = await sourceTree(repo, ref);
   const prefix = `templates/${name}/`;
   const matching = (tree.files ?? []).filter(file => file.path.startsWith(prefix));
   if (!matching.length) throw failure('template_not_found', `Template "${name}" was not found in this Tendril library.`, 1);
   const files = new Map();
   for (const item of matching) {
     const rel = item.path.slice(prefix.length);
-    if (!rel || rel === TEMPLATE_SOURCE_LOCK_FILE || rel.split('/').includes('..')) continue;
-    const read = await repo.read(ref ?? tree.commitSha, item.path);
+    if (rel === TEMPLATE_SOURCE_LOCK_FILE) continue;
+    checkTemplatePath(rel);
+    const read = await repo.read(tree.commitSha, item.path);
     files.set(rel, new Uint8Array(read.bytes));
   }
   const manifestBytes = files.get(TEMPLATE_FILE);
@@ -223,7 +248,7 @@ export async function publishTemplateToSourceLibrary(repo, workspaceRoot, name, 
   if (!localFiles.has(TEMPLATE_FILE)) {
     throw failure('template_invalid', `Template "${name}" has no ${TEMPLATE_FILE} in ${template.directory}.`);
   }
-  const tree = await repo.tree(ref, { limit: 10_000 }).catch(() => ({ files: [] }));
+  const tree = await sourceTree(repo, ref);
   const prefix = `templates/${name}/`;
   const patch = {};
   for (const existing of tree.files ?? []) {
@@ -238,6 +263,7 @@ export async function publishTemplateToSourceLibrary(repo, workspaceRoot, name, 
   const commit = await repo.commit({
     patch,
     ref,
+    expectedOldSha: tree.commitSha,
     message: message || `Publish template ${name}@${template.version}`,
     ...(author ? { author } : {}),
     skipIfUnchanged: true,
@@ -291,8 +317,31 @@ export async function detectLocalTemplateEdits(templateDir) {
  * along with `.template-source.json` provenance. Refuses to clobber unmanaged directories or locally edited files unless `force`.
  */
 export async function writeInstalledTemplate(workspaceRoot, name, files, provenance, { repoRoot, force = false } = {}) {
+  if (!NAME.test(name)) throw failure('template_invalid', 'Invalid template name.');
   const target = targetTemplatesRoot(workspaceRoot, { repoRoot });
+  const state = join(target.dir, '.install', name);
+  await mkdir(state, { recursive: true });
+  // An OS-backed SQLite lock is released even when the installer is killed.
+  await writeFile(join(target.dir, '.install', '.gitignore'), '*\n', { flag: 'wx' }).catch(error => {
+    if (error.code !== 'EEXIST') throw error;
+  });
+  const { DatabaseSync } = await import('node:sqlite');
+  const gate = new DatabaseSync(join(state, 'lock.sqlite'));
+  try {
+    gate.exec('BEGIN IMMEDIATE');
+    return await installLocked(target, state, workspaceRoot, name, files, provenance, force);
+  } finally {
+    gate.close();
+  }
+}
+
+async function installLocked(target, state, workspaceRoot, name, files, provenance, force) {
   const destination = join(target.dir, name);
+  const previous = join(state, 'previous');
+  if (existsSync(previous)) {
+    if (existsSync(destination)) await rm(previous, { recursive: true });
+    else await rename(previous, destination);
+  }
   if (existsSync(destination)) {
     const diff = await detectLocalTemplateEdits(destination);
     if (!force) {
@@ -305,12 +354,13 @@ export async function writeInstalledTemplate(workspaceRoot, name, files, provena
       }
     }
   }
-  await mkdir(target.dir, { recursive: true });
-  const stage = join(target.dir, `.install-${name}-${Date.now().toString(36)}`);
+  const stage = join(state, 'pending');
+  await rm(stage, { recursive: true, force: true });
   const fileHashes = {};
   try {
     await mkdir(stage, { recursive: true });
     for (const [rel, bytes] of [...files.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+      checkTemplatePath(rel);
       const destFile = join(stage, rel);
       await mkdir(dirname(destFile), { recursive: true });
       await writeFile(destFile, bytes);
@@ -330,9 +380,11 @@ export async function writeInstalledTemplate(workspaceRoot, name, files, provena
       files: fileHashes,
     };
     await writeFile(join(stage, TEMPLATE_SOURCE_LOCK_FILE), JSON.stringify(lock, null, 2) + '\n');
-    await rm(destination, { recursive: true, force: true });
+    if (existsSync(destination)) await rename(destination, previous);
     await rename(stage, destination);
+    await rm(previous, { recursive: true, force: true });
   } catch (error) {
+    if (!existsSync(destination) && existsSync(previous)) await rename(previous, destination);
     await rm(stage, { recursive: true, force: true }).catch(() => {});
     throw error;
   }
@@ -450,12 +502,11 @@ export async function searchTemplates({
 /** List installed library-tracked templates in `<workspace>/templates` (or repo `.tendriller/templates`). */
 export async function listTrackedInstalledTemplates(workspaceRoot, { repoRoot } = {}) {
   const target = targetTemplatesRoot(workspaceRoot, { repoRoot });
-  const entries = await readdir(target.dir, { withFileTypes: true }).catch(err => err.code === 'ENOENT' ? [] : Promise.reject(err));
   const out = [];
-  for (const entry of entries.filter(e => e.isDirectory()).sort((a, b) => a.name.localeCompare(b.name))) {
-    const dir = join(target.dir, entry.name);
+  for (const name of await installedTemplateNames(target.dir)) {
+    const dir = installedTemplateDir(target.dir, name);
     const lock = await readLockFile(dir);
-    if (lock) out.push({ name: entry.name, directory: dir, lock });
+    if (lock) out.push({ name, directory: dir, lock });
   }
   return out;
 }

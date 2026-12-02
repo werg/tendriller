@@ -21,6 +21,8 @@ const authorityImports = new Set([
 ]);
 const hostedMcpImports = new Set([
   'server/src/mcp-participant.ts',
+  'server/src/cloud-participants.ts',
+  'server/src/steward.ts',
 ]);
 const portableAuthority = new Set([
   '@chronolog/authority',

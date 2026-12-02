@@ -1,0 +1,205 @@
+import { describe, expect, it } from 'vitest';
+import { env } from 'cloudflare:workers';
+import { createSigningIdentity, encodeRecord, signRecord } from '@chronolog/authority';
+import { authorityRecord } from '../../contract/authority.mjs';
+import { ENROLLMENT_REQUEST_DOMAIN } from '../src/authority';
+import { readControlState } from '../src/control-replay';
+import { isAdministrator, rosterMembers } from '../src/control-state';
+import { sha256Hex } from '../src/ids';
+import { generateWrapKeyPair } from '../src/mcp-crypto';
+import { createOwnerPage } from '../src/owner-pages';
+import { BASE, inDO, req } from './helpers';
+
+async function createAccountSession(email: string, subject = crypto.randomUUID()) {
+  const accountId = crypto.randomUUID();
+  const token = crypto.randomUUID();
+  const now = Date.now();
+  await env.ACCOUNTS.batch([
+    env.ACCOUNTS.prepare('INSERT INTO accounts (id, created_at, email) VALUES (?, ?, ?)').bind(accountId, now, email),
+    env.ACCOUNTS.prepare("INSERT INTO identities (provider, subject, account_id, login, email, created_at) VALUES ('github', ?, ?, ?, ?, ?)")
+      .bind(subject, accountId, email.split('@')[0]!, email, now),
+    env.ACCOUNTS.prepare("INSERT INTO identity_emails (provider, subject, email) VALUES ('github', ?, ?)").bind(subject, email),
+    env.ACCOUNTS.prepare('INSERT INTO sessions (hash, account_id, created_at, expires_at) VALUES (?, ?, ?, ?)')
+      .bind(await sha256Hex(token), accountId, now, now + 3600_000),
+  ]);
+  return { accountId, subject, cookie: `__Host-tendriller=${token}` };
+}
+
+async function openOwnerPageSession(accountCookie: string, openUrl: string) {
+  // Exchange the service cookie at `/auth/page` -> follow redirect to `_tendril/auth/session` -> capture page cookie.
+  const step1 = await req(openUrl, { headers: { Cookie: accountCookie }, redirect: 'manual' });
+  expect([302, 303]).toContain(step1.status);
+  const loc1 = step1.headers.get('Location')!;
+  const step2 = await req(loc1, { redirect: 'manual' });
+  expect([302, 303]).toContain(step2.status);
+  const setCookie = step2.headers.get('Set-Cookie')!;
+  const pageCookie = setCookie.split(';')[0]!;
+  const pageOrigin = new URL(loc1).origin;
+  return { pageCookie, pageOrigin };
+}
+
+async function makeEnrollmentProof(applicationId: string) {
+  const identity = await createSigningIdentity();
+  const wrap = await generateWrapKeyPair();
+  const nonce = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
+  const signed = await signRecord(ENROLLMENT_REQUEST_DOMAIN, {
+    applicationId,
+    publicKey: identity.publicKey,
+    wrapKey: wrap.publicKeyHex,
+    issuedAt: Date.now(),
+    nonce,
+  }, identity);
+  return {
+    identity,
+    wrap,
+    proof: authorityRecord(encodeRecord(signed)),
+  };
+}
+
+describe('Cloudflare-hosted Tendril Steward & Home-as-Dashboard', () => {
+  it('provisions Home with Cloud Steward, admits new browsers over pure HTTP (no WebSockets), serves canonical Home Account API, redirects /dashboard, and exits cleanly', async () => {
+    const owner = await createAccountSession('steward-owner@example.test', 'gh-steward-1');
+
+    // 1. Provision Personal Home Tendril via POST /dashboard/home/provision
+    const provRes = await req('/dashboard/home/provision', {
+      method: 'POST',
+      headers: {
+        Cookie: owner.cookie,
+        Origin: BASE,
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify({ name: 'My Cloud Home', mode: 'stay' }),
+    });
+    expect(provRes.status).toBe(201);
+    const provisioned = await provRes.json() as {
+      id: string;
+      name: string;
+      bare_url: string;
+      open_url: string;
+      mode: string;
+      stewardPublicKey: string;
+      home: { account: { id: string } | null };
+    };
+    expect(provisioned.mode).toBe('stay');
+    expect(provisioned.stewardPublicKey).toMatch(/^[0-9a-f]{64}$/);
+    expect(provisioned.home.account?.id).toBe(provisioned.id);
+
+    // 2. GET /dashboard redirects straight into Personal Home; ?classic=1 still renders fallback.
+    const dashRedirect = await req('/dashboard', { headers: { Cookie: owner.cookie }, redirect: 'manual' });
+    expect(dashRedirect.status).toBe(302);
+    expect(dashRedirect.headers.get('Location')).toContain(provisioned.id);
+
+    const classicRes = await req('/dashboard?classic=1', { headers: { Cookie: owner.cookie } });
+    expect(classicRes.status).toBe(200);
+    expect(await classicRes.text()).toContain('Open My Cloud Home');
+
+    // 3. Establish first-party page session on Home Tendril
+    const { pageCookie, pageOrigin } = await openOwnerPageSession(owner.cookie, provisioned.open_url);
+
+    // Confirm generalized Cloud Participants API lists steward + available roles
+    const listPartRes = await req(`${pageOrigin}/_tendril/participants`, {
+      headers: { Cookie: pageCookie },
+    });
+    expect(listPartRes.status).toBe(200);
+    const listPart = await listPartRes.json() as {
+      participants: Array<{ id: string; kind: string; onLog: boolean; publicKey: string }>;
+      roles: Array<{ kind: string }>;
+    };
+    expect(listPart.roles.some(r => r.kind === 'steward')).toBe(true);
+    expect(listPart.participants).toEqual([
+      expect.objectContaining({ id: 'steward', kind: 'steward', onLog: true, publicKey: provisioned.stewardPublicKey }),
+    ]);
+
+    // Confirm Steward status alias reports attached + onLog
+    const statusRes = await req(`${pageOrigin}/_tendril/steward/status`, {
+      headers: { Cookie: pageCookie },
+    });
+    expect(statusRes.status).toBe(200);
+    const status = await statusRes.json() as { attached: boolean; onLog: boolean; publicKey: string; mode: string };
+    expect(status).toMatchObject({ attached: true, onLog: true, publicKey: provisioned.stewardPublicKey, mode: 'stay' });
+
+    // Confirm Home UI bundle files were published cleanly
+    const htmlRes = await req(`${pageOrigin}/`, { headers: { Cookie: pageCookie } });
+    expect(htmlRes.status).toBe(200);
+    expect(await htmlRes.text()).toContain('<title>My Cloud Home</title>');
+
+    // 4. Zero-WebSocket pure-HTTP 1-RTT device enrollment -> Cloud Steward admits browser immediately!
+    const cfgRes = await req(`${pageOrigin}/configuration.json`, { headers: { Cookie: pageCookie } });
+    expect(cfgRes.status).toBe(200);
+    const cfg = await cfgRes.json() as { applicationId: string };
+    const appId = cfg.applicationId;
+    expect(appId).toMatch(/^[0-9a-f]{64}$/);
+    const dev1 = await makeEnrollmentProof(appId);
+
+    const enrollRes = await req(`${pageOrigin}/_tendril/peers/enrollment`, {
+      method: 'POST',
+      headers: {
+        Cookie: pageCookie,
+        Origin: pageOrigin,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ action: 'enroll', proof: dev1.proof }),
+    });
+    expect(enrollRes.status).toBe(200);
+
+    // Verify in DO control state that dev1 was IMMEDIATELY admitted as administrator by Cloud Steward!
+    const afterAdmit = await inDO(provisioned.id, async t => {
+      const state = await readControlState(t);
+      return state ? {
+        isAdmin: isAdministrator(state, dev1.identity.publicKey),
+        members: rosterMembers(state).map(m => m.publicKey),
+      } : null;
+    });
+    expect(afterAdmit?.isAdmin).toBe(true);
+    expect(afterAdmit?.members).toContain(dev1.identity.publicKey);
+    expect(afterAdmit?.members).toContain(provisioned.stewardPublicKey);
+
+    // 5. Same-origin canonical Home Account API works on Home, but returns 403 on any non-Home page!
+    const overviewRes = await req(`${pageOrigin}/_tendril/account/overview`, {
+      headers: { Cookie: pageCookie },
+    });
+    expect(overviewRes.status).toBe(200);
+    const overview = await overviewRes.json() as { account: { id: string }; pages: Array<{ id: string }>; homes: { account: { id: string } } };
+    expect(overview.account.id).toBe(owner.accountId);
+    expect(overview.homes.account.id).toBe(provisioned.id);
+    expect(overview.pages.some(p => p.id === provisioned.id)).toBe(true);
+
+    // Create a second non-Home page owned by the same account and verify `/_tendril/account/overview` is 403 there!
+    const otherPage = await createOwnerPage(env, owner.accountId, { name: 'Ordinary Note' });
+    const otherSess = await openOwnerPageSession(owner.cookie, otherPage.open_url!);
+    const forbiddenOverview = await req(`${otherSess.pageOrigin}/_tendril/account/overview`, {
+      headers: { Cookie: otherSess.pageCookie },
+    });
+    expect(forbiddenOverview.status).toBe(403);
+    const forbiddenBody = await forbiddenOverview.json() as { error: { code: string } };
+    expect(forbiddenBody.error.code).toBe('personal_home_required');
+
+    // 6. Sovereign exit: calling POST /_tendril/steward/exit wipes Steward keys so new devices are NOT host-admitted!
+    const exitRes = await req(`${pageOrigin}/_tendril/steward/exit`, {
+      method: 'POST',
+      headers: { Cookie: pageCookie, Origin: pageOrigin, 'Content-Type': 'application/json' },
+      body: '{}',
+    });
+    expect(exitRes.status).toBe(200);
+    expect(await exitRes.json()).toEqual({ exited: true, removedKeys: true });
+
+    const statusAfterExit = await (await req(`${pageOrigin}/_tendril/steward/status`, { headers: { Cookie: pageCookie } })).json() as { attached: boolean; onLog: boolean };
+    expect(statusAfterExit).toEqual({ attached: false, onLog: false });
+
+    // A second device enrolling after Steward exit is NOT auto-admitted by the host!
+    const dev2 = await makeEnrollmentProof(appId);
+    const enroll2 = await req(`${pageOrigin}/_tendril/peers/enrollment`, {
+      method: 'POST',
+      headers: { Cookie: pageCookie, Origin: pageOrigin, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'enroll', proof: dev2.proof }),
+    });
+    expect(enroll2.status).toBe(200);
+
+    const afterExitEnroll = await inDO(provisioned.id, async t => {
+      const state = await readControlState(t);
+      return state ? rosterMembers(state).some(m => m.publicKey === dev2.identity.publicKey) : false;
+    });
+    expect(afterExitEnroll).toBe(false);
+  });
+});
