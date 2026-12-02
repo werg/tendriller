@@ -11,8 +11,10 @@ const RELEASE_SOURCE = 'unbuilt';
 
 import { CONTRACT_VERSION, CORE_RELEASE } from './index.mjs';
 
+export const DEFAULT_GLOBAL_TEMPLATE_CATALOG = 'https://cookbooks.tendriller.dev/templates/index.json';
+
 /** Public navigation only. This document grants no account or device authority. */
-export function onboardingDescriptor(base) {
+export function onboardingDescriptor(base, { templateCatalogUrl = DEFAULT_GLOBAL_TEMPLATE_CATALOG } = {}) {
   const origin = new URL(base).origin;
   const url = (path) => new URL(path, origin).href;
   return {
@@ -25,6 +27,7 @@ export function onboardingDescriptor(base) {
     start_here: url(ASSISTANT_GUIDES.build),
     agent_instructions: url('/agent.md'),
     starter: url('/downloads/tendriller-first-app.tgz'),
+    templates: { global: templateCatalogUrl || DEFAULT_GLOBAL_TEMPLATE_CATALOG },
     firstApp: { release: {
       manifest: `https://github.com/werg/tendriller/releases/download/source-${RELEASE_SOURCE}/manifest.json`,
       archive: `https://github.com/werg/tendriller/releases/download/source-${RELEASE_SOURCE}/tendriller-first-app-${CORE_RELEASE}.tgz`,

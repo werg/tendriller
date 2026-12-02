@@ -17,6 +17,7 @@ import { accountGrants, createJoinCode, listAccountAgents, revokeAgent, setAgent
 import { listActiveBroadcasts } from "../broadcasts";
 import { dashboardPagesForm } from "./pages-api";
 import { lifecycleUsage, listAccountPages, listSharedPages, PAGE_LIST_DEFAULT, parseListQuery, type LifecycleUsage, type ListedPage, type PageListQuery } from "../page-lifecycle";
+import { getAccountHomes, type AccountHomes } from "../home-tendrils";
 
 export interface DashboardPageSummary {
   name: string;
@@ -59,6 +60,8 @@ export interface DashboardViewData {
   /** The pages of the current list view (one keyset page of the account's index). */
   tendrils: Array<{ id: string; lifetime: string; created_at: number; state?: string } & Partial<ListedPage>>;
   usage?: LifecycleUsage;
+  /** Canonical Personal and Organization Home Tendrils (E2EE template libraries & workspace portals). */
+  homes?: AccountHomes;
   /** Pages this account takes part in without owning them (page_participants). */
   shared?: ListedPage[];
   list?: { query: PageListQuery; total: number; nextCursor: string | null } | null;
@@ -496,8 +499,20 @@ export function renderDashboardContent(view: DashboardViewData): { body: string;
   const greetingKey = firstName ? "dashboard.hero.greetingNamed" : "dashboard.hero.greetingDefault";
   const greetingTemplate = firstName ? d.hero.greetingNamed : d.hero.greetingDefault;
   const smallStat = (value: string | number, label: string) => `<div class="stat"><strong>${value}</strong><span>${label}</span></div>`;
+  const homeItems: string[] = [];
+  if (view.homes?.account) {
+    const h = view.homes.account;
+    homeItems.push(`<a class="button sm" href="${escape(h.bare_url)}">${icon("external")} Open ${escape(h.name || "Personal Home")}</a>`);
+  }
+  for (const org of view.homes?.orgs ?? []) {
+    homeItems.push(`<a class="button secondary sm" href="${escape(org.bare_url)}">${icon("external")} ${escape(org.display_name || org.scope)} Home</a>`);
+  }
+  const homesBanner = homeItems.length
+    ? `<section class="card upgrade-card inline-strip" aria-label="Home Tendrils"><div class="upgrade-card-head"><div><span class="eyebrow">${icon("sparkles")} E2EE Home &amp; Template Libraries</span><p class="muted" style="margin:.15rem 0 0;font-size:.88rem">Your encrypted personal &amp; org portals, template libraries, and pre-cleared device launchers.</p></div></div><div class="actions tight">${homeItems.join("")}</div></section>`
+    : "";
   const body = `${accountNav("pages")}<section class="hero dark dash-hero"><div class="page-head-row"><div><span class="eyebrow">${icon("sparkles")} <span${c("dashboard.hero.eyebrow", d.hero.eyebrow)}>${txt(d.hero.eyebrow)}</span></span><h1${c(greetingKey, greetingTemplate)}>${txt(greetingTemplate)}</h1><p class="lead"${c("dashboard.hero.lead", d.hero.lead)}>${txt(d.hero.lead)}</p></div><div class="actions tight"><a class="button cta" href="#new-page">${icon("plus")} New page</a><a class="button secondary" href="#agents">${icon("bot")} Agents</a></div></div>
       <div class="stats dash-stats"><div class="stat stat-meter">${meter("Active pages", activeUsed, view.limits.activePages, n => String(n), "meter-active")}</div><div class="stat stat-meter">${usage ? meter("Host storage", usage.storage.used, usage.storage.limit, bytesLabel, "meter-storage") : smallStat(totalPages, totalPages === 1 ? "page in total" : "pages in total")}</div>${smallStat(`${view.agents.length}${view.limits.agents !== null && view.limits.agents !== undefined ? `<small> / ${view.limits.agents}</small>` : ""}`, view.agents.length === 1 ? "agent" : "agents")}${smallStat(totals.published, "published")}${smallStat(totals.guests, totals.guests === 1 ? "guest request" : "guest requests")}</div></section>
+      ${homesBanner}
       ${view.agentRevoked ? `<p class="notice" role="status">${icon("check")}<span>Agent revoked. Its credential stopped working and its page connections were closed. To rotate encryption keys on existing pages, also remove the agent in Devices &amp; access inside each page.</span></p>` : ""}
       ${view.deleted ? `<p class="notice" role="status">${icon("check")}<span>Page deleted. Its files, links and agent access were removed.</span></p>` : ""}
       ${view.subdomainSaved ? `<p class="notice" role="status">${icon("check")}<span>Named subdomain updated. Your original generated address keeps working as a fallback.</span></p>` : ""}
@@ -862,13 +877,14 @@ export async function dashboard(req: Request, env: Env, url: URL): Promise<Respo
       open: mode !== "all" || url.searchParams.has("aq") || url.searchParams.has("acursor") || url.searchParams.has("asize") || (listing?.total ?? 0) === 0,
     } : pinnedArchived.length ? { pages: pinnedArchived, total: pinnedArchived.length, nextCursor: null, search: null, cursor: null, size: archivedSize, mode: "only" as const, open: true } : null;
     const tendrils = { results: (listing?.pages ?? []).filter(p => p.lifecycle !== "archived" && p.lifecycle !== "host_data_deleted") };
-    const [agents, grants, limits, ent, subCount, linkedRows] = await Promise.all([
+    const [agents, grants, limits, ent, subCount, linkedRows, homes] = await Promise.all([
       listAccountAgents(env, session.accountId),
       accountGrants(env, session.accountId),
       accountLimits(env, session.accountId),
       getAccountEntitlements(env, session.accountId).catch(() => null),
       db.prepare("SELECT COUNT(*) AS n FROM page_subdomains WHERE account_id = ?").bind(session.accountId).first<{ n: number }>().catch(() => null),
       db.prepare("SELECT DISTINCT provider FROM identities WHERE account_id = ?").bind(session.accountId).all<{ provider: string }>().catch(() => null),
+      getAccountHomes(env, session.accountId).catch(() => ({ account: null, orgs: [] })),
     ]);
     const dbMs = performance.now() - started - sessionMs;
     // Only this view's pages are asked for details; archived tombstones need none.
@@ -899,6 +915,7 @@ export async function dashboard(req: Request, env: Env, url: URL): Promise<Respo
         agents: ent?.quotas.agents ?? null,
       },
       usage,
+      homes,
       shared,
       pageQuery: query,
       list: listing ? { query, total: listing.total, nextCursor: listing.next_cursor } : null,

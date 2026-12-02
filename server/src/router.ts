@@ -696,7 +696,8 @@ async function routeInner(
   }
   if (path === "/.well-known/tendriller.json" && publicRead) {
     const keys = await publicBroadcastKeys(env).then(r => r.keys).catch(() => []);
-    const response = json({ ...onboardingDescriptor(publicBase(env)), attestationKey: hostAttestationKey(env), ...(keys.length ? { broadcast_keys: keys } : {}) }, 200, { Link: onboardingLinks(publicBase(env)) });
+    const descriptor = onboardingDescriptor(publicBase(env), env.GLOBAL_TEMPLATE_CATALOG_URL ? { templateCatalogUrl: env.GLOBAL_TEMPLATE_CATALOG_URL } : undefined);
+    const response = json({ ...descriptor, attestationKey: hostAttestationKey(env), ...(keys.length ? { broadcast_keys: keys } : {}) }, 200, { Link: onboardingLinks(publicBase(env)) });
     return req.method === "HEAD" ? new Response(null, response) : response;
   }
   if (path === "/.well-known/tendriller-broadcast-keys.json" && publicRead) {

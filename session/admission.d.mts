@@ -304,11 +304,13 @@ export declare function enrollEarly(options: {
   readonly now?: () => number;
 }): Promise<EarlyEnrollment | null>;
 // ---- passkey keyrings (session/keyring.mjs) ----
-/** `account`: one passkey on the service origin (its broker derives a secret per page); `page`: a passkey on the page origin. */
-export type KeyringScope = 'account' | 'page';
+/** `account`: service passkey broker; `page`: page-origin passkey; `home`: E2EE Home Tendril per-page unlock. */
+export type KeyringScope = 'account' | 'page' | 'home';
 export declare const KEYRING_SCOPES: readonly KeyringScope[];
 export declare const KEYRING_SUBJECT: 'keyring';
 export declare const KEYRING_LABEL: string;
+export declare const HOME_KEYRING_LABEL: string;
+export declare function deriveHomePageSecret(homeSeed: Uint8Array | string, pageOrigin: string, logId: string): Promise<string>;
 export interface KeyringKeys {
   readonly publicKey: string;
   readonly identity: SigningIdentity;

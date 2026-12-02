@@ -123,6 +123,11 @@ export function createAgentClient({ service, token }, { fetch: fetcher = globalT
     self: options => request('', options, 'objectResponse'),
     updateProfile: (body, options = {}) => request('', { method: 'PATCH', body: assertValid('agentProfileUpdate', body), ...options }, 'objectResponse'),
     checkSubdomain: (name, { pageId, signal } = {}) => request('/subdomains/check?name=' + encodeURIComponent(name) + (pageId ? '&page_id=' + encodeURIComponent(pageId) : ''), { signal }, 'objectResponse'),
+    home: Object.freeze({
+      get: (options = {}) => request('/home', options, 'objectResponse'),
+      set: ({ pageId, org }, options = {}) => request('/home', { method: 'PUT', body: { page_id: pageId, ...(org ? { org } : {}) }, ...options }, 'objectResponse'),
+      clear: ({ org } = {}, options = {}) => request('/home' + (org ? '?org=' + encodeURIComponent(org) : ''), { method: 'DELETE', ...options }, 'objectResponse'),
+    }),
     reportVersions: (versions, options = {}) => request('/versions', { method: 'PUT', body: validateClientVersions(versions), ...options }, 'objectResponse'),
     broadcasts: (options = {}) => fetchBroadcasts(origin, { audience: 'agents', ...options, fetch: fetcher }),
     broadcastKeys: (options = {}) => fetchBroadcastKeys(origin, { ...options, fetch: fetcher }),
