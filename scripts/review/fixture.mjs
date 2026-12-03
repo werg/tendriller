@@ -22,6 +22,7 @@ export const REVIEW_FIXTURE_FILES = [
   ['support/browser-bootstrap.mjs', 'docs/tutorial/shared/helpers/browser-bootstrap.mjs'],
   ['support/browser-profile.mjs', 'docs/tutorial/shared/helpers/browser-profile.mjs'],
   ['support/devices-view.mjs', 'docs/tutorial/shared/helpers/devices-view.mjs'],
+  ['support/access-feedback.mjs', 'docs/tutorial/shared/helpers/access-feedback.mjs'],
   ['ui/design.mjs', 'docs/tutorial/shared/ui/design.mjs'],
   ['helpers/router.mjs', 'docs/tutorial/shared/helpers/router.mjs'],
   ['support/passkey.mjs', 'docs/tutorial/shared/helpers/passkey.mjs'],

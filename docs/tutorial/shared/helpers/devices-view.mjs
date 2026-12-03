@@ -1,3 +1,4 @@
+import { accessFeedback } from './access-feedback.mjs';
 // Devices and access: one reactive view over the owner's admission state. It renders
 // the newcomer's waiting state, every admitted device and agent from signed page
 // state with an Administrator badge, "New device signed in" and security notices (a member's
@@ -24,14 +25,14 @@ function waitingText(value) {
   const base = value.accountRole && value.phase === 'waiting-admission'
     ? `This is a new device of an account that already uses this page. Waiting for a member to come online to let it in (${ROLE_WORDS[value.accountRole]}). Keep this page open; it continues on its own.`
     : value.accountRole && value.phase === 'waiting-approval'
-      ? `This is a new device of an account that already uses this page. An administrator must approve it (this page uses paranoid mode); it then joins ${ROLE_WORDS[value.accountRole]}. Keep this page open; it continues on its own.`
+      ? `This is a new device of an account that already uses this page. An administrator must approve it (this page requires approval); it then joins ${ROLE_WORDS[value.accountRole]}. Keep this page open; it continues on its own.`
       : WAITING[value.phase] ?? '';
   return base && (value.phase === 'waiting-admission' || value.phase === 'waiting-approval') && value.fingerprint
     ? `${base} Device fingerprint: ${value.fingerprint}.` : base;
 }
 const WAITING = {
   'waiting-admission': `Waiting for one of your devices or your agent to come online to let this browser in. Keep this page open; it retries automatically. ${PASSKEY_PITCH}`,
-  'waiting-approval': 'Signed in. An administrator must approve this browser on one of their devices (this page uses paranoid mode). It retries automatically.',
+  'waiting-approval': 'Signed in. An administrator must approve this browser on one of their devices (this page requires approval). It retries automatically.',
   'waiting-keys': 'Admitted. Waiting for a device or agent that holds the page keys to send them to this browser.',
   removed: 'This browser was removed from the page. New changes are no longer shared with it, and its local copy and keys are deleted from this device once the removal is confirmed.',
 };
@@ -197,8 +198,8 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
   // Security settings: a switch and a choice, each with a sentence that says what it means.
   const mode = element('input', { type: 'checkbox', id: ids.mode, className: 'ds-switch', role: 'switch' });
   const modeLabel = element('label', { className: 'setting', htmlFor: ids.mode },
-    element('span', {}, element('b', { textContent: 'Paranoid mode: verify everything yourself' }),
-      element('small', { textContent: 'Every new device needs your approval and all page code is metered. Computation is independently verified in every mode. Devices already in stay.' })), mode);
+    element('span', {}, element('b', { textContent: 'Require approval for each new device' }),
+      element('small', { textContent: 'New devices wait for approval from an administrator. Devices already connected keep their access. Also applies stricter limits to page code.' })), mode);
   // The signed admission policy names the rights the owner's own signed-in devices receive.
   const ownerGrant = element('select', { id: ids.owner, className: 'ds-input' }, element('option', { value: 'admin', textContent: 'Administrator' }), element('option', { value: 'writer', textContent: 'Can edit' }), element('option', { value: 'reader', textContent: 'Can read' }));
   const ownerGrantRow = element('div', { className: 'setting' },
@@ -245,7 +246,7 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
     status.textContent = 'Working…';
     // A removal that needs a key group this device does not hold finishes on a holder's next visit.
     try { const result = await session.extensions.call(name, args); status.textContent = typeof result?.note === 'string' ? result.note : ''; return result; }
-    catch (error) { status.textContent = ''; toast(`Couldn’t do that: ${error.message ?? error}`, { tone: 'danger' }); throw error; }
+    catch (error) { status.textContent = ''; status.textContent = accessFeedback(error); toast(status.textContent, { tone: 'danger' }); throw error; }
   };
   /** Keyed list rendering: nodes keep identity (and focus) by stable public key. */
   function renderList(list, items, keyOf, build) {
@@ -268,7 +269,7 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
     : item.kind === 'pending' ? `${item.label ?? 'A device'} (${short(item.publicKey)}) is waiting: ${REASONS[item.reason] ?? item.reason}.`
       : item.kind === 'rejected' ? `Rejected sign-in from ${item.label ?? 'a device'}${item.publicKey ? ` (${short(item.publicKey)})` : ''}: ${REASONS[item.reason] ?? item.reason}.`
         : item.kind === 'passkey-added' ? 'Passkey unlock was set up: your new devices can open this page with your passkey.'
-          : item.kind === 'error' ? `Admission sync error: ${item.error ?? 'unknown error'}.`
+          : item.kind === 'error' ? accessFeedback(item.error)
             // Security notice: the session already discarded the bundle and re-derived from signed history.
             : item.kind === 'snapshot-rejected' ? `A snapshot from ${item.label ?? 'a member'}${item.publicKey ? ` (${short(item.publicKey)})` : ''} did not match the page’s history and was discarded.`
               : 'This device was removed.';
@@ -277,7 +278,7 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
     if (closed || !value) return; state = value; if (selfKey.value !== value.publicKey) selfKey.value = value.publicKey;
     if (!banner.dataset.busy) {
       setBanner(waitingText(value));
-      if (value.error && value.phase !== 'admitted' && banner.textContent) banner.firstChild.textContent += ` (Last attempt: ${value.error}.)`;
+      if (value.error && value.phase !== 'admitted' && banner.textContent) banner.firstChild.textContent += ` ${accessFeedback(value.error)}`;
     }
     if (inviteAttention && value.phase === 'admitted' && !banner.dataset.busy) {
       inviteAttention = false;
@@ -294,11 +295,11 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
     summary.textContent = `${value.members.length} with access · ${admins} administrator${admins === 1 ? '' : 's'}${value.administrator ? ' (including this one)' : ''}`;
     renderList(members, value.members, member => member.publicKey, member => {
       const kindWord = member.subject === 'agent' ? 'agent' : 'device';
-      const remove = value.administrator && !member.self ? button(isKeyring(member) ? 'Remove passkey' : configuration?.homeSetup ? 'Remove from Home' : `Remove ${kindWord}`, async () => {
+      const remove = value.administrator && !member.self ? button(isKeyring(member) ? 'Remove passkey' : configuration?.homeSetup ? 'Remove device' : `Remove ${kindWord}`, async () => {
         const message = isKeyring(member) ? 'Remove passkey unlock? New devices then wait for your agent or another device.'
-          : configuration?.homeSetup ? `Remove ${member.label} from this Home and rotate its shared keys? Separately revoke its device authorization in Home device authority to withdraw access to linked pages.`
+          : configuration?.homeSetup ? `Remove ${member.label} from Home and pages connected to it? If this Home needs several approvals, other managers must also approve removal from connected pages. Previously downloaded content cannot be recalled.`
             : `Remove ${member.label}? It stops getting new changes; the page key is rotated.`;
-        if (await ask(remove, { message, action: 'remove' })) void call('admission.remove', member.publicKey).then(() => toast(`Removed ${member.label}`)).catch(() => {});
+        if (await ask(remove, { message, action: 'remove' })) void call(configuration?.homeSetup ? 'admission.removeHomeDevice' : 'admission.remove', member.publicKey).then(result => toast(result?.pending || result?.pendingAccess?.length ? 'Removal requested — see the status below' : `Removed ${member.label}`)).catch(() => {});
       }, { className: 'ds-btn ghost sm', iconName: 'trash', dataset: { action: 'remove' } }) : null;
       // An account's role lasts while any of its devices is a member: removing all of them ends it.
       const account = member.attested?.accountId;
@@ -310,11 +311,9 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
           if (await ask(removeAll, { message: `Remove all ${count} device${count === 1 ? '' : 's'} of ${who}? New ones will need a fresh invite or approval.`, yes: 'Remove all', action: 'remove-account' }))
             void call('admission.removeAccount', account).catch(() => {});
         }, { className: 'ds-btn ghost sm', dataset: { action: 'remove-account' } }) : null;
-      return person({ key: member.publicKey, name: homeRing ? 'Home Tendril unlock' : member.label, you: member.self ? `this ${value.subject === 'agent' ? 'agent' : 'device'}` : null,
+      return person({ key: member.publicKey, name: member.label, you: member.self ? `this ${value.subject === 'agent' ? 'agent' : 'device'}` : null,
         badges: [member.administrator ? adminBadge() : null],
-        detail: homeRing
-          ? `Lets devices signed into your Home in · key ${short(member.publicKey)}`
-          : isKeyring(member) ? `Lets your own new devices in · ${member.scopes?.includes('keyring:page') ? 'passkey for this page' : 'one passkey for all your pages'} · key ${short(member.publicKey)}`
+        detail: isKeyring(member) ? `Lets your own new devices in · ${member.scopes?.includes('keyring:page') ? 'passkey for this page' : 'one passkey for all your pages'} · key ${short(member.publicKey)}`
             : `${roleOf(member)} · ${member.subject === 'agent' ? 'agent' : member.via === 'invited' ? 'invited' : member.subject} · key ${short(member.publicKey)}${member.email ? ` · ${member.email}` : ''}`,
         acts: [remove, removeAll], dataset: { role: member.administrator ? 'administrator' : member.writer ? 'writer' : 'reader' } });
     });
@@ -390,43 +389,51 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
     homeUnlockCard.classList.toggle('card', kind !== 'none');
     if (kind.startsWith('unlock:')) {
       const note = element('p', { role: 'status', className: 'dv-status' });
+      const cancel = button('Cancel request', () => {
+        homeSharing?.close(); homeSharing=null; cancel.hidden=true;
+        note.textContent='Request closed. Any approvals already saved are kept.';
+      }, { className:'ds-btn ghost sm' });
+      cancel.hidden=true;
       const launchBounce = rawUrl => {
+        if(homeSharing){homeSharing.close();homeSharing=null;}
         let parsed;
-        try { parsed = new URL(rawUrl.trim()); } catch { note.textContent = 'Enter a valid https:// Home Tendril address.'; return; }
+        try { parsed=new URL(rawUrl.trim()); } catch { note.textContent='Enter the address of your Home, starting with https://.';return; }
         try {
-          homeSharing?.close();
-          const connection=homeSharing=requestHomeSharing(session,parsed.href);
-          saveHomeUrl(parsed.href);
-          note.textContent='Waiting for your Home to authorize this device…';
-          void connection.ready.then(()=>{note.textContent='Device authorized.';}).catch(error=>{note.textContent=error.message;});
-        } catch { note.textContent = 'Use a secure Home address and enable session storage.'; }
+          const connection=requestHomeSharing(session,parsed.href,{onState:phase=>{
+            const messages={opening:'Opening Home…', 'waiting-approval':'Approve this request in the Home window. This page will open automatically.',checking:'Checking your access…'};
+            if(messages[phase])note.textContent=messages[phase];
+          }});
+          homeSharing=connection;cancel.hidden=false;
+          void connection.ready.then(()=>{if(homeSharing!==connection)return;saveHomeUrl(parsed.href);note.textContent='Access confirmed. Opening your page…';cancel.hidden=true;})
+            .catch(error=>{if(homeSharing!==connection)return;homeSharing=null;cancel.hidden=true;note.textContent=accessFeedback(error);});
+        } catch(error) { cancel.hidden=true;note.textContent=accessFeedback(error); }
       };
       if (savedHome && !homeUnlockEditing) {
         const openBtn = button('Open via Home', () => launchBounce(savedHome), { className: 'ds-btn sm', iconName: 'key', dataset: { action: 'home-unlock' } });
         const changeBtn = button('Use another Home', () => { homeUnlockEditing = true; homeUnlockShown = null; renderHomeUnlock(state); }, { className: 'ds-btn ghost sm' });
         homeUnlockCard.replaceChildren(
-          cardHead('key', 'Open via your Home Tendril', 'Home verifies this device and its encrypted connection.'),
-          element('p', { textContent: 'This page is linked to your Home Tendril. Home verifies a grant for this device and shares the keys it needs.' }),
+          cardHead('key', 'Open via your Home Tendril', 'Approve this browser without copying codes or keys.'),
+          element('p', { textContent: 'Approve this browser in Home. This page will open automatically once access is confirmed.' }),
           element('div', { className: 'row' }, openBtn, changeBtn),
-          note,
+          note, cancel,
         );
       } else {
         const input = element('input', { type: 'url', value: savedHome, placeholder: 'https://home-xxxx.tendriller.site/', ariaLabel: 'Home Tendril address', className: 'ds-input' });
         const form = element('form', { className: 'row', noValidate: true }, input, element('button', { type: 'submit', className: 'ds-btn sm' }, icon('key'), 'Open via Home'));
         form.addEventListener('submit', ev => { ev.preventDefault(); launchBounce(input.value); });
         const findHomeBtn = serviceOrigin
-          ? element('a', { href: `${String(serviceOrigin).replace(/\/+$/u, '')}/`, target: '_blank', rel: 'noopener', className: 'ds-btn secondary sm' }, icon('external'), 'Open my Home')
+          ? element('a', { href: `${String(serviceOrigin).replace(/\/+$/u, '')}/home`, target: '_blank', rel: 'noopener', className: 'ds-btn secondary sm' }, icon('external'), 'Find my Home')
           : null;
         homeUnlockCard.replaceChildren(
-          cardHead('key', 'Open via your Home Tendril', 'Works in every browser with zero server trust.'),
-          element('p', { textContent: 'Open this page directly from your Home, or paste your Home address below to authorize this device.' }),
+          cardHead('key', 'Open this page with Home', 'Use Home to approve this browser.'),
+          element('p', { textContent: 'Open this page from your Home. If you have its address, you can also enter it below.' }),
           ...(findHomeBtn ? [element('div', { className: 'row' }, findHomeBtn)] : []),
           form,
-          note,
+          note, cancel,
         );
       }
     } else if (kind === 'on') {
-      homeUnlockCard.replaceChildren(cardHead('key', 'Home Tendril unlock is on', 'Home authorizes each device; the linked group supplies its encrypted keys.'));
+      homeUnlockCard.replaceChildren(cardHead('key', 'Home Tendril unlock is on', 'Use Home to open this page on another device or remove its access.'));
     } else {
       homeUnlockCard.replaceChildren();
     }
@@ -451,7 +458,7 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
       passkeyControl = passkeyButton({ mode: 'unlock', scope: unlockScope, serviceOrigin, logId: value.logId, onError: report,
         onUnsupported: () => {
           passkeyCard.replaceChildren(
-            cardHead('key', 'Passkey unlock unavailable in this browser', 'WebAuthn PRF is not supported here yet.'),
+            cardHead('key', 'Passkey unlock unavailable in this browser', 'This browser cannot use your passkey to open this page.'),
             element('p', { textContent: 'Use another online device, Home unlock, or open this page in Chrome, Safari, or Edge to unlock with your passkey.' }),
           );
         },
@@ -467,7 +474,7 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
       passkeyControl = passkeyButton({ mode: 'setup', scope, serviceOrigin, logId: value.logId, onError: report,
         onUnsupported: () => {
           passkeyCard.replaceChildren(
-            cardHead('key', 'Passkey unlock unavailable in this browser', 'WebAuthn PRF is not supported here yet.'),
+            cardHead('key', 'Passkey unlock unavailable in this browser', 'This browser cannot use your passkey to open this page.'),
             element('p', { textContent: 'This browser does not support passkey encryption yet. Link a second device, set up Trusted Backup Contacts, or keep Cloud Steward on board.' }),
           );
         },
@@ -550,7 +557,7 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
       setBanner('That device’s sign-in did not arrive. Reload it and scan its code again.');
     } finally { delete banner.dataset.busy; }
   }
-  mode.addEventListener('change', () => void call('admission.paranoid', mode.checked).then(() => toast(mode.checked ? 'Paranoid mode is on' : 'Paranoid mode is off')).catch(() => { mode.checked = state?.paranoid === true; }));
+  mode.addEventListener('change', () => void call('admission.paranoid', mode.checked).then(() => toast(mode.checked ? 'New devices will need approval' : 'Normal device sign-in restored')).catch(() => { mode.checked = state?.paranoid === true; }));
   ownerGrant.addEventListener('change', () => void call('admission.ownerGrant', ownerGrant.value).then(() => toast('Saved')).catch(() => { ownerGrant.value = grantRole(state?.ownerGrant); }));
   inviteForm.addEventListener('submit', event => {
     event.preventDefault();
