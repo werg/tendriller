@@ -201,10 +201,12 @@ must be obtained from a source participant before a complete copy can finish.
 Encrypted attachments keep their original recipient scope. A copy made with
 the same workspace identity can keep reading content it already had access to.
 A fresh browser recipient does not receive source epoch keys; declared encrypted
-resource graphs therefore fail with `PAGE_FORK_RESOURCE_REKEY_REQUIRED` instead
+resource graphs and references nested directly in selected JSON state therefore fail with `PAGE_FORK_RESOURCE_REKEY_REQUIRED` instead
 of producing unreadable attachments. Choose a clean copy or implement an explicit
 application migration that re-encrypts selected objects and rewrites their
-references. Row-level sealed values retain their own original access policy.
+references. Fresh-recipient resource validation is bounded to 8 MiB and 8192 CAS
+objects, including selected SQLite graph bytes; opaque cells still require
+`forkResources`. Row-level sealed values retain their own original access policy.
 
 The exact source-history commitment is audit provenance. It does not authorize
 replaying that history over the destination's state or substituting parent
