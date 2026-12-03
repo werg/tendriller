@@ -1,0 +1,49 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {build} from 'esbuild';
+import {chromium} from '@playwright/test';
+
+test('updates explain connection and verification failures and allow safe retry on desktop and phone',async()=>{
+  const bundle=await build({entryPoints:[new URL('../../../docs/tutorial/shared/helpers/upstream-upgrade.mjs',import.meta.url).pathname],bundle:true,format:'esm',platform:'browser',write:false,plugins:[{name:'upstream-fixture',setup(b){
+    b.onResolve({filter:/^@tendriller\/core\/upstream$/},()=>({path:'upstream',namespace:'fixture'}));
+    b.onLoad({filter:/.*/,namespace:'fixture'},()=>({contents:`
+      export const detectActivePreviewBranch=()=>null;
+      export const markUpgradeHealthy=()=>{};
+      export const readUpgradeWatchdog=()=>null;
+      export const listRollbackTargets=async()=>[];
+      export const discardPreviewBranch=async()=>{};
+      export const inspectPreviewBranch=async()=>({});
+      export const promotePreviewBranch=async()=>{};
+      export const rollbackToRelease=async()=>{};
+      export function createUpstreamWatcher(session,{onState}) { window.emitUpdate=onState; queueMicrotask(()=>onState({phase:'error'})); return {stop(){},pullHostHints:async()=>{},async checkNow(){onState({phase:'checking'});onState(window.nextUpdate);}}; }
+      export async function applyFastForwardUpgrade(){window.attempts=(window.attempts||0)+1;if(window.attempts===1)throw Error('NETWORK_INTERNAL_DETAIL');return {};}
+    `}));
+  }}]});
+  const browser=await chromium.launch();
+  try {for(const viewport of [{width:1280,height:900},{width:320,height:780}]){
+    const page=await browser.newPage({viewport});
+    await page.goto('about:blank');
+    await page.evaluate(async code=>{
+      const {mountUpstreamUpdateBanner}=await import(URL.createObjectURL(new Blob([code],{type:'text/javascript'})));
+      window.panel=mountUpstreamUpdateBanner(document.body,{session:{},pageBaseUrl:'https://notes.example/',onUpgraded:()=>window.updated=true});
+      window.nextUpdate={phase:'update-available',verified:{digest:'one',payload:{remote:{version:'2'},blockedReason:'artifact_pin_required'}}};
+    },bundle.outputFiles[0].text);
+    await page.getByText('We could not check for updates.',{exact:false}).waitFor();
+    await page.getByRole('button',{name:'Check again',exact:true}).click();
+    await page.getByText('This update is waiting for verified publisher information.',{exact:false}).waitFor();
+    assert.equal(await page.getByRole('textbox',{name:'Release manifest SHA-256'}).isVisible(),false);
+    await page.getByText('Manual verification (developers)',{exact:true}).click();
+    assert.equal(await page.getByRole('textbox',{name:'Release manifest SHA-256'}).isVisible(),true);
+    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+    await page.evaluate(()=>window.emitUpdate({phase:'update-available',verified:{digest:'two',payload:{remote:{version:'3'},fastForwardEligible:true,verified:true}}}));
+    assert.equal(await page.getByText('null',{exact:true}).count(),0,'absent release notes never become literal null text');
+    await page.getByRole('button',{name:'Update page',exact:true}).click();
+    await page.getByText('We could not confirm the update.',{exact:false}).waitFor();
+    assert.equal(await page.getByText('NETWORK_INTERNAL_DETAIL',{exact:false}).count(),0);
+    await page.getByRole('button',{name:'Update page',exact:true}).click();
+    await page.waitForFunction(()=>window.updated===true);
+    assert.equal(await page.evaluate(()=>window.attempts),2);
+    await page.evaluate(()=>window.panel.destroy());
+    await page.close();
+  }}finally{await browser.close();}
+});

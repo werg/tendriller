@@ -115,7 +115,7 @@ export function mountUpgradePreviewBar(container, {
           busy = false;
         }
       },
-    }, icon('check'), el('span', `Approve & land on ${baseBranch}`));
+    }, icon('check'), el('span', 'Use this version'));
 
     const discardWrap = el('span', { style: 'display:inline-flex;align-items:center;gap:.4rem;flex-wrap:wrap' });
     const renderDiscardControl = () => {
@@ -128,7 +128,7 @@ export function mountUpgradePreviewBar(container, {
         return;
       }
       discardWrap.replaceChildren(
-        el('span.ds-muted', { style: 'font-size:.84rem' }, 'Delete preview branch?'),
+        el('span.ds-muted', { style: 'font-size:.84rem' }, 'Delete this preview? The current published page will stay as it is.'),
         el('button.ds-btn.danger.sm', {
           type: 'button',
           dataset: { action: 'confirm-discard-preview' },
@@ -179,7 +179,7 @@ export function mountUpgradePreviewBar(container, {
         info.release?.revision != null ? badge(`rev ${info.release.revision}`, 'neutral') : null,
       ),
       el('p.ds-muted', { style: 'margin:0;font-size:.88rem' },
-        `Inspect this merged upgrade live against your real data. Approve to land on ${baseBranch} (with automatic rollback protection) or discard cleanly.`),
+        'Try this preview with your real data. Changes to your data here also affect the current page. Choose Use this version to publish the update, or discard the preview.'),
       diffSummary,
       el('div.home-bounce-actions', approveBtn, discardWrap, statusText),
     );
@@ -218,7 +218,7 @@ export function mountRollbackControl(container, {
   async function refresh() {
     const targets = await listRollbackTargets(session, { branch, encrypted, group, appId }).catch(() => []);
     if (!targets.length) {
-      wrap.replaceChildren(el('p.ds-muted', { style: 'margin:0;font-size:.86rem' }, 'No earlier signed releases on this branch yet.'));
+      wrap.replaceChildren(el('p.ds-muted', { style: 'margin:0;font-size:.86rem' }, 'No previous version is available to restore yet.'));
       return;
     }
     const list = el('ul', { style: 'list-style:none;margin:0;padding:0;display:grid;gap:.45rem' });
@@ -373,10 +373,11 @@ export function mountUpstreamUpdateBanner(container, {
 
   const slot = el('div.home-bounce-card', {
     role: 'region',
-    'aria-label': 'Upstream template update',
+    'aria-label': 'Page updates',
     dataset: { upstreamBanner: '1' },
   });
   container.append(slot);
+  const renderBanner=(...nodes)=>slot.replaceChildren(...nodes.filter(node=>node!=null));
 
   let dismissedDigest = null;
   let upgrading = false;
@@ -385,15 +386,28 @@ export function mountUpstreamUpdateBanner(container, {
 
   const baseUrl = resolvePageBaseUrl(pageBaseUrl);
 
+  const checkAgain = () => el('button.ds-btn.secondary.sm', {
+    type: 'button', onclick: () => { void activeWatcher?.checkNow().catch(() => {}); },
+  }, 'Check again');
   function renderState(state) {
+    // Do not destroy an in-flight action or its feedback when the watcher refreshes.
+    if (upgrading) return;
+    if (state?.phase === 'error') {
+      renderBanner(el('p', { role: 'status' }, 'We could not check for updates. You can keep using this page and try again when connected.'), checkAgain());
+      return;
+    }
+    if (state?.phase === 'checking') {
+      if (!slot.childElementCount) slot.append(el('p', { role: 'status' }, 'Checking for updates…'));
+      return;
+    }
     if (!state || state.phase !== 'update-available' || !state.verified?.payload) {
-      slot.replaceChildren();
+      renderBanner();
       return;
     }
     const inspection = state.verified.payload;
     const digest = state.verified.digest;
     if (dismissedDigest && dismissedDigest === digest) {
-      slot.replaceChildren();
+      renderBanner();
       return;
     }
 
@@ -406,8 +420,8 @@ export function mountUpstreamUpdateBanner(container, {
 
     const dismissBtn = el('button.ds-btn.ghost.sm', {
       type: 'button',
-      onclick: () => { dismissedDigest = digest; slot.replaceChildren(); },
-    }, 'Later');
+      onclick: () => { dismissedDigest = digest; renderBanner(); },
+    }, 'Keep current version');
 
     const changelogEl = inspection.changelog?.length
       ? el('details.home-disclosure',
@@ -420,7 +434,7 @@ export function mountUpstreamUpdateBanner(container, {
 
     const reducerNote = inspection.reducerMigration?.status === 'compatible'
       && ((inspection.reducerMigration.addedTopics?.length ?? 0) + (inspection.reducerMigration.changedTopics?.length ?? 0) > 0)
-      ? badge('Schema dry-run verified', 'ok')
+      ? badge('Data compatibility checked', 'ok')
       : null;
 
     if (inspection.fastForwardEligible) {
@@ -449,22 +463,22 @@ export function mountUpstreamUpdateBanner(container, {
               setTimeout(() => location.reload(), 600);
             }
           } catch (err) {
-            toast(err?.message || 'Upgrade failed', { tone: 'danger' });
-            statusText.textContent = err?.message || 'Upgrade failed.';
+            toast('Update could not be completed. See the update panel to retry.', { tone: 'danger' });
+            statusText.textContent = 'We could not confirm the update. Check your connection, then try again. Your saved data is still here.';
             upgradeBtn.disabled = false;
             upgrading = false;
           }
         },
-      }, icon('sparkles'), el('span', 'Upgrade now'));
+      }, icon('sparkles'), el('span', 'Update page'));
 
-      slot.replaceChildren(
+      renderBanner(
         el('div', { style: 'display:flex;align-items:center;gap:.5rem;flex-wrap:wrap' },
-          badge(inspection.verified ? 'Verified upstream' : 'Upstream update', 'ok'),
+          badge(inspection.verified ? 'Verified update' : 'Page update', 'ok'),
           reducerNote,
           el('strong', `Update available: ${versionLabel}${commitTag ? ` (${commitTag})` : ''}`),
         ),
         el('p.ds-muted', { style: 'margin:0;font-size:.9rem' },
-          'Your page has no conflicting local source changes. Apply the verified build in-place — all your encrypted data, devices, and keys stay intact (with automatic rollback protection).'),
+          'Update this page while keeping your data and access settings. You can restore the previous version if needed.'),
         changelogEl,
         el('div.home-bounce-actions', upgradeBtn, dismissBtn, statusText),
       );
@@ -489,23 +503,23 @@ export function mountUpstreamUpdateBanner(container, {
                 askBtn.disabled = false;
               }
             },
-          }, icon('sparkles'), el('span', 'Ask agent to merge'))
+          }, icon('sparkles'), el('span', 'Ask agent to prepare update'))
         : null;
 
-      const reasonDetail = inspection.blockedReason === 'reducer_migration_required'
-        ? `Upstream updates reducers (${inspection.reducerMigration?.error || 'migration required'}). An agent can merge and test it on a live preview branch (P~upgrade-upstream/).`
-        : `Your page has ${inspection.ahead} local commit${inspection.ahead === 1 ? '' : 's'} and upstream is ${inspection.behind} commit${inspection.behind === 1 ? '' : 's'} ahead. An agent can 3-way merge it into a live preview branch (P~upgrade-upstream/) before touching main.`;
+      const reasonDetail = 'This page has changes that need to be combined with the update. Ask its maintainer to prepare a preview you can review. You can keep using the current version.';
+      const helpRequest = `Please prepare and test the ${versionLabel} update for ${baseUrl}. Keep our existing data and customizations, and send a preview for review before replacing the current page.`;
 
-      slot.replaceChildren(
+      renderBanner(
         el('div', { style: 'display:flex;align-items:center;gap:.5rem;flex-wrap:wrap' },
-          badge(inspection.blockedReason === 'reducer_migration_required' ? 'Schema migration' : 'Local customizations', 'warn'),
-          el('strong', `Upstream ${versionLabel}${commitTag ? ` (${commitTag})` : ''} needs a merge`),
+          badge(inspection.blockedReason === 'reducer_migration_required' ? 'Needs compatibility review' : 'Customized page', 'warn'),
+          el('strong', `Update ${versionLabel} needs preparation`),
         ),
         el('p.ds-muted', { style: 'margin:0;font-size:.9rem' }, reasonDetail),
         changelogEl,
         el('div.home-bounce-actions',
           askBtn,
-          copyButton(cliCmd, { label: 'Copy merge command' }),
+          copyButton(helpRequest, { label: 'Copy request for maintainer' }),
+          el('details', el('summary', 'Developer instructions'), copyButton(cliCmd, { label: 'Copy command' })),
           dismissBtn,
         ),
       );
@@ -518,7 +532,7 @@ export function mountUpstreamUpdateBanner(container, {
         placeholder: 'Paste 64-char manifest SHA-256…',
         maxlength: 64,
         'aria-label': 'Release manifest SHA-256',
-        style: 'font-family:monospace;font-size:.82rem;min-width:16rem;flex:1',
+        style: 'font-family:monospace;font-size:.82rem;min-width:0;width:100%;box-sizing:border-box',
       });
       const pinStatus = el('span.ds-muted', { style: 'font-size:.84rem' });
       const verifyBtn = el('button.ds-btn.sm', {
@@ -566,33 +580,35 @@ export function mountUpstreamUpdateBanner(container, {
           }
         },
       }, icon('shield'), el('span', 'Verify & upgrade'));
-      slot.replaceChildren(
+      renderBanner(
         el('div', { style: 'display:flex;align-items:center;gap:.5rem;flex-wrap:wrap' },
           badge('Verify release', 'warn'),
           el('strong', `Update available: ${versionLabel}${commitTag ? ` (${commitTag})` : ''}`),
         ),
         el('p.ds-muted', { style: 'margin:0;font-size:.88rem' },
-          'Paste the release manifest SHA-256 from Tendriller’s release notes or CLI to verify this update cryptographically before applying it.'),
+          'This update is waiting for verified publisher information. Keep using the current version and check again later. A maintainer can finish verification if needed.'),
         changelogEl,
-        el('div.home-inline-form', pinInput, verifyBtn, dismissBtn),
-        pinStatus,
+        el('div.home-bounce-actions', checkAgain(), dismissBtn),
+        el('details', el('summary', 'Manual verification (developers)'),
+          el('p', 'Only use a manifest digest obtained through an independently trusted release channel.'),
+          pinInput, verifyBtn, pinStatus),
       );
       return;
     }
 
     // Blocked (e.g., incompatible QuickJS runtime or sealed reducers).
     const reasonText = inspection.blockedReason === 'runtime_incompatible'
-      ? 'Upstream targets a newer QuickJS runtime version than this page currently pins.'
+      ? 'This update needs a newer page engine. Ask the page maintainer to prepare a compatible update.'
       : inspection.blockedReason === 'blocked_by_seals'
-        ? `This page has sealed reducers (${inspection.reducerMigration?.blockedTopics?.join(', ') || '$seals'}), so automated upstream upgrades are blocked.`
-        : 'Upstream update is blocked by this page’s security policy.';
-    slot.replaceChildren(
+        ? 'This update would change a protected part of the page. Ask its maintainer to review a compatible version.'
+        : 'The update does not meet this page’s safety settings. Ask its maintainer to review it.';
+    renderBanner(
       el('div', { style: 'display:flex;align-items:center;gap:.5rem;flex-wrap:wrap' },
         badge('Upgrade blocked', 'danger'),
-        el('strong', `Upstream ${versionLabel} cannot be applied automatically`),
+        el('strong', `Update ${versionLabel} needs a maintainer’s help`),
       ),
       el('p.ds-muted', { style: 'margin:0;font-size:.9rem' }, reasonText),
-      el('div.home-bounce-actions', dismissBtn),
+      el('div.home-bounce-actions', checkAgain(), dismissBtn),
     );
   }
 
