@@ -1,10 +1,10 @@
-// Browser-side helper for opt-in Hosted MCP (OAuth-token-wrapped X25519 keys,
+// Browser-side helper for opt-in Hosted MCP (OAuth-token-wrapped X-Wing keys,
 // `_tendril/mcp/*`) and a one-shot sync-v3 pass (`_tendril/sync/*`) after it writes.
 //
-// The owner Worker (an administrator device) generates a revocable Ed25519 identity and
+// The owner Worker (an administrator device) generates a revocable ML-DSA-65 identity and
 // admits it as an agent member whose wrap key is the OAuth grant's `wrap_public_key`, so
 // ordinary `$keys` lockboxes (every epoch, including after key rotations) cover it. The
-// signing seed is X25519-sealed to that key for the host. Hosted MCP is host-trusted: the
+// signing seed is X-Wing-sealed to that key for the host. Hosted MCP is host-trusted: the
 // host opens the seed and lockboxes in RAM while it serves an authenticated MCP call.
 // Disconnecting removes the identity from `$admission` and rotates the page key.
 // The page imports `enableHostedMcp` at boot, but the Chronolog primitives are only
@@ -12,7 +12,7 @@
 // keeps the full peer-session/QuickJS graph out of the page's critical bundle.
 const chronolog = () => import('@chronolog/peer-session');
 
-const encoder = new TextEncoder();
+const encode = value => new TextEncoder().encode(value);
 
 function base64url(bytes) {
   let binary = '';
@@ -20,49 +20,11 @@ function base64url(bytes) {
   return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
-function asBuffer(bytes) {
-  const copy = new Uint8Array(bytes.byteLength);
-  copy.set(bytes);
-  return copy.buffer;
-}
-
-/**
- * Seal `{ signingSeedHex, signingPublicKey }` to an OAuth grant's X25519
- * `wrap_public_key` using the exact HKDF-SHA256 + AES-256-GCM envelope verified by
- * `server/src/mcp-crypto.ts`.
- */
+/** Seal the hosted signing seed to the grant's mandatory X-Wing public key. */
 export async function sealHostedKeys(wrapPublicKeyHex, material, aadContext) {
-  const { bytesToHex, hexToBytes } = await chronolog();
-  const recipientPubBytes = hexToBytes(wrapPublicKeyHex);
-  const recipientPub = await crypto.subtle.importKey('raw', asBuffer(recipientPubBytes), { name: 'X25519' }, false, []);
-  const ephemeral = await crypto.subtle.generateKey({ name: 'X25519' }, true, ['deriveBits']);
-  const ephemeralPubBytes = new Uint8Array(await crypto.subtle.exportKey('raw', ephemeral.publicKey));
-  const sharedBits = await crypto.subtle.deriveBits({ name: 'X25519', public: recipientPub }, ephemeral.privateKey, 256);
-  const salt = new Uint8Array(64);
-  salt.set(ephemeralPubBytes, 0);
-  salt.set(recipientPubBytes, 32);
-  const aad = encoder.encode(`tendriller-mcp-keys-v1:${aadContext}`);
-  const ikm = await crypto.subtle.importKey('raw', sharedBits, 'HKDF', false, ['deriveKey']);
-  const aesKey = await crypto.subtle.deriveKey(
-    { name: 'HKDF', hash: 'SHA-256', salt: asBuffer(salt), info: asBuffer(aad) },
-    ikm,
-    { name: 'AES-GCM', length: 256 },
-    false,
-    ['encrypt'],
-  );
-  const iv = crypto.getRandomValues(new Uint8Array(12));
-  const plaintext = encoder.encode(JSON.stringify(material));
-  const ciphertext = new Uint8Array(await crypto.subtle.encrypt(
-    { name: 'AES-GCM', iv: asBuffer(iv), additionalData: asBuffer(aad) },
-    aesKey,
-    asBuffer(plaintext),
-  ));
-  return encoder.encode(JSON.stringify({
-    v: 1,
-    epk: bytesToHex(ephemeralPubBytes),
-    iv: base64url(iv),
-    ct: base64url(ciphertext),
-  }));
+  if (!/^[0-9a-f]{2432}$/u.test(wrapPublicKeyHex ?? '') || typeof aadContext !== 'string' || !aadContext) throw Error('HOSTED_MCP_INPUT_INVALID');
+  const { sealKeyEnvelope } = await import('@tendriller/core/key-envelope');
+  return encode(JSON.stringify(await sealKeyEnvelope(wrapPublicKeyHex, material, 'tendriller-mcp-keys/v1', aadContext)));
 }
 
 /**
@@ -83,29 +45,32 @@ export function hostedMcpExtensions({ session, admission, base = null, fetchImpl
       if (name === 'hosted.remove') {
         // Remove the hosted identity from signed membership; removal always rotates the key.
         const [{ publicKey }] = args;
-        if (!/^[0-9a-f]{64}$/u.test(publicKey ?? '')) throw Error('HOSTED_MCP_INPUT_INVALID');
+        if (!/^[0-9a-f]{3904}$/u.test(publicKey ?? '')) throw Error('HOSTED_MCP_INPUT_INVALID');
         if (!session.isMember?.(publicKey)) return { removed: null };
         return admission.call('admission.remove', publicKey);
       }
       if (name !== 'hosted.seal') throw Object.assign(Error('EXTENSION_UNKNOWN'), { code: 'EXTENSION_UNKNOWN' });
       const [{ wrapPublicKey, aad, writer = true, handle }] = args;
-      if (!/^[0-9a-f]{64}$/u.test(wrapPublicKey ?? '') || typeof aad !== 'string' || !aad) throw Error('HOSTED_MCP_INPUT_INVALID');
-      const { createSigningIdentity, exportSigningIdentity } = await chronolog();
-      const hostedIdentity = await createSigningIdentity(), exported = await exportSigningIdentity(hostedIdentity);
-      // The grant's X25519 key is the member wrap key: lockboxes for this and every later epoch open with it.
+      if (!/^[0-9a-f]{2432}$/u.test(wrapPublicKey ?? '') || typeof aad !== 'string' || !aad) throw Error('HOSTED_MCP_INPUT_INVALID');
+      const { createSigningIdentity, exportSigningIdentity, destroySigningPrivateKey } = await chronolog();
+      const hostedIdentity = await createSigningIdentity();
+      try {
+      const exported = await exportSigningIdentity(hostedIdentity);
+      // The grant's X-Wing key is the member wrap key: lockboxes for this and every later epoch open with it.
       await admission.call('admission.addKey', hostedIdentity.publicKey, wrapPublicKey, {
         writer, subject: 'agent', label: handle ? `@${handle}` : 'Hosted MCP assistant',
       });
       // Its epoch keys are the `$keys` lockboxes `addKey` sealed to the grant key; only the signer is sealed here.
       const sealed = await sealHostedKeys(wrapPublicKey, { signingSeedHex: exported.privateKey, signingPublicKey: exported.publicKey }, aad);
       return { publicKey: exported.publicKey, wrappedKeysBase64: base64url(sealed) };
+      } finally { destroySigningPrivateKey(hostedIdentity.privateKey); }
     },
   });
 }
 
 /**
  * Opt this page into hosted MCP for an active OAuth grant.
- * Admits a fresh revocable Ed25519 identity sealed to `grant.wrap_public_key`.
+ * Admits a fresh revocable ML-DSA-65 identity sealed to `grant.wrap_public_key`.
  */
 export async function connectHostedMcpGrant({
   runtime = globalThis.window?.tendril,

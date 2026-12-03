@@ -9,6 +9,7 @@
 // Custom seed: HUB_CHAOS_SEED=12345 node --test scripts/test/project-hub-chaos.test.mjs
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { createHash } from 'node:crypto';
 import * as p from '@chronolog/peer-session';
 import { MemoryBytesStore } from '@chronolog/peer-session/kernel';
 import { createRng, parseSeed } from '../../test/chaos/prng.mjs';
@@ -20,6 +21,7 @@ import {
   projectHubImports,
   projectHubQueries,
   projectHubTopics,
+  resolveHubIdentity,
 } from '../../docs/tutorial/shared/helpers/project-hub.mjs';
 
 const pipe = agentPipe({ module: 'app/hub-events' });
@@ -209,7 +211,7 @@ test('multi-peer Project Hub chaos storm converges identically across 6 peers wi
   const widgetIds = ['w-cpu', 'w-lat', 'w-cov', 'w-diff'];
   const decisionIds = [];
   const actionIds = [];
-  const runnerId = `runner-${keys.machineA}-${'1'.repeat(32)}`;
+  const runnerId = `runner-${createHash('sha256').update(keys.machineA).digest('hex')}-${'1'.repeat(32)}`;
   const rooms = ['main', 'agents', 'session-auth', 'review-42'];
   const peerNames = ['laptop', 'phone', 'teammate', 'machineA', 'machineB'];
 
@@ -419,11 +421,15 @@ test('multi-peer Project Hub chaos storm converges identically across 6 peers wi
   // Invariant 2: Strict human-only ACLs held under concurrent agent attempts.
   const agentKeys = new Set([keys.machineA, keys.machineB]);
   for (const dec of baselineView.decisions) {
-    if (dec.decidedBy) assert.equal(agentKeys.has(dec.decidedBy), false, `Agent illegally decided ${dec.id}`);
+    const decidedBy = resolveHubIdentity(baselineView, dec.decidedByRef);
+    if (dec.decision !== null) assert.equal(typeof decidedBy, 'string', `Missing authenticated decision author for ${dec.id}`);
+    if (decidedBy) assert.equal(agentKeys.has(decidedBy), false, `Agent illegally decided ${dec.id}`);
   }
   for (const act of baselineView.hostActions) {
     if (act.kind !== 'scan_worktrees') {
-      assert.equal(agentKeys.has(act.requestedBy), false, `Agent illegally requested ${act.kind} (${act.id})`);
+      const requestedBy = resolveHubIdentity(baselineView, act.requestedByRef);
+      assert.equal(typeof requestedBy, 'string', `Missing authenticated action author for ${act.id}`);
+      assert.equal(agentKeys.has(requestedBy), false, `Agent illegally requested ${act.kind} (${act.id})`);
     }
   }
   assert.ok(acceptedOps > 220, `expected >220 accepted chaos ops, got ${acceptedOps}`);
@@ -545,6 +551,16 @@ test('busy-codebase scale flood: 64 worktrees, 30 large plans, 80 sessions & 156
   // Verify hubView payload stays compact (< 120 KB) despite ~360 KB of plans + 1500 events!
   const viewBytes = Buffer.byteLength(JSON.stringify(view), 'utf8');
   assert.ok(viewBytes < 120_000, `Expected compact hubView < 120 KB, got ${viewBytes} bytes`);
+  assert.deepEqual(view.identities, [dev.identity.publicKey], 'complete authenticated key is interned once');
+  assert.ok(view.events.every(event => resolveHubIdentity(view, event.authorRef) === dev.identity.publicKey));
+  const raw = await session.readView();
+  try {
+    const rows = await raw.query('hub', null);
+    assert.deepEqual(rows.identities, [dev.identity.publicKey]);
+    assert.ok(Buffer.byteLength(JSON.stringify(rows), 'utf8') < 120_000, 'reducer bridge also carries compact identities');
+  } finally { raw.release(); }
+  t.diagnostic(`Compact full-width hubView: ${viewBytes} bytes`);
+  assert.equal(view.events[0].authorFingerprint, createHash('sha256').update(dev.identity.publicKey).digest('hex'));
 
   // Verify paginated hubHistory retrieves all 65 archived sessions cleanly.
   const page1 = await hub.history({ state: 'ended', limit: 40, offset: 0 });

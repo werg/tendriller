@@ -139,7 +139,7 @@ describe('Public forks and ephemeral tryouts', () => {
   });
 
   it('advertises all 5 git-less source_* tools on Hosted MCP tools/list', async () => {
-    const pair = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']) as CryptoKeyPair;
+    const pair = await crypto.subtle.generateKey({ name: 'RSASSA-PKCS1-v1_5', modulusLength: 3072, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' }, true, ['sign', 'verify']) as CryptoKeyPair;
     const privateJwk = await crypto.subtle.exportKey('jwk', pair.privateKey) as JsonWebKey;
     const mcpEnv = {
       ...env,
@@ -147,7 +147,7 @@ describe('Public forks and ephemeral tryouts', () => {
         resource: `${publicBase(env)}/mcp`,
         clients: [{ id: 'test-client', name: 'Test', redirectUris: ['https://example.com/cb'], scopes: ['applications:read'] }],
       }),
-      OAUTH_SIGNING_JWK: JSON.stringify({ ...privateJwk, kid: 'signing-1', alg: 'ES256' }),
+      OAUTH_SIGNING_JWK: JSON.stringify({ ...privateJwk, kid: 'signing-1', alg: 'RS256' }),
     };
     const res = await route(new Request(`${publicBase(env)}/mcp`, {
       method: 'POST',

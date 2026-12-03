@@ -2,6 +2,7 @@
 // admission separately verifies the source computation and exact device grant.
 const CHANNEL = 'tendriller-sharing/v1';
 const HEX = /^[0-9a-f]{64}$/u;
+const SIGNING_KEY = /^[0-9a-f]{3904}$/u, WRAP_KEY = /^[0-9a-f]{2432}$/u;
 const hex = bytes => Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
 const secureOrigin = raw => {
   const u = new URL(raw);
@@ -30,7 +31,7 @@ export async function prepareHomeCustody(session, target) {
   const packet = await session.observations.share(exportName, target);
   const expected = packet.certificate.result?.value;
   if (expected?.group !== group || !Number.isSafeInteger(expected.epoch) || expected.epoch < 0 || !HEX.test(expected.keyCommitment ?? '') ||
-      !HEX.test(expected.mailboxVerifyKey ?? '') || expected.rotateOnRemove !== true) throw new Error('Home recovery group must rotate on removal.');
+      !SIGNING_KEY.test(expected.mailboxVerifyKey ?? '') || expected.rotateOnRemove !== true) throw new Error('Home recovery group must rotate on removal.');
   return { source: packet.certificate.source, group, exportName, packet };
 }
 
@@ -59,8 +60,7 @@ export function attachHomeSharingResponder({ session, getPageSecret, isAllowedOr
   async function onMessage(event) {
     const d = event.data;
     if (closed || !d || d.channel !== CHANNEL || d.type !== 'request' || !HEX.test(d.logId ?? '') || !/^[0-9a-f]{32}$/u.test(d.nonce ?? '') ||
-        !HEX.test(d.device?.publicKey ?? '') || !HEX.test(d.device?.wrapKey ?? '') ||
-        (d.device.pqWrapKey !== undefined && !/^[0-9a-f]{2432}$/u.test(d.device.pqWrapKey)) || !event.source) return;
+        !SIGNING_KEY.test(d.device?.publicKey ?? '') || !WRAP_KEY.test(d.device?.wrapKey ?? '') || !event.source) return;
     if (!await isAllowedOrigin(event.origin, d.logId) || !HEX.test(await getPageSecret(event.origin, d.logId) ?? '') || closed) return;
     const key = event.origin + ':' + d.nonce;
     const existing = peers.get(key);
@@ -75,12 +75,12 @@ export function attachHomeSharingResponder({ session, getPageSecret, isAllowedOr
     peers.set(key, peer);
     try {
       // Explicit fields: a child must never override the allowlisted target or reducer action.
-      const device = { publicKey: d.device.publicKey, wrapKey: d.device.wrapKey, ...(d.device.pqWrapKey ? { pqWrapKey: d.device.pqWrapKey } : {}) };
+      const device = { publicKey: d.device.publicKey, wrapKey: d.device.wrapKey };
       const state = (await session.query('$devices').catch(error => {
         if (String(error?.message).includes('APPLICATION_QUERY_UNKNOWN')) return { value: null };
         throw error;
       })).value;
-      const match = Object.entries(state?.grants ?? {}).find(([, g]) => g.target === d.logId && g.publicKey === device.publicKey && g.wrapKey === device.wrapKey && g.pqWrapKey === device.pqWrapKey);
+      const match = Object.entries(state?.grants ?? {}).find(([, g]) => g.target === d.logId && g.publicKey === device.publicKey && g.wrapKey === device.wrapKey);
       const live = match && (await session.query('$devices', { generation: match[0] })).value;
       const grant = live ? { source: (await session.extensions.call('admission.state', [])).logId, generation: match[0] }
         : await session.observations.authorizeDevice({ ...device, target: d.logId });
@@ -127,8 +127,8 @@ export function requestHomeSharing(session, homeUrl, { targetWindow = globalThis
   const ready = (async () => {
     const identity = await session.extensions.call('admission.sharing.identity', []);
     if (closed || session.signal?.aborted) throw new Error('Home authorization cancelled.');
-    const { logId, publicKey, wrapKey, pqWrapKey } = identity;
-    const device = { publicKey, wrapKey, ...(pqWrapKey ? { pqWrapKey } : {}) };
+    const { logId, publicKey, wrapKey } = identity;
+    const device = { publicKey, wrapKey };
     return new Promise((resolve, reject) => {
       let admitted = false, working = false, retryWork;
       const queue = [];

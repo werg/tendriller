@@ -338,7 +338,7 @@ export async function handleRealtimeSfu(
     const body = await readJson(req, 64 * 1024);
     if (!isPlainObject(body)) throw new HttpError(400, "bad_request");
     const callId = validId(body.callId ?? "main", 64);
-    const peerId = validId(body.peerId, 128);
+    const peerId = validId(body.peerId, 3904);
     const map = roomMap(t);
     // Evict any prior stale session for the same peer/call/route on reload before checking capacity.
     for (const [oldId, existing] of map.entries()) {

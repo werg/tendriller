@@ -4,7 +4,7 @@ import { createPeerDiscoveryWatcher, createPeersClient, PEER_DISCOVERY_PROTOCOL,
   validatePeerDiscoveryNotification } from '../peers.mjs';
 import { createAgentClient } from '../client.mjs';
 import { fakeHub, TOKEN, PAGE } from './support/fake-hub.mjs';
-const peerId = 'ab'.repeat(32);
+const peerId = 'ab'.repeat(1952);
 const flush = () => new Promise(resolve => setImmediate(resolve));
 class Socket extends EventTarget {
   readyState = 1; sent = []; closes = [];

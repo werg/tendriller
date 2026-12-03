@@ -1489,7 +1489,7 @@ function render(value, { schema, labels, key, roster, hide, depth }) {
     const s = value.trim();
     if (fmt === 'date-time' || fmt === 'date' || (ISO.test(s) && !Number.isNaN(Date.parse(s)))) return timeAgo(s);
     if (HEX.test(s) || fmt === 'hash' || fmt === 'identity') {
-      const person = /^[0-9a-f]{64}$/i.test(s) && (IDENTITY_KEY.test(k) || lookupIdentity(s, roster));
+      const person = /^[0-9a-f]{3904}$/i.test(s) && (IDENTITY_KEY.test(k) || lookupIdentity(s, roster));
       return fmt === 'identity' || person ? identityChip(s, { roster }) : hashChip(s);
     }
     if (/^https?:\/\/\S+$/i.test(s)) { try { const u = new URL(s); return el('a', { href: u.href, target: '_blank', rel: 'noopener noreferrer' }, u.host + (u.pathname === '/' ? '' : u.pathname)); } catch { /* text */ } }

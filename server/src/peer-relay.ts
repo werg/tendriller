@@ -4,6 +4,7 @@ import { acquireRelayLease, getAccountEntitlements, quotaError, recordAccountUsa
 import { HttpError } from './http';
 import { requireLease } from './capacity';
 import type { Tendril } from './tendril';
+import { readSocketAttachment, writeSocketAttachment, retainSocketAttachment, deleteSocketAttachment } from './socket-state';
 
 type Lane = 'reliable' | 'live';
 type Pending = [sequence: number, receipt: string, bytes: number];
@@ -72,8 +73,8 @@ function recordRelayPacketInMemory(t: Tendril, session: string, bytes: number, n
     flushRelayUsage(t, session, false);
   }
 }
-const attachment = (ws: WebSocket): Attachment | null => {
-  const value = ws.deserializeAttachment() as (Omit<Attachment, 'pending'> & { pending: ArrayBuffer }) | null;
+const attachment = (t: Tendril, ws: WebSocket): Attachment | null => {
+  const value = readSocketAttachment<Omit<Attachment, 'pending'> & { pending: ArrayBuffer }>(t, ws);
   if (value?.kind !== 'peer-relay') return null;
   const bytes = new Uint8Array(value.pending), view = new DataView(value.pending), pending: Pending[] = [];
   for (let offset = 0; offset < bytes.length; offset += 24) pending.push([view.getUint32(offset),
@@ -88,11 +89,12 @@ function write(ws: WebSocket, value: Attachment): void {
     view.setUint32(offset, sequence); view.setUint32(offset + 20, length);
     for (let i = 0; i < 16; i++) bytes[offset + 4 + i] = Number.parseInt(token.slice(i * 2, i * 2 + 2), 16);
   }
-  ws.serializeAttachment({ ...value, pending: bytes.buffer });
+  const { ready, expiresAt, authorizedUntil, received, progressAt, window, packets, liveWindow } = value;
+  retainSocketAttachment(ws, { ready, expiresAt, authorizedUntil, received, pending: bytes.buffer, progressAt, window, packets, liveWindow });
 }
 /** Each endpoint's paired socket, rechecked on every use. */
 const paired = new WeakMap<WebSocket, WebSocket>();
-export const isRelaySocket = (ws: WebSocket): boolean => attachment(ws) !== null;
+export const isRelaySocket = (ws: WebSocket): boolean => ws.deserializeAttachment()?.kind === 'peer-relay';
 const all = (t: Tendril) => t.ctx.getWebSockets('peer-relay');
 function owner(t: Tendril, principal: Principal): string {
   return participantIdentity(t, principal).route;
@@ -112,12 +114,16 @@ async function authorize(t: Tendril, principal: Principal): Promise<number> {
   return until;
 }
 function members(t: Tendril, session: string): WebSocket[] {
-  return all(t).filter(ws => ws.readyState === WebSocket.READY_STATE_OPEN && attachment(ws)?.session === session);
+  return all(t).filter(ws => ws.readyState === WebSocket.READY_STATE_OPEN && attachment(t, ws)?.session === session);
 }
 function closeSession(t: Tendril, session: string, code: number, reason: string): void {
   finishRefresh(t, session);
   flushRelayUsage(t, session, true);
-  for (const ws of members(t, session)) ws.close(code, reason);
+  for (const ws of all(t)) {
+    if (attachment(t, ws)?.session !== session) continue;
+    deleteSocketAttachment(t, ws);
+    if (ws.readyState === WebSocket.READY_STATE_OPEN) ws.close(code, reason);
+  }
   t.scheduleAlarm();
 }
 function deadline(value: Attachment): number {
@@ -126,8 +132,9 @@ function deadline(value: Attachment): number {
 }
 function active(t: Tendril): WebSocket[] {
   return all(t).filter(ws => {
-    const value = attachment(ws);
-    if (!value || ws.readyState !== WebSocket.READY_STATE_OPEN) return false;
+    const value = attachment(t, ws);
+    if (!value) { if (ws.readyState === WebSocket.READY_STATE_OPEN) ws.close(4003, 'Peer relay state unavailable'); return false; }
+    if (ws.readyState !== WebSocket.READY_STATE_OPEN) return false;
     try { owner(t, value.principal); }
     catch { closeSession(t, value.session, 4003, 'Peer host access revoked'); return false; }
     if (value.expiresAt <= t.now() || value.pending.length && value.progressAt + LIMITS.progressMs <= t.now()) {
@@ -139,7 +146,7 @@ function active(t: Tendril): WebSocket[] {
 /** End only the bounded bridge invocation's relay, including its remote half. */
 export function closePeerRelayRoutes(t: Tendril, peerId: string): void {
   const sessions = new Set(all(t).flatMap(socket => {
-    const value = attachment(socket);
+    const value = attachment(t, socket);
     return value && (value.peerId === peerId || value.remotePeerId === peerId) ? [value.session] : [];
   }));
   for (const session of sessions) closeSession(t, session, 1000, 'Assistant call complete');
@@ -147,7 +154,7 @@ export function closePeerRelayRoutes(t: Tendril, peerId: string): void {
 
 export function nextRelayDeadline(t: Tendril): number | null {
   const times = all(t).flatMap(ws => {
-    const value = attachment(ws);
+    const value = attachment(t, ws);
     return value && ws.readyState === WebSocket.READY_STATE_OPEN ? [deadline(value)] : [];
   });
   return times.length ? Math.min(...times) : null;
@@ -171,7 +178,7 @@ function refreshMembers(t: Tendril, session: string, state: Refresh): Attachment
       current.some(ws => !state.sockets.includes(ws)) || now >= state.startedAt + refreshTimeoutMs)
     throw new Error('Relay authorization expired');
   return current.map(ws => {
-    const value = attachment(ws)!;
+    const value = attachment(t, ws)!;
     if (!value.ready || owner(t, value.principal) !== value.owner || value.expiresAt <= now ||
         value.pending.length && value.progressAt + LIMITS.progressMs <= now) throw new Error('Relay expired');
     return value;
@@ -197,7 +204,7 @@ async function refreshSession(t: Tendril, session: string, state: Refresh): Prom
       if (!allowed) throw new Error('Peer account access revoked');
     }
     // Start the lease before the first policy read, so slow reads cannot extend its bound.
-    for (const ws of state.sockets) write(ws, { ...attachment(ws)!, authorizedUntil: state.startedAt + LIMITS.authorizationMs });
+    for (const ws of state.sockets) write(ws, { ...attachment(t, ws)!, authorizedUntil: state.startedAt + LIMITS.authorizationMs });
     while (refreshing.get(t)?.get(session) === state && state.queue.length) {
       const next = state.queue.shift()!;
       if ('credit' in next) next.socket.send(next.credit);
@@ -229,22 +236,22 @@ export async function handleRelay(t: Tendril, req: Request, url: URL, principal:
     throw new HttpError(400, 'bad_request', `Relay requires ${PEER_RELAY_PROTOCOL}`);
   const channel = url.searchParams.get('channel'), peerId = url.searchParams.get('peerId'), remotePeerId = url.searchParams.get('remotePeerId'), lane = url.searchParams.get('lane');
   if (!channel || !/^[A-Za-z0-9_.:-]{1,160}$/.test(channel) || !peerId || !remotePeerId ||
-      !/^[0-9a-f]{64}$/.test(peerId) || !/^[0-9a-f]{64}$/.test(remotePeerId) || peerId === remotePeerId || !['reliable', 'live'].includes(lane ?? ''))
+      !/^[0-9a-f]{3904}$/.test(peerId) || !/^[0-9a-f]{3904}$/.test(remotePeerId) || peerId === remotePeerId || !['reliable', 'live'].includes(lane ?? ''))
     throw new HttpError(400, 'bad_request', 'Relay needs a bounded channel, reciprocal signing identities and lane');
   const requestedWindow = url.searchParams.get('liveWindow');
   const liveWindow = requestedWindow === null ? LIMITS.livePendingPackets : Number(requestedWindow);
   if (requestedWindow !== null && (!/^[1-9][0-9]?$/.test(requestedWindow) || liveWindow > LIMITS.livePendingPackets))
     throw new HttpError(400, 'bad_request', `liveWindow must be 1-${LIMITS.livePendingPackets}`);
   const authorizedUntil = await authorize(t, principal);
-  const owned = owner(t, principal), sockets = active(t), existing = sockets.filter(ws => attachment(ws)!.channel === channel);
+  const owned = owner(t, principal), sockets = active(t), existing = sockets.filter(ws => attachment(t, ws)!.channel === channel);
   if (existing.some(ws => {
-    const value = attachment(ws)!;
+    const value = attachment(t, ws)!;
     return value.ready || value.peerId === peerId && (value.owner !== owned || value.lane === lane) ||
       !(value.peerId === peerId && value.remotePeerId === remotePeerId || value.peerId === remotePeerId && value.remotePeerId === peerId);
   })) throw new HttpError(409, 'peer_channel_full', 'A relay pairs exactly two endpoints with two distinct lanes');
-  const first = existing.length ? attachment(existing[0])! : null;
+  const first = existing.length ? attachment(t, existing[0])! : null;
   // One relay session is one unit, whichever endpoints' sockets hold it.
-  await requireLease(t, principal, 'relay', sockets.map(ws => ({ principal: attachment(ws)!.principal, unit: attachment(ws)!.session })),
+  await requireLease(t, principal, 'relay', sockets.map(ws => ({ principal: attachment(t, ws)!.principal, unit: attachment(t, ws)!.session })),
     'peer_quota', 'The bounded relay directory is full', first?.session);
   const now = t.now();
   const sessionId = first?.session ?? crypto.randomUUID();
@@ -283,7 +290,9 @@ export async function handleRelay(t: Tendril, req: Request, url: URL, principal:
   const value: Attachment = { kind: 'peer-relay', channel, session: sessionId, peerId, remotePeerId, lane: lane as Lane,
     owner: owned, principal, ready: false, expiresAt: first?.expiresAt ?? now + LIMITS.pairingMs,
     authorizedUntil, received: 0, pending: [], progressAt: now, window: now, packets: 0, liveWindow };
-  t.ctx.acceptWebSocket(server, ['peer-relay']); write(server, value);
+  t.ctx.acceptWebSocket(server, ['peer-relay']);
+  writeSocketAttachment(t, server, { kind: value.kind, channel, session: sessionId, peerId, remotePeerId, lane: value.lane, owner: owned, principal });
+  write(server, value);
   const group = [...existing, server];
   if (group.length === 4) {
     if (pageOwner) {
@@ -292,11 +301,11 @@ export async function handleRelay(t: Tendril, req: Request, url: URL, principal:
       map.set(sessionId, { accountId: pageOwner, lastFlushAt: now, lastPacketAt: now, pendingBytes: 0, pendingMs: 0 });
     }
     for (const socket of group) {
-      const current = attachment(socket)!;
+      const current = attachment(t, socket)!;
       write(socket, { ...current, ready: true, expiresAt: now + sessionLifetimeMs });
     }
     for (const socket of group) {
-      const current = attachment(socket)!;
+      const current = attachment(t, socket)!;
       socket.send(JSON.stringify({ t: 'ready', version: 1, session: current.session, lane: current.lane, peerId: current.peerId, remotePeerId: current.remotePeerId,
         liveWindow: current.liveWindow }));
     }
@@ -310,7 +319,7 @@ function endpoints(t: Tendril, value: Attachment, self: WebSocket): Route {
   const now = t.now();
   if (!value.ready || value.expiresAt <= now || value.pending.length && value.progressAt + LIMITS.progressMs <= now) throw new Error('Relay expired');
   const pairs = (socket: WebSocket) => {
-    const recipient = attachment(socket);
+    const recipient = attachment(t, socket);
     return !!recipient && socket.readyState === WebSocket.READY_STATE_OPEN && recipient.session === value.session &&
       recipient.peerId === value.remotePeerId && recipient.remotePeerId === value.peerId && recipient.lane === value.lane;
   };
@@ -320,15 +329,16 @@ function endpoints(t: Tendril, value: Attachment, self: WebSocket): Route {
     if (!other) throw new Error('Relay peer disconnected');
     paired.set(self, other);
   }
-  const recipient = attachment(other)!; owner(t, recipient.principal);
+  const recipient = attachment(t, other)!; owner(t, recipient.principal);
   if (!recipient.ready || recipient.expiresAt <= now || recipient.pending.length && recipient.progressAt + LIMITS.progressMs <= now)
     throw new Error('Relay expired');
   return { value, other, recipient };
 }
 /** Warm traffic is synchronous. Only expired admission temporarily buffers a bounded burst. */
 export function handleRelayMessage(t: Tendril, ws: WebSocket, message: string | ArrayBuffer): void | Promise<void> {
-  const value = attachment(ws);
-  if (!value || ws.readyState !== WebSocket.READY_STATE_OPEN) return;
+  const value = attachment(t, ws);
+  if (ws.readyState !== WebSocket.READY_STATE_OPEN) return;
+  if (!value) { ws.close(4003, 'Peer relay state unavailable'); return; }
   try {
     const route = endpoints(t, value, ws), existing = refreshing.get(t)?.get(value.session);
     if (!existing && Math.min(value.authorizedUntil, route.recipient.authorizedUntil) > t.now()) return forward(t, ws, message, route);
@@ -357,8 +367,9 @@ function receiveReceipt(t: Tendril, message: string, { value, other, recipient }
 
 /** No ciphertext survives forwarding in attachments or storage. */
 function forward(t: Tendril, ws: WebSocket, message: string | ArrayBuffer, checked?: Route): void {
-  const value = checked?.value ?? attachment(ws);
-  if (!value || ws.readyState !== WebSocket.READY_STATE_OPEN) return;
+  const value = checked?.value ?? attachment(t, ws);
+  if (ws.readyState !== WebSocket.READY_STATE_OPEN) return;
+  if (!value) { ws.close(4003, 'Peer relay state unavailable'); return; }
   try {
     const route = checked ?? endpoints(t, value, ws), { other, recipient } = route;
     if (Math.min(value.authorizedUntil, recipient.authorizedUntil) <= t.now()) throw new Error('Relay authorization expired');
@@ -386,6 +397,7 @@ function forward(t: Tendril, ws: WebSocket, message: string | ArrayBuffer, check
   } catch { closeSession(t, value.session, 1008, 'Invalid or unauthorized peer relay'); }
 }
 export function closeRelay(t: Tendril, ws: WebSocket): void {
-  const value = attachment(ws);
+  const value = attachment(t, ws);
   if (value) closeSession(t, value.session, 1013, 'Peer relay disconnected');
+  deleteSocketAttachment(t, ws);
 }

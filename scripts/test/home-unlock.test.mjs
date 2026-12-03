@@ -196,7 +196,7 @@ test('browser-to-browser #home-enroll= enrolls a child page keyring from Home an
           if (name === 'admission.state') return { phase: 'admitted', logId: LOG_A, administrator: true };
           if (name === 'admission.keyring.enroll') {
             enrolledArgs = args;
-            return { keyring: 'f'.repeat(64) };
+            return { keyring: 'f'.repeat(3904) };
           }
           return {};
         },
@@ -204,7 +204,7 @@ test('browser-to-browser #home-enroll= enrolls a child page keyring from Home an
     };
     attachChildHomeUnlock(childSession, childWin, captured);
     const res = await enrollPromise;
-    assert.equal(res.keyring, 'f'.repeat(64));
+    assert.equal(res.keyring, 'f'.repeat(3904));
     assert.equal(enrolledArgs?.[0], pageSecret);
     assert.deepEqual(enrolledArgs?.[1], { scope: 'home', custody });
 

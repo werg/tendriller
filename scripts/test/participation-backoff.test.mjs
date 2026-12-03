@@ -14,8 +14,8 @@ const noFacts = {
 };
 
 function makeStubController({ stableLinkMs, dropAfterMs }) {
-  const selfKey = '11'.repeat(32);
-  const remoteKey = '22'.repeat(32);
+  const selfKey = '11'.repeat(1952);
+  const remoteKey = '22'.repeat(1952);
   const sessionAbort = new AbortController();
   const attempts = [];
   const peers = {
@@ -135,8 +135,8 @@ test('a peer link that stays healthy for stableLinkMs resets reconnect retryCoun
 });
 
 test('a failed connection attempt still schedules a peer retry after clearing opening state', async () => {
-  const selfKey = '11'.repeat(32);
-  const remoteKey = '22'.repeat(32);
+  const selfKey = '11'.repeat(1952);
+  const remoteKey = '22'.repeat(1952);
   const sessionAbort = new AbortController();
   let dialCount = 0;
   const peers = {
@@ -213,7 +213,7 @@ test('a failed connection attempt still schedules a peer retry after clearing op
 test('a host sync refused with 429 waits for the host Retry-After before the next round', async () => {
   // The session's scheduler runs on a manual clock: rounds happen only when the test advances it,
   // so the Retry-After gap is exact whatever the machine's load.
-  const selfKey = '11'.repeat(32);
+  const selfKey = '11'.repeat(1952);
   const sessionAbort = new AbortController();
   const c = manualClock(Date.now());
   const rounds = [];
@@ -268,7 +268,7 @@ test('a host sync refused with 429 waits for the host Retry-After before the nex
 });
 
 test('a tab asks participation to link its call members through the participation.preferPeers owner extension', async () => {
-  const selfKey = '11'.repeat(32), bob = '22'.repeat(32);
+  const selfKey = '11'.repeat(1952), bob = '22'.repeat(1952);
   const sessionAbort = new AbortController();
   const idle = signal => ({
     ready: Promise.resolve(), closed: Promise.resolve({ code: 1000, reason: '' }),
@@ -289,7 +289,7 @@ test('a tab asks participation to link its call members through the participatio
   const controller = participateApplication(session, { peers, passiveDialDelayMs: 0, async openDirectConnection() { throw new Error('unused'); } });
   try {
     // Its own key and anything that is not a public key are left out.
-    assert.deepEqual(await controller.extensions.call('participation.preferPeers', [[bob, selfKey, 'not-a-key']]), { preferred: [bob] });
+    assert.deepEqual(await controller.extensions.call('participation.preferPeers', [[bob, selfKey, 'ab'.repeat(32), 'not-a-key']]), { preferred: [bob] });
     assert.deepEqual(await controller.extensions.call('participation.preferPeers', [[]]), { preferred: [] });
     await assert.rejects(controller.extensions.call('participation.unknown', []), { code: 'EXTENSION_UNKNOWN' });
   } finally {
@@ -303,8 +303,8 @@ test('a tab asks participation to link its call members through the participatio
 // cancelled its own passive fallback dial, an answered invitation used to be the other side's to
 // retry, and the directory did not change, so nothing dialed again: 0 links until a reload.
 test('a failed answer to an invitation is retried by this device until it links (no reload)', async () => {
-  const selfKey = '33'.repeat(32);
-  const remoteKey = '22'.repeat(32);
+  const selfKey = '33'.repeat(1952);
+  const remoteKey = '22'.repeat(1952);
   const sessionAbort = new AbortController();
   let attempts = 0, invited = 0;
   const peers = {
@@ -381,8 +381,8 @@ test('a failed answer to an invitation is retried by this device until it links 
 // directory and pings its discovery and invitation sockets (a half-open invitation socket the host
 // already dropped is how the other side's invitations stop arriving), with no reload.
 test('an isolated peer (0 links, a wanted neighbour listed) probes its sockets and re-reads the directory', async () => {
-  const selfKey = '11'.repeat(32);
-  const remoteKey = '22'.repeat(32);
+  const selfKey = '11'.repeat(1952);
+  const remoteKey = '22'.repeat(1952);
   const sessionAbort = new AbortController();
   let probes = 0, reads = 0;
   const peers = {

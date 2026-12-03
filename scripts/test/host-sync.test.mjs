@@ -34,6 +34,116 @@ function memoryHost({ getMeta } = {}) {
   return { facts, handler: createHttpSyncHandler({ store, basePath: '/_tendril' }) };
 }
 
+test('host sync follows complete CAS digests without splitting post-quantum keys and proofs', async () => {
+  const device = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
+  const created = await createLogGenesis({ privateLog: false,
+    creator: { publicKey: device.identity.publicKey, wrapKey: device.wrapKey.publicKey, reader: true, writer: true, administrator: true },
+    imports: { 'app/notes': REDUCER }, topics: { notes: { module: 'app/notes' } },
+  });
+  const session = await createApplicationSession({ device, genesis: created.genesisBytes, casNodes: created.casNodes, definition });
+  const digest = 'fe'.repeat(32), requested = new Set(), host = memoryHost();
+  const observed = new Proxy(session, { get(target, key) {
+    if (key === 'exportCasNodes') return (roots, ...options) => {
+      for (const root of roots) requested.add(root);
+      return target.exportCasNodes(roots, ...options);
+    };
+    const value = Reflect.get(target, key, target);
+    return typeof value === 'function' ? value.bind(target) : value;
+  } });
+  let handle;
+  try {
+    await (await session.command('say', JSON.stringify({ publicKey: 'ab'.repeat(1952), wrapKey: 'cd'.repeat(1216),
+      signature: 'ef'.repeat(3309), content: `cas:sha256-${digest}` }))).materialized();
+    handle = acquireHostSync(observed, { syncEndpoint: { baseUrl: 'https://host.test/_tendril',
+      fetch: (url, init) => host.handler(new Request(url, init)) } });
+    await handle.synchronize();
+    assert.ok(requested.has(digest), 'the complete named CAS digest still reaches the exporter');
+    for (const prefix of ['ab', 'cd', 'ef']) assert.equal(requested.has(prefix.repeat(32)), false,
+      'a long cryptographic value never becomes a sequence of false content addresses');
+  } finally { handle?.release(); await session.close(); }
+});
+
+test('proactive CAS respects the shared 256-node cap when Chronolog already attached a full batch', async () => {
+  const device = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
+  const created = await createLogGenesis({ privateLog: false,
+    creator: { publicKey: device.identity.publicKey, wrapKey: device.wrapKey.publicKey, reader: true, writer: true, administrator: true },
+    imports: { 'app/notes': REDUCER }, topics: { notes: { module: 'app/notes' } },
+  });
+  const session = await createApplicationSession({ device, genesis: created.genesisBytes, casNodes: created.casNodes, definition });
+  const needed = [];
+  for (let i = 0; i < 256; i++) needed.push(await session.cas.put(new TextEncoder().encode(`previous-fact-dependency-${i}`), [], 'public'));
+  const extra = await session.cas.put(new TextEncoder().encode('new-fact-dependency'), [], 'public');
+  needed.push(extra);
+  const hosted = new Map(), facts = new Map(), counts = [];
+  const handler = createHttpSyncHandler({ store: {
+    listIds: async () => [...facts.keys()],
+    getFacts: async (_scope, ids) => ids.filter(id => facts.has(id)).map(id => facts.get(id)),
+    getMeta: async () => ({ casWant: needed.filter(hash => !hosted.has(hash)).slice(0, 256) }),
+    putFacts: async (_scope, items, nodes) => {
+      for (const item of items) facts.set(item.id, item);
+      for (const item of nodes) hosted.set(item.hash, item.bytes);
+      return { accepted: items.length };
+    },
+  } });
+  let handle;
+  try {
+    await (await session.command('say', `cas:sha256-${extra}`)).materialized();
+    handle = acquireHostSync(session, { syncEndpoint: { baseUrl: 'https://host.test', fetch: async (url, init) => {
+      const request = decodeHttpSyncPayload(init.body);
+      counts.push(request.casPush?.length ?? 0);
+      assert.ok(init.body.byteLength <= 8 * 1024 * 1024);
+      return handler(new Request(url, init));
+    } } });
+    await handle.synchronize();
+    assert.equal(hosted.size, needed.length);
+    assert.ok(counts.includes(256), 'the host-requested batch filled the shared count quota');
+    assert.ok(counts.every(count => count <= 256), 'opportunistic attachments never exceed that quota');
+  } finally { handle?.release(); await session.close(); }
+});
+
+test('named CAS prefetch follows byte-limited reply continuations until every requested root is held', async () => {
+  const writerDevice = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
+  const readerDevice = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
+  const created = await createLogGenesis({ privateLog: false,
+    creator: { publicKey: writerDevice.identity.publicKey, wrapKey: writerDevice.wrapKey.publicKey, reader: true, writer: true, administrator: true },
+    members: [{ publicKey: readerDevice.identity.publicKey, wrapKey: readerDevice.wrapKey.publicKey, reader: true }],
+    imports: { 'app/notes': REDUCER }, topics: { notes: { module: 'app/notes' } },
+  });
+  const open = device => createApplicationSession({ device, genesis: created.genesisBytes, casNodes: created.casNodes, definition });
+  const writer = await open(writerDevice), reader = await open(readerDevice);
+  const hashes = [];
+  for (let i = 0; i < 20; i++) {
+    const bytes = new Uint8Array(3000).fill(i);
+    hashes.push(await writer.cas.put(bytes, [], 'public'));
+  }
+  let handle, pulls = 0;
+  try {
+    await (await writer.command('say', hashes.map(hash => `cas:sha256-${hash}`).join(' '))).materialized();
+    const ids = writer.factIds('public').ids('');
+    const facts = new Map();
+    for (const id of ids) {
+      const exported = await writer.exportFactsById('public', [id]);
+      if (exported.publicOps[0]) facts.set(id, { id, bytes: exported.publicOps[0] });
+    }
+    const handler = createHttpSyncHandler({ maxResponseBytes: 10_000, store: {
+      listIds: async () => [...facts.keys()],
+      getFacts: async (_scope, requested) => requested.filter(id => facts.has(id)).map(id => facts.get(id)),
+      getCasNodes: async (_scope, requested) => writer.exportCasNodes(requested, false),
+      putFacts: async () => ({ accepted: 0 }),
+    } });
+    handle = acquireHostSync(reader, { syncEndpoint: { baseUrl: 'https://host.test', fetch: async (url, init) => {
+      const request = decodeHttpSyncPayload(init.body);
+      if (request.casWant?.length) pulls++;
+      const response = await handler(new Request(url, init));
+      assert.ok((await response.clone().arrayBuffer()).byteLength <= 10_000);
+      return response;
+    } } });
+    await handle.synchronize();
+    assert.ok(pulls > 1, 'the requested CAS cannot fit in one reply');
+    for (const hash of hashes) assert.ok(reader.cas.hasSync(hash, 'public'), 'every explicitly named root is fetched during the same round');
+  } finally { handle?.release(); await reader.close(); await writer.close(); }
+});
+
 test('successful mailbox rounds publish changed trim evidence locally, and releasing the link is idempotent', async () => {
   const device = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
   const created = await createLogGenesis({ privateLog: true,

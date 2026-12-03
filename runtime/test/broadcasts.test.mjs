@@ -42,8 +42,8 @@ function setup({ broadcastKeys, fetchImpl }) {
   return { controller, api: controller.api, storage };
 }
 
-test('createBroadcastsStore verifies Ed25519 signatures, rejects tampered notices, matches agentless pages, and honors dismissible', async () => {
-  const { publicJwk, privateJwk } = await generateBroadcastKeyPair();
+test('createBroadcastsStore verifies ML-DSA-65 signatures, rejects tampered notices, matches agentless pages, and honors dismissible', async () => {
+  const { publicKey, privateKey } = await generateBroadcastKeyPair();
   const issuer = 'https://tendriller.dev';
 
   const validDismissible = await signBroadcastPayload({
@@ -64,7 +64,7 @@ test('createBroadcastsStore verifies Ed25519 signatures, rejects tampered notice
     created_at: Date.now() - 1000,
     expires_at: null,
     superseded_by: null,
-  }, privateJwk);
+  }, privateKey);
 
   const criticalUndismissible = await signBroadcastPayload({
     schema_version: 1,
@@ -84,7 +84,7 @@ test('createBroadcastsStore verifies Ed25519 signatures, rejects tampered notice
     created_at: Date.now() - 500,
     expires_at: null,
     superseded_by: null,
-  }, privateJwk);
+  }, privateKey);
 
   const tampered = {
     payload: { ...validDismissible.payload, id: 'bc_' + 'e'.repeat(26), title: 'Forged' },
@@ -92,14 +92,14 @@ test('createBroadcastsStore verifies Ed25519 signatures, rejects tampered notice
   };
 
   const { api } = setup({
-    broadcastKeys: [publicJwk],
+    broadcastKeys: [publicKey],
     fetchImpl: async () => ({
       ok: true,
       status: 200,
       headers: { get: name => (name === 'ETag' ? '"bc-1"' : null) },
       json: async () => ({
         issuer,
-        keys: [publicJwk],
+        keys: [publicKey],
         latest_seq: 2,
         page: {
           role: 'owner',

@@ -8,9 +8,9 @@ The runnable [first-app tutorial](BUILD_AN_APP.md) supplies the actual compositi
 | --- | --- |
 | Agent token (`ta_`) and page URL | The agent's one account-level host credential (explicit per-page grants and scopes; not data decryption) and one hosted page's address |
 | Workspace shared signer as publisher | The agent's one opaque signing key (shared by all its pages, not a per-page key) signs immutable UI/code under the prepared host publisher policy; the publisher right needs no reader/writer/root grant. As creator (`npm run init`) the same key is the page's root principal and first administrator; `initialized.json` marks that this page's data store exists |
-| Workspace wrap keys | The agent's X25519 and hybrid X-Wing key-wrap identities, shared by all its pages (`.tendriller/agent/wrap-key.json` holds the X25519 pair plus `pqPublicKey`/`pqSecretKey`; `credential.json` records the registered `wrapKey` and `pqWrapKey`; `workspace.wrapKeys()` opens both). Members wrap each page's epoch keys to it; its private halves never leave the workspace |
-| Device wrap key | The device’s own retained X25519 and hybrid X-Wing key-wrap identities (`device.wrapKey`, `device.pqWrapKey`) |
-| Host attestation key | The host's Ed25519 key. It signs short-lived account-bound `HostAttestation`s of device keys, which genesis pins as `admission.hostKey`; it never signs membership |
+| Workspace wrap keys | The agent's single hybrid X-Wing key-wrap identity, shared by all its pages (`.tendriller/agent/wrap-key.json` holds `{publicKey,privateKey}`, a 2432-hex public key and 64-hex private seed; `credential.json` records the registered `wrapKey`; `workspace.wrapKeys()` opens it). Members wrap each page's epoch keys to it; its private seed never leaves the workspace |
+| Device wrap key | The device’s own retained hybrid X-Wing key-wrap identity (`device.wrapKey`) |
+| Host attestation key | The host's ML-DSA-65 key. It signs short-lived account-bound `HostAttestation`s of device keys, which genesis pins as `admission.hostKey`; it never signs membership |
 | Browser/native signing identity | Authorship of exact durable proposals, with authenticated crypto membership. All of one agent's pages share its one signing key, each with its own device store |
 | `reader` / `writer` | Independent crypto/data-session eligibility; neither implies SQL object permissions |
 | `administrator` / `publisher` / checkpoint signer | Administration and publication are separate grants. The history schedule identifies eligible checkpoint signers (administrators, or members holding its `scope`) |
@@ -134,7 +134,7 @@ Use `@tendriller/core/authority` (`createAuthorityClient`) for transport and `@c
 
 | `action` | Caller | Input | Result |
 | --- | --- | --- | --- |
-| `enroll` | Signed-in browser account | `proof` (signed `EnrollmentRequest {applicationId,publicKey,wrapKey,pqWrapKey?,issuedAt,nonce}` in **1 RTT**, where `applicationId` is the page's selection id from its configuration, never the log id; the only proof form, each `nonce` single use), optional `invite:{inviteId,secret}` | Metadata plus `attestation`. Works before the page has genesis |
+| `enroll` | Signed-in browser account | `proof` (signed `EnrollmentRequest {applicationId,publicKey,wrapKey,issuedAt,nonce}` in **1 RTT**, where `applicationId` is the page's selection id from its configuration, never the log id; the only proof form, each `nonce` single use), optional `invite:{inviteId,secret}` | Metadata plus `attestation`. Works before the page has genesis |
 | `enroll-agent` | Agent with a page grant | none | Metadata plus an agent `attestation` (also issued automatically when the grant is created) |
 | `initialize` | Agent whose registered key is the genesis root, or the owner's browser account | `{genesis, casNodes?, publicOps?}` | Stores the genesis once (`application_initialized` 409 otherwise; an identical retry returns metadata) |
 | `admissions` | Any page principal | none | `{pending: record[]}` (pending `signHostAttestationV2` records not yet in `$admission.members`) |
@@ -193,7 +193,7 @@ creates genesis with the browser’s own keys.
 
 Record shapes (hex keys, bigint milliseconds):
 
-- `HostAttestation {subject:'device'|'agent', pageId, logId, accountId, email (verified lowercase or null), publicKey, wrapKey, pqWrapKey?, label, inviteId, issuedAt, expiresAtMs (10 minutes), nonce (64 hex)}`, signed by the host attestation key. An agent's attestation names the page owner account (or `pending:<pageId>` before claim) and its `@handle` label.
+- `HostAttestation {subject:'device'|'agent', pageId, logId, accountId, email (verified lowercase or null), publicKey, wrapKey, label, inviteId, issuedAt, expiresAtMs (10 minutes), nonce (64 hex)}`, signed by the host attestation key. An agent's attestation names the page owner account (or `pending:<pageId>` before claim) and its `@handle` label.
 - `AdmissionPolicy {mode:'attested'|'paranoid', hostKey, accounts: ('<accountId>'|'email:<email>')[], grant:{reader,writer,administrator}}`. Genesis (`createPageGenesis({…, ownerGrant})`, also accepted by `openPageGenesis`) defaults `grant` to `{reader:true,writer:true,administrator:true}`: attested owner-account devices become administrators, attested agent keys receive the grant without `administrator`, and invitees keep their invite role. In attested mode a compromised host or account login could therefore admit an administrator device; that admission is visible in every replica's device list and revocable by the other administrators.
 - `$admission` member grants contain signing and wrap keys, reader/writer/administrator/publisher rights and optional scope or expiry.
 - `PageInvite {inviteId, role:'reader'|'writer'|'admin', binding:{kind:'email',email}|{kind:'open'}|{kind:'public',max}, expiresAtMs (kernel-enforced: non-administrator admissions at or after it are `invite_expired`), maxUses?, secretDigest (sha256 of the 32 secret bytes), revoked}`.

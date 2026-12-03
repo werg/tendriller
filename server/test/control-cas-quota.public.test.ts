@@ -8,7 +8,7 @@ import { env } from 'cloudflare:workers';
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import sqliteCasWasm from '@chronolog/peer-session/sqlite-cas.wasm';
 import {
-  bytesToHex, createApplicationSession, createPqWrapKeyPair, createSigningIdentity, createWrapKeyPair, openApplicationDevice,
+  bytesToHex, createApplicationSession, createSigningIdentity, createWrapKeyPair, openApplicationDevice,
 } from '@chronolog/peer-session';
 import { MemoryBytesStore } from '@chronolog/peer-session/kernel';
 import { authorityRecord } from '../../contract/authority.mjs';
@@ -27,7 +27,7 @@ async function privatePage() {
   const metadata = await (await req(`${h.page_url}_tendril/application`, { headers: { Origin: origin(h) } })).json() as { admissionAccounts?: string[] };
   const device = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
   const created = await createPageGenesis({
-    identity: device.identity, wrapKey: device.wrapKey.publicKey, pqWrapKey: device.pqWrapKey?.publicKey,
+    identity: device.identity, wrapKey: device.wrapKey.publicKey,
     hostKey: JSON.parse(env.HOST_ATTESTATION_KEY!).publicKey, accounts: metadata.admissionAccounts ?? [], privateLog: true, topics: { db: { module: 'chronolog/sql' } },
   } as any);
   const init = await req(`${h.page_url}_tendril/peers/enrollment`, {
@@ -60,9 +60,10 @@ describe('control CAS quota', () => {
       totalBytes: Math.min(base.totalBytes + 24 * 1024 * 1024, CONTROL_CAS_LIMITS.maxTotalBytes),
     });
     expect(controlCasQuota(state(null, [{ payload: { coverageRef: 'not-a-ref' } }]))).toEqual(base);
-    const pk = (n: number) => n.toString(16).padStart(64, '0');
+    const pk = (n: number) => n.toString(16).padStart(3904, '0');
+    const hash = (n: number) => n.toString(16).padStart(64, '0');
     const set = { boxesRef: `cas:sha256-${'a'.repeat(64)}`, activeMembers: Array.from({ length: 1000 }, (_, i) => pk(i)), boxes: {} };
-    const grants = { boxes: Object.fromEntries(Array.from({ length: 10 }, (_, i) => [pk(i), { ref: `cas:sha256-${pk(i + 1)}` }])) };
+    const grants = { boxes: Object.fromEntries(Array.from({ length: 10 }, (_, i) => [pk(i), { ref: `cas:sha256-${hash(i + 1)}` }])) };
     const quota = controlCasQuota(state({ groups: { default: { epochs: { 0: grants, 1: set } } } }));
     expect(quota.nodes).toBe(base.nodes + CONTROL_CAS_LIMITS.lockboxSetNodes + 10);
     expect(quota.totalBytes).toBe(base.totalBytes + 1001 * CONTROL_CAS_LIMITS.lockboxBytes + 10 * CONTROL_CAS_LIMITS.lockboxBytes);
@@ -79,7 +80,7 @@ describe('control CAS quota', () => {
     }) as any;
     // 300 keys spread over 256 distinct first bytes: more than 128 buckets, so Chronolog's
     // admission/groups write `boxes` as { [pk[0]]: { [pk[1]]: { [pk]: box } } }.
-    const pks = Array.from({ length: 300 }, (_, i) => (i % 256).toString(16).padStart(2, '0') + i.toString(16).padStart(62, '0'));
+    const pks = Array.from({ length: 300 }, (_, i) => (i % 256).toString(16).padStart(2, '0') + i.toString(16).padStart(3902, '0'));
     expect(new Set(pks.map(pk => pk.slice(0, 2))).size).toBeGreaterThan(128);
     const box = (pk: string) => ({ ref: `cas:sha256-${'f'.repeat(56)}${pk.slice(-8)}` });
     const flat = Object.fromEntries(pks.map(pk => [pk, box(pk)]));
@@ -103,7 +104,7 @@ describe('control CAS quota', () => {
       const members = [];
       for (let i = 0; i < 16; i++) {
         const identity = await createSigningIdentity(), wrap = await createWrapKeyPair();
-        const member = { publicKey: identity.publicKey, wrapKey: wrap.publicKey, pqWrapKey: createPqWrapKeyPair().publicKey };
+        const member = { publicKey: identity.publicKey, wrapKey: wrap.publicKey };
         const done = await (await session.admitMember({ ...member, reader: true, writer: true })).materialized();
         expect(`${done.outcome}:${done.rejectionCode ?? ''}`).toBe('accepted:');
         members.push(member);

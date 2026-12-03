@@ -60,7 +60,7 @@ export async function listConnections(workspace, signal) {
 }
 
 /**
- * Unseal any pending X25519 handoff envelopes using the workspace's private wrapKey:
+ * Unseal any pending X-Wing handoff envelopes using the workspace's private wrapKey:
  * - Tier A (`agent-held`): unseals OAuth tokens directly to `.tendriller/private/connections/<id>.json` (0600).
  * - Tier B (`host-brokered`): unseals `connection_key` (`K_conn`) to `.tendriller/private/connections/<id>.json` (0600)
  *   so the agent can invoke `/api/agent/connections/<id>/invoke` with zero manual copy-paste.

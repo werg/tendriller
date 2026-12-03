@@ -217,9 +217,9 @@ export const definition = defineApplication({
     }),
     grantBinWrites: defineCommand({
       description: 'Grant another member bin update rights via the RLS bin_grants table.',
-      input: { type: 'object', properties: { publicKey: { type: 'string', minLength: 64, maxLength: 64 } }, required: ['publicKey'], additionalProperties: false },
+      input: { type: 'object', properties: { publicKey: { type: 'string', minLength: 3904, maxLength: 3904 } }, required: ['publicKey'], additionalProperties: false },
       prepare: ({ publicKey }) => {
-        if (!/^[0-9a-f]{64}$/.test(publicKey)) throw Error('Invalid recipient key');
+        if (!/^[0-9a-f]{3904}$/.test(publicKey)) throw Error('Invalid recipient key');
         return [{
           topic: 'inventory',
           input: {

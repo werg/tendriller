@@ -71,7 +71,6 @@ async function world({ owner } = {}) {
       store: device.store,
       identity: device.identity,
       wrapKey,
-      ...(pq && device.pqWrapKey?.publicKey ? { pqWrapKey: device.pqWrapKey.publicKey } : {}),
       peers,
       applicationId: host.state.applicationId,
       create,

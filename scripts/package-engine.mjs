@@ -4,6 +4,7 @@ import { readFileSync, readdirSync, writeFileSync, copyFileSync, rmSync, mkdirSy
 import { resolve, join } from 'node:path';
 import { CONTRACT_VERSION, CORE_RELEASE } from '../contract/index.mjs';
 import { build } from 'esbuild';
+import { createWorkerdWasmPlugin } from '@chronolog/peer-session/workerd-plugin';
 import { createHash } from 'node:crypto';
 import { requiredStorageSchema } from './storage-schema.mjs';
 
@@ -46,8 +47,12 @@ const testRateLimits = JSON.parse(readFileSync(join(root, 'server/wrangler.publi
 if (!Array.isArray(testRateLimits) || !['PAGE_RATE', 'ACCOUNT_RATE'].every(name => testRateLimits.some(limit => limit.name === name)))
   throw Error('The public host test configuration is missing required traffic bindings');
 writeFileSync(join(engine, 'testing-ratelimits.json'), JSON.stringify({ ratelimits: testRateLimits }, null, 2) + '\n');
+const fixtureWasmAssets = new Set(JSON.parse(readFileSync(join(engine, 'wasm-assets.json'), 'utf8')));
 await build({ entryPoints: [join(root, 'server/test/public-fixture.ts')], outfile: join(engine, 'testing.mjs'), bundle: true,
-  platform: 'neutral', format: 'esm', target: 'es2022', external: ['cloudflare:workers', 'cloudflare:test', 'node:crypto', 'node:net'], logLevel: 'warning' });
+  platform: 'neutral', format: 'esm', target: 'es2022', conditions: ['workerd', 'worker', 'browser', 'import', 'default'],
+  plugins: [createWorkerdWasmPlugin({ rootDir: root, outDir: engine, onAsset: name => fixtureWasmAssets.add(name) })],
+  external: ['cloudflare:workers', 'cloudflare:test', 'node:crypto', 'node:net'], logLevel: 'warning' });
+writeFileSync(join(engine, 'wasm-assets.json'), JSON.stringify([...fixtureWasmAssets].sort(), null, 2) + '\n');
 copyFileSync(join(root, 'contract/testing.d.mts'), join(engine, 'testing.d.mts'));
 const wasmAssets = JSON.parse(readFileSync(join(engine, 'wasm-assets.json'), 'utf8'));
 writeFileSync(join(engine, 'package.json'), JSON.stringify({

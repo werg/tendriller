@@ -6,18 +6,18 @@ import { createPageGenesis, openPageGenesis } from '../../session/admission.mjs'
 import { controlDependencies, createPageFork, followParent, forkPage, initializePageFork, mergePages, validatePageFork, previewPageMerge } from '../../session/branches.mjs';
 import { authorityRecord, authorityRecordBytes } from '../../contract/authority.mjs';
 
-const app = 'ab'.repeat(32), hostKey = 'cd'.repeat(32);
+const app = 'ab'.repeat(32), hostKey = 'cd'.repeat(1952);
 const code = `export default { reduce(state, tx) { return { ok: true, state: { value: tx.payload.value } }; }, query(state) { return state; } };`;
 
 async function fixture({ privateLog = true, keysPolicy } = {}) {
   const device = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
   const parent = await createPageGenesis({ identity: device.identity, wrapKey: device.wrapKey.publicKey,
-    hostKey: '11'.repeat(32), accounts: ['parent-owner'], privateLog, keysPolicy,
+    hostKey: '11'.repeat(1952), accounts: ['parent-owner'], privateLog, keysPolicy,
     imports: { '@app/value': code }, topics: { value: { module: '@app/value' } } });
   const source = await createApplicationSession({ device, genesis: parent.genesisBytes, casNodes: parent.casNodes,
     ...(parent.epoch0Key ? { epochKeys: new Map([[0, parent.epoch0Key]]) } : {}) });
   await source.submit({ operationId: 'source-value', updates: [{ topic: 'value', input: { value: 'PRIVATE_FORK_VALUE_98234' } }], awaitMaterialized: true });
-  const create = options => createPageFork(source, { wrapKey: device.wrapKey.publicKey, pqWrapKey: device.pqWrapKey.publicKey,
+  const create = options => createPageFork(source, { wrapKey: device.wrapKey.publicKey,
     hostKey, accounts: ['child-owner'], ...options });
   return { device, parent, source, create };
 }
@@ -44,7 +44,7 @@ test('page fork preserves state and Merkle ancestry while resetting target contr
     assert(!Buffer.from(fork.genesisBytes).includes(Buffer.from('PRIVATE_FORK_VALUE_98234')));
     assert(fork.casNodes.filter(node => node.partition === 'public').every(node => !Buffer.from(node.bytes).includes(Buffer.from('PRIVATE_FORK_VALUE_98234'))));
     const target = await openApplicationDevice({ store: new MemoryBytesStore(), create: true,
-      managedSigner: f.device.identity, managedWrapKey: f.device.wrapKey, managedPqWrapKey: f.device.pqWrapKey });
+      managedSigner: f.device.identity, managedWrapKey: f.device.wrapKey });
     child = await createApplicationSession({ device: target, genesis: fork.genesisBytes, casNodes: fork.casNodes,
       epochKeys: new Map([[0, fork.epoch0Key]]) });
     await child.initializeBranchKeys(fork.groupEpochKeys, { operationId: 'initialize-fork' });
@@ -125,7 +125,7 @@ test('fork bootstrap carries freshly created TreeKEM nodes and bounds unrelated 
   try {
     const prepared = await f.create();
     const device = await openApplicationDevice({ store: new MemoryBytesStore(), create: true,
-      managedSigner: f.device.identity, managedWrapKey: f.device.wrapKey, managedPqWrapKey: f.device.pqWrapKey });
+      managedSigner: f.device.identity, managedWrapKey: f.device.wrapKey });
     child = await createApplicationSession({ device, genesis: prepared.genesisBytes, casNodes: prepared.casNodes,
       epochKeys: new Map([[0, prepared.epoch0Key]]) });
     await child.initializeBranchKeys(prepared.groupEpochKeys);
@@ -182,7 +182,7 @@ for (const privateLog of [false, true]) test(`fork bootstrap reads only needed e
     assert(execution.length > 128, 'the source execution graph exceeds one initialization request');
     const prepared = await f.create();
     const device = await openApplicationDevice({ store: new MemoryBytesStore(), create: true,
-      managedSigner: f.device.identity, managedWrapKey: f.device.wrapKey, managedPqWrapKey: f.device.pqWrapKey });
+      managedSigner: f.device.identity, managedWrapKey: f.device.wrapKey });
     child = await createApplicationSession({ device, genesis: prepared.genesisBytes, casNodes: prepared.casNodes,
       ...(privateLog ? { epochKeys: new Map([[0, prepared.epoch0Key]]) } : {}) });
     if (privateLog) await child.initializeBranchKeys(prepared.groupEpochKeys);
@@ -256,7 +256,7 @@ test('following the parent drops operations by authors the parent has since remo
   try {
     const prepared = await forkPage(f.source, childTarget(f.device), { mode: 'open', keepParentWriters: true });
     const target = await openApplicationDevice({ store: new MemoryBytesStore(), create: true,
-      managedSigner: f.device.identity, managedWrapKey: f.device.wrapKey, managedPqWrapKey: f.device.pqWrapKey });
+      managedSigner: f.device.identity, managedWrapKey: f.device.wrapKey });
     child = await createApplicationSession({ device: target, genesis: prepared.genesisBytes, casNodes: prepared.casNodes });
     const written = await writer.session.submit({ operationId: 'writer-later', updates: [{ topic: 'value', input: { value: 'BY_REMOVED_WRITER' } }], awaitMaterialized: true });
     await f.source.mergeFacts(await writer.session.exportFacts());
@@ -277,7 +277,7 @@ test('a dry-run merge leaves the target unchanged', async () => {
   try {
     const prepared = await forkPage(f.source, childTarget(f.device), { mode: 'open' });
     const target = await openApplicationDevice({ store: new MemoryBytesStore(), create: true,
-      managedSigner: f.device.identity, managedWrapKey: f.device.wrapKey, managedPqWrapKey: f.device.pqWrapKey });
+      managedSigner: f.device.identity, managedWrapKey: f.device.wrapKey });
     child = await createApplicationSession({ device: target, genesis: prepared.genesisBytes, casNodes: prepared.casNodes });
     await f.source.submit({ operationId: 'merge-candidate', updates: [{ topic: 'value', input: { value: 'MERGE_ME' } }], awaitMaterialized: true });
     const before = { revision: child.revision().stateRoot, facts: await child.exportFacts(), value: child.topic('value') };

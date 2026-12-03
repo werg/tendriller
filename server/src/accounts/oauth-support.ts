@@ -76,21 +76,19 @@ export interface OAuthClient {
   id: string; name: string; redirectUris: string[]; scopes: string[];
   tokenEndpointAuthMethod: 'none' | 'client_secret_basic'; clientSecretSha256?: string; allowRefresh: boolean; metadataDocument?: boolean;
 }
-type SigningJwk = JsonWebKey & { kid: string; alg: 'RS256' | 'ES256' };
+type SigningJwk = JsonWebKey & { kid: string; alg: 'RS256' };
 export interface OAuthConfig {
   issuer: string; resource: string; clients: OAuthClient[];
   accessTokenTtlSeconds: number; grantTtlSeconds: number;
-  privateKey: CryptoKey; publicKeys: SigningJwk[]; kid: string; algorithm: 'RS256' | 'ES256';
+  privateKey: CryptoKey; publicKeys: SigningJwk[]; kid: string; algorithm: 'RS256';
 }
 function publicKey(raw: unknown, privatePart = false): SigningJwk {
   const key = object(raw), kid = text(key.kid, 'key ID', 128);
   if (!privatePart && ['d', 'p', 'q', 'dp', 'dq', 'qi', 'oth', 'k'].some(name => key[name] !== undefined)) throw Error('Private material in public JWKS');
   if (key.use !== undefined && key.use !== 'sig') throw Error('Signing key required');
-  if (key.kty === 'EC' && key.alg === 'ES256' && key.crv === 'P-256' && unbase64url(key.x).length === 32 && unbase64url(key.y).length === 32)
-    return { kty: 'EC', alg: 'ES256', crv: 'P-256', x: key.x as string, y: key.y as string, kid, use: 'sig', key_ops: ['verify'] };
-  if (key.kty === 'RSA' && key.alg === 'RS256' && unbase64url(key.n).length >= 256 && unbase64url(key.e).length <= 8)
+  if (key.kty === 'RSA' && key.alg === 'RS256' && unbase64url(key.n).length >= 384 && unbase64url(key.e).length <= 8)
     return { kty: 'RSA', alg: 'RS256', n: key.n as string, e: key.e as string, kid, use: 'sig', key_ops: ['verify'] };
-  throw Error('Use an RS256 RSA key of at least 2048 bits or an ES256 P-256 key');
+  throw Error('Use an RS256 RSA key of at least 3072 bits');
 }
 const caches = new WeakMap<Env, { configuration: string; signing: string; previous: string; task: Promise<OAuthConfig> }>();
 export async function oauthConfig(env: Env): Promise<OAuthConfig | null> {
@@ -142,16 +140,16 @@ export async function oauthConfig(env: Env): Promise<OAuthConfig | null> {
       const privateJwk = object(JSON.parse(signing)), active = publicKey(privateJwk, true);
       if (typeof privateJwk.d !== 'string') throw Error('Private signing key is required');
       const privateKey = await crypto.subtle.importKey('jwk', privateJwk as unknown as JsonWebKey,
-        active.alg === 'ES256' ? { name: 'ECDSA', namedCurve: 'P-256' } : { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['sign']);
+        { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['sign']);
       const modulusLength = (privateKey.algorithm as { modulusLength?: number }).modulusLength;
-      if (active.alg === 'RS256' && (!Number.isSafeInteger(modulusLength) || modulusLength! < 2048)) throw Error('RSA key is too short');
+      if (active.alg === 'RS256' && (!Number.isSafeInteger(modulusLength) || modulusLength! < 3072)) throw Error('RSA key is too short');
       const publicKeys = [active, ...list(previous ? object(JSON.parse(previous)).keys : [], 4).map(value => publicKey(value))];
       unique(publicKeys.map(key => key.kid));
       const imported = await Promise.all(publicKeys.map(key => crypto.subtle.importKey('jwk', key,
-        key.alg === 'ES256' ? { name: 'ECDSA', namedCurve: 'P-256' } : { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['verify'])));
-      if (imported.some((key, index) => publicKeys[index].alg === 'RS256' && ((key.algorithm as { modulusLength?: number }).modulusLength ?? 0) < 2048))
+        { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['verify'])));
+      if (imported.some((key, index) => publicKeys[index].alg === 'RS256' && ((key.algorithm as { modulusLength?: number }).modulusLength ?? 0) < 3072))
         throw Error('Retained RSA key is too short');
-      const signingAlgorithm = active.alg === 'ES256' ? { name: 'ECDSA', hash: 'SHA-256' } : 'RSASSA-PKCS1-v1_5';
+      const signingAlgorithm = 'RSASSA-PKCS1-v1_5';
       const probe = new TextEncoder().encode('tendriller-oauth-configuration-v1');
       const proof = await crypto.subtle.sign(signingAlgorithm, privateKey, probe);
       if (!await crypto.subtle.verify(signingAlgorithm, imported[0], proof, probe)) throw Error('Signing key does not match the published JWKS');
@@ -193,7 +191,7 @@ export async function form(req: Request): Promise<URLSearchParams> {
 export async function signAccessToken(config: OAuthConfig, claims: Record<string, unknown>): Promise<string> {
   const encode = (value: unknown) => base64url(new TextEncoder().encode(JSON.stringify(value)));
   const value = `${encode({ typ: 'at+jwt', alg: config.algorithm, kid: config.kid })}.${encode(claims)}`;
-  const signature = await crypto.subtle.sign(config.algorithm === 'ES256' ? { name: 'ECDSA', hash: 'SHA-256' } : 'RSASSA-PKCS1-v1_5',
+  const signature = await crypto.subtle.sign('RSASSA-PKCS1-v1_5',
     config.privateKey, new TextEncoder().encode(value));
   return value + '.' + base64url(new Uint8Array(signature));
 }

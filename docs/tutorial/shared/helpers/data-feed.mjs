@@ -3,7 +3,7 @@
 // browsers receive live snapshots and on-demand pulls with ZERO durable journal writes.
 import { createSignalRequests, serveSignalRequests, whenConnected } from './signal-request.mjs';
 
-const INLINE_LIMIT_BYTES = 10 * 1024;
+const INLINE_LIMIT_BYTES = 9 * 1024;
 const encoder = new TextEncoder();
 const byteLength = value => encoder.encode(JSON.stringify(value)).length;
 
@@ -21,7 +21,7 @@ function normalizeFeed(spec) {
 /**
  * Native side: registers named private/local API fetchers, polls only while at least
  * one peer is connected, caches the latest snapshot in RAM, broadcasts deltas over
- * `session.signals` (`feed/<name>`), and serves on-demand / large (>10 KiB, up to 4 MiB)
+ * `session.signals` (`feed/<name>`), and serves on-demand / large (>9 KiB, up to 4 MiB)
  * pulls via `serveSignalRequests`.
  */
 export function serveDataFeeds(session, feedSpecs, {

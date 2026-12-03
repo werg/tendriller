@@ -66,8 +66,8 @@ async function bundles() {
           const owner = { applicationId, historyId: 'history', identity: { publicKey: author },
             extensions: { async call(name) { if (name !== 'admission.state') throw Error('Unsupported fixture action ' + name);
               // The owner's admission controller state for an admitted creator device (devices view input).
-              return { phase: 'admitted', publicKey: author, wrapKey: 'd'.repeat(64), subject: 'device', mode: 'attested', accounts: ['acct_owner'], ownerGrant: { reader: true, writer: true, administrator: true }, epoch: 0, revision: 0,
-                administrator: true, canAdmit: true, members: [{ publicKey: author, self: true, reader: true, writer: true, administrator: true, wrapKey: 'd'.repeat(64), via: 'creator', subject: 'creator', label: 'Browser device' }],
+              return { phase: 'admitted', publicKey: author, wrapKey: 'd'.repeat(2432), subject: 'device', mode: 'attested', accounts: ['acct_owner'], ownerGrant: { reader: true, writer: true, administrator: true }, epoch: 0, revision: 0,
+                administrator: true, canAdmit: true, members: [{ publicKey: author, self: true, reader: true, writer: true, administrator: true, wrapKey: 'd'.repeat(2432), via: 'creator', subject: 'creator', label: 'Browser device' }],
                 pending: [], invites: [], notices: [], attestationExpiresAt: null, error: null }; },
               subscribe(fn) { admissionListeners.add(fn); return () => admissionListeners.delete(fn); } },
             endpoint: { context }, signals: {}, signal: new AbortController().signal,
@@ -616,7 +616,7 @@ test('finishing a pending device request preserves a manually reopened devices s
   const { page, errors } = await open(t); await settled(page);
   await page.evaluate(async () => {
     const state = await fixture.session.extensions.call('admission.state');
-    fixture.admission({ ...state, pending: [{ publicKey: 'e'.repeat(64), label: 'New browser' }] });
+    fixture.admission({ ...state, pending: [{ publicKey: 'e'.repeat(3904), label: 'New browser' }] });
   });
   await page.locator('dialog[open] #devices').waitFor();
   await page.keyboard.press('Escape');

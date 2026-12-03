@@ -5,6 +5,8 @@ import { authorityRecord, authorityRecordBytes } from '../contract/authority.mjs
 import { createPageGenesis } from './admission.mjs';
 
 const failure = (code, message = code) => Object.assign(Error(message), { code });
+const SIGNING = /^[0-9a-f]{3904}$/u;
+const WRAP = /^[0-9a-f]{2432}$/u;
 const HEX = /^[0-9a-f]{64}$/u;
 const cacheKey = applicationId => `tendriller/admission/genesis/${applicationId}`;
 const sameBytes = (a, b) => a instanceof Uint8Array && b instanceof Uint8Array && a.length === b.length && a.every((value, i) => value === b[i]);
@@ -22,14 +24,14 @@ const sameBytes = (a, b) => a instanceof Uint8Array && b instanceof Uint8Array &
  * blueprint or a JSON document to upload to the host.
  */
 export async function createPageFork(source, {
-  wrapKey, pqWrapKey, creatorPublicKey = source.identity?.publicKey, hostKey, accounts = [], mode = 'closed', label, topics, resourceRoots = [], keepParentWriters = false,
+  wrapKey, creatorPublicKey = source.identity?.publicKey, hostKey, accounts = [], mode = 'closed', label, topics, resourceRoots = [], keepParentWriters = false,
   subject = 'device', ownerGrant, signalPolicy, snapshotTrust, minClientVersion, fuel, paranoid, privateLog, resetApplicationState = false, copyPrivatePublications = topics === undefined,
   signal,
 } = {}) {
   signal?.throwIfAborted();
   if (!['closed', 'open'].includes(mode)) throw failure('PAGE_BRANCH_MODE_INVALID', 'Choose closed or open.');
   if (keepParentWriters && mode !== 'open') throw failure('PAGE_BRANCH_POLICY_INVALID', 'Retaining parent writers requires follow-parent mode.');
-  if (!HEX.test(source.identity?.publicKey ?? '') || !HEX.test(creatorPublicKey ?? '') || !HEX.test(wrapKey ?? '')) throw failure('PAGE_FORK_IDENTITY_REQUIRED');
+  if (!SIGNING.test(source.identity?.publicKey ?? '') || !SIGNING.test(creatorPublicKey ?? '') || !WRAP.test(wrapKey ?? '')) throw failure('PAGE_FORK_IDENTITY_REQUIRED');
   const info = await source.branchInfo();
   const view = await source.readView();
   const privateRegistries = new Map(), privatePublications = new Map();
@@ -94,7 +96,7 @@ export async function createPageFork(source, {
   const privatePublicationSeeds = await captureForkPublications(source, [...privatePublications].filter(([group]) => topics === undefined || copiedGroups.has(group)), signal);
   for (const publication of privatePublicationSeeds) copiedGroups.add(publication.group);
   const fresh = await createPageGenesis({
-    identity: { publicKey: creatorPublicKey }, wrapKey, pqWrapKey, hostKey, accounts, subject,
+    identity: { publicKey: creatorPublicKey }, wrapKey, hostKey, accounts, subject,
     privateLog: privateLog ?? info.privateLog,
     ownerGrant, signalPolicy, snapshotTrust, minClientVersion, fuel, paranoid,
   });
@@ -104,7 +106,7 @@ export async function createPageFork(source, {
     // This explicit choice grants existing contributors application write
     // authority without administration, publication or access to child keys.
     for (const member of sourceRoster?.members ?? []) {
-      if (member.publicKey === creatorPublicKey || !HEX.test(member.publicKey ?? '') || !(member.writer || member.administrator)) continue;
+      if (member.publicKey === creatorPublicKey || !SIGNING.test(member.publicKey ?? '') || !(member.writer || member.administrator)) continue;
       controls.$admission.members[member.publicKey] = { publicKey: member.publicKey,
         reader: false, writer: true, administrator: false, publisher: false,
         ...(member.subject ? { subject: member.subject } : {}),
@@ -318,7 +320,7 @@ const STARTERS = ['clean', 'state', 'follow'];
 /**
  * The one client page fork. `source` is the forking participant's session on the parent;
  * `target` is the destination's public identity, gathered by a transport (the browser popup
- * handoff or the CLI workspace): `{ publicKey, wrapKey, pqWrapKey?, hostKey, accounts,
+ * handoff or the CLI workspace): `{ publicKey, wrapKey, hostKey, accounts,
  * paranoidRequired?, subject? }`. One policy decides the branch:
  *
  * - `starter: 'state'` (default for `closed`): copy the current application state.
@@ -334,10 +336,9 @@ const STARTERS = ['clean', 'state', 'follow'];
 export async function forkPage(source, target, { mode = 'closed', starter = mode === 'open' ? 'follow' : 'state', keepParentWriters = false,
   label, topics, resourceRoots, copyPrivatePublications, transport, signal } = {}) {
   if (!STARTERS.includes(starter) || (starter === 'follow') !== (mode === 'open')) throw failure('PAGE_BRANCH_POLICY_INVALID', 'Following the parent is exactly the open mode; choose starter state or clean for a closed copy.');
-  if (!target || !HEX.test(target.publicKey ?? '') || !HEX.test(target.wrapKey ?? '') || !HEX.test(target.hostKey ?? '')) throw failure('PAGE_FORK_IDENTITY_REQUIRED');
+  if (!target || !SIGNING.test(target.publicKey ?? '') || !WRAP.test(target.wrapKey ?? '') || !SIGNING.test(target.hostKey ?? '')) throw failure('PAGE_FORK_IDENTITY_REQUIRED');
   const prepared = await createPageFork(source, {
-    creatorPublicKey: target.publicKey, wrapKey: target.wrapKey, ...(target.pqWrapKey ? { pqWrapKey: target.pqWrapKey } : {}),
-    hostKey: target.hostKey, accounts: target.accounts ?? [], subject: target.subject ?? 'device',
+    creatorPublicKey: target.publicKey, wrapKey: target.wrapKey, hostKey: target.hostKey, accounts: target.accounts ?? [], subject: target.subject ?? 'device',
     mode, keepParentWriters, ...(label === undefined ? {} : { label }), ...(topics === undefined ? {} : { topics }),
     ...(resourceRoots === undefined ? {} : { resourceRoots }),
     ...(copyPrivatePublications === undefined ? {} : { copyPrivatePublications }),

@@ -31,7 +31,7 @@ function makeWorkspace(t, slug, files) {
     writeFileSync(abs, content);
   }
   const appId = 'a'.repeat(64);
-  const pubKey = 'b'.repeat(64);
+  const pubKey = 'b'.repeat(3904);
   const context = {
     page: { id: 'p12345678901', name: 'Mode Test', applicationId: appId, pageUrl: 'https://mode-test.example/', page_url: 'https://mode-test.example/', directory: join(root, '.tendriller/pages/p12345678901') },
     signer: { publicKey: pubKey },

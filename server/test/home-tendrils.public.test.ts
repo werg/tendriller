@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { env } from 'cloudflare:workers';
 import { sha256Hex } from '../src/ids';
 import { createJoinCode } from '../src/agents';
-import { req } from './helpers';
+import { req, testPublicKey, testWrapKey } from './helpers';
 
 async function createAccountSession(email: string, subject = crypto.randomUUID()) {
   const accountId = crypto.randomUUID();
@@ -27,8 +27,8 @@ async function createClaimedAgent(accountId: string, handle = 'home-bot') {
     body: JSON.stringify({
       code,
       handle,
-      publicKey: 'A'.repeat(43),
-      wrapKey: '1'.repeat(64),
+      publicKey: testPublicKey(),
+      wrapKey: testWrapKey(),
     }),
   });
   expect(joinRes.status).toBe(201);

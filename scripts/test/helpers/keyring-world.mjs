@@ -39,7 +39,7 @@ export async function keyringWorld({ privateLog = true } = {}) {
     const device = await openApplicationDevice({ store, create: true, ...(signer ? { managedSigner: signer } : {}) });
     const peers = host.client(principal);
     const genesis = await openPageGenesis({
-      store: device.store, identity: device.identity, wrapKey: device.wrapKey, pqWrapKey: device.pqWrapKey?.publicKey,
+      store: device.store, identity: device.identity, wrapKey: device.wrapKey,
       peers, applicationId: host.state.applicationId, create, imports, topics, privateLog,
     });
     const session = await createApplicationSession({

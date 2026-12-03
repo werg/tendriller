@@ -48,7 +48,6 @@ export interface ServeLocalTunnelOptions {
   requestTimeoutMs?: number;
   announceIntervalMs?: number;
   announceTtlMs?: number;
-  rtc?: unknown;
   fetchImpl?: typeof fetch;
   WebSocketImpl?: typeof WebSocket;
   signal?: AbortSignal;
@@ -67,7 +66,7 @@ export interface TunneledResponse {
   readonly headers: Array<[string, string]>;
   readonly body: Uint8Array;
   readonly error?: string;
-  readonly transport: 'p2p' | 'relay';
+  readonly transport: 'signals';
   readonly latencyMs: number;
 }
 
@@ -87,7 +86,7 @@ export interface TunnelClient {
     onClose?: (info: { code: number; reason: string }) => void;
     onError?: (message: string) => void;
   }): TunnelWebSocketHandle;
-  stats(): { transport: 'p2p' | 'relay'; latencyMs: number | null; openWebSockets: number; inFlightHttp: number };
+  stats(): { transport: 'signals'; latencyMs: number | null; openWebSockets: number; inFlightHttp: number };
   close(): void;
   readonly done: Promise<unknown>;
 }
@@ -107,5 +106,5 @@ export declare function normalizeTunnelId(raw?: string): string;
 export declare function previewOriginForTunnel(tunnelId?: string, options?: { locationLike?: { protocol?: string; hostname?: string; port?: string } | null; previewOrigin?: string | null; instanceId?: string | null }): string;
 export declare function sanitizeResponseHeaders(headersInput: Headers | Array<[string, string]> | Record<string, string>, target: LoopbackTarget): Array<[string, string]>;
 export declare function serveLocalTunnel(session: unknown, options: ServeLocalTunnelOptions): ServedLocalTunnel;
-export declare function createTunnelClient(session: unknown, options?: { tunnelId?: string; peer?: string | null; relayKey?: string | null; rtc?: unknown; timeoutMs?: number; signal?: AbortSignal }): TunnelClient;
+export declare function createTunnelClient(session: unknown, options?: { tunnelId?: string; peer?: string | null; relayKey?: string | null; timeoutMs?: number; signal?: AbortSignal }): TunnelClient;
 export declare function watchTunnels(session: unknown, options?: { onChange?: (tunnels: TunnelDescriptor[]) => void; signal?: AbortSignal; tunnelId?: string | null; peer?: string | null }): TunnelWatcher;

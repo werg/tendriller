@@ -123,7 +123,7 @@ export async function adminPage(req: Request, env: Env, url: URL): Promise<Respo
         }).join("")
       : "<li>No broadcasts published yet.</li>";
     return page(`<h1>Administration</h1>
-      <h2>System broadcasts (Ed25519 signed)</h2>
+      <h2>System broadcasts (ML-DSA-65 signed)</h2>
       <p>Active signing keys: ${keysInfo.keys.map(k => `<code>${escape(k.kid)}</code>`).join(", ") || "none"} · <a href="/api/broadcasts">JSON feed</a> · <a href="/.well-known/tendriller-broadcast-keys.json">Public keys</a></p>
       <form method="post" action="/admin/broadcast">
         <label>Kind <select name="kind">${BROADCAST_KINDS.map(k => `<option value="${k}">${k}</option>`).join("")}</select></label>

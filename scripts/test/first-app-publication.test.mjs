@@ -241,6 +241,22 @@ test('release failure remains bounded and keeps progress and primary diagnostics
   assert.ok(f.state.trace.includes('reset'));
 });
 
+test('publication gate separates a complete ML-DSA author from SHA-256 parent and asset hashes', async () => {
+  const gate = createFirstAppPublicationGate({ decodePublication: decodeFirstAppPublication }), id = randomUUID();
+  assert.equal(Buffer.from(author, 'hex').byteLength, 1952);
+  for (const invalid of [
+    { author: author.slice(0, 64) }, { author: author.slice(2) }, { author: author + '00' },
+    { author: author.toUpperCase() }, { author: 'g' + author.slice(1) },
+    { previous: author }, { proofHash: author },
+    { previous: 'a'.repeat(2432) }, { proofHash: 'a'.repeat(2432) },
+    { previous: null }, { proofHash: 1 },
+  ]) assert.equal((await gate.control(controlRequest('arm', id, invalid))).status, 400);
+  assert.equal((await gate.control(controlRequest('arm', id))).status, 200);
+  const state = await (await gate.control(controlRequest('status', id))).json();
+  assert.equal(state.phase, 'armed');
+  assert.equal(state.matched, 0);
+});
+
 test('publication gate matches signed public intent, forwards original bytes only after release, and bounds reset', async () => {
   const gate = createFirstAppPublicationGate({ decodePublication:decodeFirstAppPublication, timeoutMs: 100 });
   const id = randomUUID();

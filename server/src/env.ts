@@ -41,7 +41,7 @@ export interface Env {
   TEST_ACCESS_JSON?: string;
   /** Optional first-party integration OAuth. Register exact clients and resource. */
   OAUTH_CONFIG_JSON?: string;
-  /** Private RS256/ES256 JWK, installed as a Worker secret. Never published. */
+  /** Private RS256 JWK with an RSA modulus of at least 3072 bits; a Worker secret. */
   OAUTH_SIGNING_JWK?: string;
   /** Optional previous public signing keys retained while issued tokens expire. */
   OAUTH_PUBLIC_JWKS?: string;
@@ -60,10 +60,10 @@ export interface Env {
   VAPID_SUBJECT?: string;
   /** Host attestation signing identity JSON `{publicKey, privateKey}` (hex), a Worker secret. Pages pin its public key in their signed admission policy. */
   HOST_ATTESTATION_KEY?: string;
-  /** Optional Ed25519 OKP private JWK for signing system broadcasts (falls back to D1 broadcast_keys). */
-  BROADCAST_SIGNING_JWK?: string;
-  /** Optional rotated public Ed25519 OKP JWKs JSON array retained for verifying earlier broadcasts. */
-  BROADCAST_PUBLIC_JWKS?: string;
+  /** Optional ML-DSA-65 signing record JSON `{kid, alg, publicKey, seed}` for system broadcasts (falls back to D1 broadcast_keys). */
+  BROADCAST_SIGNING_KEY?: string;
+  /** Optional public ML-DSA-65 records JSON array `{kid, alg, publicKey}` for verifying system broadcasts. */
+  BROADCAST_PUBLIC_KEYS?: string;
   /** Optional operator bearer token for CI/CLI access to /api/admin/broadcasts. */
   BROADCAST_ADMIN_TOKEN?: string;
   /** Optional JSON map of outbound OAuth provider credentials: `{ github: { client_id, client_secret }, linear: ... }`. */

@@ -1,4 +1,4 @@
-import { observationProofModules } from './observation-proof';
+import { readSocketAttachment } from './socket-state';
 /**
  * Chronolog blind-host control engine inside the Tendril Durable Object.
  *
@@ -30,7 +30,7 @@ import {
   prunePendingAdmissions, type InviteRedemption,
 } from './admissions';
 import { selectedApplication } from './application';
-import { asBytes, blob, isHex32, parseCasNodesInput, verifyCasNodes, type CasNodeInput } from './bytes';
+import { asBytes, blob, isHex32, isSigningKey, isWrapKey, parseCasNodesInput, verifyCasNodes, type CasNodeInput } from './bytes';
 import {
   GENESIS_KEY, admissionPolicy, admissionSchedule, canWrite, closedThroughMs, currentEpoch, isAdministrator,
   isBlocked, isReader, listCheckpointRows, listControlCasRows, listHotControlOpRows, principalKeys, readStoredGenesisBytes, recordMemberAccount,
@@ -69,15 +69,15 @@ export const CONTROL_OP_LIMITS = { total: 65_536, perAuthor: 4096, administrator
  * at most `nodes` / `totalBytes` (reducer code, packages, publication trees, TreeKEM nodes), plus
  * an allowance the accepted `$keys` state earns (`controlCasQuota`): CAS lockbox sets and grant
  * nodes of large key groups (Chronolog `chronolog-lockbox-set/v1`, `chronolog-lockbox-grant/v1`)
- * grow with members x rotations, ~2.5 KB per X-Wing box, so a fixed 8 MB held only ~3 rotations
- * of a 1,000-member group. The allowance is `lockboxBytes` per recipient of each lockbox-set
- * epoch (plus `lockboxSetNodes` nodes) and per granted `{ ref }` box, capped at `maxNodes` /
+ * grow with members x rotations. Full ML-DSA-65 recipient names and X-Wing encapsulations
+ * require an 8 KiB per-recipient allowance for their canonical records. Each lockbox-set
+ * epoch earns that allowance (plus `lockboxSetNodes` nodes) and per granted `{ ref }` box, capped at `maxNodes` /
  * `maxTotalBytes` whatever the state says. Not frozen so tests can exercise per-hash quota
  * refusals without uploading megabytes.
  */
 export const CONTROL_CAS_LIMITS = {
   nodes: 4096, nodeBytes: 2 * 1024 * 1024, totalBytes: 32 * 1024 * 1024,
-  lockboxBytes: 4 * 1024, lockboxSetNodes: 258,
+  lockboxBytes: 8 * 1024, lockboxSetNodes: 258,
   // The host replays control with every retained node in memory (`control-replay.ts`), within
   // the Durable Object's 128 MB isolate: the ceiling leaves room for the kernel.
   maxNodes: 16_384, maxTotalBytes: 48 * 1024 * 1024,
@@ -134,7 +134,6 @@ export interface EnrollmentRequestPayload {
   readonly applicationId: string;
   readonly publicKey: string;
   readonly wrapKey: string;
-  readonly pqWrapKey?: string;
   readonly issuedAt: number;
   readonly nonce: string;
 }
@@ -280,7 +279,7 @@ export function reconcileHostEffects(t: Tendril, state: ControlState): void {
   if (purged) historyRowsRemoved(t, state);
   if (revokedKeys.size > 0) {
     for (const ws of t.ctx.getWebSockets()) {
-      const att = ws.deserializeAttachment() as { peerId?: string; remotePeerId?: string } | null;
+      const att = readSocketAttachment<{ peerId?: string; remotePeerId?: string }>(t, ws);
       if (!att) continue;
       if ((att.peerId && revokedKeys.has(att.peerId)) || (att.remotePeerId && revokedKeys.has(att.remotePeerId))) {
         try { ws.close(4003, 'Peer membership revoked'); } catch { /* already closed */ }
@@ -428,7 +427,7 @@ export async function prepareApplication(t: Tendril, principal: Principal, input
     const value = object(input, ['publisherKeys', 'tools', 'executionProfile']);
     if (value.publisherKeys !== undefined) {
       if (!Array.isArray(value.publisherKeys) || !value.publisherKeys.length || value.publisherKeys.length > 32 ||
-        value.publisherKeys.some(key => !isHex32(key)) || new Set(value.publisherKeys).size !== value.publisherKeys.length) {
+        value.publisherKeys.some(key => !isSigningKey(key)) || new Set(value.publisherKeys).size !== value.publisherKeys.length) {
         throw new HttpError(400, 'application_configuration_invalid');
       }
     }
@@ -730,7 +729,7 @@ export async function handleEnrollment(t: Tendril, req: Request, principal: Prin
       if (input.action === 'enroll') {
         browserOnly(); fields('proof', 'invite');
         if (!applicationPrepared(t)) throw new HttpError(409, 'application_unprepared', UNPREPARED);
-        const proof = decodeRequestAuthorityRecord<Signed<EnrollmentRequestPayload>>(input.proof, 16 * 1024);
+        const proof = decodeRequestAuthorityRecord<Signed<EnrollmentRequestPayload>>(input.proof, 32 * 1024);
         let invite: InviteRedemption | undefined;
         if (input.invite !== undefined) {
           const value = object(input.invite, ['inviteId', 'secret']);
@@ -741,13 +740,10 @@ export async function handleEnrollment(t: Tendril, req: Request, principal: Prin
         const request = proof.payload;
         // One proof form: a fresh timestamped signature by the device key over this
         // authenticated same-origin session, with a single-use nonce.
-        if (proof.signer !== request.publicKey || !isHex32(request.wrapKey) ||
-          Object.keys(request).some(key => !['applicationId', 'publicKey', 'wrapKey', 'pqWrapKey', 'issuedAt', 'nonce'].includes(key)) ||
+        if (proof.signer !== request.publicKey || !isWrapKey(request.wrapKey) ||
+          Object.keys(request).some(key => !['applicationId', 'publicKey', 'wrapKey', 'issuedAt', 'nonce'].includes(key)) ||
           !Number.isSafeInteger(request.issuedAt) || Math.abs(t.now() - request.issuedAt) > ENROLLMENT_PROOF_WINDOW_MS ||
           typeof request.nonce !== 'string' || !/^[0-9a-f]{16,128}$/.test(request.nonce)) {
-          throw new HttpError(400, 'enrollment_proof_invalid');
-        }
-        if (request.pqWrapKey !== undefined && (typeof request.pqWrapKey !== 'string' || !/^[0-9a-f]{2432}$/u.test(request.pqWrapKey))) {
           throw new HttpError(400, 'enrollment_proof_invalid');
         }
         // The proof names the page's selection id, which a device knows from its configuration
@@ -758,7 +754,6 @@ export async function handleEnrollment(t: Tendril, req: Request, principal: Prin
           accountId,
           publicKey: request.publicKey,
           wrapKey: request.wrapKey,
-          ...(request.pqWrapKey ? { pqWrapKey: request.pqWrapKey } : {}),
           invite,
           commit() {
             authorityAccount(t, principal);
@@ -800,10 +795,10 @@ export async function handleEnrollment(t: Tendril, req: Request, principal: Prin
         browserOnly(); fields('request');
         const state = await readControlState(t);
         if (!state) throw new HttpError(409, 'application_uninitialized', 'Application genesis has not been initialized');
-        const signed = decodeRequestAuthorityRecord<Signed<JoinRequestPayload>>(input.request, 8 * 1024);
+        const signed = decodeRequestAuthorityRecord<Signed<JoinRequestPayload>>(input.request, 32 * 1024);
         await verifyRecord(JOIN_REQUEST_DOMAIN, signed);
         const p = signed.payload;
-        if (!p || signed.signer !== p.publicKey || !isHex32(p.publicKey) || !isHex32(p.wrapKey) ||
+        if (!p || signed.signer !== p.publicKey || !isSigningKey(p.publicKey) || !isWrapKey(p.wrapKey) ||
           p.applicationId !== state.logId || !Number.isSafeInteger(p.requestedAt)) {
           throw new HttpError(400, 'join_request_invalid');
         }
@@ -992,7 +987,7 @@ export async function notarizeBlindFrontier(
     inputs: rows.map(storedKernelOp), signedOperation: async opId => signed.get(opId) ?? null,
     ...(stateBase === undefined ? {} : { stateBase }),
     evidence: [...decision.verifiedEvidence, ...state.control.verifiedFactEvidence], scope: publicPage ? 'state' : 'control', throughMs: closedThrough,
-    sandboxOptions: { wasmModule: quickJsWasm, observationProofModules, ...(publicPage ? { sqliteDriver: await createReplaySqliteDriver(sqliteCasWasm) } : {}) } });
+    sandboxOptions: { wasmModule: quickJsWasm, ...(publicPage ? { sqliteDriver: await createReplaySqliteDriver(sqliteCasWasm) } : {}) } });
   const covered = new Set(derived.opIds);
   if ([...decision.includedOpIds].some(opId => !covered.has(opId))) {
     throw new HttpError(409, 'notary_history_incomplete', 'Previously finalized signed history must remain available before the frontier advances');
@@ -1059,7 +1054,7 @@ const HOST_PASS_TTL_MS = 60 * 60 * 1000;
  */
 async function issueHostPass(t: Tendril, principal: Principal & { kind: 'page'; accountId: string }, publicKey: unknown) {
   if (!await pageAccessAllowed(t) || !await accountActive(t, principal.accountId)) throw new HttpError(403, 'forbidden', 'Account or page access is unavailable');
-  if (!isHex32(publicKey)) throw new HttpError(400, 'invalid_public_key', 'A 64-hex Ed25519 publicKey is required');
+  if (!isSigningKey(publicKey)) throw new HttpError(400, 'invalid_public_key', 'A 3904-hex ML-DSA-65 publicKey is required');
   const state = await readControlState(t);
   if (!state) throw new HttpError(409, 'application_uninitialized');
   const admission = (state.control.topics.$admission as { admission?: { hostKey?: unknown; passes?: { maxAgeMs?: unknown; capabilities?: unknown } | null } } | null)?.admission;

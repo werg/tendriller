@@ -1,3 +1,4 @@
+import { readSocketAttachment, pruneSocketAttachments } from './socket-state';
 import { cleanupPageCustomDomain } from './custom-domains';
 import { isDiscoverySocket, closeDiscoverySocket, openDiscoveryHubStream, closeDiscoveryHubStream, type DiscoveryState } from './discovery';
 import { releaseBlobRef, releaseTreeRoot, setVersionTreeRoot } from './release-tree';
@@ -34,7 +35,7 @@ import { Transactions, type CommitEffect } from './transactions';
 import { copyContent, createVersion, deleteUnreferencedContent, fileKey, pinnedPublicationFile, pinnedPublicationGrant, servedVersion, storeContent, versionFiles, type VersionFile } from './files';
 import { HttpError, json, readJson, toErrorResponse } from './http';
 import { parseShareExpiry } from './sharing';
-import { AGENT_PQ_WRAP_KEY_RE, AGENT_PUBLIC_KEY_RE, AGENT_WRAP_KEY_RE, handleAgentGrants, isCustomAgentProfile, markCustomAgentProfile, mirroredAgents, notifyAgentHub, notifyGrantedAgents, validAgentBio, validAgentHandle, writeLocalGrant } from './agent-grants';
+import { AGENT_PUBLIC_KEY_RE, AGENT_WRAP_KEY_RE, handleAgentGrants, isCustomAgentProfile, markCustomAgentProfile, mirroredAgents, notifyAgentHub, notifyGrantedAgents, validAgentBio, validAgentHandle, writeLocalGrant } from './agent-grants';
 import { AGENT_ID_RE, newLinkId, newPageKey, sha256Hex, safeEqual } from './ids';
 import type { Features } from './inject';
 import { ACCESS_WRITE_INTERVAL, ACCOUNT_STORAGE_LIMIT, AD_HOC_IDLE, DAY, HOUR, ACTIVE_PAGE_LIMIT, RESIDENT_LIMIT } from './limits';
@@ -92,6 +93,7 @@ export class Tendril extends DurableObject<Env> {
       this.afterCommit(() => notifyGrantedAgents(this, 'publication', { version: this.db.get('current', 0) }));
     });
     this.db.init();
+    pruneSocketAttachments(this);
     this.transactions = new Transactions(ctx.storage, () => this.db.clearCache(), work => ctx.waitUntil(work));
     this.alarms = new DeadlineAlarm(ctx.storage);
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('{"t":"ping"}', '{"t":"pong"}'));
@@ -528,14 +530,14 @@ export class Tendril extends DurableObject<Env> {
   }
   async webSocketClose(ws: WebSocket, code: number, reason: string): Promise<void> {
     if (isDiscoverySocket(ws)) closeDiscoverySocket(this, ws);
-    if (isInvitationSocket(ws)) closeInvitationSocket(ws);
+    if (isInvitationSocket(ws)) closeInvitationSocket(this, ws);
     try { ws.close(code === 1005 || code === 1006 ? 1000 : code, reason); } catch {}
     if (isPeerSocket(ws)) closePeer(this, ws);
     if (isRelaySocket(ws)) closeRelay(this, ws);
   }
   async webSocketError(ws: WebSocket): Promise<void> {
     if (isDiscoverySocket(ws)) { closeDiscoverySocket(this, ws); try { ws.close(1011); } catch {} return; }
-    if (isInvitationSocket(ws)) { closeInvitationSocket(ws); try { ws.close(1011); } catch {} return; }
+    if (isInvitationSocket(ws)) { closeInvitationSocket(this, ws); try { ws.close(1011); } catch {} return; }
     if (isRelaySocket(ws)) { closeRelay(this, ws); return; }
     if (isPeerSocket(ws)) closePeer(this, ws);
     else try { ws.close(1011, "Participant transport failed"); } catch {}
@@ -552,9 +554,7 @@ export class Tendril extends DurableObject<Env> {
     const id = req.headers.get("x-tendril-id")!;
     const agentId = req.headers.get(AGENT_HEADER) ?? "", publicKey = req.headers.get("x-tendril-agent-key") ?? "";
     const wrapKey = req.headers.get("x-tendril-agent-wrap-key") ?? "";
-    const pqWrapKey = req.headers.get("x-tendril-agent-pq-wrap-key");
-    if (!AGENT_ID_RE.test(agentId) || !AGENT_PUBLIC_KEY_RE.test(publicKey) || !AGENT_WRAP_KEY_RE.test(wrapKey) ||
-      (pqWrapKey !== null && !AGENT_PQ_WRAP_KEY_RE.test(pqWrapKey))) throw new HttpError(400, "invalid_agent");
+    if (!AGENT_ID_RE.test(agentId) || !AGENT_PUBLIC_KEY_RE.test(publicKey) || !AGENT_WRAP_KEY_RE.test(wrapKey)) throw new HttpError(400, "invalid_agent");
     const handle = validAgentHandle(req.headers.get("x-tendril-agent-handle") ?? "");
     const rawBio = req.headers.get("x-tendril-agent-bio") ?? "";
     let decodedBio = rawBio;
@@ -606,7 +606,7 @@ export class Tendril extends DurableObject<Env> {
       if (req.headers.get("x-tendril-agent-custom-profile") === "1") {
         markCustomAgentProfile(this, agentId, true);
       }
-      return writeLocalGrant(this, agentId, handle, bio, publicKey, wrapKey, pqWrapKey, [...AGENT_SCOPES], "creator");
+      return writeLocalGrant(this, agentId, handle, bio, publicKey, wrapKey, [...AGENT_SCOPES], "creator");
     });
     // The creator grant carries host evidence for the agent's keys from the start.
     await attestGrantedAgent(this, agentId);
@@ -1348,7 +1348,7 @@ export class Tendril extends DurableObject<Env> {
   /** Closes sockets that came in through a link (after delete or rotation). */
   closeLinkSockets(linkId: string): void {
     for (const ws of this.ctx.getWebSockets()) {
-      if ((ws.deserializeAttachment() as { principal?: { linkId?: string } } | null)?.principal?.linkId === linkId) {
+      if (readSocketAttachment<{ principal?: { linkId?: string } }>(this, ws)?.principal?.linkId === linkId) {
         try {
           ws.close(4001, "link revoked");
         } catch {

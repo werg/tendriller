@@ -27,7 +27,7 @@ export default {
 describe('Tendriller private reducers + private releases', () => {
   it('keeps app reducers off public genesis and publishes encrypted UI + confidential branch views', async () => {
     const admin = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
-    const hostKey = 'f'.repeat(64);
+    const hostKey = 'f'.repeat(3904);
     const created = await createPageGenesis({
       identity: admin.identity,
       wrapKey: admin.wrapKey.publicKey,

@@ -1,9 +1,9 @@
 import { defineApplication, defineCommand, defineQuery } from '@chronolog/peer-session';
-import { canonicalJson, COLLABORATION_LIMITS, CollaborationError, identifier, signerId, validateTarget } from './protocol.mjs';
-import { readCollaborationTasks, readCollaborationResults, readCollaborationMessages, readCollaborationThread, readCollaborationTask, readCollaborationSnapshot } from './paging-read.mjs';
+import { canonicalJson, COLLABORATION_LIMITS, CollaborationError, identifier, signerId, hashId, validateTarget } from './protocol.mjs';
+import { COLLABORATION_CURSOR_BYTES, readCollaborationTasks, readCollaborationResults, readCollaborationMessages, readCollaborationThread, readCollaborationTask, readCollaborationSnapshot } from './paging-read.mjs';
 
 const text = maxLength => ({ type: 'string', minLength: 1, maxLength });
-const id = text(160), signer = text(64), json = text(8192);
+const id = text(160), signer = { type: 'string', minLength: 3904, maxLength: 3904 }, hash = { type: 'string', minLength: 64, maxLength: 64 }, json = text(8192);
 const integer = { type: 'integer', minimum: 0, maximum: Number.MAX_SAFE_INTEGER };
 const object = (properties, required = Object.keys(properties)) => ({ type: 'object', properties, required });
 const parse = (value, limit = 8192) => canonicalJson(JSON.parse(value), limit);
@@ -19,7 +19,7 @@ import { openDb } from 'chronolog:sqlite';
 
 const DEFAULT_LIMITS = ${JSON.stringify(COLLABORATION_LIMITS)};
 const ID_RE = /^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,159}$/;
-const HEX64_RE = /^[0-9a-f]{64}$/;
+const SIGNER_RE = /^[0-9a-f]{3904}$/;
 
 function resolveLimits(ctx) {
   const cfg = ctx && ctx.config && typeof ctx.config === 'object' ? ctx.config.limits : null;
@@ -84,7 +84,7 @@ function hasAcceptedResult(db, taskId, slotId, responsePolicy) {
 }
 
 function validId(v) { return typeof v === 'string' && ID_RE.test(v); }
-function validSigner(v) { return typeof v === 'string' && HEX64_RE.test(v); }
+function validSigner(v) { return typeof v === 'string' && SIGNER_RE.test(v); }
 
 export default {
   reduce(state, tx, ctx) {
@@ -318,9 +318,9 @@ export function createCollaborationDefinition({
   });
   const resultInput = object({
     taskId: id, slotId: id, resultId: id, claimEpoch: integer, taskVersion: { type: 'integer', minimum: 1, maximum: 1 },
-    claimOpId: signer, runId: id, endpointIncarnation: text(200), outcome: { type: 'string', enum: ['succeeded', 'failed'] }, content: json,
+    claimOpId: hash, runId: id, endpointIncarnation: text(200), outcome: { type: 'string', enum: ['succeeded', 'failed'] }, content: json,
   });
-  const pageOptions = { limit: { type: 'integer', minimum: 1, maximum: 64 }, cursor: text(8192) };
+  const pageOptions = { limit: { type: 'integer', minimum: 1, maximum: 64 }, cursor: text(COLLABORATION_CURSOR_BYTES) };
 
   const queries = {
     'collab.snapshot': defineQuery({
@@ -368,7 +368,7 @@ export function createCollaborationDefinition({
     version,
     commands: {
       'collab.request': event('request', 'Create one addressed interaction with a frozen set of eligible contribution slots', object({
-        interactionId: id, kind: text(128), title: text(256), input: json, target: text(2048), source: text(2048), context: text(2048),
+        interactionId: id, kind: text(128), title: text(256), input: json, target: text(8192), source: text(8192), context: text(2048),
         responsePolicy: { type: 'string', enum: ['one', 'allSlots', 'firstAccepted', 'manual'] },
         slots: {
           type: 'array', minItems: 1, maxItems: limits.slots,
@@ -385,9 +385,9 @@ export function createCollaborationDefinition({
         return update('request', `request:${interactionId}`, interactionId, '', {
           ...value,
           input: parse(value.input, limits.payloadBytes),
-          source: parse(value.source, 2048),
+          source: parse(value.source, 8192),
           context: parse(value.context, 2048),
-          target: parse(value.target, 2048),
+          target: parse(value.target, 8192),
         });
       }),
       'collab.claim': event('claim', 'Provisionally claim one eligible slot at the current projection; late earlier operations can revise this outcome',
@@ -400,21 +400,26 @@ export function createCollaborationDefinition({
           return update('handoff', `handoff:${actionId}`, taskId, slotId, { ...value, epoch: expectedEpoch + 1 });
         }),
       'collab.result': event('result', 'Retain a result under its original complete claim fence; current derived disposition may revise after late earlier operations',
-        resultInput, ({ taskId, slotId, ...value }) =>
-          update('result', compositeRecordId('result', taskId, value.resultId), taskId, slotId, { ...value, content: parse(value.content, limits.payloadBytes) })),
+        resultInput, ({ taskId, slotId, ...value }) => {
+          hashId(value.claimOpId);
+          return update('result', compositeRecordId('result', taskId, value.resultId), taskId, slotId, { ...value, content: parse(value.content, limits.payloadBytes) });
+        }),
       'collab.cancel': event('cancel', 'Request cancellation durably; existing external effects remain inspectable',
         object({ taskId: id, actionId: id, expectedVersion: integer, reason: text(1000) }),
         ({ taskId, actionId, ...value }) => update('cancel', `cancel:${actionId}`, taskId, '', value)),
       'collab.acknowledgeCancel': event('ackCancel', 'Acknowledge stopping this current claim without claiming an external effect was undone',
-        object({ taskId: id, slotId: id, actionId: id, claimEpoch: integer, claimOpId: signer, runId: id, endpointIncarnation: text(200) }),
-        ({ taskId, slotId, actionId, ...value }) => update('ackCancel', `ack:${actionId}`, taskId, slotId, value)),
+        object({ taskId: id, slotId: id, actionId: id, claimEpoch: integer, claimOpId: hash, runId: id, endpointIncarnation: text(200) }),
+        ({ taskId, slotId, actionId, ...value }) => {
+          hashId(value.claimOpId);
+          return update('ackCancel', `ack:${actionId}`, taskId, slotId, value);
+        }),
       'collab.finalize': event('finalize', 'Accept an attributed aggregate against the exact reviewed parent version and contribution set',
         object({ taskId: id, actionId: id, expectedVersion: integer, resultIds: { type: 'array', items: id, minItems: 1, maxItems: limits.slots }, content: json, allowPartial: { type: 'boolean' } }),
         ({ taskId, actionId, ...value }) => update('finalize', `finalize:${actionId}`, taskId, '', { ...value, content: parse(value.content, limits.payloadBytes) })),
       'collab.message': event('message', 'Post a durable attributed thread message; observing a message grants no execution claim',
-        object({ threadId: id, messageId: id, text: text(4000), source: text(2048), inReplyTo: id }, ['threadId', 'messageId', 'text', 'source']),
+        object({ threadId: id, messageId: id, text: text(4000), source: text(8192), inReplyTo: id }, ['threadId', 'messageId', 'text', 'source']),
         ({ threadId, messageId, ...value }) =>
-          update('message', compositeRecordId('message', threadId, messageId), threadId, '', { ...value, messageId, source: parse(value.source, 2048) })),
+          update('message', compositeRecordId('message', threadId, messageId), threadId, '', { ...value, messageId, source: parse(value.source, 8192) })),
     },
     queries,
   });

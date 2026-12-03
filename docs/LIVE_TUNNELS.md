@@ -55,7 +55,6 @@ import { mountTunnelPreview, watchTunnels } from '@tendriller/kit/helpers/tunnel
 
 const host = document.querySelector('#preview-host');
 const preview = mountTunnelPreview(host, session, {
-  rtc: attachment.rtc, // upgrades automatically to direct binary P2P WebRTC DataChannel
   emptyCommand: 'tendril tunnel start my-page --port 3000',
   onSendToAgent: ({ markdown }) => {
     // Optional: forward captured console/runtime errors to chat or an agent
@@ -122,13 +121,17 @@ What happens automatically:
    - A stateless Service Worker (`/_tendril/tunnel-sw.js`) bridges HTTP requests over `MessageChannel`
      to the parent Tendril's E2EE peer link and injects a lightweight WebSocket shim so **Vite HMR,
      Next.js Fast Refresh, and live-reload work over cellular**.
-4. **Dual-lane E2EE transport (blind host):**
-   - Upgrades automatically to a direct binary WebRTC DataChannel (`app:tunnel:<id>`) when peer-to-peer
-     connectivity is open (LAN/P2P throughput, zero base64 overhead).
-   - CLI tunnels use Chronolog Signals through the blind host relay. Peers authenticate ephemeral keys
-     using signed announcements and signals, then encrypt each frame for its recipient. Page members can
-     see tunnel presence, while HTTP and WebSocket payloads remain private to the two endpoints.
-   - The relay closes a WebSocket with code 1009 if a message exceeds its per-frame budget
-     (about 10 KiB). HTTP uses chunked frames.
+4. **Signed, post-quantum encrypted transport (blind host):**
+   - Every HTTP and WebSocket frame uses a fresh X-Wing encapsulation to the recipient's
+     ephemeral tunnel key and travels inside an ML-DSA-65-signed Chronolog signal. Chronolog
+     chooses its authenticated P2P connection or the blind host relay.
+   - The authenticated wrapping context binds the application, tunnel, topic, sender, recipient,
+     and both endpoint key fingerprints. Signed announcements publish the endpoint keys.
+     Page members can see tunnel presence, while payloads remain private to the two endpoints.
+   - Payloads use 2048-byte chunks so the full X-Wing envelope, sender public key and signature
+     fit Chronolog's 16 KiB wire frame budget. Real signed-session tests cover the largest chunks
+     and reject a tampered signature before forwarding the valid frame.
+   - A future direct streaming optimization must preserve the same authenticated post-quantum
+     boundary. The current API has no raw application DataChannel payload path.
 5. **Presence:** `tendril tunnel list` requests a fresh announcement. Presence expires automatically
    and is removed immediately on clean shutdown.

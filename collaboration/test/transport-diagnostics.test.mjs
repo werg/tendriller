@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {setImmediate as tick} from 'node:timers/promises';
 import {createTransportDiagnostics,TRANSPORT_DIAGNOSTIC_LIMIT} from '../../session/transport-diagnostics.mjs';
-const id='a'.repeat(64),other='b'.repeat(64);
+const id='a'.repeat(3904),other='b'.repeat(3904);
 const row=(overrides={})=>({peerId:id,kind:'direct',sentReliableBytes:10,receivedReliableBytes:8,sentLiveBytes:2,receivedLiveBytes:1,...overrides});
 function fixture(read=async()=>[row()]){
  const listeners=new Set();let calls=0;

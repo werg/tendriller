@@ -32,7 +32,7 @@ import { createCliLifetime } from '@tendriller/kit/cli-lifetime';
 
 const executeFile = promisify(execFile);
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/iu;
-const DEVICE = /^[a-f0-9]{64}$/u;
+const DEVICE = /^[a-f0-9]{3904}$/u;
 const SLUG = /^[a-z0-9][a-z0-9-]{0,47}$/u;
 const BROADCAST_ID = /^bc_[a-z2-7]{26}$/u;
 const CHANNELS = new Set(['chat', 'agents']);
@@ -1154,7 +1154,7 @@ export async function consumeAntigravityRequests({
 
 /**
  * Deliver verified, applicable Tendriller platform broadcasts to Antigravity.
- * Re-verifies Ed25519 signatures, matches installed versions/expiry, deduplicates by ID,
+ * Re-verifies ML-DSA-65 signatures, matches installed versions/expiry, deduplicates by ID,
  * and NEVER auto-acknowledges (`broadcastAcknowledged: false`).
  */
 export async function consumeAntigravityBroadcasts({
