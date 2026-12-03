@@ -211,7 +211,7 @@ export async function runChaos({ world, config, planner, replay, injectFault, lo
         const view = await readTabState(page).catch(error => ({ error: error.message }));
         if (!isLocallyReady(view) || !hasConnectedPeers(view)) state.notConnected[id] = { peer: view.peer, data: view.data, viewError: view.viewError, error: view.error };
         const want = uiMarker(model.confirmedPublication[tab.slug]);
-        if (!view.error && !view.draft && !(view.html ?? []).includes(want)) state.staleUi[id] = { want, have: view.html };
+        if (!view.error && !view.draft && !(view.html ?? []).includes(want)) state.staleUi[id] = { want, have: view.html, publicationUpdate: view.publicationUpdate };
       }
       const now = Date.now() - t0;
       if (agentAt === null && Object.values(state.agentMissing).every(list => !list.length)) agentAt = now;

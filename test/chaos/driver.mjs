@@ -953,9 +953,13 @@ export async function readTabState(page) {
       const ready = c?.dataset.ready === 'author' ? 'Local signing and storage ready' : c?.dataset.ready === 'read' ? 'Read-only access (admitted)' : 'Not ready';
       return { peer: c ? `${ready} · ${c.dataset.peers ?? 0} connected peers · database ${c.dataset.database ?? ''}` : null,
         data: n?.dataset.snapshot ? `${n.textContent} · local snapshot ${n.dataset.snapshot} · ${n.dataset.current === 'true' ? 'revisable' : '— not current'}` : n?.textContent ?? null }; };
+    let publicationUpdate = null;
+    const offUpdate = window.tendril?.publication?.onUpdate?.(value => { publicationUpdate = value; });
+    offUpdate?.();
     const lines = notesLines(isSql);
     const peerEl = { textContent: lines.peer };
     return {
+      publicationUpdate,
       peer: lines.peer,
       data: lines.data,
       viewError: viewError && !viewError.hidden ? viewError.textContent : null,

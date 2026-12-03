@@ -106,7 +106,7 @@ const nameInput = mountSmartInput(binNameBox, { id: 'bin-id', label: 'New bin', 
   providers: [localSuggestions(() => ['Shelf A', 'Shelf B', 'Back room', 'Van', 'Freezer', 'Front desk'].filter(name => !findBin(slugOf(name))).map(value => ({ value })))],
   onSubmit: () => quick.requestSubmit() });
 const binName$ = nameInput.input;
-const unitsInput = el('input.ds-input', { id: 'bin-units', type: 'number', inputmode: 'numeric', min: 0, max: 1000000, value: '0', 'aria-label': 'Starting count' });
+const unitsInput = el('input.ds-input', { id: 'bin-units', type: 'number', inputmode: 'numeric', min: 0, max: 1000000, defaultValue: '0', 'aria-label': 'Starting count' });
 const stepper = (input, label) => el('div.stepper',
   el('button.ds-btn.secondary.round.sm', { type: 'button', 'aria-label': `Fewer ${label}`, onclick: () => bump(input, -1) }, '−'), input,
   el('button.ds-btn.secondary.round.sm', { type: 'button', 'aria-label': `More ${label}`, onclick: () => bump(input, 1) }, icon('plus')));
@@ -130,7 +130,8 @@ quick.addEventListener('submit', event => {
   void command('addBin', { id, units }).then(ok => {
     if (!ok) return;
     if (label && snapshot?.value.hasLabel) void command('setLabel', { id, label });
-    binName$.value = ''; unitsInput.value = '0'; labelInput.value = ''; save('quick', {});
+    // Reset emits the event that lets the runtime recheck its typed-draft guard.
+    quick.reset(); save('quick', {});
     toast(`Added ${id}`, { action: { label: 'Open', run: () => bin.open(id) } });
   });
 });
