@@ -162,7 +162,7 @@ for (const code of ['PAGE_FORK_RESOURCE_REKEY_REQUIRED', 'BRANCH_PRIVATE_FOLLOW_
           label: request.name, keepParentWriters: false, lifetime: 'ad_hoc', starter: 'state' } }); },
     });
     const keys = { protocol, type: 'keys', requestId: request.requestId, applicationId: targetId, parentLogId: parent,
-      publicKey: '11'.repeat(32), wrapKey: '22'.repeat(32), hostKey, accounts };
+      publicKey: '11'.repeat(1952), wrapKey: '22'.repeat(1216), hostKey, accounts };
     try {
       let finished = provider(request);
       let rejected = assert.rejects(finished, error => error.code === code && error.canStartAnotherCopy === true);

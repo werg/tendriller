@@ -20,10 +20,11 @@
  *    role-specific HTTP push actions, and sovereignly exit without WebSockets.
  */
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
+import { observationProofModules } from './observation-proof';
 import sqliteCasWasm from '@chronolog/peer-session/sqlite-cas.wasm';
 import {
-  bytesToHex, createSigningIdentity, decodeRecord, destroySigningPrivateKey, exportSigningIdentity,
-  hexToBytes, importSigningIdentity, type AdmissionEvidence, type ApplicationSession,
+  bytesToHex, createSigningIdentity, exportSigningIdentity, destroySigningPrivateKey,
+  decodeRecord, encodeRecord, hexToBytes, importSigningIdentity, type AdmissionEvidence, type ApplicationSession,
 } from '@chronolog/peer-session';
 import { runEphemeralHostedSession } from '@chronolog/peer-session/kernel';
 import type { Principal } from './access';
@@ -476,16 +477,17 @@ export async function runCloudParticipantSession<T, Config = Record<string, unkn
         encryptedEnvelopes,
         publicCasNodes: publicCasRows,
         evidence,
-        wasmModule: quickJsWasm,
+        wasmModule: quickJsWasm, observationProofModules,
         sqliteWasmModule: sqliteCasWasm,
         maxSnapshotBytes: 0,
       },
       session => work(session, { participant, state }),
     );
+    const publicFacts = [...delta.newPublicOps, ...delta.newEvidence.map(value => encodeRecord(value))];
     const publicCas = (delta.newPublicCasNodes ?? []).map(n => ({ hash: n.hash, bytes: n.bytes }));
     const writer: SyncWriter = { principal: null, writer: { uploader: `cloud:${participant.id}`, owner: true } };
-    if (delta.newPublicOps.length > 0 || publicCas.length > 0) {
-      const res = await storeSyncFacts(t, 'control', delta.newPublicOps, publicCas, writer);
+    if (publicFacts.length > 0 || publicCas.length > 0) {
+      const res = await storeSyncFacts(t, 'control', publicFacts, publicCas, writer);
       if (res.rejected || res.refused) {
         throw new HttpError(409, 'participant_export_rejected', 'The host refused control operations authored by the cloud participant.');
       }

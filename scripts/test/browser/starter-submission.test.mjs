@@ -5,7 +5,9 @@ import { createServer } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { chromium } from '@playwright/test';
 import { build } from 'esbuild';
-import { measureDetailNavigation } from '../../harness/detail-navigation.mjs';
+import { closeAppSheet, measureDetailNavigation } from '../../harness/detail-navigation.mjs';
+import { waitFor } from '../../harness/wait-for.mjs';
+import { createRuntime, EXECUTORS } from '../../../test/chaos/driver.mjs';
 
 // The actual docs/tutorial page, helpers and DOM in Chromium. Deterministic session boundary: the browser owner is a
 // fixture implementing the current public session surface (identity, status/onStatus, readView/onChange,
@@ -48,11 +50,12 @@ async function bundles() {
           const status = { canAuthor: true, phase: 'ready', database: 'ready', connectedPeers: 0, pendingOperations: 0, materializationError: null,
             extensions: { history: sessionStorage.getItem('fixture-history') || 'current' } };
           const statusListeners = new Set(), changeListeners = new Set(), factListeners = new Set(), admissionListeners = new Set(), calls = [];
-          const mode = { hold: false, failRead: false, loseReply: false, beforeSave: false, rejectOnRetry: false };
+          const mode = { hold: false, holdNoteQuery: false, failRead: false, loseReply: false, beforeSave: false, rejectOnRetry: false };
+          const noteQueries = [];
           let readGate, releaseRead; const gate = () => { readGate = new Promise(resolve => { releaseRead = resolve; }); }; gate();
           const emitStatus = () => { for (const fn of [...statusListeners]) fn({ ...status }); };
           const changed = () => { for (const fn of [...changeListeners]) fn({ kind: 'materialized', revision: revision(), revisedOpIds: [] }); for (const fn of [...factListeners]) fn(); };
-          const revision = () => ({ digest: 'revision-' + store.version, view: 'local', executionManifestDigest: 'e'.repeat(64), policyDigest: 'f'.repeat(64) });
+          const revision = () => ({ digest: store.version.toString(16).padStart(64, '0'), view: 'local', executionManifestDigest: 'e'.repeat(64), policyDigest: 'f'.repeat(64) });
           const find = id => store.ops.find(op => op.operationId === id || op.opId === id);
           const inspection = op => ({ applicationId, author, authorTimestampMs: '1000', opId: op.opId, operationId: op.operationId,
             stored: true, pending: null, materialized: op.materialized ? { opId: op.opId, revision: revision(), failingStatementIndex: null, ...op.materialized } : null,
@@ -79,11 +82,13 @@ async function bundles() {
             async readView() {
               if (mode.hold) await readGate;
               if (mode.failRead) throw Error('Read unavailable');
-              return { applicationId, revision: revision(), release() {},
-                query(topic) {
+              const captured = { revision: revision(), events: structuredClone(store.events) };
+              return { applicationId, revision: captured.revision, release() {},
+                async query(topic, input) {
                   if (topic === 'notes') {
+                    if (mode.holdNoteQuery && input?.count !== true) await new Promise(resolve => noteQueries.push(resolve));
                     const byId = new Map();
-                    for (const ev of store.events) {
+                    for (const ev of captured.events) {
                       if (ev.topic === 'note.put') byId.set(ev.payload.noteId, { id: ev.payload.noteId, text: ev.payload.text, author: ev.author, opId: ev.opId, operationId: ev.operationId, authorTimestampMs: ev.authorTimestampMs });
                       else if (ev.topic === 'note.deleted') byId.delete(ev.payload.noteId);
                     }
@@ -95,7 +100,7 @@ async function bundles() {
                   }
                   return { columns: [], rows: [] };
                 },
-                readEvents(options = {}) { const topics = options.topics; return { revision: revision(), events: structuredClone(store.events.filter(event => !topics || topics.includes(event.topic))), cursor: '', hasMore: false }; } };
+                readEvents(options = {}) { const topics = options.topics; return { revision: captured.revision, events: structuredClone(captured.events.filter(event => !topics || topics.includes(event.topic))), cursor: '', hasMore: false }; } };
             },
             async command(name, input, options) {
               calls.push({ name, input, options });
@@ -128,6 +133,8 @@ async function bundles() {
             peers(count) { status.connectedPeers = count; emitStatus(); },
             history(value) { status.extensions = { history: value }; emitStatus(); },
             holdRead(value) { mode.hold = value; if (value) gate(); else releaseRead(); }, failRead(value) { mode.failRead = value; changed(); },
+            holdNoteQuery(value) { mode.holdNoteQuery = value; }, get noteQueries() { return noteQueries.length; },
+            releaseNoteQuery(index) { noteQueries[index](); }, refresh() { changed(); },
             admission(state) { for (const fn of admissionListeners) fn({ topic: 'admission', state }); },
             loseReply(value) { mode.loseReply = value; }, beforeSave(value) { mode.beforeSave = value; }, rejectOnRetry(value) { mode.rejectOnRetry = value; },
             fact(operationId, patch) { Object.assign(find(operationId), patch); store.version++; persist(); changed(); },
@@ -438,12 +445,41 @@ for (const [label, viewport] of [['phone', { width: 390, height: 844 }], ['deskt
   });
 }
 
+for (const existing of [false, true]) {
+  test(`a held pre-current empty read never flashes empty; the post-current ${existing ? 'nonempty' : 'unchanged empty'} view settles`, { timeout: 30000 }, async t => {
+    const { page, errors } = await open(t, { history: 'catching-up' });
+    await page.waitForFunction(() => document.querySelector('#count').textContent.startsWith('0 notes'));
+    await page.evaluate(() => { fixture.holdNoteQuery(true); fixture.refresh(); });
+    await page.waitForFunction(() => fixture.noteQueries === 1);
+    await page.evaluate(existing => {
+      // The first query already captured the older empty state. A later host round can be
+      // current while its reply is still crossing the Worker port.
+      if (existing) fixture.peerNote('already-held', 'A note already held by the host');
+      fixture.history('current');
+      fixture.releaseNoteQuery(0);
+    }, existing);
+    await page.waitForFunction(() => fixture.noteQueries === 2);
+    assert.equal(await page.locator('#empty').getAttribute('data-state'), 'syncing');
+    assert.doesNotMatch(await page.locator('main').innerText(), /Your notebook is empty/);
+    await page.evaluate(() => { fixture.holdNoteQuery(false); fixture.releaseNoteQuery(1); });
+    if (existing) {
+      await page.waitForFunction(() => document.querySelector('#count').textContent.startsWith('1 note'));
+      assert.equal(await page.locator('#empty').isHidden(), true);
+      assert.match(await page.locator('#notes').innerText(), /A note already held by the host/);
+    } else {
+      await page.waitForFunction(() => document.querySelector('#empty').dataset.state === 'empty');
+      assert.match(await page.locator('#empty').innerText(), /Your notebook is empty/);
+    }
+    assert.deepEqual(errors, []);
+  });
+}
+
 test('a removed device writes nothing more: pagehide and closing the tab leave no Chronolog database and no app key', { timeout: 30000 }, async t => {
   const { page, errors, context } = await open(t, { local: true });
   await settled(page);
   await page.locator('#note').fill('Unsent draft on a removed device');
-  // The live view persisted its snapshot and the draft is stored before the removal.
-  await page.waitForFunction(async () => (await indexedDB.databases()).some(db => db.name.startsWith('chronolog-views:')));
+  // Establish a view database before removal so the wipe checks have storage to remove.
+  await waitFor(() => page.evaluate(async () => (await indexedDB.databases()).some(db => db.name.startsWith('chronolog-views:'))), 'the view database exists before removing the device', 8000);
   assert.ok(await page.evaluate(() => Object.keys(localStorage).some(key => key.startsWith('tendril-page:'))));
   await page.evaluate(() => fixture.removed());
   await page.getByRole('heading', { name: 'This device was removed' }).waitFor();
@@ -474,7 +510,7 @@ test('two tabs of one profile, entered through different bases: only one confirm
   const second = await open(t, { local: true, base: '/s/abcdefghijklmnopqrstuvwxyz/', context: first.context });
   await settled(second.page);
   await second.page.locator('#note').fill('Draft in the second tab');
-  await second.page.waitForFunction(async () => (await indexedDB.databases()).some(db => db.name.startsWith('chronolog-views:')));
+  await waitFor(() => second.page.evaluate(async () => (await indexedDB.databases()).some(db => db.name.startsWith('chronolog-views:'))), 'the shared view database exists before removing the device', 8000);
   // Only the first tab's admission controller confirms the removal.
   await first.page.evaluate(() => fixture.removed());
   for (const { page } of [first, second]) {
@@ -630,6 +666,20 @@ test('finishing a pending device request preserves a manually reopened devices s
 });
 
 
+test('chaos composition closes the Devices sheet before entering a draft that survives reload', async t => {
+  const { page, errors } = await open(t); await settled(page);
+  await page.getByRole('button', { name: 'More', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Devices & access' }).click();
+  await page.locator('dialog[open] #devices').waitFor();
+  await closeAppSheet(page);
+  const text = 'Keep this draft after managing devices';
+  await page.locator('#note').fill(text);
+  assert.equal(await page.locator('#note').inputValue(), text);
+  await page.reload(); await settled(page);
+  await page.waitForFunction(text => document.querySelector('#note')?.value === text, text);
+  assert.deepEqual(errors, []);
+});
+
 test('published-page navigation harness measures a card without discarding the draft', async t => {
   const { page, errors } = await open(t); await settled(page);
   await page.evaluate(() => fixture.peerNote('navigation-note', 'A detail worth opening'));
@@ -638,4 +688,39 @@ test('published-page navigation harness measures a card without discarding the d
   const sample = await measureDetailNavigation(page);
   assert.equal(sample.documentRequests, 0); assert.ok(sample.openMs >= 0); assert.ok(sample.closeMs >= 0);
   assert.deepEqual(errors, []);
+});
+
+test('membership draft action returns from Devices before typing and preserves the actual draft through reload', { timeout: 30000 }, async t => {
+  const { page, errors, context } = await open(t);
+  await settled(page);
+  await page.waitForFunction(() => document.querySelector('#count').dataset.current === 'true');
+  const before = await page.evaluate(() => ({ url: location.href, origin: performance.timeOrigin }));
+  await page.getByRole('button', { name: 'More', exact: true }).click();
+  await page.getByRole('menuitem', { name: /Devices & access/ }).click();
+  await page.locator('dialog.ds-sheet[open] #devices').waitFor();
+  assert.equal(new URL(page.url()).hash, '#/system/devices');
+  assert.equal(await page.evaluate(() => document.querySelector('dialog[open]').contains(document.activeElement)), true);
+
+  const text = 'A real draft before reload\nÜnïcödé 🦄 and complete words';
+  const runtime = createRuntime();
+  runtime.profiles.set('owner', { context, tabs: new Map([['main', page]]) });
+  let observedBeforeReload = false;
+  const reload = page.reload.bind(page);
+  page.reload = async (...args) => {
+    assert.equal(await page.locator('#note').inputValue(), text, 'the full planned text really reached the composer');
+    assert.equal(await page.locator('dialog.ds-sheet[open]').count(), 0);
+    assert.equal(page.url(), before.url, 'Escape restores the exact app URL through its history contract');
+    assert.equal(await page.evaluate(() => performance.timeOrigin), before.origin, 'returning to the composer retains the document');
+    observedBeforeReload = true;
+    return reload(...args);
+  };
+  try {
+    const result = await EXECUTORS['browser.draftReload']({}, runtime, { profile: 'owner', tab: 'main', slug: 'notes', text });
+    assert.equal(observedBeforeReload, true);
+    assert.equal(result.ready, true);
+    assert.equal(result.kept, true);
+    assert.deepEqual(result.violations, []);
+    assert.equal(await page.locator('#note').inputValue(), text);
+    assert.deepEqual(errors, []);
+  } finally { page.reload = reload; }
 });

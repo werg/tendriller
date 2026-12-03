@@ -77,6 +77,49 @@ export function adoptedSnapshotReads(session) {
 }
 
 /**
+ * A live-view source with a read barrier for zero-record states. A read that started before
+ * history became current can finish afterwards; its coherent value may still be painted, but
+ * it cannot establish that the page is empty. Pass this object to `createLiveView`, call
+ * `updateHistory` on status changes, and use `historyFor(snapshot)` with `zeroRecordState`.
+ * On a transition to current, `refresh(live)` obtains a read begun after the transition. Its
+ * completion only changes readiness: callers keep rendering the live view's latest snapshot.
+ */
+export function currentSnapshotReads(session) {
+  const source = adoptedSnapshotReads(session), generations = new WeakMap();
+  let history = session.status?.extensions?.history ?? null, generation = 0;
+  const covers = snapshot => snapshot?.stale !== true && generations.get(snapshot?.revision) === generation;
+  return Object.freeze({
+    async readView(options = {}) {
+      const started = generation;
+      // Adopted snapshots still paint immediately while catching up. Once the host reports
+      // current, wait for the local fold too before allowing a zero-record claim.
+      const view = await source.readView(history === 'current' ? { ...options, settled: true } : options);
+      generations.set(view.revision, started);
+      return view;
+    },
+    onChange: listener => source.onChange(listener),
+    onStatus: listener => source.onStatus(listener),
+    updateHistory(next) {
+      if (next === history) return false;
+      history = next; generation++;
+      return true;
+    },
+    historyFor(snapshot) { return history === 'current' && !covers(snapshot) ? 'catching-up' : history; },
+    async refresh(live) {
+      const requested = generation;
+      let snapshot = await live.refresh();
+      if (requested !== generation) return;
+      // refresh() can first join a pre-transition in-flight derive. A second refresh starts
+      // after that read and also clears revision dedup, so a genuinely unchanged empty page
+      // becomes ready without waiting for another operation or notification.
+      if (!covers(snapshot)) snapshot = await live.refresh();
+      if (requested !== generation || !covers(snapshot)) return;
+      return snapshot;
+    },
+  });
+}
+
+/**
  * The subtle freshness line for a view that is showing records, from the session status
  * (`status.extensions.history`, and Chronolog's `status.snapshot`: `'provisional'` while the
  * state rests on another member's snapshot a background replay is still verifying, which reads
@@ -97,10 +140,10 @@ export function syncState(status, { stale = false } = {}) {
 }
 
 /**
- * What a view with zero records shows, by the session's initial catch-up state
- * (`session.status.extensions.history`). Only `current` (this device held everything the host held at
- * its last converged round) may claim the page is empty; before that a zero-record view says
- * it is joining or syncing. Local authoring is never blocked by any of these.
+ * What a view with zero records shows. Pass `currentSnapshotReads(session).historyFor(snapshot)`:
+ * the raw transport history alone does not establish that the displayed read began after its
+ * last converged round. Only the validated `current` state may claim the page is empty; before
+ * that a zero-record view says it is joining or syncing. Local authoring is never blocked.
  * Returns `{ kind: 'empty' | 'joining' | 'syncing' | 'unknown', text }`.
  */
 export function zeroRecordState(history, { empty = 'Nothing here yet.' } = {}) {

@@ -59,8 +59,12 @@ function storageArguments(name,args){
   if(name==='conditionalBatch'){
     const [condition,changes,options]=args;
     if(!Array.isArray(changes))throw fail('SERVERLESS_STORAGE_INVALID','Conditional mutations must be an array.');
+    if(changes.length>128)throw fail('BYTES_STORE_BATCH_LIMIT','Conditional batches support at most 128 mutations.');
+    const captured=changes.map(change=>({key:storageKey(change?.key),value:change?.value===null?null:bytes(change?.value)}));
+    if(new Set(captured.map(change=>change.key)).size!==captured.length)
+      throw fail('BYTES_STORE_DUPLICATE_KEY','Conditional batch mutation keys must be unique.');
     return[{key:storageKey(condition?.key),expected:condition?.expected===null?null:bytes(condition?.expected)},
-      changes.map(change=>({key:storageKey(change?.key),value:change?.value===null?null:bytes(change?.value)})),storageOptions(options)];
+      captured,storageOptions(options)];
   }
   return name==='keys'?[storageKey(args[0]===undefined?'':args[0])]:[];
 }

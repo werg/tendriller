@@ -1,3 +1,5 @@
+import { MemoryBytesStore } from '@chronolog/peer-session';
+
 // Shared fake-session observations for the serverless adapter tests. The fakes
 // follow the current Chronolog session: command() resolves with an
 // ApplicationOperation-like handle once the intent is durable, and facts are
@@ -15,3 +17,14 @@ export const handleFor = (applicationId, operationId, over = {}) => {
     materialized: async () => { done = true; return accepted; }, retained: async () => [], finalized: async () => accepted, ...over,
   };
 };
+
+/** Real atomic byte storage; only the application-session surface is faked. */
+export function serverlessStorage() {
+  const store = new MemoryBytesStore();
+  return {
+    get: store.get.bind(store),
+    put: store.put.bind(store),
+    conditionalBatch: store.conditionalBatch.bind(store),
+    list: () => store.entries().then(rows => new Map(rows.map(({key,value}) => [key,value]))),
+  };
+}

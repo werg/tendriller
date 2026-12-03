@@ -166,7 +166,11 @@ test('Home browser UI chaos: survives XSS payloads, 500/429/offline host-bridge 
     }
     if (url.pathname === '/configuration.json') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ applicationId: 'b'.repeat(64), params: { title: 'Chaos Home', scope: 'account' } }));
+      res.end(JSON.stringify({
+        applicationId: 'b'.repeat(64),
+        page_url: `http://127.0.0.1:${server.address().port}/`,
+        params: { title: 'Chaos Home', scope: 'account' },
+      }));
       return;
     }
     if (url.pathname.startsWith('/_tendril/')) {

@@ -1,6 +1,7 @@
 // Page branching stays on an admitted participant. The host receives only the
 // public, verifiable branch origin and public CAS; private state stays encrypted.
 import { bytesToHex, decodeLogGenesis, decodeRecord, decodeSignedOperation, encodeLogGenesis, encodeRecord, inspectBranch, isApplicationTopic, privatePublicationsTopic, privateReducersTopic, privateSealsTopic, selfIdentifiedGroupOf, verifySignedOperation } from '@chronolog/peer-session';
+import { decodeEncBlobManifest } from '@chronolog/peer-session/kernel';
 import { authorityRecord, authorityRecordBytes } from '../contract/authority.mjs';
 import { createPageGenesis } from './admission.mjs';
 
@@ -193,8 +194,6 @@ function collectStateResourceRoots(value, roots) {
 }
 
 async function assertForkResourcesTransferable(source, roots, signal) {
-  const { decodeEncBlobManifest } = await import('@chronolog/peer-session/kernel');
-  if (typeof decodeEncBlobManifest !== 'function') throw failure('PAGE_FORK_CORE_UPGRADE_REQUIRED', 'Upgrade the Chronolog package before transferring private resources.');
   const get = typeof source.cas?.get === 'function' ? hash => source.cas.get(hash, 'any') : hash => source.extensions.call('cas.get', [hash, 'any']);
   const pending = roots.map(ref => ref.slice('cas:sha256-'.length)), seen = new Set();
   let bytes = 0;

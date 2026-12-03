@@ -42,7 +42,7 @@ async function bundles() {
          export { createIndexedDbSnapshotStorage, persistentStorageState } from ${JSON.stringify(root + 'node_modules/@chronolog/peer-session/browser.mjs')};` }));
       builder.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({ contents: `
         export async function openBrowserOwner({ context }) {
-          const author = 'b'.repeat(64), applicationId = 'c'.repeat(64);
+          const author = 'b'.repeat(3904), applicationId = 'c'.repeat(64);
           // Durable across reloads like the retained owner profile: operations and the derived inventory.
           const store = JSON.parse(localStorage.getItem('fixture-store') || '{"ops":[],"version":0,"initialized":false,"stock":{},"transfers":[]}');
           const persist = () => localStorage.setItem('fixture-store', JSON.stringify(store));
@@ -196,7 +196,7 @@ test('the whole page startup runs: owner attached, diagnostics mounted, live vie
   const state = await diagnostics(page);
   assert.equal(state.localOwnerStatus, 'open');
   assert.deepEqual(state.sessionStatus, { phase: 'ready', canAuthor: true, connectedPeers: 0 });
-  assert.equal(await page.locator('#public-key').inputValue(), 'b'.repeat(64));
+  assert.equal(await page.locator('#public-key').inputValue(), 'b'.repeat(3904));
   // Before the ordinary initialize transaction there are no tables yet: the empty state offers starter bins and adding stays available.
   await page.waitForFunction(() => document.querySelector('#summary').dataset.bins === '0');
   assert.match(await page.locator('#summary').textContent(), /0 bins · 0 total units/);

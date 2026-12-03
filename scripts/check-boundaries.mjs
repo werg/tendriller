@@ -37,7 +37,7 @@ const portablePeerSession = new Set([
   '@chronolog/peer-session/sqlite-cas.wasm',
 ]);
 const controlArtifacts = new Set(['index', 'codec', 'definition', 'finality'].map(name => 'node_modules/@chronolog/authority/' + name + '.mjs'));
-const isPortablePeerSessionArtifact = input => /^node_modules\/@chronolog\/peer-session\/(?:(?:index|kernel|mirror)\.mjs|chunks\/[^/]+\.mjs|wasm\/sqlite-cas\.wasm)$/.test(input);
+const isPortablePeerSessionArtifact = input => /^node_modules\/@chronolog\/peer-session\/(?:(?:index|kernel|mirror)\.mjs|chunks\/[^/]+\.mjs|wasm\/(?:sqlite-cas|device-registry-verifier-metered)\.wasm)$/.test(input);
 for (const directory of ['server/src', 'runtime/src', 'contract']) for (const path of walk(join(root, directory))) {
   if (!/\.(ts|mjs|mts)$/.test(path)) continue;
   const rel = relative(root, path);
@@ -46,6 +46,8 @@ for (const directory of ['server/src', 'runtime/src', 'contract']) for (const pa
       (authorityImports.has(rel) && portableAuthority.has(match[1])) ||
       // Host notices can use the portable signing validator. Browser verification stays inert.
       (rel === 'server/src/broadcasts.ts' && match[1] === '@chronolog/authority') ||
+      // Only the pinned build-time verifier module is admitted into the Worker graph.
+      (rel === 'server/src/observation-proof.ts' && ['@chronolog/peer-session/kernel', '@chronolog/peer-session/device-registry-verifier-metered.wasm'].includes(match[1])) ||
       // Explicit key handoffs load the portable HPKE owner only when used.
       (['contract/key-envelope.mjs', 'server/src/mcp-crypto.ts'].includes(rel) && match[1] === '@chronolog/peer-session') ||
       (rel === 'server/src/authority.ts' && match[1] === '@chronolog/peer-session/sqlite-cas.wasm') ||

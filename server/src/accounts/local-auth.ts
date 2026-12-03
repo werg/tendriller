@@ -44,8 +44,11 @@ export function authFormAction(env: Env, customOrigin?: string | null): string {
   const extra = customOrigin ? ` ${customOrigin}` : "";
   const domain = (env.PAGE_BASE_DOMAIN ?? "").trim().toLowerCase();
   if (!domain || /[^a-z0-9.-]/.test(domain)) return `'self'${extra}`;
-  const port = new URL(publicBase(env)).port;
-  const scheme = usesPlainHttpLoopback(env) ? "http" : "https";
+  const plainHttpLoopback = usesPlainHttpLoopback(env);
+  // Match pageOriginForLabel/Host: HTTPS pages use their own default port even
+  // when the local service listens on a different HTTPS port.
+  const port = plainHttpLoopback ? new URL(publicBase(env)).port : "";
+  const scheme = plainHttpLoopback ? "http" : "https";
   return `'self' ${scheme}://*.${domain}${port ? `:${port}` : ""}${extra}`;
 }
 

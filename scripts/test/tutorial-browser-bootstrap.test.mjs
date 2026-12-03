@@ -33,6 +33,7 @@ const { bootstrapBrowser, admitBrowserSession, pageApiBase, readHostResponse } =
   'data:text/javascript;base64,' + Buffer.from(
     built.outputFiles[0].text
       .replaceAll('"@chronolog/peer-session/mirror"', JSON.stringify(import.meta.resolve('@chronolog/peer-session/mirror')))
+      .replaceAll('"@chronolog/peer-session/kernel"', JSON.stringify(import.meta.resolve('@chronolog/peer-session/kernel')))
       .replaceAll('"@chronolog/peer-session"', JSON.stringify(import.meta.resolve('@chronolog/peer-session'))),
   ).toString('base64'),
 );

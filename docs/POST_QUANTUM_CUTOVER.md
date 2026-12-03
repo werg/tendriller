@@ -27,20 +27,25 @@ legacy verifier, algorithm negotiation, or upgrade path.
   archive bytes and update source-linked contributor guidance.
 
 Implementation details, exact key formats and remaining external boundaries are
-recorded in [Post-quantum security](POST_QUANTUM_SECURITY.md). The optional
-device-registry proof backend is disabled pending complete v2 ML-DSA-65 receipt
-and portable-verifier qualification; verified full replay remains the supported
-sharing path during that work.
+recorded in [Post-quantum security](POST_QUANTUM_SECURITY.md). The fixed
+`risc0-device-registry/v2` backend is enabled with newly generated, independently
+verified succinct STARK receipts. It verifies ML-DSA-65 source signatures and
+complete X-Wing keys without sending the private witness to the receiver.
+Verified full replay remains available and is the Home enrollment path. The
+proof system's separate soundness and privacy assumptions, public statement
+metadata and generation cost are documented explicitly.
 
 ## Implementation checklist
 
 - [x] Replace workspace/device and host signing interfaces and validators.
 - [x] Replace OAuth hosted-key and connection handoff encryption.
 - [x] Update broadcasts, SDK types, generated contracts and examples.
-- [x] Disable unqualified private-witness proof profiles and retain signed-history replay.
-- [ ] Pin clean Chronolog archives and package-lock integrity values.
-- [ ] Run required build, declaration, boundary and consumer gates.
-- [ ] Record focused and full test results in the draft PR.
+- [x] Qualify and enable the fixed ML-DSA-65 device-registry proof backend while retaining signed-history replay.
+- [x] Generate both real proof fixtures and check native/public APIs plus Node, Chromium and static-workerd verification with bounded fuel and memory.
+- [x] Refresh the clean proof-enabled Chronolog archives and package-lock integrity values to the final checkpoint below.
+- [x] Qualify Tendriller's exact static-Worker proof admission, forged-proof rejection, signed revocation and restart path.
+- [ ] Rerun the final package composition gates and unchanged performance budgets.
+- [ ] Record final archive hashes and focused/full test results in the draft PR.
 
 Application envelopes do not change provider TLS, OAuth provider signatures,
 WebAuthn authenticators, WebPush, or SSH. Their actual capabilities and deployment
@@ -75,8 +80,33 @@ full identities and rechecking authorization after wake; no identity is truncate
 
 ## Remaining integration qualification
 
-The draft is tested against provisional packages only while Chronolog's clean
-checkpoint is being finalized. Provisional archives are never committed. The
-final package pins and complete gate results must be recorded before this draft
-is ready. WebAuthn and WebPush keep their required P-256 interfaces; external
-OAuth providers and deployment TLS remain outside this application format.
+Chronolog's proof-enabled source checkpoint is
+`0fbedcd10cac44d9478e6a9cb14502b384fc1d25`. Its
+[qualification record](https://github.com/werg/chronolog/blob/0fbedcd10cac44d9478e6a9cb14502b384fc1d25/proofs/device-registry/qualification.json)
+pins both complete receipts, verifier hashes and three-runtime measurements.
+Independent native verification and current public authorization tests also pass,
+including revocation and rejection of stale proof redelivery. Public certificate
+and disclosure JSON is capped at 65,536 bytes before parsing, separately from
+the receipt and journal limits. The shared proof adapter consumes 51,645/51,644 fuel
+for those fixtures; its fixed ceiling is 2,000,000 with a 16 MiB declared memory
+maximum. This qualification covers the fixed device predicate, not arbitrary
+private application computation.
+
+Tendriller pins coherent clean authority/session/pack archives from that
+checkpoint. Its actual workerd regression uses the statically imported verifier,
+rejects a rehashed forged receipt, admits the proved device, and replays the host's
+persisted public history. Later signed source revocation retracts writer authority
+and the dependent application output across host restarts. The separate hosted
+sharing regression retains evidence-only revocations, and native owner retries
+preserve their operation identity and binding scope.
+
+The installed public-package Worker check accepts both qualified positive
+receipts through the production static module map, rejects unresolved or altered
+receipts and wrong targets, and refuses any runtime verifier compilation. All 16
+focused Worker cases and four native owner cases pass against the final archives.
+
+Final composed package, installed-consumer and performance results must still be
+recorded against matching clean archive bytes in the draft PR. Provisional
+archives are never committed. WebAuthn and WebPush keep their required P-256
+interfaces; external OAuth providers and deployment TLS remain outside this
+application format.

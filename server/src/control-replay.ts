@@ -26,6 +26,7 @@
  * or, if the memo is gone, finds the persisted fingerprint stale and rederives.
  */
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
+import { observationProofModules } from './observation-proof';
 import { bytesToHex, decodeRecord, hexToBytes, type AdmissionEvidence } from '@chronolog/authority';
 import {
   decodeLogGenesis, genesisLogId, openBlindHostControl, replayBlindHostControl as chronologReplayBlindHostControl, setVmImageBudget,
@@ -92,7 +93,7 @@ export async function replayBlindHostControl(input: {
     publicOps: input.publicOps,
     publicCasNodes: input.publicCas,
     evidence: input.checkpoints,
-    wasmModule: quickJsWasm,
+    wasmModule: quickJsWasm, observationProofModules,
   });
   return { logId: bytesToHex(genesisLogId(input.genesisBytes)), genesis, genesisBytes: input.genesisBytes, control };
 }
@@ -229,13 +230,13 @@ async function currentReplica(t: Tendril, genesisBytes: Uint8Array): Promise<Rep
     let control: BlindHostControl, build: ReplicaBuild;
     if (saved && !stored) {
       control = await withRebuildVmImages(() => openBlindHostControl({
-        genesis, publicCasNodes: cas, wasmModule: quickJsWasm,
+        genesis, publicCasNodes: cas, wasmModule: quickJsWasm, observationProofModules,
         restore: { state: saved, publicOps: ops, evidence: evidence.map(item => item.evidence) },
       }));
       const restore = control.restored ?? { resumed: false, replayed: ops.length };
       build = { ops: ops.length, loadMs: loaded - started, openMs: Date.now() - loaded, foldMs: 0, restore };
     } else {
-      control = await openBlindHostControl({ genesis, publicCasNodes: cas, wasmModule: quickJsWasm });
+      control = await openBlindHostControl({ genesis, publicCasNodes: cas, wasmModule: quickJsWasm, observationProofModules });
       const opened = Date.now();
       try {
         await withRebuildVmImages(() => control.apply({ publicOps: ops, evidence: evidence.map(item => item.evidence) }));
@@ -264,7 +265,7 @@ async function openReplicaOnBase(genesis: ReturnType<typeof decodeLogGenesis>, c
   evidence: readonly ScopedEvidence[], ref: string): Promise<BlindHostControl | null> {
   let control: BlindHostControl;
   try {
-    control = await openBlindHostControl({ genesis, publicCasNodes: cas, wasmModule: quickJsWasm, base: ref });
+    control = await openBlindHostControl({ genesis, publicCasNodes: cas, wasmModule: quickJsWasm, observationProofModules, base: ref });
   } catch {
     return null;
   }

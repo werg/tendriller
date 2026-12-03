@@ -2,6 +2,7 @@ import { attachHomeSharingResponder, prepareHomeCustody } from '@tendriller/core
 import { openBrowserOwner } from '@tendriller/core/browser-owner';
 import { createSourceRepo } from '@tendriller/core/source';
 import { loadPublicConfiguration } from '@tendriller/kit/helpers/boot-fetch';
+import { pageApiBase } from '@tendriller/kit/helpers/browser-bootstrap';
 import { browserProfileId } from '@tendriller/kit/helpers/browser-profile';
 import { openPageStorage } from '@tendriller/kit/helpers/page-storage';
 import { mountDevices } from '@tendriller/kit/helpers/devices-view';
@@ -28,6 +29,7 @@ let cachedTemplates = [];
 let enrolledChildren = [];
 let stewardState = null;
 let accountOverview = null;
+let accountDeletionControls = null;
 let billingData = null;
 let domainsData = null;
 let connectionsData = null;
@@ -244,15 +246,8 @@ const systemSheet = mountSheet({
   },
 });
 
-function pageApiUrl(path) {
-  const rawBase = window.tendril?.identity?.base
-    || `${location.pathname.replace(/\/_publications\/[^/]+\/.*$/u, '/').replace(/\/?$/u, '/')}`;
-  const base = new URL(rawBase, location.origin);
-  return new URL(String(path).replace(/^\.?\//u, ''), base).href;
-}
-
 async function accountPost(path, body, method = 'POST') {
-  const res = await fetch(pageApiUrl(path), {
+  const res = await fetch(new URL(path, pageApiBase(configuration)), {
     method,
     headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
     credentials: 'same-origin',
@@ -264,7 +259,7 @@ async function accountPost(path, body, method = 'POST') {
 }
 
 async function accountGet(path) {
-  const res = await fetch(pageApiUrl(path), { headers: { Accept: 'application/json' }, credentials: 'same-origin' });
+  const res = await fetch(new URL(path, pageApiBase(configuration)), { headers: { Accept: 'application/json' }, credentials: 'same-origin' });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data?.error?.message || `Request failed (${res.status})`);
   return data;
@@ -1372,7 +1367,7 @@ function renderStewardUi() {
 
 async function refreshStewardStatus() {
   try {
-    const res = await fetch(pageApiUrl('./_tendril/participants/steward'), { headers: { Accept: 'application/json' }, credentials: 'same-origin' });
+    const res = await fetch(new URL('_tendril/participants/steward', pageApiBase(configuration)), { headers: { Accept: 'application/json' }, credentials: 'same-origin' });
     if (!res.ok) return;
     const raw = await res.json();
     stewardState = { ...raw, mode: raw?.config?.mode ?? raw?.mode ?? 'stay' };
@@ -1851,49 +1846,63 @@ function renderAccountTab() {
   const linked = new Set(acct.linkedProviders ?? []);
   const configured = acct.providersConfigured ?? { github: true, google: true };
   const identityLinks = el('div', { style: 'display:flex;gap:.5rem;flex-wrap:wrap;align-items:center' });
-  if (configured.github && origin) {
-    identityLinks.append(
-      linked.has('github')
-        ? badge('GitHub linked ✓', 'ok')
-        : el('a.ds-btn.secondary.sm', { href: `${origin}/auth/link/github?return_to=/` }, 'Link GitHub'),
-      el('a.ds-btn.ghost.sm', { href: `${origin}/auth/link/github?org_sync=1&return_to=/` }, 'Sync GitHub orgs'),
-    );
+  if (linked.has('github')) {
+    identityLinks.append(badge('GitHub linked ✓', 'ok'));
+  } else if (configured.github && origin) {
+    identityLinks.append(el('a.ds-btn.secondary.sm', { href: `${origin}/auth/link/github?return_to=/` }, 'Link GitHub'));
   }
-  if (configured.google && origin) {
-    identityLinks.append(
-      linked.has('google')
-        ? badge('Google linked ✓', 'ok')
-        : el('a.ds-btn.secondary.sm', { href: `${origin}/auth/link/google?return_to=/` }, 'Link Google'),
-    );
+  if (configured.github && origin) {
+    identityLinks.append(el('a.ds-btn.ghost.sm', { href: `${origin}/auth/link/github?org_sync=1&return_to=/` }, 'Sync GitHub orgs'));
+  }
+  if (linked.has('google')) {
+    identityLinks.append(badge('Google linked ✓', 'ok'));
+  } else if (configured.google && origin) {
+    identityLinks.append(el('a.ds-btn.secondary.sm', { href: `${origin}/auth/link/google?return_to=/` }, 'Link Google'));
   }
 
-  // Real service-origin account sign out form
-  const signOutForm = origin
-    ? el('form', { method: 'post', action: `${origin}/auth/logout`, style: 'display:inline' },
-      el('button.ds-btn.secondary.sm', { type: 'submit', dataset: { action: 'account-sign-out' } }, 'Sign out of Tendriller account'),
-    )
+  // The account confirmation must run on the service origin before its POST.
+  const signOutLink = origin
+    ? el('a.ds-btn.secondary.sm', { href: `${origin}/auth/logout`, dataset: { action: 'account-sign-out' } }, 'Sign out of Tendriller account')
     : null;
 
-  // Delete account (Danger zone)
-  const delConfirmInput = el('input.ds-input', { type: 'text', placeholder: 'Type DELETE to confirm', 'aria-label': 'Type DELETE to confirm account deletion' });
-  const delAcctBtn = el('button.ds-btn.danger.sm', {
-    type: 'button',
-    onclick: async () => {
-      if (delConfirmInput.value.trim() !== 'DELETE') {
-        toast('Type DELETE in all caps to confirm.', { tone: 'danger' });
-        return;
-      }
-      delAcctBtn.disabled = true;
-      try {
-        await accountPost('./_tendril/account/delete', { confirm: 'DELETE' });
-        toast('Account deleted. Redirecting…');
-        location.href = origin || '/';
-      } catch (err) {
-        toast(err?.message || 'Could not delete account', { tone: 'danger' });
-        delAcctBtn.disabled = false;
-      }
-    },
-  }, 'Delete account permanently');
+  // Background billing/domain/connection refreshes must not reset an active
+  // confirmation or re-enable its pending request. Never retain it for another account.
+  if (!accountDeletionControls || accountDeletionControls.accountId !== acct.id) {
+    const delConfirmInput = el('input.ds-input', { type: 'text', placeholder: 'Type DELETE to confirm', 'aria-label': 'Type DELETE to confirm account deletion' });
+    const delAcctBtn = el('button.ds-btn.danger.sm', {
+      type: 'button',
+      onclick: async () => {
+        if (delConfirmInput.value.trim() !== 'DELETE') {
+          toast('Type DELETE in all caps to confirm.', { tone: 'danger' });
+          return;
+        }
+        delAcctBtn.disabled = true;
+        try {
+          await accountPost('./_tendril/account/delete', { confirm: 'DELETE' });
+          toast('Account deleted. Redirecting…');
+          location.href = origin || '/';
+        } catch (err) {
+          toast(err?.message || 'Could not delete account', { tone: 'danger' });
+          delAcctBtn.disabled = false;
+        }
+      },
+    }, 'Delete account permanently');
+    accountDeletionControls = {
+      accountId: acct.id,
+      root: el('details.home-disclosure',
+        el('summary', 'Danger zone · Delete account'),
+        el('div', { style: 'display:grid;gap:.55rem;margin-top:.5rem' },
+          el('p.ds-muted', { style: 'margin:0;font-size:.85rem' }, 'Permanently removes your Tendriller account and all hosted copies of your pages. Cancel any active subscription in Billing first.'),
+          el('div.home-inline-form', delConfirmInput, delAcctBtn),
+        ),
+      ),
+    };
+  }
+  const deletionSection = accountDeletionControls.root;
+  const deletionFocus = deletionSection.contains(document.activeElement) ? document.activeElement : null;
+  const deletionSelection = deletionFocus instanceof HTMLInputElement
+    ? [deletionFocus.selectionStart, deletionFocus.selectionEnd, deletionFocus.selectionDirection]
+    : null;
 
   const accountCard = el('section.ds-card',
     el('div.ds-section-head',
@@ -1910,17 +1919,11 @@ function renderAccountTab() {
       autoDelToggle,
     ),
     el('div', { style: 'display:flex;gap:.5rem;flex-wrap:wrap;align-items:center' },
-      signOutForm,
+      signOutLink,
       origin ? el('a.ds-btn.ghost.sm', { href: `${origin}/dashboard/export`, target: '_blank', rel: 'noopener', title: 'Downloads host metadata and encrypted blobs. Export decrypted app data from an admitted device or CLI.' }, 'Export host archive') : null,
       el('a.ds-btn.ghost.sm', { href: recoveryHref('locked'), target: '_blank', rel: 'noopener' }, 'Home recovery'),
     ),
-    el('details.home-disclosure',
-      el('summary', 'Danger zone · Delete account'),
-      el('div', { style: 'display:grid;gap:.55rem;margin-top:.5rem' },
-        el('p.ds-muted', { style: 'margin:0;font-size:.85rem' }, 'Permanently removes your Tendriller account and all hosted copies of your pages. Cancel any active subscription in Billing first.'),
-        el('div.home-inline-form', delConfirmInput, delAcctBtn),
-      ),
-    ),
+    deletionSection,
   );
 
   accountWrap.replaceChildren(
@@ -1931,6 +1934,10 @@ function renderAccountTab() {
     ...(orgSection ? [orgSection] : []),
     accountCard,
   );
+  if (deletionFocus) {
+    deletionFocus.focus({ preventScroll: true });
+    if (deletionSelection) deletionFocus.setSelectionRange(...deletionSelection);
+  }
 }
 
 function renderExtraPageSections() {
@@ -2164,7 +2171,7 @@ function rebuildMergedPages() {
 async function refreshAccountOverview() {
   if (scopeParam !== 'account') return;
   try {
-    const res = await fetch(pageApiUrl('./_tendril/account/overview'), { headers: { Accept: 'application/json' }, credentials: 'same-origin' });
+    const res = await fetch(new URL('_tendril/account/overview', pageApiBase(configuration)), { headers: { Accept: 'application/json' }, credentials: 'same-origin' });
     if (!res.ok) return;
     accountOverview = await res.json();
     activePagesCursor = accountOverview.pagesNextCursor || null;
@@ -2235,8 +2242,13 @@ async function renderTemplates() {
 
 function recoveryHref(reason = 'locked') {
   const origin = String(accountOverview?.serviceOrigin || configuration?.serviceOrigin || '').replace(/\/+$/u, '');
-  if (!origin) return pageApiUrl(`./_tendril/recovery?reason=${encodeURIComponent(reason)}`);
-  return `${origin}/dashboard/recovery?reason=${encodeURIComponent(reason)}`;
+  if (origin) return `${origin}/dashboard/recovery?reason=${encodeURIComponent(reason)}`;
+  // Recovery must also work while configuration is still loading or has failed.
+  // The publication's asset base is never a page API base.
+  const fallbackBase = window.tendril?.identity?.base
+    || location.pathname.replace(/\/_publications\/[^/]+\/.*$/u, '/');
+  const base = pageApiBase(configuration ?? { page_url: new URL(fallbackBase, location.origin).href });
+  return new URL(`_tendril/recovery?reason=${encodeURIComponent(reason)}`, base).href;
 }
 
 function renderAdmissionRecoveryBanner(state) {

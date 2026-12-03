@@ -1,3 +1,4 @@
+import { serverlessStorage } from './serverless-fixtures.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -273,10 +274,9 @@ test('ServerlessHostAdapter acknowledges stored operations with independent fact
     async command(_name, input, { operationId }) { const state = inspection(operationId, input); ops.set(operationId, state); return { inspect: () => state }; },
     operations: { get: async operationId => ops.has(operationId) ? { inspect: () => ops.get(operationId) } : null },
   };
-  const kv = new Map();
   const adapter = createServerlessHostAdapter({
     applicationId: id, withLock: (_id, work) => work(), retainTask: () => {},
-    storage: { get: async k => kv.get(k) ?? null, put: async (k, v) => { kv.set(k, v); }, list: async () => [...kv.keys()] },
+    storage: serverlessStorage(),
     authorize: req => req.headers.get('Authorization') === 'Bearer ok', openSession: async () => ({ session: fakeSession }),
   });
   const url = path => `https://worker.test/v1/apps/${id}${path}`, headers = { Authorization: 'Bearer ok', 'Content-Type': 'application/json' };

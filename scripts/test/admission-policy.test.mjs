@@ -1,5 +1,5 @@
 // Admission policy flows (paranoid mode, invites, an account's devices, grants, snapshot trust,
-// fuel) over the admission wire contract, with real Chronolog sessions, Ed25519 signatures, HPKE lockboxes, and a blind TopicKernel host.
+// fuel) over the admission wire contract, with real Chronolog sessions, ML-DSA-65 signatures, HPKE lockboxes, and a blind TopicKernel host.
 // The host double never holds data keys and never signs membership.
 import './helpers/public-sdk.mjs';
 import test from 'node:test';

@@ -65,6 +65,44 @@ describe('page sign-in prompt', () => {
     }
   });
 
+  it('Home account sign-out confirms on the service origin before revoking the session', async () => {
+    const h = await create();
+    const cookie = `${h.session!}; __Host-tendriller-provider=github`;
+    const headers = { Cookie: cookie };
+    const accountStatus = async () => (await req('/auth/me', { headers })).status;
+    expect(await accountStatus()).toBe(200);
+
+    // Navigating from a page origin only displays a confirmation; GET never signs out.
+    const confirmation = await req('/auth/logout', { headers: { ...headers, Accept: 'text/html' }, redirect: 'manual' });
+    expect(confirmation.status).toBe(200);
+    expect(confirmation.headers.get('Set-Cookie')).toBeNull();
+    const html = await confirmation.text();
+    expect(html).toContain('<h1>Sign out of Tendriller?</h1>');
+    expect(html).toContain('method="post" action="/auth/logout"');
+    expect(confirmation.headers.get('Content-Security-Policy')).toContain("form-action 'self'");
+    expect(confirmation.headers.get('Content-Security-Policy')).toContain("frame-ancestors 'none'");
+    expect(await accountStatus()).toBe(200);
+
+    // Even the real Home/page origin cannot submit account logout directly.
+    for (const origin of [new URL(h.page_url).origin, 'https://forged.example', 'null', null]) {
+      const blocked = await req('/auth/logout', {
+        method: 'POST', headers: { ...headers, ...(origin === null ? {} : { Origin: origin }) }, redirect: 'manual',
+      });
+      expect(blocked.status).toBe(403);
+      expect(blocked.headers.get('Set-Cookie')).toBeNull();
+      expect(await accountStatus()).toBe(200);
+    }
+
+    const signedOut = await req('/auth/logout', {
+      method: 'POST', headers: { ...headers, Origin: new URL(BASE).origin }, redirect: 'manual',
+    });
+    expect(signedOut.status).toBe(302);
+    expect(signedOut.headers.get('Location')).toBe('/');
+    expect(signedOut.headers.getSetCookie().some(c => c.startsWith('__Host-tendriller=;') && c.includes('Max-Age=0'))).toBe(true);
+    expect(signedOut.headers.getSetCookie().some(c => c.startsWith('__Host-tendriller-provider=;') && c.includes('Max-Age=0'))).toBe(true);
+    expect(await accountStatus()).toBe(401);
+  });
+
   it('wrong-account recovery screens and on-log invite screens preserve the page URL through Sign out & switch account', async () => {
     const h = await create();
     const other = await create();
@@ -88,8 +126,9 @@ describe('page sign-in prompt', () => {
     }), withProviders);
     expect(bareRes.status).toBe(403);
     const bareHtml = await bareRes.text();
+    const expectedBare = `/auth/page?tendril=${h.id}&bare=1&choose=1`;
     const matchBare = /name="return_to" value="([^"]+)"/.exec(bareHtml);
-    expect(matchBare?.[1]?.replaceAll('&amp;', '&')).toBe(`/auth/page?tendril=${h.id}&bare=1&choose=1`);
+    expect(matchBare?.[1]?.replaceAll('&amp;', '&')).toBe(expectedBare);
 
     // 3. On-log invitation screen preserves /invite/<page>/<inviteId> on Sign out & switch account.
     const inviteId = 'a'.repeat(32);
@@ -101,17 +140,21 @@ describe('page sign-in prompt', () => {
     const matchInvite = /name="return_to" value="([^"]+)"/.exec(inviteHtml);
     expect(matchInvite?.[1]).toBe(`/invite/${h.id}/${inviteId}`);
 
-    // 4. Submitting the logout form signs out and redirects right back to the page sign-in prompt!
-    const switched = await route(new Request(`${BASE}/auth/logout`, {
-      method: 'POST',
-      headers: { Origin: origin, Cookie: wrongCookie, 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({ return_to: expectedKeyed }).toString(),
-    }), withProviders);
-    expect(switched.status).toBe(302);
-    expect(switched.headers.get('Location')).toBe(expectedKeyed);
-    const promptAfter = await route(new Request(`${BASE}${expectedKeyed}`), withProviders);
-    expect(promptAfter.status).toBe(200);
-    expect(await promptAfter.text()).toContain('Continue with GitHub');
+    // Both page forms return to an explicit account choice, even with a remembered provider.
+    for (const returnTo of [expectedKeyed, expectedBare]) {
+      const switched = await route(new Request(`${BASE}/auth/logout`, {
+        method: 'POST',
+        headers: { Origin: origin, Cookie: wrongCookie, 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({ return_to: returnTo }).toString(),
+      }), withProviders);
+      expect(switched.status).toBe(302);
+      expect(switched.headers.get('Location')).toBe(returnTo);
+      const promptAfter = await route(new Request(`${BASE}${returnTo}`, {
+        headers: { Cookie: '__Host-tendriller-provider=github' },
+      }), withProviders);
+      expect(promptAfter.status).toBe(200);
+      expect(await promptAfter.text()).toContain('Continue with GitHub');
+    }
   });
 
   it('page sign-out ends this browser\'s page session, clears its cookie, and the next navigation asks to sign in again', async () => {

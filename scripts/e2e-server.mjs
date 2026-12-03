@@ -116,6 +116,7 @@ async function main() {
   };
   const testAccessJson = JSON.stringify({ accountId: testAccessAccountId, tokenSha256: testAccessSha256, expiresAt: now + 86_400_000 });
   worker = spawn("npx", ["wrangler", "dev", ...entry, ...bundle, "--config", config, "--ip", "127.0.0.1", "--port", String(LOCAL_WORKER_PORT),
+    "--inspector-port", "0",
     "--local-protocol", "https", "--persist-to", state, "--var", `PUBLIC_BASE:${LOCAL_WORKER_SERVICE}`,
     "--var", "PAGE_BASE_DOMAIN:pages.localhost",
     "--var", `HOST_ATTESTATION_KEY:${JSON.stringify(createAttestationKey())}`,

@@ -1,6 +1,6 @@
 # Verified sharing between Tendrils
 
-A Tendril can use a limited result from another Chronolog without trusting a publisher or host to compute it correctly. Each participant verifies signed history from genesis. Source governance decides what facts and exports exist; the receiving Tendril decides what they permit locally. Private-witness proof verification is unavailable in this post-quantum cutover until its new cryptographic pipeline is qualified.
+A Tendril can use a limited result from another Chronolog without trusting a publisher or host to compute it correctly. Each participant verifies signed history from genesis or a supported proof of the same computation. Source governance decides what facts and exports exist; the receiving Tendril decides what they permit locally. The qualified `risc0-device-registry/v2` profile proves one fixed device predicate while keeping its witness out of the proof packet; broader private projections remain unsupported.
 
 ## General sharing
 
@@ -24,7 +24,7 @@ A small projection can have a large verification witness. Replay exports disclos
 
 Evidence joins across all observed projections of a source. A result is usable only when its verified coverage includes all source facts the receiver already knows. Incomparable coverage remains reconciling until replay or a new proof covers the union. Older proofs cannot erase newer knowledge. Receiving new evidence can retract maintained permissions and dependent reducer outcomes; it cannot erase previously delivered plaintext or keys.
 
-The first replay profile supports root logs, open source replay context, at most 1,024 signed operations and 16 MiB history, metered execution, and one source hop. It rejects trusted-state shortcuts and unsupported composition. Sharing-dependent snapshots carry evidence but require retained signed history before adopting their frontier, so cold devices may need ordinary history sync.
+The first replay profile supports root logs, open source replay context, at most 1,024 signed operations and 16 MiB history, metered execution, and one source hop. Public certificate and disclosure metadata is bounded to 65,536 encoded JSON bytes before parsing, independently of the history and proof-blob limits. It rejects trusted-state shortcuts and unsupported composition. Sharing-dependent snapshots carry evidence but require retained signed history before adopting their frontier, so cold devices may need ordinary history sync.
 
 ## Home device authorization and custody
 
@@ -42,9 +42,13 @@ The target account mapping comes from the current administrator's verified accou
 
 ## Proof-backed projections
 
-The experimental `risc0-device-registry/v2` guest verifies ML-DSA-65 source signatures and exact history for a target/device/X-Wing-wrap-key predicate. Native and actual guest execution agree with signed-history replay on the checked fixtures. Complete receipts and the portable verifier pipeline are still being qualified. Until those gates pass, the shipped host and session packages register no device-registry proof verifier, ship no active verifier WASM, and reject proof packets with `DEVICE_PROOF_PROFILE_UNSUPPORTED`. The former classical profile cannot authorize a current identity.
+The enabled `risc0-device-registry/v2` guest verifies ML-DSA-65 source signatures and exact history for a target/device/X-Wing-wrap-key predicate. Its source registry has one immutable administrator, at most 128 signed operations and 64 issued device entries including permanent tombstones. Native Rust, actual guest execution and ordinary QuickJS replay agree on the checked histories. The receiver accepts only a fully resolved succinct STARK from the pinned RISC Zero 3.1.0 image, hash suite, control roots and verifier. Raw composite, Groth16, fake/development, unresolved and unsupported-profile receipts cannot authorize a device.
 
-Home uses signed-history replay exports. Its admission, accepted writes, source revocation and rejection of stale evidence remain separate positive tests. Full replay discloses its verification witness; it does not offer private-witness confidentiality. Enabling the optional proof path requires real ML-DSA-65 receipts, a pinned verifier, equivalent replay results, malformed-proof rejection, proof-system parameter review and measured Node/browser/workerd verification with fuel and memory bounds.
+Both newly generated proof fixtures passed independent native verification, the public observation/admission APIs and Node/Chromium/workerd verification. Chronolog's [qualification record](https://github.com/werg/chronolog/blob/0fbedcd10cac44d9478e6a9cb14502b384fc1d25/proofs/device-registry/qualification.json) binds the exact receipt and verifier hashes, positive and negative checks, and measured fuel/memory. Verification limits are 1 MiB per receipt, 32 KiB per journal, 16 MiB declared WASM memory and 2,000,000 proof fuel. Tendriller's Worker uses the exact statically imported verifier; its clean package composition, actual admission and restart gate results are recorded separately in the cutover PR.
+
+The public journal names the source, target, full signing/wrapping keys, sorted exact coverage operation IDs and boolean result. A false result still contributes verified coverage. Proofs omit their witness bytes but expose that statement; they cannot hide a separately retrievable source log. Their hash-based STARK assumptions and upstream zero-knowledge qualifications are independent of ML-DSA-65 security. See [Post-quantum application security](POST_QUANTUM_SECURITY.md#qualified-device-registry-proof-profile) for the conjectural soundness targets, fixed bounds and substantial proving cost. The 128-operation limit is a parser bound, not a measured latency guarantee.
+
+Home continues to use signed-history replay exports. Its admission, accepted writes, source revocation and rejection of stale evidence remain separate positive tests. Full replay discloses its verification witness. The proof path supplies verified authorization evidence for its fixed registry; it does not replace Home custody, deliver encrypted keys or implement arbitrary private QuickJS/SQL projections.
 
 The blind host retains verified replay observation and key-exposure facts independently of membership operations, including across restart, checkpointing and bootstrap. Host operational quotas still bound retained data and do not establish global completeness.
 

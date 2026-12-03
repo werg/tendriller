@@ -170,11 +170,23 @@ test('public starter /fork: unauthenticated redirect preserves fork intent, styl
     await forkPage.goto(`${SERVICE}/dashboard`);
     const cardRow = forkPage.locator('li.has-action', { hasText: 'My 24h Tryout' });
     await expect(cardRow).toBeVisible({ timeout: 15_000 });
-    await expect(cardRow).toContainText('24h Tryout');
+    const tryoutBadge = cardRow.getByText('24h Tryout', { exact: true });
+    await expect(tryoutBadge).toBeVisible();
     forkedId = await cardRow.locator('a.ds-item').getAttribute('data-ds-item');
+    expect(forkedId).toBeTruthy();
     await cardRow.locator('[data-action="manage-page"]').click();
     await forkPage.getByRole('button', { name: 'Keep this page' }).click();
-    await expect(forkPage.locator('li.has-action', { hasText: 'My 24h Tryout' })).not.toContainText('24h Tryout');
+    await expect(tryoutBadge).toHaveCount(0);
+    await expect(cardRow.getByText('My 24h Tryout', { exact: true })).toBeVisible();
+    await expect(cardRow.locator('a.ds-item')).toHaveAttribute('data-ds-item', forkedId!);
+    // The title intentionally still contains "24h Tryout". Check the actual
+    // lifetime as well as the badge, so removing or renaming the card cannot pass.
+    const listing = await forkCtx.request.get(`${SERVICE}/api/account/pages?search=${forkedId}`);
+    expect(listing.status()).toBe(200);
+    const { pages } = await listing.json();
+    expect(pages.find((item: { id: string }) => item.id === forkedId)).toMatchObject({
+      id: forkedId, name: 'My 24h Tryout', lifetime: 'resident', expires_at: null,
+    });
   } finally {
     if (forkedId) {
       await forkCtx.request.post(`${SERVICE}/dashboard/t/${forkedId}/delete`, {

@@ -122,40 +122,49 @@ async function buildMockedHomeBundle() {
 
 test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light & dark themes with Steward exit, merged pages, and in-place bounce confirm', { timeout: 120_000 }, async t => {
   const bundleJs = await buildMockedHomeBundle();
-  const indexHtml = (await readFile(join(homeDir, 'index.html'), 'utf8')).replaceAll('{{title}}', 'My Home');
+  const pagePath = '/s/' + 'a'.repeat(26) + '/';
+  const publicationPath = pagePath + '_publications/7/';
+  const configuredPath = '/s/' + 'b'.repeat(26) + '/';
+  // Published documents have an asset base. Host requests must use the current
+  // page link, including when its key differs from the configuration's owner link.
+  const indexHtml = (await readFile(join(homeDir, 'index.html'), 'utf8')).replaceAll('{{title}}', 'My Home')
+    .replace('<head>', `<head><base href="${publicationPath}">`);
+  const apiRequests = [];
   let steward = { attached: true, onLog: true, id: 'steward', kind: 'steward', publicKey: 'c'.repeat(3904), label: 'Tendriller Cloud Steward', config: { mode: 'exit-after-first' } };
   let stewardExited = false;
 
   const server = createServer((req, res) => {
     const url = new URL(req.url, 'http://127.0.0.1');
-    if (url.pathname === '/' || url.pathname === '/index.html') {
+    if (url.pathname.includes('/_tendril/')) apiRequests.push({ method: req.method, path: url.pathname });
+    const path = url.pathname.startsWith(pagePath) ? '/' + url.pathname.slice(pagePath.length) : url.pathname;
+    if (url.pathname === pagePath) {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
       res.end(indexHtml);
       return;
     }
-    if (url.pathname === '/page.mjs') {
+    if (url.pathname === publicationPath + 'page.mjs') {
       res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8' });
       res.end(bundleJs);
       return;
     }
-    if (url.pathname === '/configuration.json') {
+    if (url.pathname === publicationPath + 'configuration.json') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ applicationId: 'a'.repeat(64), params: { title: 'My Home', scope: 'account' } }));
+      res.end(JSON.stringify({ applicationId: 'a'.repeat(64), page_url: `http://127.0.0.1:${server.address().port}${configuredPath}`, params: { title: 'My Home', scope: 'account' } }));
       return;
     }
-    if (url.pathname === '/_tendril/participants/steward') {
+    if (path === '/_tendril/participants/steward') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify(steward));
       return;
     }
-    if (url.pathname === '/_tendril/participants/steward/exit' && req.method === 'POST') {
+    if (path === '/_tendril/participants/steward/exit' && req.method === 'POST') {
       stewardExited = true;
       steward = { attached: false, onLog: false };
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ exited: true, removedKeys: true }));
       return;
     }
-    if (url.pathname === '/_tendril/account/overview') {
+    if (path === '/_tendril/account/overview') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({
         serviceOrigin: 'https://tendriller.dev',
@@ -165,12 +174,12 @@ test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light 
           id: 'acct_1', email: 'owner@example.test', planName: 'Pro', planId: 'pro',
           defaultParanoid: false, autoDeleteArchived: true,
           subdomainAllowed: true, subdomainUsed: 1, subdomainLimit: 10,
-          linkedProviders: ['github'], providersConfigured: { github: true, google: true },
+          linkedProviders: ['github', 'google'], providersConfigured: { github: false, google: false },
           limits: { activePages: 25, agents: 10, storageBytes: 1073741824, mcpCallsPerMonth: 10000, relayMsPerMonth: 36000000 },
           usage: { active_pages: 2, agents: 1, storageBytes: 204800, mcpCalls: 42, relayMs: 60000 },
         },
         billing: { plan: 'pro', billingPlan: 'pro', planName: 'Pro', unlimitedHost: false, checkoutLive: true, portalLive: true, payg: { allowed: true, enabled: false, spendCapCents: 2500, overageCents: 0 } },
-        homes: { account: { id: 'home00000001', bare_url: `http://127.0.0.1:${server.address().port}/` }, orgs: [{ scope: 'github-org:acme', display_name: 'Acme', id: 'org000000001', bare_url: 'https://acme-home.tendriller.site/' }] },
+        homes: { account: { id: 'home00000001', bare_url: `http://127.0.0.1:${server.address().port}${pagePath}` }, orgs: [{ scope: 'github-org:acme', display_name: 'Acme', id: 'org000000001', bare_url: 'https://acme-home.tendriller.site/' }] },
         pages: [
           {
             id: 'note00000001',
@@ -218,17 +227,17 @@ test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light 
       }));
       return;
     }
-    if (url.pathname === '/_tendril/account/billing') {
+    if (path === '/_tendril/account/billing') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ plan: 'pro', billingPlan: 'pro', planName: 'Pro', unlimitedHost: false, checkoutLive: true, portalLive: true, payg: { allowed: true, enabled: false, spendCapCents: 2500, overageCents: 0 } }));
       return;
     }
-    if (url.pathname === '/_tendril/account/domains') {
+    if (path === '/_tendril/account/domains') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ domains: [], custom_domain_allowed: false, subdomains: [{ subdomain: 'roadmap', tendril_id: 'note00000001', bare_url: 'https://roadmap.tendriller.site/' }], subdomain_quota: { allowed: true, used: 1, limit: 10 }, fallback_origin: 'fallback.tendriller.site' }));
       return;
     }
-    if (url.pathname === '/_tendril/account/connections') {
+    if (path === '/_tendril/account/connections') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ mcpPages: [], external: { connections: [], providers: [] }, oauthClients: [] }));
       return;
@@ -241,7 +250,7 @@ test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light 
 
   const browser = await chromium.launch({ headless: true, executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined });
   t.after(() => browser.close());
-  const baseUrl = `http://127.0.0.1:${server.address().port}/`;
+  const baseUrl = `http://127.0.0.1:${server.address().port}${pagePath}`;
 
   for (const [label, viewport, colorScheme] of [
     ['desktop-light', { width: 1280, height: 900 }, 'light'],
@@ -257,6 +266,8 @@ test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light 
 
     await page.goto(baseUrl, { waitUntil: 'networkidle' });
     await page.waitForSelector('text=Project Roadmap');
+    assert.equal(await page.evaluate(() => new URL(document.baseURI).pathname), publicationPath);
+    assert.notEqual(new URL(baseUrl).pathname, configuredPath, 'The fixture exercises the current page link rather than the configured owner link.');
 
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth + 1);
     assert.equal(overflow, false, `${label}: no horizontal overflow`);
@@ -319,17 +330,129 @@ test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light 
       await page.waitForSelector('text=@review-pilot');
       await page.waitForSelector('text=Acme Home');
       await page.waitForSelector('[data-action="account-sign-out"]');
+      await page.getByText('GitHub linked ✓', { exact: true }).waitFor();
+      await page.getByText('Google linked ✓', { exact: true }).waitFor();
+      assert.equal(await page.getByRole('link', { name: 'Link GitHub', exact: true }).count(), 0);
+      assert.equal(await page.getByRole('link', { name: 'Link Google', exact: true }).count(), 0);
+      assert.equal(await page.getByRole('link', { name: 'Sync GitHub orgs', exact: true }).count(), 0);
       assert.equal(await page.locator('a[href$="/dashboard/recovery?reason=locked"]').count(), 1, 'links to /dashboard/recovery');
 
       // 6. Waiting-for-admission lockout state surfaces direct /dashboard/recovery?reason=locked link!
-      await page.evaluate(() => window.__TEST_HOME__.emitAdmission({ phase: 'waiting-admission', publicKey: 'a'.repeat(64), members: [], pending: [], invites: [], notices: [] }));
+      await page.evaluate(() => window.__TEST_HOME__.emitAdmission({ phase: 'waiting-admission', publicKey: 'a'.repeat(3904), members: [], pending: [], invites: [], notices: [] }));
       await page.waitForSelector('text=Waiting for access to your Home');
       const recHref = await page.getAttribute('[data-action="home-recovery-link"]', 'href');
       assert.ok(recHref?.includes('/dashboard/recovery?reason=locked'), `expected recovery link, got ${recHref}`);
-      await page.evaluate(() => window.__TEST_HOME__.emitAdmission({ phase: 'admitted', publicKey: 'a'.repeat(64), members: [], pending: [], invites: [], notices: [], administrator: true, canAdmit: true }));
+      await page.evaluate(() => window.__TEST_HOME__.emitAdmission({ phase: 'admitted', publicKey: 'a'.repeat(3904), members: [], pending: [], invites: [], notices: [], administrator: true, canAdmit: true }));
     }
 
     assert.deepEqual(errors, [], `${label}: zero console/page/dialog errors`);
     await context.close();
   }
+  assert(apiRequests.some(request => request.method === 'GET' && request.path === pagePath + '_tendril/account/overview'));
+  assert(apiRequests.some(request => request.method === 'GET' && request.path === pagePath + '_tendril/account/billing'));
+  assert(apiRequests.some(request => request.method === 'GET' && request.path === pagePath + '_tendril/participants/steward'));
+  assert(apiRequests.some(request => request.method === 'POST' && request.path === pagePath + '_tendril/participants/steward/exit'));
+  assert(apiRequests.every(request => request.path.startsWith(pagePath + '_tendril/')),
+    'Every Home API read and write retains the active page link and avoids the publication asset base.');
+
+  // A late background response must not close or clear an account confirmation
+  // the user has already opened and typed, or interrupt its focused selection.
+  const delayedContext = await browser.newContext();
+  const delayedPage = await delayedContext.newPage();
+  const delayedErrors = [];
+  delayedPage.on('pageerror', error => delayedErrors.push(error.message));
+  const connectionsHeld = Promise.withResolvers();
+  const connectionsRequested = Promise.withResolvers();
+  const billingHeld = Promise.withResolvers();
+  const deletionHeld = Promise.withResolvers();
+  const deletionRequested = Promise.withResolvers();
+  let deletionRequests = 0;
+  await delayedPage.route('**/_tendril/account/connections', async route => {
+    connectionsRequested.resolve();
+    await connectionsHeld.promise;
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        mcpPages: [],
+        external: { connections: [{ id: 'delayed-app', provider: 'example', label: 'Delayed app connection' }], providers: [] },
+        oauthClients: [],
+      }),
+    });
+  });
+  await delayedPage.route('**/_tendril/account/billing', async route => {
+    await billingHeld.promise;
+    await route.fulfill({
+      status: 200, contentType: 'application/json',
+      body: JSON.stringify({
+        plan: 'pro', billingPlan: 'pro', planName: 'Pro', unlimitedHost: false,
+        checkoutLive: true, portalLive: true,
+        payg: { allowed: true, enabled: false, spendCapCents: 2500, overageCents: 1234 },
+      }),
+    });
+  });
+  await delayedPage.route('**/_tendril/account/delete', async route => {
+    deletionRequests += 1;
+    assert.deepEqual(route.request().postDataJSON(), { confirm: 'DELETE' });
+    deletionRequested.resolve();
+    await deletionHeld.promise;
+    await route.fulfill({
+      status: 503, contentType: 'application/json',
+      body: JSON.stringify({ error: { message: 'Deletion failed in fixture' } }),
+    });
+  });
+  try {
+    await delayedPage.goto(baseUrl, { waitUntil: 'networkidle' });
+    await delayedPage.waitForSelector('text=Project Roadmap');
+    await delayedPage.getByRole('tab', { name: 'Account & billing', exact: true }).click();
+    await connectionsRequested.promise;
+    const deletion = delayedPage.locator('details', { hasText: 'Danger zone' });
+    const confirmation = delayedPage.getByLabel('Type DELETE to confirm account deletion');
+    await deletion.locator('summary').click();
+    await confirmation.fill('DELETE');
+    await confirmation.evaluate(input => input.setSelectionRange(1, 4));
+    connectionsHeld.resolve();
+    await delayedPage.getByText('Delayed app connection', { exact: true }).waitFor();
+    assert.equal(await deletion.evaluate(details => details.open), true, 'Background refresh preserves the open confirmation');
+    assert.equal(await confirmation.inputValue(), 'DELETE', 'Background refresh preserves the typed confirmation');
+    assert.equal(await confirmation.evaluate(input => document.activeElement === input), true, 'Background refresh preserves keyboard focus');
+    assert.deepEqual(await confirmation.evaluate(input => [input.selectionStart, input.selectionEnd]), [1, 4]);
+
+    const deleteButton = delayedPage.getByRole('button', { name: 'Delete account permanently', exact: true });
+    await deleteButton.click();
+    await deletionRequested.promise;
+    assert.equal(await deleteButton.isDisabled(), true);
+    billingHeld.resolve();
+    await delayedPage.getByText('Pay-as-you-go overage · Accrued this month: $12.34', { exact: true }).waitFor();
+    assert.equal(await deleteButton.isDisabled(), true, 'Background refresh cannot re-enable a pending deletion');
+    assert.equal(await deletion.evaluate(details => details.open), true);
+    assert.equal(await confirmation.inputValue(), 'DELETE');
+    assert.equal(deletionRequests, 1);
+    deletionHeld.resolve();
+    await delayedPage.getByText('Deletion failed in fixture', { exact: true }).waitFor();
+    assert.equal(await deleteButton.isDisabled(), false, 'A refused deletion remains available for an explicit retry');
+    assert.deepEqual(delayedErrors, [], 'Background refresh produces no page exceptions');
+  } finally {
+    connectionsHeld.resolve();
+    billingHeld.resolve();
+    deletionHeld.resolve();
+    await delayedPage.unrouteAll({ behavior: 'wait' });
+    await delayedContext.close();
+  }
+
+  // A missing configuration must leave the real startup recovery UI usable,
+  // including when the published document has a different asset base.
+  const failedContext = await browser.newContext();
+  const failedPage = await failedContext.newPage();
+  const startupErrors = [];
+  failedPage.on('pageerror', error => startupErrors.push(error.message));
+  await failedPage.route('**/configuration.json', route => route.fulfill({
+    status: 404, contentType: 'application/json', body: JSON.stringify({ error: 'missing configuration' }),
+  }));
+  await failedPage.goto(baseUrl, { waitUntil: 'networkidle' });
+  await failedPage.getByText('Could not start your Home', { exact: true }).waitFor();
+  assert.equal(await failedPage.getAttribute('[data-action="home-recovery-link"]', 'href'),
+    new URL('_tendril/recovery?reason=boot', baseUrl).href);
+  assert.deepEqual(startupErrors, [], 'Failed configuration still renders recovery without a page exception');
+  await failedContext.close();
 });

@@ -2,7 +2,8 @@
 // opened world (environment.mjs). Executors return a JSON-serializable result
 // that feeds the action's model effect, and may return `violations` they observe
 // directly (for example a draft lost across reload).
-import { measureDetailNavigation } from '../../scripts/harness/detail-navigation.mjs';
+import assert from 'node:assert/strict';
+import { closeAppSheet, measureDetailNavigation } from '../../scripts/harness/detail-navigation.mjs';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expectedRetainedText } from './text.mjs';
@@ -202,9 +203,9 @@ export async function waitReady(page, timeoutMs = 60_000) {
   if (!result.ok) throw Error(`Tab not ready: ${JSON.stringify(result.value)}`);
 }
 
-async function recordDevice(runtime, page, profileId, slug) {
+export async function recordDevice(runtime, page, profileId, slug) {
   const key = await page.locator('#public-key').inputValue({ timeout: 5_000 }).catch(() => '');
-  if (/^[a-f0-9]{64}$/.test(key)) {
+  if (/^[a-f0-9]{3904}$/.test(key)) {
     runtime.knownDevices.add(key);
     runtime.deviceOf.set(`${profileId}/${slug}`, key);
   }
@@ -245,7 +246,7 @@ async function openSlug(world, runtime, page, profileId, slug, { enrollMs = 90_0
   await gotoLikeAPerson(runtime, page, entryUrl(world, runtime, profileId, slug));
   const known = runtime.deviceOf.has(`${profileId}/${slug}`);
   if (!known) {
-    const key = await poll(() => page.locator('#public-key').inputValue({ timeout: 2_000 }), value => /^[a-f0-9]{64}$/.test(value ?? ''), { timeoutMs: 30_000 });
+    const key = await poll(() => page.locator('#public-key').inputValue({ timeout: 2_000 }), value => /^[a-f0-9]{3904}$/.test(value ?? ''), { timeoutMs: 30_000 });
     if (!key.ok) throw Error('Browser device key did not appear');
     // A brand-new device on this page origin cannot author until an online member admits it.
     const authorized = await poll(() => readyState(page), value => AUTHOR_READY.test(value.connection ?? ''), { timeoutMs: 5_000 });
@@ -293,7 +294,7 @@ const entryUrl = (world, runtime, profileId, slug) => runtime.entryUrl.get(`${pr
  */
 async function openPending(world, runtime, page, profileId, slug, url = entryUrl(world, runtime, profileId, slug)) {
   await gotoLikeAPerson(runtime, page, url);
-  const key = await poll(() => page.locator('#public-key').inputValue({ timeout: 2_000 }), value => /^[a-f0-9]{64}$/.test(value ?? ''), { timeoutMs: 30_000 });
+  const key = await poll(() => page.locator('#public-key').inputValue({ timeout: 2_000 }), value => /^[a-f0-9]{3904}$/.test(value ?? ''), { timeoutMs: 30_000 });
   if (!key.ok) return '';
   const id = `${profileId}/${slug}`;
   if (!runtime.pendingOf.get(id) && !runtime.deviceOf.get(id)) runtime.pendingOf.set(id, key.value);
@@ -307,7 +308,7 @@ async function openRefused(world, runtime, page, url) {
   const loaded = await page.evaluate(() => Boolean(window.tendril?.application)).catch(() => false);
   const text = (await page.locator('body').innerText({ timeout: 5_000 }).catch(() => '')).replace(/\s+/g, ' ').slice(0, 200);
   const key = await page.locator('#public-key').inputValue({ timeout: 1_000 }).catch(() => '');
-  if (/^[a-f0-9]{64}$/.test(key)) runtime.strangerDevices.add(key);
+  if (/^[a-f0-9]{3904}$/.test(key)) runtime.strangerDevices.add(key);
   return { loaded, status: response?.status?.() ?? null, text };
 }
 
@@ -621,6 +622,9 @@ export const EXECUTORS = {
 
 /** Type and save one note in a tab (the notes or SQL inventory template). */
 async function addNoteIn(world, page, params) {
+  // Admission actions can leave Devices open. The composer behind a native
+  // modal is inert even when Playwright fill() returns without an error.
+  await closeAppSheet(page);
   if (isSqlWorld(world)) {
     const addBtn = page.locator('#bin-form button[value="add"]');
     const enabled = await poll(() => addBtn.isEnabled({ timeout: 2_000 }), value => value === true, { timeoutMs: params.waitMs ?? 20_000 });
@@ -703,7 +707,9 @@ Object.assign(EXECUTORS, {
     const page = tabPage(runtime, params.profile, params.tab);
     const field = isSqlWorld(world) ? '#bin-id' : '#note';
     const draftText = isSqlWorld(world) ? params.text.replace(/\s+/g, ' ').slice(0, 100) : params.text;
+    await closeAppSheet(page);
     await page.locator(field).fill(draftText);
+    assert.equal(await page.locator(field).inputValue(), draftText, 'The intended draft must reach the composer before reload');
     await sleep(100);
     await page.reload({ timeout: 60_000 });
     const kept = await poll(() => page.locator(field).inputValue({ timeout: 2_000 }), value => value === draftText, { timeoutMs: 20_000 });

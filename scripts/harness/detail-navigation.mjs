@@ -1,12 +1,17 @@
 import assert from 'node:assert/strict';
 
-/** Exercise a real card, modal and Escape under the published asset base. */
-export async function measureDetailNavigation(page, { selector = '#notes a.ds-item', timeoutMs = 15000 } = {}) {
+/** Return to the app through its real modal and route close interaction. */
+export async function closeAppSheet(page, { timeoutMs = 15000 } = {}) {
   if (await page.locator('dialog.ds-sheet[open]').count()) {
     const sheetUrl = page.url();
     await page.keyboard.press('Escape');
     await page.waitForFunction(url => !document.querySelector('dialog.ds-sheet[open]') && location.href !== url, sheetUrl, { timeout: timeoutMs });
   }
+}
+
+/** Exercise a real card, modal and Escape under the published asset base. */
+export async function measureDetailNavigation(page, { selector = '#notes a.ds-item', timeoutMs = 15000 } = {}) {
+  await closeAppSheet(page, { timeoutMs });
   const before = await page.evaluate(() => ({ url: location.href, origin: performance.timeOrigin, draft: document.querySelector('#note')?.value }));
   let documentRequests = 0;
   const requested = request => { if (request.isNavigationRequest() && request.frame() === page.mainFrame()) documentRequests++; };

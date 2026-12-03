@@ -10,6 +10,37 @@ const secureOrigin = raw => {
   return u.origin;
 };
 
+// Transport retries can carry a large, identical replay graph while its first
+// delivery is still being verified. Compare the complete clone data, never just
+// claimed certificate IDs: a repaired graph with different bytes must still run.
+function sameCloneData(a, b, depth = 0, activeA = new WeakSet(), activeB = new WeakSet()) {
+  if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object') return Object.is(a, b);
+  if (depth > 64 || activeA.has(a) || activeB.has(b)) return false;
+  if (a instanceof Uint8Array || b instanceof Uint8Array) {
+    if (!(a instanceof Uint8Array) || !(b instanceof Uint8Array) || !(a.buffer instanceof ArrayBuffer) || !(b.buffer instanceof ArrayBuffer) || a.byteLength !== b.byteLength) return false;
+    for (let i = 0; i < a.byteLength; i++) if (a[i] !== b[i]) return false;
+    return true;
+  }
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+  } else {
+    const ap = Object.getPrototypeOf(a), bp = Object.getPrototypeOf(b);
+    if (ap !== bp || (ap !== Object.prototype && ap !== null)) return false;
+  }
+  const keys = Object.keys(a);
+  if (keys.length !== Object.keys(b).length) return false;
+  activeA.add(a); activeB.add(b);
+  try {
+    return keys.every(key => {
+      const left = Object.getOwnPropertyDescriptor(a, key), right = Object.getOwnPropertyDescriptor(b, key);
+      return left && right && 'value' in left && 'value' in right && sameCloneData(left.value, right.value, depth + 1, activeA, activeB);
+    });
+  } finally { activeA.delete(a); activeB.delete(b); }
+}
+
+const sameEvidence = (a, b) => sameCloneData(a.packet, b.packet) && sameCloneData(a.custodyPacket, b.custodyPacket);
+const sameAdmission = (a, b) => a.type === b.type && a.secret === b.secret && a.source === b.source && a.generation === b.generation && sameEvidence(a, b);
+
 /** Public, replay-verified lifetime of a Home recovery key group; no epoch secret is exported. */
 export async function prepareHomeCustody(session, target) {
   const visibility = await session.groups.visibility('homeRecovery');
@@ -130,10 +161,11 @@ export function requestHomeSharing(session, homeUrl, { targetWindow = globalThis
     const { logId, publicKey, wrapKey } = identity;
     const device = { publicKey, wrapKey };
     return new Promise((resolve, reject) => {
-      let admitted = false, working = false, retryWork;
+      let admitted = false, working = false, retryWork, completed;
       const queue = [];
       const cleanup = () => {
         clearInterval(retry); clearTimeout(timer); clearTimeout(retryWork);
+        completed = undefined;
         targetWindow.removeEventListener('message', onMessage);
         session.signal?.removeEventListener('abort', close);
       };
@@ -147,6 +179,7 @@ export function requestHomeSharing(session, homeUrl, { targetWindow = globalThis
             const index = admitted ? 0 : queue.findIndex(d => d.type === 'admission');
             if (index < 0) break;
             const d = queue[index];
+            if (admitted && completed && sameEvidence(completed, d)) { queue.splice(index, 1); continue; }
             try {
               if (admitted) await session.extensions.call('admission.sharing.receive', [d.packet, d.custodyPacket]);
               else await session.extensions.call('admission.sharing.unlock', [{ secret: d.secret, source: d.source, generation: d.generation, packet: d.packet, custodyPacket: d.custodyPacket }]);
@@ -156,6 +189,8 @@ export function requestHomeSharing(session, homeUrl, { targetWindow = globalThis
               retryWork = setTimeout(() => { retryWork = undefined; void drain(); }, 1000);
               break;
             }
+            if (closed) return;
+            completed = { packet: d.packet, custodyPacket: d.custodyPacket };
             queue.splice(index, 1);
             if (!admitted && !closed) {
               admitted = true; clearTimeout(timer); clearInterval(retry); resolve({ received: true });
@@ -168,7 +203,14 @@ export function requestHomeSharing(session, homeUrl, { targetWindow = globalThis
         if (closed || event.source !== peer || event.origin !== origin || d?.channel !== CHANNEL || d.nonce !== nonce || d.logId !== logId) return;
         if (d.type === 'error') { fail(new Error(d.message || 'Home authorization failed.')); return; }
         if (!['admission', 'evidence'].includes(d.type) || !d.packet) return;
-        queue.push(d);
+        // A pending/failed packet stays queued. Only exact retransmissions are
+        // coalesced; every distinct proof, disclosure, custody tuple or CAS byte
+        // keeps its place. Retain at most one successful pair for late retries.
+        if (queue.some(queued => admitted ? sameEvidence(queued, d) : sameAdmission(queued, d)) ||
+            (admitted && completed && sameEvidence(completed, d))) return;
+        // Other window listeners can mutate MessageEvent.data after this handler.
+        // The pending and successful comparison records must own their bytes.
+        queue.push(structuredClone({ type: d.type, packet: d.packet, custodyPacket: d.custodyPacket, secret: d.secret, source: d.source, generation: d.generation }));
         void drain();
       };
       const request = () => { try { peer.postMessage({ channel: CHANNEL, type: 'request', logId, device, nonce }, origin); } catch {} };
