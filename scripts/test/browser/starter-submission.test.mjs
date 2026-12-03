@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { chromium } from '@playwright/test';
 import { build } from 'esbuild';
 import { closeAppSheet, measureDetailNavigation } from '../../harness/detail-navigation.mjs';
+import { createRuntime, EXECUTORS } from '../../../test/chaos/driver.mjs';
 
 // The actual docs/tutorial page, helpers and DOM in Chromium. Deterministic session boundary: the browser owner is a
 // fixture implementing the current public session surface (identity, status/onStatus, readView/onChange,
@@ -53,7 +54,7 @@ async function bundles() {
           let readGate, releaseRead; const gate = () => { readGate = new Promise(resolve => { releaseRead = resolve; }); }; gate();
           const emitStatus = () => { for (const fn of [...statusListeners]) fn({ ...status }); };
           const changed = () => { for (const fn of [...changeListeners]) fn({ kind: 'materialized', revision: revision(), revisedOpIds: [] }); for (const fn of [...factListeners]) fn(); };
-          const revision = () => ({ digest: 'revision-' + store.version, view: 'local', executionManifestDigest: 'e'.repeat(64), policyDigest: 'f'.repeat(64) });
+          const revision = () => ({ digest: store.version.toString(16).padStart(64, '0'), view: 'local', executionManifestDigest: 'e'.repeat(64), policyDigest: 'f'.repeat(64) });
           const find = id => store.ops.find(op => op.operationId === id || op.opId === id);
           const inspection = op => ({ applicationId, author, authorTimestampMs: '1000', opId: op.opId, operationId: op.operationId,
             stored: true, pending: null, materialized: op.materialized ? { opId: op.opId, revision: revision(), failingStatementIndex: null, ...op.materialized } : null,
@@ -686,4 +687,39 @@ test('published-page navigation harness measures a card without discarding the d
   const sample = await measureDetailNavigation(page);
   assert.equal(sample.documentRequests, 0); assert.ok(sample.openMs >= 0); assert.ok(sample.closeMs >= 0);
   assert.deepEqual(errors, []);
+});
+
+test('membership draft action returns from Devices before typing and preserves the actual draft through reload', { timeout: 30000 }, async t => {
+  const { page, errors, context } = await open(t);
+  await settled(page);
+  await page.waitForFunction(() => document.querySelector('#count').dataset.current === 'true');
+  const before = await page.evaluate(() => ({ url: location.href, origin: performance.timeOrigin }));
+  await page.getByRole('button', { name: 'More', exact: true }).click();
+  await page.getByRole('menuitem', { name: /Devices & access/ }).click();
+  await page.locator('dialog.ds-sheet[open] #devices').waitFor();
+  assert.equal(new URL(page.url()).hash, '#/system/devices');
+  assert.equal(await page.evaluate(() => document.querySelector('dialog[open]').contains(document.activeElement)), true);
+
+  const text = 'A real draft before reload\nÜnïcödé 🦄 and complete words';
+  const runtime = createRuntime();
+  runtime.profiles.set('owner', { context, tabs: new Map([['main', page]]) });
+  let observedBeforeReload = false;
+  const reload = page.reload.bind(page);
+  page.reload = async (...args) => {
+    assert.equal(await page.locator('#note').inputValue(), text, 'the full planned text really reached the composer');
+    assert.equal(await page.locator('dialog.ds-sheet[open]').count(), 0);
+    assert.equal(page.url(), before.url, 'Escape restores the exact app URL through its history contract');
+    assert.equal(await page.evaluate(() => performance.timeOrigin), before.origin, 'returning to the composer retains the document');
+    observedBeforeReload = true;
+    return reload(...args);
+  };
+  try {
+    const result = await EXECUTORS['browser.draftReload']({}, runtime, { profile: 'owner', tab: 'main', slug: 'notes', text });
+    assert.equal(observedBeforeReload, true);
+    assert.equal(result.ready, true);
+    assert.equal(result.kept, true);
+    assert.deepEqual(result.violations, []);
+    assert.equal(await page.locator('#note').inputValue(), text);
+    assert.deepEqual(errors, []);
+  } finally { page.reload = reload; }
 });
