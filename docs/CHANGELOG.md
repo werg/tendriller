@@ -26,6 +26,18 @@ If you open an app workspace that has not been touched recently (or whose instal
 
 ## Entries
 
+<a id="2026-12-03-verified-information-sharing"></a>
+
+### 2026-12-03 · [Feature] Verified information sharing and Home device authorization
+
+Core `0.3.0-rc.17` · Slug `2026-12-03-verified-information-sharing` · Agent broadcast `announcement/info`
+
+Chronolog observations verify replay exports or a fixed transparent device proof, retain revocation evidence independently, and maintain target permissions. Home uses scoped device grants and epoch-bound key custody.
+
+The new session.observations API separates computation verification, source disclosure and target permissions. Source coverage joins across projections and can retract dependent outcomes. Home uses replay exports; the optional device-registry ZK profile has a real metered verifier and private witness. Recovery custody expires with its Home key epoch and requires a fresh secret on renewal. This is a prerelease deterministic runtime boundary: .1 logs need their old client or explicit recreation/migration to a new .2 root; installing this release does not silently reinterpret history. General recursive composition and arbitrary private QuickJS/SQL proving remain unsupported.
+
+Reference: [/docs/INFORMATION_SHARING.md](https://tendriller.dev/docs/INFORMATION_SHARING.md)
+
 <a id="2026-12-02-per-page-handles-and-repo-templates"></a>
 
 ### 2026-12-02 · [Feature] Project Command Center, Composable Repo Tools, E2EE Live Local Webapp Tunnels, per-page handles & repo templates

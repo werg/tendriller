@@ -36,7 +36,7 @@ export const until = async (predicate, label, timeoutMs = 20_000) => {
   }
 };
 
-export async function keyringWorld() {
+export async function keyringWorld({ privateLog = true } = {}) {
   const host = await createAdmissionHost();
   const opened = [];
   async function participant({ principal = owner, subject = 'device', create = true, signer, admissionOptions = {} } = {}) {
@@ -45,7 +45,7 @@ export async function keyringWorld() {
     const peers = host.client(principal);
     const genesis = await openPageGenesis({
       store: device.store, identity: device.identity, wrapKey: device.wrapKey, pqWrapKey: device.pqWrapKey?.publicKey,
-      peers, applicationId: host.state.applicationId, create, imports, topics,
+      peers, applicationId: host.state.applicationId, create, imports, topics, privateLog,
     });
     const session = await createApplicationSession({
       device, definition, genesis: genesis.genesisBytes, casNodes: genesis.casNodes, publicOps: genesis.publicOps,
