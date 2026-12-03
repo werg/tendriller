@@ -82,7 +82,9 @@ export function budgetsFrom(result, { scenarios: names } = {}) {
 
 /** Every budget check for `result`: { scenario, kind, metric, value, budget, ok, enforced }. */
 export function check(result, budgets, { enforceTimes = false } = {}) {
-  const rows = [];
+  const failures = new Set([...(result.failures ?? []), ...Object.entries(result.scenarios ?? {})
+    .filter(([, scenario]) => scenario.error || scenario.runs?.some(run => run.timedOut)).map(([name]) => name)]);
+  const rows = [...failures].map(name => ({ scenario: name, kind: 'scenario', metric: 'completed', value: false, budget: true, ok: false, enforced: true }));
   for (const [name, budget] of Object.entries(budgets.scenarios)) {
     const scenario = result.scenarios?.[name];
     if (!scenario?.summary && budget.optional) { rows.push({ scenario: name, kind: 'scenario', metric: 'skipped', value: null, budget: null, ok: true, enforced: false }); continue; }

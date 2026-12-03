@@ -26,6 +26,10 @@ test('ML-DSA-65 seed identities and hedged signatures bind message and FIPS cont
   const changed = signature.slice(); changed[100] ^= 1;
   assert.equal(verifyBytes(publicKey, message, changed, 'tendriller/test/v1'), false);
   assert.throws(() => signBytes(new Uint8Array(48), message, 'tendriller/test/v1'), /32 bytes/u);
+  for (const context of [undefined, '', 1, 'a'.repeat(256), '漢'.repeat(86)]) {
+    assert.throws(() => signBytes(seed, message, context), /context/u);
+    assert.equal(verifyBytes(publicKey, message, signature, context), false);
+  }
 });
 
 test('X-Wing envelopes roundtrip exact JSON and binary bytes with independent encapsulations', async () => {
@@ -73,4 +77,8 @@ test('X-Wing rejects tampering, wrong recipient, wrong purpose, and obsolete env
     { v: 1, epk: '00'.repeat(32), iv: envelope.iv, ct: envelope.ct },
   ]) await assert.rejects(() => openWrapPayload(recipient.privateKey, recipient.publicKey, mutated, context));
   await assert.rejects(() => sealWrapPayload('00'.repeat(32), {}, context), /1216 bytes/u);
+  for (const invalid of [undefined, '', 1, 'a'.repeat(8193)]) {
+    await assert.rejects(() => sealWrapPayload(recipient.publicKey, {}, invalid), /context/u);
+    await assert.rejects(() => openWrapPayload(recipient.privateKey, recipient.publicKey, envelope, invalid), /context/u);
+  }
 });

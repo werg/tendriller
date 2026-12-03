@@ -34,6 +34,35 @@ function memoryHost({ getMeta } = {}) {
   return { facts, handler: createHttpSyncHandler({ store, basePath: '/_tendril' }) };
 }
 
+test('host sync follows complete CAS digests without splitting post-quantum keys and proofs', async () => {
+  const device = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
+  const created = await createLogGenesis({ privateLog: false,
+    creator: { publicKey: device.identity.publicKey, wrapKey: device.wrapKey.publicKey, reader: true, writer: true, administrator: true },
+    imports: { 'app/notes': REDUCER }, topics: { notes: { module: 'app/notes' } },
+  });
+  const session = await createApplicationSession({ device, genesis: created.genesisBytes, casNodes: created.casNodes, definition });
+  const digest = 'fe'.repeat(32), requested = new Set(), host = memoryHost();
+  const observed = new Proxy(session, { get(target, key) {
+    if (key === 'exportCasNodes') return (roots, ...options) => {
+      for (const root of roots) requested.add(root);
+      return target.exportCasNodes(roots, ...options);
+    };
+    const value = Reflect.get(target, key, target);
+    return typeof value === 'function' ? value.bind(target) : value;
+  } });
+  let handle;
+  try {
+    await (await session.command('say', JSON.stringify({ publicKey: 'ab'.repeat(1952), wrapKey: 'cd'.repeat(1216),
+      signature: 'ef'.repeat(3309), content: `cas:sha256-${digest}` }))).materialized();
+    handle = acquireHostSync(observed, { syncEndpoint: { baseUrl: 'https://host.test/_tendril',
+      fetch: (url, init) => host.handler(new Request(url, init)) } });
+    await handle.synchronize();
+    assert.ok(requested.has(digest), 'the complete named CAS digest still reaches the exporter');
+    for (const prefix of ['ab', 'cd', 'ef']) assert.equal(requested.has(prefix.repeat(32)), false,
+      'a long cryptographic value never becomes a sequence of false content addresses');
+  } finally { handle?.release(); await session.close(); }
+});
+
 test('successful mailbox rounds publish changed trim evidence locally, and releasing the link is idempotent', async () => {
   const device = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
   const created = await createLogGenesis({ privateLog: true,

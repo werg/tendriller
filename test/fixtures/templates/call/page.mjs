@@ -34,7 +34,9 @@ const SYSTEM = {
   devices: ['Devices & access', 'Everyone admitted to this page can join the call.', '#devices'],
   branches: ['Versions & branches', 'Try changes on a copy, then bring them back.', '#branches'],
 };
+let autoOpenedDevices = false;
 const system = mountSheet({
+  onClose(id) { if (id === 'devices') autoOpenedDevices = false; },
   path: '/system', title: id => SYSTEM[id]?.[0] ?? 'Not found',
   render(id, body, sheet) {
     const node = SYSTEM[id] ? document.querySelector(SYSTEM[id][2]) : null;
@@ -62,7 +64,8 @@ async function connect() {
     window.tendril.signals.install(session.signals);
     window.tendril.transport.install(session);
     // Who may join the call is the page's admission: invite, approve and remove devices here.
-    devices = mountDevices({ root: document.querySelector('#devices'), session, pageUrl: configuration.page_url, storage, configuration, onAttention: () => { if (!document.querySelector('dialog[open] #devices')) system.open('devices'); } });
+    devices = mountDevices({ root: document.querySelector('#devices'), session, pageUrl: configuration.page_url, storage, configuration, onAttention: () => { if (!document.querySelector('dialog[open] #devices')) { autoOpenedDevices = true; system.open('devices'); } },
+    onAttentionEnd: () => { if (autoOpenedDevices && document.querySelector('dialog[open] #devices')) { autoOpenedDevices = false; system.close(); } } });
 
     callUi = await mountCallRoom({
       runtime: window.tendril,

@@ -48,7 +48,7 @@ function makeSignalBus() {
 }
 
 test('call-domain merges durable and live utterances deterministically and deduplicates by utteranceId', () => {
-  const alice = 'a'.repeat(64), bob = 'b'.repeat(64);
+  const alice = 'a'.repeat(3904), bob = 'b'.repeat(3904);
   const durable = [
     { utteranceId: 'u1', author: alice, seq: 1, startedAtMs: 1000, text: 'Hello everyone' },
     { utteranceId: 'u2', author: bob, seq: 1, startedAtMs: 1200, text: 'Hi Alice' },
@@ -118,9 +118,9 @@ test('native-audio encodes WAV, resamples 48k->16k, decodes RTP to VAD utterance
 
 test('followCall attributes per-person transcripts, detects @handle addressing, and attaches audio only when mode=audio', async () => {
   const bus = makeSignalBus();
-  const aliceKey = '1'.repeat(64);
-  const bobKey = '2'.repeat(64);
-  const agentKey = '3'.repeat(64);
+  const aliceKey = '1'.repeat(3904);
+  const bobKey = '2'.repeat(3904);
+  const agentKey = '3'.repeat(3904);
   const stop = new AbortController();
 
   const peerListeners = new Set();
@@ -194,8 +194,8 @@ test('followCall attributes per-person transcripts, detects @handle addressing, 
 
 test('createMediaRoom gates agent audio on explicit approval and fans out custom data streams to direct peers', async () => {
   const bus = makeSignalBus();
-  const humanKey = '4'.repeat(64);
-  const agentKey = '5'.repeat(64);
+  const humanKey = '4'.repeat(3904);
+  const agentKey = '5'.repeat(3904);
   const stop = new AbortController();
 
   const addedTracks = [];
@@ -282,7 +282,7 @@ test('createMediaRoom gates agent audio on explicit approval and fans out custom
 
 test('presence roster: own echo is never a participant, Leave is immediate, silence and lost links expire', () => {
   let clock = 1_000_000;
-  const self = 'a'.repeat(64), bob = 'b'.repeat(64), carol = 'c'.repeat(64);
+  const self = 'a'.repeat(3904), bob = 'b'.repeat(3904), carol = 'c'.repeat(3904);
   const roster = createPresenceRoster({ selfKey: self, now: () => clock });
   const frame = (authorId, payload, sequence, sessionId = `s-${authorId[0]}`) =>
     ({ authorId, sessionId, sequence, topic: 'call/presence', payload: { callId: 'main', kind: 'human', joined: true, everyMs: PRESENCE_EVERY_MS, ...payload } });
@@ -351,7 +351,7 @@ function fakePeer(peerId, connectionId) {
 
 test('createMediaRoom: own presence never becomes a remote tile, Leave leaves the grid, and a replacement link keeps its media', async () => {
   const bus = makeSignalBus();
-  const me = '1'.repeat(64), bob = '2'.repeat(64);
+  const me = '1'.repeat(3904), bob = '2'.repeat(3904);
   const stop = new AbortController();
   const peerListeners = new Set();
   let current = new Map();
@@ -415,7 +415,7 @@ test('createMediaRoom: own presence never becomes a remote tile, Leave leaves th
     assert.equal(second.removed.length, 2);
 
     // A peer whose presence has not arrived (it may be an agent that never asked for audio) gets nothing until it joins.
-    const carol = '3'.repeat(64), carolLink = fakePeer(carol, 'c3'); carolLink.media.owner = carolLink;
+    const carol = '3'.repeat(3904), carolLink = fakePeer(carol, 'c3'); carolLink.media.owner = carolLink;
     current.set(carol, carolLink); emit('connected', carolLink);
     assert.equal(carolLink.added.length, 0);
     await bus.createPort(carol).send(callSignalTopics.presence, { callId: 'main', kind: 'human', mode: 'av', displayName: 'Carol', joined: true });
@@ -430,7 +430,7 @@ test('createMediaRoom: own presence never becomes a remote tile, Leave leaves th
 
 test('createMediaRoom asks the session to retry direct WebRTC for a relayed participant that could use it', async () => {
   const bus = makeSignalBus();
-  const me = '1'.repeat(64), bob = '2'.repeat(64), blocked = '3'.repeat(64);
+  const me = '1'.repeat(3904), bob = '2'.repeat(3904), blocked = '3'.repeat(3904);
   const stop = new AbortController();
   let reconsidered = 0;
   const origNav = globalThis.navigator, origPc = globalThis.RTCPeerConnection;
@@ -460,7 +460,7 @@ test('createMediaRoom asks the session to retry direct WebRTC for a relayed part
 
 test('createMediaRoom: a renegotiation Chronolog gave up on is counted, and a repeated one resends this side\'s tracks', async () => {
   const bus = makeSignalBus();
-  const alice = '1'.repeat(64), bob = '2'.repeat(64);
+  const alice = '1'.repeat(3904), bob = '2'.repeat(3904);
   const stop = new AbortController();
   const origNav = globalThis.navigator, origStream = globalThis.MediaStream;
   globalThis.MediaStream = class { constructor(tracks = []) { this.tracks = [...tracks]; } getTracks() { return [...this.tracks]; } addTrack(t) { this.tracks.push(t); } removeTrack(t) { this.tracks = this.tracks.filter(x => x !== t); } };
@@ -503,7 +503,7 @@ test('createMediaRoom: a renegotiation Chronolog gave up on is counted, and a re
 
 test('createMediaRoom asks the session to link the other joined call members directly, and clears it on Leave', async () => {
   const bus = makeSignalBus();
-  const me = '1'.repeat(64), bob = '2'.repeat(64), carol = '3'.repeat(64);
+  const me = '1'.repeat(3904), bob = '2'.repeat(3904), carol = '3'.repeat(3904);
   const stop = new AbortController();
   const origNav = globalThis.navigator, origStream = globalThis.MediaStream;
   globalThis.MediaStream = class { constructor(tracks = []) { this.tracks = [...tracks]; } getTracks() { return [...this.tracks]; } addTrack(t) { this.tracks.push(t); } removeTrack(t) { this.tracks = this.tracks.filter(x => x !== t); } };
@@ -539,7 +539,7 @@ test('createMediaRoom asks the session to link the other joined call members dir
 
 test('createMediaRoom asks a participant whose camera is on but whose video never plays here to send again', async () => {
   const bus = makeSignalBus();
-  const me = '1'.repeat(64), bob = '2'.repeat(64);
+  const me = '1'.repeat(3904), bob = '2'.repeat(3904);
   const stop = new AbortController();
   const origNav = globalThis.navigator, origStream = globalThis.MediaStream;
   globalThis.MediaStream = class { constructor(tracks = []) { this.tracks = [...tracks]; } getTracks() { return [...this.tracks]; } addTrack(t) { this.tracks.push(t); } removeTrack(t) { this.tracks = this.tracks.filter(x => x !== t); } };
@@ -569,7 +569,7 @@ test('createMediaRoom asks a participant whose camera is on but whose video neve
 
 test('createMediaRoom: a received track that never starts asks the sender to send again on fresh transceivers', async () => {
   const bus = makeSignalBus();
-  const alice = '1'.repeat(64), bob = '2'.repeat(64);
+  const alice = '1'.repeat(3904), bob = '2'.repeat(3904);
   const stop = new AbortController();
   const origNav = globalThis.navigator, origStream = globalThis.MediaStream;
   globalThis.MediaStream = class { constructor(tracks = []) { this.tracks = [...tracks]; } getTracks() { return [...this.tracks]; } addTrack(t) { this.tracks.push(t); } removeTrack(t) { this.tracks = this.tracks.filter(x => x !== t); } };

@@ -104,6 +104,11 @@ post-quantum:
   these transports. Chronolog's application secure channel and signed/encrypted
   tunnel payloads add their own protection; they do not upgrade provider TLS,
   browser certificates, cookie authentication or a proxy's cryptography.
+- **Private-witness device proofs:** the old RISC Zero guest verifies classical
+  signatures and wrap-key predicates. Its certificates and verifier construction
+  fail with `DEVICE_PROOF_PROFILE_UNSUPPORTED`; old verifier WASM is not shipped.
+  Full replay sharing remains supported. A new ML-DSA-65 guest and independent
+  qualification are required before private proofs can return.
 - **Hosted MCP remains host-trusted:** the server generates and can unwrap its
   grant keys. Switching its envelope algorithms does not make that opt-in path
   blind to the host.

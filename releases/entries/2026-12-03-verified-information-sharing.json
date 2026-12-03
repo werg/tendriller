@@ -1,0 +1,16 @@
+{
+  "slug": "2026-12-03-verified-information-sharing",
+  "date": "2026-12-03",
+  "category": "feature",
+  "core_version": "0.3.0-rc.17",
+  "title": "Verified information sharing and Home device authorization",
+  "summary": "Chronolog observations independently verify ML-DSA-65 replay exports, retain revocation evidence, and maintain target permissions. Home uses scoped device grants, X-Wing wrapping and epoch-bound key custody.",
+  "body": "The session.observations API separates computation verification, source disclosure and target permissions. Source coverage joins across projections and can retract dependent outcomes. Home uses verified replay exports with full ML-DSA-65 identities and X-Wing wrap keys. Recovery custody expires with its Home key epoch and requires a fresh secret on renewal. The old classical device-registry proof program is disabled with DEVICE_PROOF_PROFILE_UNSUPPORTED; a new ML-DSA-65 guest and independent qualification are required before private proofs return. This unreleased format uses fresh current-runtime roots and provides no migration path. General recursive composition and arbitrary private QuickJS/SQL proving remain unsupported.",
+  "docs_url": "/docs/INFORMATION_SHARING.md",
+  "broadcast": true,
+  "audiences": [
+    "agents",
+    "mcp"
+  ],
+  "expires_after_days": 30
+}

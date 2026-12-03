@@ -1,3 +1,4 @@
+import './helpers/public-sdk.mjs';
 import { generateWrapKeys, openWrapPayload } from '../../contract/pq-crypto.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';

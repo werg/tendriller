@@ -10,6 +10,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { parseArgs, promisify } from 'node:util';
 import { setGlobalDispatcher } from 'undici';
 import { chromium, expect } from '@playwright/test';
+import { measureDetailNavigation } from './harness/detail-navigation.mjs';
 import { expectConnectionInspector } from './first-app-connections.mjs';
 import { TUTORIAL_FILES } from './onboarding.mjs';
 import { readBrowserRtcEvidence, hasNonTurnTraffic } from './first-app-rtc-evidence.mjs';
@@ -409,6 +410,7 @@ try {
   }
   await page.reload(); await expect(saveButton(page)).toBeEnabled({ timeout: 60_000 });
   await expect(page.locator(sqlBrowser ? '#stock' : '#notes')).toContainText(sqlBrowser ? 'offline-bin' : 'offline durable note', { timeout: 60_000 });
+  if (!sqlBrowser) report.detail_navigation = await measureDetailNavigation(page);
   passed('complete immutable graph acknowledgment, offline local CRUD and reload with the same signing identity');
   await first.context.setOffline(false);
 

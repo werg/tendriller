@@ -51,7 +51,7 @@ let history = null, syncStatus = null, awaitingCurrentSnapshot = true, autoOpene
 // How many of the newest notes the list shows; "Show older notes" grows it a page at a time.
 const NOTES_PAGE = 200;
 let shown = NOTES_PAGE;
-// Keep recent watched intents bounded so reload/change bursts stay well below the 32-RPC endpoint limit.
+// Keep recent settled intents bounded; unresolved saves remain until explicitly dismissed.
 const MAX_INTENTS = 8;
 
 // ───────────────────────────────────────── shell
@@ -341,12 +341,9 @@ function rememberIntent(intent) {
   const ids = Object.keys(intents);
   if (ids.length > MAX_INTENTS) {
     // Evict oldest already-settled intents first so unresolved Needs-attention entries stay visible.
-    const evictable = ids.filter(id => id !== intent.operationId && !(watchers.get(id) && outboxReason(watchers.get(id))));
+    const evictable = ids.filter(id => id !== intent.operationId && watchers.get(id)?.inspection?.stored &&
+      watchers.get(id)?.inspection?.materialized?.outcome === 'accepted' && !outboxReason(watchers.get(id)));
     for (const id of evictable.slice(0, Math.max(0, ids.length - MAX_INTENTS))) {
-      delete intents[id]; watchers.get(id)?.view.close(); watchers.delete(id);
-    }
-    const remaining = Object.keys(intents);
-    for (const id of remaining.slice(0, Math.max(0, remaining.length - MAX_INTENTS * 2))) {
       delete intents[id]; watchers.get(id)?.view.close(); watchers.delete(id);
     }
   }
@@ -357,7 +354,7 @@ function watchIntent(id) {
   if (!session || watchers.has(id) || !intents[id]) return watchers.get(id);
   const watch = { inspection: undefined, error: null, failure: null, view: null };
   watchers.set(id, watch);
-  watch.view = createOperationView(session, { operationId: id,
+  watch.view = createOperationView(session, { operationId: id, observeSessionChanges: true,
     onChange({ inspection, error }) { if (error) return; watch.inspection = inspection; settled(id); renderOutbox(); },
     onError(error) { watch.error = error; renderOutbox(); } });
   return watch;
@@ -562,7 +559,7 @@ async function connect() {
     devices = mountDevices({
       root: $('#devices'), session, pageUrl: configuration.page_url, storage, configuration,
       onAttention: () => { if (!document.querySelector('dialog[open] #devices')) { autoOpenedDevices = true; system.open('devices'); } },
-      onAttentionEnd: () => { if (document.querySelector('dialog[open] #devices')) { autoOpenedDevices = false; system.close(); } },
+      onAttentionEnd: () => { if (autoOpenedDevices && document.querySelector('dialog[open] #devices')) { autoOpenedDevices = false; system.close(); } },
     });
     pageBranches = mountPageBranches({ root: $('#branches'), session, configuration });
     historyAdmission = mountHistoryAdmission({ root: $('#history-admission'), session });

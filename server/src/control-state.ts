@@ -248,8 +248,9 @@ export function rosterMembers(state: ControlState): ControlMember[] {
  */
 export function memberAccountIds(state: ControlState): string[] {
   const accounts = new Set<string>();
-  for (const raw of state.control.roster.members as unknown as Array<{ publicKey?: unknown; reader?: unknown; subject?: unknown;
+  for (const raw of state.control.roster.members as unknown as Array<{ publicKey?: unknown; reader?: unknown; subject?: unknown; accountId?:unknown; observation?:unknown;
     attested?: { accountId?: unknown; subject?: unknown; attestation?: { payload?: { publicKey?: unknown } } } }>) {
+    if (typeof raw.publicKey==='string' && raw.reader && raw.observation && typeof raw.accountId==='string' && !isBlocked(state,raw.publicKey)) {accounts.add(raw.accountId);continue;}
     const att = raw.attested;
     if (typeof raw.publicKey !== 'string' || !raw.reader || (raw.subject ?? 'device') !== 'device' || att?.subject !== 'device' ||
         typeof att.accountId !== 'string' || att.attestation?.payload?.publicKey !== raw.publicKey || isBlocked(state, raw.publicKey)) continue;

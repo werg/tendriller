@@ -396,7 +396,7 @@ it('authorization code flow issues X-Wing wrap key in tokens only and clears tra
   expect(await crypto.subtle.verify('RSASSA-PKCS1-v1_5', key, bytes, new TextEncoder().encode(header + '.' + payload))).toBe(true);
   expect(await accessActive(issued.access_token, f.settings)).toBe(true);
   const grantRow = await env.ACCOUNTS.prepare('SELECT wrap_public_key FROM integration_oauth_grants WHERE id=?').bind(issued.grantId).first<{ wrap_public_key: string }>();
-  expect(grantRow?.wrap_public_key).toMatch(/^[a-f0-9]{64}$/u);
+  expect(grantRow?.wrap_public_key).toMatch(/^[a-f0-9]{2432}$/u);
   const codeRow = await env.ACCOUNTS.prepare('SELECT sealed_wrap_key, used_at FROM integration_oauth_codes WHERE grant_id=?').bind(issued.grantId).first<{ sealed_wrap_key: string | null; used_at: number | null }>();
   expect(codeRow?.used_at).toBeGreaterThan(0);
   expect(codeRow?.sealed_wrap_key).toBeNull();
@@ -709,7 +709,7 @@ it('executes hosted MCP v2 ES Module reducer in QuickJS-WASM with OAuth-wrapped 
     const grantsData = await grantsResp.json() as { configured: boolean; grants: Array<{ id: string; wrap_public_key: string }> };
     expect(grantsData.configured).toBe(true);
     const grantInfo = grantsData.grants.find(g => g.id === issued.grantId)!;
-    expect(grantInfo.wrap_public_key).toMatch(/^[a-f0-9]{64}$/u);
+    expect(grantInfo.wrap_public_key).toMatch(/^[a-f0-9]{2432}$/u);
 
     const hostedIdentity = await exportSigningIdentity(await createSigningIdentity());
     const notesReducer = `

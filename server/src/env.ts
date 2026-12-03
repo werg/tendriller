@@ -41,7 +41,7 @@ export interface Env {
   TEST_ACCESS_JSON?: string;
   /** Optional first-party integration OAuth. Register exact clients and resource. */
   OAUTH_CONFIG_JSON?: string;
-  /** Private RS256/ES256 JWK, installed as a Worker secret. Never published. */
+  /** Private RS256 JWK with an RSA modulus of at least 3072 bits; a Worker secret. */
   OAUTH_SIGNING_JWK?: string;
   /** Optional previous public signing keys retained while issued tokens expire. */
   OAUTH_PUBLIC_JWKS?: string;

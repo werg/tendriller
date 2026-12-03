@@ -44,7 +44,7 @@ for (const privateLog of [true, false]) {
     const f = await fixture(privateLog);
     let observer: ApplicationSession | undefined;
     try {
-      const admitted = 'be'.repeat(32);
+      const admitted = 'be'.repeat(1952);
       const op = await f.child.submit({ visibility: 'public', updates: [{ topic: '$admission', input: {
         action: 'setMember', member: { publicKey: admitted, reader: true, writer: false, administrator: false },
       } }], awaitMaterialized: true });
@@ -98,7 +98,7 @@ it('relays application-only public history without treating it as control, and r
     expect(ids).not.toContain(selected.inclusion.id);
 
     const control = await f.child.submit({ visibility: 'public', updates: [
-      { topic: '$admission', input: { action: 'setMember', member: { publicKey: 'ad'.repeat(32), reader: true, writer: false, administrator: false } } },
+      { topic: '$admission', input: { action: 'setMember', member: { publicKey: 'ad'.repeat(1952), reader: true, writer: false, administrator: false } } },
     ], awaitMaterialized: true });
     expect((await control.materialized()).outcome).toBe('accepted');
     const history = await f.child.exportBranchHistory({ opIds: [app.id, control.id], includeControl: true });

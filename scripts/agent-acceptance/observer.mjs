@@ -1,3 +1,4 @@
+import { isSigningPublicKeyHex } from '@chronolog/peer-session/browser';
 import { mkdirSync, writeFileSync, readFileSync, existsSync, renameSync, realpathSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -43,7 +44,7 @@ function accepted(snapshot) {
   same(op.state.materialized?.opId, op.state.opId, 'materialized-proposal');
   same(op.state.excluded, false, 'command-excluded');
   if (JSON.stringify(op.state.materialized?.revision) !== JSON.stringify(snapshot.revision)) throw new MeasurementError('coherent-operation-query-revision');
-  same(op.signatureVerified, true, 'command-signature'); return op;
+  same(op.envelopeScopeVerified, true, 'command-envelope-scope'); return op;
 }
 async function field(page, spec, metric) {
   need(spec?.selector, metric);
@@ -124,7 +125,7 @@ export async function browserMeasurement(owner, config) {
   const identity = await browserIdentity(owner, config), page = owner.page;
   const spec = need(config.browser, 'browser-selectors');
   const deviceId = need(await field(page, spec.device, 'browser-device-selector'), 'browser-device-id');
-  if (!/^[a-f0-9]{64}$/.test(deviceId)) throw new MeasurementError('browser-device-format', 'failed');
+  if (!isSigningPublicKeyHex(deviceId)) throw new MeasurementError('browser-device-format', 'failed');
   const rows = await page.locator(need(spec.rows, 'browser-rows-selector')).allInnerTexts();
   const rowIds = spec.rowIdentityAttribute ? await page.locator(spec.rows).evaluateAll((nodes, { attribute, selector }) =>
     nodes.map(node => (selector ? node.querySelector(selector) : node)?.getAttribute(attribute) ?? null),
@@ -306,7 +307,7 @@ export class StarterObserver {
       same(header.operationId, saved.native.operation.state.operationId, 'retry-operation-id');
       same(headerOpId, savedOpId, 'retry-proposal-id');
       same(header.authorTimestampMs, saved.native.operation.state.authorTimestampMs, 'retry-author-timestamp');
-      Object.assign(evidence, { responseLost: true, retryOperationId: header.operationId, proofScope: 'signed-encrypted-envelope', proofHash: op.proofHash, retryProofHash: saved.native.operation.proofHash, retryOpId: savedOpId, materializedCount: materialized.length });
+      Object.assign(evidence, { responseLost: true, retryOperationId: header.operationId, proofScope: 'encrypted-envelope-scope', proofHash: op.proofHash, retryProofHash: saved.native.operation.proofHash, retryOpId: savedOpId, materializedCount: materialized.length });
     }
     return evidence;
   }
@@ -344,7 +345,7 @@ export class StarterObserver {
     if (options.phase === 'before') { this.checkpoint(check + '-before', current); throw new MeasurementError(check + '-after-checkpoint'); }
     const before = need(this.state.checkpoints[check + '-before'], check + '-before-checkpoint');
     same(before.operationId, current.operationId, 'retention-operation-changed'); same(before.marker, marker, 'retention-marker-changed');
-    same(before.native.operation.proofHash, op.proofHash, 'retention-signed-envelope-changed');
+    same(before.native.operation.proofHash, op.proofHash, 'retention-encrypted-envelope-changed');
     same(before.browser.deviceId, snapshot.browser.deviceId, 'reload-browser-device');
     same(before.browser.runtime.publication, snapshot.browser.runtime.publication, 'reload-publication');
     if (check === 'native-reopen') {

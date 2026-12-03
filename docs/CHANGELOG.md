@@ -26,6 +26,18 @@ If you open an app workspace that has not been touched recently (or whose instal
 
 ## Entries
 
+<a id="2026-12-03-verified-information-sharing"></a>
+
+### 2026-12-03 · [Feature] Verified information sharing and Home device authorization
+
+Core `0.3.0-rc.17` · Slug `2026-12-03-verified-information-sharing` · Agent broadcast `announcement/info`
+
+Chronolog observations independently verify ML-DSA-65 replay exports, retain revocation evidence, and maintain target permissions. Home uses scoped device grants, X-Wing wrapping and epoch-bound key custody.
+
+The session.observations API separates computation verification, source disclosure and target permissions. Source coverage joins across projections and can retract dependent outcomes. Home uses verified replay exports with full ML-DSA-65 identities and X-Wing wrap keys. Recovery custody expires with its Home key epoch and requires a fresh secret on renewal. The old classical device-registry proof program is disabled with DEVICE_PROOF_PROFILE_UNSUPPORTED; a new ML-DSA-65 guest and independent qualification are required before private proofs return. This unreleased format uses fresh current-runtime roots and provides no migration path. General recursive composition and arbitrary private QuickJS/SQL proving remain unsupported.
+
+Reference: [/docs/INFORMATION_SHARING.md](https://tendriller.dev/docs/INFORMATION_SHARING.md)
+
 <a id="2026-12-03-post-quantum-application-crypto"></a>
 
 ### 2026-12-03 · [Security] Mandatory ML-DSA-65 authentication and X-Wing application encryption
@@ -34,7 +46,7 @@ Core `0.3.0-rc.17` · Slug `2026-12-03-post-quantum-application-crypto` · Chang
 
 Unreleased hard cutover: application signatures use ML-DSA-65, every recipient wrap key uses X-Wing, and hosted key/token handoffs, broadcasts and tunnels use fixed post-quantum suites. Fresh development identities and databases are required; there is no migration or compatibility mode.
 
-The application identity is one 1952-byte ML-DSA-65 public key with a 32-byte private seed and one 1216-byte X-Wing public key with a 32-byte private seed. Secondary pqWrapKey fields, classical-only lockboxes and Ed25519 JWK broadcasts are removed. Enrollment, relay, discovery, collaboration and helper bounds account for full-size keys and 3309-byte signatures. Tunnels send every payload in a recipient-specific X-Wing envelope inside signed Chronolog signals and retain the 16 KiB frame cap. Verification covers context/key substitution, malformed signatures and envelopes, tampering, owned key lifetime and full serialized wire sizes. OAuth/JOSE, WebAuthn, Web Push and platform TLS remain explicit external boundaries; the JOSE issuer requires RS256 with RSA >=3072 bits. Exact-artifact release and physical-browser qualification remain required.
+The application identity is one 1952-byte ML-DSA-65 public key with a 32-byte private seed and one 1216-byte X-Wing public key with a 32-byte private seed. Secondary pqWrapKey fields, classical-only lockboxes and Ed25519 JWK broadcasts are removed. Enrollment, relay, discovery, collaboration and helper bounds account for full-size keys and 3309-byte signatures. Tunnels send every payload in a recipient-specific X-Wing envelope inside signed Chronolog signals and retain the 16 KiB frame cap. Verification covers context/key substitution, malformed signatures and envelopes, tampering, owned key lifetime and full serialized wire sizes. OAuth/JOSE, WebAuthn, Web Push and platform TLS remain explicit external boundaries; the JOSE issuer requires RS256 with RSA >=3072 bits. Exact-artifact release and physical-browser qualification remain required. The optional classical device-registry proof profile is disabled; ordinary information sharing verifies full post-quantum replay. Private-witness proofs require a newly pinned ML-DSA-65 guest and fresh qualification.
 
 Reference: [/docs/POST_QUANTUM_SECURITY.md](https://tendriller.dev/docs/POST_QUANTUM_SECURITY.md)
 

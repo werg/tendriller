@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { agentPrincipal, api, create, grantAgent, inDO, joinAccountAgent, req, revokeGrant, ownerHeaders, type Handle } from './helpers';
+import { testWrapKey, agentPrincipal, api, create, grantAgent, inDO, joinAccountAgent, req, revokeGrant, ownerHeaders, type Handle } from './helpers';
 import { peerApi, peerApiJson, peerOwnerApi } from './peer-exchange';
 import { PEER_DIRECTORY_LIMITS, PEER_INVITATION_LIMITS, PEER_INVITATION_PROTOCOL, PEER_RELAY_LIMITS, PEER_RELAY_PROTOCOL } from '../../contract/peers.mjs';
 import { type PagePrincipal } from '../src/access';
@@ -45,7 +45,7 @@ it('listener and relay quotas cannot be multiplied by additional account agents'
   const handle = await create(), one = await agent(handle, 'one'), two = await agent(handle, 'two'), three = await agent(handle, 'three');
   const sockets: WebSocket[] = [], invitationHeaders = { Upgrade: 'websocket', 'Sec-WebSocket-Protocol': PEER_INVITATION_PROTOCOL };
   const relayHeaders = { Upgrade: 'websocket', 'Sec-WebSocket-Protocol': PEER_RELAY_PROTOCOL };
-  const relay = (index: number) => `peers/relay?${new URLSearchParams({ channel: `fair-${index}`, peerId: 'ab'.repeat(32), remotePeerId: 'cd'.repeat(32), lane: 'reliable' })}`;
+  const relay = (index: number) => `peers/relay?${new URLSearchParams({ channel: `fair-${index}`, peerId: 'ab'.repeat(1952), remotePeerId: 'cd'.repeat(1952), lane: 'reliable' })}`;
   try {
     for (let i = 0; i < PEER_INVITATION_LIMITS.listenersPerPrincipal; i++) {
       const response = await api(i % 2 ? one : two, 'GET', `peers/invitations?peerId=listener-${i}&instance=${INSTANCE}`, undefined, invitationHeaders);
@@ -72,7 +72,7 @@ it('listener and relay quotas cannot be multiplied by additional account agents'
 it('a saturated account holds only its per-principal share of sync slots; the refusal carries Retry-After', async () => {
   const handle = await create(), first = await agent(handle, 'first'), second = await agent(handle, 'second'), third = await agent(handle, 'third');
   const signer = await createSigningIdentity();
-  const created = await createLogGenesis({ privateLog: true, creator: { publicKey: signer.publicKey, wrapKey: '07'.repeat(32) } });
+  const created = await createLogGenesis({ privateLog: true, creator: { publicKey: signer.publicKey, wrapKey: testWrapKey() } });
   const init = await req(`${handle.page_url}_tendril/peers/enrollment`, {
     method: 'POST', headers: { 'Content-Type': 'application/json', Origin: new URL(handle.page_url).origin },
     body: JSON.stringify({ action: 'initialize', genesis: authorityRecord(created.genesisBytes), casNodes: created.casNodes.map(n => ({ hash: n.hash, bytes: bytesToHex(n.bytes) })) }),

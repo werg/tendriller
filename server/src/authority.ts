@@ -75,7 +75,7 @@ export const CONTROL_OP_LIMITS = { total: 65_536, perAuthor: 4096, administrator
  * refusals without uploading megabytes.
  */
 export const CONTROL_CAS_LIMITS = {
-  nodes: 4096, nodeBytes: 512 * 1024, totalBytes: 32 * 1024 * 1024,
+  nodes: 4096, nodeBytes: 2 * 1024 * 1024, totalBytes: 32 * 1024 * 1024,
   lockboxBytes: 4 * 1024, lockboxSetNodes: 258,
   // The host replays control with every retained node in memory (`control-replay.ts`), within
   // the Durable Object's 128 MB isolate: the ceiling leaves room for the kernel.
@@ -539,9 +539,11 @@ export async function syncControlState(
     const payload = cp && typeof cp === 'object' && cp.payload && typeof cp.payload === 'object' && !Array.isArray(cp.payload)
       ? cp.payload as Record<string, unknown> : null;
     if (!cp || typeof cp !== 'object' || typeof cp.kind !== 'string' || !payload || payload.logId !== logId) throw new HttpError(400, 'checkpoint_invalid');
-    const scopeId = typeof payload.scopeId === 'string' && payload.scopeId.length > 0 ? payload.scopeId : 'default';
+    const independent = cp.kind === 'observation' || cp.kind === 'key-exposure';
+    const scopeId = independent ? `fact:${await evidenceDigest(cp)}` : typeof payload.scopeId === 'string' && payload.scopeId.length > 0 ? payload.scopeId : 'default';
+    if (!independent && scopeId.startsWith('fact:')) throw new HttpError(400, 'checkpoint_scope_invalid');
     const closed = payload.closedThroughMs;
-    const closedThroughMs = typeof closed === 'bigint' ? Number(closed) : typeof closed === 'number' ? closed : 0;
+    const closedThroughMs = independent ? 0 : typeof closed === 'bigint' ? Number(closed) : typeof closed === 'number' ? closed : 0;
     // A scope keeps its newest evidence: an older checkpoint a replica still holds never replaces it.
     const stored = storedClosed.get(scopeId);
     if (stored !== undefined && stored >= closedThroughMs) continue;
@@ -584,7 +586,7 @@ export async function syncControlState(
     const newCps: typeof decodedCheckpoints = [];
     if (decodedCheckpoints.length > 0) {
       if (state.control.admission.equivocations.length > 0) throw new HttpError(403, 'checkpoint_unverified', 'Admission evidence triggered equivocation');
-      const verifiedDigests = new Set(await Promise.all(state.control.admission.verifiedEvidence.map(ev => evidenceDigest(ev))));
+      const verifiedDigests = new Set(await Promise.all([...state.control.admission.verifiedEvidence, ...state.control.verifiedFactEvidence].map(ev => evidenceDigest(ev))));
       for (const item of decodedCheckpoints) {
         if (!verifiedDigests.has(await evidenceDigest(item.cp))) {
           throw new HttpError(403, 'checkpoint_unverified', 'Admission evidence failed policy or handoff verification');
@@ -594,7 +596,7 @@ export async function syncControlState(
     }
     const existingScopes = new Set(t.db.all<{ scope_id: string }>('SELECT DISTINCT scope_id FROM checkpoints').map(r => r.scope_id));
     for (const item of newCps) existingScopes.add(item.scopeId);
-    if (existingScopes.size > MAX_CHECKPOINTS) throw new HttpError(413, 'checkpoints_limit');
+    if ([...existingScopes].filter(id => !id.startsWith('fact:')).length > MAX_CHECKPOINTS || [...existingScopes].filter(id => id.startsWith('fact:')).length > 4096) throw new HttpError(413, 'checkpoints_limit');
 
     const snapshotCas = await controlSnapshotReferencedCas(t, state,
       new Map([...listControlCasRows(t), ...newCas].map(node => [node.hash, node.bytes])));
@@ -616,7 +618,7 @@ export async function syncControlState(
     }
 
     // Every checkpoint's coverage graph must be held: replicas and this host resolve it to verify it.
-    const coverage = newCps.flatMap(({ cp }) => hasCheckpointCoverage(cp.payload) ? [cp.payload.coverageRef] : []);
+    const coverage = newCps.flatMap(({ cp }) => cp.kind === 'observation' ? [(cp.payload as {certificate:string}).certificate] : hasCheckpointCoverage(cp.payload) ? [cp.payload.coverageRef] : []);
     if (coverage.length > 0) {
       const stored = new Map([...listControlCasRows(t), ...acceptedNewCas].map(node => [node.hash, node.bytes]));
       const required = await collectControlReferencedCasHashes({
@@ -646,6 +648,9 @@ export async function syncControlState(
       const admitted = t.db.all<{ public_key: string }>('SELECT public_key FROM admission_attestations').map(row => row.public_key)
         .filter(key => !isReader(current, key) && isReader(state, key));
       if (admitted.length && acceptedOps.length) queueAdmissionPush(t, admitted, { publicOps: acceptedOps.map(op => op.raw), casNodes: acceptedNewCas });
+      for (const member of state.control.roster.members as readonly {publicKey:string;reader?:boolean;accountId?:string;observation?:unknown}[]) {
+        if (member.reader && member.observation && member.accountId) recordMemberAccount(t,member.publicKey,member.accountId);
+      }
       prunePendingAdmissions(t, state);
       reconcileHostEffects(t, state);
       notifyDiscoveryWatchers(t, 'c');
@@ -981,7 +986,7 @@ export async function notarizeBlindFrontier(
   const derived = await createReplayCheckpoint({ genesis: state.genesisBytes, cas,
     inputs: rows.map(storedKernelOp), signedOperation: async opId => signed.get(opId) ?? null,
     ...(stateBase === undefined ? {} : { stateBase }),
-    evidence: decision.verifiedEvidence, scope: publicPage ? 'state' : 'control', throughMs: closedThrough,
+    evidence: [...decision.verifiedEvidence, ...state.control.verifiedFactEvidence], scope: publicPage ? 'state' : 'control', throughMs: closedThrough,
     sandboxOptions: { wasmModule: quickJsWasm, ...(publicPage ? { sqliteDriver: await createReplaySqliteDriver(sqliteCasWasm) } : {}) } });
   const covered = new Set(derived.opIds);
   if ([...decision.includedOpIds].some(opId => !covered.has(opId))) {

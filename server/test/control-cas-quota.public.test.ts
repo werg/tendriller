@@ -60,9 +60,10 @@ describe('control CAS quota', () => {
       totalBytes: Math.min(base.totalBytes + 24 * 1024 * 1024, CONTROL_CAS_LIMITS.maxTotalBytes),
     });
     expect(controlCasQuota(state(null, [{ payload: { coverageRef: 'not-a-ref' } }]))).toEqual(base);
-    const pk = (n: number) => n.toString(16).padStart(64, '0');
+    const pk = (n: number) => n.toString(16).padStart(3904, '0');
+    const hash = (n: number) => n.toString(16).padStart(64, '0');
     const set = { boxesRef: `cas:sha256-${'a'.repeat(64)}`, activeMembers: Array.from({ length: 1000 }, (_, i) => pk(i)), boxes: {} };
-    const grants = { boxes: Object.fromEntries(Array.from({ length: 10 }, (_, i) => [pk(i), { ref: `cas:sha256-${pk(i + 1)}` }])) };
+    const grants = { boxes: Object.fromEntries(Array.from({ length: 10 }, (_, i) => [pk(i), { ref: `cas:sha256-${hash(i + 1)}` }])) };
     const quota = controlCasQuota(state({ groups: { default: { epochs: { 0: grants, 1: set } } } }));
     expect(quota.nodes).toBe(base.nodes + CONTROL_CAS_LIMITS.lockboxSetNodes + 10);
     expect(quota.totalBytes).toBe(base.totalBytes + 1001 * CONTROL_CAS_LIMITS.lockboxBytes + 10 * CONTROL_CAS_LIMITS.lockboxBytes);

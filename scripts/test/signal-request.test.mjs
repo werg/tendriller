@@ -215,6 +215,21 @@ test('client pending-request bound is enforced and close settles every waiter', 
   requests.close(); assert.ok((await results).every(v => v.status === 'rejected' && v.reason.code === 'REQUEST_CLOSED'));
 });
 
+test('agent RPC preserves its pending bound across concurrent recipient hashing', async () => {
+  const f = bus({}, 'a'.repeat(3904), 'b'.repeat(3904));
+  f.browser.status.connectedPeers = 0;
+  const client = createAgentRpc(f.browser), errors = [];
+  const calls = Array.from({ length: 20 }, () => client.call(f.native.identity.publicKey, 'q'));
+  const settled = Promise.allSettled(calls);
+  for (const call of calls) void call.catch(error => errors.push(error));
+  try { await until(() => errors.filter(error => error.code === 'REQUEST_BUSY').length === 4); }
+  finally { client.close(); }
+  const outcomes = await settled;
+  assert.equal(outcomes.filter(item => item.status === 'rejected' && item.reason.code === 'REQUEST_BUSY').length, 4);
+  assert.equal(outcomes.filter(item => item.status === 'rejected' && item.reason.code === 'REQUEST_CLOSED').length, 16);
+  assert.equal(f.sent.length, 0, 'waiting for a connection never bypasses the pending bound');
+});
+
 test('terminal send failure rejects the service instead of silently abandoning replies', async () => {
   const f = bus(); f.native.signals.send = async () => { throw Object.assign(Error('broken'), { code: 'BROKEN_ROUTE' }); };
   const checked = assert.rejects(serveSignalRequests(f.native, { handle: () => 'answer' }), { code: 'BROKEN_ROUTE' });

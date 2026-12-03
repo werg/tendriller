@@ -1,6 +1,7 @@
 // Admission policy flows (paranoid mode, invites, an account's devices, grants, snapshot trust,
 // fuel) over the admission wire contract, with real Chronolog sessions, ML-DSA-65 signatures, HPKE lockboxes, and a blind TopicKernel host.
 // The host double never holds data keys and never signs membership.
+import './helpers/public-sdk.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
@@ -260,7 +261,7 @@ test('the host cannot admit: it has no membership key, and its attestation of an
         topic: '$admission',
         input: {
           action: 'setMember',
-          member: { publicKey: intruder.publicKey, wrapKey: 'ab'.repeat(32), reader: true, writer: true, administrator: true, publisher: false },
+          member: { publicKey: intruder.publicKey, wrapKey: 'ab'.repeat(1216), reader: true, writer: true, administrator: true, publisher: false },
         },
       }],
     }, w.host.host.privateKey);
@@ -273,7 +274,7 @@ test('the host cannot admit: it has no membership key, and its attestation of an
     assert.equal(keyedMapGet(w.host.state.control.permissions.members, intruder.publicKey), undefined);
 
     // A host-signed attestation without the owner account stays pending in attested mode.
-    await w.host.forge({ subject: 'device', accountId: 'acct_stranger', email: 'stranger@example.test', publicKey: intruder.publicKey, wrapKey: 'cd'.repeat(32), label: 'stranger' });
+    await w.host.forge({ subject: 'device', accountId: 'acct_stranger', email: 'stranger@example.test', publicKey: intruder.publicKey, wrapKey: 'cd'.repeat(1216), label: 'stranger' });
     await admin.admission.refresh();
     assert.equal(admin.session.member(intruder.publicKey), null);
     assert.equal(admin.admission.state.pending.find(entry => entry.publicKey === intruder.publicKey)?.reason, 'account_not_authorized');
@@ -281,7 +282,7 @@ test('the host cannot admit: it has no membership key, and its attestation of an
     // Strict mode: not even an owner-account attestation admits without approval.
     await admin.admission.call('admission.paranoid', true);
     const other = await createSigningIdentity();
-    await w.host.forge({ subject: 'device', accountId: 'acct_owner', email: await w.host.emailDigest('owner@example.test'), publicKey: other.publicKey, wrapKey: 'ef'.repeat(32), label: 'owner?' });
+    await w.host.forge({ subject: 'device', accountId: 'acct_owner', email: await w.host.emailDigest('owner@example.test'), publicKey: other.publicKey, wrapKey: 'ef'.repeat(1216), label: 'owner?' });
     await admin.admission.refresh();
     assert.equal(admin.session.member(other.publicKey), null);
   } finally { await w.close(); }
@@ -399,7 +400,7 @@ test('admission surfaces a rejected notice when a pending attestation fails host
       accountId: 'acct_owner',
       email: 'owner@example.test',
       publicKey: rogue.publicKey,
-      wrapKey: 'ab'.repeat(32),
+      wrapKey: 'ab'.repeat(1216),
       label: 'Bad-host device',
       inviteId: null,
       issuedAt: Date.now(),
@@ -693,7 +694,7 @@ test('hosted MCP: the assistant keeps reading after a rotation; disconnecting re
   const w = await world();
   try {
     const admin = await w.participant({ principal: owner });
-    const grantWrap = await createWrapKeyPair(); // the OAuth grant's X25519 key pair
+    const grantWrap = await createWrapKeyPair(); // the OAuth grant's X-Wing key pair
     const hosted = hostedMcpExtensions({ session: admin.session, admission: admin.admission });
     const { publicKey } = await hosted.call('hosted.seal', [{ wrapPublicKey: grantWrap.publicKey, aad: 'test', handle: 'helper' }]);
     const record = admin.session.member(publicKey);
@@ -756,15 +757,15 @@ test('snapshot trust is pinned for open and multisig authority modes too, defaul
   assert.equal(open.genesis.initialTopics.$admission.openWrite, true, 'the authority state is kept');
   const multisig = await createPageGenesisWith({ authority: { mode: 'multisig', threshold: 1 }, snapshotTrust: 'none' });
   assert.equal(multisig.genesis.initialTopics.$admission.snapshotTrust, 'none');
-  const attested = await createPageGenesisWith({ hostKey: 'f'.repeat(64) });
+  const attested = await createPageGenesisWith({ hostKey: 'f'.repeat(3904) });
   assert.equal(attested.genesis.initialTopics.$admission.snapshotTrust, 'administrators', 'new pages trust administrators\' checkpoints');
-  const verify = await createPageGenesisWith({ hostKey: 'f'.repeat(64), snapshotTrust: 'verify' });
+  const verify = await createPageGenesisWith({ hostKey: 'f'.repeat(3904), snapshotTrust: 'verify' });
   assert.equal(verify.genesis.initialTopics.$admission.snapshotTrust, 'verify');
-  const paranoid = await createPageGenesisWith({ hostKey: 'f'.repeat(64), paranoid: true });
+  const paranoid = await createPageGenesisWith({ hostKey: 'f'.repeat(3904), paranoid: true });
   assert.equal(paranoid.genesis.initialTopics.$admission.snapshotTrust, 'none', 'paranoid trusts no snapshot');
   assert.equal(paranoid.genesis.initialTopics.$admission.admission.mode, 'paranoid');
-  await assert.rejects(createPageGenesisWith({ hostKey: 'f'.repeat(64), paranoid: true, snapshotTrust: 'administrators' }), { code: 'GENESIS_INPUT_INVALID' });
-  await assert.rejects(createPageGenesisWith({ hostKey: 'f'.repeat(64), paranoid: true, fuel: 'trusted' }), { code: 'GENESIS_INPUT_INVALID' });
+  await assert.rejects(createPageGenesisWith({ hostKey: 'f'.repeat(3904), paranoid: true, snapshotTrust: 'administrators' }), { code: 'GENESIS_INPUT_INVALID' });
+  await assert.rejects(createPageGenesisWith({ hostKey: 'f'.repeat(3904), paranoid: true, fuel: 'trusted' }), { code: 'GENESIS_INPUT_INVALID' });
 });
 
 test('a forged snapshot bundle a member sealed is rejected by a fresh device in verify mode, with one notice naming the sealer', async () => {
@@ -862,7 +863,7 @@ test('a multi-member genesis names no creator: keyed $admission.members order is
 });
 
 test("fuel: 'trusted' opts a page in: std control unmetered, the page's own reducers allowlisted", async () => {
-  const created = await createPageGenesisWith({ hostKey: 'f'.repeat(64), imports, topics, fuel: 'trusted' });
+  const created = await createPageGenesisWith({ hostKey: 'f'.repeat(3904), imports, topics, fuel: 'trusted' });
   const reducers = created.genesis.initialTopics.$reducers;
   assert.equal(reducers.fuelPolicy, 1);
   assert.deepEqual(reducers.unmetered, [reducers.imports['app/messages']], 'only the page\'s own pinned module');
@@ -873,12 +874,12 @@ test("fuel: 'trusted' opts a page in: std control unmetered, the page's own redu
 });
 
 test("a new page's genesis is metered by default: no fuel policy, every binding at genesis maxFuel", async () => {
-  const created = await createPageGenesisWith({ hostKey: 'f'.repeat(64), imports, topics });
+  const created = await createPageGenesisWith({ hostKey: 'f'.repeat(3904), imports, topics });
   const reducers = created.genesis.initialTopics.$reducers;
   assert.equal(reducers.fuelPolicy, undefined);
   assert.equal(reducers.unmetered, undefined);
   for (const binding of Object.values(reducers.topics)) assert.equal(binding.fuel, undefined);
-  await assert.rejects(createPageGenesisWith({ hostKey: 'f'.repeat(64), fuel: 'free' }), { code: 'GENESIS_INPUT_INVALID' });
+  await assert.rejects(createPageGenesisWith({ hostKey: 'f'.repeat(3904), fuel: 'free' }), { code: 'GENESIS_INPUT_INVALID' });
 });
 
 test('every page is metered by default (page code and control bindings); trusted is an explicit opt-in', async () => {

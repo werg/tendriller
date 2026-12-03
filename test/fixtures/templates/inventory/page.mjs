@@ -106,7 +106,7 @@ const nameInput = mountSmartInput(binNameBox, { id: 'bin-id', label: 'New bin', 
   providers: [localSuggestions(() => ['Shelf A', 'Shelf B', 'Back room', 'Van', 'Freezer', 'Front desk'].filter(name => !findBin(slugOf(name))).map(value => ({ value })))],
   onSubmit: () => quick.requestSubmit() });
 const binName$ = nameInput.input;
-const unitsInput = el('input.ds-input', { id: 'bin-units', type: 'number', inputmode: 'numeric', min: 0, max: 1000000, value: '0', 'aria-label': 'Starting count' });
+const unitsInput = el('input.ds-input', { id: 'bin-units', type: 'number', inputmode: 'numeric', min: 0, max: 1000000, defaultValue: '0', 'aria-label': 'Starting count' });
 const stepper = (input, label) => el('div.stepper',
   el('button.ds-btn.secondary.round.sm', { type: 'button', 'aria-label': `Fewer ${label}`, onclick: () => bump(input, -1) }, '−'), input,
   el('button.ds-btn.secondary.round.sm', { type: 'button', 'aria-label': `More ${label}`, onclick: () => bump(input, 1) }, icon('plus')));
@@ -130,7 +130,8 @@ quick.addEventListener('submit', event => {
   void command('addBin', { id, units }).then(ok => {
     if (!ok) return;
     if (label && snapshot?.value.hasLabel) void command('setLabel', { id, label });
-    binName$.value = ''; unitsInput.value = '0'; labelInput.value = ''; save('quick', {});
+    // Reset emits the event that lets the runtime recheck its typed-draft guard.
+    quick.reset(); save('quick', {});
     toast(`Added ${id}`, { action: { label: 'Open', run: () => bin.open(id) } });
   });
 });
@@ -280,7 +281,9 @@ const SYSTEM = {
   recovery: ['Backup contacts', 'People who can help you get back in if you lose every device.', '#recovery-mount'],
   developer: ['Developer tools', 'Look up any change by ID, change the table, grant access, replay.', '#developer'],
 };
+let autoOpenedDevices = false;
 const system = mountSheet({
+  onClose(id) { if (id === 'devices') autoOpenedDevices = false; },
   path: '/system', title: id => SYSTEM[id]?.[0] ?? 'Not found',
   render(id, body, sheet) {
     const node = SYSTEM[id] ? $(SYSTEM[id][2]) : null;
@@ -526,7 +529,8 @@ try {
   window.tendril.transport.install(session);
   telemetry = mountDevTelemetry({ session, runtime: window.tendril });
   unregisterFlush = registerLifecycleFlush(() => telemetry.sendSnapshot());
-  devices = mountDevices({ root: $('#devices'), session, pageUrl: configuration.page_url, storage, configuration, onAttention: () => { if (!document.querySelector('dialog[open] #devices')) system.open('devices'); } });
+  devices = mountDevices({ root: $('#devices'), session, pageUrl: configuration.page_url, storage, configuration, onAttention: () => { if (!document.querySelector('dialog[open] #devices')) { autoOpenedDevices = true; system.open('devices'); } },
+    onAttentionEnd: () => { if (autoOpenedDevices && document.querySelector('dialog[open] #devices')) { autoOpenedDevices = false; system.close(); } } });
   pageBranches = mountPageBranches({ root: $('#branches'), session, configuration });
   historyAdmission = mountHistoryAdmission({ root: $('#history-admission'), session });
   const onViewError = error => {

@@ -1,5 +1,7 @@
 # Membership, admission, seals, and key groups
 
+Cross-log maintained admission and Home's epoch-bound custody are described in [verified information sharing](INFORMATION_SHARING.md). A verified source condition supplies facts; target policy supplies roles.
+
 In Chronolog, cryptographic membership, authorization, semantic post-conditions, history admission, immutability locks, and key distribution are ordinary public-control topics governed by audited standard ES Modules pinned in `$reducers`:
 - **`$admission`** (`chronolog/admission` — `attestedAdmission`, `openAdmission`, `multisigAdmission`, `createAdmission({ base, authorize, verify, admit, query })`, or `defineAdmission(model)`): one module provides per-operation fail-closed authorization (`authorize`), optional cross-topic semantic post-conditions (`verify(before, after, tx, ctx)`), live signal rules, optional history admission (`admit(state, { logId, ops, evidence, pinnedFrontier }, ctx)`), membership queries (`query`, used by `ctx.can`), org-group auto-admission (`admission.groupPolicy.rules`), and social recovery guardians.
 - **`$seals`** (`chronolog/seals` — `monotonicSeals`): plain data, enforced by the kernel. It irreversibly pins resolved reducer CAS hashes (sealing a reducer freezes its whole import map) and marks JSON paths `frozen` or `append-only`.

@@ -222,7 +222,7 @@ it('retires both endpoints when asynchronous host authorization fails', async ()
 it('delivers invitations to the replacement listener even while the previous socket is still half-open', async () => {
   const { createPeerInvitationListener, PEER_INVITATION_PROTOCOL } = await import('../../contract/invitations.mjs');
   const h = await create({ listener: false });
-  const peerA = 'a'.repeat(64), peerB = 'b'.repeat(64), instanceA = 'tab-aaaaaaaa', instanceB = 'tab-bbbbbbbb'; // the replacement is the same connection: same peer and instance
+  const peerA = 'a'.repeat(3904), peerB = 'b'.repeat(3904), instanceA = 'tab-aaaaaaaa', instanceB = 'tab-bbbbbbbb'; // the replacement is the same connection: same peer and instance
   const invHeaders = { Upgrade: 'websocket', 'Sec-WebSocket-Protocol': PEER_INVITATION_PROTOCOL };
   const r1 = await req(`${h.page_url}_tendril/peers/invitations?peerId=${peerA}&instance=${instanceA}`, { headers: invHeaders });
   expect(r1.status).toBe(101);

@@ -11,6 +11,21 @@
 const words = value => value.toLowerCase().replaceAll('_', ' ');
 
 export const EXACT = Object.freeze({
+  CLAIM_NOT_A_DERIVATION: 'This signed claim does not describe a derivation. Supply a derivation claim with its computation reference and runtime before requesting computation verification.',
+  // Verified foreign observations and maintained Home custody.
+  DEVICE_PROOF_AMBIENT_IMPORTS: 'The proof verifier requested imports outside its fixed deterministic profile. Use the pinned verifier artifact from the qualified package; do not grant it extra imports.',
+  DEVICE_PROOF_DAG_SIZE: 'The proof artifact exceeds the supported verification closure size. Produce a receipt within the fixed profile limits or use a supported bounded replay export.',
+  DEVICE_PROOF_TRAP: 'The fixed proof verifier trapped while checking this receipt. Keep the receipt rejected and check its format and pinned verifier version before trying a newly produced proof.',
+  OBSERVATION_CONTRIBUTOR_NOT_ADMITTED: 'The source evidence includes an author who was never admitted in its covered history. Obtain the missing admission history or discard the unauthenticated contribution.',
+  OBSERVATION_DISCLOSURE_DENIED: 'The source export does not permit this projection for this recipient. Ask the source governance to authorize an appropriate export, then obtain fresh evidence.',
+  OBSERVATION_EQUIVALENCE_FAILURE: 'Independent replay and the supplied observation disagree. Keep the observation rejected and regenerate it from the exact signed history with the pinned runtime.',
+  OBSERVATION_KERNEL_UNBOUNDED_FUEL: 'The source uses execution that the bounded observation verifier cannot meter. Create a source with supported metered reducers; do not bypass the verification bound.',
+  OBSERVATION_QUERY_REQUIRES_KERNEL: 'This projection requires deterministic source query execution. Verify it through the public observation API with the source code and history closure available.',
+  OBSERVATION_SOURCE_NOT_CONFIGURED: 'The target has no admission policy for this source. A target administrator must explicitly configure its allowed device source and roles before admission.',
+  SHARING_SOURCE_NOT_CONFIGURED: 'This page has no maintained Home device policy for the supplied source. Link it from an authorized target administrator and the intended Home.',
+  SHARING_CUSTODY_EXPIRED: 'Home recovery custody belongs to a retired source epoch. Renew Home unlock using a currently authorized target administrator and Home device; renewal must create a fresh secret.',
+  HOME_SHARING_PROOF_REQUIRED: 'A Home secret alone cannot admit this device. Open the target through Home so it receives verified evidence for its device keys and current custody.',
+  KEY_ROTATION_REQUIRED: 'A previously exposed group key needs replacement after permission loss. Sync the revocation evidence and let an authorized administrator rotate the affected group before new encrypted writes.',
   // Attachments and operation identity.
   OPERATION_BINDING_MISMATCH: 'An operation ID that belongs to one attachment binding was used through another, or a retained operation no longer matches this binding. Operation IDs are scoped to the binding that created them: retry through the original binding\'s token, or pass the plain ID you chose and let this binding scope it. Do not edit the scoped ID by hand.',
   OPERATION_SCOPE_MISMATCH: "The operation reference does not belong to this session: its application ID, author or operation identity differs. Use the reference exactly as the original submission returned it, through the session of the page it was made on; do not rebuild it by hand.",
