@@ -5,7 +5,7 @@ import { evictDurableObject } from 'cloudflare:test';
 import { createPeerRelay } from '../../contract/peers.mjs';
 import { currentPrincipal, type Principal } from '../src/access';
 import { Db } from '../src/db';
-import { advance, inDO, stub } from './helpers';
+import { testPublicKey, testWrapKey, advance, inDO, stub } from './helpers';
 import { createTestPage } from './public-fixture';
 
 const left = testPeerId('left'), right = testPeerId('right');
@@ -157,7 +157,7 @@ it('drops both positive and negative local authorization snapshots on transactio
       expect(currentPrincipal(t, temporary)).toBeNull();
       expect(() => t.transaction(() => {
         t.db.run('INSERT INTO agent_grants(agent_id,handle,bio,public_key,wrap_key,scopes,revision,granted_by,granted_at) VALUES(?,?,?,?,?,?,?,?,?)',
-          temporary.agentId, 'temp-agent', '', 'k'.repeat(43), testPeerId('left'), JSON.stringify(temporary.scopes), temporary.revision, 'owner', t.now());
+          temporary.agentId, 'temp-agent', '', testPublicKey(), testWrapKey(), JSON.stringify(temporary.scopes), temporary.revision, 'owner', t.now());
         expect(currentPrincipal(t, temporary)).not.toBeNull();
         throw new Error('roll back grant');
       })).toThrow('roll back grant');

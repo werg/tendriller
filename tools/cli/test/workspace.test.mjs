@@ -402,7 +402,10 @@ test('account-linked MCP route: workspace key prints register_agent arguments an
   t.after(() => new Promise(resolve => server.close(resolve)));
   const service = `http://127.0.0.1:${server.address().port}`;
   const key = await workspaceKey(dir, { service, handle: 'assistant' });
-  assert.match(key.register_agent.publicKey, /^[A-Za-z0-9_-]{43}$/);
+  const publicKeyBytes = Buffer.from(key.register_agent.publicKey, 'base64url');
+  assert.equal(publicKeyBytes.byteLength, 1952, 'registration retains the complete ML-DSA-65 identity');
+  assert.equal(publicKeyBytes.toString('base64url'), key.register_agent.publicKey, 'registration uses canonical base64url');
+  assert.match(key.register_agent.wrapKey, /^[0-9a-f]{2432}$/u);
   assert.equal(key.register_agent.handle, 'assistant');
   assert.deepEqual((await workspaceKey(dir, { service, handle: 'assistant' })).register_agent, key.register_agent, 'the key is created once');
   await write(joinPath(dir, 'bad.json'), JSON.stringify({ structuredContent: { id: 'ag_' + 'e'.repeat(26), handle: 'assistant', token: 'ta_' + 'f'.repeat(32) } }));
@@ -411,7 +414,10 @@ test('account-linked MCP route: workspace key prints register_agent arguments an
   await write(joinPath(dir, 'result.json'), JSON.stringify({ structuredContent: { id: 'ag_' + 'e'.repeat(26), handle: 'assistant', token } }));
   const adopted = await adoptWorkspace(dir, { service, credential: 'result.json' });
   assert.equal(adopted.agent.id, 'ag_' + 'e'.repeat(26));
-  assert.equal(JSON.parse(await read(joinPath(dir, '.tendriller/agent/credential.json'), 'utf8')).token, token);
+  const retained = JSON.parse(await read(joinPath(dir, '.tendriller/agent/credential.json'), 'utf8'));
+  assert.equal(retained.token, token);
+  assert.equal(retained.publicKey, publicKeyBytes.toString('hex'));
+  assert.equal(retained.wrapKey, key.register_agent.wrapKey);
   assert.equal(JSON.parse(await read(joinPath(dir, 'tendriller.json'), 'utf8')).agent.handle, 'assistant');
   assert(seen.some(([url, auth]) => url === '/api/agent' && auth === 'Bearer ' + token), 'the token was verified before retention');
 });

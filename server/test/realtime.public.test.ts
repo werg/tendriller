@@ -71,7 +71,7 @@ describe("Cloudflare Realtime TURN & SFU brokering and entitlements", () => {
 
   it("gates SFU sessions to Pro/Team, proxies Cloudflare Realtime tracks, and accounts egress usage", async () => {
     const h = await create();
-    const peerId = "aa".repeat(32);
+    const peerId = "aa".repeat(1952);
 
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const url = String(input);
@@ -175,7 +175,7 @@ describe("Cloudflare Realtime TURN & SFU brokering and entitlements", () => {
         return await handleRealtimeSfu(t, new Request(url, { method: "POST", body: JSON.stringify(body), headers: { "Content-Type": "application/json" } }), url, action, agentPrincipal(t, h));
       } finally { t.env = previous; }
     });
-    expect((await run("sessions", { peerId: "ab".repeat(32), callId: "test-call" })).status).toBe(201);
+    expect((await run("sessions", { peerId: "ab".repeat(1952), callId: "test-call" })).status).toBe(201);
     await revokePremiumGrant(env, "operator:testing", id, "Testing complete", await advance(1000));
     await advance(1000);
     const overlap = await run("usage", { sessionId: "cf_test_session", bytesReceivedDelta: 1000 });
@@ -209,7 +209,7 @@ describe("Cloudflare Realtime TURN & SFU brokering and entitlements", () => {
         return await handleRealtimeSfu(t, new Request(url, { method: "POST", body: JSON.stringify(body), headers: { "Content-Type": "application/json" } }), url, action, agentPrincipal(t, h));
       } finally { t.env = previous; }
     });
-    expect((await run("sessions", { peerId: "cd".repeat(32), callId: "expiry-test" })).status).toBe(201);
+    expect((await run("sessions", { peerId: "cd".repeat(1952), callId: "expiry-test" })).status).toBe(201);
     await inDO(h.id, t => { t.skew += 2000; });
     const report = await run("usage", { sessionId: "cf_expiry_test", bytesReceivedDelta: 1024 });
     expect(await report.json()).toMatchObject({ continueSfu: false });
@@ -234,7 +234,7 @@ describe("Cloudflare Realtime TURN & SFU brokering and entitlements", () => {
     // Pin t.now() to `now` so session admission and revocation occur in the exact same millisecond.
     await inDO(h.id, t => { t.now = () => now; });
     try {
-      expect((await run("sessions", { peerId: "ef".repeat(32), callId: "same-ms-call" })).status).toBe(201);
+      expect((await run("sessions", { peerId: "ef".repeat(1952), callId: "same-ms-call" })).status).toBe(201);
       await revokePremiumGrant(env, "operator:testing", id, "Immediate revoke", now);
       await inDO(h.id, t => { t.now = () => now + 1000; });
       const firstReport = await run("usage", { sessionId: "cf_same_ms_test", bytesReceivedDelta: 2048 });

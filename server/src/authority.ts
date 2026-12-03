@@ -1,5 +1,4 @@
 import { readSocketAttachment } from './socket-state';
-import { observationProofModules } from './observation-proof';
 /**
  * Chronolog blind-host control engine inside the Tendril Durable Object.
  *
@@ -988,7 +987,7 @@ export async function notarizeBlindFrontier(
     inputs: rows.map(storedKernelOp), signedOperation: async opId => signed.get(opId) ?? null,
     ...(stateBase === undefined ? {} : { stateBase }),
     evidence: [...decision.verifiedEvidence, ...state.control.verifiedFactEvidence], scope: publicPage ? 'state' : 'control', throughMs: closedThrough,
-    sandboxOptions: { wasmModule: quickJsWasm, observationProofModules, ...(publicPage ? { sqliteDriver: await createReplaySqliteDriver(sqliteCasWasm) } : {}) } });
+    sandboxOptions: { wasmModule: quickJsWasm, ...(publicPage ? { sqliteDriver: await createReplaySqliteDriver(sqliteCasWasm) } : {}) } });
   const covered = new Set(derived.opIds);
   if ([...decision.includedOpIds].some(opId => !covered.has(opId))) {
     throw new HttpError(409, 'notary_history_incomplete', 'Previously finalized signed history must remain available before the frontier advances');

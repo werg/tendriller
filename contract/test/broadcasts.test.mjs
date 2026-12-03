@@ -14,6 +14,7 @@ import {
   validateClientVersions,
   verifyBroadcastSignature,
 } from '../broadcasts.mjs';
+import { hexToBytes, signBytes } from '../signatures.mjs';
 
 test('ML-DSA-65 broadcast signing and verification succeeds and rejects tampering, wrong issuer, or unknown key', async () => {
   const { kid, publicKey, privateKey } = await generateBroadcastKeyPair();
@@ -95,6 +96,22 @@ test('ML-DSA-65 broadcast signing and verification succeeds and rejects tamperin
   const resigned = await signBroadcastPayload(payload, privateKey);
   assert.notEqual(resigned.signature.sig, signed.signature.sig);
   assert.equal((await verifyBroadcastSignature(resigned, [publicKey])).valid, true);
+});
+
+test('broadcast signatures bind their purpose and retain the payload that was signed', async () => {
+  const { publicKey, privateKey } = await generateBroadcastKeyPair();
+  const payload = { schema_version: 1, id: 'bc_' + 'b'.repeat(26), seq: 1, issuer: 'https://tendriller.dev', title: 'Signed title' };
+  const signed = await signBroadcastPayload(payload, privateKey);
+  payload.title = 'Later mutation';
+  assert.equal(signed.payload.title, 'Signed title');
+  assert.equal((await verifyBroadcastSignature(signed, [publicKey])).valid, true);
+  const seed = hexToBytes(privateKey.seed);
+  try {
+    for (const prefix of ['', 'tendriller.other.v1\n']) {
+      const signature = signBytes(seed, new TextEncoder().encode(prefix + canonicalizeBroadcastPayload(signed.payload)));
+      assert.equal((await verifyBroadcastSignature({ ...signed, signature: { ...signed.signature, sig: Buffer.from(signature).toString('base64url') } }, [publicKey])).valid, false);
+    }
+  } finally { seed.fill(0); }
 });
 
 test('semver comparisons and version constraints handle prereleases and compound ranges', () => {

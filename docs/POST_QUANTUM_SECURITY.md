@@ -26,7 +26,12 @@ Chronolog owns application identity, signed records and HPKE. Tendriller consume
 its public authority and session interfaces. Broadcasts use the same fixed
 FIPS context `chronolog/ML-DSA-65/v1`; their signed message is
 `tendriller.broadcast.v1`, a newline and the canonical broadcast payload.
-The independently packed SDK includes the required portable authority code.
+The browser broadcast verifier imports only the precisely pinned
+`@noble/post-quantum` 0.7.1 ML-DSA primitive, using the same fixed FIPS context.
+This keeps passive browser imports inert and excludes the Chronolog application
+runtime from the kernel. A bidirectional test checks interoperability with the
+public Chronolog authority. The independently packed SDK bundles this primitive;
+all application key envelopes reuse the public Chronolog HPKE implementation.
 
 `@tendriller/core/key-envelope` provides the application envelope
 `{v:1, alg:"X-Wing/HKDF-SHA256/AES-256-GCM", enc, ct}` over Chronolog's
@@ -110,6 +115,11 @@ post-quantum:
   these transports. Chronolog's application secure channel and signed/encrypted
   tunnel payloads add their own protection; they do not upgrade provider TLS,
   browser certificates, cookie authentication or a proxy's cryptography.
+- **Private-witness device proofs:** the old RISC Zero guest verifies classical
+  signatures and wrap-key predicates. Its certificates and verifier construction
+  fail with `DEVICE_PROOF_PROFILE_UNSUPPORTED`; old verifier WASM is not shipped.
+  Full replay sharing remains supported. A new ML-DSA-65 guest and independent
+  qualification are required before private proofs can return.
 - **Hosted MCP remains host-trusted:** the server generates and can unwrap its
   grant keys. Switching its envelope algorithms does not make that opt-in path
   blind to the host.

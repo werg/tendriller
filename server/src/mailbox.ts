@@ -156,7 +156,7 @@ function sharesOf(t: Tendril, table: Table, writer: MailboxWriter, maxItems: num
   const total = share(t, table, () => true, '1', [], maxItems, maxBytes);
   if (writer.owner) return [total];
   if (writer.uploader.startsWith(PUBLIC_AUTHOR)) {
-    const pool = share(t, table, uploader => uploader.startsWith(PUBLIC_AUTHOR), 'uploader >= ? AND uploader < ?', [PUBLIC_AUTHOR, PUBLIC_AUTHOR_END],
+    const pool = share(t, table, uploader => uploader.startsWith(PUBLIC_AUTHOR), PUBLIC_POOL_WHERE, [],
       maxItems * MAILBOX_SHARES.publicPool, maxBytes * MAILBOX_SHARES.publicPool);
     const own = share(t, table, uploader => uploader === writer.uploader, 'uploader = ?', [writer.uploader],
       Math.max(64, maxItems * MAILBOX_SHARES.publicAuthor), Math.max(256 * 1024, maxBytes * MAILBOX_SHARES.publicAuthor));
@@ -165,7 +165,8 @@ function sharesOf(t: Tendril, table: Table, writer: MailboxWriter, maxItems: num
   }
   return [share(t, table, uploader => uploader === writer.uploader, 'uploader = ?', [writer.uploader], maxItems * MAILBOX_SHARES.member, maxBytes * MAILBOX_SHARES.member), total];
 }
-const PUBLIC_AUTHOR = 'public-author:', PUBLIC_AUTHOR_END = 'public-author;';
+const PUBLIC_AUTHOR = 'public-author:';
+const PUBLIC_POOL_WHERE = "uploader >= 'public-author:' AND uploader < 'public-author;'";
 /** Whether a stored public op was uploaded through the anonymous pool. */
 export const anonymousUploader = (uploader: string): boolean => uploader.startsWith(PUBLIC_AUTHOR);
 
@@ -186,8 +187,11 @@ class QuotaLedger {
   /** Evict the oldest live row within `from` as a tombstone, or delete it (CAS). False when none is left. */
   private evict(from: Share): boolean {
     const { t, table } = this, column = BYTES_COLUMN[table];
+    // The full ML-DSA uploader key is several KiB. Ordering an uploader-range scan by seq
+    // sorts the whole pool for each eviction; the partial live index visits its oldest row.
+    const index = table === 'mailbox_ops' && from.where === PUBLIC_POOL_WHERE ? ' INDEXED BY mailbox_ops_public_live' : '';
     const victim = t.db.one<{ seq: number; size: number; uploader: string }>(
-      `SELECT seq, LENGTH(${column}) AS size, uploader FROM ${table} WHERE ${LIVE[table]} AND ${from.where} ORDER BY ${from.where === '1' ? this.order : 'seq ASC'} LIMIT 1`, ...from.params);
+      `SELECT seq, LENGTH(${column}) AS size, uploader FROM ${table}${index} WHERE ${LIVE[table]} AND ${from.where} ORDER BY ${from.where === '1' ? this.order : 'seq ASC'} LIMIT 1`, ...from.params);
     if (!victim) return false;
     if (TOMBSTONED[table]) {
       // The archive keeps evicted history (history-archive.ts): spill it for the next archive pass.

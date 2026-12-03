@@ -421,10 +421,20 @@ export function announceAgentPresence(session, {
   const hasPeer = () => (session.status?.connectedPeers ?? 0) > 0;
   const payload = next => ({ consumerId, runId, role, topics: selectedTopics, ...card,
     capabilities: [...card.capabilities], state: next, startedAtMs, atMs: Math.max(startedAtMs, Date.now()) });
-  const publish = async () => {
-    if (!active || lifetime.aborted || !hasPeer()) return;
-    try { await session.signals.send(topic, payload(currentState), { ttlMs, signal: lifetime, stream: { streamId: consumerId } }); }
-    catch { /* Signals are disposable; they do not acknowledge any message. */ }
+  let sending, publishAgain = false;
+  const publish = () => {
+    if (!active || lifetime.aborted || !hasPeer()) return Promise.resolve();
+    // Presence is latest state. Coalesce pings/status changes behind one physical
+    // send so a slower signature cannot occupy the route when shutdown sends stop.
+    if (sending) { publishAgain = true; return sending; }
+    sending = (async () => {
+      do {
+        publishAgain = false;
+        try { await session.signals.send(topic, payload(currentState), { ttlMs, signal: lifetime, awaitDispatch: true, stream: { streamId: consumerId } }); }
+        catch { /* Signals are disposable; they do not acknowledge any message. */ }
+      } while (publishAgain && active && !lifetime.aborted && hasPeer());
+    })().finally(() => { sending = undefined; });
+    return sending;
   };
   const close = () => {
     if (closing) return closing;
@@ -432,14 +442,15 @@ export function announceAgentPresence(session, {
     clearInterval(timer);
     offStatus();
     lifetime.removeEventListener('abort', onAbort);
-    // Stop the subscription immediately. The final best-effort signal has its
-    // own bounded lifetime because the worker signal may already be aborted.
-    stop.abort();
     closing = (async () => {
+      // Let the already-started physical send settle before the final state. A
+      // second concurrent send could otherwise be dropped by the bounded route.
+      await sending;
+      stop.abort();
       if (session.signal?.aborted) return;
       try {
         await session.signals.send(topic, payload('stopped'), {
-          ttlMs, signal: AbortSignal.any([AbortSignal.timeout(1000), session.signal].filter(Boolean)),
+          ttlMs, signal: AbortSignal.any([AbortSignal.timeout(1000), session.signal].filter(Boolean)), awaitDispatch: true,
           stream: { streamId: consumerId },
         });
       } catch { /* Abrupt loss is represented by expiry on observers. */ }

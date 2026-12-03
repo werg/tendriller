@@ -43,7 +43,7 @@ const record = value => authorityRecord(encodeRecord(value));
  */
 function genesisCasNodes(genesis, nodes) {
   const byHash = new Map(nodes.map(node => [node.hash, node]));
-  const named = JSON.stringify(genesis, (_key, value) => value instanceof Uint8Array ? null : value).match(/[0-9a-f]{64}/gu) ?? [];
+  const named = JSON.stringify(genesis, (_key, value) => value instanceof Uint8Array ? null : value).match(/(?<![0-9a-f])[0-9a-f]{64}(?![0-9a-f])/gu) ?? [];
   const queue = named.filter(hash => byHash.has(hash)), kept = new Set();
   while (queue.length > 0) {
     const hash = queue.pop();
@@ -2105,7 +2105,7 @@ export function createAdmission(session, {
       });
     },
     // Sharing verifies source computation separately from possession of a decryption credential.
-    'admission.sharing.identity': async () => ({logId:applicationId,publicKey:identity.publicKey,wrapKey:wrapKey.publicKey,}),
+    'admission.sharing.identity': async () => ({logId:applicationId,publicKey:identity.publicKey,wrapKey:wrapKey.publicKey}),
     async 'admission.sharing.configure'({source,accountId:requestedAccount}) {
       return administer(async () => {
         const policy=roster().admission ?? {};
@@ -2134,7 +2134,7 @@ export function createAdmission(session, {
       if (active() || session.genesis.privateLog === false) {
         const member=roster().members.find(m=>m.publicKey===identity.publicKey);
         if (!active() || member?.observation?.source!==source || member?.observation?.expected?.generation!==generation) {
-          await acceptedAccessChange(await session.observations.admitDevice({packet,source,generation,publicKey:identity.publicKey,wrapKey:wrapKey.publicKey,}));
+          await acceptedAccessChange(await session.observations.admitDevice({packet,source,generation,publicKey:identity.publicKey,wrapKey:wrapKey.publicKey}));
           observeMembership();emit();
           await syncWithHost().catch(()=>{});
         }
@@ -2147,7 +2147,7 @@ export function createAdmission(session, {
         const custodian=roster().members.find(m=>m.publicKey===keys.publicKey && isKeyringMember(m) && keyringScopeOf(m)==='home');
         if (!custodian?.reader || custodian.observation?.source !== source) throw failure('SHARING_CUSTODY_UNAVAILABLE','Home recovery keys expired. Renew Home unlock from a currently authorized target administrator.');
         if (!active()) {
-          await acceptedAccessChange(await session.observations.admitDevice({packet,source,generation,publicKey:identity.publicKey,wrapKey:wrapKey.publicKey,}));
+          await acceptedAccessChange(await session.observations.admitDevice({packet,source,generation,publicKey:identity.publicKey,wrapKey:wrapKey.publicKey}));
         }
         if (!active()) throw failure('SHARING_ADMISSION_REJECTED');
         // Self-admission must precede the separately self-signed key receipt.
@@ -2155,7 +2155,7 @@ export function createAdmission(session, {
         const membershipTime=membershipId ? (await session.inspectOperation(membershipId)).authorTimestampMs : null;
         const deliveryTime=membershipTime && BigInt(membershipTime)>=BigInt(now()) ? BigInt(membershipTime)+1n : BigInt(now());
         const built=await signKeyringAdmission({logId:applicationId,keys,keysState:session.topic('$keys'),getCas:sessionCasReader(session),
-          device:{publicKey:identity.publicKey,wrapKey:wrapKey.publicKey,},grant:policy,observed:{source,generation},deviceSigner:identity,now:deliveryTime});
+          device:{publicKey:identity.publicKey,wrapKey:wrapKey.publicKey},grant:policy,observed:{source,generation},deviceSigner:identity,now:deliveryTime});
         try {
           await session.mergeFacts({publicOps:[],casNodes:[],encryptedEnvelopes:[],retentions:[],evidence:built.exposures});
           if (built.opBytes) {

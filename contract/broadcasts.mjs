@@ -1,22 +1,8 @@
 /**
  * System-wide ML-DSA-65-signed broadcasts, version predicates, and client version reporting.
- * Uses Chronolog's portable signing authority in Cloudflare Workers, browsers, and Node.
+ * Uses the fixed Chronolog ML-DSA context with an inert primitive in Workers, browsers, and Node.
  */
-import {
-  SIGNING_ALGORITHM,
-  MLDSA65_SEED_BYTES,
-  MLDSA65_SIGNATURE_BYTES,
-  bytesToHex,
-  hexToBytes,
-  isSigningPublicKeyHex,
-  generateSigningKeyPair,
-  importSigningPrivateKey,
-  exportSigningPrivateKey,
-  destroySigningPrivateKey,
-  mldsa65PublicKeyFromSeedSync,
-  signMLDSA65,
-  verifyMLDSA65,
-} from '@chronolog/authority';
+import { SIGNING_ALGORITHM, SIGNING_PUBLIC_KEY_BYTES, SIGNATURE_BYTES, bytesToHex, hexToBytes, signingPublicKey, signBytes, verifyBytes } from './signatures.mjs';
 
 export const BROADCAST_SCHEMA_VERSION = 1;
 export const BROADCAST_SIGNING_DOMAIN = 'tendriller.broadcast.v1';
@@ -34,7 +20,7 @@ const VERSION_VALUE_RE = /^[A-Za-z0-9.+_-]{1,64}$/;
 const CONSTRAINT_RE = /^(?:(?:<=|>=|<|>|=|!=)?[A-Za-z0-9.+_-]{1,64})(?:[\s,]+(?:<=|>=|<|>|=|!=)?[A-Za-z0-9.+_-]{1,64}){0,3}$/;
 const SEMVER_RE = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/;
 const B64URL_RE = /^[A-Za-z0-9_-]+$/;
-const PRIVATE_SEED_RE = new RegExp(`^[0-9a-f]{${MLDSA65_SEED_BYTES * 2}}$`, 'u');
+const PRIVATE_SEED_RE = new RegExp(`^[0-9a-f]{${32 * 2}}$`, 'u');
 
 export const BROADCAST_LIMITS = Object.freeze({
   title: 160,
@@ -86,7 +72,7 @@ export function broadcastSigningBytes(payload) {
 export function validateBroadcastKey(key) {
   return isPlainObject(key) && key.alg === SIGNING_ALGORITHM &&
     typeof key.kid === 'string' && BROADCAST_KEY_ID_RE.test(key.kid) &&
-    isSigningPublicKeyHex(key.publicKey);
+    typeof key.publicKey === 'string' && new RegExp(`^[0-9a-f]{${SIGNING_PUBLIC_KEY_BYTES * 2}}$`, 'u').test(key.publicKey);
 }
 
 export function publicBroadcastKeyFromPrivate(privateKey) {
@@ -95,7 +81,7 @@ export function publicBroadcastKeyFromPrivate(privateKey) {
   }
   const seed = hexToBytes(privateKey.seed);
   try {
-    if (bytesToHex(mldsa65PublicKeyFromSeedSync(seed)) !== privateKey.publicKey) {
+    if (bytesToHex(signingPublicKey(seed)) !== privateKey.publicKey) {
       throw new TypeError('Broadcast public key does not match the private seed');
     }
   } finally {
@@ -106,42 +92,22 @@ export function publicBroadcastKeyFromPrivate(privateKey) {
 
 export async function generateBroadcastKeyPair({ kid } = {}) {
   if (kid !== undefined && (typeof kid !== 'string' || !BROADCAST_KEY_ID_RE.test(kid))) throw new TypeError('Invalid broadcast key id');
-  const pair = await generateSigningKeyPair();
-  let seed;
+  const seed = crypto.getRandomValues(new Uint8Array(32));
   try {
-    seed = await exportSigningPrivateKey(pair.privateKey);
-    const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', pair.publicKeyBytes));
+    const pub = signingPublicKey(seed), digest = new Uint8Array(await crypto.subtle.digest('SHA-256', pub));
     const resolvedKid = kid ?? ('bk_' + toBase64Url(digest.subarray(0, 12)));
-    const publicKey = { kid: resolvedKid, alg: SIGNING_ALGORITHM, publicKey: bytesToHex(pair.publicKeyBytes) };
-    const privateKey = { ...publicKey, seed: bytesToHex(seed) };
-    return { kid: resolvedKid, publicKey, privateKey };
-  } finally {
-    seed?.fill(0);
-    destroySigningPrivateKey(pair.privateKey);
-  }
+    const publicKey = { kid: resolvedKid, alg: SIGNING_ALGORITHM, publicKey: bytesToHex(pub) };
+    return { kid: resolvedKid, publicKey, privateKey: { ...publicKey, seed: bytesToHex(seed) } };
+  } finally { seed.fill(0); }
 }
 
 export async function signBroadcastPayload(payload, privateKey) {
-  const pub = publicBroadcastKeyFromPrivate(privateKey);
-  const seed = hexToBytes(privateKey.seed);
-  let key;
+  const pub = publicBroadcastKeyFromPrivate(privateKey), seed = hexToBytes(privateKey.seed);
   try {
-    key = await importSigningPrivateKey(seed, false);
-    seed.fill(0);
     const capturedPayload = structuredClone(payload);
-    const sigBytes = await signMLDSA65(key, broadcastSigningBytes(capturedPayload));
-    return {
-      payload: capturedPayload,
-      signature: {
-        alg: SIGNING_ALGORITHM,
-        kid: pub.kid,
-        sig: toBase64Url(sigBytes),
-      },
-    };
-  } finally {
-    seed.fill(0);
-    if (key) destroySigningPrivateKey(key);
-  }
+    const sig = signBytes(seed, broadcastSigningBytes(capturedPayload));
+    return { payload: capturedPayload, signature: { alg: SIGNING_ALGORITHM, kid: pub.kid, sig: toBase64Url(sig) } };
+  } finally { seed.fill(0); }
 }
 
 export async function verifyBroadcastSignature(signed, publicKeys, { issuer } = {}) {
@@ -167,7 +133,7 @@ export async function verifyBroadcastSignature(signed, publicKeys, { issuer } = 
   if (typeof signature.sig !== 'string' || !B64URL_RE.test(signature.sig)) {
     return { valid: false, reason: 'invalid_signature_encoding' };
   }
-  if (signature.sig.length !== Math.ceil(MLDSA65_SIGNATURE_BYTES * 4 / 3)) {
+  if (signature.sig.length !== Math.ceil(SIGNATURE_BYTES * 4 / 3)) {
     return { valid: false, reason: 'invalid_signature_length', kid: signature.kid };
   }
   const keys = Array.isArray(publicKeys) ? publicKeys : [];
@@ -178,13 +144,14 @@ export async function verifyBroadcastSignature(signed, publicKeys, { issuer } = 
   let sigBytes;
   try {
     sigBytes = fromBase64Url(signature.sig);
-    if (sigBytes.byteLength !== MLDSA65_SIGNATURE_BYTES) return { valid: false, reason: 'invalid_signature_length', kid: signature.kid };
+    if (sigBytes.byteLength !== SIGNATURE_BYTES) return { valid: false, reason: 'invalid_signature_length', kid: signature.kid };
   } catch {
     return { valid: false, reason: 'invalid_signature_encoding', kid: signature.kid };
   }
   try {
     const bytes = broadcastSigningBytes(payload);
-    const ok = await verifyMLDSA65(hexToBytes(matchingKey.publicKey), bytes, sigBytes);
+    if (toBase64Url(sigBytes) !== signature.sig) return { valid: false, reason: 'invalid_signature_encoding', kid: signature.kid };
+    const ok = verifyBytes(hexToBytes(matchingKey.publicKey), bytes, sigBytes);
     return ok ? { valid: true, kid: signature.kid } : { valid: false, reason: 'signature_mismatch', kid: signature.kid };
   } catch {
     return { valid: false, reason: 'verification_error', kid: signature.kid };

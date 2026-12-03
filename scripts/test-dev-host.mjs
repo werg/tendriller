@@ -41,9 +41,10 @@ const input = JSON.parse(text);
 const { registerAgent, createAgentClient } = await import(input.sdkUrl);
 let handle = input.handle;
 if (!handle) {
-  const { createSigningIdentity, createWrapKeyPair } = await import(input.peerSessionUrl);
-  const publicKey = Buffer.from((await createSigningIdentity()).publicKey, 'hex').toString('base64url');
-  const wrapKey = (await createWrapKeyPair()).publicKey;
+  const { createSigningIdentity, createWrapKeyPair, destroySigningPrivateKey } = await import(input.peerSessionUrl);
+  const identity = await createSigningIdentity(), wrap = await createWrapKeyPair();
+  const publicKey = Buffer.from(identity.publicKey, 'hex').toString('base64url'), wrapKey = wrap.publicKey;
+  destroySigningPrivateKey(identity.privateKey); wrap.privateKey.fill(0);
   const agent = await registerAgent(input.serviceOrigin, { owner: input.owner, handle: 'local-host-smoke', publicKey, wrapKey });
   const created = await createAgentClient({ service: input.serviceOrigin, token: agent.token }).pages.create({ name: 'Local host smoke' });
   handle = { ...created, token: agent.token };

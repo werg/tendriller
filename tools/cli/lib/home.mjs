@@ -297,7 +297,7 @@ async function linkChild(workspace, home, slug, { rotate, signal, org, folder, n
     const childState=await child.extensions.call('admission.state',[]);
     if (childState.phase!=='admitted') {
       const identity=await child.extensions.call('admission.sharing.identity',[]);
-      const grant=await home.observations.authorizeDevice({target:logId,publicKey:identity.publicKey,wrapKey:identity.wrapKey,});
+      const grant=await home.observations.authorizeDevice({target:logId,publicKey:identity.publicKey,wrapKey:identity.wrapKey});
       const latest=await prepareHomeCustody(home,logId);
       await child.extensions.call('admission.sharing.unlock',[{...grant,secret:entry.secret,custodyPacket:latest.packet}]);
     }

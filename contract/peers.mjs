@@ -10,6 +10,8 @@ import { createPeerRelay, PEER_RELAY_LIMITS, PEER_RELAY_PROTOCOL } from './relay
 export * from './relay.mjs';
 /** Bounded introduction only. Application framing belongs to the chosen peer transport. */
 const MAX_BOOTSTRAP_ENDPOINTS = 8;
+// Content references remain SHA-256 digests, independently of signing-key size.
+const CONTENT_HASH_RE = /^[0-9a-f]{64}$/u;
 export class PeerConnectionError extends Error {
   constructor(code, message) { super(message); this.name = 'PeerConnectionError'; this.code = code; }
 }
@@ -241,7 +243,7 @@ export function createPeersClient({ base, request: dispatch, fetch: syncFetch, a
       };
     },
     async fetchSnapshotByHash(hash, options = {}) {
-      if (typeof transport !== 'function' || !/^https?:\/\//i.test(prefix) || !/^[0-9a-f]{3904}$/.test(String(hash))) return null;
+      if (typeof transport !== 'function' || !/^https?:\/\//i.test(prefix) || typeof hash !== 'string' || !CONTENT_HASH_RE.test(hash)) return null;
       const res = await transport(`${prefix}/peers/snapshot/${hash}`, {
         method: 'GET',
         credentials: 'same-origin',
@@ -274,7 +276,7 @@ export function createPeersClient({ base, request: dispatch, fetch: syncFetch, a
     },
     /** One history segment the current manifest lists, by SHA-256 (verify the hash before use). */
     async fetchHistorySegment(hash, options = {}) {
-      if (typeof transport !== 'function' || !/^https?:\/\//i.test(prefix) || !/^[0-9a-f]{3904}$/.test(String(hash))) return null;
+      if (typeof transport !== 'function' || !/^https?:\/\//i.test(prefix) || typeof hash !== 'string' || !CONTENT_HASH_RE.test(hash)) return null;
       const res = await transport(`${prefix}/history/segment/${hash}`, {
         method: 'GET',
         credentials: 'same-origin',

@@ -13,7 +13,7 @@ import { createVersion, storeContent } from '../src/files';
 import { route } from '../src/router';
 import { GRANT_TTL_MS, grantClock } from '../src/pinned-grants';
 import { CONTROL_LANE } from '../src/traffic-budget';
-import { BASE, api, create, inDO, ownerHeaders, req, type Handle } from './helpers';
+import { testWrapKey, BASE, api, create, inDO, ownerHeaders, req, type Handle } from './helpers';
 import { peerApiJson } from './peer-exchange';
 
 /** Count Worker -> DO requests and Worker-side R2 reads while keeping the real object. */
@@ -182,7 +182,7 @@ async function publisher(h: Handle, send: (payload: { op: unknown; assets: unkno
   const author = await createSigningIdentity();
   const appMeta = await (await api(h, 'GET', 'application')).json() as { hostAttestationKey: string; admissionAccounts: string[] };
   const created = await createLogGenesis({
-    creator: { publicKey: author.publicKey, wrapKey: '11'.repeat(1216), reader: true, writer: true, administrator: true, publisher: true },
+    creator: { publicKey: author.publicKey, wrapKey: testWrapKey(), reader: true, writer: true, administrator: true, publisher: true },
     privateLog: true, hostPublicKey: appMeta.hostAttestationKey,
   });
   const genesis = structuredClone(created.genesis) as any;
@@ -277,7 +277,7 @@ describe('publication warming', () => {
 describe('agent control sync', () => {
   it('passes on the control lane while the page budget is exhausted, within the per-principal allowance', async () => {
     const h = await create(), signer = await createSigningIdentity();
-    const created = await createLogGenesis({ privateLog: true, creator: { publicKey: signer.publicKey, wrapKey: '07'.repeat(1216) } });
+    const created = await createLogGenesis({ privateLog: true, creator: { publicKey: signer.publicKey, wrapKey: testWrapKey() } });
     const init = await req(`${h.page_url}_tendril/peers/enrollment`, {
       method: 'POST', headers: { 'Content-Type': 'application/json', Origin: new URL(h.page_url).origin },
       body: JSON.stringify({ action: 'initialize', genesis: authorityRecord(created.genesisBytes), casNodes: created.casNodes.map(n => ({ hash: n.hash, bytes: bytesToHex(n.bytes) })) }),

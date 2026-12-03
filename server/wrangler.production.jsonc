@@ -23,15 +23,15 @@
     "bindings": [
       {
         "name": "TENDRIL",
-        "class_name": "TendrilS18"
+        "class_name": "TendrilS19"
       },
       {
         "name": "ADMISSION",
-        "class_name": "AdmissionS18"
+        "class_name": "AdmissionS19"
       },
       {
         "name": "AGENT_HUB",
-        "class_name": "AgentHubS18"
+        "class_name": "AgentHubS19"
       }
     ]
   },
@@ -42,7 +42,8 @@
     { "tag": "storage-14", "new_sqlite_classes": ["TendrilS14", "AdmissionS14", "AgentHubS14"] },
     { "tag": "storage-15", "new_sqlite_classes": ["TendrilS15", "AdmissionS15", "AgentHubS15"] },
     { "tag": "storage-16", "new_sqlite_classes": ["TendrilS16", "AdmissionS16", "AgentHubS16"] },
-    { "tag": "storage-18", "new_sqlite_classes": ["TendrilS18", "AdmissionS18", "AgentHubS18"] }
+    { "tag": "storage-18", "new_sqlite_classes": ["TendrilS18", "AdmissionS18", "AgentHubS18"] },
+    { "tag": "storage-19", "new_sqlite_classes": ["TendrilS19", "AdmissionS19", "AgentHubS19"] }
   ],
   "d1_databases": [
     {

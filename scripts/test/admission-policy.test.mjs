@@ -1,6 +1,7 @@
 // Admission policy flows (paranoid mode, invites, an account's devices, grants, snapshot trust,
 // fuel) over the admission wire contract, with real Chronolog sessions, Ed25519 signatures, HPKE lockboxes, and a blind TopicKernel host.
 // The host double never holds data keys and never signs membership.
+import './helpers/public-sdk.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
@@ -692,7 +693,7 @@ test('hosted MCP: the assistant keeps reading after a rotation; disconnecting re
   const w = await world();
   try {
     const admin = await w.participant({ principal: owner });
-    const grantWrap = await createWrapKeyPair(); // the OAuth grant's X25519 key pair
+    const grantWrap = await createWrapKeyPair(); // the OAuth grant's X-Wing key pair
     const hosted = hostedMcpExtensions({ session: admin.session, admission: admin.admission });
     const { publicKey } = await hosted.call('hosted.seal', [{ wrapPublicKey: grantWrap.publicKey, aad: 'test', handle: 'helper' }]);
     const record = admin.session.member(publicKey);

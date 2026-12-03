@@ -95,7 +95,8 @@ export function createFirstAppPublicationGate({ timeoutMs = 40_000, decodePublic
       if (input.action === 'arm') {
         if (current && ['armed', 'held'].includes(current.phase)) return new Response('Gate already active', { status: 409 });
         if (typeof input.id !== 'string' || !/^[a-f0-9-]{36}$/.test(input.id) ||
-          ![input.author, input.previous, input.proofHash].every(value => /^[a-f0-9]{64}$/.test(value ?? '')))
+          typeof input.author !== 'string' || !/^[a-f0-9]{3904}$/.test(input.author) ||
+          ![input.previous, input.proofHash].every(value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value)))
           return new Response('Invalid publication gate', { status: 400 });
         current = { id: input.id, author: input.author, previous: input.previous,
           proofHash: input.proofHash, phase: 'armed', matched: 0 };

@@ -50,7 +50,7 @@ export async function keyringPrfSalt(logId) {
 /**
  * Derive a keyring's keys from its 32-byte secret and the page's log id. The same secret on
  * another log yields unrelated keys. Callers zero `secret` afterwards; the returned private keys
- * are non-extractable CryptoKeys except the X-Wing seed, which `wipe()` zeroes.
+ * are a non-extractable signing handle and an X-Wing seed; `wipe()` invalidates and zeroes both.
  */
 export async function deriveKeyringKeys(secret, logId) {
   if (!(secret instanceof Uint8Array) || secret.byteLength < 32) throw failure('KEYRING_SECRET_INVALID', 'The passkey returned no usable secret.');
@@ -58,14 +58,18 @@ export async function deriveKeyringKeys(secret, logId) {
   const seed = await hkdf(secret, hexToBytes(logId), 'tendriller/keyring/v1');
   const signingSeed = await hkdf(seed, new Uint8Array(0), 'tendriller/keyring/v1/ML-DSA-65');
   const wrapSeed = await hkdf(seed, new Uint8Array(0), 'tendriller/keyring/v1/X-Wing');
+  let privateKey;
   try {
-    const privateKey = await importSigningPrivateKey(signingSeed, false);
+    privateKey = await importSigningPrivateKey(signingSeed, false);
     const publicKey = bytesToHex(signingPublicKey(privateKey));
     const identity = Object.freeze({ publicKey, privateKey });
     const wrapKey = await createWrapKeyPair(wrapSeed);
     return Object.freeze({ publicKey, identity, wrapKey: Object.freeze(wrapKey),
       wipe() { destroySigningPrivateKey(privateKey); wrapKey.privateKey.fill(0); },
     });
+  } catch (error) {
+    if (privateKey) destroySigningPrivateKey(privateKey);
+    throw error;
   } finally { seed.fill(0); signingSeed.fill(0); wrapSeed.fill(0); }
 }
 
@@ -211,6 +215,6 @@ export async function signKeyringAdmission({ logId, keys, keysState, getCas, att
     updates: updates.map(update => ({ topic: update.topic, input: normalizeJsonValue(update.input) })),
   };
   const signed = updates.length ? await signOperationCore(core, signer.privateKey) : null;
-  const exposures = observed ? await import('@chronolog/peer-session/kernel').then(({signKeyExposure}) => opened.map(item => signKeyExposure(logId,item.group,item.key,{publicKey:device.publicKey,...(device.wrapKey ? {wrapKey:device.wrapKey} : {}),}))) : [];
+  const exposures = observed ? await import('@chronolog/peer-session/kernel').then(({signKeyExposure}) => opened.map(item => signKeyExposure(logId,item.group,item.key,{publicKey:device.publicKey,...(device.wrapKey ? {wrapKey:device.wrapKey} : {})}))) : [];
   return { opBytes: signed ? encodeSignedOperation(signed) : null, keys: opened, exposures };
 }

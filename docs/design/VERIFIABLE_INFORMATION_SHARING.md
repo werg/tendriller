@@ -1,6 +1,6 @@
 # Verifiable information sharing between Chronologs
 
-Status: reviewed design and qualified implementation of the bounded profiles below, including replayable exports, proof-backed projections and the Home migration. Sections describing broader composition and additional use modes remain a roadmap, not a claim that those profiles are supported.
+Status: reviewed design with bounded strict-replay exports and Home device authorization. Private-witness proof profiles are disabled after the post-quantum cutover. Their replacement, broader composition and additional use modes remain a roadmap. Historical qualification results below do not qualify the new cryptography.
 
 Chronologs should share limited observations without trusting an individual publisher, host, prover, or verifier quorum to report correct state. Receivers verify the source computation themselves, either by replaying the necessary history or by checking a cryptographic proof of that computation. Observations remain provisional with respect to undiscovered history, and later evidence can revise dependent outcomes across logs.
 
@@ -25,28 +25,38 @@ Implementation status is recorded against milestones; incomplete proof or migrat
 
 ## Implementation ledger
 
-The implementation uses one certificate/context model for both assurance paths, with the following concrete scope:
+The implementation uses the certificate/context model for strict replay and rejects unsupported proof certificates, with the following concrete scope:
 
 | Area | Implemented behavior | Qualification status |
 | --- | --- | --- |
 | Strict replay | Genesis ancestry, exact signed coverage including rejects, no trusted-state shortcut; JSON-path and deterministic query projections | Forged-base, cold replay and blind-host tests pass |
 | Coverage | Source-wide set join across projections; incomparable histories reconcile by union replay; old certificates cannot erase knowledge | Algebra/property tests, finite-state model and maintained revocation tests pass |
 | Policy | Reusable computation certificate, separate source export/disclosure, target relationship and target-selected admission roles | Withdrawal, target binding, controller removal/re-admission tested |
-| Proofs | Real transparent RISC Zero receipt for the fixed immutable device registry; pinned image and metered verifier; static Worker module path | Browser verification, guest/QuickJS differential tests, real target proof admission and replay revocation pass |
+| Proofs | The classical RISC Zero profile is disabled; proof certificates and verifier construction fail with `DEVICE_PROOF_PROFILE_UNSUPPORTED` | A new ML-DSA-65 guest, pins and cross-runtime qualification remain required |
 | Replay resources | Root/public or public-control sources, open source replay context, at most 1,024 signed operations and 16 MiB history; aggregate fuel/memory guards | Resolved invocations cannot bypass metering through a custom reducer binding |
 | Persistent evidence | Independent observation and key-exposure facts, snapshot/derivation context, cache rejection and public CAS retention | Cold snapshot imports, legacy-frontier fail-closed recovery and exposure tests pass |
-| Home | Device-signed maintained admission and key receipts; separate custody tied to source epoch commitment; explicit browser enrollment approval | Real desktop/phone enrollment, offline IndexedDB reload/write, two-peer convergence, custody rotation and source revocation pass |
-| Packaging | New `.2` deterministic runtime, optional proof assets, public APIs and contrib guide | Chronolog full gates pass at clean commit `ce8f010b`; downstream archives pin that commit; Tendriller and contrib gates pass |
+| Home | Device-signed maintained admission and key receipts; separate custody tied to source epoch commitment; explicit browser enrollment approval | Current package and platform results belong to the cutover PR; earlier desktop/phone browser qualification is historical |
+| Packaging | Current deterministic runtime, ML-DSA-65/X-Wing public APIs and contrib guide; no classical proof WASM | Exact post-quantum archive and downstream gate results are recorded in the cutover PR |
 
-The first proof profile is deliberately narrow: one immutable source administrator, at most 128 operations, a target/device/X-Wing-wrap-key predicate and permanent tombstones. This restricts source governance; it does not trust that administrator to compute the answer. The same predicate can be verified by replay. Arbitrary QuickJS/SQL proving, arbitrary encrypted projections, recursive source composition, branches as source provenance, historical-anchor use and irreversible external-effect semantics remain separate profile work. Unsupported compositions fail closed.
+The retired `risc0-device-registry/v1` proof program was deliberately narrow:
+one immutable source administrator, at most 128 operations, an Ed25519 signer
+and X25519 wrap-key predicate, and permanent tombstones. Its old receipt is not
+proof of the current ML-DSA-65/X-Wing semantics and is rejected before use.
+Home uses full replay exports. Restoring private proofs requires a new guest,
+new image/verifier pins, and fresh differential and cross-runtime verification.
+Arbitrary QuickJS/SQL proving, arbitrary encrypted projections, recursive source
+composition, branches as source provenance, historical-anchor use and
+irreversible external-effect semantics remain separate profile work.
+Unsupported proof profiles and compositions fail closed; an advertised new
+profile version does not enable private-witness verification in this release.
 
-Home uses replay exports initially. The small proof fixture takes minutes to prove on CPU, while browser verification is subsecond; this is a useful optional privacy profile, not a reason to block normal device admission on proving.
-
-The runtime change is a deliberate prerelease boundary. Existing `.1` logs must remain on their pinned runtime or be explicitly recreated/migrated to a new `.2` root; a `.2` client must not silently reinterpret `.1` history. No deployed service or stored Home is changed by this repository implementation.
+The project is unreleased. Fresh roots use the current runtime and
+post-quantum keys; this cutover provides no old-key or old-root upgrade path.
+No deployed service or stored Home is changed by this repository implementation.
 
 The first maintained usage mode retracts dependent reducer outcomes when their condition no longer holds. It does not claim that such outcomes are irreversible, that author timestamps prove physical creation time, or that previously delivered plaintext and keys can be recovered. Historical-anchor and external-effect modes need explicit semantics and qualification before applications expose them.
 
-Qualification completed locally on 2026-12-03:
+Historical qualification before the post-quantum cutover (2026-12-03, classical commit `ce8f010b`); these results do not qualify the new cryptography:
 
 - Chronolog: 212 test files / 1,085 tests; lint, types, build, documentation links, Node/Chromium determinism and Lean model checks pass. The protocol's ProVerif models were also executed successfully. The offline rotation-debt regression was shown to fail without execution-CAS hydration and pass with it.
 - Tendriller: `npm run check` passes, including 99 Worker test files / 582 tests. After the final Home fixes, the SDK/tools were rebuilt and types, boundaries, CI, independent public-package consumers and tool tests passed again.
@@ -495,7 +505,7 @@ Performance reports should include operation/coverage size, closure bytes, cold 
 | Cross-log evaluation | Explicit evidence context, local ordering preserved | M0 reference-model results and partition invariant review |
 | Cycles | One-hop first, then bounded DAG | A separate convergence specification for any cyclic extension |
 | Device lifetime | Distinct historical and continuing predicates | Security review of source anchors, backdating, and removal semantics |
-| Proof backend | Fixed transparent RISC Zero device registry; arbitrary programs remain future profiles | Real browser/Worker verification, real target admission, replay/proof equivalence and guest/QuickJS differential checks |
+| Proof backend | Retired RISC Zero device registry; replacement private-witness backend remains unfinished | New ML-DSA-65 guest and verifier pins, real browser/Worker verification, real target admission, replay/proof equivalence and guest/QuickJS differential checks |
 | General program support | Narrow registry first, interpreter/SQL qualification later | Semantic equivalence and measured proving cost |
 | Proof-system upgrades | Explicit pinned versions and target adoption | No arbitrary reinterpretation of old signatures or proofs |
 | Key custody | Separate from observation verification | Demonstrated recovery and compromise behavior per policy |
@@ -513,4 +523,4 @@ Completion requires both replayable and proof-backed paths, deterministic revisi
 ## 17 External references
 
 - [RFC 9162 Merkle inclusion proofs](https://www.rfc-editor.org/rfc/rfc9162.html#section-2.1.3) describes membership proofs relative to a tree root. Its append-only chronological model is not adopted as Chronolog's operation-order model.
-- [RISC Zero Receipts 101](https://dev.risczero.com/api/3.0/zkvm/receipts) explains binding a verified computation to its program identity and public journal. The implementation pins RISC Zero 3.1.0 for the fixed device registry; selecting this backend does not establish support for arbitrary Chronolog execution.
+- [RISC Zero Receipts 101](https://dev.risczero.com/api/3.0/zkvm/receipts) explains binding a verified computation to its program identity and public journal. The retired qualification source pins RISC Zero 3.1.0 for its fixed device registry; current packages do not ship that verifier, and the historical result does not qualify post-quantum or arbitrary Chronolog execution.
