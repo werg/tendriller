@@ -951,7 +951,8 @@ export function createAdmission(session, {
     const epoch = session.currentEpoch();
     const admission = perms.admission ?? {};
     const authorityMode = perms.mode ?? 'attested';
-    const rawMembers = Array.isArray(perms.members) ? perms.members : [];
+    const rawMembers = (Array.isArray(perms.members) ? perms.members : [])
+      .filter(m => m.reader || m.writer || m.administrator);
     const members = rawMembers.map(m => {
       const meta = admittedMeta.get(m.publicKey);
       const isCreator = m.publicKey === creatorKey;

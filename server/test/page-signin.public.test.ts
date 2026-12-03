@@ -88,8 +88,14 @@ describe('page sign-in prompt', () => {
     }), withProviders);
     expect(bareRes.status).toBe(403);
     const bareHtml = await bareRes.text();
+    const expectedBare = `/auth/page?tendril=${h.id}&bare=1&choose=1`;
     const matchBare = /name="return_to" value="([^"]+)"/.exec(bareHtml);
-    expect(matchBare?.[1]?.replaceAll('&amp;', '&')).toBe(`/auth/page?tendril=${h.id}&bare=1`);
+    expect(matchBare?.[1]?.replaceAll('&amp;', '&')).toBe(expectedBare);
+    const barePrompt = await route(new Request(`${BASE}${expectedBare}`, {
+      headers: { Cookie: '__Host-tendriller-provider=github' },
+    }), withProviders);
+    expect(barePrompt.status).toBe(200);
+    expect(await barePrompt.text()).toContain('Continue with GitHub');
 
     // 3. On-log invitation screen preserves /invite/<page>/<inviteId> on Sign out & switch account.
     const inviteId = 'a'.repeat(32);

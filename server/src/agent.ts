@@ -5,6 +5,7 @@ import { changeLifetime } from './lifetime';
 import { PEER_ROUTE, handlePeers } from './peers';
 import { applicationPrepared, withUnconfiguredApplication } from './authority';
 import { handleApplication, selectedApplication } from './application';
+import { handleHomeAccountRequest } from './home-account-api';
 import type { Tendril } from './tendril';
 import { validName, validOptionalEmail } from './tendril';
 import { addActivity, listActivity } from './activity';
@@ -69,6 +70,7 @@ export async function handleAgent(t: Tendril, req: Request, url: URL): Promise<R
     return json(await sendPushNotification(t, body));
   }
   if (rest === 'application') { requireAgentScope(principal, 'host:read'); return handleApplication(t, req, principal); }
+  if (rest.startsWith('account/')) return handleHomeAccountRequest(t, req, url, rest, principal);
   const matches = routes.filter(route => route.pattern.test(rest));
   if (!matches.length) throw new HttpError(404, 'not_found', `No host route ${rest || '/'}`);
   const route = matches.find(route => route.method === method);

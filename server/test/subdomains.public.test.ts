@@ -5,7 +5,8 @@ import { route } from "../src/router";
 import { applyPlanToAccount } from "../src/billing/entitlements";
 import { normalizePageSubdomain, reconcileSubdomainMirrors, setPageSubdomain } from "../src/subdomains";
 import { sha256Hex } from "../src/ids";
-import { BASE, create, inDO, ownerHeaders, req } from "./helpers";
+import { setHomeTendril } from "../src/home-tendrils";
+import { BASE, create, createPage, inDO, ownerHeaders, req } from "./helpers";
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -220,6 +221,9 @@ describe("Named page subdomains & bare-domain routing", () => {
     expect(createdPage.bare_url).toBe(`https://direct-named.${baseDomain}/`);
     expect(createdPage.page_url).toContain(`https://direct-named.${baseDomain}/s/`);
 
+    const home = await createPage(h, { name: "Personal Home" });
+    await setHomeTendril(env, { accountId: h.account!, agentId: null, pageId: home.id });
+
     // 6. Downgrading to Free pauses named subdomains (402) while preserving reservation & fallback URL
     await applyPlanToAccount(env, h.account!, "free");
     const pausedNamed = await route(new Request(`https://my-kitchen.${baseDomain}/s/${pageKey}/`), env);
@@ -231,13 +235,32 @@ describe("Named page subdomains & bare-domain routing", () => {
     }), env);
     expect(stillWorksFallback.status).toBe(200);
 
-    // Dashboard displays paused badge and keeps fallback link openable
+    // The old dashboard entry opens the exact canonical Home. Its account API supplies
+    // the paused-name status and working fallback URLs used by the Home's page cards.
     const dashRes = await route(new Request(`${BASE}/dashboard`, { headers: { Cookie: h.session! } }), env);
-    expect(dashRes.status).toBe(200);
-    const dashHtml = await dashRes.text();
-    expect(dashHtml).toContain(`my-kitchen.${baseDomain}`);
-    expect(dashHtml).toContain("Paused");
-    expect(dashHtml).toContain(fallbackUrl);
+    expect(dashRes.status).toBe(302);
+    expect(dashRes.headers.get("Location")).toBe(home.open_url);
+    const homeAuth = await route(new Request(dashRes.headers.get("Location")!, { headers: { Cookie: h.session! } }), env);
+    expect(homeAuth.status).toBe(303);
+    const homeSession = await route(new Request(homeAuth.headers.get("Location")!), env);
+    expect(homeSession.status).toBe(303);
+    expect(homeSession.headers.get("Location")).toBe(home.page_url);
+    const homeCookie = homeSession.headers.get("Set-Cookie")!.split(";")[0]!;
+    const overviewRes = await route(new Request(`${home.page_url}_tendril/account/overview`, { headers: { Cookie: homeCookie } }), env);
+    expect(overviewRes.status).toBe(200);
+    const overview = await overviewRes.json() as {
+      account: { id: string; subdomainAllowed: boolean };
+      homes: { account: { id: string } };
+      pages: Array<{ id: string; summary: Record<string, unknown> | null }>;
+    };
+    expect(overview.account).toMatchObject({ id: h.account, subdomainAllowed: false });
+    expect(overview.homes.account.id).toBe(home.id);
+    expect(overview.pages.find(page => page.id === h.id)?.summary).toMatchObject({
+      subdomain: "my-kitchen",
+      bare_url: `https://my-kitchen.${baseDomain}/`,
+      fallback_page_url: fallbackUrl,
+      fallback_bare_url: `${new URL(fallbackUrl).origin}/`,
+    });
 
     // Removing a paused subdomain still works even while on Free
     const removeRes = await route(new Request(`${BASE}/api/agent/pages/${h.id}/subdomain`, {

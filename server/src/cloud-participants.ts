@@ -22,8 +22,8 @@
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import sqliteCasWasm from '@chronolog/peer-session/sqlite-cas.wasm';
 import {
-  bytesToHex, createSigningIdentity, exportSigningIdentity,
-  hexToBytes, importSigningIdentity, type ApplicationSession,
+  bytesToHex, createSigningIdentity, decodeRecord, exportSigningIdentity,
+  hexToBytes, importSigningIdentity, type AdmissionEvidence, type ApplicationSession,
 } from '@chronolog/peer-session';
 import { runEphemeralHostedSession } from '@chronolog/peer-session/kernel';
 import type { Principal } from './access';
@@ -32,7 +32,7 @@ import type { SignedHostAttestationV2 } from './admissions';
 import { withAuthorityMutation } from './authority';
 import { readControlState } from './control-replay';
 import {
-  canWrite, isAdministrator, isReader, readStoredGenesisBytes, type ControlState,
+  canWrite, isAdministrator, isParanoid, isReader, listCheckpointRows, readStoredGenesisBytes, type ControlState,
 } from './control-state';
 import type { Env } from './env';
 import { envelopeHistory, loadControlCasRows, loadControlOpRows } from './history-archive';
@@ -381,7 +381,22 @@ export async function getCloudParticipantStatus<Config = Record<string, unknown>
   const role = getCloudParticipantRole(stored.kind);
   const state = await readControlState(t);
   const onLog = Boolean(role && state && hasRequiredOnLogRole(state, stored.publicKey, role.requiredRole));
+  const pausedByParanoid = Boolean(state && isParanoid(state));
   if (state && !onLog) {
+    // Allow a brief grace window after `connect` so the browser can submit the on-log admission op.
+    if (t.now() - stored.createdAt <= 60_000) {
+      return {
+        attached: true,
+        onLog: false,
+        id: stored.id,
+        kind: stored.kind,
+        publicKey: stored.publicKey,
+        wrapKey: stored.wrapPublicKey,
+        label: stored.label,
+        config: stored.config,
+        ...(pausedByParanoid ? { pausedByParanoid: true } : {}),
+      };
+    }
     // Auto-purge keys once removed from `$admission`.
     t.transaction(() => {
       const next = { ...readParticipantMap(t) };
@@ -399,6 +414,7 @@ export async function getCloudParticipantStatus<Config = Record<string, unknown>
     wrapKey: stored.wrapPublicKey,
     label: stored.label,
     config: stored.config,
+    ...(pausedByParanoid ? { pausedByParanoid: true } : {}),
   };
 }
 
@@ -441,6 +457,7 @@ export async function runCloudParticipantSession<T, Config = Record<string, unkn
       loadControlOpRows(t),
       loadControlCasRows(t),
     ]);
+    const evidence = listCheckpointRows(t).map(r => decodeRecord<AdmissionEvidence>(r.raw));
     const encryptedEnvelopes: Uint8Array[] = [];
     if (options.includeAppHistory ?? role.needsAppHistory ?? false) {
       for await (const row of envelopeHistory(t, state.logId)) encryptedEnvelopes.push(row.raw);
@@ -455,6 +472,7 @@ export async function runCloudParticipantSession<T, Config = Record<string, unkn
         publicOps: publicOpRows.map(r => r.raw),
         encryptedEnvelopes,
         publicCasNodes: publicCasRows,
+        evidence,
         wasmModule: quickJsWasm,
         sqliteWasmModule: sqliteCasWasm,
         maxSnapshotBytes: 0,

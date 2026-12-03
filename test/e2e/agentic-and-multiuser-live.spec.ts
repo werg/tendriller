@@ -123,10 +123,11 @@ test('join-code agent pairing works with the exact host-generated `--service` co
     const joined = await ws.tendril('workspace', 'join', '--service', SERVICE, '--code', created.code, '--handle', joinedHandle);
     expect(joined.agent?.handle ?? joined.handle).toBe(joinedHandle);
 
-    // Owner sees the newly joined agent on /dashboard#agents!
+    // Owner sees the newly joined agent inside Home Tendril → Account & billing!
     const page = await ownerCtx.newPage();
-    await page.goto(`${SERVICE}/dashboard#agents`);
-    await expect(page.locator('#agents')).toContainText(`@${joinedHandle}`);
+    await page.goto(`${SERVICE}/dashboard`);
+    await page.getByRole('tab', { name: 'Account & billing' }).click();
+    await expect(page.locator('body')).toContainText(`@${joinedHandle}`);
   } finally {
     await ownerCtx.close();
     await ws.cleanup();

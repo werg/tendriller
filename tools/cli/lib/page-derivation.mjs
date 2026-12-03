@@ -614,11 +614,42 @@ async function start() {
     void attachment.session.extensions?.call?.('admission.redeem', [inviteFragment]).catch(() => {});
   }
   const root = document.getElementById('app') || document.body;
+  let unlockDevicesHandle = null;
+  let unlockDevicesHost = null;
+  const cleanupUnlockDevices = () => {
+    try { unlockDevicesHandle?.close?.(); } catch {}
+    unlockDevicesHandle = null;
+    unlockDevicesHost?.remove?.();
+    unlockDevicesHost = null;
+  };
+  const maybeMountUnlockDevices = st => {
+    const needsUnlock = st && (st.phase === 'waiting-admission' || st.phase === 'waiting-approval' || st.phase === 'waiting-keys' || st.phase === 'removed');
+    if (!needsUnlock) {
+      cleanupUnlockDevices();
+      return;
+    }
+    if (unlockDevicesHandle || typeof kit.mountDevices !== 'function') return;
+    const shell = root.querySelector('#tendril-private-shell') || root;
+    unlockDevicesHost = document.createElement('div');
+    unlockDevicesHost.style.cssText = 'width:min(100%,34rem);margin:1rem auto 0;text-align:left';
+    shell.append(unlockDevicesHost);
+    unlockDevicesHandle = kit.mountDevices({
+      root: unlockDevicesHost,
+      session: attachment.session,
+      pageUrl: configuration?.page_url || location.href,
+      configuration,
+    });
+  };
+  const unsubUnlock = attachment.session.extensions?.subscribe?.(msg => {
+    if (msg?.topic === 'admission') maybeMountUnlockDevices(msg.state);
+  });
+  void attachment.session.extensions?.call?.('admission.state', []).then(maybeMountUnlockDevices).catch(() => {});
+
   const deadline = Date.now() + 90_000;
   for (;;) {
     const remaining = deadline - Date.now();
     if (remaining <= 0) {
-      setShellStatus('Waiting for encrypted release', 'This device is connected; waiting for the publisher to sync the encrypted page bundle.');
+      setShellStatus('Waiting for encrypted release', 'This device is connected. Use Passkey, Home unlock, or another online device below, then reload.');
       return;
     }
     const publicationsByGroup = await waitForEncryptedPublication(attachment.session, {
@@ -626,10 +657,12 @@ async function start() {
       onStatus: detail => setShellStatus('Unlocking encrypted page…', detail),
     });
     if (!publicationsByGroup) {
-      setShellStatus('Waiting for encrypted release', 'This device is connected; waiting for the publisher to sync the encrypted page bundle.');
+      setShellStatus('Waiting for encrypted release', 'This device is connected. Use Passkey, Home unlock, or another online device below, then reload.');
       return;
     }
     try {
+      try { unsubUnlock?.(); } catch {}
+      cleanupUnlockDevices();
       await bootPrivateApp({
         session: attachment.session,
         attachment,

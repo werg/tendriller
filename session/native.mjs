@@ -118,6 +118,10 @@ export const OWNER_OPERATION_OPTIONS = Object.freeze({
   admitMember: 0, removeMember: 1,
   'groups.create': 0, 'groups.rotate': 1, 'groups.addMember': 2, 'groups.removeMember': 2, 'groups.setPolicy': 2, 'groups.reconcile': 0,
   'admission.schedulePolicy': 0, 'admission.pinCheckpoint': 0,
+  'observations.trustDevices': 1, 'observations.authorizeDevice': null,
+  'observations.revokeDevice': 1, 'observations.admitDevice': 1,
+  'observations.connect': 1, 'observations.disconnect': 1,
+  'observations.defineExport': 1, 'observations.withdrawExport': 1,
   backfillMissingEpochBoxes: 0, completeSocialRecovery: null,
 });
 async function scopedOperations(frame, applicationId, bindingId, ownerSession, policy) {

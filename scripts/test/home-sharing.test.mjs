@@ -21,10 +21,71 @@ function windows() {
   };
   return { child, home, requests, replies };
 }
-function reply(w, type, packet) {
+function reply(w, type, packet, extra = {}) {
   const request = w.requests.at(-1);
-  w.child.postMessage({ ...request, type, packet, secret: 'e'.repeat(64), source, generation: 'f'.repeat(32) });
+  w.child.postMessage({ ...request, type, packet, secret: 'e'.repeat(64), source, generation: 'f'.repeat(32), ...extra });
 }
+const proof = (digit, exportName) => ({ id: digit, disclosure: { format: 'chronolog-disclosure/v1', target: logId, exportName,
+  computationRef: 'cas:sha256-' + digit.repeat(64), policyRef: 'cas:sha256-' + '0'.repeat(64) } });
+
+test('completed admission retries cannot queue repeated verification ahead of a newer custody withdrawal', async () => {
+  const w = windows(), calls = [];
+  let release;
+  const pending = new Promise(resolve => { release = resolve; });
+  const session = { extensions: { async call(method, args) {
+    if (method.endsWith('identity')) return device;
+    calls.push([method, args]);
+    if (method.endsWith('unlock')) await pending;
+  } } };
+  const transport = requestHomeSharing(session, 'https://home.example', { targetWindow: w.child, homeWindow: w.home });
+  const grant = proof('1', 'grant-device'), custody = proof('2', 'custody-page'), withdrawn = proof('3', 'custody-page');
+  try {
+    await tick();
+    reply(w, 'admission', grant, { custodyPacket: custody });
+    for (let index = 0; index < 12; index++) reply(w, 'admission', structuredClone(grant), { custodyPacket: structuredClone(custody) });
+    reply(w, 'evidence', grant, { custodyPacket: withdrawn });
+    assert.equal(calls.length, 1);
+    release();
+    await transport.ready;
+    await until(() => calls.some(([method, args]) => method.endsWith('receive') && args[1].id === '3'));
+    assert.deepEqual(calls.map(([method, args]) => [method.split('.').at(-1), method.endsWith('unlock') ? args[0].custodyPacket.id : args[1].id]), [
+      ['unlock', '2'], ['receive', '3'],
+    ]);
+    reply(w, 'admission', grant, { custodyPacket: custody });
+    reply(w, 'evidence', grant, { custodyPacket: withdrawn });
+    await tick();
+    assert.equal(calls.length, 2, 'successful proof pairs remain deduplicated after the queue drains');
+  } finally { release(); transport.close(); }
+});
+
+test('failed admission and final revocation stay retriable and only successful results suppress duplicates', async () => {
+  const w = windows(), errors = [];
+  let unlocks = 0, receives = 0;
+  const session = { extensions: { async call(method) {
+    if (method.endsWith('identity')) return device;
+    if (method.endsWith('unlock') && ++unlocks === 1) throw Error('Missing admission dependency');
+    if (method.endsWith('receive') && ++receives === 1) throw Error('Temporary Worker failure');
+  } } };
+  const transport = requestHomeSharing(session, 'https://home.example', { targetWindow: w.child, homeWindow: w.home, onError: error => errors.push(error.message) });
+  const grant = proof('1', 'grant-device'), custody = proof('2', 'custody-page'), withdrawn = proof('3', 'custody-page');
+  try {
+    await tick();
+    reply(w, 'admission', grant, { custodyPacket: custody });
+    await until(() => errors.length === 1);
+    reply(w, 'admission', grant, { custodyPacket: custody });
+    await transport.ready;
+    assert.equal(unlocks, 2);
+    reply(w, 'evidence', grant, { custodyPacket: withdrawn });
+    await until(() => errors.length === 2);
+    reply(w, 'evidence', grant, { custodyPacket: withdrawn });
+    await until(() => receives === 2);
+    await tick();
+    reply(w, 'evidence', grant, { custodyPacket: withdrawn });
+    await tick();
+    assert.equal(receives, 2);
+    assert.deepEqual(errors, ['Missing admission dependency', 'Temporary Worker failure']);
+  } finally { transport.close(); }
+});
 
 test('retains evidence before and during admission, including the final revocation', async () => {
   const w = windows(), calls = [];

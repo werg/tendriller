@@ -619,8 +619,20 @@ export const EXECUTORS = {
   },
 };
 
+/** Return from a routed tool/detail sheet before editing the main page. */
+async function returnToComposer(page) {
+  if (!await page.locator('dialog.ds-sheet[open]').count()) return;
+  const sheetUrl = page.url();
+  // Membership administration can leave the Devices modal open. Its background editor is
+  // inert even though fill() may return successfully; close it through the same UI as a person.
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(url => !document.querySelector('dialog.ds-sheet[open]') && location.href !== url,
+    sheetUrl, { timeout: 15_000 });
+}
+
 /** Type and save one note in a tab (the notes or SQL inventory template). */
 async function addNoteIn(world, page, params) {
+  await returnToComposer(page);
   if (isSqlWorld(world)) {
     const addBtn = page.locator('#bin-form button[value="add"]');
     const enabled = await poll(() => addBtn.isEnabled({ timeout: 2_000 }), value => value === true, { timeoutMs: params.waitMs ?? 20_000 });
@@ -701,6 +713,7 @@ Object.assign(EXECUTORS, {
 
   async 'browser.draftReload'(world, runtime, params) {
     const page = tabPage(runtime, params.profile, params.tab);
+    await returnToComposer(page);
     const field = isSqlWorld(world) ? '#bin-id' : '#note';
     const draftText = isSqlWorld(world) ? params.text.replace(/\s+/g, ' ').slice(0, 100) : params.text;
     await page.locator(field).fill(draftText);
