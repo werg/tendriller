@@ -81,8 +81,8 @@ full identities and rechecking authorization after wake; no identity is truncate
 ## Remaining integration qualification
 
 Chronolog's proof-enabled source checkpoint is
-`a374bbee640fa774e02e2df70bad529a28697cf9`. Its
-[qualification record](https://github.com/werg/chronolog/blob/a374bbee640fa774e02e2df70bad529a28697cf9/proofs/device-registry/qualification.json)
+`ec0ecf7587320ebe226709f1054463babe90154c`. Its
+[qualification record](https://github.com/werg/chronolog/blob/ec0ecf7587320ebe226709f1054463babe90154c/proofs/device-registry/qualification.json)
 pins both complete receipts, exact image/verifier hashes, three-runtime
 measurements and public authorization tests, including revocation and rejection
 of stale proof redelivery. The shared proof adapter consumes 51,645/51,644 fuel

@@ -54,7 +54,7 @@ test('Home verifies desktop and phone browsers; admitted offline reload, peer ev
     `},bundle:true,write:false,format:'esm',platform:'browser',target:'es2022'});
     const homeScript=`
       import {attachHomeSharingResponder} from '/home-sharing.mjs';
-      const revive=v=>v?.$bytes?Uint8Array.from(atob(v.$bytes),c=>c.charCodeAt(0)):Array.isArray(v)?v.map(revive):v&&typeof v==='object'?Object.fromEntries(Object.entries(v).map(([k,x])=>[k,revive(x)])):v;
+      const revive=v=>typeof v?.$bytes==='string'?Uint8Array.from(atob(v.$bytes),c=>c.charCodeAt(0)):Array.isArray(v)?v.map(revive):v&&typeof v==='object'?Object.fromEntries(Object.entries(v).map(([k,x])=>[k,revive(x)])):v;
       const call=async(name,args)=>revive(await window.homeCall(name,args));
       const listeners=new Set();window.homeChanged=()=>{for(const fn of listeners)fn();};
       const session={query:(...args)=>call('query',args),groups:{visibility:(...args)=>call('visibility',args)},observations:Object.fromEntries(['share','authorizeDevice','defineExport'].map(n=>[n,(...args)=>call(n,args)])),extensions:{call:()=>Promise.resolve({logId:'${home.logId}'})},onChange(fn){listeners.add(fn);return()=>listeners.delete(fn);}};
