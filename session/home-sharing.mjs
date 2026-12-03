@@ -118,7 +118,7 @@ export function attachHomeSharingResponder({ session, getPageSecret, isAllowedOr
 }
 
 /** Called in a click handler; opens Home before awaiting Worker identity so popup policy works. */
-export function requestHomeSharing(session, homeUrl, { targetWindow = globalThis, homeWindow, timeoutMs = 30000, onError } = {}) {
+export function requestHomeSharing(session, homeUrl, { targetWindow = globalThis, homeWindow, timeoutMs = 90000, onError } = {}) {
   const origin = secureOrigin(homeUrl), peer = homeWindow ?? targetWindow.open(homeUrl, '_blank');
   if (!peer) throw new Error('Allow a Home window to authorize this device.');
   const nonce = hex(crypto.getRandomValues(new Uint8Array(16)));
