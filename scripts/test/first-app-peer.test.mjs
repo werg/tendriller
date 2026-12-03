@@ -7,7 +7,8 @@ import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { QUALIFICATION_SOCKET_ENV, connectQualificationPeer, qualificationPageSource } from '../first-app-peer.mjs';
 
-const browser = 'a'.repeat(64);
+const browser = 'a'.repeat(3904);
+const native = browser.slice(0, -2) + 'bb';
 const APPLICATION = 'f'.repeat(64);
 
 // The qualification page module is imported the way `tendril agent run` imports a page module. Its
@@ -32,7 +33,7 @@ const files = {
     materialized: async () => ({ outcome: 'accepted', operationId, text: input.text }),
     retained: async () => { throw Error('Local commands must not wait for peer retention'); },
     finalized: async () => { throw Error('Local commands must not wait for finality'); } });
-  const session = { applicationId: ${JSON.stringify(APPLICATION)}, identity: { publicKey: 'native-key' }, signal, get status() { return status; },
+  const session = { applicationId: ${JSON.stringify(APPLICATION)}, identity: { publicKey: ${JSON.stringify(native)} }, signal, get status() { return status; },
     onStatus(listener) { listener(status); return () => {}; },
     query: async (name, input) => ({ applicationId: ${JSON.stringify(APPLICATION)}, revision: { digest: 'd', view: 'local' }, value: [{ text: 'retained' }, name, input] }),
     // Reliable and live byte counters come from the authenticated application links of the session itself.
@@ -86,9 +87,10 @@ async function fixture(t, { sources = [], failOpen = false, networkQualification
 test('the qualification page serves evidence actions over its private socket inside the agent program', async t => {
   const f = await fixture(t);
   const owner = await f.module.openPage(f.context);
+  t.after(() => owner.close());
   assert.equal(owner.ownerInstanceId, 'owner-instance');
   const peer = connectQualificationPeer(f.socket);
-  assert.deepEqual(await peer.request('self'), { publicKey: 'native-key', ownerInstanceId: 'owner-instance' });
+  assert.deepEqual(await peer.request('self'), { publicKey: native, ownerInstanceId: 'owner-instance' });
   assert.deepEqual((await peer.request('query')).value.slice(0, 1), [{ text: 'retained' }]);
   const stored = await peer.request('command', { text: 'fixture', operationId: 'op-1' });
   assert.equal(stored.outcome, 'accepted');
@@ -96,7 +98,7 @@ test('the qualification page serves evidence actions over its private socket ins
     'one direct session.command with the caller operation ID, no basedOn and no second queue');
   assert.deepEqual(await peer.request('configure', { browserDeviceId: browser }), { configured: true });
   assert.deepEqual(await peer.request('configure', { browserDeviceId: browser }), { configured: true }, 'Configuration is idempotent.');
-  await assert.rejects(peer.request('configure', { browserDeviceId: 'b'.repeat(64) }), /One qualified browser device/);
+  await assert.rejects(peer.request('configure', { browserDeviceId: native }), /One qualified browser device/);
   assert.deepEqual(await peer.request('transport-snapshot'), { connectionRevision: 3, browserLinks: 1, otherLinks: 0,
     kind: 'direct', sentReliableBytes: 1, receivedReliableBytes: 2, sentLiveBytes: 3, receivedLiveBytes: 4 });
   assert.equal((await peer.request('transport-wait', { kind: 'direct' })).kind, 'direct');
@@ -115,6 +117,7 @@ test('the qualification page models only the current session API and reports pub
   // Removed generation, pairing, recovery and ordering-pause vocabulary must not return.
   assert.doesNotMatch(f.source, /orderingPause|ordering-pause|processPairings|pairing|watchSetup|superviseParticipant|\.applied\(|basedOn|session\.deviceId|connectControlParticipant|createGenerationRegistry/i);
   const owner = await f.module.openPage(f.context);
+  t.after(() => owner.close());
   const peer = connectQualificationPeer(f.socket);
   for (const action of ['ordering-pause', 'pairing-process']) await assert.rejects(peer.request(action), /Unknown test action/);
   assert.equal('deviceId' in await peer.request('self'), false);
@@ -124,6 +127,7 @@ test('the qualification page models only the current session API and reports pub
 test('local readiness and diagnostics use local status only and expose separate participation', async t => {
   const f = await fixture(t);
   const owner = await f.module.openPage(f.context);
+  t.after(() => owner.close());
   const peer = connectQualificationPeer(f.socket);
   const ready = await peer.request('setup-ready');
   assert.equal(ready.before.ready, true);
@@ -140,6 +144,7 @@ test('inference admission is bounded by default and widened only for network qua
   for (const [networkQualification, expected] of [[false, 2], [true, 20]]) {
     const f = await fixture(t, { networkQualification });
     const owner = await f.module.openPage(f.context);
+    t.after(() => owner.close());
     const peer = connectQualificationPeer(f.socket);
     await peer.request('configure', { browserDeviceId: browser });
     assert.equal((await peer.request('inference-status')).maxRequests, expected);
@@ -152,6 +157,7 @@ test('qualification actions are dispatched by name and closed before the page ow
     async close() { globalThis.__qualificationCalls.push('qualification'); } })).toString();
   const f = await fixture(t, { sources: [source] });
   const owner = await f.module.openPage(f.context);
+  t.after(() => owner.close());
   assert.deepEqual(await connectQualificationPeer(f.socket).request('fixture-echo', { value: 7 }), { value: 7 });
   await owner.close();
   assert.deepEqual(f.calls, ['requests', 'qualification', 'owner']);
