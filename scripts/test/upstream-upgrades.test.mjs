@@ -12,10 +12,22 @@ import { join } from 'node:path';
 import test from 'node:test';
 import {
   applyFastForwardUpgrade,
+  armUpgradeWatchdog,
+  clearUpgradeWatchdog,
   createUpstreamWatcher,
+  detectActivePreviewBranch,
+  discardPreviewBranch,
+  dryRunReducerUpgrade,
+  inspectPreviewBranch,
   inspectUpstream,
+  listRollbackTargets,
+  markUpgradeHealthy,
   normalizeUpstreamSpec,
+  promotePreviewBranch,
+  readUpgradeWatchdog,
+  rollbackToRelease,
 } from '../../session/upstream.mjs';
+import { buildOfficialTemplateManifest, listOfficialTemplates } from '../publish-official-templates.mjs';
 import { publicationFileHash } from '../../session/publication.mjs';
 import { analyzeTemplatePropagation, mergeUpstreamInGit } from '../../tools/cli/lib/upstream-merge.mjs';
 
@@ -306,6 +318,203 @@ test('Phase 3: analyzeTemplatePropagation discovers multi-hop Official -> Org Te
   assert.equal(prop.downstream[1].slug, 'acme-app-1');
   assert.equal(prop.downstream[1].hop, 2);
   assert.equal(prop.downstream[1].status, 'up-to-date');
+});
+
+test('Item 1: official template catalog enumerates canonical templates and builds pinned manifests', () => {
+  const list = listOfficialTemplates();
+  assert.ok(list.some(t => t.id === 'home' && t.exists));
+  assert.ok(list.some(t => t.id === 'project-hub' && t.exists));
+  const manifest = buildOfficialTemplateManifest([
+    { id: 'home', slug: 'template-home', title: 'Official Home', url: 'https://template-home.tendriller.site/', logId: 'a'.repeat(64), version: '0.3.0-rc.17' },
+  ], { sourceCommit: 'b'.repeat(40) });
+  assert.equal(manifest.format, 'tendriller-official-templates/v1');
+  assert.equal(manifest.templates.home.logId, 'a'.repeat(64));
+  assert.equal(manifest.templates.home.sourceCommit, 'b'.repeat(40));
+});
+
+test('Item 3: preview branch detection, inspection, 1-click promote (with watchdog), and discard', async () => {
+  assert.deepEqual(
+    detectActivePreviewBranch({ location: { hash: '#/overview', pathname: '/p~upgrade-upstream/' } }),
+    { name: 'upgrade-upstream', transport: 'public' },
+  );
+  assert.deepEqual(
+    detectActivePreviewBranch({ location: { hash: '#~upgrade-v2/plans', pathname: '/' } }),
+    { name: 'upgrade-v2', transport: 'confidential' },
+  );
+  assert.equal(detectActivePreviewBranch({ location: { hash: '#/overview', pathname: '/' } }), null);
+
+  const mem = new Map();
+  const storage = { getItem: k => mem.get(k) ?? null, setItem: (k, v) => mem.set(k, String(v)), removeItem: k => mem.delete(k) };
+  const publishedCalls = [];
+  const commands = [];
+  const session = {
+    async topic(name) {
+      if (name === '$publications') {
+        return {
+          defaultBranch: 'main',
+          branches: {
+            main: { revision: 2, current: { revision: 2, treeRoot: 'cas:sha256-' + '2'.repeat(64), entry: 'index.html', files: [] } },
+            'upgrade-upstream': { revision: 3, current: { revision: 3, treeRoot: 'cas:sha256-' + '3'.repeat(64), entry: 'index.html', files: [] } },
+          },
+        };
+      }
+      return null;
+    },
+    async publishRelease(payload) {
+      publishedCalls.push(payload);
+      return { opId: '9'.repeat(64), revision: 4, materialized: async () => {} };
+    },
+    async command(topic, payload) {
+      commands.push({ topic, payload });
+      return { ok: true };
+    },
+  };
+
+  const info = await inspectPreviewBranch(session, { branch: 'upgrade-upstream', baseBranch: 'main' });
+  assert.equal(info.release.treeRoot, 'cas:sha256-' + '3'.repeat(64));
+
+  const promoted = await promotePreviewBranch(session, {
+    branch: 'upgrade-upstream',
+    targetBranch: 'main',
+    appId: 'app-preview-1',
+    storage,
+  });
+  assert.equal(promoted.promoted, true);
+  assert.equal(promoted.treeRoot, 'cas:sha256-' + '3'.repeat(64));
+  assert.equal(publishedCalls.length, 1);
+  assert.equal(publishedCalls[0].branch, 'main');
+  const wd = readUpgradeWatchdog('app-preview-1', { storage });
+  assert.equal(wd?.previousRelease?.treeRoot, 'cas:sha256-' + '2'.repeat(64));
+
+  const discarded = await discardPreviewBranch(session, { branch: 'upgrade-upstream' });
+  assert.equal(discarded.discarded, true);
+  assert.ok(commands.some(c => c.topic === '$publications' && c.payload.action === 'deleteBranch'));
+});
+
+test('Item 4: boot-failure watchdog lifecycle and append-only 1-click rollback', async () => {
+  const mem = new Map();
+  const storage = { getItem: k => mem.get(k) ?? null, setItem: (k, v) => mem.set(k, String(v)), removeItem: k => mem.delete(k) };
+  const prevRoot = 'cas:sha256-' + '1'.repeat(64);
+  const currRoot = 'cas:sha256-' + '2'.repeat(64);
+  armUpgradeWatchdog('app-wd', { previousRelease: { revision: 1, treeRoot: prevRoot, entry: 'index.html', files: [], version: 'v1' }, upgradedAtMs: 1000 }, storage);
+  assert.equal(readUpgradeWatchdog('app-wd', { storage, nowMs: 5000 })?.previousRelease?.treeRoot, prevRoot);
+  assert.equal(readUpgradeWatchdog('app-wd', { storage, nowMs: 100_000 }), null, 'watchdog expires after TTL');
+  markUpgradeHealthy('app-wd', storage);
+  assert.equal(readUpgradeWatchdog('app-wd', { storage, nowMs: 5000 }), null, 'healthy watchdog does not prompt recovery');
+  assert.equal(readUpgradeWatchdog('app-wd', { storage, nowMs: 5000, includeHealthy: true })?.previousRelease?.treeRoot, prevRoot);
+
+  const published = [];
+  const session = {
+    async topic(name) {
+      if (name === '$publications') {
+        return {
+          defaultBranch: 'main',
+          branches: {
+            main: {
+              revision: 2,
+              current: { revision: 2, treeRoot: currRoot, entry: 'index.html', files: [] },
+              history: [
+                { revision: 1, treeRoot: prevRoot, entry: 'index.html', files: [], version: 'v1' },
+                { revision: 2, treeRoot: currRoot, entry: 'index.html', files: [], version: 'v2' },
+              ],
+            },
+          },
+        };
+      }
+      return null;
+    },
+    async publishRelease(payload) {
+      published.push(payload);
+      return { opId: '8'.repeat(64), revision: 3, materialized: async () => {} };
+    },
+  };
+
+  const targets = await listRollbackTargets(session, { appId: 'app-wd', storage });
+  assert.equal(targets.length, 1);
+  assert.equal(targets[0].treeRoot, prevRoot);
+
+  const rolled = await rollbackToRelease(session, targets[0], { appId: 'app-wd', storage });
+  assert.equal(rolled.rolledBack, true);
+  assert.equal(rolled.treeRoot, prevRoot);
+  assert.equal(published[0].treeRoot, prevRoot);
+  assert.equal(readUpgradeWatchdog('app-wd', { storage, includeHealthy: true }), null);
+  clearUpgradeWatchdog('app-wd', storage);
+});
+
+test('Item 5: QuickJS reducer dry-run blocks sealed topics, allows compatible upgrades, and escalates incompatible ones', async () => {
+  const localReducers = {
+    imports: { 'app/todo': 'cas:sha256-' + 'a'.repeat(64) },
+    topics: { todos: { module: 'app/todo', export: 'reducer' } },
+  };
+  const updatedReducers = {
+    imports: { 'app/todo': 'cas:sha256-' + 'b'.repeat(64) },
+    topics: { todos: { module: 'app/todo', export: 'reducer' } },
+  };
+
+  // 1. Sealed reducer topic -> blocked
+  const sealed = await dryRunReducerUpgrade(null, updatedReducers, {
+    localReducers,
+    localSeals: { reducers: { todos: true } },
+  });
+  assert.equal(sealed.status, 'sealed');
+  assert.equal(sealed.compatible, false);
+  assert.deepEqual(sealed.blockedTopics, ['todos']);
+
+  // 2. Compatible simulation -> compatible
+  const compat = await dryRunReducerUpgrade({ simulate: async () => ({ ok: true }) }, updatedReducers, { localReducers });
+  assert.equal(compat.status, 'compatible');
+  assert.equal(compat.compatible, true);
+
+  // 3. Failing simulation -> incompatible (escalates to agent)
+  const incompat = await dryRunReducerUpgrade({ simulate: async () => ({ ok: false, error: 'column rename required' }) }, updatedReducers, { localReducers });
+  assert.equal(incompat.status, 'incompatible');
+  assert.equal(incompat.compatible, false);
+  assert.match(incompat.error, /column rename required/);
+});
+
+test('Item 6: live WebSocket upstream_hint extension events wake non-Paranoid watcher immediately and are ignored in Paranoid mode', async () => {
+  let rev = 1;
+  let extListener = null;
+  const mockSession = {
+    extensions: {
+      subscribe(fn) { extListener = fn; return () => { extListener = null; }; },
+    },
+  };
+  const fetcher = async () => jsonRes({
+    logId: 'c'.repeat(64),
+    control: { publications: { defaultBranch: 'main', revision: rev, current: { files: [], treeRoot: `cas:sha256-${String(rev).repeat(64)}`, opId: '1'.repeat(64) } } },
+  });
+  const upstream = { url: 'https://tpl.tendriller.site/', logId: 'c'.repeat(64), baseReleaseRev: 1, baseTreeRoot: `cas:sha256-${'1'.repeat(64)}` };
+
+  // Non-Paranoid: pushing an upstream_hint wakes verification immediately!
+  const states = [];
+  const watcher = createUpstreamWatcher(mockSession, {
+    upstream,
+    paranoid: false,
+    autoWatch: false,
+    fetcher,
+    onState: s => states.push(s),
+  });
+  await watcher.checkNow();
+  assert.equal(watcher.snapshot()?.phase, 'current');
+  rev = 2;
+  extListener?.({ topic: 'upstream_hint', hint: { sourceId: 'upstream', latestRev: 2, observedAtMs: Date.now() } });
+  await new Promise(r => setTimeout(r, 40));
+  assert.equal(watcher.snapshot()?.phase, 'update-available');
+  watcher.stop();
+
+  // Paranoid: never subscribes to extension upstream_hint push events
+  let paranoidSubscribed = false;
+  const pWatcher = createUpstreamWatcher({
+    extensions: { subscribe() { paranoidSubscribed = true; return () => {}; } },
+  }, {
+    upstream,
+    paranoid: true,
+    autoWatch: false,
+    fetcher,
+  });
+  assert.equal(paranoidSubscribed, false, 'Paranoid watcher must never subscribe to host-pushed upstream_hint frames');
+  pWatcher.stop();
 });
 
 test('normalizeUpstreamSpec rejects unsafe protocols and strips credentials', () => {

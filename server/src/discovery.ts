@@ -221,6 +221,35 @@ function notify(t: Tendril, scope: HostScope, except?: string) {
 /** Admission, key-wrap, control, mailbox and membership changes wake current discovery watchers for that scope. */
 export function notifyDiscoveryWatchers(t: Tendril, scope: HostScope): void { notify(t, scope); }
 
+/**
+ * Push a bounded untrusted upstream wake-up hint frame to currently connected discovery watchers
+ * on a non-Paranoid page. Authorizes nothing — clients always run full cryptographic Layer-1
+ * verification against the upstream Tendril before surfacing any update prompt.
+ */
+export async function broadcastUpstreamHint(t: Tendril, hint: Record<string, unknown>): Promise<number> {
+  const frame = JSON.stringify({ type: 'upstream_hint', hint });
+  if (new TextEncoder().encode(frame).byteLength > 1024) return 0;
+  const currentListeners = listeners(t);
+  if (!currentListeners.length) return 0;
+  let delivered = 0;
+  for (const listener of currentListeners) {
+    if (listener.kind === 'ws') {
+      try {
+        if (listener.ws.readyState === WebSocket.READY_STATE_OPEN) {
+          listener.ws.send(frame);
+          delivered++;
+        }
+      } catch { /* ignore transient closed socket */ }
+    } else {
+      try {
+        const res = await deliverHubData(t, listener.sub, frame);
+        if (res === 'delivered') delivered++;
+      } catch { /* ignore transient hub error */ }
+    }
+  }
+  return delivered;
+}
+
 /** Presence is retained by an inbound hibernating socket, without TTL renewals. */
 export async function handleDiscoveryWatch(t: Tendril, req: Request, url: URL, principal: Principal): Promise<Response> {
   if (req.method !== 'GET' || req.headers.get('Upgrade')?.toLowerCase() !== 'websocket') throw new HttpError(426, 'upgrade_required');

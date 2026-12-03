@@ -34,6 +34,7 @@ import { createOwnerPage } from './owner-pages';
 import { releaseBlobRef, releaseTreeRoot, setVersionTreeRoot } from './release-tree';
 import { semanticPageSubdomain, setPageSubdomain } from './subdomains';
 import type { Tendril } from './tendril';
+import { registerDefaultUpstreamWatch } from './upstream-hints';
 import { publicBase } from './urls';
 
 export type StewardMode = 'stay' | 'exit-after-first';
@@ -252,14 +253,21 @@ export async function bootstrapStewardPage(t: Tendril, req: Request): Promise<Re
     entries[item.path] = releaseBlobRef(bytes);
   }
 
-  const configObj: Record<string, unknown> = {
-    applicationId: appId,
-    page_url: pageUrlValue,
-    serviceOrigin: baseOrigin,
-    params: {
-      title: name,
-      scope,
-      upstream: {
+  const officialHomeUrl = t.env.OFFICIAL_HOME_TEMPLATE_URL?.trim() || null;
+  const officialHomeLogId = t.env.OFFICIAL_HOME_TEMPLATE_LOG_ID?.trim() || null;
+  const upstreamSpec = officialHomeUrl
+    ? {
+        name: 'official-home',
+        kind: 'tendril',
+        url: officialHomeUrl,
+        ...(officialHomeLogId && /^[0-9a-f]{64}$/u.test(officialHomeLogId) ? { logId: officialHomeLogId } : {}),
+        branch: 'main',
+        ...(manifest.version ? { version: manifest.version } : {}),
+        ...(manifest.sourceCommit ? { sourceCommit: manifest.sourceCommit } : {}),
+        ...(manifest.bundleHash ? { bundleHash: manifest.bundleHash } : {}),
+        policy: 'prompt',
+      }
+    : {
         name: 'official-home',
         kind: 'home-bundle',
         url: `${baseOrigin}/_tendril/home-bundle/manifest.json`,
@@ -267,7 +275,16 @@ export async function bootstrapStewardPage(t: Tendril, req: Request): Promise<Re
         ...(manifest.sourceCommit ? { sourceCommit: manifest.sourceCommit } : {}),
         ...(manifest.bundleHash ? { bundleHash: manifest.bundleHash } : {}),
         policy: 'prompt',
-      },
+      };
+
+  const configObj: Record<string, unknown> = {
+    applicationId: appId,
+    page_url: pageUrlValue,
+    serviceOrigin: baseOrigin,
+    params: {
+      title: name,
+      scope,
+      upstream: upstreamSpec,
     },
     ...(definition.groups ? { groups: definition.groups } : {}),
   };
@@ -389,6 +406,16 @@ export async function bootstrapStewardPage(t: Tendril, req: Request): Promise<Re
       });
     }, { includeAppHistory: false });
   });
+
+  // Register the default upstream watch on non-Paranoid Homes so Home & overview get instant hints.
+  await registerDefaultUpstreamWatch(t, {
+    id: 'upstream',
+    url: upstreamSpec.url,
+    logId: 'logId' in upstreamSpec && typeof upstreamSpec.logId === 'string' ? upstreamSpec.logId : null,
+    branch: 'main',
+    baseTreeRoot: computedTreeRoot,
+    baseBundleHash: manifest.bundleHash ?? null,
+  }).catch(() => {});
 
   return json({ id: t.tid, version, logId: created.logId, stewardPublicKey: exported.publicKey, mode, treeRoot: computedTreeRoot }, 201);
 }

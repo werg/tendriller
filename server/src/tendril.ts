@@ -1,7 +1,7 @@
 import { readSocketAttachment, pruneSocketAttachments } from './socket-state';
 import { cleanupPageCustomDomain } from './custom-domains';
 import { isDiscoverySocket, closeDiscoverySocket, openDiscoveryHubStream, closeDiscoveryHubStream, type DiscoveryState } from './discovery';
-import { releaseBlobRef, releaseTreeRoot, setVersionTreeRoot } from './release-tree';
+import { releaseBlobRef, releaseTreeRoot, setVersionTreeRoot, versionTreeRoot } from './release-tree';
 import { isSetupWatch, notifySetupChanged, openSetupHubStream } from './setup-watch';
 import { applicationPrepared, withAuthorityMutation } from './authority';
 import { accountEmails, attestGrantedAgent, checkInvite, issueAgentAttestation, ownerAdmissionEmail, recordInviteRedemption } from './admissions';
@@ -24,7 +24,7 @@ import type { Env } from './env';
 import { accountSuspendedNotice, ownerNotice, reporterAcknowledgement } from './abuse/notices';
 import { mcpRequest } from './mcp-participant';
 import { bootstrapStewardPage } from './steward';
-import { readPublicUpstreamHead } from './upstream-hints';
+import { handleUpstreamNotify, handleUpstreamSubscribe, readCachedUpstreamSummary, readPublicUpstreamHead, registerDefaultUpstreamWatch } from './upstream-hints';
 import { requireWritesOpen } from './service-state';
 import { addActivity, pruneActivity } from './activity';
 import { handleAgent } from './agent';
@@ -209,6 +209,12 @@ export class Tendril extends DurableObject<Env> {
       if (kind === "upstream" && url.pathname === "/upstream/public-head" && req.method === "GET") {
         return await readPublicUpstreamHead(this, url.searchParams.get("branch") || "main");
       }
+      if (kind === "upstream" && url.pathname === "/upstream/subscribe" && req.method === "POST") {
+        return await handleUpstreamSubscribe(this, req);
+      }
+      if (kind === "upstream" && url.pathname === "/upstream/notify" && req.method === "POST") {
+        return await handleUpstreamNotify(this, req);
+      }
       if (kind === "remix-source" && req.method === "GET") return await this.remixSource(req);
       if (kind === "icon-blob" && (req.method === "GET" || req.method === "HEAD")) {
         if (this.db.get<boolean>("disabled", false)) return new Response("Not found", { status: 404, headers: { "Cache-Control": "no-store" } });
@@ -285,7 +291,10 @@ export class Tendril extends DurableObject<Env> {
       }
       if (kind === "account" && req.headers.get("x-account-id") && req.headers.get("x-account-id") === this.db.get<string | null>("owner_account", null)) {
         if (url.pathname === "/account/summary" && req.method === "GET") {
-          const iconUrl = await pageIconUrl(this);
+          const [iconUrl, upstream] = await Promise.all([
+            pageIconUrl(this),
+            readCachedUpstreamSummary(this).catch(() => null),
+          ]);
           return json({
             name: this.db.get("name", "Tendril"),
             application: selectedApplication(this),
@@ -297,6 +306,7 @@ export class Tendril extends DurableObject<Env> {
             fallback_bare_url: this.barePageUrl({ fallback: true }),
             subdomain: this.activeSubdomain(),
             icon_url: iconUrl,
+            ...(upstream ? { upstream } : {}),
             theme_color: this.db.get<string | null>("theme_color", null) ?? this.db.get<string | null>("authored_theme_color", null),
             version: this.db.get("current", 0), held: this.db.get("disabled", false),
             encrypted_release: Boolean(this.db.get("current", 0) > 0 && this.db.one("SELECT 1 AS x FROM version_files WHERE version = ? AND path = 'shell.mjs'", this.db.get("current", 0))),
@@ -635,7 +645,7 @@ export class Tendril extends DurableObject<Env> {
     const activitySummary = typeof body.activitySummary === "string" && body.activitySummary.trim()
       ? body.activitySummary.trim().slice(0, 200)
       : `Page "${name}" created from dashboard`;
-    const copyFrom = body.copyFrom as { sourceId?: unknown; entry?: unknown; files?: unknown } | undefined;
+    const copyFrom = body.copyFrom as { sourceId?: unknown; entry?: unknown; files?: unknown; upstream?: unknown } | undefined;
     const files = copyFrom ? copyFrom.files : [];
     if (copyFrom !== undefined && (typeof copyFrom.sourceId !== "string" || !/^[a-z2-7]{12}$/.test(copyFrom.sourceId) || !Array.isArray(files) ||
         (files as Array<Record<string, unknown>>).some(f => !f || typeof f.path !== "string" || typeof f.type !== "string" ||
@@ -712,10 +722,17 @@ export class Tendril extends DurableObject<Env> {
           const { applicationId: _a, page_url: _p, pageId: _i, authority: _au, blueprint: _b, forkHandoff: _f, expiresAt: _e, ...rest } = decoded;
           appConfig = rest;
         } catch { throw new HttpError(409, 'fork_configuration_invalid', 'The published configuration cannot be copied into a new page.'); }
+        const existingParams = appConfig.params && typeof appConfig.params === "object" && !Array.isArray(appConfig.params)
+          ? appConfig.params as Record<string, unknown>
+          : {};
+        const forkUpstream = copyFrom.upstream && typeof copyFrom.upstream === "object" && !Array.isArray(copyFrom.upstream)
+          ? copyFrom.upstream as Record<string, unknown>
+          : null;
         const bytes = new TextEncoder().encode(JSON.stringify({
           ...appConfig,
           applicationId: appId,
           page_url: pageUrlValue,
+          ...(forkUpstream ? { params: { ...existingParams, upstream: forkUpstream } } : {}),
           ...(expiresAt !== null ? { expiresAt } : {}),
           ...(authorityHint ? { authority: authorityHint } : {}),
           ...(body.blueprint && typeof body.blueprint === "object" ? { blueprint: body.blueprint } : {}),
@@ -731,6 +748,17 @@ export class Tendril extends DurableObject<Env> {
         beforeCommit: async () => {},
         commit: v => { version = v; setVersionTreeRoot(this, v, releaseTreeRoot(entries)); },
       });
+      if (copyFrom.upstream && typeof copyFrom.upstream === "object" && typeof (copyFrom.upstream as Record<string, unknown>).url === "string") {
+        const up = copyFrom.upstream as Record<string, unknown>;
+        await registerDefaultUpstreamWatch(this, {
+          id: "upstream",
+          url: String(up.url),
+          logId: typeof up.logId === "string" ? up.logId : null,
+          branch: typeof up.branch === "string" ? up.branch : "main",
+          baseReleaseRev: typeof up.baseReleaseRev === "number" ? up.baseReleaseRev : null,
+          baseTreeRoot: typeof up.baseTreeRoot === "string" ? up.baseTreeRoot : null,
+        }, { paranoid: body.defaultParanoid === true }).catch(() => {});
+      }
     } else {
       if (body.blueprint && typeof body.blueprint === "object") this.db.set("pending_blueprint", body.blueprint);
       if (authorityHint) this.db.set("pending_authority_hint", authorityHint);
@@ -764,6 +792,7 @@ export class Tendril extends DurableObject<Env> {
       throw new HttpError(409, "encrypted_remix_requires_page", "This page uses an encrypted app release and cannot be copied from the dashboard. Open the page to make a copy.");
     }
     const ver = this.db.one<{ entry: string | null }>("SELECT entry FROM versions WHERE version = ?", v);
+    const upstreamTreeRoot = versionTreeRoot(this, v);
     return json({
       id: this.tid,
       owner: requester === owner,
@@ -772,6 +801,16 @@ export class Tendril extends DurableObject<Env> {
       theme_color: this.db.get<string | null>("theme_color", null),
       entry: ver?.entry || "index.html",
       files,
+      upstream: openReaders ? {
+        name: this.db.get("name", "upstream"),
+        kind: "tendril",
+        url: this.barePageUrl(),
+        logId: activeLogId(this),
+        branch: delivery.branch || "main",
+        baseReleaseRev: v,
+        ...(upstreamTreeRoot ? { baseTreeRoot: upstreamTreeRoot } : {}),
+        policy: "prompt",
+      } : null,
     });
   }
 

@@ -1,18 +1,342 @@
-// @tendriller/kit/helpers/upstream-upgrade — Agent-free fast-forward upgrade & diverged-merge prompt banner.
+// @tendriller/kit/helpers/upstream-upgrade — Agent-free fast-forward upgrade banner,
+// sticky Published Branch View Preview Bar (`P~upgrade-*` / `#~upgrade-*`),
+// 1-click append-only Rollback, and Boot-Failure Watchdog recovery.
 //
-// Mounts a sleek, dismissible banner whenever a tracked upstream template Tendril (or Home bundle)
-// publishes a verified newer release:
-// - Unmodified (fast-forward eligible): 1-click "Upgrade now" applies the verified build in-browser
-//   with zero bundler and zero agent, preserving all local encrypted state, devices & keys.
-// - Diverged (local commits exist): hands off cleanly to an agent ("Ask agent to merge") or copies
-//   the exact `tendril source merge-upstream <slug> --publish-preview` command.
-// - Respects Paranoid Mode: direct client polling only when paranoid, untrusted host hints otherwise.
-import { applyFastForwardUpgrade, createUpstreamWatcher } from '@tendriller/core/upstream';
+// - Unmodified (or dry-run-verified additive reducer) downstream pages: 1-click "Upgrade now"
+//   applies the verified build in-browser with zero bundler and zero agent, preserving all local
+//   encrypted state, devices & keys, and arming a 45s boot-failure rollback watchdog.
+// - Diverged (local commits or incompatible reducer migration): hands off cleanly to an agent
+//   ("Ask agent to merge") or copies the exact `tendril source merge-upstream <slug> --publish-preview` command.
+// - Viewing an `upgrade-*` preview branch: mounts a sticky Preview Bar with offline source diff,
+//   1-click "Approve & land on main", and inline-confirmed "Discard preview".
+// - Respects Paranoid Mode: direct client polling only when paranoid, untrusted host hints &
+//   live WebSocket push frames otherwise.
+import {
+  applyFastForwardUpgrade,
+  createUpstreamWatcher,
+  detectActivePreviewBranch,
+  discardPreviewBranch,
+  inspectPreviewBranch,
+  listRollbackTargets,
+  markUpgradeHealthy,
+  promotePreviewBranch,
+  readUpgradeWatchdog,
+  rollbackToRelease,
+} from '@tendriller/core/upstream';
 import { badge, copyButton, el, icon, toast } from '../ui/design.mjs';
+
+function resolvePageBaseUrl(pageBaseUrl) {
+  return pageBaseUrl
+    || globalThis.window?.tendril?.identity?.base
+    || `${location.origin}${location.pathname.replace(/\/_publications\/[^/]+\/.*$/u, '/').replace(/\/?$/u, '/')}`;
+}
+
+function navigateToMainBranch(transport) {
+  if (transport === 'confidential') {
+    const cleanHash = location.hash.replace(/^#~[a-zA-Z0-9._-]+(?:\/|$)/u, '#/');
+    location.hash = cleanHash || '#/overview';
+    location.reload();
+    return;
+  }
+  const cleanPath = location.pathname.replace(/~[a-zA-Z0-9._-]+(?:\/|$)/u, '');
+  location.href = `${location.origin}${cleanPath || '/'}${location.search}`;
+}
+
+/**
+ * Sticky Preview Bar for `P~upgrade-*` and `#~upgrade-*` Published Branch Views (Item 3).
+ * Shows commits & changed files from `chronolog/source`, with 1-click "Approve & land on main"
+ * and inline-confirmed "Discard preview" (never calls `window.confirm`).
+ */
+export function mountUpgradePreviewBar(container, {
+  session,
+  configuration = null,
+  pageBaseUrl = null,
+  branch = null,
+  baseBranch = 'main',
+  encrypted = false,
+  group = 'default',
+  fetcher = globalThis.fetch,
+  onPromoted = null,
+  onDiscarded = null,
+} = {}) {
+  if (!container || !session) return { destroy: () => {} };
+  const detected = detectActivePreviewBranch({ branch });
+  if (!detected) return { destroy: () => {} };
+
+  const previewBranch = detected.name;
+  const baseUrl = resolvePageBaseUrl(pageBaseUrl);
+  const appId = configuration?.applicationId || session?.applicationId || null;
+
+  const bar = el('section.home-bounce-card', {
+    role: 'region',
+    'aria-label': `Upgrade preview: ${previewBranch}`,
+    dataset: { upgradePreviewBar: previewBranch },
+  });
+  container.prepend(bar);
+
+  let busy = false;
+  let confirmingDiscard = false;
+
+  async function render() {
+    const info = await inspectPreviewBranch(session, { branch: previewBranch, baseBranch, encrypted, group }).catch(() => ({
+      branch: previewBranch,
+      baseBranch,
+      release: null,
+      commits: [],
+      diffFiles: [],
+    }));
+    const statusText = el('span.ds-muted', { style: 'font-size:.84rem' });
+
+    const approveBtn = el('button.ds-btn.sm', {
+      type: 'button',
+      dataset: { action: 'approve-preview-branch' },
+      onclick: async () => {
+        if (busy) return;
+        busy = true;
+        approveBtn.disabled = true;
+        statusText.textContent = `Landing ${previewBranch} onto ${baseBranch}…`;
+        try {
+          const res = await promotePreviewBranch(session, {
+            branch: previewBranch,
+            targetBranch: baseBranch,
+            encrypted,
+            group,
+            appId,
+            pageBaseUrl: baseUrl,
+            fetcher,
+          });
+          toast(`Landed ${previewBranch} onto ${baseBranch} — opening ${baseBranch}…`);
+          if (typeof onPromoted === 'function') await onPromoted(res);
+          else setTimeout(() => navigateToMainBranch(detected.transport), 500);
+        } catch (err) {
+          toast(err?.message || 'Could not promote preview branch', { tone: 'danger' });
+          statusText.textContent = err?.message || 'Promotion failed.';
+          approveBtn.disabled = false;
+          busy = false;
+        }
+      },
+    }, icon('check'), el('span', `Approve & land on ${baseBranch}`));
+
+    const discardWrap = el('span', { style: 'display:inline-flex;align-items:center;gap:.4rem;flex-wrap:wrap' });
+    const renderDiscardControl = () => {
+      if (!confirmingDiscard) {
+        discardWrap.replaceChildren(el('button.ds-btn.ghost.sm', {
+          type: 'button',
+          dataset: { action: 'discard-preview-branch' },
+          onclick: () => { confirmingDiscard = true; renderDiscardControl(); },
+        }, 'Discard preview'));
+        return;
+      }
+      discardWrap.replaceChildren(
+        el('span.ds-muted', { style: 'font-size:.84rem' }, 'Delete preview branch?'),
+        el('button.ds-btn.danger.sm', {
+          type: 'button',
+          dataset: { action: 'confirm-discard-preview' },
+          onclick: async () => {
+            if (busy) return;
+            busy = true;
+            try {
+              const res = await discardPreviewBranch(session, { branch: previewBranch, encrypted, group });
+              toast(`Discarded ${previewBranch}`);
+              if (typeof onDiscarded === 'function') await onDiscarded(res);
+              else setTimeout(() => navigateToMainBranch(detected.transport), 350);
+            } catch (err) {
+              toast(err?.message || 'Could not discard preview', { tone: 'danger' });
+              busy = false;
+              confirmingDiscard = false;
+              renderDiscardControl();
+            }
+          },
+        }, 'Confirm discard'),
+        el('button.ds-btn.ghost.sm', {
+          type: 'button',
+          onclick: () => { confirmingDiscard = false; renderDiscardControl(); },
+        }, 'Cancel'),
+      );
+    };
+    renderDiscardControl();
+
+    const diffSummary = info.diffFiles.length > 0 || info.commits.length > 0
+      ? el('details.home-disclosure',
+          el('summary', `View changes (${info.diffFiles.length} file${info.diffFiles.length === 1 ? '' : 's'}${info.commits.length ? `, ${info.commits.length} commit${info.commits.length === 1 ? '' : 's'}` : ''})`),
+          info.commits.length
+            ? el('ul', { style: 'margin:.4rem 0;padding-left:1.2rem;font-size:.84rem' },
+                info.commits.slice(0, 8).map(c => el('li', `${String(c.sha || '').slice(0, 7)} — ${c.message || c.summary || 'commit'}`)),
+              )
+            : null,
+          info.diffFiles.length
+            ? el('ul', { style: 'margin:.35rem 0 0;padding-left:1.2rem;font-size:.82rem;font-family:var(--ds-mono)' },
+                info.diffFiles.slice(0, 20).map(f => el('li', typeof f === 'string' ? f : `${f.status || 'M'} ${f.path || f.file || ''}`)),
+              )
+            : null,
+        )
+      : null;
+
+    bar.replaceChildren(
+      el('div', { style: 'display:flex;align-items:center;gap:.5rem;flex-wrap:wrap' },
+        badge('Preview branch', 'info'),
+        el('strong', `Previewing ${previewBranch}`),
+        info.release?.revision != null ? badge(`rev ${info.release.revision}`, 'neutral') : null,
+      ),
+      el('p.ds-muted', { style: 'margin:0;font-size:.88rem' },
+        `Inspect this merged upgrade live against your real data. Approve to land on ${baseBranch} (with automatic rollback protection) or discard cleanly.`),
+      diffSummary,
+      el('div.home-bounce-actions', approveBtn, discardWrap, statusText),
+    );
+  }
+
+  void render();
+  return {
+    refresh: render,
+    destroy: () => bar.remove(),
+  };
+}
+
+/**
+ * Mount a 1-click Rollback control (Item 4) inside a Device/Settings panel, listing previous
+ * signed releases on `$publications` (or `chronolog.publications.<group>`) + watchdog baseline.
+ */
+export function mountRollbackControl(container, {
+  session,
+  configuration = null,
+  pageBaseUrl = null,
+  encrypted = false,
+  group = 'default',
+  branch = 'main',
+  fetcher = globalThis.fetch,
+  onRolledBack = null,
+} = {}) {
+  if (!container || !session) return { refresh: async () => {}, destroy: () => {} };
+  const baseUrl = resolvePageBaseUrl(pageBaseUrl);
+  const appId = configuration?.applicationId || session?.applicationId || null;
+  const wrap = el('div', { dataset: { rollbackControl: '1' }, style: 'display:grid;gap:.5rem' });
+  container.append(wrap);
+
+  let confirmingRoot = null;
+  let busy = false;
+
+  async function refresh() {
+    const targets = await listRollbackTargets(session, { branch, encrypted, group, appId }).catch(() => []);
+    if (!targets.length) {
+      wrap.replaceChildren(el('p.ds-muted', { style: 'margin:0;font-size:.86rem' }, 'No earlier signed releases on this branch yet.'));
+      return;
+    }
+    const list = el('ul', { style: 'list-style:none;margin:0;padding:0;display:grid;gap:.45rem' });
+    for (const target of targets.slice(0, 6)) {
+      const label = target.version || (target.revision != null ? `v${target.revision}` : 'Previous release');
+      const isConfirming = confirmingRoot === target.treeRoot;
+      const actionBox = isConfirming
+        ? el('span', { style: 'display:inline-flex;gap:.35rem;align-items:center' },
+            el('button.ds-btn.danger.sm', {
+              type: 'button',
+              dataset: { action: 'confirm-rollback' },
+              onclick: async () => {
+                if (busy) return;
+                busy = true;
+                try {
+                  const res = await rollbackToRelease(session, target, { branch, encrypted, group, appId, pageBaseUrl: baseUrl, fetcher });
+                  toast(`Reverted to ${label} — reloading…`);
+                  if (typeof onRolledBack === 'function') await onRolledBack(res, target);
+                  else setTimeout(() => location.reload(), 500);
+                } catch (err) {
+                  toast(err?.message || 'Rollback failed', { tone: 'danger' });
+                  busy = false;
+                  confirmingRoot = null;
+                  void refresh();
+                }
+              },
+            }, `Confirm revert to ${label}`),
+            el('button.ds-btn.ghost.sm', {
+              type: 'button',
+              onclick: () => { confirmingRoot = null; void refresh(); },
+            }, 'Cancel'),
+          )
+        : el('button.ds-btn.secondary.sm', {
+            type: 'button',
+            dataset: { action: 'request-rollback' },
+            onclick: () => { confirmingRoot = target.treeRoot; void refresh(); },
+          }, `Revert to ${label}`);
+
+      list.append(el('li', {
+        style: 'display:flex;align-items:center;justify-content:space-between;gap:.6rem;flex-wrap:wrap;padding:.45rem .6rem;border:1px solid var(--ds-line);border-radius:10px',
+      },
+        el('div', { style: 'display:grid;gap:.1rem' },
+          el('strong', { style: 'font-size:.88rem' }, label, target.fromWatchdog ? ' (pre-upgrade backup)' : ''),
+          el('span.ds-muted', { style: 'font-size:.78rem;font-family:var(--ds-mono)' }, String(target.treeRoot).slice(0, 26) + '…'),
+        ),
+        actionBox,
+      ));
+    }
+    wrap.replaceChildren(list);
+  }
+
+  void refresh();
+  return { refresh, destroy: () => wrap.remove() };
+}
+
+/**
+ * Boot-failure watchdog recovery CTA (Item 4): if an uncaught startup error occurs within 45s
+ * of an upgrade, renders an immediate 1-click "Revert to previous version" action on the recovery UI.
+ */
+export function mountBootRollbackPrompt(container, {
+  session = null,
+  configuration = null,
+  pageBaseUrl = null,
+  fetcher = globalThis.fetch,
+  onRolledBack = null,
+} = {}) {
+  const appId = configuration?.applicationId || session?.applicationId || null;
+  const wd = appId ? readUpgradeWatchdog(appId) : null;
+  if (!container || !wd?.previousRelease?.treeRoot) return null;
+
+  const baseUrl = resolvePageBaseUrl(pageBaseUrl);
+  const prev = wd.previousRelease;
+  const label = prev.version || (prev.revision != null ? `v${prev.revision}` : 'previous version');
+  const status = el('span.ds-muted', { style: 'font-size:.84rem' });
+
+  const btn = el('button.ds-btn.danger.sm', {
+    type: 'button',
+    dataset: { action: 'watchdog-rollback' },
+    onclick: async () => {
+      if (!session) {
+        status.textContent = 'Reload once online or open Home recovery to restore the prior release.';
+        return;
+      }
+      btn.disabled = true;
+      status.textContent = `Reverting to ${label}…`;
+      try {
+        const res = await rollbackToRelease(session, prev, {
+          branch: prev.branch || 'main',
+          encrypted: Boolean(prev.encrypted),
+          group: prev.group || 'default',
+          appId,
+          pageBaseUrl: baseUrl,
+          fetcher,
+        });
+        toast(`Reverted to ${label} — reloading…`);
+        if (typeof onRolledBack === 'function') await onRolledBack(res, prev);
+        else setTimeout(() => location.reload(), 450);
+      } catch (err) {
+        status.textContent = err?.message || 'Rollback failed.';
+        btn.disabled = false;
+      }
+    },
+  }, `Revert to ${label}`);
+
+  const card = el('div.home-bounce-card', { role: 'alert', dataset: { upgradeWatchdogPrompt: '1' } },
+    el('strong', 'Recent upgrade encountered a startup error'),
+    el('p.ds-muted', { style: 'margin:0;font-size:.88rem' },
+      `Your previous signed release (${label}) is still intact on the log. Revert safely in one click without losing data.`),
+    el('div.home-bounce-actions', btn, status),
+  );
+  container.prepend(card);
+  return card;
+}
 
 export function mountUpstreamUpdateBanner(container, {
   session,
   configuration = null,
+  serviceOrigin = null,
   upstream = null,
   pageBaseUrl = null,
   slug = '',
@@ -23,8 +347,29 @@ export function mountUpstreamUpdateBanner(container, {
   fetcher = globalThis.fetch,
   onAskAgent = null,
   onUpgraded = null,
+  onPromoted = null,
+  onDiscarded = null,
 } = {}) {
-  if (!container || !session) return { checkNow: async () => {}, destroy: () => {} };
+  if (!container || !session) return { checkNow: async () => {}, setServiceOrigin: () => {}, destroy: () => {} };
+
+  const appId = configuration?.applicationId || session?.applicationId || null;
+  if (appId) {
+    // Mark any recently completed upgrade healthy once the page mounts cleanly.
+    queueMicrotask(() => markUpgradeHealthy(appId));
+  }
+
+  // If currently viewing an `upgrade-*` Published Branch View, mount the sticky Preview Bar automatically.
+  const previewBar = mountUpgradePreviewBar(container, {
+    session,
+    configuration,
+    pageBaseUrl,
+    baseBranch: branch,
+    encrypted,
+    group,
+    fetcher,
+    onPromoted,
+    onDiscarded,
+  });
 
   const slot = el('div.home-bounce-card', {
     role: 'region',
@@ -35,10 +380,10 @@ export function mountUpstreamUpdateBanner(container, {
 
   let dismissedDigest = null;
   let upgrading = false;
+  let currentServiceOrigin = serviceOrigin;
+  let activeWatcher = null;
 
-  const baseUrl = pageBaseUrl
-    || window.tendril?.identity?.base
-    || `${location.origin}${location.pathname.replace(/\/_publications\/[^/]+\/.*$/u, '/').replace(/\/?$/u, '/')}`;
+  const baseUrl = resolvePageBaseUrl(pageBaseUrl);
 
   function renderState(state) {
     if (!state || state.phase !== 'update-available' || !state.verified?.payload) {
@@ -71,6 +416,11 @@ export function mountUpstreamUpdateBanner(container, {
           inspection.changelog.slice(0, 8).map(line => el('li', line)),
         ),
       )
+      : null;
+
+    const reducerNote = inspection.reducerMigration?.status === 'compatible'
+      && ((inspection.reducerMigration.addedTopics?.length ?? 0) + (inspection.reducerMigration.changedTopics?.length ?? 0) > 0)
+      ? badge('Schema dry-run verified', 'ok')
       : null;
 
     if (inspection.fastForwardEligible) {
@@ -110,79 +460,102 @@ export function mountUpstreamUpdateBanner(container, {
       slot.replaceChildren(
         el('div', { style: 'display:flex;align-items:center;gap:.5rem;flex-wrap:wrap' },
           badge(inspection.verified ? 'Verified upstream' : 'Upstream update', 'ok'),
+          reducerNote,
           el('strong', `Update available: ${versionLabel}${commitTag ? ` (${commitTag})` : ''}`),
         ),
         el('p.ds-muted', { style: 'margin:0;font-size:.9rem' },
-          'Your page has no conflicting local source changes. Apply the verified build in-place — all your encrypted data, devices, and keys stay intact.'),
+          'Your page has no conflicting local source changes. Apply the verified build in-place — all your encrypted data, devices, and keys stay intact (with automatic rollback protection).'),
         changelogEl,
         el('div.home-bounce-actions', upgradeBtn, dismissBtn, statusText),
       );
+      if (globalThis.location?.hash?.includes('upgrade-upstream=prompt')) {
+        try { slot.scrollIntoView({ behavior: 'smooth', block: 'center' }); } catch {}
+      }
       return;
     }
 
     if (inspection.status === 'diverged') {
       const askBtn = typeof onAskAgent === 'function'
         ? el('button.ds-btn.sm', {
-          type: 'button',
-          dataset: { action: 'ask-agent-merge-upstream' },
-          onclick: async () => {
-            askBtn.disabled = true;
-            try {
-              await onAskAgent({ inspection, cliCmd, versionLabel, commitTag });
-              toast('Asked agent to prepare upstream merge preview');
-            } catch (err) {
-              toast(err?.message || 'Could not notify agent', { tone: 'danger' });
-            } finally { askBtn.disabled = false; }
-          },
-        }, icon('branch'), el('span', 'Ask agent to merge'))
+            type: 'button',
+            dataset: { action: 'ask-agent-merge' },
+            onclick: async () => {
+              askBtn.disabled = true;
+              try {
+                await onAskAgent({ inspection, cliCmd, versionLabel });
+                toast('Requested agent-assisted merge into upgrade-upstream preview branch.');
+              } catch (err) {
+                toast(err?.message || 'Could not notify agent', { tone: 'danger' });
+                askBtn.disabled = false;
+              }
+            },
+          }, icon('sparkles'), el('span', 'Ask agent to merge'))
         : null;
+
+      const reasonDetail = inspection.blockedReason === 'reducer_migration_required'
+        ? `Upstream updates reducers (${inspection.reducerMigration?.error || 'migration required'}). An agent can merge and test it on a live preview branch (P~upgrade-upstream/).`
+        : `Your page has ${inspection.ahead} local commit${inspection.ahead === 1 ? '' : 's'} and upstream is ${inspection.behind} commit${inspection.behind === 1 ? '' : 's'} ahead. An agent can 3-way merge it into a live preview branch (P~upgrade-upstream/) before touching main.`;
 
       slot.replaceChildren(
         el('div', { style: 'display:flex;align-items:center;gap:.5rem;flex-wrap:wrap' },
-          badge(`${inspection.ahead} local · ${inspection.behind} upstream`, 'warn'),
-          el('strong', `Upstream update available: ${versionLabel}`),
+          badge(inspection.blockedReason === 'reducer_migration_required' ? 'Schema migration' : 'Local customizations', 'warn'),
+          el('strong', `Upstream ${versionLabel}${commitTag ? ` (${commitTag})` : ''} needs a merge`),
         ),
-        el('p.ds-muted', { style: 'margin:0;font-size:.9rem' },
-          'This page has local source customizations. Merge upstream into a preview branch (~upgrade-upstream/) with your coding agent before publishing to main.'),
+        el('p.ds-muted', { style: 'margin:0;font-size:.9rem' }, reasonDetail),
         changelogEl,
-        el('div.home-bounce-actions', askBtn, copyButton(cliCmd, { label: 'Copy merge command' }), dismissBtn),
+        el('div.home-bounce-actions',
+          askBtn,
+          copyButton({ text: cliCmd, label: 'Copy merge command', className: 'ds-btn secondary sm' }),
+          dismissBtn,
+        ),
       );
       return;
     }
 
-    if (inspection.status === 'blocked') {
-      const reasonCopy = inspection.blockedReason === 'blocked_by_seals'
-        ? 'One or more reducers changed upstream are permanently sealed in $seals on this page.'
-        : inspection.blockedReason === 'runtime_incompatible'
-          ? 'This upstream release requires a newer Chronolog QuickJS runtime manifest.'
-          : 'This upstream release cannot be applied automatically.';
-      slot.replaceChildren(
-        el('div', { style: 'display:flex;align-items:center;gap:.5rem;flex-wrap:wrap' },
-          badge('Upgrade blocked', 'warn'),
-          el('strong', `Upstream ${versionLabel} requires manual review`),
-        ),
-        el('p.ds-muted', { style: 'margin:0;font-size:.9rem' }, reasonCopy),
-        el('div.home-bounce-actions', dismissBtn),
-      );
+    // Blocked (e.g., incompatible QuickJS runtime or sealed reducers).
+    const reasonText = inspection.blockedReason === 'runtime_incompatible'
+      ? 'Upstream targets a newer QuickJS runtime version than this page currently pins.'
+      : inspection.blockedReason === 'blocked_by_seals'
+        ? `This page has sealed reducers (${inspection.reducerMigration?.blockedTopics?.join(', ') || '$seals'}), so automated upstream upgrades are blocked.`
+        : 'Upstream update is blocked by this page’s security policy.';
+    slot.replaceChildren(
+      el('div', { style: 'display:flex;align-items:center;gap:.5rem;flex-wrap:wrap' },
+        badge('Upgrade blocked', 'danger'),
+        el('strong', `Upstream ${versionLabel} cannot be applied automatically`),
+      ),
+      el('p.ds-muted', { style: 'margin:0;font-size:.9rem' }, reasonText),
+      el('div.home-bounce-actions', dismissBtn),
+    );
+  }
+
+  function startWatcher() {
+    activeWatcher?.stop();
+    activeWatcher = createUpstreamWatcher(session, {
+      upstream,
+      configuration,
+      serviceOrigin: currentServiceOrigin,
+      pageBaseUrl: baseUrl,
+      paranoid,
+      fetcher,
+      onState: renderState,
+    });
+    if (!paranoid) {
+      void activeWatcher.pullHostHints();
     }
   }
 
-  const watcher = createUpstreamWatcher(session, {
-    upstream,
-    configuration,
-    pageBaseUrl: baseUrl,
-    paranoid: Boolean(paranoid),
-    fetcher,
-    onState: renderState,
-  });
-
-  if (!paranoid) void watcher.pullHostHints();
+  startWatcher();
 
   return {
-    watcher,
-    checkNow: () => watcher.checkNow(),
+    checkNow: () => activeWatcher?.checkNow(),
+    setServiceOrigin(nextOrigin) {
+      if (!nextOrigin || nextOrigin === currentServiceOrigin) return;
+      currentServiceOrigin = nextOrigin;
+      startWatcher();
+    },
     destroy() {
-      watcher.stop();
+      activeWatcher?.stop();
+      previewBar.destroy();
       slot.remove();
     },
   };

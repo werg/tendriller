@@ -80,6 +80,10 @@ export interface Env {
   POLAR_SERVER?: string;
   /** Optional override URL for the global template catalog index.json advertised in /.well-known/tendriller.json. */
   GLOBAL_TEMPLATE_CATALOG_URL?: string;
+  /** Optional canonical public Home Template Tendril URL (pinned via OFFICIAL_HOME_TEMPLATE_LOG_ID). */
+  OFFICIAL_HOME_TEMPLATE_URL?: string;
+  /** Optional 64-hex pinned logId of the canonical public Home Template Tendril. */
+  OFFICIAL_HOME_TEMPLATE_LOG_ID?: string;
   /** Optional Polar API base URL override for testing/proxies. */
   POLAR_API_BASE?: string;
   /** JSON map of Polar product IDs: `{ pro_month, pro_year, team_month, team_year }`. */

@@ -90,8 +90,49 @@ describe('Phase 2: Untrusted upstream watch hints & Paranoid isolation', () => {
       body: JSON.stringify({ id: 'template' }),
     });
     expect(delRes.status).toBe(200);
-    const afterDel = await (await req(`${pageOrigin}/_tendril/upstream/hints`, { headers: { Cookie: pageCookie } })).json() as { hints: unknown[] };
-    expect(afterDel.hints).toEqual([]);
+    const afterDel = await (await req(`${pageOrigin}/_tendril/upstream/hints`, { headers: { Cookie: pageCookie } })).json() as { hints: Array<{ sourceId: string }> };
+    expect(afterDel.hints.some(h => h.sourceId === 'template')).toBe(false);
+  });
+
+  it('fans out same-host live upstream push notifications to non-Paranoid watchers, surfaces hasUpdate in /account/summary, and rejects Paranoid notify', async () => {
+    const owner = await createAccountSession('push-hints@example.test');
+    const template = await createOwnerPage(env, owner.accountId, { name: 'Live Push Template' });
+    const child = await createOwnerPage(env, owner.accountId, { name: 'Watched Child' });
+    await inDO(template.id, t => {
+      t.db.set('open_readers', true);
+      t.db.set('current', 1);
+    });
+
+    const { pageCookie, pageOrigin, pageBase } = await openOwnerPageSession(owner.cookie, child.open_url ?? `/auth/page?tendril=${child.id}&bare=1`);
+    const templateUrl = `${new URL(template.page_url).origin}/`;
+    const addRes = await req(`${pageBase}_tendril/upstream/watch`, {
+      method: 'POST',
+      headers: { Cookie: pageCookie, Origin: pageOrigin, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: 'upstream', url: templateUrl, branch: 'main', baseReleaseRev: 1 }),
+    });
+    expect(addRes.status).toBe(200);
+
+    // Simulate template advancing to revision 2 and pushing an untrusted wake-up hint to the child DO.
+    await inDO(template.id, t => { t.db.set('current', 2); });
+    const notifyRes = await env.TENDRIL.get(env.TENDRIL.idFromName(child.id)).fetch(new Request('https://tendril.internal/upstream/notify', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sourceTendrilId: template.id, branch: 'main', latestRev: 2, version: 'v2', observedAtMs: Date.now() }),
+    }));
+    expect(notifyRes.status).toBe(200);
+    const notifyJson = await notifyRes.json() as { matched: boolean; sourceId: string };
+    expect(notifyJson.matched).toBe(true);
+    expect(notifyJson.sourceId).toBe('upstream');
+
+    // Home's /account/summary aggregation now immediately sees upstream.hasUpdate === true!
+    const summaryRes = await env.TENDRIL.get(env.TENDRIL.idFromName(child.id)).fetch(new Request('https://tendril.internal/account/summary', {
+      headers: { 'x-account-id': owner.accountId },
+    }));
+    expect(summaryRes.status).toBe(200);
+    const summaryJson = await summaryRes.json() as { upstream?: { paranoid: boolean; hasUpdate: boolean; latestRev: number } };
+    expect(summaryJson.upstream?.paranoid).toBe(false);
+    expect(summaryJson.upstream?.hasUpdate).toBe(true);
+    expect(summaryJson.upstream?.latestRev).toBe(2);
   });
 
   it('rejects host upstream watches with 403 and emits zero hints when Paranoid Mode is active', async () => {
@@ -107,9 +148,10 @@ describe('Phase 2: Untrusted upstream watch hints & Paranoid isolation', () => {
       snapshotTrust: 'none',
     });
     await inDO(page.id, async t => {
+      const { authorityRecord } = await import('../../contract/authority.mjs');
       const { GENESIS_KEY } = await import('../src/control-state');
       const { replayBlindHostControl, commitControlState } = await import('../src/control-replay');
-      t.db.set(GENESIS_KEY, Buffer.from(created.genesisBytes).toString('base64'));
+      t.db.set(GENESIS_KEY, authorityRecord(created.genesisBytes));
       const replayed = await replayBlindHostControl({ genesisBytes: created.genesisBytes, publicCas: created.casNodes, publicOps: [], checkpoints: [] });
       commitControlState(t, replayed);
     });
@@ -128,5 +170,19 @@ describe('Phase 2: Untrusted upstream watch hints & Paranoid isolation', () => {
     const hintsRes = await req(`${pageBase}_tendril/upstream/hints`, { headers: { Cookie: pageCookie } });
     expect(hintsRes.status).toBe(200);
     expect(await hintsRes.json()).toEqual({ paranoid: true, hints: [] });
+
+    // Paranoid DOs also strictly reject internal /upstream/notify pushes and suppress /account/summary hints!
+    const pushRes = await env.TENDRIL.get(env.TENDRIL.idFromName(page.id)).fetch(new Request('https://tendril.internal/upstream/notify', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sourceTendrilId: 'aaaaaaaaaaaa', branch: 'main', latestRev: 9 }),
+    }));
+    expect(pushRes.status).toBe(403);
+    const sumRes = await env.TENDRIL.get(env.TENDRIL.idFromName(page.id)).fetch(new Request('https://tendril.internal/account/summary', {
+      headers: { 'x-account-id': owner.accountId },
+    }));
+    const sumJson = await sumRes.json() as { upstream?: { paranoid: boolean; hasUpdate: boolean } };
+    expect(sumJson.upstream?.paranoid).toBe(true);
+    expect(sumJson.upstream?.hasUpdate).toBe(false);
   });
 });
