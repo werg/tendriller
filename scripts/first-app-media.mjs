@@ -24,9 +24,11 @@ export async function qualifyFirstAppMedia({page,peer,expect,evidencePng,publicK
   await page.locator('#media-commit').click();
   await expect(page.locator('#media-result')).toContainText('Saved.',{timeout:30000});
   // The saved photo note carries its operation on its receipt, like any other note.
-  await page.keyboard.press('Escape');await page.locator('#notes a.ds-item').filter({hasText:'Human-reviewed fixture observation'}).first().click();
+  const closeDialog=async()=>{await page.keyboard.press('Escape');await expect(page.locator('dialog[open]')).toHaveCount(0);};
+  await closeDialog();await page.locator('#notes a.ds-item').filter({hasText:'Human-reviewed fixture observation'}).first().click();
   await expect(page.locator('#receipt [data-step="stored"][data-done="true"]')).toBeVisible({timeout:30000});
   const operationId=await page.locator('#receipt').getAttribute('data-operation-id');
+  await closeDialog();
   await page.goto(new URL('#/attach/photo',page.url()).href);await expect(page.locator('#media-new')).toBeVisible();
   await expect.poll(async()=>(await rows()).filter(row=>row.text==='Human-reviewed fixture observation').length,{timeout:30000}).toBe(1);
   const row=(await rows()).find(row=>row.text==='Human-reviewed fixture observation');assert.equal(row.author,publicKey);assert.equal(row.source.sha256,sha256(evidencePng));assert.equal(row.source.reference.id,analyzed.source.contentId);
@@ -43,7 +45,7 @@ export async function qualifyFirstAppMedia({page,peer,expect,evidencePng,publicK
   // Deliberate trusted controls exercise consent before any microphone/model
   // acquisition. Missing capability stays an explicit typed-editor fallback.
   const draft='Typed editor remains usable after cancelled voice preparation';
-  await page.keyboard.press('Escape');if(await page.locator('#new').isVisible())await page.locator('#new').click();await page.locator('#note').fill(draft);
+  await closeDialog();if(await page.locator('#new').isVisible())await page.locator('#new').click();await page.locator('#note').fill(draft);
   await page.goto(new URL('#/attach/voice',page.url()).href);
   const prepare=page.locator('#voice-prepare');let consentBoundary='capability-unavailable';
   if(await prepare.isVisible()&&await prepare.isEnabled()){
@@ -53,7 +55,7 @@ export async function qualifyFirstAppMedia({page,peer,expect,evidencePng,publicK
     consentBoundary='explicit-consent-required';
     await page.locator('#voice-cancel').click();
   }
-  await page.keyboard.press('Escape');await expect(page.locator('#note')).toHaveValue(draft);await expect(page.locator('#submit')).toBeEnabled();
+  await closeDialog();await expect(page.locator('#note')).toHaveValue(draft);await expect(page.locator('#submit')).toBeEnabled();
   assert.equal((await rows()).length,before.length+1,'Voice preparation/cancel never silently saves a draft');
   return{passed:true,fixtureProvider:true,sourceHash:row.source.sha256,operationId,originalProposal:exact.original.opId,explicitAnalysisConsent:true,analysisAloneDidNotSave:true,reviewedSaveExactlyOnce:true,cancelRetainedTypedDraft:true,voiceConsentBoundary:consentBoundary,recognitionQualified:false,physicalInputsQualified:false};
 }
