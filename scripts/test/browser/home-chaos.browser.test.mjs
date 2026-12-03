@@ -97,7 +97,7 @@ async function buildChaosHomeBundle() {
             const folders = [...new Set(arr.map(l => l.folder || 'General'))];
             return { value: { links: arr, folders } };
           }
-          if (topic === 'homeRecovery') return { value: [] };
+          if (topic === 'homeAccess') return { value: [] };
           return { value: null };
         },
       };
@@ -149,27 +149,36 @@ async function buildChaosHomeBundle() {
 
 test('Home browser UI chaos: survives XSS payloads, 500/429/offline host-bridge faults, corrupted hashes, and rapid tab/sheet/onChange storms', { timeout: 120_000 }, async t => {
   const bundleJs = await buildChaosHomeBundle();
-  const indexHtml = (await readFile(join(homeDir, 'index.html'), 'utf8')).replaceAll('{{title}}', 'Chaos Home');
+  const baseHtml = (await readFile(join(homeDir, 'index.html'), 'utf8')).replaceAll('{{title}}', 'Chaos Home');
+  // Mirror live Tendriller production HTML, which injects `<base href="/s/<key>/_publications/1/">`!
+  const indexHtml = baseHtml.replace('<head>', '<head><base href="/s/testkey/_publications/1/"><script>window.tendril={identity:{base:"/s/testkey/"}};</script>');
   let faultMode = 'healthy'; // 'healthy' | '500' | '429' | 'drop'
 
   const server = createServer((req, res) => {
     const url = new URL(req.url, 'http://127.0.0.1');
-    if (url.pathname === '/' || url.pathname === '/index.html') {
+    // Reject any leaked `/_publications/1/_tendril/...` fetch (this was the exact production bug!)
+    if (url.pathname.includes('/_publications/') && url.pathname.includes('/_tendril/')) {
+      res.writeHead(404);
+      res.end('Leaked _tendril fetch under _publications base!');
+      return;
+    }
+    const p = url.pathname.replace(/^\/s\/testkey(?:\/_publications\/1)?/, '') || '/';
+    if (p === '/' || p === '/index.html') {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
       res.end(indexHtml);
       return;
     }
-    if (url.pathname === '/page.mjs') {
+    if (p === '/page.mjs') {
       res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8' });
       res.end(bundleJs);
       return;
     }
-    if (url.pathname === '/configuration.json') {
+    if (p === '/configuration.json') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ applicationId: 'b'.repeat(64), params: { title: 'Chaos Home', scope: 'account' } }));
+      res.end(JSON.stringify({ applicationId: 'b'.repeat(64), homeSetup: {format:'tendriller-home-setup/v1',kind:'personal',scope:'account',pageId:'chaos',applicationId:'b'.repeat(64)}, params: { title: 'Chaos Home', scope: 'account' } }));
       return;
     }
-    if (url.pathname.startsWith('/_tendril/')) {
+    if (p.startsWith('/_tendril/')) {
       if (faultMode === 'drop') { req.socket.destroy(); return; }
       if (faultMode === '500') {
         res.writeHead(500, { 'Content-Type': 'application/json' });
@@ -182,12 +191,12 @@ test('Home browser UI chaos: survives XSS payloads, 500/429/offline host-bridge 
         return;
       }
     }
-    if (url.pathname === '/_tendril/participants/steward') {
+    if (p === '/_tendril/participants/steward') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ attached: true, onLog: true, id: 'steward', kind: 'steward', publicKey: 'c'.repeat(3904), config: { mode: 'stay' } }));
       return;
     }
-    if (url.pathname === '/_tendril/account/overview') {
+    if (p === '/_tendril/account/overview') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({
         serviceOrigin: 'https://tendriller.dev',
@@ -232,17 +241,17 @@ test('Home browser UI chaos: survives XSS payloads, 500/429/offline host-bridge 
       }));
       return;
     }
-    if (url.pathname === '/_tendril/account/billing') {
+    if (p === '/_tendril/account/billing') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ plan: 'pro', billingPlan: 'pro', planName: 'Pro', unlimitedHost: false, checkoutLive: true, portalLive: true, payg: { allowed: true, enabled: false, spendCapCents: 2500, overageCents: 0 } }));
       return;
     }
-    if (url.pathname === '/_tendril/account/domains') {
+    if (p === '/_tendril/account/domains') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ domains: [], custom_domain_allowed: false, subdomains: [], subdomain_quota: { allowed: true, used: 0, limit: 10 }, fallback_origin: 'fallback.tendriller.site' }));
       return;
     }
-    if (url.pathname === '/_tendril/account/connections') {
+    if (p === '/_tendril/account/connections') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ mcpPages: [], external: { connections: [], providers: [] }, oauthClients: [] }));
       return;
@@ -255,7 +264,7 @@ test('Home browser UI chaos: survives XSS payloads, 500/429/offline host-bridge 
 
   const browser = await chromium.launch({ headless: true, executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined });
   t.after(() => browser.close());
-  const baseUrl = `http://127.0.0.1:${server.address().port}/`;
+  const baseUrl = `http://127.0.0.1:${server.address().port}/s/testkey/`;
 
   for (const [label, viewport] of [['desktop', { width: 1280, height: 900 }], ['phone', { width: 390, height: 844 }]]) {
     const context = await browser.newContext({ viewport });

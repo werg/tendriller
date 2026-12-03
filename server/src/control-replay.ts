@@ -154,7 +154,8 @@ function mergeEvidence(stored: readonly ScopedEvidence[], added: readonly Scoped
 /**
  * One kept-replica build: stored inputs read, kernel opened (QuickJS instantiated), ops folded.
  * With `restore`, `openMs` includes loading the persisted candidate and independently replaying
- * all original operations from genesis (`resumed: false`); `foldMs` is 0.
+ * all original operations from genesis; `foldMs` is 0. Restore metadata describes whether the
+ * verified candidate matched and how many additional inputs remained, not work skipped by trust.
  */
 export interface ReplicaBuild {
   readonly ops: number;

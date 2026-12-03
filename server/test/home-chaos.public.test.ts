@@ -13,6 +13,8 @@
 import { describe, expect, it } from 'vitest';
 import { env } from 'cloudflare:workers';
 import { createSigningIdentity, encodeRecord, signRecord } from '@chronolog/authority';
+import { bytesToHex, createLogGenesis } from '@chronolog/peer-session';
+import { HOME_INITIALIZATION_DOMAIN, homeInitializationPayload, type HomeSetup } from '../../contract/home-setup.mjs';
 import { authorityRecord } from '../../contract/authority.mjs';
 import { createJoinCode, setAgentGrant } from '../src/agents';
 import { ENROLLMENT_REQUEST_DOMAIN } from '../src/authority';
@@ -218,6 +220,10 @@ describe('Home Tendril chaos: host-bridge security, provisioning races, lifecycl
 
     const orgRetry = await provisionHomeWithSteward(env, { accountId: owner.accountId, org: 'github-org:chaos-inc', mode: 'stay', replaceExisting: false });
     expect(orgRetry.id).toBe(orgBurst[0].id);
+    expect(await inDO(orgRetry.id, async t => t.db.get('home_owner_setup',null))).toMatchObject({kind:'organization',scope:'github-org:chaos-inc',organizationGroup:'github-org:chaos-inc'});
+    const orgSession=await openOwnerPageSession(owner.cookie,orgRetry.open_url);
+    const orgConfig=await (await req(`${orgSession.pageOrigin}/configuration.json`,{headers:{Cookie:orgSession.pageCookie}})).json() as {groups:{access:{members:string[];agents:boolean}}};
+    expect(orgConfig.groups.access).toMatchObject({members:['role:admin'],agents:false});
 
     // Total pages owned by account MUST be exactly 2 (1 Personal + 1 Org) — zero orphaned duplicates!
     const countRow = await env.ACCOUNTS.prepare('SELECT COUNT(*) AS n FROM tendrils WHERE owner_account = ?')
@@ -325,7 +331,7 @@ describe('Home Tendril chaos: host-bridge security, provisioning races, lifecycl
     expect(afterHomes.account!.id).not.toBe(home.id);
   });
 
-  it('H7: Cloud Steward handles 5 concurrent browser enrollments, blocks unauthorized admit/mode, and pointer CAS prevents silent clobbering', async () => {
+  it('H7: Home shell queues concurrent enrollments, accepts only owner-signed authority genesis, and preserves pointer CAS', async () => {
     const owner = await createAccountSession('home-steward-chaos@example.test', 'gh-sc-1');
     const intruder = await createAccountSession('home-steward-intruder@example.test', 'gh-sc-2');
     const home = await provisionHomeWithSteward(env, { accountId: owner.accountId, name: 'Steward Chaos', mode: 'stay' });
@@ -334,7 +340,8 @@ describe('Home Tendril chaos: host-bridge security, provisioning races, lifecycl
     // Fetch applicationId from configuration.json
     const cfgRes = await req(`${pageOrigin}/configuration.json`, { headers: { Cookie: pageCookie } });
     expect(cfgRes.status).toBe(200);
-    const cfg = await cfgRes.json() as { applicationId: string };
+    const cfg = await cfgRes.json() as { applicationId: string; homeSetup: HomeSetup; groups:{access:{members:string[];agents:boolean}} };
+    expect(cfg.groups.access).toMatchObject({members:['owner'],agents:false});
 
     // Fire 5 concurrent browser enrollments simultaneously!
     const proofs = await Promise.all(Array.from({ length: 5 }, () => makeEnrollmentProof(cfg.applicationId)));
@@ -345,14 +352,35 @@ describe('Home Tendril chaos: host-bridge security, provisioning races, lifecycl
     })));
     for (const r of enrollResponses) expect(r.status).toBe(200);
 
-    // Verify all 5 devices were atomically admitted on-log by Cloud Steward!
-    const admittedKeys = await inDO(home.id, async t => {
-      const state = await readControlState(t);
-      return state ? rosterMembers(state).map(m => m.publicKey) : [];
+    // Reserving a shell never manufactures host-controlled genesis or admits its queued devices.
+    expect(await inDO(home.id, async t => await readControlState(t))).toBeNull();
+    const metadata = await (await req(`${pageOrigin}/_tendril/application?bootstrap=1`, { headers:{Cookie:pageCookie} })).json() as {hostAttestationKey:string;admissionAccounts:string[]};
+    const initializer = proofs[0]!;
+    const created = await createLogGenesis({creator:{publicKey:initializer.identity.publicKey,wrapKey:initializer.wrap.publicKeyHex,
+      subject:'device',reader:true,writer:true,administrator:true,publisher:true}, privateLog:true,
+      admission:{hostKey:metadata.hostAttestationKey,mode:'attested',accounts:metadata.admissionAccounts,grant:{reader:true,writer:true,administrator:true,publisher:true}},
+      authority:{format:'chronolog-authority/v1',controllers:[initializer.identity.publicKey],threshold:1},
+      outbox:{format:'chronolog-outbox/v1',authority:'self',channels:['invitations','messages']}});
+    const initialize = (initializationProof?:unknown) => req(`${pageOrigin}/_tendril/peers/enrollment`, {
+      method:'POST', headers:{Cookie:pageCookie,Origin:pageOrigin,'Content-Type':'application/json'},
+      body:JSON.stringify({action:'initialize',genesis:authorityRecord(created.genesisBytes),
+        casNodes:created.casNodes.filter(n=>n.partition!=='private').map(n=>({hash:n.hash,bytes:bytesToHex(n.bytes)})),initializationProof}),
     });
-    for (const pr of proofs) {
-      expect(admittedKeys).toContain(pr.identity.publicKey);
-    }
+    const missing = await initialize();
+    expect(missing.status).toBe(400);
+    expect((await missing.json() as {error:{code:string}}).error.code).toBe('home_initialization_proof_invalid');
+    const wrongPage = await signRecord(HOME_INITIALIZATION_DOMAIN,{...homeInitializationPayload(cfg.homeSetup,created.logId),pageId:'another-page'},initializer.identity);
+    const wrong = await initialize(authorityRecord(encodeRecord(wrongPage)));
+    expect(wrong.status).toBe(400);
+    expect((await wrong.json() as {error:{code:string}}).error.code).toBe('home_initialization_proof_invalid');
+    const otherSigner = await signRecord(HOME_INITIALIZATION_DOMAIN,homeInitializationPayload(cfg.homeSetup,created.logId),proofs[1]!.identity);
+    expect((await initialize(authorityRecord(encodeRecord(otherSigner)))).status).toBe(400);
+    const correct = authorityRecord(encodeRecord(await signRecord(HOME_INITIALIZATION_DOMAIN,homeInitializationPayload(cfg.homeSetup,created.logId),initializer.identity)));
+    const initialized = await initialize(correct);
+    expect(initialized.status, await initialized.clone().text()).toBe(200);
+    expect((await initialize(correct)).status).toBe(200);
+    const admittedKeys = await inDO(home.id, async t => rosterMembers((await readControlState(t))!).map(m=>m.publicKey));
+    expect(admittedKeys).toEqual([initializer.identity.publicKey]);
 
     // Intruder cannot toggle Steward mode
     const intruderMode = await req(`${pageOrigin}/_tendril/participants/steward/mode`, {
@@ -363,14 +391,13 @@ describe('Home Tendril chaos: host-bridge security, provisioning races, lifecycl
     });
     expect([401, 403]).toContain(intruderMode.status);
 
-    // Owner toggles mode to exit-after-first cleanly
+    // No implicit host participant exists; a future one requires explicit device authorization.
     const modeRes = await req(`${pageOrigin}/_tendril/participants/steward/mode`, {
       method: 'POST',
       headers: { Cookie: pageCookie, Origin: pageOrigin, 'Content-Type': 'application/json' },
       body: JSON.stringify({ mode: 'exit-after-first' }),
     });
-    expect(modeRes.status).toBe(200);
-    expect((await modeRes.json() as { mode: string }).mode).toBe('exit-after-first');
+    expect(modeRes.status).toBe(404);
 
     // Pointer CAS contention: 2 agents with host:manage racing to set different pages as Personal Home
     const ag1 = await createClaimedAgent(owner.accountId, 'cas-bot-1');
