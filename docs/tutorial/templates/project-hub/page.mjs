@@ -171,8 +171,29 @@ async function submitHostCommand(name, input) {
 
 function showActionStatus(text) {
   const status = $('#action-status');
-  status.textContent = text;
+  const label = $('#action-status-text') ?? status;
+  label.textContent = text;
   status.hidden = !text;
+}
+$('#action-status-dismiss')?.addEventListener('click', () => showActionStatus(''));
+
+function setOpenStatus(title, { sub = '', tone = 'syncing', steady = false, hidden = false } = {}) {
+  const banner = $('#open-status');
+  if (!banner) return;
+  banner.hidden = hidden;
+  if (hidden) return;
+  banner.dataset.tone = tone;
+  banner.dataset.compact = hub ? 'true' : 'false';
+  if (steady) banner.dataset.steady = 'true';
+  else delete banner.dataset.steady;
+  const titleEl = $('#open-status-title');
+  const subEl = $('#open-status-sub');
+  if (titleEl) titleEl.textContent = title;
+  else banner.textContent = title;
+  if (subEl) {
+    subEl.textContent = sub;
+    subEl.hidden = !sub;
+  }
 }
 
 async function refreshAdmissionMembers() {
@@ -1907,8 +1928,16 @@ $('#action-form').addEventListener('submit', async ev => {
 
 function renderSnapshot(snapshot) {
   hub = snapshot.value;
-  $('#open-status').hidden = !snapshot.stale;
-  if (snapshot.stale) $('#open-status').textContent = 'Showing saved copy on this device; refreshing…';
+  const skeleton = $('#boot-skeleton');
+  if (skeleton) skeleton.hidden = true;
+  if (snapshot.stale) {
+    setOpenStatus('Showing saved copy on this device — refreshing…', {
+      sub: 'Syncing the latest updates from connected peers.',
+      tone: 'syncing',
+    });
+  } else {
+    setOpenStatus('', { hidden: true });
+  }
   if (hub.project?.name && !params.title) setProjectTitle(hub.project.name);
   if (hub.project?.description && !params.description) $('#project-desc').textContent = hub.project.description;
   updateNavBadges();
@@ -1932,8 +1961,17 @@ async function connect() {
     window.tendril.transport.install(session);
     session.onStatus(status => {
       const sync = syncState(status);
-      if (sync.text) { $('#open-status').hidden = false; $('#open-status').textContent = sync.text; }
-      else if (hub) $('#open-status').hidden = true;
+      if (sync.text) {
+        const tone = sync.kind === 'offline' || sync.kind === 'joining' ? 'warn' : 'syncing';
+        const sub = sync.kind === 'joining'
+          ? 'Waiting for an admitted device or your running agent to approve this browser.'
+          : sync.kind === 'offline'
+            ? 'Working locally — your changes will sync automatically when reconnected.'
+            : 'Verifying signed history and pulling recent changes from peers.';
+        setOpenStatus(sync.text, { sub, tone, steady: sync.kind === 'offline' });
+      } else if (hub) {
+        setOpenStatus('', { hidden: true });
+      }
       const state = status.canAuthor ? (status.connectedPeers > 0 ? 'online' : 'offline') : 'unknown';
       const label = !status.canAuthor ? 'Waiting for approval' : status.connectedPeers > 0 ? 'Synced live' : 'Saved on this device';
       for (const node of [$('#connection'), $('#mobile-connection')]) {
@@ -1949,7 +1987,7 @@ async function connect() {
     live = createLiveView(adoptedSnapshotReads(session), deriveHubView, {
       persistKey: viewKey,
       storage: liveViewStorage(profileId),
-      onError: err => { $('#open-status').hidden = false; $('#open-status').textContent = `View not current: ${err.message}`; },
+      onError: err => setOpenStatus(`View not current: ${err.message}`, { sub: 'Showing the most recent readable snapshot.', tone: 'danger', steady: true }),
     });
     live.subscribe(renderSnapshot);
     if (session.signals?.subscribe) {
@@ -1989,8 +2027,9 @@ async function connect() {
     try { await live.ready({ timeoutMs: 30_000 }); } catch {}
     window.tendril.ready();
   } catch (err) {
-    $('#open-status').hidden = false;
-    $('#open-status').textContent = `Could not open local copy: ${err.message}`;
+    const skeleton = $('#boot-skeleton');
+    if (skeleton) skeleton.hidden = true;
+    setOpenStatus(`Could not open local copy: ${err.message}`, { sub: 'Reload to retry, or inspect Devices & access in the sidebar.', tone: 'danger', steady: true });
   }
 }
 
