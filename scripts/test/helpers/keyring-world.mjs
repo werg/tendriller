@@ -2,13 +2,8 @@ import { createApplicationSession, defineApplication, defineCommand, defineQuery
 import { createAdmission, openPageGenesis } from '../../../session/admission.mjs';
 import { createAdmissionHost } from './admission-host.mjs';
 
-export class MemoryStore {
-  #map = new Map();
-  async get(key) { return this.#map.get(key)?.slice() ?? null; }
-  async put(key, value) { this.#map.set(key, value.slice()); }
-  async delete(key) { this.#map.delete(key); }
-  async initialize(entries) { for (const entry of entries) if (!this.#map.has(entry.key)) this.#map.set(entry.key, entry.value.slice()); }
-}
+import { MemoryBytesStore as MemoryStore } from '@chronolog/peer-session/kernel';
+export { MemoryStore };
 
 const MESSAGE_REDUCER = `
 export default {

@@ -311,7 +311,8 @@ test('whenConnected waits on the session peer count and status stream, and relea
 
 test('generated replies fit the actual public session signed signal encoder', async () => {
   const peer = await import('@chronolog/peer-session');
-  const store = () => { const values = new Map(); return { async get(key) { return values.get(key)?.slice() ?? null; }, async put(key, value) { values.set(key, value.slice()); } }; };
+  const { MemoryBytesStore } = await import('@chronolog/peer-session/kernel');
+  const store = () => new MemoryBytesStore();
   const definition = peer.defineApplication({ id: 'signal-budget', version: '1', commands: {}, queries: {} });
   const device = await peer.openApplicationDevice({ store: store(), create: true });
   let session;
