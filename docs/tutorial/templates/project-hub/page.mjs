@@ -13,7 +13,7 @@ import { MARKDOWN_STYLE, renderMarkdown } from '@tendriller/kit/helpers/markdown
 import { messageDelivery, parseAddressing, verifiedAgentHandle } from '@tendriller/kit/helpers/agent-requests';
 import { CHART_STYLE, formatValue, renderChart, renderSparkline } from '@tendriller/kit/ui/charts';
 import { ago } from '@tendriller/kit/ui/session-components';
-import { deriveHubView } from './domain.mjs';
+import { deriveHubView, hubAgentAliases } from './domain.mjs';
 import { HUB_MACHINE_SIGNAL_TOPIC, isHubRunnerId } from '@tendriller/kit/helpers/project-hub';
 import { createToolSessionBridge, loadToolModule, mountAssetTree } from '@tendriller/kit/helpers/hub-tools';
 import { mountTunnelPreview, watchTunnels } from '@tendriller/kit/helpers/tunnel';
@@ -852,7 +852,7 @@ function renderChat(root, roomParam, { embedded = false } = {}) {
     : Object.hasOwn(feed.rooms ?? {}, activeRoom) ? feed.rooms[activeRoom]
     : (feed.messages ?? []).filter(m => (m.room ?? 'main') === activeRoom);
   const roster = window.tendril?.agents?.snapshot?.()?.agents ?? [];
-  const aliases = [...(hub?.activeSessions ?? []), ...(hub?.archivedSessions ?? [])].filter(item => item.publicKey);
+  const aliases = hubAgentAliases(hub);
   const handleFor = message => verifiedAgentHandle(message, roster, aliases);
   const myKey = session?.identity?.publicKey?.toLowerCase();
   const msgSig = JSON.stringify([

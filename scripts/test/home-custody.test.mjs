@@ -1,5 +1,6 @@
 // Keep the full Home lifecycle in its own Node test process: its 120-second
 // deadline must not consume the separate public-access/keyring file's budget.
+// Sessions use real ML-DSA-65 identities and X-Wing lockboxes.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { keyringWorld, until } from './helpers/keyring-world.mjs';
