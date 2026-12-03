@@ -1,3 +1,5 @@
+import { removeHomeDevice } from './home-device-removal.mjs';
+import { pendingAuthorityProposals } from './authority-proposals.mjs';
 import { HOME_INITIALIZATION_DOMAIN, homeAuthorityPolicy, homeInitializationPayload, validHomeAuthorityPolicy, validHomeOutbox } from '../contract/home-setup.mjs';
 // Page genesis and host-attested device admission.
 // The creator (a browser or native agent) creates the LogGenesis and epoch 0 key;
@@ -1920,6 +1922,10 @@ export function createAdmission(session, {
         throw failure('ADMISSION_REQUEST_UNKNOWN', 'That device has no fresh, verified sign-in request; ask it to reload.');
       });
     },
+    async 'admission.removeHomeDevice'(publicKey) {
+      requireAdmin();
+      return removeHomeDevice(session, publicKey, key => actions['admission.remove'](key));
+    },
     async 'admission.remove'(publicKey) {
       return administer(async () => {
         if (publicKey === identity.publicKey) throw failure('ADMISSION_SELF_REMOVAL', 'Remove this device from another administrator device.');
@@ -2160,6 +2166,7 @@ export function createAdmission(session, {
       });
     },
     // Sharing verifies source computation separately from possession of a decryption credential.
+    'admission.authority.proposals': () => pendingAuthorityProposals(session),
     'admission.sharing.identity': async () => ({logId:applicationId,publicKey:identity.publicKey,wrapKey:wrapKey.publicKey}),
     async 'admission.sharing.configure'({source,accountId:requestedAccount}) {
       return administer(async () => {

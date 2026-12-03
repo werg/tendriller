@@ -62,8 +62,9 @@ test('close settles a pending authorization, including before identity arrives',
   let release;
   const session = { extensions: { call: () => new Promise(resolve => { release = resolve; }) } };
   const transport = requestHomeSharing(session, 'https://home.example', { targetWindow: w.child, homeWindow: w.home });
-  transport.close(); release(device);
+  transport.close();
   await assert.rejects(transport.ready, /cancelled/);
+  release(device);
 });
 
 test('revocation queued during hydration is incorporated before the older admission is consumed', async () => {
@@ -157,4 +158,18 @@ test('coalesces cold witness retries and delivers a source revocation arriving d
     await until(()=>released.length===count);
     changed();await tick();assert.equal(shares.length,count,'cancelled transfer receives no later publications');
   }finally{release();responder.close();}
+});
+
+
+test('closed Home windows settle promptly and status callbacks cannot break verification', async () => {
+  const w = windows(), states=[];
+  const session={extensions:{call:async name=>name.endsWith('identity')?device:{status:'verified'}}};
+  const transport=requestHomeSharing(session,'https://home.example',{targetWindow:w.child,homeWindow:w.home,onState:phase=>{states.push(phase);throw Error('UI callback failed');}});
+  await tick();
+  reply(w,'pending');
+  assert.deepEqual(states,['opening','waiting-approval']);
+  w.home.closed=true;
+  await assert.rejects(transport.ready,/HOME_WINDOW_CLOSED/);
+  assert.equal(states.at(-1),'error');
+  transport.close();
 });

@@ -52,7 +52,7 @@ export function attachHomeSharingResponder({session,getPageBridge,isAllowedOrigi
     try {
       const candidates=await session.authority.query({kind:'devices',publicKey:peer.publicKey,target:peer.logId});
       let generation=candidates?.find(g=>g.wrapKey===peer.wrapKey && g.capabilities?.includes('member'))?.generation;
-      if(!generation && requestDeviceAuthorization)generation=await requestDeviceAuthorization({origin:peer.origin,logId:peer.logId,publicKey:peer.publicKey,wrapKey:peer.wrapKey,nonce:peer.nonce});
+      if(!generation && requestDeviceAuthorization){post(peer,{type:'pending'});generation=await requestDeviceAuthorization({origin:peer.origin,logId:peer.logId,publicKey:peer.publicKey,wrapKey:peer.wrapKey,nonce:peer.nonce});}
       if(!HEX.test(generation??'') || await session.authority.query({kind:'authorized',generation,publicKey:peer.publicKey,wrapKey:peer.wrapKey,target:peer.logId,capability:'member'})!==true)
         throw new Error('Approve this device in Home before it can join this page.');
       peer.generation=generation;peer.pending=false;
@@ -101,11 +101,14 @@ export function attachHomeSharingResponder({session,getPageBridge,isAllowedOrigi
 }
 
 /** Opens Home from a gesture; only evidence and recipient-encrypted capsules cross origins. */
-export function requestHomeSharing(session,homeUrl,{targetWindow=globalThis,homeWindow,timeoutMs=90000,onError}={}) {
+export function requestHomeSharing(session,homeUrl,{targetWindow=globalThis,homeWindow,timeoutMs=90000,onError,onState}={}) {
   const origin=secureOrigin(homeUrl),peer=homeWindow??targetWindow.open(homeUrl,'_blank');
   if(!peer)throw new Error('Allow a Home window to authorize this device.');
-  const nonce=hex(crypto.getRandomValues(new Uint8Array(16)));let closed=false,stop;
-  const close=()=>{closed=true;stop?.();};
+  const report=state=>{try{onState?.(state);}catch{}};
+  const nonce=hex(crypto.getRandomValues(new Uint8Array(16)));let closed=false,stop,cancelReady;
+  const cancelled=new Promise((_,reject)=>{cancelReady=reject;});
+  const close=()=>{if(closed)return;closed=true;stop?.();cancelReady(new Error('Home authorization cancelled.'));report('closed');};
+  report('opening');
   const ready=(async()=>{
     const {logId,publicKey,wrapKey}=await session.extensions.call('admission.sharing.identity',[]);
     if(closed || session.signal?.aborted)throw new Error('Home authorization cancelled.');
@@ -115,7 +118,7 @@ export function requestHomeSharing(session,homeUrl,{targetWindow=globalThis,home
       const cas=createEvidenceExchange({post:payload=>peer.postMessage({channel:CHANNEL,nonce,logId,...payload},origin),readNodes:hashes=>session.extensions.call('admission.sharing.readNodes',[hashes]),releasePrepared:transfer=>session.extensions.call('admission.sharing.releasePrepared',[transfer])});
       const verifyOptions={step:(value,options)=>session.extensions.call('admission.sharing.verifyStep',[value,options]),cancelVerification:token=>session.extensions.call('admission.sharing.cancelVerification',[token]),requestNodes:hashes=>cas.requestNodes(hashes),closed:()=>closed};
       const cleanup=()=>{try{peer.postMessage({channel:CHANNEL,type:'detach',nonce,logId},origin);}catch{}cas.close();clearInterval(retry);clearTimeout(timer);clearTimeout(retryWork);targetWindow.removeEventListener('message',onMessage);session.signal?.removeEventListener('abort',close);};
-      const fail=error=>{if(!admitted){closed=true;cleanup();reject(error);}else onError?.(error);};
+      const fail=error=>{if(!admitted){closed=true;cleanup();report('error');reject(error);}else onError?.(error);};
       async function receiveQueuedEvidence() {
         // Verification yields to the message loop. Include revocations that arrived while
         // the older admission was being hydrated before asking the Worker to accept it.
@@ -145,13 +148,14 @@ export function requestHomeSharing(session,homeUrl,{targetWindow=globalThis,home
           } catch(error){onError?.(error);retryWork=setTimeout(()=>{retryWork=undefined;void drain();},1000);break;}
           cas.acknowledge(d.packet,d.sourcePacket,d.capsule?.authority);
           queue.splice(index,1);
-          if(!admitted && d.type==='admission'){admitted=true;clearTimeout(timer);clearInterval(retry);resolve({received:true});}
+          if(!admitted && d.type==='admission'){admitted=true;clearTimeout(timer);clearInterval(retry);report('ready');resolve({received:true});}
         }}finally{working=false;}
       }
       function onMessage(event) {
         const d=event.data;
         if(closed || event.source!==peer || event.origin!==origin || d?.channel!==CHANNEL || d.nonce!==nonce || d.logId!==logId)return;
         if(cas.accept(d))return;
+        if(d.type==='pending'){report('waiting-approval');return;}
         if(d.type==='error'){fail(new Error(d.message || 'Home authorization failed.'));return;}
         if(d.type==='bridge-request' && HEX.test(d.id??'')) {
           if(exporting)return;exporting=true;
@@ -162,13 +166,13 @@ export function requestHomeSharing(session,homeUrl,{targetWindow=globalThis,home
         const duplicate=JSON.stringify(d);
         if(queue.some(old=>JSON.stringify(old)===duplicate))return;
         if(queue.length>=64){const error=new Error('Home evidence queue exceeded its bound; reconnect to resume verification.');closed=true;cleanup();if(admitted)onError?.(error);else reject(error);return;}
-        queue.push(d);void drain();
+        if(!admitted)report('checking');queue.push(d);void drain();
       }
-      const request=()=>{try{peer.postMessage({channel:CHANNEL,type:'request',logId,device:{publicKey,wrapKey},nonce},origin);}catch{}};
+      const request=()=>{if(peer.closed){fail(new Error('HOME_WINDOW_CLOSED'));return;}try{peer.postMessage({channel:CHANNEL,type:'request',logId,device:{publicKey,wrapKey},nonce},origin);}catch{}};
       const retry=setInterval(request,1000),timer=setTimeout(()=>fail(new Error('Home authorization timed out.')),timeoutMs);
       stop=()=>{cleanup();queue.length=0;if(!admitted)reject(new Error('Home authorization cancelled.'));};
       targetWindow.addEventListener('message',onMessage);session.signal?.addEventListener('abort',close,{once:true});request();
     });
   })();
-  return {ready,close};
+  return {ready:Promise.race([ready,cancelled]),close};
 }

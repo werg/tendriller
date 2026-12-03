@@ -37,7 +37,7 @@ const baseState = phase => ({
   pending: [], invites: [], notices: [], error: null,
 });
 
-async function mount(browser, { phase, viewport, mobile = false, hash = '', state = {}, confirmAnswer = true }) {
+async function mount(browser, { phase, viewport, mobile = false, hash = '', state = {}, configuration = null, confirmAnswer = true }) {
   const context = await browser.newContext({ viewport, isMobile: mobile, hasTouch: mobile });
   const page = await context.newPage();
   const { view, qr } = await bundles;
@@ -50,7 +50,7 @@ async function mount(browser, { phase, viewport, mobile = false, hash = '', stat
   // A real origin (like the scanned link), so the view can drop the fragment with history.replaceState.
   await page.route('https://notes.pages.example/**', route => route.fulfill({ contentType: 'text/html', body: '<!doctype html><title>Notes</title><body></body>' }));
   await page.goto(`https://notes.pages.example/${hash ? '#' + hash : ''}`);
-  await page.evaluate(async ({ view, qr, initial }) => {
+  await page.evaluate(async ({ view, qr, initial, configuration }) => {
     document.body.innerHTML = '<section id="devices"></section>';
     (0, eval)(qr);
     window.calls = [];
@@ -68,8 +68,8 @@ async function mount(browser, { phase, viewport, mobile = false, hash = '', stat
         return state;
       } } };
     const module = await import(URL.createObjectURL(new Blob([view], { type: 'text/javascript' })));
-    window.view = module.mountDevices({ root: document.getElementById('devices'), session, pageUrl: 'https://notes.pages.example/', storage: null });
-  }, { view, qr, initial: { ...baseState(phase), ...state } });
+    window.view = module.mountDevices({ root: document.getElementById('devices'), session, pageUrl: 'https://notes.pages.example/', storage: null, configuration });
+  }, { view, qr, initial: { ...baseState(phase), ...state }, configuration });
   return { context, page };
 }
 
@@ -277,3 +277,17 @@ for (const [label, viewport, mobile] of [['desktop', { width: 1280, height: 800 
     } finally { await context.close(); }
   });
 }
+
+
+test('Home removal reviews membership and connected access as one intent',async()=>{
+  const {context,page}=await mount(browser,{phase:'admitted',viewport:{width:390,height:844},configuration:{homeSetup:{kind:'account'}},state:{members:[...baseState('admitted').members,{publicKey:OTHER,label:'Old phone',subject:'device',reader:true,writer:true}]}});
+  try{
+    await page.getByRole('button',{name:'Remove device',exact:true}).click();
+    await page.getByText('Remove Old phone from Home and pages connected to it?',{exact:false}).waitFor();
+    assert.equal(await page.evaluate(()=>window.calls.some(c=>c.name==='admission.removeHomeDevice')),false);
+    await page.locator('.ds-confirm button').filter({hasText:/Remove/}).click();
+    await page.waitForFunction(()=>window.calls.some(c=>c.name==='admission.removeHomeDevice'));
+    assert.equal(await page.evaluate(()=>window.calls.filter(c=>c.name==='admission.removeHomeDevice').length),1);
+    assert.equal(await page.evaluate(()=>window.calls.some(c=>c.name==='admission.remove')),false);
+  }finally{await context.close();}
+});
