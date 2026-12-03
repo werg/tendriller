@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { chromium } from '@playwright/test';
 import { build } from 'esbuild';
 import { closeAppSheet, measureDetailNavigation } from '../../harness/detail-navigation.mjs';
+import { waitFor } from '../../harness/wait-for.mjs';
 import { createRuntime, EXECUTORS } from '../../../test/chaos/driver.mjs';
 
 // The actual docs/tutorial page, helpers and DOM in Chromium. Deterministic session boundary: the browser owner is a
@@ -477,8 +478,8 @@ test('a removed device writes nothing more: pagehide and closing the tab leave n
   const { page, errors, context } = await open(t, { local: true });
   await settled(page);
   await page.locator('#note').fill('Unsent draft on a removed device');
-  // The live view persisted its snapshot and the draft is stored before the removal.
-  await page.waitForFunction(async () => (await indexedDB.databases()).some(db => db.name.startsWith('chronolog-views:')));
+  // Establish a view database before removal so the wipe checks have storage to remove.
+  await waitFor(() => page.evaluate(async () => (await indexedDB.databases()).some(db => db.name.startsWith('chronolog-views:'))), 'the view database exists before removing the device', 8000);
   assert.ok(await page.evaluate(() => Object.keys(localStorage).some(key => key.startsWith('tendril-page:'))));
   await page.evaluate(() => fixture.removed());
   await page.getByRole('heading', { name: 'This device was removed' }).waitFor();
@@ -509,7 +510,7 @@ test('two tabs of one profile, entered through different bases: only one confirm
   const second = await open(t, { local: true, base: '/s/abcdefghijklmnopqrstuvwxyz/', context: first.context });
   await settled(second.page);
   await second.page.locator('#note').fill('Draft in the second tab');
-  await second.page.waitForFunction(async () => (await indexedDB.databases()).some(db => db.name.startsWith('chronolog-views:')));
+  await waitFor(() => second.page.evaluate(async () => (await indexedDB.databases()).some(db => db.name.startsWith('chronolog-views:'))), 'the shared view database exists before removing the device', 8000);
   // Only the first tab's admission controller confirms the removal.
   await first.page.evaluate(() => fixture.removed());
   for (const { page } of [first, second]) {
