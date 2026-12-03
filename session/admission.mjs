@@ -1266,6 +1266,12 @@ export function createAdmission(session, {
     // Paranoid mode admits nobody by policy: an administrator approves each device (the account's
     // known role is still offered as the approval's role).
     if (paranoidOf(perms.admission) && via !== null) { reason = 'paranoid_mode'; via = null; }
+    // A Home relationship admits this account's devices through maintained source evidence.
+    // Administrators can explicitly grant independent membership, so their automatic duties
+    // must not turn a host attestation into that permanent override.
+    if (subj === 'device' && Object.values(perms.admission?.observationSources ?? {}).some(source => source.accountId === payload.accountId)) {
+      reason = 'observation_required'; via = null;
+    }
     return { attestation: value, payload, via, reason, invite: matchedInvite, groupRule, accountGrant };
   }
 
@@ -1716,6 +1722,7 @@ export function createAdmission(session, {
 
   async function unlockWithKeyring(bytes) {
     if (session.isMember(identity.publicKey)) return state;
+    if (subject === 'agent') throw failure('KEYRING_OWNER_ONLY', 'A passkey lets in only your own devices on your own account.');
     mark('admission:keyring-unlock');
     const keys = await deriveKeyringKeys(bytes, applicationId);
     try {
@@ -2215,7 +2222,9 @@ export function createAdmission(session, {
           }
           return await administer(async () => {
             if (observation) {
-              const name='custody-'+keys.publicKey.slice(0,56);
+              const custodyHash = await sha256Hex(new TextEncoder().encode('tendriller/home-custody/v1:' + keys.publicKey));
+              // Preserve all 256 hash bits within the lowercase 64-character observation-name limit.
+              const name = 'custody-' + BigInt('0x' + custodyHash).toString(36);
               await acceptedAccessChange(await session.observations.connect({name,source:observation.source,projection:observation.projection,exportName:observation.exportName}));
               const current=await session.observations.get(name);
               if (current?.status!=='verified' || current.permitted!==true || JSON.stringify(current.result?.value)!==JSON.stringify(observation.expected)) throw failure('SHARING_CUSTODY_EXPIRED');
