@@ -44,7 +44,9 @@ describe('the paranoid notice in the page document', () => {
     for (let i = 0; i < 2; i++) {
       const response = await req(h.page_url, { headers: navigation });
       expect(response.status).toBe(200);
-      expect(config(await response.text()).paranoia).toEqual({ notice: expect.arrayContaining(['admin-snapshots']) });
+      // This multisig page has no optional host capabilities. Snapshot correctness
+      // is independently verified in every mode, so it is never a notice trade.
+      expect(config(await response.text()).paranoia).toEqual({ notice: [] });
       expect(response.headers.get('Cache-Control')).toBe('private, no-store');
       expect(response.headers.get('ETag')).toBeNull();
       expect(response.headers.get('Vary')).toMatch(/Cookie/u);
