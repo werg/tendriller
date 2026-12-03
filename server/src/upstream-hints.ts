@@ -11,6 +11,7 @@
 import { allows, hasAgentScope, type Principal } from './access';
 import { authorityRecord, type AuthorityRecord } from '../../contract/authority.mjs';
 import { readControlState } from './control-replay';
+import { loadControlCasRows, loadControlOpRows, publicHistory } from './history-archive';
 import { activeLogId, GENESIS_KEY, isParanoid, publicationsBranches, type ControlState } from './control-state';
 import { broadcastUpstreamHint } from './discovery';
 import type { Env } from './env';
@@ -114,10 +115,37 @@ function saveUpstreamWatches(t: Tendril, watches: UpstreamWatchRecord[]): void {
 
 async function resolveSameHostTendrilId(url: URL, env: Env): Promise<string | null> {
   const label = parsePageHostLabel(url, env);
-  if (!label) return null;
-  if (TENDRIL_ID_RE.test(label)) return label;
-  const sub = await resolveSubdomainRequest(url, env).catch(() => null);
-  return sub?.record?.tendril_id ?? null;
+  if (label) {
+    if (TENDRIL_ID_RE.test(label)) return label;
+    const sub = await resolveSubdomainRequest(url, env).catch(() => null);
+    return sub?.record?.tendril_id ?? null;
+  }
+  // Resolve canonical same-host directory URLs (`/templates/<name>` and `/@<team>/<path>`).
+  if (env.ACCOUNTS && url.origin === new URL(publicBase(env)).origin) {
+    const tpl = /^\/templates\/([a-z0-9][a-z0-9-]{0,47})(?:\/.*)?$/u.exec(url.pathname);
+    if (tpl) {
+      const row = await env.ACCOUNTS.prepare('SELECT tendril_id FROM official_templates WHERE name = ? LIMIT 1')
+        .bind(tpl[1]!).first<{ tendril_id: string }>().catch(() => null);
+      if (row?.tendril_id) return row.tendril_id;
+    }
+    const teamRoute = /^\/@([a-z0-9][a-z0-9-]{1,39})(?:\/(.*))?$/u.exec(url.pathname);
+    if (teamRoute) {
+      const slug = teamRoute[1]!;
+      const rest = (teamRoute[2] || '').replace(/^\/+|\/+$/gu, '');
+      const proxyIdx = rest.search(/(?:^|\/)(?:_tendril\/|_publications\/)/u);
+      const routeKey = (proxyIdx >= 0 ? rest.slice(0, proxyIdx) : rest).replace(/^\/+|\/+$/gu, '').toLowerCase();
+      if (!routeKey) {
+        const team = await env.ACCOUNTS.prepare('SELECT home_tendril_id FROM teams WHERE slug = ? LIMIT 1')
+          .bind(slug).first<{ home_tendril_id: string | null }>().catch(() => null);
+        return team?.home_tendril_id ?? null;
+      }
+      const route = await env.ACCOUNTS.prepare(
+        `SELECT r.tendril_id FROM team_routes r JOIN teams t ON t.id = r.team_id WHERE t.slug = ? AND r.path = ? LIMIT 1`,
+      ).bind(slug, routeKey).first<{ tendril_id: string }>().catch(() => null);
+      if (route?.tendril_id) return route.tendril_id;
+    }
+  }
+  return null;
 }
 
 async function resolveOneHint(t: Tendril, watch: UpstreamWatchRecord): Promise<UpstreamHintRecord | null> {
@@ -215,6 +243,37 @@ export async function readPublicUpstreamHead(t: Tendril, branch = 'main'): Promi
   }, 200, HEADERS);
 }
 
+/** Original facts only. A descriptor without this complete held witness cannot be applied. */
+async function publicationWitness(t: Tendril, state: ControlState) {
+  const maximum = 16 * 1024 * 1024;
+  let bytes = state.genesisBytes.byteLength;
+  const account = (raw: Uint8Array): AuthorityRecord => {
+    bytes += raw.byteLength;
+    if (bytes > maximum) throw new HttpError(413, 'upstream_witness_limit', 'Publication replay evidence exceeds the bounded transfer; use ordinary source synchronization.');
+    return authorityRecord(raw);
+  };
+  const operations = new Map<string, Uint8Array>();
+  for (const row of await loadControlOpRows(t)) operations.set(row.op_id, row.raw);
+  for await (const row of publicHistory(t, state.logId)) {
+    operations.set(row.op_id, row.raw);
+    if (operations.size > 4096) throw new HttpError(413, 'upstream_witness_limit', 'Publication replay history requires ordinary source synchronization.');
+  }
+  if (operations.size > 4096) throw new HttpError(413, 'upstream_witness_limit', 'Publication replay history requires ordinary source synchronization.');
+  const signed = [...operations.values()].map(account);
+  const cas = new Map((await loadControlCasRows(t)).map(row => [row.hash, row.bytes]));
+  for (const row of t.db.all<{ hash: string; bytes: ArrayBuffer | Uint8Array }>('SELECT hash, bytes FROM mailbox_cas ORDER BY hash')) {
+    cas.set(row.hash, row.bytes instanceof Uint8Array ? row.bytes : new Uint8Array(row.bytes));
+  }
+  if (cas.size > 8192) throw new HttpError(413, 'upstream_witness_limit', 'Publication replay dependencies require ordinary source synchronization.');
+  const observationRefs = state.control.verifiedFactEvidence.flatMap(evidence => {
+    const payload = evidence.payload as { logId?: unknown; certificate?: unknown };
+    return evidence.kind === 'observation' && payload.logId === state.logId && typeof payload.certificate === 'string' ? [payload.certificate] : [];
+  });
+  if (observationRefs.length > 128) throw new HttpError(413, 'upstream_witness_limit', 'Publication replay has too many external dependencies.');
+  return { format: 'tendriller-publication-witness/v1', genesis: authorityRecord(state.genesisBytes),
+    operations: signed, casNodes: [...cas].map(([hash, raw]) => ({ hash, bytes: account(raw) })), observationRefs: [...new Set(observationRefs)].sort() };
+}
+
 /**
  * Public CORS-enabled signed release descriptor (`GET _tendril/upstream/release?branch=main`)
  * for `openRead` Template Tendrils. Includes the stored canonical `genesis` and signed `$publications`
@@ -227,10 +286,12 @@ export async function readPublicUpstreamRelease(t: Tendril, branch = 'main'): Pr
   }
   const cleanBranch = /^[a-zA-Z0-9._/-]{1,80}$/u.test(branch.trim()) ? branch.trim() : 'main';
   const control = await readControlState(t).catch(() => null);
+  if (!control || control.genesis.privateLog) return json({ error: 'upstream_public_history_required' }, 409, PUBLIC_CORS_HEADERS);
   const pubs = control ? publicationsBranches(control) : null;
-  const effectiveBranch = pubs?.branches?.[cleanBranch] ? cleanBranch : (pubs?.defaultBranch ?? cleanBranch);
+  const effectiveBranch = cleanBranch;
   const branchData = pubs?.branches?.[effectiveBranch] ?? null;
   const current = branchData?.current as Record<string, unknown> | null | undefined;
+  if (!current) return json({ error: 'upstream_release_missing' }, 404, PUBLIC_CORS_HEADERS);
   const v = servedVersion(t, effectiveBranch) || t.db.get<number>('current', 0);
   const diskFiles = v > 0
     ? versionFiles(t, v).map(f => ({ path: f.path, type: f.type, size: f.size, hash: f.hash }))
@@ -255,8 +316,11 @@ export async function readPublicUpstreamRelease(t: Tendril, branch = 'main'): Pr
   const buildersTopic = controlTopics.$builders as { distrusted?: unknown } | undefined;
   const reducersTopic = controlTopics.$reducers as { runtime?: unknown; imports?: unknown; topics?: unknown } | undefined;
 
+  const witness = await publicationWitness(t, control);
+
   return json({
     format: 'tendriller-upstream-release/v1',
+    witness,
     logId: activeLogId(t),
     branch: effectiveBranch,
     revision,

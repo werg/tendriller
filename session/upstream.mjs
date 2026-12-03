@@ -10,6 +10,7 @@
  * - Every downloaded release asset is SHA-256 verified before signing or publishing.
  * - Paranoid pages NEVER register host watches or consume host hints (direct polling only).
  */
+import { replayUpstreamRelease, bindUpstreamDescriptor, assertUpstreamApplicable } from './upstream-proof.mjs';
 import { createCrossLogWatcher } from '@chronolog/peer-session/browser';
 import { preparePublication, publicationFileHash } from './publication.mjs';
 import { publishPrivateRelease } from './private-publication.mjs';
@@ -66,6 +67,7 @@ export function normalizeUpstreamSpec(raw) {
     baseReleaseRev,
     baseTreeRoot,
     bundleHash,
+    manifestHash: typeof raw.manifestHash === 'string' && HEX64_RE.test(raw.manifestHash) ? raw.manifestHash : null,
     version,
     sourceCommit,
     policy,
@@ -121,7 +123,11 @@ export async function fetchUpstreamDescriptor(upstream, { fetcher = globalThis.f
   if (upstream.kind === 'home-bundle') {
     const res = await fetcher(upstream.url, { headers: { Accept: 'application/json' }, signal });
     if (!res.ok) throw fail('UPSTREAM_FETCH_FAILED', `Upstream manifest request failed (${res.status}).`, { status: res.status });
-    const manifest = await res.json();
+    const manifestText = await boundedResponseText(res, 1024 * 1024);
+    const manifest = JSON.parse(manifestText);
+    const manifestVerified = upstream.manifestHash !== null && upstream.manifestHash !== undefined &&
+      await publicationFileHash(encoder.encode(manifestText)) === upstream.manifestHash;
+    if (upstream.manifestHash && !manifestVerified) throw fail('UPSTREAM_MANIFEST_HASH_MISMATCH', 'The release manifest does not match the independently pinned artifact hash.');
     if (manifest?.format !== 'tendriller-home-bundle/v1' || !Array.isArray(manifest.files)) {
       throw fail('UPSTREAM_MANIFEST_INVALID', 'Upstream manifest is not a valid tendriller-home-bundle/v1 document.');
     }
@@ -136,7 +142,7 @@ export async function fetchUpstreamDescriptor(upstream, { fetcher = globalThis.f
     const bundleHash = typeof manifest.bundleHash === 'string' && HEX64_RE.test(manifest.bundleHash)
       ? manifest.bundleHash
       : await publicationFileHash(encoder.encode(JSON.stringify(files.map(f => [f.path, f.hash]))));
-    return {
+    const descriptor = {
       kind: 'home-bundle',
       logId: null,
       branch: upstream.branch,
@@ -151,139 +157,57 @@ export async function fetchUpstreamDescriptor(upstream, { fetcher = globalThis.f
       entry: String(manifest.entry || 'index.html'),
       files,
       changelog: Array.isArray(manifest.changelog) ? manifest.changelog.map(String) : [],
-      verified: true,
+      verified: manifestVerified,
     };
+    return manifestVerified ? bindUpstreamDescriptor(descriptor, { source: upstream.logId, url: upstream.url, packets: [] }) : descriptor;
   }
 
-  // Standard `openRead` Tendril upstream: prefer signed CORS-enabled `_tendril/upstream/release`,
-  // falling back to `_tendril/application?bootstrap=1` for older hosts or fixtures.
+  if (!upstream.logId) throw fail('UPSTREAM_SOURCE_PIN_REQUIRED', 'Pin the independently obtained source log ID before inspecting a Tendril release.');
   const baseUrl = upstream.url.endsWith('/') ? upstream.url : `${upstream.url}/`;
   const releaseUrl = new URL(`_tendril/upstream/release?branch=${encodeURIComponent(upstream.branch)}`, baseUrl).href;
-  let relRes = await fetcher(releaseUrl, { headers: { Accept: 'application/json' }, signal }).catch(() => null);
-  if (relRes && relRes.ok) {
-    const rel = await relRes.json();
-    if (rel?.format === 'tendriller-upstream-release/v1' && Array.isArray(rel.files)) {
-      let remoteLogId = typeof rel.logId === 'string' && LOG_ID_RE.test(rel.logId) ? rel.logId : null;
-      let cryptoVerified = false;
-      // Cryptographically verify genesis logId and signed $publications op whenever present.
-      if (rel.genesis || rel.publicationOp) {
-        const [{ bytesToHex, decodeLogGenesis, decodeSignedOperation, genesisLogId, verifySignedOperation }, { authorityRecordBytes }] = await Promise.all([
-          import('@chronolog/peer-session'),
-          import('../contract/authority.mjs'),
-        ]);
-        if (rel.genesis) {
-          const rawId = genesisLogId(decodeLogGenesis(authorityRecordBytes(rel.genesis)));
-          const derivedLogId = typeof rawId === 'string' ? rawId : bytesToHex(rawId);
-          if (remoteLogId && derivedLogId !== remoteLogId) {
-            throw fail('UPSTREAM_LOG_ID_MISMATCH', `Upstream genesis logId ${derivedLogId} does not match claimed ${remoteLogId}.`);
-          }
-          remoteLogId = derivedLogId;
-          cryptoVerified = true;
-        }
-        if (rel.publicationOp) {
-          const verified = await verifySignedOperation(decodeSignedOperation(authorityRecordBytes(rel.publicationOp))).catch(() => null);
-          if (!verified) throw fail('UPSTREAM_SIGNATURE_INVALID', 'Upstream release operation signature failed ML-DSA-65 verification.');
-          cryptoVerified = true;
-        }
-      }
-      if (upstream.logId && remoteLogId && remoteLogId !== upstream.logId) {
-        throw fail('UPSTREAM_LOG_ID_MISMATCH', `Upstream logId ${remoteLogId} does not match pinned ${upstream.logId}.`, {
-          expected: upstream.logId,
-          actual: remoteLogId,
-        });
-      }
-      const signer = typeof rel.signer === 'string' ? rel.signer : null;
-      if (upstream.trustedSigners.length > 0 && (!signer || !upstream.trustedSigners.includes(signer))) {
-        throw fail('UPSTREAM_SIGNER_UNTRUSTED', 'Upstream release signer is not in trustedSigners.', { signer });
-      }
-      const distrusted = rel.builders?.distrusted ?? [];
-      if (signer && Array.isArray(distrusted) && distrusted.includes(signer)) {
-        throw fail('UPSTREAM_SIGNER_SANCTIONED', 'Upstream release signer is sanctioned in $builders.', { signer });
-      }
-      const revision = Number(rel.revision ?? rel.servedVersion ?? 0);
-      const assetVer = Number(rel.servedVersion || revision || 1);
-      const files = rel.files.map(f => ({
-        path: String(f.path),
-        type: String(f.type || 'application/octet-stream'),
-        size: Number(f.size || 0),
-        hash: String(f.hash || ''),
-        url: new URL(`_publications/${encodeURIComponent(String(assetVer))}/${String(f.path)}`, baseUrl).href,
-      }));
-      return {
-        kind: 'tendril',
-        logId: remoteLogId,
-        branch: rel.branch || upstream.branch,
-        revision,
-        version: rel.version ?? (revision ? `v${revision}` : null),
-        sourceCommit: typeof rel.commitSha === 'string' ? rel.commitSha : null,
-        bundleHash: typeof rel.treeRoot === 'string' ? rel.treeRoot : null,
-        treeRoot: typeof rel.treeRoot === 'string' ? rel.treeRoot : null,
-        derivation: typeof rel.derivation === 'string' ? rel.derivation : null,
-        signer,
-        runtime: rel.reducers?.runtime ?? null,
-        reducers: rel.reducers ?? null,
-        entry: String(rel.entry || 'index.html'),
-        files,
-        changelog: Array.isArray(rel.changelog) ? rel.changelog.map(String) : [],
-        verified: cryptoVerified || Boolean(remoteLogId && rel.treeRoot),
-      };
-    }
-  }
-
-  // Fallback: fetch control bootstrap state (`_tendril/application?bootstrap=1`).
-  const bootUrl = new URL('_tendril/application?bootstrap=1', baseUrl).href;
-  const res = await fetcher(bootUrl, { headers: { Accept: 'application/json' }, signal });
-  if (!res.ok) throw fail('UPSTREAM_FETCH_FAILED', `Upstream bootstrap request failed (${res.status}).`, { status: res.status });
-  const boot = await res.json();
-  const remoteLogId = boot?.logId || boot?.application?.logId || boot?.control?.logId || null;
-  if (upstream.logId && remoteLogId && remoteLogId !== upstream.logId) {
-    throw fail('UPSTREAM_LOG_ID_MISMATCH', `Upstream logId ${remoteLogId} does not match pinned ${upstream.logId}.`, {
-      expected: upstream.logId,
-      actual: remoteLogId,
-    });
-  }
-  const pubs = boot?.control?.publications ?? boot?.publications ?? null;
-  const branchData = pubs?.branches?.[upstream.branch] ?? (upstream.branch === (pubs?.defaultBranch ?? 'main') ? pubs : null);
-  const current = branchData?.current ?? null;
-  if (!current || !Array.isArray(current.files)) {
-    throw fail('UPSTREAM_RELEASE_MISSING', `Upstream branch "${upstream.branch}" has no published release.`);
-  }
-  const signer = current.claim?.signer ?? current.author ?? null;
-  if (upstream.trustedSigners.length > 0 && (!signer || !upstream.trustedSigners.includes(signer))) {
-    throw fail('UPSTREAM_SIGNER_UNTRUSTED', 'Upstream release signer is not in trustedSigners.', { signer });
-  }
-  // Check $builders distrusted list on upstream control state.
-  const distrusted = boot?.control?.builders?.distrusted ?? [];
-  if (signer && Array.isArray(distrusted) && distrusted.includes(signer)) {
-    throw fail('UPSTREAM_SIGNER_SANCTIONED', 'Upstream release signer is sanctioned in $builders.', { signer });
-  }
-  const revision = Number(branchData?.revision ?? current.revision ?? 0);
-  const files = current.files.map(f => ({
-    path: String(f.path),
-    type: String(f.type || 'application/octet-stream'),
-    size: Number(f.size || 0),
-    hash: String(f.hash || ''),
-    url: new URL(`_publications/${encodeURIComponent(String(revision))}/${String(f.path)}`, baseUrl).href,
-  }));
-  const sourceCommit = current.commitSha ?? boot?.source?.headSha ?? null;
-  return {
-    kind: 'tendril',
-    logId: remoteLogId,
-    branch: upstream.branch,
-    revision,
-    version: current.version ?? (revision ? `v${revision}` : null),
-    sourceCommit,
-    bundleHash: current.treeRoot ?? null,
-    treeRoot: typeof current.treeRoot === 'string' ? current.treeRoot : null,
-    derivation: typeof current.derivation === 'string' ? current.derivation : null,
-    signer,
-    runtime: boot?.control?.reducers?.runtime ?? null,
-    reducers: boot?.control?.reducers ?? null,
-    entry: String(current.entry || 'index.html'),
-    files,
+  const response = await fetcher(releaseUrl, { headers: { Accept: 'application/json' }, signal });
+  if (!response.ok) throw fail('UPSTREAM_HISTORY_REQUIRED', `The source did not provide replayable publication evidence (${response.status}).`);
+  const rel = JSON.parse(await boundedResponseText(response, 40 * 1024 * 1024));
+  if (rel.logId && rel.logId !== upstream.logId) throw fail('UPSTREAM_LOG_ID_MISMATCH', 'The source does not match the pinned log ID.');
+  if (rel.format !== 'tendriller-upstream-release/v1') throw fail('UPSTREAM_HISTORY_REQUIRED', 'A replayable publication descriptor is required.');
+  const replay = await replayUpstreamRelease(upstream, rel);
+  const { current, branch, topics } = replay;
+  const signer = current.author ?? current.claim?.signer ?? null;
+  if (upstream.trustedSigners.length > 0 && !upstream.trustedSigners.includes(signer)) throw fail('UPSTREAM_SIGNER_UNTRUSTED', 'The replayed publication does not match the target signer restriction.');
+  const distrusted = topics.$builders?.distrusted;
+  if (signer && (Array.isArray(distrusted) ? distrusted.includes(signer) : distrusted && Object.hasOwn(distrusted, signer))) throw fail('UPSTREAM_SIGNER_SANCTIONED', 'The publication signer is sanctioned by replayed source policy.');
+  const revision = branch.revision;
+  const assetVersion = Number.isSafeInteger(rel.servedVersion) && rel.servedVersion > 0 ? rel.servedVersion : revision;
+  const files = current.files.map(f => ({ path: f.path, type: f.type, size: f.size, hash: f.hash,
+    url: new URL(`_publications/${encodeURIComponent(String(assetVersion))}/${f.path}`, baseUrl).href }));
+  return bindUpstreamDescriptor({ kind: 'tendril', logId: upstream.logId, branch: upstream.branch, revision,
+    version: current.version ?? null, sourceCommit: current.commitSha ?? null,
+    bundleHash: current.treeRoot ?? null, treeRoot: current.treeRoot ?? null,
+    derivation: current.derivation ?? null, signer, runtime: topics.$reducers?.runtime ?? null,
+    reducers: topics.$reducers, entry: current.entry, files,
     changelog: Array.isArray(current.changelog) ? current.changelog.map(String) : (current.message ? [String(current.message)] : []),
-    verified: Boolean(remoteLogId && (current.opId || current.claim || current.treeRoot)),
-  };
+    verified: true,
+  }, { source: upstream.logId, url: upstream.url, packets: replay.packets });
+}
+
+async function boundedResponseText(response, maximum) {
+  const declared = Number(response.headers.get('content-length'));
+  if (declared > maximum) throw fail('UPSTREAM_WITNESS_LIMIT', 'The source evidence exceeds the download limit.');
+  const reader = response.body?.getReader();
+  if (!reader) throw fail('UPSTREAM_HISTORY_REQUIRED');
+  const chunks = []; let size = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > maximum) throw fail('UPSTREAM_WITNESS_LIMIT', 'The source evidence exceeds the download limit.');
+      chunks.push(value);
+    }
+  } finally { await reader.cancel().catch(() => {}); }
+  const bytes = new Uint8Array(size); let offset = 0;
+  for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
+  return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
 }
 
 /**
@@ -458,6 +382,9 @@ export async function inspectUpstream(session, { upstream = null, configuration 
   }
   const remote = await fetchUpstreamDescriptor(resolved, { fetcher, signal });
 
+  if (!remote.verified) return { status: 'blocked', fastForwardEligible: false, blockedReason: 'artifact_pin_required',
+    upstream: resolved, remote, ahead: 0, behind: 0, changelog: remote.changelog, verified: false, reducerMigration: null };
+
   // Enforce monotonic revision against pinned baseline (no silent downgrades).
   if (resolved.baseReleaseRev !== null && remote.revision !== null && remote.revision < resolved.baseReleaseRev) {
     throw fail('UPSTREAM_DOWNGRADE_REFUSED', `Upstream revision ${remote.revision} is older than baseline ${resolved.baseReleaseRev}.`);
@@ -621,6 +548,7 @@ export async function applyFastForwardUpgrade(session, inspection, {
     throw fail(code, `Cannot fast-forward upgrade (status: ${inspection?.status ?? 'unknown'}).`);
   }
   const { remote, upstream } = inspection;
+  await assertUpstreamApplicable(session, upstream, remote);
   onProgress({ step: 'fetch', message: `Downloading ${remote.files.length} verified release files…` });
 
   const entries = [];
@@ -630,6 +558,7 @@ export async function applyFastForwardUpgrade(session, inspection, {
     const res = await fetcher(file.url, { signal });
     if (!res.ok) throw fail('UPSTREAM_ASSET_FETCH_FAILED', `Could not download ${file.path} (${res.status}).`);
     let bytes = new Uint8Array(await res.arrayBuffer());
+    if (!HEX64_RE.test(file.hash)) throw fail('UPSTREAM_FILE_HASH_REQUIRED', `Missing signed asset hash for ${file.path}.`);
     if (file.hash) {
       const actualHash = await publicationFileHash(bytes);
       if (actualHash !== file.hash) {
@@ -691,6 +620,7 @@ export async function applyFastForwardUpgrade(session, inspection, {
     }
   } catch { /* optional */ }
 
+  await assertUpstreamApplicable(session, upstream, remote);
   onProgress({ step: 'publish', message: encrypted ? 'Re-encrypting release for your key group…' : 'Signing and publishing verified release…' });
 
   const appId = configuration?.applicationId || session?.applicationId || null;

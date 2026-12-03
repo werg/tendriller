@@ -28,8 +28,6 @@ import {
   readUpgradeWatchdog,
   rollbackToRelease,
 } from '../../session/upstream.mjs';
-import { createLogGenesis, createSigningIdentity, exportSigningIdentity } from '@chronolog/peer-session';
-import { authorityRecord } from '../../contract/authority.mjs';
 import { buildOfficialTemplateManifest, listOfficialTemplates } from '../publish-official-templates.mjs';
 import { publicationFileHash } from '../../session/publication.mjs';
 import { analyzeTemplatePropagation, mergeUpstreamInGit } from '../../tools/cli/lib/upstream-merge.mjs';
@@ -37,75 +35,11 @@ import { analyzeTemplatePropagation, mergeUpstreamInGit } from '../../tools/cli/
 const enc = s => new TextEncoder().encode(s);
 const jsonRes = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 
-test('Phase 1: inspectUpstream enforces logId pinning, monotonic revision, sanctioned signers, runtime compatibility, and SHA-256 integrity', async () => {
-  const upstreamLogId = 'a'.repeat(64);
-  const honestSigner = 'b'.repeat(128);
-  const badSigner = 'c'.repeat(128);
+test('a pinned official manifest permits fast-forward and rejects asset tampering', async () => {
   const htmlBytes = enc('<!doctype html><title>{{title}}</title><p>v2</p>');
   const jsBytes = enc('console.log("v2");');
   const htmlHash = await publicationFileHash(htmlBytes);
   const jsHash = await publicationFileHash(jsBytes);
-
-  // 1. logId mismatch must fail closed
-  await assert.rejects(
-    () => inspectUpstream(null, {
-      upstream: { url: 'https://template.tendriller.site/', logId: upstreamLogId, branch: 'main' },
-      fetcher: async () => jsonRes({
-        logId: 'f'.repeat(64),
-        control: { publications: { defaultBranch: 'main', revision: 2, current: { files: [] } } },
-      }),
-    }),
-    err => err?.code === 'UPSTREAM_LOG_ID_MISMATCH',
-  );
-
-  // 2. Downgrade revision must fail closed
-  await assert.rejects(
-    () => inspectUpstream(null, {
-      upstream: { url: 'https://template.tendriller.site/', logId: upstreamLogId, baseReleaseRev: 5, branch: 'main' },
-      fetcher: async () => jsonRes({
-        logId: upstreamLogId,
-        control: { publications: { defaultBranch: 'main', revision: 4, current: { files: [], opId: '1'.repeat(64) } } },
-      }),
-    }),
-    err => err?.code === 'UPSTREAM_DOWNGRADE_REFUSED',
-  );
-
-  // 3. Sanctioned signer in $builders must fail closed
-  await assert.rejects(
-    () => inspectUpstream(null, {
-      upstream: { url: 'https://template.tendriller.site/', logId: upstreamLogId, branch: 'main' },
-      fetcher: async () => jsonRes({
-        logId: upstreamLogId,
-        control: {
-          builders: { distrusted: [badSigner] },
-          publications: { defaultBranch: 'main', revision: 2, current: { files: [], author: badSigner, opId: '1'.repeat(64) } },
-        },
-      }),
-    }),
-    err => err?.code === 'UPSTREAM_SIGNER_SANCTIONED',
-  );
-
-  // 4. Incompatible QuickJS runtime blocks cleanly instead of breaking replay
-  const mockSessionRuntime = {
-    async topic(name) {
-      if (name === '$reducers') return { runtime: { js: 'quickjs-ng@0.32.0-chronolog.3' } };
-      return null;
-    },
-  };
-  const blocked = await inspectUpstream(mockSessionRuntime, {
-    upstream: { url: 'https://template.tendriller.site/', logId: upstreamLogId, branch: 'main' },
-    fetcher: async () => jsonRes({
-      logId: upstreamLogId,
-      control: {
-        reducers: { runtime: { js: 'quickjs-ng@9.9.9-future' } },
-        publications: { defaultBranch: 'main', revision: 2, current: { files: [], author: honestSigner, opId: '1'.repeat(64) } },
-      },
-    }),
-  });
-  assert.equal(blocked.status, 'blocked');
-  assert.equal(blocked.blockedReason, 'runtime_incompatible');
-  assert.equal(blocked.fastForwardEligible, false);
-
   // 5. Valid fast-forward upgrade + SHA-256 tamper rejection + clean apply
   const validFetcher = async url => {
     if (String(url).endsWith('manifest.json')) {
@@ -127,6 +61,7 @@ test('Phase 1: inspectUpstream enforces logId pinning, monotonic revision, sanct
     return new Response('Not found', { status: 404 });
   };
 
+  const manifestHash = await publicationFileHash(new Uint8Array(await (await validFetcher('https://tendriller.dev/_tendril/home-bundle/manifest.json')).arrayBuffer()));
   const inspection = await inspectUpstream(null, {
     configuration: {
       applicationId: 'd'.repeat(64),
@@ -139,6 +74,7 @@ test('Phase 1: inspectUpstream enforces logId pinning, monotonic revision, sanct
           kind: 'home-bundle',
           url: 'https://tendriller.dev/_tendril/home-bundle/manifest.json',
           bundleHash: '0'.repeat(64),
+          manifestHash,
         },
       },
     },
@@ -476,6 +412,7 @@ test('Item 5: QuickJS reducer dry-run blocks sealed topics, allows compatible up
 });
 
 test('Item 6: live WebSocket upstream_hint extension events wake non-Paranoid watcher immediately and are ignored in Paranoid mode', async () => {
+  let requests = 0;
   let rev = 1;
   let extListener = null;
   const mockSession = {
@@ -483,10 +420,10 @@ test('Item 6: live WebSocket upstream_hint extension events wake non-Paranoid wa
       subscribe(fn) { extListener = fn; return () => { extListener = null; }; },
     },
   };
-  const fetcher = async () => jsonRes({
+  const fetcher = async () => { requests++; return jsonRes({
     logId: 'c'.repeat(64),
     control: { publications: { defaultBranch: 'main', revision: rev, current: { files: [], treeRoot: `cas:sha256-${String(rev).repeat(64)}`, opId: '1'.repeat(64) } } },
-  });
+  }); };
   const upstream = { url: 'https://tpl.tendriller.site/', logId: 'c'.repeat(64), baseReleaseRev: 1, baseTreeRoot: `cas:sha256-${'1'.repeat(64)}` };
 
   // Non-Paranoid: pushing an upstream_hint wakes verification immediately!
@@ -499,11 +436,13 @@ test('Item 6: live WebSocket upstream_hint extension events wake non-Paranoid wa
     onState: s => states.push(s),
   });
   await watcher.checkNow();
-  assert.equal(watcher.snapshot()?.phase, 'current');
+  assert.equal(watcher.snapshot()?.phase, 'error', 'unsigned metadata is never verified');
+  const before = requests;
   rev = 2;
   extListener?.({ topic: 'upstream_hint', hint: { sourceId: 'upstream', latestRev: 2, observedAtMs: Date.now() } });
   await new Promise(r => setTimeout(r, 40));
-  assert.equal(watcher.snapshot()?.phase, 'update-available');
+  assert.ok(requests > before, 'the hint wakes a new independent verification attempt');
+  assert.equal(watcher.snapshot()?.phase, 'error');
   watcher.stop();
 
   // Paranoid: never subscribes to extension upstream_hint push events
@@ -518,48 +457,6 @@ test('Item 6: live WebSocket upstream_hint extension events wake non-Paranoid wa
   });
   assert.equal(paranoidSubscribed, false, 'Paranoid watcher must never subscribe to host-pushed upstream_hint frames');
   pWatcher.stop();
-});
-
-test('Signed _tendril/upstream/release verifies genesis logId cryptographically and fails closed on tampering', async () => {
-  const signer = await createSigningIdentity();
-  const exported = await exportSigningIdentity(signer);
-  const created = await createLogGenesis({
-    creator: { publicKey: exported.publicKey, wrapKey: '0'.repeat(2432) },
-    privateLog: false,
-  });
-  const spec = normalizeUpstreamSpec({ url: 'https://template-home.tendriller.site/', logId: created.logId });
-
-  const valid = await fetchUpstreamDescriptor(spec, {
-    fetcher: async () => jsonRes({
-      format: 'tendriller-upstream-release/v1',
-      logId: created.logId,
-      branch: 'main',
-      revision: 3,
-      servedVersion: 3,
-      treeRoot: 'cas:sha256-' + '3'.repeat(64),
-      entry: 'index.html',
-      files: [{ path: 'index.html', type: 'text/html', size: 10, hash: 'a'.repeat(64) }],
-      genesis: authorityRecord(created.genesisBytes),
-    }),
-  });
-  assert.equal(valid.verified, true);
-  assert.equal(valid.logId, created.logId);
-  assert.equal(valid.revision, 3);
-
-  // Claiming a different logId than the genesis bytes must fail closed!
-  await assert.rejects(
-    () => fetchUpstreamDescriptor(spec, {
-      fetcher: async () => jsonRes({
-        format: 'tendriller-upstream-release/v1',
-        logId: 'f'.repeat(64),
-        branch: 'main',
-        revision: 3,
-        files: [],
-        genesis: authorityRecord(created.genesisBytes),
-      }),
-    }),
-    err => err?.code === 'UPSTREAM_LOG_ID_MISMATCH',
-  );
 });
 
 test('normalizeUpstreamSpec rejects unsafe protocols and strips credentials', () => {
