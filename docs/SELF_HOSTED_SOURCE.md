@@ -163,7 +163,7 @@ A single Tendril page can publish **multiple built UIs from different Git branch
 - **Addressable branch URLs:** Every published branch is addressable at `P~<branch>/` (where `P` is `/` or `/s/<key>/`; `P~<branch>` without a trailing slash redirects `302` to `P~<branch>/`). Top-level paths starting with `_tendril`, `_publications`, or `~` are reserved across the build, contract, and `$publications` reducer. `window.tendril.identity.base` remains anchored at `P`, while `window.tendril.identity.branch` (`sessionBranch()` / `mountBranchSwitcher` in `@tendriller/kit`) exposes `{ id, base, defaultBranch, isPersonal, readable }`.
 - **Automatic per-participant default routing at root `P` (100% reducer-owned in `$publications`):** Opening root `P` resolves the signed-in viewer's branch deterministically through `$publications` (`resolveBranchForPrincipal`, zero PII on the public log — bindings use opaque IDs, and zero host-side permission/route tables):
   1. `$publications.routes['account:<accountId>']`
-  2. `$publications.routes['pk:<64-hex>']` (for any attested device/agent key of the viewer)
+  2. `$publications.routes['pk:<3904-hex>']` (for any attested device/agent key of the viewer)
   3. `$publications.routes['invite:<32-hex-inviteId>']` (for any signed `$admission` invite redeemed by the viewer)
   4. `$publications.routes['link:<linkId>']`
   5. Personal branch whose `policy.kind === 'personal'` and `policy.owner.accountId` matches the viewer

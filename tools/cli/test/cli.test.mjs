@@ -112,7 +112,7 @@ test('readiness reports current mode anonymously', async t => {
 });
 
 test('public service discovery is anonymous and rejects unsafe origins without echoing them', async t => {
-  const { origin, calls, env } = await fixture(t, () => ({ body: { contract: 3, core_release: 'test', limits: {}, attestationKey: 'ab'.repeat(32) } }));
+  const { origin, calls, env } = await fixture(t, () => ({ body: { contract: 3, core_release: 'test', limits: {}, attestationKey: 'ab'.repeat(1952) } }));
   for (const args of [['service', '--server', origin]]) {
     const result = await run(process.execPath, [cli, ...args], { env });
     assert.equal(JSON.parse(result.stdout).contract, 3);
@@ -145,7 +145,7 @@ test('guide uses the chosen service origin for all hosted links and validates pu
 
 test('command output serializes BigInt author times and admission records as decimal strings', async () => {
   const { jsonText } = await import('../lib/cli.mjs');
-  const devices = { page: 'notes', members: [{ publicKey: 'a'.repeat(64), admittedAtMs: 1795636455530n, reader: true }], pending: [] };
-  assert.deepEqual(JSON.parse(jsonText(devices)), { page: 'notes', members: [{ publicKey: 'a'.repeat(64), admittedAtMs: '1795636455530', reader: true }], pending: [] });
+  const devices = { page: 'notes', members: [{ publicKey: 'a'.repeat(3904), admittedAtMs: 1795636455530n, reader: true }], pending: [] };
+  assert.deepEqual(JSON.parse(jsonText(devices)), { page: 'notes', members: [{ publicKey: 'a'.repeat(3904), admittedAtMs: '1795636455530', reader: true }], pending: [] });
   assert.equal(jsonText({ at: 2n ** 64n }, true), '{\n  "at": "18446744073709551616"\n}');
 });

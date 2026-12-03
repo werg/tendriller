@@ -26,7 +26,7 @@ async function privatePage() {
   const metadata = await (await req(`${h.page_url}_tendril/application`, { headers: { Origin: origin(h) } })).json() as { admissionAccounts?: string[] };
   const device = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
   const created = await createPageGenesis({
-    identity: device.identity, wrapKey: device.wrapKey.publicKey, pqWrapKey: device.pqWrapKey?.publicKey,
+    identity: device.identity, wrapKey: device.wrapKey.publicKey,
     hostKey: JSON.parse(env.HOST_ATTESTATION_KEY!).publicKey, accounts: metadata.admissionAccounts ?? [], privateLog: true, topics: {},
   } as any);
   const init = await req(`${h.page_url}_tendril/peers/enrollment`, {

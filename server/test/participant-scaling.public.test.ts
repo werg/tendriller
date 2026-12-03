@@ -1,3 +1,4 @@
+import { testPeerId } from './helpers';
 import { expect, it } from 'vitest';
 import { env } from 'cloudflare:workers';
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
@@ -42,14 +43,14 @@ async function pageWithDevices(count: number) {
   const admitted: string[] = [];
   for (let i = 0; i < count; i++) {
     const device = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
-    await (await admin.admitMember({ publicKey: device.identity.publicKey, wrapKey: device.wrapKey.publicKey, pqWrapKey: device.pqWrapKey!.publicKey, reader: true, writer: true })).materialized();
+    await (await admin.admitMember({ publicKey: device.identity.publicKey, wrapKey: device.wrapKey.publicKey, reader: true, writer: true })).materialized();
     admitted.push(device.identity.publicKey);
     await device.close();
   }
   await syncWithHost(h, admin);
   await admin.close();
   // Host-attested devices of the owner account, plus keys recorded for it that were never admitted.
-  const stray = Array.from({ length: 5 }, (_, i) => String(i).padStart(2, '0').repeat(32));
+  const stray = Array.from({ length: 5 }, (_, i) => String(i).padStart(2, '0').repeat(1952));
   await inDO(h.id, t => {
     const owner = t.db.get<string>('owner_account', '');
     for (const key of [...admitted, ...stray]) t.db.run('INSERT INTO member_accounts(public_key, account_id, recorded_at) VALUES(?, ?, ?)', key, owner, t.now());
@@ -61,9 +62,9 @@ it('an account holds discovery presence and relay sessions in proportion to its 
   const devices = 12;
   const { h } = await pageWithDevices(devices);
   const sockets: WebSocket[] = [];
-  const watch = (peerId: string) => req(`${h.page_url}_tendril/peers/discovery/watch?peerId=${peerId}&instance=tab-aaaaaaaa`,
+  const watch = (peerId: string) => req(`${h.page_url}_tendril/peers/discovery/watch?peerId=${testPeerId(peerId)}&instance=tab-aaaaaaaa`,
     { headers: { ...ownerHeaders(h.page_url), Upgrade: 'websocket', 'Sec-WebSocket-Protocol': 'tendriller.discovery.v1' } });
-  const relay = (index: number) => req(`${h.page_url}_tendril/peers/relay?${new URLSearchParams({ channel: `scale-${index}`, peerId: 'ab'.repeat(32), remotePeerId: 'cd'.repeat(32), lane: 'reliable' })}`,
+  const relay = (index: number) => req(`${h.page_url}_tendril/peers/relay?${new URLSearchParams({ channel: `scale-${index}`, peerId: testPeerId('scaling-left'), remotePeerId: testPeerId('scaling-right'), lane: 'reliable' })}`,
     { headers: { ...ownerHeaders(h.page_url), Upgrade: 'websocket', 'Sec-WebSocket-Protocol': PEER_RELAY_PROTOCOL } });
   try {
     expect(await inDO(h.id, t => admittedDevices(t, `account:${t.db.get('owner_account', '')}`))).toBe(devices);

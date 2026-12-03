@@ -60,7 +60,7 @@ test('Home verifies desktop and phone browsers; admitted offline reload, peer ev
       store.compareAndSwap=(key,expected,next,options)=>store.conditionalBatch({key,expected},[{key,value:next}],options);
       const peers={...Object.fromEntries(['application','enroll','initialize','admissions'].map(name=>[name,(...args)=>window.hostCall(name,args)])),syncEndpoint:{baseUrl:'https://host.test/_tendril',async fetch(url,init){const r=new Request(url,init);const v=await window.hostFetch({url:r.url,method:r.method,headers:[...r.headers],body:r.method==='GET'?null:[...new Uint8Array(await r.arrayBuffer())]});return new Response(new Uint8Array(v.body),{status:v.status,headers:v.headers});}}};
       const device=await openApplicationDevice({store,create:true});
-      const genesis=await openPageGenesis({store,identity:device.identity,wrapKey:device.wrapKey,pqWrapKey:device.pqWrapKey?.publicKey,peers,applicationId:'${logId}',create:false});
+      const genesis=await openPageGenesis({store,identity:device.identity,wrapKey:device.wrapKey,peers,applicationId:'${logId}',create:false});
       const definition=defineApplication({id:'keyring-test',version:'1',commands:{say:defineCommand({description:'Say',input:{type:'string'},prepare:text=>[{topic:'messages',input:text}]})},queries:{messages:defineQuery({description:'Messages',input:{type:'null'},read:view=>view.readEvents()})}});
       const session=window.session=await createApplicationSession({device,definition,genesis:genesis.genesisBytes,casNodes:genesis.casNodes,publicOps:genesis.publicOps});
       const admission=window.admission=createAdmission(session,{peers,wrapKey:device.wrapKey,store,memberIntervalMs:5000,waitingIntervalMs:1000});

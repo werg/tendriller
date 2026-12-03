@@ -27,10 +27,10 @@ export function servePeerInference() {
     const { runInference } = await import(pathToFileURL(join(directory, 'media/inference-peer.mjs')).href);
     const attach = async (page, { signal }) => {
       assert.equal(page, 'notes'); assert(signal === undefined || signal instanceof AbortSignal);
-      return { session: { identity: { publicKey: 'a'.repeat(64) }, close() { throw Error('must not close the agent-owned session'); } },
+      return { session: { identity: { publicKey: 'a'.repeat(3904) }, close() { throw Error('must not close the agent-owned session'); } },
         async detach() { events.push('detached'); } };
     };
-    const running = runInference({ attach, args: ['--page', 'notes', '--allow-device', 'a'.repeat(64), '--provider', join(directory, 'provider.mjs')] });
+    const running = runInference({ attach, args: ['--page', 'notes', '--allow-device', 'a'.repeat(3904), '--provider', join(directory, 'provider.mjs')] });
     if (cleanupFailure) await assert.rejects(running, /fixture:service-cleanup-failed/); else await running;
     assert.deepEqual(events, ['service-closed', 'detached']);
   });

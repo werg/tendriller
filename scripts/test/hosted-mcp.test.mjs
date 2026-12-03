@@ -1,8 +1,10 @@
+import './helpers/public-sdk.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   bytesToHex,
   createApplicationSession,
+  createWrapKeyPair,
   defineApplication,
   defineCommand,
   defineQuery,
@@ -16,6 +18,7 @@ import { connectApplicationOwner } from '@chronolog/peer-session/browser';
 import { composeOwnerExtensions, createAdmission, openPageGenesis } from '../../session/admission.mjs';
 import { createAdmissionHost } from './helpers/admission-host.mjs';
 import { memorySyncEndpoint } from './helpers/sync-endpoint.mjs';
+import { openKeyEnvelope } from '../../contract/key-envelope.mjs';
 import {
   connectHostedMcpGrant,
   enableHostedMcp,
@@ -103,9 +106,8 @@ async function openFixture(t) {
 
 test('connectHostedMcpGrant adds a revocable identity through the owner, sealed to the grant key; the page never sees its keys', async t => {
   const f = await openFixture(t);
-  const wrapPair = await crypto.subtle.generateKey({ name: 'X25519' }, true, ['deriveBits']);
-  const wrapPubRaw = new Uint8Array(await crypto.subtle.exportKey('raw', wrapPair.publicKey));
-  const wrapPubHex = bytesToHex(wrapPubRaw);
+  const wrapPair = await createWrapKeyPair();
+  const wrapPubHex = wrapPair.publicKey;
 
   let postedConnect = null;
   let syncCalls = 0;
@@ -139,31 +141,18 @@ test('connectHostedMcpGrant adds a revocable identity through the owner, sealed 
   assert.ok(postedConnect, 'connect payload posted');
   assert.equal(postedConnect.grantId, 'og_test_grant');
   assert.equal(postedConnect.handle, 'chatgpt');
-  assert.match(postedConnect.publicKey, /^[a-f0-9]{64}$/u);
+  assert.match(postedConnect.publicKey, /^[a-f0-9]{3904}$/u);
   assert.equal(refreshed, 1);
   // The page holds no owned session; the Worker's sync-v3 link carries the new membership.
   assert.equal(syncCalls, 0);
 
-  // Decrypt using the OAuth grant's X25519 private key and verify exact AAD + epoch key match
+  // Open the mandatory X-Wing envelope with its exact purpose and grant context.
   const sealedEnvelope = JSON.parse(new TextDecoder().decode(unbase64url(postedConnect.wrappedKeysBase64)));
   assert.equal(sealedEnvelope.v, 1);
-  const epkBytes = hexToBytes(sealedEnvelope.epk);
-  const epkKey = await crypto.subtle.importKey('raw', epkBytes, { name: 'X25519' }, false, []);
-  const shared = await crypto.subtle.deriveBits({ name: 'X25519', public: epkKey }, wrapPair.privateKey, 256);
-  const salt = new Uint8Array(64);
-  salt.set(epkBytes, 0);
-  salt.set(wrapPubRaw, 32);
-  const aad = new TextEncoder().encode(`tendriller-mcp-keys-v1:pg1234567890:${f.appId}:og_test_grant`);
-  const ikm = await crypto.subtle.importKey('raw', shared, 'HKDF', false, ['deriveKey']);
-  const aesKey = await crypto.subtle.deriveKey({ name: 'HKDF', hash: 'SHA-256', salt, info: aad }, ikm, { name: 'AES-GCM', length: 256 }, false, ['decrypt']);
-  const plain = await crypto.subtle.decrypt(
-    { name: 'AES-GCM', iv: unbase64url(sealedEnvelope.iv), additionalData: aad },
-    aesKey,
-    unbase64url(sealedEnvelope.ct),
-  );
-  const material = JSON.parse(new TextDecoder().decode(plain));
+  const material = await openKeyEnvelope(wrapPair.privateKey, wrapPair.publicKey, sealedEnvelope,
+    'tendriller-mcp-keys/v1', `pg1234567890:${f.appId}:og_test_grant`);
   assert.equal(material.signingPublicKey, postedConnect.publicKey);
-  assert.match(material.signingSeedHex, /^[a-f0-9]{96}$/u);
+  assert.match(material.signingSeedHex, /^[a-f0-9]{64}$/u);
   // Epoch keys travel only as `$keys` lockboxes addressed to the grant's wrap key, never in the sealed material.
   assert.equal(material.epochKeys, undefined);
   assert.ok(keyedMapGet(f.session.topic('$keys').groups.default.epochs['0'].boxes, postedConnect.publicKey), 'the epoch 0 lockbox is sealed to the hosted identity');

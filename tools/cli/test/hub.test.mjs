@@ -66,11 +66,11 @@ test('scanRepoWorktrees detects primary checkout, owned worktrees, and dirty orp
 test('one local runner identity and one launch reservation survive concurrent opens', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'tendril-hub-runner-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
-  const runners = await Promise.all(Array.from({ length: 5 }, () => localHubRunner('a'.repeat(64), directory)));
+  const runners = await Promise.all(Array.from({ length: 5 }, () => localHubRunner('a'.repeat(3904), directory)));
   assert.equal(new Set(runners.map(runner => runner.id)).size, 1);
   const claimed = await Promise.all(runners.map(runner => reserveHostAction(runner, 'page', 'action')));
   assert.equal(claimed.filter(Boolean).length, 1);
-  assert.equal(await reserveHostAction(await localHubRunner('a'.repeat(64), directory), 'page', 'action'), false);
+  assert.equal(await reserveHostAction(await localHubRunner('a'.repeat(3904), directory), 'page', 'action'), false);
   assert.equal(await reserveHostAction(runners[0], 'another-page', 'action'), true);
 });
 

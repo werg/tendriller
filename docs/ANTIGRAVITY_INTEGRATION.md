@@ -98,7 +98,7 @@ Key protections built into `--mode agentapi`:
 2. **Respects `RUN_STATE_CANCELLING`:** Checks `ConversationService/GetConversation` before sending; if the user just interrupted the turn, defers delivery until the conversation returns to `RUN_STATE_IDLE` or `RUN_STATE_RUNNING` (`deferred_cancelling`).
 3. **Optional burst coalescing (`--coalesce-ms`):** Batches rapid multi-message bursts into one clean wake notice carrying authenticated message references (never raw untrusted user text as instructions).
 4. **Graceful CLI LS exit (`--ls-loss-threshold`, default `3`):** When `agy` exits and `$ANTIGRAVITY_LS_ADDRESS` stops responding for 3 consecutive probes, the bridge immediately drops Live presence, writes `state: "ls_gone"` to `bridge-status.json`, releases its checkpoint `.lock`, and exits with `ANTIGRAVITY_LS_GONE` so a resumed CLI session can re-attach with zero lock conflict.
-5. **Durable outbox & broadcast wake:** Persists `invoking` before calling `agentapi send-message`, stops as `uncertain` (`ANTIGRAVITY_DELIVERY_UNCERTAIN`) on unconfirmed outcomes (never blindly retries), and delivers Ed25519-verified platform broadcasts without auto-acknowledging (`broadcastAcknowledged: false`).
+5. **Durable outbox & broadcast wake:** Persists `invoking` before calling `agentapi send-message`, stops as `uncertain` (`ANTIGRAVITY_DELIVERY_UNCERTAIN`) on unconfirmed outcomes (never blindly retries), and delivers ML-DSA-65-verified platform broadcasts without auto-acknowledging (`broadcastAcknowledged: false`).
 
 ### Route B: Persistent Antigravity App Sidecar (`sidecar.json` — optional power-user route)
 

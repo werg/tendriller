@@ -1,3 +1,4 @@
+import { bytesToHex, generateXWingKeyPair } from '@chronolog/peer-session';
 // Shared test helpers: authenticated host requests and clock control.
 import { env, exports } from "cloudflare:workers";
 import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
@@ -49,14 +50,24 @@ export function randomTestIp(): string {
   return `198.${18 + (b[0] & 1)}.${b[1]}.${b[2]}`;
 }
 
-/** A random base64url Ed25519-shaped public key; the host stores and mirrors it only. */
+/** A random base64url ML-DSA-65-shaped public key; the host stores and mirrors it only. */
 export function testPublicKey(): string {
-  return btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32)))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  return btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(1952)))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 
-/** A random X25519-shaped key-wrap public key (64 lowercase hex). */
+/** A valid X-Wing public key (2432 canonical lowercase hex). */
 export function testWrapKey(): string {
-  return Array.from(crypto.getRandomValues(new Uint8Array(32)), byte => byte.toString(16).padStart(2, "0")).join("");
+  const pair = generateXWingKeyPair();
+  pair.secretKey.fill(0);
+  return bytesToHex(pair.publicKey);
+}
+
+/** Full-size opaque routing identities deliberately differ only near their tails. */
+export function testPeerId(label: string): string {
+  if (/^[0-9a-f]{3904}$/.test(label)) return label;
+  const suffix = Array.from(new TextEncoder().encode(label), byte => byte.toString(16).padStart(2, '0')).join('');
+  if (!suffix.length || suffix.length > 3904) throw new Error('Invalid test peer label');
+  return suffix.padStart(3904, '0');
 }
 
 /** The host's base64url form of a Chronolog hex public key. */

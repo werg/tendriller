@@ -9,7 +9,7 @@ Agent credentials use `/api/agent/pages/<page>/` as the API base. Browsers use `
 | Surface | Allowed actions | Content |
 | --- | --- | --- |
 | Application (`GET _tendril/application?bootstrap=1`, `POST`) | read (+ 1-RTT control bootstrap), prepare | `LogGenesis`, blind-host `stateRoot`/`historyDigest`, `hostAttestationKey`, `admissionAccounts`, and initial public-control ops/CAS/evidence |
-| Enrollment (`POST peers/enrollment`) | `enroll` (1-RTT single-use `issuedAt` + `nonce` proof with `pqWrapKey`), `enroll-agent`, `initialize`, `admissions`, `join_request`, `join_requests`, `notary` | Genesis, host attestations, pending device and join requests, and optional host checkpoints |
+| Enrollment (`POST peers/enrollment`) | `enroll` (1-RTT single-use `issuedAt` + `nonce` proof with X-Wing `wrapKey`), `enroll-agent`, `initialize`, `admissions`, `join_request`, `join_requests`, `notary` | Genesis, host attestations, pending device and join requests, and optional host checkpoints |
 | Control sync (`POST sync/control`) | Chronolog binary CBOR sync-v3 (same-origin page code, or agents with the `participants:connect` scope) | Signed public `$*` control ops, admission evidence, referenced public CAS nodes (including `chronolog-keytree-dag/v1`), and signed application ops on public logs |
 | Mailbox sync (`POST sync/mailbox`) | Chronolog binary CBOR sync-v3 for admitted readers | Opaque AEAD envelopes for private logs; each must name this log and a reached epoch, anonymous authors need a `mailboxTag`, per-uploader quotas apply with oldest-first eviction |
 | Publication (`peers/publication`) | `read`, `publish` | Signed `$publications` public-control op + immutable R2 UI assets (`chronolog-tree/v1` `treeRoot` + SHA-256 file graph) |
@@ -195,7 +195,7 @@ verified after peers decrypt the inner operation.
 ## Identity, admission, and ordering
 
 Host account access and Chronolog membership grants are independent:
-- The host attests a signed-in account's Ed25519 signing key, X25519 `wrapKey`, and hybrid PQ X-Wing `pqWrapKey` via `signHostAttestationV2` (evidence only — never a membership grant).
+- The host attests a signed-in account's ML-DSA-65 signing key, mandatory X-Wing `wrapKey` via `signHostAttestationV2` (evidence only — never a membership grant).
 - Any online key-holding member verifies attestations (`verifyHostAttestationV2`, rejecting a wrong log, an expired attestation or a mismatched wrap key) or on-log org-group rules in `$admission.admission.groupPolicy.rules` (Team plan), and atomically updates `$admission` and `$keys` via `session.admitMember(...)`.
 - Ordinary work requires no host request. Peers order operations solely by `(signed authorTimestampMs, author public key, stable opId)`. Direct WebRTC connections bypass the host. The relay carries encrypted peer frames. Host sync supports delivery to peers that were offline when the operations were signed.
 

@@ -66,7 +66,7 @@ Workspace (one agent credential and signing key for many pages):
   source branches <slug>                List published UI branches, access policies, participant routes, and source branch heads
   source branch-policy <slug> <branch> [--kind shared|personal] [--read all|members|restricted] [--write admins|publishers|restricted] [--owner-account ID] [--owner-key PK] [--read-accounts CSV] [--read-links CSV] [--read-keys CSV] [--read-groups CSV] [--write-keys CSV] [--write-scopes CSV] [--hidden] [--label TEXT] [--description TEXT]
   source delete-branch <slug> <branch>  Delete a non-default published UI branch from $publications
-  source route <slug> <target> [branch | --clear]  Bind or clear a default branch route (account:<id>, pk:<64-hex>, invite:<32-hex>, or link:<id>)
+  source route <slug> <target> [branch | --clear]  Bind or clear a default branch route (account:<id>, pk:<3904-hex>, invite:<32-hex>, or link:<id>)
   source delete-ref <slug> <ref>        Delete a non-default Git ref (e.g. a resolved refs/conflicts/... ref)
   source default-branch <slug> <branch> Set the default branch of the page's source (and $publications if present)
   source checkout <slug> [dir] [--branch B] [--no-git]  Checkout self-hosted source into a Git repo (or plain directory with --no-git)
@@ -251,12 +251,13 @@ async function publicCommand(command, args, flags, signal) {
   }
   if (command === 'registry') {
     if (args[0] !== 'init') throw invalid('Use: tendril registry init [out.json] [--name TEXT]');
-    const [{ createRegistryGenesis, createSigningIdentity, bytesToHex }, { mkdirSync, writeFileSync }, { dirname }] = await Promise.all([
+    const [{ createRegistryGenesis, createSigningIdentity, destroySigningPrivateKey, bytesToHex }, { mkdirSync, writeFileSync }, { dirname }] = await Promise.all([
       import('@chronolog/peer-session'),
       import('node:fs'),
       import('node:path'),
     ]);
     const creator = await createSigningIdentity();
+    destroySigningPrivateKey(creator.privateKey);
     const { genesisBytes, logId, casNodes } = await createRegistryGenesis({
       creatorPublicKey: creator.publicKey,
       ...(typeof flags.name === 'string' && flags.name.trim() ? { name: flags.name.trim() } : {}),
@@ -973,7 +974,7 @@ async function pageFromTemplate(workspace, slug, flags, signal) {
     genesis: genesisFlags(flags), publish: !flags['no-publish'] });
 }
 
-const KEY_RE = /^[0-9a-f]{64}$/u;
+const KEY_RE = /^[0-9a-f]{3904}$/u;
 const PASSKEY_ACTIONS = ['status', 'account', 'page', 'off', 'remove'];
 /**
  * Passkey unlock of one page. The offer (`account`, `page` or `off`) is a build setting the page's
@@ -1036,7 +1037,7 @@ async function pageAdmission(workspace, action, slug, value, flags, signal) {
     return { page: slug, phase: state.phase, paranoid: state.paranoid, ownerGrant: state.ownerGrant, agentGrant: state.agentGrant, signalPolicy: state.signalPolicy, snapshotTrust: state.snapshotTrust, minClientVersion: state.minClientVersion ?? null, ...(state.clientUpgradeRecommended ? { clientUpgradeRecommended: state.clientUpgradeRecommended } : {}), administrator: state.administrator, members: state.members, keyrings: state.keyrings, pending: state.pending, invites: state.invites };
   }
   if (action === 'approve' || action === 'remove-device') {
-    if (!KEY_RE.test(value ?? '')) throw invalid(`page ${action} requires the device's 64-hex public key (see page devices)`);
+    if (!KEY_RE.test(value ?? '')) throw invalid(`page ${action} requires the device's 3904-hex public key (see page devices)`);
     return action === 'approve' ? call('admission.approve', value, { ...(flags.writer ? { writer: true } : {}), ...(flags.admin ? { writer: true, administrator: true } : {}) })
       : call('admission.remove', value);
   }

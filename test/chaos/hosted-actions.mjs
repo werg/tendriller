@@ -38,7 +38,7 @@ export function checkCpuBudgetReply(reply) {
 export const HOSTED_ACTIONS = {
   'mcp.connect': {
     weight: 0,
-    description: 'The owner opts the open page into hosted MCP: a fresh OAuth grant (applications:read/write, with its wrap key), a fresh hosted Ed25519 identity sealed to it, and `_tendril/mcp/connect` from an owner tab.',
+    description: 'The owner opts the open page into hosted MCP: a fresh OAuth grant (applications:read/write, with its wrap key), a fresh hosted ML-DSA-65 identity sealed to it, and `_tendril/mcp/connect` from an owner tab.',
     pre: model => hasOpen(model) && model.host === 'running' && !connected(model),
     plan: (rng, model) => ({ slug: rng.pick(model.config.open) }),
     effect(model, params) { model.mcp = { slug: params.slug, connected: true }; },

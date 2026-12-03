@@ -29,7 +29,6 @@ export interface PageForkOptions {
   /** A destination device may own the fork while the source device signs its origin. */
   readonly creatorPublicKey?: string;
   readonly wrapKey: string;
-  readonly pqWrapKey?: string;
   readonly hostKey: string;
   readonly accounts?: readonly string[];
   readonly mode?: 'closed' | 'open';
@@ -59,7 +58,6 @@ export interface PageForkOptions {
 export interface PageForkTarget {
   readonly publicKey: string;
   readonly wrapKey: string;
-  readonly pqWrapKey?: string;
   readonly hostKey: string;
   readonly accounts?: readonly string[];
   readonly paranoidRequired?: boolean;

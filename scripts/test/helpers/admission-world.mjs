@@ -51,8 +51,7 @@ export const until = async (predicate, label, timeoutMs = 20_000) => {
 export async function world({ owner } = {}) {
   const host = await createAdmissionHost({ ...(owner ? { owner } : {}) });
   const opened = [];
-  // `pq`: pass the device's X-Wing key like the browser bootstrap does (PQ epoch lockboxes).
-  async function participant({ principal, subject = 'device', create = true, signer, store = new MemoryStore(), ownerGrant, pq = false, offline = null, wrapPeers = value => value, admissionOptions = {}, genesisOptions = {} } = {}) {
+  async function participant({ principal, subject = 'device', create = true, signer, store = new MemoryStore(), ownerGrant, offline = null, wrapPeers = value => value, admissionOptions = {}, genesisOptions = {} } = {}) {
     const device = await openApplicationDevice({ store, create: true, ...(signer ? { managedSigner: signer } : {}) });
     const wrapKey = device.wrapKey;
     const base = host.client(principal);
@@ -68,7 +67,6 @@ export async function world({ owner } = {}) {
       store: device.store,
       identity: device.identity,
       wrapKey,
-      ...(pq && device.pqWrapKey?.publicKey ? { pqWrapKey: device.pqWrapKey.publicKey } : {}),
       peers,
       applicationId: host.state.applicationId,
       create,

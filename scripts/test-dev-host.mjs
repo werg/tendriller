@@ -41,10 +41,10 @@ const input = JSON.parse(text);
 const { registerAgent, createAgentClient } = await import(input.sdkUrl);
 let handle = input.handle;
 if (!handle) {
-  const { generateKeyPairSync } = await import('node:crypto');
-  const publicKey = generateKeyPairSync('ed25519').publicKey.export({ format: 'jwk' }).x;
-  // Agents register their X25519 key-wrap key with their signing key; members wrap page keys to it.
-  const wrapKey = generateKeyPairSync('x25519').publicKey.export({ format: 'der', type: 'spki' }).subarray(-32).toString('hex');
+  const { createSigningIdentity, createWrapKeyPair, destroySigningPrivateKey } = await import(input.peerSessionUrl);
+  const identity = await createSigningIdentity(), wrap = await createWrapKeyPair();
+  const publicKey = Buffer.from(identity.publicKey, 'hex').toString('base64url'), wrapKey = wrap.publicKey;
+  destroySigningPrivateKey(identity.privateKey); wrap.privateKey.fill(0);
   const agent = await registerAgent(input.serviceOrigin, { owner: input.owner, handle: 'local-host-smoke', publicKey, wrapKey });
   const created = await createAgentClient({ service: input.serviceOrigin, token: agent.token }).pages.create({ name: 'Local host smoke' });
   handle = { ...created, token: agent.token };
@@ -65,7 +65,7 @@ process.stdout.write(JSON.stringify({ handle, self, info, hubConnected }));
     timeout: 10_000, maxBuffer: 1024 * 1024, signal: lifetime.signal,
   });
   result.child.stdin.end(JSON.stringify({ handle, serviceOrigin: running.serviceOrigin, owner: running.owner,
-    sdkUrl: pathToFileURL(join(state, 'release/dist/sdk/client.mjs')).href, undiciUrl: import.meta.resolve('undici') }));
+    sdkUrl: pathToFileURL(join(state, 'release/dist/sdk/client.mjs')).href, peerSessionUrl: import.meta.resolve('@chronolog/peer-session'), undiciUrl: import.meta.resolve('undici') }));
   return JSON.parse((await result).stdout);
 }
 

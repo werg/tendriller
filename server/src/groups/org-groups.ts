@@ -1,3 +1,4 @@
+import { readSocketAttachment } from '../socket-state';
 /**
  * GitHub Organization/Team & Google Workspace Domain identity tie-ins, companion
  * host group attestations, and seamless zero-trust org offboarding.
@@ -263,7 +264,7 @@ export async function enforceOrgDepartureOnPage(
     t.db.run("DELETE FROM guest_accounts WHERE account_id = ? AND link_id = '__org__'", input.accountId);
   });
   for (const ws of t.ctx.getWebSockets()) {
-    const att = ws.deserializeAttachment() as { principal?: { accountId?: string } } | null;
+    const att = readSocketAttachment<{ principal?: { accountId?: string } }>(t, ws);
     if (att?.principal?.accountId === input.accountId) {
       try { ws.close(4001, 'Organization membership ended'); } catch { /* gone */ }
     }
@@ -429,7 +430,7 @@ export async function handlePageGroups(t: Tendril, req: Request, sub: string, pr
     }, 200, { 'Cache-Control': 'no-store' });
   }
 
-  const ackMatch = /^groups\/departures\/([a-f0-9]{64})\/ack$/.exec(sub);
+  const ackMatch = /^groups\/departures\/([a-f0-9]{3904})\/ack$/.exec(sub);
   if (ackMatch && m === 'POST') {
     const pk = ackMatch[1]!;
     const state = await readControlState(t);

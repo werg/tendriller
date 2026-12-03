@@ -79,7 +79,6 @@ const el = (tag, cls, text) => {
 export function mountTunnelPreview(container, session, {
   tunnel = null,
   tunnels = [],
-  rtc = null,
   previewOrigin = null,
   initialPath = '/',
   mode = 'bridge',
@@ -210,7 +209,7 @@ export function mountTunnelPreview(container, session, {
       return;
     }
     const st = client?.stats?.();
-    const lane = st?.transport === 'p2p' ? 'P2P' : 'E2EE';
+    const lane = 'E2EE';
     const lat = st?.latencyMs ? ` · ${st.latencyMs}ms` : '';
     const hostLabel = currentTunnel.hostname ? `${currentTunnel.hostname}:` : 'localhost:';
     statusPill.textContent = `Live · ${hostLabel}${currentTunnel.port ?? '?'} · ${lane}${lat}`;
@@ -404,7 +403,6 @@ export function mountTunnelPreview(container, session, {
       tunnelId: currentTunnel.tunnelId,
       peer: currentTunnel.peer || null,
       relayKey: currentTunnel.relayKey ?? null,
-      rtc,
     });
     bridgeNonce = crypto.randomUUID().replace(/-/g, '');
 

@@ -3,7 +3,7 @@ import { validatePeerRoute, validatePeerAdvertisement, validatePeerInstance } fr
 import { validatePeerDiscoveryNotification } from './discovery-watch.mjs';
 import { validatePeerInvitation } from './invitations.mjs';
 
-const identityKey = value => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);
+const identityKey = value => typeof value === 'string' && /^[0-9a-f]{3904}$/.test(value);
 const invalid = message => { throw Object.assign(new Error(message), { name: 'PeerIntroductionError', code: 'invalid_introduction', retryable: false }); };
 // A peer hint names one connection (`instance`) of a device (`identity`): see docs/MULTI_TAB.md.
 const hint = (identity, instance, route) => Object.freeze({ identity, instance, route });

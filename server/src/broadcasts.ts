@@ -1,5 +1,5 @@
 /**
- * System-wide Ed25519-signed broadcasts, signing key management, and fleet version tracking.
+ * System-wide ML-DSA-65-signed broadcasts, signing key management, and fleet version tracking.
  */
 import {
   BROADCAST_AUDIENCES,
@@ -7,7 +7,7 @@ import {
   BROADCAST_SCHEMA_VERSION,
   compareSemver,
   generateBroadcastKeyPair,
-  publicJwkFromPrivate,
+  publicBroadcastKeyFromPrivate,
   signBroadcastPayload,
   validateBroadcastInput,
   validateBroadcastKey,
@@ -17,8 +17,8 @@ import {
   type BroadcastKind,
   type BroadcastMatch,
   type BroadcastPayload,
-  type BroadcastPrivateJwk,
-  type BroadcastPublicJwk,
+  type BroadcastPrivateKey,
+  type BroadcastPublicKey,
   type BroadcastSeverity,
   type ClientVersions,
   type SignedBroadcast,
@@ -62,7 +62,7 @@ export interface StoredBroadcastRecord extends SignedBroadcast {
 
 export interface BroadcastListResponse {
   issuer: string;
-  keys: BroadcastPublicJwk[];
+  keys: BroadcastPublicKey[];
   latest_seq: number;
   etag: string;
   broadcasts: SignedBroadcast[];
@@ -72,54 +72,54 @@ function issuerOrigin(env: Env): string {
   return new URL(publicBase(env)).origin;
 }
 
-async function parseConfiguredPrivateKey(raw: string): Promise<BroadcastPrivateJwk> {
+async function parseConfiguredPrivateKey(raw: string): Promise<BroadcastPrivateKey> {
   let parsed: Record<string, unknown>;
-  try { parsed = JSON.parse(raw); } catch { throw new HttpError(500, 'broadcast_key_invalid', 'BROADCAST_SIGNING_JWK is not valid JSON'); }
-  if (!parsed || typeof parsed !== 'object' || parsed.kty !== 'OKP' || parsed.crv !== 'Ed25519' || typeof parsed.x !== 'string' || typeof parsed.d !== 'string') {
-    throw new HttpError(500, 'broadcast_key_invalid', 'BROADCAST_SIGNING_JWK must be an Ed25519 OKP private JWK');
+  try { parsed = JSON.parse(raw); } catch { throw new HttpError(500, 'broadcast_key_invalid', 'BROADCAST_SIGNING_KEY is not valid JSON'); }
+  if (!parsed || typeof parsed !== 'object' || parsed.alg !== 'ML-DSA-65' || typeof parsed.publicKey !== 'string' || typeof parsed.seed !== 'string') {
+    throw new HttpError(500, 'broadcast_key_invalid', 'BROADCAST_SIGNING_KEY must contain an ML-DSA-65 public key and private seed');
   }
   let kid = typeof parsed.kid === 'string' && parsed.kid.trim() ? parsed.kid.trim() : '';
   if (!kid) {
-    const hash = await sha256Hex(parsed.x);
+    const hash = await sha256Hex(parsed.publicKey);
     kid = 'bk_' + hash.slice(0, 16);
   }
-  const jwk: BroadcastPrivateJwk = { kid, kty: 'OKP', crv: 'Ed25519', x: parsed.x, d: parsed.d };
-  // Validate structure strictly.
-  publicJwkFromPrivate(jwk);
-  return jwk;
+  const key: BroadcastPrivateKey = { kid, alg: 'ML-DSA-65', publicKey: parsed.publicKey, seed: parsed.seed };
+  try { publicBroadcastKeyFromPrivate(key); }
+  catch { throw new HttpError(500, 'broadcast_key_invalid', 'Invalid ML-DSA-65 broadcast key or mismatched private seed'); }
+  return key;
 }
 
-function parseAdditionalPublicKeys(raw: string | undefined): BroadcastPublicJwk[] {
+function parseAdditionalPublicKeys(raw: string | undefined): BroadcastPublicKey[] {
   if (!raw?.trim()) return [];
   try {
     const parsed = JSON.parse(raw) as unknown;
     const list = Array.isArray(parsed) ? parsed : (parsed && typeof parsed === 'object' && Array.isArray((parsed as { keys?: unknown }).keys) ? (parsed as { keys: unknown[] }).keys : []);
-    return list.filter(validateBroadcastKey);
+    return list.filter(validateBroadcastKey).map(({ kid, alg, publicKey }) => ({ kid, alg, publicKey }));
   } catch {
     return [];
   }
 }
 
-async function ensureSigningKey(env: Env): Promise<BroadcastPrivateJwk> {
-  if (env.BROADCAST_SIGNING_JWK?.trim()) {
-    return parseConfiguredPrivateKey(env.BROADCAST_SIGNING_JWK.trim());
+async function ensureSigningKey(env: Env): Promise<BroadcastPrivateKey> {
+  if (env.BROADCAST_SIGNING_KEY?.trim()) {
+    return parseConfiguredPrivateKey(env.BROADCAST_SIGNING_KEY.trim());
   }
   if (!env.ACCOUNTS) throw new HttpError(503, 'unavailable', 'Accounts database is not configured');
-  const existing = await env.ACCOUNTS.prepare('SELECT kid, private_jwk FROM broadcast_keys WHERE active = 1 AND private_jwk IS NOT NULL ORDER BY created_at DESC LIMIT 1')
-    .first<{ kid: string; private_jwk: string }>();
-  if (existing?.private_jwk) {
-    return JSON.parse(existing.private_jwk) as BroadcastPrivateJwk;
+  const existing = await env.ACCOUNTS.prepare('SELECT kid, private_key_json FROM broadcast_keys WHERE active = 1 AND private_key_json IS NOT NULL ORDER BY created_at DESC LIMIT 1')
+    .first<{ kid: string; private_key_json: string }>();
+  if (existing?.private_key_json) {
+    return parseConfiguredPrivateKey(existing.private_key_json);
   }
   const generated = await generateBroadcastKeyPair();
-  await env.ACCOUNTS.prepare('INSERT OR IGNORE INTO broadcast_keys (kid, public_jwk, private_jwk, active, created_at) VALUES (?, ?, ?, 1, ?)')
-    .bind(generated.kid, JSON.stringify(generated.publicJwk), JSON.stringify(generated.privateJwk), Date.now()).run();
-  const winner = await env.ACCOUNTS.prepare('SELECT private_jwk FROM broadcast_keys WHERE active = 1 AND private_jwk IS NOT NULL ORDER BY created_at ASC LIMIT 1')
-    .first<{ private_jwk: string }>();
-  return winner?.private_jwk ? JSON.parse(winner.private_jwk) as BroadcastPrivateJwk : generated.privateJwk;
+  await env.ACCOUNTS.prepare('INSERT OR IGNORE INTO broadcast_keys (kid, public_key_json, private_key_json, active, created_at) VALUES (?, ?, ?, 1, ?)')
+    .bind(generated.kid, JSON.stringify(generated.publicKey), JSON.stringify(generated.privateKey), Date.now()).run();
+  const winner = await env.ACCOUNTS.prepare('SELECT private_key_json FROM broadcast_keys WHERE active = 1 AND private_key_json IS NOT NULL ORDER BY created_at ASC LIMIT 1')
+    .first<{ private_key_json: string }>();
+  return winner?.private_key_json ? parseConfiguredPrivateKey(winner.private_key_json) : generated.privateKey;
 }
 
 const BROADCAST_CACHE_TTL_MS = 60_000;
-const keysCache = new WeakMap<object, { key: string; expiresAt: number; value: { issuer: string; keys: BroadcastPublicJwk[] } }>();
+const keysCache = new WeakMap<object, { key: string; expiresAt: number; value: { issuer: string; keys: BroadcastPublicKey[] } }>();
 const summaryCache = new WeakMap<object, { expiresAt: number; value: { latestSeq: number; activeCount: number; criticalCount: number } }>();
 
 function invalidateBroadcastCache(env: Env): void {
@@ -129,36 +129,38 @@ function invalidateBroadcastCache(env: Env): void {
   }
 }
 
-/** Public Ed25519 keys trusted to verify signed broadcasts from this service origin. Never leaks private material. */
-export async function publicBroadcastKeys(env: Env): Promise<{ issuer: string; keys: BroadcastPublicJwk[] }> {
+/** Public ML-DSA-65 keys trusted to verify signed broadcasts from this service origin. Never leaks private material. */
+export async function publicBroadcastKeys(env: Env): Promise<{ issuer: string; keys: BroadcastPublicKey[] }> {
   const issuer = issuerOrigin(env);
-  const cacheSig = `${issuer}|${env.BROADCAST_SIGNING_JWK ?? ''}|${env.BROADCAST_PUBLIC_JWKS ?? ''}`;
+  const cacheSig = `${issuer}|${env.BROADCAST_SIGNING_KEY ?? ''}|${env.BROADCAST_PUBLIC_KEYS ?? ''}`;
   if (env.ACCOUNTS) {
     const cached = keysCache.get(env.ACCOUNTS);
     if (cached && cached.key === cacheSig && cached.expiresAt > Date.now()) return cached.value;
   }
-  const byKid = new Map<string, BroadcastPublicJwk>();
-  if (env.BROADCAST_SIGNING_JWK?.trim()) {
-    const priv = await parseConfiguredPrivateKey(env.BROADCAST_SIGNING_JWK.trim());
-    const pub = publicJwkFromPrivate(priv);
+  const byKid = new Map<string, BroadcastPublicKey>();
+  if (env.BROADCAST_SIGNING_KEY?.trim()) {
+    const priv = await parseConfiguredPrivateKey(env.BROADCAST_SIGNING_KEY.trim());
+    const pub = publicBroadcastKeyFromPrivate(priv);
     byKid.set(pub.kid, pub);
   }
-  for (const extra of parseAdditionalPublicKeys(env.BROADCAST_PUBLIC_JWKS)) {
+  for (const extra of parseAdditionalPublicKeys(env.BROADCAST_PUBLIC_KEYS)) {
     byKid.set(extra.kid, extra);
   }
   if (env.ACCOUNTS) {
     try {
-      const rows = await env.ACCOUNTS.prepare('SELECT public_jwk FROM broadcast_keys ORDER BY active DESC, created_at DESC LIMIT 16')
-        .all<{ public_jwk: string }>();
+      const rows = await env.ACCOUNTS.prepare('SELECT public_key_json FROM broadcast_keys ORDER BY active DESC, created_at DESC LIMIT 16')
+        .all<{ public_key_json: string }>();
       for (const row of rows.results) {
         try {
-          const parsed = JSON.parse(row.public_jwk) as unknown;
-          if (validateBroadcastKey(parsed) && !byKid.has(parsed.kid)) byKid.set(parsed.kid, parsed);
+          const parsed = JSON.parse(row.public_key_json) as unknown;
+          if (validateBroadcastKey(parsed) && !byKid.has(parsed.kid)) {
+            byKid.set(parsed.kid, { kid: parsed.kid, alg: parsed.alg, publicKey: parsed.publicKey });
+          }
         } catch { /* ignore corrupt row */ }
       }
-      if (byKid.size === 0 && !env.BROADCAST_SIGNING_JWK?.trim()) {
+      if (byKid.size === 0 && !env.BROADCAST_SIGNING_KEY?.trim()) {
         const key = await ensureSigningKey(env);
-        const pub = publicJwkFromPrivate(key);
+        const pub = publicBroadcastKeyFromPrivate(key);
         byKid.set(pub.kid, pub);
       }
     } catch { /* table not yet applied in partial migration tests */ }
@@ -173,14 +175,14 @@ function rowToSigned(row: BroadcastRow): SignedBroadcast {
   return {
     payload,
     signature: {
-      alg: 'Ed25519',
+      alg: 'ML-DSA-65',
       kid: row.signature_kid,
       sig: row.signature_b64,
     },
   };
 }
 
-/** Create and Ed25519-sign a new system broadcast, persisting it in D1 and recording an audit entry. */
+/** Create and ML-DSA-65-sign a new system broadcast, persisting it in D1 and recording an audit entry. */
 export async function createBroadcast(env: Env, actor: string, rawInput: unknown): Promise<SignedBroadcast> {
   if (!env.ACCOUNTS) throw new HttpError(503, 'unavailable', 'Accounts database is not configured');
   let input: ReturnType<typeof validateBroadcastInput>;
@@ -197,7 +199,7 @@ export async function createBroadcast(env: Env, actor: string, rawInput: unknown
   const inserted = await env.ACCOUNTS.prepare(`INSERT INTO system_broadcasts (
       id, kind, severity, audiences, title, summary, body, docs_url, action_json, match_json,
       dismissible, issuer, payload_json, signature_alg, signature_kid, signature_b64, created_by, created_at, expires_at, superseded_by
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', 'Ed25519', ?, '', ?, ?, ?, ?) RETURNING seq`)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', 'ML-DSA-65', ?, '', ?, ?, ?, ?) RETURNING seq`)
     .bind(
       id, input.kind, input.severity, JSON.stringify(input.audiences), input.title, input.summary, input.body,
       input.docs_url, input.action ? JSON.stringify(input.action) : null, input.match ? JSON.stringify(input.match) : null,
@@ -323,7 +325,7 @@ export async function syncReleaseBroadcasts(env: Env, options: { now?: number; f
       const inserted = await env.ACCOUNTS.prepare(`INSERT OR IGNORE INTO system_broadcasts (
           id, kind, severity, audiences, title, summary, body, docs_url, action_json, match_json,
           dismissible, issuer, payload_json, signature_alg, signature_kid, signature_b64, created_by, created_at, expires_at, superseded_by
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', 'Ed25519', ?, '', 'release', ?, ?, NULL) RETURNING seq`)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', 'ML-DSA-65', ?, '', 'release', ?, ?, NULL) RETURNING seq`)
         .bind(
           spec.id, spec.kind, spec.severity, JSON.stringify(spec.audiences), spec.title, spec.summary, spec.body,
           docsUrl, spec.action ? JSON.stringify(spec.action) : null, spec.match ? JSON.stringify(spec.match) : null,

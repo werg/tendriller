@@ -231,13 +231,25 @@ describe("Named page subdomains & bare-domain routing", () => {
     }), env);
     expect(stillWorksFallback.status).toBe(200);
 
-    // Dashboard displays paused badge and keeps fallback link openable
+    // Dashboard auto-provisions Personal Home and redirects; Home's /_tendril/account/overview reports paused subdomain + fallback URL
     const dashRes = await route(new Request(`${BASE}/dashboard`, { headers: { Cookie: h.session! } }), env);
-    expect(dashRes.status).toBe(200);
-    const dashHtml = await dashRes.text();
-    expect(dashHtml).toContain(`my-kitchen.${baseDomain}`);
-    expect(dashHtml).toContain("Paused");
-    expect(dashHtml).toContain(fallbackUrl);
+    expect(dashRes.status).toBe(302);
+    const loc = dashRes.headers.get("Location") ?? "";
+    expect(loc).toContain("/auth/page?tendril=");
+    const authRes = await route(new Request(new URL(loc, BASE).toString(), { headers: { Cookie: h.session! } }), env);
+    expect(authRes.status).toBe(303);
+    const homeSessionRes = await route(new Request(authRes.headers.get("Location")!), env);
+    const homeOrigin = new URL(authRes.headers.get("Location")!).origin;
+    const homeCookie = (homeSessionRes.headers.get("Set-Cookie") ?? "").split(";")[0];
+    const overviewRes = await route(new Request(`${homeOrigin}/_tendril/account/overview`, { headers: { Cookie: homeCookie } }), env);
+    expect(overviewRes.status).toBe(200);
+    const overview = await overviewRes.json() as {
+      account: { subdomainAllowed: boolean };
+      pages: Array<{ id: string; subdomain: string | null }>;
+    };
+    const pausedRow = overview.pages.find(p => p.id === h.id);
+    expect(pausedRow?.subdomain).toBe("my-kitchen");
+    expect(overview.account.subdomainAllowed).toBe(false);
 
     // Removing a paused subdomain still works even while on Free
     const removeRes = await route(new Request(`${BASE}/api/agent/pages/${h.id}/subdomain`, {

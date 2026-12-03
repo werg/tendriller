@@ -46,8 +46,8 @@ exact-commit cross-repository composition.
 
 The browser SQL acceptance specimen can explicitly request Chronolog's
 scratch-only `probeBrowserCapabilities()` through a dedicated Worker. The
-report distinguishes `events.supported`, `events.backend`, native
-Ed25519/X25519, Web Locks, OPFS `createWritable` and sync handles, and SQL
+report distinguishes `events.supported`, `events.backend`, portable
+ML-DSA-65/X-Wing round trips, Web Locks, OPFS `createWritable` and sync handles, and SQL
 `apiEligible` from SQL `qualified` (false until separately tested).
 The staging fixture uses the pinned Chronolog artifact and requires its diagnostics before enrolling either SQL peer.
 
@@ -55,7 +55,7 @@ The staging fixture uses the pinned Chronolog artifact and requires its diagnost
 | --- | --- |
 | Desktop Chromium | Actual OPFS/IDB records and Worker lifecycle can be qualified in automated browser CI |
 | Chrome for Android | Requires real-device record write, Worker restart and reopening |
-| Safari 17 on a real iPad | Events-only requires native crypto, Web Locks, IndexedDB fallback, write/reopen/resume and peer exchange on the physical device; desktop WebKit does not qualify it |
+| Safari on a real iPad | Events-only requires the portable crypto probe, Web Locks, IndexedDB fallback, write/reopen/resume and peer exchange on the physical device; desktop WebKit does not qualify it |
 | Browser SQL/WASM | Portable `sqlite-cas.wasm` + QuickJS-NG WASM over standard OPFS/IndexedDB Merkle-DAG CAS (no OPFS SAH-pool VFS); qualified via `npm run test:chaos -- --profile sql` and browser SQL tests |
 
 Never equate IndexedDB's `durability: 'strict'` hint with universal power-loss
@@ -64,4 +64,7 @@ remain explicit operational risks. Do not ship a pinned OPFS device with an
 implicit IDB reset/fallback; re-enrollment or migration is a separate, reviewed
 user operation.
 
-[WebKit documents native X25519 in Safari 18.4](https://webkit.org/blog/16574/webkit-features-in-safari-18-4/). Treat Safari/iPadOS 17 as unsupported for this native-crypto path unless an actual browser passes the required probe and device checks.
+ML-DSA-65 and X-Wing use the pinned portable implementation; browsers do not need native
+WebCrypto support for either algorithm. Secure randomness, SHA-256/HKDF and AES-GCM remain
+platform requirements. An actual browser must pass the crypto probe and device checks;
+portable algorithm availability alone does not qualify storage, suspension or peer behavior.

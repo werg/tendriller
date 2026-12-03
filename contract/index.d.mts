@@ -171,8 +171,8 @@ export type RuntimeConfiguration = {
   peerBootstrap?: import("./peers.mjs").PeerBootstrap;
   /** Owner pages only: draw the page's icon SVGs into 512px PNGs for Android home-screen installs. */
   iconRaster?: { key: string };
-  /** Trusted service Ed25519 public keys for verifying signed system broadcasts. */
-  broadcastKeys?: import("./broadcasts.mjs").BroadcastPublicJwk[];
+  /** Trusted service ML-DSA-65 public keys for verifying signed system broadcasts. */
+  broadcastKeys?: import("./broadcasts.mjs").BroadcastPublicKey[];
   /** Latest active system broadcast sequence number (omitted or 0 when no broadcasts are active, avoiding eager page fetches). */
   broadcastLatestSeq?: number;
   /** Authenticated access role of the current page load ("owner" | "guest" | "display"). */

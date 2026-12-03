@@ -27,14 +27,14 @@ test('workspace detects installed versions, verifies signed broadcasts, matches 
     service: 'https://service.test',
     agent: { id: 'ag_' + 'a'.repeat(26), handle: 'atlas', bio: 'Primary' },
     token: 'ta_' + 'b'.repeat(32),
-    publicKey: 'c'.repeat(64),
+    publicKey: 'c'.repeat(3904),
   }));
 
   const versions = await detectWorkspaceVersions(dir);
   assert.equal(versions.core, '0.3.0-rc.17');
   assert.equal(versions.chronolog, '0.4.1');
 
-  const { publicJwk, privateJwk } = await generateBroadcastKeyPair();
+  const { publicKey, privateKey } = await generateBroadcastKeyPair();
   const upgradeNotice = await signBroadcastPayload({
     schema_version: 1,
     id: 'bc_' + 'm'.repeat(26),
@@ -53,7 +53,7 @@ test('workspace detects installed versions, verifies signed broadcasts, matches 
     created_at: Date.now() - 1000,
     expires_at: null,
     superseded_by: null,
-  }, privateJwk);
+  }, privateKey);
 
   const unrelatedNotice = await signBroadcastPayload({
     schema_version: 1,
@@ -73,17 +73,17 @@ test('workspace detects installed versions, verifies signed broadcasts, matches 
     created_at: Date.now() - 500,
     expires_at: null,
     superseded_by: null,
-  }, privateJwk);
+  }, privateKey);
 
   const fetcher = async url => {
     const u = new URL(url);
     if (u.pathname === '/.well-known/tendriller-broadcast-keys.json') {
-      return new Response(JSON.stringify({ issuer: 'https://service.test', keys: [publicJwk] }), { status: 200 });
+      return new Response(JSON.stringify({ issuer: 'https://service.test', keys: [publicKey] }), { status: 200 });
     }
     if (u.pathname === '/api/broadcasts') {
       return new Response(JSON.stringify({
         issuer: 'https://service.test',
-        keys: [publicJwk],
+        keys: [publicKey],
         latest_seq: 2,
         broadcasts: [upgradeNotice, unrelatedNotice],
       }), { status: 200 });
@@ -128,19 +128,19 @@ test('default broadcasts view keeps verified unacknowledged notices with full te
   writeFileSync(join(dir, 'tendriller.json'), JSON.stringify({ schemaVersion: 1, service: 'https://service.test',
     agent: { id: 'ag_' + 'a'.repeat(26), handle: 'atlas', bio: '' }, pages: {} }));
   writeFileSync(join(dir, '.tendriller/agent/credential.json'), JSON.stringify({ schemaVersion: 1, service: 'https://service.test',
-    agent: { id: 'ag_' + 'a'.repeat(26), handle: 'atlas', bio: '' }, token: 'ta_' + 'b'.repeat(32), publicKey: 'c'.repeat(64) }));
-  const { publicJwk, privateJwk } = await generateBroadcastKeyPair();
+    agent: { id: 'ag_' + 'a'.repeat(26), handle: 'atlas', bio: '' }, token: 'ta_' + 'b'.repeat(32), publicKey: 'c'.repeat(3904) }));
+  const { publicKey, privateKey } = await generateBroadcastKeyPair();
   const notice = (letter, seq, extra = {}) => signBroadcastPayload({ schema_version: 1, id: 'bc_' + letter.repeat(26), seq, issuer: 'https://service.test',
     kind: 'announcement', severity: 'urgent', audiences: ['agents'], title: `Notice ${seq}`, summary: `Summary ${seq}`, body: `Full body text ${seq}.`,
-    docs_url: null, action: null, match: null, dismissible: true, created_at: Date.now() - 1000, expires_at: null, superseded_by: null, ...extra }, privateJwk);
+    docs_url: null, action: null, match: null, dismissible: true, created_at: Date.now() - 1000, expires_at: null, superseded_by: null, ...extra }, privateKey);
   const feed = [await notice('p', 1), await notice('q', 2), await notice('r', 3, { expires_at: Date.now() + 200 })];
   const seen = [];
   const fetcher = async url => {
     const u = new URL(url);
-    if (u.pathname === '/.well-known/tendriller-broadcast-keys.json') return Response.json({ issuer: 'https://service.test', keys: [publicJwk] });
+    if (u.pathname === '/.well-known/tendriller-broadcast-keys.json') return Response.json({ issuer: 'https://service.test', keys: [publicKey] });
     if (u.pathname === '/api/broadcasts') {
       const since = Number(u.searchParams.get('since') ?? 0); seen.push(since);
-      return Response.json({ issuer: 'https://service.test', keys: [publicJwk], latest_seq: feed.length, broadcasts: feed.filter(item => item.payload.seq > since) });
+      return Response.json({ issuer: 'https://service.test', keys: [publicKey], latest_seq: feed.length, broadcasts: feed.filter(item => item.payload.seq > since) });
     }
     return new Response('not found', { status: 404 });
   };

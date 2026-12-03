@@ -239,7 +239,7 @@ export default {
 
     if (input.action === 'grantMemoryWrites') {
       if (!isAdmin) return { ok: false, code: 'admin_required' };
-      if (typeof input.publicKey !== 'string' || !/^[0-9a-f]{64}$/.test(input.publicKey)) return { ok: false, code: 'invalid_key' };
+      if (typeof input.publicKey !== 'string' || !/^[0-9a-f]{3904}$/.test(input.publicKey)) return { ok: false, code: 'invalid_key' };
       try {
         const dbRoot = withDb(cur.dbRoot, db => {
           db.exec('INSERT OR REPLACE INTO memory_grants(grantee, granted_by) VALUES (?, actor())', [input.publicKey], { mode: 'admin' });

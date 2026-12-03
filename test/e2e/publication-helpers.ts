@@ -1,5 +1,6 @@
-import { createHash, generateKeyPairSync } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { bytesToHex, createSigningIdentity, hexToBytes, type SigningIdentity } from '@chronolog/authority';
+import { generateXWingKeyPair } from '@chronolog/peer-session';
 import { encodeSignedOperation, genesisLogId, signOperationCore, verifySignedOperation } from '@chronolog/peer-session/kernel';
 import { authorityRecord, authorityRecordBytes } from '../../contract/authority.mjs';
 import type { PeersClient } from '../../dist/sdk/peers.mjs';
@@ -13,7 +14,7 @@ export const newAgentSigner = (): Promise<AgentSigner> => createSigningIdentity(
 /** Chronolog Ed25519 public keys are hex; the host registers an agent's key as base64url. */
 export const registrationKey = (signer: AgentSigner): string => Buffer.from(signer.publicKey, 'hex').toString('base64url');
 /** A fresh X25519 key-wrap public key (64 hex) for agent registration; these fixtures never receive wrapped page keys. */
-export const registrationWrapKey = (): string => generateKeyPairSync('x25519').publicKey.export({ format: 'der', type: 'spki' }).subarray(-32).toString('hex');
+export const registrationWrapKey = (): string => Buffer.from(generateXWingKeyPair().publicKey).toString('hex');
 
 const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
 

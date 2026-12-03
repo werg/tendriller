@@ -103,8 +103,8 @@ async function main() {
       'Session ${String(i + 1).padStart(2, "0")} notes', 'session-${i + 1}', ${now - (i + 32) * 86_400_000}, ${now - (i + 1) * 3_600_000}, 'idle', ${i % 3 === 0 ? now - i * 60_000 : "NULL"}, ${(i + 1) * 524_288})`),
   ].join("; ") + ";";
   await run(["d1", "execute", "ACCOUNTS", "--local", "--config", config, "--persist-to", state, "--command", sql]);
-  const oauthKey = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
-  const oauthJwk = { ...await crypto.subtle.exportKey("jwk", oauthKey.privateKey), alg: "ES256", kid: "e2e-oauth" };
+  const oauthKey = await crypto.subtle.generateKey({ name: "RSASSA-PKCS1-v1_5", modulusLength: 3072, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" }, true, ["sign", "verify"]);
+  const oauthJwk = { ...await crypto.subtle.exportKey("jwk", oauthKey.privateKey), alg: "RS256", kid: "e2e-oauth" };
   const oauthConfig = {
     resource: `${LOCAL_WORKER_SERVICE}/mcp`,
     clients: [{

@@ -306,7 +306,7 @@ async function storeSnapshot(t: Tendril, rawBuf: ArrayBuffer, principal: Princip
   }
   const raw = new Uint8Array(rawBuf);
   if (raw.byteLength < 32) throw new HttpError(400, 'invalid_snapshot', 'Snapshot bundle is empty');
-  // The seal (Ed25519 over the header and body hash), coverage digests and partition roots are
+  // The seal (ML-DSA-65 over the header and body hash), coverage digests and partition roots are
   // verified here without any key. A private body is sealed under the default group's epoch key.
   const header = await readSnapshotBundleHeader(raw, state.logId).catch(() => null);
   if (!header || header.scope !== 'state' || header.logId !== state.logId || (header.sealing === 'epoch') !== state.genesis.privateLog) {

@@ -2,7 +2,7 @@ import {
   evaluateBroadcastMatch,
   validateBroadcastKey,
   verifyBroadcastSignature,
-  type BroadcastPublicJwk,
+  type BroadcastPublicKey,
   type SignedBroadcast,
 } from "../../contract/broadcasts.mjs";
 import type { RuntimeBroadcastEntry, RuntimeBroadcasts } from "../../contract/index.mjs";
@@ -23,7 +23,7 @@ function isSafeDocsUrl(raw: string | null | undefined): raw is string {
 
 interface PageBroadcastResponse {
   issuer: string;
-  keys: BroadcastPublicJwk[];
+  keys: BroadcastPublicKey[];
   latest_seq: number;
   page?: {
     role?: "owner" | "guest" | "display";
@@ -86,7 +86,7 @@ export function createBroadcastsStore(cfg: TendrilConfig, options: { autoFetch?:
         etag = response.headers.get("ETag") ?? etag;
         const data = await response.json() as PageBroadcastResponse;
         if (!data || typeof data !== "object" || !Array.isArray(data.broadcasts)) return entries.slice();
-        // Only trust host-injected Ed25519 keys; never fall back to response-supplied keys.
+        // Only trust host-injected ML-DSA-65 keys; never fall back to response-supplied keys.
         const trustedKeys = (cfg.broadcastKeys ?? []).filter(validateBroadcastKey);
         if (!trustedKeys.length) return entries.slice();
         const role = data.page?.role ?? "guest";

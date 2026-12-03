@@ -97,13 +97,15 @@ test('observation contracts reject fabricated retry, reopen, shared-read, precla
     assert.throws(() => evidence.observation(observation(name), 'test'));
   const revision = { digest: 'd'.repeat(64), view: 'local' };
   const retry = { operationId: 'op', retryOperationId: 'changed', opId: 'b'.repeat(64), retryOpId: 'b'.repeat(64),
-    proofHash: 'a'.repeat(64), retryProofHash: 'a'.repeat(64), proofScope: 'signed-encrypted-envelope', responseLost: true, materializedCount: 1,
+    proofHash: 'a'.repeat(64), retryProofHash: 'a'.repeat(64), proofScope: 'encrypted-envelope-scope', responseLost: true, materializedCount: 1,
     facts: { stored: true, materialized: { opId: 'b'.repeat(64), revision, outcome: 'accepted' }, retained: [], finalized: false, excluded: false },
     query: { applicationId: 'c'.repeat(64), revision, value: [{}] }, marker: 'marker', browserObserved: true, nativeObserved: true,
-    native: { operation: { signatureVerified: true } } };
+    native: { operation: { envelopeScopeVerified: true } } };
   assert.throws(() => evidence.observation(observation('lost-command-response', retry), 'test'));
   retry.retryOperationId = 'op'; evidence.observation(observation('lost-command-response', retry), 'test');
   assert.equal(evidence.data.checks['lost-command-response'].status, 'passed');
+  assert.throws(() => evidence.observation(observation('agent-to-browser', { ...retry, native: { operation: { signatureVerified: true } } }), 'test'), /encrypted-envelope scope/);
+  assert.throws(() => evidence.observation(observation('lost-command-response', { ...retry, proofScope: 'signed-encrypted-envelope' }), 'test'), /saved encrypted envelope/);
   assert.throws(() => evidence.observation({ ...observation('discovery'), observedAt: 'nonsense' }, 'test'));
   assert.throws(() => evidence.observation(observation('not-a-check'), 'test'));
   assert.equal(evidence.data.chatgptWeb.status, 'not-tested');

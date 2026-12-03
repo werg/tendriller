@@ -1,12 +1,15 @@
+import { isSigningPublicKeyHex, MLDSA65_PUBLIC_KEY_BYTES } from '@chronolog/peer-session/browser';
 import { readFileSync, writeFileSync, renameSync, realpathSync } from 'node:fs';
 import { resolve, relative } from 'node:path';
+
+const MAX_READY_MESSAGE_LENGTH = 4 * MLDSA65_PUBLIC_KEY_BYTES + 512;
 
 /** Evaluator-only observation of actual relay sockets. No payloads, URLs,
  * authorization protocols, or application code are copied to the evidence. */
 export function observeRelaySockets(Base, { api, deviceId, remoteDeviceId, record, processIdentity = {}, onFailure = error => { throw error; } }) {
   const endpoint = new URL(api), path = /^\/api\/agent\/pages\/([a-z2-7]{12})$/.exec(endpoint.pathname);
   if (endpoint.protocol !== 'https:' || endpoint.username || endpoint.password || endpoint.search || endpoint.hash || !path ||
-      ![deviceId, remoteDeviceId].every(id => /^[a-f0-9]{64}$/.test(id)) || deviceId === remoteDeviceId)
+      ![deviceId, remoteDeviceId].every(isSigningPublicKeyHex) || deviceId === remoteDeviceId)
     throw Error('Use the exact owned API and two measured signing identities');
   endpoint.protocol = 'wss:'; endpoint.pathname += '/peers/relay';
   const channels = new Map();
@@ -32,7 +35,7 @@ export function observeRelaySockets(Base, { api, deviceId, remoteDeviceId, recor
       const update = () => { try { publish(); } catch (error) { onFailure(error); throw Error('Relay instrumentation failed closed'); } };
       this.addEventListener('message', event => {
         if (typeof event.data === 'string') {
-          if (event.data.length > 512) return;
+          if (event.data.length > MAX_READY_MESSAGE_LENGTH) return;
           let message; try { message = JSON.parse(event.data); } catch { return; }
           if (message?.t === 'ready' && Object.keys(message).length === 6 && message.version === 1 && message.lane === lane &&
               message.peerId === deviceId && message.remotePeerId === remoteDeviceId && /^[a-f0-9-]{36}$/.test(message.session ?? '')) {

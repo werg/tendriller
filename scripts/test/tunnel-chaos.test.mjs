@@ -2,7 +2,7 @@
 // and Composable Repo Tools (`tool/copy-editor` + `hub.tools` + encrypted CAS trees):
 //
 // 1. Reordered, duplicated, jittered multi-chunk HTTP streams + transient SIGNAL_BACKPRESSURE
-//    + P2P binary WebRTC DataChannel mid-flight collapse & automatic relay failover.
+//    + independently encapsulated and authenticated frames.
 // 2. Overload shedding (48 concurrent HTTP > 32 cap, 20 concurrent WS > 16 cap), hanging
 //    upstream timeout (504), oversized response cap (502), crashing/restarting dev server & full recovery.
 // 3. Live `$admission` revocation mid-session (immediately closes an already-open WebSocket with 4403
@@ -118,81 +118,6 @@ function createChaosSignalBus(members, { seed = 42, maxJitterMs = 0, duplicatePr
   return { makeSession, stats: () => ({ backpressureInjected, duplicatesInjected }) };
 }
 
-/** Paired mock WebRTC DataChannel pair (`hostRtc` <-> `clientRtc`) that can be abruptly severed mid-flight. */
-function createMockRtcPair(hostKey, clientKey) {
-  const hostListeners = new Set();
-  let activeHostDc = null;
-  let activeClientDc = null;
-
-  class MockDc extends EventTarget {
-    constructor(peerRef) {
-      super();
-      this.readyState = 'open';
-      this.binaryType = 'arraybuffer';
-      this._peer = peerRef;
-    }
-    send(data) {
-      if (this.readyState !== 'open') throw new Error('DataChannel closed');
-      const copy = data instanceof Uint8Array ? data.slice() : new Uint8Array(data).slice();
-      queueMicrotask(() => {
-        if (this._peer?.readyState === 'open') {
-          this._peer.dispatchEvent(new MessageEvent('message', { data: copy.buffer }));
-        }
-      });
-    }
-    close() {
-      if (this.readyState === 'closed') return;
-      this.readyState = 'closed';
-      this.dispatchEvent(new Event('close'));
-      if (this._peer && this._peer.readyState !== 'closed') {
-        this._peer.readyState = 'closed';
-        this._peer.dispatchEvent(new Event('close'));
-      }
-    }
-  }
-
-  let allowOpen = true;
-  const hostPeer = {
-    peerId: clientKey,
-    onChannel(label, fn) { hostListeners.add({ label, fn }); },
-  };
-  const hostRtc = {
-    peers: () => [hostPeer],
-    onPeer: () => () => {},
-  };
-  const clientRtc = {
-    getPeer(id) {
-      if (id !== hostKey || !allowOpen) return null;
-      return {
-        peerId: hostKey,
-        openChannel(label) {
-          const c = new MockDc(null);
-          const h = new MockDc(c);
-          c._peer = h;
-          activeClientDc = c;
-          activeHostDc = h;
-          for (const entry of hostListeners) {
-            if (entry.label === label) entry.fn(h);
-          }
-          return c;
-        },
-      };
-    },
-    onPeer: () => () => {},
-  };
-
-  return {
-    hostRtc,
-    clientRtc,
-    sever() {
-      allowOpen = false;
-      activeClientDc?.close();
-      activeHostDc?.close();
-    },
-    getHostDc: () => activeHostDc,
-  };
-}
-
 class MockChaosWebSocket extends EventTarget {
   constructor(url) {
     super();
@@ -220,9 +145,9 @@ class MockChaosWebSocket extends EventTarget {
   }
 }
 
-test('Chaos Storm 1: reordered/duplicated/jittered multi-chunk HTTP + backpressure + mid-flight P2P DataChannel collapse & relay failover', { timeout: 45_000 }, async t => {
+test('Chaos Storm 1: reordered/duplicated/jittered multi-chunk HTTP + backpressure over authenticated signal transport', { timeout: 45_000 }, async t => {
   const rng = makeRng(0xdeadbeef);
-  const largeBlob = new Uint8Array(180 * 1024); // ~24 signal chunks!
+  const largeBlob = new Uint8Array(180 * 1024); // 90 signal chunks at the post-quantum frame budget.
   for (let i = 0; i < largeBlob.length; i++) largeBlob[i] = Math.floor(rng() * 256);
   const largeBlobHash = sha256(largeBlob);
 
@@ -247,10 +172,10 @@ test('Chaos Storm 1: reordered/duplicated/jittered multi-chunk HTTP + backpressu
   const port = httpServer.address().port;
   t.after(() => new Promise(resolve => httpServer.close(() => resolve())));
 
-  const hostKey = '1'.repeat(64);
-  const c1Key = '2'.repeat(64);
-  const c2Key = '3'.repeat(64);
-  const c3Key = '4'.repeat(64);
+  const hostKey = '1'.repeat(3904);
+  const c1Key = '2'.repeat(3904);
+  const c2Key = '3'.repeat(3904);
+  const c3Key = '4'.repeat(3904);
   const members = {
     [hostKey]: { reader: true, writer: true, administrator: true },
     [c1Key]: { reader: true, writer: true },
@@ -266,21 +191,19 @@ test('Chaos Storm 1: reordered/duplicated/jittered multi-chunk HTTP + backpressu
   const c3Sess = bus.makeSession(c3Key);
   t.after(() => { hostSess.close(); c1Sess.close(); c2Sess.close(); c3Sess.close(); });
 
-  const rtcPair = createMockRtcPair(hostKey, c1Key);
   const tunnel = serveLocalTunnel(hostSess, {
     tunnelId: 'chaos',
     port,
-    rtc: rtcPair.hostRtc,
     announceIntervalMs: 60_000,
   });
   t.after(() => tunnel.close());
 
-  const client1 = createTunnelClient(c1Sess, { tunnelId: 'chaos', peer: hostKey, rtc: rtcPair.clientRtc });
+  const client1 = createTunnelClient(c1Sess, { tunnelId: 'chaos', peer: hostKey });
   const client2 = createTunnelClient(c2Sess, { tunnelId: 'chaos', peer: hostKey });
   const client3 = createTunnelClient(c3Sess, { tunnelId: 'chaos', peer: hostKey });
   t.after(() => { client1.close(); client2.close(); client3.close(); });
 
-  // Phase A: Client 1 runs over direct binary P2P DataChannel while Clients 2 & 3 battle chaotic reordered signals simultaneously!
+  // Three clients contend under reordering while every frame stays encrypted and authenticated.
   const postPayloadA = new Uint8Array(64 * 1024);
   const postPayloadB = new Uint8Array(48 * 1024);
   for (let i = 0; i < postPayloadA.length; i++) postPayloadA[i] = (i * 7) & 0xff;
@@ -293,9 +216,9 @@ test('Chaos Storm 1: reordered/duplicated/jittered multi-chunk HTTP + backpressu
     client3.fetch({ method: 'POST', path: '/echo-sha?c=3', body: postPayloadB }),
   ]);
 
-  assert.equal(p2pLarge.transport, 'p2p', 'client1 upgraded to direct binary P2P WebRTC DataChannel');
-  assert.equal(sha256(p2pLarge.body), largeBlobHash, '180 KiB P2P binary response bit-for-bit exact');
-  assert.equal(c2Large.transport, 'relay', 'client2 uses chaotic signal relay');
+  assert.equal(p2pLarge.transport, 'signals', 'client1 retains signed X-Wing framing');
+  assert.equal(sha256(p2pLarge.body), largeBlobHash, '180 KiB encrypted response bit-for-bit exact');
+  assert.equal(c2Large.transport, 'signals', 'client2 uses chaotic signal relay');
   assert.equal(sha256(c2Large.body), largeBlobHash, '180 KiB heavily reordered/duplicated signal response bit-for-bit exact');
 
   const p2Json = JSON.parse(new TextDecoder().decode(c2Post.body));
@@ -305,11 +228,10 @@ test('Chaos Storm 1: reordered/duplicated/jittered multi-chunk HTTP + backpressu
   assert.ok(bus.stats().duplicatesInjected > 0, 'chaos bus actually injected chunk duplicates');
   assert.ok(bus.stats().backpressureInjected > 0, 'chaos bus actually injected SIGNAL_BACKPRESSURE');
 
-  // Phase B: Abruptly sever the P2P DataChannel -> client1 MUST fail over cleanly to E2EE signal relay!
-  rtcPair.sever();
+  // A second large transfer retains the same frame and authorization bounds.
   const afterFailover = await client1.fetch({ path: '/large' });
   assert.equal(afterFailover.status, 200);
-  assert.equal(afterFailover.transport, 'relay', 'client1 seamlessly failed over to E2EE signal relay');
+  assert.equal(afterFailover.transport, 'signals', 'client1 stays on authenticated signal transport');
   assert.equal(sha256(afterFailover.body), largeBlobHash, 'failover response intact');
 });
 
@@ -343,8 +265,8 @@ test('Chaos Storm 2: 48-req & 20-WS overload shedding, hanging 504, oversized 50
   const port = upstream.address().port;
   t.after(() => new Promise(resolve => upstream.close(() => resolve())));
 
-  const hostKey = 'a'.repeat(64);
-  const clientKey = 'b'.repeat(64);
+  const hostKey = 'a'.repeat(3904);
+  const clientKey = 'b'.repeat(3904);
   const bus = createChaosSignalBus({
     [hostKey]: { reader: true, writer: true, administrator: true },
     [clientKey]: { reader: true, writer: true },
@@ -423,9 +345,9 @@ test('Chaos Storm 3: live $admission revocation terminates open WebSocket (4403)
   const port = httpServer.address().port;
   t.after(() => new Promise(resolve => httpServer.close(() => resolve())));
 
-  const hostKey = 'a'.repeat(64);
-  const aliceKey = 'b'.repeat(64);
-  const bobKey = 'c'.repeat(64);
+  const hostKey = 'a'.repeat(3904);
+  const aliceKey = 'b'.repeat(3904);
+  const bobKey = 'c'.repeat(3904);
   const members = {
     [hostKey]: { reader: true, writer: true, administrator: true },
     [aliceKey]: { reader: true, writer: true },
@@ -437,18 +359,16 @@ test('Chaos Storm 3: live $admission revocation terminates open WebSocket (4403)
   const bobSess = bus.makeSession(bobKey);
   t.after(() => { hostSess.close(); aliceSess.close(); bobSess.close(); });
 
-  const rtcPair = createMockRtcPair(hostKey, bobKey);
   const tunnel = serveLocalTunnel(hostSess, {
     tunnelId: 'sec',
     port,
-    rtc: rtcPair.hostRtc,
     announceIntervalMs: 60_000,
     WebSocketImpl: MockChaosWebSocket,
   });
   t.after(() => tunnel.close());
 
   const alice = createTunnelClient(aliceSess, { tunnelId: 'sec', peer: hostKey });
-  const bob = createTunnelClient(bobSess, { tunnelId: 'sec', peer: hostKey, rtc: rtcPair.clientRtc });
+  const bob = createTunnelClient(bobSess, { tunnelId: 'sec', peer: hostKey });
   t.after(() => { alice.close(); bob.close(); });
 
   // Alice connects and opens a WebSocket while admitted.
@@ -469,7 +389,7 @@ test('Chaos Storm 3: live $admission revocation terminates open WebSocket (4403)
   await ws.send('after-revocation');
   assert.equal((await closed.promise).code, 4403, 'revoked peer’s already-open WebSocket is forcefully terminated with 4403');
 
-  // Fuzz 120 hostile/malformed/incomplete frames (OOM attempt on reqAssemblies + bad binary DC frames + SSRF paths).
+  // Fuzz 120 hostile/malformed/incomplete frames (OOM attempt on reqAssemblies + SSRF paths).
   for (let i = 0; i < 120; i++) {
     await bobSess.signals.send(TUNNEL_REQ_TOPIC, {
       tid: 'sec',
@@ -480,13 +400,6 @@ test('Chaos Storm 3: live $admission revocation terminates open WebSocket (4403)
       path: '/',
       b: 'AAAA',
     });
-  }
-  // Hostile binary frames on DataChannel
-  const bobHostDc = rtcPair.getHostDc();
-  if (bobHostDc) {
-    for (const junk of [new Uint8Array([]), new Uint8Array([0xff, 0xff, 0xff, 0xff]), new Uint8Array([0, 0, 0, 5, 123])]) {
-      bobHostDc.dispatchEvent(new MessageEvent('message', { data: junk.buffer }));
-    }
   }
   // Path traversal / SSRF attempt
   await bobSess.signals.send(TUNNEL_REQ_TOPIC, { tid: 'sec', id: 'ssrf', i: 0, n: 1, method: 'GET', path: '//169.254.169.254/latest' });

@@ -106,7 +106,7 @@ test('SQL schema, preconditions, and RLS policies use first-class chronolog/sql 
   assert.deepEqual(initial[0].input.policies.bin_grants, {
     insert: "chronolog_can('administrator')", update: "chronolog_can('administrator')", delete: "chronolog_can('administrator')",
   });
-  const grant = definition.commands.grantBinWrites.prepare({ publicKey: '11'.repeat(32) });
+  const grant = definition.commands.grantBinWrites.prepare({ publicKey: '11'.repeat(1952) });
   assert.equal(grant[0].input.mode, 'admin');
   assert.ok(grant[0].input.statements[0].sql.includes('bin_grants'));
   let label = false;

@@ -54,7 +54,7 @@ async function buildMockedHomeBundle() {
           subscribe(fn) { extListeners.add(fn); return () => extListeners.delete(fn); },
           async call(name, args) {
             if (name === 'admission.remove') { removedKeys.push(args[0]); return { removed: args[0] }; }
-            if (name === 'admission.state') { return { phase: 'admitted', publicKey: 'a'.repeat(64), members: [], pending: [], invites: [], notices: [], administrator: true, canAdmit: true }; }
+            if (name === 'admission.state') { return { phase: 'admitted', publicKey: 'a'.repeat(3904), members: [], pending: [], invites: [], notices: [], administrator: true, canAdmit: true }; }
             return {};
           },
         },
@@ -123,7 +123,7 @@ async function buildMockedHomeBundle() {
 test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light & dark themes with Steward exit, merged pages, and in-place bounce confirm', { timeout: 120_000 }, async t => {
   const bundleJs = await buildMockedHomeBundle();
   const indexHtml = (await readFile(join(homeDir, 'index.html'), 'utf8')).replaceAll('{{title}}', 'My Home');
-  let steward = { attached: true, onLog: true, id: 'steward', kind: 'steward', publicKey: 'c'.repeat(64), label: 'Tendriller Cloud Steward', config: { mode: 'exit-after-first' } };
+  let steward = { attached: true, onLog: true, id: 'steward', kind: 'steward', publicKey: 'c'.repeat(3904), label: 'Tendriller Cloud Steward', config: { mode: 'exit-after-first' } };
   let stewardExited = false;
 
   const server = createServer((req, res) => {
@@ -232,7 +232,7 @@ test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light 
       await page.waitForSelector('text=Cloud Steward removed');
       assert.equal(stewardExited, true, 'called /_tendril/participants/steward/exit');
       const removed = await page.evaluate(() => window.__TEST_HOME__.removedKeys);
-      assert.deepEqual(removed, ['c'.repeat(64)], 'browser removed Steward publicKey from $admission');
+      assert.deepEqual(removed, ['c'.repeat(3904)], 'browser removed Steward publicKey from $admission');
 
       // 1a. Verify 1-click open href on Project Roadmap card and working Shared with you link!
       const cardHref = await page.getAttribute('a.ds-item:has-text("Project Roadmap")', 'href');

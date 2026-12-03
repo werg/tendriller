@@ -3,18 +3,18 @@ import { defineCommand, defineQuery } from '@chronolog/peer-session/browser';
 // Multi-agent Chronolog communication pipe.
 // Use the authenticated event.author, never a claimed author in an input.
 const str = (minLength, maxLength) => ({ type: 'string', minLength, maxLength });
-const hex64 = { type: 'string', minLength: 64, maxLength: 64 };
-const targetItem = { type: 'string', minLength: 1, maxLength: 64 };
+const signingKey = { type: 'string', minLength: 3904, maxLength: 3904 };
+const targetItem = { type: 'string', minLength: 1, maxLength: 3904 };
 
 export const agentRequestTopics = Object.freeze(['agent/message', 'agent/receipt']);
 export const agentBusTopics = agentRequestTopics;
 
-/** Normalize a 64-char hex or 32-byte base64url/base64 Ed25519 public key to lowercase 64-char hex. */
+/** Normalize a 3904-char hex or 1952-byte base64url/base64 ML-DSA-65 public key to lowercase hex. */
 export function normalizePublicKeyHex(value) {
   if (typeof value !== 'string') return null;
   const trimmed = value.trim();
-  if (/^[a-f0-9]{64}$/iu.test(trimmed)) return trimmed.toLowerCase();
-  if (/^[A-Za-z0-9+/_-]{43,44}={0,2}$/u.test(trimmed)) {
+  if (/^[a-f0-9]{3904}$/iu.test(trimmed)) return trimmed.toLowerCase();
+  if (/^[A-Za-z0-9+/_-]{2603,2604}={0,2}$/u.test(trimmed)) {
     try {
       const b64 = trimmed.replace(/-/g, '+').replace(/_/g, '/');
       const padded = b64 + '='.repeat((4 - (b64.length % 4)) % 4);
@@ -26,16 +26,16 @@ export function normalizePublicKeyHex(value) {
         bytes = new Uint8Array(bin.length);
         for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
       }
-      if (bytes.length !== 32) return null;
+      if (bytes.length !== 1952) return null;
       let hex = '';
-      for (let i = 0; i < 32; i++) hex += bytes[i].toString(16).padStart(2, '0');
+      for (let i = 0; i < 1952; i++) hex += bytes[i].toString(16).padStart(2, '0');
       return hex;
     } catch { return null; }
   }
   return null;
 }
 
-const validRecipient = value => value === '*' || (typeof value === 'string' && /^[a-f0-9]{64}$/u.test(value));
+const validRecipient = value => value === '*' || (typeof value === 'string' && /^[a-f0-9]{3904}$/u.test(value));
 const validHandle = value => value === '*' || (typeof value === 'string' && /^[a-z][a-z0-9_-]{1,31}$/u.test(value));
 const validRoom = value => typeof value === 'string' && /^[a-z0-9][a-z0-9_:/-]{0,63}$/u.test(value);
 
@@ -69,7 +69,7 @@ export const agentRequestCommands = Object.freeze({
         },
         inReplyTo: {
           type: 'object',
-          properties: { author: hex64, operationId: str(1, 512) },
+          properties: { author: signingKey, operationId: str(1, 512) },
           required: ['author', 'operationId'],
           additionalProperties: false,
         },
@@ -93,7 +93,7 @@ export const agentRequestCommands = Object.freeze({
       if (input.toHandles !== undefined && (!Array.isArray(input.toHandles) || input.toHandles.some(item => !validHandle(item)))) {
         throw Error('AGENT_MESSAGE_TO_HANDLES_INVALID');
       }
-      if (input.inReplyTo && !/^[a-f0-9]{64}$/u.test(input.inReplyTo.author)) {
+      if (input.inReplyTo && !/^[a-f0-9]{3904}$/u.test(input.inReplyTo.author)) {
         throw Error('AGENT_MESSAGE_REPLY_AUTHOR_INVALID');
       }
       return [{ topic: 'agent/message', input }];
@@ -104,7 +104,7 @@ export const agentRequestCommands = Object.freeze({
     input: {
       type: 'object',
       properties: {
-        messageAuthor: hex64,
+        messageAuthor: signingKey,
         messageOperationId: str(1, 512),
         runId: str(1, 128),
         state: { type: 'string', enum: ['seen', 'thinking', 'done', 'error'] },
@@ -113,7 +113,7 @@ export const agentRequestCommands = Object.freeze({
       additionalProperties: false,
     },
     prepare(input) {
-      if (!/^[a-f0-9]{64}$/u.test(input.messageAuthor)) {
+      if (!/^[a-f0-9]{3904}$/u.test(input.messageAuthor)) {
         throw Error('AGENT_RECEIPT_AUTHOR_INVALID');
       }
       return [{ topic: 'agent/receipt', input }];
@@ -377,7 +377,9 @@ const positiveMs = value => Number.isSafeInteger(value) && value > 0;
  * Announcements are sent only while at least one peer is connected.
  */
 export function announceAgentPresence(session, {
-  consumerId = session?.identity?.publicKey,
+  // Streams are already scoped by the full authenticated signer. Keep the
+  // default worker name within the stream-id bound independently of key size.
+  consumerId = 'agent',
   runId = crypto.randomUUID(),
   role = 'agent',
   topics = ['chat'],
@@ -415,34 +417,53 @@ export function announceAgentPresence(session, {
   const stop = new AbortController();
   const lifetime = AbortSignal.any([stop.signal, signal, session.signal].filter(Boolean));
   const startedAtMs = Date.now();
-  let currentState = state, active = !lifetime.aborted, timer, closing;
+  let currentState = state, active = !lifetime.aborted, timer, closing, publishing;
+  let publishPending = false;
   let offStatus = () => {};
 
   const hasPeer = () => (session.status?.connectedPeers ?? 0) > 0;
   const payload = next => ({ consumerId, runId, role, topics: selectedTopics, ...card,
     capabilities: [...card.capabilities], state: next, startedAtMs, atMs: Math.max(startedAtMs, Date.now()) });
-  const publish = async () => {
-    if (!active || lifetime.aborted || !hasPeer()) return;
-    try { await session.signals.send(topic, payload(currentState), { ttlMs, signal: lifetime, stream: { streamId: consumerId } }); }
-    catch { /* Signals are disposable; they do not acknowledge any message. */ }
+  const publish = () => {
+    if (!active || lifetime.aborted || !hasPeer()) return Promise.resolve();
+    publishPending = true;
+    if (publishing) return publishing;
+    publishing = (async () => {
+      while (publishPending && active && !lifetime.aborted && hasPeer()) {
+        publishPending = false;
+        try { await session.signals.send(topic, payload(currentState), { ttlMs, signal: lifetime, awaitDispatch: true, stream: { streamId: consumerId } }); }
+        catch { /* Signals are disposable; they do not acknowledge any message. */ }
+      }
+    })().finally(() => { publishing = undefined; });
+    return publishing;
   };
   const close = () => {
     if (closing) return closing;
     active = false;
+    publishPending = false;
     clearInterval(timer);
     offStatus();
     lifetime.removeEventListener('abort', onAbort);
-    // Stop the subscription immediately. The final best-effort signal has its
-    // own bounded lifetime because the worker signal may already be aborted.
-    stop.abort();
     closing = (async () => {
       if (session.signal?.aborted) return;
+      const finalSignal = AbortSignal.any([AbortSignal.timeout(1000), session.signal].filter(Boolean));
+      let abort;
       try {
+        // Stop owned announcements before the final state. This shares the
+        // existing one-second shutdown budget and cannot wait on a stuck sender.
+        if (publishing) await Promise.race([publishing, new Promise(resolve => {
+          abort = resolve;
+          finalSignal.addEventListener('abort', abort, { once: true });
+          if (finalSignal.aborted) resolve();
+        })]);
+        stop.abort();
+        finalSignal.throwIfAborted();
         await session.signals.send(topic, payload('stopped'), {
-          ttlMs, signal: AbortSignal.any([AbortSignal.timeout(1000), session.signal].filter(Boolean)),
+          ttlMs, signal: finalSignal, awaitDispatch: true,
           stream: { streamId: consumerId },
         });
       } catch { /* Abrupt loss is represented by expiry on observers. */ }
+      finally { stop.abort(); if (abort) finalSignal.removeEventListener('abort', abort); }
     })();
     return closing;
   };
@@ -711,9 +732,10 @@ export async function streamAgentReply(session, {
   signal,
 }) {
   if (!session?.signals) throw Error('AGENT_STREAM_SESSION_REQUIRED');
-  if (!presenceText(messageAuthor) || !presenceText(messageOperationId, 512)) throw Error('AGENT_STREAM_REFERENCE_INVALID');
+  const author = normalizePublicKeyHex(messageAuthor);
+  if (!author || !presenceText(messageOperationId, 512)) throw Error('AGENT_STREAM_REFERENCE_INVALID');
   const payload = {
-    messageAuthor,
+    messageAuthor: author,
     messageOperationId,
     handle,
     text: String(text ?? '').slice(0, 8000),
@@ -721,7 +743,9 @@ export async function streamAgentReply(session, {
     atMs: Date.now(),
   };
   const encoder = new TextEncoder();
-  while (encoder.encode(JSON.stringify(payload)).length > 12 * 1024) {
+  // Leave room inside the 16KiB signed frame for the full public key,
+  // ML-DSA-65 signature, and bounded protocol metadata.
+  while (encoder.encode(JSON.stringify(payload)).length > 9 * 1024) {
     if (!payload.text.length) throw Error('AGENT_STREAM_TOO_LARGE');
     payload.text = Array.from(payload.text).slice(0, Math.floor(Array.from(payload.text).length * 0.8)).join('');
   }

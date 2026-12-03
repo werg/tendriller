@@ -18,7 +18,7 @@ import { generateBroadcastKeyPair, signBroadcastPayload } from '../../contract/b
 const root = resolve(import.meta.dirname, '../..');
 const bridge = join(root, 'docs/tutorial/consumers/codex-queue.mjs');
 const threadId = '0f1e2d3c-4b5a-4697-8877-665544332211';
-const deviceId = '11'.repeat(32), author = '22'.repeat(32);
+const deviceId = '11'.repeat(1952), author = '22'.repeat(1952);
 
 const FAKE_CODEX = `#!/usr/bin/env node
 const { appendFileSync } = require('node:fs');
@@ -96,9 +96,9 @@ export async function resolve(specifier, context, next) { return map[specifier] 
   const issuer = 'https://tendriller.test', keyPair = await generateBroadcastKeyPair({ kid: 'bk_cli' });
   const broadcast = await signBroadcastPayload({ schema_version: 1, id: 'bc_' + 'q'.repeat(26), seq: 1, issuer, kind: 'upgrade', severity: 'urgent',
     audiences: ['agents'], title: 'Upgrade', summary: 'Upgrade the workspace', body: 'Full text.', docs_url: issuer + '/changelog.md', action: null,
-    match: null, dismissible: true, created_at: Date.now() - 1000, expires_at: Date.now() + 3_600_000, superseded_by: null }, keyPair.privateJwk);
+    match: null, dismissible: true, created_at: Date.now() - 1000, expires_at: Date.now() + 3_600_000, superseded_by: null }, keyPair.privateKey);
   const log = join(dir, 'pages.jsonl');
-  await writeFile(join(dir, 'fixture.json'), JSON.stringify({ service: issuer, deviceId, log, keys: [keyPair.publicJwk], broadcasts: [broadcast],
+  await writeFile(join(dir, 'fixture.json'), JSON.stringify({ service: issuer, deviceId, log, keys: [keyPair.publicKey], broadcasts: [broadcast],
     events: { 'page-email': [{ id: 'e1', author, operationId: 'op-1', topic: 'agent/message', payload: { channel: 'chat', to: [deviceId], text: 'Hello?' } }] } }));
 
   child = spawn(process.execPath, ['--import', join(dir, 'register.mjs'), bridge, '--workspace', workspace, '--pages', 'email,recovery',

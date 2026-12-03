@@ -230,6 +230,16 @@ test('task discovery, thread paging, owner MessagePort transport, and captured s
   assert.deepEqual(open.tasks.map(v => v.taskId), ['two']);
   assert.equal(open.page.total, 1);
 
+  const filters = { creator: h.A, eligibleSigner: h.B, limit: 1 };
+  const filtered = await h.query('collab.tasks', filters);
+  assert.deepEqual(filtered.tasks.map(v => v.taskId), ['one']);
+  assert.ok(Buffer.byteLength(filtered.page.nextCursor) > 8192, 'The cursor retains both full signing keys');
+  const continued = await h.query('collab.tasks', { ...filters, cursor: filtered.page.nextCursor });
+  assert.deepEqual(continued.tasks.map(v => v.taskId), ['two']);
+  const otherCreator = h.A.slice(0, -1) + (h.A.endsWith('0') ? '1' : '0');
+  await assert.rejects(h.query('collab.tasks', { ...filters, creator: otherCreator, cursor: filtered.page.nextCursor }), { code: 'CURSOR_RESET_REQUIRED' });
+  await assert.rejects(h.query('collab.tasks', { ...filters, cursor: 'x'.repeat(16385) }));
+
   // Verify real MessagePort owner + captured reader isolation across subsequent writes.
   const description = describeApplication(h.definition);
   const ports = new MessageChannel();

@@ -3,7 +3,7 @@ import test from 'node:test';
 import { attachHomeSharingResponder, requestHomeSharing } from '../../session/home-sharing.mjs';
 
 const logId = 'a'.repeat(64), source = 'b'.repeat(64);
-const device = { logId, publicKey: 'c'.repeat(64), wrapKey: 'd'.repeat(64) };
+const device = { logId, publicKey: 'c'.repeat(3904), wrapKey: 'd'.repeat(2432) };
 const tick = () => new Promise(resolve => setImmediate(resolve));
 async function until(predicate) {
   const deadline=Date.now()+10000;
@@ -66,10 +66,14 @@ test('child input cannot override the allowlisted target or invoke a different s
     getPageSecret: () => 'e'.repeat(64), session: {
       groups:{visibility:async()=>({canRead:true,everyone:false,group:'9'.repeat(64)})},
       onChange: () => () => {}, query: async topic => ({ value: topic==='$exports'?{projection:{kind:'query',topic:'$keys',input:{kind:'currentEpoch',group:'9'.repeat(64)}},recipients:[logId]}:{ grants: {} } }),
-      observations: { authorizeDevice: async input => { issued.push(input); return { source, generation: 'f'.repeat(32) }; }, share: async () => ({ id: 'proof',certificate:{source,result:{value:{group:'9'.repeat(64),epoch:1,keyCommitment:'8'.repeat(64),mailboxVerifyKey:'7'.repeat(64),rotateOnRemove:true}}} }) },
+      observations: { authorizeDevice: async input => { issued.push(input); return { source, generation: 'f'.repeat(32) }; }, share: async () => ({ id: 'proof',certificate:{source,result:{value:{group:'9'.repeat(64),epoch:1,keyCommitment:'8'.repeat(64),mailboxVerifyKey:'7'.repeat(3904),rotateOnRemove:true}}} }) },
     } });
   try {
     const request = { channel: 'tendriller-sharing/v1', type: 'request', logId, nonce: '1'.repeat(32), device: { ...device, target: source, action: 'revoke', generation: '2'.repeat(32) } };
+    w.home.postMessage({ ...request, device: { ...device, publicKey: 'c'.repeat(64) } });
+    w.home.postMessage({ ...request, device: { ...device, wrapKey: 'd'.repeat(64) } });
+    await tick();
+    assert.equal(issued.length, 0, 'classical key shapes cannot obtain a Home grant');
     w.home.postMessage(request);
     await until(()=>w.replies.length===1);
     assert.deepEqual(issued, [{ publicKey: device.publicKey, wrapKey: device.wrapKey, target: logId }]);
@@ -92,7 +96,7 @@ test('coalesces cold witness retries and delivers a source revocation arriving d
     observations:{authorizeDevice:async()=>({source,generation:'f'.repeat(32)}),async share(name){
       const at=epoch;shares.push({name,epoch:at});
       if(name.startsWith('grant-') && shares.filter(s=>s.name.startsWith('grant-')).length===1)await blocked;
-      return {certificate:{source,result:{value:{group:'9'.repeat(64),epoch:at,keyCommitment:'8'.repeat(64),mailboxVerifyKey:'7'.repeat(64),rotateOnRemove:true}}}};
+      return {certificate:{source,result:{value:{group:'9'.repeat(64),epoch:at,keyCommitment:'8'.repeat(64),mailboxVerifyKey:'7'.repeat(3904),rotateOnRemove:true}}}};
     }},
   }});
   try{

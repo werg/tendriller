@@ -328,8 +328,8 @@ test('admission member changes go through key-aware helpers: admit seals lockbox
     submit: async () => { throw Error('raw $admission member actions must not be submitted'); },
   };
   const pk = 'ab'.repeat(32);
-  await runSessionCommand({ session }, 'admission', ['set-member', JSON.stringify({ publicKey: pk, wrapKey: 'cd'.repeat(32), writer: true })], { operation: 'm-1' });
+  await runSessionCommand({ session }, 'admission', ['set-member', JSON.stringify({ publicKey: pk, wrapKey: 'cd'.repeat(1216), writer: true })], { operation: 'm-1' });
   await runSessionCommand({ session }, 'admission', ['remove-member', pk], { operation: 'm-2' });
-  assert.deepEqual(calls[0], ['admit', { publicKey: pk, wrapKey: 'cd'.repeat(32), writer: true, operationId: 'm-1' }]);
+  assert.deepEqual(calls[0], ['admit', { publicKey: pk, wrapKey: 'cd'.repeat(1216), writer: true, operationId: 'm-1' }]);
   assert.deepEqual(calls[1], ['remove', pk, { rotateEpoch: true, operationId: 'm-2' }]);
 });

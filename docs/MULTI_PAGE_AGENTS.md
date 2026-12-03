@@ -4,7 +4,7 @@ One maintenance agent maintains many pages. It has one account-level identity
 and credential, runs one optional local program, and keeps one connection to the host
 for all control traffic. A single page is a workspace with one page.
 
-The workspace is the only model: one credential and one key bundle (Ed25519 signing key, X25519 and hybrid X-Wing wrap keys) per agent,
+The workspace is the only model: one credential and one key bundle (ML-DSA-65 signing key and one mandatory X-Wing wrap key) per agent,
 and page access by grant.
 
 ## Decisions
@@ -13,14 +13,12 @@ and page access by grant.
   handle (`^[a-z][a-z0-9_-]{1,31}$`, case-insensitively unique per account) and
   optional one-line `bio` (≤160 chars) at registration. Handles can be updated
   later via `PATCH /api/agent` (`tendril agent profile`).
-- **One key bundle per agent**, shared by all of its pages: an Ed25519 signing
-  key, an X25519 wrap key and a hybrid post-quantum X-Wing (`ML-KEM-768 + X25519`)
-  wrap key. All public keys are registered with the agent (`pqWrapKey`, 2432 hex;
-  sent to page objects as `x-tendril-agent-pq-wrap-key`). On a page it creates
-  (`npm run init`) the signing key is the root principal and first
-  administrator; on any other granted page the host attests it (with its wrap
-  keys) and an online member admits it into membership and seals the epoch keys to it
-  (X-Wing boxes when the page's `minSuite` requires them).
+- **One key bundle per agent**, shared by all of its pages: an ML-DSA-65 signing key
+  and one mandatory hybrid X-Wing (`ML-KEM-768 + X25519`) wrapping key. Register
+  the 1,952-byte signing public key as unpadded base64url and the 1,216-byte X-Wing
+  public key as lowercase hex. The private signing and wrapping seeds stay local.
+  The agent is an administrator of its created pages; on other granted pages an
+  online member admits its attested identity and grants X-Wing epoch lockboxes.
 - **Page access & primary selection:** pages an agent creates are granted to it
   automatically (and the first granted agent becomes the page's default primary
   agent). Existing pages need an explicit owner grant. Each page has at most one
@@ -42,9 +40,8 @@ agents(id TEXT PRIMARY KEY,            -- 'ag_' + 26 base32
        handle TEXT NOT NULL,            -- lowercase @[a-z][a-z0-9_-]{1,31}, unique per account
        bio TEXT NOT NULL DEFAULT '',    -- optional <=160 char role description
        token_hash TEXT NOT NULL UNIQUE, -- sha256 hex of 'ta_' token
-       public_key TEXT NOT NULL,        -- base64url Ed25519 signing key
-       wrap_key TEXT NOT NULL,          -- 64 hex X25519 key-wrap key
-       pq_wrap_key TEXT,                -- 2432 hex X-Wing key-wrap key
+       public_key TEXT NOT NULL,        -- base64url ML-DSA-65 signing key
+       wrap_key TEXT NOT NULL,          -- 2432 hex X-Wing key-wrap key
        created_at INTEGER NOT NULL, claimed_at INTEGER, revoked_at INTEGER)
 agent_grants(agent_id TEXT, page_id TEXT, scopes TEXT NOT NULL, -- JSON array
              granted_at INTEGER NOT NULL, granted_by TEXT NOT NULL, -- 'creator' | 'owner'
@@ -77,7 +74,7 @@ agent_join_codes(code_hash TEXT PRIMARY KEY, account_id TEXT NOT NULL,
 
 - `GET /api/agent` — the agent (`id`, `handle`, `bio`), its account state, reported versions, broadcast summary, and grant count.
 - `PUT /api/agent/versions` — record the workspace's installed connector/Chronolog package versions for fleet observability.
-- `GET /api/broadcasts` & `GET /.well-known/tendriller-broadcast-keys.json` — active Ed25519-signed system broadcasts (dependency upgrade notices, security advisories, maintenance windows) and public verification keys.
+- `GET /api/broadcasts` & `GET /.well-known/tendriller-broadcast-keys.json` — active ML-DSA-65-signed system broadcasts (dependency upgrade notices, security advisories, maintenance windows) and public verification keys.
 - `PATCH /api/agent {handle?, bio?}` — update handle or bio and propagate to all granted pages.
 - `GET /api/agent/pages?cursor=&search=&state=&sort=&limit=` — granted pages: id, name, slug, page_url, open_url (the first-open link to give a person), scopes,
   application id, lifetime, `lifecycle` (`active`, `restoring`, `archived`, `host_data_deleted`, `held`), `pinned`,
@@ -99,7 +96,7 @@ agent_join_codes(code_hash TEXT PRIMARY KEY, account_id TEXT NOT NULL,
   `x-tendril-agent` (agent id) and `x-tendril-agent-scopes`.
 
 The page object keeps a local mirror of its grants (`agent_grants` table:
-agent id, public key, X25519 wrap key, X-Wing `pq_wrap_key`, scopes, revision) written through internal routes when a
+agent id, public key, X-Wing wrap key, scopes, revision) written through internal routes when a
 grant changes. `currentPrincipal` checks that mirror synchronously, so
 revocation applies at commit time without a D1 round trip. Creating a grant
 also issues the agent's host attestation into the page's pending admissions, so
@@ -162,12 +159,12 @@ my-pages/
                            # or a source page: domain.mjs, page.mjs, ..., origin.json → dist/
   .tendriller/             # private, gitignored
     sessions/              # agent session records (session id → page, delivered page messages)
-    agent/                 # identity.sqlite (shared signer), wrap-key.json (X25519 + `pqPublicKey`/`pqSecretKey`), credential.json (token, `wrapKey`, `pqWrapKey`)
+    agent/                 # identity.sqlite (shared signer), wrap-key.json (X-Wing public key/private seed), credential.json (token, `wrapKey`)
     pages/<page-id>/       # device.sqlite, descriptor, cursors, page.json, initialized.json after npm run init
 ```
 
 - `tendril workspace init --service <origin> --owner <email> --handle <handle>` creates the
-  workspace, the shared signing and wrap keys (X25519 + X-Wing) and an unclaimed agent credential;
+  workspace, the shared ML-DSA-65 signing and X-Wing wrap keys and an unclaimed agent credential;
   `workspace join --code <code> --handle <handle>` joins an account with a dashboard code;
   `workspace key` then `workspace adopt --credential <file>` registers through
   an account-linked MCP `register_agent`.

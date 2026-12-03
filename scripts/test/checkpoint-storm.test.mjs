@@ -142,7 +142,7 @@ test('a refusal moves the mark and is never retried; trust none and non-administ
   const sim = simulation();
   let ops = 40, trust = 'administrators', admin = true, uploads = 0;
   const session = {
-    identity: { publicKey: 'a'.repeat(64) }, genesis: { privateLog: true }, status: {},
+    identity: { publicKey: 'a'.repeat(3904) }, genesis: { privateLog: true }, status: {},
     isAdministrator: () => admin,
     topic: () => ({ snapshotTrust: trust, admission: { mode: 'attested' } }),
     factIds: () => ({ size: ops }),
@@ -187,7 +187,7 @@ test('a newer host checkpoint during the wait cancels the write', async () => {
   const sim = simulation();
   let uploads = 0;
   const session = {
-    identity: { publicKey: 'b'.repeat(64) }, genesis: { privateLog: true }, status: {},
+    identity: { publicKey: 'b'.repeat(3904) }, genesis: { privateLog: true }, status: {},
     isAdministrator: () => true, topic: () => ({ snapshotTrust: 'administrators', admission: {} }),
     factIds: () => ({ size: 100 }), exportMaterializedSnapshot: async () => new Uint8Array(10),
   };
@@ -210,7 +210,7 @@ for (const field of ['snapshot', 'controlSnapshot']) test(`a trusted ${field} au
   const sim = simulation();
   let audits = 0, exports = 0, uploads = 0;
   const session = {
-    identity: { publicKey: 'c'.repeat(64) }, genesis: { privateLog: true }, status: { [field]: 'trusted' },
+    identity: { publicKey: 'c'.repeat(3904) }, genesis: { privateLog: true }, status: { [field]: 'trusted' },
     isAdministrator: () => true, topic: () => ({ snapshotTrust: 'administrators', admission: {} }),
     factIds: () => ({ size: 40 }),
     async auditSnapshot() {
@@ -248,7 +248,7 @@ test('an unavailable export does not mark unuploaded facts as attempted', async 
   const sim = simulation();
   let exports = 0, uploads = 0;
   const session = {
-    identity: { publicKey: 'd'.repeat(64) }, genesis: { privateLog: true }, status: {},
+    identity: { publicKey: 'd'.repeat(3904) }, genesis: { privateLog: true }, status: {},
     isAdministrator: () => true, topic: () => ({ snapshotTrust: 'administrators', admission: {} }),
     factIds: () => ({ size: 40 }),
     async exportMaterializedSnapshot() { return ++exports === 1 ? null : new Uint8Array(100); },
@@ -274,7 +274,7 @@ test('pending-work diagnostics span sampling, backoff and an unavailable export 
   const sampled = new Promise(resolve => { releaseSample = resolve; });
   const exported = new Promise(resolve => { releaseExport = resolve; });
   const session = {
-    identity: { publicKey: 'e'.repeat(64) }, genesis: { privateLog: true }, status: {},
+    identity: { publicKey: 'e'.repeat(3904) }, genesis: { privateLog: true }, status: {},
     isAdministrator: () => true, topic: () => ({ snapshotTrust: 'administrators' }),
     factIds: () => ({ size: 40 }), exportFacts: () => sampled,
     exportMaterializedSnapshot: () => { exports++; return exported; },
@@ -315,7 +315,7 @@ for (const change of ['close', 'revoke', 'frontier']) test(`sampling rechecks ${
   let releaseSample, administrator = true, syncs = 0;
   const sampled = new Promise(resolve => { releaseSample = resolve; });
   const session = {
-    identity: { publicKey: 'f'.repeat(64) }, genesis: { privateLog: true }, status: {},
+    identity: { publicKey: 'f'.repeat(3904) }, genesis: { privateLog: true }, status: {},
     isAdministrator: () => administrator, topic: () => ({ snapshotTrust: 'administrators' }),
     factIds: () => ({ size: 40 }), exportFacts: () => sampled,
     exportMaterializedSnapshot: async () => new Uint8Array(100),
@@ -341,7 +341,7 @@ test('close cancels scheduled work and prevents an in-flight export from uploadi
   let releaseExport, syncs = 0, uploads = 0;
   const exported = new Promise(resolve => { releaseExport = resolve; });
   const session = {
-    identity: { publicKey: '9'.repeat(64) }, genesis: { privateLog: true }, status: {},
+    identity: { publicKey: '9'.repeat(3904) }, genesis: { privateLog: true }, status: {},
     isAdministrator: () => true, topic: () => ({ snapshotTrust: 'administrators' }),
     factIds: () => ({ size: 40 }), exportMaterializedSnapshot: () => exported,
   };
@@ -375,7 +375,7 @@ test('only a settled revision is exported: no undecryptable or dependency-blocke
     const sim = simulation();
     let uploads = 0, exports = 0;
     const session = {
-      identity: { publicKey: 'd'.repeat(64) }, genesis: { privateLog: true },
+      identity: { publicKey: 'd'.repeat(3904) }, genesis: { privateLog: true },
       status: { canAuthor: true, phase: 'ready', database: 'ready', pendingOperations: 0, materializationError: null, extensions: { history: 'current' }, ...extra },
       isAdministrator: () => true, topic: () => ({ snapshotTrust: 'administrators', admission: {} }),
       factIds: () => ({ size: 100 }), exportMaterializedSnapshot: async () => { exports++; return new Uint8Array(10); },
@@ -406,7 +406,7 @@ test('a checkpoint belongs to its activity: a page that went quiet makes no requ
   const requests = [];
   let ops = 0;
   const session = {
-    identity: { publicKey: 'e'.repeat(64) }, genesis: { privateLog: true },
+    identity: { publicKey: 'e'.repeat(3904) }, genesis: { privateLog: true },
     status: { canAuthor: true, phase: 'ready', database: 'ready', pendingOperations: 0, extensions: { history: 'current' } },
     isAdministrator: () => true, topic: () => ({ snapshotTrust: 'administrators', admission: {} }),
     factIds: () => ({ size: ops }), exportMaterializedSnapshot: async () => new Uint8Array(100),
@@ -444,7 +444,7 @@ test('mailbox fill: a writer whose host checkpoint is recent still writes once u
   const sim = simulation();
   let uploads = 0;
   const session = {
-    identity: { publicKey: 'f'.repeat(64) }, genesis: { privateLog: true }, status: {},
+    identity: { publicKey: 'f'.repeat(3904) }, genesis: { privateLog: true }, status: {},
     isAdministrator: () => true, topic: () => ({ snapshotTrust: 'administrators', admission: {} }),
     factIds: () => ({ size: 400 }), exportMaterializedSnapshot: async () => new Uint8Array(10),
   };
@@ -472,7 +472,7 @@ test('a write that falls due inside the activity tail runs at once', async () =>
   const sim = simulation();
   const requests = [];
   const session = {
-    identity: { publicKey: '1'.repeat(64) }, genesis: { privateLog: true }, status: {},
+    identity: { publicKey: '1'.repeat(3904) }, genesis: { privateLog: true }, status: {},
     isAdministrator: () => true, topic: () => ({ snapshotTrust: 'administrators', admission: {} }),
     factIds: () => ({ size: 100 }), exportMaterializedSnapshot: async () => new Uint8Array(10),
   };

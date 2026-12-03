@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Operator helper for Tendriller Ed25519-signed system broadcasts.
+ * Operator helper for Tendriller ML-DSA-65-signed system broadcasts.
  *
  * Usage:
  *   node scripts/broadcast.mjs keygen [--kid ID]
@@ -11,7 +11,7 @@
  * Authentication: set BROADCAST_ADMIN_TOKEN (or pass --token).
  */
 import { readFileSync } from 'node:fs';
-import { generateBroadcastKeyPair, publicJwkFromPrivate } from '../contract/broadcasts.mjs';
+import { generateBroadcastKeyPair, publicBroadcastKeyFromPrivate } from '../contract/broadcasts.mjs';
 
 function parseFlags(argv) {
   const flags = {};
@@ -48,13 +48,13 @@ Set BROADCAST_ADMIN_TOKEN in the environment (or pass --token) for publish/revok
 }
 
 if (cmd === 'keygen') {
-  const { kid, publicJwk, privateJwk } = await generateBroadcastKeyPair({
+  const { kid, privateKey } = await generateBroadcastKeyPair({
     ...(typeof flags.kid === 'string' ? { kid: flags.kid } : {}),
   });
   console.log(JSON.stringify({
     kid,
-    BROADCAST_SIGNING_JWK: JSON.stringify(privateJwk),
-    publicJwk: publicJwkFromPrivate(privateJwk),
+    BROADCAST_SIGNING_KEY: JSON.stringify(privateKey),
+    publicKey: publicBroadcastKeyFromPrivate(privateKey),
   }, null, 2));
   process.exit(0);
 }

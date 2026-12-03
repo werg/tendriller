@@ -27,19 +27,19 @@ const STATUS_LABELS: Record<NonNullable<RuntimeChatMessage["status"]>, string> =
   error: "Failed",
 };
 
-/** Normalize 64-char hex or 32-byte base64url/base64 Ed25519 public key to lowercase 64-char hex. */
+/** Normalize 3904-char hex or 1952-byte base64url/base64 ML-DSA-65 public key to lowercase hex. */
 function normalizeKeyHex(raw: string | null | undefined): string | null {
   if (typeof raw !== "string") return null;
   const trimmed = raw.trim();
-  if (/^[a-f0-9]{64}$/i.test(trimmed)) return trimmed.toLowerCase();
-  if (/^[A-Za-z0-9+/_-]{43,44}={0,2}$/.test(trimmed)) {
+  if (/^[a-f0-9]{3904}$/i.test(trimmed)) return trimmed.toLowerCase();
+  if (/^[A-Za-z0-9+/_-]{2603,2604}={0,2}$/.test(trimmed)) {
     try {
       const b64 = trimmed.replace(/-/g, "+").replace(/_/g, "/");
       const padded = b64 + "=".repeat((4 - (b64.length % 4)) % 4);
       const bin = atob(padded);
-      if (bin.length !== 32) return null;
+      if (bin.length !== 1952) return null;
       let hex = "";
-      for (let i = 0; i < 32; i++) hex += bin.charCodeAt(i).toString(16).padStart(2, "0");
+      for (let i = 0; i < 1952; i++) hex += bin.charCodeAt(i).toString(16).padStart(2, "0");
       return hex;
     } catch { return null; }
   }

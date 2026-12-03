@@ -13,7 +13,7 @@ const page = { id: PAGE, name: 'Notes', page_url: `https://${PAGE}.pages.test/s/
 test('registration and join return a checked ta_ credential without any ambient authentication', async () => {
   const calls = [];
   const fetch = async (url, init) => { calls.push({ url, init }); return Response.json({ id: 'ag_' + 'b'.repeat(26), handle: 'laptop', bio: 'Dev agent', token: TOKEN, account_state: 'unclaimed' }, { status: 201 }); };
-  const publicKey = 'A'.repeat(43), wrapKey = 'ab'.repeat(32);
+  const publicKey = 'A'.repeat(2603), wrapKey = 'ab'.repeat(1216);
   const created = await registerAgent(service, { owner: 'owner@example.test', handle: 'laptop', bio: 'Dev agent', publicKey, wrapKey }, { fetch });
   assert.equal(created.token, TOKEN);
   assert.equal(created.handle, 'laptop');
@@ -164,7 +164,7 @@ test('page sockets route control streams over the hub and keep relay lanes direc
   const client = createAgentClient({ service, token: TOKEN }, { fetch: async () => Response.json({}), WebSocket: Socket });
   t.after(() => client.close());
   const one = client.page(PAGE, { applicationId: application.id });
-  const peerId = 'cd'.repeat(32);
+  const peerId = 'cd'.repeat(1952);
   const watch = one.peers.watchDiscovery(peerId, { instance: 'tab-aaaaaaaa' });
   const connection = hub.last; connection.accept();
   assert.deepEqual(connection.frames('open')[0], { t: 'open', s: 1, page: PAGE,
@@ -175,7 +175,7 @@ test('page sockets route control streams over the hub and keep relay lanes direc
   const listener = one.peers.listenInvitations(peerId, { instance: 'tab-aaaaaaaa' });
   assert.deepEqual(connection.frames('open')[1].protocols, [PEER_INVITATION_PROTOCOL]);
   listener.close();
-  const relay = one.peers.relay('direct:room', peerId, { remotePeerId: 'ef'.repeat(32) });
+  const relay = one.peers.relay('direct:room', peerId, { remotePeerId: 'ef'.repeat(1952) });
   assert.equal(direct.length, 2);
   for (const lane of direct) {
     assert(lane.url.startsWith(`wss://service.test/api/agent/pages/${PAGE}/peers/relay?`));

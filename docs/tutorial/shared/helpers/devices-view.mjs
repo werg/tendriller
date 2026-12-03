@@ -185,7 +185,7 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
   const stuckCard = element('div', { className: 'admission-stuck', role: 'alert', hidden: true });
   let stuckShown = null;
   // The full key lets an administrator approve this device from another device or the CLI;
-  // it stays collapsed so ordinary users aren't greeted by a 64-character hex string.
+  // it stays collapsed so ordinary users aren't greeted by a full signing public key.
   const selfKey = element('input', { id: 'public-key', readOnly: true, spellcheck: false, className: 'ds-input' });
   const selfKeyDetails = element('details', { className: 'device-key-details' },
     element('summary', { textContent: 'This device’s technical key' }),

@@ -152,7 +152,7 @@ export async function exportWorkspaceCheckpoint({ root, outputPath, secret }) {
   const { kernel, native } = await chronolog();
   const userSecret = secretValue(kernel, secret);
   const credential = await workspace.credential();
-  if (!HEX64.test(credential.publicKey ?? '')) throw fail('workspace_state_invalid', 'The agent credential lacks its registered public key.');
+  if (!/^[0-9a-f]{3904}$/u.test(credential.publicKey ?? '')) throw fail('workspace_state_invalid', 'The agent credential lacks its registered public key.');
   const pageIds = existsSync(paths.pages) ? readdirSync(paths.pages, { withFileTypes: true }).map(entry => {
     if (!entry.isDirectory() || !PAGE_ID.test(entry.name))
       throw fail('CHECKPOINT_UNSUPPORTED_ENTRY', `${join(paths.pages, entry.name)} is not a page folder. Move it out of .tendriller/pages/, then export again.`);
@@ -262,7 +262,7 @@ function parseJson(bytes, what) {
 function readContainer(values) {
   const manifest = parseJson(values.get(MANIFEST_KEY) ?? new Uint8Array(), 'manifest');
   if (manifest?.format !== CHECKPOINT_FORMAT) throw fail('CHECKPOINT_FORMAT_UNSUPPORTED', 'This file is not a Tendriller workspace checkpoint.');
-  if (!HEX64.test(manifest.publicKey ?? '') || !HEX64.test(manifest.innerKey ?? '') || !HEX64.test(manifest.identity?.manifestSha256 ?? '') ||
+  if (!/^[0-9a-f]{3904}$/u.test(manifest.publicKey ?? '') || !HEX64.test(manifest.innerKey ?? '') || !HEX64.test(manifest.identity?.manifestSha256 ?? '') ||
       typeof manifest.service !== 'string' || typeof manifest.agent?.id !== 'string' || !Array.isArray(manifest.pages) || manifest.pages.length > MAX_PAGES)
     throw fail('CHECKPOINT_CORRUPT', 'The checkpoint manifest is malformed.');
   const expected = new Set([MANIFEST_KEY, CONFIG_KEY, CREDENTIAL_KEY, IDENTITY_KEY, WRAP_KEY]), seen = new Set();
@@ -315,7 +315,7 @@ export async function restoreWorkspaceCheckpoint({ root, inputPath, secret }) {
   const staging = mkdtempSync(join(target, '.checkpoint-restore-'));
   const staged = workspacePaths(staging);
   const open = [];
-  let result, failure, published = false;
+  let result, failure, signer, published = false;
   const restoreDevice = async (path, bytes, expected) => {
     const store = await native.NativeBytesStore.open(path);
     open.push(store);
@@ -330,14 +330,19 @@ export async function restoreWorkspaceCheckpoint({ root, inputPath, secret }) {
     const device = await native.openNativeDevice(options);
     try {
       if (device.identity.publicKey !== manifest.publicKey) throw fail('agent_signer_mismatch', 'A restored device does not use the registered agent key.');
-      return device.identity;
+      if (options.managedSigner) return options.managedSigner;
+      // This device owns and destroys its imported signing handle on close.
+      // The page checks below borrow an independent handle for this restore only.
+      const seed = await kernel.exportSigningPrivateKey(device.identity.privateKey);
+      try { return { publicKey: device.identity.publicKey, privateKey: await kernel.importSigningPrivateKey(seed) }; }
+      finally { seed.fill(0); }
     } finally { await device.close(); }
   };
   try {
     mkdirSync(staged.agent, { recursive: true, mode: 0o700 });
     mkdirSync(staged.pages, { recursive: true, mode: 0o700 });
     await restoreDevice(staged.identity, values.get(IDENTITY_KEY), manifest.identity.manifestSha256);
-    const signer = await verify({ path: staged.identity });
+    signer = await verify({ path: staged.identity });
     writeNewPrivate(staged.credential, values.get(CREDENTIAL_KEY));
     writeNewPrivate(staged.wrapKey, values.get(WRAP_KEY));
     const pages = [];
@@ -373,6 +378,7 @@ export async function restoreWorkspaceCheckpoint({ root, inputPath, secret }) {
     failure = error;
   } finally {
     failure = await cleanup(failure, [
+      () => { if (signer) kernel.destroySigningPrivateKey(signer.privateKey); innerKey.fill(0); },
       ...open.map(store => () => store.close()),
       () => { if (!published) rmSync(staging, { recursive: true, force: true }); },
       () => { if (!published && createdTarget && !readdirSync(target).length) rmSync(target, { recursive: true }); },

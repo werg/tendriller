@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { bytesToHex, encryptedEnvelopeDigest } from '@chronolog/peer-session';
+import { bytesToHex, encryptedEnvelopeDigest, MLDSA65_PUBLIC_KEY_BYTES } from '@chronolog/peer-session';
 import { encodeEncryptedEnvelope } from '@chronolog/peer-session/kernel';
 import { createHttpSyncHandler, FactIdSet } from '@chronolog/peer-session/mirror';
 import { participateApplication } from '../../session/participation.mjs';
@@ -8,7 +8,7 @@ import { participateApplication } from '../../session/participation.mjs';
 const NONCE = 'a1b2c3d4e5f6';
 const tick = (ms = 20) => new Promise(resolve => setTimeout(resolve, ms));
 const envelope = n => encodeEncryptedEnvelope({
-  version: 1, logId: new Uint8Array(32), opId: new Uint8Array(32).fill(n), author: new Uint8Array(32).fill(7),
+  version: 1, logId: new Uint8Array(32), opId: new Uint8Array(32).fill(n), author: new Uint8Array(MLDSA65_PUBLIC_KEY_BYTES).fill(7),
   epoch: 0, nonce: new Uint8Array(24), ciphertext: new Uint8Array(32).fill(n),
 });
 const digest = raw => bytesToHex(encryptedEnvelopeDigest(raw));
@@ -57,7 +57,7 @@ function mockSession(local = [], { wantsSnapshot = false, keyMissing = false } =
   const factListeners = new Set(), changeListeners = new Set();
   let hasKey = !keyMissing;
   const session = {
-    identity: { publicKey: '11'.repeat(32) }, device: { storageId: 'self', identity: { publicKey: '11'.repeat(32) } },
+    identity: { publicKey: '11'.repeat(1952) }, device: { storageId: 'self', identity: { publicKey: '11'.repeat(1952) } },
     signal: abort.signal, genesis: { privateLog: true }, isReader: () => true,
     factIds(scope) { const ids = new FactIdSet(); if (scope === 'private') for (const id of envelopes.keys()) ids.add(id); return ids; },
     exportFactsById(scope, ids) {

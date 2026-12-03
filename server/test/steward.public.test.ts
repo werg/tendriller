@@ -83,7 +83,7 @@ describe('Cloudflare-hosted Tendril Steward & Home-as-Dashboard', () => {
       home: { account: { id: string } | null };
     };
     expect(provisioned.mode).toBe('stay');
-    expect(provisioned.stewardPublicKey).toMatch(/^[0-9a-f]{64}$/);
+    expect(provisioned.stewardPublicKey).toMatch(/^[0-9a-f]{3904}$/);
     expect(provisioned.home.account?.id).toBe(provisioned.id);
 
     // 2. GET / and GET /dashboard redirect straight into Personal Home; /?home=1 links "My Home";

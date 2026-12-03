@@ -4,7 +4,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'nod
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { authorityRecord, authorityRecordBytes } from '../../contract/authority.mjs';
-import { sessionMeasurement, verifySignedOperation, verifiedAuthority, nativeMeasurement, probe } from '../agent-acceptance/observer-native.mjs';
+import { sessionMeasurement, verifyEnvelopeScope, verifiedAuthority, nativeMeasurement, probe } from '../agent-acceptance/observer-native.mjs';
 import { StarterObserver, verifyBrowserPublication, verifyPublicationLineage, browserLocalMeasurement } from '../agent-acceptance/observer.mjs';
 import { loadObserverConfig, publicationAddress } from '../agent-acceptance/observer-data.mjs';
 import { Evidence } from '../agent-acceptance/evidence.mjs';
@@ -33,9 +33,10 @@ async function fixture(t, { native = true } = {}) {
   const directory = mkdtempSync(join(tmpdir(), 'authored-observer-')), runDirectory = join(directory, 'run'), project = join(runDirectory, 'project');
   mkdirSync(project, { recursive: true }); t.after(() => rmSync(directory, { recursive: true, force: true }));
   const root = await p.createSigningIdentity(), browserSigner = await p.createSigningIdentity(), publisher = await p.createSigningIdentity();
+  const [rootWrap, browserWrap] = await Promise.all([p.createWrapKeyPair(), p.createWrapKeyPair()]);
   const created = await p.createLogGenesis({
-    creator: { publicKey: root.publicKey, reader: true, writer: true, administrator: true, publisher: true },
-    members: [{ publicKey: browserSigner.publicKey, reader: true, writer: true, administrator: false, publisher: false }],
+    creator: { publicKey: root.publicKey, wrapKey: rootWrap.publicKey, reader: true, writer: true, administrator: true, publisher: true },
+    members: [{ publicKey: browserSigner.publicKey, wrapKey: browserWrap.publicKey, reader: true, writer: true, administrator: false, publisher: false }],
     privateLog: true,
   });
   const applicationId = created.logId;
@@ -150,22 +151,24 @@ async function fixture(t, { native = true } = {}) {
 test('Chronolog genesis verification pins logId and checks writer grants on encrypted envelopes', async t => {
   const f = await fixture(t), authority = await verifiedAuthority(f.created.genesisBytes, f.loaded.descriptor, p);
   assert.equal(authority.logId, f.applicationId);
-  await verifySignedOperation(f.rawEnvelope, authority, p);
+  await verifyEnvelopeScope(f.rawEnvelope, authority, p);
   const wrongChain = p.encodeEncryptedEnvelope({
     version: 1, logId: p.hexToBytes('00'.repeat(32)), opId: p.hexToBytes(f.state.opId),
     author: p.hexToBytes(f.root.publicKey), epoch: 0, nonce: new Uint8Array(24), ciphertext: Uint8Array.of(1),
   });
-  await assert.rejects(verifySignedOperation(wrongChain, authority, p), /operation-authority-application/);
+  await assert.rejects(verifyEnvelopeScope(wrongChain, authority, p), /operation-authority-application/);
   const noWriterAuthority = await verifiedAuthority(f.created.genesisBytes, f.loaded.descriptor, p, {
     members: { [f.root.publicKey]: { publicKey: f.root.publicKey, reader: true, writer: false, administrator: false } },
   });
-  await assert.rejects(verifySignedOperation(f.rawEnvelope, noWriterAuthority, p), /operation-writer-grant/);
+  await assert.rejects(verifyEnvelopeScope(f.rawEnvelope, noWriterAuthority, p), /operation-writer-grant/);
 });
 
 test('measurement uses get/inspect, coherent top-level applicationId and independent operation facts', async t => {
   const f = await fixture(t), measured = await sessionMeasurement(f.session, f.loaded, p, { operationId: f.state.operationId, author: f.root.publicKey });
   assert.equal(measured.operation.state.opId, f.state.opId);
-  assert.equal(measured.operation.signatureVerified, true);
+  assert.equal(measured.operation.envelopeScopeVerified, true);
+  assert.equal(Object.hasOwn(measured.operation, 'signatureVerified'), false);
+  assert.match(measured.operation.proofScope, /not independent decrypted-core verification/);
   assert.equal(measured.operation.state.stored, true);
   assert.equal(measured.operation.state.finalized, false);
   assert.deepEqual(measured.operation.state.retained, []);
@@ -178,7 +181,7 @@ test('measurement uses get/inspect, coherent top-level applicationId and indepen
 test('read-only facade without exportFacts precisely blocks crypto evidence, not ordinary coherent reads', async t => {
   const f = await fixture(t); delete f.session.exportFacts;
   const read = await sessionMeasurement(f.session, f.loaded, p); assert.equal(read.rows.length, 1);
-  await assert.rejects(sessionMeasurement(f.session, f.loaded, p, { operationId: f.state.operationId, author: f.root.publicKey }), /signed-operation-evidence-unsupported/);
+  await assert.rejects(sessionMeasurement(f.session, f.loaded, p, { operationId: f.state.operationId, author: f.root.publicKey }), /encrypted-envelope-evidence-unsupported/);
   assert.equal(f.stats.inspections, 1);
 });
 
@@ -191,7 +194,7 @@ test('coherent event evidence binds stable proposal, author and operation, relea
   assert.equal(f.stats.releases, 2);
 });
 
-test('round trip requires real measured signed envelope and coherent domain row, not applied/status labels', async t => {
+test('round trip requires real measured encrypted-envelope scope and coherent domain row, not applied/status labels', async t => {
   const f = await fixture(t), evidence = new Evidence(f.runDirectory, {});
   const passed = await f.observer.observe({ check: 'agent-to-browser' });
   assert.equal(passed.status, 'passed', JSON.stringify(passed)); evidence.observation(passed, 'unit-observer');
@@ -201,7 +204,7 @@ test('round trip requires real measured signed envelope and coherent domain row,
   evidence.finish(); assert.equal(evidence.data.outcome, 'blocked'); assert(!readFileSync(join(f.runDirectory, 'report.json'), 'utf8').includes(f.credential.token));
 });
 
-test('lost response checkpoint preserves proposal, timestamp and exact signed-envelope witness on retry', async t => {
+test('lost response checkpoint preserves proposal, timestamp and exact encrypted-envelope witness on retry', async t => {
   const f = await fixture(t), measured = await sessionMeasurement(f.session, f.loaded, p, { operationId: f.state.operationId, author: f.root.publicKey });
   const actions = [];
   f.observer.native = async (_config, options) => { actions.push(options); return { ...clone(measured), waiterInterrupted: options.action === 'submit-lost' }; };
@@ -327,7 +330,7 @@ test('probe only attaches/detaches; current retry uses the original proposal han
   assert.equal(retried.operation.state.authorTimestampMs, lost.operation.state.authorTimestampMs);
   assert.equal(retried.operation.proofHash, lost.operation.proofHash); assert.equal(submitted, 1); assert.equal(detached, 2);
   delete f.session.exportFacts;
-  await assert.rejects(probe(f.loaded, { ...options, action: 'submit' }, dependencies), /signed-operation-evidence-unsupported/);
+  await assert.rejects(probe(f.loaded, { ...options, action: 'submit' }, dependencies), /encrypted-envelope-evidence-unsupported/);
   assert.equal(submitted, 1); assert.equal(detached, 3);
   assert.deepEqual([...new Set(attachments.map(entry => entry.join('|')))], [f.project + '|' + f.loaded.handle.id], 'only the workspace page attachment is used');
 });
@@ -357,7 +360,7 @@ test('peer retention verifies its signature and batched operation IDs independen
   assert.equal(measured.operation.state.retained.length, 1); assert.equal(measured.operation.state.finalized, false);
   f.state.retained = [await p.signRecord('operation-retention', { ...payload, items: ['00'.repeat(32)] }, f.browserSigner)];
   await assert.rejects(sessionMeasurement(f.session, f.loaded, p, options), /retention-operation/);
-  f.state.retained = [await p.signRecord('operation-retention', payload, f.browserSigner)]; f.state.retained[0].signature = '00'.repeat(64);
+  f.state.retained = [await p.signRecord('operation-retention', payload, f.browserSigner)]; f.state.retained[0].signature = '00'.repeat(p.MLDSA65_SIGNATURE_BYTES);
   await assert.rejects(sessionMeasurement(f.session, f.loaded, p, options));
 });
 

@@ -4,6 +4,11 @@ A passkey lets the owner's new devices open a private page at once, even when th
 
 The design and its threat analysis are in [Self-admission of an owner's own devices](design/SELF_ADMISSION.md). The account/page passkey flow below remains client-driven. Home uses a separate verified sharing and custody protocol described at the end of this guide.
 
+The PRF-derived application keys are ML-DSA-65 and X-Wing. That does not change
+the authenticator's assertion algorithm or the passkey provider's synchronization
+and account-recovery security. The selected broker and authenticator remain
+inside the trust boundary; see [Post-quantum application security](POST_QUANTUM_SECURITY.md).
+
 ## What the person sees
 
 - **Devices and access** on an administrator device: "Set up a passkey so this page opens instantly on your new devices", with one button. Once set up, the device list shows **Passkey unlock** with **Remove passkey**.
@@ -12,7 +17,7 @@ The design and its threat analysis are in [Self-admission of an owner's own devi
 
 ## How it works
 
-1. **The keyring.** The passkey's PRF output yields a 32-byte secret per page. From it, `session/keyring.mjs` derives an Ed25519 signing key, an X25519 wrap key and an X-Wing wrap key: `seed = HKDF(secret, salt = logId, info = "tendriller/keyring/v1")`, then one HKDF per key. The keys belong to a **keyring member**: an ordinary `$admission` member with `subject: 'keyring'`, reader only (`writer`, `administrator` and `publisher` are false), label "Passkey unlock" and the scope `keyring:account` or `keyring:page`.
+1. **The keyring.** The passkey's PRF output yields a 32-byte secret per page. From it, `session/keyring.mjs` derives an ML-DSA-65 signing key and an X-Wing wrap key: `seed = HKDF(secret, salt = logId, info = "tendriller/keyring/v1")`, then one HKDF per key. The keys belong to a **keyring member**: an ordinary `$admission` member with `subject: 'keyring'`, reader only (`writer`, `administrator` and `publisher` are false), label "Passkey unlock" and the scope `keyring:account` or `keyring:page`.
 2. **Enrollment** (an administrator device, one tap): the device evaluates the passkey, derives the keyring keys and admits the keyring with `session.admitMember`. That one public operation seals every retained epoch of the default key group to the keyring (X-Wing). Flat envelope groups the device holds get the keyring too (`session.groups.addMember`). The seed is never stored.
 3. **Rotation needs no prompt.** The keyring is a reader like any other, so every later rotation (`rotateOnRemove`, a removal) seals the new epoch to its public keys.
 4. **Unlock** (the new device, one tap): the device evaluates the passkey, rebuilds the keyring keys and finds the matching keyring member. It opens the keyring's lockboxes and checks each key against the epoch's `keyCommitment`. Then it signs **one** public operation as the keyring:
@@ -21,7 +26,7 @@ The design and its threat analysis are in [Self-admission of an owner's own devi
 
    The `chronolog/admission` reducer already lets a reader admit a host-attested owner device with exactly the owner grant, and `chronolog/groups` lets the member's `admittedBy` (the keyring) write its boxes. The host replays the operation blind and serves the device's mailbox from then on.
 
-The new device then catches up on data like any admitted device. On loopback the admission took about 0.3 s after the tap (`scripts/test/browser/passkey-unlock.test.mjs`).
+The new device then catches up on data like any admitted device. Qualify admission latency with the exact current ML-DSA-65/X-Wing archives and browser; earlier loopback measurements do not measure this cryptographic format.
 
 ## Account-wide or per page
 

@@ -8,7 +8,7 @@ import type { AuthorityClient, AuthorityRecord, HostApplication } from '../contr
 import type { PeersClient } from '../contract/peers.mjs';
 
 export type BytesStore = ApplicationDevice['store'];
-export interface DeviceWrapKey { readonly publicKey: string; readonly privateKey: CryptoKey }
+export interface DeviceWrapKey { readonly publicKey: string; readonly privateKey: Uint8Array }
 export interface OwnerGrant { readonly reader: boolean; readonly writer: boolean; readonly administrator: boolean; readonly publisher?: boolean }
 export declare const DEFAULT_OWNER_GRANT: Required<OwnerGrant>;
 /** The on-log `agentGrant` a genesis pins: attested owner agents are admitted as publishing writers. */
@@ -77,7 +77,6 @@ type PageGenesisOptions = Pick<CreateLogGenesisOptions,
   'imports' | 'privateImports' | 'packages' | 'bundle' | 'enableMounts' | 'enableBranches' | 'builders' | 'topics' |
   'privateLog' | 'admissionSchedule' | 'seals' | 'keysPolicy' | 'frozenReducers' | 'salt'> & {
   readonly identity: Pick<SigningIdentity, 'publicKey'>;
-  readonly pqWrapKey?: string;
   readonly subject?: 'device' | 'agent';
   readonly ownerGrant?: OwnerGrant | 'reader' | 'writer' | 'admin';
   readonly agentGrant?: Partial<OwnerGrant>;
@@ -153,7 +152,6 @@ export interface AdmissionMember {
   readonly administrator: boolean;
   readonly publisher: boolean;
   readonly wrapKey?: string;
-  readonly pqWrapKey?: string;
 }
 export interface AdmissionPending {
   readonly publicKey: string;
@@ -304,7 +302,6 @@ export declare function enrollEarly(options: {
   readonly store?: BytesStore;
   readonly identity: SigningIdentity;
   readonly wrapKey: string;
-  readonly pqWrapKey?: string;
   readonly peers: Pick<AuthorityClient, 'enroll'>;
   readonly applicationId: string;
   readonly now?: () => number;
@@ -320,19 +317,18 @@ export interface KeyringKeys {
   readonly publicKey: string;
   readonly identity: SigningIdentity;
   readonly wrapKey: DeviceWrapKey;
-  readonly pqWrapKey: { readonly publicKey: string; readonly secretKey: Uint8Array };
   /** Zero the X-Wing seed. */
   wipe(): void;
 }
 /** PRF input of a page-scope passkey: SHA-256("tendriller/keyring/v1" ‖ logId). */
 export declare function keyringPrfSalt(logId: string): Promise<Uint8Array>;
-/** Derive a keyring's Ed25519, X25519 and X-Wing keys from its 32-byte secret and the log id. */
+/** Derive a keyring's ML-DSA-65 and X-Wing keys from its 32-byte secret and the log id. */
 export declare function deriveKeyringKeys(secret: Uint8Array, logId: string): Promise<KeyringKeys>;
 export declare function isKeyringMember(member: unknown): boolean;
 export declare function keyringScopeOf(member: unknown): KeyringScope;
 /** The reader-only member record an administrator admits for a keyring. */
 export declare function keyringMemberRecord(keys: KeyringKeys, scope?: KeyringScope): {
-  readonly publicKey: string; readonly wrapKey: string; readonly pqWrapKey: string; readonly subject: 'keyring'; readonly label: string;
+  readonly publicKey: string; readonly wrapKey: string; readonly subject: 'keyring'; readonly label: string;
   readonly scopes: readonly string[]; readonly reader: true; readonly writer: false; readonly administrator: false; readonly publisher: false;
 };
 /** Open the keyring's lockboxes in every flat envelope group, checked against each epoch's `keyCommitment`. */
@@ -348,7 +344,7 @@ export declare function signKeyringAdmission(options: {
   readonly observed?: { readonly source: string; readonly generation: string };
   /** Required with observed; its public key must equal device.publicKey. */
   readonly deviceSigner?: SigningIdentity;
-  readonly device: { readonly publicKey: string; readonly wrapKey?: string; readonly pqWrapKey?: string; readonly label?: string; readonly subject?: string };
+  readonly device: { readonly publicKey: string; readonly wrapKey?: string; readonly label?: string; readonly subject?: string };
   readonly grant: OwnerGrant & { readonly publisher: boolean; readonly scopes?: readonly string[] };
   readonly now?: number | bigint;
 }): Promise<{ readonly opBytes: Uint8Array | null; readonly exposures: readonly AdmissionEvidence[]; readonly keys: { readonly group: string; readonly epoch: number; readonly key: Uint8Array }[] }>;

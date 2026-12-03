@@ -1,8 +1,8 @@
+export { sealKeyEnvelope, openKeyEnvelope, type KeyEnvelope } from './key-envelope.mjs';
 export interface SealedAgentTokenEnvelope {
   readonly v: 1;
-  readonly alg: 'X25519-HKDF-A256GCM';
-  readonly epk: string;
-  readonly iv: string;
+  readonly alg: 'X-Wing/HKDF-SHA256/AES-256-GCM';
+  readonly enc: string;
   readonly ct: string;
 }
 
@@ -17,7 +17,7 @@ export interface UnsealedOutboundTokens {
 export declare function generateConnectionKey(): string;
 
 export declare function unsealAgentTokens(
-  wrapPrivateKey: CryptoKey,
+  wrapPrivateKey: Uint8Array,
   wrapPublicKeyHex: string,
   envelope: string | SealedAgentTokenEnvelope,
   aadContext: string,

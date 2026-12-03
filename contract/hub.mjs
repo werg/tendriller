@@ -1,7 +1,7 @@
 /** One multiplexed agent control connection. Streams are virtual WebSockets onto
  * page socket endpoints; application data (WebRTC, relay) never uses the hub. */
 export const HUB_PROTOCOL = 'tendriller.hub.v1';
-export const HUB_LIMITS = Object.freeze({ streams: 64, frameBytes: 1024 * 1024, maxStreamId: 2 ** 31 - 1,
+export const HUB_LIMITS = Object.freeze({ streams: 64, pathBytes: 8192, frameBytes: 1024 * 1024, maxStreamId: 2 ** 31 - 1,
   openTimeoutMs: 15_000, closeTimeoutMs: 5_000, pingMs: 30_000, retryMs: 1000, maxRetryMs: 60_000 });
 export const HUB_PATHS = Object.freeze(['setup/watch', 'peers/discovery/watch', 'peers/invitations', 'peers/rendezvous']);
 export const HUB_EVENT_KINDS = Object.freeze(['grant', 'revoked', 'page-deleted', 'page-lifecycle', 'publication', 'agents-changed']);
@@ -19,7 +19,7 @@ const pageId = value => typeof value === 'string' && /^[a-z2-7]{12}$/.test(value
 
 /** Split a stream path into its route and query; only hub-served routes are accepted. */
 export function validateHubPath(path) {
-  if (typeof path !== 'string' || path.length > 2048) fail('invalid_hub_path', 'Expected a bounded hub stream path');
+  if (typeof path !== 'string' || encoder.encode(path).byteLength > HUB_LIMITS.pathBytes) fail('invalid_hub_path', 'Expected a bounded hub stream path');
   const [route, query = ''] = path.split('?', 2);
   if (!HUB_PATHS.includes(route) || /[#\s]/.test(query)) fail('invalid_hub_path', `The hub serves only ${HUB_PATHS.join(', ')}`);
   return path;

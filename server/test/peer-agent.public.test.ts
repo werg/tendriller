@@ -8,7 +8,7 @@ it('creates an independent stable application identity and leaves authority expl
   const unprepared = {
     selection: h.application, configuration: null, genesis: null, stateRoot: null, historyDigest: null,
     currentEpoch: -1, closedThroughMs: null,
-    hostAttestationKey: expect.stringMatching(/^[0-9a-f]{64}$/), admissionAccounts: [h.account, expect.stringMatching(/^email:h1:[0-9a-f]{64}$/)], inviteBase: expect.stringMatching(/\/invite\/[a-z2-7]{12}\/$/),
+    hostAttestationKey: expect.stringMatching(/^[0-9a-f]{3904}$/), admissionAccounts: [h.account, expect.stringMatching(/^email:h1:[0-9a-f]{64}$/)], inviteBase: expect.stringMatching(/\/invite\/[a-z2-7]{12}\/$/),
   };
   expect(await apiJson(h, 'GET', 'application')).toEqual(unprepared);
   expect((await peerApi(h, 'publication/read')).status).toBe(409);

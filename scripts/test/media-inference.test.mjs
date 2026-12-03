@@ -1,11 +1,15 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import test from 'node:test';
 import { createPeerInferenceClient } from '../../docs/tutorial/shared/media/inference-client.mjs';
 import { servePeerInference } from '../../docs/tutorial/shared/media/inference-service.mjs';
 import { createInferenceProvider } from '../../docs/tutorial/shared/media/provider-openai.mjs';
-import { INFERENCE_TOPICS as topics, AUDIO_TYPES, IMAGE_TYPES, MEDIA_TYPES, normalizeEvidenceType, isEvidenceType, sha256 } from '../../docs/tutorial/shared/media/inference-protocol.mjs';
+import { INFERENCE_TOPICS as topics, INFERENCE_LIMITS, AUDIO_TYPES, IMAGE_TYPES, MEDIA_TYPES, normalizeEvidenceType, isEvidenceType, deviceFingerprint, sha256 } from '../../docs/tutorial/shared/media/inference-protocol.mjs';
 
-const applicationId = 'a'.repeat(64), browser = 'b'.repeat(64), native = 'c'.repeat(64), stranger = 'd'.repeat(64);
+const applicationId = 'a'.repeat(64), browser = 'b'.repeat(3904), native = 'c'.repeat(3904);
+const stranger = browser.slice(0, -2) + 'dd', workerLookalike = native.slice(0, -2) + 'dd';
+const [browserFingerprint, nativeFingerprint, strangerFingerprint] = await Promise.all([browser, native, stranger].map(deviceFingerprint));
+const jsonBytes = value => new TextEncoder().encode(JSON.stringify(value)).length;
 const flush = () => new Promise(resolve => setImmediate(resolve));
 async function until(predicate) {
   const deadline = performance.now() + 1_000;
@@ -70,9 +74,20 @@ async function candidate(text = 'reviewed image') {
 async function request(net, id = crypto.randomUUID()) {
   const evidence = await candidate(), session = net.endpoint(browser), bytes = new Uint8Array(await evidence.blob.arrayBuffer());
   const reference = await session.content.put(bytes, { mediaType: evidence.blob.type });
-  return { workerDeviceId: native, requestId: id, candidateId: evidence.id, sha256: evidence.sha256, reference, context: evidence.context, prompt: 'Suggest a short editable description.' };
+  return { workerFingerprint: nativeFingerprint, requestId: id, candidateId: evidence.id, sha256: evidence.sha256, reference, context: evidence.context, prompt: 'Suggest a short editable description.' };
 }
 const replyFor = (net, id, kind) => net.sent.filter(item => item.topic === topics.reply && item.payload.requestId === id && (!kind || item.payload.kind === kind));
+
+test('inference identities require the complete signing key and routing hashes include its final byte', async () => {
+  assert.equal(browserFingerprint, createHash('sha256').update(Buffer.from(browser, 'hex')).digest('hex'));
+  assert.notEqual(browserFingerprint, strangerFingerprint);
+  assert.notEqual(nativeFingerprint, await deviceFingerprint(workerLookalike));
+  const net = network();
+  for (const invalid of ['a'.repeat(64), browser.slice(0, -2), browser.toUpperCase(), browser.slice(0, -1) + 'z']) {
+    assert.throws(() => createPeerInferenceClient({ session: net.endpoint(browser), workerDeviceId: invalid, prompt: 'Describe.' }), { code: 'invalid' });
+    assert.throws(() => servePeerInference({ session: net.endpoint(native), allowedDevices: [invalid], infer: async () => ({}) }), { code: 'invalid' });
+  }
+});
 
 test('inference uses immutable session content, returns a suggestion, and deduplicates within the budget', async t => {
   const net = network(), calls = [];
@@ -90,6 +105,9 @@ test('inference uses immutable session content, returns a suggestion, and dedupl
   assert.deepEqual(calls[0].context, evidence.context); assert.equal(calls[0].source.sha256, evidence.sha256);
   assert.equal('session' in calls[0], false); assert.equal('command' in calls[0], false); assert.deepEqual(net.commands, []);
   const original = net.sent.find(item => item.topic === topics.request).payload;
+  assert.equal(original.workerFingerprint, nativeFingerprint);
+  assert.equal('workerDeviceId' in original, false);
+  assert.equal(replyFor(net, original.requestId)[0].payload.recipientFingerprint, browserFingerprint);
   await net.endpoint(browser).signals.send(topics.request, original);
   await until(() => replyFor(net, original.requestId).length === 2); assert.equal(calls.length, 1);
   await net.endpoint(browser).signals.send(topics.request, { ...original, prompt: 'Changed intent with the same identity.' });
@@ -108,7 +126,7 @@ test('inference trusts authenticated envelope identity, not payload roles or a c
   await net.endpoint(stranger).signals.send(topics.request, { ...input, authorId: browser, role: 'owner' });
   await net.endpoint(stranger).signals.send(topics.request, input);
   net.deliver({ scope: 'e'.repeat(64), authorId: browser, topic: topics.request, payload: input });
-  await net.endpoint(browser).signals.send(topics.request, { ...input, workerDeviceId: stranger });
+  await net.endpoint(browser).signals.send(topics.request, { ...input, workerFingerprint: strangerFingerprint });
   await flush(); await flush(); assert.equal(net.reads.length, 0); assert.equal(calls.length, 0);
   await net.endpoint(browser).signals.send(topics.request, input);
   await until(() => replyFor(net, input.requestId, 'suggestion').length === 1); assert.equal(calls.length, 1);
@@ -123,6 +141,10 @@ test('invalid sizes/scopes are refused before reads and mismatched evidence neve
   await net.endpoint(browser).signals.send(topics.request, { ...input, reference: { ...input.reference, bytes: 9 * 1024 * 1024 } });
   await net.endpoint(browser).signals.send(topics.request, { ...input, reference: { ...input.reference, applicationId: stranger } });
   await net.endpoint(browser).signals.send(topics.request, { ...input, context: { oversized: 'x'.repeat(5000) } });
+  const combinedOversize = { ...input, prompt: '漢'.repeat(INFERENCE_LIMITS.promptCharacters), context: { text: 'x'.repeat(4000) } };
+  assert(jsonBytes(combinedOversize.context) <= INFERENCE_LIMITS.contextBytes);
+  assert(jsonBytes(combinedOversize) > INFERENCE_LIMITS.wireBytes);
+  await net.endpoint(browser).signals.send(topics.request, combinedOversize);
   await net.endpoint(browser).signals.send(topics.request, { ...input, reference: { ...input.reference, mediaType: 'audio/webm;codecs=opus' } });
   await flush(); await flush(); assert.equal(net.reads.length, 0); assert.equal(service.snapshot().admitted, 0);
   const corrupt = { ...input, sha256: 'f'.repeat(64) };
@@ -137,15 +159,15 @@ test('cancel is caller-bound, covers reordered requests, and never frees an unse
     infer: async value => { calls.push(value); return result.promise; } });
   t.after(async () => { result.resolve({ text: 'settled' }); await service.close(); });
   const cancelled = await request(net);
-  await net.endpoint(browser).signals.send(topics.cancel, { workerDeviceId: native, requestId: cancelled.requestId });
+  await net.endpoint(browser).signals.send(topics.cancel, { workerFingerprint: nativeFingerprint, requestId: cancelled.requestId });
   await net.endpoint(browser).signals.send(topics.request, cancelled);
   await until(() => replyFor(net, cancelled.requestId).some(item => item.payload.code === 'cancelled'));
   assert.equal(calls.length, 0);
   const input = await request(net); await net.endpoint(browser).signals.send(topics.request, input);
   await until(() => calls.length === 1);
-  await net.endpoint(stranger).signals.send(topics.cancel, { workerDeviceId: native, requestId: input.requestId }); await flush();
+  await net.endpoint(stranger).signals.send(topics.cancel, { workerFingerprint: nativeFingerprint, requestId: input.requestId }); await flush();
   assert.equal(calls[0].signal.aborted, false, 'Another authorized caller cannot cancel this caller.');
-  await net.endpoint(browser).signals.send(topics.cancel, { workerDeviceId: native, requestId: input.requestId });
+  await net.endpoint(browser).signals.send(topics.cancel, { workerFingerprint: nativeFingerprint, requestId: input.requestId });
   await until(() => calls[0].signal.aborted); assert.equal(service.snapshot().active, 1);
   const next = await request(net); await net.endpoint(browser).signals.send(topics.request, next);
   await until(() => replyFor(net, next.requestId).some(item => item.payload.code === 'busy'));
@@ -161,15 +183,25 @@ test('client ignores wrong signers and stale sources, and cancellation discards 
   const rejected = assert.rejects(analyzing, { name: 'AbortError' });
   await until(() => net.sent.some(item => item.topic === topics.request));
   const input = net.sent.find(item => item.topic === topics.request).payload;
-  const response = { recipient: browser, requestId: input.requestId, candidateId: input.candidateId, sha256: input.sha256,
+  const response = { recipientFingerprint: browserFingerprint, requestId: input.requestId, candidateId: input.candidateId, sha256: input.sha256,
     contentId: input.reference.id, kind: 'suggestion', suggestion: { text: 'unaccepted result' } };
-  await net.endpoint(stranger).signals.send(topics.reply, response);
+  await net.endpoint(workerLookalike).signals.send(topics.reply, response);
+  await net.endpoint(native).signals.send(topics.reply, { ...response, recipientFingerprint: strangerFingerprint });
   await net.endpoint(native).signals.send(topics.reply, { ...response, sha256: 'f'.repeat(64) });
   await net.endpoint(native).signals.send(topics.reply, { ...response, candidateId: 'another-candidate' });
   await flush(); cancel.abort(); await rejected;
   assert(net.sent.some(item => item.topic === topics.cancel && item.payload.requestId === input.requestId));
   await net.endpoint(native).signals.send(topics.reply, response); await flush();
   assert.deepEqual(net.commands, []); client.close();
+});
+
+test('client refuses a combined request exceeding the signed-frame payload budget before dispatch', async () => {
+  const net = network(), client = createPeerInferenceClient({ session: net.endpoint(browser), workerDeviceId: native,
+    prompt: '漢'.repeat(INFERENCE_LIMITS.promptCharacters) });
+  const evidence = await candidate(); evidence.context = { text: 'x'.repeat(4000) };
+  await assert.rejects(client.analyze({ candidate: evidence }), { code: 'invalid' });
+  assert.equal(net.sent.length, 0); assert.equal(net.reads.length, 0); assert.deepEqual(net.commands, []);
+  client.close();
 });
 
 test('OpenAI adapter uses the selected model, native credential and bounded suggestion-only HTTP contract', async () => {
@@ -233,7 +265,7 @@ test('audio inference rejects oversized or unsupported media before transport an
 });
 
 
-test('recorder MIME parameters cross actual public-session content and signal APIs without changing evidence bytes', { timeout: 20_000 }, async t => {
+test('maximum inference payloads cross actual ML-DSA signals and content without changing evidence bytes', { timeout: 20_000 }, async t => {
   const peer = await import('@chronolog/peer-session'), cleanup = [];
   const { createTestConnection } = await import('../observation-fixture/connection.mjs');
   t.after(async () => { for (const close of cleanup.reverse()) await close(); });
@@ -242,8 +274,8 @@ test('recorder MIME parameters cross actual public-session content and signal AP
   const definition = peer.defineApplication({ id: 'audio-inference-content-check', version: '1', commands: {}, queries: {} });
   const [pageDevice, workerDevice] = await Promise.all([0, 1].map(() => peer.openApplicationDevice({ store: store(), create: true })));
   const created = await peer.createLogGenesis({
-    creator: { publicKey: workerDevice.identity.publicKey, reader: true, writer: true, administrator: true, publisher: false },
-    members: [{ publicKey: pageDevice.identity.publicKey, reader: true, writer: true, administrator: false, publisher: false }],
+    creator: { publicKey: workerDevice.identity.publicKey, wrapKey: workerDevice.wrapKey.publicKey, reader: true, writer: true, administrator: true, publisher: false },
+    members: [{ publicKey: pageDevice.identity.publicKey, wrapKey: pageDevice.wrapKey.publicKey, reader: true, writer: true, administrator: false, publisher: false }],
     privateLog: true,
   });
   const genesisBytes = created.genesisBytes;
@@ -255,23 +287,42 @@ test('recorder MIME parameters cross actual public-session content and signal AP
     epochKeys: new Map([[0, created.epoch0Key]]),
   })));
   cleanup.push(() => pageSession.close(), () => workerSession.close());
-  let left, right; left = createTestConnection((lane, bytes) => right.accept(lane, bytes)); right = createTestConnection((lane, bytes) => left.accept(lane, bytes));
+  const sentRequestFrames = [], sentReplyFrames = [];
+  let left, right;
+  left = createTestConnection((lane, bytes) => { if (lane === 'live') sentRequestFrames.push(bytes.length); return right.accept(lane, bytes); });
+  right = createTestConnection((lane, bytes) => { if (lane === 'live') sentReplyFrames.push(bytes.length); return left.accept(lane, bytes); });
   const links = await Promise.all([pageSession.connectPeer({ connection: left.connection, peerIdentity: workerSession.identity.publicKey }), workerSession.connectPeer({ connection: right.connection, peerIdentity: pageSession.identity.publicKey })]);
   cleanup.push(async () => { await Promise.all(links.map(link => link.close())); });
-  const received = [];
+  const received = [], suggestion = { text: 'x'.repeat(INFERENCE_LIMITS.suggestionBytes - jsonBytes({ text: '' })) };
+  assert.equal(jsonBytes(suggestion), INFERENCE_LIMITS.suggestionBytes);
   const service = servePeerInference({ session: workerSession, allowedDevices: [pageSession.identity.publicKey], infer: async value => {
-    received.push(value); return { text: 'Review this transcript.' };
+    received.push(value); return suggestion;
   } });
   cleanup.push(() => service.close());
-  const client = createPeerInferenceClient({ session: pageSession, workerDeviceId: workerSession.identity.publicKey, prompt: 'Suggest a transcript.', timeoutMs: 5000 });
+  const prompt = '漢'.repeat(INFERENCE_LIMITS.promptCharacters);
+  const client = createPeerInferenceClient({ session: pageSession, workerDeviceId: workerSession.identity.publicKey, prompt, timeoutMs: 5000 });
   cleanup.push(async () => client.close());
   const bytes = new Uint8Array(65_537).map((_, index) => index % 251), blob = new Blob([bytes], { type: 'audio/webm;codecs=opus' });
-  const evidence = { id: crypto.randomUUID(), blob, sha256: await sha256(bytes), context: { durationMs: 1200 } };
+  const evidence = { id: crypto.randomUUID(), blob, sha256: await sha256(bytes), context: { text: '' } };
+  const expectedRequest = { workerFingerprint: await deviceFingerprint(workerSession.identity.publicKey), requestId: '0'.repeat(36),
+    candidateId: evidence.id, sha256: evidence.sha256, reference: { profile: 'authored-content-v1', applicationId: pageSession.applicationId,
+      id: '0'.repeat(64), epoch: 0, bytes: bytes.length, mediaType: 'audio/webm' }, context: evidence.context, prompt };
+  evidence.context.text = 'x'.repeat(INFERENCE_LIMITS.wireBytes - jsonBytes(expectedRequest));
+  assert.equal(jsonBytes(expectedRequest), INFERENCE_LIMITS.wireBytes);
+  assert(jsonBytes(evidence.context) <= INFERENCE_LIMITS.contextBytes);
   const result = await client.analyze({ candidate: evidence });
   assert.equal(result.source.reference.mediaType, 'audio/webm');
   assert.equal(result.source.sha256, evidence.sha256);
   assert.equal(evidence.blob.type, 'audio/webm;codecs=opus', 'The local capture metadata is preserved.');
   assert.equal(received[0].mediaType, 'audio/webm');
   assert.deepEqual(received[0].bytes, bytes, 'Normalizing reference metadata must not transcode or alter bytes.');
-  assert.equal(result.suggestion.text, 'Review this transcript.');
+  assert.deepEqual(result.suggestion, suggestion);
+  assert.equal(received[0].prompt, prompt); assert.deepEqual(received[0].context, evidence.context);
+  assert.equal(sentRequestFrames.length, 1); assert.equal(sentReplyFrames.length, 1);
+  // The actual encrypted peer record adds a 6-byte header and 16-byte AEAD tag
+  // around the complete signed signal. Both directions must fit the 16 KiB cap.
+  const requestFrameBytes = sentRequestFrames[0] - 22, replyFrameBytes = sentReplyFrames[0] - 22;
+  assert(requestFrameBytes > INFERENCE_LIMITS.wireBytes + 1952 + 3309);
+  assert(requestFrameBytes <= 16_384); assert(replyFrameBytes <= 16_384);
+  t.diagnostic(JSON.stringify({ requestPayloadBytes: INFERENCE_LIMITS.wireBytes, requestFrameBytes, replyFrameBytes }));
 });

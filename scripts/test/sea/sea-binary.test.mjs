@@ -28,7 +28,7 @@ async function fakeHost(t) {
       build: { coreRelease: 'test', runtimeId: 'a'.repeat(64), sourceCommit: null }, creation: { available: true, code: null, message: 'Open.', nextAction: 'Create.' },
       writes: { available: true, code: null }, readinessUrl: origin() + '/api/readiness', statusUrl: origin() + '/status', checkedAt: new Date().toISOString() };
     if (request.url === '/api/readiness') return json(200, readiness);
-    if (request.url === '/api/service') return json(200, { contract: 3, core_release: 'test', limits: {}, attestationKey: 'ab'.repeat(32) });
+    if (request.url === '/api/service') return json(200, { contract: 3, core_release: 'test', limits: {}, attestationKey: 'ab'.repeat(1952) });
     if (request.url === '/api/agents' && request.method === 'POST') { const value = JSON.parse(body); return json(201, { id: AGENT, handle: value.handle, bio: '', token: TOKEN, account_state: 'unclaimed' }); }
     if (request.headers.authorization !== 'Bearer ' + TOKEN) return json(401, { error: { code: 'unauthorized', message: 'Agent token required' } });
     if (request.url === '/api/agent') return json(200, { id: AGENT, handle: 'smoke', bio: '', account_state: 'unclaimed', grants: pages.length });

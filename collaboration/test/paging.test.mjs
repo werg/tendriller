@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { captureCollaborationReader } from '../paging.mjs';
+import { readCollaborationMessages } from '../paging-read.mjs';
 
 const revision={digest:'a'.repeat(64),view:'local',stateRoot:'b'.repeat(64),historyDigest:'c'.repeat(64),orderLength:0};
 function fixture(query) {
@@ -17,6 +18,21 @@ function fixture(query) {
     counts:()=>({opened,released,closed,detached})};
 }
 function gate(){let release,enter;return{wait:new Promise(resolve=>{release=resolve;}),entered:new Promise(resolve=>{enter=resolve;}),release:()=>release(),enter:()=>enter()};}
+
+test('projected message authors preserve complete signing identities and reject classical or noncanonical keys',async()=>{
+  const signer='a'.repeat(3904),other=signer.slice(0,-2)+'bb';
+  const viewFor=authors=>({applicationId:'d'.repeat(64),revision,async query(_topic,{sql}){
+    return{rows:sql.startsWith('SELECT COUNT(*)')?[[authors.length]]:authors.map((author,index)=>[
+      `record-${index}`,index+1,'message','thread','',author,
+      JSON.stringify({messageId:`message-${index}`,text:'Measured',source:'{}'}),'e'.repeat(64),`operation-${index}`,
+    ])};
+  }});
+  const page=await readCollaborationMessages(viewFor([signer,other]));
+  assert.deepEqual(page.messages.map(message=>message.author),[signer,other]);
+  assert.deepEqual(page.messages.map(message=>message.operation.author),[signer,other]);
+  for(const invalid of ['a'.repeat(64),signer.slice(2),signer+'00',signer.toUpperCase(),'g'+signer.slice(1)])
+    await assert.rejects(readCollaborationMessages(viewFor([invalid])),{code:'PROVENANCE_UNAVAILABLE'});
+});
 
 test('captured paging owns one immutable view and closes only its read resource',async()=>{
   const f=fixture(),reader=await captureCollaborationReader(f.session);

@@ -14,7 +14,7 @@ function project(t, { credential = true, page = true } = {}) {
   t.after(() => rmSync(path, { recursive: true, force: true }));
   if (credential) {
     mkdirSync(join(path, '.tendriller/agent'), { recursive: true });
-    writeFileSync(join(path, '.tendriller/agent/credential.json'), JSON.stringify({ service: origin, token, publicKey: 'ab'.repeat(32), agent: { id: 'ag_' + 'a'.repeat(26), name: 'review-fixture' } }));
+    writeFileSync(join(path, '.tendriller/agent/credential.json'), JSON.stringify({ service: origin, token, publicKey: 'ab'.repeat(1952), agent: { id: 'ag_' + 'a'.repeat(26), name: 'review-fixture' } }));
     writeFileSync(join(path, 'tendriller.json'), JSON.stringify({ schemaVersion: 1, service: origin, pages: page ? { review: { id } } : {} }));
   }
   if (credential && page) {
@@ -25,7 +25,7 @@ function project(t, { credential = true, page = true } = {}) {
 }
 
 test('the retained workspace is the only cleanup handle: its agent credential, shared signer key and one registered page', t => {
-  assert.deepEqual(readFixtureHandle(project(t)), { id, service: origin, token, signerPublicKey: 'ab'.repeat(32), intendedApplicationId: null, api: handle.api,
+  assert.deepEqual(readFixtureHandle(project(t)), { id, service: origin, token, signerPublicKey: 'ab'.repeat(1952), intendedApplicationId: null, api: handle.api,
     page_url: 'https://page.example/s/key/', name: 'Checklist', application: { id: '12'.repeat(32) } });
   assert.equal(readFixtureHandle(project(t, { page: false })).id, null);
   assert.throws(() => readFixtureHandle(project(t, { credential: false })), /ENOENT/);

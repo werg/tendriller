@@ -9,14 +9,14 @@ test('attachPageErrorCollector verifies admitted senders, persists bounded page-
   const dir = await mkdtemp(join(tmpdir(), 'tendril-page-errors-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const pageDir = join(dir, 'pages', 'p123');
-  const admittedKey = 'a'.repeat(64);
-  const strangerKey = 'b'.repeat(64);
+  const admittedKey = 'a'.repeat(3904);
+  const strangerKey = 'b'.repeat(3904);
 
   const queue = [];
   const wakes = [];
   const push = item => { queue.push(item); wakes.splice(0).forEach(fn => fn()); };
   const session = {
-    identity: { publicKey: 'c'.repeat(64) },
+    identity: { publicKey: 'c'.repeat(3904) },
     async can(_cap, actor) { return actor === admittedKey; },
     signals: {
       subscribe({ signal }) {

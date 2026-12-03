@@ -15,7 +15,7 @@ import { browserBranchExtensions } from '../../../session/browser-branches.mjs';
 // The source owner RPC and owner HTTP allocation/initialization are fixtures;
 // their real host authorization is covered in page-branches.public.test.ts.
 const root = fileURLToPath(new URL('../../../', import.meta.url));
-const hostKey = 'b1'.repeat(32), targetId = 'c1'.repeat(32), sourceId = 'd1'.repeat(32), accounts = ['fixture-owner'];
+const hostKey = 'b1'.repeat(1952), targetId = 'c1'.repeat(32), sourceId = 'd1'.repeat(32), accounts = ['fixture-owner'];
 const secret = 'Private state copied into my own branch';
 const html = await readFile(root + 'docs/tutorial/templates/notes/index.html', 'utf8');
 const css = html.match(/<style>([\s\S]*?)<\/style>/u)[1];
@@ -127,7 +127,7 @@ for (const { viewport, starter } of [
 ]) {
   test(`fork panel transfers a ${starter} copy to a target-owned Worker, announces after initialization and reloads at ${viewport.width}px`, async t => {
     const device = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
-    const genesis = await createPageGenesis({ identity: device.identity, wrapKey: device.wrapKey.publicKey, pqWrapKey: device.pqWrapKey.publicKey,
+    const genesis = await createPageGenesis({ identity: device.identity, wrapKey: device.wrapKey.publicKey,
       hostKey, accounts, topics: { notes: { module: 'chronolog/crdt', export: 'lwwMap' } } });
     const source = await createApplicationSession({ device, genesis: genesis.genesisBytes, casNodes: genesis.casNodes,
       epochKeys: new Map([[0, genesis.epoch0Key]]) });

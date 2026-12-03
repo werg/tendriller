@@ -58,7 +58,7 @@ test('the agent discovers a newly registered page and its later initialization m
   const owner = { session: { signal: sessionStop.signal, definition: { id: 'fixture', version: '1' }, onStatus: () => () => {},
     async *changes() { await new Promise(resolve => sessionStop.signal.addEventListener('abort', resolve, { once: true })); } },
   async close() { opened.push('owner-closed'); sessionStop.abort(); } };
-  const supervisor = { socketPath: '/tmp/fixture.sock', addPage: async id => { calls.addPage.push(id); return { publicKey: 'b'.repeat(64), applicationId: 'c'.repeat(64) }; },
+  const supervisor = { socketPath: '/tmp/fixture.sock', addPage: async id => { calls.addPage.push(id); return { publicKey: 'b'.repeat(3904), applicationId: 'c'.repeat(64) }; },
     // The real supervisor closes the owner it admitted when the page is removed.
     removePage: async () => { await owner.close(); return true; }, close: async () => {} };
   const client = { hub: { events: () => () => {}, onStatus: () => () => {}, connect() {}, close() {} },
@@ -113,7 +113,7 @@ test('two pages start (and restart) under one agent program without a busy share
   const agent = { id: 'ag_' + 'a'.repeat(26), handle: 'atlas', bio: '' };
   await writeFile(join(root, 'tendriller.json'), JSON.stringify({ schemaVersion: 1, service: 'https://service.example', agent, pages: {} }));
   await writeFile(join(agentDir, 'credential.json'), JSON.stringify({ schemaVersion: 1, service: 'https://service.example', agent,
-    token: 'ta_' + 'a'.repeat(32), publicKey: signer.publicKey, wrapKey: wrap.publicKey, pqWrapKey: wrap.pqPublicKey }));
+    token: 'ta_' + 'a'.repeat(32), publicKey: signer.publicKey, wrapKey: wrap.publicKey }));
   const ids = ['bbbbbbbbbbbb', 'cccccccccccc'];
 
   const start = async () => {
@@ -130,7 +130,7 @@ test('two pages start (and restart) under one agent program without a busy share
       async pageContext(slug) {
         const [shared, keys] = await Promise.all([ws.signer(), ws.wrapKeys()]);
         const device = await openPageDevice({ path: join(root, '.tendriller/pages', slug, 'device.sqlite'), signer: shared,
-          wrapKey: keys.wrapKey, pqWrapKey: keys.pqWrapKey, create: true });
+          wrapKey: keys.wrapKey, create: true });
         devices.push(device);
         return { device };
       },

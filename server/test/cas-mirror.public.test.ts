@@ -1,3 +1,4 @@
+import { MLDSA65_SIGNATURE_BYTES } from '@chronolog/authority';
 import { describe, expect, it } from 'vitest';
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import {
@@ -8,10 +9,10 @@ import { createLogGenesis, createApplicationSession, openApplicationDevice } fro
 import { createSigningIdentity } from '@chronolog/authority';
 import { authorityRecord } from '../../contract/authority.mjs';
 import { createTestPage } from './public-fixture';
-import { ownerHeaders, req } from './helpers';
+import { testWrapKey, ownerHeaders, req } from './helpers';
 
 describe('Tendriller Edge CAS & Derivation Mirror (/_tendril/cas, /_tendril/derivations, /_tendril/trees)', () => {
-  it('stores and serves chronolog-pkg/v1 subgraphs, refuses unpublished chronolog-tree/v1 pages, and Ed25519-verified derivation attestations', async () => {
+  it('stores and serves chronolog-pkg/v1 subgraphs, refuses unpublished chronolog-tree/v1 pages, and ML-DSA-65-verified derivation attestations', async () => {
     const page = await createTestPage();
     const mirrorBase = `${page.pageUrl}_tendril`;
     const baseHeaders = ownerHeaders(page.pageUrl);
@@ -72,7 +73,7 @@ describe('Tendriller Edge CAS & Derivation Mirror (/_tendril/cas, /_tendril/deri
     expect(nodeRes.headers.get('X-Content-Type-Options')).toBe('nosniff');
     expect(nodeRes.headers.get('Cache-Control')).toMatch(/^private/);
 
-    // 3. Publish and verify Ed25519 derivation attestation (forged rejected!)
+    // 3. Publish and verify ML-DSA-65 derivation attestation (forged rejected!)
     const builder = await createSigningIdentity();
     const drvRef = casRef('11'.repeat(32));
     const att = await signClaim(
@@ -81,7 +82,7 @@ describe('Tendriller Edge CAS & Derivation Mirror (/_tendril/cas, /_tendril/deri
       builder.privateKey,
     );
     expect(await client.publishDerivationAttestation(att)).toBe(true);
-    expect(await client.publishDerivationAttestation({ ...att, signature: '00'.repeat(64) })).toBe(false);
+    expect(await client.publishDerivationAttestation({ ...att, signature: '00'.repeat(MLDSA65_SIGNATURE_BYTES) })).toBe(false);
 
     const fetched = await client.fetchDerivationAttestations(drvRef, {
       trustedBuilders: [builder.publicKey],
@@ -104,7 +105,7 @@ describe('Tendriller Edge CAS & Derivation Mirror (/_tendril/cas, /_tendril/deri
 
     // Initialize a real Chronolog v2 private log genesis on the page
     const signer = await createSigningIdentity();
-    const wrapKey = '07'.repeat(32);
+    const wrapKey = testWrapKey();
     const created = await createLogGenesis({
       privateLog: true,
       creator: { publicKey: signer.publicKey, wrapKey },
@@ -187,7 +188,7 @@ describe('Tendriller Edge CAS & Derivation Mirror (/_tendril/cas, /_tendril/deri
     const val = await createSigningIdentity();
     const created = await createLogGenesis({
       privateLog: true,
-      creator: { publicKey: admin.publicKey, wrapKey: '07'.repeat(32), reader: true, writer: true, administrator: true },
+      creator: { publicKey: admin.publicKey, wrapKey: testWrapKey(), reader: true, writer: true, administrator: true },
       topics: { items: { module: 'chronolog/crdt', export: 'lwwMap' } },
     });
     const device = await openApplicationDevice({ store: new MemoryBytesStore(), managedSigner: admin, create: true });

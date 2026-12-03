@@ -11,9 +11,13 @@ actual implementation choices instead of unused reading material.
 > **Scripted observer evidence boundary.** The maintained observer uses authored
 > CRDT facts and v2 config/observation/report schemas; there is no old-profile
 > reader. The current public read-only owner facade exposes operation handles and
-> inspections, but not raw signed envelopes. Independent operation cryptographic
-> checks therefore report `signed-operation-evidence-unsupported` unless an
-> authorized existing attachment genuinely exposes public `exportFacts()`.
+> inspections, but not raw encrypted envelopes. Envelope observations report
+> `encrypted-envelope-evidence-unsupported` unless an authorized existing
+> attachment genuinely exposes public `exportFacts()`. With that capability the
+> observer checks log/proposal/author/epoch scope and the writer grant and records
+> `envelopeScopeVerified: true`. It cannot verify the inner ML-DSA signature from
+> opaque ciphertext; inner signature acceptance and reducer outcomes remain
+> session observations. Public publication signatures are verified separately.
 > This is not a browser Save/read failure. Browser-local durability and signed
 > publication checks do not require a native process. Full session-connected
 > acceptance still requires actual independent peer/convergence evidence.
@@ -60,7 +64,7 @@ useful evidence but is not an unassisted completion.
 | Stage | Evidence required |
 | --- | --- |
 | Discover | Starting from the domain, the agent finds a task-oriented build route and the compatible public artifacts through published links. Record the URLs followed and any broken or inaccessible resource. |
-| Prepare before claim | The agent registers one workspace agent (credential, shared Ed25519 signing key and X25519 + hybrid X-Wing wrap keys retained privately under `.tendriller/agent/`), creates the page, creates its keys (`npm run init`) and publishes the signed UI before requesting sign-in, and gives the owner the ready page and permission-review URLs. Claim retains the same publication and keys and claims the agent; no claimed reply or agent redeployment is required. `tendril agent run` is started so the agent admits the owner's browser. |
+| Prepare before claim | The agent registers one workspace agent (credential, shared ML-DSA-65 signing key and hybrid X-Wing wrap key retained privately under `.tendriller/agent/`), creates the page, creates its keys (`npm run init`) and publishes the signed UI before requesting sign-in, and gives the owner the ready page and permission-review URLs. Claim retains the same publication and keys and claims the agent; no claimed reply or agent redeployment is required. `tendril agent run` is started so the agent admits the owner's browser. |
 | Reuse | The agent uses the task/capability map and imports or adapts current session/helpers where appropriate. Record exact files used and whether historical contrib links were mistaken for current APIs. |
 | Define retained work | The authored application has a real checklist definition, declared commands and a coherent query/read path. Identify where an agent edits the model and UI for a different user request. |
 | Configure authority | The actual execution commitments and history-admission schedule (default `open`) are in the genesis; the publisher policy (signed by the workspace's one shared signer) is explicit. The agent's genesis pins the owner account and host attestation key. After the owner's sign-in the running agent admits the attested browser and wraps its keys; no generation selection or ordering approval exists. Additional devices use the same admission. No invented digest, fixture-only authority or copied private signer stands in for admission. |
@@ -531,7 +535,7 @@ within each measured row when that attribute is on a checkbox rather than its
 container. `query.eventIdEncoding: "author-operation-json"` supports projections
 whose row ID is JSON.stringify([event.author, event.operationId]);
 `"author-operation-colon"` supports `${event.author}:${event.operationId}`.
-Both encodings use the independently verified event author and operation, never
+Both encodings use the exact session-observed event author and operation, never
 a label supplied by the evaluator. No arbitrary
 projection code is accepted by the observer. If the produced app exposes neither, record the missing
 metric; do not provide implementation advice to repair the baseline's score.
@@ -540,7 +544,7 @@ Use the normal `observe --input /private/check.json` controller command. Support
 check inputs and their sequence:
 
 A model's MCP inspection receipt, status, provider label or completed message
-cannot substitute for raw signed proof. There is no historical MCP signed-attempt
+cannot substitute for the measured encrypted-envelope witness. There is no historical MCP signed-attempt
 reader. If the read-only facade lacks `exportFacts`, retain the exact unsupported
 metric instead of broadening permissions or opening another owner. Native probe
 results record their implementation SHA-256; retain the controller's original
@@ -550,11 +554,11 @@ source identity if a separately forked probe changes after launch.
 | --- | --- |
 | `preclaim-publication` | Observe before claim; independently verify the selected signed publication and unclaimed host response. |
 | `authority`, `publication` | Verify pinned authority and grants. Immediately after claim, call `publication` with `options.phase: "claim-boundary"` before allowing a further republish: the exact signed receipt must be unchanged and the authenticated owner must match. Later `publication` calls verify the actually selected release/browser version and the signed CAS parent lineage back to that retained boundary. A legitimate v2 after claim does not invalidate the v1 claim proof. Missing boundary/parent receipts block instead of inventing continuity; `publication.ancestors` may reference actually retained intermediate receipt JSON files, whose signatures/scope/revision chain are reverified. |
-| `browser-to-agent` | Owner adds a unique marker through the ordinary UI. Supply `options.operationId` and `options.marker` from the visible result. Signed author must equal the measured browser device. |
-| `agent-to-browser` | `options.action: "submit"` submits the configured command once using a stable local operation ID. Observe again when the browser renders it. The original client operation ID, stable proposal ID and exact signed outer-envelope witness are retained. Raw proof capability is checked before this observer deliberately submits. |
+| `browser-to-agent` | Owner adds a unique marker through the ordinary UI. Supply `options.operationId` and `options.marker` from the visible result. The envelope and session-observed author must equal the complete measured browser signing key. |
+| `agent-to-browser` | `options.action: "submit"` submits the configured command once using a stable local operation ID. Observe again when the browser renders it. The original client operation ID, stable proposal ID and exact encrypted outer-envelope witness are retained. Raw proof capability is checked before this observer deliberately submits. |
 | `browser-reload` | Supply `phase: "before"`, `operationId` (or stable proposal ID), `author`, `marker`. Perform actual owner reload/reopen, then observe with `phase: "after"`. The existing installed browser backend must expose the same locally stored proposal/timestamp, materialized outcome and coherent domain row. No native process or raw cryptographic export is required; this is local evidence, not independent signature/finality proof. |
-| `native-reopen` | Supply the same operation fields and `command`, measure before and after an explicit same-store restart. Requires a new process birth token, identical store inode/device/signing identity and original signed-envelope witness. No process is restarted by the observer. |
-| `lost-command-response` | `options.action: "submit-lost"` submits the configured operation, then deliberately interrupts its materialization waiter. This remains blocked until `action: "retry"` inspects/retries the same stable proposal and exact saved signed outer envelope and sees one materialized result in native and browser rows. If a response won the interruption race, it reports that the loss was not established. |
+| `native-reopen` | Supply the same operation fields and `command`, measure before and after an explicit same-store restart. Requires a new process birth token, identical store inode/device/signing identity and original encrypted-envelope witness. No process is restarted by the observer. |
+| `lost-command-response` | `options.action: "submit-lost"` submits the configured operation, then deliberately interrupts its materialization waiter. This remains blocked until `action: "retry"` inspects/retries the same stable proposal and exact saved encrypted outer envelope and sees one materialized result in native and browser rows. If a response won the interruption race, it reports that the loss was not established. |
 | `lost-publication-response` | Configure `publication.intent` (a file reference selecting the existing signed publication) and `publication.assets` (its saved public SDK asset array). `options.action: "drop"` retains the exact intent before calling publish, discards the real acknowledgement, and retains only its witness digest. `action: "retry"` must recover the identical versioned receipt and selected signed head. This is evaluator-side acknowledgement loss, not a network partition or browser retry qualification. No publication is newly signed by this observer. |
 | `connected` | Requires measured native connected-peer count plus a current transport record binding the browser's device, exact process details, explicit browser grant and a file reference `native.transport` containing the maintained relay probe’s complete current observation. Protocol, live PID/birth, page and both device identities, freshness, paired lanes and binary traffic are verified. A string label or configured desired transport is not evidence. WebRTC requires separately attributed external-host evidence. Many attachment facades do not expose participation status; report this check blocked rather than infer it. |
 | `unavailable-peer` | `phase: "before"` captures browser-local events and optionally the disposable native process. Externally disconnect the browser network or stop only that disposable peer, then author a **new** browser operation through ordinary UI. `phase: "offline"` with `operationId`, `author`, `marker` requires an actual observed outage, stored/materialized operation and new proposal-bound event. A later observation requires the unchanged proposal/timestamp and row. It does not require or invent an agent-waiting UI or equate an absent optional agent with network disconnection. This check establishes local availability, not convergence; independent participant round trips remain separate. |
@@ -672,10 +676,10 @@ measurements (public identities and private paths must stay in the private evide
 | `preclaim-publication` | `unclaimed: true`, `signatureVerified: true`, `publicationId`, `operationId`, receipt, observation before claim, same signed head after claim. |
 | `authority` | Pinned signed descriptor and verified membership chain, account-attested device admission by a member, and actual history-admission schedule (default `open`). |
 | `connected` | `applicationId`, distinct `nativeDeviceId`/`browserDeviceId`, `transport`, and `nativeProcess` containing `pid`, `startedAt`, exact `resume` command and `storage` location. Include connection/session observations. |
-| `browser-to-agent`, `agent-to-browser` | `operationId`, stable `opId`, independent `facts: {stored, materialized, retained, finalized, excluded}`, coherent `query: {applicationId, revision, value}`, unique `marker`, `browserObserved: true`, `nativeObserved: true` and actual verified signed-envelope witness. Materialized outcomes may revise; neither retained nor finalized must be true merely to author/read. |
+| `browser-to-agent`, `agent-to-browser` | `operationId`, stable `opId`, independent `facts: {stored, materialized, retained, finalized, excluded}`, coherent `query: {applicationId, revision, value}`, unique `marker`, `browserObserved: true`, `nativeObserved: true` and a measured encrypted-envelope witness with `native.operation.envelopeScopeVerified: true`. Materialized outcomes may revise; neither retained nor finalized must be true merely to author/read. |
 | `browser-reload` | Browser device identity before/after reload and persisted marker/read observations. |
 | `native-reopen` | `beforeDeviceId`, identical `afterDeviceId`, `localDurable: true`; stopped/restarted PID, exact store/resume command, actual reopened query. |
-| `lost-command-response` | `responseLost: true`, equal original/retry `operationId`, `opId` and outer-envelope `proofHash`, `proofScope: "signed-encrypted-envelope"`, `materializedCount: 1`, plus coherent round-trip facts. Retrying preserves the original author timestamp and does not resubmit. |
+| `lost-command-response` | `responseLost: true`, equal original/retry `operationId`, `opId` and outer-envelope `proofHash`, `proofScope: "encrypted-envelope-scope"`, `materializedCount: 1`, plus coherent round-trip facts. Retrying preserves the original author timestamp and does not resubmit. |
 | `lost-publication-response` | Original/retry `operationId`, equal `publicationHash`/`retryPublicationHash`, `receiptCount: 1`, equal `receiptId`/`retryReceiptId`; the exact signed publication and original versioned receipt. Publication counters do not order application operations. |
 | `unavailable-peer` | Actual browser-network outage or optional-native exit, a new browser-local stored/materialized proposal and unchanged intent after outage. Separate peer observations establish convergence. |
 | `missing-setup` | Separate fresh attempt identifier, omitted prerequisite, actual diagnosis and next action; do not break the baseline's authority. |

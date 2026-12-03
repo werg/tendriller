@@ -78,7 +78,7 @@ const MAX_COUNTED_DEVICES = 1024;
 const hexOfBase64Url = (value: string): string | null => {
   try {
     const binary = atob(value.replace(/-/g, '+').replace(/_/g, '/'));
-    return binary.length === 32 ? Array.from(binary, char => char.charCodeAt(0).toString(16).padStart(2, '0')).join('') : null;
+    return binary.length === 1952 ? Array.from(binary, char => char.charCodeAt(0).toString(16).padStart(2, '0')).join('') : null;
   } catch { return null; }
 };
 

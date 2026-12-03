@@ -219,7 +219,7 @@ describe('admin checkpoints on the blind host', () => {
 
   it('serves an admin checkpoint only while its sealer is still an administrator (a removed admin\'s bundle is dropped)', async () => {
     const h = await create();
-    const sealer = 'ab'.repeat(32);
+    const sealer = 'ab'.repeat(1952);
     const stateWith = (administrators: string[], trust = 'administrators', writers: string[] = []) => ({
       control: {
         roster: { administrators, writers, blockedAuthors: [], openWrite: false, admission: { mode: 'attested' }, members: [] },

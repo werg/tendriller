@@ -26,7 +26,7 @@ function runtime() {
   return { local, async remove() { local.closed = true; for (const listener of listeners) listener(); for (const wipe of wipes) await wipe(); } };
 }
 
-const reference = { applicationId: 'a'.repeat(64), author: 'b'.repeat(64), operationId: 'op-1', opId: 'c'.repeat(64) };
+const reference = { applicationId: 'a'.repeat(64), author: 'b'.repeat(3904), operationId: 'op-1', opId: 'c'.repeat(64) };
 
 test('after the wipe starts, view store drafts and retained operations never touch storage, and the wipe removes every page key', async t => {
   const local = webStorage([['unrelated', 'kept']]), tab = webStorage();

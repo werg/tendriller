@@ -213,10 +213,10 @@ describe('history closing on open-write pages', () => {
     const out = await inDO(h.id, t => {
       let result!: { members: number; refused: string[]; anonymousLive: number; spilled: number; perAuthorMax: number };
       t.transaction(() => {
-        storeMailboxOps(t, state, Array.from({ length: 64 }, () => op('cd'.repeat(32), size)), { uploader: 'account:member', owner: false });
+        storeMailboxOps(t, state, Array.from({ length: 64 }, () => op('cd'.repeat(1952), size)), { uploader: 'account:member', owner: false });
         const refused: string[] = [];
         for (let k = 0; k < 400; k++) {
-          refused.push(...storeMailboxOps(t, state, Array.from({ length: 40 }, () => op(hex(10_000 + k), size)), { uploader: 'public:link', owner: false }).refused.map(r => r.reason));
+          refused.push(...storeMailboxOps(t, state, Array.from({ length: 40 }, () => op((10_000 + k).toString(16).padStart(3904, '0'), size)), { uploader: 'public:link', owner: false }).refused.map(r => r.reason));
         }
         const n = (where: string) => t.db.one<{ n: number }>(`SELECT COUNT(*) AS n FROM mailbox_ops WHERE ${where}`)!.n;
         result = {

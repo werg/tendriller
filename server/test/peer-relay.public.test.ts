@@ -1,3 +1,5 @@
+import { readSocketAttachment } from '../src/socket-state';
+import { testPeerId } from './helpers';
 import { expect, it } from 'vitest';
 import { env } from 'cloudflare:workers';
 import { evictDurableObject } from 'cloudflare:test';
@@ -6,7 +8,7 @@ import { advance, api, create, inDO, req, runAlarm, stub, type Handle } from './
 import { closeRelay, handleRelayMessage, nextRelayDeadline } from '../src/peer-relay';
 import { createTestPage } from './public-fixture';
 
-const left = 'ab'.repeat(32), right = 'cd'.repeat(32), other = 'ef'.repeat(32);
+const left = testPeerId('left'), right = testPeerId('right'), other = testPeerId('other');
 const headers = { Upgrade: 'websocket', 'Sec-WebSocket-Protocol': PEER_RELAY_PROTOCOL };
 const path = (channel: string, peerId = left, remotePeerId = right, lane = 'reliable') =>
   `peers/relay?${new URLSearchParams({ channel, peerId, remotePeerId, lane })}`;
@@ -121,15 +123,25 @@ it('requires authenticated protocol admission and exact reciprocal peer/lane pai
 it('reserves bounded control credit and rejects reliable overflow without retaining payloads', async () => {
   const h = await create({ listener: false }), p = await pair(h, 'bound');
   try {
+    expect(left).toHaveLength(3904); expect(right).toHaveLength(3904);
+    expect(left.slice(0, 3894)).toBe(right.slice(0, 3894));
     await inDO(h.id, async t => {
-      const sender = t.ctx.getWebSockets('peer-relay').find(ws => { const a = ws.deserializeAttachment(); return a.peerId === left && a.lane === 'reliable'; })!;
+      const sender = t.ctx.getWebSockets('peer-relay').find(ws => { const a = readSocketAttachment<any>(t, ws); return a.peerId === left && a.lane === 'reliable'; })!;
       for (let i = 1; i <= LIMITS.pendingPackets; i++) await t.webSocketMessage(sender, packet(i));
-      expect(sender.deserializeAttachment().pending.byteLength).toBe(24 * LIMITS.pendingPackets);
+      const retained = sender.deserializeAttachment();
+      expect(retained.pending.byteLength).toBe(24 * LIMITS.pendingPackets);
+      // Cloudflare also enforces its actual structured-serialization limit on every write.
+      expect(new TextEncoder().encode(JSON.stringify({ ...retained, pending: undefined })).byteLength + retained.pending.byteLength).toBeLessThan(2048);
+      expect(retained.peerId).toBeUndefined(); expect(retained.remotePeerId).toBeUndefined(); expect(retained.principal).toBeUndefined();
+      const durable = t.db.get<any>(`socket_state:${retained.stateRef}`, null);
+      expect(durable).toMatchObject({ peerId: left, remotePeerId: right });
+      expect(durable.pending).toBeUndefined(); expect(durable.received).toBeUndefined();
       expect(t.db.one("SELECT COUNT(*) AS n FROM sqlite_schema WHERE name IN ('record_log_entries','application_changes','devices')")).toEqual({ n: 0 });
       await t.webSocketMessage(sender, packet(LIMITS.pendingPackets + 1));
     });
     expect(await p.a.reliable.closed).toBe(1008);
     expect(await p.b.live.closed).toBe(1008);
+    expect(await inDO(h.id, t => t.db.one("SELECT COUNT(*) AS n FROM meta WHERE k GLOB 'socket_state:*'"))).toEqual({ n: 0 });
     await expect.poll(() => p.b.reliable.messages.filter(value => value instanceof ArrayBuffer).length).toBe(LIMITS.pendingPackets);
   } finally { p.close(); }
 });
@@ -190,7 +202,7 @@ it('fences local revocation on every packet and rechecks account policy before e
   await inDO(third.id, async t => {
     const original = t.env.ACCOUNTS;
     t.env.ACCOUNTS = { prepare() { throw new Error('Injected account policy outage'); } } as unknown as D1Database;
-    const sender = t.ctx.getWebSockets('peer-relay').find(ws => { const value = ws.deserializeAttachment(); return value.peerId === left && value.lane === 'reliable'; })!;
+    const sender = t.ctx.getWebSockets('peer-relay').find(ws => { const value = readSocketAttachment<any>(t, ws); return value.peerId === left && value.lane === 'reliable'; })!;
     try { await handleRelayMessage(t, sender, packet(1)); } finally { t.env.ACCOUNTS = original; }
   });
   expect(await r.a.reliable.closed).toBe(4003); expect(await r.b.live.closed).toBe(4003); r.close();
@@ -255,7 +267,7 @@ it('shares one traffic-triggered policy read across a full bidirectional burst a
         expect(delivered.map(message => new DataView(message).getUint32(0))).toEqual(
           Array.from({ length: delivered.length }, (_, index) => index + 1));
         const sender = t.ctx.getWebSockets('peer-relay').find(ws => {
-          const value = ws.deserializeAttachment(); return value.peerId === peerId && value.lane === lane;
+          const value = readSocketAttachment<any>(t, ws); return value.peerId === peerId && value.lane === lane;
         })!;
         for (const message of delivered) await t.webSocketMessage(sender, receipt(p.session, message));
       }
@@ -266,7 +278,7 @@ it('shares one traffic-triggered policy read across a full bidirectional burst a
     // A later authorization window must read policy again; no account-policy TTL outlives it.
     await advance(h.id, LIMITS.authorizationMs + 1);
     await inDO(h.id, async t => {
-      const sender = t.ctx.getWebSockets('peer-relay').find(ws => { const value = ws.deserializeAttachment(); return value.peerId === left && value.lane === 'reliable'; })!;
+      const sender = t.ctx.getWebSockets('peer-relay').find(ws => { const value = readSocketAttachment<any>(t, ws); return value.peerId === left && value.lane === 'reliable'; })!;
       await t.webSocketMessage(sender, packet(LIMITS.pendingPackets + 1));
     });
     await expect.poll(() => p.b.reliable.messages.filter(message => message instanceof ArrayBuffer).length, { timeout: 5000 }).toBe(LIMITS.pendingPackets + 1);
@@ -284,7 +296,7 @@ it.each(['local revocation', 'owner change', 'authorization window', 'disconnect
     try {
       await advance(h.id, LIMITS.authorizationMs + 1);
       const handled = inDO(h.id, t => {
-        const sender = t.ctx.getWebSockets('peer-relay').find(ws => { const value = ws.deserializeAttachment(); return value.peerId === left && value.lane === 'reliable'; })!;
+        const sender = t.ctx.getWebSockets('peer-relay').find(ws => { const value = readSocketAttachment<any>(t, ws); return value.peerId === left && value.lane === 'reliable'; })!;
         return t.webSocketMessage(sender, packet(1));
       });
       await started.promise;
@@ -396,7 +408,7 @@ it('times out stalled reauthorization, settles waiting traffic, and cannot forwa
   try {
     await advance(h.id, LIMITS.authorizationMs + 1);
     const handled = inDO(h.id, t => {
-      const sender = t.ctx.getWebSockets('peer-relay').find(ws => { const value = ws.deserializeAttachment(); return value.peerId === left && value.lane === 'reliable'; })!;
+      const sender = t.ctx.getWebSockets('peer-relay').find(ws => { const value = readSocketAttachment<any>(t, ws); return value.peerId === left && value.lane === 'reliable'; })!;
       return t.webSocketMessage(sender, packet(1));
     });
     await started.promise;
@@ -422,7 +434,7 @@ it('bounds queued events and bytes while a shared policy request is stalled', as
     try {
       await advance(h.id, LIMITS.authorizationMs + 1);
       const handled = inDO(h.id, t => {
-        const sender = t.ctx.getWebSockets('peer-relay').find(ws => { const value = ws.deserializeAttachment(); return value.peerId === left && value.lane === 'reliable'; })!;
+        const sender = t.ctx.getWebSockets('peer-relay').find(ws => { const value = readSocketAttachment<any>(t, ws); return value.peerId === left && value.lane === 'reliable'; })!;
         const waiting = handleRelayMessage(t, sender, packet(1, size));
         // Tiny frames hit the event cap; maximal frames hit the byte cap first.
         for (let sequence = 2; sequence <= 4 * (LIMITS.pendingPackets + LIMITS.livePendingPackets) + 1; sequence++) handleRelayMessage(t, sender, packet(sequence, size));
@@ -468,9 +480,11 @@ it('retains the live window and outstanding receipts across hibernation', async 
     await expect.poll(() => p.b.live.messages.length, delivery).toBe(1 + LIMITS.livePendingPackets);
     await evictDurableObject(stub(h.id));
     await inDO(h.id, t => {
-      const sender = t.ctx.getWebSockets('peer-relay').find(ws => {
-        const value = ws.deserializeAttachment(); return value.peerId === left && value.lane === 'live';
-      })!.deserializeAttachment();
+      const socket = t.ctx.getWebSockets('peer-relay').find(ws => {
+        const value = readSocketAttachment<any>(t, ws); return value.peerId === left && value.lane === 'live';
+      })!;
+      expect(readSocketAttachment(t, socket)).toMatchObject({ peerId: left, remotePeerId: right });
+      const sender = socket.deserializeAttachment();
       expect(sender.liveWindow).toBe(LIMITS.livePendingPackets);
       expect(sender.received).toBe(LIMITS.livePendingPackets);
       expect(sender.pending.byteLength).toBe(24 * LIMITS.livePendingPackets);
@@ -481,6 +495,22 @@ it('retains the live window and outstanding receipts across hibernation', async 
       Array.from({ length: LIMITS.livePendingPackets }, (_, index) => index + 1));
     p.a.live.socket.send(packet(LIMITS.livePendingPackets + 1));
     await expect.poll(() => p.b.live.messages.length, delivery).toBe(2 + LIMITS.livePendingPackets);
+  } finally { p.close(); }
+});
+
+it('fails closed when durable relay authority is unavailable after hibernation', async () => {
+  const h = await create({ listener: false }), p = await pair(h, 'missing-authority');
+  try {
+    await inDO(h.id, t => {
+      const sender = t.ctx.getWebSockets('peer-relay').find(ws => {
+        const value = readSocketAttachment<any>(t, ws); return value.peerId === left && value.lane === 'reliable';
+      })!;
+      t.db.del(`socket_state:${sender.deserializeAttachment().stateRef}`);
+    });
+    await evictDurableObject(stub(h.id));
+    p.a.reliable.socket.send(packet(1));
+    expect(await p.a.reliable.closed).toBe(4003);
+    expect(p.b.reliable.messages).toHaveLength(1);
   } finally { p.close(); }
 });
 

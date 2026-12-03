@@ -5,7 +5,7 @@ import { applyPlanToAccount, getAccountEntitlements, recordAccountUsage } from "
 import { PLANS } from "../src/billing/plans";
 import { registerAccountAgent } from "../src/agents";
 import { HOUR } from "../src/limits";
-import { api, create, inDO, ownerHeaders, req, stub, testPublicKey, testWrapKey } from "./helpers";
+import { api, create, inDO, ownerHeaders, req, stub, testPeerId, testPublicKey, testWrapKey } from "./helpers";
 import { createTestPage } from "./public-fixture";
 
 describe("Per-tier quotas, cost guardrails, and coalesced metering", () => {
@@ -99,8 +99,8 @@ describe("Per-tier quotas, cost guardrails, and coalesced metering", () => {
     const ownerAccount = await inDO(id, t => t.db.get<string | null>("owner_account", null));
     expect(ownerAccount).toBeTruthy();
 
-    const left = "11".repeat(32);
-    const right = "22".repeat(32);
+    const left = testPeerId("meter-left");
+    const right = testPeerId("meter-right");
     const a = createPeerRelay({
       reliable: page.relaySocket("meter-chan", left, right, "reliable"),
       live: page.relaySocket("meter-chan", left, right, "live"),

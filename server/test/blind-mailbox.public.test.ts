@@ -187,7 +187,7 @@ describe('Chronolog v2 blind store-and-forward mailbox & blockedAuthors moderati
     }
   });
 
-  it('accepts Ed25519-signed multisig join_request entries and filters admitted/blocked keys from join_requests', async () => {
+  it('accepts ML-DSA-65-signed multisig join_request entries and filters admitted/blocked keys from join_requests', async () => {
     const h = await create();
     const signerA = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
     const candidate = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
@@ -244,7 +244,6 @@ describe('Chronolog v2 blind store-and-forward mailbox & blockedAuthors moderati
     const created = await createPageGenesis({
       identity: adminDev.identity,
       wrapKey: adminDev.wrapKey.publicKey,
-      pqWrapKey: adminDev.pqWrapKey!.publicKey,
       hostKey: meta.hostAttestationKey,
       accounts: meta.admissionAccounts,
       privateLog: true,
@@ -269,7 +268,6 @@ describe('Chronolog v2 blind store-and-forward mailbox & blockedAuthors moderati
       applicationId: selectionId,
       publicKey: peerDev.identity.publicKey,
       wrapKey: peerDev.wrapKey.publicKey,
-      pqWrapKey: peerDev.pqWrapKey!.publicKey,
       issuedAt: Date.now(),
       nonce: bytesToHex(crypto.getRandomValues(new Uint8Array(16))),
     }, peerDev.identity);
@@ -305,7 +303,6 @@ describe('Chronolog v2 blind store-and-forward mailbox & blockedAuthors moderati
       const admitted = await (await admin.admitMember({
         publicKey: peerDev.identity.publicKey,
         wrapKey: peerDev.wrapKey.publicKey,
-        pqWrapKey: peerDev.pqWrapKey!.publicKey,
         attestation: memberAttestation,
       } as any)).materialized();
       expect(admitted.outcome).toBe('accepted');
