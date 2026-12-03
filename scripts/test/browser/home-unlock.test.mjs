@@ -129,6 +129,7 @@ test('Home verifies desktop and phone browsers; admitted offline reload, peer ev
     await tabs[1].page.evaluate(()=>window.admission.refresh());
     await first.page.evaluate(()=>window.admission.refresh());
     await first.page.waitForFunction(pk=>!window.session.isReader(pk),keyring);
+    await first.page.waitForFunction(()=>window.session.isAdministrator(window.session.identity.publicKey),null,{timeout:60_000});
     const expired=await first.page.evaluate(()=>window.session.keysNeedsRotation());
     assert.equal(expired.needsRotation,true);
     assert.ok(expired.staleMembers.includes(keyring));
