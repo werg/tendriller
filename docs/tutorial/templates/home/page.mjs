@@ -1842,8 +1842,13 @@ async function renderTemplates() {
 
 function recoveryHref(reason = 'locked') {
   const origin = String(accountOverview?.serviceOrigin || configuration?.serviceOrigin || '').replace(/\/+$/u, '');
-  if (!origin) return `./_tendril/recovery?reason=${encodeURIComponent(reason)}`;
-  return `${origin}/dashboard/recovery?reason=${encodeURIComponent(reason)}`;
+  if (origin) return `${origin}/dashboard/recovery?reason=${encodeURIComponent(reason)}`;
+  // Recovery must also work while configuration is still loading or has failed.
+  // The publication's asset base is never a page API base.
+  const fallbackBase = window.tendril?.identity?.base
+    || location.pathname.replace(/\/_publications\/[^/]+\/.*$/u, '/');
+  const base = pageApiBase(configuration ?? { page_url: new URL(fallbackBase, location.origin).href });
+  return new URL(`_tendril/recovery?reason=${encodeURIComponent(reason)}`, base).href;
 }
 
 function renderAdmissionRecoveryBanner(state) {

@@ -304,4 +304,20 @@ test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light 
   assert(apiRequests.some(request => request.method === 'POST' && request.path === pagePath + '_tendril/participants/steward/exit'));
   assert(apiRequests.every(request => request.path.startsWith(pagePath + '_tendril/')),
     'Every Home API read and write retains the active page link and avoids the publication asset base.');
+
+  // A missing configuration must leave the real startup recovery UI usable,
+  // including when the published document has a different asset base.
+  const failedContext = await browser.newContext();
+  const failedPage = await failedContext.newPage();
+  const startupErrors = [];
+  failedPage.on('pageerror', error => startupErrors.push(error.message));
+  await failedPage.route('**/configuration.json', route => route.fulfill({
+    status: 404, contentType: 'application/json', body: JSON.stringify({ error: 'missing configuration' }),
+  }));
+  await failedPage.goto(baseUrl, { waitUntil: 'networkidle' });
+  await failedPage.getByText('Could not start your Home', { exact: true }).waitFor();
+  assert.equal(await failedPage.getAttribute('[data-action="home-recovery-link"]', 'href'),
+    new URL('_tendril/recovery?reason=boot', baseUrl).href);
+  assert.deepEqual(startupErrors, [], 'Failed configuration still renders recovery without a page exception');
+  await failedContext.close();
 });
