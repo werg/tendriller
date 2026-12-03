@@ -17,6 +17,7 @@ export const isHubRunnerId = value => typeof value === 'string' && RUNNER_ID.tes
 
 export const projectHubReducerSource = String.raw`
 import { openDb } from 'chronolog:sqlite';
+import { sha256 } from 'chronolog:crypto';
 
 const SCHEMA = [
   'CREATE TABLE IF NOT EXISTS project_meta (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL, author TEXT NOT NULL, ts INTEGER NOT NULL)',
@@ -125,7 +126,7 @@ function setHostActionStatus(db, aid, status, result, tx) {
 }
 
 function requireActionRunner(targetMachine, author, ctx) {
-  if (RUNNER_ID.exec(targetMachine ?? '')?.[1] !== author || !ctx.can('agent', author)) reject('action_runner_required');
+  if (RUNNER_ID.exec(targetMachine ?? '')?.[1] !== sha256(author) || !ctx.can('agent', author)) reject('action_runner_required');
 }
 
 function ftsDigest(title, body) {

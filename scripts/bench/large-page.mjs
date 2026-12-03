@@ -6,7 +6,7 @@
 //  - application operations: notes created (`putNote`), many edited again (`putNote` on an
 //    existing note), a few deleted (`deleteNote`), and a few large inline records (one note of
 //    50-200 KB each), all through `window.tendril.application.backend.submit` in the owner tab;
-//  - members: synthetic devices of the owner account, each with its own Ed25519 key, X25519
+//  - members: synthetic devices of the owner account, each with its own ML-DSA-65 key and X-Wing
 //    wrap key and X-Wing (post-quantum) wrap key, enroll through the real host path (a fresh
 //    signed enrollment proof POSTed to `_tendril/peers/enrollment` from the owner's page
 //    origin, so the host attests them exactly as it attests a browser), and the online owner
@@ -239,9 +239,8 @@ export async function seedLargePage({ tab, pageUrl, peerSession, plan, batch = 1
       for (let index = 0; index < step.count; index++) {
         const identity = await peerSession.createSigningIdentity();
         const wrap = await peerSession.createWrapKeyPair();
-        const pq = peerSession.createPqWrapKeyPair();
         const proof = await peerSession.signRecord(ENROLLMENT_REQUEST_DOMAIN, {
-          applicationId, publicKey: identity.publicKey, wrapKey: wrap.publicKey, pqWrapKey: pq.publicKey,
+          applicationId, publicKey: identity.publicKey, wrapKey: wrap.publicKey,
           issuedAt: Date.now(), nonce: hex(crypto.getRandomValues(new Uint8Array(16))),
         }, identity);
         wave.push({ publicKey: identity.publicKey, record: hex(peerSession.encodeRecord(proof)) });

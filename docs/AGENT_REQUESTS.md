@@ -29,7 +29,7 @@ export const definition = defineApplication({
 - `channel: 'chat'` renders in the user-facing chat timeline.
 - `channel: 'agents'` renders in the collapsible **Agent activity** drawer for
   agent-to-agent delegation and coordination.
-- `to` is an array of 64-hex signing public keys, `['*']` for `@all`, or `[]`
+- `to` is an array of 3904-hex ML-DSA-65 signing public keys, `['*']` for `@all`, or `[]`
   for a general message handled by the page's primary agent.
 
 ### Keep the whole message reference

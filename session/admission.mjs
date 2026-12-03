@@ -1,7 +1,7 @@
 // Page genesis and host-attested device admission.
 // The creator (a browser or native agent) creates the LogGenesis and epoch 0 key;
 // every later device or agent proves its key to the host, receives a host-signed
-// Ed25519 attestation (`signHostAttestationV2`), and an online administrator admits it
+// ML-DSA-65 attestation (`signHostAttestationV2`), and an online administrator admits it
 // atomically via `session.admitMember(...)` (which updates `$admission` AND seals
 // HPKE lockboxes into `$keys` in one public-control operation).
 import { declareLabeledGroup, groupDuties, groupRequests, groupStatus, normalizeGroupDeclaration, removeMemberRotating } from './groups.mjs';
@@ -29,6 +29,8 @@ const GENESIS = applicationId => `tendriller/admission/genesis/${applicationId}`
 const INVITE = applicationId => `tendriller/admission/invite/${applicationId}`;
 const ENROLLMENT_REQUEST_DOMAIN = 'chronolog/enrollment-request/v2';
 const HEX = /^[0-9a-f]{64}$/u;
+const SIGNING_KEY = /^[0-9a-f]{3904}$/u;
+const WRAP_KEY = /^[0-9a-f]{2432}$/u;
 const failure = (code, message = code, extra = {}) => Object.assign(new Error(message), { code, ...extra });
 const decode = value => decodeRecord(authorityRecordBytes(value));
 const record = value => authorityRecord(encodeRecord(value));
@@ -222,13 +224,13 @@ export async function inviteEmailDigest(secretBytes, email) {
   return `i1:${bytesToHex(new Uint8Array(mac))}`;
 }
 
-function buildAuthorityTopic(authority, identity, wrapKey, pqWrapKey, hostKey) {
+function buildAuthorityTopic(authority, identity, wrapKey,  hostKey) {
   if (!authority || authority.mode === 'attested') return null;
   if (authority.mode === 'multisig') {
     const rawSigners = Array.isArray(authority.signers) ? authority.signers : [];
     const signers = [...new Set([identity.publicKey, ...rawSigners])];
     for (const s of signers) {
-      if (!HEX.test(s ?? '')) throw failure('AUTHORITY_SIGNER_INVALID', `Invalid multisig signer key: ${s}`);
+      if (!SIGNING_KEY.test(s ?? '')) throw failure('AUTHORITY_SIGNER_INVALID', `Invalid multisig signer key: ${s}`);
     }
     const threshold = authority.threshold ?? Math.min(2, signers.length);
     if (!Number.isSafeInteger(threshold) || threshold < 1 || threshold > signers.length) {
@@ -244,7 +246,7 @@ function buildAuthorityTopic(authority, identity, wrapKey, pqWrapKey, hostKey) {
           members: {
             [identity.publicKey]: {
               wrapKey,
-              ...(pqWrapKey ? { pqWrapKey } : {}),
+
               reader: true,
               writer: true,
               publisher: true,
@@ -295,12 +297,12 @@ function buildAuthorityTopic(authority, identity, wrapKey, pqWrapKey, hostKey) {
  * direct hash stays metered.
  */
 export async function createPageGenesis({
-  identity, wrapKey, pqWrapKey, hostKey, accounts = [], paranoid = false, ownerGrant = DEFAULT_OWNER_GRANT,
+  identity, wrapKey,  hostKey, accounts = [], paranoid = false, ownerGrant = DEFAULT_OWNER_GRANT,
   agentGrant = DEFAULT_AGENT_GRANT, subject = 'device', authority = undefined, admission = undefined, privateLog = undefined, privateReducers = false,
   signalPolicy = 'writers', snapshotTrust = undefined, minClientVersion = undefined,
   fuel = undefined, limits = undefined, imports, privateImports, packages, bundle, enableMounts, enableBranches = true, builders, topics, admissionSchedule, seals, keysPolicy, frozenReducers, salt,
 }) {
-  if (!HEX.test(identity?.publicKey ?? '') || !HEX.test(wrapKey ?? '')) {
+  if (!SIGNING_KEY.test(identity?.publicKey ?? '') || !WRAP_KEY.test(wrapKey ?? '')) {
     throw failure('GENESIS_INPUT_INVALID');
   }
   if (typeof paranoid !== 'boolean') throw failure('GENESIS_INPUT_INVALID', 'paranoid takes true or false.');
@@ -312,7 +314,7 @@ export async function createPageGenesis({
   // runs its code on every visitor's device).
   const fuelTier = fuel ?? 'metered';
   const mode = paranoid ? PARANOID_ON_LOG : 'attested';
-  const builtAuthority = buildAuthorityTopic(authority, identity, wrapKey, pqWrapKey, hostKey);
+  const builtAuthority = buildAuthorityTopic(authority, identity, wrapKey,  hostKey);
   // A Tendriller-managed signal preset applies to attested and open pages; multisig pages and
   // custom `$admission` reducers keep their own signal rules.
   const callerAdmission = Boolean(topics && Object.hasOwn(topics, '$admission'));
@@ -410,8 +412,8 @@ export async function createPageGenesis({
   const customReplacesState = Boolean(customPerms && publicTopics.$admission?.initialState !== undefined);
   // A composable `$admission` overlay (`createAdmission({ base: attestedAdmission, ... })`) leaves
   // `initialState` unset and keeps host-attested policy whenever `hostKey` is present and `admission !== null`.
-  const hostAttested = admission !== null && !customReplacesState && (!customPerms || HEX.test(hostKey ?? ''));
-  if (hostAttested && !HEX.test(hostKey ?? '')) {
+  const hostAttested = admission !== null && !customReplacesState && (!customPerms || SIGNING_KEY.test(hostKey ?? ''));
+  if (hostAttested && !SIGNING_KEY.test(hostKey ?? '')) {
     throw failure('GENESIS_INPUT_INVALID');
   }
   const grant = hostAttested ? policyGrant(ownerGrant) : null;
@@ -420,7 +422,7 @@ export async function createPageGenesis({
     creator: {
       publicKey: identity.publicKey,
       wrapKey,
-      ...(pqWrapKey ? { pqWrapKey } : {}),
+
       ...(subject ? { subject } : {}),
       reader: true,
       writer: true,
@@ -468,7 +470,7 @@ export async function createPageGenesis({
  * locally without the host; an unconfirmed creation intent never opens as a live log.
  */
 export async function openPageGenesis({
-  store, identity, wrapKey, pqWrapKey, peers, applicationId, create = true, subject = 'device', ownerGrant, agentGrant, authority,
+  store, identity, wrapKey,  peers, applicationId, create = true, subject = 'device', ownerGrant, agentGrant, authority,
   imports, privateImports, packages, bundle, enableMounts, builders, topics, privateLog, privateReducers = false,
   admissionSchedule, seals, keysPolicy, signalPolicy, snapshotTrust, minClientVersion, fuel, limits, paranoid, frozenReducers, salt, signal,
 }) {
@@ -565,7 +567,7 @@ export async function openPageGenesis({
     intent = await createPageGenesis({
       identity,
       wrapKey: wrapKey.publicKey,
-      ...(pqWrapKey ? { pqWrapKey } : {}),
+
       hostKey: metadata.hostAttestationKey,
       accounts: metadata.admissionAccounts,
       ownerGrant,
@@ -696,11 +698,11 @@ export async function isFirstVisit({ store, applicationId }) {
 }
 
 /** A fresh, single-use enrollment proof: this device's keys, signed by its own identity. */
-const enrollmentProof = ({ pageId, identity, wrapKey, pqWrapKey, now = () => Date.now() }) => signRecord(ENROLLMENT_REQUEST_DOMAIN, {
+const enrollmentProof = ({ pageId, identity, wrapKey,  now = () => Date.now() }) => signRecord(ENROLLMENT_REQUEST_DOMAIN, {
   applicationId: pageId,
   publicKey: identity.publicKey,
   wrapKey,
-  ...(pqWrapKey ? { pqWrapKey } : {}),
+
   issuedAt: now(),
   nonce: randomHex(16),
 }, identity);
@@ -715,11 +717,11 @@ const enrollmentProof = ({ pageId, identity, wrapKey, pqWrapKey, now = () => Dat
  * `createAdmission({ enrollment })`, which verifies the attestation once genesis pins the host
  * key and otherwise enrolls as usual. Never rejects.
  */
-export async function enrollEarly({ store, identity, wrapKey, pqWrapKey, peers, applicationId, now } = {}) {
+export async function enrollEarly({ store, identity, wrapKey,  peers, applicationId, now } = {}) {
   try {
     if (!await isFirstVisit({ store, applicationId })) return null;
     mark('admission:enroll-early');
-    const proof = await enrollmentProof({ pageId: applicationId, identity, wrapKey, pqWrapKey, now });
+    const proof = await enrollmentProof({ pageId: applicationId, identity, wrapKey,  now });
     const result = await span('admission:enroll-early:request', () => peers.enroll(record(proof)));
     return result?.attestation ? { attestation: result.attestation } : null;
   } catch { return null; }
@@ -825,7 +827,7 @@ export async function admissionRank(arrivingKey, self, candidates = []) {
  * administrators admit/remove/rotate members atomically via `session.admitMember` / `session.removeMember`.
  */
 export function createAdmission(session, {
-  peers, wrapKey = session.device?.wrapKey, pqWrapKey = session.device?.pqWrapKey?.publicKey, store, subject = 'device', now = () => Date.now(),
+  peers, wrapKey = session.device?.wrapKey,  store, subject = 'device', now = () => Date.now(),
   // When this controller contacts the host is the session's sync scheduler's (`sync-scheduler.mjs`):
   // it owns the `control` and `admissions` scopes. A waiting device's rounds are the scheduler's
   // bounded `awaiting` fallback (1 s doubling to 5 s for two minutes, then once a minute;
@@ -905,7 +907,7 @@ export function createAdmission(session, {
     let updated = false;
     for (const raw of rawOps) {
       if (!(raw instanceof Uint8Array)) continue;
-      // Every sync passes all public ops; only verify (Ed25519) ops not indexed yet.
+      // Every sync passes all public ops; only verify (ML-DSA-65) ops not indexed yet.
       let decoded, opId, verified;
       try { decoded = decodeSignedOperation(raw); opId = bytesToHex(operationIdDigest(decoded.coreBytes)); } catch { continue; }
       if (seenMetaOps.has(opId)) continue;
@@ -1114,7 +1116,7 @@ export function createAdmission(session, {
     const seen = syncRevisions(result);
     if (typeof seen.control === 'string') revisions.observe('control', seen.control);
     // Admission metadata (devices list, invite redemptions) is indexed off the sync path: it
-    // costs two Ed25519 verifications per public op, which a device awaiting admission (a first
+    // costs two ML-DSA-65 verifications per public op, which a device awaiting admission (a first
     // visit) would otherwise pay before it can see that it was admitted.
     if (session.isMember(identity.publicKey)) scheduleIndexMeta();
   }
@@ -1178,7 +1180,7 @@ export function createAdmission(session, {
       result = await peers.enrollAgent();
     } else {
       const inviteArg = presented ? { inviteId: presented.inviteId, secret: presented.secret } : undefined;
-      const directProof = await enrollmentProof({ pageId: session.applicationId ?? applicationId, identity, wrapKey: wrapKey.publicKey, pqWrapKey, now });
+      const directProof = await enrollmentProof({ pageId: session.applicationId ?? applicationId, identity, wrapKey: wrapKey.publicKey,  now });
       result = await peers.enroll(record(directProof), inviteArg);
     }
     const next = await verifiedAttestation(result);
@@ -1381,7 +1383,7 @@ export function createAdmission(session, {
         await span('admission:admit-member', () => session.admitMember({
           publicKey: entry.payload.publicKey,
           wrapKey: entry.payload.wrapKey,
-          ...(entry.payload.pqWrapKey ? { pqWrapKey: entry.payload.pqWrapKey } : {}),
+
           label: entry.payload.label,
           subject: entry.payload.subject,
           ...roleGrant,
@@ -1681,7 +1683,7 @@ export function createAdmission(session, {
 
   async function removeKeyrings(scope = null, publicKey = null) {
     if (publicKey !== null) {
-      if (!HEX.test(publicKey)) throw failure('MEMBER_KEY_INVALID');
+      if (!SIGNING_KEY.test(publicKey)) throw failure('MEMBER_KEY_INVALID');
       const current = roster().members.find(member => member.publicKey === publicKey);
       if (!current && roster().admission?.removed?.includes(publicKey)) return [publicKey];
       if (!current || !isKeyringMember(current) || (scope !== null && keyringScopeOf(current) !== scope)) {
@@ -1738,7 +1740,7 @@ export function createAdmission(session, {
         logId: applicationId, keys, keysState: session.topic?.('$keys') ?? {}, attestation,
         // Large groups keep lockboxes in public CAS (lockbox sets, grant nodes).
         getCas: sessionCasReader(session),
-        device: { publicKey: identity.publicKey, wrapKey: payload.wrapKey, pqWrapKey: payload.pqWrapKey, label: payload.label, subject: payload.subject },
+        device: { publicKey: identity.publicKey, wrapKey: payload.wrapKey,  label: payload.label, subject: payload.subject },
         grant: onLogGrant(policy.grant), now: now(),
       }));
       try {
@@ -1777,7 +1779,7 @@ export function createAdmission(session, {
     if (self.attested?.subject === 'device' && accounts.includes(self.attested.accountId)) return [];
     let fresh;
     try {
-      const proof = await enrollmentProof({ pageId: session.applicationId ?? applicationId, identity, wrapKey: wrapKey.publicKey, pqWrapKey, now });
+      const proof = await enrollmentProof({ pageId: session.applicationId ?? applicationId, identity, wrapKey: wrapKey.publicKey,  now });
       fresh = await verifiedAttestation(await peers.enroll(record(proof)));
     } catch { return []; }
     const p = fresh.payload;
@@ -1785,7 +1787,7 @@ export function createAdmission(session, {
     const member = {
       publicKey: identity.publicKey,
       wrapKey: p.wrapKey,
-      ...(p.pqWrapKey ? { pqWrapKey: p.pqWrapKey } : {}),
+
       ...(self.label ? { label: self.label } : {}),
       subject: 'device',
       ...(self.scopes?.length ? { scopes: self.scopes } : {}),
@@ -1842,7 +1844,7 @@ export function createAdmission(session, {
           await session.admitMember({
             publicKey,
             wrapKey: entry.payload.wrapKey,
-            ...(entry.payload.pqWrapKey ? { pqWrapKey: entry.payload.pqWrapKey } : {}),
+
             ...(entry.payload.label ? { label: entry.payload.label } : {}),
             ...(entry.payload.subject ? { subject: entry.payload.subject } : {}),
             reader: true,
@@ -1954,7 +1956,7 @@ export function createAdmission(session, {
     async 'admission.pinHostKey'() {
       return administer(async () => {
         const metadata = await peers.application({ signal: lifetime.signal });
-        if (!HEX.test(metadata.hostAttestationKey ?? '')) throw failure('attestation_unconfigured');
+        if (!SIGNING_KEY.test(metadata.hostAttestationKey ?? '')) throw failure('attestation_unconfigured');
         await setPolicy({ action: 'pinHostKey', hostKey: metadata.hostAttestationKey });
         return { hostKey: metadata.hostAttestationKey };
       });
@@ -1975,13 +1977,12 @@ export function createAdmission(session, {
       });
     },
     async 'admission.addKey'(publicKey, memberWrapKey = null, flags = {}) {
-      if (!HEX.test(publicKey ?? '') || (memberWrapKey !== null && !HEX.test(memberWrapKey))) throw failure('MEMBER_KEY_INVALID');
-      const memberPqWrapKey = typeof flags?.pqWrapKey === 'string' && /^[0-9a-f]{2432}$/u.test(flags.pqWrapKey) ? flags.pqWrapKey : null;
+      if (!SIGNING_KEY.test(publicKey ?? '') || (memberWrapKey !== null && !WRAP_KEY.test(memberWrapKey))) throw failure('MEMBER_KEY_INVALID');
       return administer(async () => {
         await session.admitMember({
           publicKey,
           ...(memberWrapKey ? { wrapKey: memberWrapKey } : {}),
-          ...(memberPqWrapKey ? { pqWrapKey: memberPqWrapKey } : {}),
+
           ...(typeof flags.label === 'string' && flags.label ? { label: flags.label.slice(0, 80) } : {}),
           ...(flags.subject === 'agent' || flags.subject === 'device' ? { subject: flags.subject } : {}),
           reader: true,
@@ -2150,7 +2151,7 @@ export function createAdmission(session, {
       return administer(async () => ({ removed: await removeKeyrings(which, publicKey) }));
     },
     async 'admission.blockAuthor'(publicKey, reason) {
-      if (!HEX.test(publicKey ?? '')) throw failure('MEMBER_KEY_INVALID');
+      if (!SIGNING_KEY.test(publicKey ?? '')) throw failure('MEMBER_KEY_INVALID');
       return administer(async () => {
         await session.submit({
           visibility: 'public',
@@ -2167,7 +2168,7 @@ export function createAdmission(session, {
       });
     },
     async 'admission.unblockAuthor'(publicKey) {
-      if (!HEX.test(publicKey ?? '')) throw failure('MEMBER_KEY_INVALID');
+      if (!SIGNING_KEY.test(publicKey ?? '')) throw failure('MEMBER_KEY_INVALID');
       return administer(async () => {
         await session.submit({
           visibility: 'public',

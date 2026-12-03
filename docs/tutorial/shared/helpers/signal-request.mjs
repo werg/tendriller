@@ -3,11 +3,12 @@
 // computations never mix. Signal topics are visible to application members, not
 // a private channel to the requesting device.
 const MAX_FRAME = 16_384, MAX_REPLY = 4 * 1024 * 1024, MAX_PARTS = 512;
-// The kernel also limits the signed CBOR frame to 16 KiB. Leave 4 KiB
-// for scope, credentials, stream metadata, timestamps, key and signature.
-const PAYLOAD_BUDGET = 12 * 1024;
+// The signed CBOR frame is limited to 16 KiB. Reserve 7 KiB for the full
+// 1952-byte public key, 3309-byte signature and bounded protocol metadata.
+const PAYLOAD_BUDGET = 9 * 1024;
 const MAX_CACHE = 32, MAX_CACHE_BYTES = 8 * 1024 * 1024, MAX_WAITING = 16;
 const encoder = new TextEncoder();
+const recipientId = async key => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', encoder.encode(key))), byte => byte.toString(16).padStart(2, '0')).join('');
 const bytes = value => encoder.encode(JSON.stringify(value)).length;
 const TRANSIENT = new Set(['SIGNAL_ROUTE_UNAVAILABLE', 'SIGNAL_BACKPRESSURE', 'SIGNAL_SEND_TIMEOUT']);
 const fail = (code, message = code) => Object.assign(new Error(message), { code });
@@ -79,11 +80,12 @@ function splitReply(id, g, r, value) {
 export function createSignalRequests(session, { peer, requestTopic = 'app/request', replyTopic = 'app/reply', retryMs = 3000 }) {
   if (!Number.isSafeInteger(retryMs) || retryMs < 1 || retryMs > 60_000) throw fail('REQUEST_OPTIONS_INVALID');
   const waiting = new Map(), stop = new AbortController(), lifetime = combine(stop.signal, session.signal);
+  const recipient = recipientId(session.identity.publicKey);
   void (async () => {
     for await (const signal of session.signals.subscribe({ topics: [replyTopic], mode: 'all', signal: lifetime })) {
       if (signal.authorId !== peer) continue;
       const { id, g, r, i, n, z, error, code } = signal.payload ?? {};
-      if (r !== session.identity.publicKey) continue;
+      if (r !== await recipient) continue;
       const entry = waiting.get(id);
       if (!entry || entry.done) continue;
       try {
@@ -209,9 +211,9 @@ export async function serveSignalRequests(session, { handle, requestTopic = 'app
           executions.add(execution);
           // A deadline releases its waiter, not the underlying provider slot.
           void execution.then(() => executions.delete(execution), () => executions.delete(execution));
-          parts = splitReply(id, g, request.authorId, await owned(execution, scope.signal));
+          parts = splitReply(id, g, await recipientId(request.authorId), await owned(execution, scope.signal));
         }
-        catch (error) { parts = errorPart(id, g, request.authorId, error); }
+        catch (error) { parts = errorPart(id, g, await recipientId(request.authorId), error); }
         finally { scope.close(); }
         lifetime.throwIfAborted();
         let size = parts.reduce((sum, part) => sum + bytes(part), 0);
@@ -219,7 +221,7 @@ export async function serveSignalRequests(session, { handle, requestTopic = 'app
         // replies are active and therefore cannot be evicted.
         const limit = typeof parts[0]?.error === 'string' ? MAX_CACHE_BYTES : MAX_CACHE_BYTES - MAX_CACHE * MAX_FRAME;
         while (cachedBytes + size > limit && evict()) { /* retain active replies */ }
-        if (cachedBytes + size > limit) { parts = errorPart(id, g, request.authorId, fail('REQUEST_BUSY')); size = parts.reduce((sum, part) => sum + bytes(part), 0); }
+        if (cachedBytes + size > limit) { parts = errorPart(id, g, await recipientId(request.authorId), fail('REQUEST_BUSY')); size = parts.reduce((sum, part) => sum + bytes(part), 0); }
         entry.bytes = size; cachedBytes += size; entry.pending = false; entry.until = Date.now() + cacheMs;
         return parts;
       })();
@@ -239,10 +241,11 @@ export async function serveSignalRequests(session, { handle, requestTopic = 'app
 export function createAgentRpc(session, { requestTopic = 'agent/rpc/req', replyTopic = 'agent/rpc/res', retryMs = 3000 } = {}) {
   if (!Number.isSafeInteger(retryMs) || retryMs < 1 || retryMs > 60_000) throw fail('REQUEST_OPTIONS_INVALID');
   const waiting = new Map(), stop = new AbortController(), lifetime = combine(stop.signal, session.signal);
+  const recipient = recipientId(session.identity.publicKey);
   void (async () => {
     for await (const signal of session.signals.subscribe({ topics: [replyTopic], mode: 'all', signal: lifetime })) {
       const { id, g, r, i, n, z, error, code } = signal.payload ?? {};
-      if (r !== session.identity.publicKey) continue;
+      if (r !== await recipient) continue;
       const entry = waiting.get(id);
       if (!entry || entry.done || signal.authorId !== entry.target) continue;
       try {
@@ -271,10 +274,11 @@ export function createAgentRpc(session, { requestTopic = 'agent/rpc/req', replyT
   })().catch(error => stop.abort(error));
   return Object.freeze({
     async call(targetPublicKey, method, input = null, { signal, timeoutMs = 30_000 } = {}) {
-      if (typeof targetPublicKey !== 'string' || !/^[a-f0-9]{64}$/u.test(targetPublicKey)) throw fail('REQUEST_TARGET_INVALID');
+      if (typeof targetPublicKey !== 'string' || !/^[a-f0-9]{3904}$/u.test(targetPublicKey)) throw fail('REQUEST_TARGET_INVALID');
       const base = combine(lifetime, signal); base.throwIfAborted();
       if (waiting.size >= MAX_WAITING) throw fail('REQUEST_BUSY');
-      const id = crypto.randomUUID(), payload = { id, to: targetPublicKey, q: method, input };
+      const id = crypto.randomUUID(), payload = { id, to: await recipientId(targetPublicKey), q: method, input };
+      base.throwIfAborted();
       if (typeof method !== 'string' || bytes(payload) > PAYLOAD_BUDGET) throw fail('REQUEST_TOO_LARGE');
       const scope = deadline(base, timeoutMs, 'REQUEST_TIMEOUT');
       const entry = { target: targetPublicKey, assemblies: new Map(), total: 0, done: false, progressAt: 0 };
@@ -304,14 +308,14 @@ export function createAgentRpc(session, { requestTopic = 'agent/rpc/req', replyT
 
 /** Multi-agent ephemeral RPC server: handles requests explicitly addressed to this agent's public key. */
 export function serveAgentRpc(session, { handle, requestTopic = 'agent/rpc/req', replyTopic = 'agent/rpc/res', signal, cacheMs = 60_000 }) {
-  const selfKey = session.identity.publicKey;
+  const recipient = recipientId(session.identity.publicKey);
   const wrappedSession = {
     ...session,
     signals: {
       ...session.signals,
       async *subscribe(opts) {
         for await (const frame of session.signals.subscribe(opts)) {
-          if (frame?.payload?.to !== selfKey) continue;
+          if (frame?.payload?.to !== await recipient) continue;
           yield frame;
         }
       },

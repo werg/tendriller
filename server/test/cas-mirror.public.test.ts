@@ -11,7 +11,7 @@ import { createTestPage } from './public-fixture';
 import { ownerHeaders, req } from './helpers';
 
 describe('Tendriller Edge CAS & Derivation Mirror (/_tendril/cas, /_tendril/derivations, /_tendril/trees)', () => {
-  it('stores and serves chronolog-pkg/v1 subgraphs, refuses unpublished chronolog-tree/v1 pages, and Ed25519-verified derivation attestations', async () => {
+  it('stores and serves chronolog-pkg/v1 subgraphs, refuses unpublished chronolog-tree/v1 pages, and ML-DSA-65-verified derivation attestations', async () => {
     const page = await createTestPage();
     const mirrorBase = `${page.pageUrl}_tendril`;
     const baseHeaders = ownerHeaders(page.pageUrl);
@@ -72,7 +72,7 @@ describe('Tendriller Edge CAS & Derivation Mirror (/_tendril/cas, /_tendril/deri
     expect(nodeRes.headers.get('X-Content-Type-Options')).toBe('nosniff');
     expect(nodeRes.headers.get('Cache-Control')).toMatch(/^private/);
 
-    // 3. Publish and verify Ed25519 derivation attestation (forged rejected!)
+    // 3. Publish and verify ML-DSA-65 derivation attestation (forged rejected!)
     const builder = await createSigningIdentity();
     const drvRef = casRef('11'.repeat(32));
     const att = await signClaim(

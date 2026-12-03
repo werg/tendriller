@@ -13,15 +13,15 @@ const encode = text => new TextEncoder().encode(text);
 async function fixture(t, app) {
   const device = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
   const created = await createPageGenesis({ identity: device.identity, wrapKey: device.wrapKey.publicKey,
-    pqWrapKey: device.pqWrapKey.publicKey, hostKey, accounts: ['owner'], privateLog: true, imports: app.imports, topics: app.topics });
+     hostKey, accounts: ['owner'], privateLog: true, imports: app.imports, topics: app.topics });
   const source = await createApplicationSession({ device, definition: app.definition, genesis: created.genesisBytes, casNodes: created.casNodes,
     epochKeys: new Map([[0, created.epoch0Key]]) });
   t.after(() => source.close());
   return { source, async fork(options) {
-    const prepared = await createPageFork(source, { wrapKey: device.wrapKey.publicKey, pqWrapKey: device.pqWrapKey.publicKey,
+    const prepared = await createPageFork(source, { wrapKey: device.wrapKey.publicKey,
       hostKey, accounts: ['owner'], ...options });
     const childDevice = await openApplicationDevice({ store: new MemoryBytesStore(), create: true,
-      managedSigner: device.identity, managedWrapKey: device.wrapKey, managedPqWrapKey: device.pqWrapKey });
+      managedSigner: device.identity, managedWrapKey: device.wrapKey });
     const child = await createApplicationSession({ device: childDevice, definition: app.definition,
       genesis: prepared.genesisBytes, casNodes: prepared.casNodes, groupEpochKeys: prepared.groupEpochKeys });
     t.after(() => child.close());

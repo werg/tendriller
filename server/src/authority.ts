@@ -29,7 +29,7 @@ import {
   prunePendingAdmissions, type InviteRedemption,
 } from './admissions';
 import { selectedApplication } from './application';
-import { asBytes, blob, isHex32, parseCasNodesInput, verifyCasNodes, type CasNodeInput } from './bytes';
+import { asBytes, blob, isHex32, isSigningKey, isWrapKey, parseCasNodesInput, verifyCasNodes, type CasNodeInput } from './bytes';
 import {
   GENESIS_KEY, admissionPolicy, admissionSchedule, canWrite, closedThroughMs, currentEpoch, isAdministrator,
   isBlocked, isReader, listCheckpointRows, listControlCasRows, listHotControlOpRows, principalKeys, readStoredGenesisBytes, recordMemberAccount,
@@ -132,8 +132,7 @@ export const ENROLLMENT_REQUEST_DOMAIN = 'chronolog/enrollment-request/v2';
 export interface EnrollmentRequestPayload {
   readonly applicationId: string;
   readonly publicKey: string;
-  readonly wrapKey: string;
-  readonly pqWrapKey?: string;
+  readonly wrapKey: string
   readonly issuedAt: number;
   readonly nonce: string;
 }
@@ -427,7 +426,7 @@ export async function prepareApplication(t: Tendril, principal: Principal, input
     const value = object(input, ['publisherKeys', 'tools', 'executionProfile']);
     if (value.publisherKeys !== undefined) {
       if (!Array.isArray(value.publisherKeys) || !value.publisherKeys.length || value.publisherKeys.length > 32 ||
-        value.publisherKeys.some(key => !isHex32(key)) || new Set(value.publisherKeys).size !== value.publisherKeys.length) {
+        value.publisherKeys.some(key => !isSigningKey(key)) || new Set(value.publisherKeys).size !== value.publisherKeys.length) {
         throw new HttpError(400, 'application_configuration_invalid');
       }
     }
@@ -724,7 +723,7 @@ export async function handleEnrollment(t: Tendril, req: Request, principal: Prin
       if (input.action === 'enroll') {
         browserOnly(); fields('proof', 'invite');
         if (!applicationPrepared(t)) throw new HttpError(409, 'application_unprepared', UNPREPARED);
-        const proof = decodeRequestAuthorityRecord<Signed<EnrollmentRequestPayload>>(input.proof, 16 * 1024);
+        const proof = decodeRequestAuthorityRecord<Signed<EnrollmentRequestPayload>>(input.proof, 32 * 1024);
         let invite: InviteRedemption | undefined;
         if (input.invite !== undefined) {
           const value = object(input.invite, ['inviteId', 'secret']);
@@ -735,13 +734,10 @@ export async function handleEnrollment(t: Tendril, req: Request, principal: Prin
         const request = proof.payload;
         // One proof form: a fresh timestamped signature by the device key over this
         // authenticated same-origin session, with a single-use nonce.
-        if (proof.signer !== request.publicKey || !isHex32(request.wrapKey) ||
-          Object.keys(request).some(key => !['applicationId', 'publicKey', 'wrapKey', 'pqWrapKey', 'issuedAt', 'nonce'].includes(key)) ||
+        if (proof.signer !== request.publicKey || !isWrapKey(request.wrapKey) ||
+          Object.keys(request).some(key => !['applicationId', 'publicKey', 'wrapKey', 'issuedAt', 'nonce'].includes(key)) ||
           !Number.isSafeInteger(request.issuedAt) || Math.abs(t.now() - request.issuedAt) > ENROLLMENT_PROOF_WINDOW_MS ||
           typeof request.nonce !== 'string' || !/^[0-9a-f]{16,128}$/.test(request.nonce)) {
-          throw new HttpError(400, 'enrollment_proof_invalid');
-        }
-        if (request.pqWrapKey !== undefined && (typeof request.pqWrapKey !== 'string' || !/^[0-9a-f]{2432}$/u.test(request.pqWrapKey))) {
           throw new HttpError(400, 'enrollment_proof_invalid');
         }
         // The proof names the page's selection id, which a device knows from its configuration
@@ -752,7 +748,7 @@ export async function handleEnrollment(t: Tendril, req: Request, principal: Prin
           accountId,
           publicKey: request.publicKey,
           wrapKey: request.wrapKey,
-          ...(request.pqWrapKey ? { pqWrapKey: request.pqWrapKey } : {}),
+
           invite,
           commit() {
             authorityAccount(t, principal);
@@ -794,10 +790,10 @@ export async function handleEnrollment(t: Tendril, req: Request, principal: Prin
         browserOnly(); fields('request');
         const state = await readControlState(t);
         if (!state) throw new HttpError(409, 'application_uninitialized', 'Application genesis has not been initialized');
-        const signed = decodeRequestAuthorityRecord<Signed<JoinRequestPayload>>(input.request, 8 * 1024);
+        const signed = decodeRequestAuthorityRecord<Signed<JoinRequestPayload>>(input.request, 32 * 1024);
         await verifyRecord(JOIN_REQUEST_DOMAIN, signed);
         const p = signed.payload;
-        if (!p || signed.signer !== p.publicKey || !isHex32(p.publicKey) || !isHex32(p.wrapKey) ||
+        if (!p || signed.signer !== p.publicKey || !isSigningKey(p.publicKey) || !isWrapKey(p.wrapKey) ||
           p.applicationId !== state.logId || !Number.isSafeInteger(p.requestedAt)) {
           throw new HttpError(400, 'join_request_invalid');
         }
@@ -1053,7 +1049,7 @@ const HOST_PASS_TTL_MS = 60 * 60 * 1000;
  */
 async function issueHostPass(t: Tendril, principal: Principal & { kind: 'page'; accountId: string }, publicKey: unknown) {
   if (!await pageAccessAllowed(t) || !await accountActive(t, principal.accountId)) throw new HttpError(403, 'forbidden', 'Account or page access is unavailable');
-  if (!isHex32(publicKey)) throw new HttpError(400, 'invalid_public_key', 'A 64-hex Ed25519 publicKey is required');
+  if (!isSigningKey(publicKey)) throw new HttpError(400, 'invalid_public_key', 'A 3904-hex ML-DSA-65 publicKey is required');
   const state = await readControlState(t);
   if (!state) throw new HttpError(409, 'application_uninitialized');
   const admission = (state.control.topics.$admission as { admission?: { hostKey?: unknown; passes?: { maxAgeMs?: unknown; capabilities?: unknown } | null } } | null)?.admission;

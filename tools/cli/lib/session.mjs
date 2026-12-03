@@ -212,12 +212,12 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
         policy = { kind: 'open' };
       } else if (kind === 'signed-frontier') {
         const signer = options.signer || session.identity?.publicKey || session.device?.identity?.publicKey;
-        if (!/^[0-9a-f]{64}$/u.test(signer ?? '')) throw Error('Supply --signer with a 64-hex Ed25519 public key');
+        if (!/^[0-9a-f]{3904}$/u.test(signer ?? '')) throw Error('Supply --signer with a 3904-hex ML-DSA-65 public key');
         policy = { kind: 'signed-frontier', signer };
       } else if (kind === 'threshold-quorum') {
         const validatorsList = String(options.validators ?? '').split(',').map(s => s.trim()).filter(Boolean);
-        if (!validatorsList.length || validatorsList.some(v => !/^[0-9a-f]{64}$/u.test(v))) {
-          throw Error('Supply --validators with comma-separated 64-hex Ed25519 public keys');
+        if (!validatorsList.length || validatorsList.some(v => !/^[0-9a-f]{3904}$/u.test(v))) {
+          throw Error('Supply --validators with comma-separated 3904-hex ML-DSA-65 public keys');
         }
         const threshold = options.threshold === undefined ? validatorsList.length : Number(options.threshold);
         if (!Number.isSafeInteger(threshold) || threshold < 1 || threshold > validatorsList.length) {
@@ -660,7 +660,7 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
     const sub = args[0] ?? 'inspect';
     if (sub === 'inspect') return session.topic('$builders');
     if (sub === 'sanctions') return { sanctions: session.derivations.sanctions(), faults: session.derivations.faults?.() ?? {}, locallyDistrusted: Object.fromEntries(session.derivations.locallyDistrusted) };
-    const key = () => ({ publicKey: required(args[1], 'a 64-hex Ed25519 public key') });
+    const key = () => ({ publicKey: required(args[1], 'a 3904-hex ML-DSA-65 public key') });
     const json = what => () => jsonInput(required(args[1], what), what);
     const actions = {
       add: ['addBuilder', () => ({ ...key(), ...(args[2] ? jsonInput(args[2], 'builder metadata JSON ({ label?, runtimes? })') : {}) })],
@@ -668,7 +668,7 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
       'set-policy': ['setPolicy', json('builders policy JSON ({ threshold?, quorum?, verifiers?, auditors?, sanctions?, requireVerifiable?, topicPolicies? })')],
       'set-topic-policy': ['setTopicPolicy', () => ({ topic: required(args[1], 'a topic name (or "*")'), policy: jsonInput(required(args[2], 'topic policy JSON ({ authorities?, auditors?, threshold?, requireAudit?, requireMountApproval?, requireVerifiable?, allowAdminBypass?, adminSubmitOnly? })'), 'topic policy JSON') })],
       'remove-topic-policy': ['removeTopicPolicy', () => ({ topic: required(args[1], 'a topic name (or "*")') })],
-      pardon: ['pardon', () => ({ signer: required(args[1], 'the distrusted 64-hex signer') })],
+      pardon: ['pardon', () => ({ signer: required(args[1], 'the distrusted 3904-hex signer') })],
       challenge: ['challenge', json('challenge JSON ({ drvRef, claimedOutput, recomputedOutput, challenger, claim })')],
       attest: ['attest', json('attestation JSON ({ challenge, claims: [SignedClaim, …] })')],
       // A one-step replay proof refuting (or upholding) a replay claim; build `verify.proof` with
@@ -728,12 +728,12 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
       return session.completeSocialRecovery();
     }
     if (sub === 'set-member') {
-      const member = jsonInput(args[1], 'admission set-member JSON ({ publicKey, wrapKey, pqWrapKey?, writer?, administrator?, ... })');
+      const member = jsonInput(args[1], 'admission set-member JSON ({ publicKey, wrapKey, writer?, administrator?, ... })');
       required(member.publicKey, 'publicKey inside the member JSON');
       return observe(await session.admitMember({ ...member, ...(options.operation ? { operationId: options.operation } : {}) }), options, signal);
     }
     if (sub === 'remove-member') {
-      const publicKey = required(args[1], 'a 64-hex member publicKey');
+      const publicKey = required(args[1], 'a 3904-hex member publicKey');
       // Removal always rotates the epoch key so the removed device cannot read later writes.
       return observe(await session.removeMember(publicKey, { rotateEpoch: true, ...(options.operation ? { operationId: options.operation } : {}) }), options, signal);
     }
@@ -756,7 +756,7 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
       return observe(op, options, signal);
     }
     if (sub === 'unblock-author' || sub === 'vouch-author') {
-      const publicKey = required(args[1], 'a 64-hex author publicKey');
+      const publicKey = required(args[1], 'a 3904-hex author publicKey');
       const op = await session.submit({
         visibility: 'public',
         ...identity(options),
@@ -827,12 +827,12 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
     if ((sub === 'add-member' || sub === 'remove-member') && !registry.registry && !isId(args[1])) {
       const label = required(args[1], 'a group label');
       const member = required(args[2], 'a member (owner, agents, role:reader, account:<id> or a public key)');
-      const selector = /^[0-9a-f]{64}$/u.test(member) ? `pk:${member}` : member;
+      const selector = /^[0-9a-f]{3904}$/u.test(member) ? `pk:${member}` : member;
       return editMembers(label, current => sub === 'add-member' ? [...new Set([...current, selector])] : current.filter(item => item !== selector));
     }
     if (sub === 'create') {
       const payload = jsonInput(args[1], 'group JSON ({ label, members, agents?, topics } or { members, admins?, topics?, distribution?, policy?, id? })');
-      if (!Array.isArray(payload.members)) throw Error('Supply a members array (public keys or { publicKey, wrapKey, pqWrapKey }) in the group JSON.');
+      if (!Array.isArray(payload.members)) throw Error('Supply a members array (public keys or { publicKey, wrapKey }) in the group JSON.');
       const res = await groups.create({ ...payload, ...registry, ...opFields() });
       return { groupId: res.groupId, epoch: res.epoch, operation: await observe(res.operation, options, signal) };
     }
@@ -844,13 +844,13 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
     }
     if (sub === 'add-member') {
       const id = groupId();
-      const member = required(args[2], 'a 64-hex member public key');
+      const member = required(args[2], 'a 3904-hex member public key');
       const operation = await groups.addMember(id, member, { ...registry, ...(options.admin ? { admin: true } : {}), ...opFields() });
       return { groupId: id, member, operation: await observe(operation, options, signal) };
     }
     if (sub === 'remove-member') {
       const id = groupId();
-      const member = required(args[2], 'a 64-hex member public key');
+      const member = required(args[2], 'a 3904-hex member public key');
       // Removal always rotates the group so the removed member cannot read later writes.
       const res = await groups.removeMember(id, member, { ...registry, ...opFields() });
       return { groupId: id, member, epoch: res.epoch, operation: await observe(res.operation, options, signal) };

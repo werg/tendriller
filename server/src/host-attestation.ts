@@ -7,13 +7,13 @@ import { HttpError } from './http';
 import type { Tendril } from './tendril';
 
 /**
- * The host's Ed25519 attestation key (Worker secret `HOST_ATTESTATION_KEY`,
- * `{"publicKey":"<64 hex>","privateKey":"<pkcs8 hex>"}`). It signs only
+ * The host's ML-DSA-65 attestation key (Worker secret `HOST_ATTESTATION_KEY`,
+ * `{"publicKey":"<3904 hex>","privateKey":"<64 hex seed>"}`). It signs only
  * host attestations — evidence that an authenticated account proved a key —
  * and never chain genesis, permissions, or epoch keys.
  */
 interface Parsed { publicKey: string; privateKey: string }
-const KEY_RE = /^[0-9a-f]{64}$/, PRIVATE_RE = /^(?:[0-9a-f]{2}){16,256}$/;
+const KEY_RE = /^[0-9a-f]{3904}$/, PRIVATE_RE = /^[0-9a-f]{64}$/;
 const imported = new Map<string, Promise<SigningIdentity | null>>();
 
 function parse(secret: string | undefined): Parsed | null {

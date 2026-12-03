@@ -260,7 +260,7 @@ parent is not registered as a descendant of its own child.
 
 | API | Purpose |
 | --- | --- |
-| `forkPage(source, target, {mode, starter, keepParentWriters, label, topics, transport})` | The fork: one policy (starter `state`/`clean`/`follow`, closed copies encrypted, parent writers only by a source administrator) over the destination's public identity `{publicKey, wrapKey, pqWrapKey?, hostKey, accounts, paranoidRequired?, subject?}`. Returns the private prepared branch, or `transport.deliver(prepared)`. The browser handoff and the CLI are its transports. |
+| `forkPage(source, target, {mode, starter, keepParentWriters, label, topics, transport})` | The fork: one policy (starter `state`/`clean`/`follow`, closed copies encrypted, parent writers only by a source administrator) over the destination's public identity `{publicKey, wrapKey, hostKey, accounts, paranoidRequired?, subject?}`. Returns the private prepared branch, or `transport.deliver(prepared)`. The browser handoff and the CLI are its transports. |
 | `followParent(parent, child, {opIds})` | Relay later parent operations to a following fork, dropping authors the parent no longer admits as writers. Returns `{followed, dropped}`. |
 | `mergePages(source, target, {opIds, dryRun, operationId, selection})` | One atomic merge of selected source operations; `dryRun` simulates and writes nothing to the target. `selection` reuses a retained `previewPageMerge` result. |
 | `createPageFork(source, options)` | The lower-level primitive under `forkPage`. |

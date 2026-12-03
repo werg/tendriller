@@ -229,7 +229,7 @@ export async function handleRelay(t: Tendril, req: Request, url: URL, principal:
     throw new HttpError(400, 'bad_request', `Relay requires ${PEER_RELAY_PROTOCOL}`);
   const channel = url.searchParams.get('channel'), peerId = url.searchParams.get('peerId'), remotePeerId = url.searchParams.get('remotePeerId'), lane = url.searchParams.get('lane');
   if (!channel || !/^[A-Za-z0-9_.:-]{1,160}$/.test(channel) || !peerId || !remotePeerId ||
-      !/^[0-9a-f]{64}$/.test(peerId) || !/^[0-9a-f]{64}$/.test(remotePeerId) || peerId === remotePeerId || !['reliable', 'live'].includes(lane ?? ''))
+      !/^[0-9a-f]{3904}$/.test(peerId) || !/^[0-9a-f]{3904}$/.test(remotePeerId) || peerId === remotePeerId || !['reliable', 'live'].includes(lane ?? ''))
     throw new HttpError(400, 'bad_request', 'Relay needs a bounded channel, reciprocal signing identities and lane');
   const requestedWindow = url.searchParams.get('liveWindow');
   const liveWindow = requestedWindow === null ? LIMITS.livePendingPackets : Number(requestedWindow);

@@ -60,10 +60,10 @@ export interface Env {
   VAPID_SUBJECT?: string;
   /** Host attestation signing identity JSON `{publicKey, privateKey}` (hex), a Worker secret. Pages pin its public key in their signed admission policy. */
   HOST_ATTESTATION_KEY?: string;
-  /** Optional Ed25519 OKP private JWK for signing system broadcasts (falls back to D1 broadcast_keys). */
-  BROADCAST_SIGNING_JWK?: string;
-  /** Optional rotated public Ed25519 OKP JWKs JSON array retained for verifying earlier broadcasts. */
-  BROADCAST_PUBLIC_JWKS?: string;
+  /** Optional ML-DSA-65 signing key record for signing system broadcasts (falls back to D1 broadcast_keys). */
+  BROADCAST_SIGNING_KEY?: string;
+  /** Optional rotated public ML-DSA-65 key records JSON array retained for verifying earlier broadcasts. */
+  BROADCAST_PUBLIC_KEYS?: string;
   /** Optional operator bearer token for CI/CLI access to /api/admin/broadcasts. */
   BROADCAST_ADMIN_TOKEN?: string;
   /** Optional JSON map of outbound OAuth provider credentials: `{ github: { client_id, client_secret }, linear: ... }`. */

@@ -69,8 +69,8 @@ export interface AgentClient {
     clear(input?: { org?: string }, options?: { signal?: AbortSignal }): Promise<{ home: { account: { id: string; name: string | null; subdomain: string | null; bare_url: string; updated_at: number } | null; orgs: Array<{ scope: string; display_name: string; id: string; name: string | null; subdomain: string | null; bare_url: string; updated_at: number }> } }>;
   };
   reportVersions(versions: import('./broadcasts.mjs').ClientVersions, options?: { signal?: AbortSignal }): Promise<Record<string, unknown>>;
-  broadcasts(options?: { audience?: import('./broadcasts.mjs').BroadcastAudience; since?: number; verifyKeys?: readonly import('./broadcasts.mjs').BroadcastPublicJwk[] | 'discover'; etag?: string | null; signal?: AbortSignal }): Promise<import('./broadcasts.mjs').BroadcastFeedResult>;
-  broadcastKeys(options?: { signal?: AbortSignal }): Promise<{ issuer: string; keys: import('./broadcasts.mjs').BroadcastPublicJwk[] }>;
+  broadcasts(options?: { audience?: import('./broadcasts.mjs').BroadcastAudience; since?: number; verifyKeys?: readonly import('./broadcasts.mjs').BroadcastPublicKey[] | 'discover'; etag?: string | null; signal?: AbortSignal }): Promise<import('./broadcasts.mjs').BroadcastFeedResult>;
+  broadcastKeys(options?: { signal?: AbortSignal }): Promise<{ issuer: string; keys: import('./broadcasts.mjs').BroadcastPublicKey[] }>;
   changelog(options?: { since?: string; sinceCore?: string; category?: 'feature' | 'deprecation' | 'breaking' | 'security'; limit?: number; signal?: AbortSignal }): Promise<import('./broadcasts.mjs').ChangelogResponse>;
   readonly pages: {
     list(options?: PageListOptions): Promise<AgentPageList>;
@@ -92,7 +92,7 @@ export interface HubSocket extends EventTarget {
 export interface HubEvent { readonly page: string; readonly kind: 'grant' | 'revoked' | 'page-deleted' | 'page-lifecycle' | 'publication' | 'agents-changed' | string; readonly data: unknown }
 export interface HubBroadcastBatch {
   readonly issuer: string;
-  readonly keys: readonly import('./broadcasts.mjs').BroadcastPublicJwk[];
+  readonly keys: readonly import('./broadcasts.mjs').BroadcastPublicKey[];
   readonly latest_seq: number;
   readonly broadcasts: readonly import('./broadcasts.mjs').SignedBroadcast[];
 }

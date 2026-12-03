@@ -1,3 +1,4 @@
+import { signingPublicKey } from '../../contract/pq-crypto.mjs';
 import { beforeAll, expect, it } from 'vitest';
 import { evictDurableObject } from 'cloudflare:test';
 import { env } from 'cloudflare:workers';
@@ -26,7 +27,7 @@ const ISSUER = 'https://tendriller.dev', RESOURCE = ISSUER + '/mcp';
 const REDIRECT = 'https://chatgpt.com/connector_platform_oauth_redirect';
 let privateJwk: JsonWebKey, publicJwk: JsonWebKey;
 beforeAll(async () => {
-  const pair = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']) as CryptoKeyPair;
+  const pair = await crypto.subtle.generateKey({ name: 'RSASSA-PKCS1-v1_5', modulusLength: 3072, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' }, true, ['sign', 'verify']) as CryptoKeyPair;
   privateJwk = await crypto.subtle.exportKey('jwk', pair.privateKey) as JsonWebKey;
   publicJwk = await crypto.subtle.exportKey('jwk', pair.publicKey) as JsonWebKey;
 });
@@ -45,7 +46,7 @@ function configured(overrides: Partial<Env> = {}): Env {
         },
       ],
     }),
-    OAUTH_SIGNING_JWK: JSON.stringify({ ...privateJwk, kid: 'signing-1', alg: 'ES256' }),
+    OAUTH_SIGNING_JWK: JSON.stringify({ ...privateJwk, kid: 'signing-1', alg: 'RS256' }),
     ...overrides,
   };
 }
@@ -358,13 +359,13 @@ it('JWKS contains only public keys and real JWT signatures validate against the 
   const response = await request('/oauth/jwks', settings), text = await response.text();
   expect(text).not.toContain('"d"'); expect(text).not.toContain(privateJwk.d);
   const value = JSON.parse(text);
-  expect(value.keys).toEqual([{ kty: 'EC', crv: 'P-256', x: publicJwk.x, y: publicJwk.y, alg: 'ES256', kid: 'signing-1', use: 'sig', key_ops: ['verify'] }]);
+  expect(value.keys).toEqual([{ kty: 'RSA', n: publicJwk.n, e: publicJwk.e, alg: 'RS256', kid: 'signing-1', use: 'sig', key_ops: ['verify'] }]);
   const token = await signAccessToken(config!, { iss: ISSUER, aud: RESOURCE, sub: 'owner', exp: Math.floor(Date.now() / 1000) + 300 });
   const [header, payload, signature] = token.split('.');
-  const key = await crypto.subtle.importKey('jwk', value.keys[0], { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']);
+  const key = await crypto.subtle.importKey('jwk', value.keys[0], { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['verify']);
   const bytes = Uint8Array.from(atob(signature.replace(/-/g, '+').replace(/_/g, '/')), char => char.charCodeAt(0));
-  expect(await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, key, bytes, new TextEncoder().encode(header + '.' + payload))).toBe(true);
-  expect(JSON.parse(atob(header))).toEqual({ typ: 'at+jwt', alg: 'ES256', kid: 'signing-1' });
+  expect(await crypto.subtle.verify('RSASSA-PKCS1-v1_5', key, bytes, new TextEncoder().encode(header + '.' + payload))).toBe(true);
+  expect(JSON.parse(atob(header))).toEqual({ typ: 'at+jwt', alg: 'RS256', kid: 'signing-1' });
 });
 
 it.each(['wildcard redirect', 'unsupported scope', 'duplicate client', 'private old key', 'short lifetime'])(
@@ -373,7 +374,7 @@ it.each(['wildcard redirect', 'unsupported scope', 'duplicate client', 'private 
     if (reason === 'wildcard redirect') value.clients[0].redirectUris = ['http://client.example/callback'];
     if (reason === 'unsupported scope') value.clients[0].scopes = ['admin:*'];
     if (reason === 'duplicate client') value.clients.push(value.clients[0]);
-    if (reason === 'private old key') settings.OAUTH_PUBLIC_JWKS = JSON.stringify({ keys: [{ ...privateJwk, kid: 'old', alg: 'ES256' }] });
+    if (reason === 'private old key') settings.OAUTH_PUBLIC_JWKS = JSON.stringify({ keys: [{ ...privateJwk, kid: 'old', alg: 'RS256' }] });
     if (reason === 'short lifetime') value.accessTokenTtlSeconds = 0;
     settings.OAUTH_CONFIG_JSON = JSON.stringify(value);
     const response = await request('/oauth/jwks', settings);
@@ -381,18 +382,18 @@ it.each(['wildcard redirect', 'unsupported scope', 'duplicate client', 'private 
     const body = await response.text(); expect(body).not.toContain(privateJwk.d); expect(body).not.toContain('admin:*');
   });
 
-it('authorization code flow issues X25519 wrap key in tokens only and clears transient code key at redemption', async () => {
+it('authorization code flow issues X-Wing wrap key in tokens only and clears transient code key at redemption', async () => {
   const f = await hostFixture(), issued = await tokens(f), [header, payload, signature] = issued.access_token.split('.');
   const claims = decodePart(payload);
-  expect(decodePart(header)).toEqual({ typ: 'at+jwt', alg: 'ES256', kid: 'signing-1' });
+  expect(decodePart(header)).toEqual({ typ: 'at+jwt', alg: 'RS256', kid: 'signing-1' });
   expect(claims).toMatchObject({ iss: ISSUER, sub: f.subject, aud: RESOURCE, client_id: 'chatgpt', sid: issued.grantId });
   expect(typeof claims.wk).toBe('string');
   expect(claims.wk.length).toBeGreaterThan(20);
   expect(issued.refresh_token).toMatch(/^rt_[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/u);
   expect(claims.exp - claims.iat).toBe(300); expect(issued.expires_in).toBeGreaterThan(0); expect(issued.expires_in).toBeLessThanOrEqual(300);
-  const key = await crypto.subtle.importKey('jwk', publicJwk, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']);
+  const key = await crypto.subtle.importKey('jwk', publicJwk, { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['verify']);
   const bytes = Uint8Array.from(atob(signature.replace(/-/g, '+').replace(/_/g, '/')), character => character.charCodeAt(0));
-  expect(await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, key, bytes, new TextEncoder().encode(header + '.' + payload))).toBe(true);
+  expect(await crypto.subtle.verify('RSASSA-PKCS1-v1_5', key, bytes, new TextEncoder().encode(header + '.' + payload))).toBe(true);
   expect(await accessActive(issued.access_token, f.settings)).toBe(true);
   const grantRow = await env.ACCOUNTS.prepare('SELECT wrap_public_key FROM integration_oauth_grants WHERE id=?').bind(issued.grantId).first<{ wrap_public_key: string }>();
   expect(grantRow?.wrap_public_key).toMatch(/^[a-f0-9]{64}$/u);
@@ -511,11 +512,11 @@ it('browser grant management revokes only the authenticated account and requires
 });
 
 it('RS256 signing and retained public keys support configured key rotation without publishing private material', async () => {
-  const pair = await crypto.subtle.generateKey({ name: 'RSASSA-PKCS1-v1_5', modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' }, true, ['sign', 'verify']) as CryptoKeyPair;
+  const pair = await crypto.subtle.generateKey({ name: 'RSASSA-PKCS1-v1_5', modulusLength: 3072, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' }, true, ['sign', 'verify']) as CryptoKeyPair;
   const signing = await crypto.subtle.exportKey('jwk', pair.privateKey) as JsonWebKey;
   const settings = configured({
     OAUTH_SIGNING_JWK: JSON.stringify({ ...signing, kid: 'rsa-2', alg: 'RS256' }),
-    OAUTH_PUBLIC_JWKS: JSON.stringify({ keys: [{ ...publicJwk, kid: 'signing-1', alg: 'ES256' }] }),
+    OAUTH_PUBLIC_JWKS: JSON.stringify({ keys: [{ ...publicJwk, kid: 'signing-1', alg: 'RS256' }] }),
   });
   const config = (await oauthConfig(settings))!, token = await signAccessToken(config, { sub: 'test', aud: RESOURCE });
   const [header, payload, signature] = token.split('.'); expect(decodePart(header).alg).toBe('RS256');
@@ -527,21 +528,19 @@ it('RS256 signing and retained public keys support configured key rotation witho
 
 it('register_agent over /mcp registers a handle + bio and rotates on repeat handle', async () => {
   const f = await hostFixture(), issued = await tokens(f);
-  const kp1 = await crypto.subtle.generateKey({ name: 'Ed25519' }, true, ['sign', 'verify']) as CryptoKeyPair;
-  const pub1 = base64url(new Uint8Array(await crypto.subtle.exportKey('raw', kp1.publicKey) as ArrayBuffer));
-  const first = await mcpCall(f.settings, issued.access_token, 'register_agent', { handle: 'atlas', bio: 'Research helper', publicKey: pub1, wrapKey: '1a'.repeat(32) });
+  const pub1 = base64url(signingPublicKey(crypto.getRandomValues(new Uint8Array(32))));
+  const first = await mcpCall(f.settings, issued.access_token, 'register_agent', { handle: 'atlas', bio: 'Research helper', publicKey: pub1, wrapKey: '1a'.repeat(1216) });
   expect(first.response.status).toBe(200);
   expect(first.result.isError).not.toBe(true);
   expect(first.value).toMatchObject({ agent: { handle: 'atlas', bio: 'Research helper' }, rotated: false });
   expect(first.value.token).toMatch(/^ta_/u);
 
-  const kp2 = await crypto.subtle.generateKey({ name: 'Ed25519' }, true, ['sign', 'verify']) as CryptoKeyPair;
-  const pub2 = base64url(new Uint8Array(await crypto.subtle.exportKey('raw', kp2.publicKey) as ArrayBuffer));
-  const second = await mcpCall(f.settings, issued.access_token, 'register_agent', { handle: 'atlas', bio: 'Updated bio', publicKey: pub2, wrapKey: '2b'.repeat(32) });
-  expect(second.value).toMatchObject({ agent: { id: first.value.agent.id, handle: 'atlas', bio: 'Updated bio', wrap_key: '2b'.repeat(32) }, rotated: true });
+  const pub2 = base64url(signingPublicKey(crypto.getRandomValues(new Uint8Array(32))));
+  const second = await mcpCall(f.settings, issued.access_token, 'register_agent', { handle: 'atlas', bio: 'Updated bio', publicKey: pub2, wrapKey: '2b'.repeat(1216) });
+  expect(second.value).toMatchObject({ agent: { id: first.value.agent.id, handle: 'atlas', bio: 'Updated bio', wrap_key: '2b'.repeat(1216) }, rotated: true });
   expect(second.value.token).not.toBe(first.value.token);
 
-  const invalid = await mcpCall(f.settings, issued.access_token, 'register_agent', { handle: 'Bad Handle!', publicKey: pub2, wrapKey: '2b'.repeat(32) });
+  const invalid = await mcpCall(f.settings, issued.access_token, 'register_agent', { handle: 'Bad Handle!', publicKey: pub2, wrapKey: '2b'.repeat(1216) });
   expect(invalid.result.isError).toBe(true);
   const missingWrap = await mcpCall(f.settings, issued.access_token, 'register_agent', { handle: 'nowrap', publicKey: pub2 });
   expect(missingWrap.result.isError).toBe(true);
@@ -1391,5 +1390,26 @@ it('hosted MCP on a page whose history closed behind a frontier boots from the s
     expect(again.value.value).toEqual(['old-1', 'old-2', 'new']);
   } finally {
     await inDO(f.page.id, t => { t.env.OAUTH_CONFIG_JSON = restore.OAUTH_CONFIG_JSON; t.env.OAUTH_SIGNING_JWK = restore.OAUTH_SIGNING_JWK; });
+  }
+});
+
+
+it('OAuth rejects EC signing and RSA below 3072 bits for both active and advertised keys', async () => {
+  for (const [algorithm, alg] of [
+    [{ name: 'ECDSA', namedCurve: 'P-256' }, 'ES256'],
+    [{ name: 'RSASSA-PKCS1-v1_5', modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' }, 'RS256'],
+  ] as const) {
+    const pair = await crypto.subtle.generateKey(algorithm, true, ['sign', 'verify']) as CryptoKeyPair;
+    const secret = await crypto.subtle.exportKey('jwk', pair.privateKey) as JsonWebKey;
+    const pub = await crypto.subtle.exportKey('jwk', pair.publicKey) as JsonWebKey;
+    for (const patch of [
+      { OAUTH_SIGNING_JWK: JSON.stringify({ ...secret, kid: 'unsafe-active', alg }) },
+      { OAUTH_PUBLIC_JWKS: JSON.stringify({ keys: [{ ...pub, kid: 'unsafe-retained', alg }] }) },
+    ]) {
+      const settings = { ...configured(), ...patch };
+      const response = await request('/oauth/jwks', settings);
+      expect(response.status).toBe(503);
+      expect(await response.text()).not.toContain(secret.d);
+    }
   }
 });

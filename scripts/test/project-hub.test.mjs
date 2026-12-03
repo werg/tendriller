@@ -135,9 +135,9 @@ test('project-hub stores repos, machines, sessions, worktrees (with orphan detec
 });
 
 test('multi-agent chat routes @handle selectively without waking siblings sharing a workspace key and supports agent-to-agent data', () => {
-  const sharedKey = 'a'.repeat(64);
-  const remoteKey = 'b'.repeat(64);
-  const humanKey = 'c'.repeat(64);
+  const sharedKey = 'a'.repeat(3904);
+  const remoteKey = 'b'.repeat(3904);
+  const humanKey = 'c'.repeat(3904);
   const roster = {
     primary_agent_id: 's1',
     agents: [

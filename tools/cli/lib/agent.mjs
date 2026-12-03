@@ -774,7 +774,7 @@ async function diagnoseUnseal(session) {
   try {
     const self = session.member?.(session.identity.publicKey) ?? null;
     const device = session.device ?? {};
-    const deviceWrap = device.wrapKey?.publicKey ?? null, devicePq = device.pqWrapKey?.publicKey ?? null;
+    const deviceWrap = device.wrapKey?.publicKey ?? null;
     const group = session.keysState?.().groups?.default;
     const epoch = group?.currentEpoch;
     const entry = group?.epochs?.[String(epoch)];
@@ -790,14 +790,12 @@ async function diagnoseUnseal(session) {
       ...(found.missing ? { boxMissingCas: found.missing } : {}),
       epoch,
       rosterWrapKeyMatches: self?.wrapKey ? self.wrapKey === deviceWrap : null,
-      rosterHasPqWrapKey: Boolean(self?.pqWrapKey), deviceHasPqWrapKey: Boolean(device.pqWrapKey?.secretKey),
-      rosterPqWrapKeyMatches: self?.pqWrapKey && devicePq ? self.pqWrapKey === devicePq : null,
-      boxSuite: box?.suite ?? 'x25519', epochSuite: entry?.suite ?? 'x25519',
+      boxSuite: box?.suite ?? 'unknown', epochSuite: entry?.suite ?? 'unknown',
       encapsulatedKeyBytes: typeof box?.encapsulatedKey === 'string' ? box.encapsulatedKey.length / 2 : null,
       ciphertextBytes: typeof box?.ciphertext === 'string' ? box.ciphertext.length / 2 : null,
       boxedMembers: entry?.boxesRef ? (entry.activeMembers ?? []).length : keyedMapKeys(entry?.boxes).length,
       open: await (async () => {
-        const key = await hpkeOpenEpochKey(device.wrapKey.privateKey, deviceWrap, box, session.logId, epoch, device.pqWrapKey?.secretKey);
+        const key = await hpkeOpenEpochKey(device.wrapKey.privateKey, deviceWrap, box, session.logId, epoch);
         const commitment = entry.keyCommitment;
         return epochKeyCommitmentV2(key) === commitment ? 'opens' : 'opens-but-commitment-mismatch';
       })().catch(error => `fails: ${String(error?.message ?? error).slice(0, 120)}`),

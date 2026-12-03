@@ -4,7 +4,7 @@ export const PEER_INVITATION_PROTOCOL = 'tendriller.invitations.v1';
 // Like the directory: `listeners` per page; an account holds `listenersPerPrincipal` plus
 // `listenersPerDevice` per device admitted as a reader.
 export const PEER_INVITATION_LIMITS = Object.freeze({ listeners: 256, listenersPerPrincipal: 8, listenersPerDevice: CONNECTIONS_PER_DEVICE,
-  pending: 8, invitationsPerMinute: 32, messageBytes: 1024, openTimeoutMs: 15_000 });
+  pending: 8, invitationsPerMinute: 32, messageBytes: 8192, openTimeoutMs: 15_000 });
 const bytes = value => new TextEncoder().encode(value).byteLength;
 const failure = (code, message) => Object.assign(new Error(message), { code });
 /** A connection hint from `requesterPeerId`'s connection `requesterInstance`, on a fresh channel. */

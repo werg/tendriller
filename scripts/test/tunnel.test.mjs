@@ -1,6 +1,6 @@
 // Unit + integration tests for E2EE local webapp tunnels (`session/tunnel.mjs`):
 // - Loopback-only target & path SSRF guards
-// - Real local Node HTTP server proxied over chunked E2EE signals AND binary WebRTC DataChannel
+// - Real local Node HTTP server proxied over chunked E2EE signals with signed post-quantum framing
 // - Multi-chunk binary payloads (32 KiB), POST JSON, header/CSP stripping, loopback redirect rewriting
 // - Chronolog `$admission` authorization enforcement (writer default, opt-in allowReaders, outsider 403)
 // - Bidirectional WebSocket tunneling
@@ -17,6 +17,14 @@ import {
   serveLocalTunnel,
   watchTunnels,
 } from '../../session/tunnel.mjs';
+
+async function until(predicate, message) {
+  const deadline = Date.now() + 3000;
+  while (!predicate()) {
+    if (Date.now() > deadline) assert.fail(message);
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+}
 
 function createInMemorySignalBus(members) {
   const subs = new Set();
@@ -178,10 +186,10 @@ test('serveLocalTunnel + createTunnelClient proxy HTTP (GET/POST/32KiB binary/re
   serverPort = httpServer.address().port;
   t.after(() => new Promise(resolve => httpServer.close(() => resolve())));
 
-  const hostKey = 'a'.repeat(64);
-  const writerKey = 'b'.repeat(64);
-  const readerKey = 'c'.repeat(64);
-  const outsiderKey = 'd'.repeat(64);
+  const hostKey = 'a'.repeat(3904);
+  const writerKey = 'b'.repeat(3904);
+  const readerKey = 'c'.repeat(3904);
+  const outsiderKey = 'd'.repeat(3904);
   const bus = createInMemorySignalBus({
     [hostKey]: { reader: true, writer: true, administrator: true },
     [writerKey]: { reader: true, writer: true },
@@ -235,7 +243,7 @@ test('serveLocalTunnel + createTunnelClient proxy HTTP (GET/POST/32KiB binary/re
   assert.equal(echoed.status, 201);
   assert.deepEqual(JSON.parse(new TextDecoder().decode(echoed.body)), { received: { hello: 'tendriller' }, method: 'POST' });
 
-  // 4. Multi-chunk 32 KiB binary response (exercises 5 signal chunks reassembled bit-for-bit!).
+  // 4. Multi-chunk 32 KiB binary response (exercises 16 signal chunks reassembled bit-for-bit!).
   const bigRes = await client.fetch({ method: 'GET', path: '/big.bin' });
   assert.equal(bigRes.status, 200);
   assert.equal(bigRes.body.byteLength, bigPayload.byteLength);
@@ -262,11 +270,10 @@ test('serveLocalTunnel + createTunnelClient proxy HTTP (GET/POST/32KiB binary/re
     onMessage: msg => wsMsgs.push(msg),
     onClose: () => { wsClosed = true; },
   });
-  await new Promise(r => setTimeout(r, 40));
-  assert.equal(wsOpened, true);
+  await until(() => wsOpened, 'authenticated WebSocket open arrived');
   await wsHandle.send('ping-hmr');
   await wsHandle.send(new Uint8Array([0x0f, 0xf0]));
-  await new Promise(r => setTimeout(r, 40));
+  await until(() => wsMsgs.length === 2, 'authenticated WebSocket messages arrived');
   assert.equal(wsMsgs.some(m => !m.binary && m.data === 'echo:ping-hmr'), true);
   assert.equal(wsMsgs.some(m => m.binary && m.data[0] === 0xf0 && m.data[1] === 0x0f), true);
   await wsHandle.close();

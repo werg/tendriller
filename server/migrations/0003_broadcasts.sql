@@ -1,4 +1,4 @@
--- System-wide Ed25519-signed broadcasts, signing keys, and agent/page fleet version inventory.
+-- System-wide ML-DSA-65-signed broadcasts, signing keys, and agent/page fleet version inventory.
 CREATE TABLE system_broadcasts (
   seq INTEGER PRIMARY KEY AUTOINCREMENT,
   id TEXT NOT NULL UNIQUE CHECK (id GLOB 'bc_*'),
@@ -28,8 +28,8 @@ CREATE INDEX system_broadcasts_active ON system_broadcasts(revoked_at, expires_a
 
 CREATE TABLE broadcast_keys (
   kid TEXT PRIMARY KEY,
-  public_jwk TEXT NOT NULL,
-  private_jwk TEXT,
+  public_key TEXT NOT NULL,
+  private_key TEXT,
   active INTEGER NOT NULL DEFAULT 1,
   created_at INTEGER NOT NULL,
   retired_at INTEGER

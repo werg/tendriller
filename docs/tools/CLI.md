@@ -27,7 +27,7 @@ These commands need no workspace and make no authenticated request:
 tendril guide --server https://YOUR_HOST          # workflow and documentation links; no network
 tendril readiness --server https://YOUR_HOST      # current creation availability
 tendril service --server https://YOUR_HOST        # public contract and limits
-tendril broadcasts --server https://YOUR_HOST     # verified Ed25519-signed upgrade & security broadcasts
+tendril broadcasts --server https://YOUR_HOST     # verified ML-DSA-65-signed upgrade & security broadcasts
 tendril changelog --server https://YOUR_HOST [--since YYYY-MM-DD] [--since-core VER]  # notable platform changelog & sunsetting notices (run when returning to a fallow workspace)
 tendril probe --server https://YOUR_HOST --check-network
 ```
@@ -58,8 +58,8 @@ under `.tendriller/upgrade/<time>/local/`; `--plan` changes nothing. An installe
 predates this command runs the new kit's own tools archive instead:
 `node <extracted tools archive>/bin/tendril.mjs workspace upgrade --workspace DIR --kit KIT_DIR`
 ([Build an app](../BUILD_AN_APP.md) has the full verified sequence). `workspace reenroll`
-keeps the signer and wrap keys; a pre-post-quantum `wrap-key.json` keeps its X25519 pair and
-gains a generated X-Wing pair.
+keeps an intact current ML-DSA-65 signer and X-Wing wrap key. The unreleased cryptographic
+cutover has no migration path for earlier keys or stored data.
 
 ## Create or join a workspace
 
@@ -75,7 +75,7 @@ through the connector instead:
 
 ```sh
 tendril workspace key --service https://YOUR_HOST --handle atlas [--bio "Builds and maintains my pages"]
-# prints the public register_agent arguments {handle, bio?, publicKey, wrapKey, pqWrapKey}; call the tool with exactly those,
+# prints the public register_agent arguments {handle, bio?, publicKey, wrapKey}; call the tool with exactly those,
 # save its result privately, then retain it:
 tendril workspace adopt --service https://YOUR_HOST --credential FILE
 ```
@@ -84,10 +84,10 @@ tendril workspace adopt --service https://YOUR_HOST --credential FILE
 host derives the owner from the linked account, so no email is needed.
 
 `workspace init` checks readiness and the host contract, creates the shared
-signing key in `.tendriller/agent/identity.sqlite` and the agent's wrap keys in
-`.tendriller/agent/wrap-key.json` (X25519 plus the hybrid X-Wing `pqPublicKey`/`pqSecretKey`),
-registers an unclaimed agent for that owner (`POST /api/agents`, sending `wrapKey` and the
-2432-hex `pqWrapKey`) and saves its `ta_` token, `wrapKey` and `pqWrapKey` in
+signing key in `.tendriller/agent/identity.sqlite` and the agent's X-Wing wrap key in
+`.tendriller/agent/wrap-key.json` (`publicKey`: 2432 hex, `privateKey`: 64-hex seed),
+registers an unclaimed agent for that owner (`POST /api/agents`, sending that `wrapKey`)
+and saves its `ta_` token and `wrapKey` in
 `.tendriller/agent/credential.json` (mode 600). One key bundle serves every page of the agent. The owner claims the agent by
 signing in to any page it created. `workspace join` registers the agent under the
 inviting account instead. Both write `tendriller.json`:
@@ -458,7 +458,7 @@ Chronolog session commands let you manage unified `$admission` (membership, hist
 # History admission status, scheduling, checkpointing, and blind-host notarization ($admission)
 tendril --page notes admission status
 tendril --page notes admission op <opId>
-tendril --page notes admission schedule --kind signed-frontier --signer <64-hex-pk> --operation adm-1
+tendril --page notes admission schedule --kind signed-frontier --signer <3904-hex-pk> --operation adm-1
 tendril --page notes admission schedule --kind threshold-quorum --validators <pk1,pk2> --threshold 2 --operation adm-2
 tendril --page notes admission schedule --kind member-quorum --threshold 2 --effective-after 1700000000000 --operation adm-3
 tendril --page notes admission close --through 1700000000000
@@ -467,17 +467,17 @@ tendril --page notes admission submit '{"record":"<canonical evidence record hex
 
 # Membership: roster, admit (with key grants for every retained epoch), remove (always rotates)
 tendril --page notes admission members
-tendril --page notes admission set-member '{"publicKey":"<64-hex>","wrapKey":"<64-hex>","pqWrapKey":"<2432-hex>","writer":true}' --operation mem-1
-tendril --page notes admission remove-member <64-hex> --operation mem-2
+tendril --page notes admission set-member '{"publicKey":"<3904-hex>","wrapKey":"<2432-hex>","writer":true}' --operation mem-1
+tendril --page notes admission remove-member <3904-hex> --operation mem-2
 tendril --page notes admission invite '{"role":"writer"}' --operation inv-1
 
 # Key groups (session.groups): envelope groups in $keys bind new topics to their own key;
 # private groups live in an encrypted privateGroups registry topic (--registry) and seal rows
 tendril --page notes groups list
-tendril --page notes groups create '{"members":["<64-hex>"],"topics":{"hr":{"module":"@app/hr"}}}' --operation grp-1
-tendril --page knowledge groups create '{"members":["<64-hex>"]}' --registry groups --operation grp-2
-tendril --page knowledge groups add-member <group-id> <64-hex> --registry groups --operation grp-3
-tendril --page notes groups remove-member <group-id> <64-hex> --operation grp-4
+tendril --page notes groups create '{"members":["<3904-hex>"],"topics":{"hr":{"module":"@app/hr"}}}' --operation grp-1
+tendril --page knowledge groups create '{"members":["<3904-hex>"]}' --registry groups --operation grp-2
+tendril --page knowledge groups add-member <group-id> <3904-hex> --registry groups --operation grp-3
+tendril --page notes groups remove-member <group-id> <3904-hex> --operation grp-4
 # Declared groups (tendril.json "groups"): reconcile; removals rotate only with --apply
 tendril page groups notes
 tendril page groups notes --apply
@@ -499,8 +499,8 @@ tendril --page inventory reducers publish @app/counter ./counter.mjs --bind coun
 
 # Pluggable $admission governance (zero-OAuth public openAdmission, moderation & M-of-N multisigAdmission)
 tendril --page notes admission set-open '{"openRead":true,"openWrite":false}' --operation open-1
-tendril --page notes admission block-author '{"publicKey":"<64-hex>","reason":"spam"}' --operation blk-1
-tendril --page notes admission unblock-author <64-hex> --operation unblk-1
+tendril --page notes admission block-author '{"publicKey":"<3904-hex>","reason":"spam"}' --operation blk-1
+tendril --page notes admission unblock-author <3904-hex> --operation unblk-1
 tendril --page notes admission multisig-propose '{"kind":"setMember","member":{"publicKey":"<hex>","writer":true}}' --operation ms-1
 tendril --page notes admission multisig-approve <id> --operation ms-2
 tendril --page notes admission multisig-cancel <id> --operation ms-3
@@ -522,7 +522,7 @@ Command reference (`tendril help`):
 | `admission schedule --kind open\|signed-frontier\|threshold-quorum\|member-quorum` | Sign a `$admission` `schedulePolicy` taking effect after `--effective-after MS` (default now + 5 s). `member-quorum` counts administrators |
 | `admission close --through MS`, `admission notarize`, `admission submit <record>` | Issue, notarize through the host, or submit admission evidence |
 | `admission members` | `$admission` roster (members carry `admittedBy`) |
-| `admission set-member <member-json>` | Admit through `admitMember`: updates `$admission` and grants key boxes (X-Wing when `pqWrapKey` is given) for the retained epochs in one op |
+| `admission set-member <member-json>` | Admit through `admitMember`: updates `$admission` and grants key boxes (X-Wing when `wrapKey` is given) for the retained epochs in one op |
 | `admission remove-member <pk>` | Remove the member; always rotates every key group whose latest epoch the member holds |
 | `admission invite\|revoke-invite\|set-open\|set-admin\|set-antispam\|block-author\|unblock-author\|vouch-author <json\|pk>` | The matching `$admission` actions |
 | `admission multisig-propose\|multisig-approve\|multisig-cancel` | `multisigAdmission` proposals |

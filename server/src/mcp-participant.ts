@@ -2,9 +2,9 @@
  * Opt-in hosted Chronolog v2 MCP participant inside the Tendril Durable Object.
  *
  * - Zero plaintext keys and zero plaintext application data at rest:
- *   * `mcp_connections.wrapped_keys` holds the X25519-sealed `{ signingSeedHex, signingPublicKey }`; never
+ *   * `mcp_connections.wrapped_keys` holds the X-Wing-sealed `{ signingSeedHex, signingPublicKey }`; never
  *     page keys.
- *   * The hosted identity is an on-log member whose wrap key is the OAuth grant's X25519 key, so
+ *   * The hosted identity is an on-log member whose wrap key is the OAuth grant's X-Wing key, so
  *     its epoch keys are ordinary `$keys` lockboxes: rotations keep it readable while connected,
  *     and disconnecting removes it from `$admission` (an administrator device signs that).
  *   * `mcp_store` holds encrypted Chronolog v2 operation envelopes (`envelope/<digest>`) and
@@ -18,8 +18,8 @@
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import sqliteCasWasm from '@chronolog/peer-session/sqlite-cas.wasm';
 import {
-  bytesToHex, computeIncludedSetDigest, decodeRecord, hasCheckpointCoverage, importSigningIdentity,
-  type AdmissionEvidence, type ApplicationSession,
+  bytesToHex, computeIncludedSetDigest, decodeRecord, hasCheckpointCoverage, importSigningIdentity, destroySigningPrivateKey,
+  type AdmissionEvidence, type ApplicationSession, type SigningIdentity,
 } from '@chronolog/peer-session';
 import { dryRunReducerUpgrade, parseCasRef, runEphemeralHostedSession } from '@chronolog/peer-session/kernel';
 import { activeGrant } from './accounts/oauth-data';
@@ -40,7 +40,7 @@ import { createSourceRepo } from '../../session/source.mjs';
 import { runSourceTool, sourceTool } from '../../contract/source-tools.mjs';
 import { HttpError, isPlainObject, json, readJson } from './http';
 import {
-  hexToBytes as parseHex, normalizeEd25519Pkcs8Hex, sealHostedRequests, unbase64url, x25519Pkcs8,
+  hexToBytes as parseHex, sealHostedRequests, unbase64url,
   unsealHostedKeys, unsealHostedRequests,
 } from './mcp-crypto';
 import { mcpOAuth, REQUEST_LIMIT, requireScope, string, type McpPrincipal } from './mcp-shared';
@@ -220,7 +220,7 @@ export async function handlePageMcp(t: Tendril, req: Request, sub: string, princ
     if (!grant) throw new HttpError(404, 'grant_not_found', 'No active OAuth grant with that ID.');
     const handle = validAgentHandle(body.handle);
     const bio = validAgentBio(body.bio ?? 'Hosted MCP assistant');
-    const publicKey = string(body.publicKey, 64, /^[a-f0-9]{64}$/u);
+    const publicKey = string(body.publicKey, 3904, /^[a-f0-9]{3904}$/u);
     const wrappedKeys = unbase64url(string(body.wrappedKeysBase64, 32 * 1024));
     const label = typeof body.label === 'string' && body.label.trim() ? body.label.trim().slice(0, 100) : t.db.get('name', 'Tendril');
     const capabilities = parseCapabilities(body.capabilities);
@@ -388,8 +388,7 @@ async function exportHostedDelta(t: Tendril, grantId: string, delta: Awaited<Ret
 /**
  * A hosted identity that is not (or no longer) an on-log reader of a private page has no usable
  * key: refuse before hydrating. The runner opens the identity's `$keys` lockboxes itself with the
- * token's X25519 wrap key; post-quantum-only lockboxes stay closed (an OAuth grant carries a
- * classical X25519 key).
+ * token's mandatory X-Wing wrap key; classical-only lockboxes are rejected.
  */
 async function requireHostedMember(t: Tendril, publicKey: string): Promise<void> {
   const state = await readControlState(t);
@@ -427,10 +426,6 @@ async function withHostedSession<T>(
   if (material.signingPublicKey !== row.public_key) {
     throw new HttpError(403, 'mcp_signer_mismatch', 'Unwrapped signing key does not match this hosted MCP connection.');
   }
-  const signer = await importSigningIdentity({
-    publicKey: material.signingPublicKey,
-    privateKey: normalizeEd25519Pkcs8Hex(material.signingSeedHex),
-  });
   const controlRevision = hostRevision(t, 'c');
   const mailboxRevision = hostRevision(t, 'm');
   const ensureCurrent = () => {
@@ -525,13 +520,17 @@ async function withHostedSession<T>(
   }
 
   // The runner copies the wrap key, opens the lockboxes addressed to it, and zeroes both before returning.
-  const wrapKey = { publicKey: wrapPublicKey, privateKey: x25519Pkcs8(wrapPrivateKey) };
+  const wrapKey = { publicKey: wrapPublicKey, privateKey: wrapPrivateKey.slice() };
   // CPU budget: page reducers may run long (generous fuel, or unmetered trusted code), and the
   // Worker's CPU limit ends the isolate mid-run. Such a run never produces a result, so it never
   // diverges; the guard makes it fail clearly instead of retrying on every call.
   const hostedInputs = `${controlRevision}:${mailboxRevision}`;
-  await enterHostedRun(t, hostedInputs);
+  let signer: SigningIdentity | undefined;
+  let entered = false;
   try {
+    await enterHostedRun(t, hostedInputs);
+    entered = true;
+    signer = await importSigningIdentity({ publicKey: material.signingPublicKey, privateKey: material.signingSeedHex });
     const { value, delta } = await runEphemeralHostedSession(
       {
         genesisBytes,
@@ -559,7 +558,7 @@ async function withHostedSession<T>(
     leaveHostedRun(t);
     return value;
   } catch (error) {
-    leaveHostedRun(t);
+    if (entered) leaveHostedRun(t);
     if (error instanceof Error && (error.message.startsWith('CHECKPOINT_') || error.message.startsWith('HOSTED_CHECKPOINT_') ||
         error.message === 'HOSTED_PUBLIC_REPLAY_INCOMPLETE' ||
         error.message.startsWith('MISSING_DEPENDENCY:') || error.message.startsWith('CAS_BLOB_MISSING_NODE:'))) {
@@ -567,7 +566,9 @@ async function withHostedSession<T>(
     }
     throw error;
   } finally {
+    if (signer) destroySigningPrivateKey(signer.privateKey);
     wrapKey.privateKey.fill(0);
+    material.signingSeedHex = '';
   }
 }
 
@@ -1113,20 +1114,20 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
           const textVal = string(params.text, 8000);
           const toInput = Array.isArray(params.to) ? params.to : [];
           const toHex = (raw: string): string => {
-            if (/^[a-f0-9]{64}$/iu.test(raw)) return raw.toLowerCase();
+            if (/^[a-f0-9]{3904}$/iu.test(raw)) return raw.toLowerCase();
             const b64 = raw.replace(/-/g, '+').replace(/_/g, '/');
             const padded = b64 + '='.repeat((4 - (b64.length % 4)) % 4);
             const bin = atob(padded);
-            if (bin.length !== 32) throw new HttpError(400, 'invalid_agent_key', 'Agent public key is not a valid 32-byte Ed25519 key.');
+            if (bin.length !== 1952) throw new HttpError(400, 'invalid_agent_key', 'Agent public key is not a valid 1952-byte ML-DSA-65 key.');
             let out = '';
-            for (let i = 0; i < 32; i++) out += bin.charCodeAt(i).toString(16).padStart(2, '0');
+            for (let i = 0; i < 1952; i++) out += bin.charCodeAt(i).toString(16).padStart(2, '0');
             return out;
           };
           const resolvedTo = toInput.map((target: unknown) => {
             if (target === '*') return '*';
-            const raw = string(target, 128);
-            if (/^[a-f0-9]{64}$/iu.test(raw)) return raw.toLowerCase();
-            if (/^[A-Za-z0-9+/_-]{43,44}={0,2}$/u.test(raw)) return toHex(raw);
+            const raw = string(target, 3904);
+            if (/^[a-f0-9]{3904}$/iu.test(raw)) return raw.toLowerCase();
+            if (/^[A-Za-z0-9+/_-]{2603,2604}={0,2}$/u.test(raw)) return toHex(raw);
             const handle = raw.replace(/^@+/, '').toLowerCase();
             const hit = roster.agents.find(a => a.handle === handle);
             if (!hit) throw new HttpError(404, 'unknown_agent_handle', `No agent @${handle} on this page.`);

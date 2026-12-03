@@ -11,7 +11,7 @@ const hostKey = 'bb'.repeat(32), targetId = 'cc'.repeat(32), accounts = ['owner-
 
 async function sourceFixture() {
   const device = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
-  const genesis = await createPageGenesis({ identity: device.identity, wrapKey: device.wrapKey.publicKey, pqWrapKey: device.pqWrapKey.publicKey,
+  const genesis = await createPageGenesis({ identity: device.identity, wrapKey: device.wrapKey.publicKey,
     hostKey, accounts, topics: { notes: { module: 'chronolog/crdt', export: 'lwwMap' } } });
   const session = await createApplicationSession({ device, genesis: genesis.genesisBytes, casNodes: genesis.casNodes,
     epochKeys: new Map([[0, genesis.epoch0Key]]) });

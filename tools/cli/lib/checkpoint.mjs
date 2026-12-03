@@ -152,7 +152,7 @@ export async function exportWorkspaceCheckpoint({ root, outputPath, secret }) {
   const { kernel, native } = await chronolog();
   const userSecret = secretValue(kernel, secret);
   const credential = await workspace.credential();
-  if (!HEX64.test(credential.publicKey ?? '')) throw fail('workspace_state_invalid', 'The agent credential lacks its registered public key.');
+  if (!/^[a-f0-9]{3904}$/u.test(credential.publicKey ?? '')) throw fail('workspace_state_invalid', 'The agent credential lacks its registered public key.');
   const pageIds = existsSync(paths.pages) ? readdirSync(paths.pages, { withFileTypes: true }).map(entry => {
     if (!entry.isDirectory() || !PAGE_ID.test(entry.name))
       throw fail('CHECKPOINT_UNSUPPORTED_ENTRY', `${join(paths.pages, entry.name)} is not a page folder. Move it out of .tendriller/pages/, then export again.`);
@@ -262,7 +262,7 @@ function parseJson(bytes, what) {
 function readContainer(values) {
   const manifest = parseJson(values.get(MANIFEST_KEY) ?? new Uint8Array(), 'manifest');
   if (manifest?.format !== CHECKPOINT_FORMAT) throw fail('CHECKPOINT_FORMAT_UNSUPPORTED', 'This file is not a Tendriller workspace checkpoint.');
-  if (!HEX64.test(manifest.publicKey ?? '') || !HEX64.test(manifest.innerKey ?? '') || !HEX64.test(manifest.identity?.manifestSha256 ?? '') ||
+  if (!/^[a-f0-9]{3904}$/u.test(manifest.publicKey ?? '') || !HEX64.test(manifest.innerKey ?? '') || !HEX64.test(manifest.identity?.manifestSha256 ?? '') ||
       typeof manifest.service !== 'string' || typeof manifest.agent?.id !== 'string' || !Array.isArray(manifest.pages) || manifest.pages.length > MAX_PAGES)
     throw fail('CHECKPOINT_CORRUPT', 'The checkpoint manifest is malformed.');
   const expected = new Set([MANIFEST_KEY, CONFIG_KEY, CREDENTIAL_KEY, IDENTITY_KEY, WRAP_KEY]), seen = new Set();

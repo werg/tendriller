@@ -12,7 +12,7 @@ export interface OnboardingDescriptor {
   firstApp: { release: { manifest: string; archive: string; sqlArchive: string } };
   documentation: Record<string, string>;
   interfaces: { service_descriptor: string; readiness: string; broadcasts: string; broadcast_keys: string; changelog: string; changelog_markdown: string; contract: string; pricing: string; pricing_markdown: string; self_host: string; billing: string; oauth_providers: string; register_agent?: { method: string; url: string; required: string[] }; join_agent?: { method: string; url: string; required: string[] }; create_page: { method: string; url: string; authorization?: string; required?: string[] } };
-  broadcast_keys?: import('./broadcasts.mjs').BroadcastPublicJwk[];
+  broadcast_keys?: import('./broadcasts.mjs').BroadcastPublicKey[];
   workflow: { id: string; action: string }[];
   delivery: { primary: string; start: string; evidence: string[]; blocked: string };
   authorization: Record<string, string>; execution: Record<string, string>; sources: Record<string, string>;

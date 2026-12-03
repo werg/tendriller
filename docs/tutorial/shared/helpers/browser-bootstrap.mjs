@@ -147,7 +147,7 @@ export async function bootstrapBrowser({ configuration, device, imports, topics,
     store: device.store,
     identity: device.identity,
     wrapKey: wrapKey.publicKey,
-    ...(device.pqWrapKey?.publicKey ? { pqWrapKey: device.pqWrapKey.publicKey } : {}),
+
     peers,
     applicationId: configuration.applicationId,
   });
@@ -157,7 +157,7 @@ export async function bootstrapBrowser({ configuration, device, imports, topics,
     store: device.store,
     identity: device.identity,
     wrapKey,
-    ...(device.pqWrapKey?.publicKey ? { pqWrapKey: device.pqWrapKey.publicKey } : {}),
+
     peers,
     applicationId: configuration.applicationId,
     imports: effectiveImports,

@@ -184,13 +184,13 @@ test('openPageGenesis reopens cached initialized genesis offline without touchin
       return {
         selection: { id: appId },
         genesis: storedGenesis,
-        hostAttestationKey: '11'.repeat(32),
+        hostAttestationKey: '11'.repeat(1952),
         admissionAccounts: ['acct_1'],
       };
     },
     async initialize({ genesis }) {
       storedGenesis = genesis;
-      return { selection: { id: appId }, genesis, hostAttestationKey: '11'.repeat(32), admissionAccounts: ['acct_1'] };
+      return { selection: { id: appId }, genesis, hostAttestationKey: '11'.repeat(1952), admissionAccounts: ['acct_1'] };
     },
     syncEndpoint: memorySyncEndpoint().endpoint,
   };
@@ -236,7 +236,7 @@ test('openPageGenesis reopens cached initialized genesis offline without touchin
     const privCreated = await createPageGenesis({
       identity: privDev.identity,
       wrapKey: privWrap.publicKey,
-      hostKey: '11'.repeat(32),
+      hostKey: '11'.repeat(1952),
       accounts: ['acct_1'],
       privateLog: true,
     });
@@ -270,7 +270,7 @@ test('openPageGenesis keys local records by applicationId and never opens an unc
   const unreachable = { async application() { throw Object.assign(new Error('offline'), { code: 'NETWORK' }); } };
   let initializeCalls = 0;
   const uncertain = {
-    async application() { return { selection: { id: pageA }, genesis: null, hostAttestationKey: '11'.repeat(32), admissionAccounts: ['acct_1'] }; },
+    async application() { return { selection: { id: pageA }, genesis: null, hostAttestationKey: '11'.repeat(1952), admissionAccounts: ['acct_1'] }; },
     async initialize() { initializeCalls++; throw Object.assign(new Error('reply lost'), { code: 'NETWORK' }); },
   };
   // Page A's creation intent is retained, but the host never confirmed it.
@@ -282,7 +282,7 @@ test('openPageGenesis keys local records by applicationId and never opens an unc
   await assert.rejects(openPageGenesis({ store: dev.store, identity: dev.identity, wrapKey: dev.wrapKey, peers: unreachable, applicationId: pageB }), { code: 'NETWORK' });
   let initialized = null;
   const fresh = {
-    async application() { return { selection: { id: pageB }, genesis: null, hostAttestationKey: '11'.repeat(32), admissionAccounts: ['acct_1'] }; },
+    async application() { return { selection: { id: pageB }, genesis: null, hostAttestationKey: '11'.repeat(1952), admissionAccounts: ['acct_1'] }; },
     async initialize({ genesis }) { initialized = genesis; return { selection: { id: pageB }, genesis }; },
   };
   const retryA = { ...uncertain, async initialize({ genesis }) { initialized = genesis; return { selection: { id: pageA }, genesis }; } };
@@ -298,16 +298,16 @@ test('openPageGenesis keys local records by applicationId and never opens an unc
 
 test('multisig genesis records the creator X-Wing key and openPageGenesis passes salt through to createPageGenesis', async () => {
   const dev = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
-  const pqWrapKey = dev.pqWrapKey?.publicKey;
-  assert.match(pqWrapKey ?? '', /^[0-9a-f]{2432}$/u);
+
+  assert.match(dev.wrapKey.publicKey, /^[0-9a-f]{2432}$/u);
   const created = await createPageGenesis({
-    identity: dev.identity, wrapKey: dev.wrapKey.publicKey, pqWrapKey,
+    identity: dev.identity, wrapKey: dev.wrapKey.publicKey,
     authority: { mode: 'multisig', threshold: 1 },
   });
-  assert.equal(created.genesis.initialTopics.$admission.members[dev.identity.publicKey].pqWrapKey, pqWrapKey);
+  assert.equal(created.genesis.initialTopics.$admission.members[dev.identity.publicKey].wrapKey, dev.wrapKey.publicKey);
   const host = salt => {
     let stored = null;
-    return { async application() { return { selection: { id: 'cc'.repeat(32) }, genesis: stored, hostAttestationKey: '11'.repeat(32), admissionAccounts: ['acct_1'] }; },
+    return { async application() { return { selection: { id: 'cc'.repeat(32) }, genesis: stored, hostAttestationKey: '11'.repeat(1952), admissionAccounts: ['acct_1'] }; },
       async initialize({ genesis }) { stored = genesis; return { selection: { id: 'cc'.repeat(32) }, genesis }; },
       syncEndpoint: memorySyncEndpoint().endpoint };
   };
@@ -326,7 +326,7 @@ test('genesis initialization keeps private CAS on the device and uploads only pu
       store: device.store, identity: device.identity, wrapKey: device.wrapKey, applicationId,
       privateImports: { '@app/private': 'export default { reduce(state) { return state; } };' },
       peers: {
-        async application() { return { selection: { id: applicationId }, genesis: null, hostAttestationKey: '11'.repeat(32), admissionAccounts: ['acct_1'] }; },
+        async application() { return { selection: { id: applicationId }, genesis: null, hostAttestationKey: '11'.repeat(1952), admissionAccounts: ['acct_1'] }; },
         async initialize(input) { uploaded = input; return { selection: { id: applicationId }, genesis: input.genesis }; },
       },
     });

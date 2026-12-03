@@ -122,7 +122,7 @@ test('multi-agent bus retains chat messages, backchannel activity and receipts a
 });
 
 test('messageDelivery counts only receipts and replies from other signers', () => {
-  const user = 'a'.repeat(64), agent = 'b'.repeat(64);
+  const user = 'a'.repeat(3904), agent = 'b'.repeat(3904);
   const message = { author: user, operationId: 'm1' };
   const feed = (receipts, messages = [message]) => ({ messages, activity: [], receipts: { [`${user}:m1`]: receipts } });
   assert.equal(messageDelivery(message, feed([])), 'delivered');
@@ -139,18 +139,18 @@ test('parseAddressing resolves @handles, @all and voice prefixes against the ros
   const roster = {
     primary_agent_id: 'ag_1',
     agents: [
-      { id: 'ag_1', handle: 'atlas', public_key: 'a'.repeat(64), is_primary: true },
-      { id: 'ag_2', handle: 'reviewer', public_key: 'b'.repeat(64), is_primary: false },
+      { id: 'ag_1', handle: 'atlas', public_key: 'a'.repeat(3904), is_primary: true },
+      { id: 'ag_2', handle: 'reviewer', public_key: 'b'.repeat(3904), is_primary: false },
     ],
   };
   assert.deepEqual(parseAddressing('General question', roster), { to: [], toHandles: [], handles: [], explicit: false, broadcast: false });
-  assert.deepEqual(parseAddressing('@reviewer check this diff', roster), { to: ['b'.repeat(64)], toHandles: ['reviewer'], handles: ['reviewer'], explicit: true, broadcast: false });
-  assert.deepEqual(parseAddressing('Hey reviewer, check this', roster), { to: ['b'.repeat(64)], toHandles: ['reviewer'], handles: ['reviewer'], explicit: true, broadcast: false });
+  assert.deepEqual(parseAddressing('@reviewer check this diff', roster), { to: ['b'.repeat(3904)], toHandles: ['reviewer'], handles: ['reviewer'], explicit: true, broadcast: false });
+  assert.deepEqual(parseAddressing('Hey reviewer, check this', roster), { to: ['b'.repeat(3904)], toHandles: ['reviewer'], handles: ['reviewer'], explicit: true, broadcast: false });
   assert.deepEqual(parseAddressing('@all please weigh in', roster), { to: ['*'], toHandles: ['*'], handles: ['*'], explicit: true, broadcast: true });
 });
 
 test('shouldAgentRespond enforces primary step-back, secondary silence, @all, expectReply and hopCount guardrails', () => {
-  const userKey = '0'.repeat(64), atlasKey = 'a'.repeat(64), reviewerKey = 'b'.repeat(64);
+  const userKey = '0'.repeat(3904), atlasKey = 'a'.repeat(3904), reviewerKey = 'b'.repeat(3904);
   const roster = {
     primary_agent_id: 'ag_1',
     agents: [
@@ -181,7 +181,7 @@ test('shouldAgentRespond enforces primary step-back, secondary silence, @all, ex
 });
 
 test('evaluateFailover suppresses offline/no-backup cases and triggers on stopped, offline threshold, or unacknowledged message', () => {
-  const atlasKey = 'a'.repeat(64), reviewerKey = 'b'.repeat(64);
+  const atlasKey = 'a'.repeat(3904), reviewerKey = 'b'.repeat(3904);
   const roster = {
     primary_agent_id: 'ag_1',
     agents: [
@@ -518,7 +518,7 @@ test('an in-flight uncertain handler row survives a later revision and sends no 
     'no later message is acknowledged while an uncertain row is retained');
 });
 
-test('host base64url Ed25519 roster keys normalize to canonical 64-char hex for primary routing and @handle addressing', () => {
+test('host base64url ML-DSA-65 roster keys normalize to canonical 64-char hex for primary routing and @handle addressing', () => {
   const atlasHex = '11'.repeat(32);
   const reviewerHex = '22'.repeat(32);
   const userHex = '33'.repeat(32);

@@ -24,15 +24,14 @@ export declare const BROADCAST_LIMITS: Readonly<{
   clientVersionsBytes: number;
 }>;
 
-export interface BroadcastPublicJwk {
+export interface BroadcastPublicKey {
   kid: string;
-  kty: 'OKP';
-  crv: 'Ed25519';
-  x: string;
+  algorithm: 'ML-DSA-65';
+  publicKey: string;
 }
 
-export interface BroadcastPrivateJwk extends BroadcastPublicJwk {
-  d: string;
+export interface BroadcastPrivateKey extends BroadcastPublicKey {
+  privateSeed: string;
 }
 
 export interface BroadcastAction {
@@ -73,7 +72,7 @@ export interface BroadcastPayload {
 }
 
 export interface BroadcastSignature {
-  alg: 'Ed25519';
+  alg: 'ML-DSA-65';
   kid: string;
   sig: string;
 }
@@ -135,7 +134,7 @@ export interface BroadcastFeedResult {
   notModified: boolean;
   etag: string | null;
   issuer: string;
-  keys: BroadcastPublicJwk[];
+  keys: BroadcastPublicKey[];
   latest_seq: number;
   broadcasts: SignedBroadcast[];
   verified: SignedBroadcast[];
@@ -144,18 +143,18 @@ export interface BroadcastFeedResult {
 
 export declare function canonicalizeBroadcastPayload(value: unknown): string;
 export declare function broadcastSigningBytes(payload: BroadcastPayload): Uint8Array;
-export declare function validateBroadcastKey(jwk: unknown): jwk is BroadcastPublicJwk;
-export declare function publicJwkFromPrivate(privateJwk: BroadcastPrivateJwk): BroadcastPublicJwk;
-export declare function generateBroadcastKeyPair(options?: { kid?: string }): Promise<{ kid: string; publicJwk: BroadcastPublicJwk; privateJwk: BroadcastPrivateJwk }>;
-export declare function signBroadcastPayload(payload: BroadcastPayload, privateJwk: BroadcastPrivateJwk): Promise<SignedBroadcast>;
-export declare function verifyBroadcastSignature(signed: unknown, publicKeys: readonly BroadcastPublicJwk[], options?: { issuer?: string }): Promise<BroadcastVerificationResult>;
+export declare function validateBroadcastKey(jwk: unknown): jwk is BroadcastPublicKey;
+export declare function publicBroadcastKeyFromPrivate(privateKey: BroadcastPrivateKey): BroadcastPublicKey;
+export declare function generateBroadcastKeyPair(options?: { kid?: string }): Promise<{ kid: string; publicKey: BroadcastPublicKey; privateKey: BroadcastPrivateKey }>;
+export declare function signBroadcastPayload(payload: BroadcastPayload, privateKey: BroadcastPrivateKey): Promise<SignedBroadcast>;
+export declare function verifyBroadcastSignature(signed: unknown, publicKeys: readonly BroadcastPublicKey[], options?: { issuer?: string }): Promise<BroadcastVerificationResult>;
 export declare function validateBroadcastInput(input: unknown): Omit<BroadcastPayload, 'schema_version' | 'id' | 'seq' | 'issuer' | 'created_at'>;
 export declare function validateClientVersions(input: unknown): ClientVersions;
 export declare function compareSemver(a: string, b: string): -1 | 0 | 1 | null;
 export declare function satisfiesVersionConstraint(version: string, constraint: string): boolean;
 export declare function evaluateBroadcastMatch(payload: BroadcastPayload, context?: BroadcastMatchContext): BroadcastMatchResult;
 export declare function matchesBroadcast(payload: BroadcastPayload, context?: BroadcastMatchContext): boolean;
-export declare function fetchBroadcastKeys(serviceOrigin: string, options?: { fetch?: typeof globalThis.fetch; signal?: AbortSignal }): Promise<{ issuer: string; keys: BroadcastPublicJwk[] }>;
+export declare function fetchBroadcastKeys(serviceOrigin: string, options?: { fetch?: typeof globalThis.fetch; signal?: AbortSignal }): Promise<{ issuer: string; keys: BroadcastPublicKey[] }>;
 export interface ChangelogEntry {
   slug: string;
   date: string;
@@ -184,7 +183,7 @@ export interface ChangelogResponse {
 export declare function fetchBroadcasts(serviceOrigin: string, options?: {
   audience?: BroadcastAudience;
   since?: number;
-  verifyKeys?: readonly BroadcastPublicJwk[] | 'discover';
+  verifyKeys?: readonly BroadcastPublicKey[] | 'discover';
   etag?: string | null;
   fetch?: typeof globalThis.fetch;
   signal?: AbortSignal;

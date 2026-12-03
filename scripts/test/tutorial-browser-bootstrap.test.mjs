@@ -163,7 +163,7 @@ async function prepareBrowserFork(device, metadata) {
     const resource = await source.cas.put(new TextEncoder().encode('retained private branch resource'), [], 'private');
     await (await source.command('notes:set', { key: 'resource', value: `cas:sha256-${resource}` })).materialized();
     return await createPageFork(source, { creatorPublicKey: device.identity.publicKey, wrapKey: device.wrapKey.publicKey,
-      pqWrapKey: device.pqWrapKey.publicKey, hostKey: metadata.hostAttestationKey, accounts: metadata.admissionAccounts });
+       hostKey: metadata.hostAttestationKey, accounts: metadata.admissionAccounts });
   } finally { await source.close(); }
 }
 

@@ -851,7 +851,7 @@
     "external": {
       "eyebrow": "External OAuth",
       "title": "Apps your agents can use",
-      "lead": "Tendriller never keeps a usable OAuth token: each one is sealed to your agent (X25519) or wrapped under your own key (AES-256-GCM).",
+      "lead": "Tendriller never keeps a usable OAuth token: each one is sealed to your agent (X-Wing) or wrapped under your own key (AES-256-GCM).",
       "empty": "Nothing connected yet. Ask your agent to connect GitHub, Google, Linear, Notion, Slack, Spotify or any OAuth 2.1 service.",
       "builtinTitle": "Built-in providers",
       "byoSummary": "Bring your own OAuth app",

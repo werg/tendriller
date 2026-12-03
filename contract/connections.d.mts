@@ -1,7 +1,7 @@
 export interface SealedAgentTokenEnvelope {
   readonly v: 1;
-  readonly alg: 'X25519-HKDF-A256GCM';
-  readonly epk: string;
+  readonly alg: 'XWing-HKDF-SHA256-A256GCM';
+  readonly enc: string;
   readonly iv: string;
   readonly ct: string;
 }
@@ -17,7 +17,7 @@ export interface UnsealedOutboundTokens {
 export declare function generateConnectionKey(): string;
 
 export declare function unsealAgentTokens(
-  wrapPrivateKey: CryptoKey,
+  wrapPrivateKey: Uint8Array,
   wrapPublicKeyHex: string,
   envelope: string | SealedAgentTokenEnvelope,
   aadContext: string,

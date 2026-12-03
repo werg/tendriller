@@ -1,3 +1,4 @@
+import { generateWrapKeys } from '../../contract/pq-crypto.mjs';
 // Shared test helpers: authenticated host requests and clock control.
 import { env, exports } from "cloudflare:workers";
 import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
@@ -49,14 +50,16 @@ export function randomTestIp(): string {
   return `198.${18 + (b[0] & 1)}.${b[1]}.${b[2]}`;
 }
 
-/** A random base64url Ed25519-shaped public key; the host stores and mirrors it only. */
+/** A random base64url ML-DSA-65-shaped public key; the host stores and mirrors it only. */
 export function testPublicKey(): string {
-  return btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32)))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  return btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(1952)))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 
-/** A random X25519-shaped key-wrap public key (64 lowercase hex). */
+/** A valid X-Wing public key (2432 canonical lowercase hex). */
 export function testWrapKey(): string {
-  return Array.from(crypto.getRandomValues(new Uint8Array(32)), byte => byte.toString(16).padStart(2, "0")).join("");
+  const pair = generateWrapKeys();
+  pair.privateKey.fill(0);
+  return pair.publicKey;
 }
 
 /** The host's base64url form of a Chronolog hex public key. */

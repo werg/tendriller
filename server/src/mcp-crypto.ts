@@ -1,9 +1,9 @@
 /**
  * Zero-plaintext-at-rest key wrapping for hosted MCP participants.
  *
- * Each OAuth grant owns an X25519 wrapping keypair:
- * - `wrap_public_key` (64-hex) is stored in D1 so the owner's browser can HPKE/ECDH-seal
- *   a page's revocable Ed25519 signing seed + epoch keys at any later time.
+ * Each OAuth grant owns an X-Wing wrapping keypair:
+ * - `wrap_public_key` (2432-hex) is stored in D1 so the owner's browser can seal
+ *   a page's revocable ML-DSA-65 signing seed + epoch keys at any later time.
  * - `wrap_private_key` (32 bytes) is NEVER stored in D1 or DO SQLite; it travels only
  *   inside the OAuth access & refresh tokens (encrypted under the Worker's OAUTH_SIGNING_JWK
  *   secret) and is unwrapped strictly in RAM for the duration of an authenticated /mcp call.
@@ -11,11 +11,7 @@
 import { base64url } from './accounts/oauth-support';
 import { HttpError } from './http';
 
-// ASN.1 PKCS#8 wrapper for a 32-byte raw X25519 private key (RFC 8410).
-const X25519_PKCS8_PREFIX = new Uint8Array([
-  0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06,
-  0x03, 0x2b, 0x65, 0x6e, 0x04, 0x22, 0x04, 0x20,
-]);
+import { generateWrapKeys, sealWrapPayload, openWrapPayload, signingPublicKey } from '../../contract/pq-crypto.mjs';
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -52,142 +48,33 @@ function asBuffer(bytes: Uint8Array): ArrayBuffer {
   return copy.buffer;
 }
 
-/** PKCS#8 bytes of a raw 32-byte X25519 private key (a fresh copy the caller may zero). */
-export function x25519Pkcs8(raw32: Uint8Array): Uint8Array {
-  if (raw32.byteLength !== 32) throw new HttpError(400, 'invalid_wrap_key');
-  const pkcs8 = new Uint8Array(X25519_PKCS8_PREFIX.length + 32);
-  pkcs8.set(X25519_PKCS8_PREFIX, 0);
-  pkcs8.set(raw32, X25519_PKCS8_PREFIX.length);
-  return pkcs8;
-}
-
-export async function importX25519PrivateKey(raw32: Uint8Array): Promise<CryptoKey> {
-  const pkcs8 = x25519Pkcs8(raw32);
-  try { return await crypto.subtle.importKey('pkcs8', asBuffer(pkcs8), { name: 'X25519' }, false, ['deriveBits']); }
-  finally { pkcs8.fill(0); }
-}
-
-async function importX25519PublicKey(raw32: Uint8Array): Promise<CryptoKey> {
-  if (raw32.byteLength !== 32) throw new HttpError(400, 'invalid_wrap_key');
-  return crypto.subtle.importKey('raw', asBuffer(raw32), { name: 'X25519' }, false, []);
-}
-
-async function deriveSharedAesKey(sharedBits: ArrayBuffer, salt: Uint8Array, info: Uint8Array, usage: ('encrypt' | 'decrypt')[]): Promise<CryptoKey> {
-  const ikm = await crypto.subtle.importKey('raw', sharedBits, 'HKDF', false, ['deriveKey']);
-  return crypto.subtle.deriveKey(
-    { name: 'HKDF', hash: 'SHA-256', salt: asBuffer(salt), info: asBuffer(info) },
-    ikm,
-    { name: 'AES-GCM', length: 256 },
-    false,
-    usage,
-  );
-}
-
-/** Generate a fresh X25519 keypair for an OAuth grant. */
+/** Generate one X-Wing wrapping identity for an OAuth grant. */
 export async function generateWrapKeyPair(): Promise<{ publicKeyHex: string; privateKeyBytes: Uint8Array }> {
-  const pair = await crypto.subtle.generateKey({ name: 'X25519' }, true, ['deriveBits']) as CryptoKeyPair;
-  const pubRaw = new Uint8Array(await crypto.subtle.exportKey('raw', pair.publicKey) as ArrayBuffer);
-  const privPkcs8 = new Uint8Array(await crypto.subtle.exportKey('pkcs8', pair.privateKey) as ArrayBuffer);
-  if (pubRaw.byteLength !== 32 || privPkcs8.byteLength < 32) throw new Error('Unexpected X25519 key length');
-  return {
-    publicKeyHex: bytesToHex(pubRaw),
-    privateKeyBytes: privPkcs8.slice(-32),
-  };
+  const pair = generateWrapKeys();
+  return { publicKeyHex: pair.publicKey, privateKeyBytes: pair.privateKey };
 }
 
 export interface HostedKeyMaterial {
-  /** 32-byte raw Ed25519 seed (hex) used as managedSigner in RAM only. */
+  /** 32-byte ML-DSA-65 key-generation seed, lowercase hex; only opened in RAM. */
   signingSeedHex: string;
-  /** 32-byte raw Ed25519 public key (64-hex). */
+  /** ML-DSA-65 public key: 1952 bytes / 3904 lowercase hex characters. */
   signingPublicKey: string;
 }
 
-/**
- * Seal a page's hosted MCP signing seed to the OAuth grant's public X25519 key. The hosted
- * identity is a member whose wrap key IS that grant key, so its `$keys` lockboxes for every
- * epoch, including rotations, open with the token's key.
- * Output is UTF-8 JSON bytes suitable for storing as a BLOB in `mcp_connections.wrapped_keys`.
- */
-export async function sealHostedKeys(
-  wrapPublicKeyHex: string,
-  material: HostedKeyMaterial,
-  aadContext: string,
-): Promise<Uint8Array> {
-  const recipientPubBytes = hexToBytes(wrapPublicKeyHex);
-  const recipientPub = await importX25519PublicKey(recipientPubBytes);
-  const ephemeral = await crypto.subtle.generateKey({ name: 'X25519' }, true, ['deriveBits']) as CryptoKeyPair;
-  const ephemeralPubBytes = new Uint8Array(await crypto.subtle.exportKey('raw', ephemeral.publicKey) as ArrayBuffer);
-  const sharedBits = await crypto.subtle.deriveBits({ name: 'X25519', public: recipientPub } as any, ephemeral.privateKey, 256);
-  const salt = new Uint8Array(64);
-  salt.set(ephemeralPubBytes, 0);
-  salt.set(recipientPubBytes, 32);
-  const aad = encoder.encode(`tendriller-mcp-keys-v1:${aadContext}`);
-  const aesKey = await deriveSharedAesKey(sharedBits, salt, aad, ['encrypt']);
-  const iv = crypto.getRandomValues(new Uint8Array(12));
-  const plaintext = encoder.encode(JSON.stringify(material));
-  const ciphertext = new Uint8Array(await crypto.subtle.encrypt(
-    { name: 'AES-GCM', iv: asBuffer(iv), additionalData: asBuffer(aad) },
-    aesKey,
-    asBuffer(plaintext),
-  ));
-  return encoder.encode(JSON.stringify({
-    v: 1,
-    epk: bytesToHex(ephemeralPubBytes),
-    iv: base64url(iv),
-    ct: base64url(ciphertext),
-  }));
+export async function sealHostedKeys(wrapPublicKeyHex: string, material: HostedKeyMaterial, aadContext: string): Promise<Uint8Array> {
+  return encoder.encode(JSON.stringify(await sealWrapPayload(wrapPublicKeyHex, material, `mcp-keys:${aadContext}`)));
 }
 
-export function normalizeEd25519Pkcs8Hex(hex: string): string {
-  if (/^[a-f0-9]{96}$/iu.test(hex)) return hex.toLowerCase();
-  if (/^[a-f0-9]{64}$/iu.test(hex)) return '302e020100300506032b657004220420' + hex.toLowerCase();
-  throw new HttpError(400, 'invalid_wrapped_keys');
-}
-
-/** Unseal a page's hosted MCP signing seed strictly in RAM using the token-delivered X25519 private key. */
-export async function unsealHostedKeys(
-  wrapPrivateKeyBytes: Uint8Array,
-  wrapPublicKeyHex: string,
-  sealedBytes: Uint8Array,
-  aadContext: string,
-): Promise<HostedKeyMaterial> {
-  let envelope: { v?: unknown; epk?: unknown; iv?: unknown; ct?: unknown };
-  try {
-    envelope = JSON.parse(decoder.decode(sealedBytes));
-  } catch {
-    throw new HttpError(400, 'invalid_wrapped_keys');
-  }
-  if (envelope?.v !== 1 || typeof envelope.epk !== 'string' || typeof envelope.iv !== 'string' || typeof envelope.ct !== 'string') {
-    throw new HttpError(400, 'invalid_wrapped_keys');
-  }
-  const ephemeralPubBytes = hexToBytes(envelope.epk);
-  const recipientPubBytes = hexToBytes(wrapPublicKeyHex);
-  const [privKey, epkKey] = await Promise.all([
-    importX25519PrivateKey(wrapPrivateKeyBytes),
-    importX25519PublicKey(ephemeralPubBytes),
-  ]);
-  const sharedBits = await crypto.subtle.deriveBits({ name: 'X25519', public: epkKey } as any, privKey, 256);
-  const salt = new Uint8Array(64);
-  salt.set(ephemeralPubBytes, 0);
-  salt.set(recipientPubBytes, 32);
-  const aad = encoder.encode(`tendriller-mcp-keys-v1:${aadContext}`);
-  const aesKey = await deriveSharedAesKey(sharedBits, salt, aad, ['decrypt']);
-  let plaintext: ArrayBuffer;
-  try {
-    plaintext = await crypto.subtle.decrypt(
-      { name: 'AES-GCM', iv: asBuffer(unbase64url(envelope.iv)), additionalData: asBuffer(aad) },
-      aesKey,
-      asBuffer(unbase64url(envelope.ct)),
-    );
-  } catch {
-    throw new HttpError(403, 'mcp_key_unwrap_failed', 'The OAuth token could not unwrap this page’s hosted MCP keys.');
-  }
-  const parsed = JSON.parse(decoder.decode(plaintext)) as HostedKeyMaterial;
-  if (!parsed || typeof parsed.signingSeedHex !== 'string' || !/^[a-f0-9]{64}([a-f0-9]{32})?$/iu.test(parsed.signingSeedHex) ||
-      typeof parsed.signingPublicKey !== 'string' || !/^[a-f0-9]{64}$/iu.test(parsed.signingPublicKey) ||
-      Object.keys(parsed).some(key => key !== 'signingSeedHex' && key !== 'signingPublicKey')) {
-    throw new HttpError(400, 'invalid_wrapped_keys');
-  }
+export async function unsealHostedKeys(wrapPrivateKeyBytes: Uint8Array, wrapPublicKeyHex: string, sealedBytes: Uint8Array, aadContext: string): Promise<HostedKeyMaterial> {
+  let parsed: HostedKeyMaterial;
+  try { parsed = await openWrapPayload(wrapPrivateKeyBytes, wrapPublicKeyHex, decoder.decode(sealedBytes), `mcp-keys:${aadContext}`) as HostedKeyMaterial; }
+  catch { throw new HttpError(403, 'mcp_key_unwrap_failed', 'The OAuth token could not unwrap this page’s hosted MCP keys.'); }
+  if (!parsed || typeof parsed.signingSeedHex !== 'string' || !/^[a-f0-9]{64}$/u.test(parsed.signingSeedHex) ||
+      typeof parsed.signingPublicKey !== 'string' || !/^[a-f0-9]{3904}$/u.test(parsed.signingPublicKey) ||
+      Object.keys(parsed).sort().join() !== 'signingPublicKey,signingSeedHex') throw new HttpError(400, 'invalid_wrapped_keys');
+  const seed = hexToBytes(parsed.signingSeedHex);
+  try { if (bytesToHex(signingPublicKey(seed)) !== parsed.signingPublicKey) throw new HttpError(400, 'invalid_wrapped_keys'); }
+  finally { seed.fill(0); }
   return parsed;
 }
 

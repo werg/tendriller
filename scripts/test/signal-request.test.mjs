@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createSignalRequests, serveSignalRequests, sendPieces, whenConnected } from '../../docs/tutorial/shared/helpers/signal-request.mjs';
+import { createHash } from 'node:crypto';
+const recipientId = key => createHash('sha256').update(key).digest('hex');
+import { createSignalRequests, serveSignalRequests, sendPieces, whenConnected, createAgentRpc, serveAgentRpc } from '../../docs/tutorial/shared/helpers/signal-request.mjs';
 
 // Two sessions on one in-memory live-signal bus. `faults` lets a test drop or refuse
 // individual sends, as a slow phone link or a stalled relay would.
-function bus(faults = {}, browserId = 'browser') {
+function bus(faults = {}, browserId = 'browser', nativeId = 'native') {
   const subscribers = new Set(), sent = [];
   const session = (deviceId, peer) => ({
     // The public session identity is the signing public key; there is no separate device ID.
@@ -30,7 +32,7 @@ function bus(faults = {}, browserId = 'browser') {
       },
     },
   });
-  return { browser: session(browserId, 'native'), native: session('native', browserId), other: session('other', 'native'), sent, subscribers };
+  return { browser: session(browserId, nativeId), native: session(nativeId, browserId), other: session('other', 'native'), sent, subscribers };
 }
 
 async function roundTrip(faults) {
@@ -53,6 +55,27 @@ test('a multi-piece reply completes even when a middle piece is lost in transit'
   assert.ok(sent.filter(item => item.topic === 'app/request').length >= 2, 'the page asked again for the incomplete reply');
 });
 
+test('agent RPC addresses full ML-DSA-65 identities using signed recipient fingerprints', async () => {
+  const clientKey = 'a'.repeat(3904), serverKey = 'b'.repeat(3904), f = bus({}, clientKey, serverKey);
+  const stop = new AbortController(), answer = { body: 'post-quantum '.repeat(4000) };
+  const service = serveAgentRpc(f.native, { signal: stop.signal, handle: (_method, input, from) => {
+    assert.equal(from.from, clientKey);
+    assert.deepEqual(input, { query: 'example' });
+    return answer;
+  } });
+  const client = createAgentRpc(f.browser, { retryMs: 20 });
+  try {
+    assert.deepEqual(await client.call(serverKey, 'rows', { query: 'example' }), answer);
+    const request = f.sent.find(frame => frame.topic === 'agent/rpc/req');
+    assert.equal(request.payload.to, recipientId(serverKey));
+    const replies = f.sent.filter(frame => frame.topic === 'agent/rpc/res');
+    assert.ok(replies.length > 1);
+    assert.ok(replies.every(frame => frame.payload.r === recipientId(clientKey)));
+    assert.ok(f.sent.every(frame => new TextEncoder().encode(JSON.stringify(frame.payload)).length <= 9 * 1024));
+    await assert.rejects(client.call('a'.repeat(64), 'rows'), { code: 'REQUEST_TARGET_INVALID' });
+  } finally { client.close(); stop.abort(); await service; }
+});
+
 const turn = () => new Promise(resolve => setImmediate(resolve));
 async function until(predicate) {
   for (let attempt = 0; attempt < 1000; attempt++) { if (predicate()) return; await new Promise(resolve => setTimeout(resolve, 2)); }
@@ -69,7 +92,7 @@ async function fixture(t, { faults, handle, cacheMs } = {}) {
 test('complete JSON payloads fit the byte cap with Unicode, escaping and surrogate pairs', async t => {
   const answer = { value: '漢😀"\\\n'.repeat(6000) };
   const f = await fixture(t, { handle: () => answer, faults: { send({ topic, payload }) {
-    assert.ok(new TextEncoder().encode(JSON.stringify(payload)).length <= 12 * 1024, topic);
+    assert.ok(new TextEncoder().encode(JSON.stringify(payload)).length <= 9 * 1024, topic);
   } } });
   assert.deepEqual(await f.requests.request('unicode'), answer);
   assert.ok(f.sent.filter(v => v.topic === 'app/reply').length > 2);
@@ -155,7 +178,7 @@ test('reply validation rejects huge indexes, changing counts and conflicting dup
     try {
       const pending = requests.request('q'); await until(() => f.sent.length);
       const id = f.sent[0].payload.id;
-      for (const part of fragments) await f.native.signals.send('app/reply', { id, g: 'generation', r: 'browser', ...part });
+      for (const part of fragments) await f.native.signals.send('app/reply', { id, g: 'generation', r: recipientId('browser'), ...part });
       await assert.rejects(pending, { code: 'REQUEST_REPLY_INVALID' });
     } finally { requests.close(); }
   }
@@ -221,10 +244,10 @@ test('broadcast ID reuse cannot substitute another member answer or error', asyn
     await until(() => release);
     const id = f.sent.find(v => v.topic === 'app/request').payload.id;
     await f.other.signals.send('app/request', { id, q: 'q', input: 'attacker' });
-    await until(() => f.sent.some(v => v.topic === 'app/reply' && v.payload.r === 'other'));
+    await until(() => f.sent.some(v => v.topic === 'app/reply' && v.payload.r === recipientId('other')));
     await turn(); assert.equal(settled, false);
     release('victim'); assert.equal(await pending, 'victim');
-    assert.ok(f.sent.filter(v => v.topic === 'app/reply').every(v => ['browser', 'other'].includes(v.payload.r)));
+    assert.ok(f.sent.filter(v => v.topic === 'app/reply').every(v => ['browser', 'other'].map(recipientId).includes(v.payload.r)));
   }
 });
 
@@ -237,7 +260,7 @@ test('delayed old generations do not retire a valid newer assembly', async () =>
       { g: 'new', i: 0, n: 2, z: '"new' },
       { g: 'old', i: 0, n: 2, z: '"old' },
       { g: 'new', i: 1, n: 2, z: ' answer"' },
-    ]) await f.native.signals.send('app/reply', { id, r: 'browser', ...part });
+    ]) await f.native.signals.send('app/reply', { id, r: recipientId('browser'), ...part });
     assert.equal(await pending, 'new answer');
   } finally { requests.close(); }
 });
@@ -251,7 +274,7 @@ test('generation metadata and aggregate assembly bytes have shared hard bounds',
       await until(() => f.sent.length); const id = f.sent[0].payload.id;
       const count = kind === 'count' ? 33 : 360;
       for (let i = 0; i < count; i++) await f.native.signals.send('app/reply', {
-        id, r: 'browser', g: kind === 'count' ? String(i) : String(i % 2),
+        id, r: recipientId('browser'), g: kind === 'count' ? String(i) : String(i % 2),
         i: Math.floor(i / 2), n: 512, z: kind === 'count' ? 'x' : 'x'.repeat(12_000),
       });
       await checked;
@@ -318,11 +341,14 @@ test('generated replies fit the actual public session signed signal encoder', as
   try {
     // Browser-owned root and epoch key; this device is only a granted member. Nothing here bootstraps a native root.
     const root = await peer.createSigningIdentity();
+    const rootWrap = await peer.createWrapKeyPair();
+    peer.destroySigningPrivateKey(root.privateKey);
     const created = await peer.createLogGenesis({
-      creator: { publicKey: root.publicKey, reader: true, writer: true, administrator: true, publisher: false },
-      members: [{ publicKey: device.identity.publicKey, reader: true, writer: true, administrator: false, publisher: false }],
+      creator: { publicKey: root.publicKey, wrapKey: rootWrap.publicKey, reader: true, writer: true, administrator: true, publisher: false },
+      members: [{ publicKey: device.identity.publicKey, wrapKey: device.wrapKey.publicKey, reader: true, writer: true, administrator: false, publisher: false }],
       privateLog: true,
     });
+    rootWrap.privateKey.fill(0);
     const genesisBytes = created.genesisBytes;
     session = await peer.createApplicationSession({
       device,
@@ -331,9 +357,11 @@ test('generated replies fit the actual public session signed signal encoder', as
       casNodes: created.casNodes,
       epochKeys: new Map([[0, created.epoch0Key]]),
     });
-    assert.match(session.identity.publicKey, /^[a-f0-9]{64}$/);
+    assert.match(session.identity.publicKey, /^[a-f0-9]{3904}$/);
     assert.equal(session.identity.publicKey, device.identity.publicKey);
     assert.equal(session.status.canAuthor, true);
+    const wire = [];
+    const route = session.signals.attachRoute({ async trySend(frame) { wire.push(frame); return true; } });
     // Real encoder accepts 16KiB JSON but rejects its larger signed CBOR frame.
     await assert.rejects(session.signals.send('app/reply', { z: 'x'.repeat(16_300) }), { code: 'SIGNAL_FRAME_TOO_LARGE' });
     const f = bus({}, session.identity.publicKey), stop = new AbortController();
@@ -342,12 +370,16 @@ test('generated replies fit the actual public session signed signal encoder', as
       await f.browser.signals.send('app/request', { id: crypto.randomUUID(), q: 'rows' });
       await until(() => f.sent.some(v => v.topic === 'app/reply' && v.payload.i === v.payload.n - 1));
       const replies = f.sent.filter(v => v.topic === 'app/reply'); assert.ok(replies.length > 2);
-      assert.ok(replies.every(v => v.payload.r === session.identity.publicKey));
+      assert.ok(replies.every(v => v.payload.r === recipientId(session.identity.publicKey)));
       for (const { payload } of replies) {
-        assert.ok(new TextEncoder().encode(JSON.stringify(payload)).length <= 12 * 1024);
+        assert.ok(new TextEncoder().encode(JSON.stringify(payload)).length <= 9 * 1024);
         await session.signals.send('app/reply', payload);
       }
+      await until(() => wire.length >= replies.length);
+      assert.ok(wire.every(frame => frame.byteLength <= 16_384), 'full ML-DSA-65 signed frame remains within 16 KiB');
+      assert.ok(Math.max(...wire.map(frame => frame.byteLength)) > 14_000, 'exercise actual post-quantum overhead on full chunks');
       assert.equal(session.status.database === 'failed', false);
+      route.close();
     } finally { stop.abort(); await service; }
   } finally { await session?.close(); await device.close(); }
 });

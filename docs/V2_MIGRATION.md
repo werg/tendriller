@@ -1,5 +1,7 @@
 # Chronolog v2 Cutover, Export & Workspace Re-Enrollment
 
+> Historical v2 transition notes. These commands do not migrate the unreleased ML-DSA-65 / mandatory X-Wing cutover. The current development protocol requires fresh identities and data; no cryptographic upgrade path is provided.
+
 When a Tendriller host cuts over to a new incompatible storage namespace (such as the Chronolog v1 → v2 cutover), pre-v2 pages and device stores cannot migrate in place. This guide documents the exact account, token, and page lifecycle so existing workspaces can recover data cleanly without silent empty recreations.
 
 ## Account, token, and old-page lifecycle

@@ -1,5 +1,5 @@
 /**
- * Host admission evidence: signed Ed25519 host attestations (`signHostAttestationV2`,
+ * Host admission evidence: signed ML-DSA-65 host attestations (`signHostAttestationV2`,
  * verified inside the `chronolog/admission` standard reducer) and invite
  * redemption bookkeeping. The host never signs `$admission` operations or sees
  * epoch keys; key lockboxes live directly in the `$keys` public-control topic.
@@ -53,7 +53,7 @@ export interface SignedHostAttestationV2 {
 /** Host agent keys are base64url; Chronolog and attestations use lowercase hex. */
 export function agentKeyHex(publicKey: string): string {
   const binary = atob(publicKey.replace(/-/g, '+').replace(/_/g, '/'));
-  if (binary.length !== 32) throw new HttpError(400, 'invalid_public_key');
+  if (binary.length !== 1952) throw new HttpError(400, 'invalid_public_key');
   return bytesToHex(Uint8Array.from(binary, char => char.charCodeAt(0)));
 }
 
@@ -117,7 +117,7 @@ const randomHex = (bytes: number) => bytesToHex(crypto.getRandomValues(new Uint8
 
 async function signAttestation(
   t: Tendril,
-  fields: Pick<HostAttestationV2Payload, 'subject' | 'accountId' | 'email' | 'publicKey' | 'wrapKey' | 'label' | 'inviteId'> & { readonly pqWrapKey?: string; readonly groups?: readonly string[] },
+  fields: Pick<HostAttestationV2Payload, 'subject' | 'accountId' | 'email' | 'publicKey' | 'wrapKey' | 'label' | 'inviteId'> & {  readonly groups?: readonly string[] },
 ): Promise<SignedHostAttestationV2> {
   const host = await requireHostAttestationIdentity(t.env);
   const now = t.now();
@@ -133,7 +133,7 @@ async function signAttestation(
     email: fields.email,
     publicKey: fields.publicKey,
     wrapKey: fields.wrapKey,
-    ...(fields.pqWrapKey ? { pqWrapKey: fields.pqWrapKey } : {}),
+
     label: fields.label,
     inviteId: fields.inviteId,
     ...(fields.groups ? { groups: [...fields.groups] } : {}),
@@ -225,7 +225,7 @@ function redemptionAllowed(t: Tendril, invite: ControlInvite, accountId: string)
 
 export async function attestDevice(
   t: Tendril,
-  input: { accountId: string; publicKey: string; wrapKey: string; pqWrapKey?: string; invite?: InviteRedemption; commit(): void },
+  input: { accountId: string; publicKey: string; wrapKey: string; invite?: InviteRedemption; commit(): void },
 ): Promise<SignedHostAttestationV2> {
   const state = await readControlState(t);
   const emails = await accountEmails(t, input.accountId);
@@ -236,7 +236,7 @@ export async function attestDevice(
     email: checked?.email ?? await admissionEmailDigest(t, attestedEmail(t, emails)),
     publicKey: input.publicKey,
     wrapKey: input.wrapKey,
-    ...(input.pqWrapKey ? { pqWrapKey: input.pqWrapKey } : {}),
+
     label: 'Browser device',
     inviteId: checked?.invite.inviteId ?? null,
     groups: await attestedGroups(t, state, input.accountId),
@@ -273,7 +273,7 @@ export async function issueAgentAttestation(t: Tendril, agentId: string): Promis
     email,
     publicKey: agentKeyHex(grant.public_key),
     wrapKey: grant.wrap_key,
-    ...(grant.pq_wrap_key ? { pqWrapKey: grant.pq_wrap_key } : {}),
+
     label: `@${grant.handle}`,
     inviteId: null,
   });
@@ -348,8 +348,7 @@ const sameGroups = (a: readonly string[], b: readonly string[]) => a.length === 
 
 interface AttestedMemberLike {
   readonly publicKey: string;
-  readonly wrapKey?: string;
-  readonly pqWrapKey?: string;
+  readonly wrapKey?: string
   readonly attested?: { readonly accountId?: string; readonly subject?: string; readonly attestation?: { readonly payload?: Partial<HostAttestationV2Payload> } };
 }
 
@@ -384,7 +383,7 @@ export async function groupAttestationRefreshes(t: Tendril, state: ControlState 
       email: typeof recorded.email === 'string' ? recorded.email : null,
       publicKey: m.publicKey,
       wrapKey: m.wrapKey!,
-      ...(m.pqWrapKey ? { pqWrapKey: m.pqWrapKey } : {}),
+
       label: typeof recorded.label === 'string' ? recorded.label : 'Browser device',
       inviteId: null,
       groups: want,

@@ -11,7 +11,7 @@ export const MAX_FUTURE_MS = 1000;
 export const MAX_ACCURACY_M = 100;
 
 export const id = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u.test(value);
-export const deviceId = value => typeof value === 'string' && /^[a-f0-9]{64}$/u.test(value);
+export const deviceId = value => typeof value === 'string' && /^[a-f0-9]{3904}$/u.test(value);
 
 const exactKeys = (value, expected) => value !== null && typeof value === 'object' && !Array.isArray(value)
   && Object.keys(value).sort().join(',') === [...expected].sort().join(',');

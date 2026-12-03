@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createPeerRelay, createPeersClient, PEER_RELAY_LIMITS, PEER_RELAY_PROTOCOL } from '../peers.mjs';
 
-const peerId = 'ab'.repeat(32), remotePeerId = 'cd'.repeat(32), session = '01234567-0123-4123-8123-0123456789ab';
+const peerId = 'ab'.repeat(1952), remotePeerId = 'cd'.repeat(1952), session = '01234567-0123-4123-8123-0123456789ab';
 class Socket extends EventTarget {
   readyState = 1; bufferedAmount = 0; sent = []; closed = 0;
   send(value) { this.sent.push(typeof value === 'string' ? JSON.parse(value) : value); }

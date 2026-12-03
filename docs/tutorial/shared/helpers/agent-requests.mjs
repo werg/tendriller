@@ -3,18 +3,18 @@ import { defineCommand, defineQuery } from '@chronolog/peer-session/browser';
 // Multi-agent Chronolog communication pipe.
 // Use the authenticated event.author, never a claimed author in an input.
 const str = (minLength, maxLength) => ({ type: 'string', minLength, maxLength });
-const hex64 = { type: 'string', minLength: 64, maxLength: 64 };
-const targetItem = { type: 'string', minLength: 1, maxLength: 64 };
+const signingKey = { type: 'string', minLength: 3904, maxLength: 3904 };
+const targetItem = { type: 'string', minLength: 1, maxLength: 3904 };
 
 export const agentRequestTopics = Object.freeze(['agent/message', 'agent/receipt']);
 export const agentBusTopics = agentRequestTopics;
 
-/** Normalize a 64-char hex or 32-byte base64url/base64 Ed25519 public key to lowercase 64-char hex. */
+/** Normalize a 1952-byte ML-DSA-65 public key from hex or base64url/base64 to 3904 lowercase hex characters. */
 export function normalizePublicKeyHex(value) {
   if (typeof value !== 'string') return null;
   const trimmed = value.trim();
-  if (/^[a-f0-9]{64}$/iu.test(trimmed)) return trimmed.toLowerCase();
-  if (/^[A-Za-z0-9+/_-]{43,44}={0,2}$/u.test(trimmed)) {
+  if (/^[a-f0-9]{3904}$/iu.test(trimmed)) return trimmed.toLowerCase();
+  if (/^[A-Za-z0-9+/_-]{2603,2604}={0,2}$/u.test(trimmed)) {
     try {
       const b64 = trimmed.replace(/-/g, '+').replace(/_/g, '/');
       const padded = b64 + '='.repeat((4 - (b64.length % 4)) % 4);
@@ -26,16 +26,16 @@ export function normalizePublicKeyHex(value) {
         bytes = new Uint8Array(bin.length);
         for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
       }
-      if (bytes.length !== 32) return null;
+      if (bytes.length !== 1952) return null;
       let hex = '';
-      for (let i = 0; i < 32; i++) hex += bytes[i].toString(16).padStart(2, '0');
+      for (let i = 0; i < 1952; i++) hex += bytes[i].toString(16).padStart(2, '0');
       return hex;
     } catch { return null; }
   }
   return null;
 }
 
-const validRecipient = value => value === '*' || (typeof value === 'string' && /^[a-f0-9]{64}$/u.test(value));
+const validRecipient = value => value === '*' || (typeof value === 'string' && /^[a-f0-9]{3904}$/u.test(value));
 const validHandle = value => value === '*' || (typeof value === 'string' && /^[a-z][a-z0-9_-]{1,31}$/u.test(value));
 const validRoom = value => typeof value === 'string' && /^[a-z0-9][a-z0-9_:/-]{0,63}$/u.test(value);
 
@@ -69,7 +69,7 @@ export const agentRequestCommands = Object.freeze({
         },
         inReplyTo: {
           type: 'object',
-          properties: { author: hex64, operationId: str(1, 512) },
+          properties: { author: signingKey, operationId: str(1, 512) },
           required: ['author', 'operationId'],
           additionalProperties: false,
         },
@@ -93,7 +93,7 @@ export const agentRequestCommands = Object.freeze({
       if (input.toHandles !== undefined && (!Array.isArray(input.toHandles) || input.toHandles.some(item => !validHandle(item)))) {
         throw Error('AGENT_MESSAGE_TO_HANDLES_INVALID');
       }
-      if (input.inReplyTo && !/^[a-f0-9]{64}$/u.test(input.inReplyTo.author)) {
+      if (input.inReplyTo && !/^[a-f0-9]{3904}$/u.test(input.inReplyTo.author)) {
         throw Error('AGENT_MESSAGE_REPLY_AUTHOR_INVALID');
       }
       return [{ topic: 'agent/message', input }];
@@ -104,7 +104,7 @@ export const agentRequestCommands = Object.freeze({
     input: {
       type: 'object',
       properties: {
-        messageAuthor: hex64,
+        messageAuthor: signingKey,
         messageOperationId: str(1, 512),
         runId: str(1, 128),
         state: { type: 'string', enum: ['seen', 'thinking', 'done', 'error'] },
@@ -113,7 +113,7 @@ export const agentRequestCommands = Object.freeze({
       additionalProperties: false,
     },
     prepare(input) {
-      if (!/^[a-f0-9]{64}$/u.test(input.messageAuthor)) {
+      if (!/^[a-f0-9]{3904}$/u.test(input.messageAuthor)) {
         throw Error('AGENT_RECEIPT_AUTHOR_INVALID');
       }
       return [{ topic: 'agent/receipt', input }];
@@ -377,7 +377,9 @@ const positiveMs = value => Number.isSafeInteger(value) && value > 0;
  * Announcements are sent only while at least one peer is connected.
  */
 export function announceAgentPresence(session, {
-  consumerId = session?.identity?.publicKey,
+  // The authenticated frame already identifies the signer. Keep this worker-local
+  // label bounded instead of repeating its 1,952-byte public key in each payload.
+  consumerId = 'agent',
   runId = crypto.randomUUID(),
   role = 'agent',
   topics = ['chat'],
@@ -711,7 +713,7 @@ export async function streamAgentReply(session, {
   signal,
 }) {
   if (!session?.signals) throw Error('AGENT_STREAM_SESSION_REQUIRED');
-  if (!presenceText(messageAuthor) || !presenceText(messageOperationId, 512)) throw Error('AGENT_STREAM_REFERENCE_INVALID');
+  if (typeof messageAuthor !== 'string' || !/^[a-f0-9]{3904}$/u.test(messageAuthor) || !presenceText(messageOperationId, 512)) throw Error('AGENT_STREAM_REFERENCE_INVALID');
   const payload = {
     messageAuthor,
     messageOperationId,
@@ -721,7 +723,7 @@ export async function streamAgentReply(session, {
     atMs: Date.now(),
   };
   const encoder = new TextEncoder();
-  while (encoder.encode(JSON.stringify(payload)).length > 12 * 1024) {
+  while (encoder.encode(JSON.stringify(payload)).length > 9 * 1024) {
     if (!payload.text.length) throw Error('AGENT_STREAM_TOO_LARGE');
     payload.text = Array.from(payload.text).slice(0, Math.floor(Array.from(payload.text).length * 0.8)).join('');
   }
