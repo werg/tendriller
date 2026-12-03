@@ -69,10 +69,20 @@ process.stdout.write(JSON.stringify({ handle, self, info, hubConnected }));
   return JSON.parse((await result).stdout);
 }
 
-async function service(page) {
+async function onService(page, read, input) {
   // Fetch inside Chromium so its certificate pin, DNS rules and real cookies
-  // apply; Playwright's separate API request client does not use those rules.
-  const value = await page.evaluate(async () => {
+  // apply. Home lives on a separate page origin; never resolve service routes
+  // against it or replace the browser's real cookie with a synthetic API token.
+  const servicePage = await page.context().newPage();
+  try {
+    const response = await servicePage.goto(running.serviceOrigin + '/auth/me');
+    assert(response?.ok(), 'The retained browser session authenticates on the service origin.');
+    return await servicePage.evaluate(read, input);
+  } finally { await servicePage.close(); }
+}
+
+async function service(page) {
+  const value = await onService(page, async () => {
     const read = async path => {
       const response = await fetch(path, { cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(5000) });
       if (!response.ok) throw Error('LOCAL_SERVICE_READ_FAILED');
@@ -89,6 +99,20 @@ async function service(page) {
   return value.me.accountId;
 }
 
+async function home(page, accountId) {
+  // /dashboard redirects through page sign-in and may commit more than one
+  // navigation. Wait for the actual Home UI rather than an intermediate URL.
+  await page.getByRole('tablist', { name: 'Home sections', exact: true }).waitFor({ state: 'visible' });
+  assert(new URL(page.url()).hostname.endsWith('.pages.localhost'), 'The owner reaches the local Home page origin.');
+  const overview = await page.evaluate(async () => {
+    const response = await fetch('./_tendril/account/overview', { cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(5000) });
+    if (!response.ok) throw Error('LOCAL_HOME_READ_FAILED');
+    return response.json();
+  });
+  assert.equal(overview.account.id, accountId, 'Home is authenticated to the same owner.');
+  assert.equal(overview.serviceOrigin, running.serviceOrigin);
+}
+
 async function claimAndCheck(page, handle, accountId) {
   // People get open_url (the service's page sign-in step); the browser must end on page_url.
   assert.equal(typeof handle.open_url, 'string', 'Created pages report an open_url.');
@@ -101,28 +125,36 @@ async function claimAndCheck(page, handle, accountId) {
   assert.equal(info.application.id, handle.application.id);
   assert.equal(info.id, handle.id); assert.equal(info.owner_account_id, accountId);
   await page.goto(running.serviceOrigin + '/dashboard');
+  await home(page, accountId);
+  const homeUrl = page.url();
   const openLink = page.locator(`a[href="${handle.open_url}"]`).first();
   await openLink.waitFor({ state: 'visible', timeout: 15_000 });
-  // Dashboard links enter through the service's first-open sign-in route. Verify
-  // that actual link takes the owner back to the exact claimed page.
-  stage = 'dashboard page open after owner claim';
-  await Promise.all([page.waitForURL(handle.page_url), openLink.click()]);
-  await page.goto(running.serviceOrigin + '/dashboard');
+  // Home keeps itself open while its real page card enters the service's
+  // first-open sign-in route in a new tab.
+  stage = 'Home page open after owner claim';
+  const [opened] = await Promise.all([page.context().waitForEvent('page'), openLink.click()]);
+  try {
+    await opened.waitForURL(handle.page_url);
+    assert.equal(opened.url(), handle.page_url, 'Home opens the exact claimed page.');
+    assert.equal(page.url(), homeUrl, 'Opening a page preserves Home.');
+  } finally { await opened.close(); }
 }
 
 try {
   let page = await start();
   stage = 'owner login';
-  await Promise.all([
-    page.waitForURL(u => u.href.startsWith(running.serviceOrigin + '/dashboard') || u.hostname !== new URL(running.serviceOrigin).hostname),
+  const [login] = await Promise.all([
+    page.waitForResponse(response => response.url() === running.serviceOrigin + '/auth/test' && response.request().method() === 'POST'),
     page.getByRole('button', { name: 'Open test account', exact: true }).click(),
   ]);
+  assert.equal(login.status(), 303, 'The ordinary owner login accepts the private test token.');
   const accountId = await service(page);
+  await home(page, accountId);
   stage = 'packed SDK creation and browser owner claim';
   const { handle } = await sdk();
   await claimAndCheck(page, handle, accountId);
   stage = 'public release documentation and assets';
-  const served = await page.evaluate(async runtime => Promise.all([
+  const served = await onService(page, async runtime => Promise.all([
     '/docs/BUILD_AN_APP.md', `/_tendril/runtime/${runtime}/kernel.mjs`,
   ].map(async path => {
     const response = await fetch(path, { redirect: 'error', signal: AbortSignal.timeout(5000) });
