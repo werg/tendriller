@@ -122,7 +122,7 @@ it('lists the expanded built-in provider catalog and supports BYO custom OAuth 2
   expect(gAuthUrl.searchParams.get('scope')).toBe('https://www.googleapis.com/auth/tasks.readonly');
 });
 
-it('Tier A (agent-held): X-Wing-seals tokens to agent wrapKey with zero plaintext in D1, wipes on ack, and supports stateless refresh', async () => {
+it('Tier A (agent-held): ML-KEM-768-seals tokens to agent wrapKey with zero plaintext in D1, wipes on ack, and supports stateless refresh', async () => {
   const wrapPair = await generateWrapKeyPair();
   const h = await create({ name: 'Zero-trust sync', agentKeys: { wrapKey: wrapPair.publicKeyHex } });
   const headers = { Cookie: h.session!, 'Content-Type': 'application/json', Origin: BASE };
@@ -181,7 +181,7 @@ it('Tier A (agent-held): X-Wing-seals tokens to agent wrapKey with zero plaintex
     expect(dbRow?.sealed_handoff).not.toContain('SECRET_TIER_A_ACCESS');
     expect(dbRow?.sealed_handoff).not.toContain('SECRET_TIER_A_REFRESH');
 
-    // Agent fetches & unseals with its private X-Wing wrapKey
+    // Agent fetches & unseals with its private ML-KEM-768 wrapKey
     const listRes = await agentReq(h.token, 'GET', '/api/agent/connections');
     expect(listRes.status).toBe(200);
     const { connections } = await listRes.json() as { connections: Array<{ id: string; sealed_handoff?: any }> };
@@ -475,7 +475,7 @@ it('Tier B agent auto-handoff and Hosted MCP tools invoke external connections w
   });
 
   try {
-    // 1. Workspace agent initiates Tier B -> callback X-Wing-seals K_conn to agent wrapKey -> agent unseals, acks, invokes!
+    // 1. Workspace agent initiates Tier B -> callback ML-KEM-768-seals K_conn to agent wrapKey -> agent unseals, acks, invokes!
     const agStart = await (await agentReq(h.token, 'POST', '/api/agent/connections/connect', {
       provider: 'custom:calapi', tier: 'host-brokered', custody: 'personal', actions: ['http:request'],
     })).json() as { connection_id: string; state: string };

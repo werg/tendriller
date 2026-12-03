@@ -73,7 +73,7 @@ async function buildMockedHomeBundle() {
             const folders = [...new Set(arr.map(l => l.folder || 'General'))];
             return { value: { links: arr, folders } };
           }
-          if (topic === 'homeRecovery') {
+          if (topic === 'homeAccess') {
             if (args?.list) return { value: [] };
             return { value: null };
           }
@@ -150,7 +150,7 @@ test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light 
     }
     if (url.pathname === '/configuration.json') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ applicationId: 'a'.repeat(64), params: { title: 'My Home', scope: 'account' } }));
+      res.end(JSON.stringify({ applicationId: 'a'.repeat(64), homeSetup: {format:'tendriller-home-setup/v1',kind:'personal',scope:'account',pageId:'home',applicationId:'a'.repeat(64)}, params: { title: 'My Home', scope: 'account' } }));
       return;
     }
     if (url.pathname === '/_tendril/participants/steward') {

@@ -14,10 +14,10 @@ legacy verifier, algorithm negotiation, or upgrade path.
 ## Required application boundaries
 
 - Pin clean, matching Chronolog authority, session and pack archives containing
-  ML-DSA-65 identities and mandatory X-Wing key encapsulation.
+  ML-DSA-65 identities and mandatory ML-KEM-768 key encapsulation.
 - Use the complete 1,952-byte signing public key and 3,309-byte signature for
   identities, host attestations, broadcasts and signed request proofs.
-- Use one 1,216-byte X-Wing wrap key. Remove the separate optional `pqWrapKey`
+- Use one 1,184-byte ML-KEM-768 wrap key. Remove the separate optional `pqWrapKey`
   and every classical-only X25519 envelope or key-distribution path.
 - Preserve original signed operation bytes for retries. ML-DSA signing is
   randomized, so signing a second time is not an exact retry.
@@ -27,10 +27,11 @@ legacy verifier, algorithm negotiation, or upgrade path.
   archive bytes and update source-linked contributor guidance.
 
 Implementation details, exact key formats and remaining external boundaries are
-recorded in [Post-quantum security](POST_QUANTUM_SECURITY.md). The optional
-device-registry proof backend is disabled pending complete v2 ML-DSA-65 receipt
-and portable-verifier qualification; verified full replay remains the supported
-sharing path during that work.
+recorded in [Post-quantum security](POST_QUANTUM_SECURITY.md). The obsolete
+device-registry proof backend has been removed. The unified sequence backend
+proves authored attributes, bounded records and native authority computations;
+its rebuilt images require fresh receipt and portable-verifier qualification.
+Home uses independently verified native authority history during that work.
 
 ## Implementation checklist
 
@@ -54,8 +55,8 @@ external infrastructure is post-quantum.
 | Signing identity | ML-DSA-65 public key: 1,952 bytes / 3,904 lowercase hex; agent registration: 2,603 unpadded base64url characters |
 | Signature | ML-DSA-65: 3,309 bytes, with Chronolog's fixed signing context and the existing signed purpose domain |
 | Signing secret | 32-byte seed imported into a destroyable opaque handle; callers never serialize an expanded private key |
-| Wrapping identity | One X-Wing public key: 1,216 bytes / 2,432 lowercase hex; one 32-byte private seed |
-| Handoff envelope | `{v:1, alg:"X-Wing/HKDF-SHA256/AES-256-GCM", enc, ct}`; `enc` is the complete 1,120-byte encapsulation, `ct` is canonical unpadded base64url |
+| Wrapping identity | One ML-KEM-768 public key: 1,184 bytes / 2,368 lowercase hex; one 64-byte d||z private seed |
+| Handoff envelope | `{v:1, alg:"ML-KEM-768/HKDF-SHA256/AES-256-GCM", enc, ct}`; `enc` is the complete 1,088-byte encapsulation, `ct` is canonical unpadded base64url |
 | Broadcast configuration | `BROADCAST_SIGNING_KEY`: `{kid,alg:"ML-DSA-65",publicKey,seed}`; `BROADCAST_PUBLIC_KEYS`: public records without seeds |
 | Host attestation configuration | `HOST_ATTESTATION_KEY`: `{publicKey:<3904 hex>,privateKey:<64 hex seed>}` |
 | Owned OAuth issuer | `RS256`, RSA of at least 3,072 bits, as the interoperable JOSE boundary; this remains classical cryptography |
@@ -63,7 +64,7 @@ external infrastructure is post-quantum.
 Hosted signing-seed handoffs authenticate `tendriller-mcp-keys/v1` and the page,
 application and grant context. Outbound OAuth handoffs authenticate
 `tendriller-agent-oauth/v1` and the connection, agent and provider context. Live
-tunnel traffic uses authenticated Chronolog signals and X-Wing HPKE with the
+tunnel traffic uses authenticated Chronolog signals and ML-KEM-768 HPKE with the
 exact application, topic and tunnel, plus SHA-256 fingerprints of both complete
 participant identities and endpoint wrapping keys, in its authenticated context.
 Each payload chunk is bounded at 2048 bytes to leave room for the full keys,

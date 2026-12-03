@@ -1,7 +1,8 @@
 # Session readiness, one sync scheduler, explicit coverage (design)
 
-Status: design, for review. Implementation follows in four separate steps (below), each with the
-full `npm run check`, chaos seeds 31 and 7, and the cold-agent bench.
+Status: scheduler design with the mandatory verification boundary updated.
+Foreign snapshots cannot supply state before independent verification. Validate
+changes with `npm run check`, chaos seeds 31 and 7, and the cold-agent bench.
 
 ## Why
 
@@ -30,11 +31,11 @@ Chronolog 37fb4b0), never from host-side facts:
 ```js
 readiness = {
   access: 'none' | 'awaiting' | 'reader' | 'writer' | 'administrator' | 'removed',
-  control: 'own' | 'provisional' | 'trusted',   // status.controlSnapshot (absent: own)
-  state:   'own' | 'provisional' | 'trusted',   // status.snapshot
+  control: 'own' | 'pending-verification',   // status.controlSnapshot (absent: own)
+  state:   'own' | 'pending-verification',   // status.snapshot
   history: 'current' | 'catching-up',           // status.extensions.history
   keys:    status.keyState,
-  settled: control !== 'provisional' && state !== 'provisional' && history === 'current',
+  settled: control !== 'pending-verification' && state !== 'pending-verification' && history === 'current',
 }
 ```
 
@@ -48,19 +49,18 @@ readiness = {
 - Transition edges are named events (`became-reader`, `control-settled`, `state-settled`,
   `removed`) so "do X once when Y" is one subscription, not a hand-rolled `wasReader`.
 
-## 2. Fast paths verify themselves afterwards
+## 2. Verify foreign computation before adoption
 
-Each fast path records what it skipped and checks it cheaply once the skipped work is possible:
+Foreign application and control bundles remain `pending-verification` until
+original signed history is independently replayed and the result matches. The
+candidate supplies no reads, permission decisions, authoring base, checkpoint or
+export. A mismatch rejects the bundle and reports its sealer. An admission-policy
+checkpoint is not a proof of arbitrary computation.
 
-| Fast path | Cheap check | On mismatch |
-|---|---|---|
-| Trusted application snapshot | When its covered envelopes are all held: the folded op count and the state root of the covered prefix equal the bundle header's (counts and digests, no full scan) | Reject the bundle (`snapshotRejections`), rematerialize from held facts, report the sealer |
-| Provisional/trusted control bundle | Existing background replay; readiness flips `control` and fires `control-settled` | Existing rejection, now one event for every consumer |
-| Checkpoint export | Header coverage = exactly the folded envelope ids (no held-but-unfolded or undecryptable ids) | Do not upload |
-| Prestart (Worker before admission) | Readiness `awaiting` → `reader` edge drives the first reader round | n/a (ordering only) |
-
-Checks run only after the fast path was taken; a page that never took one pays nothing. The
-snapshot-content part depends on the Chronolog fix for the trusted-adoption bug.
+Only locally verified execution can produce an opaque in-process frontier.
+Serialized caches replay originals; missing facts fail closed. Export covers
+exactly the locally folded operation and envelope identities. A saved local UI
+view may be painted as stale while its owner opens, but has no authorization role.
 
 ## 3. One sync scheduler per session (`session/sync-scheduler.mjs`)
 
@@ -91,25 +91,18 @@ scope owners: they react to round results and readiness edges and call `dirty`. 
 (`schedule`, `scheduleAdmissionPoll`, `scheduleRemovalConfirmation`, `indexTimer`, writer delay
 timers except the jittered checkpoint delay, which becomes a `dirty('checkpoint', { at })`) go away.
 
-## 4. Host-sync coverage as a state machine
+## 4. Host-sync retains original history
 
-One coverage per sync scope (`mailbox`: a private snapshot's envelopes; `control`: a public
-snapshot's operations), both the same pure reducer (`coverageTransition`) and object
-(`createCoverage` in `session/host-sync.mjs`).
+Every missing original operation or immutable archive segment is fetched,
+including history named by snapshot candidates. A candidate's coverage never
+marks those facts as held and never suppresses a control or mailbox round.
+Completed segment downloads can be cached by content identity; interrupted
+rounds retry without pretending their missing suffix is available.
 
-```
-none ──cover(ids)──▶ covered ──round ok & reader & verifying──▶ backfilling ──reconciled──▶ held
-  ▲                    │  ▲   ──audit & reader──────────────────▲      │
-  └──────(rejected)────┘  └────────────(failed / not reader)───────────┘
-```
-
-- `covered`: rounds reconcile the scope as if holding `ids`; the link skips the scope meanwhile.
-- `backfilling`: one background reconcile without the cover. Entered only when something replays
-  the covered facts: readiness `state === 'provisional'` (a `verify` bundle's verifying replay), or
-  an explicit audit (`hostSync.audit()`, then `session.auditSnapshot()`). A trusted bundle stays
-  `covered`, so its history is never downloaded or merged twice. On failure or a non-reader
-  readiness it returns to `covered` (never drops the cover).
-- `held`: cover cleared. A rejected snapshot returns to `none` and schedules a round.
+`hostSync.audit()` forces archive backfill before `session.auditSnapshot()`.
+Independent verification is mandatory even if no user invokes an audit. Storage
+may move originals to durable archives but a signed checkpoint never authorizes
+permanent deletion of the evidence required to reproduce state.
 
 ## 5. Harness reflects production
 
@@ -121,11 +114,11 @@ none ──cover(ids)──▶ covered ──round ok & reader & verifying──
 ## Order of work
 
 1. (5) harness: done first, so later steps are measured on a production-like transport.
-2. (4) coverage state machine: smallest, isolated in host-sync.
+2. (4) original-history backfill: isolated in host-sync.
 3. (1) readiness: introduce, then migrate consumers one by one (admission, participation,
    host-sync, checkpoint writer, views); delete each consumer's own derivation.
 4. (3) scheduler: absorbs the admission-wake poll and heartbeat; removes per-module timers.
-5. (2) invariants: after the Chronolog trusted-adoption fix; uses readiness edges.
+5. (2) mandatory verification invariants: use readiness edges.
 
 Guardrails for every step: idle zero-timer/zero-traffic, push-first with bounded fallbacks,
 agent-only first visit admits in < 1 s, breaking internal APIs allowed (no compatibility shims).

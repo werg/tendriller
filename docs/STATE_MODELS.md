@@ -2,7 +2,7 @@
 
 In Chronolog, every Tendriller application is a single global deterministic reducer whose state is a map of topics. One topic (`$reducers`) maps each topic name to a hash-pinned QuickJS-NG ES Module (`cas:sha256-...`) or pure WASM module stored in a Merkle-DAG Content-Addressed Store (CAS).
 
-Every browser tab, Node 22.15+ agent, and opt-in Hosted MCP Worker (host-trusted: the server holds that grant's wrap key, so a host operator could unwrap it) runs the exact same unified QuickJS-NG + `sqlite-cas.wasm` runtime directly from `$reducers` with deep-frozen inputs (`state`, `tx`, `ctx.config`, `ctx.topic()`), `ctx.can()`, `ctx.reject()`, `chronolog:crypto` (`crypto@3`: SHA-256, HMAC-SHA256, ML-DSA-65, WebAuthn P-256), and pre-flight `session.simulate()`.
+Every browser tab, Node 22.15+ agent, and opt-in Hosted MCP Worker (host-trusted: the server holds that grant's wrap key, so a host operator could unwrap it) runs the exact same unified QuickJS-NG + `sqlite-cas.wasm` runtime directly from `$reducers` with deep-frozen inputs (`state`, `tx`, `ctx.config`, `ctx.topic()`), `ctx.can()`, `ctx.reject()`, `chronolog:crypto` (`crypto@4`: SHA-256, HMAC-SHA256, ML-DSA-65, WebAuthn P-256), and pre-flight `session.simulate()`.
 
 | Requirement | Start with |
 | --- | --- |
@@ -201,7 +201,7 @@ A page using it sets `executionProfile: 'chronolog-v2-sqlite'` in its setup and 
 
 A page needs SQLite only when one of its topics binds a SQLite reducer. Genesis binds none by default: the page's Git source repository (`chronolog/source`, itself SQL-backed) is bound by its first write (`createSourceRepo(session).init()`, `tendril source init`). From then on every replica of that page loads `sqlite-cas.wasm`, so a page that keeps source passes `sqliteWasmUrl` like any other SQL page.
 
-Custom SQL reducers can also import `{ openDb } from 'chronolog:sqlite'` and `{ applyRls, groupBoxPolicy, sealRecipientsPolicy, getOwnedTables, recordTableOwners } from 'chronolog/rls'` directly (or use `defineSqlReducer` from `chronolog/sqlite-helpers`), and verify signatures inside reducers via `chronolog:crypto` (`crypto@3`: SHA-256, HMAC-SHA256, ML-DSA-65, and P-256 `verifyP256(pub, msg, sig, 'der' | 'compact')` for WebAuthn). Pack reducers and npm dependencies deterministically into `chronolog-pkg/v1` packages with `@chronolog/pack` (`tendril reducers publish <spec> <file> --pack`).
+Custom SQL reducers can also import `{ openDb } from 'chronolog:sqlite'` and `{ applyRls, groupBoxPolicy, sealRecipientsPolicy, getOwnedTables, recordTableOwners } from 'chronolog/rls'` directly (or use `defineSqlReducer` from `chronolog/sqlite-helpers`), and verify signatures inside reducers via `chronolog:crypto` (`crypto@4`: SHA-256, HMAC-SHA256, ML-DSA-65, and P-256 `verifyP256(pub, msg, sig, 'der' | 'compact')` for WebAuthn). Pack reducers and npm dependencies deterministically into `chronolog-pkg/v1` packages with `@chronolog/pack` (`tendril reducers publish <spec> <file> --pack`).
 
 ## Model 3: Unified `$admission`, kernel-enforced `$seals`, & `session.simulate()`
 

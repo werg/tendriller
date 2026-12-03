@@ -58,7 +58,7 @@ under `.tendriller/upgrade/<time>/local/`; `--plan` changes nothing. An installe
 predates this command runs the new kit's own tools archive instead:
 `node <extracted tools archive>/bin/tendril.mjs workspace upgrade --workspace DIR --kit KIT_DIR`
 ([Build an app](../BUILD_AN_APP.md) has the full verified sequence). `workspace reenroll`
-keeps the current ML-DSA-65 signer and mandatory X-Wing pair when changing the account credential.
+keeps the current ML-DSA-65 signer and mandatory ML-KEM-768 pair when changing the account credential.
 
 ## Create or join a workspace
 
@@ -83,10 +83,10 @@ tendril workspace adopt --service https://YOUR_HOST --credential FILE
 host derives the owner from the linked account, so no email is needed.
 
 `workspace init` checks readiness and the host contract, creates the shared
-ML-DSA-65 signing key in `.tendriller/agent/identity.sqlite` and the X-Wing pair in
-`.tendriller/agent/wrap-key.json` (`publicKey`: 2432 hex, `privateKey`: 64 hex seed),
+ML-DSA-65 signing key in `.tendriller/agent/identity.sqlite` and the ML-KEM-768 pair in
+`.tendriller/agent/wrap-key.json` (`publicKey`: 2368 hex, `privateKey`: 64 hex seed),
 registers an unclaimed agent for that owner (`POST /api/agents`, sending the 2603-character
-base64url signing key and 2432-hex `wrapKey`) and saves its `ta_` token and public keys in
+base64url signing key and 2368-hex `wrapKey`) and saves its `ta_` token and public keys in
 `.tendriller/agent/credential.json` (mode 600). One key bundle serves every page of the agent. The owner claims the agent by
 signing in to any page it created. `workspace join` registers the agent under the
 inviting account instead. Both write `tendriller.json`:
@@ -128,7 +128,6 @@ tendril page agent-grant notes admin|writer|reader   # rights your attested agen
 tendril page invite notes --email friend@example.com | --open | --public [--max N] [--expires DAYS] [--role reader|writer|admin]
 tendril page revoke-invite notes INVITE_ID
 tendril page signals notes [writers|readers|open]   # who may publish presence/live signals
-tendril page snapshot-trust notes [verify|administrators|none]   # whose snapshots a new device adopts without replay
 tendril page min-client-version notes [SEMVER|--clear]           # advisory minimum Chronolog client SemVer ($admission.minClientVersion)
 tendril page passkey notes [status|account|page|off|remove] [--no-publish]   # passkey unlock for your new devices (default account)
 tendril page group notes [--add github-team:acme/eng --role writer] [--remove RULE_ID]
@@ -161,7 +160,7 @@ tendril template update [<name>] [--repo DIR] [--force]                 # update
 tendril template publish <name> [--to account|org:<name>] [--repo DIR]  # publish a template to your E2EE Home Tendril library
 tendril home show | init [--org SCOPE] [--handle H] [--slug S]          # canonical Personal / Org E2EE Home Tendril
 tendril home set <slug> [--org SCOPE] | clear [--org SCOPE]             # update or clear Personal / Org Home pointer
-tendril home rotate [<slug>]                                            # replace enrolled child keys and revoke previous keyrings
+tendril home rotate [<slug>] [--org <scope>]                            # renew target bridges to the current Home access group
 tendril home link <slug> [--org SCOPE] [--folder NAME]                  # bookmark in Home, enrolling recovery on a personal Home
 tendril template show session [--repo .]           # digest, source folder, instances and whether each is current
 tendril template new code-review --from session --repo . [--title T]  # bespoke repo template
@@ -256,7 +255,7 @@ lease until it stops. `--allow-readers` enables GET and HEAD for admitted reader
 
 The admission commands attach to the page owner inside the running agent program
 and call its admission actions with the agent's own signer; the host never signs
-membership. `page devices` returns `{phase, paranoid, ownerGrant, agentGrant, signalPolicy, snapshotTrust, administrator, members,
+membership. `page devices` returns `{phase, paranoid, ownerGrant, agentGrant, signalPolicy, administrator, members,
 pending, invites}`. Only a page administrator can approve, remove, invite or change
 paranoid mode; the error names this device's role. The page creator is an administrator
 (the agent that ran `init`). Any other agent granted to the page is admitted by any
@@ -288,11 +287,7 @@ item-level `$admission` action, so changes made on different devices merge field
 field. `signals` sets who may publish presence and live frames: `writers` (the default),
 `readers` or `open`. In every preset the page's rules accept `agent/*` signals only from
 agent members (viewers may still send `agent/presence/ping` and `agent/rpc/req`); every peer enforces this.
-`snapshot-trust` sets whose snapshot bundles a new device adopts without replaying history:
-`verify` (the default: adopt, serve reads, verify by background replay), `administrators`
-(trust bundles an administrator sealed: a fast cold start that trusts administrators not to
-forge state) or `none` (always replay). Set it at creation with
-`npm run init -- <slug> --snapshot-trust verify|administrators|none`.
+Snapshot computation is independently verified in every mode.
 `min-client-version` sets (or with `--clear` removes) the advisory minimum Chronolog
 outer-shell SemVer (`$admission.minClientVersion`); older clients still read, write, and replay
 normally while surfacing `status.clientUpgradeRecommended`. Set it at creation with
@@ -313,7 +308,7 @@ default, one passkey for all pages through the service broker), `page` (a passke
 only) or `off`; it rebuilds and republishes the page unless `--no-publish`. `off` and `remove`
 also remove the passkey keyrings (an administrator action that rotates the key). See
 [Passkey unlock](../PASSKEY_UNLOCK.md). All but
-`devices`, and `signals` or `snapshot-trust` without a value, need an administrator: the creator agent is
+`devices`, and `signals` without a value, need an administrator: the creator agent is
 one; owner devices are not unless promoted. See
 [security scenarios](../SECURITY_SCENARIOS.md).
 
@@ -466,7 +461,7 @@ tendril --page notes admission submit '{"record":"<canonical evidence record hex
 
 # Membership: roster, admit (with key grants for every retained epoch), remove (always rotates)
 tendril --page notes admission members
-tendril --page notes admission set-member '{"publicKey":"<3904-hex>","wrapKey":"<2432-hex>","writer":true}' --operation mem-1
+tendril --page notes admission set-member '{"publicKey":"<3904-hex>","wrapKey":"<2368-hex>","writer":true}' --operation mem-1
 tendril --page notes admission remove-member <3904-hex> --operation mem-2
 tendril --page notes admission invite '{"role":"writer"}' --operation inv-1
 
@@ -521,7 +516,7 @@ Command reference (`tendril help`):
 | `admission schedule --kind open\|signed-frontier\|threshold-quorum\|member-quorum` | Sign a `$admission` `schedulePolicy` taking effect after `--effective-after MS` (default now + 5 s). `member-quorum` counts administrators |
 | `admission close --through MS`, `admission notarize`, `admission submit <record>` | Issue, notarize through the host, or submit admission evidence |
 | `admission members` | `$admission` roster (members carry `admittedBy`) |
-| `admission set-member <member-json>` | Admit through `admitMember`: updates `$admission` and grants key boxes (mandatory X-Wing) for the retained epochs in one op |
+| `admission set-member <member-json>` | Admit through `admitMember`: updates `$admission` and grants key boxes (mandatory ML-KEM-768) for the retained epochs in one op |
 | `admission remove-member <pk>` | Remove the member; always rotates every key group whose latest epoch the member holds |
 | `admission invite\|revoke-invite\|set-open\|set-admin\|set-antispam\|block-author\|unblock-author\|vouch-author <json\|pk>` | The matching `$admission` actions |
 | `admission multisig-propose\|multisig-approve\|multisig-cancel` | `multisigAdmission` proposals |

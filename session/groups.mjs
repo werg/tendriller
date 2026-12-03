@@ -25,7 +25,7 @@ export const GROUP_REQUESTS_BINDING = Object.freeze({ module: 'chronolog/groups'
 const LABEL = /^[a-z][a-z0-9-]{0,63}$/u;
 const SELECTOR = /^(?:owner|agents|role:(?:admin|writer|reader)|account:[A-Za-z0-9._:@+-]{1,128}|pk:[0-9a-f]{3904})$/u;
 const SIGNING = /^[0-9a-f]{3904}$/u;
-const WRAP = /^[0-9a-f]{2432}$/u;
+const WRAP = /^[0-9a-f]{2368}$/u;
 const HEX = /^[0-9a-f]{64}$/u;
 const failure = (code, message, extra = {}) => Object.assign(new Error(message), { code, ...extra });
 const ROLE_ALIASES = Object.freeze({ admin: 'role:admin', writer: 'role:writer', reader: 'role:reader', administrator: 'role:admin' });

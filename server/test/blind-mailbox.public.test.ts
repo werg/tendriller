@@ -248,7 +248,7 @@ describe('Chronolog v2 blind store-and-forward mailbox & blockedAuthors moderati
       accounts: meta.admissionAccounts,
       privateLog: true,
       keysPolicy: {
-        minSuite: 'hpke-xwing-aes256gcm',
+        minSuite: 'hpke-mlkem768-aes256gcm',
         paddingBucketBytes: 512,
         hideEnvelopeAuthor: true,
       },
@@ -293,7 +293,7 @@ describe('Chronolog v2 blind store-and-forward mailbox & blockedAuthors moderati
       sqliteWasmModule: sqliteCasWasm,
     });
     try {
-      // Admit peer with PQ key -> creates epoch 0 with X-Wing suite + mailboxVerifyKey. The member
+      // Admit peer with PQ key -> creates epoch 0 with ML-KEM-768 suite + mailboxVerifyKey. The member
       // record carries the host attestation the enrollment returned (OAuth auto-admission): a
       // host-attestation v2 with `grant: 'member'` in the `$admission` update, which private logs
       // accept (only op-level pass attestations are refused there).

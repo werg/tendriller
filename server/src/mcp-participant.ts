@@ -2,9 +2,9 @@
  * Opt-in hosted Chronolog v2 MCP participant inside the Tendril Durable Object.
  *
  * - Zero plaintext keys and zero plaintext application data at rest:
- *   * `mcp_connections.wrapped_keys` holds the X-Wing-sealed `{ signingSeedHex, signingPublicKey }`; never
+ *   * `mcp_connections.wrapped_keys` holds the ML-KEM-768-sealed `{ signingSeedHex, signingPublicKey }`; never
  *     page keys.
- *   * The hosted identity is an on-log member whose wrap key is the OAuth grant's X-Wing key, so
+ *   * The hosted identity is an on-log member whose wrap key is the OAuth grant's ML-KEM-768 key, so
  *     its epoch keys are ordinary `$keys` lockboxes: rotations keep it readable while connected,
  *     and disconnecting removes it from `$admission` (an administrator device signs that).
  *   * `mcp_store` holds encrypted Chronolog v2 operation envelopes (`envelope/<digest>`) and
@@ -18,10 +18,10 @@
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import sqliteCasWasm from '@chronolog/peer-session/sqlite-cas.wasm';
 import {
-  bytesToHex, computeIncludedSetDigest, decodeRecord, hasCheckpointCoverage, importSigningIdentity, destroySigningPrivateKey,
+  bytesToHex, decodeRecord, importSigningIdentity, destroySigningPrivateKey,
   type AdmissionEvidence, type ApplicationSession,
 } from '@chronolog/peer-session';
-import { dryRunReducerUpgrade, parseCasRef, runEphemeralHostedSession } from '@chronolog/peer-session/kernel';
+import { dryRunReducerUpgrade, runEphemeralHostedSession } from '@chronolog/peer-session/kernel';
 import { activeGrant } from './accounts/oauth-data';
 import { allows, type PagePrincipal } from './access';
 import { addActivity } from './activity';
@@ -34,8 +34,7 @@ import { isParanoid, listCheckpointRows, readStoredGenesisBytes, rosterMembers }
 import { readControlState } from './control-replay';
 import { hostRevision } from './discovery';
 import { listMailboxCasRows } from './mailbox';
-import { servedSnapshotBytes } from './app-snapshot';
-import { envelopeHistory, historyClosed, loadArchivedControlCas, loadControlCasRows, loadControlOpRows, publicHistory } from './history-archive';
+import { envelopeHistory, loadArchivedControlCas, loadControlCasRows, loadControlOpRows, publicHistory } from './history-archive';
 import { createSourceRepo } from '../../session/source.mjs';
 import { runSourceTool, sourceTool } from '../../contract/source-tools.mjs';
 import { HttpError, isPlainObject, json, readJson } from './http';
@@ -388,7 +387,7 @@ async function exportHostedDelta(t: Tendril, grantId: string, delta: Awaited<Ret
 /**
  * A hosted identity that is not (or no longer) an on-log reader of a private page has no usable
  * key: refuse before hydrating. The runner opens the identity's `$keys` lockboxes itself with the
- * token's mandatory X-Wing wrap key, including every group for which it has a lockbox.
+ * token's mandatory ML-KEM-768 wrap key, including every group for which it has a lockbox.
  */
 async function requireHostedMember(t: Tendril, publicKey: string): Promise<void> {
   const state = await readControlState(t);
@@ -455,20 +454,8 @@ async function withHostedSession<T>(
       ?? t.db.one<{ bytes: ArrayBuffer | Uint8Array }>('SELECT bytes FROM mailbox_cas WHERE hash = ?', hash);
     return stored === null ? loadArchivedControlCas(t, hash) : Promise.resolve(asBytes(stored.bytes));
   };
-  const admission = control?.control.admission;
   const evidence = listCheckpointRows(t).map(r => decodeRecord<AdmissionEvidence>(r.raw));
-  const latest = publicLog && admission?.equivocations.length === 0 ? admission.latestCheckpoint : null;
-  const checkpoint = hasCheckpointCoverage(latest?.payload) ? latest.payload : undefined;
-  // A signed replay checkpoint can stand in for the prefix only when it covers the active frontier.
-  // Readers of the full signed history (events, time travel, chronolog_history) replay held history:
-  // checkpoint chains are state-based and keep only each step's suffix.
-  const checkpointTime = Number(checkpoint?.closedThroughMs);
-  const afterMs = !options.needsEventHistory && checkpoint?.derivation?.runtime === 'chronolog/replay/v1' && Number.isSafeInteger(checkpointTime) &&
-    admission?.closedThroughMs === BigInt(checkpointTime) &&
-    checkpoint.includedSetDigest === computeIncludedSetDigest([...admission.includedOpIds]) &&
-    await loadPublicCas(parseCasRef(checkpoint.derivation.outputRef)) !== null
-    ? checkpointTime
-    : undefined;
+  // Checkpoints distribute candidates; every hosted run verifies the original signed history.
   const publicOps: Uint8Array[] = [];
   let publicBytes = 0;
   const addPublic = (raw: Uint8Array) => {
@@ -478,15 +465,9 @@ async function withHostedSession<T>(
     }
     publicOps.push(raw);
   };
-  for (const row of await loadControlOpRows(t, afterMs)) if (afterMs === undefined || row.author_ts > afterMs) addPublic(row.raw);
-  let checkpointSnapshot: Uint8Array | undefined;
+  for (const row of await loadControlOpRows(t)) addPublic(row.raw);
   if (publicLog) {
-    if (afterMs === undefined && historyClosed(t)) {
-      if (!options.needsEventHistory) checkpointSnapshot = await servedSnapshotBytes(t, control) ?? undefined;
-      if (!checkpointSnapshot) throw new HttpError(409, 'public_history_closed',
-        'The host no longer holds the signed history needed for this request. Use a peer with retained history.');
-    }
-    for await (const row of publicHistory(t, control.logId, afterMs === undefined ? {} : { afterMs })) addPublic(row.raw);
+    for await (const row of publicHistory(t, control.logId)) addPublic(row.raw);
   }
   const envelopeRows: Uint8Array[] = [];
   if (control?.genesis.privateLog) {
@@ -497,15 +478,14 @@ async function withHostedSession<T>(
       envelopeRows.push(envelope.raw);
     }
   }
-  const admittedCheckpoint = afterMs !== undefined && latest !== null ? { evidence: latest } : undefined;
   ensureCurrent();
 
   const snapshotKey = `${SNAPSHOT_PREFIX}${row.grant_id}`;
-  const savedSnapRow = options.needsEventHistory || admittedCheckpoint !== undefined
+  const savedSnapRow = options.needsEventHistory
     ? null
     : t.db.one<{ v: ArrayBuffer | Uint8Array }>('SELECT v FROM mcp_store WHERE k=?', snapshotKey);
-  // The runner's own earlier bundle wins; a closed-history page otherwise starts from its checkpoint.
-  const materializedSnapshot = savedSnapRow ? asBytes(savedSnapRow.v) : checkpointSnapshot;
+  // A saved bundle is only a candidate, independently checked against retained originals.
+  const materializedSnapshot = savedSnapRow ? asBytes(savedSnapRow.v) : undefined;
 
   const requestsKey = `${HOSTED_REQUESTS_PREFIX}${row.grant_id}`;
   const requestsContext = `${t.tid}:${applicationId}:${row.grant_id}:${row.public_key}:requests`;
@@ -541,7 +521,6 @@ async function withHostedSession<T>(
         sealedPrivateCas,
         evidence,
         ...(materializedSnapshot ? { materializedSnapshot } : {}),
-        ...(admittedCheckpoint === undefined ? {} : { admittedCheckpoint, maxSnapshotBytes: 0 }),
         wasmModule: quickJsWasm,
         sqliteWasmModule: sqliteCasWasm,
         unsealPrivateCas: (hash, sealed) => unsealHostedRequests(material.signingSeedHex, `${casContext}:${hash}`, sealed),
@@ -791,7 +770,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
       if (!caps.read) throw new HttpError(403, 'read_not_permitted');
       meterCall();
       return withHostedSession(t, conn, principal.wrapPublicKey, principal.wrapPrivateKey!, async ({ session }) => {
-        const mismatches = await session.auditTopicVerifications({ respectMode: false, onlyUnseen: false });
+        const mismatches = await session.auditTopicVerifications({ onlyUnseen: false });
         return json({
           value: {
             applicationId,

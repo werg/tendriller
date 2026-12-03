@@ -118,7 +118,8 @@ export const OWNER_OPERATION_OPTIONS = Object.freeze({
   admitMember: 0, removeMember: 1,
   'groups.create': 0, 'groups.rotate': 1, 'groups.addMember': 2, 'groups.removeMember': 2, 'groups.setPolicy': 2, 'groups.reconcile': 0,
   'admission.schedulePolicy': 0, 'admission.pinCheckpoint': 0,
-  'observations.trustDevices': null, 'observations.authorizeDevice': null, 'observations.revokeDevice': null, 'observations.admitDevice': null,
+  'authority.endorse': 0, 'authority.join': 0, 'authority.trust': null,
+  'outbox.send': 0, 'outbox.sendToGroup': 0, 'outbox.retry': null,
   'observations.connect': null, 'observations.disconnect': null, 'observations.defineExport': null, 'observations.withdrawExport': null,
   backfillMissingEpochBoxes: 0, completeSocialRecovery: null,
 });
@@ -132,9 +133,11 @@ async function scopedOperations(frame, applicationId, bindingId, ownerSession, p
   if (frame.method === 'command') args[2] = { ...args[2], operationId: operation(args[2]?.operationId) };
   else if (frame.method === 'submit') args[0] = { ...args[0], operationId: operation(args[0]?.operationId) };
   else if (Number.isSafeInteger(OWNER_OPERATION_OPTIONS[frame.method])) {
+    if (['outbox.send', 'outbox.sendToGroup', 'authority.endorse', 'authority.join'].includes(frame.method) && typeof args[0]?.operationId !== 'string') throw failure('OPERATION_ID_REQUIRED');
     const index = OWNER_OPERATION_OPTIONS[frame.method];
     args[index] = { ...args[index], operationId: operation(args[index]?.operationId) };
   }
+  else if (frame.method === 'outbox.retry') args[0] = operation(args[0]);
   else if (frame.method.startsWith('operation.')) {
     if (typeof args[0] !== 'string') throw failure('OPERATION_ID_INVALID');
     if (/^[a-f0-9]{64}$/u.test(args[0])) {

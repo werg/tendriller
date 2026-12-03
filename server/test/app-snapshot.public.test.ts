@@ -35,13 +35,14 @@ async function upload(h: Handle, bytes: Uint8Array) {
 
 const fetchStatus = async (h: Handle) => (await req(`${h.page_url}_tendril/peers/snapshot`, { headers: { Origin: origin(h) } })).status;
 
-/** A private multisig page whose one signer (alice) is its administrator; trust is the new-page default. */
-async function privatePage() {
+/** A private page whose creator is its administrator; every candidate requires independent replay. */
+async function privatePage(attested = false) {
   const h = await create();
   const aliceDev = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
+  const metadata = await (await req(`${h.page_url}_tendril/application`, { headers: { Origin: origin(h) } })).json() as { admissionAccounts: string[] };
   const created = await createPageGenesis({
     identity: aliceDev.identity, wrapKey: aliceDev.wrapKey.publicKey,
-    authority: { mode: 'multisig', signers: [aliceDev.identity.publicKey], threshold: 1 },
+    ...(attested ? { hostKey: JSON.parse(env.HOST_ATTESTATION_KEY!).publicKey, accounts: metadata.admissionAccounts } : { authority: { mode: 'multisig', signers: [aliceDev.identity.publicKey], threshold: 1 } }),
     privateLog: true, topics: { db: { module: 'chronolog/sql' } },
   } as any);
   const init = await req(`${h.page_url}_tendril/peers/enrollment`, {
@@ -49,7 +50,7 @@ async function privatePage() {
     body: JSON.stringify({ action: 'initialize', genesis: authorityRecord(created.genesisBytes),
       casNodes: created.casNodes.map(n => ({ hash: n.hash, bytes: bytesToHex(n.bytes) })) }),
   });
-  expect(init.status).toBe(200);
+  expect(init.status, await init.clone().text()).toBe(200);
   const alice = await createApplicationSession({
     device: aliceDev, genesis: created.genesisBytes, casNodes: created.casNodes,
     epochKeys: new Map([[0, created.epoch0Key!]]), wasmModule: quickJsWasm, sqliteWasmModule: sqliteCasWasm,
@@ -70,7 +71,7 @@ describe('admin checkpoints on the blind host', () => {
   it('stores an administrator bundle, reports its frontier in sync replies, and refuses stale, early and uncovered replacements', async () => {
     const { h, alice } = await privatePage();
     try {
-      expect((alice.topic('$admission') as any)?.snapshotTrust).toBe('administrators');
+      expect((alice.topic('$admission') as any)?.snapshotTrust).toBeUndefined();
       await author(alice, 3);
       let synced = await syncWithHost(h, alice) as any;
       expect(synced.mailbox?.meta?.snapshotOps ?? synced.control?.meta?.snapshotOps).toBe(-1);
@@ -105,14 +106,14 @@ describe('admin checkpoints on the blind host', () => {
     } finally { await alice.close(); }
   });
 
-  it('under snapshot trust none stores and serves nothing, app or control', async () => {
-    const { h, alice } = await privatePage();
+  it('paranoid mode disables optional hosted snapshot distribution, app or control', async () => {
+    const { h, alice } = await privatePage(true);
     try {
       await author(alice, 2);
       await syncWithHost(h, alice);
       expect((await upload(h, (await alice.exportMaterializedSnapshot())!)).status).toBe(201);
       expect(await fetchStatus(h)).toBe(200);
-      await (await alice.submit({ visibility: 'public', updates: [{ topic: '$admission', input: { action: 'setSnapshotTrust', mode: 'none' } }] })).materialized();
+      expect((await (await alice.submit({ visibility: 'public', updates: [{ topic: '$admission', input: { action: 'setMode', mode: 'paranoid' } }] })).materialized()).outcome).toBe('accepted');
       const synced = await syncWithHost(h, alice) as any;
       expect((synced.mailbox?.meta ?? synced.control?.meta).snapshotOps).toBe(-1);
       expect(await fetchStatus(h)).toBe(204);
@@ -129,8 +130,8 @@ describe('admin checkpoints on the blind host', () => {
     } finally { await alice.close(); }
   });
 
-  it('checks the current trust policy after a slow upload body finishes', async () => {
-    const { h, alice } = await privatePage();
+  it('checks current snapshot distribution policy after a slow upload body finishes', async () => {
+    const { h, alice } = await privatePage(true);
     let finish!: () => void;
     let pending: Promise<Response> | undefined;
     try {
@@ -152,7 +153,7 @@ describe('admin checkpoints on the blind host', () => {
       await started;
       // Policy changes are not held up by the unfinished upload. Once it arrives, that upload
       // must use the newly committed policy, not the authority it had before reading the body.
-      await (await alice.submit({ visibility: 'public', updates: [{ topic: '$admission', input: { action: 'setSnapshotTrust', mode: 'none' } }] })).materialized();
+      expect((await (await alice.submit({ visibility: 'public', updates: [{ topic: '$admission', input: { action: 'setMode', mode: 'paranoid' } }] })).materialized()).outcome).toBe('accepted');
       await syncWithHost(h, alice);
       finish();
       const response = await pending;
@@ -165,7 +166,6 @@ describe('admin checkpoints on the blind host', () => {
   it('rejects invented private coverage and an envelope whose operation is not covered', async () => {
     const { h, alice, aliceDev, created } = await privatePage();
     try {
-      await (await alice.submit({ visibility: 'public', updates: [{ topic: '$admission', input: { action: 'setSnapshotTrust', mode: 'verify' } }] })).materialized();
       await author(alice, 3);
       await syncWithHost(h, alice);
       const honest = (await alice.exportMaterializedSnapshot())!;
@@ -217,13 +217,13 @@ describe('admin checkpoints on the blind host', () => {
     } finally { await alice.close(); }
   });
 
-  it('serves an admin checkpoint only while its sealer is still an administrator (a removed admin\'s bundle is dropped)', async () => {
+  it('serves a candidate only while its sealer remains authorized to write', async () => {
     const h = await create();
     const sealer = 'ab'.repeat(1952);
-    const stateWith = (administrators: string[], trust = 'administrators', writers: string[] = []) => ({
+    const stateWith = (administrators: string[], writers: string[] = []) => ({
       control: {
         roster: { administrators, writers, blockedAuthors: [], openWrite: false, admission: { mode: 'attested' }, members: [] },
-        topics: { $admission: { snapshotTrust: trust } },
+        topics: { $admission: {} },
       },
     }) as unknown as ControlState;
     await inDO(h.id, t => {
@@ -237,9 +237,9 @@ describe('admin checkpoints on the blind host', () => {
       const paranoid = stateWith([sealer]) as any;
       paranoid.control.roster.admission = { mode: 'paranoid' };
       expect(servedSnapshotMeta(t, paranoid)).toBeNull();
-      // On a verify page a writer's bundle stays served while the sealer can write.
-      expect(servedSnapshotMeta(t, stateWith([], 'verify', [sealer]))?.opCount).toBe(40);
-      expect(servedSnapshotMeta(t, stateWith([], 'verify', []))).toBeNull();
+      // A writer's candidate remains distributable; every recipient must recompute it.
+      expect(servedSnapshotMeta(t, stateWith([], [sealer]))?.opCount).toBe(40);
+      expect(servedSnapshotMeta(t, stateWith([]))).toBeNull();
     });
   });
 
@@ -276,7 +276,7 @@ describe('the account paranoid default on the host', () => {
         body: JSON.stringify({ action: 'initialize', genesis: authorityRecord(created.genesisBytes),
           casNodes: created.casNodes.map(n => ({ hash: n.hash, bytes: bytesToHex(n.bytes) })) }),
       });
-      if (paranoid) expect(init.status).toBe(200);
+      if (paranoid) expect(init.status, await init.clone().text()).toBe(200);
       else {
         expect(init.status).toBe(400);
         expect(((await init.json()) as any).error.code).toBe('paranoid_required');

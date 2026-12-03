@@ -1,6 +1,7 @@
 // Real Chromium targets keep signed history and device keys in IndexedDB. Home's
 // source session and the blind host run in Node; origin transport is real postMessage.
 import assert from 'node:assert/strict';
+import { authorizeHomeDevice, revokeHomeDevice } from '../helpers/native-home.mjs';
 import test from 'node:test';
 import { readFile } from 'node:fs/promises';
 import { build } from 'esbuild';
@@ -8,29 +9,29 @@ import { chromium } from '@playwright/test';
 import { keyringWorld, until } from '../helpers/keyring-world.mjs';
 import { createPhysicalSession } from '../../../collaboration/test/physical-fixture.mjs';
 import * as domain from '../../../docs/tutorial/templates/home/domain.mjs';
-import { prepareHomeCustody } from '../../../session/home-sharing.mjs';
+import { prepareHomeBridge } from '../../../session/home-sharing.mjs';
 
 const wire = value => value instanceof Uint8Array ? { $bytes: [...value] } : Array.isArray(value) ? value.map(wire)
   : value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).map(([k,v])=>[k,wire(v)])) : value;
 
-test('Home verifies desktop and phone browsers; admitted offline reload, peer evidence convergence and expired custody', { timeout: 180_000 }, async () => {
+test('Home verifies desktop and phone browsers; admitted offline reload, peer evidence convergence and revoked receive bridges', { timeout: 180_000 }, async () => {
   const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined });
   const w = await keyringWorld();
-  const home = await createPhysicalSession({definition:domain.definition,imports:{'app/home':domain.imports['app/home']},topics:{home:domain.topics.home}});
+  const home = await createPhysicalSession({nativeAuthority:true,definition:domain.definition,imports:{'app/home':domain.imports['app/home']},topics:{home:domain.topics.home}});
   const contexts=[]; let stop=()=>{};
   try {
-    await home.groups.create({topics:{homeRecovery:domain.topics.homeRecovery},imports:{'app/home-recovery':domain.imports['app/home-recovery']},memberPolicy:{members:['owner']},members:[home.identity.publicKey]});
+    await home.groups.create({topics:{homeAccess:domain.topics.homeAccess},imports:{'app/home-access':domain.imports['app/home-access']},memberPolicy:{members:['owner'],agents:false},members:[home.identity.publicKey]});
     const owner=await w.participant();
     await until(()=>owner.admission.state.keyringEnroll,'owner can enroll');
     const logId=owner.session.logId;
-    const secret=Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('hex');
-    const custody=await prepareHomeCustody(home,logId);
-    const {keyring}=await owner.admission.call('admission.keyring.enroll',secret,{scope:'home',custody});
-    await owner.admission.call('admission.sharing.configure',{source:home.logId});
+    const bridge=await prepareHomeBridge(home,logId),bridgeId='ee'.repeat(32);
+    await owner.admission.call('admission.sharing.enroll',{id:bridgeId,...bridge});
+    const bridgeLabel=bridge.packet.certificate.result.value.mailboxVerifyKey;
     await owner.admission.refresh();
     await owner.close();
     const peers=w.host.client({account:{accountId:'acct_owner',email:'owner@example.test'}});
     const sharing=await readFile(new URL('../../../session/home-sharing.mjs',import.meta.url),'utf8');
+    const exchange=await readFile(new URL('../../../session/evidence-exchange.mjs',import.meta.url),'utf8');
     const bundle=await build({stdin:{resolveDir:process.cwd(),sourcefile:'home-browser-fixture.mjs',contents:`
       import {openApplicationDevice,createApplicationSession,defineApplication,defineCommand,defineQuery} from '@chronolog/peer-session';
       import {createAdmission,openPageGenesis} from './session/admission.mjs';
@@ -75,19 +76,26 @@ test('Home verifies desktop and phone browsers; admitted offline reload, peer ev
       const revive=v=>v?.$bytes?new Uint8Array(v.$bytes):Array.isArray(v)?v.map(revive):v&&typeof v==='object'?Object.fromEntries(Object.entries(v).map(([k,x])=>[k,revive(x)])):v;
       const call=async(name,args)=>revive(await window.homeCall(name,args));
       const listeners=new Set();window.homeChanged=()=>{for(const fn of listeners)fn();};
-      const session={query:(...args)=>call('query',args),groups:{visibility:(...args)=>call('visibility',args)},observations:Object.fromEntries(['share','authorizeDevice','defineExport'].map(n=>[n,(...args)=>call(n,args)])),extensions:{call:()=>Promise.resolve({logId:'${home.logId}'})},onChange(fn){listeners.add(fn);return()=>listeners.delete(fn);}};
-      window.responder=attachHomeSharingResponder({session,getPageSecret:()=> '${secret}',isAllowedOrigin:(origin,id)=>origin==='https://child.example'&&id==='${logId}'});window.ready=true;
+      const session={query:(...args)=>call('query',args),groups:{visibility:(...args)=>call('visibility',args)},observations:Object.fromEntries(['prepare','readNodes','verifyStep','cancelVerification','releasePrepared'].map(n=>[n,(...args)=>call(n,args)])),authority:{query:(...args)=>call('authority.query',args),prepare:(...args)=>call('authority.prepare',args)},openReceiveBridge:(...args)=>call('openReceiveBridge',args),extensions:{call:()=>Promise.resolve({logId:'${home.logId}'})},onChange(fn){listeners.add(fn);return()=>listeners.delete(fn);}};
+      window.responder=attachHomeSharingResponder({session,getPageBridge:()=>({bridgeId:'${bridgeId}',sourceGroup:'${bridge.sourceGroup}'}),async requestDeviceAuthorization(request){if(!confirm('Approve this device for '+request.origin+'?'))return null;return call('approveDevice',[request]);},isAllowedOrigin:(origin,id)=>origin==='https://child.example'&&id==='${logId}'});window.ready=true;
     `;
     const tabs=[];
     for(const viewport of [{width:1280,height:900},{width:390,height:844}]) {
       const context=await browser.newContext({viewport}); contexts.push(context);
+      context.on('page',page=>page.on('dialog',dialog=>dialog.accept()));
       let offline=false;
       await context.exposeFunction('hostCall',async(name,args)=>{if(offline)throw Error('Host offline');return peers[name](...args);});
       await context.exposeFunction('hostFetch',async request=>{if(offline)throw Error('Host offline');const response=await peers.syncEndpoint.fetch(request.url,{method:request.method,headers:request.headers,...(request.body?{body:new Uint8Array(request.body)}:{})});return{status:response.status,headers:[...response.headers],body:[...new Uint8Array(await response.arrayBuffer())]};});
-      await context.exposeFunction('homeCall',async(name,args)=>{return wire(name==='query'?await home.query(...args):name==='visibility'?await home.groups.visibility(...args):await home.observations[name](...args));});
+      await context.exposeFunction('homeCall',async(name,args)=>{
+        if(name==='approveDevice'){const request=args[0];return (await authorizeHomeDevice(home,{target:request.logId,publicKey:request.publicKey,wrapKey:request.wrapKey})).generation;}
+        if(name==='openReceiveBridge')return wire(await home.openReceiveBridge(...args));
+        if(name.startsWith('authority.'))return wire(await home.authority[name.slice(10)](...args));
+        return wire(name==='query'?await home.query(...args):name==='visibility'?await home.groups.visibility(...args):await home.observations[name](...args));
+      });
       await context.route('https://*.example/**',async route=>{
         const u=new URL(route.request().url());
         if(u.pathname.endsWith('/emscripten-module.wasm'))return route.fulfill({contentType:'application/wasm',body:await readFile(new URL('../../../node_modules/@jitl/quickjs-ng-wasmfile-release-sync/dist/emscripten-module.wasm',import.meta.url))});
+        if(u.pathname==='/evidence-exchange.mjs')return route.fulfill({contentType:'text/javascript',body:exchange});
         if(u.pathname==='/home-sharing.mjs')return route.fulfill({contentType:'text/javascript',body:sharing});
         if(u.pathname==='/target.mjs')return route.fulfill({contentType:'text/javascript',body:bundle.outputFiles[0].text});
         return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width"><button>Authorize with Home</button><output></output><script type="module">'+(u.origin==='https://home.example'?homeScript:'import "/target.mjs";')+'</script>'});
@@ -108,8 +116,10 @@ test('Home verifies desktop and phone browsers; admitted offline reload, peer ev
     }
     stop=home.onChange(()=>{for(const {popup} of tabs)if(!popup.isClosed())void popup.evaluate(()=>window.homeChanged?.()).catch(()=>{});});
     // Both targets consume genuine independent facts via the host, without a native agent.
+    // Poll async queries in Node: this Playwright build treats an async
+    // waitForFunction predicate's Promise as truthy before its value settles.
     for(const {page}of tabs)await page.evaluate(()=>window.admission.refresh());
-    for(const {page}of tabs)await page.waitForFunction(async()=> (await window.messages()).length===2);
+    for(const {page}of tabs)await until(()=>page.evaluate(async()=> (await window.messages()).length===2),'both browser messages converge');
     const first=tabs[0];await first.popup.close();first.setOffline(true);
     await first.page.evaluate(()=>window.admission.close());
     assert.equal(await first.page.evaluate(()=>window.say('offline durable')),'accepted');
@@ -121,23 +131,30 @@ test('Home verifies desktop and phone browsers; admitted offline reload, peer ev
     assert.equal(await first.page.evaluate(()=>window.say('offline after reload')),'accepted');
     first.setOffline(false);await first.page.evaluate(()=>window.admission.refresh());
     await tabs[1].page.evaluate(()=>window.admission.refresh());
-    await tabs[1].page.waitForFunction(async()=> (await window.messages()).includes('offline after reload'));
-    // Changing Home's recovery tuple retires the old keyring. The second browser
+    await until(()=>tabs[1].page.evaluate(async()=> (await window.messages()).includes('offline after reload')),'offline browser writes converge');
+    // Changing Home's source epoch retires the old receive bridge. The second browser
     // receives it cross-origin; the first has no Home window and learns via host facts.
-    await home.rotateEpoch({group:custody.group,newEpochKey:crypto.getRandomValues(new Uint8Array(32))});
-    await tabs[1].page.waitForFunction(pk=>!window.session.isReader(pk),keyring,{timeout:60_000});
+    const priorTargetEpoch=await first.page.evaluate(async()=>(await window.session.query('$keys',{kind:'currentEpoch'})).value);
+    const priorBridgeHolder=await first.page.evaluate(async label=>(await window.session.query('$keys',{member:label})).value,bridgeLabel);
+    assert.ok(Object.hasOwn(priorBridgeHolder.memberEpochs,String(priorTargetEpoch.epoch)),'bridge holds the target key before retirement');
+    await home.rotateEpoch({group:bridge.sourceGroup,newEpochKey:crypto.getRandomValues(new Uint8Array(32))});
+    await until(()=>tabs[1].page.evaluate(async label=> (await window.session.keysNeedsRotation()).staleMembers.includes(label),bridgeLabel),'live Home browser observes bridge retirement',60_000);
     await tabs[1].page.evaluate(()=>window.admission.refresh());
     await first.page.evaluate(()=>window.admission.refresh());
-    await first.page.waitForFunction(pk=>!window.session.isReader(pk),keyring);
+    await until(()=>first.page.evaluate(async label=> (await window.session.keysNeedsRotation()).staleMembers.includes(label),bridgeLabel),'offline browser receives bridge retirement through host',60_000);
+    await first.page.waitForFunction(()=>window.session.isAdministrator(window.session.identity.publicKey),null,{timeout:60_000});
     const expired=await first.page.evaluate(()=>window.session.keysNeedsRotation());
-    assert.equal(expired.needsRotation,true);
-    assert.ok(expired.staleMembers.includes(keyring));
-    assert.equal(await first.page.evaluate(()=>window.say('after custody revocation')),'accepted');
-    const held=await first.page.evaluate(async pk=>(await window.session.query('$keys',{member:pk})).value,keyring);
-    assert.ok(!Object.hasOwn(held.memberEpochs,String(held.currentEpoch)),'retired custodian receives no fresh epoch');
+    if(expired.needsRotation)assert.ok(expired.staleMembers.includes(bridgeLabel));
+    else {
+      const current=await first.page.evaluate(async()=>(await window.session.query('$keys',{kind:'currentEpoch'})).value);
+      assert.notEqual(current.keyCommitment,priorTargetEpoch.keyCommitment,'repair must replace the exposed key even when replay reuses an epoch number');
+    }
+    assert.equal(await first.page.evaluate(()=>window.say('after bridge revocation')),'accepted');
+    const held=await first.page.evaluate(async pk=>(await window.session.query('$keys',{member:pk})).value,bridgeLabel);
+    assert.ok(!Object.hasOwn(held.memberEpochs,String(held.currentEpoch)),'retired receive bridge receives no fresh epoch');
     await first.page.evaluate(()=>window.admission.refresh());
-    const revoked=await first.page.evaluate(()=>({key:window.session.identity.publicKey,generation:window.session.member(window.session.identity.publicKey).observation.expected.generation}));
-    await home.observations.revokeDevice(revoked.generation);
+    const revoked=await first.page.evaluate(()=>({key:window.session.identity.publicKey,generation:window.session.member(window.session.identity.publicKey).observation.projection.query.generation}));
+    await revokeHomeDevice(home,revoked.generation);
     await tabs[1].page.waitForFunction(pk=>!window.session.isReader(pk),revoked.key,{timeout:60_000});
     await tabs[1].page.evaluate(()=>window.admission.refresh());
     await first.page.evaluate(()=>window.admission.refresh());
@@ -158,16 +175,18 @@ test('target browser confirms Home enrollment even for a known source; declining
     }));
     const unlock=await readFile(new URL('../../../session/home-unlock.mjs',import.meta.url),'utf8');
     const sharing=await readFile(new URL('../../../session/home-sharing.mjs',import.meta.url),'utf8');
+    const exchange=await readFile(new URL('../../../session/evidence-exchange.mjs',import.meta.url),'utf8');
     const logId='a'.repeat(64), source='b'.repeat(64);
     await context.route('https://*.example/**',async route=>{
       const u=new URL(route.request().url());
       if(u.pathname==='/home-unlock.mjs')return route.fulfill({contentType:'text/javascript',body:unlock});
-      if(u.pathname==='/home-sharing.mjs')return route.fulfill({contentType:'text/javascript',body:sharing});
+      if(u.pathname==='/evidence-exchange.mjs')return route.fulfill({contentType:'text/javascript',body:exchange});
+        if(u.pathname==='/home-sharing.mjs')return route.fulfill({contentType:'text/javascript',body:sharing});
       const script=u.origin==='https://unrelated.example'?`
         import {attachHomeUnlockResponder} from '/home-unlock.mjs';
-        const responder=attachHomeUnlockResponder({getPageSecret:()=>null});
+        const responder=attachHomeUnlockResponder();
         document.querySelector('button').onclick=()=>responder.enrollPage('https://target.example/',{
-          logId:'${logId}',source:'${source}',secret:'${'c'.repeat(64)}',custody:{source:'${source}',packet:{certificate:{}}},timeoutMs:10000,
+          logId:'${logId}',id:'${'c'.repeat(64)}',source:'${source}',sourceGroup:'default',packet:{certificate:{source:'${source}'},casNodes:[]},timeoutMs:10000,
         }).then(()=>document.querySelector('output').value='enrolled',error=>document.querySelector('output').value=error.message);
       `:`
         import {attachChildHomeUnlock} from '/home-unlock.mjs';

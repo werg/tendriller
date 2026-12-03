@@ -29,13 +29,13 @@ test('page devices share the agent signer and one pooled store worker', async t 
   await resumed.close();
 });
 
-test('one ML-DSA-65 identity and X-Wing key pair are shared by every page device', async t => {
+test('one ML-DSA-65 identity and ML-KEM-768 key pair are shared by every page device', async t => {
   const root = await mkdtemp(join(tmpdir(), 'workspace-keys-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const signer = await openSharedSigner(join(root, 'agent', 'identity.sqlite'), { create: true });
   const path = join(root, 'agent', 'wrap-key.json');
   const saved = await openAgentWrapKeys(path, { create: true });
-  assert.match(saved.publicKey, /^[0-9a-f]{2432}$/u);
+  assert.match(saved.publicKey, /^[0-9a-f]{2368}$/u);
   assert.match(saved.privateKey, /^[0-9a-f]{64}$/u);
   assert.deepEqual(await openAgentWrapKeys(path), saved, 'the bundle is created once and reread unchanged');
   const { importWrapPrivateKey } = await import('@chronolog/peer-session');
@@ -47,7 +47,7 @@ test('one ML-DSA-65 identity and X-Wing key pair are shared by every page device
     for (const device of devices) {
       assert.equal(device.identity.publicKey, signer.publicKey);
       assert.equal(device.wrapKey.publicKey, saved.publicKey);
-      assert.equal(device.wrapKey.publicKey, saved.publicKey, 'every page uses the agent X-Wing key');
+      assert.equal(device.wrapKey.publicKey, saved.publicKey, 'every page uses the agent ML-KEM-768 key');
     }
   } finally { for (const device of devices) await device.close(); }
 });

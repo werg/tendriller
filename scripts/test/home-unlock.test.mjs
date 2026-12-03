@@ -1,239 +1,119 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {
-  deriveKeyringKeys,
-  HOME_KEYRING_LABEL,
-  keyringMemberRecord,
-  keyringScopeOf,
-} from '../../session/keyring.mjs';
-import {
-  attachChildHomeUnlock,
-  attachHomeUnlockResponder,
-  buildHomeBounceUrl,
-  takeHomeUnlockFragment,
-  tryHomeUnlock,
-} from '../../session/home-unlock.mjs';
+import {attachChildHomeUnlock,attachHomeUnlockResponder,buildHomeBounceUrl,takeHomeUnlockFragment,HOME_UNLOCK_SOURCE} from '../../session/home-unlock.mjs';
 
-const LOG_A = 'a'.repeat(64);
-const newSecret = () => Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('hex');
+const logId='a'.repeat(64),source='b'.repeat(64),id='c'.repeat(64),sourceGroup='d'.repeat(64);
+const packet={certificate:{source},casNodes:[]};
+const until=async predicate=>{for(let i=0;i<100;i++){if(predicate())return;await new Promise(r=>setTimeout(r,5));}throw Error('Timed out');};
+function world({approve=true,administrator=true}={}){
+  const homeOrigin='https://home.example',childOrigin='https://child.example';
+  const homeListeners=new Set(),childListeners=new Set(),calls=[],messages=[];
+  let openedUrl,blocked=false;
+  const child={location:{hash:'',pathname:'/',search:''},history:{replaceState(){child.location.hash='';}},
+    addEventListener(_type,fn){childListeners.add(fn);},removeEventListener(_type,fn){childListeners.delete(fn);},
+    confirm(message){messages.push(message);return approve;},
+    postMessage(data,origin){assert.equal(origin,childOrigin);if(blocked)return;for(const fn of [...childListeners])fn({data,origin:homeOrigin,source:home});}};
+  const home={location:{origin:homeOrigin},open(url){openedUrl=url;child.location.hash=new URL(url).hash;return child;},
+    addEventListener(_type,fn){homeListeners.add(fn);},removeEventListener(_type,fn){homeListeners.delete(fn);},
+    postMessage(data,origin){assert.equal(origin,homeOrigin);for(const fn of [...homeListeners])fn({data,origin:childOrigin,source:child});}};
+  child.opener=home;
+  const session={extensions:{subscribe(){return()=>{};},async call(name,args){
+    if(name==='admission.state')return{phase:'admitted',administrator,logId};
+    if(name==='admission.sharing.verifyStep')return {status:'verified'};
+    calls.push({name,args});if(name==='admission.sharing.identity')return {logId,publicKey:'11'.repeat(1952),wrapKey:'22'.repeat(1184)};assert.equal(name,'admission.sharing.enroll');return{bridgeId:id};
+  }}};
+  const responder=attachHomeUnlockResponder({targetWindow:home,isAllowedOrigin:(origin,log)=>origin===childOrigin&&log===logId});
+  return{home,child,homeOrigin,childOrigin,session,responder,calls,messages,homeListeners,childListeners,
+    opened:()=>openedUrl,block:()=>{blocked=true;},deliver:(data,{origin=homeOrigin,sender=home}={})=>{for(const fn of [...childListeners])fn({data,origin,source:sender});}};
+}
 
-test('a child Home credential enrolls a reader-only keyring', async () => {
-  const keys = await deriveKeyringKeys(Buffer.from(newSecret(), 'hex'), LOG_A);
-  try {
-    const member = keyringMemberRecord(keys, 'home');
-    assert.equal(member.label, HOME_KEYRING_LABEL);
-    assert.equal(keyringScopeOf(member), 'home');
-    assert.equal(member.reader, true);
-    assert.equal(member.writer, false);
-    assert.equal(member.administrator, false);
-  } finally {
-    keys.wipe();
+test('Home transport never responds with bearer secrets and discards retired credential fragments',()=>{
+  const w=world();let called=false;
+  for(const fn of w.homeListeners)fn({origin:w.childOrigin,source:{postMessage(){called=true;}},data:{source:HOME_UNLOCK_SOURCE,type:'request',logId,nonce:'11'.repeat(16)}});
+  assert.equal(called,false);
+  w.child.location.hash='#home-unlock='+Buffer.from(JSON.stringify({secret:'ee'.repeat(32)})).toString('base64url');
+  assert.equal(takeHomeUnlockFragment(w.child),null);assert.equal(w.child.location.hash,'');
+  w.responder.close();
+});
+
+test('Home bounce is an allowlisted routing hint, never a credential or proof',async()=>{
+  const w=world();
+  const url=buildHomeBounceUrl({homeUrl:w.homeOrigin,logId,returnUrl:w.childOrigin+'/app'});
+  const result=await w.responder.handleBounceHash(new URL(url).hash);
+  assert.equal(result.redirectUrl,w.childOrigin+'/app#home-origin='+encodeURIComponent(w.homeOrigin));
+  assert.equal(JSON.stringify(result).includes('secret'),false);
+  const bad=buildHomeBounceUrl({homeUrl:w.homeOrigin,logId,returnUrl:'https://evil.example/'});
+  assert.equal((await w.responder.handleBounceHash(new URL(bad).hash)).reason,'origin_denied');
+  assert.throws(()=>buildHomeBounceUrl({homeUrl:w.homeOrigin,logId,returnUrl:'javascript:alert(1)'}));
+  w.responder.close();
+});
+
+test('receive-bridge enrollment confirms exact Home root and keeps proof out of URL',async()=>{
+  const w=world();
+  const pending=w.responder.enrollPage(w.childOrigin,{logId,id,source,sourceGroup,packet,timeoutMs:2000});
+  const fragment=takeHomeUnlockFragment(w.child);
+  const payload=JSON.parse(Buffer.from(fragment.split('=')[1],'base64url'));
+  assert.equal(payload.version,2);assert.equal(payload.id,id);assert.equal(payload.sourceGroup,sourceGroup);
+  assert.equal(Object.hasOwn(payload,'secret'),false);assert.equal(Object.hasOwn(payload,'packet'),false);
+  const attached=attachChildHomeUnlock(w.session,w.child,fragment);
+  assert.equal((await pending).bridgeId,id);
+  assert.deepEqual(w.calls,[{name:'admission.sharing.enroll',args:[{id,source,sourceGroup,packet}]}]);
+  assert.match(w.messages[0],new RegExp(source));assert.ok(w.messages[0].includes(w.homeOrigin));
+  attached.close();w.responder.close();
+});
+
+test('enrollment rejects spoofed Window/origin/nonce and mismatched bridge bindings',async()=>{
+  const w=world();w.block();
+  const pending=w.responder.enrollPage(w.childOrigin,{logId,id,source,sourceGroup,packet,timeoutMs:2000});
+  const fragment=takeHomeUnlockFragment(w.child),payload=JSON.parse(Buffer.from(fragment.split('=')[1],'base64url'));
+  const attached=attachChildHomeUnlock(w.session,w.child,fragment);
+  await until(()=>w.childListeners.size===2);
+  const data={source:HOME_UNLOCK_SOURCE,type:'enroll-evidence',logId,nonce:payload.nonce,bridge:{id,source,sourceGroup,packet}};
+  w.deliver(data,{origin:'https://evil.example'});w.deliver(data,{sender:{}});w.deliver({...data,nonce:'00'.repeat(16)});
+  w.deliver({...data,bridge:{...data.bridge,id:'00'.repeat(32)}});
+  assert.equal(w.calls.length,0);
+  w.deliver(data);assert.equal((await pending).bridgeId,id);assert.equal(w.calls.length,1);
+  attached.close();w.responder.close();
+});
+
+test('known-root enrollment still requires explicit approval and an administrator',async()=>{
+  for(const settings of [{approve:false},{administrator:false}]){
+    const w=world(settings),pending=w.responder.enrollPage(w.childOrigin,{logId,id,source,sourceGroup,packet,timeoutMs:2000});
+    const attached=attachChildHomeUnlock(w.session,w.child,takeHomeUnlockFragment(w.child));
+    await assert.rejects(pending,/not approved|Administrator access/);assert.equal(w.calls.length,0);
+    attached.close();w.responder.close();
   }
 });
 
-test('window.open + postMessage handoff delivers only the launched page secret and ignores foreign origins', async () => {
-  const pageSecret = newSecret();
-  const homeListeners = new Set();
-  const childListeners = new Set();
-  const childOrigin = 'https://notes-abcd.tendriller.site';
-  const homeOrigin = 'https://home-1234.tendriller.site';
-
-  const childWin = {
-    location: { hash: '', pathname: '/', search: '' },
-    addEventListener(_t, fn) { childListeners.add(fn); },
-    removeEventListener(_t, fn) { childListeners.delete(fn); },
-    postMessage(data, targetOrigin) {
-      assert.equal(targetOrigin, childOrigin);
-      for (const fn of childListeners) fn({ origin: homeOrigin, source: homeWin, data });
-    },
-  };
-  const homeWin = {
-    open() { return childWin; },
-    addEventListener(_t, fn) { homeListeners.add(fn); },
-    removeEventListener(_t, fn) { homeListeners.delete(fn); },
-    postMessage(data, targetOrigin) {
-      assert.equal(targetOrigin, homeOrigin);
-      for (const fn of homeListeners) fn({ origin: childOrigin, source: childWin, data });
-    },
-  };
-  childWin.opener = homeWin;
-
-  const responder = attachHomeUnlockResponder({ getPageSecret: (origin, logId) => origin === childOrigin && logId === LOG_A ? pageSecret : null, targetWindow: homeWin });
-  try {
-    // Launch the child page from Home
-    responder.openPage(`${childOrigin}/`, { logId: LOG_A });
-
-    // A rogue window from an unlaunched origin gets no response
-    let rogueReceived = false;
-    const rogueWin = { postMessage() { rogueReceived = true; } };
-    for (const fn of homeListeners) {
-      await fn({
-        origin: 'https://evil.tendriller.site',
-        source: rogueWin,
-        data: { source: 'tendriller-home-unlock', type: 'request', logId: LOG_A, nonce: '1234567890abcdef' },
-      });
-    }
-    assert.equal(rogueReceived, false);
-
-    // The launched child page receives its exact per-page secret via postMessage
-    let receivedSecret = null;
-    let receivedScope = null;
-    const res = await tryHomeUnlock({
-      logId: LOG_A,
-      homeOrigin,
-      targetWindow: childWin,
-      unlock: async (secret, scope) => { receivedSecret = secret; receivedScope = scope; },
-    });
-    assert.deepEqual(res, { unlocked: true, via: 'opener' });
-    assert.equal(receivedScope, 'home');
-    assert.equal(receivedSecret, pageSecret);
-  } finally {
-    responder.close();
-  }
+test('closing enrollment clears pending listeners and old bearer API inputs are rejected',async()=>{
+  const w=world();
+  await assert.rejects(w.responder.enrollPage(w.childOrigin,{logId,id,source,sourceGroup,packet,secret:'aa'.repeat(32)}),/retired/);
+  const pending=w.responder.enrollPage(w.childOrigin,{logId,id,source,sourceGroup,packet,timeoutMs:2000});
+  assert.equal(w.homeListeners.size,1);w.responder.close();await assert.rejects(pending,/cancelled/);assert.equal(w.homeListeners.size,0);
 });
 
-test('top-level #fragment bounce unlocks allowlisted pages without touching any server and strips fragment', async () => {
-  const pageSecret = newSecret();
-  const childOrigin = 'https://hub-5678.tendriller.site';
-  const homeUrl = 'https://home-1234.tendriller.site/';
-  const storage = new Map();
-  let replacedUrl = null;
-  const childWin = {
-    location: { hash: '', pathname: '/', search: '' },
-    sessionStorage: {
-      getItem: k => storage.get(k) ?? null,
-      setItem: (k, v) => storage.set(k, v),
-      removeItem: k => storage.delete(k),
-    },
-    history: { replaceState: (_s, _t, url) => { replacedUrl = url; } },
-  };
 
-  const bounceUrl = buildHomeBounceUrl({ homeUrl, logId: LOG_A, returnUrl: `${childOrigin}/`, targetWindow: childWin });
-  assert.ok(bounceUrl.startsWith(`${homeUrl}#home-admit=`), 'request travels strictly in URL fragment');
-
-  const responder = attachHomeUnlockResponder({
-    getPageSecret: (origin, logId) => origin === childOrigin && logId === LOG_A ? pageSecret : null,
-    isAllowedOrigin: origin => origin === childOrigin,
-  });
-  const handled = await responder.handleBounceHash(new URL(bounceUrl).hash);
-  assert.equal(handled.handled, true);
-  assert.ok(handled.redirectUrl?.startsWith(`${childOrigin}/#home-unlock=`), 'reply travels strictly in URL fragment');
-
-  // Unlisted origin is denied cleanly
-  const denied = await attachHomeUnlockResponder({ getPageSecret: (origin, logId) => origin === childOrigin && logId === LOG_A ? pageSecret : null, isAllowedOrigin: () => false })
-    .handleBounceHash(new URL(bounceUrl).hash);
-  assert.equal(denied.reason, 'origin_denied');
-  assert.equal(denied.redirectUrl, undefined);
-
-  // Child page consumes fragment, verifies nonce, calls unlock, and strips history hash
-  childWin.location.hash = new URL(handled.redirectUrl).hash;
-  let unlockedSecret = null;
-  const result = await tryHomeUnlock({
-    logId: LOG_A,
-    targetWindow: childWin,
-    unlock: async secret => { unlockedSecret = secret; },
-  });
-  assert.deepEqual(result, { unlocked: true, via: 'fragment' });
-  assert.equal(unlockedSecret, pageSecret);
-  assert.equal(replacedUrl, '/', 'fragment stripped immediately from browser history');
+test('malformed enrollment cannot fall through to an ordinary sharing request',async()=>{
+  const w=world();
+  const attached=attachChildHomeUnlock(w.session,w.child,'#home-enroll=not-json');
+  await new Promise(resolve=>setTimeout(resolve,10));
+  assert.deepEqual(w.calls,[]);assert.deepEqual(w.messages,[]);
+  assert.equal(w.homeListeners.size,0);assert.equal(w.childListeners.size,0);
+  attached.close();w.responder.close();
 });
 
-test('browser-to-browser #home-enroll= enrolls a child page keyring from Home and refuses non-administrators', async () => {
-  const pageSecret = newSecret();
-  const custody={source:'b'.repeat(64),group:'c'.repeat(64),exportName:'custody-test',packet:{certificate:{},casNodes:[]}};
-  const childOrigin = 'https://notes-abcd.tendriller.site';
-  const homeOrigin = 'https://home-1234.tendriller.site';
-  let senderOrigin = homeOrigin;
-  const homeListeners = new Set();
-  const childListeners = new Set();
-  let openedUrl = '';
-  let replacedUrl = null;
-  let closedByChild = false;
 
-  const childWin = {
-    location: { hash: '', pathname: '/', search: '' },
-    history: { replaceState: (_s, _t, url) => { replacedUrl = url; } },
-    addEventListener(_t, fn) { childListeners.add(fn); },
-    removeEventListener(_t, fn) { childListeners.delete(fn); },
-    close() { closedByChild = true; },
-    confirm(message) { assert.match(message,/manage this page’s devices and recovery keys/); return true; },
-    postMessage(data, targetOrigin) {
-      assert.equal(targetOrigin, childOrigin);
-      for (const fn of childListeners) fn({ origin: senderOrigin, source: homeWin, data });
-    },
-  };
-  const homeWin = {
-    location: { origin: homeOrigin },
-    open(url) {
-      openedUrl = url;
-      childWin.location.hash = new URL(url).hash;
-      return childWin;
-    },
-    addEventListener(_t, fn) { homeListeners.add(fn); },
-    removeEventListener(_t, fn) { homeListeners.delete(fn); },
-    postMessage(data, targetOrigin) {
-      assert.equal(targetOrigin, senderOrigin);
-      for (const fn of homeListeners) fn({ origin: childOrigin, source: childWin, data });
-    },
-  };
-  childWin.opener = homeWin;
-
-  const responder = attachHomeUnlockResponder({ getPageSecret: () => null, targetWindow: homeWin });
-  try {
-    // 1. Administrator child page accepts enrollment and returns enrolled keyring info
-    const enrollPromise = responder.enrollPage(`${childOrigin}/`, { logId: LOG_A, secret: pageSecret, source:custody.source, custody, timeoutMs: 2000 });
-    assert.ok(openedUrl.startsWith(`${childOrigin}/#home-enroll=`), 'opens child with #home-enroll= fragment');
-
-    const captured = takeHomeUnlockFragment(childWin);
-    assert.ok(captured?.startsWith('#home-enroll='), 'captures #home-enroll= fragment');
-    assert.equal(replacedUrl, '/', 'scrubs #home-enroll= fragment before app startup');
-
-    let enrolledArgs = null;
-    const childSession = {
-      extensions: {
-        subscribe() { return () => {}; },
-        async call(name, args) {
-          if (name === 'admission.state') return { phase: 'admitted', logId: LOG_A, administrator: true };
-          if (name === 'admission.keyring.enroll') {
-            enrolledArgs = args;
-            return { keyring: 'f'.repeat(3904) };
-          }
-          return {};
-        },
-      },
-    };
-    attachChildHomeUnlock(childSession, childWin, captured);
-    const res = await enrollPromise;
-    assert.equal(res.keyring, 'f'.repeat(3904));
-    assert.equal(enrolledArgs?.[0], pageSecret);
-    assert.deepEqual(enrolledArgs?.[1], { scope: 'home', custody });
-
-    // An attacker-controlled opener/root cannot enroll a signed-in administrator silently.
-    senderOrigin='https://unrelated-attacker.example';
-    homeWin.location.origin=senderOrigin;
-    childWin.confirm=message=>{assert.ok(message.includes(senderOrigin));return false;};
-    const declined=responder.enrollPage(`${childOrigin}/`,{logId:LOG_A,secret:newSecret(),source:custody.source,custody,timeoutMs:2000});
-    const declinedFragment=takeHomeUnlockFragment(childWin);
-    enrolledArgs=null;
-    attachChildHomeUnlock(childSession,childWin,declinedFragment);
-    await assert.rejects(declined,/not approved/);
-    assert.equal(enrolledArgs,null);
-
-    // 2. Non-administrator child page refuses enrollment cleanly
-    const enrollDeniedPromise = responder.enrollPage(`${childOrigin}/`, { logId: LOG_A, secret: pageSecret, source:custody.source, custody, timeoutMs: 2000 });
-    const captured2 = takeHomeUnlockFragment(childWin);
-    const nonAdminSession = {
-      extensions: {
-        subscribe() { return () => {}; },
-        async call(name) {
-          if (name === 'admission.state') return { phase: 'admitted', logId: LOG_A, administrator: false };
-          throw new Error('must not enroll as non-admin');
-        },
-      },
-    };
-    attachChildHomeUnlock(nonAdminSession, childWin, captured2);
-    await assert.rejects(enrollDeniedPromise, /Administrator access/i);
-  } finally {
-    responder.close();
-  }
+test('enrollment hands over only after exact Home descriptor activation acknowledgement',async()=>{
+  const w=world(),pending=w.responder.enrollPage(w.childOrigin,{logId,id,source,sourceGroup,packet,timeoutMs:2000});
+  const fragment=takeHomeUnlockFragment(w.child),payload=JSON.parse(Buffer.from(fragment.split('=')[1],'base64url'));
+  const attached=attachChildHomeUnlock(w.session,w.child,fragment),enrolled=await pending;
+  assert.equal(enrolled.bridgeId,id);assert.equal(typeof enrolled.finish,'function');
+  assert.equal(w.calls.length,1,'bridge preparation alone does not self-admit');
+  const ready={source:HOME_UNLOCK_SOURCE,type:'enroll-ready',logId,nonce:payload.nonce,bridgeId:id,homeSource:source};
+  w.deliver(ready,{origin:'https://evil.example'});w.deliver(ready,{sender:{}});w.deliver({...ready,nonce:'00'.repeat(16)});
+  w.deliver({...ready,homeSource:'00'.repeat(32)});w.deliver({...ready,bridgeId:'00'.repeat(32)});
+  assert.equal(w.calls.length,1);
+  enrolled.finish();await until(()=>w.calls.some(call=>call.name==='admission.sharing.identity'));
+  assert.equal(w.childListeners.size,1,'only sharing listener remains after one-time enrollment acknowledgement');
+  attached.close();w.responder.close();assert.equal(w.childListeners.size,0);
 });

@@ -47,7 +47,7 @@ exact-commit cross-repository composition.
 The browser SQL acceptance specimen can explicitly request Chronolog's
 scratch-only `probeBrowserCapabilities()` through a dedicated Worker. The
 report distinguishes `events.supported`, `events.backend`, portable
-ML-DSA-65/X-Wing round trips, Web Locks, OPFS `createWritable` and sync handles, and SQL
+ML-DSA-65/ML-KEM-768 round trips, Web Locks, OPFS `createWritable` and sync handles, and SQL
 `apiEligible` from SQL `qualified` (false until separately tested).
 The staging fixture uses the pinned Chronolog artifact and requires its diagnostics before enrolling either SQL peer.
 
@@ -64,7 +64,7 @@ remain explicit operational risks. Do not ship a pinned OPFS device with an
 implicit IDB reset/fallback; re-enrollment or migration is a separate, reviewed
 user operation.
 
-ML-DSA-65 and X-Wing use the pinned portable implementation; browsers do not need native
+ML-DSA-65 and ML-KEM-768 use the pinned portable implementation; browsers do not need native
 WebCrypto support for either algorithm. Secure randomness, SHA-256/HKDF and AES-GCM remain
 platform requirements. An actual browser must pass the crypto probe and device checks;
 portable algorithm availability alone does not qualify storage, suspension or peer behavior.

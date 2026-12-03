@@ -167,10 +167,8 @@ function namedHashes(bytes) {
  * reconcile without the cover fetches the covered facts; rounds still use the cover) and `held`
  * (cover cleared). `ids` is the covered set (its identity names one coverage).
  *
- * The covered facts are fetched only when something replays them: the verifying replay of a
- * provisional snapshot (`readiness.state === 'provisional'`, `snapshotTrust: 'verify'`), or an
- * explicit audit (`audit()`). A trusted snapshot (`snapshotTrust: 'administrators'`) stays
- * covered: its history is never downloaded or merged.
+ * Original covered facts are fetched and independently replayed before a snapshot candidate
+ * can supply state. Candidate coverage never exempts a participant from verification.
  */
 export const COVERAGE_NONE = Object.freeze({ phase: 'none' });
 export const COVERAGE_HELD = Object.freeze({ phase: 'held' });
@@ -239,7 +237,7 @@ function createCoverage(entry, { scope, roundClient, backfillClient, reconcile, 
       const startedAt = timelineNow();
       const result = await reconcile(backfillClient, heldIds());
       // Covered facts the host archived come from history segments, not from sync.
-      await pullArchive(entry, null, { skipCovered: false });
+      await pullArchive(entry, null, { force: true });
       measure(`host-sync:${scope}-backfill`, startedAt, { pulled: result.pulled, converged: result.converged });
       return true;
     })().catch(() => false).then(ok => {
@@ -285,7 +283,7 @@ function createCoverage(entry, { scope, roundClient, backfillClient, reconcile, 
     /** The round's covered reconcile result (started now if the cover arrived mid-round), or null. */
     roundResult() { return round ??= roundReconcile(); },
     endRound() { round = null; },
-    roundOk(queued) { dispatch({ type: 'round-ok', reader: reads(), queued, verifying: readinessOf(entry.session).value.state === 'provisional' }); },
+    roundOk(queued) { dispatch({ type: 'round-ok', reader: reads(), queued, verifying: readinessOf(entry.session).value.state === 'pending-verification' }); },
     /** Fetch the covered facts for an audit; resolves when they are held (or the backfill ended). */
     async audit() { dispatch({ type: 'audit', reader: reads() }); await backfilling; },
     rejected() { dispatch({ type: 'rejected' }); },
@@ -704,60 +702,15 @@ async function mergeSegment(session, kind, items) {
 }
 
 /**
- * The highest op sequence an adopted snapshot covers (segments through it are skipped). Decided
- * once per snapshot: when this session adopted the manifest's snapshot (`coverControl` was given
- * exactly the snapshot's covered op count), the manifest's `coversThroughSeq` applies, and stays
- * applied after the cover settles.
- */
-async function coveredThrough(entry, manifest) {
-  const cursor = entry.feed, snap = manifest.stateSnapshot;
-  if (snap && typeof snap.outputRef === 'string' && Number.isSafeInteger(snap.coversThroughSeq) && cursor.skip?.ref !== snap.outputRef &&
-      await coverSize(entry) === snap.bundle?.opCount) cursor.skip = { ref: snap.outputRef, through: snap.coversThroughSeq };
-  return cursor.skip?.through ?? 0;
-}
-
-/**
- * How many ops the adopted snapshot covers: the link's live cover, else the session's persisted
- * adopted coverage (`adoptedCoverageRef`, one `chronolog-coverage/v1` blob read with
- * `readCoverageIds`), which survives a reload. Null when nothing is adopted.
- */
-async function coverSize(entry) {
-  const live = entry.coverage?.control?.ids;
-  if (live?.size) return live.size;
-  const ref = entry.session.adoptedCoverageRef;
-  if (typeof ref !== 'string') return null;
-  const cursor = entry.feed;
-  if (cursor.coverage?.ref !== ref) {
-    try {
-      const { readCoverageIds } = await import('@chronolog/peer-session/kernel');
-      cursor.coverage = { ref, size: (await readCoverageIds(entry.session.cas, ref)).length };
-    } catch {
-      return null;
-    }
-  }
-  return cursor.coverage.size;
-}
-
-/**
  * Merge the manifest's segments of `kind` this session has not merged (each fetched once and
- * verified by hash and record), oldest first; `ops` segments an adopted snapshot covers are
- * skipped when `skipCovered`. The number of ops merged, or null when one could not be read.
+ * verified by hash and record), oldest first. Snapshot claims never replace original history.
+ * Returns the number of ops merged, or null when one could not be read.
  */
-async function pullSegments(entry, manifest, kind, { skipCovered, signal }) {
+async function pullSegments(entry, manifest, kind, { signal }) {
   const { session, peers, feed: cursor } = entry;
-  const through = skipCovered && kind === 'ops' ? await coveredThrough(entry, manifest) : 0;
-  // Control segments a trusted bundle covers (`covered`) hold history this session never replays:
-  // its control state rests on that bundle (`status.controlSnapshot`, or `status.snapshot` on a
-  // public log). A provisional bundle's verifying replay, or a bundle a late earlier op displaced,
-  // needs them.
-  // Envelope segments a trusted state bundle covers are skipped the same way.
-  const trusted = skipCovered && (kind === 'envelopes' ? session.status?.snapshot === 'trusted' : kind === 'control' &&
-    (session.genesis?.privateLog ? session.status?.controlSnapshot === 'trusted' : session.status?.snapshot === 'trusted'));
   let pulled = 0;
   for (const segment of manifest.segments) {
     if (segment?.kind !== kind || cursor.segments.has(segment.hash)) continue;
-    if (kind === 'ops' && segment.lastSeq <= through) continue;
-    if (trusted && segment.covered === true) continue;
     const raw = await peers.fetchHistorySegment?.(segment.hash, { signal });
     if (!raw || raw.byteLength !== segment.bytes) return null;
     if (bytesToHex(new Uint8Array(await crypto.subtle.digest('SHA-256', raw))) !== segment.hash) return null;
@@ -774,30 +727,26 @@ async function pullSegments(entry, manifest, kind, { skipCovered, signal }) {
 /**
  * Archived history for a sync participant: the host lists archived public ops but serves them as
  * `unavailable` (they live in history segments), so when a round's meta names a manifest revision
- * this session has not pulled, it fetches the head and merges the segments it lacks. A snapshot's
- * covered segments are skipped unless the caller needs them (`skipCovered: false`: the verifying
- * backfill of a provisional snapshot).
+ * this session has not pulled, it fetches the head and merges the segments it lacks.
+ * A candidate snapshot never suppresses these independently verified original operations.
  */
-async function pullArchive(entry, meta, { skipCovered = true } = {}) {
+async function pullArchive(entry, meta, { force = false } = {}) {
   const { session, peers, feed: cursor } = entry;
   const revision = metaField(meta, 'historyRevision');
   if (typeof peers?.fetchHistoryHead !== 'function') return;
-  // A bundle this session trusted may stop carrying its state (a late earlier op displaced it):
-  // the covered control history is then needed although the manifest did not change.
-  const trust = (session.genesis?.privateLog ? session.status?.controlSnapshot : session.status?.snapshot) ?? null;
-  if (skipCovered && (typeof revision !== 'string' || (revision === cursor.history && trust === cursor.trust))) return;
+  if (!force && (typeof revision !== 'string' || revision === cursor.history)) return;
   const signal = entry.link.signal;
   const head = await peers.fetchHistoryHead({ signal });
   const decoded = head?.bytes ? decodeHead(session, head.bytes) : null;
   if (!decoded) return;
-  const control = await pullSegments(entry, decoded.manifest, 'control', { skipCovered, signal });
+  const control = await pullSegments(entry, decoded.manifest, 'control', { signal });
   // A private log's application history is ciphertext envelopes: only its readers fetch them, and
   // only once the mailbox is no longer held for a snapshot (else the next pull fetches them).
   const privateLog = session.genesis?.privateLog === true;
   const ops = control === null ? null : privateLog
-    ? (!isReader(session) ? 0 : entry.holdMailbox?.() ? null : await pullSegments(entry, decoded.manifest, 'envelopes', { skipCovered, signal }))
-    : await pullSegments(entry, decoded.manifest, 'ops', { skipCovered, signal });
-  if (ops !== null && skipCovered) { cursor.history = decoded.manifest.revision; cursor.trust = trust; }
+    ? (!isReader(session) ? 0 : entry.holdMailbox?.() ? null : await pullSegments(entry, decoded.manifest, 'envelopes', { signal }))
+    : await pullSegments(entry, decoded.manifest, 'ops', { signal });
+  if (ops !== null && !force) cursor.history = decoded.manifest.revision;
 }
 
 /**
@@ -824,10 +773,10 @@ async function readViewerFeed(entry, counter) {
   const push = payload.push ?? [];
   const controlTail = Math.max(0, Math.min(push.length, Number(metaField(meta, 'controlTail')) || 0));
   let pulled = 0;
-  const control = await pullSegments(entry, manifest, 'control', { skipCovered: true, signal });
+  const control = await pullSegments(entry, manifest, 'control', { signal });
   if (control === null) return null;
   await mergePublic(session, push.slice(0, controlTail).map(item => item.bytes));
-  const ops = await pullSegments(entry, manifest, 'ops', { skipCovered: true, signal });
+  const ops = await pullSegments(entry, manifest, 'ops', { signal });
   if (ops === null) return null;
   await mergePublic(session, push.slice(controlTail).map(item => item.bytes));
   pulled += control + ops + push.length;
@@ -884,14 +833,14 @@ export function acquireHostSync(session, peers, { holdMailbox } = {}) {
     /** CAS hashes the host refused on this link, with its reason (`quota`, `size`, ...). */
     get refusedCas() { return new Map(current.refusedCas); },
     /**
-     * Envelope digests an adopted snapshot covers (its header's `envelopes.ids`). Until this
+     * Envelope digests a pending snapshot candidate covers (its header's `envelopes.ids`). Until this
      * session holds them, rounds fetch only the envelopes the snapshot does not cover; one
      * background reconcile then fetches the covered ones.
      */
     coverMailbox(ids) { current.coverage.mailbox.cover(ids); },
     /**
-     * Public op IDs an adopted public-log snapshot covers (its header's `ops.ids`). Rounds fetch
-     * only public ops newer than the snapshot instead of re-downloading covered history.
+     * Public op IDs a pending public-log candidate covers (its header's `ops.ids`). Rounds prioritize
+     * newer public ops while background reconciliation fetches the original covered history.
      */
     coverControl(ids) { current.coverage.control.cover(ids); },
     /** The mailbox coverage state (`none`, `covered`, `backfilling`, `held`); diagnostics and tests. */
@@ -899,14 +848,12 @@ export function acquireHostSync(session, peers, { holdMailbox } = {}) {
     /** The control coverage state; diagnostics and tests. */
     get controlCoverage() { return current.coverage.control.state.phase; },
     /**
-     * Audit the adopted snapshot (`session.auditSnapshot()`): first fetch the facts it covers,
-     * which rounds otherwise leave on the host while the snapshot is trusted, including every
-     * archived history segment (covered ones too), so the audit replays complete history even
-     * when no cover is pending (a trusted control bundle whose ops the host archived).
+     * Verify the snapshot candidate (`session.auditSnapshot()`): fetch all its original facts,
+     * including archived history segments. No candidate becomes readable before replay succeeds.
      */
     async audit() {
       await Promise.all([current.coverage.mailbox.audit(), current.coverage.control.audit()]);
-      await pullArchive(current, null, { skipCovered: false }).catch(() => {});
+      await pullArchive(current, null, { force: true }).catch(() => {});
       return current.session.auditSnapshot();
     },
     /** A round including every fact authored before the call; `{ critical: true }`: see `synchronize`. */

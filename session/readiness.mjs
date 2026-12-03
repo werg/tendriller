@@ -7,14 +7,14 @@
  * readiness = {
  *   access:  'none' | 'awaiting' | 'reader' | 'writer' | 'administrator' | 'removed',
  *   role:    'peer' | 'viewer',                 // roleOf(access, log): see below
- *   control: 'own' | 'provisional' | 'trusted',  // status.controlSnapshot (absent: own)
- *   state:   'own' | 'provisional' | 'trusted',  // status.snapshot (absent: own)
+ *   control: 'own' | 'pending-verification',  // status.controlSnapshot (absent: own)
+ *   state:   'own' | 'pending-verification',  // status.snapshot (absent: own)
  *   history: 'current' | 'catching-up' | ...,    // status.extensions.history (absent: current)
  *   keys:    status.keyState ?? null,
  *   canAuthor: status.canAuthor !== false,
  *   fold:    'idle' | 'pending' | 'failed' | 'stuck' | 'opening',  // materialization of held facts
  *   basis:   revision.basis ?? null,              // Chronolog 37fb4b0+, absent before
- *   settled: control !== 'provisional' && state !== 'provisional' && history === 'current',
+ *   settled: control !== 'pending-verification' && state !== 'pending-verification' && history === 'current',
  * }
  * ```
  *
@@ -108,7 +108,7 @@ export function deriveReadiness(session) {
     canAuthor: status.canAuthor !== false,
     fold: deriveFold(status),
     basis: revision?.basis ?? null,
-    settled: control !== 'provisional' && state !== 'provisional' && history === 'current',
+    settled: control !== 'pending-verification' && state !== 'pending-verification' && history === 'current',
     waitingHistory: countDeps(status, 'history/'),
     excluded: countDeps(status, 'excluded/'),
   });
@@ -125,8 +125,8 @@ export function readinessEdges(previous, next) {
   const edges = [];
   if (!previous) return edges;
   if (!reads(previous.access) && reads(next.access)) edges.push('became-reader');
-  if (previous.control === 'provisional' && next.control !== 'provisional') edges.push('control-settled');
-  if (previous.state === 'provisional' && next.state !== 'provisional') edges.push('state-settled');
+  if (previous.control === 'pending-verification' && next.control !== 'pending-verification') edges.push('control-settled');
+  if (previous.state === 'pending-verification' && next.state !== 'pending-verification') edges.push('state-settled');
   if (previous.access !== 'removed' && next.access === 'removed') edges.push('removed');
   return edges;
 }

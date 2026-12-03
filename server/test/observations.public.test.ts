@@ -15,7 +15,7 @@ it('retains verified sharing facts in hosted sessions through revocation, bootst
   const sourceDevice = await openApplicationDevice({store:new MemoryBytesStore(),create:true});
   const created = await createLogGenesis({privateLog:true,hostPublicKey:JSON.parse(env.HOST_ATTESTATION_KEY!).publicKey,
     creator:{publicKey:device.identity.publicKey,wrapKey:device.wrapKey.publicKey,reader:true,writer:true,administrator:true}});
-  const sourceCreated = await createLogGenesis({privateLog:false,
+  const sourceCreated = await createLogGenesis({privateLog:false,authority:{format:'chronolog-authority/v1',controllers:[sourceDevice.identity.publicKey],threshold:1},
     creator:{publicKey:sourceDevice.identity.publicKey,wrapKey:sourceDevice.wrapKey.publicKey,reader:true,writer:true,administrator:true}});
   const init=await page.ownerApi('POST','peers/enrollment',{action:'initialize',genesis:authorityRecord(created.genesisBytes),casNodes:created.casNodes.map(n=>({hash:n.hash,bytes:bytesToHex(n.bytes)}))});
   expect(init.status).toBe(200);
@@ -40,17 +40,19 @@ it('retains verified sharing facts in hosted sessions through revocation, bootst
     return {readers:state!.control.roster.readers,evidence:state!.control.verifiedFactEvidence,root:state!.control.stateRoot};
   });
   try {
-    await target.observations.trustDevices({source:source.logId,policy:{topic:'$devices',writer:true}});
-    const grant=await source.observations.authorizeDevice({target:target.logId,publicKey:newcomer.identity.publicKey,wrapKey:newcomer.wrapKey.publicKey});
-    await target.observations.admitDevice({...grant,publicKey:newcomer.identity.publicKey,wrapKey:newcomer.wrapKey.publicKey});
+    await target.authority.trust({source:source.logId,writer:true});
+    const issued=await source.authority.endorse({operationId:'hosted-reader',command:{action:'issue',epoch:'root',grant:{nonce:'11'.repeat(16),publicKey:newcomer.identity.publicKey,wrapKey:newcomer.wrapKey.publicKey,capabilities:['member'],audiences:'any',outbox:[]}}});
+    const query={kind:'authorized' as const,generation:issued.id,publicKey:newcomer.identity.publicKey,wrapKey:newcomer.wrapKey.publicKey,target:target.logId,capability:'member'};
+    await target.observations.receive(await source.authority.export(query));
+    await target.admitMember({publicKey:newcomer.identity.publicKey,wrapKey:newcomer.wrapKey.publicKey,observed:{source:source.logId,generation:issued.id}});
     await upload();
     expect((await host()).readers).toContain(newcomer.identity.publicKey);
     expect(await inDO(id,async t=>{
       const {runCloudParticipantSession}=await import('../src/cloud-participants');
       return (await runCloudParticipantSession(t,'observed-reader',async session=>session.isReader(newcomer.identity.publicKey))).value;
     })).toBe(true);
-    await source.observations.revokeDevice(grant.generation);
-    await target.observations.receive(await source.observations.share('grant-'+grant.generation,target.logId));
+    await source.authority.endorse({operationId:'revoke-hosted-reader',command:{action:'revoke',epoch:'root',generation:issued.id}});
+    await target.observations.receive(await source.authority.export(query));
     await upload();
     const before=await host();
     expect(before.readers).not.toContain(newcomer.identity.publicKey);
@@ -71,9 +73,7 @@ it('retains verified sharing facts in hosted sessions through revocation, bootst
   } finally {await source.close();await target.close();}
 },60000);
 
-it('refuses unqualified v1 and v2 private-witness proof packets without admitting a device', async () => {
-  const { createDeviceRegistryProofVerifier } = await import('@chronolog/peer-session/kernel');
-  await expect(createDeviceRegistryProofVerifier(new Uint8Array())).rejects.toMatchObject({ code: 'DEVICE_PROOF_PROFILE_UNSUPPORTED' });
+it('refuses retired v1 and v2 device-only proof packets without admitting a device', async () => {
   const page = await createTestPage();
   const device = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
   const newcomer = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
@@ -91,7 +91,7 @@ it('refuses unqualified v1 and v2 private-witness proof packets without admittin
   });
   try {
     const source = 'ab'.repeat(32);
-    await target.observations.trustDevices({ source, policy: { topic: '$devices', writer: true } });
+    await target.authority.trust({ source, writer: true });
     const facts = await target.exportFacts({ includePrivateCas: false });
     expect((await syncRequest(page.ownerSync, 'control', facts.publicOps, { casPush: facts.casNodes })).rejected).toEqual([]);
     const before = await inspect();

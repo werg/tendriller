@@ -27,7 +27,7 @@
         },
         "wrapKey": {
           "type": "string",
-          "pattern": "^[0-9a-f]{2432}$"
+          "pattern": "^[0-9a-f]{2368}$"
         }
       },
       "required": [
@@ -62,7 +62,7 @@
         },
         "wrapKey": {
           "type": "string",
-          "pattern": "^[0-9a-f]{2432}$"
+          "pattern": "^[0-9a-f]{2368}$"
         }
       },
       "required": [

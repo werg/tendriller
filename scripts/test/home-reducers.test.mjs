@@ -2,7 +2,7 @@
 // - app/home-admission (Steward privilege ceiling, Steward exit requires human device admin, last human admin guard)
 // - app/home-publications (admins-only main, one-shot Steward bootstrap publish, structural release guard)
 // - app/home (SQLite directory URL/logId validation, creator/admin delete & origin/logId protection)
-// - app/home-recovery (abort un-wedges pending slot, strict origin/pageId validation, Steward forbidden)
+// - app/home-access (abort un-wedges pending slot, strict origin/pageId validation, Steward forbidden)
 // - createPageGenesis DX with privateReducers: true + custom $admission/$publications overlays
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -48,7 +48,7 @@ test('createPageGenesis keeps custom $admission/$publications imports in public 
   assert.equal(created.genesis.initialTopics.$admission.admission?.agentGrant?.publisher, false, 'custom agentGrant applied');
 });
 
-test('Home custom $admission, $publications, home, and homeRecovery reducers enforce all safety invariants in QuickJS-NG', async () => {
+test('Home custom $admission, $publications, home, and homeAccess reducers enforce all safety invariants in QuickJS-NG', async () => {
   const stewardDev = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
   const adminDev = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
   const writerDev = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
@@ -268,49 +268,52 @@ test('Home custom $admission, $publications, home, and homeRecovery reducers enf
     });
     assert.equal((await writerDelete.materialized()).rejectionCode, 'invalid_write');
 
-    // 9. homeRecovery reducer: strict origin/pageId validation, prepare -> abort un-wedges, prepare -> activate works!
+    // 9. homeAccess reducer: strict origin/pageId validation, prepare -> abort un-wedges, prepare -> activate works!
     const badOrigin = await admin.submit({
       visibility: 'public',
       awaitMaterialized: true,
-      updates: [{ topic: 'homeRecovery', input: { action: 'prepare', logId: HEX_A, expected: null, secret: HEX_B, origin: 'https://evil.example/path', pageId: 'note00000001' } }],
+      updates: [{ topic: 'homeAccess', input: { action: 'prepare', logId: HEX_A, expected: null, bridgeId: HEX_B, sourceGroup: HEX_C, origin: 'https://evil.example/path', pageId: 'note00000001' } }],
     });
-    assert.equal((await badOrigin.materialized()).rejectionCode, 'invalid_recovery_transition');
+    assert.equal((await badOrigin.materialized()).rejectionCode, 'invalid_home_access_transition');
 
     const prep1 = await admin.submit({
       visibility: 'public',
       awaitMaterialized: true,
-      updates: [{ topic: 'homeRecovery', input: { action: 'prepare', logId: HEX_A, expected: null, secret: HEX_B, origin: 'https://roadmap.tendriller.site', pageId: 'note22222222' } }],
+      updates: [{ topic: 'homeAccess', input: { action: 'prepare', logId: HEX_A, expected: null, bridgeId: HEX_B, sourceGroup: HEX_C, origin: 'https://roadmap.tendriller.site', pageId: 'note22222222' } }],
     });
     assert.equal((await prep1.materialized()).outcome, 'accepted');
-    const pendingRow = (await admin.query('homeRecovery', { logId: HEX_A })).value;
+    const pendingRow = (await admin.query('homeAccess', { logId: HEX_A })).value;
     assert.equal(pendingRow.pending, true);
 
     // Abort cleanly removes stuck pending entry!
     const abortOp = await admin.submit({
       visibility: 'public',
       awaitMaterialized: true,
-      updates: [{ topic: 'homeRecovery', input: { action: 'abort', logId: HEX_A, expected: pendingRow.version } }],
+      updates: [{ topic: 'homeAccess', input: { action: 'abort', logId: HEX_A, expected: pendingRow.version } }],
     });
     assert.equal((await abortOp.materialized()).outcome, 'accepted');
-    assert.equal((await admin.query('homeRecovery', { logId: HEX_A })).value, null);
+    assert.equal((await admin.query('homeAccess', { logId: HEX_A })).value, null);
 
     // Prepare + activate succeeds cleanly
     const prep2 = await admin.submit({
       visibility: 'public',
       awaitMaterialized: true,
-      updates: [{ topic: 'homeRecovery', input: { action: 'prepare', logId: HEX_A, expected: null, secret: HEX_B, origin: 'https://roadmap.tendriller.site', pageId: 'note22222222' } }],
+      updates: [{ topic: 'homeAccess', input: { action: 'prepare', logId: HEX_A, expected: null, bridgeId: HEX_B, sourceGroup: HEX_C, origin: 'https://roadmap.tendriller.site', pageId: 'note22222222' } }],
     });
     assert.equal((await prep2.materialized()).outcome, 'accepted');
-    const pending2 = (await admin.query('homeRecovery', { logId: HEX_A })).value;
+    const pending2 = (await admin.query('homeAccess', { logId: HEX_A })).value;
     const actOp = await admin.submit({
       visibility: 'public',
       awaitMaterialized: true,
-      updates: [{ topic: 'homeRecovery', input: { action: 'activate', logId: HEX_A, expected: pending2.version, keyring: 'c'.repeat(3904) } }],
+      updates: [{ topic: 'homeAccess', input: { action: 'activate', logId: HEX_A, expected: pending2.version, bridgeId: HEX_B } }],
     });
     assert.equal((await actOp.materialized()).outcome, 'accepted');
-    const activeRow = (await admin.query('homeRecovery', { logId: HEX_A })).value;
+    const activeRow = (await admin.query('homeAccess', { logId: HEX_A })).value;
     assert.equal(activeRow.pending, false);
-    assert.equal(activeRow.keyring, 'c'.repeat(3904));
+    assert.equal(activeRow.bridgeId, HEX_B);
+    assert.equal(activeRow.sourceGroup, HEX_C);
+    assert.equal(activeRow.secret, undefined);
+    assert.equal(activeRow.keyring, undefined);
 
     // 10. Steward exit succeeds cleanly since human device admin is admitted!
     const removeSteward = await admin.submit({

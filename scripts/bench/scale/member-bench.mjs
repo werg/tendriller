@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Membership cost without a host: one administrator session of the page's own genesis
-// (createPageGenesis) admits synthetic members (ML-DSA-65 + X-Wing keys) up to each count
+// (createPageGenesis) admits synthetic members (ML-DSA-65 + ML-KEM-768 keys) up to each count
 // of the ladder and removes one member (a key rotation) at each step. Reports, per step, the
 // admitMember op size/time, the rotation op size/time, and the session's control state size.
 // The host refuses public control ops over 256 KiB (server/src/authority.ts) and more than 2,048
@@ -75,7 +75,7 @@ for (const target of parseCounts(values.members)) {
     rotations.push({ ms: Math.round(performance.now() - started), outcome: done.outcome, ops: await newOps(before), epoch: session.currentEpoch() });
   }
   const control = await session.exportFacts();
-  console.log(JSON.stringify({ members: target, suite: 'hpke-xwing-aes256gcm', mode: values.mode ?? 'flat', admitMsMean: admitMs, lastAdmitOp: lastOp, rotations,
+  console.log(JSON.stringify({ members: target, suite: 'hpke-mlkem768-aes256gcm', mode: values.mode ?? 'flat', admitMsMean: admitMs, lastAdmitOp: lastOp, rotations,
     controlOps: control.publicOps.length, controlBytes: control.publicOps.reduce((a, op) => a + op.byteLength, 0), stepMs: Math.round(performance.now() - t0) }));
 }
 process.exit(0);

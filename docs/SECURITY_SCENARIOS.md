@@ -20,30 +20,25 @@ Then pick the admission preset, key policy, groups, seals, history schedule, sig
 
 | App type | Admission preset | Key policy | Groups | Seals | History schedule | Signal policy | Recovery |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Personal journal | `attested`, `--owner-grant admin`, paranoid mode if devices are shared | `minSuite: 'xwing'` (post-quantum floor), `hideEnvelopeAuthor: true`, bucket padding | `"journal": {"members":["owner"],"agents":false}` when even the agent must not read it | optional: seal the reducer once stable | `open` | `writers` | Trusted contacts (M-of-N) |
+| Personal journal | `attested`, `--owner-grant admin`, paranoid mode if devices are shared | `minSuite: 'mlkem'` (post-quantum floor), `hideEnvelopeAuthor: true`, bucket padding | `"journal": {"members":["owner"],"agents":false}` when even the agent must not read it | optional: seal the reducer once stable | `open` | `writers` | Trusted contacts (M-of-N) |
 | Team board | `attested`, `--owner-grant writer`; invite teammates as `writer`, leads as `admin` | defaults; `rotateOnRemove` stays on | one declared group per sub-team (`account:` members) | seal reducers after review | `open` | `writers` | Two admins hold recovery |
 | Public guestbook | `open` (`--authority open`); read-only pages use `openWrite: false` | none (log is public, not encrypted) | none | seal the moderation reducer and `$admission` paths | `open` | `open` | Not applicable (no private keys) |
-| Booking / payments | `attested` or `multisig` for membership changes | `minSuite: 'xwing'` | optional finance group | `--seals` on reducers; `append-only` ledger paths | `member-quorum` (`threshold: 2`, `scope: 'admission:attest'`) | `writers` | Trusted contacts and 2 admins |
+| Booking / payments | `attested` or `multisig` for membership changes | `minSuite: 'mlkem'` | optional finance group | `--seals` on reducers; `append-only` ledger paths | `member-quorum` (`threshold: 2`, `scope: 'admission:attest'`) | `writers` | Trusted contacts and 2 admins |
 | Family photos | `attested`; invite relatives by email as `reader`, parents as `writer` | defaults with padding | one key group per child or album (`account:` members) | none needed | `open` | `readers` | Social recovery with relatives |
 | Shared house or family list | `attested`; `page invite --email` for each person, `--role writer` | defaults | none | none | `open` | `writers` | Any second admin device |
 
 Pick the narrowest row that fits and adjust. Signal policy controls only ephemeral presence and live frames; it never grants durable read or write.
 
-### Snapshot trust
+### Snapshot verification
 
-A new device can skip replaying the whole history by adopting a snapshot bundle another member sealed. `$admission.snapshotTrust` decides whose bundles it adopts without replay:
+All pages independently verify state from signed history before using a foreign snapshot.
+Administrator signatures authenticate a publisher; they cannot certify computation. Pending
+candidates provide no reads or access decisions. Local verified reuse and qualified computation
+proofs may reduce replay work without changing that rule. The current bounded ZK profiles do
+not prove arbitrary application reducers. See [verified checkpoints](VERIFIED_CHECKPOINTS.md).
 
-| Page | Snapshot trust | What it means |
-| --- | --- | --- |
-| Personal or single-owner page (journal, one person's devices and agent) | `administrators` (default for new pages) | Fast cold start. A bundle sealed by a member who was an administrator at its frontier is used as is, without waiting for a replay. Devices that hold the covered operations replay them in the background and discard a bundle that does not match. The host serves it only while its sealer is still an administrator. |
-| Multi-party page with members you do not fully trust (team board, family list, invited people) | `verify` | The bundle is adopted provisionally: reads are served at once and a background replay checks it. A bundle the replay disproves is discarded. |
-| High assurance (booking, payments, anything audited) | `none`, or paranoid mode | Another device's bundle is never adopted. The device replays history before it reads, so a first visit to a large page is slow. |
-
-The trade-off, in plain words: trusting administrators' snapshots means trusting them not to forge state, including content attributed to other people. A forged administrator bundle is caught only on devices that hold the operations it covers (they replay them in the background) or that call `session.auditSnapshot()`; a cold device that never fetches them reads the forged state. Keep `administrators` only when the administrators are the person and their own devices and agent; pick `verify` for pages with other administrators.
-
-Administrators write the checkpoints the host serves (the owner's agent first): a device writes one only when a cold visitor's replay would cost clearly more than its upload, waits a random delay scaled by the online administrators, and stands down when the host already holds a newer one. The host accepts at most one per page per 5 minutes.
-
-When a replay or an audit disproves a bundle, the session discards it, re-derives the state from signed operations and never adopts it again. Devices and access then shows a security notice: "A snapshot from <member> did not match the page's history and was discarded." Diagnostics report a `SNAPSHOT_REJECTED` finding. Ask who controls that member and consider removing it.
+A mismatch discards the candidate, preserves independently derived state and reports
+`SNAPSHOT_REJECTED`. Original operations remain available for verification.
 
 ### Fuel tier
 
@@ -63,14 +58,15 @@ Unmetered code keeps its deterministic memory and stack limits; only the fuel co
 ```sh
 npm run init -- <slug> [--authority attested|multisig|open] [--owner-grant reader|writer|admin] \
   [--admission-schedule JSON] [--seals JSON] [--signal-policy writers|readers|open] \
-  [--snapshot-trust verify|administrators|none] [--fuel metered|trusted] [--paranoid]
+  [--fuel metered|trusted] [--paranoid]
 ```
 
 `tendril page new --template NAME` takes the same flags, including `--fuel trusted` (opt-in).
 
-In code: `openPageGenesis({ authority, ownerGrant, admissionSchedule, seals, keysPolicy, signalPolicy, snapshotTrust, fuel, paranoid, ... })` or `createPageGenesis({ ..., fuel: 'metered' })` from `@tendriller/core/admission`.
+In code: `openPageGenesis({ authority, ownerGrant, admissionSchedule, seals, keysPolicy, signalPolicy, fuel, paranoid, ... })` or `createPageGenesis({ ..., fuel: 'metered' })` from `@tendriller/core/admission`.
 
-`tendril page snapshot-trust <slug> [verify|administrators|none]` changes snapshot trust later (an administrator action); with no value it prints the current mode. After a change the command reads the mode back and prints `confirmed: true`; when the page did not take it (a page created with an older kit pins a `chronolog/admission` module that rejects `setSnapshotTrust` as `unknown_action` or ignores it) it exits non-zero with `error.code: "snapshot_trust_unsupported"`, the pinned and current module refs, and a `hint` for re-pinning the standard module (`tendril --page <slug> reducers set '{"imports":{"chronolog/admission":"cas:sha256-…"}}'`; earlier ops keep their outcome). `page signals` and `page paranoid` confirm the same way (`signal_policy_unsupported`, `paranoid_unsupported`). In the page owner, `admission.snapshotTrust` does the same. `session.auditSnapshot()` waits for (or runs) the background replay of the history a trusted bundle covers and compares (`confirmed`, `rejected`, `incomplete` or `none`); `session.status.snapshotTrusted` is true until that replay settles.
+`page signals` and `page paranoid` confirm their on-log changes. Computation verification is
+mandatory in every mode; no setting grants a checkpoint signer authority to assert state.
 
 Key policy of the default group (`minSuite`, `paddingBucketBytes`, `hideEnvelopeAuthor`, `rotateOnRemove`, `distribution`): genesis option `keysPolicy`. Key groups: declare them in the page's `tendril.json` `"groups"` by label, with members by person and role, and `tendril page init` / `sync-template` / `tendril page groups <slug> [--apply]` reconcile them ([Declared key groups](MEMBERSHIP.md#declared-key-groups-by-person-and-role)). A group's `policy` field sets its own key policy. `tendril --page <slug> groups status|get <label>|add-member <label> <member>|remove-member <label> <member>` manage them afterwards.
 
@@ -101,7 +97,7 @@ Each preset is a fixed list of on-log role rules (`writer`, `reader` or `*`), so
 
 One per-page switch turns off every optimization that trades security for speed:
 
-- no snapshot is trusted (`snapshotTrust: 'none'`): every device replays the history itself, and the host stores and serves no app or control bundle;
+- optional hosted snapshot distribution is disabled; computation verification remains mandatory in every mode;
 - no automatic admission: signed-in owner devices, attested agents, invite redemptions and org groups all wait for an administrator's approval;
 - passkey keyrings are removed and cannot be set up (a keyring admits devices by itself);
 - hosted MCP is refused (it is host-trusted);

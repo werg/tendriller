@@ -22,43 +22,39 @@ A first visit has no local copy. The device is admitted, receives the page keys,
 1. At boot, beside the genesis bootstrap, the device enrolls (its keys and a fresh single-use proof, for the host's attestation) and starts downloading the sealed snapshot. A device that already holds the page's genesis does neither.
 2. While it waits, the device holds the snapshot and, for a device of the page owner's account, the mailbox envelopes the snapshot does not cover, all still ciphertext.
 3. When a member admits it, the host pushes the admitting control op (with the device's sealed lockbox) over the device's open discovery socket, so no control round trip follows.
-4. With the key, the device adopts the snapshot, merges the prefetched envelopes and renders. The next host round confirms it holds everything.
+4. With the key, the device replays the original history, verifies any candidate snapshot and renders its own derived state. The next host round reconciles its held facts.
 
 See [session bootstrap](SESSION_BOOTSTRAP.md#first-visit-enroll-at-boot-admission-pushed) for the wire details.
 
-### Cold start from a snapshot
+### Independently verified cold starts
 
-Instead of replaying every operation, a new device can adopt a snapshot bundle another member sealed (the host stores one). The page's `$admission.snapshotTrust` decides whose bundles it adopts without replay:
+A snapshot bundle is a candidate until this device independently replays its covered original
+operations. Neither administrator signatures nor history-admission checkpoints certify state.
+Pending candidates expose `status.snapshot` or `status.controlSnapshot` as `pending-verification`;
+they supply no reads, permissions or derived exports. A mismatch discards the candidate and
+reports `SNAPSHOT_REJECTED`.
 
-- `verify`: adopt the bundle provisionally, serve reads at once, and verify it by a background replay. A disproved bundle is discarded, the state is re-derived from signed operations, and Devices and access shows "A snapshot from <member> did not match the page's history and was discarded." Chronolog stores a provisionally adopted bundle on the device (`v2/<logId>/provisional-snapshot`) and re-adopts it when the session opens again, so a reload during a first visit, before the replay finished, shows the snapshot's state again rather than only the newer operations. The stored bundle is removed once the state settles, is disproved or is replaced.
-- `administrators` (default for new pages): use a bundle sealed by an administrator at once, without waiting for a replay: reads, export and access decisions rest on it. The host serves it only while its sealer is still an administrator. Fastest, but it trusts administrators not to forge state. A device that holds every operation the bundle covers replays them in the background; that replay audits the bundle (a forged one is discarded with the same notice as under `verify`) and fills in the covered operations' events, so `revision().eventsFrom` drops to 0. A device that never fetches the covered operations keeps the trusted state unreplayed. `session.auditSnapshot()` waits for or runs that replay, and `session.status.snapshotTrusted` is true until it settles. Like a provisional bundle, a trusted one is never sealed into the local cache before it settles; its bundle is stored and re-adopted on reload.
+Clients retrieve original covered operations from peers or the host's content-addressed history
+archive. Snapshot coverage never suppresses that retrieval. In-process verified frontiers may be
+reused; serialized caches currently replay retained originals before acceptance. This makes first
+visits and cold restarts proportional to history until independently verified incremental reuse
+or an appropriate computation proof is available. See [verified checkpoints](VERIFIED_CHECKPOINTS.md).
 
-On a public log the host archives older public operations into immutable history segments ([History archive](PROTOCOL.md#history-archive)); sync lists them but a device fetches them from the archive, and a device that adopted the host's snapshot skips every segment the snapshot covers. After adopting a bundle, host sync fetches only what it does not cover: each round reconciles as if the device held the covered operations (public log) or envelopes (private log). The covered history itself is fetched in the background only when something replays it: the verifying replay of a `verify` bundle, or an audit (`session.auditSnapshot()`, which an administrator's network owner runs through the host-sync link so the covered facts arrive first). Under `administrators` a trusted bundle's history stays on the host, so a cold device downloads and merges only what is newer than the bundle.
+Templates use `createLiveView(session, ...)` directly. A returning device may paint its own
+previously derived view from local IndexedDB, explicitly marked stale while the owner opens.
+`syncState(status, { stale })` reports pending verification and history synchronization. A foreign
+candidate never becomes that first-paint view.
 
-Chronolog's `session.status.snapshot` says how the state rests on an adopted bundle: `'provisional'` while the replay verifies it, `'trusted'` for an administrator's bundle in use before its background replay settles, and absent for the device's own or verified state.
+#### Host storage and missing history
 
-The adopted state is readable before the newer envelopes fold. The starter templates read their live views through `adoptedSnapshotReads(session)` (`shared/helpers/persisted-view.mjs`): while `status.snapshot` is set, each read is `readView({ settled: false })`, which captures the last committed revision without waiting for the running pass; the view re-derives on the change that pass commits. Otherwise reads wait for a running materialization, so a warm boot never derives the replica before its local cache is restored. `syncState(status, { stale })` shows "Syncing…" while `status.snapshot` is `'provisional'` or history is not yet `current`; a `'trusted'` bundle alone does not count as syncing.
-- `none` (also paranoid mode): never adopt another device's bundle; replay before reads. The host stores and serves none.
+The host moves older original operations and encrypted envelopes into immutable archive
+segments while keeping hot storage bounded. It retains required control dependencies too.
+A history-admission frontier no longer authorizes permanent deletion of signed operation bytes.
 
-Choose it per page with [security scenarios](SECURITY_SCENARIOS.md#snapshot-trust).
-
-Administrators keep the host's checkpoint fresh ([Admin checkpoints](SECURITY_SCENARIOS.md#snapshot-trust)); on a `verify` page any writer may. Every sync reply carries the host's checkpoint frontier (`snapshotOps`, -1 for none) and a coarse cold-visit bucket (`coldVisits`). After a host sync a writer weighs what a cold device would pay (replaying and downloading the operations the checkpoint does not cover, times the expected cold visits) against its own export and upload, and writes when the benefit is at least twice the cost, or when 2000 operations, 8 MB or 2 s of phone replay are uncovered, or when the host serves none. It needs 16 uncovered operations and 5 minutes since its own last attempt. It then waits a random delay (the agent up to 10 s, a desktop up to 10 s per online administrator, a phone 10 s more) and cancels when an ordinary sync meanwhile shows a newer checkpoint. If the delay expires within one second of the last completed sync it can write then; otherwise it becomes deferred until the next ordinary sync. The writer starts no sync itself, and storing the checkpoint sends no discovery push. The host accepts a strictly newer checkpoint (16 more operations or a later epoch) covering only facts it holds, at most one per page per 5 minutes unless it is 2000 operations ahead; a refusal is never retried. Only the browser tab that owns the network and the agent write. An idle page runs no sync and so never writes.
-
-#### What the host keeps once its mailbox is full
-
-The host's encrypted mailbox is bounded (16 MiB, 4,096 envelopes per page; an uploader other than the owner at most half). When it is full, the host evicts its oldest envelopes (those from epochs before the stored checkpoint's first), so new updates always reach it. An evicted envelope moves to the [history archive](PROTOCOL.md#history-archive) as ciphertext (its bytes are dropped only if more than 32 MiB is waiting for the archive); its row keeps its id with empty bytes, readers fetch archived envelopes from the archive's segments, and sync lists these rows as held: replicas that still hold the envelope never offer it again. (Deleting evicted rows made every full replica re-offer them in its next reconcile, which evicted others, a livelock that starved control sync and admission on large pages.) Checkpoint compaction requires admission evidence that attests the exact state and covered operations, and keeps their identities as tombstones. A public-control checkpoint does not attest private application history and cannot compact those envelopes.
-
-The host then holds only recent history. What a device without the older envelopes can do depends on `snapshotTrust`:
-
-- `administrators`: it adopts the checkpoint; the envelopes the checkpoint covers are not needed. Envelopes newer than the checkpoint but evicted come from peers.
-- `verify`: it adopts the checkpoint provisionally; its verifying replay needs the covered envelopes, which only peers can send. Until one does, the state stays `provisional` (Syncing…), never wrong.
-- `none` / paranoid: there is no checkpoint, so a new device needs every operation, and evicted ones only peers can send. Its history stays incomplete (not `current`) until a peer that holds them is online.
-
-Every mailbox reply carries `mailboxTrimmed` (envelopes evicted so far), `mailboxBytes` and `mailboxMaxBytes`. Once anything was trimmed the session publishes `status.extensions.hostStorage = { state: 'trimmed', trimmed, bytes, maxBytes, items, maxItems, unavailable }`, and `tendril status` reports the page as `host_history_trimmed`. Admin checkpoints keep a large page below the limit.
-
-The host serves owed envelopes oldest first and reports a tombstone this device asks for as `unavailable` (the sync client then counts it as held and never asks again), so a catch-up converges past evicted or checkpoint-covered history instead of re-asking for it each round; `hostStorage.unavailable` counts them (`state: 'unavailable'` when nothing was evicted, `host_history_unavailable` in `tendril status`). An envelope this device holds that the host refuses for good (a read-only member's write, `auth`) is `refused`: it stays local, is not offered again until this device's access changes, never keeps `history` at `catching-up`, and is published as `status.extensions.hostRefused = { facts, control, mailbox, codes }` (`host_refused:auth` in `tendril status`).
-
-A catch-up merges and materializes once per reconcile, not once per reply page. Every session collects its CAS garbage on its own (Chronolog `autoGc`, on by default: after 32 MiB of CAS writes, right after persisting its cache), and a state checkpoint carries the current state only, not the rollback states a long-lived device keeps.
+Mailbox replies report `mailboxTrimmed`, storage budgets and unavailable facts. If original
+history cannot be recovered from the archive or a peer, verification remains incomplete;
+a signed snapshot cannot replace it. A converged host round describes the host's held facts,
+not global completeness or availability of bytes reported missing.
 
 ### `session.status.extensions.history`
 
@@ -169,10 +165,10 @@ Afterwards the device holds no `chronolog-*` IndexedDB database and no key of th
 A page that accepts anonymous writes (`openWrite`) is a free-for-all chronolog. Anonymous ops enter the log with full effect: nothing is provisional and nothing is refused because a budget is full. Instead the page closes history behind a checkpoint, on a schedule:
 
 - **Who signs.** The page's history admission (`$admission.schedule`) names a `signed-frontier` signer: a member or administrator device, or the page's agent program. It is never the host. A page created with `createPageGenesis({ admissionSchedule: [{ effectiveAfterMs: 0, policy: { kind: 'signed-frontier', signer } }] })` gets it from the start; `session.admission.schedulePolicy` adds it later.
-- **When.** After each completed host sync the signer's checkpoint writer (`session/checkpoint-writer.mjs` → `session/history-closing.mjs`) signs a checkpoint through `now - lagMs` once the last frontier is at least `cadenceMs` older, and the next sync carries the evidence. Page policy `$admission.historyClosing: { cadenceMs, lagMs, evictMembers }` sets both; the default is a daily checkpoint 24 h behind now.
-- **Coverage.** A checkpoint signs a public CAS reference (`coverageRef`) to the exact set of covered operation IDs, even when their signed bodies have been evicted; the host and every replica resolve it before the admission policy verifies the frontier. A signer that restores the admitted state can close the next frontier from that state and the suffix.
-- **What is evicted.** Behind the frontier, anonymous op bytes may be dropped everywhere: the host empties its hot and spilled rows and rewrites archive segments without them ([History archive](PROTOCOL.md#history-archive)); peers drop them too: after each completed host sync a device whose state frontier is settled and persisted drops the anonymous ops behind the frontier that frontier covers (`session.evictClosedOps`, through `evictClosedHistory`); their ids stay covered, so sync never pulls them again. Member ops stay unless `evictMembers` is true. Every op id stays known, so sync still settles.
-- **New devices** boot from the checkpoint (the state snapshot that covers it) as usual; nothing behind the frontier is replayed.
+- **When.** After each completed host sync the signer's checkpoint writer (`session/checkpoint-writer.mjs` → `session/history-closing.mjs`) signs a checkpoint through `now - lagMs` once the last frontier is at least `cadenceMs` older, and the next sync carries the evidence. Page policy `$admission.historyClosing: { cadenceMs, lagMs }` sets both; the default is a daily checkpoint 24 h behind now.
+- **Coverage.** A checkpoint names exact covered operation IDs for history-admission policy. It does not certify their computed state. Original signed bodies remain available for independent replay.
+- **Retention.** Closing history changes inclusion policy, not retention. Host archives and peers retain the original signed operations needed to verify state.
+- **New devices** independently replay covered original history before using a checkpoint candidate.
 - **Late ops.** An op that sorts before the closed frontier and is not in the checkpoint is excluded by history admission on every peer, and the host refuses to store it (`closed`). Its author's device re-stamps it: the same updates and visibility are submitted as a new op after the frontier, with the derived operation id `<original>~r<n>` (`restampExcluded`, run by the checkpoint writer after each sync). The excluded original stays inspectable through `session.operations.get`. An offline device whose writes stayed unsynced for longer than `lagMs` therefore sees them land with a new timestamp. Readiness (`session/readiness.mjs`) counts ops parked for missing history (`history/…` dependencies) in `waitingHistory` and excluded ones in `excluded`; neither makes `fold` pending, so a device booted from a snapshot stays usable.
 
 ## Durable storage

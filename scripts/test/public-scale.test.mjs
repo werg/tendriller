@@ -239,12 +239,12 @@ test('role: a viewer made a writer becomes a peer (directory read, advertisement
   }
 });
 
-async function coveredPublicSnapshot(snapshotTrust, { withPeers = false } = {}) {
+async function coveredPublicSnapshot({ withPeers = false } = {}) {
   const writerDev = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
   const readerDev = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
-  // An attested public page (Chronolog's open admission does not keep `snapshotTrust` yet).
+  // Every admission profile independently verifies computation candidates.
   const created = await createPageGenesis({
-    identity: writerDev.identity, wrapKey: writerDev.wrapKey.publicKey, hostKey: 'ab'.repeat(1952), privateLog: false, snapshotTrust,
+    identity: writerDev.identity, wrapKey: writerDev.wrapKey.publicKey, hostKey: 'ab'.repeat(1952), privateLog: false,
     imports: {
       'app/notes': `export default {
         reduce(state, tx) {
@@ -305,37 +305,33 @@ async function coveredPublicSnapshot(snapshotTrust, { withPeers = false } = {}) 
 const servedCovered = (served, coveredIds) => served.flat().filter(id => coveredIds.includes(id));
 const until = async (check, ms = 5_000) => { const end = Date.now() + ms; while (!check() && Date.now() < end) await new Promise(r => setTimeout(r, 20)); return check(); };
 
-test('coverControl: a round fetches only the uncovered ops; a provisional snapshot backfills the covered ones for its verifying replay', async () => {
-  const { reader, link, served, coveredIds, close } = await coveredPublicSnapshot('verify');
+test('coverControl: a round fetches only the uncovered ops; a pending candidate backfills the covered ones for its verifying replay', async () => {
+  const { reader, link, served, coveredIds, close } = await coveredPublicSnapshot();
   try {
-    assert.equal(reader.status.snapshot, 'provisional');
+    assert.equal(reader.status.snapshot, 'pending-verification');
     await link.synchronize();
-    const notes = reader.topic('notes');
-    assert.deepEqual([notes?.k1, notes?.k2, notes?.k3], ['v1', 'v2', 'v3']);
     assert.equal(served[0]?.length, 1, 'the round requests only the uncovered op');
     assert.ok(!coveredIds.includes(served[0][0]));
     assert.ok(await until(() => link.controlCoverage === 'held'), `the backfill holds the covered ops (${link.controlCoverage})`);
     assert.deepEqual(servedCovered(served, coveredIds).sort(), [...coveredIds].sort());
+    const notes = reader.topic('notes');
+    assert.deepEqual([notes?.k1, notes?.k2, notes?.k3], ['v1', 'v2', 'v3']);
   } finally { await close(); }
 });
 
-test('coverControl: a trusted snapshot sends no backfill request; an explicit audit fetches the covered ops', async () => {
-  const { reader, link, served, coveredIds, close } = await coveredPublicSnapshot('administrators');
+test('coverControl: an explicit audit fetches originals before confirming a pending candidate', async () => {
+  const { reader, link, served, coveredIds, close } = await coveredPublicSnapshot();
   try {
-    assert.equal(reader.status.snapshot, 'trusted');
-    await link.synchronize();
-    assert.equal(reader.topic('notes')?.k3, 'v3');
-    await link.synchronize();
-    await new Promise(r => setTimeout(r, 200));
-    assert.equal(link.controlCoverage, 'covered', 'the cover stands');
-    assert.deepEqual(servedCovered(served, coveredIds), [], 'no covered op was requested');
+    assert.equal(reader.status.snapshot, 'pending-verification');
+    assert.equal(reader.topic('notes'), null, 'the signed candidate does not grant live state');
     const result = await link.audit();
-    assert.deepEqual(servedCovered(served, coveredIds).sort(), [...coveredIds].sort(), 'the audit fetched the covered ops');
-    assert.equal(result, 'confirmed');
+    assert.deepEqual(servedCovered(served, coveredIds).sort(), [...coveredIds].sort());
+    assert.ok(['confirmed', 'none'].includes(result), result);
+    assert.ok(coveredIds.every(id => reader.factIds('public').has(id)));
   } finally { await close(); }
 });
 
-test('after a reload, a device whose adopted frontier settled never downloads the history it covers (covered reconcile, segment skip)', async () => {
+test('after a reload, verified retained originals avoid duplicate sync while archive manifests never authorize skipping facts', async () => {
   const writerDev = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
   const created = await createPageGenesis({
     identity: writerDev.identity, wrapKey: writerDev.wrapKey.publicKey, hostKey: 'ab'.repeat(1952), privateLog: false,
@@ -343,7 +339,7 @@ test('after a reload, a device whose adopted frontier settled never downloads th
     topics: { notes: { module: 'app/notes' } },
   });
   const writer = await createApplicationSession({ device: writerDev, genesis: created.genesisBytes, casNodes: created.casNodes });
-  // Another device of the same identity adopts the writer's own bundle: verified, so settled at once.
+  // A second device of the same identity must still replay the original signed facts.
   const readerStore = new MemoryBytesStore();
   const openReader = async create => createApplicationSession({
     device: await openApplicationDevice({ store: readerStore, ...(create ? { create: true } : {}), managedSigner: writerDev.identity, managedWrapKey: writerDev.wrapKey }),
@@ -354,13 +350,16 @@ test('after a reload, a device whose adopted frontier settled never downloads th
   try {
     for (const key of ['k1', 'k2']) await (await writer.submit({ visibility: 'public', updates: [{ topic: 'notes', input: { key, value: key } }] })).materialized();
     assert.equal(await reader.importMaterializedSnapshot(await writer.exportMaterializedSnapshot()), true);
-    const covered = [...reader.coveredFactIds('public')];
-    assert.ok(covered.length >= 2, 'the settled frontier covers the history');
-    // A reload: the link's in-memory cover is gone; the persisted coverage is what remains.
+    assert.equal(reader.status.snapshot, 'pending-verification');
+    assert.equal(reader.factIds('public').size, 0);
+    await reader.mergeFacts(await writer.exportFacts());
+    assert.ok(await until(() => reader.status.snapshot === undefined));
+    const covered = reader.factIds('public').ids('');
+    assert.ok(covered.length >= 2, 'original signed history is retained');
+    // A reload independently checks the persisted cache against those originals.
     await reader.close();
     reader = await openReader(false);
-    for (let i = 0; i < 100 && reader.coveredFactIds('public').size < covered.length; i++) await new Promise(r => setTimeout(r, 20));
-    assert.equal(reader.coveredFactIds('public').size, covered.length);
+    assert.equal(reader.factIds('public').size, covered.length);
     await (await writer.submit({ visibility: 'public', updates: [{ topic: 'notes', input: { key: 'k3', value: 'k3' } }] })).materialized();
     const factsById = new Map((await writer.exportFacts()).publicOps.map(bytes => [opId(bytes), { id: opId(bytes), kind: 'public-op', bytes }]));
     const served = [];
@@ -392,18 +391,19 @@ test('after a reload, a device whose adopted frontier settled never downloads th
       await link.synchronize();
       assert.equal(reader.topic('notes')?.k3, 'k3');
       assert.deepEqual(served.filter(id => covered.includes(id)), [], 'no covered op was requested');
-      // The persisted coverage still skips the covered segment after the reload.
-      assert.ok(!fetched.includes(coveredSegment.entry.hash), 'the covered segment is skipped');
+      // A host coverage claim never substitutes for inspecting an archive segment.
+      assert.ok(fetched.includes(coveredSegment.entry.hash), 'the advertised segment is checked');
       assert.ok(fetched.includes(rest.entry.hash), 'the segment after it is fetched');
     } finally { link.release(); }
   } finally { await writer.close(); await reader.close(); }
 });
 
-test('an explicit audit of a trusted snapshot fetches the archived segments it covers before replaying', async () => {
-  const { reader, link, close, fetched, uncoveredSegment, coveredIds } = await coveredPublicSnapshot('administrators', { withPeers: true });
+test('archive retrieval supplies every candidate input before an explicit audit', async () => {
+  const { reader, link, close, fetched, uncoveredSegment, coveredIds } = await coveredPublicSnapshot({ withPeers: true });
   try {
     await link.synchronize();
-    assert.deepEqual(fetched, [uncoveredSegment], 'rounds skip the covered segment');
+    assert.equal(new Set(fetched).size, 2, 'normal rounds fetch covered and uncovered originals');
+    assert.ok(fetched.includes(uncoveredSegment));
     // No cover pending (the host archived the covered ops; nothing left to backfill over sync):
     // the audit still fetches the archived covered segment before it replays.
     link.coverControl([]);
@@ -416,13 +416,15 @@ test('an explicit audit of a trusted snapshot fetches the archived segments it c
   } finally { await close(); }
 });
 
-test('a session that adopted a snapshot skips the history segments it covers and fetches the rest', async () => {
-  const { reader, link, coveredIds, close, writerOps, logId, opCount, fetched, uncoveredSegment } = await coveredPublicSnapshot('administrators', { withPeers: true });
+test('a pending candidate cannot suppress archived originals, and repeated rounds reuse verified segments', async () => {
+  const { reader, link, coveredIds, close, writerOps, logId, opCount, fetched, uncoveredSegment } = await coveredPublicSnapshot({ withPeers: true });
   try {
     await link.synchronize();
     await link.synchronize();
     assert.equal(reader.topic('notes')?.k3, 'v3');
-    assert.deepEqual(fetched, [uncoveredSegment], 'only the uncovered segment is fetched, once');
+    assert.equal(new Set(fetched).size, 2, 'both segments were independently fetched');
+    assert.equal(fetched.length, 2, 'each immutable segment is fetched once');
+    assert.ok(fetched.includes(uncoveredSegment));
     assert.equal(coveredIds.length, opCount);
     assert.ok(writerOps.length === 3 && logId === reader.logId);
   } finally { await close(); }

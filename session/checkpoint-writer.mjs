@@ -1,4 +1,4 @@
-// Adaptive admin checkpoint writer (docs/design/ADMIN_CHECKPOINTS.md).
+// Adaptive verified checkpoint writer (docs/VERIFIED_CHECKPOINTS.md).
 //
 // After each completed host sync the participation controller calls `evaluate()`. The writer
 // weighs what a cold device would pay without a fresh checkpoint (replaying and downloading the
@@ -20,9 +20,9 @@
 // stores one either, so an idle page stays at zero requests.
 import { perfCounters } from '@chronolog/peer-session';
 import { readSnapshotBundleHeader } from '@chronolog/peer-session/kernel';
-import { snapshotTrustOf } from './admission.mjs';
+import { paranoidOf } from './admission.mjs';
 import { readinessOf } from './readiness.mjs';
-import { closeHistoryOnce, evictClosedHistory, restampExcluded } from './history-closing.mjs';
+import { closeHistoryOnce, restampExcluded } from './history-closing.mjs';
 
 export const CHECKPOINT_DEFAULTS = Object.freeze({
   minOps: 16,
@@ -94,12 +94,11 @@ const finite = (value, fallback) => {
  * One writer per participation controller (one per device: the agent, or a browser's network
  * owner). `upload(bytes)` posts the bundle (`peers.uploadSnapshot`); `onlineAdmins()` counts the
  * administrators online besides this device (from the discovery directory). The writer runs no
- * host round of its own: every reply the caller's rounds receive reaches `observe`. `audit()`
- * audits a trusted snapshot (default `session.auditSnapshot()`; participation's first fetches the
- * covered facts its rounds leave on the host: `host-sync.mjs`, `audit`).
+ * host round of its own: every reply the caller's rounds receive reaches `observe`.
+ * Only independently replayed state is published as a snapshot candidate.
  */
 export function createCheckpointWriter({
-  session, upload, onlineAdmins = () => 0, audit = () => session.auditSnapshot(), kind = detectWriterKind(), signal,
+  session, upload, onlineAdmins = () => 0, kind = detectWriterKind(), signal,
   now = () => Date.now(), random = Math.random, setTimer = setTimeout, clearTimer = clearTimeout,
   counters = perfCounters, defaults = CHECKPOINT_DEFAULTS, onEvent,
 } = {}) {
@@ -108,21 +107,18 @@ export function createCheckpointWriter({
   let lastBundleBytes = null, lastExportMs = 0, msPerOp = d.msPerOp, envelopeBytes = d.envelopeBytes, sampled = false;
   let mailboxBytes = 0, mailboxCap = 0, lastSyncAt = -Infinity;
   let perfMark = null, pending = null, evaluating = false, writing = false, closed = false;
-  let budget = { day: -1, bytes: 0 }, auditing = false, auditTimer = null;
+  let budget = { day: -1, bytes: 0 };
   const stats = { fired: 0, suppressed: 0, uploads: 0, accepted: 0, rejected: 0, skipped: 0 };
   const emit = (type, detail = {}) => { try { onEvent?.({ type, ...detail }); } catch {} };
   const self = () => session.identity.publicKey;
   const isPrivate = () => session.genesis?.privateLog !== false;
   const held = () => session.factIds?.(isPrivate() ? 'private' : 'public')?.size ?? 0;
-  const trust = () => snapshotTrustOf(session.topic?.('$admission'));
 
   // The session's readiness (`readiness.mjs`): access and settledness from Chronolog's status.
   function eligible() {
-    const mode = trust();
-    if (mode === 'none') return false;
+    if (paranoidOf(session.topic?.('$admission'))) return false;
     const ready = readinessOf(session).value;
-    // Verify mode: any device that can author (`status.canAuthor`); administrators mode: administrators only.
-    if (mode === 'administrators' ? ready.access !== 'administrator' : !ready.canAuthor) return false;
+    if (!ready.canAuthor) return false;
     // Only a settled revision whose own replay (not provisional or administrator-trusted) holds
     // both state and control, and whose fold is idle: no held envelope still undecryptable, no op
     // waiting on a dependency, no materialization pending, failed or stuck.
@@ -191,24 +187,6 @@ export function createCheckpointWriter({
     return Math.max(d.windowMs, 4 * latency);
   }
 
-  const needsAudit = () => session.status?.snapshot === 'trusted' || session.status?.controlSnapshot === 'trusted';
-
-  function maybeAudit() {
-    if (closed || signal?.aborted || auditing || auditTimer || kind === 'phone' || !needsAudit() || typeof session.auditSnapshot !== 'function') return;
-    if (!session.isAdministrator?.(self())) return;
-    auditTimer = setTimer(() => {
-      auditTimer = null;
-      if (closed || signal?.aborted || !needsAudit()) return;
-      auditing = true;
-      void Promise.resolve().then(async () => {
-        if (kind !== 'agent' && typeof globalThis.navigator?.getBattery === 'function' && !(await globalThis.navigator.getBattery()).charging) return;
-        if (closed || signal?.aborted || !needsAudit()) return;
-        emit('audit', { result: await audit() });
-      }).catch(() => {}).finally(() => { auditing = false; });
-    }, 60_000);
-    auditTimer?.unref?.();
-  }
-
   /** Evaluate the rule (after a completed host sync). */
   // History closing (history-closing.mjs): the page's scheduled frontier signer (a member device or
   // the agent program, never the host) signs a checkpoint on its cadence, and any device re-stamps
@@ -222,8 +200,6 @@ export function createCheckpointWriter({
       if (through !== null) emit('history-closed', { closedThroughMs: through.toString() });
       const restamped = await restampExcluded(session);
       if (restamped.length) emit('restamped', { count: restamped.length });
-      const evicted = await evictClosedHistory(session);
-      if (evicted) emit('history-evicted', { count: evicted });
     })().catch(error => emit('history-closing-failed', { message: error?.message ?? String(error) })).finally(() => { closingBusy = false; });
   }
 
@@ -237,7 +213,6 @@ export function createCheckpointWriter({
     if (pending) return;
     evaluating = true;
     try {
-      maybeAudit();
       if (!eligible()) return;
       const count = held();
       measureReplay(count);
@@ -331,16 +306,14 @@ export function createCheckpointWriter({
   function close() {
     closed = true;
     if (pending) { clearTimer(pending.timer); pending = null; }
-    if (auditTimer) { clearTimer(auditTimer); auditTimer = null; }
   }
 
   return Object.freeze({
     observe, evaluate, close,
     get stats() { return { ...stats }; },
     // A backoff timer may still start a write; deferred work needs another ordinary sync.
-    // Audits replay held local facts and do not start a sync or another write.
-    get pendingWork() { return { evaluating, scheduled: pending !== null && !pending.due, deferred: pending?.due === true, writing, auditScheduled: auditTimer !== null, auditing }; },
-    get pending() { return evaluating || pending !== null || writing || auditTimer !== null || auditing; },
+    get pendingWork() { return { evaluating, scheduled: pending !== null && !pending.due, deferred: pending?.due === true, writing }; },
+    get pending() { return evaluating || pending !== null || writing; },
     get deferred() { return pending?.due === true; },
     get hostOps() { return hostOps; },
   });

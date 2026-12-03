@@ -48,7 +48,7 @@ export function validPublicKey(value: unknown): string {
 }
 export function validWrapKey(value: unknown): string {
   if (typeof value !== 'string' || !AGENT_WRAP_KEY_RE.test(value))
-    throw new HttpError(400, 'invalid_wrap_key', 'wrapKey must be the agent\u2019s X-Wing key-wrap public key as 2432 lowercase hex characters.');
+    throw new HttpError(400, 'invalid_wrap_key', 'wrapKey must be the agent\u2019s ML-KEM-768 key-wrap public key as 2368 lowercase hex characters.');
   return value;
 }
 function validOwner(value: unknown): string {

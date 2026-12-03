@@ -836,7 +836,7 @@ describe('public-control sync, invites, and late-revocation host reconciliation'
     expect((dec<AdmissionEvidence>(next.checkpoint).payload as AdmissionCheckpointPayload).coverageRef).toBe(payload.coverageRef);
   });
 
-  it('notarizes full public application state and retains finalized inputs across mailbox eviction', async () => {
+  it('notarizes archived public originals and refuses a frontier advance after original history is lost', async () => {
     const page = await createTestPage();
     const { root, fixture } = await ownerRooted(page, {
       privateLog: false,
@@ -901,10 +901,10 @@ describe('public-control sync, invites, and late-revocation host reconciliation'
       expect(replayed.outputRef).toBe(firstPayload.derivation.outputRef);
     } finally { sandbox.dispose(); }
 
-    // The bounded mailbox can evict finalized facts. Their exact signed history
-    // and attachment graph now belong to the retained checkpoint computation.
+    // Hot payloads are already archived. Keep their index and original segment: a
+    // checkpoint cannot replace them. The attachment is retained by its computation closure.
     await inDO(id, t => {
-      t.db.run('DELETE FROM mailbox_ops');
+      expect(t.db.one<{ n: number }>('SELECT COUNT(*) AS n FROM mailbox_ops WHERE segment IS NOT NULL')!.n).toBe(1);
       t.db.run('DELETE FROM mailbox_cas');
     });
     await advance(id, 1_000);
@@ -918,6 +918,11 @@ describe('public-control sync, invites, and late-revocation host reconciliation'
     expect((await readReplayCheckpoint(secondCas, secondPayload.derivation.outputRef, 'public')).topics.counter)
       .toEqual({ value: 9, attachment: `cas:sha256-${attachment}` });
     expect(await secondCas.get(attachment, 'public')).not.toBeNull();
+    // Neither the signed inclusion decision nor the previous state output can replace missing originals.
+    await inDO(id, t => t.db.run('DELETE FROM mailbox_ops'));
+    await advance(id, 1_000);
+    expect(await failure(await page.ownerApi('POST', 'peers/enrollment', { action: 'notary' })))
+      .toEqual({ status: 409, code: 'notary_history_incomplete' });
   });
 
   it('keeps a checkpoint record small when its coverage would exceed 256 KiB inline', async () => {

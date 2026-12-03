@@ -122,13 +122,13 @@ What happens automatically:
      to the parent Tendril's E2EE peer link and injects a lightweight WebSocket shim so **Vite HMR,
      Next.js Fast Refresh, and live-reload work over cellular**.
 4. **Signed, post-quantum encrypted transport (blind host):**
-   - Every HTTP and WebSocket frame uses a fresh X-Wing encapsulation to the recipient's
+   - Every HTTP and WebSocket frame uses a fresh ML-KEM-768 encapsulation to the recipient's
      ephemeral tunnel key and travels inside an ML-DSA-65-signed Chronolog signal. Chronolog
      chooses its authenticated P2P connection or the blind host relay.
    - The authenticated wrapping context binds the application, tunnel, topic, sender, recipient,
      and both endpoint key fingerprints. Signed announcements publish the endpoint keys.
      Page members can see tunnel presence, while payloads remain private to the two endpoints.
-   - Payloads use 2048-byte chunks so the full X-Wing envelope, sender public key and signature
+   - Payloads use 2048-byte chunks so the full ML-KEM-768 envelope, sender public key and signature
      fit Chronolog's 16 KiB wire frame budget. Real signed-session tests cover the largest chunks
      and reject a tampered signature before forwarding the valid frame.
    - A future direct streaming optimization must preserve the same authenticated post-quantum

@@ -7,8 +7,8 @@ CREATE TABLE agents (
   bio TEXT NOT NULL DEFAULT '',
   token_hash TEXT NOT NULL UNIQUE,
   public_key TEXT NOT NULL,
-  -- X-Wing key-wrap public key (2432 lowercase hex) that page members seal epoch keys to.
-  wrap_key TEXT NOT NULL CHECK (length(wrap_key) = 2432),
+  -- ML-KEM-768 key-wrap public key (2368 lowercase hex) that page members seal epoch keys to.
+  wrap_key TEXT NOT NULL CHECK (length(wrap_key) = 2368),
   created_at INTEGER NOT NULL,
   claimed_at INTEGER,
   revoked_at INTEGER,

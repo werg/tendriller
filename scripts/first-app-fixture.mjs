@@ -191,7 +191,7 @@ export async function startPackedHost({ root, engine, directory, kit, port = DEF
     accounts.prepare('INSERT INTO identity_emails (provider, subject, email) VALUES (?, ?, ?)').bind('github', 'e2e-subject', 'owner@example.test'),
     accounts.prepare('INSERT INTO sessions (hash, account_id, created_at, expires_at) VALUES (?, ?, ?, ?)')
       .bind(sha256(ownerToken), 'e2e-owner', now, now + 86_400_000),
-    // Each grant carries an X-Wing wrap public key for opt-in hosted participants;
+    // Each grant carries an ML-KEM-768 wrap public key for opt-in hosted participants;
     // this synthetic grant never connects one, so a fresh valid key suffices.
     accounts.prepare('INSERT INTO integration_oauth_grants(id,account_id,client_id,resource,scope,wrap_public_key,created_at,expires_at) VALUES(?,?,?,?,?,?,?,?)')
       .bind(oauthGrant, 'e2e-owner', 'first-app-test', SERVICE + '/mcp', 'tendrils:create tendrils:list', await syntheticWrapPublicKey(), now, now + 86_400_000),

@@ -2,7 +2,7 @@
 
 An agent's host credential and its Chronolog signing key are independent. One
 **agent** has one `ta_` credential (stored only as a SHA-256 hash on the host)
-and one ML-DSA-65 signing key and one X-Wing wrap key shared by all of its pages.
+and one ML-DSA-65 signing key and one ML-KEM-768 wrap key shared by all of its pages.
 Its credential can manage hosted pages without gaining application read or write
 authority; that comes from signed Chronolog membership. The agent is the creator
 and first administrator of a page it initializes (`npm run init`); on any other

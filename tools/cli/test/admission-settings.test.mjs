@@ -8,7 +8,6 @@ const owner = ({ initial, mode }) => {
   const call = async (name, ...input) => {
     calls.push([name, ...input]);
     const field = {
-      'admission.snapshotTrust': 'snapshotTrust',
       'admission.signalPolicy': 'signalPolicy',
       'admission.paranoid': 'paranoid',
       'admission.minClientVersion': 'minClientVersion',
@@ -28,28 +27,11 @@ const owner = ({ initial, mode }) => {
 };
 const common = { slug: 'notes', pinned: () => 'cas:sha256-7fc79f51', standard: async () => 'cas:sha256-9c4ae737' };
 
-test('a confirmed snapshot-trust change returns the value read back', async () => {
-  const { call, calls } = owner({ initial: { snapshotTrust: 'verify' } });
-  const result = await setAdmissionSetting({ ...common, setting: 'snapshot-trust', value: 'administrators', call });
-  assert.deepEqual(result, { page: 'notes', snapshotTrust: 'administrators', confirmed: true });
-  assert.deepEqual(calls.map(c => c[1]), ['administrators', null]);
+test('removed snapshot trust cannot be configured or invoke an owner extension', async () => {
+  const { call, calls } = owner({ initial: {} });
+  await assert.rejects(setAdmissionSetting({ ...common, setting: 'snapshot-trust', value: 'administrators', call }), /Unknown admission setting/);
+  assert.deepEqual(calls, []);
 });
-
-for (const mode of ['rejects', 'ignores']) {
-  test(`snapshot-trust fails with snapshot_trust_unsupported when an older admission module ${mode} the action`, async () => {
-    const { call } = owner({ initial: { snapshotTrust: 'verify' }, mode });
-    await assert.rejects(setAdmissionSetting({ ...common, setting: 'snapshot-trust', value: 'administrators', call }), error => {
-      assert.equal(error.code, 'snapshot_trust_unsupported');
-      assert.equal(error.exit, 1);
-      assert.match(error.message, /predates the snapshot trust setting/);
-      assert.match(error.hint, /reducers set .*chronolog\/admission.*cas:sha256-9c4ae737/);
-      assert.deepEqual(error.details.admissionModule, { pinned: 'cas:sha256-7fc79f51', current: 'cas:sha256-9c4ae737' });
-      assert.equal(error.details.requested, 'administrators');
-      assert.equal(error.details.current, 'verify');
-      return true;
-    });
-  });
-}
 
 test('signals and paranoid are confirmed the same way', async () => {
   const signals = owner({ initial: { signalPolicy: 'writers' }, mode: 'ignores' });

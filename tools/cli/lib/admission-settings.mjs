@@ -1,4 +1,4 @@
-// `tendril page snapshot-trust|signals|paranoid`: set a `$admission` setting and confirm it.
+// `tendril page signals|paranoid`: set a `$admission` setting and confirm it.
 //
 // The page owner's admission extension submits the administrator action and returns whatever the
 // log reads afterwards. A page created with an older kit pins an older `chronolog/admission`
@@ -6,7 +6,6 @@
 // normally. The CLI therefore reads the setting back after every change and fails when the page
 // did not take it, instead of reporting a change that never happened.
 const SETTINGS = {
-  'snapshot-trust': { call: 'admission.snapshotTrust', field: 'snapshotTrust', code: 'snapshot_trust_unsupported', label: 'snapshot trust', action: 'setSnapshotTrust' },
   signals: { call: 'admission.signalPolicy', field: 'signalPolicy', code: 'signal_policy_unsupported', label: 'signal policy', action: 'setSignalPolicy' },
   paranoid: { call: 'admission.paranoid', field: 'paranoid', code: 'paranoid_unsupported', label: 'paranoid mode', action: 'setMode paranoid' },
   'min-client-version': { call: 'admission.minClientVersion', field: 'minClientVersion', code: 'min_client_version_unsupported', label: 'minimum client version', action: 'setMinClientVersion' },
@@ -37,7 +36,7 @@ function unsupported(setting, slug, { requested, current, rejectionCode, pinned,
 /**
  * Change one `$admission` setting and confirm it. `call(name, ...input)` runs a page-owner
  * extension; `pinned()` reads the page's pinned admission module ref. Returns the extension's
- * result with `confirmed: true`, or throws a coded error (`snapshot_trust_unsupported`, …) when
+ * result with `confirmed: true`, or throws a coded error (`signal_policy_unsupported`, …) when
  * the page rejected the change or still reads the old value.
  */
 export async function setAdmissionSetting({ setting, slug, value, call, pinned = () => null, standard = standardAdmissionRef }) {

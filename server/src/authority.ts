@@ -1,3 +1,4 @@
+import { HOME_SETUP_KEY, HOME_INITIALIZATION_DOMAIN, homeInitializationPayload, validHomeAuthorityPolicy, validHomeOutbox, type HomeSetup } from '../../contract/home-setup.mjs';
 import { readSocketAttachment } from './socket-state';
 /**
  * Chronolog blind-host control engine inside the Tendril Durable Object.
@@ -18,7 +19,7 @@ import {
   type AdmissionCheckpointPayload, type AdmissionEvidence, type Signed,
 } from '@chronolog/authority';
 import {
-  ContentAddressedStore, MemoryBytesStore, collectControlReferencedCasHashes, createReplayCheckpoint, createReplaySqliteDriver, decodeSignedOperation, parseCasRef, putCoverage, readReplayCheckpoint,
+  ContentAddressedStore, MemoryBytesStore, collectControlReferencedCasHashes, createReplayCheckpoint, createReplaySqliteDriver, decodeSignedOperation, parseCasRef, putCoverage,
   decodeLogGenesis, genesisLogId, keyedMapEntries, MAX_CONTROL_OP_BYTES, type ControlAdmissionSummary, type KeyedMap,
 } from '@chronolog/peer-session/kernel';
 import {
@@ -69,7 +70,7 @@ export const CONTROL_OP_LIMITS = { total: 65_536, perAuthor: 4096, administrator
  * at most `nodes` / `totalBytes` (reducer code, packages, publication trees, TreeKEM nodes), plus
  * an allowance the accepted `$keys` state earns (`controlCasQuota`): CAS lockbox sets and grant
  * nodes of large key groups (Chronolog `chronolog-lockbox-set/v1`, `chronolog-lockbox-grant/v1`)
- * grow with members x rotations. Full ML-DSA-65 recipient names and X-Wing encapsulations
+ * grow with members x rotations. Full ML-DSA-65 recipient names and ML-KEM-768 encapsulations
  * require an 8 KiB per-recipient allowance for their canonical records. Each lockbox-set
  * epoch earns that allowance (plus `lockboxSetNodes` nodes) and per granted `{ ref }` box, capped at `maxNodes` /
  * `maxTotalBytes` whatever the state says. Not frozen so tests can exercise per-hash quota
@@ -382,8 +383,10 @@ export async function applicationMetadata(t: Tendril, options: { readonly includ
   const controlCas = options.includeControl && state ? await bootstrapControlCas(t, state, controlOps, controlSnapshot?.executionState) : [];
   // Only a never-opened device reads the control bootstrap: count it (app-snapshot.ts).
   if (options.includeControl && genesisRec !== null) recordColdVisit(t);
+  const homeSetup = t.db.get<HomeSetup | null>(HOME_SETUP_KEY, null);
   return {
     selection: selectedApplication(t),
+    ...(homeSetup ? {homeSetup, initializationProof: t.db.get<AuthorityRecord | null>('home_initialization_proof', null)} : {}),
     configuration: t.db.get<HostAppConfig | null>(CONFIG, null),
     genesis: genesisRec,
     stateRoot: state?.control.stateRoot ?? null,
@@ -399,9 +402,8 @@ export async function applicationMetadata(t: Tendril, options: { readonly includ
     ...(seededVersion ? { seededVersion } : {}),
     ...(options.includeControl && genesisRec !== null ? {
       control: {
-        // Every op, also with a control snapshot: a device that adopts it folds only the ops newer
-        // than its frontier, and verifies (snapshotTrust verify) or audits it with the covered ones
-        // at once instead of after its first control sync (which would fetch them anyway).
+        // Always supply original operations: a control snapshot is a candidate until
+        // the receiving device independently verifies its covered history.
         publicOps: controlOps.map(r => authorityRecord(r.raw)),
         ...(controlSnapshot ? { snapshot: { bundle: controlSnapshot.record, opCount: controlSnapshot.opCount } } : {}),
         casNodes: controlCas.map(row => ({ hash: row.hash, bytes: bytesToHex(row.bytes) })),
@@ -662,7 +664,7 @@ export async function syncControlState(
   });
 }
 
-const ENROLLMENT_FIELDS = ['action', 'proof', 'invite', 'genesis', 'casNodes', 'publicOps', 'request', 'publicKey'];
+const ENROLLMENT_FIELDS = ['action', 'proof', 'invite', 'genesis', 'casNodes', 'publicOps', 'initializationProof', 'request', 'publicKey'];
 const JOIN_REQUEST_DOMAIN = 'tendriller-join-request-v1';
 const JOIN_REQUESTS_KEY = 'join_requests';
 const JOIN_REQUEST_TTL_MS = 24 * 60 * 60 * 1000;
@@ -779,8 +781,8 @@ export async function handleEnrollment(t: Tendril, req: Request, principal: Prin
       }
 
       if (input.action === 'initialize') {
-        fields('genesis', 'casNodes', 'publicOps');
-        return json(await initializeGenesis(t, principal, input.genesis, input.casNodes, input.publicOps));
+        fields('genesis', 'casNodes', 'publicOps', 'initializationProof');
+        return json(await initializeGenesis(t, principal, input.genesis, input.casNodes, input.publicOps, input.initializationProof));
       }
 
       if (input.action === 'notary') {
@@ -858,8 +860,28 @@ async function initializeGenesis(
   genesisRecord: unknown,
   casNodesInput: unknown,
   initialOpsInput: unknown,
+  initializationProofInput?: unknown,
 ): Promise<HostApplication> {
   const genesisBytes = authorityRecordBytes(genesisRecord, 1024 * 1024);
+  const homeSetup=t.db.get<HomeSetup | null>(HOME_SETUP_KEY,null);
+  if (homeSetup) {
+    if (principal.kind!=='page' || principal.role!=='owner' || principal.accountId!==t.db.get('owner_account',null)) throw new HttpError(403,'owner_required');
+    try {
+      const genesis=decodeLogGenesis(genesisBytes);
+      const proof=decodeRecord<Signed<Record<string,unknown>>>(authorityRecordBytes(initializationProofInput,32*1024));
+      await verifyRecord(HOME_INITIALIZATION_DOMAIN,proof);
+      const expected=homeInitializationPayload(homeSetup,bytesToHex(genesisLogId(genesisBytes)));
+      if (Object.keys(proof.payload).sort().join(',')!=='applicationId,logId,pageId,scope' ||
+          Object.entries(expected).some(([key,value])=>proof.payload[key]!==value) ||
+          homeSetup.pageId!==t.tid || homeSetup.applicationId!==selectedApplication(t).id ||
+          !genesis.privateLog || genesis.branch || !validHomeOutbox(genesis.initialTopics.$outbox) || !validHomeAuthorityPolicy(homeSetup,genesis.initialTopics.$authority,proof.signer)) throw new Error('Home binding mismatch');
+      const admission=genesis.initialTopics.$admission as {members?:KeyedMap<{publicKey:string;subject?:string;reader?:boolean;writer?:boolean;administrator?:boolean}>};
+      const members=keyedMapEntries(admission?.members ?? {});
+      if (members.length!==1 || members[0]![0]!==proof.signer || members[0]![1].publicKey!==proof.signer ||
+          members[0]![1].subject!=='device' || !members[0]![1].reader || !members[0]![1].writer || !members[0]![1].administrator ||
+          (Array.isArray(initialOpsInput) && initialOpsInput.length)) throw new Error('Owner creator required');
+    } catch { throw new HttpError(400,'home_initialization_proof_invalid','Home genesis must be bound to this page and signed by its owner device controller.'); }
+  }
   const stored = readStoredGenesisBytes(t);
   if (stored !== null) {
     if (stored.byteLength === genesisBytes.byteLength && stored.every((b, i) => b === genesisBytes[i])) return applicationMetadata(t);
@@ -896,10 +918,10 @@ async function initializeGenesis(
     throw new HttpError(403, 'owner_required');
   }
 
-  // Host-attested admission is opt-in: a log that declares an admission policy
-  // must pin this host's key and its admission accounts.
+  // Only host-attested admission (or an explicit host-key declaration) pins this
+  // host's key. Other governance can carry privacy policy without delegating admission.
   const admission = admissionPolicy(state);
-  if (admission !== null) {
+  if (admission !== null && (state.control.roster.mode === 'attested' || Object.hasOwn(admission, 'hostKey'))) {
     const hostKey = hostAttestationKey(t.env);
     if (!hostKey || !await loadHostAttestationIdentity(t.env)) throw new HttpError(503, 'attestation_unconfigured');
     if (admission.hostKey !== hostKey) throw new HttpError(400, 'admission_host_key_mismatch');
@@ -915,6 +937,7 @@ async function initializeGenesis(
     authorityAccount(t, principal);
     if (t.db.get(GENESIS_KEY, null) !== null) throw new HttpError(409, 'application_initialized');
     t.db.set(GENESIS_KEY, authorityRecord(genesisBytes));
+    if (homeSetup) t.db.set('home_initialization_proof',initializationProofInput);
     for (const node of acceptedGenesisCas) t.db.run('INSERT OR IGNORE INTO control_cas(hash, bytes) VALUES(?, ?)', node.hash, blob(node.bytes));
     for (const op of verifiedOps) {
       t.db.run('INSERT OR IGNORE INTO control_ops(op_id, author, author_ts, raw) VALUES(?, ?, ?, ?)', op.opId, op.author, Number(op.authorTimestampMs), blob(op.raw));
@@ -952,18 +975,17 @@ export async function notarizeBlindFrontier(
   const priorClosed = decision.closedThroughMs ?? -1n, closedThrough = BigInt(now);
   if (closedThrough <= priorClosed) throw new HttpError(409, 'notary_frontier_not_advanced');
   const publicPage = !state.genesis.privateLog;
-  const previous = decision.latestCheckpoint?.payload as AdmissionCheckpointPayload | undefined;
-  const afterMs = previous?.derivation === undefined ? undefined : Number(previous.closedThroughMs);
   const inWindow = (row: { op_id: string; author_ts: number }) =>
-    row.author_ts <= now && (afterMs === undefined || row.author_ts > afterMs) &&
+    row.author_ts <= now &&
     (BigInt(row.author_ts) > priorClosed || decision.includedOpIds.has(row.op_id));
-  const rows: Array<{ op_id: string; raw: Uint8Array }> = (await loadControlOpRows(t, afterMs)).filter(inWindow);
+  const rows: Array<{ op_id: string; raw: Uint8Array }> = (await loadControlOpRows(t)).filter(inWindow);
   let bytes = rows.reduce((sum, row) => sum + row.raw.byteLength, 0);
-  if (publicPage) for await (const row of publicHistory(t, state.logId, { ...(afterMs === undefined ? {} : { afterMs }), throughMs: now })) {
+  if (bytes > NOTARY_REPLAY_BYTES) throw new HttpError(413, 'public_history_too_large', 'The original public history exceeds the hosted notarization budget.');
+  if (publicPage) for await (const row of publicHistory(t, state.logId, { throughMs: now })) {
     if (!inWindow(row)) continue;
     bytes += row.raw.byteLength;
     if (bytes > NOTARY_REPLAY_BYTES) throw new HttpError(413, 'public_history_too_large',
-      'The unfinalized public history exceeds the hosted notarization budget.');
+      'The original public history exceeds the hosted notarization budget.');
     rows.push(row);
   }
   const signed = new Map(rows.map(row => [row.op_id, decodeSignedOperation(row.raw)]));
@@ -971,21 +993,10 @@ export async function notarizeBlindFrontier(
   const existingCas = listControlCasRows(t);
   const readableCas = [...await loadControlCasRows(t), ...(publicPage ? listMailboxCasRows(t) : [])];
   await cas.putManyVerified(readableCas.map(node => ({ ...node, partition: 'public' as const })));
-  // Each step starts from the state the active admission policy already verified (the latest
-  // checkpoint's output) plus the unfinalized suffix: replay is bounded per step, never by the
-  // page's whole history. An arbitrary incoming descriptor is never promoted to this trust.
-  let stateBase: { cache: Awaited<ReturnType<typeof readReplayCheckpoint>>; verification: 'admitted' } | undefined;
-  if (previous?.derivation !== undefined) {
-    const cache = await readReplayCheckpoint(cas, previous.derivation.outputRef, 'public').catch(() => null);
-    if (!cache || cache.stateRoot !== previous.stateRoot || cache.historyDigest !== previous.historyDigest ||
-        computeIncludedSetDigest(cache.frontierOpIds) !== previous.includedSetDigest) {
-      throw new HttpError(409, 'notary_history_incomplete', 'The admitted checkpoint state must remain available before the frontier advances');
-    }
-    stateBase = { cache, verification: 'admitted' };
-  }
+  // Admission evidence closes inclusion; it does not prove reducer computation.
+  // Rebuild this checkpoint from original signed history, including archived facts.
   const derived = await createReplayCheckpoint({ genesis: state.genesisBytes, cas,
     inputs: rows.map(storedKernelOp), signedOperation: async opId => signed.get(opId) ?? null,
-    ...(stateBase === undefined ? {} : { stateBase }),
     evidence: [...decision.verifiedEvidence, ...state.control.verifiedFactEvidence], scope: publicPage ? 'state' : 'control', throughMs: closedThrough,
     sandboxOptions: { wasmModule: quickJsWasm, ...(publicPage ? { sqliteDriver: await createReplaySqliteDriver(sqliteCasWasm) } : {}) } });
   const covered = new Set(derived.opIds);

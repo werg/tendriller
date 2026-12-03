@@ -30,7 +30,7 @@ const actions = {
   PROVIDER_OFFLINE: 'Reconnect the explicitly selected provider; do not silently choose another signing identity.',
   DELIVERY_EXHAUSTED: 'Inspect the retained delivery receipt and approve any new delivery attempt explicitly.',
   EFFECT_OUTCOME_UNKNOWN: 'Reconcile the original provider idempotency key and receipt before any further dispatch.',
-  SNAPSHOT_REJECTED: 'A snapshot bundle another member sealed did not match the replay of the page history it claimed to cover; it was discarded and the state re-derived from signed operations. Ask who controls that member (status.snapshotRejections names the sealer) and consider removing it; with snapshotTrust administrators, run an audit (session.auditSnapshot()).',
+  SNAPSHOT_REJECTED: 'A snapshot bundle another member sealed did not match the replay of the page history it claimed to cover; it was discarded and the state re-derived from signed operations. Ask who controls that member (status.snapshotRejections names the sealer) and consider removing it.',
   VERIFICATION_AUDIT_MISMATCH: 'A local verification audit recomputed a topic’s active verification derivation and got a different output than claimed in $reducers. Inspect status.verificationAuditMismatches and challenge the claim in $builders.',
   UNSUPPORTED_REDUCER_RUNTIME: 'This page requires a newer Chronolog deterministic reducer runtime or builtin version than this client provides. Upgrade Tendriller / @chronolog/peer-session before reopening this page; do not reset local data.',
   CLIENT_UPGRADE_RECOMMENDED: 'This page declares a newer advisory $admission.minClientVersion than this client’s Chronolog SemVer. Reads and writes still work; upgrade Tendriller / @chronolog/peer-session at your earliest convenience.',

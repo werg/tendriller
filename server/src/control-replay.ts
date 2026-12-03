@@ -61,18 +61,12 @@ async function withRebuildVmImages<T>(work: () => Promise<T>): Promise<T> {
 
 const CONTROL_CACHE_KEY = 'control_cache';
 /** Bump when the persisted encoding below changes. */
-const CONTROL_CACHE_FORMAT = 'control-cache/3';
+const CONTROL_CACHE_FORMAT = 'control-cache/4';
 const MEMO = 'control-state';
 /** Cached-read key whose presence means the kept replica holds exactly the stored inputs. */
 const REPLICA_TOKEN = 'control-replica';
-/**
- * The kept replica's replay base (`BlindHostControlOptions.base`): a `chronolog-replay-state/v1`
- * ref built from the served control bundle (`bundle`, its hash), set by the history archive.
- */
-export const REPLAY_BASE_KEY = 'control_replay_base';
-export interface ReplayBase { readonly bundle: string; readonly ref: string }
 /** Every input of the materialized control state. */
-const CONTROL_STATE_DEPS = ['control_ops', 'control_cas', 'checkpoints', `meta:${GENESIS_KEY}`, `meta:${REPLAY_BASE_KEY}`] as const;
+const CONTROL_STATE_DEPS = ['control_ops', 'control_cas', 'checkpoints', `meta:${GENESIS_KEY}`] as const;
 
 type CasInput = { readonly hash: string; readonly bytes: Uint8Array };
 
@@ -107,7 +101,7 @@ export async function replayStoredControl(t: Tendril, genesisBytes: Uint8Array, 
   // A one-shot replay starts from genesis: cold CAS (pruned lockbox sets) comes back too.
   const cas = new Map((await loadControlCasRows(t)).map(row => [row.hash, row.bytes]));
   for (const node of extra.publicCas ?? []) cas.set(node.hash, node.bytes);
-  // Archived ops (a trusted control bundle covers them) come back from their history segments.
+  // Archived original operations come back from their history segments for independent replay.
   const rows = (await loadControlOpRows(t)).filter(row => extra.includedOpIds === undefined || extra.includedOpIds.has(row.op_id));
   return replayBlindHostControl({
     genesisBytes,
@@ -159,9 +153,8 @@ function mergeEvidence(stored: readonly ScopedEvidence[], added: readonly Scoped
 
 /**
  * One kept-replica build: stored inputs read, kernel opened (QuickJS instantiated), ops folded.
- * With `restore`, the replica was opened from the persisted state: `openMs` covers loading it and
- * folding the `replayed` ops it did not cover (`resumed: false`: it did not match and Chronolog
- * rebuilt from genesis), and `foldMs` is 0.
+ * With `restore`, `openMs` includes loading the persisted candidate and independently replaying
+ * all original operations from genesis (`resumed: false`); `foldMs` is 0.
  */
 export interface ReplicaBuild {
   readonly ops: number;
@@ -202,32 +195,11 @@ async function currentReplica(t: Tendril, genesisBytes: Uint8Array): Promise<Rep
     const logId = bytesToHex(genesisLogId(genesisBytes));
     const evidence = storedEvidence(t);
     const saved = await readReplicaState(t, logId);
-    // From the replay base (the served control bundle's state), only the hot control ops and hot
-    // CAS: the ops it covers and the CAS only they named are cold. A late op before the base
-    // parks (`history/<opId>`), so the replica falls back to a full replay from genesis.
-    const stored = t.db.get<ReplayBase | null>(REPLAY_BASE_KEY, null);
-    // A base this isolate saw park a late earlier op is not used again: that op needs history.
-    const base = stored && baseRefused.get(t) !== stored.ref ? stored : null;
-    if (base) {
-      const hotCas = listControlCasRows(t), hotOps = listHotControlOpRows(t).map(storedKernelOp);
-      const opened = await openReplicaOnBase(genesis, hotCas, hotOps, evidence, base.ref);
-      if (opened) {
-        noteReplicaBuild(t, { ops: hotOps.length, loadMs: Date.now() - started, openMs: 0, foldMs: 0 });
-        if (t.db.peek(REPLICA_TOKEN) === token) {
-          const replica: Replica = { control: opened, evidence, token };
-          replicas.set(t, replica);
-          noteReplicaFolds(t, hotOps.length);
-          return replica;
-        }
-        opened.dispose();
-        continue;
-      }
-    }
     // From genesis: every op and every CAS node, cold ones included.
     const cas = await loadControlCasRows(t), ops = (await loadControlOpRows(t)).map(storedKernelOp);
     const loaded = Date.now();
     let control: BlindHostControl, build: ReplicaBuild;
-    if (saved && !stored) {
+    if (saved) {
       control = await withRebuildVmImages(() => openBlindHostControl({
         genesis, publicCasNodes: cas, wasmModule: quickJsWasm,
         restore: { state: saved, publicOps: ops, evidence: evidence.map(item => item.evidence) },
@@ -256,35 +228,13 @@ async function currentReplica(t: Tendril, genesisBytes: Uint8Array): Promise<Rep
   }
 }
 
-/** Replay bases a late earlier op parked on, per page object: the replica replays from genesis instead. */
-const baseRefused = new WeakMap<Tendril, string>();
-
-/** A replica on the replay base, or null when it cannot stand on it (invalid base, a parked late op). */
-async function openReplicaOnBase(genesis: ReturnType<typeof decodeLogGenesis>, cas: readonly CasInput[], ops: readonly KernelOperationInput[],
-  evidence: readonly ScopedEvidence[], ref: string): Promise<BlindHostControl | null> {
-  let control: BlindHostControl;
-  try {
-    control = await openBlindHostControl({ genesis, publicCasNodes: cas, wasmModule: quickJsWasm, base: ref });
-  } catch {
-    return null;
-  }
-  try {
-    const applied = await withRebuildVmImages(() => control.apply({ publicOps: ops, evidence: evidence.map(item => item.evidence) }));
-    if (applied.pendingDependencies.some(dep => dep.startsWith('history/'))) { control.dispose(); return null; }
-    return control;
-  } catch {
-    control.dispose();
-    return null;
-  }
-}
-
 // ---------------------------------------------------------------------------
 // Persisted replica state
 
 /** Metadata key of the persisted replica state (`BlindHostControl.exportState()`). */
 export const REPLICA_STATE_KEY = 'control_replica';
 /** Bump when the persisted envelope below changes. */
-const REPLICA_STATE_FORMAT = 'control-replica/2';
+const REPLICA_STATE_FORMAT = 'control-replica/3';
 /** Base64 shards remain well below SQLite's per-row limit, including full ML-DSA identities. */
 export const REPLICA_STATE_CHUNK_PREFIX = 'control_replica_chunk:';
 export const REPLICA_STATE_CHUNK_BYTES = 256 * 1024;
@@ -486,14 +436,7 @@ export function withControlCandidate<T>(
       publicCasNodes: candidate.publicCas,
       ...(evidence !== before ? { evidence: evidence.map(item => item.evidence) } : {}),
     }).catch(error => { dropReplica(t); throw error; });
-    let applied = await apply(replica);
-    if (replica.control.base !== null && applied.pendingDependencies.some(dep => dep.startsWith('history/'))) {
-      // A candidate stamped before the replay base: judge it on a replica replayed from genesis.
-      baseRefused.set(t, replica.control.base);
-      dropReplica(t);
-      replica = await currentReplica(t, genesisBytes);
-      applied = await apply(replica);
-    }
+    const applied = await apply(replica);
     try {
       const outcomes = new Map(ids.flatMap(id => {
         const outcome = applied.outcomes.get(id) ?? replica.control.outcome(id);
@@ -501,7 +444,9 @@ export function withControlCandidate<T>(
       }));
       const rejected = candidate.publicOps.filter(op => outcomes.get(op.opId)?.outcome === 'rejected');
       const judged = rejected.length ? await replica.control.roster() : null;
-      const declined = new Set(rejected.filter(op => !retain(op, outcomes.get(op.opId)!, judged!)).map(op => op.opId));
+      // Native controller history is independent of ordinary roster membership.
+      // Even inert endorsements can matter after another earlier operation arrives.
+      const declined = new Set(rejected.filter(op => !replica.control.isAuthorityContributor(op.opId) && !retain(op, outcomes.get(op.opId)!, judged!)).map(op => op.opId));
       const acceptedOps = candidate.publicOps.filter(op => !declined.has(op.opId));
       if (declined.size) await replica.control.retract([...declined]);
       const state = await replicaState(replica, genesisBytes);
@@ -546,8 +491,7 @@ async function controlInputDigest(t: Tendril, logId: string): Promise<string> {
   const ops = t.db.all<{ op_id: string }>('SELECT op_id FROM control_ops ORDER BY op_id').map(row => row.op_id);
   const cas = t.db.all<{ hash: string }>('SELECT hash FROM control_cas ORDER BY hash').map(row => row.hash);
   const checkpoints = await Promise.all(listCheckpointRows(t).map(async row => `${row.scope_id}:${row.closed_through}:${await sha256Hex(row.raw)}`));
-  const base = t.db.get<ReplayBase | null>(REPLAY_BASE_KEY, null)?.ref ?? null;
-  return sha256Hex(JSON.stringify([CONTROL_CACHE_FORMAT, runtimeRelease.chronologSession, logId, ops, cas, checkpoints, base]));
+  return sha256Hex(JSON.stringify([CONTROL_CACHE_FORMAT, runtimeRelease.chronologSession, logId, ops, cas, checkpoints]));
 }
 
 const TAG = '\u0000chronolog-cache';

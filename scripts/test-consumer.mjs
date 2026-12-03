@@ -116,9 +116,9 @@ assert.equal(schema.$defs.stateUpdate, undefined); assert.equal(schema.$defs.cre
 assert.ok(manifest.assets.some(file => file.path === 'tendril.js'));
 assert.ok(manifest.assets.some(file => file.path === 'voice-pcm-worklet.js'));
 assert.ok(manifest.assets.every(file => /^[a-f0-9]{64}$/.test(file.sha256)));
-assertValid('agentRegistration', {owner:'owner@example.test', handle:'laptop', publicKey:'A'.repeat(2603), wrapKey:'c'.repeat(2432)});
+assertValid('agentRegistration', {owner:'owner@example.test', handle:'laptop', publicKey:'A'.repeat(2603), wrapKey:'c'.repeat(2368)});
 assert.throws(() => assertValid('agentRegistration', {owner:'owner@example.test', handle:'laptop', publicKey:'A'.repeat(2603)}), {name:'ContractError'}, 'registration requires the agent key-wrap key');
-assert.throws(() => assertValid('agentRegistration', {owner:'owner@example.test', handle:'laptop', publicKey:'A'.repeat(43), wrapKey:'c'.repeat(2432)}), {name:'ContractError'});
+assert.throws(() => assertValid('agentRegistration', {owner:'owner@example.test', handle:'laptop', publicKey:'A'.repeat(43), wrapKey:'c'.repeat(2368)}), {name:'ContractError'});
 assert.throws(() => assertValid('agentRegistration', {owner:'owner@example.test', handle:'laptop', publicKey:'A'.repeat(2603), wrapKey:'c'.repeat(64)}), {name:'ContractError'});
 assertValid('agentPageCreate', {name:'Notes'});
 assertValid('agentPageCreate', {name:'Board', mode:'dashboard', application});
@@ -206,7 +206,7 @@ const introductions = createPeerIntroductions({ peers: client.peers, identity: '
 const raw = await introductions.transport.open({ peer: { identity:'56'.repeat(1952), instance: '78'.repeat(16), route:{kind:'invitation',peerId:'56'.repeat(1952),instance:'78'.repeat(16)} } }, { signal: new AbortController().signal });
 const kind:'raw'=raw.kind; void kind;
 
-void registerAgent('https://host.test', {owner:'owner@example.test',handle:'laptop',publicKey:'A'.repeat(2603),wrapKey:'c'.repeat(2432)});
+void registerAgent('https://host.test', {owner:'owner@example.test',handle:'laptop',publicKey:'A'.repeat(2603),wrapKey:'c'.repeat(2368)});
 declare const message: AuthorityRecord;
 void message;
 void client.peers.syncEndpoint.baseUrl;

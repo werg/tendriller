@@ -22,9 +22,9 @@ traffic remains inside the browser's same-origin trust boundary. It does not
 need a second application key-exchange protocol.
 
 Network replication uses Chronolog's ML-DSA-65-signed peer handshake and
-X-Wing/HKDF/AES-256-GCM secure channel. Application operations and signals carry
+ML-KEM-768/HKDF/AES-256-GCM secure channel. Application operations and signals carry
 ML-DSA-65 signatures. Private page operations also use the page's epoch encryption.
-The local tunnel utility adds recipient-specific X-Wing envelopes inside signed
+The local tunnel utility adds recipient-specific ML-KEM-768 envelopes inside signed
 signals; see [Live tunnels](../docs/LIVE_TUNNELS.md).
 
 ## Same-origin code remains trusted

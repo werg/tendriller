@@ -1,4 +1,4 @@
-import { bytesToHex, generateXWingKeyPair } from '@chronolog/peer-session';
+import { bytesToHex, generateMlKemKeyPair } from '@chronolog/peer-session';
 // Shared test helpers: authenticated host requests and clock control.
 import { env, exports } from "cloudflare:workers";
 import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
@@ -55,9 +55,9 @@ export function testPublicKey(): string {
   return btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(1952)))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 
-/** A valid X-Wing public key (2432 canonical lowercase hex). */
+/** A valid ML-KEM-768 public key (2368 canonical lowercase hex). */
 export function testWrapKey(): string {
-  const pair = generateXWingKeyPair();
+  const pair = generateMlKemKeyPair();
   pair.secretKey.fill(0);
   return bytesToHex(pair.publicKey);
 }

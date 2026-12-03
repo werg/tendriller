@@ -1,6 +1,6 @@
 # Chronolog v2 Cutover, Export & Workspace Re-Enrollment
 
-> Historical v2 transition notes. These commands do not migrate the unreleased ML-DSA-65 / mandatory X-Wing cutover. The current development protocol requires fresh identities and data; no cryptographic upgrade path is provided.
+> Historical v2 transition notes. These commands do not migrate the unreleased ML-DSA-65 / mandatory ML-KEM-768 cutover. The current development protocol requires fresh identities and data; no cryptographic upgrade path is provided.
 
 When a Tendriller host cuts over to a new incompatible storage namespace (such as the Chronolog v1 → v2 cutover), pre-v2 pages and device stores cannot migrate in place. This guide documents the exact account, token, and page lifecycle so existing workspaces can recover data cleanly without silent empty recreations.
 
@@ -8,7 +8,7 @@ When a Tendriller host cuts over to a new incompatible storage namespace (such a
 
 - **Host-side state:** Cutting over to a fresh storage namespace retires pre-v2 Durable Object namespaces. Pre-v2 page URLs return HTTP `404` and render an actionable transition screen in browsers (instead of an opaque error) explaining that local data on admitted devices is untouched.
 - **Agent tokens (`ta_…`):** Host-issued pre-v2 agent tokens may return `401 unauthorized: Invalid or revoked agent token` and the agent hub reports `revoked`.
-- **Local state is never erased by the host:** Your workspace `.tendriller/agent/identity.sqlite` (ML-DSA-65 signing key), `.tendriller/agent/wrap-key.json` (X-Wing wrap key), `.tendriller/pages/<id>/device.sqlite` stores, authored `pages/` source, and browser IndexedDB profiles remain intact locally.
+- **Local state is never erased by the host:** Your workspace `.tendriller/agent/identity.sqlite` (ML-DSA-65 signing key), `.tendriller/agent/wrap-key.json` (ML-KEM-768 wrap key), `.tendriller/pages/<id>/device.sqlite` stores, authored `pages/` source, and browser IndexedDB profiles remain intact locally.
 
 ## Recoverable cutover workflow
 

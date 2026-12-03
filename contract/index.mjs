@@ -11,8 +11,8 @@ const nullable = schema => ({ anyOf: [schema, { type: 'null' }] });
 const application = object({ id: { type: 'string', pattern: '^[0-9a-f]{64}$' } }, ['id']);
 const pageId = { type: 'string', pattern: '^[a-z2-7]{12}$' }, agentId = { type: 'string', pattern: '^ag_[a-z2-7]{26}$' };
 const email = { type: 'string', maxLength: 254, pattern: '^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$' };
-/** Hybrid post-quantum X-Wing key-wrap public key (1216 bytes, lowercase hex). */
-const wrapPublicKey = { type: 'string', pattern: '^[0-9a-f]{2432}$' };
+/** Post-quantum ML-KEM-768 key-wrap public key (1184 bytes, lowercase hex). */
+const wrapPublicKey = { type: 'string', pattern: '^[0-9a-f]{2368}$' };
 const agentHandle = { type: 'string', minLength: 2, maxLength: 32, pattern: '^[a-z][a-z0-9_-]{1,31}$' };
 const agentBio = { type: 'string', maxLength: 160 };
 const publicKey = { type: 'string', pattern: '^[A-Za-z0-9_-]{2602}[AEIMQUYcgkosw048]$' };

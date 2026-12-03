@@ -3,7 +3,7 @@ import test from 'node:test';
 import { createWrapKeyPair } from '@chronolog/peer-session';
 import { KEY_ENVELOPE_ALGORITHM, openKeyBytes, openKeyEnvelope, sealKeyBytes, sealKeyEnvelope } from '../../contract/key-envelope.mjs';
 
-test('X-Wing handoffs authenticate the recipient, purpose, full context and ciphertext', async () => {
+test('ML-KEM-768 handoffs authenticate the recipient, purpose, full context and ciphertext', async () => {
   const recipient = await createWrapKeyPair(), other = await createWrapKeyPair();
   const material = { signingSeedHex: 'a3'.repeat(32), signingPublicKey: 'b4'.repeat(1952) };
   const domain = 'tendriller-mcp-keys/v1', context = 'page:application:grant';
@@ -11,7 +11,7 @@ test('X-Wing handoffs authenticate the recipient, purpose, full context and ciph
     const sealed = await sealKeyEnvelope(recipient.publicKey, material, domain, context);
     assert.deepEqual(Object.keys(sealed).sort(), ['alg', 'ct', 'enc', 'v']);
     assert.equal(sealed.alg, KEY_ENVELOPE_ALGORITHM);
-    assert.equal(sealed.enc.length, 2240);
+    assert.equal(sealed.enc.length, 2176);
     const open = (value = sealed, purpose = domain, target = context) =>
       openKeyEnvelope(recipient.privateKey, recipient.publicKey, value, purpose, target);
     assert.deepEqual(await open(), material);
@@ -34,7 +34,7 @@ test('X-Wing handoffs authenticate the recipient, purpose, full context and ciph
   } finally { recipient.privateKey.fill(0); other.privateKey.fill(0); }
 });
 
-test('X-Wing handoff sealing requires the complete wrapping key and a purpose', async () => {
+test('ML-KEM-768 handoff sealing requires the complete wrapping key and a purpose', async () => {
   const recipient = await createWrapKeyPair();
   try {
     for (const publicKey of [recipient.publicKey.slice(0, 64), recipient.publicKey.toUpperCase(), recipient.publicKey + '00']) {
@@ -49,7 +49,7 @@ test('X-Wing handoff sealing requires the complete wrapping key and a purpose', 
   } finally { recipient.privateKey.fill(0); }
 });
 
-test('X-Wing binary handoffs preserve caller-owned inputs and bound allocation before encryption', async () => {
+test('ML-KEM-768 binary handoffs preserve caller-owned inputs and bound allocation before encryption', async () => {
   const pair = await createWrapKeyPair(), savedSeed = pair.privateKey.slice();
   const raw = Uint8Array.from({ length: 4097 }, (_, i) => i % 256), saved = raw.slice();
   const domain = 'tendriller-tunnel/v1', context = 'page:recipient:sender';

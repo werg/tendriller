@@ -28,7 +28,7 @@ async function sealTokenWrapKey(secretMaterial, context, raw32) {
   return b64u(Buffer.concat([iv, ct]));
 }
 
-/** Seal the revocable hosted signing seed to the grant's X-Wing key. */
+/** Seal the revocable hosted signing seed to the grant's ML-KEM-768 key. */
 async function sealHostedKeys(wrapPublicKeyHex, material, aadContext) {
   return encoder.encode(JSON.stringify(await sealKeyEnvelope(wrapPublicKeyHex, material, 'tendriller-mcp-keys/v1', aadContext)));
 }

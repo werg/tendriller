@@ -1,5 +1,5 @@
 // Admission policy flows (paranoid mode, invites, an account's devices, grants, snapshot trust,
-// fuel) over the admission wire contract, with real Chronolog sessions, Ed25519 signatures, HPKE lockboxes, and a blind TopicKernel host.
+// fuel) over the admission wire contract, with real Chronolog sessions, ML-DSA-65 signatures, ML-KEM-768 lockboxes, and a blind TopicKernel host.
 // The host double never holds data keys and never signs membership.
 import './helpers/public-sdk.mjs';
 import test from 'node:test';
@@ -16,7 +16,7 @@ import { createHttpSyncClient, FactIdSet } from '@chronolog/peer-session/mirror'
 
 import { MemoryStore, MESSAGE_REDUCER, definition, imports, topics, until, world, owner, relay, messages } from './helpers/admission-world.mjs';
 
-test('paranoid mode is one op: policy mode, snapshot trust none, no other trust while on, and off restores administrators', async () => {
+test('paranoid mode is one op and never enables signer-authorized snapshot state', async () => {
   const w = await world();
   try {
     const admin = await w.participant({ principal: owner });
@@ -27,15 +27,15 @@ test('paranoid mode is one op: policy mode, snapshot trust none, no other trust 
     assert.match(on.note, /admitted before stay/u);
     const topic = admin.session.topic('$admission');
     assert.equal(topic.admission.mode, 'paranoid');
-    assert.equal(topic.snapshotTrust, 'none');
+    assert.equal(topic.snapshotTrust, undefined);
     assert.equal(admin.admission.state.paranoid, true);
-    assert.equal(admin.admission.state.snapshotTrust, 'none');
-    await assert.rejects(admin.admission.call('admission.snapshotTrust', 'administrators'), { code: 'PARANOID_SNAPSHOT_TRUST' });
+    assert.equal(admin.admission.state.snapshotTrust, undefined);
+    await assert.rejects(admin.admission.call('admission.snapshotTrust', 'administrators'));
     await assert.rejects(admin.admission.call('admission.paranoid', 'yes'), { code: 'PARANOID_INPUT_INVALID' });
     const before = admin.session.member(admin.device.identity.publicKey);
     const off = await admin.admission.call('admission.paranoid', false);
     assert.equal(off.paranoid, false);
-    assert.equal(admin.session.topic('$admission').snapshotTrust, 'administrators');
+    assert.equal(admin.session.topic('$admission').snapshotTrust, undefined);
     assert.equal(admin.admission.state.paranoid, false);
     assert.equal(admin.session.member(admin.device.identity.publicKey).attested.accountId, 'acct_owner', 'the genesis creator records its verified owner-device proof');
     const after = admin.session.member(admin.device.identity.publicKey);
@@ -62,25 +62,25 @@ test('paranoid downgrade refuses an administrator agent and a device from anothe
       await assert.rejects(value.admission.call('admission.paranoid', false), error =>
         error.code === 'ADMISSION_POLICY_REJECTED' && error.rejectionCode === 'paranoid_downgrade_forbidden');
       assert.equal(value.session.topic('$admission').admission.mode, 'paranoid');
-      assert.equal(value.session.topic('$admission').snapshotTrust, 'none');
+      assert.equal(value.session.topic('$admission').snapshotTrust, undefined);
     }
   } finally { await w.close(); }
 });
 
-test('a sealed paranoid downgrade rolls back its self-attestation and both policy changes atomically', async () => {
+test('a sealed paranoid downgrade rolls back its self-attestation and the policy change atomically', async () => {
   const w = await world();
   try {
     // A page created paranoid has not yet recorded its creator's own attestation.
     const admin = await w.participant({ principal: owner, genesisOptions: { paranoid: true } });
     const sealed = await admin.session.submit({ visibility: 'public', updates: [{ topic: '$seals', input: {
-      action: 'sealPath', topic: '$admission', path: 'snapshotTrust', mode: 'frozen',
+      action: 'sealPath', topic: '$admission', path: 'admission.mode', mode: 'frozen',
     } }], awaitMaterialized: true });
     assert.equal((await sealed.materialized()).outcome, 'accepted');
     assert.equal(admin.session.member(admin.device.identity.publicKey).attested, undefined);
     await assert.rejects(admin.admission.call('admission.paranoid', false), { code: 'ADMISSION_POLICY_REJECTED' });
     assert.equal(admin.session.member(admin.device.identity.publicKey).attested, undefined);
     assert.equal(admin.session.topic('$admission').admission.mode, 'paranoid');
-    assert.equal(admin.session.topic('$admission').snapshotTrust, 'none');
+    assert.equal(admin.session.topic('$admission').snapshotTrust, undefined);
   } finally { await w.close(); }
 });
 
@@ -196,7 +196,7 @@ test('paranoid off is reducer-enforced: an agent and another account\'s administ
     await relay(agent, laptop);
     await relay(guest, laptop);
     assert.equal(laptop.session.admission.roster().admission.mode, 'paranoid');
-    assert.equal(laptop.admission.state.snapshotTrust, 'none');
+    assert.equal(laptop.admission.state.snapshotTrust, undefined);
 
     await laptop.admission.refresh();
     const off = await laptop.admission.call('admission.paranoid', false);
@@ -261,7 +261,7 @@ test('the host cannot admit: it has no membership key, and its attestation of an
         topic: '$admission',
         input: {
           action: 'setMember',
-          member: { publicKey: intruder.publicKey, wrapKey: 'ab'.repeat(1216), reader: true, writer: true, administrator: true, publisher: false },
+          member: { publicKey: intruder.publicKey, wrapKey: 'ab'.repeat(1184), reader: true, writer: true, administrator: true, publisher: false },
         },
       }],
     }, w.host.host.privateKey);
@@ -274,7 +274,7 @@ test('the host cannot admit: it has no membership key, and its attestation of an
     assert.equal(keyedMapGet(w.host.state.control.permissions.members, intruder.publicKey), undefined);
 
     // A host-signed attestation without the owner account stays pending in attested mode.
-    await w.host.forge({ subject: 'device', accountId: 'acct_stranger', email: 'stranger@example.test', publicKey: intruder.publicKey, wrapKey: 'cd'.repeat(1216), label: 'stranger' });
+    await w.host.forge({ subject: 'device', accountId: 'acct_stranger', email: 'stranger@example.test', publicKey: intruder.publicKey, wrapKey: 'cd'.repeat(1184), label: 'stranger' });
     await admin.admission.refresh();
     assert.equal(admin.session.member(intruder.publicKey), null);
     assert.equal(admin.admission.state.pending.find(entry => entry.publicKey === intruder.publicKey)?.reason, 'account_not_authorized');
@@ -282,7 +282,7 @@ test('the host cannot admit: it has no membership key, and its attestation of an
     // Strict mode: not even an owner-account attestation admits without approval.
     await admin.admission.call('admission.paranoid', true);
     const other = await createSigningIdentity();
-    await w.host.forge({ subject: 'device', accountId: 'acct_owner', email: await w.host.emailDigest('owner@example.test'), publicKey: other.publicKey, wrapKey: 'ef'.repeat(1216), label: 'owner?' });
+    await w.host.forge({ subject: 'device', accountId: 'acct_owner', email: await w.host.emailDigest('owner@example.test'), publicKey: other.publicKey, wrapKey: 'ef'.repeat(1184), label: 'owner?' });
     await admin.admission.refresh();
     assert.equal(admin.session.member(other.publicKey), null);
   } finally { await w.close(); }
@@ -400,7 +400,7 @@ test('admission surfaces a rejected notice when a pending attestation fails host
       accountId: 'acct_owner',
       email: 'owner@example.test',
       publicKey: rogue.publicKey,
-      wrapKey: 'ab'.repeat(1216),
+      wrapKey: 'ab'.repeat(1184),
       label: 'Bad-host device',
       inviteId: null,
       issuedAt: Date.now(),
@@ -444,24 +444,24 @@ test('an agent admitted while two administrator devices are online unseals its e
   } finally { await w.close(); }
 });
 
-test('every admitted member opens its mandatory X-Wing lockbox', async () => {
+test('every admitted member opens its mandatory ML-KEM-768 lockbox', async () => {
   const chronolog = await import('@chronolog/peer-session');
   const w = await world();
   try {
     const first = await w.participant({ principal: owner });
-    // A PQ-capable second device is admitted first, so the epoch's lockboxes (and suite) are X-Wing.
+    // A PQ-capable second device is admitted first, so the epoch's lockboxes (and suite) are ML-KEM-768.
     const second = await w.participant({ principal: owner });
-    await until(() => second.admission.state.phase === 'admitted' && second.session.status.keyState === 'ready', 'X-Wing device admitted');
+    await until(() => second.admission.state.phase === 'admitted' && second.session.status.keyState === 'ready', 'ML-KEM-768 device admitted');
     const epoch = first.session.currentEpoch();
     const member = await openApplicationDevice({ store: new MemoryStore(), create: true });
     await first.session.admitMember({ publicKey: member.identity.publicKey, wrapKey: member.wrapKey.publicKey,
-      label: 'X-Wing member', subject: 'agent', reader: true, writer: true, administrator: false });
+      label: 'ML-KEM-768 member', subject: 'agent', reader: true, writer: true, administrator: false });
     const keys = first.session.keysState();
     const entry = keys.epochs?.[String(epoch)] ?? Object.values(keys.groups ?? {})[0]?.epochs?.[String(epoch)];
     assert.ok(entry, `epoch ${epoch} in keysState: ${JSON.stringify(Object.keys(keys))}`);
     const box = keyedMapGet(entry.boxes, member.identity.publicKey);
     assert.ok(box, 'a lockbox was sealed for the member');
-    assert.equal(box.suite, 'hpke-xwing-aes256gcm');
+    assert.equal(box.suite, 'hpke-mlkem768-aes256gcm');
     const opened = await chronolog.hpkeOpenEpochKey(member.wrapKey.privateKey, member.wrapKey.publicKey, box, first.session.logId, epoch)
       .catch(error => error);
     assert.ok(opened instanceof Uint8Array, `the member opens its lockbox (epoch suite ${entry.suite}, box suite ${box.suite}, encapsulated key ${box.encapsulatedKey.length / 2} bytes): ${opened?.message ?? ''}`);
@@ -470,19 +470,19 @@ test('every admitted member opens its mandatory X-Wing lockbox', async () => {
   } finally { await w.close(); }
 });
 
-test('backfilled X-Wing lockboxes preserve their suite and reject downgrade attempts', async () => {
+test('backfilled ML-KEM-768 lockboxes preserve their suite and reject downgrade attempts', async () => {
   const chronolog = await import('@chronolog/peer-session');
   const w = await world();
   try {
     const first = await w.participant({ principal: owner });
     const second = await w.participant({ principal: owner });
-    await until(() => second.admission.state.phase === 'admitted' && second.session.status.keyState === 'ready', 'X-Wing device admitted');
+    await until(() => second.admission.state.phase === 'admitted' && second.session.status.keyState === 'ready', 'ML-KEM-768 device admitted');
     const epoch = first.session.currentEpoch(), logId = first.session.logId;
     const ownBox = keyedMapGet(first.session.keysState().groups.default.epochs[String(epoch)].boxes, first.device.identity.publicKey);
     const epochKey = await chronolog.hpkeOpenEpochKey(first.device.wrapKey.privateKey, first.device.wrapKey.publicKey, ownBox, logId, epoch);
     const member = await openApplicationDevice({ store: new MemoryStore(), create: true });
     await first.session.admitMember({ publicKey: member.identity.publicKey, wrapKey: member.wrapKey.publicKey,
-      label: 'X-Wing member', subject: 'agent', reader: true, writer: true, administrator: false });
+      label: 'ML-KEM-768 member', subject: 'agent', reader: true, writer: true, administrator: false });
     const sealed = await chronolog.hpkeSealEpochKey(member.wrapKey.publicKey, epochKey, logId, epoch);
     await assert.rejects(chronolog.hpkeSealEpochKey(member.wrapKey.publicKey, epochKey, logId, epoch, 'hpke-x25519-aes256gcm'));
     await assert.rejects(chronolog.hpkeOpenEpochKey(member.wrapKey.privateKey, member.wrapKey.publicKey, { ...sealed, suite: 'hpke-x25519-aes256gcm' }, logId, epoch));
@@ -490,7 +490,7 @@ test('backfilled X-Wing lockboxes preserve their suite and reject downgrade atte
       input: { action: 'grantGroupBoxes', member: member.identity.publicKey, epochBoxes: { [String(epoch)]: sealed }, replace: true } }] });
     const entry = first.session.keysState().groups.default.epochs[String(epoch)];
     const box = keyedMapGet(entry.boxes, member.identity.publicKey);
-    assert.equal(box.suite, 'hpke-xwing-aes256gcm');
+    assert.equal(box.suite, 'hpke-mlkem768-aes256gcm');
     const opened = await chronolog.hpkeOpenEpochKey(member.wrapKey.privateKey, member.wrapKey.publicKey, box, logId, epoch)
       .catch(error => error);
     assert.ok(opened instanceof Uint8Array, `the member opens its granted lockbox (epoch suite ${entry.suite}, stored box suite ${box.suite}, encapsulated key ${box.encapsulatedKey.length / 2} bytes): ${opened?.message ?? ''}`);
@@ -693,7 +693,7 @@ test('hosted MCP: the assistant keeps reading after a rotation; disconnecting re
   const w = await world();
   try {
     const admin = await w.participant({ principal: owner });
-    const grantWrap = await createWrapKeyPair(); // the OAuth grant's X-Wing key pair
+    const grantWrap = await createWrapKeyPair(); // the OAuth grant's ML-KEM-768 key pair
     const hosted = hostedMcpExtensions({ session: admin.session, admission: admin.admission });
     const { publicKey } = await hosted.call('hosted.seal', [{ wrapPublicKey: grantWrap.publicKey, aad: 'test', handle: 'helper' }]);
     const record = admin.session.member(publicKey);
@@ -722,25 +722,14 @@ test('hosted MCP: the assistant keeps reading after a rotation; disconnecting re
   } finally { await w.close(); }
 });
 
-test('snapshot trust: genesis option, admission state, and an administrator-only change', async () => {
+test('snapshot signature authority is absent from genesis, state, and the admission wire contract', async () => {
   const w = await world();
   try {
-    const admin = await w.participant({ principal: owner, genesisOptions: { snapshotTrust: 'administrators' } });
-    assert.equal(admin.session.topic('$admission').snapshotTrust, 'administrators', 'genesis pins the mode in $admission');
-    assert.equal(admin.admission.state.snapshotTrust, 'administrators');
-    assert.deepEqual(await admin.admission.call('admission.snapshotTrust'), { snapshotTrust: 'administrators' }, 'no value prints the mode');
-    assert.deepEqual(await admin.admission.call('admission.snapshotTrust', 'none'), { snapshotTrust: 'none' });
-    assert.equal(admin.admission.state.snapshotTrust, 'none');
-    await assert.rejects(admin.admission.call('admission.snapshotTrust', 'everyone'), { code: 'SNAPSHOT_TRUST_INVALID' });
-    // A writer cannot change whose snapshots others trust.
-    const invite = await admin.admission.call('admission.invite', { binding: { kind: 'open' }, role: 'writer' });
-    const writer = await w.participant({ principal: { account: { accountId: 'acct_writer', email: null } } });
-    await writer.admission.call('admission.redeem', invite.fragment);
-    await until(() => writer.admission.state.phase === 'admitted', 'writer admitted');
-    await until(async () => { await writer.admission.refresh(); return writer.admission.state.snapshotTrust === 'none'; }, 'writer sees the mode');
-    await assert.rejects(writer.admission.call('admission.snapshotTrust', 'administrators'));
-    assert.equal(writer.admission.state.snapshotTrust, 'none');
-    await assert.rejects(createPageGenesisWith({ snapshotTrust: 'all' }), { code: 'SNAPSHOT_TRUST_INVALID' });
+    const admin = await w.participant({ principal: owner });
+    assert.equal(admin.session.topic('$admission').snapshotTrust, undefined);
+    assert.equal(admin.admission.state.snapshotTrust, undefined);
+    await assert.rejects(admin.admission.call('admission.snapshotTrust', 'administrators'));
+    await assert.rejects(admin.admission.call('admission.snapshotTrust', 'none'));
   } finally { await w.close(); }
 });
 
@@ -750,20 +739,11 @@ async function createPageGenesisWith(options) {
   return createPageGenesis({ identity: await createSigningIdentity(), wrapKey: (await createWrapKeyPair()).publicKey, ...options });
 }
 
-test('snapshot trust is pinned for open and multisig authority modes too, defaults to administrators, and paranoid pins none', async () => {
-  const open = await createPageGenesisWith({ authority: { mode: 'open' }, snapshotTrust: 'administrators' });
-  assert.equal(open.genesis.initialTopics.$admission.snapshotTrust, 'administrators');
-  assert.equal(open.genesis.initialTopics.$admission.openWrite, true, 'the authority state is kept');
-  const multisig = await createPageGenesisWith({ authority: { mode: 'multisig', threshold: 1 }, snapshotTrust: 'none' });
-  assert.equal(multisig.genesis.initialTopics.$admission.snapshotTrust, 'none');
-  const attested = await createPageGenesisWith({ hostKey: 'f'.repeat(3904) });
-  assert.equal(attested.genesis.initialTopics.$admission.snapshotTrust, 'administrators', 'new pages trust administrators\' checkpoints');
-  const verify = await createPageGenesisWith({ hostKey: 'f'.repeat(3904), snapshotTrust: 'verify' });
-  assert.equal(verify.genesis.initialTopics.$admission.snapshotTrust, 'verify');
-  const paranoid = await createPageGenesisWith({ hostKey: 'f'.repeat(3904), paranoid: true });
-  assert.equal(paranoid.genesis.initialTopics.$admission.snapshotTrust, 'none', 'paranoid trusts no snapshot');
-  assert.equal(paranoid.genesis.initialTopics.$admission.admission.mode, 'paranoid');
-  await assert.rejects(createPageGenesisWith({ hostKey: 'f'.repeat(3904), paranoid: true, snapshotTrust: 'administrators' }), { code: 'GENESIS_INPUT_INVALID' });
+test('every admission preset omits signer-authorized state bootstrap policy', async () => {
+  for (const options of [{ authority: { mode: 'open' } }, { authority: { mode: 'multisig', threshold: 1 } }, { hostKey: 'f'.repeat(3904) }, { hostKey: 'f'.repeat(3904), paranoid: true }]) {
+    const created = await createPageGenesisWith(options);
+    assert.equal(created.genesis.initialTopics.$admission.snapshotTrust, undefined);
+  }
   await assert.rejects(createPageGenesisWith({ hostKey: 'f'.repeat(3904), paranoid: true, fuel: 'trusted' }), { code: 'GENESIS_INPUT_INVALID' });
 });
 
@@ -771,7 +751,7 @@ test('a forged snapshot bundle a member sealed is rejected by a fresh device in 
   const { encodeSnapshotBundle, openSnapshotBundle, snapshotCoverage } = await import('@chronolog/peer-session/testing');
   const w = await world();
   try {
-    const admin = await w.participant({ principal: owner, genesisOptions: { snapshotTrust: 'verify' } });
+    const admin = await w.participant({ principal: owner });
     const writerInvite = await admin.admission.call('admission.invite', { binding: { kind: 'open' }, role: 'writer' });
     // The writer's forged ops must never reach anyone through the host, so it can go offline.
     const writerOffline = { value: false };
@@ -786,7 +766,7 @@ test('a forged snapshot bundle a member sealed is rejected by a fresh device in 
     const sealer = writer.device.identity.publicKey;
     const { logId } = writer.session;
     const key = epoch => writer.session.epochKey(epoch) ?? undefined;
-    assert.equal(fresh.session.genesis.initialTopics.$admission.snapshotTrust, 'verify', 'verify, set at genesis');
+    assert.equal(fresh.session.genesis.initialTopics.$admission.snapshotTrust, undefined);
     // A bundle is adopted only when it covers everything the fresh device holds, and the replay
     // verdict must come from the covered facts alone. A fresh device left online keeps synchronizing
     // with the host in the background, and under load a late control op (an admin's member duties)
@@ -818,8 +798,9 @@ test('a forged snapshot bundle a member sealed is rejected by a fresh device in 
       encryption: { epoch: carried.header.epoch, key: key(carried.header.epoch) },
     });
     const adopted = await fresh.session.importMaterializedSnapshot(forged);
-    assert.equal(adopted, true, 'adopted provisionally');
-    assert.equal(fresh.session.snapshotTrusted, false, 'a writer bundle is never trusted without replay');
+    assert.equal(adopted, true, 'staged for independent verification');
+    assert.equal(fresh.session.status.snapshot, 'pending-verification');
+    assert.deepEqual((await messages(fresh)).filter(text => forgedTexts.includes(text)), [], 'unverified forged values never reach live reads');
     // The covered ops arrive; the background replay disproves the bundle.
     await fresh.session.mergeFacts(coveredFacts);
     await fresh.session.settleProvisionalSnapshot().catch(() => {});

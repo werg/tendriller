@@ -4,7 +4,7 @@
  * rules that read it.
  *
  * Downgrade rule: every replica's std `$admission` reducer accepts an op that ends paranoid mode
- * (`setMode` away from it, `setSnapshotTrust` to anything but `none`, and `pinHostKey`/
+ * (`setMode` away from it, and `pinHostKey`/
  * `addAccount`/`removeAccount` while it is on) only from an administrator whose recorded host
  * attestation re-verifies with subject `device` and an account in `accounts`; anyone else gets
  * `paranoid_downgrade_forbidden`. The host keeps its own, narrower check as defence in depth, so
@@ -15,7 +15,7 @@
  */
 import { agentKeyHex } from './admissions';
 import { HttpError } from './http';
-import { admissionPolicy, isParanoid, snapshotTrust, type ControlState, type VerifiedControlOp } from './control-state';
+import { admissionPolicy, isParanoid, type ControlState, type VerifiedControlOp } from './control-state';
 import { readControlState } from './control-replay';
 import type { Tendril } from './tendril';
 import { TtlCache } from './isolate-cache';
@@ -32,7 +32,6 @@ export function endsParanoid(updates: readonly { readonly topic: string; readonl
     if (update.topic !== '$admission') return false;
     const input = object(update.input);
     if (input?.action === 'setMode') return input.mode !== PARANOID_ON_LOG;
-    if (input?.action === 'setSnapshotTrust') return input.mode !== 'none';
     return false;
   });
 }
@@ -79,15 +78,12 @@ export async function requireParanoidFor(t: Tendril, accountId: string | null, s
 
 /**
  * What a page that is not paranoid trades for speed, from the host replica (the in-page notice
- * names them): admin or verify snapshots, automatic admission of signed-in devices or agents,
+ * names them): automatic admission of signed-in devices or agents,
  * passkey keyrings, hosted MCP, unmetered page code.
  */
 export function paranoidTrades(t: Tendril, state: ControlState): string[] {
   if (isParanoid(state)) return [];
   const out: string[] = [];
-  const trust = snapshotTrust(state);
-  if (trust === 'administrators') out.push('admin-snapshots');
-  else if (trust === 'verify') out.push('verify-snapshots');
   const policy = admissionPolicy(state);
   if (policy?.hostKey && (policy.accounts?.length ?? 0) > 0) out.push('auto-admits-devices');
   if (policy?.hostKey) out.push('agent-auto-admit');

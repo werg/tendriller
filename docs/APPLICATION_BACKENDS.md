@@ -45,7 +45,7 @@ A device never needs a coordinator to author or read its own operations.
 
 The owning Worker exposes `probeBrowserCapabilities()` from the Chronolog
 `/worker` entry for an **explicit** scratch-only eligibility check. It separates
-portable ML-DSA-65/X-Wing and Web Locks from OPFS and IndexedDB record writability.
+portable ML-DSA-65/ML-KEM-768 and Web Locks from OPFS and IndexedDB record writability.
 The returned `events.backend` is only a recommendation for a *new* store, not
 a reading of an existing device's immutable pin. A diagnostic does not open or
 mutate a Tendriller application device; it is not an implicit enrollment,

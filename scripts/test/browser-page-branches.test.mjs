@@ -126,7 +126,7 @@ test('browser provider validates the returned page and ignores messages from oth
     const finished = provider(request);
     await tick();
     const keys = { protocol, type: 'keys', requestId, applicationId: targetId, parentLogId: parent,
-      publicKey: '11'.repeat(1952), wrapKey: '22'.repeat(1216), hostKey, accounts, name: 'untrusted name', mode: 'open' };
+      publicKey: '11'.repeat(1952), wrapKey: '22'.repeat(1184), hostKey, accounts, name: 'untrusted name', mode: 'open' };
     await view.emit(keys, {}, 'https://target.example');
     await view.emit(keys, popup, 'https://attacker.example');
     assert.equal(calls.length, 0);

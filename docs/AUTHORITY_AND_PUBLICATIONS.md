@@ -18,8 +18,8 @@ Canonical Chronolog records (`LogGenesis`, `SignedOperation`, `AdmissionEvidence
 | --- | --- |
 | `application({ bootstrap?: true })` | Read selection, optional prepared config, stored `genesis` (`null` before init), blind-host `stateRoot`, `historyDigest`, `currentEpoch`, `closedThroughMs`, `hostAttestationKey`, and `admissionAccounts`. Passing `bootstrap: true` (`GET _tendril/application?bootstrap=1`) returns initial `control: { publicOps, casNodes, checkpoints, revision }` in the same 1 RTT. |
 | `prepare(configuration)` | Optional pre-genesis metadata (`publisherKeys`, `executionProfile`, `tools`). |
-| `enroll(proof, invite?)` | Signed-in browser proves its ML-DSA-65 signing key and mandatory X-Wing `wrapKey` in **1 RTT** with a fresh single-use proof (`issuedAt`, `nonce`) at the exact page origin and receives a `signHostAttestationV2` attestation; the host rejects a wrap key that differs from the one it attests. |
-| `enrollAgent()` | Granted agent receives a `signHostAttestationV2` attestation for its registered key bundle (ML-DSA-65, X-Wing `wrapKey`). |
+| `enroll(proof, invite?)` | Signed-in browser proves its ML-DSA-65 signing key and mandatory ML-KEM-768 `wrapKey` in **1 RTT** with a fresh single-use proof (`issuedAt`, `nonce`) at the exact page origin and receives a `signHostAttestationV2` attestation; the host rejects a wrap key that differs from the one it attests. |
+| `enrollAgent()` | Granted agent receives a `signHostAttestationV2` attestation for its registered key bundle (ML-DSA-65, ML-KEM-768 `wrapKey`). |
 | `initialize({ genesis, casNodes?, publicOps? })` | Store the creator's canonical `LogGenesis` and public CAS nodes once; validated via blind-host `TopicKernel` before commit. |
 | `admissions()` | Read pending `signHostAttestationV2` records for keys not yet present in `$admission.members`. |
 | `publication(id?)` / `publish(op, assets)` | Read the current (or historical) `$publications` receipt, or submit a signed `$publications` public-control op plus canonical base64 asset bytes not already in R2. |
@@ -45,10 +45,11 @@ A page may schedule `signed-frontier` with this host's attestation key. The
 owner can advance it with `POST _tendril/peers/enrollment` and
 `{"action":"notary"}`. A public checkpoint covers admitted application and
 control operations through the reported author time. On a private page it
-covers public control only. After the first checkpoint, the host loads the
-unfinalized suffix and replays it on the previously admitted state (the latest
-checkpoint's output as a `chronolog-replay-state/v1` input), so each step costs its
-suffix, not the page's history (at most 1,000,000 operations and 24 MiB per step).
+covers public control only. The host replays the original admitted operations,
+including archived history, before signing a new result. A previous admission
+checkpoint establishes inclusion policy, not correctness of its computed state.
+Hosted notarization is bounded by the original-history replay budget (24 MiB);
+a local participant can produce checkpoints when the hosted budget is exceeded.
 
 Every checkpoint signs a public CAS reference (`coverageRef`) to the exact
 covered operation IDs in the shared coverage format (`putCoverage` /
@@ -60,7 +61,7 @@ record stays a few hundred bytes.
 The signed history and replay output still need storage. A verified checkpoint
 earns up to 4,096 additional control CAS nodes and 24 MiB above the ordinary
 quota, within the host-wide per-page control CAS ceiling. Restore missing
-unfinalized operations from a peer before advancing the frontier.
+original operations from a peer before advancing the frontier.
 
 ## Live hot-swapping & URL-addressable facets
 

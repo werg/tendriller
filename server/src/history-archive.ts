@@ -22,9 +22,8 @@
  */
 import { collectRetainedCas } from './retained-cas';
 import { bytesToHex, decodeRecord, encodeRecord } from '@chronolog/authority';
-import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import {
-  controlStateBaseFromBundle, decodeCasNode, decodeDerivationNode, decodeSignedOperation, derivationInput, encryptedEnvelopeDigest, hashCasNode,
+  decodeCasNode, decodeDerivationNode, decodeSignedOperation, derivationInput, encryptedEnvelopeDigest, hashCasNode,
   operationIdDigest, parseCasRef, verifyClaim, type SignedClaim, type SnapshotBundleHeader,
 } from '@chronolog/peer-session/kernel';
 import { decodeHttpSyncPayload, encodeHttpSyncPayload, HTTP_SYNC_V3_MEDIA_TYPE } from '@chronolog/peer-session/mirror';
@@ -32,7 +31,7 @@ import type { Principal } from './access';
 import { servedSnapshotCoveredEnvelopes, servedSnapshotCoveredOps, servedSnapshotMeta } from './app-snapshot';
 import { controlSnapshotCoveredIds, controlSnapshotReferencedCas, servedControlSnapshotMeta } from './control-snapshot';
 import { asBytes, blob, isHex32 } from './bytes';
-import { readControlState, REPLAY_BASE_KEY, type ReplayBase } from './control-replay';
+import { readControlState } from './control-replay';
 import { activeLogId, hasFinalizingPolicy, listControlCasRows, requirePrincipalRole, type ControlState } from './control-state';
 import { hostRevision } from './discovery';
 import { hostAttestationKey } from './host-attestation';
@@ -178,7 +177,7 @@ export function historyRevision(t: Tendril, state: ControlState): string {
   return `${t.db.get<number>(REVISION_KEY, 0)}.${servedSnapshotMeta(t, state)?.hash.slice(0, 16) ?? '0'}.${servedControlSnapshotMeta(t, state)?.hash.slice(0, 16) ?? '0'}`;
 }
 
-/** The control ops a trusted snapshot covers: the control bundle's (private log) or the state bundle's (public log). */
+/** The control ops a distributed snapshot covers: the control bundle's (private log) or the state bundle's (public log). */
 function coveredControl(t: Tendril, state: ControlState): Promise<ReadonlySet<string> | null> {
   return state.genesis.privateLog ? controlSnapshotCoveredIds(t, state) : Promise.resolve(servedSnapshotCoveredOps(t, state));
 }
@@ -469,7 +468,7 @@ async function rewriteSegment(t: Tendril, logId: string, stale: SegmentRow): Pro
 }
 
 /**
- * The control tier: move the bytes of the control ops a trusted snapshot covers (the served control
+ * The control tier: move the bytes of the control ops a distributed snapshot covers (the served control
  * bundle, private logs) out of the page object. Covered ops no segment holds yet are packed first;
  * then, in one transaction that re-checks each segment, their rows keep id, author and time (quota
  * counts, sync id sets, coverage checks) and lose their bytes. Complete-history readers load them
@@ -540,34 +539,6 @@ async function archiveControlCas(t: Tendril, state: ControlState): Promise<numbe
     archived += take.length;
   }
   return archived;
-}
-
-/**
- * Keep the kept replica's replay base equal to the served control bundle (private logs): the
- * bundle the log's snapshot policy lets this host serve is an accepted control state, so the
- * replica starts from it (`BlindHostControlOptions.base`) and needs neither the ops it covers nor
- * their CAS. The base's own nodes stay hot (the replica's state roots them). Returns whether the
- * base changed (the replica rebuilds on the next read).
- */
-async function refreshReplayBase(t: Tendril, state: ControlState): Promise<boolean> {
-  const current = t.db.get<ReplayBase | null>(REPLAY_BASE_KEY, null);
-  const meta = state.genesis.privateLog ? servedControlSnapshotMeta(t, state) : null;
-  if (!meta) {
-    if (!current) return false;
-    t.db.del(REPLAY_BASE_KEY);
-    return true;
-  }
-  if (current?.bundle === meta.hash || !t.env.FILES) return false;
-  const object = await immutableObject(t.env, `t/${t.tid}/control-snapshots/${meta.hash}`, { sha256: meta.hash, expectedBytes: meta.size, context: t.ctx });
-  if (!object) return false;
-  const base = await controlStateBaseFromBundle({
-    genesis: state.genesis, bundle: new Uint8Array(await object.arrayBuffer()), publicCasNodes: await loadControlCasRows(t), wasmModule: quickJsWasm,
-  });
-  t.transaction(() => {
-    for (const node of base.nodes) t.db.run('INSERT OR IGNORE INTO control_cas(hash, bytes) VALUES(?, ?)', node.hash, blob(node.bytes));
-    t.db.set(REPLAY_BASE_KEY, { bundle: meta.hash, ref: base.ref } satisfies ReplayBase);
-  });
-  return true;
 }
 
 // Keep at most two decoded segments across the isolate. Each verified segment is immutable
@@ -661,10 +632,10 @@ export async function loadControlOpRows(t: Tendril, afterMs?: number): Promise<A
 }
 
 /**
- * The closed frontier history closing may act on: `closedThroughMs` of history admission evidence
+ * The closed history-admission frontier reported in metadata: `closedThroughMs` of history admission evidence
  * this host holds and its blind replay verified, under a finalizing `$admission.schedule` whose
  * policy at that frontier names a member signer. A frontier the host itself signs (the optional
- * host notary) never evicts anything: the host never chooses what history to forget.
+ * host notary) is omitted here. Original facts are retained regardless of inclusion policy.
  */
 function closedFrontier(t: Tendril, state: ControlState): bigint | null {
   if (!hasFinalizingPolicy(state)) return null;
@@ -674,42 +645,6 @@ function closedFrontier(t: Tendril, state: ControlState): bigint | null {
   const hostKey = hostAttestationKey(t.env);
   if (!entry || (hostKey !== null && JSON.stringify(entry.policy ?? null).includes(hostKey))) return null;
   return closed;
-}
-
-/** Page policy for history closing (`$admission.historyClosing`): whether member ops are evicted too. */
-function evictsMembers(state: ControlState): boolean {
-  const policy = (state.control.topics.$admission as { readonly historyClosing?: { readonly evictMembers?: unknown } } | null)?.historyClosing;
-  return policy?.evictMembers === true;
-}
-
-/**
- * History closing: behind the agreed closed frontier, anonymous public ops (uploaded through the
- * anonymous pool) lose their bytes everywhere the host keeps them: hot or spilled rows are emptied,
- * and each segment holding one is rewritten without it (its old object deleted). Member ops stay
- * archived unless page policy (`historyClosing.evictMembers`) evicts them too. Every row keeps its
- * id (`spill = -1`: closed), so sync settles it and quotas, coverage and notarization keep working;
- * devices boot from the checkpoint the evidence carries, and every peer refuses an op sorting
- * before the frontier that the checkpoint does not include. Control and envelope history is never
- * closed here (the blind replay reads control; the host cannot date ciphertext).
- */
-function closeHistory(t: Tendril, state: ControlState): number {
-  const closed = closedFrontier(t, state);
-  if (closed === null || state.genesis.privateLog) return 0;
-  const who = evictsMembers(state) ? '1' : "uploader >= 'public-author:' AND uploader < 'public-author;'";
-  let closedRows = 0;
-  t.transaction(() => {
-    const rows = t.db.all<{ seq: number }>(
-      `SELECT seq FROM mailbox_ops WHERE spill <> -1 AND author_ts <= ? AND log_id = ? AND ${who}`, Number(closed), state.logId);
-    for (const row of rows) t.db.run("UPDATE mailbox_ops SET raw = X'', segment = NULL, spill = -1 WHERE seq = ?", row.seq);
-    closedRows = rows.length;
-    if (closedRows) bumpRevision(t);
-  });
-  return closedRows;
-}
-
-/** Whether public history was closed behind a frontier (some ops' bytes are gone everywhere). */
-export function historyClosed(t: Tendril): boolean {
-  return t.db.one('SELECT 1 AS x FROM mailbox_ops WHERE spill = -1 LIMIT 1') !== null;
 }
 
 /**
@@ -735,8 +670,6 @@ export function archiveHistory(t: Tendril, state: ControlState, options: { reado
   const segmentOps = Math.max(1, Math.trunc(options.segmentOps ?? SEGMENT_OPS));
   const controlOps = Math.max(1, Math.trunc(options.controlSegmentOps ?? CONTROL_SEGMENT_OPS));
   const run = (async () => {
-    // Close first: segments that lose closed ops are then rewritten without them.
-    closeHistory(t, state);
     for (const stale of segmentRows(t).stale) await rewriteSegment(t, state.logId, stale);
     let total = 0;
     for (let batch = 0; batch < 16 && !state.genesis.privateLog; batch++) {
@@ -755,10 +688,7 @@ export function archiveHistory(t: Tendril, state: ControlState, options: { reado
       total += archived;
     }
     total += await archiveCoveredControl(t, state);
-    // A served control bundle becomes the kept replica's replay base; the state it then reports
-    // roots only the base plus later ops, so CAS that only covered ops named can go cold.
-    const current = await refreshReplayBase(t, state) ? (await readControlState(t)) ?? state : state;
-    total += await archiveControlCas(t, current);
+    total += await archiveControlCas(t, state);
     if (t.db.get<number | null>(RETRY_KEY, null) !== null) t.db.del(RETRY_KEY);
     return total;
   })().catch(error => {
@@ -818,7 +748,7 @@ export async function* publicHistory(
   const args: Array<string | number> = [logId];
   if (afterMs !== undefined) { filter += ' AND author_ts > ?'; args.push(afterMs); }
   if (throughMs !== undefined) { filter += ' AND author_ts <= ?'; args.push(throughMs); }
-  if (t.db.one(`SELECT 1 FROM mailbox_ops WHERE segment IS NULL AND spill <> -1 AND LENGTH(raw) = 0 AND ${filter} LIMIT 1`, ...args)) {
+  if (t.db.one(`SELECT 1 FROM mailbox_ops WHERE segment IS NULL AND LENGTH(raw) = 0 AND ${filter} LIMIT 1`, ...args)) {
     throw new HttpError(409, 'public_history_incomplete', 'The host is missing a signed operation needed for this replay.');
   }
   const segments = t.db.all<SegmentRow>("SELECT hash, kind, first_seq, last_seq, count, bytes FROM history_segments WHERE kind = 'ops' ORDER BY first_seq");

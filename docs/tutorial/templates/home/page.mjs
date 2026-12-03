@@ -1,4 +1,6 @@
-import { attachHomeSharingResponder, prepareHomeCustody } from '@tendriller/core/home-sharing';
+import { mountHomeAuthority } from '@tendriller/kit/helpers/home-authority';
+import { configureHomeAuthority, approveHomeDevice } from '@tendriller/kit/helpers/home-setup';
+import { attachHomeSharingResponder, prepareHomeBridge } from '@tendriller/core/home-sharing';
 import { openBrowserOwner } from '@tendriller/core/browser-owner';
 import { createSourceRepo } from '@tendriller/core/source';
 import { loadPublicConfiguration } from '@tendriller/kit/helpers/boot-fetch';
@@ -151,8 +153,15 @@ const systemSheet = mountSheet({
   },
 });
 
+function pageApiUrl(path) {
+  const rawBase = window.tendril?.identity?.base
+    || `${location.pathname.replace(/\/_publications\/[^/]+\/.*$/u, '/').replace(/\/?$/u, '/')}`;
+  const base = new URL(rawBase, location.origin);
+  return new URL(String(path).replace(/^\.?\//u, ''), base).href;
+}
+
 async function accountPost(path, body, method = 'POST') {
-  const res = await fetch(path, {
+  const res = await fetch(pageApiUrl(path), {
     method,
     headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
     credentials: 'same-origin',
@@ -164,7 +173,7 @@ async function accountPost(path, body, method = 'POST') {
 }
 
 async function accountGet(path) {
-  const res = await fetch(path, { headers: { Accept: 'application/json' }, credentials: 'same-origin' });
+  const res = await fetch(pageApiUrl(path), { headers: { Accept: 'application/json' }, credentials: 'same-origin' });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data?.error?.message || `Request failed (${res.status})`);
   return data;
@@ -288,7 +297,7 @@ const pageSheet = mountSheet({
     );
     const candidateLogId = item.log_id || item.accountPage?.summary?.log_id || item.accountPage?.summary?.application?.id || '';
     if (!item.isCurrentHome) {
-      const canBrowserEnroll = scopeParam === 'account' && /^[0-9a-f]{64}$/u.test(candidateLogId) && Boolean(responder?.enrollPage);
+      const canBrowserEnroll = Boolean(admissionState?.administrator) && /^[0-9a-f]{64}$/u.test(candidateLogId) && Boolean(responder?.enrollPage);
       if (canBrowserEnroll) {
         const enrollLabel = item.log_id ? 'Renew instant unlock' : 'Enable instant unlock';
         const enrollBtn = el('button.ds-btn.secondary.sm', {
@@ -310,7 +319,7 @@ const pageSheet = mountSheet({
         }, icon('key'), el('span', enrollLabel));
         stack.append(el('div.sheet-kv',
           el('small', 'Unlock from your devices'),
-          el('p.ds-muted', { style: 'margin:0;font-size:.86rem' }, 'Opens this page briefly to save a unique unlock key inside your Home’s owner-only encrypted group (never shared with the host or agents).'),
+          el('p.ds-muted', { style: 'margin:0;font-size:.86rem' }, 'Opens this page for administrator approval. It will share encrypted keys with Home and accept devices explicitly authorized by Home.'),
           enrollBtn,
         ));
       }
@@ -838,7 +847,7 @@ templatesWrap.prepend(el('section.ds-card',
 ));
 
 const stewardCardSlot = el('div');
-const keyringStatusSlot = el('span', badge('Checking…', 'neutral'));
+const bridgeStatusSlot = el('span', badge('Checking…', 'neutral'));
 const trustedContactsSlot = el('section.ds-card', el('div.ds-section-head', el('strong', 'Trusted Backup Contacts')));
 
 unlockWrap.append(
@@ -847,12 +856,12 @@ unlockWrap.append(
     el('div.ds-section-head',
       el('div', { style: 'display:flex;align-items:center;gap:.45rem' },
         el('strong', 'Instant unlock for your pages'),
-        whatsThis('Each enrolled page stores its own unique unlock key encrypted only for your own devices — never shared with the host or your agents.'),
+        whatsThis('Each linked page grants encrypted key access to Home’s private device group. Each browser still needs its own Home authorization; linking a page cannot authorize new devices.'),
       ),
-      keyringStatusSlot,
+      bridgeStatusSlot,
     ),
     el('p.ds-muted', { style: 'margin:0' },
-      'Once a page is enabled for instant unlock (via ⋯ on any page card), any new phone or laptop signed into Home opens it right away without needing another device online.'),
+      'Enable instant unlock via ⋯ on a page card. A device authorized by Home can then open it without another participant online. Unknown devices require approval in Home.'),
   ),
   el('section.ds-card',
     el('div.ds-section-head', el('strong', 'Devices & passkeys')),
@@ -884,34 +893,33 @@ async function refreshTrustedContacts() {
 
 async function enrollChildInBrowser(item, logId) {
   await session.extensions?.call?.('groups.ensureDeclared', []).catch(() => {});
-  let visibility = await session.groups?.visibility?.('homeRecovery');
+  let visibility = await session.groups?.visibility?.('homeAccess');
   if (!visibility?.canRead || !/^[0-9a-f]{64}$/u.test(visibility.group ?? '') || visibility.everyone) {
-    throw new Error('Owner-only recovery group is not ready on this Home yet. Reload once admitted as the owner.');
+    throw new Error('This device must hold Home’s private access-group key before it can link pages.');
   }
-  const topic = `g.${visibility.group}.homeRecovery`;
+  const topic = `g.${visibility.group}.homeAccess`;
   const readEntry = async () => (await session.query(topic, { origin: item.origin, logId })).value;
-  const writeRecovery = async input => {
+  const writeAccess = async input => {
     const op = await session.submit({ updates: [{ topic, input: { ...input, logId } }] });
     const settled = await op.materialized();
-    if (settled.outcome !== 'accepted') throw new Error(settled.rejectionCode || 'Recovery update was rejected.');
+    if (settled.outcome !== 'accepted') throw new Error(settled.rejectionCode || 'Home access update was rejected.');
   };
-  const custody = await prepareHomeCustody(session, logId);
+  const bridge = await prepareHomeBridge(session, logId);
+  try {
   let entry = await readEntry();
-  {
+  if (!entry?.pending || entry.sourceGroup !== bridge.sourceGroup) {
     const bytes = crypto.getRandomValues(new Uint8Array(32));
-    const secret = Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
-    await writeRecovery({ action: 'prepare', expected: entry?.version ?? null, secret, origin: item.origin, pageId: item.accountPage?.id || item.id });
+    const bridgeId = Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+    await writeAccess({ action: 'prepare', expected: entry?.version ?? null, bridgeId, sourceGroup: bridge.sourceGroup, origin: item.origin, pageId: item.accountPage?.id || item.id });
     entry = await readEntry();
   }
-  if (!entry?.secret) throw new Error('Could not prepare unlock credential.');
-  let keyring;
-  try {
-    ({ keyring } = await responder.enrollPage(item.url, { logId, secret: entry.secret, source: custody.source, custody }));
-  } catch (err) {
-    await writeRecovery({ action: 'abort', expected: entry.version }).catch(() => {});
-    throw err;
-  }
-  await writeRecovery({ action: 'activate', expected: entry.version, keyring });
+  if (!entry?.pending || !entry.bridgeId) throw new Error('Could not prepare the Home connection.');
+  // An uncertain target reply retains the same identifier for an exact retry.
+  const enrollment = await responder.enrollPage(item.url, { logId, id: entry.bridgeId, ...bridge });
+  const { bridgeId } = enrollment;
+  if (bridgeId !== entry.bridgeId) throw new Error('The target returned a different Home connection.');
+  await writeAccess({ action: 'activate', expected: entry.version, bridgeId });
+  enrollment.finish();
   const linkId = item.encryptedLink?.id || item.accountPage?.id || item.id;
   await session.command('upsertLink', {
     id: linkId,
@@ -923,6 +931,7 @@ async function enrollChildInBrowser(item, logId) {
     folder: item.folder || 'General',
     notes: item.notes || '',
   });
+  } finally { if (bridge.packet.transfer) await session.observations.releasePrepared(bridge.packet.transfer); }
 }
 
 async function removeCloudSteward(triggerBtn) {
@@ -1060,7 +1069,7 @@ function renderStewardUi() {
 
 async function refreshStewardStatus() {
   try {
-    const res = await fetch('./_tendril/participants/steward', { headers: { Accept: 'application/json' }, credentials: 'same-origin' });
+    const res = await fetch(pageApiUrl('./_tendril/participants/steward'), { headers: { Accept: 'application/json' }, credentials: 'same-origin' });
     if (!res.ok) return;
     const raw = await res.json();
     stewardState = { ...raw, mode: raw?.config?.mode ?? raw?.mode ?? 'stay' };
@@ -1790,7 +1799,7 @@ function rebuildMergedPages() {
 async function refreshAccountOverview() {
   if (scopeParam !== 'account') return;
   try {
-    const res = await fetch('./_tendril/account/overview', { headers: { Accept: 'application/json' }, credentials: 'same-origin' });
+    const res = await fetch(pageApiUrl('./_tendril/account/overview'), { headers: { Accept: 'application/json' }, credentials: 'same-origin' });
     if (!res.ok) return;
     accountOverview = await res.json();
     activePagesCursor = accountOverview.pagesNextCursor || null;
@@ -1803,26 +1812,31 @@ async function refreshAccountOverview() {
   } catch { /* offline or standalone test */ }
 }
 
-async function getPageSecret(origin, logId) {
+async function getPageBridge(origin, logId) {
   if (!enrolledChildren.some(row => row.origin === origin && row.logId === logId && !row.pending)) return null;
-  const { value } = await session.query('homeRecovery', { origin, logId });
-  return value && !value.pending ? value.secret : null;
+  const { value } = await session.query('homeAccess', { origin, logId });
+  return value && !value.pending ? { bridgeId: value.bridgeId, sourceGroup: value.sourceGroup } : null;
+}
+
+function requestDeviceAuthorization(request) {
+  return approveHomeDevice(session, request);
 }
 
 async function renderDirectory() {
   if (!session) return;
   try {
     const { value } = await session.query('directory', {});
-    const visibility = await session.groups?.visibility?.('homeRecovery').catch(() => null);
+    const visibility = await session.groups?.visibility?.('homeAccess').catch(() => null);
     enrolledChildren = visibility?.canRead && !visibility.everyone
-      ? (await session.query('homeRecovery', { list: true })).value : [];
+      ? (await session.query('homeAccess', { list: true })).value : [];
     cachedLinks = (value?.links ?? []).map(item => {
       const enrolled = enrolledChildren.find(row => row.origin === item.origin && row.logId === item.log_id && !row.pending);
       return { ...item, log_id: enrolled ? item.log_id : '' };
     });
     cachedFolders = value?.folders ?? [];
     rebuildMergedPages();
-    keyringStatusSlot.replaceChildren(badge(enrolledChildren.length ? `${enrolledChildren.length} ready` : 'None enrolled yet', enrolledChildren.length ? 'ok' : 'neutral'));
+    const ready = enrolledChildren.filter(row => !row.pending).length;
+    bridgeStatusSlot.replaceChildren(badge(ready ? `${ready} ready` : 'None enrolled yet', ready ? 'ok' : 'neutral'));
   } catch {
     // Unadmitted browsers on privateReducers: true Homes cannot query private directory yet.
     rebuildMergedPages();
@@ -1859,7 +1873,7 @@ async function renderTemplates() {
 
 function recoveryHref(reason = 'locked') {
   const origin = String(accountOverview?.serviceOrigin || configuration?.serviceOrigin || '').replace(/\/+$/u, '');
-  if (!origin) return `./_tendril/recovery?reason=${encodeURIComponent(reason)}`;
+  if (!origin) return pageApiUrl(`./_tendril/recovery?reason=${encodeURIComponent(reason)}`);
   return `${origin}/dashboard/recovery?reason=${encodeURIComponent(reason)}`;
 }
 
@@ -1904,6 +1918,7 @@ const slowBootTimer = setTimeout(() => {
 
 try {
   configuration = await loadPublicConfiguration({ url: new URL('./configuration.json', import.meta.url) });
+  await configureHomeAuthority(configuration);
   const profileId = browserProfileId(configuration.applicationId);
   pageStorage = openPageStorage({ profileId });
   const attachment = await openBrowserOwner({
@@ -1920,6 +1935,10 @@ try {
   clearTimeout(slowBootTimer);
   document.getElementById('boot')?.remove();
   session = attachment.session;
+  const closeAuthorityStatus = await mountHomeAuthority(session, configuration).catch(error => {
+    toast(`Controller status unavailable: ${error.message}`); return () => {};
+  });
+  window.addEventListener('pagehide', event => { if (!event.persisted) closeAuthorityStatus(); });
   scopeParam = configuration?.params?.scope || 'account';
   shell.setSubtitle(scopeParam === 'account' ? 'Personal encrypted Home & app directory' : `${scopeParam} · Organization Home`);
   scopeBadge.textContent = scopeParam === 'account' ? 'Personal Home' : scopeParam;
@@ -1953,11 +1972,12 @@ try {
 
   attachHomeSharingResponder({
     session,
-    getPageSecret,
+    getPageBridge,
+    requestDeviceAuthorization,
     isAllowedOrigin: (origin, logId) => cachedLinks.some(item => item.origin === origin && item.log_id === logId),
   });
   responder = attachHomeUnlockResponder({
-    getPageSecret,
+    readNodes: hashes => session.observations.readNodes(hashes),
     isAllowedOrigin: (origin, logId) => cachedLinks.some(item => item.origin === origin && item.log_id === logId),
   });
 

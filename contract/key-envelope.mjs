@@ -1,8 +1,8 @@
-// Application-owned key handoffs use Chronolog's mandatory X-Wing HPKE suite.
+// Application-owned key handoffs use Chronolog's mandatory ML-KEM-768 HPKE suite.
 // Purpose and recipient context are authenticated; no classical-only envelope is accepted.
 const encode = value => new TextEncoder().encode(value);
 const decode = bytes => new TextDecoder('utf-8', { fatal: true }).decode(bytes);
-export const KEY_ENVELOPE_ALGORITHM = 'X-Wing/HKDF-SHA256/AES-256-GCM';
+export const KEY_ENVELOPE_ALGORITHM = 'ML-KEM-768/HKDF-SHA256/AES-256-GCM';
 const MAX_CIPHERTEXT_TEXT_BYTES = 2 * 1024 * 1024;
 const MAX_PLAINTEXT_BYTES = Math.floor(MAX_CIPHERTEXT_TEXT_BYTES * 3 / 4) - 16;
 const MAX_ENVELOPE_TEXT_BYTES = MAX_CIPHERTEXT_TEXT_BYTES + 4096;
@@ -24,7 +24,7 @@ const fromBase64url = text => {
   return bytes;
 };
 export async function sealKeyBytes(publicKey, bytes, domain, context) {
-  if (typeof publicKey !== 'string' || !/^[0-9a-f]{2432}$/u.test(publicKey)) throw new TypeError('Expected an X-Wing public key');
+  if (typeof publicKey !== 'string' || !/^[0-9a-f]{2368}$/u.test(publicKey)) throw new TypeError('Expected an ML-KEM-768 public key');
   if (!(bytes instanceof Uint8Array) || bytes.length > MAX_PLAINTEXT_BYTES) throw new TypeError('Expected bounded plaintext bytes');
   const { info, aad } = domainBytes(domain, context);
   const plaintext = bytes.slice();
@@ -35,12 +35,12 @@ export async function sealKeyBytes(publicKey, bytes, domain, context) {
   } finally { plaintext.fill(0); }
 }
 export async function openKeyBytes(privateKey, publicKey, value, domain, context) {
-  if (typeof value === 'string' && value.length > MAX_ENVELOPE_TEXT_BYTES) throw new TypeError('Invalid X-Wing key envelope');
+  if (typeof value === 'string' && value.length > MAX_ENVELOPE_TEXT_BYTES) throw new TypeError('Invalid ML-KEM-768 key envelope');
   const envelope = typeof value === 'string' ? JSON.parse(value) : value;
-  if (!(privateKey instanceof Uint8Array) || privateKey.length !== 32 || typeof publicKey !== 'string' || !/^[0-9a-f]{2432}$/u.test(publicKey) ||
+  if (!(privateKey instanceof Uint8Array) || privateKey.length !== 64 || typeof publicKey !== 'string' || !/^[0-9a-f]{2368}$/u.test(publicKey) ||
       !envelope || typeof envelope !== 'object' || Array.isArray(envelope) || Object.keys(envelope).sort().join() !== 'alg,ct,enc,v' || envelope.v !== 1 ||
-      envelope.alg !== KEY_ENVELOPE_ALGORITHM || typeof envelope.enc !== 'string' || !/^[0-9a-f]{2240}$/u.test(envelope.enc) ||
-      typeof envelope.ct !== 'string' || envelope.ct.length > MAX_CIPHERTEXT_TEXT_BYTES) throw new TypeError('Invalid X-Wing key envelope');
+      envelope.alg !== KEY_ENVELOPE_ALGORITHM || typeof envelope.enc !== 'string' || !/^[0-9a-f]{2176}$/u.test(envelope.enc) ||
+      typeof envelope.ct !== 'string' || envelope.ct.length > MAX_CIPHERTEXT_TEXT_BYTES) throw new TypeError('Invalid ML-KEM-768 key envelope');
   const { info, aad } = domainBytes(domain, context);
   const ciphertext = fromBase64url(envelope.ct), encapsulation = envelope.enc, seed = privateKey.slice();
   try {

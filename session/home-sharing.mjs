@@ -1,8 +1,8 @@
-// Cross-origin transport for Chronolog observations. Custody secrets release keys;
-// admission separately verifies the source computation and exact device grant.
+import { createEvidenceExchange, hydrateObservation, withObservationEvidence } from './evidence-exchange.mjs';
+// Cross-origin delivery of verified group receive bridges. Keys stay in their owner Workers.
 const CHANNEL = 'tendriller-sharing/v1';
 const HEX = /^[0-9a-f]{64}$/u;
-const SIGNING_KEY = /^[0-9a-f]{3904}$/u, WRAP_KEY = /^[0-9a-f]{2432}$/u;
+const SIGNING_KEY = /^[0-9a-f]{3904}$/u, WRAP_KEY = /^[0-9a-f]{2368}$/u;
 const hex = bytes => Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
 const secureOrigin = raw => {
   const u = new URL(raw);
@@ -10,174 +10,165 @@ const secureOrigin = raw => {
   return u.origin;
 };
 
-/** Public, replay-verified lifetime of a Home recovery key group; no epoch secret is exported. */
-export async function prepareHomeCustody(session, target) {
-  const visibility = await session.groups.visibility('homeRecovery');
-  if (!visibility?.canRead || visibility.everyone || !HEX.test(visibility.group ?? '')) throw new Error('Owner-only Home recovery group required.');
-  const group = visibility.group;
-  const projection = { kind: 'query', topic: '$keys', input: { kind: 'currentEpoch', group } };
-  const binding = new TextEncoder().encode(target + ':' + group);
-  const exportName = 'custody-' + hex(new Uint8Array(await crypto.subtle.digest('SHA-256', binding))).slice(0, 56);
-  const current = (await session.query('$exports', { name: exportName }).catch(error => {
-    if (String(error?.message).includes('APPLICATION_QUERY_UNKNOWN')) return { value: null };
-    throw error;
-  })).value;
-  if (!current) {
-    const operation = await session.observations.defineExport({ name: exportName, projection, recipients: [target], disclosure: 'full-replay' });
-    if ((await operation.materialized()).outcome !== 'accepted') throw new Error('Home custody disclosure refused.');
-  } else if ((current.projection?.kind !== 'query' || current.projection?.topic !== '$keys' || current.projection?.input?.kind !== 'currentEpoch' || current.projection?.input?.group !== group) || !current.recipients?.includes(target)) {
-    throw new Error('Home recovery group changed; renew the custody export policy.');
-  }
-  const packet = await session.observations.share(exportName, target);
-  const expected = packet.certificate.result?.value;
-  if (expected?.group !== group || !Number.isSafeInteger(expected.epoch) || expected.epoch < 0 || !HEX.test(expected.keyCommitment ?? '') ||
-      !SIGNING_KEY.test(expected.mailboxVerifyKey ?? '') || expected.rotateOnRemove !== true) throw new Error('Home recovery group must rotate on removal.');
-  return { source: packet.certificate.source, group, exportName, packet };
+/** Public epoch evidence; the source group secret and recipient private key never leave the Worker. */
+export async function prepareHomeBridge(session, target) {
+  if(!HEX.test(target))throw new Error('Target log required.');
+  const visibility=await session.groups.visibility('homeAccess');
+  if(!visibility?.canRead || visibility.everyone || !HEX.test(visibility.group??''))throw new Error('Private Home access group required.');
+  const sourceGroup=visibility.group;
+  const packet=await session.observations.prepare({kind:'query',topic:'$keys',input:{kind:'currentEpoch',group:sourceGroup}});
+  const epoch=packet.certificate.result?.value;
+  if(epoch?.group!==sourceGroup || epoch.rotateOnRemove!==true || !WRAP_KEY.test(epoch.recipientKey??'')){if(packet.transfer)await session.observations.releasePrepared(packet.transfer);throw new Error('Home access group must support rotating group receive keys.');}
+  return {source:packet.certificate.source,sourceGroup,packet};
 }
 
-export function attachHomeSharingResponder({ session, getPageSecret, isAllowedOrigin, targetWindow = globalThis }) {
-  const peers = new Map();
-  let closed = false, retryTimer, sourceRevision = 0;
-  async function send(peer, initial) {
-    // Retries can arrive while a cold source is constructing a replay witness.
-    // Share that work, and reuse the witness until source state changes.
-    if (peer.delivery) {
-      await peer.delivery;
-      if (!closed && peer.cached?.revision !== sourceRevision) await send(peer, initial);
+export function attachHomeSharingResponder({session,getPageBridge,isAllowedOrigin,requestDeviceAuthorization,targetWindow=globalThis}) {
+  const peers=new Map();let closed=false,sending=false,again=false,sourceRevision=0,retryTimer;
+  const post=(peer,payload)=>{if(!closed && !peer.cancelled && !peer.window.closed)peer.window.postMessage({channel:CHANNEL,nonce:peer.nonce,logId:peer.logId,...payload},peer.origin);};
+  const forget=(id,peer)=>{peer.cancelled=true;peer.cas.close();peers.delete(id);};
+  async function evidence(peer) {
+    const packet=peer.cas.retain(await session.authority.prepare({kind:'authorized',generation:peer.generation,publicKey:peer.publicKey,wrapKey:peer.wrapKey,target:peer.logId,capability:'member'}));
+    try {
+    const sourcePacket=peer.cas.retain(await session.observations.prepare({kind:'query',topic:'$keys',input:{kind:'currentEpoch',group:peer.sourceGroup}}));
+    return {packet,sourcePacket};
+    } catch(error) {await peer.cas.release(packet);throw error;}
+  }
+  async function request(event,d) {
+    if(!SIGNING_KEY.test(d.device?.publicKey??'') || !WRAP_KEY.test(d.device?.wrapKey??''))return;
+    if(!await isAllowedOrigin(event.origin,d.logId) || closed)return;
+    const descriptor=await getPageBridge(event.origin,d.logId);
+    if(!descriptor || !HEX.test(descriptor.bridgeId??'') || !HEX.test(descriptor.sourceGroup??''))throw new Error('Enable this page’s Home receive bridge first.');
+    const key=event.origin+':'+d.nonce,old=peers.get(key);
+    if(old) {
+      if(old.window!==event.source || old.publicKey!==d.device.publicKey || old.wrapKey!==d.device.wrapKey)return;
+      if(!old.pending)post(old,{type:'bridge-request',id:old.bridgeId});
       return;
     }
-    peer.delivery = (async () => {
-      const revision = sourceRevision;
-      const cached = peer.cached;
-      const packet = cached?.revision === revision ? cached.packet : await session.observations.share('grant-' + peer.generation, peer.logId);
-      const custodyPacket = cached?.revision === revision ? cached.custodyPacket : await session.observations.share(peer.custodyExportName, peer.logId);
-      peer.cached = { revision, packet, custodyPacket };
-      const credentials = initial ? { secret: await getPageSecret(peer.origin, peer.logId), source: peer.source, generation: peer.generation } : {};
-      if (!closed && !peer.window.closed) peer.window.postMessage({ channel: CHANNEL, type: initial ? 'admission' : 'evidence', nonce: peer.nonce, logId: peer.logId, ...credentials, packet, custodyPacket }, peer.origin);
-    })();
-    try { await peer.delivery; } finally { peer.delivery = undefined; }
+    for(const [id,p] of peers)if(p.window.closed || p.window===event.source)forget(id,p);
+    if(peers.size>=64)return;
+    const peer={window:event.source,origin:event.origin,nonce:d.nonce,logId:d.logId,publicKey:d.device.publicKey,wrapKey:d.device.wrapKey,...descriptor,pending:true};
+    peer.cas=createEvidenceExchange({post:payload=>post(peer,payload),readNodes:hashes=>session.observations.readNodes(hashes),releasePrepared:transfer=>session.observations.releasePrepared(transfer)});
+    peers.set(key,peer);
+    try {
+      const candidates=await session.authority.query({kind:'devices',publicKey:peer.publicKey,target:peer.logId});
+      let generation=candidates?.find(g=>g.wrapKey===peer.wrapKey && g.capabilities?.includes('member'))?.generation;
+      if(!generation && requestDeviceAuthorization)generation=await requestDeviceAuthorization({origin:peer.origin,logId:peer.logId,publicKey:peer.publicKey,wrapKey:peer.wrapKey,nonce:peer.nonce});
+      if(!HEX.test(generation??'') || await session.authority.query({kind:'authorized',generation,publicKey:peer.publicKey,wrapKey:peer.wrapKey,target:peer.logId,capability:'member'})!==true)
+        throw new Error('Approve this device in Home before it can join this page.');
+      peer.generation=generation;peer.pending=false;
+      post(peer,{type:'bridge-request',id:peer.bridgeId});
+    } catch(error) {forget(key,peer);throw error;}
   }
   async function onMessage(event) {
-    const d = event.data;
-    if (closed || !d || d.channel !== CHANNEL || d.type !== 'request' || !HEX.test(d.logId ?? '') || !/^[0-9a-f]{32}$/u.test(d.nonce ?? '') ||
-        !SIGNING_KEY.test(d.device?.publicKey ?? '') || !WRAP_KEY.test(d.device?.wrapKey ?? '') || !event.source) return;
-    if (!await isAllowedOrigin(event.origin, d.logId) || !HEX.test(await getPageSecret(event.origin, d.logId) ?? '') || closed) return;
-    const key = event.origin + ':' + d.nonce;
-    const existing = peers.get(key);
-    if (existing) {
-      if (existing.window === event.source && !existing.pending) await send(existing, true);
-      return;
-    }
-    for (const [id, old] of peers) if (old.window.closed || old.window === event.source) peers.delete(id);
-    if (peers.size >= 64) return;
-    // Reserve before awaiting: repeated requests while Home boots cannot issue duplicate grants.
-    const peer = { window: event.source, origin: event.origin, nonce: d.nonce, logId: d.logId, pending: true };
-    peers.set(key, peer);
+    const d=event.data;
+    if(closed || !d || d.channel!==CHANNEL || !HEX.test(d.logId??'') || !/^[0-9a-f]{32}$/u.test(d.nonce??'') || !event.source)return;
     try {
-      // Explicit fields: a child must never override the allowlisted target or reducer action.
-      const device = { publicKey: d.device.publicKey, wrapKey: d.device.wrapKey };
-      const state = (await session.query('$devices').catch(error => {
-        if (String(error?.message).includes('APPLICATION_QUERY_UNKNOWN')) return { value: null };
-        throw error;
-      })).value;
-      const match = Object.entries(state?.grants ?? {}).find(([, g]) => g.target === d.logId && g.publicKey === device.publicKey && g.wrapKey === device.wrapKey);
-      const live = match && (await session.query('$devices', { generation: match[0] })).value;
-      const grant = live ? { source: (await session.extensions.call('admission.state', [])).logId, generation: match[0] }
-        : await session.observations.authorizeDevice({ ...device, target: d.logId });
-      const custody = await prepareHomeCustody(session, d.logId);
-      Object.assign(peer, { source: grant.source, generation: grant.generation, custodyExportName: custody.exportName, pending: false });
-      await send(peer, true);
-    } catch (error) {
-      peers.delete(key);
-      if (!closed) event.source.postMessage({ channel: CHANNEL, type: 'error', nonce: d.nonce, logId: d.logId, message: error?.message || 'Home could not authorize this device.' }, event.origin);
+      if(d.type==='request')return await request(event,d);
+      const peer=peers.get(event.origin+':'+d.nonce);
+      if(!peer || peer.window!==event.source || peer.logId!==d.logId)return;
+      if(d.type==='detach'){forget(event.origin+':'+d.nonce,peer);return;}
+      if(peer.pending)return;
+      if(peer.cas.accept(d))return;
+      if(d.type!=='bridge' || peer.delivery)return;
+      peer.delivery=(async()=>{
+        const revision=sourceRevision;
+        const projection=d.capsule?.packet?.certificate?.projection;
+        if(projection?.kind!=='query' || projection.topic!=='$keys' || projection.input?.kind!=='receiveBridge' || projection.input.id!==peer.bridgeId)throw new Error('Unexpected receive bridge.');
+        const capsule=await hydrateObservation(d.capsule.packet,{step:(packet,options)=>session.observations.verifyStep(packet,options),cancelVerification:token=>session.observations.cancelVerification(token),requestNodes:hashes=>peer.cas.requestNodes(hashes),closed:()=>closed || peer.cancelled || peer.window.closed},()=>session.openReceiveBridge({target:peer.logId,capsule:d.capsule,device:{publicKey:peer.publicKey,wrapKey:peer.wrapKey,generation:peer.generation}}));
+        peer.cas.retain(capsule.authority);
+        peer.cas.acknowledge(d.capsule.packet);
+        post(peer,{type:'admission',capsule,...await evidence(peer)});
+        peer.admitted=true;
+        if(sourceRevision!==revision)void publish().catch(scheduleRetry);
+      })();
+      try {await peer.delivery;}finally{peer.delivery=undefined;}
+    } catch(error) {
+      if(!closed)event.source.postMessage({channel:CHANNEL,type:'error',nonce:d.nonce,logId:d.logId,message:error?.message || 'Home could not verify this device.'},event.origin);
     }
   }
-  const listener = event => { void onMessage(event).catch(() => {}); };
-  targetWindow.addEventListener('message', listener);
-  let sending = false, again = false;
-  const publish = async () => {
-    again = true;
-    if (sending) return;
-    sending = true;
-    try {
-      while (again && !closed) {
-        again = false;
-        for (const [key, peer] of peers) {
-          if (peer.window.closed) { peers.delete(key); continue; }
-          if (!peer.pending) await send(peer, false).catch(() => {
-            if (!retryTimer && !closed) retryTimer = setTimeout(() => { retryTimer = undefined; void publish(); }, 5000);
-          });
-        }
-      }
-    } finally { sending = false; }
-  };
-  const stop = session.onChange(() => { sourceRevision++; void publish(); });
-  const close = () => { closed = true; stop(); clearTimeout(retryTimer); peers.clear(); targetWindow.removeEventListener('message', listener); session.signal?.removeEventListener('abort', close); };
-  session.signal?.addEventListener('abort', close, { once: true });
-  return { close };
+  const listener=event=>{void onMessage(event);};
+  targetWindow.addEventListener('message',listener);
+  async function publish() {
+    again=true;if(sending)return;sending=true;
+    try {while(again && !closed){again=false;for(const [id,p]of peers){if(p.window.closed){forget(id,p);continue;}if(!p.pending && p.admitted)post(p,{type:'evidence',...await evidence(p)});}}}
+    finally{sending=false;}
+  }
+  function scheduleRetry(){if(!closed && !retryTimer)retryTimer=setTimeout(()=>{retryTimer=undefined;void publish().catch(scheduleRetry);},1000);}
+  const stop=session.onChange(()=>{sourceRevision++;void publish().catch(scheduleRetry);});
+  const close=()=>{closed=true;stop();clearTimeout(retryTimer);for(const peer of peers.values())peer.cas.close();peers.clear();targetWindow.removeEventListener('message',listener);session.signal?.removeEventListener('abort',close);};
+  session.signal?.addEventListener('abort',close,{once:true});
+  return {close};
 }
 
-/** Called in a click handler; opens Home before awaiting Worker identity so popup policy works. */
-export function requestHomeSharing(session, homeUrl, { targetWindow = globalThis, homeWindow, timeoutMs = 30000, onError } = {}) {
-  const origin = secureOrigin(homeUrl), peer = homeWindow ?? targetWindow.open(homeUrl, '_blank');
-  if (!peer) throw new Error('Allow a Home window to authorize this device.');
-  const nonce = hex(crypto.getRandomValues(new Uint8Array(16)));
-  let closed = false, stop;
-  const close = () => { closed = true; stop?.(); };
-  const ready = (async () => {
-    const identity = await session.extensions.call('admission.sharing.identity', []);
-    if (closed || session.signal?.aborted) throw new Error('Home authorization cancelled.');
-    const { logId, publicKey, wrapKey } = identity;
-    const device = { publicKey, wrapKey };
-    return new Promise((resolve, reject) => {
-      let admitted = false, working = false, retryWork;
-      const queue = [];
-      const cleanup = () => {
-        clearInterval(retry); clearTimeout(timer); clearTimeout(retryWork);
-        targetWindow.removeEventListener('message', onMessage);
-        session.signal?.removeEventListener('abort', close);
-      };
-      const fail = error => { if (!admitted) { closed = true; cleanup(); reject(error); } else onError?.(error); };
-      const drain = async () => {
-        if (working || closed) return;
-        working = true;
-        try {
-          while (!closed && queue.length) {
-            // Evidence can overtake admission. Retain every packet and establish membership first.
-            const index = admitted ? 0 : queue.findIndex(d => d.type === 'admission');
-            if (index < 0) break;
-            const d = queue[index];
-            try {
-              if (admitted) await session.extensions.call('admission.sharing.receive', [d.packet, d.custodyPacket]);
-              else await session.extensions.call('admission.sharing.unlock', [{ secret: d.secret, source: d.source, generation: d.generation, packet: d.packet, custodyPacket: d.custodyPacket }]);
-            } catch (error) {
-              onError?.(error);
-              // Missing dependencies and transient Worker failures must not lose final revocations.
-              retryWork = setTimeout(() => { retryWork = undefined; void drain(); }, 1000);
-              break;
-            }
-            queue.splice(index, 1);
-            if (!admitted && !closed) {
-              admitted = true; clearTimeout(timer); clearInterval(retry); resolve({ received: true });
-            }
-          }
-        } finally { working = false; }
-      };
-      const onMessage = event => {
-        const d = event.data;
-        if (closed || event.source !== peer || event.origin !== origin || d?.channel !== CHANNEL || d.nonce !== nonce || d.logId !== logId) return;
-        if (d.type === 'error') { fail(new Error(d.message || 'Home authorization failed.')); return; }
-        if (!['admission', 'evidence'].includes(d.type) || !d.packet) return;
-        queue.push(d);
-        void drain();
-      };
-      const request = () => { try { peer.postMessage({ channel: CHANNEL, type: 'request', logId, device, nonce }, origin); } catch {} };
-      const retry = setInterval(request, 1000), timer = setTimeout(() => fail(new Error('Home authorization timed out.')), timeoutMs);
-      stop = () => { cleanup(); queue.length = 0; if (!admitted) reject(new Error('Home authorization cancelled.')); };
-      targetWindow.addEventListener('message', onMessage);
-      session.signal?.addEventListener('abort', close, { once: true });
-      request();
+/** Opens Home from a gesture; only evidence and recipient-encrypted capsules cross origins. */
+export function requestHomeSharing(session,homeUrl,{targetWindow=globalThis,homeWindow,timeoutMs=90000,onError}={}) {
+  const origin=secureOrigin(homeUrl),peer=homeWindow??targetWindow.open(homeUrl,'_blank');
+  if(!peer)throw new Error('Allow a Home window to authorize this device.');
+  const nonce=hex(crypto.getRandomValues(new Uint8Array(16)));let closed=false,stop;
+  const close=()=>{closed=true;stop?.();};
+  const ready=(async()=>{
+    const {logId,publicKey,wrapKey}=await session.extensions.call('admission.sharing.identity',[]);
+    if(closed || session.signal?.aborted)throw new Error('Home authorization cancelled.');
+    return new Promise((resolve,reject)=>{
+      let admitted=false,working=false,retryWork,exporting=false;
+      const queue=[];
+      const cas=createEvidenceExchange({post:payload=>peer.postMessage({channel:CHANNEL,nonce,logId,...payload},origin),readNodes:hashes=>session.extensions.call('admission.sharing.readNodes',[hashes]),releasePrepared:transfer=>session.extensions.call('admission.sharing.releasePrepared',[transfer])});
+      const verifyOptions={step:(value,options)=>session.extensions.call('admission.sharing.verifyStep',[value,options]),cancelVerification:token=>session.extensions.call('admission.sharing.cancelVerification',[token]),requestNodes:hashes=>cas.requestNodes(hashes),closed:()=>closed};
+      const cleanup=()=>{try{peer.postMessage({channel:CHANNEL,type:'detach',nonce,logId},origin);}catch{}cas.close();clearInterval(retry);clearTimeout(timer);clearTimeout(retryWork);targetWindow.removeEventListener('message',onMessage);session.signal?.removeEventListener('abort',close);};
+      const fail=error=>{if(!admitted){closed=true;cleanup();reject(error);}else onError?.(error);};
+      async function receiveQueuedEvidence() {
+        // Verification yields to the message loop. Include revocations that arrived while
+        // the older admission was being hydrated before asking the Worker to accept it.
+        for (;;) {
+          const index=queue.findIndex(message=>message.type==='evidence');
+          if(index<0)return;
+          const evidence=queue[index];
+          await withObservationEvidence([evidence.packet,evidence.sourcePacket],verifyOptions,()=>session.extensions.call('admission.sharing.receive',[evidence.packet,evidence.sourcePacket]));
+          cas.acknowledge(evidence.packet,evidence.sourcePacket);
+          queue.splice(index,1);
+        }
+      }
+      async function drain() {
+        if(working || closed)return;working=true;
+        try {while(!closed && queue.length){
+          // Earlier evidence may already revoke the capsule's grant. Consume it before admission.
+          const index=0;
+          const d=queue[index];
+          try {
+            const packets=[...(d.type==='admission' && d.capsule?.authority?[d.capsule.authority]:[]),d.packet,d.sourcePacket];
+            await withObservationEvidence(packets,verifyOptions,async()=>{
+              if(d.type!=='admission')return session.extensions.call('admission.sharing.receive',[d.packet,d.sourcePacket]);
+              await receiveQueuedEvidence();
+              if(closed)throw new Error('Home authorization cancelled.');
+              return session.extensions.call('admission.sharing.unlock',[{capsule:d.capsule,packet:d.packet,sourcePacket:d.sourcePacket}]);
+            });
+          } catch(error){onError?.(error);retryWork=setTimeout(()=>{retryWork=undefined;void drain();},1000);break;}
+          cas.acknowledge(d.packet,d.sourcePacket,d.capsule?.authority);
+          queue.splice(index,1);
+          if(!admitted && d.type==='admission'){admitted=true;clearTimeout(timer);clearInterval(retry);resolve({received:true});}
+        }}finally{working=false;}
+      }
+      function onMessage(event) {
+        const d=event.data;
+        if(closed || event.source!==peer || event.origin!==origin || d?.channel!==CHANNEL || d.nonce!==nonce || d.logId!==logId)return;
+        if(cas.accept(d))return;
+        if(d.type==='error'){fail(new Error(d.message || 'Home authorization failed.'));return;}
+        if(d.type==='bridge-request' && HEX.test(d.id??'')) {
+          if(exporting)return;exporting=true;
+          void session.extensions.call('admission.sharing.bridge',[{id:d.id}]).then(async capsule=>{if(closed){if(capsule.packet?.transfer)await session.extensions.call('admission.sharing.releasePrepared',[capsule.packet.transfer]);return;}cas.retain(capsule.packet);peer.postMessage({channel:CHANNEL,type:'bridge',nonce,logId,capsule},origin);}).catch(fail).finally(()=>{exporting=false;});
+          return;
+        }
+        if(!['admission','evidence'].includes(d.type) || !d.packet || !d.sourcePacket)return;
+        const duplicate=JSON.stringify(d);
+        if(queue.some(old=>JSON.stringify(old)===duplicate))return;
+        if(queue.length>=64){const error=new Error('Home evidence queue exceeded its bound; reconnect to resume verification.');closed=true;cleanup();if(admitted)onError?.(error);else reject(error);return;}
+        queue.push(d);void drain();
+      }
+      const request=()=>{try{peer.postMessage({channel:CHANNEL,type:'request',logId,device:{publicKey,wrapKey},nonce},origin);}catch{}};
+      const retry=setInterval(request,1000),timer=setTimeout(()=>fail(new Error('Home authorization timed out.')),timeoutMs);
+      stop=()=>{cleanup();queue.length=0;if(!admitted)reject(new Error('Home authorization cancelled.'));};
+      targetWindow.addEventListener('message',onMessage);session.signal?.addEventListener('abort',close,{once:true});request();
     });
   })();
-  return { ready, close };
+  return {ready,close};
 }

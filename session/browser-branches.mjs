@@ -6,7 +6,7 @@ import { assertValid } from '../contract/index.mjs';
 
 const PROTOCOL = 'tendriller/page-fork/v1';
 const SIGNING = /^[0-9a-f]{3904}$/u;
-const WRAP = /^[0-9a-f]{2432}$/u;
+const WRAP = /^[0-9a-f]{2368}$/u;
 const HEX = /^[0-9a-f]{64}$/u;
 const requestId = value => typeof value === 'string' && /^[A-Za-z0-9-]{8,96}$/u.test(value);
 const failure = (code, message = code) => Object.assign(Error(message), { code });

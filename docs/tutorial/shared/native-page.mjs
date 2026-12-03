@@ -142,7 +142,7 @@ export async function openNativePage(context, { definition, imports, topics, ass
       reducerHost: hostForSession,
     });
     // A never-opened agent store starts from the host's member-sealed control bundle (judged under
-    // the page's snapshotTrust); the merge below then folds only the control ops newer than it.
+    // independent replay); the merge below supplies original control history.
     if (opened.controlSnapshot && session.wantsControlSnapshot?.()) await session.importControlSnapshot(opened.controlSnapshot).catch(() => false);
     if (opened.publicOps.length > 0 || (opened.checkpoints?.length ?? 0) > 0) {
       await session.mergeFacts({

@@ -303,7 +303,10 @@ export default {
 };
 `;
 
-// Each child has its own recovery credential. This reducer belongs to the owner-only group in tendril.json (`agents: false`).
+// Home stores target receive-bridge descriptors, never bearer secrets or shared
+// signing identities. The actual receive permission lives in the target's $keys.
+// Personal Homes select owner devices; organization Homes select administrators.
+// Both private access groups exclude agents.
 const RECOVERY = `
 const hex = /^[0-9a-f]{64}$/;
 const pageIdRe = /^[a-z0-9][a-z0-9_-]{0,63}$/i;
@@ -317,56 +320,47 @@ export default {
     const input = tx.payload;
     if (!input || !hex.test(input.logId)) return { ok: false, code: 'invalid_child' };
     const current = state?.[input.logId] ?? null;
-    if ((current?.version ?? null) !== input.expected) return { ok: false, code: 'recovery_changed' };
-    if (input.action === 'prepare' && hex.test(input.secret) &&
+    if ((current?.version ?? null) !== input.expected) return { ok: false, code: 'home_access_changed' };
+    if (input.action === 'prepare' && hex.test(input.bridgeId) && hex.test(input.sourceGroup) &&
         typeof input.origin === 'string' && originRe.test(input.origin) &&
         typeof input.pageId === 'string' && pageIdRe.test(input.pageId)) {
-      const priorKeyring = current?.pending ? (current.previous ?? null) : (current?.keyring ?? null);
       const next = {
         origin: input.origin,
         pageId: input.pageId,
-        secret: input.secret,
+        bridgeId: input.bridgeId,
+        sourceGroup: input.sourceGroup,
         version: tx.opId,
-        previous: priorKeyring,
+        previous: current?.pending ? current.previous : current,
         pending: true,
-        ...(current?.pending && current.previousSecret ? { previousSecret: current.previousSecret } : current?.keyring ? { previousSecret: current.secret } : {}),
       };
       return { ok: true, state: { ...state, [input.logId]: next } };
     }
-    if (input.action === 'activate' && current?.pending && /^[0-9a-f]{3904}$/.test(input.keyring)) {
+    if (input.action === 'activate' && current?.pending && input.bridgeId === current.bridgeId) {
       const next = {
         origin: current.origin,
         pageId: current.pageId,
-        secret: current.secret,
-        version: current.version,
+        bridgeId: current.bridgeId,
+        sourceGroup: current.sourceGroup,
+        version: tx.opId,
         previous: null,
         pending: false,
-        keyring: input.keyring,
       };
       return { ok: true, state: { ...state, [input.logId]: next } };
     }
     if (input.action === 'abort' && current?.pending) {
       const nextState = { ...state };
-      if (current.previous && current.previousSecret) {
-        nextState[input.logId] = {
-          origin: current.origin,
-          pageId: current.pageId,
-          secret: current.previousSecret,
-          version: tx.opId,
-          previous: null,
-          pending: false,
-          keyring: current.previous,
-        };
+      if (current.previous) {
+        nextState[input.logId] = { ...current.previous, version: tx.opId };
       } else {
         delete nextState[input.logId];
       }
       return { ok: true, state: nextState };
     }
-    return { ok: false, code: 'invalid_recovery_transition' };
+    return { ok: false, code: 'invalid_home_access_transition' };
   },
   query(state, args) {
     if (args?.list) return Object.entries(state ?? {}).map(([logId, row]) =>
-      ({ logId, pageId: row.pageId, pending: row.pending, origin: row.origin }));
+      ({ logId, pageId: row.pageId, pending: row.pending, origin: row.origin, bridgeId: row.bridgeId, sourceGroup: row.sourceGroup }));
     const row = state?.[args?.logId];
     if (!row || (args.origin !== undefined && row.origin !== args.origin)) return null;
     return row;
@@ -381,7 +375,7 @@ export const imports = {
   'app/home-publications': HOME_PUBLICATIONS,
   'app/home-keys': HOME_KEYS,
   'app/home': REDUCER,
-  'app/home-recovery': RECOVERY,
+  'app/home-access': RECOVERY,
 };
 
 export const topics = {
@@ -406,7 +400,7 @@ export const topics = {
     },
   },
   home: { module: 'app/home' },
-  homeRecovery: { module: 'app/home-recovery' },
+  homeAccess: { module: 'app/home-access' },
 };
 
 export const definition = defineApplication({

@@ -1,5 +1,5 @@
 import { createPeersClient } from '@tendriller/core/peers';
-import { createAdmission, enrollEarly, isFirstVisit, openPageGenesis } from '@tendriller/core/admission';
+import { createAdmission, initializeHomeAuthority, enrollEarly, isFirstVisit, openPageGenesis } from '@tendriller/core/admission';
 import { receiveBrowserPageFork } from '@tendriller/core/browser-branches';
 import { decodePageFork } from '@tendriller/core/branches';
 import { authorityRecordBytes } from '@tendriller/core/authority';
@@ -160,13 +160,14 @@ export async function bootstrapBrowser({ configuration, device, imports, topics,
     applicationId: configuration.applicationId,
     imports: effectiveImports,
     topics: effectiveTopics,
+    ...(configuration.homeAuthority ? {homeAuthority:configuration.homeAuthority} : {}),
     ...(authority !== undefined || configuration.authority !== undefined ? { authority: authority ?? configuration.authority } : {}),
     signal,
   });
   const casNodes = extraCasNodes.length
     ? [...opened.casNodes, ...extraCasNodes.filter(c => !opened.casNodes.some(o => o.hash === c.hash))]
     : opened.casNodes;
-  return { ...opened, casNodes, peers, wrapKey, blueprint: bp, enrollment, snapshotPrefetch };
+  return { ...opened, homeSetup: configuration.homeSetup, casNodes, peers, wrapKey, blueprint: bp, enrollment, snapshotPrefetch };
 }
 
 /**
@@ -175,6 +176,7 @@ export async function bootstrapBrowser({ configuration, device, imports, topics,
  * initial SQL DDL / RLS schemas declared by an imported `PageBlueprint`.
  */
 export async function finalizeFirstBrowserGenesis({ session, opened }) {
+  if (opened?.homeSetup) await initializeHomeAuthority(session);
   if (!opened?.created) return;
   try {
     if (opened.seededVersion?.files?.length && typeof session.publishRelease === 'function') {

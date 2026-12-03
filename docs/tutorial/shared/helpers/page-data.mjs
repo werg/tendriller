@@ -7,7 +7,7 @@ import { createApplicationSession } from '@chronolog/peer-session';
 import { installPrivateReducers, openPageGenesis, synchronizeHost } from '@tendriller/core/admission';
 import { declareLabeledGroup, partitionGroupReducers } from '@tendriller/core/groups';
 
-export async function initializePageData(context, { imports, topics, groups = null, browserFirst = false, ownerGrant, agentGrant, authority, privateLog, privateReducers = true, admissionSchedule, seals, signalPolicy, snapshotTrust, minClientVersion, fuel, paranoid } = {}) {
+export async function initializePageData(context, { imports, topics, groups = null, browserFirst = false, ownerGrant, agentGrant, authority, privateLog, privateReducers = true, admissionSchedule, seals, signalPolicy, minClientVersion, fuel, paranoid } = {}) {
   const marker = { applicationId: context.page.applicationId, publicKey: context.signer.publicKey, creator: browserFirst ? 'browser' : 'agent' };
   const existing = await context.readPrivate('initialized.json', true);
   if (existing && JSON.stringify({ ...existing, creator: marker.creator }) !== JSON.stringify(marker)) {
@@ -38,7 +38,6 @@ export async function initializePageData(context, { imports, topics, groups = nu
         admissionSchedule,
         seals,
         ...(signalPolicy === undefined ? {} : { signalPolicy }),
-        ...(snapshotTrust === undefined ? {} : { snapshotTrust }),
         ...(minClientVersion === undefined ? {} : { minClientVersion }),
         ...(fuel === undefined ? {} : { fuel }),
         // Unset: the account default the host reports (`paranoidRequired`) applies.

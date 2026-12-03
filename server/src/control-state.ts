@@ -61,7 +61,7 @@ export interface ControlGroupRule {
   readonly label?: string;
 }
 
-/** Host-attested admission policy carried in the `$admission` roster summary. */
+/** Admission and privacy policy carried in the `$admission` roster summary. */
 export interface ControlAdmissionPolicy {
   readonly hostKey?: string;
   /** The std policy mode; `'paranoid'` is paranoid mode (docs/design/PARANOID_MODE.md). */
@@ -273,27 +273,10 @@ export function admissionPolicy(state: ControlState): ControlAdmissionPolicy | n
   return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as unknown as ControlAdmissionPolicy : null;
 }
 
-const pinnedSnapshotTrust = (state: ControlState): unknown =>
-  (state.control.topics.$admission as { snapshotTrust?: unknown } | null | undefined)?.snapshotTrust;
-
-/**
- * Paranoid mode (docs/design/PARANOID_MODE.md): on a host-attested page the std `$admission`
- * policy mode `'paranoid'`; on a multisig page (which admits nobody automatically) snapshot trust
- * `none`. An open page is never paranoid. Like the std reducer, a stored `'strict'` (which
- * `setMode` no longer accepts) reads as paranoid: fail safe.
- */
+/** Whether the on-log privacy policy enables paranoid mode, independently of governance. */
 export function isParanoid(state: ControlState): boolean {
   const policy = admissionPolicy(state);
-  if (policy) return policy.mode === 'paranoid' || (policy.mode as string | undefined) === 'strict';
-  const roster = state.control.roster;
-  return !roster.openRead && !roster.openWrite && pinnedSnapshotTrust(state) === 'none';
-}
-
-/** The page's effective `$admission.snapshotTrust` (`'verify'` when unset, `'none'` while paranoid). */
-export function snapshotTrust(state: ControlState): 'verify' | 'administrators' | 'none' {
-  if (isParanoid(state)) return 'none';
-  const value = pinnedSnapshotTrust(state);
-  return value === 'administrators' || value === 'none' ? value : 'verify';
+  return policy?.mode === 'paranoid' || (policy?.mode as string | undefined) === 'strict';
 }
 
 /**

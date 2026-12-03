@@ -1,7 +1,7 @@
 /**
  * Cold page objects: the first control push after eviction reports its cold-start phases in
  * `Server-Timing`, and reports how long the kept control replica took to come back: rebuilt from
- * the stored inputs, or restored from its persisted state (`control_replica`), folding only newer ops.
+ * the stored inputs, including independently replaying any persisted state (`control_replica`).
  */
 import { expect, it } from 'vitest';
 import { env } from 'cloudflare:workers';
@@ -142,14 +142,14 @@ const expectFullReplayRoots = (id: string) => inDO(id, async t => {
   expect(roots((await readControlState(t))!.control)).toEqual(roots(await reference(t)));
 });
 
-it('reports cold-start phases of the first control push after eviction: a rebuild, and a restore folding only newer ops; both equal a full replay', async () => {
+it('reports cold-start phases after eviction and independently replays originals even with a persisted replica', async () => {
   const page = await rootedPage();
   const { id, memberOp } = page;
   const report: unknown[] = [];
   let held = 0;
   const NEWER = 5;
   for (const size of [80, 300]) {
-    // The state persisted before the last few ops: a restore resumes from it.
+    // Keep an older serialized candidate; it cannot replace replay of original operations.
     const older: Uint8Array[] = [];
     for (; held < size - NEWER; held++) older.push(await memberOp());
     await pushAll(id, older);
@@ -177,10 +177,10 @@ it('reports cold-start phases of the first control push after eviction: a rebuil
     expect(rebuild.phases.object).toBeDefined();
     await expectFullReplayRoots(id);
 
-    // After: the state saved before the newer ops; the cold push folds only the ops it does not cover.
+    // The older candidate is checked against every original, including the newer ops.
     await restoreSnapshot(id, saved);
     const restore = await coldPush(page);
-    expect(restore.phases['control-replica-restore']?.desc).toBe(`resumed ${held - (size - NEWER)}/${held} ops`);
+    expect(restore.phases['control-replica-restore']?.desc).toBe(`rebuilt ${held}/${held} ops`);
     expect(restore.phases['control-replica-fold']).toBeUndefined();
     held++;
     await expectFullReplayRoots(id);
@@ -277,7 +277,7 @@ it('keeps the previous complete replica cache when replacing its manifest fails'
       .map(row => ({ k: row.k, value: JSON.parse(row.v) as string }))).toEqual(before.chunks);
   });
   const { phases } = await coldPush(page);
-  expect(phases['control-replica-restore']?.desc).toBe('resumed 1/2 ops');
+  expect(phases['control-replica-restore']?.desc).toBe('rebuilt 2/2 ops');
   await expectFullReplayRoots(page.id);
   const replacement = await snapshot(page.id);
   expect(replacement.header.state.hash).not.toBe(before.header.state.hash);

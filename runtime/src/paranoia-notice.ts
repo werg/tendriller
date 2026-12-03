@@ -13,8 +13,6 @@ import type { TendrilConfig } from "./types";
 interface ViewerParanoia { owner: boolean; trades: readonly string[] }
 
 const TRADE_TEXT: Record<string, string> = {
-  "admin-snapshots": "trusts administrators' snapshots without checking them",
-  "verify-snapshots": "shows other members' snapshots before checking them",
   "auto-admits-devices": "admits signed-in devices automatically",
   "agent-auto-admit": "admits the owner's agents automatically",
   "keyrings": "lets passkeys admit devices",

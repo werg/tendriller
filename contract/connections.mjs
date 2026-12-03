@@ -1,7 +1,7 @@
 import { openKeyEnvelope } from './key-envelope.mjs';
 export { sealKeyEnvelope, openKeyEnvelope } from './key-envelope.mjs';
 // Portable client SDK for Issue #136 outbound OAuth connections:
-// - Tier A (`agent-held`): X-Wing HPKE unsealing using the agent's private wrapKey.
+// - Tier A (`agent-held`): ML-KEM-768 HPKE unsealing using the agent's private wrapKey.
 // - Tier B (`host-brokered`): client-side `K_conn` generation + `_tendril/connections` client.
 
 const encoder = new TextEncoder();
@@ -35,7 +35,7 @@ export function generateConnectionKey() {
   return bytesToBase64url(crypto.getRandomValues(new Uint8Array(32)));
 }
 
-/** Unseal a purpose-bound X-Wing handoff using the agent's compact private seed. */
+/** Unseal a purpose-bound ML-KEM-768 handoff using the agent's compact private seed. */
 export async function unsealAgentTokens(wrapPrivateKey, wrapPublicKeyHex, envelope, aadContext) {
   return openKeyEnvelope(wrapPrivateKey, wrapPublicKeyHex, envelope, 'tendriller-agent-oauth/v1', aadContext);
 }

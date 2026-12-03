@@ -1,6 +1,6 @@
 /**
  * Zero-plaintext-at-rest cryptography for Issue #136 outbound OAuth connections:
- * - Tier A (agent-held): mandatory X-Wing HPKE sealing to the agent's wrapKey.
+ * - Tier A (agent-held): mandatory ML-KEM-768 HPKE sealing to the agent's wrapKey.
  * - Tier B (host-brokered): AES-256-GCM wrapping under a client-held 256-bit connection secret `K_conn`
  *   (personal custody or Chronolog page custody); host never stores `K_conn` or plaintext tokens.
  * - Inbound webhooks: constant-time HMAC-SHA256 verification without decrypting OAuth tokens.
@@ -99,16 +99,16 @@ export async function unwrapConnectionTokens(
   return parsed;
 }
 
-/** Purpose-bound X-Wing HPKE handoff for outbound connection secrets. */
-export async function sealXWingPayload(recipientPublicKeyHex: string, payload: unknown, aadContext: string): Promise<string> {
+/** Purpose-bound ML-KEM-768 HPKE handoff for outbound connection secrets. */
+export async function sealMlKemPayload(recipientPublicKeyHex: string, payload: unknown, aadContext: string): Promise<string> {
   return JSON.stringify(await sealKeyEnvelope(recipientPublicKeyHex, payload, 'tendriller-agent-oauth/v1', aadContext));
 }
-export async function unsealXWingPayload<T = unknown>(recipientPrivateKey: Uint8Array, recipientPublicKeyHex: string, sealedJson: string, aadContext: string): Promise<T> {
+export async function unsealMlKemPayload<T = unknown>(recipientPrivateKey: Uint8Array, recipientPublicKeyHex: string, sealedJson: string, aadContext: string): Promise<T> {
   try { return await openKeyEnvelope(recipientPrivateKey, recipientPublicKeyHex, sealedJson, 'tendriller-agent-oauth/v1', aadContext) as T; }
   catch { throw new HttpError(403, 'connection_key_invalid', 'This MCP grant cannot unseal the connection wrap key.'); }
 }
 export async function sealAgentTokens(agentWrapPublicKeyHex: string, tokens: OutboundTokenSet, aadContext: string): Promise<string> {
-  return sealXWingPayload(agentWrapPublicKeyHex, tokens, aadContext);
+  return sealMlKemPayload(agentWrapPublicKeyHex, tokens, aadContext);
 }
 
 /** Constant-time byte comparison. */

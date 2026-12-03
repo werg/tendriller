@@ -11,10 +11,10 @@ Status: v1 implemented (2026-11-29): the keyring member, the account-wide broker
 
 ## Executive summary
 
-- **Yes, with one tap.** A new device of the owner's account can be admitted and get the page keys with no other member online. The design is a per-page **keyring principal**: an ordinary reader-only member whose ML-DSA-65 and X-Wing keys are derived from a synced passkey's WebAuthn PRF output. Admins seal every epoch to it as they would to any member.
+- **Yes, with one tap.** A new device of the owner's account can be admitted and get the page keys with no other member online. The design is a per-page **keyring principal**: an ordinary reader-only member whose ML-DSA-65 and ML-KEM-768 keys are derived from a synced passkey's WebAuthn PRF output. Admins seal every epoch to it as they would to any member.
 - **It needs no Chronolog change for v1.** The keyring is a reader, and the `attestedAdmission` reducer already lets any reader admit a host-attested owner device with exactly the owner grant. The new device unlocks the keyring and signs one op as the keyring: `setMember` plus `grantGroupBoxes` to itself.
 - **Self-admission from the attestation alone is not worth doing on its own.** It gives membership but no keys, so the device still waits for a key holder. It also gives up the clock bound an honest admitter provides.
-- **Rotation needs no PRF.** Sealing to the keyring uses only its public keys. `rotateOnRemove` therefore keeps working with nobody unlocking the passkey. The boxes are X-Wing, so they are post-quantum.
+- **Rotation needs no PRF.** Sealing to the keyring uses only its public keys. `rotateOnRemove` therefore keeps working with nobody unlocking the passkey. The boxes are ML-KEM-768, so they are post-quantum.
 - **Security improves if the owner opts in.** Today a stolen OAuth session, or an active host forging attestations, gets an owner device auto-admitted by the agent with every key. An opt-in `ownerAdmitters: 'keyring'` policy would make owner-device admission need the passkey too.
 - **Latency:** admission falls from about 4–6 RTT plus agent work (about 1.5 s on loopback, unbounded with no member online) to about 1 RTT after the bootstrap, plus one biometric prompt. The prompt overlaps the bootstrap. The data download is unchanged, so it is close to a warm visit but not equal to one.
 - **Off where human approval is the point:** paranoid mode (the reducer already refuses it), multisig and open pages. Existing attested pages work as they are and get the feature when the owner next visits.
@@ -89,12 +89,12 @@ If many pages shared a parent RP ID, a hostile agent's page on the same base dom
 
 **(c) Epoch keys sealed in advance to a PRF-derived keypair, the keyring as a group member (recommended).**
 
-- Derivation: `prf = PRF(credential, salt = SHA-256("tendriller/keyring/v1" ‖ logId))`, then `seed = HKDF(prf, salt = logId, info = "tendriller/keyring/v1")`. Separate `info` values derive an ML-DSA-65 signing key and an X-Wing `wrapKey` from a 32-byte seed, as `xwingPublicKeyFromSeed` does. No PRF salt or credential id needs storing:
+- Derivation: `prf = PRF(credential, salt = SHA-256("tendriller/keyring/v1" ‖ logId))`, then `seed = HKDF(prf, salt = logId, info = "tendriller/keyring/v1")`. Separate `info` values derive a 32-byte ML-DSA-65 signing seed and a separate 64-byte ML-KEM-768 `wrapKey` seed, as `mlkemPublicKeyFromSeed` does. No PRF salt or credential id needs storing:
   - the salt is a function of the `logId`;
   - the credential is discoverable on a per-page RP ID;
   - the device checks the derived `publicKey` against a keyring member, so a wrong passkey only fails to match.
 - Rotation: the keyring is an ordinary reader, so **every rotation (`rotateOnRemove`) seals to it with public keys only**. Nobody needs to unlock the passkey.
-- PQ: its boxes are `hpke-xwing-aes256gcm`, so they meet `minSuite: 'xwing'`.
+- PQ: its boxes are `hpke-mlkem768-aes256gcm`, so they meet `minSuite: 'mlkem'`.
 - Cost: about 1.2 KB per epoch per keyring.
 
 **(d) A TreeKEM leaf for the account principal.** In a `distribution: 'tree'` group the keyring could be a leaf. But Key-Tagged TreeKEM expects members to keep node private keys from earlier epochs, and copath boxes target internal-node keys. A stateless principal, rebuilt from the passkey, would have to replay every tree epoch since it joined to recover those node secrets. Possible, but O(epochs · log N) at unlock time.
@@ -135,7 +135,7 @@ $admission.members[pkKeyring] = {
 | Device compromised during an unlock | Current epoch only | n/a | The keyring secret, so future epochs until the keyring is removed | As (c) |
 | Passkey provider compromised (or Apple/Google account takeover) | Wrapped keys, if it also gets the ciphertext | n/a | Every epoch sealed to the keyring, if it also gets `$keys` and the mailbox. That needs host access or an OAuth session, and a Google sign-in plus Google Password Manager collapses both into one account. | As (c) |
 | Host compromised | Learns nothing | Learns nothing | Learns nothing passively. Actively it can serve page JS that captures the PRF output during a ceremony; that is the same first-visit code trust as today. | As (c) |
-| PQ posture | AES (fine) plus a new box kind | depends | **X-Wing boxes** | X-Wing tree |
+| PQ posture | AES (fine) plus a new box kind | depends | **ML-KEM-768 boxes** | ML-KEM-768 tree |
 | `rotateOnRemove` | Needs a PRF ceremony or breaks | Needs S on the rotator | **Automatic** (public key) | Needs a stateless replay or a sidecar box |
 | Chronolog change | New lockbox kind | none | **None (v1)** | Sidecar boxes in tree epochs |
 | Recovery when the passkey is lost | Falls back to member admission | Re-link | Falls back; remove the keyring (rotates) | As (c) |
@@ -157,8 +157,8 @@ Detect support at run time: `PublicKeyCredential.getClientCapabilities()` report
 
 ## 4. How this composes
 
-- **Snapshot trust (data):** independent. A self-admitted device adopts the host's data bundle under the page's `snapshotTrust` like any device. The `administrators` mode keeps meaning administrators. The keyring is never an administrator, so it can never seal a trusted bundle.
-- **Control-log snapshots** (`server/src/control-snapshot.ts`, in progress): self-admission needs `$admission` (keyring member, owner grant, `removed`) and `$keys` (the keyring's boxes) before it can act. A control snapshot from the 1-RTT bootstrap gives it both without a replay. The host already refuses a bundle whose roots differ from its own blind replay.
+- **Snapshot verification:** a self-admitted device independently replays signed history before using foreign state. Keyring or administrator signatures establish no computation authority.
+- **Control-log snapshots:** bootstrap may deliver a candidate alongside original signed control operations. The device independently derives `$admission` and `$keys` before acting.
   - The remaining risk is the existing first-visit trust in the host. An active host could serve a forged control state with a box it sealed to the keyring's public key, and HPKE base mode does not authenticate the sender. The device would then write under a key the host knows.
   - Mitigation:
     - Let the device read at once from the provisional state.
@@ -167,7 +167,7 @@ Detect support at run time: `PublicKeyCredential.getClientCapabilities()` report
   - Optionally the keyring can close the first-visit trust-on-first-use (TOFU) on the logId: at enrollment, store `AEAD(K_pin, logId ‖ genesis hash)`, keyed from the PRF seed, in the page's public configuration. A device that unlocks the keyring then knows the real logId without trusting the host (Q7).
 - **One op per admission:** kept. The self-admission is one public op: `$admission setMember{device, owner grant, attestation}` + `$keys grantGroupBoxes{default}` + `grantGroupBoxes` for each other group the keyring holds. It is authored by the keyring, with `admittedBy = keyring`. Enrolling the keyring is also one op.
 - **History-key hierarchy:** this composes well and removes the O(epochs) cost.
-  - Without it, the keyring holds one box per retained epoch, and each self-admission re-seals N epoch keys to the device: about 1.2 KB × N per op with X-Wing.
+  - Without it, the keyring holds one box per retained epoch, and each self-admission re-seals N epoch keys to the device: about 1.2 KB × N per op with ML-KEM-768.
   - With a history key H (wrapping epoch keys 0..e, each new H wrapping the previous one), the keyring holds a box for the current H and the current epoch, and the self-admission op is a constant two boxes per group.
   - Build the two together. It is not a dependency.
 - **Paranoid mode:** must be off, and already is. `preauthorizedGrant` returns `attestation_policy_mismatch` in paranoid mode for any non-admin admitter, and the keyring is never an admin. `tendril page paranoid <slug> on` removes the keyring (with rotation), so that in paranoid mode every key holder was approved by an administrator.

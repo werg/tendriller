@@ -6,7 +6,7 @@
  * - Local host (`serveLocalTunnel`) binds ONLY to explicitly configured loopback targets
  *   (`127.0.0.1` / `::1` / `localhost` + port) — zero SSRF, zero open ports, zero third-party relays.
  * - Remote access is authenticated strictly against Chronolog `$admission` membership (`authorId`).
- * - Every payload uses an X-Wing envelope inside an ML-DSA-65-signed Chronolog signal.
+ * - Every payload uses an ML-KEM-768 envelope inside an ML-DSA-65-signed Chronolog signal.
  *   The session selects its authenticated P2P channel or blind relay; application DataChannels
  *   cannot bypass this encryption and authentication.
  */
@@ -45,7 +45,7 @@ const REQ_FORBIDDEN_HEADERS = new Set([
 ]);
 
 // Stay comfortably inside Chronolog's 16 KiB signed CBOR signal frame cap.
-const SIGNAL_RAW_CHUNK_BYTES = 2_048; // X-Wing encapsulation + endpoint key + ML-DSA-65 proof fit 16 KiB
+const SIGNAL_RAW_CHUNK_BYTES = 2_048; // ML-KEM-768 encapsulation + endpoint key + ML-DSA-65 proof fit 16 KiB
 const DEFAULT_MAX_REQUEST_BYTES = 4 * 1024 * 1024;
 const DEFAULT_MAX_RESPONSE_BYTES = 12 * 1024 * 1024;
 const DEFAULT_TIMEOUT_MS = 30_000;
@@ -253,7 +253,7 @@ async function isAuthorizedPeer(session, authorId, { allowReaders = false } = {}
   }
 }
 
-// Chronolog authenticates each signal. Independent ephemeral X-Wing endpoint keys
+// Chronolog authenticates each signal. Independent ephemeral ML-KEM-768 endpoint keys
 // keep tunnel traffic private from other admitted application members. Each frame
 // has a fresh encapsulation; endpoint identities, key fingerprints, topic and page
 // are authenticated as HPKE context. There is no classical-only tunnel suite.
@@ -268,10 +268,10 @@ function relayEndpoint(session, tunnelId) {
     });
   };
   const bytesToHex = bytes => Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
-  const domain = 'tendriller-tunnel-relay/v1/X-Wing';
+  const domain = 'tendriller-tunnel-relay/v1/ML-KEM-768';
   const fingerprint = async value => bytesToHex(new Uint8Array(await crypto.subtle.digest('SHA-256', encoder.encode(value))));
   const authorHash = fingerprint(author ?? '');
-  const validKey = key => typeof key === 'string' && /^[0-9a-f]{2432}$/u.test(key);
+  const validKey = key => typeof key === 'string' && /^[0-9a-f]{2368}$/u.test(key);
   const context = (topic, sender, recipient, fromKey, toKey) =>
     JSON.stringify(['tunnel', session.applicationId ?? '', tunnelId, topic, sender, recipient, fromKey, toKey]);
   return {

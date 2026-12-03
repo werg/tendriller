@@ -54,7 +54,7 @@ const until = async (predicate, label, timeoutMs = 20_000) => {
 async function world({ owner } = {}) {
   const host = await createAdmissionHost({ ...(owner ? { owner } : {}) });
   const opened = [];
-  // `pq`: pass the device's X-Wing key like the browser bootstrap does (PQ epoch lockboxes).
+  // `pq`: pass the device's ML-KEM-768 key like the browser bootstrap does (PQ epoch lockboxes).
   async function participant({ principal, subject = 'device', create = true, signer, store = new MemoryStore(), ownerGrant, pq = false, offline = null, wrapPeers = value => value, admissionOptions = {}, genesisOptions = {} } = {}) {
     const device = await openApplicationDevice({ store, create: true, ...(signer ? { managedSigner: signer } : {}) });
     const wrapKey = device.wrapKey;
@@ -118,8 +118,8 @@ const owner = { account: { accountId: 'acct_owner', email: 'owner@example.test' 
 test('an admission pushed while the adopted control bundle is still replaying admits the device without waiting for a poll', async () => {
   const w = await world();
   try {
-    // `verify`: a member's control bundle is adopted provisionally and verified by a replay.
-    const admin = await w.participant({ principal: owner, admissionOptions: { memberIntervalMs: 0 }, genesisOptions: { snapshotTrust: 'verify' } });
+    // A member's control bundle remains a candidate until original signed history verifies it.
+    const admin = await w.participant({ principal: owner, admissionOptions: { memberIntervalMs: 0 } });
     await until(() => admin.admission.state.phase === 'admitted', 'creator admitted');
     // Earlier admissions, so the bundle covers a real control history.
     for (let i = 0; i < 6; i++) {
@@ -156,7 +156,7 @@ test('an admission pushed while the adopted control bundle is still replaying ad
       const before = session.factIds('public').size;
       admission.notify({ type: 'admitted', rev: 'a1b2c3d4e5f6.900.0.0.0', publicOps: admitting, casNodes: [] });
       await until(() => session.factIds('public').size >= before + admitting.length, 'the pushed admission merged', 3_000);
-      assert.equal(session.status.controlSnapshot, 'provisional', 'precondition: the control replay is still running');
+      assert.equal(session.status.controlSnapshot, 'pending-verification', 'precondition: the control replay is still running');
       assert.notEqual(admission.state.phase, 'admitted', 'precondition: membership waits for the replay');
       // The page bootstrap's ops (the ones the bundle covers) arrive after the push.
       await session.mergeFacts({ publicOps: opened.publicOps, encryptedEnvelopes: [], casNodes: opened.casNodes, retentions: [], evidence: [] });

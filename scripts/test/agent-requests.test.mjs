@@ -489,7 +489,12 @@ test('a stale cursor rescans the snapshot, skips answered messages and keeps the
   const runUntilCheckpoint = async id => {
     await f.arrived(id);
     const stopped = new AbortController(), run = runRequestWorker(f.agent, { ...options, signal: stopped.signal });
-    const ended = assert.rejects(run, error => error === stopped.signal.reason);
+    const ended = assert.rejects(run, error => {
+      if (error !== stopped.signal.reason) t.diagnostic(error?.stack ?? String(error));
+      return error === stopped.signal.reason;
+    });
+    // Observe an early failure while the finalizer retains responsibility for asserting it.
+    void ended.catch(() => {});
     try {
       await eventually(async () => (await f.message(id))?.delivery === 'answered');
       await waitForCheckpoint(checkpointPath);

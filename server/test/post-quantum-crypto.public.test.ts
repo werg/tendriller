@@ -7,7 +7,7 @@ import {
   generateWrapKeyPair, sealHostedKeys, unsealHostedKeys, sealTokenWrapKey, unsealTokenWrapKey,
   type HostedKeyMaterial,
 } from '../src/mcp-crypto';
-import { sealXWingPayload, unsealXWingPayload } from '../src/oauth-outbound/crypto';
+import { sealMlKemPayload, unsealMlKemPayload } from '../src/oauth-outbound/crypto';
 
 const encode = (value: unknown) => new TextEncoder().encode(JSON.stringify(value));
 const context = 'page-post-quantum:application-post-quantum:grant-post-quantum';
@@ -19,8 +19,8 @@ describe('hosted keys and agent handoffs use mandatory post-quantum envelopes in
     const material = { signingSeedHex: bytesToHex(seed), signingPublicKey: bytesToHex(signingPublicKey(seed)) };
     const sealed = await sealHostedKeys(recipient.publicKeyHex, material, context);
     try {
-      expect(recipient.publicKeyHex).toHaveLength(2432);
-      expect(recipient.privateKeyBytes).toHaveLength(32);
+      expect(recipient.publicKeyHex).toHaveLength(2368);
+      expect(recipient.privateKeyBytes).toHaveLength(64);
       expect(material.signingPublicKey).toHaveLength(3904);
       expect(await unsealHostedKeys(recipient.privateKeyBytes, recipient.publicKeyHex, sealed, context)).toEqual(material);
       await expect(unsealHostedKeys(recipient.privateKeyBytes, recipient.publicKeyHex, sealed, context + ':wrong')).rejects.toMatchObject({ code: 'mcp_key_unwrap_failed' });
@@ -53,13 +53,14 @@ describe('hosted keys and agent handoffs use mandatory post-quantum envelopes in
     } finally { seed.fill(0); recipient.privateKeyBytes.fill(0); }
   });
 
-  it('binds outbound OAuth handoffs and token-wrapped X-Wing seeds to their independent contexts', async () => {
+  it('binds outbound OAuth handoffs and token-wrapped ML-KEM-768 seeds to their independent contexts', async () => {
     const recipient = await createWrapKeyPair(), copy = recipient.privateKey.slice();
     try {
       const payload = { access_token: 'fixture-access', refresh_token: 'fixture-refresh' };
-      const sealed = await sealXWingPayload(recipient.publicKey, payload, context);
-      expect(await unsealXWingPayload(recipient.privateKey, recipient.publicKey, sealed, context)).toEqual(payload);
-      await expect(unsealXWingPayload(recipient.privateKey, recipient.publicKey, sealed, context + ':wrong')).rejects.toBeDefined();
+      const sealed = await sealMlKemPayload(recipient.publicKey, payload, context);
+      expect(await unsealMlKemPayload(recipient.privateKey, recipient.publicKey, sealed, context)).toEqual(payload);
+      await expect(unsealMlKemPayload(recipient.privateKey, recipient.publicKey, sealed, context + ':wrong')).rejects.toBeDefined();
+      await expect(sealTokenWrapKey('fixture JOSE secret material', context, new Uint8Array(32))).rejects.toThrow('Expected 64-byte ML-KEM-768 seed');
       const tokenEnvelope = await sealTokenWrapKey('fixture JOSE secret material', context, recipient.privateKey);
       const opened = await unsealTokenWrapKey('fixture JOSE secret material', context, tokenEnvelope);
       expect(opened).toEqual(copy);

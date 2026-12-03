@@ -1,1 +1,1 @@
-export { attachHomeUnlockResponder, buildHomeBounceUrl, tryHomeUnlock } from '@tendriller/core/home-unlock';
+export { attachHomeUnlockResponder, buildHomeBounceUrl } from '@tendriller/core/home-unlock';

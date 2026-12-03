@@ -1,3 +1,4 @@
+import { HOME_INITIALIZATION_DOMAIN, homeAuthorityPolicy, homeInitializationPayload, validHomeAuthorityPolicy, validHomeOutbox } from '../contract/home-setup.mjs';
 // Page genesis and host-attested device admission.
 // The creator (a browser or native agent) creates the LogGenesis and epoch 0 key;
 // every later device or agent proves its key to the host, receives a host-signed
@@ -6,9 +7,9 @@
 // HPKE lockboxes into `$keys` in one public-control operation).
 import { declareLabeledGroup, groupDuties, groupRequests, groupStatus, normalizeGroupDeclaration, removeMemberRotating } from './groups.mjs';
 import {
-  bytesToHex, createLogGenesis, decodeLogGenesis, decodeRecord,
+  authorityCommandId, bytesToHex, createLogGenesis, decodeLogGenesis, decodeRecord,
   decodeSignedOperation, encodeRecord, genesisLogId, hexToBytes, isValidSemver, operationIdDigest,
-  privateReducersTopic, signRecord, verifyHostAttestationV2, verifyRecord, verifySignedOperation,
+  keyedMapEntries, privateReducersTopic, signRecord, verifyHostAttestationV2, verifyRecord, verifySignedOperation,
 } from '@chronolog/peer-session';
 import { authorityRecord, authorityRecordBytes } from '../contract/authority.mjs';
 import { createHostRevisionTracker } from '../contract/discovery-watch.mjs';
@@ -21,7 +22,7 @@ import { deriveKeyringKeys, isKeyringMember, keyringMemberRecord, keyringScope, 
 export { deriveHistory, HISTORY_STATES, roundConverged, trackHistory } from './history.mjs';
 export { synchronizeHost } from './host-sync.mjs';
 export {
-  deriveKeyringKeys, HOME_KEYRING_LABEL, isKeyringMember, KEYRING_LABEL, KEYRING_SCOPES, KEYRING_SUBJECT, keyringMemberRecord, keyringPrfSalt, keyringScopeOf,
+  deriveKeyringKeys, isKeyringMember, KEYRING_LABEL, KEYRING_SCOPES, KEYRING_SUBJECT, keyringMemberRecord, keyringPrfSalt, keyringScopeOf,
   openKeyringBoxes, signKeyringAdmission,
 } from './keyring.mjs';
 
@@ -29,7 +30,7 @@ const GENESIS = applicationId => `tendriller/admission/genesis/${applicationId}`
 const INVITE = applicationId => `tendriller/admission/invite/${applicationId}`;
 const ENROLLMENT_REQUEST_DOMAIN = 'chronolog/enrollment-request/v2';
 const SIGNING = /^[0-9a-f]{3904}$/u;
-const WRAP = /^[0-9a-f]{2432}$/u;
+const WRAP = /^[0-9a-f]{2368}$/u;
 const HEX = /^[0-9a-f]{64}$/u;
 const failure = (code, message = code, extra = {}) => Object.assign(new Error(message), { code, ...extra });
 const decode = value => decodeRecord(authorityRecordBytes(value));
@@ -150,14 +151,6 @@ export function signalPolicyPreset(signals) {
   return stored === null ? null : SIGNAL_POLICIES.find(name => signalRules(name).map(ruleKey).join('\n') === stored) ?? null;
 }
 
-// ---- snapshot trust ------------------------------------------------------------------------
-// `$admission.snapshotTrust`: whose snapshot bundles a replica adopts without replaying the ops
-// they cover. `verify` (Chronolog's default) adopts provisionally and verifies by background
-// replay; `administrators` trusts a bundle an administrator sealed (fast cold start, but it
-// trusts administrators not to forge state, including content attributed to others); `none`
-// never adopts another device's bundle.
-export const SNAPSHOT_TRUST_MODES = Object.freeze(['verify', 'administrators', 'none']);
-
 // ---- fuel tier ------------------------------------------------------------------------------
 // `createLogGenesis({ fuel })` for a new page. `metered` (the Tendriller default): every binding
 // runs under genesis `limits.maxFuel` (a safety net: a runaway reducer call is rejected the same way
@@ -170,8 +163,7 @@ export const FUEL_MODES = Object.freeze(['trusted', 'metered']);
 // ---- paranoid mode ---------------------------------------------------------------------------
 // One per-page switch that turns off every optimization trading security for speed
 // (docs/design/PARANOID_MODE.md). On the log it is the std `$admission` policy mode
-// `'paranoid'`, plus `snapshotTrust: 'none'` written in the same op. While it is on, the std
-// reducer answers snapshot trust `none` and every Tendriller check does the same. Only an owner
+// `'paranoid'`. Computation verification is mandatory in every mode. Only an owner
 // device leaves it: an administrator whose recorded host attestation (`member.attested`) names an
 // account in `accounts` with subject `device` (otherwise `paranoid_downgrade_forbidden`).
 export const PARANOID_ON_LOG = 'paranoid';
@@ -189,17 +181,6 @@ export function paranoidOf(admissionTopic) {
 const stuckOf = status => status?.stuck
   ? Object.freeze({ opId: status.stuck.opId, topic: status.stuck.topic, method: status.stuck.method, authorTimestampMs: status.stuck.authorTimestampMs })
   : null;
-
-function snapshotTrustMode(value) {
-  if (!SNAPSHOT_TRUST_MODES.includes(value)) throw failure('SNAPSHOT_TRUST_INVALID', `Choose a snapshot trust mode: ${SNAPSHOT_TRUST_MODES.join(', ')}.`);
-  return value;
-}
-
-/** The log's effective snapshot trust mode as `$admission` holds it (`verify` when unset; `none` while paranoid). */
-export function snapshotTrustOf(admission) {
-  if (paranoidOf(admission)) return 'none';
-  return SNAPSHOT_TRUST_MODES.includes(admission?.snapshotTrust) ? admission.snapshotTrust : 'verify';
-}
 
 /** Advisory minimum Chronolog outer-shell SemVer declared on `$admission.minClientVersion`, or null. */
 export function minClientVersionOf(admission) {
@@ -285,8 +266,7 @@ function buildAuthorityTopic(authority, identity, wrapKey, hostKey) {
  * `admission: null`, or a custom `topics.$admission` reducer to opt out of host-attested
  * admission completely. `signalPolicy` (`writers` by default, `readers` or `open`) sets who may
  * publish presence/live signals; the genesis also pins `agentGrant` so any member can admit an
- * attested owner agent. `snapshotTrust` (`administrators` by default, `verify` or `none`) sets
- * whose snapshot bundles a new device adopts without replaying history (`SNAPSHOT_TRUST_MODES`).
+ * attested owner agent. Every device independently verifies state before using it.
  * `paranoid: true` turns off every optimization that trades security for speed: each admission
  * needs an administrator, snapshot trust is `none` and fuel is `metered` (docs/design/PARANOID_MODE.md).
  * `fuel` (`metered` by default, or `trusted`; `FUEL_MODES`) sets the page's fuel tier: `metered`
@@ -295,10 +275,45 @@ function buildAuthorityTopic(authority, identity, wrapKey, hostKey) {
  * modules and packages on `$reducers.unmetered`, so only code added later or referenced by a
  * direct hash stays metered.
  */
+/** Exact first-device proposal. Controllers endorse this same value; quorum is never bypassed. */
+export function homeInitialDeviceCommand(genesis) {
+  const policy = genesis.initialTopics?.$authority;
+  const members = genesis.initialTopics?.$admission?.members;
+  const rows = keyedMapEntries(members ?? {});
+  if (!policy || rows.length !== 1) throw failure('HOME_AUTHORITY_POLICY_INVALID');
+  const member = rows[0][1];
+  if (!policy.controllers.includes(member.publicKey)) throw failure('HOME_AUTHORITY_POLICY_INVALID');
+  return { action: 'issue', epoch: 'root', grant: {
+    nonce: bytesToHex(genesis.salt), publicKey: member.publicKey, wrapKey: member.wrapKey,
+    capabilities: ['member'], audiences: 'any',
+    outbox: ['invitations', 'messages'].map(channel => ({ channel, sources: 'self', destinations: 'any' })),
+  } };
+}
+
+/** Retried with one persistent operation identity, including after an uncertain initialization reply. */
+export async function initializeHomeAuthority(session) {
+  const genesis = decodeLogGenesis(session.genesisBytes);
+  if (!genesis.initialTopics?.$authority || genesis.initialTopics?.$outbox?.authority !== 'self') return null;
+  const command = homeInitialDeviceCommand(genesis);
+  if (command.grant.publicKey !== session.identity.publicKey) return null;
+  const id = authorityCommandId(session.logId, command);
+  const view = session.topic('$authority');
+  const controllers = await session.authority.query({kind:'controllers'});
+  if (controllers?.epoch === 'root' && !view?.votes?.[id]?.includes(session.identity.publicKey)) {
+    const operationId = `home-initial-authority-${id}`;
+    await session.device.store.put(`tendriller/home/initial-authority/${session.logId}`, encodeRecord({ operationId, command }));
+    const result = await session.authority.endorse({ operationId, command });
+    const outcome = await result.operation.materialized();
+    if (outcome.outcome !== 'accepted') throw failure('HOME_AUTHORITY_ENDORSEMENT_REJECTED', outcome.rejectionCode);
+  }
+  return { generation: id, command, authorized: (await session.authority.query({ kind:'authorized', generation:id,
+    publicKey:command.grant.publicKey, wrapKey:command.grant.wrapKey, target:session.logId, capability:'member' })) === true };
+}
+
 export async function createPageGenesis({
   identity, wrapKey, hostKey, accounts = [], paranoid = false, ownerGrant = DEFAULT_OWNER_GRANT,
-  agentGrant = DEFAULT_AGENT_GRANT, subject = 'device', authority = undefined, admission = undefined, privateLog = undefined, privateReducers = false,
-  signalPolicy = 'writers', snapshotTrust = undefined, minClientVersion = undefined,
+  agentGrant = DEFAULT_AGENT_GRANT, subject = 'device', authority = undefined, nativeAuthority = undefined, outbox = undefined, groupPolicy = undefined, admission = undefined, privateLog = undefined, privateReducers = false,
+  signalPolicy = 'writers', minClientVersion = undefined,
   fuel = undefined, limits = undefined, imports, privateImports, packages, bundle, enableMounts, enableBranches = true, builders, topics, admissionSchedule, seals, keysPolicy, frozenReducers, salt,
 }) {
   if (!SIGNING.test(identity?.publicKey ?? '') || !WRAP.test(wrapKey ?? '')) {
@@ -307,7 +322,6 @@ export async function createPageGenesis({
   if (typeof paranoid !== 'boolean') throw failure('GENESIS_INPUT_INVALID', 'paranoid takes true or false.');
   if (fuel !== undefined && !FUEL_MODES.includes(fuel)) throw failure('GENESIS_INPUT_INVALID', `fuel takes ${FUEL_MODES.join(' or ')}.`);
   if (paranoid && fuel === 'trusted') throw failure('GENESIS_INPUT_INVALID', 'A paranoid page meters every reducer: leave fuel unset or use metered.');
-  if (paranoid && snapshotTrust !== undefined && snapshotTrust !== 'none') throw failure('GENESIS_INPUT_INVALID', 'A paranoid page trusts no snapshot: leave snapshotTrust unset or use none.');
   if (paranoid && authority?.mode === 'open') throw failure('PARANOID_OPEN_PAGE', 'An open page admits anyone, so it cannot be paranoid.');
   // Every page is metered unless it opts into `trusted`; an open-write page should not (anyone's op
   // runs its code on every visitor's device).
@@ -317,16 +331,13 @@ export async function createPageGenesis({
   // A Tendriller-managed signal preset applies to attested and open pages; multisig pages and
   // custom `$admission` reducers keep their own signal rules.
   const callerAdmission = Boolean(topics && Object.hasOwn(topics, '$admission'));
-  // New pages trust administrators' checkpoints by default (docs/design/ADMIN_CHECKPOINTS.md);
-  // a custom `$admission` reducer keeps its own (Chronolog's `verify` when it says nothing).
-  const trust = paranoid ? 'none' : snapshotTrust !== undefined ? snapshotTrustMode(snapshotTrust) : callerAdmission ? undefined : 'administrators';
   const minClient = minClientVersion === undefined ? undefined : validateMinClientVersion(minClientVersion);
   const signals = authority?.mode === 'multisig' || callerAdmission ? undefined : { rules: signalRules(signalPolicy) };
   // The built `$admission` state replaces Chronolog's seed, so it carries the history-admission
   // schedule itself (a signed-frontier closing policy on open-write pages, LOCAL_FIRST.md).
   const schedule = admissionSchedule?.map(entry => ({ effectiveAfterMs: Number(entry.effectiveAfterMs), policy: entry.policy }));
   const authorityState = builtAuthority?.topic.initialState
-    ? { ...builtAuthority.topic.initialState, ...(signals ? { signals } : {}), ...(trust ? { snapshotTrust: trust } : {}), ...(minClient ? { minClientVersion: minClient } : {}), ...(schedule ? { schedule } : {}) }
+    ? { ...builtAuthority.topic.initialState, ...(paranoid ? { admission: { ...builtAuthority.topic.initialState.admission, mode: PARANOID_ON_LOG } } : {}), ...(signals ? { signals } : {}), ...(minClient ? { minClientVersion: minClient } : {}), ...(schedule ? { schedule } : {}) }
     : undefined;
   // The SQL-backed `source` repository is bound on first use (`createSourceRepo().init()`), so a
   // page that never stores source never needs SQLite to open.
@@ -428,14 +439,15 @@ export async function createPageGenesis({
       publisher: true,
     },
     privateLog: resolvedPrivateLog,
+    ...(nativeAuthority === undefined ? {} : {authority:nativeAuthority}),
+    ...(outbox === undefined ? {} : {outbox}),
     enableBranches,
     fuel: fuelTier,
     ...(limits === undefined ? {} : { limits }),
     ...(hostAttested
-      ? { admission: { hostKey, mode, accounts: [...accounts], grant, agentGrant: resolvedAgentGrant, invites: [] } }
+      ? { admission: { hostKey, mode, accounts: [...accounts], grant, agentGrant: resolvedAgentGrant, invites: [], ...(groupPolicy ? {groupPolicy} : {}) } }
       : {}),
     ...(signals === undefined || builtAuthority ? {} : { signalPolicy: signals }),
-    ...(trust === undefined || builtAuthority ? {} : { snapshotTrust: trust }),
     ...(minClient === undefined || minClient === null || builtAuthority ? {} : { minClientVersion: minClient }),
     ...(publicImports === undefined ? {} : { imports: publicImports }),
     ...(publicPrivateImports === undefined ? {} : { privateImports: publicPrivateImports }),
@@ -470,7 +482,7 @@ export async function createPageGenesis({
 export async function openPageGenesis({
   store, identity, wrapKey, peers, applicationId, create = true, subject = 'device', ownerGrant, agentGrant, authority,
   imports, privateImports, packages, bundle, enableMounts, builders, topics, privateLog, privateReducers = false,
-  admissionSchedule, seals, keysPolicy, signalPolicy, snapshotTrust, minClientVersion, fuel, limits, paranoid, frozenReducers, salt, signal,
+  admissionSchedule, seals, keysPolicy, signalPolicy, minClientVersion, fuel, limits, paranoid, frozenReducers, salt, signal, nativeAuthority, homeAuthority, outbox, groupPolicy,
 }) {
   if (typeof applicationId !== 'string' || applicationId.length === 0) {
     throw failure('GENESIS_INPUT_INVALID', 'openPageGenesis requires the page applicationId.');
@@ -536,14 +548,22 @@ export async function openPageGenesis({
     const genesisBytes = authorityRecordBytes(hosted.genesis, 1024 * 1024);
     const genesis = decodeLogGenesis(genesisBytes);
     const logId = bytesToHex(genesisLogId(genesisBytes));
+    if (hosted.homeSetup) {
+      const proof = decode(hosted.initializationProof);
+      await verifyRecord(HOME_INITIALIZATION_DOMAIN, proof);
+      const expected = homeInitializationPayload(hosted.homeSetup, logId);
+      if (hosted.homeSetup.applicationId !== applicationId || Object.keys(proof.payload).sort().join(',') !== 'applicationId,logId,pageId,scope' ||
+          Object.entries(expected).some(([key,value]) => proof.payload[key] !== value) ||
+          (!validHomeOutbox(genesis.initialTopics.$outbox) || !validHomeAuthorityPolicy(hosted.homeSetup, genesis.initialTopics.$authority, proof.signer))) throw failure('HOME_INITIALIZATION_CONFLICT');
+    }
     const synced = hosted.control;
     if (!synced) throw failure('BOOTSTRAP_CONTROL_MISSING', 'The host returned genesis without its public control bundle.');
     const casNodes = (synced.casNodes ?? []).map(n => ({ hash: n.hash, bytes: hexToBytes(n.bytes), partition: 'public' }));
     const publicOps = (synced.publicOps ?? []).map(r => authorityRecordBytes(r, 256 * 1024));
     const checkpoints = (synced.checkpoints ?? []).map(r => decodeRecord(authorityRecordBytes(r, 256 * 1024)));
     const controlRevision = typeof synced.revision === 'string' ? synced.revision : undefined;
-    // A member-sealed control bundle (untrusted host data; the session judges it under
-    // `snapshotTrust`): a store that never held history folds only the ops newer than it.
+    // A member-sealed control candidate: the session verifies the covered original history
+    // before using any candidate state.
     const controlSnapshot = synced.snapshot?.bundle ? authorityRecordBytes(synced.snapshot.bundle, 8 * 1024 * 1024) : undefined;
     const opened = {
       logId, genesis, genesisBytes, casNodes, publicOps, checkpoints,
@@ -571,6 +591,9 @@ export async function openPageGenesis({
       ...(agentGrant === undefined ? {} : { agentGrant }),
       subject,
       authority,
+      nativeAuthority: metadata.homeSetup ? homeAuthorityPolicy(metadata.homeSetup,identity.publicKey,homeAuthority) : nativeAuthority,
+      outbox: metadata.homeSetup ? {format:'chronolog-outbox/v1',authority:'self',channels:['invitations','messages']} : outbox,
+      groupPolicy: metadata.homeSetup?.organizationGroup ? {rules:[{group:metadata.homeSetup.organizationGroup,role:'writer'}]} : groupPolicy,
       imports,
       privateImports,
       packages,
@@ -584,7 +607,6 @@ export async function openPageGenesis({
       seals,
       keysPolicy,
       ...(signalPolicy === undefined ? {} : { signalPolicy }),
-      ...(snapshotTrust === undefined ? {} : { snapshotTrust }),
       ...(minClientVersion === undefined ? {} : { minClientVersion }),
       ...(fuel === undefined ? {} : { fuel }),
       ...(limits === undefined ? {} : { limits }),
@@ -602,8 +624,21 @@ export async function openPageGenesis({
       ...(intent.privateReducerSeed ? { privateReducerSeed: intent.privateReducerSeed } : {}),
     }));
   }
+  const setup=metadata.homeSetup;
+  if (setup) {
+    const expected=homeAuthorityPolicy(setup,identity.publicKey,homeAuthority);
+    const actual=intent.genesis?.initialTopics?.$authority ?? decodeLogGenesis(intent.genesisBytes).initialTopics.$authority;
+    if (actual?.format!==expected.format || actual.threshold!==expected.threshold || !Array.isArray(actual.controllers) || actual.controllers.length!==expected.controllers.length || actual.controllers.some((key,index)=>key!==expected.controllers[index])) throw failure('HOME_AUTHORITY_RUNTIME_REQUIRED','This Home requires its explicitly selected native owner-controlled authority.');
+  }
+  if (setup && !intent.initializationProof) {
+    intent.initializationProof=record(await signRecord(HOME_INITIALIZATION_DOMAIN,homeInitializationPayload(setup,intent.logId),identity));
+    await store?.put(GENESIS(applicationId),encodeRecord({initialized:false,logId:intent.logId,genesisBytes:intent.genesisBytes,casNodes:sanitizeCas(intent.casNodes),
+      ...(intent.epoch0Key ? {epoch0Key:intent.epoch0Key}:{}),...(intent.privateReducerSeed ? {privateReducerSeed:intent.privateReducerSeed}:{}),initializationProof:intent.initializationProof}));
+  }
+  const initializationProof=intent.initializationProof;
   try {
     metadata = await peers.initialize({
+      ...(initializationProof ? {initializationProof} : {}),
       genesis: authorityRecord(intent.genesisBytes),
       // Genesis is public, but its accompanying CAS may contain private reducer
       // sources or forked application data. Those travel only over encrypted sync.
@@ -617,6 +652,7 @@ export async function openPageGenesis({
   const genesis = decodeLogGenesis(genesisBytes);
   const logId = bytesToHex(genesisLogId(genesisBytes));
   const created = logId === intent.logId;
+  if (!created && setup) throw failure('HOME_INITIALIZATION_CONFLICT','Another device initialized this Home with a different genesis. Reload to review its established controllers.');
   if (!created) return openHostedGenesis(metadata, cached);
   await persistCached({
     initialized: true,
@@ -1008,7 +1044,9 @@ export function createAdmission(session, {
       keyrings,
       /** A passkey this page knows (a keyring member) could let this waiting device in now. */
       keyringUnlock: keyringPolicy && keyrings.length > 0 && phase === 'waiting-admission',
-      passkeyUnlock: keyringPolicy && !sharingAccount && keyrings.some(k=>k.scope!=='home') && phase==='waiting-admission',
+      passkeyUnlock: keyringPolicy && !sharingAccount && keyrings.length>0 && phase==='waiting-admission',
+      /** Configured receive route; its current source proof is still checked at unlock. */
+      homeSharing: sharingSources.length>0 && Object.values(session.topic('$keys')?.receiveBridges ?? {}).some(row=>!row.revoked && admission.observationSources?.[row.bridge.source]),
       /** This administrator device can set up passkey unlock (attested private page, not paranoid, flat keys). */
       keyringEnroll: keyringPolicy && isAdmin && hasKey && session.keysPolicy?.()?.distribution !== 'tree',
       authorityMode,
@@ -1029,7 +1067,6 @@ export function createAdmission(session, {
       ownerGrant: Object.freeze({ ...(admission.grant ?? DEFAULT_OWNER_GRANT) }),
       agentGrant: Object.freeze(onLogGrant(admission.agentGrant, KERNEL_AGENT_DEFAULT)),
       signalPolicy: signalPolicyPreset(session.topic?.('$admission')?.signals),
-      snapshotTrust: snapshotTrustOf(session.topic?.('$admission')),
       minClientVersion: minClientVersionOf(session.topic?.('$admission')),
       clientUpgradeRecommended: session.status?.clientUpgradeRecommended ?? null,
       /**
@@ -1744,7 +1781,6 @@ export function createAdmission(session, {
       if (session.isMember(identity.publicKey)) return state;
       if (!keyring) throw failure('KEYRING_NO_MATCH', 'This passkey does not unlock this page. Use the passkey you set up for it, or wait for your agent or another device.');
       const policy = roster().admission ?? {};
-      if (keyringScopeOf(keyring)==='home' && Object.keys(policy.observationSources || {}).length) throw failure('HOME_SHARING_PROOF_REQUIRED');
       if (paranoidOf(policy)) throw failure('KEYRING_PARANOID', 'This page is in paranoid mode: an administrator approves each device.');
       if ((policy.removed ?? []).includes(identity.publicKey)) throw failure('KEYRING_REMOVED', 'This browser was removed from the page.');
       if (attestation === null || now() >= attestation.payload.expiresAtMs) { attestation = null; await attest(); }
@@ -1917,10 +1953,10 @@ export function createAdmission(session, {
     },
     /**
      * Paranoid mode on or off (`true`/`false`; no value answers the current state). On: one op
-     * sets the std policy mode, `snapshotTrust: 'none'` and clears `$reducers.unmetered` (sent
+     * sets the std policy mode and clears `$reducers.unmetered` (sent
      * without that update when `$seals` freezes it); passkey keyrings are removed. It applies from
-     * the op onward: members admitted before stay. Off: mode attested and snapshot trust
-     * administrators; the unmetered list is not restored. Every replica accepts off only from an
+     * the op onward: members admitted before stay. Off: mode attested;
+     * the unmetered list is not restored. Every replica accepts off only from an
      * owner device (`ownerDeviceUpdates`), so an agent's attempt is `paranoid_downgrade_forbidden`.
      */
     async 'admission.paranoid'(on) {
@@ -1929,8 +1965,8 @@ export function createAdmission(session, {
       return administer(async () => {
         if (on && (roster().mode ?? 'attested') === 'open') throw failure('PARANOID_OPEN_PAGE', 'An open page admits anyone, so it cannot be paranoid.');
         const updates = on
-          ? [{ topic: '$admission', input: { action: 'setMode', mode: PARANOID_ON_LOG } }, { topic: '$admission', input: { action: 'setSnapshotTrust', mode: 'none' } }]
-          : [{ topic: '$admission', input: { action: 'setMode', mode: 'attested' } }, { topic: '$admission', input: { action: 'setSnapshotTrust', mode: 'administrators' } }];
+          ? [{ topic: '$admission', input: { action: 'setMode', mode: PARANOID_ON_LOG } }]
+          : [{ topic: '$admission', input: { action: 'setMode', mode: 'attested' } }];
         updates.unshift(...await ownerDeviceUpdates(on));
         const unmetered = on ? [...(session.topic?.('$reducers')?.unmetered ?? [])].filter(ref => typeof ref === 'string') : [];
         const submit = async list => {
@@ -2086,15 +2122,6 @@ export function createAdmission(session, {
         return { signalPolicy: name };
       });
     },
-    async 'admission.snapshotTrust'(mode) {
-      if (mode === undefined || mode === null) return { snapshotTrust: snapshotTrustOf(session.topic?.('$admission')) };
-      const next = snapshotTrustMode(mode);
-      if (paranoidOf(roster().admission) && next !== 'none') throw failure('PARANOID_SNAPSHOT_TRUST', 'This page is in paranoid mode, which trusts no snapshot. Turn paranoid mode off first.');
-      return administer(async () => {
-        await session.submit({ visibility: 'public', awaitMaterialized: true, updates: [{ topic: '$admission', input: { action: 'setSnapshotTrust', mode: next } }] });
-        return { snapshotTrust: snapshotTrustOf(session.topic?.('$admission')) };
-      });
-    },
     async 'admission.minClientVersion'(version) {
       if (version === undefined || version === null) {
         return {
@@ -2133,66 +2160,54 @@ export function createAdmission(session, {
         const accountId=requestedAccount || me?.accountId || me?.attested?.accountId || attestation?.payload?.accountId;
         if (typeof accountId!=='string' || !policy.accounts?.includes(accountId)) throw failure('SHARING_ACCOUNT_REQUIRED','Select an owner account for this Home relationship.');
         const replaceDevices=roster().members.filter(m=>!m.observation && (m.subject || 'device')==='device' &&
-          ((accountId && (m.attested?.accountId===accountId || m.accountId===accountId)) || m.publicKey===identity.publicKey)).map(m=>m.publicKey);
-        await acceptedAccessChange(await session.observations.trustDevices({source,replaceDevices,policy:{topic:'$devices',...onLogGrant(policy.grant),...(accountId ? {accountId} : {})}}));
+          m.publicKey!==identity.publicKey && (accountId && (m.attested?.accountId===accountId || m.accountId===accountId))).map(m=>m.publicKey);
+        const {writer,administrator,publisher,scopes}=onLogGrant(policy.grant);
+        await acceptedAccessChange(await session.authority.trust({source,replaceDevices,writer,administrator,publisher,...(scopes?{scopes}:{}),...(accountId ? {accountId} : {})}));
         return {source};
       });
     },
-    async 'admission.sharing.unlock'({secret,source,generation,packet,custodyPacket}) {
-      if (!session.observations) throw failure('SHARING_RUNTIME_REQUIRED');
-      await session.observations.receive(packet);
-      if (custodyPacket) await session.observations.receive(custodyPacket);
-      else if (session.genesis.privateLog !== false) throw failure('SHARING_CUSTODY_EVIDENCE_REQUIRED');
-      await session.observations.reconcile();
-      const active=()=>{
-        const member=roster().members.find(m=>m.publicKey===identity.publicKey);
-        return Boolean(member && (member.reader || member.writer || member.administrator));
-      };
-      const policy=roster().admission?.observationSources?.[source];
-      if (!policy) throw failure('SHARING_SOURCE_NOT_CONFIGURED');
-      if (active() || session.genesis.privateLog === false) {
-        const member=roster().members.find(m=>m.publicKey===identity.publicKey);
-        if (!active() || member?.observation?.source!==source || member?.observation?.expected?.generation!==generation) {
-          await acceptedAccessChange(await session.observations.admitDevice({packet,source,generation,publicKey:identity.publicKey,wrapKey:wrapKey.publicKey}));
-          observeMembership();emit();
-          await syncWithHost().catch(()=>{});
-        }
-        if (!active()) throw failure('SHARING_ADMISSION_REJECTED');
-        if (session.genesis.privateLog === false || session.currentEpoch() < 0 || session.hasEpochKey(session.currentEpoch())) return state;
-      }
-      const bytes=secretBytes(secret), keys=await deriveKeyringKeys(bytes,applicationId);
-      bytes.fill(0);
-      try {
-        const custodian=roster().members.find(m=>m.publicKey===keys.publicKey && isKeyringMember(m) && keyringScopeOf(m)==='home');
-        if (!custodian?.reader || custodian.observation?.source !== source) throw failure('SHARING_CUSTODY_UNAVAILABLE','Home recovery keys expired. Renew Home unlock from a currently authorized target administrator.');
-        if (!active()) {
-          await acceptedAccessChange(await session.observations.admitDevice({packet,source,generation,publicKey:identity.publicKey,wrapKey:wrapKey.publicKey}));
-        }
-        if (!active()) throw failure('SHARING_ADMISSION_REJECTED');
-        // Self-admission must precede the separately self-signed key receipt.
-        const membershipId=roster().members.find(m=>m.publicKey===identity.publicKey)?.membershipId;
-        const membershipTime=membershipId ? (await session.inspectOperation(membershipId)).authorTimestampMs : null;
-        const deliveryTime=membershipTime && BigInt(membershipTime)>=BigInt(now()) ? BigInt(membershipTime)+1n : BigInt(now());
-        const built=await signKeyringAdmission({logId:applicationId,keys,keysState:session.topic('$keys'),getCas:sessionCasReader(session),
-          device:{publicKey:identity.publicKey,wrapKey:wrapKey.publicKey},grant:policy,observed:{source,generation},deviceSigner:identity,now:deliveryTime});
-        try {
-          await session.mergeFacts({publicOps:[],casNodes:[],encryptedEnvelopes:[],retentions:[],evidence:built.exposures});
-          if (built.opBytes) {
-            await session.mergeFacts({publicOps:[built.opBytes],casNodes:[],encryptedEnvelopes:[],retentions:[],evidence:[]});
-            const signed=await verifySignedOperation(decodeSignedOperation(built.opBytes));
-            const result=await session.inspectOperation(bytesToHex(signed.opId));
-            if (result.materialized?.outcome !== 'accepted' || !active()) throw failure('SHARING_ADMISSION_REJECTED',result.materialized?.rejectionCode || 'Home could not deliver current page keys.');
-          }
-          for (const item of built.keys) if (!session.hasEpochKey(item.epoch,item.group)) await session.installEpochKey(item.epoch,item.key,item.group);
-        } finally {for(const item of built.keys)item.key.fill(0);}
-        observeMembership();emit();
+    async 'admission.sharing.enroll'({id,source,sourceGroup,packet}) {
+      await actions['admission.sharing.configure']({source});
+      return administer(async()=>{
+        const existing=session.topic('$keys')?.receiveBridges || {};
+        for(const row of Object.values(existing))if(!row.revoked && row.bridge.id!==id && row.bridge.source===source && row.bridge.sourceEpoch.group===sourceGroup)
+          await acceptedAccessChange(await session.revokeReceiveBridge(row.bridge.id));
+        const debt=await session.keysNeedsRotation();
+        for(const group of debt.staleGroups || [])await acceptedAccessChange((await session.rotateEpoch({group})).operation);
+        await session.prepareReceiveBridge({id,source,sourceGroup,packet,groups:['default']});
         await syncWithHost().catch(()=>{});
-        return state;
-      } finally {keys.wipe();}
+        return {bridgeId:id};
+      });
     },
-    async 'admission.sharing.receive'(packet,custodyPacket) {
+    async 'admission.sharing.verifyStep'(packet, options) {
+      const result=await session.observations.verifyStep(packet, options);
+      return result.status==='pending'?result:{status:'verified',verification:result.verification};
+    },
+    'admission.sharing.cancelVerification': token=>session.observations.cancelVerification(token),
+    'admission.sharing.releasePrepared': transfer=>session.observations.releasePrepared(transfer),
+    'admission.sharing.readNodes': hashes => session.observations.readNodes(hashes),
+    async 'admission.sharing.bridge'({id}) {
+      return session.exportReceiveBridge(id);
+    },
+    async 'admission.sharing.unlock'({capsule,sourcePacket,source,generation,packet}) {
+      // A newer authority packet may retract the grant while the encrypted capsule is in flight.
+      if(packet)await session.observations.receive(packet);
+      if(sourcePacket)await session.observations.receive(sourcePacket);
+      if(capsule)await acceptedAccessChange(await session.acceptReceiveBridge(capsule));
+      else {
+        if(session.genesis.privateLog!==false)throw failure('SHARING_BRIDGE_REQUIRED','Home must supply a verified group receive bridge.');
+        await acceptedAccessChange(await session.authority.join({operationId:'home-join-'+generation,packet,source,generation}));
+      }
+      await session.observations.reconcile();
+      const member=roster().members.find(m=>m.publicKey===identity.publicKey);
+      if(!member || !(member.reader || member.writer || member.administrator))throw failure('SHARING_ADMISSION_REJECTED');
+      observeMembership();emit();
+      await syncWithHost().catch(()=>{});
+      return state;
+    },
+    async 'admission.sharing.receive'(packet,sourcePacket) {
       await session.observations.receive(packet);
-      if (custodyPacket) await session.observations.receive(custodyPacket);
+      if(sourcePacket)await session.observations.receive(sourcePacket);
       await session.observations.reconcile();
       observeMembership();emit();
       return {received:true};
@@ -2203,56 +2218,27 @@ export function createAdmission(session, {
      * secret and admit it as a reader-only member, which seals every retained epoch to it. Later
      * rotations seal to its public keys, with no passkey prompt.
      */
-    async 'admission.keyring.enroll'(secret, { scope, custody } = {}) {
-      const which = keyringScope(scope);
-      let observation;
-      if (which === 'home') {
-        if (!custody?.packet || !HEX.test(custody.source ?? '') || !HEX.test(custody.group ?? '')) throw failure('SHARING_CUSTODY_EVIDENCE_REQUIRED');
-        const {certificate} = await session.observations.receive(custody.packet);
-        const p=certificate.projection, expected=certificate.result?.value;
-        if (certificate.source!==custody.source || p.kind!=='query' || p.topic!=='$keys' || p.input?.kind!=='currentEpoch' || p.input.group!==custody.group ||
-            expected?.group!==custody.group || !Number.isSafeInteger(expected.epoch) || expected.epoch<0 || !HEX.test(expected.keyCommitment ?? '') ||
-            !SIGNING.test(expected.mailboxVerifyKey ?? '') || expected.scopeLogId!==custody.source || expected.rotateOnRemove!==true ||
-            custody.packet.disclosure?.target!==applicationId || custody.packet.disclosure.exportName!==custody.exportName) throw failure('SHARING_CUSTODY_EVIDENCE_INVALID');
-        await session.observations.reconcile();
-        // Background reconciliation can enqueue another evidence materialization while
-        // the explicit pass finishes. Read the current roster before consulting the
-        // synchronous authority snapshot; administer checks it again before writes.
-        await session.query('$admission', { kind: 'roster' });
-        requireAdmin();
-        observation={source:custody.source,projection:p,expected,exportName:custody.exportName};
-      }
-      const bytes = secretBytes(secret);
+    async 'admission.keyring.enroll'(secret, { scope } = {}) {
+      const which = keyringScope(scope), bytes = secretBytes(secret);
       try {
-        const keys = await deriveKeyringKeys(bytes, applicationId);
+        const keys=await deriveKeyringKeys(bytes,applicationId);
         try {
-          const existing = roster().members.find(member => member.publicKey === keys.publicKey);
-          if (existing) {
-            if (!isKeyringMember(existing) || keyringScopeOf(existing) !== which) throw failure('KEYRING_SCOPE_MISMATCH');
-            if (which === 'home' && (!existing.reader || JSON.stringify(existing.observation)!==JSON.stringify(observation))) throw failure('KEYRING_RENEWAL_REQUIRES_NEW_SECRET');
-            return { keyring: keys.publicKey, scope: which, created: false };
+          const existing=roster().members.find(member=>member.publicKey===keys.publicKey);
+          if(existing) {
+            if(!isKeyringMember(existing) || keyringScopeOf(existing)!==which)throw failure('KEYRING_SCOPE_MISMATCH');
+            return {keyring:keys.publicKey,scope:which,created:false};
           }
-          if (!state.keyringEnroll) {
+          if(!state.keyringEnroll) {
             requireAdmin();
-            throw failure('KEYRING_UNAVAILABLE', 'Passkey unlock needs an attested private page outside paranoid mode, with flat key distribution.');
+            throw failure('KEYRING_UNAVAILABLE','Passkey unlock needs an attested private page outside paranoid mode, with flat key distribution.');
           }
-          return await administer(async () => {
-            if (observation) {
-              const custodyHash = await sha256Hex(new TextEncoder().encode('tendriller/home-custody/v1:' + keys.publicKey));
-              // Preserve all 256 hash bits within the lowercase 64-character observation-name limit.
-              const name = 'custody-' + BigInt('0x' + custodyHash).toString(36);
-              await acceptedAccessChange(await session.observations.connect({name,source:observation.source,projection:observation.projection,exportName:observation.exportName}));
-              const current=await session.observations.get(name);
-              if (current?.status!=='verified' || current.permitted!==true || JSON.stringify(current.result?.value)!==JSON.stringify(observation.expected)) throw failure('SHARING_CUSTODY_EXPIRED');
-              // Remove permanent/older Home recipients before releasing another epoch key.
-              await removeKeyrings('home');
-            }
-            await acceptedAccessChange(await session.admitMember({...keyringMemberRecord(keys, which),...(observation ? {observation} : {})}));
+          return await administer(async()=>{
+            await acceptedAccessChange(await session.admitMember(keyringMemberRecord(keys,which)));
             await addKeyringToGroups(keys.publicKey);
-            return { keyring: keys.publicKey, scope: which, created: true };
+            return {keyring:keys.publicKey,scope:which,created:true};
           });
-        } finally { keys.wipe(); }
-      } finally { bytes.fill(0); }
+        } finally {keys.wipe();}
+      } finally {bytes.fill(0);}
     },
     /**
      * Let this waiting device in with a passkey: rebuild the keyring keys, open its lockboxes and

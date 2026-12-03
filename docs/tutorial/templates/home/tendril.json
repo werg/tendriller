@@ -3,13 +3,13 @@
   "name": "home",
   "title": "{{title}}",
   "groups": {
-    "recovery": {
+    "access": {
       "members": [
         "owner"
       ],
       "agents": false,
       "topics": [
-        "homeRecovery"
+        "homeAccess"
       ]
     }
   }
