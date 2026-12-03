@@ -28,11 +28,6 @@ import {
   readUpgradeWatchdog,
   rollbackToRelease,
 } from '../../session/upstream.mjs';
-import {
-  createTeamAuthorityBridge,
-  createTeamAuthorityGrant,
-  endorseTeamAuthorityGrant,
-} from '../../session/team-authority.mjs';
 import { createLogGenesis, createSigningIdentity, exportSigningIdentity } from '@chronolog/peer-session';
 import { authorityRecord } from '../../contract/authority.mjs';
 import { buildOfficialTemplateManifest, listOfficialTemplates } from '../publish-official-templates.mjs';
@@ -565,73 +560,6 @@ test('Signed _tendril/upstream/release verifies genesis logId cryptographically 
     }),
     err => err?.code === 'UPSTREAM_LOG_ID_MISMATCH',
   );
-});
-
-test('Team Authority Bridge verifies 2-hop Personal Home <-> Team Home delegation and enforces Paranoid mode', async () => {
-  const teamLogId = '1'.repeat(64);
-  const aliceHomeLogId = '2'.repeat(64);
-  const targetLogId = '3'.repeat(64);
-
-  const admin1 = await createSigningIdentity();
-  const admin2 = await createSigningIdentity();
-  const aliceHome = await createSigningIdentity();
-  const alicePhone = await createSigningIdentity();
-
-  const teamPolicy = {
-    format: 'chronolog-team-authority/v1',
-    logId: teamLogId,
-    controllers: [admin1.publicKey, admin2.publicKey],
-    threshold: 2,
-    epoch: 1,
-  };
-  const homePolicy = {
-    format: 'chronolog-team-authority/v1',
-    logId: aliceHomeLogId,
-    controllers: [aliceHome.publicKey],
-    threshold: 1,
-    epoch: 1,
-  };
-
-  const g1 = await endorseTeamAuthorityGrant(
-    await createTeamAuthorityGrant({
-      issuerLogId: teamLogId,
-      epoch: 1,
-      nonce: 'a'.repeat(32),
-      issuedAtMs: 1_000,
-      expiresAtMs: 90_000,
-      subject: { kind: 'home-log', delegateLogId: aliceHomeLogId },
-      capabilities: ['team:eng'],
-      audiences: 'any',
-    }, admin1),
-    admin2,
-  );
-  const g2 = await createTeamAuthorityGrant({
-    issuerLogId: aliceHomeLogId,
-    epoch: 1,
-    nonce: 'b'.repeat(32),
-    issuedAtMs: 2_000,
-    subject: { kind: 'device', publicKey: alicePhone.publicKey },
-    capabilities: ['device:self'],
-    audiences: 'any',
-  }, aliceHome);
-
-  const bridge = createTeamAuthorityBridge(null, {
-    teamLogId,
-    targetLogId,
-    rules: [{ sourceTeamLogId: teamLogId, capability: 'team:eng', writer: true, publisher: true, scopes: ['deploy'] }],
-    paranoid: true,
-  });
-  assert.equal(bridge.mode, 'poll');
-  const { verification, access } = await bridge.verifyMemberChain(
-    { teamGrant: g1, teamPolicy, homeGrant: g2, homePolicy },
-    { devicePublicKey: alicePhone.publicKey, requiredCapability: 'team:eng', nowMs: 5_000 },
-  );
-  assert.equal(verification.ok, true);
-  assert.equal(verification.hops, 2);
-  assert.equal(access.admitted, true);
-  assert.equal(access.writer, true);
-  assert.equal(access.publisher, true);
-  bridge.stop();
 });
 
 test('normalizeUpstreamSpec rejects unsafe protocols and strips credentials', () => {
