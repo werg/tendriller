@@ -14,7 +14,7 @@ export function homeAuthorityProposal(source, raw) {
 /** One review path for ordinary actions and advanced imported requests. */
 export async function mountHomeAuthority(session, configuration, {document:doc=globalThis.document, initialProposal, root, pageName}={}) {
   const { accessFeedback } = await import('./access-feedback.mjs');
-  const el=(tag,text)=>{const n=doc.createElement(tag);if(text)n.textContent=text;return n;};
+  const el=(tag,text)=>{const n=doc.createElement(tag);if(text)n.textContent=text;if(['p','h2','h3'].includes(tag))n.style.margin='0';return n;};
   const button=(text,action)=>{const n=el('button',text);n.type='button';n.className='ds-btn secondary sm';n.addEventListener('click',action);return n;};
   const section=el('section');section.className='card ds-card';section.setAttribute('aria-label','Connected page access');
   section.style.cssText='max-width:100%;overflow-wrap:anywhere;box-sizing:border-box;display:grid;gap:.75rem';
@@ -62,22 +62,22 @@ export async function mountHomeAuthority(session, configuration, {document:doc=g
   const retry=button('Check again',()=>void update().catch(showError));
   section.append(el('h2','Access to connected pages'),el('p','Manage browsers that can open pages connected to this Home. A device can have a separate browser entry for each page. Removing access here takes effect on those pages when they next connect. Previously downloaded content cannot be recalled.'),status,retry,el('h3','Devices and teams'),grants,el('h3','Requests needing approval'),pending,reviewBox,feedback,rotation,advanced);
   (root??doc.body).append(section);
-  let closed=false,policy=null,local=null,view=null,reviewed=null,submitting=false,revision=0,stop,activeGenerations=[],members=[];
+  let closed=false,policy=null,local=null,view=null,reviewed=null,reviewedAccess=null,submitting=false,revision=0,stop,activeGenerations=[],members=[];
   const name=key=>members.find(m=>m.publicKey===key)?.label || (key===local?'This device':`Browser ${key.slice(-4).toUpperCase()}`);
   const pages=audiences=>audiences==='any'?'all pages connected to this Home':audiences.map(id=>pageName?.(id)||'a connected page').join(', ');
   const showError=e=>{feedback.textContent=accessFeedback(e);};
-  const canApprove=p=>Boolean(policy?.controllers.includes(local)&&p.command.epoch===policy.epoch&&!(view?.votes?.[p.generation]??[]).includes(local)&&(view?.votes?.[p.generation]?.length??0)<policy.threshold);
+  const canApprove=p=>Boolean((p!==reviewed||p.command.action!=='rotate'||reviewedAccess===activeGenerations.join(','))&&policy?.controllers.includes(local)&&p.command.epoch===policy.epoch&&!(view?.votes?.[p.generation]??[]).includes(local)&&(view?.votes?.[p.generation]?.length??0)<policy.threshold);
   const permissions = values => values.map(value => ({member:'the access configured for Home members', 'team:reader':'read-only team access', 'team:member':'read and edit team access', 'team:admin':'team administrator access'}[value] ?? `permission “${value}”`)).join(', ');
   function summary(p){const c=p.command;
     if(c.action==='revoke'){const row=view?.grants?.[c.generation];return `Remove ${row?name(row.grant.publicKey):'this team or device'}’s access to connected pages? Access to Home itself is managed in the device list. This needs ${policy?.threshold??1} approval(s).`;}
     if(c.action==='issue')return `Allow ${name(c.grant.publicKey)} to open ${pages(c.grant.audiences)} with ${permissions(c.grant.capabilities)}?${c.grant.outbox.length?' It can also send '+c.grant.outbox.join(', ')+'.':''} Only approve a device you recognize.`;
     if(c.action==='delegate')return `Allow devices approved by another Home to use ${c.delegation.audiences==='any'?'all connected pages':c.delegation.audiences.length+' selected page(s)'} with ${permissions(c.delegation.capabilities)}? Only approve a Home you recognize; check its reference in Technical details.`;
-    return `Require ${c.policy.threshold} approval(s) from ${c.policy.controllers.length} manager device(s). ${c.carry.length?'Keep '+c.carry.length+' existing access permission(s).':'Remove ALL existing connected-page access.'}`;
+    return `Require ${c.policy.threshold} approval(s) from ${c.policy.controllers.length} manager device(s). ${c.carry.length?'Keep '+c.carry.length+' existing access permission(s).':activeGenerations.length?'Remove ALL existing connected-page access.':'No current access will be removed.'}`;
   }
   function stage(value){
     const p=homeAuthorityProposal(session.logId,value);
     if(!policy||p.command.epoch!==policy.epoch)throw Error('CONTROLLER_CHANGED');
-    reviewed=p;input.value=JSON.stringify(p,null,2);exact.textContent=input.value;description.textContent=summary(p);
+    reviewed=p;reviewedAccess=activeGenerations.join(',');input.value=JSON.stringify(p,null,2);exact.textContent=input.value;description.textContent=summary(p);
     approve.textContent=p.command.action==='revoke'?'Remove access':'Approve change';approve.disabled=submitting||!canApprove(p);reviewBox.hidden=false;
     feedback.textContent=canApprove(p)?'Review the change, then confirm.':'This request is already approved, or needs approval from another manager device.';
     reviewBox.scrollIntoView?.({block:'nearest'});approve.focus();
@@ -103,7 +103,7 @@ export async function mountHomeAuthority(session, configuration, {document:doc=g
     const [nextPolicy,{value:nextView},state]=await Promise.all([session.authority.query({kind:'controllers'}),session.query('$authority',null),session.extensions.call('admission.state',[])]);
     if(closed||seq!==revision)return;
     policy=nextPolicy;view=nextView;local=state.publicKey;members=Array.isArray(state.members)?state.members:[];
-    status.textContent=policy?`${policy.threshold} of ${policy.controllers.length} manager approvals needed.${policy.controllers.includes(local)?' This device can approve requests.':' Use a manager device to approve requests.'}`:'Access changes are not ready. Check your connection and try again. Your saved pages are still here.';
+    status.textContent=policy?`${policy.threshold===1?'One manager approval is':policy.threshold+' of '+policy.controllers.length+' manager approvals are'} needed.${policy.controllers.includes(local)?' This device can approve requests.':' Use a manager device to approve requests.'}`:'Access changes are not ready. Check your connection and try again. Your saved pages are still here.';
     retry.hidden=Boolean(policy);draft.disabled=!policy?.controllers.includes(local);
     if(policy&&!selectionDirty&&(selectionEpoch!==policy.epoch||!keys.value)){
       keys.value=policy.controllers.join('\n');threshold.value=String(policy.threshold);selectionEpoch=policy.epoch;
@@ -136,7 +136,10 @@ export async function mountHomeAuthority(session, configuration, {document:doc=g
       pending.replaceChildren(...(Array.isArray(requests)&&requests.length?requests.map(p=>{const row=el('li');row.dataset.request=p.generation;row.append(el('p',summary(p)),button('Review request',()=>{try{stage(p);}catch(e){showError(e);}}));return row;}):[el('li','No requests waiting for approval.')]));
     }catch{pending.replaceChildren(el('li','Requests could not be loaded. Check your connection, then choose Check again.'));retry.hidden=false;}
     restoreFocus();
-    if(reviewed)approve.disabled=submitting||!canApprove(reviewed);
+    if(reviewed){
+      approve.disabled=submitting||!canApprove(reviewed);
+      if(reviewed.command.action==='rotate'&&reviewedAccess!==activeGenerations.join(',')) feedback.textContent='Connected-page access changed while you were reviewing. Cancel this review and review the manager changes again.';
+    }
   }
   const close=()=>{closed=true;revision++;stop?.();session.signal?.removeEventListener('abort',close);section.remove();};
   try{
