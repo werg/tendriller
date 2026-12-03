@@ -141,3 +141,62 @@ test('browser provider validates the returned page and ignores messages from oth
     assert.equal(view.listenerCount, 0);
   } finally { globalThis.window = previous; }
 });
+
+for (const code of ['PAGE_FORK_RESOURCE_REKEY_REQUIRED', 'BRANCH_PRIVATE_FOLLOW_REQUIRES_TARGET_POLICY']) {
+  test(`browser provider identifies ${code} only before any encrypted transfer`, async () => {
+    const previous = globalThis.window, view = fakeWindow('https://source.example'); globalThis.window = view;
+    const request = { requestId: 'fork-rejected-preparation', name: 'A different copy', mode: 'closed', starter: 'state', announce: false, keepParentWriters: false };
+    const parent = 'aa'.repeat(32), child = 'dd'.repeat(32);
+    const preparationError = Object.assign(Error(code), { code });
+    const popup = { location: { href: '' }, sent: [], postMessage(data) { this.sent.push(data); throw Error('Uncertain send'); }, close() {} };
+    let rejectPreparation, attempts = 0, phase = 'rejected';
+    const provider = createBrowserPageForkProvider({
+      session: { extensions: { call() {
+        attempts++;
+        if (phase === 'sent') return Promise.resolve({ logId: child, sealed: { opaque: true } });
+        return new Promise((resolve, reject) => { rejectPreparation = reject; });
+      } } },
+      configuration: { page_url: 'https://source.example/page/', applicationId: 'ee'.repeat(32) }, openWindow: () => popup,
+      async fetch() { return Response.json({ id: 'abcdefghijkl', name: request.name, page_url: 'https://target.example/page/', application: { id: targetId },
+        forkHandoff: { requestId: request.requestId, parentLogId: parent, mode: 'closed', sourceOrigin: view.location.origin,
+          label: request.name, keepParentWriters: false, lifetime: 'ad_hoc', starter: 'state' } }); },
+    });
+    const keys = { protocol, type: 'keys', requestId: request.requestId, applicationId: targetId, parentLogId: parent,
+      publicKey: '11'.repeat(32), wrapKey: '22'.repeat(32), hostKey, accounts };
+    try {
+      let finished = provider(request);
+      let rejected = assert.rejects(finished, error => error.code === code && error.canStartAnotherCopy === true);
+      await tick();
+      const first = view.emit(keys, popup, 'https://target.example'), repeated = view.emit(keys, popup, 'https://target.example');
+      assert.equal(attempts, 1, 'repeated key announcements share one preparation');
+      rejectPreparation(preparationError);
+      await Promise.all([first, repeated, rejected]);
+      assert.equal(popup.sent.length, 0);
+
+      phase = 'sent'; finished = provider(request);
+      rejected = assert.rejects(finished, error => error.message === 'Uncertain send' && error.canStartAnotherCopy !== true);
+      await tick(); await view.emit(keys, popup, 'https://target.example'); await rejected;
+      assert.equal(popup.sent.length, 1, 'sending may have reached the target even when it throws');
+
+      phase = 'rejected'; finished = provider(request);
+      rejected = assert.rejects(finished, error => error.code === code && error.canStartAnotherCopy !== true);
+      await tick(); const later = view.emit(keys, popup, 'https://target.example');
+      rejectPreparation(preparationError);
+      await Promise.all([later, rejected]);
+      assert.equal(view.listenerCount, 0);
+    } finally { globalThis.window = previous; }
+  });
+}
+
+test('an allocation rejection is not proof that an earlier fork transfer never happened', async () => {
+  const previous = globalThis.window, view = fakeWindow('https://source.example'); globalThis.window = view;
+  try {
+    const provider = createBrowserPageForkProvider({ session: {}, configuration: { page_url: 'https://source.example/' },
+      openWindow: () => ({ close() {} }), fetch: async () => Response.json({ error: {
+        code: 'PAGE_FORK_RESOURCE_REKEY_REQUIRED', message: 'Allocation failed',
+      } }, { status: 409 }),
+    });
+    await assert.rejects(provider({ requestId: 'fork-allocation-retry', name: 'Retry', mode: 'closed', starter: 'state', announce: false, keepParentWriters: false }),
+      error => error.code === 'PAGE_FORK_RESOURCE_REKEY_REQUIRED' && error.canStartAnotherCopy !== true);
+  } finally { globalThis.window = previous; }
+});

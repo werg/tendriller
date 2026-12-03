@@ -29,7 +29,10 @@ page fork for application data and verifiable ancestry.
 
 The Notes, Inventory, Knowledge, Session and Call starter pages include a
 **Forks and branches** panel. Open the source as its signed-in page owner, enter a
-name, choose **Copy state** or **Copy state and allow parent updates**, and select **Fork this page**.
+name, then choose **Copy current data** or **Start clean (keep app and source)**
+under **Starting data**. **Parent changes** defaults to **Independent copy**;
+choosing **Copy that can receive this page’s later changes** requires current
+data and disables the clean choice. Select **Fork this page**.
 Allowing parent updates changes admission policy; an authorized participant still
 delivers each later update explicitly. The choice does not start live synchronization.
 The new page opens in another tab. Keep both tabs open until the panel confirms
@@ -49,11 +52,18 @@ initializes the host. Plaintext application state and private keys remain in the
 Workers and their device stores.
 
 Allocation and transfer retain a stable request identity. If a reply is lost,
-retry from the source panel, with the same target browser profile. The page name,
-mode, recipient device and exact signed branch cannot be changed during that
-retry. The panel restores its pending public request after a source-page reload.
+select **Retry this copy** from the source panel, with the same target browser
+profile. The page name, starting data, mode, recipient device and exact signed
+branch cannot be changed during that retry. The panel displays and locks the
+retained choices, including after a source-page reload. An uncertain or restored
+request remains retry-only even if a later attempt fails during preparation.
+For a fresh request rejected before any transfer because inherited attachments
+need re-encryption or hidden private topics cannot follow, **Choose a different
+copy** explicitly unlocks a new request. Choose clean or independent copying as
+appropriate. The previously allocated page remains; this action does not delete it.
 If the target device's private storage was removed before completion, start a
-new explicit fork; the old recipient-encrypted package cannot be reassigned.
+new explicit fork through another fork entry point; the old recipient-encrypted
+package cannot be reassigned, and the retained panel request remains unchanged.
 
 On a private page, the signed-in owner can allocate a browser fork. On a public,
 unencrypted page with open read access, a signed-in visitor can create their own
