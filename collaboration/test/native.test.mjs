@@ -797,6 +797,42 @@ test('an attached $reducers change keeps a binding-scoped operation ID that its 
   assert.notEqual(other.session.scopeOperationId('counter-module'), inspected.operationId);
 });
 
+test('attached observation authoring retains exact retry identities and rejects another binding', { timeout: 20_000 }, async t => {
+  const f = await fixture(t), token = createNativeAttachmentKey(), otherToken = createNativeAttachmentKey();
+  const supervisor = await createNativeSessionSupervisor({ directory: f.ownerDirectory, profileId: 'observation-owner', openOwner: f.openOwner,
+    bindings: [{ id: 'observer', token }, { id: 'other', token: otherToken }] });
+  t.after(() => supervisor.close());
+  const attached = await f.attach(token), other = await f.attach(otherToken);
+  t.after(() => Promise.allSettled([attached.detach(), other.detach()]));
+  const input = { name: 'shared-authority', source: 'ab'.repeat(32),
+    projection: { kind: 'json-path', topic: '$admission', path: ['members'] } };
+  const configure = () => attached.session.observations.connect(input, { operationId: 'configure-observation' });
+  const operation = await configure();
+  assert.equal((await operation.materialized()).outcome, 'accepted');
+  const original = await operation.inspect();
+  assert.equal(original.operationId, attached.session.scopeOperationId('configure-observation'));
+  const before = await attached.session.exportFacts({ includePrivateCas: false });
+  const again = await configure();
+  assert.equal((await again.inspect()).opId, original.opId, 'retry returns the original signed configuration');
+  assert.equal((await attached.session.exportFacts({ includePrivateCas: false })).publicOps.length, before.publicOps.length,
+    'retry authors neither another prerequisite binding nor another configuration');
+  const retained = await attached.session.operations.get('configure-observation');
+  assert.ok(retained);
+  assert.equal((await retained.inspect()).opId, original.opId);
+  assert.equal((await (await attached.session.operations.retry('configure-observation')).inspect()).opId, original.opId);
+  await assert.rejects(other.session.operations.get(original.operationId), { code: 'OPERATION_BINDING_MISMATCH' });
+  await assert.rejects(other.session.operations.get(original.opId), { code: 'OPERATION_BINDING_MISMATCH' });
+  const foreign = await other.session.observations.connect(input, { operationId: 'configure-observation' });
+  const foreignInfo = await foreign.inspect();
+  assert.notEqual(foreignInfo.operationId, original.operationId);
+  assert.notEqual(foreignInfo.opId, original.opId);
+  const removed = await attached.session.observations.disconnect(input.name, { operationId: 'disconnect-observation' });
+  assert.equal((await removed.materialized()).outcome, 'accepted');
+  assert.equal((await removed.inspect()).operationId, attached.session.scopeOperationId('disconnect-observation'));
+  assert.equal((await (await attached.session.observations.disconnect(input.name, { operationId: 'disconnect-observation' })).inspect()).opId,
+    (await removed.inspect()).opId);
+});
+
 test('every authoring owner method Chronolog forwards has its operation ID scoped by the supervisor', async () => {
   // OWNER_FORWARDED_METHODS is internal to @chronolog/peer-session: find the chunk that defines it.
   const { readdir } = await import('node:fs/promises');

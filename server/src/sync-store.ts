@@ -1,4 +1,5 @@
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
+import { observationProofModules } from './observation-proof';
 /**
  * The one way facts reach or leave the blind host: Chronolog's sync-v3
  * `BlindSyncStore` over the control store (`control-state.ts`, merged through
@@ -522,7 +523,7 @@ export async function storeSyncFacts(t: Tendril, scope: HttpSyncScope, items: re
         const cas = await historyResolver();
         try {
           await verifyPublicObservation({ref:p.certificate,cas,fuelBudget:observationVerificationBudget(state.genesis.limits.maxFuel),
-            maxMemoryBytes:state.genesis.limits.maxMemoryBytes,sandboxOptions:{wasmModule:quickJsWasm}});
+            maxMemoryBytes:state.genesis.limits.maxMemoryBytes,sandboxOptions:{wasmModule:quickJsWasm, observationProofModules}});
           for (const hash of await cas.reachable([parseCasRef(p.certificate)])) {
             if (availableCas.has(hash) || t.db.one('SELECT 1 AS x FROM control_cas WHERE hash = ?', hash)) continue;
             const bytes = await cas.getRaw(hash,'public');

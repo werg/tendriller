@@ -11,6 +11,7 @@ import { readSocketAttachment } from './socket-state';
  */
 import { versionTreeRoot } from './release-tree';
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
+import { observationProofModules } from './observation-proof';
 import sqliteCasWasm from '@chronolog/peer-session/sqlite-cas.wasm';
 import {
   bytesToHex, computeAdmissionScopeId, computeIncludedSetDigest, decodeRecord, encodeRecord, evidenceDigest, hasCheckpointCoverage,
@@ -987,7 +988,7 @@ export async function notarizeBlindFrontier(
     inputs: rows.map(storedKernelOp), signedOperation: async opId => signed.get(opId) ?? null,
     ...(stateBase === undefined ? {} : { stateBase }),
     evidence: [...decision.verifiedEvidence, ...state.control.verifiedFactEvidence], scope: publicPage ? 'state' : 'control', throughMs: closedThrough,
-    sandboxOptions: { wasmModule: quickJsWasm, ...(publicPage ? { sqliteDriver: await createReplaySqliteDriver(sqliteCasWasm) } : {}) } });
+    sandboxOptions: { wasmModule: quickJsWasm, observationProofModules, ...(publicPage ? { sqliteDriver: await createReplaySqliteDriver(sqliteCasWasm) } : {}) } });
   const covered = new Set(derived.opIds);
   if ([...decision.includedOpIds].some(opId => !covered.has(opId))) {
     throw new HttpError(409, 'notary_history_incomplete', 'Previously finalized signed history must remain available before the frontier advances');

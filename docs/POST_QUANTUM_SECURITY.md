@@ -94,13 +94,65 @@ Workspace `wrap-key.json` contains exactly `publicKey` (2432 hex) and `privateKe
 no secondary post-quantum column. Fresh databases and generated development
 artifacts must use the current source and a clean, matching Chronolog archive.
 
-## External dependencies and remaining qualification
+## Qualified device-registry proof profile
 
-The optional private-witness device-registry proof path is disabled. Neither the
-classical v1 receipts nor unqualified ML-DSA-65 v2 receipts can authorize a device;
-both return `DEVICE_PROOF_PROFILE_UNSUPPORTED`. Home and information sharing use
-verified signed-history replay. Qualifying real v2 receipts and a pinned portable
-verifier remains necessary before restoring private-witness support.
+The enabled `risc0-device-registry/v2` profile verifies ML-DSA-65 signed source
+history inside a pinned RISC Zero 3.1.0 guest and accepts only a fully resolved
+succinct STARK receipt. Its fixed registry has one immutable source administrator,
+at most 128 signed operations and 64 issued device entries including permanent
+removal tombstones. It proves a target-specific device predicate over the complete
+ML-DSA-65 signing key and X-Wing wrap key. General QuickJS/SQL programs, arbitrary
+private projections and recursive source composition remain unsupported.
+
+The receiver binds the source, target, complete keys, exact sorted coverage and
+boolean result to its own query and local admission policy. A false predicate
+still contributes authenticated coverage. An older valid receipt cannot remove
+newer revocation knowledge. Proof verification supplies no encryption keys;
+Home's recovery custody and the normal signed-history replay path remain separate.
+
+The [immutable Chronolog qualification record](https://github.com/werg/chronolog/blob/a374bbee640fa774e02e2df70bad529a28697cf9/proofs/device-registry/qualification.json)
+binds both newly generated positive receipts, their unresolved negative fixtures,
+the guest and verifier hashes, and completed native, public-API, Chromium and
+static-workerd checks. Each positive receipt is 236,537 bytes. The two fixtures
+consume 51,645 and 51,644 fuel through the shared adapter, with peak WASM linear
+memory of 2,490,368 bytes in Node, Chromium and workerd. These are measurements
+of the committed synthetic one-operation workloads, not a latency or capacity
+promise for every permitted history.
+
+| Verification bound | Fixed limit |
+| --- | --- |
+| Public receipt | 1 MiB |
+| Public journal | 32 KiB |
+| Declared WASM memory maximum | 16 MiB |
+| Proof-verification fuel ceiling | 2,000,000 |
+
+The verifier, guest image, Poseidon2 suite and RISC Zero recursion/Keccak control
+roots are pinned. Raw composite, Groth16, fake/development and unresolved receipts
+are rejected. Tendriller's Worker receives its verifier as a statically compiled
+module indexed by the exact packaged metered-WASM hash; a certificate cannot
+supply a replacement module or verifier. Exact Tendriller package, Worker admission
+and restart qualification are recorded separately in the cutover PR.
+
+This hash-based proof system has its own security assumptions. The
+[RISC Zero 3.1 security model](https://dev.risczero.com/api/security-model)
+states conjectural 96-bit RISC-V and 99-bit recursion soundness targets under the
+Random Oracle Model and Toy Problem conjecture. These are not ML-DSA-65 category-3
+or 192-bit proof guarantees, or measured quantum attack costs. The profile uses
+new receipts from the [patched 3.1.0 release](https://github.com/risc0/risc0/releases/tag/v3.1.0)
+and no pairing-based Groth16 wrapper. Its narrowly scoped Keccak adapter is
+project-owned, not an upstream-audited crate patch; upstream also qualifies its
+zero-knowledge argument and does not guarantee constant precompile timing.
+
+Private proofs omit the witness bytes, while the journal exposes source and
+target identities, the queried device and wrapping keys, coverage operation IDs
+and count, and the predicate result. They cannot erase previously disclosed
+information or make a publicly retrievable source log private. The
+[pinned proof documentation](https://github.com/werg/chronolog/blob/a374bbee640fa774e02e2df70bad529a28697cf9/proofs/device-registry/README.md)
+records these qualifications and the substantial generation cost: the registry
+fixture's successful local proving stages total about 70 minutes under varying
+contention. The full 128-operation parser bound has not been benchmarked.
+
+## External standards and release qualification
 
 This change does not make every surrounding authentication or transport standard
 post-quantum:
@@ -121,12 +173,6 @@ post-quantum:
   these transports. Chronolog's application secure channel and signed/encrypted
   tunnel payloads add their own protection; they do not upgrade provider TLS,
   browser certificates, cookie authentication or a proxy's cryptography.
-- **Private-witness device proofs:** the experimental RISC Zero v2 guest verifies
-  ML-DSA-65 signatures and full X-Wing keys, with native/guest/replay differential
-  checks complete. Its real receipts, proof-system parameters and portable
-  verifier still require qualification. Proof certificates and verifier
-  construction fail with `DEVICE_PROOF_PROFILE_UNSUPPORTED` until those gates
-  pass; active verifier WASM is not shipped. Full replay sharing remains supported.
 - **Hosted MCP remains host-trusted:** the server generates and can unwrap its
   grant keys. Switching its envelope algorithms does not make that opt-in path
   blind to the host.

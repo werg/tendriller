@@ -23,6 +23,7 @@
 import { collectRetainedCas } from './retained-cas';
 import { bytesToHex, decodeRecord, encodeRecord } from '@chronolog/authority';
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
+import { observationProofModules } from './observation-proof';
 import {
   controlStateBaseFromBundle, decodeCasNode, decodeDerivationNode, decodeSignedOperation, derivationInput, encryptedEnvelopeDigest, hashCasNode,
   operationIdDigest, parseCasRef, verifyClaim, type SignedClaim, type SnapshotBundleHeader,
@@ -561,7 +562,7 @@ async function refreshReplayBase(t: Tendril, state: ControlState): Promise<boole
   const object = await immutableObject(t.env, `t/${t.tid}/control-snapshots/${meta.hash}`, { sha256: meta.hash, expectedBytes: meta.size, context: t.ctx });
   if (!object) return false;
   const base = await controlStateBaseFromBundle({
-    genesis: state.genesis, bundle: new Uint8Array(await object.arrayBuffer()), publicCasNodes: await loadControlCasRows(t), wasmModule: quickJsWasm,
+    genesis: state.genesis, bundle: new Uint8Array(await object.arrayBuffer()), publicCasNodes: await loadControlCasRows(t), wasmModule: quickJsWasm, observationProofModules,
   });
   t.transaction(() => {
     for (const node of base.nodes) t.db.run('INSERT OR IGNORE INTO control_cas(hash, bytes) VALUES(?, ?)', node.hash, blob(node.bytes));

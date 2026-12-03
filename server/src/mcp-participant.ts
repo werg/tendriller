@@ -16,9 +16,10 @@
  *   back to `mcp_store` -> discards all plaintext material in `finally`.
  */
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
+import { observationProofModules } from './observation-proof';
 import sqliteCasWasm from '@chronolog/peer-session/sqlite-cas.wasm';
 import {
-  bytesToHex, computeIncludedSetDigest, decodeRecord, hasCheckpointCoverage, importSigningIdentity, destroySigningPrivateKey,
+  bytesToHex, computeIncludedSetDigest, decodeRecord, encodeRecord, hasCheckpointCoverage, importSigningIdentity, destroySigningPrivateKey,
   type AdmissionEvidence, type ApplicationSession,
 } from '@chronolog/peer-session';
 import { dryRunReducerUpgrade, parseCasRef, runEphemeralHostedSession } from '@chronolog/peer-session/kernel';
@@ -356,6 +357,7 @@ function leaveHostedRun(t: Tendril): void {
 
 async function exportHostedDelta(t: Tendril, grantId: string, delta: Awaited<ReturnType<typeof runEphemeralHostedSession>>['delta'],
   sealed: { requests?: Uint8Array; requestsKey: string; snapshotKey: string }, ensureCurrent: () => void): Promise<void> {
+  const publicFacts = [...delta.newPublicOps, ...delta.newEvidence.map(value => encodeRecord(value))];
   const publicCas = ((delta as { newPublicCasNodes?: readonly { hash: string; bytes: Uint8Array }[] }).newPublicCasNodes ?? [])
     .map(node => ({ hash: node.hash, bytes: node.bytes }));
   const writer: SyncWriter = { principal: null, writer: { uploader: `mcp:${grantId}`, owner: true } };
@@ -364,8 +366,8 @@ async function exportHostedDelta(t: Tendril, grantId: string, delta: Awaited<Ret
     await requireMcpStoreRoom(t, delta.newEnvelopes.reduce((sum, env) => sum + env.raw.byteLength, 0) +
       delta.newSealedPrivateCas.reduce((sum, item) => sum + item.sealed.byteLength, 0));
     // The same sync-v3 store every replica writes through.
-    if (delta.newPublicOps.length || publicCas.length) {
-      const pub = await storeSyncFacts(t, 'control', delta.newPublicOps, publicCas, writer);
+    if (publicFacts.length || publicCas.length) {
+      const pub = await storeSyncFacts(t, 'control', publicFacts, publicCas, writer);
       if (pub.rejected || pub.refused) throw new HttpError(409, 'mcp_export_rejected', 'The host refused operations this hosted session authored');
     }
     if (delta.newEnvelopes.length) {
@@ -542,7 +544,7 @@ async function withHostedSession<T>(
         evidence,
         ...(materializedSnapshot ? { materializedSnapshot } : {}),
         ...(admittedCheckpoint === undefined ? {} : { admittedCheckpoint, maxSnapshotBytes: 0 }),
-        wasmModule: quickJsWasm,
+        wasmModule: quickJsWasm, observationProofModules,
         sqliteWasmModule: sqliteCasWasm,
         unsealPrivateCas: (hash, sealed) => unsealHostedRequests(material.signingSeedHex, `${casContext}:${hash}`, sealed),
         sealPrivateCas: (hash, plain) => sealHostedRequests(material.signingSeedHex, `${casContext}:${hash}`, plain),
@@ -1001,7 +1003,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
           return json({ value: await runSourceTool(method, createSourceRepo(session), args, {
             author: { name: conn.handle || 'Tendriller MCP', email: `${handle}@tendriller.local`, timestampSec: Math.floor(Date.now() / 1000), tzOffset: '+0000' },
             dryRunReducer: async (path: string, code: string) => {
-              const dry = await dryRunReducerUpgrade({ specifier: `@app/${path}`, source: code, wasmModule: quickJsWasm });
+              const dry = await dryRunReducerUpgrade({ specifier: `@app/${path}`, source: code, wasmModule: quickJsWasm, observationProofModules });
               if (!dry.ok) throw Object.assign(new Error(`Reducer dry-run failed for ${path}: ${dry.error ?? 'invalid module'}`), { code: 'reducer_dry_run_failed' });
             },
           }) });
