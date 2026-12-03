@@ -1,9 +1,13 @@
 import type { Principal } from './access';
 import type { Tendril } from './tendril';
+import { releaseRelayLease } from './billing/entitlements';
 
 const PREFIX = 'socket_state:';
 const STORED_KINDS = new Set(['peer-relay', 'peer-discovery', 'peer-invitations', 'rendezvous']);
 interface Reference { kind: string; stateRef: string }
+interface StoredState { kind: string; session?: string }
+const pruning = new WeakMap<Tendril, Promise<boolean>>();
+const acquiring = new WeakMap<Tendril, Map<string, number>>();
 export interface SocketAuthority { kind?: string; principal?: Principal; agentId?: string; peerId?: string; remotePeerId?: string }
 
 function reference(value: unknown): value is Reference {
@@ -28,11 +32,11 @@ export function readSocketAttachment<T = SocketAuthority>(t: Tendril, ws: WebSoc
  */
 export function writeSocketAttachment<T extends { kind: string }>(t: Tendril, ws: WebSocket, value: T, retained: object = {}): void {
   const prior = ws.deserializeAttachment();
-  if (!reference(prior)) pruneSocketAttachments(t);
   const stateRef = reference(prior) && prior.kind === value.kind ? prior.stateRef : crypto.randomUUID();
-  if (reference(prior) && prior.stateRef !== stateRef) t.db.del(PREFIX + prior.stateRef);
+  if (reference(prior) && prior.stateRef !== stateRef && prior.kind !== 'peer-relay') t.db.del(PREFIX + prior.stateRef);
   t.db.set(PREFIX + stateRef, value);
   ws.serializeAttachment({ ...retained, kind: value.kind, stateRef });
+  if (!reference(prior) || prior.stateRef !== stateRef) t.ctx.waitUntil(pruneSocketAttachments(t));
 }
 
 /** Relay receipts change per packet; their durable socket attachment needs no SQLite write. */
@@ -44,17 +48,70 @@ export function retainSocketAttachment(ws: WebSocket, retained: object): void {
 
 export function deleteSocketAttachment(t: Tendril, ws: WebSocket): void {
   const value = ws.deserializeAttachment();
-  if (reference(value)) t.db.del(PREFIX + value.stateRef);
+  // The relay's last record is its retryable lease-release intent. A failed D1
+  // release must not forget a reservation after either a close or a restart.
+  if (reference(value) && value.kind !== 'peer-relay') t.db.del(PREFIX + value.stateRef);
   ws.serializeAttachment(null);
 }
 
-/** A wake or new connection can follow an unobserved close. Keep only recoverable socket state. */
-export function pruneSocketAttachments(t: Tendril): void {
-  const active = new Set(t.ctx.getWebSockets().flatMap(ws => {
+/** Keep release intent while a fourth lane's D1 reservation may still commit. */
+export function holdRelayLease(t: Tendril, session: string): () => void {
+  let sessions = acquiring.get(t);
+  if (!sessions) acquiring.set(t, sessions = new Map());
+  sessions.set(session, (sessions.get(session) ?? 0) + 1);
+  let held = true;
+  return () => {
+    if (!held) return;
+    held = false;
+    const remaining = (sessions.get(session) ?? 1) - 1;
+    if (remaining) sessions.set(session, remaining);
+    else sessions.delete(session);
+    if (!sessions.size) acquiring.delete(t);
+    t.ctx.waitUntil(pruneSocketAttachments(t));
+  };
+}
+
+/** A wake or new connection can follow an unobserved close. Drain exact orphan leases first. */
+export function pruneSocketAttachments(t: Tendril): Promise<boolean> {
+  const previous = pruning.get(t);
+  const work = previous ? previous.then(() => prune(t), () => prune(t)) : prune(t);
+  pruning.set(t, work);
+  const finished = () => { if (pruning.get(t) === work) pruning.delete(t); };
+  void work.then(finished, finished);
+  return work;
+}
+
+async function prune(t: Tendril): Promise<boolean> {
+  const active = new Set<string>(), liveSessions = new Set<string>();
+  for (const ws of t.ctx.getWebSockets()) {
     const value = ws.deserializeAttachment();
-    return reference(value) ? [PREFIX + value.stateRef] : [];
-  }));
-  for (const { k } of t.db.all<{ k: string }>("SELECT k FROM meta WHERE k GLOB 'socket_state:*'")) {
-    if (!active.has(k)) t.db.del(k);
+    if (!reference(value)) continue;
+    const key = PREFIX + value.stateRef;
+    active.add(key);
+    const stored = t.db.get<StoredState | null>(key, null);
+    if (stored?.kind === 'peer-relay' && typeof stored.session === 'string') liveSessions.add(stored.session);
   }
+  const orphanSessions = new Map<string, string[]>();
+  for (const { k } of t.db.all<{ k: string }>("SELECT k FROM meta WHERE k GLOB 'socket_state:*'")) {
+    if (active.has(k)) continue;
+    const stored = t.db.get<StoredState | null>(k, null);
+    if (stored?.kind === 'peer-relay' && typeof stored.session === 'string' && acquiring.get(t)?.has(stored.session)) continue;
+    if (stored?.kind === 'peer-relay' && typeof stored.session === 'string' && !liveSessions.has(stored.session)) {
+      const keys = orphanSessions.get(stored.session) ?? [];
+      keys.push(k);
+      orphanSessions.set(stored.session, keys);
+    } else {
+      // Another attached lane retains the live session and its release intent.
+      t.db.del(k);
+    }
+  }
+  let released = true;
+  for (const [session, keys] of orphanSessions) {
+    if (await releaseRelayLease(t.env, session, t.tid)) {
+      for (const key of keys) t.db.del(key);
+    } else {
+      released = false;
+    }
+  }
+  return released;
 }
