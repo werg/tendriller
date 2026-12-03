@@ -51,7 +51,8 @@ let history = null, syncStatus = null, awaitingCurrentSnapshot = true, autoOpene
 // How many of the newest notes the list shows; "Show older notes" grows it a page at a time.
 const NOTES_PAGE = 200;
 let shown = NOTES_PAGE;
-const MAX_INTENTS = 50;
+// Keep recent watched intents bounded so reload/change bursts stay well below the 32-RPC endpoint limit.
+const MAX_INTENTS = 8;
 
 // ───────────────────────────────────────── shell
 $('#boot')?.remove();
@@ -337,7 +338,18 @@ note.setValue(drafts[editor.id] ?? ''); renderComposer();
 const watchers = new Map();
 function rememberIntent(intent) {
   intents[intent.operationId] = intent;
-  const ids = Object.keys(intents); for (const id of ids.slice(0, Math.max(0, ids.length - MAX_INTENTS))) { delete intents[id]; watchers.get(id)?.view.close(); watchers.delete(id); }
+  const ids = Object.keys(intents);
+  if (ids.length > MAX_INTENTS) {
+    // Evict oldest already-settled intents first so unresolved Needs-attention entries stay visible.
+    const evictable = ids.filter(id => id !== intent.operationId && !(watchers.get(id) && outboxReason(watchers.get(id))));
+    for (const id of evictable.slice(0, Math.max(0, ids.length - MAX_INTENTS))) {
+      delete intents[id]; watchers.get(id)?.view.close(); watchers.delete(id);
+    }
+    const remaining = Object.keys(intents);
+    for (const id of remaining.slice(0, Math.max(0, remaining.length - MAX_INTENTS * 2))) {
+      delete intents[id]; watchers.get(id)?.view.close(); watchers.delete(id);
+    }
+  }
   save('intents', intents);
 }
 function forgetIntent(id) { clearOnStore.delete(id); save('clear-on-store', [...clearOnStore]); delete intents[id]; save('intents', intents); watchers.get(id)?.view.close(); watchers.delete(id); renderOutbox(); }
@@ -355,22 +367,18 @@ function settled(id) {
   const intent = intents[id], inspection = watchers.get(id)?.inspection;
   if (!intent || !inspection?.stored) return;
   watchers.get(id).failure = null;
-  if (clearOnStore.delete(id)) {
-    save('clear-on-store', [...clearOnStore]);
-    if (intent.command === 'putNote' && editor.id === intent.input.noteId) {
-      const unchanged = noteInput.value.trim() === intent.input.text;
-      if (unchanged) note.setValue('');
-      if (editor.isNew || unchanged) {
-        delete drafts[editor.id];
-        editor = { id: crypto.randomUUID(), isNew: true };
-      }
-      retainEditor();
-      renderComposer();
+  if (!clearOnStore.delete(id)) return;
+  save('clear-on-store', [...clearOnStore]);
+  if (intent.command === 'putNote' && editor.id === intent.input.noteId) {
+    const unchanged = noteInput.value.trim() === intent.input.text;
+    if (unchanged) note.setValue('');
+    if (editor.isNew || unchanged) {
+      delete drafts[editor.id];
+      editor = { id: crypto.randomUUID(), isNew: true };
     }
+    retainEditor();
+    renderComposer();
   }
-  // Once durably stored and accepted locally, drop the Needs-attention watcher so settled saves
-  // never pile up concurrent OperationView RPCs on reload or change notices.
-  if (!inspection.excluded && inspection.materialized?.outcome === 'accepted') forgetIntent(id);
 }
 function outboxReason(watch) {
   const inspection = watch.inspection;
