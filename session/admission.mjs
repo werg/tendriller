@@ -2203,9 +2203,10 @@ export function createAdmission(session, {
             !SIGNING.test(expected.mailboxVerifyKey ?? '') || expected.scopeLogId!==custody.source || expected.rotateOnRemove!==true ||
             custody.packet.disclosure?.target!==applicationId || custody.packet.disclosure.exportName!==custody.exportName) throw failure('SHARING_CUSTODY_EVIDENCE_INVALID');
         await session.observations.reconcile();
-        // New source evidence can put an existing device grant into reconciliation.
-        // Check the current verified authority after settling that evidence; administer
-        // checks it again immediately before the enrollment writes.
+        // Background reconciliation can enqueue another evidence materialization while
+        // the explicit pass finishes. Read the current roster before consulting the
+        // synchronous authority snapshot; administer checks it again before writes.
+        await session.query('$admission', { kind: 'roster' });
         requireAdmin();
         observation={source:custody.source,projection:p,expected,exportName:custody.exportName};
       }
